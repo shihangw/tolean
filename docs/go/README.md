@@ -241,8 +241,9 @@ has effects, and binds each such call with `←`. It refuses one in the right
 operand of `&&` or `||`, because `←` would run it even when Go does not. The
 corpus package `panics` shows both.
 
-A pure function may have several results, which have no names, such as
-`func DivMod(a int, b int) (int, int)`. Its output returns a Lean tuple,
+A pure function may have several results, such as
+`func DivMod(a int, b int) (int, int)` or `(q, r int)`. A named result is a
+local that starts at its type's zero value. Its output returns a Lean tuple,
 `(Int × Int)`. `return a, b` evaluates its values from left to right, and
 `return f(…)` returns the results of a call with the same results. The
 statements `a, b := …` and `a, b = …` take their values from one call of a
@@ -257,8 +258,13 @@ def Rotate (a : Int) (b : Int) (c : Int) : Int :=
   (Go.wrap64 ((Go.wrap64 ((Go.wrap64 (a * (100 : Int))) + (Go.wrap64 (b * (10 : Int))))) + c))
 ```
 
-The proved path refuses named results, a `:=` that would redeclare a local
-in scope, a call with several results of a function that can panic, two
+A call with several results of a function that can panic may be the right
+side of `a, b := …` or `a, b = …`, or the value of `return`. The output
+binds the tuple with `>>=` and then takes it apart, so the callee's panic
+ends the caller.
+
+The proved path refuses a bare `return` with named results, `_, _ = f()`
+when `f` can panic, a `:=` that would redeclare a local in scope, two
 values of one statement that may each divide or index a string, and an
 assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the

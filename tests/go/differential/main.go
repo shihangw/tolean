@@ -856,13 +856,12 @@ func (g *gen) stmts(n, depth int) {
 	}
 }
 
-// multiCall returns a call of a function with the results ts that cannot
-// panic, and reports false when there is none. The subset refuses a call of
-// one that may panic.
+// multiCall returns a call of a function with the results ts, and reports
+// false when there is none. Inside a loop it calls none that may panic.
 func (g *gen) multiCall(ts []ty) (string, []ty, bool) {
 	var fs []fn
 	for _, f := range g.callable {
-		if len(f.more) > 0 && !f.panics && (ts == nil || sameTypes(f.results(), ts)) {
+		if len(f.more) > 0 && !(f.panics && g.inLoop) && (ts == nil || sameTypes(f.results(), ts)) {
 			fs = append(fs, f)
 		}
 	}
@@ -874,6 +873,7 @@ func (g *gen) multiCall(ts []ty) (string, []ty, bool) {
 	for i, p := range f.params {
 		args[i], _ = g.expr(p, 1)
 	}
+	g.panics = g.panics || f.panics
 	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), f.results(), true
 }
 
@@ -912,9 +912,13 @@ func (g *gen) values() func(t ty, depth int) (string, bool) {
 // any is assigned. A name may be the blank identifier.
 func (g *gen) multiAssign() {
 	rhs, ts, ok := "", []ty(nil), false
+	before, mayPanic := g.panics, false
+	g.panics = false
 	if g.chance(0.5) {
 		rhs, ts, ok = g.multiCall(nil)
+		mayPanic = g.panics
 	}
+	g.panics = before || mayPanic
 	// Go gives a constant its default type, so `:=` declares no local from
 	// a constant value. A generated value is never dropped: it may read a
 	// local, which then counts as used.
@@ -932,7 +936,9 @@ func (g *gen) multiAssign() {
 		rhs = strings.Join(es, ", ")
 	}
 	names := make([]string, len(ts))
-	if g.chance(0.5) {
+	// The subset refuses `_, _ = f()` when f may panic, so such a call
+	// always declares a local.
+	if mayPanic || g.chance(0.5) {
 		blank := g.pick(len(ts) + 2)
 		declared := false
 		for i := range ts {
