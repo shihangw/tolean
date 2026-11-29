@@ -4,10 +4,10 @@
 # uploads the page that `pages` in ci.yml publishes.
 #
 # Only ci.yml runs this workflow. It lives in its own file so that ci.yml's
-# `changes` job can tell when a pull request changes it: an edit here runs it
-# on the pull request, and an edit to the other jobs in ci.yml does not. A
-# called workflow sees the caller's event, so `github.event_name` below is
-# still push, pull_request or workflow_dispatch.
+# `changes` job can tell when a pull request changes it: an edit here or to
+# the translator sources runs it, but an edit to other jobs in ci.yml does
+# not. A called workflow sees the caller's event, so `github.event_name`
+# below is still push, pull_request or workflow_dispatch.
 name: wasm
 
 on:
