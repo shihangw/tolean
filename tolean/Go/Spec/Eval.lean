@@ -54,6 +54,10 @@ inductive Val where
   /-- The results of a call with several results: `pair a (pair b c)` for
   `a, b, c`. -/
   | pair (a b : Val)
+  /-- A slice: its elements, in order (Go specification, "Slice types"). The
+  subset never changes an element or appends, so a slice is its list of
+  elements, which no other slice shares. -/
+  | slice (elems : List Val)
 deriving Inhabited, Repr
 
 mutual
@@ -73,12 +77,19 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
     | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
     | isFalse h, _ => isFalse (by simp [h])
     | _, isFalse h => isFalse (by simp [h])
+  | .slice a, .slice b =>
+    match Val.decEqList a b with
+    | isTrue h => isTrue (h ▸ rfl)
+    | isFalse h => isFalse (by simp [h])
   | .int _, .bool _ | .int _, .str _ | .int _, .strct _
   | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
   | .str _, .int _ | .str _, .bool _ | .str _, .strct _
   | .strct _, .int _ | .strct _, .bool _ | .strct _, .str _
   | .int _, .pair .. | .bool _, .pair .. | .str _, .pair .. | .strct _, .pair ..
-  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _ => isFalse (by simp)
+  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _
+  | .slice _, .int _ | .slice _, .bool _ | .slice _, .str _ | .slice _, .strct _ | .slice _, .pair ..
+  | .int _, .slice _ | .bool _, .slice _ | .str _, .slice _ | .strct _, .slice _ | .pair .., .slice _ =>
+    isFalse (by simp)
 
 def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
   | [], [] => isTrue rfl
@@ -90,6 +101,15 @@ def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
       | isFalse hv, _ => isFalse (by simp [hv])
       | _, isFalse ha => isFalse (by simp [ha])
     else isFalse (by simp [hn])
+
+def Val.decEqList : (a b : List Val) → Decidable (a = b)
+  | [], [] => isTrue rfl
+  | [], _ :: _ | _ :: _, [] => isFalse (by simp)
+  | v :: a, w :: b =>
+    match Val.decEq v w, Val.decEqList a b with
+    | isTrue hv, isTrue ha => isTrue (by rw [hv, ha])
+    | isFalse hv, _ => isFalse (by simp [hv])
+    | _, isFalse ha => isFalse (by simp [ha])
 
 end
 
@@ -242,13 +262,18 @@ def indexOutOfRange (i : Int) (n : Nat) : Val :=
   .str ("runtime error: index out of range [" ++
     (if i < 0 then s!"{i}]" else s!"{i}] with length {n}"))
 
-/-- `s[i]` on a string (Go specification, "Index expressions"): the byte at
-index `i`, of type `byte`, which the interpreter holds as an integer. An
-index out of range panics. -/
+/-- `s[i]` on a string or a slice (Go specification, "Index expressions"): the
+byte at index `i` of a string, of type `byte`, which the interpreter holds as
+an integer, or the element at index `i` of a slice. An index out of range
+panics. -/
 def indexString : Val → Val → Res Val Val
   | .str s, .int i =>
     if h : 0 ≤ i ∧ i.toNat < (strBytes s).length then .ok (.int (strBytes s)[i.toNat].toNat)
     else .fail (indexOutOfRange i (strBytes s).length)
+  -- On a slice, the element at index `i`.
+  | .slice vs, .int i =>
+    if h : 0 ≤ i ∧ i.toNat < vs.length then .ok vs[i.toNat]
+    else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
 /-- A predeclared function of the subset: `len`, and the conversions to
@@ -260,7 +285,8 @@ inductive Builtin where
 deriving DecidableEq, Repr
 
 /-- A predeclared function on the value of its argument. `len` of a string is
-its number of bytes (Go specification, "Length and capacity"). A conversion
+its number of bytes, and of a slice its number of elements (Go specification,
+"Length and capacity"). A conversion
 of an integer to `int` or `int64` keeps its value, because every integer
 type of the subset fits in 64 bits (Go specification, "Conversions"). Go
 refuses a conversion of a `bool` or a `string` to an integer type, so the
@@ -268,6 +294,7 @@ interpreter keeps any value, as it does for other programs that Go
 refuses. -/
 def applyBuiltin : Builtin → Val → Option Val
   | .len, .str s => some (.int (strBytes s).length)
+  | .len, .slice vs => some (.int vs.length)
   | .len, _ => none
   | .toInt, v => some v
   | .toInt64, v => some v
@@ -794,12 +821,19 @@ def zeroOf (p : Program) (te : Expr) : Option Val :=
     match p.structs.lookup name with
     | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> basicZeroOf p t
     | none => basicZeroOf p te
+  -- A slice is `nil`, which has no elements.
+  | .sliceType _ _ => some (.slice [])
   | _ => none
 
 /-- The element of a composite literal without its key. -/
 def elemValue : Expr → Expr
   | .keyValue _ _ v => v
   | e => e
+
+/-- The element of a composite literal has a key. -/
+def isKeyed : Expr → Bool
+  | .keyValue .. => true
+  | _ => false
 
 /-- The field that a key of a struct literal names. -/
 def keyName? : Expr → Option String
@@ -901,6 +935,11 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     match p.structs.lookup t with
     | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
     | none => none
+  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. The subset
+  -- leaves out elements with an index as key.
+  | .composite _ (some (.sliceType _ _)) elts =>
+    if elts.any isKeyed then none
+    else (evalList p fuel env elts).andThen fun vs => .ok (.slice vs)
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
 

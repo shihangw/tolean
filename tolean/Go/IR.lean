@@ -5,7 +5,8 @@ The Go extension of the Tolean IR: the operations that the Go translator adds
 to the shared IR in `tolean/IR.lean`.
 
 Go adds no types, because its `int`, `int64`, `bool` and `string` are the
-shared `Int`, `Bool` and `String`. A `byte` is an `Int` too. It adds
+shared `Int`, `Bool` and `String`, and a slice `[]T` is the shared `List T`.
+A `byte` is an `Int` too. It adds
 `Go.wrap64`, which wraps an integer into the 64-bit range as Go's arithmetic
 does, `++` on strings, which is Go's `+` on strings, `pure`, which returns
 a value from a function that can panic, and the tuple of a call's arguments. Such a function returns
@@ -39,6 +40,14 @@ inductive ExprExt where
   | strLt | strLe | strGt | strGe
   /-- `(Go.indexFault s i)`: the message of the panic of `s[i]`, or `""`. -/
   | indexFault
+  /-- `(Go.sliceLen xs)`: `len(xs)` of a slice. -/
+  | sliceLen
+  /-- `(Go.sliceAt xs i z)`: `xs[i]` of a slice, or `z`, the zero value of the
+  element type, out of range. -/
+  | sliceAt
+  /-- `(Go.sliceFault xs i)`: the message of the panic of `xs[i]` on a slice, or
+  `""`. -/
+  | sliceFault
   /-- `(Go.after c m)`: the value `m`, after the output has evaluated `c`. -/
   | after
   /-- `(a, b, …)`: the arguments of a call, evaluated for a test of their
@@ -120,6 +129,9 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .strGt, [a, b] => s!"({leanName names "Go.strGt"} {arg a} {arg b})"
   | .strGe, [a, b] => s!"({leanName names "Go.strGe"} {arg a} {arg b})"
   | .indexFault, [a, b] => s!"({leanName names "Go.indexFault"} {arg a} {arg b})"
+  | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
+  | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
+  | .sliceFault, [a, b] => s!"({leanName names "Go.sliceFault"} {arg a} {arg b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
   | .upTo, [a, b] => s!"({leanName names "Go.upTo"} {arg a} {arg b})"
   | .args, [a] => a

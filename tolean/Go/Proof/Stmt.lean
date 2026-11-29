@@ -1262,10 +1262,16 @@ theorem zero_sound {ctx : Ctx} (hp : ctx.program = p) {te : Expr} {t : Ty}
         · simp [h'] at hs
       rw [this]
       exact basic_zero ht hw
+  | sliceType sp elem =>
+    simp only [resolveType] at ht
+    obtain ⟨et, -, rfl⟩ := Option.map_eq_some_iff.mp ht
+    simp [zeroCode, IR.Expr.eval, IR.Expr.evalList] at hw
+    subst hw
+    rfl
   | _ => simp [resolveType] at ht
 
 theorem guarded_zeroCode (t : Ty) (b : IR.Body) : guarded (zeroCode t) b = b := by
-  cases t <;> simp [guarded, zeroCode, divisors]
+  cases t <;> simp [guarded, zeroCode, divisors, divisors.divisorsList]
 
 /-- The source's expression has the value of its code when no divisor of the
 code is zero. -/
