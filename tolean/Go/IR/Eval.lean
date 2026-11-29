@@ -8,8 +8,9 @@ values of the interpreter in `Spec/Eval.lean`.
 
 Each constructor of `IR.Expr` and `IR.Body` is one form of Lean code. The
 evaluator gives it the value that the printed Lean computes, written as a Go
-value: an `Int` is `Val.int`, a `Bool` is `Val.bool` and a `String` is
-`Val.str`. A `Prop` such as `a < b` has the value of its `decide`.
+value: an `Int` is `Val.int`, a `Bool` is `Val.bool`, a `String` is
+`Val.str` and a structure is `Val.strct`, with its fields in order. `{ s with
+f := e }` replaces the fields it names, each of which `s` must have. A `Prop` such as `a < b` has the value of its `decide`.
 `Int.tdiv` and `Int.tmod` are total, as in Lean: a zero divisor gives `0`
 and the dividend. The translator tests the divisor before it divides, and
 `throw` of the message gives the outcome `panic`, as `Except.error` does.
@@ -69,6 +70,8 @@ def loopOutcome : Outcome → tolean.Core.Loop.Outcome Env (Except Val Val)
   | .normal env => .normal env
   | .ret value => .ret (.ok value)
   | .panic value => .ret (.error value)
+  | .brk env => .brk env
+  | .cont env => .cont env
 
 mutual
 
@@ -121,6 +124,15 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     return .bool (x || y)
   | .decide p => Expr.eval fs fuel ρ p
   | .ext op args => do op.apply (← Expr.evalList fs fuel ρ args)
+  -- `{ x := a, y := b : S }` and `{ s with x := a }` on a structure, and
+  -- `s.x`.
+  | .struct fields _ _ => do return .strct (← Expr.evalFields fs fuel ρ fields)
+  | .structUpdate base fields => do
+    let .strct old ← Expr.eval fs fuel ρ base | none
+    let new ← Expr.evalFields fs fuel ρ fields
+    unless new.all (fun (f, _) => (old.lookup f).isSome) do none
+    return .strct (old.map fun (f, u) => (f, (new.lookup f).getD u))
+  | .field obj _ name => do Eval.fieldOf (← Expr.eval fs fuel ρ obj) name
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
 
@@ -130,6 +142,12 @@ def Expr.evalList (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ 
   | e :: es => do return (← Expr.eval fs fuel ρ e) :: (← Expr.evalList fs fuel ρ es)
 termination_by es => (fuel, sizeOf es, 0)
 
+def Expr.evalFields (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env) :
+    List (String × Expr) → Option (List (String × Val))
+  | [] => some []
+  | (f, e) :: es => do return (f, ← Expr.eval fs fuel ρ e) :: (← Expr.evalFields fs fuel ρ es)
+termination_by es => (fuel, sizeOf es, 0)
+
 /-- Run a body: it returns the function's value, or it ends in the state of a
 branch, with the bindings it has made. -/
 def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env) :
@@ -137,6 +155,10 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   | .value e => do return .ret (← Expr.eval fs fuel ρ e)
   | .throw e => do return .panic (← Expr.eval fs fuel ρ e)
   | .state _ => some (.normal ρ)
+  -- `ForInStep.yield` ends one run of a loop body, and the loop goes on.
+  -- `ForInStep.done` is a `break`, which ends the loop.
+  | .yield _ false => some (.normal ρ)
+  | .done _ false => some (.brk ρ)
   | .let name e rest => do Body.exec fs fuel ((name, ← Expr.eval fs fuel ρ e) :: ρ) rest
   | .ite c whenTrue whenFalse => do
     let .bool t ← Expr.eval fs fuel ρ c | none
@@ -145,7 +167,7 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     match ← Body.exec fs fuel ρ branch with
     | .normal inner => Body.exec fs fuel (← bindState names inner ρ) rest
     | .panic x => some (.panic x)
-    | .ret _ => none
+    | _ => none
   -- `f a b >>= fun x => rest`: the call's panic is the body's panic, and its
   -- value is bound to `x` otherwise.
   | .bind name ref args rest => do
@@ -158,7 +180,7 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
       match ← Body.exec fs fuel (params.zip vs).reverse body with
       | .ret v => Body.exec fs (fuel + 1) ((name, v) :: ρ) rest
       | .panic x => some (.panic x)
-      | .normal _ => none
+      | _ => none
   | .fold names element body (.list items _) rest _ => do
     let values ← Expr.evalList fs fuel ρ items
     let result ← tolean.Core.Loop.runFold
@@ -184,6 +206,6 @@ def runIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : L
   match ← Body.exec fs fuel (params.zip args).reverse body with
   | .ret v => some (.ok v)
   | .panic x => some (.error x)
-  | .normal _ => none
+  | _ => none
 
 end tolean.Go.IR

@@ -107,6 +107,20 @@ the function on the string translation. The
 [decision record](../decisions/2026-11-26-go-package-constants.md) gives the
 reasons, and the corpus package `consts` shows the output.
 
+A pure function may also use a type that the package declares over `int`,
+`int64`, `bool` or `string`, such as `type Celsius int` or the alias
+`type Count = int64`, for its parameters, results, locals and constants. It
+may convert a value to such a type over `int`, `int64` or `bool`, as in
+`Celsius(x)`, and back with `int(c)` or `int64(c)`. A conversion keeps the
+value, so the output uses the underlying type, `Int` or `Bool`, and writes the
+operand alone. Go's type checker keeps `Celsius` apart from `int`, so the
+translator reads only programs that `go build` accepts. A conversion to a
+type over `string` keeps the function on the string translation, because
+Go turns an integer converted to a string type into a code point. A type
+over another type of the package or over a composite type does too. The
+[decision record](../decisions/2026-11-26-go-named-types.md) gives the
+reasons, and the corpus package `named` shows the output.
+
 A pure function may also read a package-level variable that nothing in the
 package changes, such as `var fallback string` or `var limit = 10`. The
 variable must be unexported, because another package can assign an exported
@@ -119,6 +133,17 @@ a variable keeps its initial value, so the output writes that value as it
 does for a constant. A variable that some code changes stays on the string
 translation, as the
 [decision record](../decisions/2026-11-26-go-package-variables.md) explains.
+
+A pure function may also use a struct type of the package whose fields have
+those four types, such as `type Point struct { X int; Y int }`. It may build
+one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
+field once in order, read a field with `p.X`, and set a field of a local
+with `p.X = e`. The output declares a `structure`, and writes
+`{ p with X := e }` for the assignment. Embedded fields, a field of another
+type, `var p Point` without a value, a keyed literal that leaves out a field
+or changes the order, and `==` on structs keep the function on the string
+translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+gives the reasons, and the corpus package `structs` shows the output.
 
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A
 `switch` may have a tag or none, an init statement, several values in one
@@ -135,7 +160,9 @@ the last statement of its list, so `if v := f(); v > 0 { return v }` cannot
 be followed by more code. A switch with a tag needs at least one case value,
 because only a case test evaluates the tag. A case with several values
 becomes a `||` of tests, so a value after the first may not divide or index
-a string, and neither may the tag of such a switch. `break` inside a switch is refused. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md)
+a string, and neither may the tag of such a switch. A `break` inside a
+switch leaves the switch. A switch whose clauses break must change a local,
+and it must not also hold a `continue` of an enclosing loop. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md)
 gives the reasons.
 
 Integer `/` and `%` become `Int.tdiv` and `Int.tmod`, which round toward
@@ -220,7 +247,15 @@ package theorem. A panic in the body ends the loop, as a return does.
 The interpreter records the Go specification's “For statements with for
 clause” rule next to its counted-loop case.
 
-This first proved form refuses early return, `break`, `continue`, nested loops,
+The body may hold `break` and `continue`, and so may an `if`, a block or a
+switch inside it. The interpreter and the IR both have a `break` and a
+`continue` outcome, and the shared loop core stops on a `break`. The output
+runs such a body with `forIn`, where each run of the body gives a
+`ForInStep`: `continue` and the end of the body give `yield`, and `break`
+gives `done`. A block that breaks or continues must end its list of
+statements. A labeled `break` or `continue` stays refused.
+
+This proved form still refuses early return, nested loops,
 and loops after another statement. It also refuses computed bounds, other
 comparison or update operators, counter mutation, and more than 256
 iterations. The limit keeps the literal list emitted by this lowering within

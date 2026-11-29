@@ -22,10 +22,13 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return; one counted loop at the start of a body; calls
-// of functions declared earlier; and package-level constants, typed and
+// change locals or return, and break in a clause; one counted loop at the
+// start of a body, with a break or a continue under a test of the index; calls
+// of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
-// function changes. A function that may panic is called only
+// function changes; and a struct type per program, with locals from
+// positional, keyed and empty literals, field reads and field writes. A
+// function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
 // len(s), the byte s[i] converted to int or int64, which panics when i is out
@@ -74,6 +77,9 @@ func (t ty) String() string {
 
 func (t ty) isInt() bool { return t == tInt || t == tInt64 }
 
+// tStruct is the type of a local that holds the program's struct.
+const tStruct ty = -1
+
 type local struct {
 	name    string
 	t       ty
@@ -100,7 +106,10 @@ type gen struct {
 	locals []*local
 	// The constants of the program being written.
 	consts []*constant
-	next   int
+	// The name and field types of the program's struct type, if any.
+	structName   string
+	structFields []ty
+	next         int
 	// Inside a loop, a string assignment reads no string local and calls
 	// nothing, so that a string cannot double on each iteration.
 	inLoop, literalStrings bool
@@ -241,6 +250,76 @@ func (g *gen) variables(p int) {
 	g.line("")
 }
 
+// structType declares the program's struct type, or none. Its fields are
+// F0, F1, … with basic types.
+func (g *gen) structType(p int) {
+	g.structName, g.structFields = "", nil
+	if g.chance(0.4) {
+		return
+	}
+	g.structName = fmt.Sprintf("P%dS", p)
+	g.line("type %s struct {", g.structName)
+	for j := range 1 + g.pick(3) {
+		t := allTypes[g.pick(len(allTypes))]
+		g.structFields = append(g.structFields, t)
+		g.line("\tF%d %s", j, t)
+	}
+	g.line("}")
+	g.line("")
+}
+
+// fields returns the fields `v.Fj` of type t of the struct locals in scope.
+func (g *gen) fields(t ty) []string {
+	var out []string
+	for _, l := range g.locals {
+		if l.t != tStruct {
+			continue
+		}
+		for j, ft := range g.structFields {
+			if ft == t {
+				out = append(out, fmt.Sprintf("%s.F%d", l.name, j))
+			}
+		}
+	}
+	return out
+}
+
+// structLocal declares a local of the program's struct type from a
+// positional, keyed or empty literal, then sets one of its fields, which
+// also uses it.
+func (g *gen) structLocal() {
+	if g.structName == "" {
+		return
+	}
+	var lit string
+	switch g.pick(3) {
+	case 0:
+		lit = g.structName + "{}"
+	default:
+		keyed := g.chance(0.5)
+		parts := make([]string, len(g.structFields))
+		for j, t := range g.structFields {
+			e, _ := g.expr(t, 1)
+			if keyed {
+				e = fmt.Sprintf("F%d: %s", j, e)
+			}
+			parts[j] = e
+		}
+		lit = g.structName + "{" + strings.Join(parts, ", ") + "}"
+	}
+	l := &local{name: g.fresh(), t: tStruct, used: true}
+	g.line("%s := %s", l.name, lit)
+	g.locals = append(g.locals, l)
+	g.setField(l)
+}
+
+// setField writes `v.Fj = e` for the struct local l.
+func (g *gen) setField(l *local) {
+	j := g.pick(len(g.structFields))
+	e, _ := g.expr(g.structFields[j], 2)
+	g.line("%s.F%d = %s", l.name, j, e)
+}
+
 // leaf returns a constant expression of type t: a literal, or a constant
 // or unchanged variable of the package.
 func (g *gen) leaf(t ty) string {
@@ -260,6 +339,14 @@ func (g *gen) leaf(t ty) string {
 // constant. Two constant operands of an arithmetic operator would make Go
 // fold them at compile time, where overflow is an error, so the generator
 // never writes one.
+// The types that every generated file declares over predeclared types. A
+// conversion to one and back keeps the value.
+var namedInts = [2]string{"Count", "Wide"}
+
+const namedBool = "Flag"
+
+const namedTypes = "type Count int\n\ntype Wide = int64\n\ntype Flag bool\n"
+
 func (g *gen) expr(t ty, depth int) (string, bool) {
 	if t == tString && g.literalStrings {
 		if depth > 0 && g.chance(0.3) {
@@ -269,8 +356,28 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		}
 		return g.literal(t), true
 	}
+	// A conversion to a type of the package and back keeps the value.
+	if depth > 0 && t != tString && g.chance(0.1) {
+		// Go evaluates a conversion of a constant when it compiles, so
+		// only a value that is not constant is converted.
+		e, isConst := g.expr(t, depth-1)
+		if isConst {
+			return e, true
+		}
+		switch t {
+		case tBool:
+			return "(" + namedBool + "(" + e + ") == " + namedBool + "(true))", false
+		case tInt:
+			return "int(" + namedInts[g.pick(2)] + "(" + e + "))", false
+		default:
+			return "int64(" + namedInts[g.pick(2)] + "(" + e + "))", false
+		}
+	}
 	vars := g.visible(t, false)
 	if depth <= 0 || g.chance(0.3) {
+		if fs := g.fields(t); len(fs) > 0 && g.chance(0.3) {
+			return fs[g.pick(len(fs))], false
+		}
 		if len(vars) > 0 && g.chance(0.7) {
 			l := vars[g.pick(len(vars))]
 			l.used = true
@@ -492,7 +599,7 @@ func (g *gen) declare(t ty) *local {
 // subset accepts it.
 func (g *gen) use(mark int) {
 	for _, l := range g.locals[mark:] {
-		if l.used {
+		if l.used || l.t == tStruct {
 			continue
 		}
 		l.used = true
@@ -590,6 +697,21 @@ func (g *gen) stmts(n, depth int) {
 				g.line("var %s %s = %s", l.name, t, e)
 			}
 		case 2, 3:
+			// The proved counted loop leaves out struct locals.
+			if !g.inLoop && g.structName != "" && g.chance(0.25) {
+				var outer []*local
+				for _, l := range g.locals {
+					if l.t == tStruct {
+						outer = append(outer, l)
+					}
+				}
+				if len(outer) > 0 && g.chance(0.5) {
+					g.setField(outer[g.pick(len(outer))])
+				} else {
+					g.structLocal()
+				}
+				continue
+			}
 			g.assign(len(g.locals))
 		case 4:
 			if depth > 0 {
@@ -801,6 +923,17 @@ func (g *gen) stateSwitch(depth int) {
 		}
 		if i < clauses && len(cases[i]) > 0 {
 			g.line("case %s:", strings.Join(cases[i], ", "))
+			if g.chance(0.3) {
+				// A break leaves the switch before the rest of the clause.
+				c, _ := g.expr(tBool, 1)
+				g.indent++
+				g.line("if %s {", c)
+				g.indent++
+				g.line("break")
+				g.indent--
+				g.line("}")
+				g.indent--
+			}
 			g.stateBlock(depth)
 		}
 	}
@@ -922,6 +1055,15 @@ func (g *gen) loop() {
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
+	if g.chance(0.4) {
+		// A break or a continue in the middle of the body, under a test of the
+		// index.
+		g.line("if %s %s %d {", index.name, []string{"==", "<", ">"}[g.pick(3)], start+g.pick(stop-start+2))
+		g.indent++
+		g.line("%s", []string{"break", "continue"}[g.pick(2)])
+		g.indent--
+		g.line("}")
+	}
 	g.assign(mark)
 	g.use(mark + 1)
 	g.inLoop = false
@@ -1053,11 +1195,13 @@ func check(seed int64, programs int) error {
 	g := &gen{r: rand.New(rand.NewSource(seed))}
 	g.line("package main")
 	g.line("")
+	g.line("%s", namedTypes)
 	var order []string
 	var calls []call
 	for p := range programs {
 		g.callable = nil
 		g.constants(p)
+		g.structType(p)
 		for j := range 1 + g.pick(4) {
 			f := fn{name: fmt.Sprintf("P%dF%d", p, j), result: allTypes[g.pick(len(allTypes))]}
 			for range g.pick(4) {
