@@ -102,10 +102,37 @@ level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
 group. The constant's value must be an integer or string literal, an integer
 literal after `-`, `true` or `false`, and a typed constant must have one of
 the four types above. The output writes the value where the function reads
-the name. A constant that uses `iota`, another constant or an operator, and
-every package-level `var`, keep the function on the string translation. The
+the name. A constant that uses `iota`, another constant or an operator keeps
+the function on the string translation. The
 [decision record](../decisions/2026-11-26-go-package-constants.md) gives the
 reasons, and the corpus package `consts` shows the output.
+
+A pure function may also use a type that the package declares over `int`,
+`int64`, `bool` or `string`, such as `type Celsius int` or the alias
+`type Count = int64`, for its parameters, results, locals and constants. It
+may convert a value to such a type over `int`, `int64` or `bool`, as in
+`Celsius(x)`, and back with `int(c)` or `int64(c)`. A conversion keeps the
+value, so the output uses the underlying type, `Int` or `Bool`, and writes the
+operand alone. Go's type checker keeps `Celsius` apart from `int`, so the
+translator reads only programs that `go build` accepts. A conversion to a
+type over `string` keeps the function on the string translation, because
+Go turns an integer converted to a string type into a code point. A type
+over another type of the package or over a composite type does too. The
+[decision record](../decisions/2026-11-26-go-named-types.md) gives the
+reasons, and the corpus package `named` shows the output.
+
+A pure function may also read a package-level variable that nothing in the
+package changes, such as `var fallback string` or `var limit = 10`. The
+variable must be unexported, because another package can assign an exported
+one. Its initial value must be a literal of the kind a constant may have, or
+it must have a type and no value, and then it starts at the zero value. No
+function, method, `init` function or function literal of the package may
+assign it, increment it, assign it in a `range` clause, or take its address. The check
+is syntactic, so a local of the same name that is assigned counts too. Such
+a variable keeps its initial value, so the output writes that value as it
+does for a constant. A variable that some code changes stays on the string
+translation, as the
+[decision record](../decisions/2026-11-26-go-package-variables.md) explains.
 
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A
 `switch` may have a tag or none, an init statement, several values in one
@@ -122,7 +149,9 @@ the last statement of its list, so `if v := f(); v > 0 { return v }` cannot
 be followed by more code. A switch with a tag needs at least one case value,
 because only a case test evaluates the tag. A case with several values
 becomes a `||` of tests, so a value after the first may not divide or index
-a string, and neither may the tag of such a switch. `break` inside a switch is refused. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md)
+a string, and neither may the tag of such a switch. A `break` inside a
+switch leaves the switch. A switch whose clauses break must change a local,
+and it must not also hold a `continue` of an enclosing loop. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md)
 gives the reasons.
 
 Integer `/` and `%` become `Int.tdiv` and `Int.tmod`, which round toward
@@ -211,10 +240,18 @@ the loop, as a return does. The
 [record on counted-loop termination](../decisions/2026-11-28-go-counted-loop-termination.md)
 explains why the loop needs no fuel.
 
-This proved form refuses early return, `break`, `continue`, nested loops,
-other comparison or update operators, counter mutation, bounds of another
-integer type, and bounds that could panic. A loop with only a condition stays
-refused, because the proved path has no termination measure for it.
+The body may hold `break` and `continue`, and so may an `if`, a block or a
+switch inside it. The interpreter and the IR both have a `break` and a
+`continue` outcome, and the shared loop core stops on a `break`. The output
+runs such a body with `forIn`, where each run of the body gives a
+`ForInStep`: `continue` and the end of the body give `yield`, and `break`
+gives `done`. A block that breaks or continues must end its list of
+statements. A labeled `break` or `continue` stays refused.
+
+This proved form refuses early return, nested loops, other comparison or
+update operators, counter mutation, bounds of another integer type, and
+bounds that could panic. A loop with only a condition stays refused, because
+the proved path has no termination measure for it.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved
 path because its value model has no slices. The older string translator's

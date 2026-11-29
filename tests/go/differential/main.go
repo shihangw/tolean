@@ -22,10 +22,12 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return; counted loops anywhere but inside another loop,
-// with literal bounds or bounds that read the length of a string; calls
+// change locals or return, and break in a clause; counted loops anywhere but
+// inside another loop, with a break or a continue under a test of the index,
+// and with literal bounds or bounds that read the length of a string; calls
 // of functions declared earlier; and package-level constants, typed and
-// untyped, alone and in groups. A function that may panic is called only
+// untyped, alone and in groups, and package-level variables that no
+// function changes. A function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
 // len(s), the byte s[i] converted to int or int64, which panics when i is out
@@ -193,10 +195,56 @@ func (g *gen) constants(p int) {
 		g.line(")")
 	}
 	g.line("")
+	g.variables(p)
+}
+
+// variables writes package-level variables that no function changes, alone
+// or in a group. The proved path reads them as constants. A variable without
+// a type and with an integer literal is an int.
+func (g *gen) variables(p int) {
+	n := g.pick(3)
+	if n == 0 {
+		return
+	}
+	grouped := g.chance(0.5)
+	if grouped {
+		g.line("var (")
+		g.indent++
+	}
+	for j := range n {
+		c := &constant{name: fmt.Sprintf("p%dv%d", p, j), t: allTypes[g.pick(len(allTypes))]}
+		value := g.literal(c.t)
+		if c.t.isInt() && g.chance(0.3) {
+			value = "-" + value
+		}
+		var decl string
+		switch g.pick(3) {
+		case 0:
+			decl = c.name + " " + c.t.String()
+		case 1:
+			decl = c.name + " " + c.t.String() + " = " + value
+		default:
+			if c.t == tInt64 {
+				c.t = tInt
+			}
+			decl = c.name + " = " + value
+		}
+		if grouped {
+			g.line("%s", decl)
+		} else {
+			g.line("var %s", decl)
+		}
+		g.consts = append(g.consts, c)
+	}
+	if grouped {
+		g.indent--
+		g.line(")")
+	}
+	g.line("")
 }
 
 // leaf returns a constant expression of type t: a literal, or a constant
-// of the package.
+// or unchanged variable of the package.
 func (g *gen) leaf(t ty) string {
 	var fit []*constant
 	for _, c := range g.consts {
@@ -214,6 +262,14 @@ func (g *gen) leaf(t ty) string {
 // constant. Two constant operands of an arithmetic operator would make Go
 // fold them at compile time, where overflow is an error, so the generator
 // never writes one.
+// The types that every generated file declares over predeclared types. A
+// conversion to one and back keeps the value.
+var namedInts = [2]string{"Count", "Wide"}
+
+const namedBool = "Flag"
+
+const namedTypes = "type Count int\n\ntype Wide = int64\n\ntype Flag bool\n"
+
 func (g *gen) expr(t ty, depth int) (string, bool) {
 	if t == tString && g.literalStrings {
 		if depth > 0 && g.chance(0.3) {
@@ -222,6 +278,23 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			return "(" + a + " + " + b + ")", true
 		}
 		return g.literal(t), true
+	}
+	// A conversion to a type of the package and back keeps the value.
+	if depth > 0 && t != tString && g.chance(0.1) {
+		// Go evaluates a conversion of a constant when it compiles, so
+		// only a value that is not constant is converted.
+		e, isConst := g.expr(t, depth-1)
+		if isConst {
+			return e, true
+		}
+		switch t {
+		case tBool:
+			return "(" + namedBool + "(" + e + ") == " + namedBool + "(true))", false
+		case tInt:
+			return "int(" + namedInts[g.pick(2)] + "(" + e + "))", false
+		default:
+			return "int64(" + namedInts[g.pick(2)] + "(" + e + "))", false
+		}
 	}
 	vars := g.visible(t, false)
 	if depth <= 0 || g.chance(0.3) {
@@ -760,6 +833,17 @@ func (g *gen) stateSwitch(depth int) {
 		}
 		if i < clauses && len(cases[i]) > 0 {
 			g.line("case %s:", strings.Join(cases[i], ", "))
+			if g.chance(0.3) {
+				// A break leaves the switch before the rest of the clause.
+				c, _ := g.expr(tBool, 1)
+				g.indent++
+				g.line("if %s {", c)
+				g.indent++
+				g.line("break")
+				g.indent--
+				g.line("}")
+				g.indent--
+			}
 			g.stateBlock(depth)
 		}
 	}
@@ -860,8 +944,8 @@ func (g *gen) returning(t ty, depth int) {
 	g.locals = g.locals[:mark]
 }
 
-// loop writes the counted loop that may start a body: literal bounds that
-// give at most 256 iterations, and a body that changes a parameter.
+// loop writes a counted loop: literal bounds or bounds that read the length of
+// a string, and a body that changes locals and may break or continue.
 func (g *gen) loop() {
 	start := g.pick(20)
 	stop := start + g.pick(40)
@@ -906,6 +990,15 @@ func (g *gen) loop() {
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
+	if g.chance(0.4) {
+		// A break or a continue in the middle of the body, under a test of the
+		// index.
+		g.line("if %s %s %d {", index.name, []string{"==", "<", ">"}[g.pick(3)], start+g.pick(stop-start+2))
+		g.indent++
+		g.line("%s", []string{"break", "continue"}[g.pick(2)])
+		g.indent--
+		g.line("}")
+	}
 	g.assign(mark)
 	g.use(mark + 1)
 	g.inLoop = false
@@ -1040,6 +1133,7 @@ func check(seed int64, programs int) error {
 	g := &gen{r: rand.New(rand.NewSource(seed))}
 	g.line("package main")
 	g.line("")
+	g.line("%s", namedTypes)
 	var order []string
 	var calls []call
 	for p := range programs {

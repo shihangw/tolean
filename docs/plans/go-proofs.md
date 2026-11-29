@@ -5,7 +5,7 @@
 The TypeScript translator is proved for every program it accepts. The Go
 translator is proved only for pure functions: those that take and return
 `int`, `int64`, `bool` and `string` values, and whose bodies declare and
-assign locals, read the package's literal constants, test with `if` and
+assign locals, read the package's literal constants and unchanged variables, use types declared over a basic type, test with `if` and
 `switch`, and return. The [Go guide](../go/README.md)
 describes that part. Everything else still goes through the older string
 translation in `tolean/Go/Translate.lean`, which Lean cannot reason about,
@@ -40,8 +40,8 @@ Go guide documents it from then on.
 
 | Go | Lean | Refused |
 |---|---|---|
-| A package-level `var` that a pure function reads, and a `const` built with `iota`, another constant or an operator | A `def` | A `var` that some function assigns |
-| A named type, such as `type Side string` | `abbrev` | Methods on a named type of a basic type, until methods are added |
+| A package-level `var` that some code assigns, an exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | State over the package's variables, or a `def` for the rest | A read whose order against an assignment Go leaves unspecified |
+| A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
 | A struct, its composite literals and its fields | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | A function with several results, and `a, b := f()` | A tuple | Named results |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
@@ -50,13 +50,13 @@ Go guide documents it from then on.
 
 | Go | Lean | Refused |
 |---|---|---|
-| `for i := a; i < b; i++`, at any position, with bounds of literals, locals, `len` and `+`, `-`, `*` | A same-type integer list computed once from the bounds, lowered through the [shared loop core](../decisions/2026-11-22-shared-loop-core.md) to `Body.fold`. The bound must not refer to the counter and must stay unchanged by the header update and the body. | Other updates or tests, mixed-type bounds, and bodies that assign the counter or change what the bound reads |
+| `for i := a; i < b; i++`, at any position, with bounds of literals, locals, `len` and `+`, `-`, `*` | A same-type integer list computed once from the bounds, lowered through the [shared loop core](../decisions/2026-11-22-shared-loop-core.md) to `Body.fold`. The bound must not refer to the counter and must stay unchanged by the header update and the body. Unlabeled `break` and `continue` in the body, also inside an `if`, a block or a switch, are proved; the output then uses `forIn`. | Labeled `break` and `continue`, a switch that both breaks and continues, other updates or tests, mixed-type bounds, and bodies that assign the counter or change what the bound reads |
 | `for _, x := range xs` over a slice or array, with `break`, `continue` and `return` | Elements in order through the shared loop core, printed as `List.foldl` or `forIn`, with the shared return carrier where needed | A body that changes the iterable, including through an alias; range over a map, channel or function iterator |
 | `for i := range xs` or `for i, x := range xs` over a slice or array | Indices or index-value pairs through the same shared loop core | Lengths outside the modeled `int` range and the same mutation restrictions |
 | An `if` with an init statement, or a `switch`, that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the code after the `if` | Nothing yet. The translator refuses this form, because the code after the statement would run where the init statement's name is still bound. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md) explains why. |
 
 Go supplies each loop head and its `HeadSim`, not a second fold proof.
-The shared interpreter requires `brk` and `cont` cases in Go's `Outcome`.
+The shared interpreter requires `brk` and `cont` cases in Go's `Outcome`, and Go now has them.
 Its evaluator and soundness layers depend on step 6 of the
 [shared-core plan](shared-core.md); step 9 there records the loop work.
 Labeled jumps and `goto` remain refused. The loop-core decision does not
