@@ -503,7 +503,7 @@ structure FnInfo where
   ret : Ty
   /-- The function can throw, so its output returns `Except JSError R`. -/
   throws : Bool := false
-  /-- The hoisting (`Eval.mayThrow`) knows that the function can throw, so a
+  /-- The hoisting (`Eval.hoistThrows`) knows that the function can throw, so a
   call of it may stand inside a larger expression. It does not know a
   function that throws only through an imported function. -/
   hoists : Bool := false
@@ -712,7 +712,7 @@ def bodySortObligations : IR.Body → List SortObligation
     bodySortObligations a ++ bodySortObligations b
   | .fold _ _ body items rest _ =>
     exprSortObligations items ++ bodySortObligations body ++ bodySortObligations rest
-  | .bind _ _ args rest | .letBorrow _ _ _ _ args rest =>
+  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
     exprListSortObligations args ++ bodySortObligations rest
   | .letCall _ _ _ value _ _ _ body args rest =>
     exprSortObligations value ++ bodySortObligations body ++
@@ -1013,6 +1013,9 @@ def stmtThrows (fns : List FnInfo) : Stmt → Bool
   | .tryCatch .. => true
   | .throwStmt .. => true
   | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e
+  -- Only a map borrow that can throw stays a statement call after the
+  -- hoisting (`Eval.hoistThrows`).
+  | .exprStmt _ e => callsThrowing fns e
   | .ifStmt _ _ t (some e) => stmtThrows fns t || stmtThrows fns e
   | .ifStmt _ _ t none => stmtThrows fns t
   | .forOfStmt _ _ _ _ body | .forOfPattern _ _ _ _ body | .forStmt _ _ _ _ body | .whileStmt _ _ body =>
@@ -4454,7 +4457,7 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
           reject s s!"a call of '{fn.name}' as a statement drops its value; declare a const for it"
         let (names, call) ← translateBorrowCall env s fn is args
         let .call ref outs := call | reject s "invalid map borrow"
-        return .letBorrow none names ref is outs (← translateStatements fuel env tail rest)
+        return .letBorrow fn.throws none names ref is outs (← translateStatements fuel env tail rest)
       let (name, update) ← translateUpdate env s e
       return .let name update (← translateStatements fuel env tail rest)
     -- `function g(x: T): R { … }` in the body of the function: the output
@@ -4545,12 +4548,14 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let some r := fn.borrowValue
       | reject s s!"'{fn.name}' returns nothing; call it as a statement of its own"
     if fn.name == "Number" then reject s "invalid map borrow"
+    if fn.throws then
+      reject s s!"a call of '{fn.name}' may throw, and a borrow that returns a value cannot pass a throw on yet"
     let declared ← translateAnnotation d.type
     unless declared.all (· == r) do reject s "the call must have the declared type"
     let (names, call) ← translateBorrowCall env s fn is args
     let .call ref outs := call | reject s "invalid map borrow"
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
-    return .letBorrow (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
+    return .letBorrow false (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
   match throwingCall? env.functions init with
   -- `const x = f(a)`, where `f` can throw: the output passes its error on, and
   -- binds `x` to the value otherwise.
@@ -5173,7 +5178,9 @@ def checkBorrowResult (s : Span) (borrow : Option (List Nat)) (result : Option S
   | some _, none => reject s "the borrowed parameter is missing"
   -- A function that does not borrow returns through `return`, never with a
   -- state, so that no call can mistake it for a borrow.
-  | none, _ => unless out.returnedState.isNone do reject s "invalid map borrow"
+  | none, _ =>
+    unless out.returnedState.isNone do
+      reject s "a function that does not borrow a map must end with a return"
 
 /-- The type of the value that a borrowing function returns besides its
 maps, if it returns one. -/
@@ -5827,7 +5834,7 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let types ← translateErrorTypes m
   let classes := (← get).errorClasses
   let decls ← m.decls.mapM
-    (translateDeclWithInline (Eval.mayThrow m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
+    (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
   return errorShapes ++ types ++ insertInlineDecls decls (← get).inlinePrefixes
 
 mutual

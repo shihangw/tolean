@@ -1411,8 +1411,37 @@ initialize a `const` or `let` declaration, as in `const n = bump(m, k);`. A
 call in any other position fails translation, as does a void borrow used as
 a value. An exported function may borrow its own Map parameter in this way.
 
-Early returns, branches, loops, throws and imported borrows remain refused.
-Borrowing functions receive no per-file certificate.
+A borrowing function may throw. It may call a function of the same file
+that borrows nothing, such as a check that throws on a bad argument, as a
+statement of its own. That call may not pass a borrowed map. A borrowing
+function may also forward its map to a borrowing function that throws:
+
+```ts
+function check(x: bigint): bigint {
+  if (x < 0n) {
+    throw new Error("negative");
+  }
+  return x;
+}
+
+function put(m: Map<bigint, bigint>, x: bigint): void {
+  m.set(1n, x);
+  check(x);
+  m.set(2n, x);
+}
+```
+
+The Lean function `put` returns `Except JSError (JSMap Int Int)`, and its
+caller writes `(put m x) >>= fun m =>`. A throw ends the caller with the
+same error. The interpreter does not copy the maps back after a throw. No
+caller can observe them, because the body of a `try` may not make a call.
+A call of a borrowing function that both returns a value and may throw
+fails translation for now. A function that borrows nothing must end with a
+`return`, so that no call can mistake it for a borrow.
+
+Early returns, branches, loops, imported borrows and a `throw` statement
+in a borrowing function remain refused. Borrowing functions receive no
+per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
 yet describe the final map as the function's result.
