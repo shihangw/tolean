@@ -1,6 +1,6 @@
 # Go calls with several results that can panic, and named results
 
-**Status:** accepted · **Date:** 2026-11-28
+**Status:** accepted · **Date:** 2026-11-29
 
 The [record on several results](2026-11-26-go-multiple-results.md) refused
 `a, b := f()` when `f` can panic, and named results. This record says how

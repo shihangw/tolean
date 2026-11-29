@@ -47,7 +47,7 @@ variable declarations"). This record says how the proved path models them.
   check that can panic in one `return` or assignment. A single expression
   keeps its order, as before.
 - **A call with several results of a function that can panic.** Accepted
-  since the [record on panicking calls with several results](2026-11-28-go-panicking-tuple-calls.md).
+  since the [record on panicking calls with several results](2026-11-29-go-panicking-tuple-calls.md).
 - **Named results.** Accepted by the same record, except a bare `return`.
 - **An assignment of several values in a counted loop's body.** The proof
   that the body does not change the counter covers one name at a time.
