@@ -748,7 +748,7 @@ theorem fieldTys_names {ctx : Ctx} :
   | [], tys, h => by simp [fieldTys] at h; subst h; rfl
   | (f, te) :: rest, tys, h => by
     simp only [fieldTys] at h
-    cases hb : basicType ctx te with
+    cases hb : basicTypeOf ctx te with
     | none => simp [hb] at h
     | some t =>
       cases hr : fieldTys ctx rest with
@@ -759,29 +759,36 @@ theorem fieldTys_names {ctx : Ctx} :
         · simp at h; subst h; simp [fieldTys_names hr]
         · simp at h
 
-theorem basic_zero {ctx : Ctx} {te : Expr} {t : Ty} (ht : basicType ctx te = some t) {ρ : Eval.Env}
+theorem zero_basic {u : String} {t : Ty} (ht : basicType u = some t) {ρ : Eval.Env} {w : Val}
+    (hw : IR.Expr.eval fs fuel ρ (zeroCode t) = some w) : Eval.zeroOfBasic u = some w := by
+  unfold basicType at ht
+  split at ht <;> simp only [Option.some.injEq, reduceCtorEq] at ht <;> subst ht <;>
+    simp only [zeroCode, IR.Expr.eval, Option.some.injEq] at hw <;> subst hw <;> rfl
+
+theorem basic_zero {ctx : Ctx} {te : Expr} {t : Ty} (ht : basicTypeOf ctx te = some t) {ρ : Eval.Env}
     {w : Val} (hw : IR.Expr.eval fs fuel ρ (zeroCode t) = some w) : Eval.basicZeroOf ctx.program te = some w := by
   cases te with
   | ident sp name =>
-    simp only [basicType] at ht
+    simp only [basicTypeOf] at ht
     simp only [Eval.basicZeroOf]
-    split at ht
-    · simp at ht
-    · next hn =>
-      simp only [hn, Bool.false_eq_true, ↓reduceIte]
-      split at ht <;> simp only [Option.some.injEq, reduceCtorEq] at ht <;> subst ht <;>
-        simp only [zeroCode, IR.Expr.eval, Option.some.injEq] at hw <;> subst hw <;> rfl
-  | _ => simp [basicType] at ht
+    cases hl : ctx.program.types.lookup name with
+    | some u =>
+      simp only [hl] at ht
+      exact zero_basic (fs := fs) (fuel := fuel) ht hw
+    | none =>
+      simp only [hl] at ht
+      split at ht
+      · simp at ht
+      · next hn =>
+        simp only [hn, Bool.false_eq_true, ↓reduceIte]
+        have := zero_basic (fs := fs) (fuel := fuel) ht hw
+        unfold Eval.zeroOfBasic at this
+        split at this <;> simp_all
+  | _ => simp [basicTypeOf] at ht
 
-theorem basic_divisors {ctx : Ctx} {te : Expr} {t : Ty} (ht : basicType ctx te = some t) :
+theorem basic_divisors {ctx : Ctx} {te : Expr} {t : Ty} (_ht : basicTypeOf ctx te = some t) :
     divisors (zeroCode t) = [] := by
-  cases te with
-  | ident sp name =>
-    simp only [basicType] at ht
-    split at ht
-    · simp at ht
-    · split at ht <;> simp only [Option.some.injEq, reduceCtorEq] at ht <;> subst ht <;> rfl
-  | _ => simp [basicType] at ht
+  cases t <;> simp [zeroCode, divisors]
 
 /-- `S{}`: each field's zero value. -/
 theorem zero_fields {ctx : Ctx} {ρ : Eval.Env} :
@@ -796,7 +803,7 @@ theorem zero_fields {ctx : Ctx} {ρ : Eval.Env} :
     simp [divisors.divisorsFields]
   | (f, te) :: rest, tys, vs, h, hv => by
     simp only [fieldTys] at h
-    cases hb : basicType ctx te with
+    cases hb : basicTypeOf ctx te with
     | none => simp [hb] at h
     | some t =>
       cases hr : fieldTys ctx rest with
@@ -1170,6 +1177,30 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 rw [hev, he]
                 exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil])
               · simp [htc] at h
+            | convert u =>
+              -- A conversion to a type of the package over `int`, `int64`
+              -- or `bool` keeps the value.
+              have hu : u ≠ "string" → Eval.applyBuiltin (.convert u) v = some v := by
+                intro hu; simp [Eval.applyBuiltin, hu]
+              have hok : ∀ t', (match basicType u with
+                  | some .int => if tc.isNum then pure (ca, Ty.int) else reject sp "the subset converts only integers to an integer type"
+                  | some .int64 => if tc.isNum then pure (ca, Ty.int64) else reject sp "the subset converts only integers to an integer type"
+                  | some .bool => if tc = .bool then pure (ca, Ty.bool) else reject sp "the subset converts only a bool to a bool type"
+                  | _ => reject sp s!"the subset leaves out conversions to '{f}'" : TM (IR.Expr × Ty)) = .ok (c, t') →
+                  c = ca ∧ u ≠ "string" := by
+                intro t' h'
+                cases hb : basicType u with
+                | none => simp [hb] at h'
+                | some bt =>
+                  have hs : u ≠ "string" := by
+                    rintro rfl; simp [basicType] at hb; subst hb; simp [basicType, reject, throw, throwThe, MonadExceptOf.throw] at h'
+                  cases bt <;> simp [hb] at h' <;> (try split at h') <;>
+                    simp_all [pure_ok]
+              obtain ⟨rfl, hus⟩ := hok t h
+              obtain ⟨ds, hds, hint, he⟩ := ihe env arg c tc hca ρs ρo v ha hs hv
+              refine ⟨ds ++ [], by simpa using hds, checkVals_append hint checkVals_nil, ?_⟩
+              rw [hev, he]
+              exact outcome_then (by simp [hu hus, outcome_nil])
           | [], h => simp [hf, hp, hbi] at h
           | _ :: _ :: _, h => simp [hf, hp, hbi] at h
         | none =>

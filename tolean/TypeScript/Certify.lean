@@ -411,7 +411,7 @@ def bodyNames : IR.Body → List String
     name :: (bodyNames a ++ bodyNames b)
   | .letState _ branch rest => bodyNames branch ++ bodyNames rest
   | .fold _ _ body items rest _ => exprNames items ++ bodyNames body ++ bodyNames rest
-  | .bind _ _ args rest | .letBorrow _ _ _ args rest => args.flatMap exprNames ++ bodyNames rest
+  | .bind _ _ args rest | .letBorrow _ _ _ _ args rest => args.flatMap exprNames ++ bodyNames rest
   | .letCall _ _ _ value _ _ _ body args rest =>
     exprNames value ++ bodyNames body ++ args.flatMap exprNames ++ bodyNames rest
   | .letLifted _ e rest => exprNames e ++ bodyNames rest
@@ -443,7 +443,7 @@ partial def bodyCallbacks : IR.Body → List Callback
   | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b | .letState _ a b => bodyCallbacks a ++ bodyCallbacks b
   | .fold _ _ body items rest _ => exprCallbacks items ++ bodyCallbacks body ++ bodyCallbacks rest
   | .throw e => exprCallbacks e
-  | .bind _ _ args rest | .letBorrow _ _ _ args rest => args.flatMap exprCallbacks ++ bodyCallbacks rest
+  | .bind _ _ args rest | .letBorrow _ _ _ _ args rest => args.flatMap exprCallbacks ++ bodyCallbacks rest
   | .letCall _ _ _ _ _ _ _ body args rest =>
     args.flatMap exprCallbacks ++ bodyCallbacks body ++ bodyCallbacks rest
   | .letLifted _ _ rest => bodyCallbacks rest
@@ -573,7 +573,7 @@ def hasTaggedConditionScope : IR.Body → Bool
   | .matchTag .. => true
   | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
   | .bind _ _ _ rest | .letCall _ _ _ _ _ _ _ _ _ rest | .letLifted _ _ rest
-  | .letBorrow _ _ _ _ rest =>
+  | .letBorrow _ _ _ _ _ rest =>
     hasTaggedConditionScope rest
   | .ite _ a b | .matchNull _ _ a b | .letState _ a b =>
     hasTaggedConditionScope a || hasTaggedConditionScope b
@@ -644,7 +644,7 @@ partial def loopsOf : IR.Body → List (List String × String × IR.Body × IR.L
   | .fold names element body items rest info => loopsOf body ++ [(names, element, body, info, items)] ++ loopsOf rest
   | .throw _ => []
   | .letCall _ _ _ _ _ _ _ body _ rest => loopsOf body ++ loopsOf rest
-  | .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ rest => loopsOf rest
+  | .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ rest => loopsOf rest
 
 /-- Nullish branches on the path to a loop, in outermost-first order. -/
 def loopGuards (span : Span) : IR.Body →
@@ -659,7 +659,7 @@ def loopGuards (span : Span) : IR.Body →
     if info.span == span then some []
     else (loopGuards span body).orElse fun _ => loopGuards span rest
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
-      .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ rest =>
+      .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ rest =>
     loopGuards span rest
   | .letCall _ _ _ _ _ _ _ body _ rest =>
     (loopGuards span body).orElse fun _ => loopGuards span rest
@@ -670,7 +670,7 @@ def closureReads : IR.Body → List (String × IR.Expr)
   | .handle a b => closureReads a ++ closureReads b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
-    .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ rest => closureReads rest
+    .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ rest => closureReads rest
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
     .letState _ a b => closureReads a ++ closureReads b
   | .fold _ _ body _ rest _ => closureReads body ++ closureReads rest
@@ -1057,7 +1057,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             let binders := " ".intercalate (formals.map fun (p, t) => s!"({p} : {t.print names})")
             let arguments := " ".intercalate (actuals.map fun e => s!"({e.print names})")
             childConditions := childConditions ++ [guardCondition r guards s!"((fun {binders} => {condition}) {arguments})"]
-      unless childConditions.isEmpty || (method matches .list .map | .list .filter) do
+      unless childConditions.isEmpty ||
+          (method matches .list .map | .list .filter | .list .any | .list .find | .list .all |
+            .list .findIndex) do
         throw s!"{file}: sort conditions in this callback need an element-restricted link lemma in {name}"
       if comparesNumbers cbBody || !childConditions.isEmpty then
         let outerScope := match parent, enclosingLoop with
@@ -1373,7 +1375,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         | .findIndex => ("", " 0", "x")
         | _ => ("", "", "x")
       if !childConditions.isEmpty then
-        unless method == .map || method == .filter do
+        unless method matches .map | .filter | .any | .find | .all | .findIndex do
           throw s!"{file}: sort conditions in this callback need an element-restricted link lemma in {name}"
         let predicate := " ∧ ".intercalate (childConditions.map fun c => s!"({c})")
         let abstracted := s!"(fun ({param} : {elem.print names}) " ++
@@ -1401,9 +1403,14 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           if r.idents.contains hn then throw s!"{file}: reserved certificate hypothesis name {hn}"
           obligations := obligations ++ [(hn, condition)]
           inputConditions := inputConditions ++ [condition]
-        let restricted := if method == .map then
-          s!"evalMap_map_on fs {fuel} ρ {str param} _ {encX} {encY} {fn}"
-          else s!"evalFilter_filter_on fs {fuel} ρ {str param} _ {encX} {fn}"
+        -- Each lemma here needs the callback to agree with `fn` only on the
+        -- elements of the list, which the sort conditions describe.
+        let restricted := match method with
+          | .map => s!"evalMap_map_on fs {fuel} ρ {str param} _ {encX} {encY} {fn}"
+          | .any | .find => s!"evalFind_true_on fs {fuel} ρ {str param} _ {encX} {fn}"
+          | .all => s!"evalFind_false_on fs {fuel} ρ {str param} _ {encX} {fn}"
+          | .findIndex => s!"evalFindIdx_findIdx_on fs {fuel} ρ {str param} _ {encX} {fn}"
+          | _ => s!"evalFilter_filter_on fs {fuel} ρ {str param} _ {encX} {fn}"
         let unpackKeys := hypNames.foldl (fun text h => text.replace s!"at {h} ⊢" s!"at {h} hkeys ⊢") unpack
         let vars := ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
         let rewrites := if conditionalLemmas.isEmpty then "" else
@@ -1414,7 +1421,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}) :\n" ++
-          s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody})\n" ++
+          s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody}){want}{start}\n" ++
           s!"      (List.map {encX} items) = some ({result}) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
           "  intro x hx\n" ++ substHfs ++ unpackKeys ++
@@ -1872,7 +1879,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let conditionRewrites := if conditionalLemmas.isEmpty then "" else
       "\n  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
         s!"    | rw [{lemma}]\n") ++
-      s!"  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)"
+      s!"  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)" ++
+      -- `simp_all` states a `find` that found nothing as a fact about every
+      -- element, so the goal's `List.find?` needs that fact turned back.
+      " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"
     let functionLoopLemmas := loopLemmas.toList.drop functionLoopLemmasStart
     let functionPostLoopLemmas := functionLoopLemmas
     let stagedSimpSet := ", ".intercalate
