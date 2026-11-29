@@ -488,16 +488,19 @@ parameters. Lists that are not reachable from parameters remain refused.
 Calls may also occur in conditionals, in local initializers, or as the input
 of a later array method. Each call adds the callee's condition over its
 actual arguments. A condition is required even for a branch that the call
-does not take. Inside `map` and `filter`, each sort condition quantifies over
-the elements of that callback's input. This works for nested maps, captured
+does not take. Inside `map`, `filter`, `some`, `every`, `find` and
+`findIndex`, each sort condition quantifies over the elements of that
+callback's input. This works for nested maps, captured
 parameter lists and calls to functions that sort. The callback proof assumes
 the condition only for its current element. A `for … of` loop similarly
 carries key conditions in its environment invariant. The condition applies
 to the current input element and captured inputs, including in nested loops
 and loops with `break` or `return`. The result may accumulate sorted lists.
 Sorts of changing loop state or body-local lists remain refused because their
-conditions need a preservation proof. Other callback methods still need
-corresponding element or state conditions.
+conditions need a preservation proof. A call with sort conditions inside
+`findLast`, `reduce` or a `map` that reads the index remains refused. The
+callback of `findLast` sees a reversed list, and the other two see an index
+or an accumulator that an element condition does not describe.
 Sort expressions may likewise appear in conditionals, local initializers
 and as inputs of later array methods. Their list inputs may come from `map`,
 `filter`, `slice`, a conditional or a call. The precondition concerns the
@@ -1336,8 +1339,8 @@ trusted](#what-is-proved-and-what-is-trusted).
 ### Map borrows
 
 A function may change Maps that its caller owns. The function must be
-declared earlier in the same file, have a `void` return type, and contain
-only `set`, `delete` and forwarding calls. Their arguments must be identifiers or
+declared earlier in the same file and contain only `set`, `delete` and
+forwarding calls, followed by a final `return` when it returns a value. Their arguments must be identifiers or
 literal numbers, bigints, strings or booleans. The function reaches the end
 of its body, optionally through a terminal bare `return;`. The interpreter
 executes the checked update prefix before copying out the map, so that
@@ -1390,6 +1393,24 @@ Here the caller writes `let (a, b) := (move a b k)`. The caller must pass a
 different map for each changed parameter. A call such as `move(a, a, k)`
 fails translation, because the two parameters would share one map.
 
+A borrowing function may also return a value. Its body is straight-line
+updates followed by one final `return e;`, where `e` does not mention the
+changed maps:
+
+```ts
+function bump(m: Map<string, bigint>, k: string): bigint {
+  m.set(k, 1n);
+  return 1n;
+}
+```
+
+The Lean function returns the value first, then the changed maps, and the
+caller writes `let (n, m) := bump m k`. The value is bound under a fresh
+name, `result` unless the function already uses it. Such a call may only
+initialize a `const` or `let` declaration, as in `const n = bump(m, k);`. A
+call in any other position fails translation, as does a void borrow used as
+a value. An exported function may borrow its own Map parameter in this way.
+
 A borrowing function may throw. It may call a function of the same file
 that borrows nothing, such as a check that throws on a bad argument, as a
 statement of its own. That call may not pass a borrowed map. A borrowing
@@ -1414,11 +1435,13 @@ The Lean function `put` returns `Except JSError (JSMap Int Int)`, and its
 caller writes `(put m x) >>= fun m =>`. A throw ends the caller with the
 same error. The interpreter does not copy the maps back after a throw. No
 caller can observe them, because the body of a `try` may not make a call.
-A function that borrows nothing must end with a `return`, so that no call
-can mistake it for a borrow.
+A call of a borrowing function that both returns a value and may throw
+fails translation for now. A function that borrows nothing must end with a
+`return`, so that no call can mistake it for a borrow.
 
-Early returns, returned values, branches, loops, imported borrows and a
-`throw` statement in a borrowing function remain refused.
+Early returns, branches, loops, imported borrows and a `throw` statement
+in a borrowing function remain refused. Borrowing functions receive no
+per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
 yet describe the final map as the function's result.

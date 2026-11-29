@@ -110,7 +110,7 @@ value claim already does.
 | TypeScript | Lean | Refused |
 |---|---|---|
 | The `index` argument of a callback other than one of `map`, and the `array` argument of any callback | The `List` functions that also pass the index, as `List.mapIdx` does for `map`, and the list itself | |
-| A number-sort certificate inside a callback other than `map` or `filter`, for changing loop state or body-local lists, for a remaining computed list shape, or under an enclosing nullable narrowing | A hypothesis over the parameters excludes `NaN` keys, or requires finite keys for a difference. Sorts and calls in ordinary expressions and records, in `map` and `filter`, and over loop elements or captured inputs already carry these conditions. Inputs may use parameter fields, local aliases, spreads, literal elements, maps, filters, slices, conditionals and calls. Calls in nullable matches carry guarded conditions for the selected branch. | Lists that cannot be reached from parameters. |
+| A number-sort certificate inside `findLast`, `reduce` or an indexed `map`, for changing loop state or body-local lists, for a remaining computed list shape, or under an enclosing nullable narrowing | A hypothesis over the parameters excludes `NaN` keys, or requires finite keys for a difference. Sorts and calls in ordinary expressions and records, in `map`, `filter`, `some`, `every`, `find` and `findIndex`, and over loop elements or captured inputs already carry these conditions. Inputs may use parameter fields, local aliases, spreads, literal elements, maps, filters, slices, conditionals and calls. Calls in nullable matches carry guarded conditions for the selected branch. | Lists that cannot be reached from parameters. |
 
 The certifier uses `sortValues_sortWith_on` for a direct sort of a
 parameter. Its input hypothesis excludes NaN keys for a comparison, or
@@ -165,13 +165,14 @@ explains these restrictions and the future work.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| A map borrow with an early return, an ordinary returned value, control flow or an imported callee | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
+| A map borrow with an early return, control flow, a `throw` statement or an imported callee | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
 
-The translator now accepts one changed Map parameter in a void function
-whose body contains only straight-line set, delete and forwarding calls
-with atomic arguments and an optional terminal bare return. The body may
-also call a function that throws, and the throw passes on to the caller.
-The call copies the map in and back out, and `program_sound`
+The translator now accepts changed Map parameters in a function whose body
+contains only straight-line set, delete and forwarding calls with atomic
+arguments. A void function may end with a bare return. Any other function
+ends with one `return e;`, and a `const` or `let` binds the value of its
+call. The body may also call a function that throws, and the throw passes
+on to the caller. The call copies the maps in and back out, and `program_sound`
 covers that call rule. The [TypeScript guide](../typescript/README.md#map-borrows)
 describes this case. The remaining cases need a wider call result, including
 the final parameter bindings when the callee returns or throws.
@@ -280,13 +281,15 @@ the P2 steps. Steps with the same priority keep the order of their numbers.
 The steps keep the numbers that pull requests refer to, so a finished step
 leaves a gap.
 
-8. **P0.** Widen map borrows to early returns, an ordinary returned value,
-   control flow and imported callees. Several changed maps and a throw out
-   of a called function are done.
-10. **P1.** Sorting: number-key certificates inside the remaining callbacks, for changing loop state and body locals,
+8. **P0.** Widen map borrows to early returns, `throw` statements, control
+   flow and imported callees. Several changed maps, a final returned value
+   and a throw out of a called function are done.
+10. **P1.** Sorting: number-key certificates inside `findLast`, `reduce` and
+    an indexed `map`, for changing loop state and body locals,
     remaining computed list shapes, and direct sorts or conditioned helpers
-    under enclosing nullable narrowing. Calls inside nullable matches are
-    covered.
+    under enclosing nullable narrowing. Calls inside nullable matches, and
+    in `some`, `every`, `find` and `findIndex`, are covered. See the
+    [decision record](../decisions/2026-11-27-sort-search-callbacks.md).
 11. **P2.** Recursion: the translator accepts self-referential interfaces and
     single-function structural recursion when Lean accepts their declarations
     and proves the function terminates. Certificates for recursive interfaces
