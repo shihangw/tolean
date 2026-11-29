@@ -493,10 +493,25 @@ def declNames : Decl → List String
     | .value _ names _ _ => names
     | .import _ raw alias => alias.toList ++ [importName raw]
 
+/-- The declarations of a function's named results. Each named result is a
+local that starts at the zero value of its type (Go specification, "Function
+types" and "Return statements"), so the body runs as if it began with
+`var r T` for each result `r`. Results without names declare nothing. -/
+def resultDecls : Option (List Field) → List Stmt
+  | none => []
+  | some fs => fs.flatMap fun
+    | .mk sp names t _ => names.map fun x => .decl sp (.mk sp "var" [.value sp [x] (some t) []])
+
+/-- A function's body after the declarations of its named results. -/
+def withResults (results : Option (List Field)) : Stmt → Stmt
+  | .block sp ss => .block sp (resultDecls results ++ ss)
+  | s => s
+
 /-- The function `f` of the declarations, as a call of `f` finds it. -/
 def funcOf : Decl → Option (String × List String × Stmt)
-  | .func _ none name params _ body =>
-    if name == "init" || name == "_" then none else some (name, paramNames params, body)
+  | .func _ none name params results body =>
+    if name == "init" || name == "_" then none
+    else some (name, paramNames params, withResults results body)
   | _ => none
 
 /-- The value of a predeclared name, unless the package declares it. -/

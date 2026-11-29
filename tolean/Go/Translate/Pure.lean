@@ -571,12 +571,14 @@ def translateValues (ctx : Ctx) (env : Env) (sp : Span) : List Expr → TM (IR.E
     pure (IR.Expr.tuple (codes.map (·.1)), codes.map (·.2))
 
 /-- A statement that binds a call of a function that can panic: `return`,
-`x := …`, `x = …` or `var x T = …`. -/
+`x := …`, `x = …`, `var x T = …`, or `a, b := …` or `a, b = …` with the
+operator `op` and the names on the left. -/
 inductive BindForm where
   | ret
   | define (x : String)
   | assign (x : String)
   | var (x : String) (type : Expr)
+  | tuple (op : String) (names : List String)
 
 /-- `e` is a call `f(args)` of a function `f` that can panic: `f`, the
 arguments and the signature of `f`. -/
@@ -600,6 +602,9 @@ def bindCall? (ctx : Ctx) (env : Env) (st : Stmt) :
     (panicCallee? ctx env e).map fun (f, args, sig) => (.assign x, sp, f, args, sig)
   | .decl sp (.mk _ "var" [.value _ [x] (some te) [e]]) =>
     (panicCallee? ctx env e).map fun (f, args, sig) => (.var x te, sp, f, args, sig)
+  | .assign sp op (l₁ :: l₂ :: ls) [e] =>
+    (Eval.lhsNames (l₁ :: l₂ :: ls)).bind fun names =>
+      (panicCallee? ctx env e).map fun (f, args, sig) => (.tuple op names, sp, f, args, sig)
   | _ => none
 
 /-- The name that `return f(…)` binds the value of the call to. The body
@@ -834,6 +839,23 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         unless sig.result.fits t do reject sp "the value does not have the declared type"
         let env' ← declare env sp x t
         return bound x (← translateStmts ctx env' tail fuel rest)
+      -- `a, b := f(…)`: the call's tuple is bound to the first name that is
+      -- not `_`, and `let (a, b) := a` then gives each name its value. The
+      -- tuple's binding stays below that name's new one, so no later code
+      -- sees it.
+      | .tuple op names =>
+        let ts := sig.result.parts
+        unless ts.length = names.length do reject sp "the values do not match the names"
+        let some x := names.find? (· != "_") | reject sp "no name on the left takes a value"
+        match AssignKind.ofString? op with
+        | some .define =>
+          let env' ← declareAll env sp (names.zip ts)
+          return bound x (.letTuple names (.var x) (← translateStmts ctx env' tail fuel rest))
+        | some .assign =>
+          unless (names.filter (· != "_")).Nodup do reject sp "a name is assigned twice"
+          unless assignsFit env (names.zip ts) do reject sp "a value does not fit its local"
+          return bound x (.letTuple names (.var x) (← translateStmts ctx env tail fuel rest))
+        | _ => reject sp s!"the operator '{op}' does not take several values"
     | none =>
     match st with
     | .ret sp [e] => do
@@ -1027,10 +1049,13 @@ def paramList (ctx : Ctx) : List Field → Option (List (String × Ty))
     let t ← resolveType ctx te
     return names.map (·, t) ++ (← paramList ctx rest)
 
-/-- The types of the results, which have no names. -/
+/-- The types of the results. A field without names is one result, and a
+field with names, as in `(q, r int)`, is one result for each name. -/
 def resultList (ctx : Ctx) : List Field → Option (List Ty)
   | [] => some []
-  | .mk _ [] rt none :: rest => do return (← resolveType ctx rt) :: (← resultList ctx rest)
+  | .mk _ names rt none :: rest => do
+    let t ← resolveType ctx rt
+    return List.replicate (max names.length 1) t ++ (← resultList ctx rest)
   | _ :: _ => none
 
 /-- The type of the results: one type, or a `pair` for several. -/
@@ -1047,6 +1072,9 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
     unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
+    -- Named results are locals that start at their zero values, as
+    -- `Eval.withResults` declares them.
+    let body := Eval.resultDecls (some results) ++ body
     let b ← translateTop ctx env result false body
     if !b.throws then
       return (.function name (ps.map fun (n, t) => (n, t.lean)) result.lean b,
