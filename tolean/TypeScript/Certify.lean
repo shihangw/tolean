@@ -1828,8 +1828,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         let ok := r.full "Except.ok"
         let error := r.full "Except.error"
         s!"(fun result => match result with | {ok} value => {ok} ({valueEnc} value) | " ++
-          s!"{error} error => {error} ({r.eval "Val.error"} \"Error\" " ++
-          s!"[(\"message\", {r.eval "Val.str"} error.message)]))"
+          s!"{error} error => {error} ({r.full "tolean.TypeScript.IR.errorVal"} (N := {nv}) error))"
       else valueEnc
     let args ← outParams.mapM fun (p, t) => do
       let some e := encoderOf r t | throw s!"{file}: cannot encode the parameter {p}"
