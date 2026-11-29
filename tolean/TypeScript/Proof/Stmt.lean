@@ -4975,13 +4975,16 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
   · -- `const x = a ** b`, where `b` is not a literal.
     simp only [hrp] at h
     obtain rfl := rangePow?_some hrp
-    simp only [bind_ok, ite_state] at h
+    simp only [bind_ok] at h
+    obtain ⟨p, c₂, hpow, h⟩ := h
+    obtain ⟨pow, test⟩ := p
+    simp only [ite_state] at h
     obtain ⟨declared, c₁, hdecl, h⟩ := h
     split at h
     rotate_left
     · simp at h
     simp only [bind_ok, get_ok, pure_ok] at h
-    obtain ⟨⟨pow, test⟩, c₂, hpow, env', c₃, hdeclare, _, _, ⟨rfl, rfl⟩, rb, c₄, hrb, rfl, -⟩ := h
+    obtain ⟨env', c₃, hdeclare, _, _, ⟨rfl, rfl⟩, rb, c₄, hrb, rfl, -⟩ := h
     obtain ⟨F₁, F₂, ca, cb, _, _, _, _, ha, hb, rfl, rfl⟩ := translateRangePow_ok hpow
     obtain ⟨hfresh, rfl, -⟩ := declare_ok hdeclare
     exact rangePowDecl_sim m fs fuel (d := ⟨kind, name, type, some _⟩) _ rfl (by simpa using hconst) hfresh rfl
@@ -6186,14 +6189,16 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
           · -- `return a ** b`, where `b` is not a literal.
             simp only [hrp] at h
             obtain rfl := rangePow?_some hrp
-            simp only [bind_ok, get_ok, ite_state] at h
+            simp only [bind_ok] at h
+            obtain ⟨p, c₂, hpow, h⟩ := h
+            obtain ⟨pow, test⟩ := p
+            simp only [get_ok, ite_state] at h
             obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
             split at h
             rotate_left
             · simp at h
             simp only [bind_ok, get_ok, pure_ok] at h
-            obtain ⟨p, c₂, hpow, _, _, ⟨rfl, rfl⟩, rfl, -⟩ := h
-            obtain ⟨pow, test⟩ := p
+            obtain ⟨_, _, ⟨rfl, rfl⟩, rfl, -⟩ := h
             obtain ⟨F₁, F₂, ca, cb, _, _, _, _, ha, hb, rfl, rfl⟩ := translateRangePow_ok hpow
             exact rangePowReturn_sim m fs fuel _
               (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha))

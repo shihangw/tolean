@@ -4451,9 +4451,9 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       | none =>
         -- `return a ** b`, where `b` is not a literal: a negative `b` throws.
         if let some (ps, l, r) := rangePow? v then
+          let (pow, test) ← translateRangePow env ps l r
           unless (← get).returnType == .bigint do
             reject s "the value does not have the function's return type"
-          let (pow, test) ← translateRangePow env ps l r
           return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
         modify fun c => { c with returning := true }
         let returnType := (← get).returnType
@@ -4600,9 +4600,9 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
   | none =>
     -- `const x = a ** b`, where `b` is not a literal: a negative `b` throws.
     if let some (ps, l, r) := rangePow? init then
+      let (pow, test) ← translateRangePow env ps l r
       let declared ← translateAnnotation d.type
       unless declared.all (· == .bigint) do reject s "the value must have the declared type"
-      let (pow, test) ← translateRangePow env ps l r
       let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint
       return .ite test (rangeThrow (← get) pow) (.let d.name pow (← translateStatements fuel env' tail rest))
     -- `const xs: Array<T> = [...]` (or `T[]`) is an owned array, which the
