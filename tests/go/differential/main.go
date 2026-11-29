@@ -22,8 +22,9 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return, and break in a clause; one counted loop at the
-// start of a body, with a break or a continue under a test of the index; calls
+// change locals or return, and break in a clause; counted loops anywhere but
+// inside another loop, with a break or a continue under a test of the index,
+// and with literal bounds or bounds that read the length of a string; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; and a struct type per program, with locals from
@@ -32,8 +33,10 @@
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
 // len(s), the byte s[i] converted to int or int64, which panics when i is out
-// of range, and the orders of strings. When the subset grows, add the new
-// construct here too.
+// of range, and the orders of strings. Functions may have several results,
+// which `return` gives as values or as a call; `a, b := …` and `a, b = …`
+// take them from a call that cannot panic or from as many values, with blank
+// names. When the subset grows, add the new construct here too.
 //
 // Run it from tests/go after `lake build`:
 //
@@ -77,6 +80,21 @@ func (t ty) String() string {
 
 func (t ty) isInt() bool { return t == tInt || t == tInt64 }
 
+// results is every result of f, in order.
+func (f fn) results() []ty { return append([]ty{f.result}, f.more...) }
+
+// resultText is the result list of f's declaration.
+func (f fn) resultText() string {
+	if len(f.more) == 0 {
+		return f.result.String()
+	}
+	parts := make([]string, 0, 1+len(f.more))
+	for _, t := range f.results() {
+		parts = append(parts, t.String())
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
+}
+
 // tStruct is the type of a local that holds the program's struct.
 const tStruct ty = -1
 
@@ -91,6 +109,8 @@ type fn struct {
 	name   string
 	params []ty
 	result ty
+	// The results after the first, for a function with several results.
+	more []ty
 	// The body divides, or calls a function that may panic, so a call of it
 	// may panic.
 	panics bool
@@ -115,6 +135,8 @@ type gen struct {
 	inLoop, literalStrings bool
 	// The function being written divides or calls a function that may panic.
 	panics bool
+	// The results of the function being written.
+	results []ty
 	// The expression being written is the right operand of && or ||, or a part
 	// of a switch header, where the subset refuses a division and an index.
 	noDivide bool
@@ -387,7 +409,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	}
 	var calls []fn
 	for _, f := range g.callable {
-		if f.result == t {
+		if f.result == t && len(f.more) == 0 {
 			calls = append(calls, f)
 		}
 	}
@@ -559,7 +581,7 @@ func (g *gen) division(t ty, op string, depth int) (string, bool) {
 func (g *gen) panicking(t ty) (string, bool) {
 	var fs []fn
 	for _, f := range g.callable {
-		if f.panics && f.result == t && !(g.inLoop && t == tString) {
+		if f.panics && f.result == t && len(f.more) == 0 && !(g.inLoop && t == tString) {
 			fs = append(fs, f)
 		}
 	}
@@ -667,7 +689,7 @@ func (g *gen) assign(mark int) bool {
 // stmts writes up to n statements that do not return.
 func (g *gen) stmts(n, depth int) {
 	for range n {
-		switch g.pick(7) {
+		switch g.pick(9) {
 		case 0, 1:
 			t := allTypes[g.pick(len(allTypes))]
 			if g.chance(0.2) {
@@ -723,12 +745,144 @@ func (g *gen) stmts(n, depth int) {
 			if depth > 0 && !g.inLoop {
 				g.stateSwitch(depth - 1)
 			}
-		default:
+		case 6:
 			if depth > 0 && !g.inLoop {
 				g.stateIfInit(depth - 1)
 			}
+		case 7:
+			// The proved counted loop leaves out a body that assigns
+			// several values.
+			if !g.inLoop {
+				g.multiAssign()
+			}
+		default:
+			// A counted loop may stand anywhere, but not inside another loop.
+			if depth > 0 && !g.inLoop && len(g.visible(tInt, true)) > 0 {
+				g.loop()
+			}
 		}
 	}
+}
+
+// multiCall returns a call of a function with the results ts, and reports
+// false when there is none. Inside a loop it calls none that may panic.
+func (g *gen) multiCall(ts []ty) (string, []ty, bool) {
+	var fs []fn
+	for _, f := range g.callable {
+		if len(f.more) > 0 && !(f.panics && g.inLoop) && (ts == nil || sameTypes(f.results(), ts)) {
+			fs = append(fs, f)
+		}
+	}
+	if len(fs) == 0 {
+		return "", nil, false
+	}
+	f := fs[g.pick(len(fs))]
+	args := make([]string, len(f.params))
+	for i, p := range f.params {
+		args[i], _ = g.expr(p, 1)
+	}
+	g.panics = g.panics || f.panics
+	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), f.results(), true
+}
+
+func sameTypes(a, b []ty) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// values returns a writer of the values of one `return` or assignment, which
+// lets at most one of them divide or index. Go fixes the order of calls only,
+// and gc may check a later value's divisor before an earlier one's index, so
+// the subset refuses two values that may panic.
+func (g *gen) values() func(t ty, depth int) (string, bool) {
+	saved, panicked := g.noDivide, false
+	return func(t ty, depth int) (string, bool) {
+		before := g.panics
+		g.panics = false
+		g.noDivide = saved || panicked
+		e, c := g.expr(t, depth)
+		g.noDivide = saved
+		panicked = panicked || g.panics
+		g.panics = before || g.panics
+		return e, c
+	}
+}
+
+// multiAssign writes `a, b := …` or `a, b = …`: from a call of a function
+// with several results, or from as many values, which are evaluated before
+// any is assigned. A name may be the blank identifier.
+func (g *gen) multiAssign() {
+	rhs, ts, ok := "", []ty(nil), false
+	before, mayPanic := g.panics, false
+	g.panics = false
+	if g.chance(0.5) {
+		rhs, ts, ok = g.multiCall(nil)
+		mayPanic = g.panics
+	}
+	g.panics = before || mayPanic
+	// Go gives a constant its default type, so `:=` declares no local from
+	// a constant value. A generated value is never dropped: it may read a
+	// local, which then counts as used.
+	var constant []bool
+	if !ok {
+		var es []string
+		values := g.values()
+		for range 2 + g.pick(2) {
+			t := allTypes[g.pick(len(allTypes))]
+			e, c := values(t, 2)
+			es = append(es, e)
+			ts = append(ts, t)
+			constant = append(constant, c)
+		}
+		rhs = strings.Join(es, ", ")
+	}
+	names := make([]string, len(ts))
+	// The subset refuses `_, _ = f()` when f may panic, so such a call
+	// always declares a local.
+	if mayPanic || g.chance(0.5) {
+		blank := g.pick(len(ts) + 2)
+		declared := false
+		for i := range ts {
+			declared = declared || (i != blank && (constant == nil || !constant[i]))
+		}
+		// `:=` declares at least one new local.
+		if declared {
+			for i, t := range ts {
+				if i == blank || (constant != nil && constant[i]) {
+					names[i] = "_"
+				} else {
+					names[i] = g.declare(t).name
+				}
+			}
+			g.line("%s := %s", strings.Join(names, ", "), rhs)
+			return
+		}
+	}
+	// `=` assigns each local once; `_` takes a value that no local of its
+	// type is left for.
+	taken := map[*local]bool{}
+	for i, t := range ts {
+		names[i] = "_"
+		var free []*local
+		for _, l := range g.visible(t, true) {
+			if !taken[l] {
+				free = append(free, l)
+			}
+		}
+		if len(free) > 0 && g.chance(0.8) {
+			l := free[g.pick(len(free))]
+			taken[l] = true
+			names[i] = l.name
+		}
+	}
+	g.line("%s = %s", strings.Join(names, ", "), rhs)
 }
 
 // block writes `{ … }` whose statements change a local declared before it.
@@ -1020,6 +1174,9 @@ func (g *gen) returning(t ty, depth int) {
 		g.returning(t, depth-1)
 		g.indent--
 		g.line("}")
+	case len(g.results) > 1:
+		g.use(mark)
+		g.multiReturn()
 	default:
 		e, ok := "", false
 		if g.chance(0.2) {
@@ -1034,8 +1191,25 @@ func (g *gen) returning(t ty, depth int) {
 	g.locals = g.locals[:mark]
 }
 
-// loop writes the counted loop that may start a body: literal bounds that
-// give at most 256 iterations, and a body that changes a parameter.
+// multiReturn writes the return of a function with several results: a call
+// of a function with the same results, or a value for each.
+func (g *gen) multiReturn() {
+	if g.chance(0.3) {
+		if e, _, ok := g.multiCall(g.results); ok {
+			g.line("return %s", e)
+			return
+		}
+	}
+	es := make([]string, len(g.results))
+	values := g.values()
+	for i, t := range g.results {
+		es[i], _ = values(t, 3)
+	}
+	g.line("return %s", strings.Join(es, ", "))
+}
+
+// loop writes a counted loop: literal bounds or bounds that read the length of
+// a string, and a body that changes locals and may break or continue.
 func (g *gen) loop() {
 	start := g.pick(20)
 	stop := start + g.pick(40)
@@ -1048,8 +1222,33 @@ func (g *gen) loop() {
 		start++
 		stop = start - 1
 	}
+	if g.chance(0.1) {
+		// Over 256 iterations, the output computes the list with Go.upTo.
+		stop = start + 300
+	}
+	startText, stopText := fmt.Sprint(start), fmt.Sprint(stop)
+	// A bound may read the length of a string. The body must not change what
+	// the bound reads, so the string cannot be assigned inside the loop.
+	var frozen *local
+	if strs := g.visible(tString, true); len(strs) > 0 && g.chance(0.5) {
+		frozen = strs[g.pick(len(strs))]
+		frozen.used = true
+		frozen.mutable = false
+		n := frozen.name
+		switch g.pick(3) {
+		case 0:
+			stopText = fmt.Sprintf("len(%s)", n)
+		case 1:
+			stopText = fmt.Sprintf("len(%s) + %d", n, g.pick(5))
+		default:
+			stopText = fmt.Sprintf("%d * len(%s)", 1+g.pick(3), n)
+		}
+		if g.chance(0.3) {
+			startText = fmt.Sprintf("len(%s) - %d", n, g.pick(4))
+		}
+	}
 	index := &local{name: g.fresh(), t: tInt}
-	g.line("for %s := %d; %s < %d; %s++ {", index.name, start, index.name, stop, index.name)
+	g.line("for %s := %s; %s < %s; %s++ {", index.name, startText, index.name, stopText, index.name)
 	mark := len(g.locals)
 	g.locals = append(g.locals, index)
 	g.inLoop = true
@@ -1070,6 +1269,9 @@ func (g *gen) loop() {
 	g.indent--
 	g.locals = g.locals[:mark]
 	g.line("}")
+	if frozen != nil {
+		frozen.mutable = true
+	}
 }
 
 func (g *gen) function(f *fn) {
@@ -1081,7 +1283,8 @@ func (g *gen) function(f *fn) {
 		g.locals = append(g.locals, l)
 		params[i] = l.name + " " + p.String()
 	}
-	g.line("func %s(%s) %s {", f.name, strings.Join(params, ", "), f.result)
+	g.results = f.results()
+	g.line("func %s(%s) %s {", f.name, strings.Join(params, ", "), f.resultText())
 	g.indent++
 	if len(params) > 0 && g.chance(0.3) {
 		g.loop()
@@ -1121,7 +1324,7 @@ type call struct {
 	fn               string
 	goArgs, leanVals []string
 	leanArgs         []string
-	result           ty
+	results          []ty
 	// The translation returns an Except.
 	panics bool
 }
@@ -1204,6 +1407,11 @@ func check(seed int64, programs int) error {
 		g.structType(p)
 		for j := range 1 + g.pick(4) {
 			f := fn{name: fmt.Sprintf("P%dF%d", p, j), result: allTypes[g.pick(len(allTypes))]}
+			if g.chance(0.25) {
+				for range 1 + g.pick(2) {
+					f.more = append(f.more, allTypes[g.pick(len(allTypes))])
+				}
+			}
 			for range g.pick(4) {
 				f.params = append(f.params, allTypes[g.pick(len(allTypes))])
 			}
@@ -1211,7 +1419,7 @@ func check(seed int64, programs int) error {
 			g.callable = append(g.callable, f)
 			order = append(order, f.name)
 			for range callsPerFunction {
-				c := call{fn: f.name, result: f.result, panics: f.panics}
+				c := call{fn: f.name, results: f.results(), panics: f.panics}
 				for _, t := range f.params {
 					a, v, l := g.value(t)
 					c.goArgs = append(c.goArgs, a)
@@ -1235,15 +1443,22 @@ func check(seed int64, programs int) error {
 		"\t\tif r := recover(); r != nil {\n\t\t\ts = fmt.Sprint(\"panic: \", r)\n\t\t}\n\t}()\n" +
 		"\treturn f()\n}\n\nfunc main() {\n")
 	for _, c := range calls {
-		format := "%d"
-		switch c.result {
-		case tBool:
-			format = "%t"
-		case tString:
-			format = "%q"
+		// Each result, separated by tabs, which %q escapes.
+		var formats, names []string
+		for i, t := range c.results {
+			format := "%d"
+			switch t {
+			case tBool:
+				format = "%t"
+			case tString:
+				format = "%q"
+			}
+			formats = append(formats, format)
+			names = append(names, fmt.Sprintf("r%d", i))
 		}
-		fmt.Fprintf(&m, "\tfmt.Println(show(func() string { return fmt.Sprintf(%q, %s(%s)) }))\n",
-			format, c.fn, strings.Join(c.goArgs, ", "))
+		fmt.Fprintf(&m, "\tfmt.Println(show(func() string { %s := %s(%s); return fmt.Sprintf(%q, %s) }))\n",
+			strings.Join(names, ", "), c.fn, strings.Join(c.goArgs, ", "),
+			strings.Join(formats, "\t"), strings.Join(names, ", "))
 	}
 	m.WriteString("}\n")
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(m.String()), 0o644); err != nil {
@@ -1301,19 +1516,38 @@ func check(seed int64, programs int) error {
 				leanString(label), leanCall, leanString(msg)))
 			continue
 		}
-		switch c.result {
-		case tBool:
-			leanResult, leanVal = results[i], "(.bool "+results[i]+")"
-		case tString:
-			s, err := strconv.Unquote(results[i])
-			if err != nil {
-				return fmt.Errorf("go run printed %q", results[i])
+		parts := strings.Split(results[i], "\t")
+		if len(parts) != len(c.results) {
+			return fmt.Errorf("go run printed %q for %d results", results[i], len(c.results))
+		}
+		var leanResults, leanVals []string
+		for j, t := range c.results {
+			switch t {
+			case tBool:
+				leanResult, leanVal = parts[j], "(.bool "+parts[j]+")"
+			case tString:
+				s, err := strconv.Unquote(parts[j])
+				if err != nil {
+					return fmt.Errorf("go run printed %q", results[i])
+				}
+				leanResult = leanString(s)
+				leanVal = "(.str " + leanResult + ")"
+			default:
+				leanResult = "(" + parts[j] + " : Int)"
+				leanVal = "(.int (" + parts[j] + "))"
 			}
-			leanResult = leanString(s)
-			leanVal = "(.str " + leanResult + ")"
-		default:
-			leanResult = "(" + results[i] + " : Int)"
-			leanVal = "(.int (" + results[i] + "))"
+			leanResults = append(leanResults, leanResult)
+			leanVals = append(leanVals, leanVal)
+		}
+		// Several results are a tuple in Lean and a right-nested pair in the
+		// interpreter.
+		leanResult = leanResults[0]
+		if len(leanResults) > 1 {
+			leanResult = "(" + strings.Join(leanResults, ", ") + ")"
+		}
+		leanVal = leanVals[len(leanVals)-1]
+		for j := len(leanVals) - 2; j >= 0; j-- {
+			leanVal = "(.pair " + leanVals[j] + " " + leanVal + ")"
 		}
 		vals = append(vals, fmt.Sprintf("  (%q, [%s], .ok %s)", c.fn, strings.Join(c.leanVals, ", "), leanVal))
 		check := fmt.Sprintf("%s == %s", leanCall, leanResult)

@@ -45,27 +45,55 @@ that no typed value has fixed yet. A `byte` is what indexing a string gives;
 no parameter, result or declared variable has that type. -/
 inductive Ty where
   | int | int64 | bool | string | untyped | byte
+  /-- The results of a function with several results: `pair a (pair b c)`
+  for `(a, b, c)`, as Lean nests the tuple `A × B × C`. -/
+  | pair (a b : Ty)
   /-- A struct type that the package declares, by its name. -/
   | strct (name : String)
 deriving DecidableEq, Repr, Inhabited
+
+/-- The types of the results that a type holds: the elements of a `pair`, or
+the type itself. -/
+def Ty.parts : Ty → List Ty
+  | .pair a b => a :: b.parts
+  | t => [t]
+
+/-- The type of a function's results. -/
+def Ty.tuple : List Ty → Ty
+  | [] => .bool
+  | [t] => t
+  | t :: ts => .pair t (Ty.tuple ts)
+
+mutual
 
 def Ty.lean : Ty → IR.Ty
   | .bool => .bool
   | .string => .string
   | .int | .int64 | .untyped | .byte => .int
   | .strct name => .struct ⟨"", name⟩
+  | .pair a b => .tuple (a.lean :: Ty.leanRest b)
+
+/-- The elements of `A × B × C` after the first. -/
+def Ty.leanRest : Ty → List IR.Ty
+  | .pair a b => a.lean :: Ty.leanRest b
+  | .bool => [.bool]
+  | .string => [.string]
+  | .int | .int64 | .untyped | .byte => [.int]
+  | .strct name => [.struct ⟨"", name⟩]
+
+end
 
 /-- The types of `+`, `-`, `*`, `/` and `%`. Arithmetic on a `byte` wraps
 at 8 bits, which the subset leaves out. -/
 def Ty.isInt : Ty → Bool
   | .int | .int64 | .untyped => true
-  | .bool | .string | .byte | .strct _ => false
+  | .bool | .string | .byte | .pair .. | .strct _ => false
 
 /-- The integer types, which an integer constant can take and which the
 orders compare. -/
 def Ty.isNum : Ty → Bool
   | .int | .int64 | .untyped | .byte => true
-  | .bool | .string | .strct _ => false
+  | .bool | .string | .pair .. | .strct _ => false
 
 /-- The type that two operands share: the same type, or an untyped constant
 and an integer type. Two untyped constants share none, because the subset
@@ -198,6 +226,8 @@ def zeroCode : Ty → IR.Expr
   | .int | .int64 | .untyped | .byte => .int 0
   -- The translator writes no zero value of a struct this way.
   | .strct _ => .none
+  -- No declared variable has several values.
+  | .pair .. => .none
 
 /-! ### Expressions -/
 
@@ -209,6 +239,7 @@ def valueCode : Eval.Val → IR.Expr
   | .int n => .int n
   | .bool b => .bool b
   | .str s => .string s
+  | .pair a b => .tuple [valueCode a, valueCode b]
   | .strct fs => .struct (valueCodeFields fs) ⟨"", ""⟩ []
 
 def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
@@ -216,6 +247,17 @@ def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
   | (f, v) :: fs => (f, valueCode v) :: valueCodeFields fs
 
 end
+
+/-- The items of a counted loop from `lo` up to below `hi`. Two literal
+bounds with at most 256 values give the list of the values, and other
+bounds give `Go.upTo`, which the output evaluates. The limit keeps a written
+list within Lean's compilation recursion depth. -/
+def countedItems (lo hi : IR.Expr) : IR.Expr :=
+  match lo, hi with
+  | .int a, .int b =>
+    if (b - a).toNat ≤ 256 then .list ((tolean.Go.upTo a b).map (valueCode ∘ .int)) .int
+    else .ext .upTo [lo, hi]
+  | _, _ => .ext .upTo [lo, hi]
 
 /-- The type of a constant of the package whose declaration names the type
 `type`, if any, and whose value is `v`. A constant without a type is untyped,
@@ -226,7 +268,7 @@ def constType (ctx : Ctx) (type : Option Expr) (v : Eval.Val) : Option Ty :=
     | none, .int _ => some .untyped
     | none, .bool _ => some .bool
     | none, .str _ => some .string
-    | none, .strct _ => none
+    | none, .pair .. | none, .strct _ => none
     | some te, _ => resolveType ctx te
   match t?, v with
   | some t, .int n => if t.isInt && -2 ^ 63 ≤ n && n < 2 ^ 63 then some t else none
@@ -286,6 +328,7 @@ def divisors : IR.Expr → List IR.Expr
   | .or a b => divisors a ++ divisors b
   | .call _ args => divisorsList args
   | .ext _ args => divisorsList args
+  | .tuple es => divisorsList es
   | .field a _ _ => divisors a
   | .struct fields _ _ => divisorsFields fields
   | .structUpdate base fields => divisors base ++ divisorsFields fields
@@ -519,13 +562,34 @@ end
 
 /-! ### Statements -/
 
+/-- At most one of the codes has a check that can panic. Go fixes the order
+of calls only (Go specification, "Order of evaluation"), and gc may test a
+later value's divisor before an earlier value's index, so the subset leaves
+out two values that may panic. -/
+def checkedOnce (codes : List IR.Expr) : Bool :=
+  (codes.filter fun c => !(divisors c).isEmpty).length ≤ 1
+
+/-- The values on the right of `a, b := …` or `a, b = …`, as one tuple, and
+their types: a call with several results, or several expressions. -/
+def translateValues (ctx : Ctx) (env : Env) (sp : Span) : List Expr → TM (IR.Expr × List Ty)
+  | [e] => do
+    let (c, t) ← translateExpr ctx env exprFuel e
+    pure (c, t.parts)
+  | es => do
+    let codes ← translateArgs ctx env exprFuel es
+    unless checkedOnce (codes.map (·.1)) do
+      reject sp "at most one value may divide or index"
+    pure (IR.Expr.tuple (codes.map (·.1)), codes.map (·.2))
+
 /-- A statement that binds a call of a function that can panic: `return`,
-`x := …`, `x = …` or `var x T = …`. -/
+`x := …`, `x = …`, `var x T = …`, or `a, b := …` or `a, b = …` with the
+operator `op` and the names on the left. -/
 inductive BindForm where
   | ret
   | define (x : String)
   | assign (x : String)
   | var (x : String) (type : Expr)
+  | tuple (op : String) (names : List String)
 
 /-- `e` is a call `f(args)` of a function `f` that can panic: `f`, the
 arguments and the signature of `f`. -/
@@ -549,6 +613,9 @@ def bindCall? (ctx : Ctx) (env : Env) (st : Stmt) :
     (panicCallee? ctx env e).map fun (f, args, sig) => (.assign x, sp, f, args, sig)
   | .decl sp (.mk _ "var" [.value _ [x] (some te) [e]]) =>
     (panicCallee? ctx env e).map fun (f, args, sig) => (.var x te, sp, f, args, sig)
+  | .assign sp op (l₁ :: l₂ :: ls) [e] =>
+    (Eval.lhsNames (l₁ :: l₂ :: ls)).bind fun names =>
+      (panicCallee? ctx env e).map fun (f, args, sig) => (.tuple op names, sp, f, args, sig)
   | _ => none
 
 /-- The name that `return f(…)` binds the value of the call to. The body
@@ -604,6 +671,7 @@ def stmtChanges : Stmt → List String
   | .block _ ss => changesList ss
   | .ifStmt _ init _ t e => changesOption init ++ stmtChanges t ++ changesOption e
   | .switchStmt _ init _ _ cs => changesOption init ++ changesClauses cs
+  | .forStmt _ _ _ _ body => stmtChanges body
   | _ => []
 
 def changesList : List Stmt → List String
@@ -725,6 +793,21 @@ def declare (env : Env) (sp : Span) (name : String) (type : Ty) : TM Env :=
   else if !nameOK name then reject sp s!"the name '{name}' is reserved"
   else pure (env ++ [⟨name, type⟩])
 
+/-- Declare the names that `a, b := …` gives values of the types `ts`. `_`
+declares nothing. -/
+def declareAll (env : Env) (sp : Span) : List (String × Ty) → TM Env
+  | [] => pure env
+  | (x, t) :: rest => do
+    if x == "_" then declareAll env sp rest
+    else declareAll (← declare env sp x t.typed) sp rest
+
+/-- Each name that `a, b = …` assigns is a local, and its value fits it. `_`
+takes any value. -/
+def assignsFit (env : Env) (xs : List (String × Ty)) : Bool :=
+  xs.all fun (x, t) => x == "_" || match env.lookup x with
+    | some l => t.fits l.type
+    | none => false
+
 mutual
 
 /-- The body for the statements `ss`, which end as `tail` says. -/
@@ -768,6 +851,23 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         unless sig.result.fits t do reject sp "the value does not have the declared type"
         let env' ← declare env sp x t
         return bound x (← translateStmts ctx env' tail fuel rest)
+      -- `a, b := f(…)`: the call's tuple is bound to the first name that is
+      -- not `_`, and `let (a, b) := a` then gives each name its value. The
+      -- tuple's binding stays below that name's new one, so no later code
+      -- sees it.
+      | .tuple op names =>
+        let ts := sig.result.parts
+        unless ts.length = names.length do reject sp "the values do not match the names"
+        let some x := names.find? (· != "_") | reject sp "no name on the left takes a value"
+        match AssignKind.ofString? op with
+        | some .define =>
+          let env' ← declareAll env sp (names.zip ts)
+          return bound x (.letTuple names (.var x) (← translateStmts ctx env' tail fuel rest))
+        | some .assign =>
+          unless (names.filter (· != "_")).Nodup do reject sp "a name is assigned twice"
+          unless assignsFit env (names.zip ts) do reject sp "a value does not fit its local"
+          return bound x (.letTuple names (.var x) (← translateStmts ctx env tail fuel rest))
+        | _ => reject sp s!"the operator '{op}' does not take several values"
     | none =>
     match st with
     | .ret sp [e] => do
@@ -776,6 +876,31 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let (c, t) ← translateExpr ctx env exprFuel e
       unless t.fits result do reject sp "the value does not have the result type"
       pure (guarded c (.value (if monadic then IR.Expr.pure c else c)))
+    -- `return a, b`: a tuple of the values.
+    | .ret sp (e₁ :: e₂ :: es) => do
+      let .ret result monadic := tail | reject sp "only a branch that always returns may return"
+      unless rest.isEmpty do reject sp "the code after return is unreachable"
+      let codes ← translateArgs ctx env exprFuel (e₁ :: e₂ :: es)
+      unless argsFit codes result.parts do reject sp "the values do not fit the results"
+      unless checkedOnce (codes.map (·.1)) do reject sp "at most one value may divide or index"
+      let c := IR.Expr.tuple (codes.map (·.1))
+      pure (guarded c (.value (if monadic then IR.Expr.pure c else c)))
+    -- `a, b := …` and `a, b = …`, from a call with several results or from
+    -- as many values: `let (a, b) := …`.
+    | .assign sp op (l₁ :: l₂ :: ls) rhs => do
+      let some names := Eval.lhsNames (l₁ :: l₂ :: ls) | reject sp "the subset assigns only to names"
+      let (c, ts) ← translateValues ctx env sp rhs
+      unless ts.length = names.length do reject sp "the values do not match the names"
+      match AssignKind.ofString? op with
+      | some .define =>
+        unless names.any (· != "_") do reject sp "no new variables on the left of :="
+        let env' ← declareAll env sp (names.zip ts)
+        return guarded c (.letTuple names c (← translateStmts ctx env' tail fuel rest))
+      | some .assign =>
+        unless (names.filter (· != "_")).Nodup do reject sp "a name is assigned twice"
+        unless assignsFit env (names.zip ts) do reject sp "a value does not fit its local"
+        return guarded c (.letTuple names c (← translateStmts ctx env tail fuel rest))
+      | _ => reject sp s!"the operator '{op}' does not take several values"
     | .assign sp op [.ident _ x] [e] => do
       let some kind := AssignKind.ofString? op | reject sp s!"the operator '{op}' is not supported"
       let (c, t) ← translateExpr ctx env exprFuel e
@@ -820,6 +945,27 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let env' ← declare env sp x t
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))
     | .ifStmt sp none c t els => translateIf ctx env tail fuel sp c t els rest
+    | .forStmt sp init cond post (.block bsp ss) => do
+      let some (index, start, stop, reads) := Eval.countedHead init cond post
+        | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
+      unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do
+        reject sp "the counted body must not change its counter or what its bound reads, or contain another loop"
+      let (lo, tlo) ← translateExpr ctx env exprFuel start
+      let (hi, thi) ← translateExpr ctx env exprFuel stop
+      unless tlo.fits .int && thi.fits .int do reject sp "the bounds of a counted loop must be ints"
+      unless (divisors lo).isEmpty && (divisors hi).isEmpty do
+        reject sp "the bounds of a counted loop must not panic"
+      let inner ← declare env sp index .int
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      -- A body that breaks or continues runs with `forIn`, and each run
+      -- gives a `ForInStep`.
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        index .int body (countedItems lo hi) next jumps none
     -- `if s; c { … }` is the block `{ s; if c { … } }`.
     | .ifStmt sp (some s) c t els =>
       translateStmts ctx env tail fuel (.block sp [s, .ifStmt sp none c t els] :: rest)
@@ -906,25 +1052,11 @@ end
 
 /-! ### Functions -/
 
-/-- The first proved counted form starts the function body. Its body uses the
-existing state translation, so returns and nested loops remain refused. -/
-def translateTop (ctx : Ctx) (env : Env) (result : Ty) (monadic : Bool) : List Stmt → TM IR.Body
-  | .forStmt sp init cond post (.block bsp ss) :: rest => do
-    let some (index, items) := Eval.countedHead init cond post
-      | reject sp "a counted loop needs literal bounds, ++, and at most 256 iterations"
-    unless Eval.countedBodySafe index (.block bsp ss) do
-      reject sp "the counted body must not change its counter or contain another loop"
-    let inner ← declare env sp index .int
-    let changed := (env.filter fun l => (changesList ss).contains l.name)
-    -- A body that breaks or continues runs with `forIn`, and each run gives
-    -- a `ForInStep`.
-    let jumps := exitsList true ss
-    let tail := if jumps then .loop (changed.map (·.name)) true else .state (changed.map (·.name))
-    let body ← translateStmts ctx inner tail stmtFuel ss
-    let next ← translateStmts ctx env (.ret result monadic) stmtFuel rest
-    return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
-      index .int body (.list (items.map valueCode) .int) next jumps none
-  | ss => translateStmts ctx env (.ret result monadic) stmtFuel ss
+/-- The body of a function. A counted loop may stand anywhere in it, and the
+statement translation handles it. -/
+def translateTop (ctx : Ctx) (env : Env) (result : Ty) (monadic : Bool) (ss : List Stmt) :
+    TM IR.Body :=
+  translateStmts ctx env (.ret result monadic) stmtFuel ss
 
 /-- The parameters and their types. A parameter without a name, as in
 `func f(int) int`, still takes an argument, so this part refuses it and the
@@ -936,15 +1068,32 @@ def paramList (ctx : Ctx) : List Field → Option (List (String × Ty))
     let t ← resolveType ctx te
     return names.map (·, t) ++ (← paramList ctx rest)
 
+/-- The types of the results. A field without names is one result, and a
+field with names, as in `(q, r int)`, is one result for each name. -/
+def resultList (ctx : Ctx) : List Field → Option (List Ty)
+  | [] => some []
+  | .mk _ names rt none :: rest => do
+    let t ← resolveType ctx rt
+    return List.replicate (max names.length 1) t ++ (← resultList ctx rest)
+  | _ :: _ => none
+
+/-- The type of the results: one type, or a `pair` for several. -/
+def resultTy (ctx : Ctx) (results : List Field) : Option Ty := do
+  let ts ← resultList ctx results
+  if ts.isEmpty then none else some (Ty.tuple ts)
+
 /-- A pure function: its declaration in the output, and its signature. -/
 def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
-  | .func sp none name params (some [.mk _ [] rt none]) (.block _ body) => do
+  | .func sp none name params (some results) (.block _ body) => do
     unless nameOK name do reject sp s!"the name '{name}' is reserved"
     let some ps := paramList ctx params | reject sp "a parameter has a type outside the subset"
-    let some result := resolveType ctx rt | reject sp "the result has a type outside the subset"
+    let some result := resultTy ctx results | reject sp "the result has a type outside the subset"
     unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
     unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
+    -- Named results are locals that start at their zero values, as
+    -- `Eval.withResults` declares them.
+    let body := Eval.resultDecls (some results) ++ body
     let b ← translateTop ctx env result false body
     if !b.throws then
       return (.function name (ps.map fun (n, t) => (n, t.lean)) result.lean b,
@@ -956,7 +1105,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     let b ← translateTop ctx env result true body
     return (.function name (ps.map fun (n, t) => (n, t.lean)) (.except .string result.lean) b,
       ⟨name, ps.map (·.2), result, true⟩)
-  | .func sp .. => reject sp "only a function with one result and no receiver can be pure"
+  | .func sp .. => reject sp "only a function with results and no receiver can be pure"
   | .gen _ => throw "not a function"
 
 /-- The function `name` of the declarations, as a call of `name` finds it. -/

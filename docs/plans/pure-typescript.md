@@ -165,11 +165,13 @@ explains these restrictions and the future work.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| A map borrow with an early return, control flow, a `throw` statement or an imported callee | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
+| A map borrow with an imported callee, a forwarding call inside a branch or loop, or an early return of a value | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
 
 The translator now accepts changed Map parameters in a function whose body
-contains only straight-line set, delete and forwarding calls with atomic
-arguments. A void function may end with a bare return. Any other function
+contains set, delete and forwarding calls with atomic arguments. Set,
+delete and `throw` may also stand inside `if` statements and `for…of`
+loops. A void function may return early from an `if` at the top of its
+body, or end with a bare return. Any other function
 ends with one `return e;`, and a `const` or `let` binds the value of its
 call. The body may also call a function that throws, and the throw passes
 on to the caller. The call copies the maps in and back out, and `program_sound`
@@ -281,9 +283,10 @@ the P2 steps. Steps with the same priority keep the order of their numbers.
 The steps keep the numbers that pull requests refer to, so a finished step
 leaves a gap.
 
-8. **P0.** Widen map borrows to early returns, `throw` statements, control
-   flow and imported callees. Several changed maps, a final returned value
-   and a throw out of a called function are done.
+8. **P0.** Widen map borrows to imported callees, forwarding calls inside
+   branches and loops, and early returns of a value. Several changed maps,
+   a final returned value, throws, branches, `for…of` loops and early
+   returns of a `void` function are done.
 10. **P1.** Sorting: number-key certificates inside `findLast`, `reduce` and
     an indexed `map`, for changing loop state and body locals,
     remaining computed list shapes, and direct sorts or conditioned helpers

@@ -205,6 +205,7 @@ theorem or_bool (sp : Span) (l r : Expr) (ρ : Eval.Env) :
         · cases rv <;> rfl
     | int _ => rfl
     | str _ => rfl
+    | pair _ _ => rfl
     | strct _ => rfl
 
 theorem caseCond_none {sp : Span} {tag : Option Expr} {es : List Expr} (h : caseCond sp tag es = none) :
@@ -261,6 +262,7 @@ theorem execStmt_if_eq (sp : Span) (c : Expr) (t : Stmt) (els : Option Stmt) (ρ
       · rfl
     | int i => rfl
     | str s => rfl
+    | pair _ _ => rfl
     | strct _ => rfl
 
 theorem execClauses_case (sp : Span) (es : List Expr) (body : List Stmt) (rest : List CaseClause)
@@ -443,10 +445,12 @@ theorem execStmt_for_noBrk (sp : Span) (init : Option Stmt) (cond : Option Expr)
   repeat' split
   all_goals intro hx
   all_goals simp_all
-  obtain ⟨_, _, _, _, o, _, h⟩ := hx
-  cases o with
-  | ret r => cases r <;> simp at h
-  | _ => simp at h
+  obtain ⟨_, _, _, _, _, _, h⟩ := hx
+  refine withValue_ne_brk (fun lo => withValue_ne_brk (fun hi => ?_)) h
+  rcases lo with _ | lo <;> rcases hi with _ | hi <;> simp only [] <;> try (intro h; cases h)
+  intro h
+  obtain ⟨o, _, h⟩ := Option.bind_eq_some_iff.mp h
+  rcases o with _ | (_ | _) | _ | _ <;> simp at h
 
 mutual
 
@@ -542,24 +546,31 @@ theorem execStmt_noBrk : ∀ (s : Stmt), breaks s = false → ∀ (ρ e : Eval.E
   | .assign .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
+    all_goals
+      obtain ⟨_, -, k, -, hx⟩ := ‹∃ _, _›
+      split at hx <;> (try cases k) <;> (try split at hx) <;> simp_all [Option.bind_eq_some_iff]
   | .incDec .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .decl .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .ret .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
@@ -567,30 +578,35 @@ theorem execStmt_noBrk : ∀ (s : Stmt), breaks s = false → ∀ (ρ e : Eval.E
   | .cont .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .expr .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .range .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .typeSwitch .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all
   | .deferStmt .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue
+    try unfold Eval.withValues
     repeat' split
     all_goals intro hx
     all_goals simp_all

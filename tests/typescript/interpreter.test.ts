@@ -3170,6 +3170,166 @@ test('a throw out of a map borrow ends the owner with the same error', async () 
   }
 });
 
+// Map borrows with throw statements, branches, loops and early returns
+// give what Node gives, and the parts that stay refused stay refused.
+test('map borrows with control flow agree with Node', async () => {
+  const cases = [
+    {
+      source:
+        'function put(m: Map<bigint, bigint>, x: bigint): void {\n' +
+        '  if (x < 0n) {\n' +
+        '    throw new Error("negative");\n' +
+        '  }\n' +
+        '  m.set(1n, x);\n' +
+        '  if (m.has(2n)) {\n' +
+        '    m.delete(2n);\n' +
+        '  } else {\n' +
+        '    m.set(2n, x);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(2n, 5n);\n' +
+        '  put(m, x);\n' +
+        '  put(m, x);\n' +
+        '  return (m.get(1n) ?? 7n) + (m.get(2n) ?? 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === 0n) {\n' +
+        '      throw new Error("zero");\n' +
+        '    }\n' +
+        '    if (!m.has(k)) {\n' +
+        '      m.set(k, x);\n' +
+        '    }\n' +
+        '  }\n' +
+        '  m.delete(9n);\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const ks: ReadonlyArray<bigint> = [x, 2n, 5n];\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(9n, 1n);\n' +
+        '  m.set(2n, 4n);\n' +
+        '  fill(m, ks, 3n);\n' +
+        '  return (m.has(9n) ? 100n : 0n) + (m.get(2n) ?? 0n) * 10n + (m.get(5n) ?? 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      source:
+        'function put(m: Map<bigint, bigint>, x: bigint): void {\n' +
+        '  if (m.has(x)) {\n' +
+        '    m.delete(x);\n' +
+        '    return;\n' +
+        '  }\n' +
+        '  m.set(x, 1n);\n' +
+        '  if (x > 5n) {\n' +
+        '    return;\n' +
+        '  }\n' +
+        '  m.set(0n, x);\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(3n, 9n);\n' +
+        '  put(m, x);\n' +
+        '  return (m.get(0n) ?? 7n) * 100n + (m.get(x) ?? 8n) * 10n + (m.get(3n) ?? 6n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      source:
+        'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
+        '  if (x > 3n) {\n' +
+        '    m.set(x, 1n);\n' +
+        '  } else {\n' +
+        '    m.delete(3n);\n' +
+        '  }\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(3n, 4n);\n' +
+        '  const y = bump(m, x);\n' +
+        '  return y * 10n + (m.get(3n) ?? 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      source:
+        '// A non-void borrow may not return early yet.\n' +
+        'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
+        '  if (x > 3n) {\n' +
+        '    return 0n;\n' +
+        '  }\n' +
+        '  m.set(x, 1n);\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const y = bump(m, x);\n' +
+        '  return y + (m.get(x) ?? 0n);\n' +
+        '}\n',
+      refused: true,
+    },
+    {
+      source:
+        '// A branch may not forward its map yet.\n' +
+        'function put(m: Map<bigint, bigint>, x: bigint): void { m.set(x, 1n); }\n' +
+        'function maybe(m: Map<bigint, bigint>, x: bigint): void {\n' +
+        '  m.delete(0n);\n' +
+        '  if (x > 0n) {\n' +
+        '    put(m, x);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  maybe(m, x);\n' +
+        '  return m.get(x) ?? 0n;\n' +
+        '}\n',
+      refused: true,
+    },
+  ];
+  const inputs = [-9n, 0n, 3n, 4n, 17n];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: cases.map(({ source }) => ({
+      source, calls: inputs.map(x => ({ function: 'f', args: [encode(x)] })),
+    })) }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-map-borrow-control-'));
+  for (const [i, { source, refused }] of cases.entries()) {
+    const lean = results[i];
+    expect(lean?.parsed, source).toBe(true);
+    if (!lean?.parsed) continue;
+    const path = join(dir, `case${i}.mjs`);
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = (await import(pathToFileURL(path).href)) as { f: (x: bigint) => bigint };
+    for (const [j, x] of inputs.entries()) {
+      const got = lean.results[j] ?? null;
+      if (refused) {
+        expect(got, source).toBeNull();
+        continue;
+      }
+      let actual: NodeResult;
+      try {
+        actual = { returns: mod.f(x) };
+      } catch (thrown) {
+        actual = { throws: String(thrown), thrown };
+      }
+      if ('returns' in actual) expect(got && 'value' in got ? got.value : got, source).toEqual(encode(actual.returns));
+      else expect(got && 'throws' in got ? canonical(got.throws) : got, source).toBe(shownThrow(actual.thrown));
+    }
+  }
+});
+
 // A borrow that returns a value may only initialize a `const` or `let`
 // whose caller owns the map.
 test('map calls preserve the boundary between readonly inputs and pending borrows', async () => {

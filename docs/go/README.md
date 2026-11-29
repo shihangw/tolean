@@ -91,7 +91,7 @@ a transfer with pure functions.
 ### What is proved
 
 A pure function takes and returns `int`, `int64`, `bool` and `string`
-values and calls only other pure functions. Its body may declare locals with
+values, one or several, and calls only other pure functions. Its body may declare locals with
 `:=` or `var`, assign them with `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `++`
 and `--`, test with `if`, `else` and `switch`, and return. The translator writes each pure
 function through `tolean/Go/Translate/Pure.lean`, which proves that
@@ -230,22 +230,55 @@ has effects, and binds each such call with `←`. It refuses one in the right
 operand of `&&` or `||`, because `←` would run it even when Go does not. The
 corpus package `panics` shows both.
 
-The proved path also accepts a counted loop as the first statement of a
-function: `for i := a; i < b; i++ { body }`. Both bounds must be nonnegative
-integer literals below `2^63`, and the loop may take at most 256 iterations.
-The counter must have a fresh, unreserved name. The body may update parameters,
-declare iteration-local variables, and use the existing non-returning `if`
-forms. For example, `func Sum(total int) int` may start with
-`for i := 0; i < 10; i++ { total += i }` and then return `total`.
-Arithmetic in the body still wraps.
+A pure function may have several results, such as
+`func DivMod(a int, b int) (int, int)` or `(q, r int)`. A named result is a
+local that starts at its type's zero value. Its output returns a Lean tuple,
+`(Int × Int)`. `return a, b` evaluates its values from left to right, and
+`return f(…)` returns the results of a call with the same results. The
+statements `a, b := …` and `a, b = …` take their values from one call of a
+function with as many results, or from as many expressions, and any name
+may be the blank identifier `_`. Every value is evaluated before any local
+changes, so `a, b = b, a` swaps. The output takes the tuple apart with
+`let`:
 
-The bounds become a list of integers, and the shared `IR.Body.fold` threads
-the changed locals. `LoopFrame.loop_refines` uses
-`Core.Loop.execLoop_refines` to connect the source loop with that fold.
-`top_sound` connects the leading loop and its continuation to the existing
-package theorem. A panic in the body ends the loop, as a return does.
-The interpreter records the Go specification's “For statements with for
-clause” rule next to its counted-loop case.
+```lean
+def Rotate (a : Int) (b : Int) (c : Int) : Int :=
+  let (a, b, c) := (b, c, a)
+  (Go.wrap64 ((Go.wrap64 ((Go.wrap64 (a * (100 : Int))) + (Go.wrap64 (b * (10 : Int))))) + c))
+```
+
+A call with several results of a function that can panic may be the right
+side of `a, b := …` or `a, b = …`, or the value of `return`. The output
+binds the tuple with `>>=` and then takes it apart, so the callee's panic
+ends the caller.
+
+The proved path refuses a bare `return` with named results, `_, _ = f()`
+when `f` can panic, a `:=` that would redeclare a local in scope, two
+values of one statement that may each divide or index a string, and an
+assignment of several values in the body of a counted loop. The
+[decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
+reasons, and the corpus package `multi` shows the output.
+
+The proved path also accepts a counted loop at any position in a body:
+`for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
+local, `len` of a local, or a sum, difference or product of those. Each bound
+must have type `int`, must not read the counter, and must contain no division,
+so it cannot panic. The body must not change what the bounds read. The counter
+must have a fresh, unreserved name. The body may update locals, declare
+iteration-local variables, and use the existing non-returning `if` forms. For
+example, `func Bytes(s string) int` may sum `int(s[i])` with
+`for i := 0; i < len(s); i++`. Arithmetic in the body still wraps.
+
+The interpreter evaluates both bounds once, before the first iteration, and
+runs the body over the finite list `Go.upTo a b`. The translation emits the
+same list. When both bounds are literals and the loop takes at most 256
+iterations, it prints the list element by element, as before; otherwise it
+prints `(Go.upTo a b)`. The shared `IR.Body.fold` threads the changed locals,
+and `LoopFrame.loop_law` uses `Core.Loop.execLoop_refines` to connect the
+source loop with that fold wherever the loop stands. A panic in the body ends
+the loop, as a return does. The
+[record on counted-loop termination](../decisions/2026-11-28-go-counted-loop-termination.md)
+explains why the loop needs no fuel.
 
 The body may hold `break` and `continue`, and so may an `if`, a block or a
 switch inside it. The interpreter and the IR both have a `break` and a
@@ -255,11 +288,10 @@ runs such a body with `forIn`, where each run of the body gives a
 gives `done`. A block that breaks or continues must end its list of
 statements. A labeled `break` or `continue` stays refused.
 
-This proved form still refuses early return, nested loops,
-and loops after another statement. It also refuses computed bounds, other
-comparison or update operators, counter mutation, and more than 256
-iterations. The limit keeps the literal list emitted by this lowering within
-Lean's compilation recursion depth.
+This proved form refuses early return, nested loops, other comparison or
+update operators, counter mutation, bounds of another integer type, and
+bounds that could panic. A loop with only a condition stays refused, because
+the proved path has no termination measure for it.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved
 path because its value model has no slices. The older string translator's
@@ -270,7 +302,7 @@ write text. It builds the [Tolean IR](../decisions/2026-10-30-tolean-ir.md),
 the Lean code it writes as Lean data. `tolean/Go/IR.lean` adds what only Go
 needs to the shared IR: `Go.wrap64`, `++` on strings, `pure` for the
 value of a function that can panic, and the byte operations on strings. The shared IR gives `Int.tdiv`,
-`Int.tmod` and `throw`.
+`Int.tmod`, `throw`, and the tuples of several results.
 `tolean/Go/IR/Eval.lean` gives the IR a meaning.
 
 `tolean/Go/Spec/Eval.lean` is an interpreter for the pure subset. It runs
