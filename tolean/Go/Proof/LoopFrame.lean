@@ -208,7 +208,11 @@ theorem exec_ne_cont (fs : Funcs) : ∀ (fuel : Nat) (ρ : Eval.Env) (b : IR.Bod
   | fuel, ρ, .letArray .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
   | fuel, ρ, .matchNull .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
   | fuel, ρ, .matchTag .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
-  | fuel, ρ, .letTuple .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
+  | fuel, ρ, .letTuple names x rest, e, h => by
+    rw [IR.Body.exec.eq_def] at h
+    simp only [bind, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, _, _, h⟩ := h
+    exact exec_ne_cont fs fuel _ rest e h
   | fuel, ρ, .throw .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all [bind, Option.bind_eq_some_iff]
   | fuel, ρ, .letBorrow .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
   | fuel, ρ, .letCall .., e, h => by rw [IR.Body.exec.eq_def] at h; split at h <;> simp_all
@@ -303,6 +307,9 @@ mutual
 theorem eval_valueCode (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
     ∀ v : Eval.Val, IR.Expr.eval fs fuel env (valueCode v) = some v
   | .int _ | .bool _ | .str _ => by simp [valueCode, IR.Expr.eval]
+  | .pair a b => by
+    simp [valueCode, IR.Expr.eval, IR.Expr.evalList, eval_valueCode fs fuel env a,
+      eval_valueCode fs fuel env b, Eval.tupleVal]
   | .strct fields => by
     simp [valueCode, IR.Expr.eval, eval_valueCodeFields fs fuel env fields]
 
