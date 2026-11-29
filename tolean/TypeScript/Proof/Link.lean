@@ -360,6 +360,69 @@ theorem evalFind_false {α : Type} (fs : List (DeclRef × List String × IR.Body
       some ((xs.find? fun x => !p x).map encX) := by
   simpa using evalFind_find fs fuel ρ param body encX p false hb xs
 
+/-- Finding needs agreement only on the input elements. -/
+theorem evalFind_find_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool) (want : Bool)
+    (xs : List α)
+    (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
+    IR.Expr.evalFind fs fuel ρ param body want (xs.map encX) =
+      some ((xs.find? fun x => p x == want).map encX) := by
+  induction xs with
+  | nil => simp [IR.Expr.evalFind]
+  | cons x xs ih =>
+    simp only [List.mem_cons, forall_eq_or_imp] at hb
+    simp only [List.map_cons, IR.Expr.evalFind, hb.1, Option.bind_eq_bind, Option.bind_some,
+      List.find?_cons]
+    cases p x == want
+    · simp [ih hb.2]
+    · simp
+
+/-- `find` and `some` need agreement only on the input elements. -/
+theorem evalFind_true_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
+    (xs : List α)
+    (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
+    IR.Expr.evalFind fs fuel ρ param body true (xs.map encX) = some ((xs.find? p).map encX) := by
+  simpa using evalFind_find_on fs fuel ρ param body encX p true xs hb
+
+/-- `every` needs agreement only on the input elements. -/
+theorem evalFind_false_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
+    (xs : List α)
+    (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
+    IR.Expr.evalFind fs fuel ρ param body false (xs.map encX) =
+      some ((xs.find? fun x => !p x).map encX) := by
+  simpa using evalFind_find_on fs fuel ρ param body encX p false xs hb
+
+/-- `findIndex` needs agreement only on the input elements. -/
+theorem evalFindIdx_from_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
+    (xs : List α)
+    (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
+    ∀ start : Nat, IR.Expr.evalFindIdx fs fuel ρ param body start (xs.map encX) =
+      some ((xs.findIdx? p).map (· + start)) := by
+  induction xs with
+  | nil => intro start; simp [IR.Expr.evalFindIdx]
+  | cons x xs ih =>
+    intro start
+    simp only [List.mem_cons, forall_eq_or_imp] at hb
+    simp only [List.map_cons, IR.Expr.evalFindIdx, hb.1, Option.bind_eq_bind, Option.bind_some,
+      List.findIdx?_cons]
+    cases p x
+    · simp only [Bool.false_eq_true, if_false, ih hb.2 (start + 1), Option.map_map]
+      have key : (fun k => k + (start + 1)) = ((fun k => k + start) ∘ fun i => i + 1) := by
+        funext k; simp only [Function.comp_apply]; omega
+      simp [key]
+    · simp
+
+/-- The same from the first element. -/
+theorem evalFindIdx_findIdx_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
+    (xs : List α)
+    (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
+    IR.Expr.evalFindIdx fs fuel ρ param body 0 (xs.map encX) = some (xs.findIdx? p) := by
+  simpa using evalFindIdx_from_on fs fuel ρ param body encX p xs hb 0
+
 /-- `some` is `List.any`. -/
 @[simp] theorem find?_isSome {α : Type} (p : α → Bool) (xs : List α) :
     (xs.find? p).isSome = xs.any p := by
@@ -1059,7 +1122,7 @@ macro_rules
     `(tactic| (
       try simp [runIn, callIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
-        Expr.evalCall, Expr.evalList,
+        Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
         Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
         bindState, callResult, eqVal, ← List.map_reverse,
         -- `includes` on an array literal compares with `===` once the list
@@ -1084,7 +1147,7 @@ macro_rules
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.IntOp.apply,
+      all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, -List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,

@@ -6,8 +6,9 @@ The part of the Go translator that builds the Tolean IR, for pure functions.
 
 A pure function here takes and returns `int`, `int64`, `bool` and `string`
 values, and calls only pure functions that this part has already
-translated. It may read a constant of the package whose value is a literal,
-and the output writes that value where the function reads the name. Its body may declare and assign locals, use `+=`, `-=`, `*=`,
+translated. It may read a constant of the package whose value is a literal, or a
+package-level variable with such a value that nothing in the package
+changes, and the output writes that value where the function reads the name. Its body may declare and assign locals, use `+=`, `-=`, `*=`,
 `/=`, `%=`, `++` and `--`, test with `if`, `else` and `switch`, and return.
 An `if` or a `switch` may have an init statement. Integer arithmetic wraps
 through `Go.wrap64`, as Go's does.
@@ -47,6 +48,8 @@ inductive Ty where
   /-- The results of a function with several results: `pair a (pair b c)`
   for `(a, b, c)`, as Lean nests the tuple `A × B × C`. -/
   | pair (a b : Ty)
+  /-- A struct type that the package declares, by its name. -/
+  | strct (name : String)
 deriving DecidableEq, Repr, Inhabited
 
 /-- The types of the results that a type holds: the elements of a `pair`, or
@@ -67,6 +70,7 @@ def Ty.lean : Ty → IR.Ty
   | .bool => .bool
   | .string => .string
   | .int | .int64 | .untyped | .byte => .int
+  | .strct name => .struct ⟨"", name⟩
   | .pair a b => .tuple (a.lean :: Ty.leanRest b)
 
 /-- The elements of `A × B × C` after the first. -/
@@ -75,6 +79,7 @@ def Ty.leanRest : Ty → List IR.Ty
   | .bool => [.bool]
   | .string => [.string]
   | .int | .int64 | .untyped | .byte => [.int]
+  | .strct name => [.struct ⟨"", name⟩]
 
 end
 
@@ -82,13 +87,13 @@ end
 at 8 bits, which the subset leaves out. -/
 def Ty.isInt : Ty → Bool
   | .int | .int64 | .untyped => true
-  | .bool | .string | .byte | .pair .. => false
+  | .bool | .string | .byte | .pair .. | .strct _ => false
 
 /-- The integer types, which an integer constant can take and which the
 orders compare. -/
 def Ty.isNum : Ty → Bool
   | .int | .int64 | .untyped | .byte => true
-  | .bool | .string | .pair .. => false
+  | .bool | .string | .pair .. | .strct _ => false
 
 /-- The type that two operands share: the same type, or an untyped constant
 and an integer type. Two untyped constants share none, because the subset
@@ -170,35 +175,78 @@ def takenNames : List String :=
 
 def nameOK (name : String) : Bool := !takenNames.contains name
 
-/-- The type that a type expression names: a predeclared type, unless the
-package declares the name. -/
-def resolveType (ctx : Ctx) : Expr → Option Ty
-  | .ident _ name =>
-    if ctx.program.names.contains name then none
-    else match name with
-      | "int" => some .int
-      | "int64" => some .int64
-      | "bool" => some .bool
-      | "string" => some .string
-      | _ => none
+/-- The type of the subset that a predeclared type name names. -/
+def basicType : String → Option Ty
+  | "int" => some .int
+  | "int64" => some .int64
+  | "bool" => some .bool
+  | "string" => some .string
   | _ => none
+
+/-- The type that a type expression names other than a struct type: a
+predeclared type, unless the package declares the name, or a type of the package over a predeclared type.
+Such a type is its underlying type here. Go's type checker keeps the two
+apart, and a value of either has the same representation, so the output
+uses the underlying type. -/
+def basicTypeOf (ctx : Ctx) : Expr → Option Ty
+  | .ident _ name =>
+    match ctx.program.types.lookup name with
+    | some u => basicType u
+    | none =>
+    if ctx.program.names.contains name then none
+    else basicType name
+  | _ => none
+
+/-- The type that a type expression names: a struct type of the package, or
+what `basicTypeOf` gives. -/
+def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
+  match te with
+  | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | _ => none
+
+/-- The types of struct fields, when each has a predeclared type and a name
+that the output may use. -/
+def fieldTys (ctx : Ctx) : List (String × Expr) → Option (List (String × Ty))
+  | [] => some []
+  | (f, te) :: fs => do
+    let t ← basicTypeOf ctx te
+    if nameOK f then return (f, t) :: (← fieldTys ctx fs) else none
+
+/-- The fields of a struct type, with their types, when the type has a name
+that the output may use, its fields have distinct names, and `fieldTys`
+gives their types. -/
+def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) := do
+  let fields ← ctx.program.structs.lookup name
+  if nameOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
 
 /-- The zero value of a type, as code. -/
 def zeroCode : Ty → IR.Expr
   | .bool => .bool false
   | .string => .string ""
   | .int | .int64 | .untyped | .byte => .int 0
+  -- The translator writes no zero value of a struct this way.
+  | .strct _ => .none
   -- No declared variable has several values.
   | .pair .. => .none
 
 /-! ### Expressions -/
 
-/-- The code of a value: a literal. -/
+mutual
+
+/-- The code of a value: a literal. The translator writes it for constants,
+which are never structs, and for the items of a counted loop. -/
 def valueCode : Eval.Val → IR.Expr
   | .int n => .int n
   | .bool b => .bool b
   | .str s => .string s
   | .pair a b => .tuple [valueCode a, valueCode b]
+  | .strct fs => .struct (valueCodeFields fs) ⟨"", ""⟩ []
+
+def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
+  | [] => []
+  | (f, v) :: fs => (f, valueCode v) :: valueCodeFields fs
+
+end
 
 /-- The type of a constant of the package whose declaration names the type
 `type`, if any, and whose value is `v`. A constant without a type is untyped,
@@ -209,7 +257,7 @@ def constType (ctx : Ctx) (type : Option Expr) (v : Eval.Val) : Option Ty :=
     | none, .int _ => some .untyped
     | none, .bool _ => some .bool
     | none, .str _ => some .string
-    | none, .pair .. => none
+    | none, .pair .. | none, .strct _ => none
     | some te, _ => resolveType ctx te
   match t?, v with
   | some t, .int n => if t.isInt && -2 ^ 63 ≤ n && n < 2 ^ 63 then some t else none
@@ -270,11 +318,17 @@ def divisors : IR.Expr → List IR.Expr
   | .call _ args => divisorsList args
   | .ext _ args => divisorsList args
   | .tuple es => divisorsList es
+  | .field a _ _ => divisors a
+  | .struct fields _ _ => divisorsFields fields
+  | .structUpdate base fields => divisors base ++ divisorsFields fields
   | _ => []
 where
   divisorsList : List IR.Expr → List IR.Expr
     | [] => []
     | e :: es => divisors e ++ divisorsList es
+  divisorsFields : List (String × IR.Expr) → List IR.Expr
+    | [] => []
+    | (_, e) :: es => divisors e ++ divisorsFields es
 
 /-- `decide (d = 0)`. -/
 def isZero (d : IR.Expr) : IR.Expr := .decide (.eq d (.int 0))
@@ -369,12 +423,24 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .ge => compare sp .ge a ta b tb
   | .eq =>
     match ta.unify tb with
+    | some (.strct _) => reject sp "the subset does not compare structs"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
+    | some (.strct _) => reject sp "the subset does not compare structs"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
+
+/-- The elements of a struct literal have no keys, or a key for each field
+in `names`, in order. -/
+def keysInOrder (elts : List Expr) (names : List String) : Bool :=
+  !elts.any (Eval.keyName? · |>.isSome) || elts.map Eval.keyName? == names.map some
+
+/-- The object of `c.f` needs parentheses unless it is a name. -/
+def fieldWrap : IR.Expr → Bool
+  | .var _ => false
+  | _ => true
 
 /-- The arguments fit the parameters, one for one. -/
 def argsFit (codes : List (IR.Expr × Ty)) (params : List Ty) : Bool :=
@@ -391,12 +457,13 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       match env.lookup name with
       | some l => pure (.var name, l.type)
       | none =>
-        -- A constant of the package is its value.
+        -- A constant of the package, or a variable that nothing changes, is
+        -- its value.
         match ctx.program.consts.lookup name with
         | some (te, v) =>
           match constType ctx te v with
           | some t => pure (valueCode v, t)
-          | none => reject sp s!"the constant '{name}' has a type outside the subset"
+          | none => reject sp s!"the package-level '{name}' has a type outside the subset"
         | none =>
         match Eval.predeclared ctx.program name with
         | some (.bool b) => pure (.bool b, .bool)
@@ -439,6 +506,12 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
           | .len => if t = .string then pure (.ext .byteLen [c], .int) else reject sp "the subset takes len only of a string"
           | .toInt => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers"
           | .toInt64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers"
+          | .convert u =>
+            match basicType u with
+            | some .int => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers to an integer type"
+            | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
+            | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
+            | _ => reject sp s!"the subset leaves out conversions to '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
       | none => do
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
@@ -447,6 +520,25 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel args
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
+    -- `x.f`: a field of a struct.
+    | .selector sp x f => do
+      let (c, t) ← translateExpr ctx env fuel x
+      let .strct name := t | reject sp "the subset selects only fields of structs"
+      let some tys := structTys ctx name | reject sp s!"the struct '{name}' has a field outside the subset"
+      let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
+      pure (.field c (fieldWrap c) f, ft)
+    -- `S{…}`: a struct literal with no elements, with every field in order,
+    -- or with a key for every field in order.
+    | .composite sp (some (.ident _ name)) elts => do
+      let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
+      let ref : DeclRef := ⟨"", name⟩
+      if elts.isEmpty then pure (.struct (tys.map fun (f, t) => (f, zeroCode t)) ref [], .strct name)
+      else
+        unless keysInOrder elts (tys.map (·.1)) do
+          reject sp "a keyed struct literal must name every field once, in order"
+        let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        unless argsFit codes (tys.map (·.2)) do reject sp "the elements do not fit the fields"
+        pure (.struct ((tys.map (·.1)).zip (codes.map (·.1))) ref [], .strct name)
     | e => reject e.span "this expression is not supported"
 
 def translateArgs (ctx : Ctx) (env : Env) : Nat → List Expr → TM (List (IR.Expr × Ty))
@@ -520,6 +612,27 @@ locals that a branch changes. A function that can panic (`monadic`) returns
 inductive Tail where
   | ret (result : Ty) (monadic : Bool)
   | state (names : List String)
+  /-- The body of a loop that `break` or `continue` can end, with the locals
+  that it changes. Its end and `continue` give `ForInStep.yield`, and `break`
+  gives `ForInStep.done`. When `canEnd` is false, the statements must not run
+  to their end, because they stand in a branch that skips the code after it. -/
+  | loop (names : List String) (canEnd : Bool)
+  /-- The clauses of a switch that `break` can end, with the locals that the
+  switch changes. Its end and `break` give them. `canEnd` is as for `loop`. -/
+  | switch (names : List String) (canEnd : Bool)
+
+/-- A `return`, `break` or `continue` can end the statements: the code after
+a branch that does joins the other branch. -/
+def Tail.jumps : Tail → Bool
+  | .state _ => false
+  | _ => true
+
+/-- The tail of a branch that skips the code after it: the branch must not
+run to its end. -/
+def Tail.close : Tail → Tail
+  | .loop names _ => .loop names false
+  | .switch names _ => .switch names false
+  | t => t
 
 def blockStatements : Stmt → List Stmt
   | .block _ ss => ss
@@ -536,6 +649,7 @@ mutual
 def stmtChanges : Stmt → List String
   | .assign _ _ lhs _ => lhs.filterMap fun
     | .ident _ n => some n
+    | .selector _ (.ident _ n) _ => some n
     | _ => none
   | .incDec _ _ (.ident _ n) => [n]
   | .block _ ss => changesList ss
@@ -559,27 +673,56 @@ end
 
 mutual
 
-/-- The statement holds a `return`. -/
-def hasReturn : Stmt → Bool
-  | .ret .. => true
-  | .block _ ss => anyReturn ss
-  | .ifStmt _ _ _ t e => hasReturn t || optionReturn e
-  | .switchStmt _ _ _ _ cs => clausesReturn cs
+/-- The statement can end the statements around it early: it holds a
+`return` or a `continue`, or a `break` when `brk`. A `break` in a nested
+switch ends that switch, so it does not count there. -/
+def exits (brk : Bool) : Stmt → Bool
+  | .ret .. | .cont _ => true
+  | .brk _ => brk
+  | .block _ ss => exitsList brk ss
+  | .ifStmt _ _ _ t e => exits brk t || exitsOption brk e
+  | .switchStmt _ _ _ _ cs => exitsClauses cs
   | _ => false
 
-def anyReturn : List Stmt → Bool
+def exitsList (brk : Bool) : List Stmt → Bool
   | [] => false
-  | s :: ss => hasReturn s || anyReturn ss
+  | s :: ss => exits brk s || exitsList brk ss
 
-def optionReturn : Option Stmt → Bool
+def exitsOption (brk : Bool) : Option Stmt → Bool
   | none => false
-  | some s => hasReturn s
+  | some s => exits brk s
 
-def clausesReturn : List CaseClause → Bool
+def exitsClauses : List CaseClause → Bool
   | [] => false
-  | .mk _ _ body :: cs => anyReturn body || clausesReturn cs
+  | .mk _ _ body :: cs => exitsList false body || exitsClauses cs
 
 end
+
+mutual
+
+/-- The statement holds a `break` that ends a loop or a switch around it,
+outside any switch or loop of its own. -/
+def breaks : Stmt → Bool
+  | .brk _ => true
+  | .block _ ss => breaksList ss
+  | .ifStmt _ init _ t e => breaksOption init || breaks t || breaksOption e
+  | .switchStmt _ init _ _ _ => breaksOption init
+  | _ => false
+
+def breaksList : List Stmt → Bool
+  | [] => false
+  | s :: ss => breaks s || breaksList ss
+
+def breaksOption : Option Stmt → Bool
+  | none => false
+  | some s => breaks s
+
+end
+
+/-- Some clause of a switch holds a `break` that ends the switch. -/
+def clausesBreak : List CaseClause → Bool
+  | [] => false
+  | .mk _ _ body :: cs => breaksList body || clausesBreak cs
 
 /-! ### Switch statements
 
@@ -657,6 +800,10 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     match tail with
     | .ret .. => throw "the function can end without a return"
     | .state names => pure (.state names)
+    | .loop names true => pure (.yield names false)
+    | .switch names true => pure (.state names)
+    | .loop _ false | .switch _ false =>
+      throw "a branch that skips the code after its if must end with break, continue or return"
   | fuel + 1, st :: rest =>
     match bindCall? ctx env st with
     | some (form, sp, f, args, sig) => do
@@ -736,6 +883,16 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         let (c', t') ← translateBinary sp o (.var x) l.type c t
         unless t' = l.type do reject sp "the value does not have the type of the local"
         return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
+    -- `x.f = e` sets the field `f` of the local struct `x`.
+    | .assign sp "=" [.selector _ (.ident _ x) f] [e] => do
+      let some l := env.lookup x | reject sp s!"unknown local '{x}'"
+      let .strct name := l.type | reject sp "the subset sets only fields of structs"
+      let some tys := structTys ctx name | reject sp s!"the struct '{name}' has a field outside the subset"
+      let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
+      let (c, t) ← translateExpr ctx env exprFuel e
+      unless t.fits ft do reject sp "the value does not have the type of the field"
+      let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
+      return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
     | .incDec sp op (.ident _ x) => do
       let some o := Eval.incDecOp? op | reject sp s!"the operator '{op}' is not supported"
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
@@ -749,7 +906,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
           let (c, t') ← translateExpr ctx env exprFuel e
           unless t'.fits t do reject sp "the value does not have the declared type"
           pure c
-        | [] => pure (zeroCode t)
+        | [] => if t matches .strct _ then reject sp "the subset declares a struct with a literal" else pure (zeroCode t)
         | _ => reject sp "declare one variable at a time"
       let env' ← declare env sp x t
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))
@@ -758,7 +915,9 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .ifStmt sp (some s) c t els =>
       translateStmts ctx env tail fuel (.block sp [s, .ifStmt sp none c t els] :: rest)
     -- A switch is a chain of `if` statements, inside a block after its init
-    -- statement.
+    -- statement. When a clause breaks, the chain is a branch whose end and
+    -- `break` give the locals that the switch changes, and the code after
+    -- the switch follows it.
     | .switchStmt sp init tag bsp clauses => do
       if tag.isSome && !hasCase clauses then
         reject sp "a switch with an expression needs a case"
@@ -766,15 +925,39 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let st' := match init with
         | none => chain
         | some s => .block bsp [s, chain]
-      translateStmts ctx env tail fuel (st' :: rest)
+      if clausesBreak clauses then
+        match init with
+        | some s =>
+          translateStmts ctx env tail fuel
+            (.block bsp [s, .switchStmt sp none tag bsp clauses] :: rest)
+        | none =>
+          let names := changedNames [chain] env
+          if names.isEmpty then reject sp "a switch that breaks must change a local"
+          let inner ← translateStmts ctx env (.switch names true) fuel [chain]
+          return .letState names inner (← translateStmts ctx env tail fuel rest)
+      else
+        translateStmts ctx env tail fuel (st' :: rest)
+    -- `break` ends the innermost loop or switch, and `continue` the run of
+    -- the innermost loop's body.
+    | .brk sp => do
+      unless rest.isEmpty do reject sp "the code after break is unreachable"
+      match tail with
+      | .loop names _ => pure (.done names false)
+      | .switch names _ => pure (.state names)
+      | _ => reject sp "break must be in a for loop or a switch"
+    | .cont sp => do
+      unless rest.isEmpty do reject sp "the code after continue is unreachable"
+      match tail with
+      | .loop names _ => pure (.yield names false)
+      | _ => reject sp "continue must be in a for loop, outside a switch that breaks"
     -- A block: what it declares goes out of scope at its end. When it
     -- returns, it must end the function. Otherwise it gives the locals that it
     -- changes, as a branch does.
     | .block sp body => do
-      if anyReturn body then
-        let .ret .. := tail | reject sp "only a branch that always returns may return"
+      if exitsList true body then
+        unless tail.jumps do reject sp "only a branch that always returns may return"
         unless rest.isEmpty do
-          reject sp "a block, or an if or switch with an init statement, that returns must end the function"
+          reject sp "a block, or an if or switch with an init statement, that returns, breaks or continues must end its statements"
         translateStmts ctx env tail fuel body
       else
         let names := changedNames body env
@@ -795,11 +978,11 @@ def translateIf (ctx : Ctx) (env : Env) (tail : Tail) : Nat → Span → Expr �
     unless ct = .bool do reject sp "a condition must be a boolean"
     let thenSS := blockStatements t
     let elseSS := elseStatements els
-    if anyReturn (thenSS ++ elseSS) then
-      let .ret .. := tail | reject sp "only a branch that always returns may return"
+    if exitsList true (thenSS ++ elseSS) then
+      unless tail.jumps do reject sp "only a branch that always returns may return"
       if els.isSome && !rest.isEmpty then
-        reject sp "when a branch returns and the if has an else, nothing may follow the if"
-      let whenTrue ← translateStmts ctx env tail fuel thenSS
+        reject sp "when a branch returns, breaks or continues and the if has an else, nothing may follow the if"
+      let whenTrue ← translateStmts ctx env (if rest.isEmpty then tail else tail.close) fuel thenSS
       let whenFalse ← translateStmts ctx env tail fuel (elseSS ++ rest)
       return guarded cond (.ite cond whenTrue whenFalse)
     else
@@ -824,10 +1007,14 @@ def translateTop (ctx : Ctx) (env : Env) (result : Ty) (monadic : Bool) : List S
       reject sp "the counted body must not change its counter or contain another loop"
     let inner ← declare env sp index .int
     let changed := (env.filter fun l => (changesList ss).contains l.name)
-    let body ← translateStmts ctx inner (.state (changed.map (·.name))) stmtFuel ss
+    -- A body that breaks or continues runs with `forIn`, and each run gives
+    -- a `ForInStep`.
+    let jumps := exitsList true ss
+    let tail := if jumps then .loop (changed.map (·.name)) true else .state (changed.map (·.name))
+    let body ← translateStmts ctx inner tail stmtFuel ss
     let next ← translateStmts ctx env (.ret result monadic) stmtFuel rest
     return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
-      index .int body (.list (items.map valueCode) .int) next false none
+      index .int body (.list (items.map valueCode) .int) next jumps none
   | ss => translateStmts ctx env (.ret result monadic) stmtFuel ss
 
 /-- The parameters and their types. A parameter without a name, as in

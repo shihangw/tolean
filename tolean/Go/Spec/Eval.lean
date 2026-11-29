@@ -48,8 +48,52 @@ inductive Val where
   | int (i : Int)
   | bool (b : Bool)
   | str (s : String)
+  /-- A struct: the value of each field, in the order that its type declares
+  them (Go specification, "Struct types"). -/
+  | strct (fields : List (String × Val))
+  /-- The results of a call with several results: `pair a (pair b c)` for
+  `a, b, c`. -/
   | pair (a b : Val)
-deriving Inhabited, DecidableEq, Repr
+deriving Inhabited, Repr
+
+mutual
+
+/-- Equality of values. `deriving DecidableEq` does not handle the list of
+fields, so it is written out. -/
+def Val.decEq : (a b : Val) → Decidable (a = b)
+  | .int a, .int b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
+  | .bool a, .bool b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
+  | .str a, .str b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
+  | .strct a, .strct b =>
+    match Val.decEqFields a b with
+    | isTrue h => isTrue (h ▸ rfl)
+    | isFalse h => isFalse (by simp [h])
+  | .pair a b, .pair c d =>
+    match Val.decEq a c, Val.decEq b d with
+    | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
+    | isFalse h, _ => isFalse (by simp [h])
+    | _, isFalse h => isFalse (by simp [h])
+  | .int _, .bool _ | .int _, .str _ | .int _, .strct _
+  | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
+  | .str _, .int _ | .str _, .bool _ | .str _, .strct _
+  | .strct _, .int _ | .strct _, .bool _ | .strct _, .str _
+  | .int _, .pair .. | .bool _, .pair .. | .str _, .pair .. | .strct _, .pair ..
+  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _ => isFalse (by simp)
+
+def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
+  | [], [] => isTrue rfl
+  | [], _ :: _ | _ :: _, [] => isFalse (by simp)
+  | (n, v) :: a, (m, w) :: b =>
+    if hn : n = m then
+      match Val.decEq v w, Val.decEqFields a b with
+      | isTrue hv, isTrue ha => isTrue (by rw [hn, hv, ha])
+      | isFalse hv, _ => isFalse (by simp [hv])
+      | _, isFalse ha => isFalse (by simp [ha])
+    else isFalse (by simp [hn])
+
+end
+
+instance : DecidableEq Val := Val.decEq
 
 /-- The variables in scope, innermost first. -/
 abbrev Env := List (String × Val)
@@ -208,9 +252,11 @@ def indexString : Val → Val → Res Val Val
   | _, _ => none
 
 /-- A predeclared function of the subset: `len`, and the conversions to
-`int` and `int64`. -/
+`int` and `int64`. `convert u` is a conversion to a type of the package whose
+underlying type is the predeclared type `u`. -/
 inductive Builtin where
   | len | toInt | toInt64
+  | convert (u : String)
 deriving DecidableEq, Repr
 
 /-- A predeclared function on the value of its argument. `len` of a string is
@@ -225,6 +271,14 @@ def applyBuiltin : Builtin → Val → Option Val
   | .len, _ => none
   | .toInt, v => some v
   | .toInt64, v => some v
+  -- A conversion to a type with the same underlying type keeps the value
+  -- (Go specification, "Conversions"). An integer converted to a string
+  -- type is the UTF-8 encoding of a code point, which the subset leaves out.
+  | .convert u, v =>
+    if u == "string" then match v with
+      | .str s => some (.str s)
+      | _ => none
+    else some v
 
 /-- A unary operator on the value of its operand. `-` wraps, as `0 - x`
 does. -/
@@ -256,11 +310,15 @@ def incDecOp? : String → Option BinOp
 /-! ### Programs -/
 
 /-- What a statement list does: it runs to its end with the variables it
-leaves, it returns a value, or it panics with a value. -/
+leaves, it returns a value, it panics with a value, or it runs `break` or
+`continue` with the variables at that point (Go specification, "Break
+statements" and "Continue statements"). -/
 inductive Outcome where
   | normal (env : Env)
   | ret (v : Val)
   | panic (v : Val)
+  | brk (env : Env)
+  | cont (env : Env)
 deriving Inhabited
 
 /-- A loop ends the function both when its body returns and when it panics,
@@ -270,6 +328,8 @@ def Outcome.toLoop : Outcome → tolean.Core.Loop.Outcome Env (Except Val Val)
   | .normal env => .normal env
   | .ret value => .ret (.ok value)
   | .panic value => .ret (.error value)
+  | .brk env => .brk env
+  | .cont env => .cont env
 
 def Outcome.fromLoop : tolean.Core.Loop.Outcome Env (Except Val Val) → Option Outcome
   | .normal env => some (.normal env)
@@ -369,15 +429,21 @@ def countedBodySafe (index : String) : Stmt → Bool
   | .assign _ _ [.ident _ name] [_] => name != index
   | .incDec _ _ (.ident _ name) => name != index
   | .ret _ _ => true
+  | .brk _ | .cont _ => true
   | .block _ ss => countedStatementsSafe index ss
   | .ifStmt _ none _ t none => countedBodySafe index t
   | .ifStmt _ none _ t (some e) => countedBodySafe index t && countedBodySafe index e
+  | .switchStmt _ none _ _ cs => countedClausesSafe index cs
   | .decl _ (.mk _ "var" [.value _ [name] _ _]) => name != index
   | _ => false
 
 def countedStatementsSafe (index : String) : List Stmt → Bool
   | [] => true
   | s :: ss => countedBodySafe index s && countedStatementsSafe index ss
+
+def countedClausesSafe (index : String) : List CaseClause → Bool
+  | [] => true
+  | .mk _ _ body :: cs => countedStatementsSafe index body && countedClausesSafe index cs
 
 end
 
@@ -389,9 +455,16 @@ structure Program where
   /-- The names that the package or its imports declare. A name such as
   `int` or `true` is predeclared only when the package does not declare it. -/
   names : List String
-  /-- Each package-level constant that the subset models: its name, its type
-  when the declaration names one, and its value. -/
+  /-- Each package-level constant, and each package-level variable that
+  never changes, that the subset models: its name, its type when the
+  declaration names one, and its value. -/
   consts : List (String × Option Expr × Val) := []
+  /-- Each struct type that the package declares: its name, and the name and
+  type of each field, in order. -/
+  structs : List (String × List (String × Expr)) := []
+  /-- Each type that the package declares over a predeclared type, such as
+  `type Celsius int`: its name and the name of the predeclared type. -/
+  types : List (String × String) := []
 
 /-- The names of the parameters, in order. A parameter without a name, as in
 `func f(int) int`, still takes an argument, and its name is `_`, which no
@@ -437,6 +510,9 @@ def predeclared (p : Program) (name : String) : Option Val :=
 /-- The predeclared function that the name `f` calls, unless the package
 declares the name (Go specification, "Predeclared identifiers"). -/
 def builtin (p : Program) (f : String) : Option Builtin :=
+  match p.types.lookup f with
+  | some u => some (.convert u)
+  | none =>
   if p.names.contains f then none
   else match f with
     | "len" => some .len
@@ -473,11 +549,192 @@ def declConsts (names : List String) : Decl → List (String × Option Expr × V
     | _ => none
   | _ => []
 
+/-- The fields of a struct type, each with its own name (Go specification,
+"Struct types"): `X, Y int` declares two. An embedded field has no name of
+its own, so a struct with one leaves the subset, as does one whose field
+names repeat, which Go refuses. -/
+def structFields (fields : List Field) : Option (List (String × Expr)) := do
+  let fs ← fields.mapM fun
+    | .mk _ [] _ _ => none
+    | .mk _ names type _ => some (names.map (·, type))
+  let fs := fs.flatten
+  if (fs.map (·.1)).Nodup then some fs else none
+
+/-- The struct types of one top-level declaration (Go specification, "Type
+declarations"): `type S struct { … }`. -/
+def declStructs : Decl → List (String × List (String × Expr))
+  | .gen (.mk _ "type" specs) => specs.filterMap fun
+    | .type _ x (.structType _ fields) false => (x, ·) <$> structFields fields
+    | _ => none
+  | _ => []
+
+/-- The predeclared types that a type of the package may have as its
+underlying type. -/
+def basicTypes : List String := ["int", "int64", "bool", "string"]
+
+/-- The types of one top-level declaration that the subset models (Go
+specification, "Type declarations"): a type definition or alias over a
+predeclared type, such as `type Celsius int`, when the package does not
+declare the predeclared name. Its underlying type is that predeclared type.
+A type over another type of the package, or over a composite type, leaves the
+subset. -/
+def declTypes (names : List String) : Decl → List (String × String)
+  | .gen (.mk _ "type" specs) => specs.filterMap fun
+    | .type _ x (.ident _ u) _ =>
+      if basicTypes.contains u && !names.contains u then some (x, u) else none
+    | _ => none
+  | _ => []
+
+/-! ### Package-level variables
+
+A package-level variable joins the program's values only when nothing can
+change it after package initialization. Then every read gives its initial
+value, as a constant does. The checks below are syntactic and conservative:
+they look at every function, method, `init` function and function literal of
+the package, and they reject a name on the left of any assignment, as the
+target of `++` or `--` or of a `range` with `=`, or after `&`, even where a
+local of the same name is meant. Another package can assign an exported
+variable, so only an unexported one qualifies. -/
+
+/-- The variable that an assignment to `e` changes, or whose address `&e`
+takes: `x` for `x`, `x.f`, `x[i]`, `x[i:j]`, `*x` and `(x)`. -/
+def rootName : Expr → Option String
+  | .ident _ n => some n
+  | .selector _ o _ => rootName o
+  | .index _ o _ => rootName o
+  | .sliceExpr _ o _ _ => rootName o
+  | .paren _ e => rootName e
+  | .star _ e => rootName e
+  | _ => none
+
+mutual
+
+/-- The names that `&` takes the address of somewhere in an expression,
+including in the body of a function literal. -/
+def Expr.writes : Expr → List String
+  | .ident .. | .lit .. => []
+  | .composite _ t es => optExprWrites t ++ exprsWrites es
+  | .keyValue _ k v => Expr.writes k ++ Expr.writes v
+  | .paren _ e => Expr.writes e
+  | .selector _ o _ => Expr.writes o
+  | .index _ o i => Expr.writes o ++ Expr.writes i
+  | .sliceExpr _ o l h => Expr.writes o ++ optExprWrites l ++ optExprWrites h
+  | .call _ f as _ => Expr.writes f ++ exprsWrites as
+  | .star _ e => Expr.writes e
+  | .unary _ op a => (if op == "&" then (rootName a).toList else []) ++ Expr.writes a
+  | .binary _ _ l r => Expr.writes l ++ Expr.writes r
+  | .sliceType .. | .arrayType .. | .mapType .. | .structType .. | .interfaceType ..
+  | .funcType .. | .ellipsis .. => []
+  | .typeAssert _ o _ => Expr.writes o
+  | .funcLit _ _ b => Stmt.writes b
+
+def exprsWrites : List Expr → List String
+  | [] => []
+  | e :: es => Expr.writes e ++ exprsWrites es
+
+def optExprWrites : Option Expr → List String
+  | none => []
+  | some e => Expr.writes e
+
+/-- The names that a statement may change: the roots of its assignment
+targets, and the names whose address it takes. -/
+def Stmt.writes : Stmt → List String
+  | .block _ ss => stmtsWrites ss
+  | .expr _ e => Expr.writes e
+  | .assign _ _ lhs rhs => lhs.filterMap rootName ++ exprsWrites lhs ++ exprsWrites rhs
+  | .incDec _ _ t => (rootName t).toList ++ Expr.writes t
+  | .decl _ d => genWrites d
+  | .ret _ es => exprsWrites es
+  | .brk _ | .cont _ => []
+  | .ifStmt _ i c b e => optStmtWrites i ++ Expr.writes c ++ Stmt.writes b ++ optStmtWrites e
+  | .forStmt _ i c p b => optStmtWrites i ++ optExprWrites c ++ optStmtWrites p ++ Stmt.writes b
+  | .range _ op k v x b =>
+    (if op == some "=" then (k.bind rootName).toList ++ (v.bind rootName).toList else []) ++
+      optExprWrites k ++ optExprWrites v ++ Expr.writes x ++ Stmt.writes b
+  | .switchStmt _ i t _ cs => optStmtWrites i ++ optExprWrites t ++ clausesWrites cs
+  | .typeSwitch _ i g _ cs => optStmtWrites i ++ Stmt.writes g ++ clausesWrites cs
+  | .deferStmt _ c => Expr.writes c
+
+def stmtsWrites : List Stmt → List String
+  | [] => []
+  | s :: ss => Stmt.writes s ++ stmtsWrites ss
+
+def optStmtWrites : Option Stmt → List String
+  | none => []
+  | some s => Stmt.writes s
+
+def clausesWrites : List CaseClause → List String
+  | [] => []
+  | .mk _ es body :: cs => (match es with | some es => exprsWrites es | none => []) ++
+      stmtsWrites body ++ clausesWrites cs
+
+/-- The writes of a declaration inside a function: the initial values of a
+`var` or `const`. -/
+def genWrites : GenDecl → List String
+  | .mk _ _ specs => specsWrites specs
+
+def specsWrites : List Spec → List String
+  | [] => []
+  | .value _ _ _ vs :: rest => exprsWrites vs ++ specsWrites rest
+  | _ :: rest => specsWrites rest
+
+end
+
+/-- The names that some function of the package may change, and those whose
+address some initial value of the package takes. -/
+def declWrites : Decl → List String
+  | .func _ _ _ _ _ body => Stmt.writes body
+  | .gen d => genWrites d
+
+/-- A name is exported when it starts with an upper-case letter (Go
+specification, "Exported identifiers"). The parser reads ASCII names only. -/
+def exported (name : String) : Bool :=
+  match name.toList with
+  | c :: _ => c.isUpper
+  | [] => false
+
+/-- The zero value of a predeclared type name, unless the package declares
+it (Go specification, "The zero value"). -/
+def basicZero (names : List String) : Expr → Option Val
+  | .ident _ n =>
+    if names.contains n then none
+    else match n with
+      | "int" | "int64" => some (.int 0)
+      | "bool" => some (.bool false)
+      | "string" => some (.str "")
+      | _ => none
+  | _ => none
+
+/-- The variables of one top-level declaration that never change (Go
+specification, "Variable declarations" and "Package initialization"): a
+`var` spec that declares one unexported name that nothing writes, with a
+literal value, as a constant has, or with a type and no value, so that it
+starts at the type's zero value. Without a type, an integer variable is an
+`int`, the default type of its literal. A variable with any other initial value
+leaves the subset, because its value would depend on the order of package
+initialization. -/
+def declVars (names written : List String) : Decl → List (String × Option Expr × Val)
+  | .gen (.mk _ "var" specs) => specs.filterMap fun
+    | .value _ [x] type values =>
+      if exported x || written.contains x || x == "_" then none
+      else match values, type with
+        | [e], _ => constValue? names e |>.map fun v =>
+          match type, v with
+          | none, .int _ => (x, some (.ident default "int"), v)
+          | _, _ => (x, type, v)
+        | [], some t => (fun v => (x, some t, v)) <$> basicZero names t
+        | _, _ => none
+    | _ => none
+  | _ => []
+
 /-- The program of the declarations of a package's files. -/
 def program (decls : List Decl) : Program where
   funcs := decls.filterMap funcOf
   names := decls.flatMap declNames
-  consts := decls.flatMap (declConsts (decls.flatMap declNames))
+  types := decls.flatMap (declTypes (decls.flatMap declNames))
+  consts := decls.flatMap (declConsts (decls.flatMap declNames)) ++
+    decls.flatMap (declVars (decls.flatMap declNames) (decls.flatMap declWrites))
+  structs := decls.flatMap declStructs
 
 /-- The value of a package-level name that no variable hides: a constant of
 the package, or a predeclared name that the package does not declare (Go
@@ -487,15 +744,78 @@ def global (p : Program) (name : String) : Option Val :=
   | some (_, v) => some v
   | none => predeclared p name
 
-/-- The zero value of a type (Go specification, "The zero value"). -/
-def zeroOf (p : Program) : Expr → Option Val
+/-- The zero value of a predeclared type of the subset. -/
+def zeroOfBasic : String → Option Val
+  | "int" | "int64" => some (.int 0)
+  | "bool" => some (.bool false)
+  | "string" => some (.str "")
+  | _ => none
+
+/-- The zero value of a type other than a struct type: a predeclared type of
+the subset, unless the package declares the name, or a type of the package
+over one, which has the zero value of its underlying type. -/
+def basicZeroOf (p : Program) : Expr → Option Val
   | .ident _ name =>
+    match p.types.lookup name with
+    | some u => zeroOfBasic u
+    | none =>
     if p.names.contains name then none
     else match name with
       | "int" | "int64" => some (.int 0)
       | "bool" => some (.bool false)
       | "string" => some (.str "")
       | _ => none
+  | _ => none
+
+/-- The zero value of a type (Go specification, "The zero value"). A struct's
+is the zero value of each field, and the subset's fields have predeclared
+types. -/
+def zeroOf (p : Program) (te : Expr) : Option Val :=
+  match te with
+  | .ident _ name =>
+    match p.structs.lookup name with
+    | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> basicZeroOf p t
+    | none => basicZeroOf p te
+  | _ => none
+
+/-- The element of a composite literal without its key. -/
+def elemValue : Expr → Expr
+  | .keyValue _ _ v => v
+  | e => e
+
+/-- The field that a key of a struct literal names. -/
+def keyName? : Expr → Option String
+  | .keyValue _ (.ident _ f) _ => some f
+  | _ => none
+
+/-- The value of a struct literal of a type with `fields`, whose elements
+`elts` have the values `vals` (Go specification, "Composite literals"). The
+elements are all keyed or none is. A keyed literal gives each field it names
+its element's value and the others their zero value, and every key must name
+a field once. One without keys gives every field in order. -/
+def structLit (p : Program) (fields : List (String × Expr)) (elts : List Expr) (vals : List Val) :
+    Option Val :=
+  if elts.all (keyName? · |>.isSome) then do
+    let keys ← elts.mapM keyName?
+    unless keys.Nodup && keys.all (fields.lookup · |>.isSome) do none
+    let given := keys.zip vals
+    return .strct (← fields.mapM fun (f, t) =>
+      match given.lookup f with
+      | some v => some (f, v)
+      | none => (f, ·) <$> basicZeroOf p t)
+  else if elts.any (keyName? · |>.isSome) || vals.length != fields.length then none
+  else some (.strct ((fields.map (·.1)).zip vals))
+
+/-- The field `f` of a struct (Go specification, "Selectors"). -/
+def fieldOf (v : Val) (f : String) : Option Val :=
+  match v with
+  | .strct fs => fs.lookup f
+  | _ => none
+
+/-- A struct with the field `f` set to `w`. -/
+def setField (v : Val) (f : String) (w : Val) : Option Val :=
+  match v with
+  | .strct fs => if (fs.lookup f).isSome then some (.strct (fs.map fun (g, u) => (g, if g == f then w else u))) else none
   | _ => none
 
 /-- Every statement has a positive size, so that a statement with an init
@@ -555,6 +875,14 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
         | [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
         | _ => none
       | none => callFunc p fuel env f args
+  -- `x.f` reads the field `f` of the struct `x`.
+  | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
+  -- `T{…}`: the elements are evaluated in order (Go specification, "Order
+  -- of evaluation"), then the struct is built.
+  | .composite _ (some (.ident _ t)) elts =>
+    match p.structs.lookup t with
+    | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
+    | none => none
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
 
@@ -581,6 +909,16 @@ termination_by (fuel, sizeOf args, 1)
 def evalList (p : Program) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
   | [] => .ok []
   | e :: es => (eval p fuel env e).andThen fun v => (evalList p fuel env es).andThen fun vs => .ok (v :: vs)
+termination_by es => (fuel, sizeOf es, 0)
+
+/-- The values of the elements of a composite literal, in order, without
+their keys. -/
+def evalElems (p : Program) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
+  | [] => .ok []
+  | .keyValue _ _ v :: es => (eval p fuel env v).andThen fun x =>
+    (evalElems p fuel env es).andThen fun xs => .ok (x :: xs)
+  | e :: es => (eval p fuel env e).andThen fun x =>
+    (evalElems p fuel env es).andThen fun xs => .ok (x :: xs)
 termination_by es => (fuel, sizeOf es, 0)
 
 /-- The `n` values on the right of an assignment to `n` names: the results of
@@ -630,6 +968,12 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
         withValue ((eval p fuel env e).andThen fun v => operate o old v) fun w =>
           some (.normal (env.set x w))
     | none => none
+  -- `x.f = e`: `e` is evaluated, then the field `f` of the variable `x`
+  -- changes (Go specification, "Assignment statements").
+  | .assign _ "=" [.selector _ (.ident _ x) f] [e] =>
+    withValue (eval p fuel env e) fun v => do
+      let old ← env.lookup x
+      return .normal (env.set x (← setField old f v))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x
@@ -650,12 +994,16 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     match ← execStmt p fuel env s with
     | .ret v => some (.ret v)
     | .panic x => some (.panic x)
+    | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+    | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
     | .normal env1 =>
       have := stmt_size_pos s
       match ← execStmt p fuel env1 (.ifStmt sp none c t els) with
       | .ret v => some (.ret v)
       | .panic x => some (.panic x)
       | .normal env' => some (.normal (env'.drop (env'.length - env.length)))
+      | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+      | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
   | .ifStmt _ none c t els =>
     withValue (eval p fuel env c) fun
       | .bool b => do
@@ -667,6 +1015,8 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
         | .ret v => some (.ret v)
         | .panic x => some (.panic x)
         | .normal env' => some (.normal (env'.drop (env'.length - env.length)))
+        | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+        | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
       | _ => none
   -- `switch s; x { case a, b: … default: … }` (Go specification, "Switch
   -- statements"). The simple statement `s` runs first, in the implicit block
@@ -675,16 +1025,22 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     match ← execStmt p fuel env s with
     | .ret v => some (.ret v)
     | .panic x => some (.panic x)
+    | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+    | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
     | .normal env1 =>
       have := stmt_size_pos s
       match ← execStmt p fuel env1 (.switchStmt sp none tag bsp clauses) with
       | .ret v => some (.ret v)
       | .panic x => some (.panic x)
       | .normal env' => some (.normal (env'.drop (env'.length - env.length)))
+      | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+      | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
   -- The switch expression is evaluated exactly once, and a missing one stands
   -- for the boolean value `true`. Each clause is an implicit block, so what
   -- it declares goes out of scope at its end. The subset has no
-  -- `fallthrough`: the parser refuses it.
+  -- `fallthrough`: the parser refuses it. A `break` in a clause ends the
+  -- switch, which then completes normally (Go specification, "Break
+  -- statements").
   | .switchStmt _ none tag _ clauses =>
     withValue (match tag with
         | none => Res.ok (.bool true)
@@ -693,11 +1049,20 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
       | .ret v => some (.ret v)
       | .panic x => some (.panic x)
       | .normal env' => some (.normal (env'.drop (env'.length - env.length)))
+      | .brk env' => some (.normal (env'.drop (env'.length - env.length)))
+      | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
   | .block _ body => do
     match ← exec p fuel env body with
     | .ret v => some (.ret v)
     | .panic x => some (.panic x)
     | .normal env' => some (.normal (env'.drop (env'.length - env.length)))
+    | .brk env' => some (.brk (env'.drop (env'.length - env.length)))
+    | .cont env' => some (.cont (env'.drop (env'.length - env.length)))
+  -- `break` and `continue` without a label (Go specification, "Break
+  -- statements" and "Continue statements"). The innermost `for` or `switch`
+  -- around them handles the outcome. `go build` refuses one outside them.
+  | .brk _ => some (.brk env)
+  | .cont _ => some (.cont env)
   -- Go specification, "For statements with for clause". The body cannot
   -- change the counter, and literal bounds cannot change between iterations.
   | .forStmt _ init cond post (.block span body) => do
@@ -752,6 +1117,8 @@ def exec (p : Program) (fuel : Nat) (env : Env) : List Stmt → Option Outcome
     match ← execStmt p fuel env s with
     | .ret v => some (.ret v)
     | .panic x => some (.panic x)
+    | .brk env' => some (.brk env')
+    | .cont env' => some (.cont env')
     | .normal env' => exec p fuel env' rest
 termination_by ss => (fuel, sizeOf ss, 0)
 
@@ -767,6 +1134,6 @@ def runIn (p : Program) (name : String) (args : List Val) (fuel : Nat := 64) :
   match ← execStmt p fuel (params.zip args).reverse body with
   | .ret v => some (.ok v)
   | .panic x => some (.error x)
-  | .normal _ => none
+  | _ => none
 
 end tolean.Go.Eval

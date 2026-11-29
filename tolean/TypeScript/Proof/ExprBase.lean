@@ -208,6 +208,7 @@ def callO (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat) (key : De
   | fuel + 1 => do
     let (params, body) ← fs.lookup key
     if params.length != vs.length then none
+    if body.returnedState.isSome then none
     match ← IR.Body.exec fs fuel (params.zip vs).reverse body with
     | .ret r => some r
     | .normal _ | .brk _ | .cont _ => none
@@ -230,6 +231,36 @@ structure CallsAgree (p : Eval.Program) (fs : List (DeclRef × List String × IR
       (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
       Eval.execStmt ⟨p, key.file⟩ k (ps.zip vs).reverse source = some (.normal afterS) ∧
       ∀ q ∈ params, afterS.lookup q = after.lookup q
+  /-- A throw out of a borrowing function throws the same value in the
+  source. -/
+  borrowError : ∀ k, fuel = k + 1 → ∀ key ps body indices params (vs : List (Val N)) t,
+    fs.lookup key = some (ps, body) →
+    indices.mapM (ps[·]?) = some params →
+    body.returnedState = some params →
+    ps.length = vs.length →
+    IR.Body.exec fs k (ps.zip vs).reverse body = some (.ret (.error t)) →
+    ∃ source,
+      (Eval.functionsOf p).lookup key = some (ps, source) ∧
+      (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
+      Eval.execStmt ⟨p, key.file⟩ k (ps.zip vs).reverse source = some (.ret (.error t))
+  /-- A borrowing function that returns a value binds its variable `r` for
+  it, which the body assigns, and returns `r` with the selected maps through
+  a normal completion too. -/
+  value : ∀ k, fuel = k + 1 → ∀ key ps body indices params r (vs : List (Val N)) after,
+    fs.lookup key = some (ps, body) →
+    indices.mapM (ps[·]?) = some params →
+    body.returnedState = some (r :: params) →
+    r ∉ ps →
+    ps.length = vs.length →
+    IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some (.normal after) →
+    ∃ source afterS,
+      (Eval.functionsOf p).lookup key = some (ps, source) ∧
+      (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
+      source.borrowResult? = some r ∧
+      Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) ps source = false ∧
+      Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
+        some (.normal afterS) ∧
+      ∀ q ∈ r :: params, afterS.lookup q = after.lookup q
 
 instance : CoeFun (CallsAgree (N := N) p fs fuel)
     (fun _ => ∀ key vs r, callO (N := N) fs fuel key vs = some r → callS p fuel key vs = some r) :=
