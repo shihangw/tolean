@@ -46,11 +46,9 @@ variable declarations"). This record says how the proved path models them.
   from left to right, so the translator accepts at most one value with a
   check that can panic in one `return` or assignment. A single expression
   keeps its order, as before.
-- **A call with several results of a function that can panic.** The call
-  would need `>>=` with a tuple pattern. It comes with the error model.
-- **Named results.** A bare `return` returns them, so they are locals that
-  the function starts with. They can come later without changing the value
-  model.
+- **A call with several results of a function that can panic.** Accepted
+  since the [record on panicking calls with several results](2026-11-29-go-panicking-tuple-calls.md).
+- **Named results.** Accepted by the same record, except a bare `return`.
 - **An assignment of several values in a counted loop's body.** The proof
   that the body does not change the counter covers one name at a time.
 

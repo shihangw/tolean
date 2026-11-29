@@ -84,13 +84,36 @@ private def divmod := "func G(a int, b int) (int, int) { return a + b, a - b }\n
 -- the counter's frame covers one name at a time.
 #guard refused "func F(a int, b int) int { for i := 0; i < 10; i++ { a, b = b, a + b }; return a }"
 
--- A callee with several results that can panic is outside the subset.
-#guard refusedIn ["G", "F"]
-  "func G(a int, b int) (int, int) { return a / b, a % b }\nfunc F(a int, b int) int { q, r := G(a, b); return q + r }"
-#guard refusedIn ["G", "F"]
-  "func G(a int) (int, int) { if a == 0 { panic(\"zero\") }; return a, a }\nfunc F(a int) int { x, y := G(a); return x + y }"
--- Named results, a `:=` that redeclares, and mismatched counts are refused.
-#guard refused "func F(a int) (x int, y int) { return a, a }"
+-- A callee with several results may panic: the panic passes to the caller,
+-- for `:=`, `=` and `return G()` alike.
+private def divG := "func G(a int, b int) (int, int) { q := a / b; return q, a - q * b }\n"
+#guard checkCall (divG ++ "func F(a int, b int) int { q, r := G(a, b); return q * 10 + r }")
+  [.int 17, .int 5] (ok 32)
+#guard checkCall (divG ++ "func F(a int, b int) int { q, r := G(a, b); return q + r }")
+  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+#guard checkCall (divG ++ "func F(a int, b int) int { q := 1; r := 2; q, r = G(a, b); return q + r }")
+  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+#guard checkCall (divG ++ "func F(a int, b int) int { q := 1; r := 2; q, r = G(a, b); return q + r }")
+  [.int 17, .int 5] (ok 5)
+#guard checkCall (divG ++ "func F(a int, b int) (int, int) { return G(a, b) }")
+  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+#guard checkCall
+  "func G(a int) (int, int) { return 10 / a, a }\nfunc F(a int) int { x, y := G(a); return x + y }"
+  [.int 0] (panics "runtime error: integer divide by zero")
+#guard checkCall
+  "func G(a int) (int, int) { return 10 / a, a }\nfunc F(a int) int { _, y := G(a); return y }"
+  [.int 3] (ok 3)
+-- With no name on the left, the value has no local to go to.
+#guard refusedIn ["G", "F"] (divG ++ "func F(a int, b int) int { _, _ = G(a, b); return a }")
+-- Named results start at their zero values; a bare `return` is refused.
+#guard check "func F(a int) (x int, y int) { return a, a }" [.int 3] (.ok (.pair (.int 3) (.int 3)))
+#guard check "func F(a int) (x int, y bool) { x = a + 1; return x, y }" [.int 3]
+  (.ok (.pair (.int 4) (.bool false)))
+#guard check "func F(a int) (q, r int) { q = a / 2; r = a % 2; return q, r }" [.int 7]
+  (.ok (.pair (.int 3) (.int 1)))
+#guard refused "func F(a int) (x int) { x = a; return }"
+#guard refused "func F(a int) (x int) { x := a; return x }"
+-- A `:=` that redeclares and mismatched counts are refused.
 #guard refused "func F(a int) int { x := 1; x, y := a, a; return x + y }"
 #guard refused "func F(a int) int { x, y := a, a, a; return x + y }"
 #guard refused "func F(a int) int { x, y := a; return x + y }"
