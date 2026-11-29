@@ -107,8 +107,20 @@ that borrows nothing must end with a `return`, so that the output never
 gives an ordinary call a state result. A call of a borrowing function
 that both returns a value and may throw is refused for now.
 
-Step 8 remains open. Early returns, branches, loops, imported borrowing
-functions and a `throw` statement in a borrowing function remain refused.
+A borrowing function may also change its maps inside `if` statements and
+`for…of` loops, and it may `throw`. The translator already turns these
+statements into Lean that threads the maps through, so the borrow check only
+had to accept them. The output body's state check (`Body.returnedState`)
+now looks through branches, loops and non-final `if` statements. A branch
+that throws has no state, so the other branch decides. A `void` function may
+also return early from an `if` at the top of its body. The spec moves the
+rest of the body into an `else` of that `if`, because JavaScript runs the
+same statements either way. The translator translates that same body, so
+`program_sound` covers these functions without a new proof.
+
+Step 8 remains open. Imported borrowing functions remain refused. A branch
+or loop that forwards a map, an early return in a function that returns a
+value, and a loop with `break`, `continue` or `return` remain refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared

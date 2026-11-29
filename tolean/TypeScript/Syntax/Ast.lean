@@ -869,32 +869,6 @@ def Expr.borrowAtom : Expr → Bool
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. => true
   | _ => false
 
-/-- The shape of a straight-line update of the candidate parameters `ps`. A
-forwarding call also needs `borrowCallsValid` to establish which arguments
-change. No candidate may appear twice among a call's arguments, so one call
-never borrows the same map for two parameters. -/
-def Stmt.borrowUpdate (ps : List String) : Stmt → Bool
-  | .exprStmt _ (.call _ (.member _ (.ident _ name) method) args) =>
-    ps.contains name &&
-      ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
-      args.all (fun e => e.borrowAtom && ps.all (fun p => !e.leaks p))
-  | .exprStmt _ (.call _ (.ident _ _) args) =>
-    args.all (·.borrowAtom) &&
-      ps.all fun p => (args.filter (fun e => match e with
-        | .ident _ name => name == p
-        | _ => false)).length ≤ 1
-  | _ => false
-
-/-- The candidate parameters that an update statement names as changed: the
-receiver of `set` or `delete`, or an argument of a forwarding call. -/
-def Stmt.borrowTargets (ps : List String) : Stmt → List String
-  | .exprStmt _ (.call _ (.member _ (.ident _ name) _) _) => if ps.contains name then [name] else []
-  | .exprStmt _ (.call _ (.ident _ _) args) =>
-    args.filterMap fun e => match e with
-      | .ident _ name => if ps.contains name then some name else none
-      | _ => none
-  | _ => []
-
 /-- The value that a borrowing function may return: an atom, a read of a
 map with `get`, `has` or `size`, or arithmetic, comparisons and `??` over
 such values. It calls no function, so it cannot change a map. -/
@@ -905,6 +879,101 @@ def Expr.borrowValue : Expr → Bool
   | .paren _ e => e.borrowValue
   | .binary _ _ a b => a.borrowValue && b.borrowValue
   | _ => false
+
+/-- The test of an `if` in a borrowing function: a value that
+`borrowValue` accepts, or its negation with `!`. -/
+def Expr.borrowTest : Expr → Bool
+  | .unary _ .not e => e.borrowValue
+  | e => e.borrowValue
+
+mutual
+/-- The updates that may stand inside a branch of a borrowing function. -/
+def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
+  | .exprStmt _ (.call _ (.member _ (.ident _ name) method) args) =>
+    ps.contains name &&
+      ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
+      args.all (fun e => e.borrowAtom && ps.all (fun p => !e.leaks p))
+  | .throwStmt _ e => ps.all fun p => !e.leaks p
+  | .ifStmt _ c t e =>
+    c.borrowTest && ps.all (fun p => !c.leaks p) && t.borrowBranchUpdate ps &&
+      (match e with
+        | some e => e.borrowBranchUpdate ps
+        | none => true)
+  | .forOfStmt _ _ x (.ident _ xs) body =>
+    !ps.contains x && !ps.contains xs && body.borrowBranchUpdate ps
+  | .block _ ss => Stmt.borrowBranchUpdateList ps ss
+  | _ => false
+
+def Stmt.borrowBranchUpdateList (ps : List String) : List Stmt → Bool
+  | [] => true
+  | s :: ss => s.borrowBranchUpdate ps && Stmt.borrowBranchUpdateList ps ss
+end
+
+/-- The shape of an update of the candidate parameters `ps`. A forwarding
+call also needs `borrowCallsValid` to establish which arguments change. No
+candidate may appear twice among a call's arguments, so one call never
+borrows the same map for two parameters. An update may also be a `throw`, or
+an `if` whose test is a `borrowTest` and whose branches hold `set`,
+`delete` and `throw` statements. A branch may not forward a map, because the
+ownership check (`borrowOwnershipBody`) reads only the top-level calls. -/
+def Stmt.borrowUpdate (ps : List String) : Stmt → Bool
+  | .exprStmt _ (.call _ (.ident _ _) args) =>
+    args.all (·.borrowAtom) &&
+      ps.all fun p => (args.filter (fun e => match e with
+        | .ident _ name => name == p
+        | _ => false)).length ≤ 1
+  | s => s.borrowBranchUpdate ps
+
+/-- An early return of a `void` borrowing function: `if (c) { …; return; }`
+with no `else`, where the test and the statements before the `return` are
+those that a branch may hold. -/
+def Stmt.borrowEarlyReturn (ps : List String) : Stmt → Bool
+  | .ifStmt sp c (.block _ ss) none =>
+    match ss.getLast? with
+    | some (.returnStmt _ none) => (Stmt.ifStmt sp c (.block sp ss.dropLast) none).borrowBranchUpdate ps
+    | _ => false
+  | .ifStmt _ c (.returnStmt _ none) none => c.borrowTest && ps.all (fun p => !c.leaks p)
+  | _ => false
+
+/-- The statements of a `void` borrowing function with each early return
+turned into an `else` that holds the rest of the body. In JS,
+`if (c) { a; return; } b` runs `a` and completes when `c` holds, and runs
+`b` otherwise, which is what `if (c) { a } else { b }` does. -/
+def Stmt.borrowReturns : List Stmt → List Stmt
+  | [] => []
+  | s :: rest =>
+    match s with
+    | .ifStmt sp c (.block bs ss) none =>
+      match ss.getLast? with
+      | some (.returnStmt _ none) =>
+        [.ifStmt sp c (.block bs ss.dropLast) (some (.block sp (Stmt.borrowReturns rest)))]
+      | _ => s :: Stmt.borrowReturns rest
+    | .ifStmt sp c (.returnStmt bs none) none =>
+      [.ifStmt sp c (.block bs []) (some (.block sp (Stmt.borrowReturns rest)))]
+    | _ => s :: Stmt.borrowReturns rest
+
+mutual
+/-- The candidate parameters that an update statement names as changed: the
+receiver of `set` or `delete`, or an argument of a forwarding call, in
+either branch of an `if` too. -/
+def Stmt.borrowTargets (ps : List String) : Stmt → List String
+  | .exprStmt _ (.call _ (.member _ (.ident _ name) _) _) => if ps.contains name then [name] else []
+  | .exprStmt _ (.call _ (.ident _ _) args) =>
+    args.filterMap fun e => match e with
+      | .ident _ name => if ps.contains name then some name else none
+      | _ => none
+  | .ifStmt _ _ t e =>
+    t.borrowTargets ps ++ (match e with
+      | some e => e.borrowTargets ps
+      | none => [])
+  | .forOfStmt _ _ _ _ body => body.borrowTargets ps
+  | .block _ ss => Stmt.borrowTargetsList ps ss
+  | _ => []
+
+def Stmt.borrowTargetsList (ps : List String) : List Stmt → List String
+  | [] => []
+  | s :: ss => s.borrowTargets ps ++ Stmt.borrowTargetsList ps ss
+end
 
 /-- The updates of a borrowing function's body and the value it returns.
 A `void` function may end with a bare `return`, which the updates leave out.
@@ -939,7 +1008,7 @@ assignment. The function then completes normally, so that no other call of
 it gives a value. -/
 def Stmt.borrowBody (ret : Option TypeExpr) (r : String) (body : Stmt) : Stmt :=
   match body, body.borrowSplit ret with
-  | .block sp _, some (ss, none) => .block sp ss
+  | .block sp _, some (ss, none) => .block sp (Stmt.borrowReturns ss)
   | .block sp _, some (ss, some e) =>
     .block sp (ss ++ [.exprStmt sp (.assign sp .assign (.ident sp r) e)])
   | _, _ => body
@@ -972,7 +1041,7 @@ def borrowCandidate? (params : List Param) (ret : Option TypeExpr) (body : Stmt)
   let (ss, value) ← body.borrowSplit ret
   let is := mapParamIndices params
   let ps := paramNamesAt params is
-  if is.isEmpty || params.any (·.optional) || ss.isEmpty || !(ss.all (·.borrowUpdate ps)) ||
+  if is.isEmpty || params.any (·.optional) || ss.isEmpty || !(ss.all fun s => s.borrowUpdate ps || (value.isNone && s.borrowEarlyReturn ps)) ||
       !(ps.all fun p => ss.any fun s => (s.borrowTargets ps).contains p) ||
       !(value.all fun e => e.borrowValue && ps.all (fun p => !e.leaks p)) ||
       (value.isSome && (let r := borrowResultName (params.map (·.name)) body

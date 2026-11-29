@@ -56,16 +56,17 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
       ps.map (·.1) = Eval.paramNames fields ∧
       decl = .function name (ps.map fun (n, t) => (n, t.lean)) ret b ∧
       sig.name = name ∧
-      translateTop ctx (ps.map fun (n, t) => Local.mk n t) result monadic body = .ok b := by
+      translateTop ctx (ps.map fun (n, t) => Local.mk n t) result monadic
+        (Eval.resultDecls results ++ body) = .ok b := by
   unfold translateFunc at h
   split at h
-  · next sp name params rsp rt bsp body =>
+  · next sp name params rt bsp body =>
     tm_simp at h
     obtain ⟨-, h⟩ := h
     cases hps : paramList ctx params with
     | none => simp [hps, reject, throw, throwThe, MonadExceptOf.throw] at h
     | some ps =>
-      cases hr : resolveType ctx rt with
+      cases hr : resultTy ctx rt with
       | none => simp [hps, hr, reject, throw, throwThe, MonadExceptOf.throw] at h
       | some result =>
         simp only [hps, hr] at h
@@ -88,7 +89,7 @@ theorem findFunc_lookup :
     ∀ {decls : List Decl} {name : String} {sp : Span} {r : Option (List Field)} {n : String}
       {fields : List Field} {results : Option (List Field)} {body : Stmt},
       findFunc decls name = some (.func sp r n fields results body) →
-      (Eval.program decls).funcs.lookup name = some (Eval.paramNames fields, body)
+      (Eval.program decls).funcs.lookup name = some (Eval.paramNames fields, Eval.withResults results body)
   | [], _, _, _, _, _, _, _, h => by simp [findFunc] at h
   | d :: ds, name, sp, r, n, fields, results, body, h => by
     simp only [findFunc, List.find?_cons] at h
@@ -268,7 +269,7 @@ theorem body_agree (fuel : Nat)
   have hlen' : ps.length = vs.length := by simpa using hlen
   refine ⟨_, _, findFunc_lookup hfind, by rw [← hnames]; exact hlen, fun o hex hno => ?_⟩
   have hb := hsim _ _ (Agree.refl _) (scoped_params ps vs hlen')
-  rw [← hnames, execStmt_block]
+  rw [← hnames, Eval.withResults, execStmt_block]
   cases o with
   | ret v => rw [hb.1 v hex]; rfl
   | panic x => rw [hb.2.2 x hex]; rfl

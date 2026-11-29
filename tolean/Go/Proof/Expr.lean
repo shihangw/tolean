@@ -316,6 +316,7 @@ def fault : Val → Option Val
   | .int i => if i = 0 then some Eval.divideByZero else none
   | .str m => if m = "" then none else some (.str m)
   | .bool _ | .strct _ => none
+  | .pair .. => none
 
 /-- The panic of the first check of `ds` that fails. -/
 def firstFault : List Val → Option Val
@@ -1013,17 +1014,21 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             · next t' ht =>
               simp only [pure_ok, Prod.mk.injEq] at h
               obtain ⟨rfl, -⟩ := h
-              -- No constant is a struct.
-              have hnot : ∀ fs', w ≠ .strct fs' := by
+              -- No constant is a pair or a struct.
+              have hnot : ∀ a b, w ≠ .pair a b := by
+                rintro a b rfl; cases te <;> simp [constType] at ht
+              have hnot' : ∀ fs', w ≠ .strct fs' := by
                 rintro fs' rfl; cases te <;> simp [constType] at ht
               have hv' : v = w := by
                 cases w with
-                | strct fs' => exact absurd rfl (hnot fs')
+                | pair a b => exact absurd rfl (hnot a b)
+                | strct fs' => exact absurd rfl (hnot' fs')
                 | _ => simp [valueCode, IR.Expr.eval] at hv; exact hv.symm
               subst hv'
               refine ⟨[], ?_, checkVals_nil, ?_⟩
               · cases v with
-                | strct fs' => exact absurd rfl (hnot fs')
+                | pair a b => exact absurd rfl (hnot a b)
+                | strct fs' => exact absurd rfl (hnot' fs')
                 | _ => simp [valueCode, divisors, IR.Expr.evalList]
               · rw [Eval.eval, scoped_none hs (env_lookup_none hl), ← hp]
                 simp [Eval.global, hw, outcome_nil, Res.lift]

@@ -833,6 +833,223 @@ theorem set_sim {P : Eval.Env → Prop} {env : Pure.Env} {st : Stmt} {rest : Lis
     rw [exec_cons_normal p fuel (hw ρs ha hs)]
     exact (hrest _ _ (agree_set ha hsome) (hs' w)).2.2 y hb
 
+/-! ### Several variables at once -/
+
+theorem pushAll_eq : ∀ (bs : List (String × Val)) (ρ : Eval.Env), Eval.pushAll bs ρ = bs.reverse ++ ρ
+  | [], _ => rfl
+  | b :: bs, ρ => by
+    have := pushAll_eq bs (b :: ρ)
+    simp only [Eval.pushAll, List.foldl_cons] at this ⊢
+    rw [this]; simp
+
+theorem agree_append {ρs ρo : Eval.Env} (ha : Agree ρs ρo) :
+    ∀ a : Eval.Env, Agree (a ++ ρs) (a ++ ρo)
+  | [] => ha
+  | (x, w) :: a => agree_cons (agree_append ha a) x w
+
+theorem lookup_append_isSome (ρ : Eval.Env) (n : String) :
+    ∀ a : Eval.Env, ((a ++ ρ).lookup n).isSome = (a.any (·.1 == n) || (ρ.lookup n).isSome)
+  | [] => by simp
+  | (x, w) :: a => by
+    by_cases hn : n = x
+    · subst hn; simp
+    · rw [List.cons_append, lookup_cons_ne _ _ hn, lookup_append_isSome ρ n a]
+      have : (x == n) = false := by simpa using Ne.symm hn
+      simp [this]
+
+theorem has_append_list (env ls : Pure.Env) (n : String) :
+    (env ++ ls).has n = (env.has n || ls.any (·.name == n)) := by
+  simp only [Pure.Env.has, Pure.Env.lookup, List.find?_append]
+  cases h : env.find? (·.name == n) with
+  | some _ => simp
+  | none =>
+    simp only [Option.none_or, Option.isSome_none, Bool.false_or]
+    cases h' : ls.find? (·.name == n) with
+    | some l =>
+      have := List.find?_some h'
+      have hm := List.mem_of_find?_eq_some h'
+      simp only [Option.isSome_some]
+      exact (List.any_eq_true.mpr ⟨l, hm, this⟩).symm
+    | none =>
+      simp only [Option.isSome_none]
+      rw [List.find?_eq_none] at h'
+      exact (List.any_eq_false.mpr fun l hl => by simpa using h' l hl).symm
+
+theorem scoped_append {env ls : Pure.Env} {ρ : Eval.Env} (hs : Scoped env ρ) {a : Eval.Env}
+    (hk : ∀ n, a.any (·.1 == n) = ls.any (·.name == n)) : Scoped (env ++ ls) (a ++ ρ) := fun n => by
+  rw [lookup_append_isSome, has_append_list, hk n, hs n, Bool.or_comm]
+
+/-- A statement that declares new locals with the values `a`, whose names are
+the names of `ls`, means what the source means, when the rest does, as
+`push_sim` says for one local. -/
+theorem pushes_sim {P : Eval.Env → Prop} {env : Pure.Env} {st : Stmt} {rest : List Stmt} {tail : Tail}
+    {body rb : IR.Body} {ls : Pure.Env} (hfresh : ∀ l ∈ ls, env.has l.name = false)
+    (hbody : ∀ (ρo : Eval.Env) (o : Outcome), P ρo → IR.Body.exec fs fuel ρo body = some o →
+      (∃ a : Eval.Env, (∀ n, a.any (·.1 == n) = ls.any (·.name == n)) ∧
+        (∀ ρs, Agree ρs ρo → Scoped env ρs → Eval.execStmt p fuel ρs st = some (.normal (a ++ ρs))) ∧
+        ∃ ρx : Eval.Env, (∀ n, ρx.lookup n = (a ++ ρo).lookup n) ∧ IR.Body.exec fs fuel ρx rb = some o) ∨
+      ∃ y, o = .panic y ∧
+        ∀ ρs, Agree ρs ρo → Scoped env ρs → Eval.execStmt p fuel ρs st = some (.panic y))
+    (hrest : StmtSim p fs fuel (env ++ ls) tail rest rb) :
+    ∀ ρs ρo, Agree ρs ρo → Scoped env ρs → P ρo → SimAt p fs fuel env tail (st :: rest) body ρs ρo := by
+  intro ρs ρo ha hs hP
+  refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
+  · obtain ⟨a, hk, hw, ρx, hx, hb⟩ | ⟨_, hy, -⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases hy
+    rw [exec_cons_normal p fuel (hw ρs ha hs)]
+    exact (hrest _ ρx (fun n => (agree_append ha a n).trans (hx n).symm) (scoped_append hs hk)).1 v hb
+  · obtain ⟨a, hk, hw, ρx, hx, hb⟩ | ⟨_, hy, -⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases b <;> cases hy
+    obtain ⟨j, new, mod, hj, hex, hag, hnew, hfr⟩ :=
+      (hrest _ ρx (fun n => (agree_append ha a n).trans (hx n).symm) (scoped_append hs hk)).2.1 b ρo' hb
+    obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := a) (b := ρs) hfr
+    refine ⟨j, new ++ ρ₁, ρ₂, hj, ?_, ?_, ?_, ?_⟩
+    · rw [exec_cons_normal p fuel (hw ρs ha hs), List.append_assoc]; exact hex
+    · intro n hn
+      rw [← hag n (by rw [has_append_list, hn]; rfl), lookup_append_fresh ρ₂ (fun q hq heq => by
+        obtain ⟨q', hq', hkq⟩ := Frame.mem h₁ hq
+        have hany : a.any (·.1 == q'.1) = true := List.any_eq_true.mpr ⟨q', hq', by simp⟩
+        rw [hk] at hany
+        obtain ⟨l, hl, hln⟩ := List.any_eq_true.mp hany
+        have hl' : l.name = q'.1 := by simpa using hln
+        have h2 := hfresh l hl
+        rw [hl', ← hkq, heq, hn] at h2
+        exact Bool.noConfusion h2)]
+    · intro q hq
+      rcases List.mem_append.mp hq with hq | hq
+      · have := hnew q hq
+        rw [has_append_list] at this
+        simp only [Bool.or_eq_false_iff] at this
+        exact this.1
+      · obtain ⟨q', hq', hkq⟩ := Frame.mem h₁ hq
+        have hany : a.any (·.1 == q'.1) = true := List.any_eq_true.mpr ⟨q', hq', by simp⟩
+        rw [hk] at hany
+        obtain ⟨l, hl, hln⟩ := List.any_eq_true.mp hany
+        have : l.name = q'.1 := by simpa using hln
+        rw [hkq, ← this]; exact hfresh l hl
+    · exact h₂.mono fun n hn => by simp [changesList, hn]
+  · obtain ⟨a, hk, hw, ρx, hx, hb⟩ | ⟨_, hy, hst⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases hy; exact exec_cons_panic p fuel (hst ρs ha hs)
+    rw [exec_cons_normal p fuel (hw ρs ha hs)]
+    exact (hrest _ ρx (fun n => (agree_append ha a n).trans (hx n).symm) (scoped_append hs hk)).2.2 y hb
+
+/-- A binding of `x` below bindings that already hold `x` changes no lookup. -/
+theorem lookup_skip {x n : String} {w : Val} (hn : n ≠ x) :
+    ∀ a ρ : Eval.Env, (a ++ (x, w) :: ρ).lookup n = (a ++ ρ).lookup n
+  | [], ρ => by simp only [List.nil_append]; exact lookup_cons_ne _ _ hn
+  | (k, v) :: a, ρ => by
+    simp only [List.cons_append, List.lookup]
+    split
+    · rfl
+    · exact lookup_skip hn a ρ
+
+theorem lookup_shadow {x : String} {w : Val} :
+    ∀ (a ρ : Eval.Env), x ∈ a.map (·.1) → ∀ n, (a ++ (x, w) :: ρ).lookup n = (a ++ ρ).lookup n
+  | [], _, h, _ => by simp at h
+  | (k, v) :: a, ρ, h, n => by
+    simp only [List.cons_append, List.lookup]
+    split
+    · rfl
+    · next hnk =>
+      rcases List.mem_cons.mp h with hk | hm
+      · have : n ≠ x := by
+          intro hx; subst hx; simp_all
+        exact lookup_skip this a ρ
+      · exact lookup_shadow a ρ hm n
+
+theorem setAll_agree : ∀ {bs : List (String × Val)} {ρs ρo ρs' : Eval.Env},
+    Eval.setAll ρs bs = some ρs' → Agree ρs ρo → Agree ρs' (bs.reverse ++ ρo)
+  | [], ρs, ρo, ρs', h, ha => by
+    simp only [Eval.setAll, Option.some.injEq] at h; subst h; simpa using ha
+  | (x, v) :: bs, ρs, ρo, ρs', h, ha => by
+    simp only [Eval.setAll] at h
+    cases hx : ρs.lookup x with
+    | none => simp [hx] at h
+    | some _ =>
+      simp only [hx, Option.bind_eq_bind, Option.bind_some] at h
+      have := setAll_agree h (agree_set (ρo := ρo) ha (n := x) (w := v) (by simp [hx]))
+      simpa using this
+
+theorem setAll_frame {c : List String} : ∀ {bs : List (String × Val)} {ρs ρs' : Eval.Env},
+    (∀ b ∈ bs, b.1 ∈ c) → Eval.setAll ρs bs = some ρs' → Frame c ρs' ρs
+  | [], ρs, ρs', _, h => by
+    simp only [Eval.setAll, Option.some.injEq] at h; subst h; exact Frame.refl c ρs
+  | (x, v) :: bs, ρs, ρs', hc, h => by
+    simp only [Eval.setAll] at h
+    cases hx : ρs.lookup x with
+    | none => simp [hx] at h
+    | some _ =>
+      simp only [hx, Option.bind_eq_bind, Option.bind_some] at h
+      have h₁ := setAll_frame (fun b hb => hc b (List.mem_cons_of_mem _ hb)) h
+      have h₂ : Frame c (ρs.set x v) ρs := Frame.set (hc _ (List.mem_cons_self ..)) ρs
+      exact (h₁.trans h₂).mono fun n hn => by rcases List.mem_append.mp hn with hn | hn <;> exact hn
+
+theorem setAll_some : ∀ {bs : List (String × Val)} {ρs : Eval.Env},
+    (∀ b ∈ bs, (ρs.lookup b.1).isSome) → ∃ ρs', Eval.setAll ρs bs = some ρs'
+  | [], ρs, _ => ⟨ρs, rfl⟩
+  | (x, v) :: bs, ρs, h => by
+    obtain ⟨old, hold⟩ := Option.isSome_iff_exists.mp (h _ (List.mem_cons_self ..))
+    have hf : Frame [x] (ρs.set x v) ρs := Frame.set (by simp) ρs
+    obtain ⟨ρs', h'⟩ := setAll_some (ρs := ρs.set x v)
+      (fun b hb => by rw [hf.isSome]; exact h b (List.mem_cons_of_mem _ hb))
+    refine ⟨ρs', ?_⟩
+    simp only [Eval.setAll, hold, Option.bind_eq_bind, Option.bind_some]
+    exact h'
+
+/-- A statement that assigns the locals of `bs` in order, which are in scope,
+means what the source means, when the rest does, as `set_sim` says for one
+local. -/
+theorem sets_sim {P : Eval.Env → Prop} {env : Pure.Env} {st : Stmt} {rest : List Stmt} {tail : Tail}
+    {body rb : IR.Body}
+    (hbody : ∀ (ρo : Eval.Env) (o : Outcome), P ρo → IR.Body.exec fs fuel ρo body = some o →
+      (∃ bs : List (String × Val), (∀ b ∈ bs, b.1 ∈ stmtChanges st) ∧
+        (∀ ρs, Agree ρs ρo → Scoped env ρs → ∃ ρs', Eval.setAll ρs bs = some ρs' ∧
+          Eval.execStmt p fuel ρs st = some (.normal ρs')) ∧
+        ∃ ρx : Eval.Env, (∀ n, ρx.lookup n = (bs.reverse ++ ρo).lookup n) ∧
+          IR.Body.exec fs fuel ρx rb = some o) ∨
+      ∃ y, o = .panic y ∧
+        ∀ ρs, Agree ρs ρo → Scoped env ρs → Eval.execStmt p fuel ρs st = some (.panic y))
+    (hrest : StmtSim p fs fuel env tail rest rb) :
+    ∀ ρs ρo, Agree ρs ρo → Scoped env ρs → P ρo → SimAt p fs fuel env tail (st :: rest) body ρs ρo := by
+  intro ρs ρo ha hs hP
+  have prep : ∀ bs : List (String × Val), (∀ b ∈ bs, b.1 ∈ stmtChanges st) → ∀ ρs',
+      Eval.setAll ρs bs = some ρs' →
+      Agree ρs' (bs.reverse ++ ρo) ∧ Scoped env ρs' ∧ Frame (stmtChanges st) ρs' ρs :=
+    fun bs hc ρs' h => by
+      have hf := setAll_frame hc h
+      exact ⟨setAll_agree h ha, fun n => (hf.isSome n).trans (hs n), hf⟩
+  refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
+  · obtain ⟨bs, hc, hw, ρx, hx, hb⟩ | ⟨_, hy, -⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases hy
+    obtain ⟨ρs', hset, hex⟩ := hw ρs ha hs
+    obtain ⟨ha', hs', -⟩ := prep bs hc ρs' hset
+    rw [exec_cons_normal p fuel hex]
+    exact (hrest _ ρx (fun n => (ha' n).trans (hx n).symm) hs').1 v hb
+  · obtain ⟨bs, hc, hw, ρx, hx, hb⟩ | ⟨_, hy, -⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases b <;> cases hy
+    obtain ⟨ρs', hset, hex⟩ := hw ρs ha hs
+    obtain ⟨ha', hs', hf⟩ := prep bs hc ρs' hset
+    obtain ⟨j, new, mod, hj, hex', hag, hnew, hfr⟩ := (hrest _ ρx (fun n => (ha' n).trans (hx n).symm) hs').2.1 b ρo' hb
+    refine ⟨j, new, mod, hj, ?_, hag, hnew, ?_⟩
+    · rw [exec_cons_normal p fuel hex]; exact hex'
+    · exact (hfr.trans hf).mono fun n hn => by
+        simp only [List.mem_append] at hn
+        rcases hn with hn | hn
+        · simp [changesList, hn]
+        · simp [changesList, hn]
+  · obtain ⟨bs, hc, hw, ρx, hx, hb⟩ | ⟨_, hy, hst⟩ := hbody ρo _ hP hv
+    rotate_left
+    · cases hy; exact exec_cons_panic p fuel (hst ρs ha hs)
+    obtain ⟨ρs', hset, hex⟩ := hw ρs ha hs
+    obtain ⟨ha', hs', -⟩ := prep bs hc ρs' hset
+    rw [exec_cons_normal p fuel hex]
+    exact (hrest _ ρx (fun n => (ha' n).trans (hx n).symm) hs').2.2 y hb
+
 /-- What the output of a guarded statement does: it panics, as the source's
 statement does, or no check fails and it runs `body`. -/
 theorem guarded_cases {env : Pure.Env} {c : IR.Expr} {st : Stmt} {body : IR.Body}
@@ -1136,6 +1353,8 @@ inductive BindShape : BindForm → Span → Expr → Stmt → Prop where
   | assign {sp e xsp x} : BindShape (.assign x) sp e (.assign sp "=" [.ident xsp x] [e])
   | var {sp e a b x te} :
     BindShape (.var x te) sp e (.decl sp (.mk a "var" [.value b [x] (some te) [e]]))
+  | tuple {sp e op l₁ l₂ ls names} (hn : Eval.lhsNames (l₁ :: l₂ :: ls) = some names) :
+    BindShape (.tuple op names) sp e (.assign sp op (l₁ :: l₂ :: ls) [e])
 
 theorem bindCall_some {ctx : Ctx} {env : Pure.Env} {st : Stmt} {form : BindForm} {sp : Span}
     {f : String} {args : List Expr} {sig : FnSig}
@@ -1153,6 +1372,11 @@ theorem bindCall_some {ctx : Ctx} {env : Pure.Env} {st : Stmt} {form : BindForm}
          | exact ⟨_, hc, .define⟩
          | exact ⟨_, hc, .assign⟩
          | exact ⟨_, hc, .var⟩)
+    | (obtain ⟨names, hn, h⟩ := Option.bind_eq_some_iff.mp h
+       obtain ⟨⟨f', args', sig'⟩, hc, he⟩ := Option.map_eq_some_iff.mp h
+       simp only [Prod.mk.injEq] at he
+       obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := he
+       exact ⟨_, hc, .tuple hn⟩)
 
 /-- The source's call of a function that can panic: its arguments, then the
 call. -/
@@ -1216,6 +1440,245 @@ theorem call_bind {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
   · exact .inl ⟨w, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc f vs _ hw, hb⟩
   · exact .inr ⟨y, rfl, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc f vs _ hy⟩
 
+theorem declareAll_ok {sp : Span} : ∀ {xs : List (String × Ty)} {env env' : Pure.Env},
+    declareAll env sp xs = .ok env' → ∃ ls : Pure.Env, env' = env ++ ls ∧
+      ls.map (·.name) = (xs.map (·.1)).filter (· != "_") ∧ ∀ l ∈ ls, env.has l.name = false
+  | [], env, env', h => by
+    simp only [declareAll, pure_ok] at h
+    exact ⟨[], by simp [h], rfl, by simp⟩
+  | (x, t) :: xs, env, env', h => by
+    simp only [declareAll] at h
+    split at h
+    · next hx =>
+      obtain ⟨ls, rfl, hn, hf⟩ := declareAll_ok h
+      have : x = "_" := by simpa using hx
+      exact ⟨ls, rfl, by simp [hn, this], hf⟩
+    · next hx =>
+      tm_simp at h
+      obtain ⟨env₁, hd, h⟩ := h
+      obtain ⟨hfresh, rfl⟩ := declare_ok hd
+      obtain ⟨ls, rfl, hn, hf⟩ := declareAll_ok h
+      refine ⟨Local.mk x t.typed :: ls, by simp, ?_, ?_⟩
+      · have : (x != "_") = true := by simpa using hx
+        simp [hn, this]
+      · intro l hl
+        rcases List.mem_cons.mp hl with rfl | hl
+        · exact hfresh
+        · have := hf l hl
+          rw [has_append] at this
+          simp only [Bool.or_eq_false_iff] at this
+          exact this.1
+
+theorem translateArgs_length {ctx : Ctx} {env : Pure.Env} :
+    ∀ {n : Nat} {es : List Expr} {cs : List (IR.Expr × Ty)},
+      translateArgs ctx env n es = .ok cs → cs.length = es.length
+  | _, [], cs, h => by
+    simp only [translateArgs, pure_ok] at h; subst h; rfl
+  | 0, _ :: _, _, h => by simp only [translateArgs] at h; exact absurd h reject_ne_ok
+  | n + 1, _ :: es, cs, h => by
+    simp only [translateArgs] at h
+    tm_simp at h
+    obtain ⟨a, -, b, hb, rfl⟩ := h
+    simp [translateArgs_length hb]
+
+theorem untuple_tupleVal : ∀ vs : List Val, vs ≠ [] → Eval.untuple vs.length (Eval.tupleVal vs) = some vs
+  | [], h => absurd rfl h
+  | [_], _ => rfl
+  | v :: w :: ws, _ => by
+    have := untuple_tupleVal (w :: ws) (by simp)
+    simp only [List.length_cons] at this ⊢
+    simp [Eval.tupleVal, Eval.untuple, this]
+
+theorem untuple_length : ∀ {n : Nat} {v : Val} {vs : List Val}, Eval.untuple n v = some vs → vs.length = n
+  | 0, _, _, h => by simp [Eval.untuple] at h
+  | 1, _, _, h => by simp [Eval.untuple] at h; subst h; rfl
+  | n + 2, .pair a b, vs, h => by
+    simp only [Eval.untuple] at h
+    cases hb : Eval.untuple (n + 1) b with
+    | none => simp [hb] at h
+    | some ws =>
+      simp [hb] at h
+      subst h
+      simp [untuple_length hb]
+  | _ + 2, .int _, _, h | _ + 2, .bool _, _, h | _ + 2, .str _, _, h => by simp [Eval.untuple] at h
+
+theorem bindings_fst : ∀ {names : List String} {vs : List Val}, vs.length = names.length →
+    (Eval.bindings names vs).map (·.1) = names.filter (· != "_")
+  | [], [], _ => rfl
+  | x :: names, v :: vs, h => by
+    have := bindings_fst (names := names) (vs := vs) (by simpa using h)
+    simp only [Eval.bindings, List.zip_cons_cons, List.filter_cons] at this ⊢
+    split <;> simp_all
+  | [], _ :: _, h | _ :: _, [], h => by simp at h
+
+theorem mem_bindings {names : List String} {vs : List Val} {b : String × Val}
+    (h : b ∈ Eval.bindings names vs) : b.1 ∈ names ∧ b.1 ≠ "_" := by
+  simp only [Eval.bindings, List.mem_filter] at h
+  exact ⟨(List.of_mem_zip h.1).1, by simpa using h.2⟩
+
+theorem lhsNames_changes {sp : Span} {op : String} {rhs : List Expr} :
+    ∀ {lhs : List Expr} {names : List String}, Eval.lhsNames lhs = some names →
+      ∀ x ∈ names, x ∈ stmtChanges (.assign sp op lhs rhs)
+  | [], names, h, x, hx => by simp [Eval.lhsNames] at h; subst h; simp at hx
+  | .ident _ y :: lhs, names, h, x, hx => by
+    simp only [Eval.lhsNames] at h
+    cases hl : Eval.lhsNames lhs with
+    | none => simp [hl] at h
+    | some ns =>
+      simp [hl] at h
+      subst h
+      rcases List.mem_cons.mp hx with rfl | hx
+      · simp [stmtChanges]
+      · have := lhsNames_changes (sp := sp) (op := op) (rhs := rhs) hl x hx
+        simp only [stmtChanges] at this ⊢
+        simp [this]
+  | .lit .. :: _, _, h, _, _ | .unary .. :: _, _, h, _, _ | .binary .. :: _, _, h, _, _
+  | .call .. :: _, _, h, _, _ | .paren .. :: _, _, h, _, _ | .index .. :: _, _, h, _, _ => by
+    simp [Eval.lhsNames] at h
+
+theorem assignsFit_has : ∀ {env : Pure.Env} {names : List String} {ts : List Ty},
+    assignsFit env (names.zip ts) = true → names.length ≤ ts.length →
+      ∀ x ∈ names, x ≠ "_" → env.has x = true
+  | _, [], _, _, _, x, hx, _ => by simp at hx
+  | _, _ :: _, [], _, hl, _, _, _ => by simp at hl
+  | env, y :: names, t :: ts, h, hl, x, hx, hne => by
+    simp only [assignsFit, List.zip_cons_cons, List.all_cons, Bool.and_eq_true] at h
+    rcases List.mem_cons.mp hx with rfl | hx
+    · have := h.1
+      cases hlk : env.lookup x with
+      | none => simp [hlk, hne] at this
+      | some l => exact env_has_of_lookup hlk
+    · exact assignsFit_has (env := env) (ts := ts) h.2 (by simpa using hl) x hx hne
+
+theorem lhsNames_length : ∀ {lhs : List Expr} {names : List String}, Eval.lhsNames lhs = some names →
+    names.length = lhs.length
+  | [], names, h => by simp [Eval.lhsNames] at h; subst h; rfl
+  | .ident _ x :: lhs, names, h => by
+    simp only [Eval.lhsNames] at h
+    cases hl : Eval.lhsNames lhs with
+    | none => simp [hl] at h
+    | some ns =>
+      simp [hl] at h
+      subst h
+      simp [lhsNames_length hl]
+  | .lit .. :: _, _, h | .unary .. :: _, _, h | .binary .. :: _, _, h | .call .. :: _, _, h
+  | .paren .. :: _, _, h | .index .. :: _, _, h => by simp [Eval.lhsNames] at h
+
+theorem assignValues_many {p : Eval.Program} {fuel : Nat} {ρ : Eval.Env} {n : Nat} {es : List Expr}
+    (h : ∀ e, es ≠ [e]) :
+    Eval.assignValues p fuel ρ n es = if es.length = n then Eval.evalList p fuel ρ es else none := by
+  match es, h with
+  | [], _ => (rw [Eval.assignValues]) <;> simp
+  | [e], h => exact absurd rfl (h e)
+  | _ :: _ :: _, _ => (rw [Eval.assignValues]) <;> simp
+
+/-- The values on the right of `a, b := …` or `a, b = …`: the code `c` that
+the translator gives for them panics as the source does, or gives the values
+that the source gives. -/
+theorem values_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    {env : Pure.Env} {rhs : List Expr} {c : IR.Expr} {ts : List Ty}
+    {sp : Span} (h : translateValues ctx env sp rhs = .ok (c, ts))
+    {ρs ρo : Eval.Env} {v : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
+    (hv : IR.Expr.eval fs fuel ρo c = some v) :
+    ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧
+      (∀ x, firstFault ds = some x → Eval.assignValues p fuel ρs ts.length rhs = some (.error x)) ∧
+      (firstFault ds = none → 2 ≤ ts.length →
+        Eval.assignValues p fuel ρs ts.length rhs = tolean.Core.Res.lift (Eval.untuple ts.length v)) := by
+  unfold translateValues at h
+  split at h
+  · next e =>
+    tm_simp at h
+    obtain ⟨⟨ce, te⟩, hce, h⟩ := h
+    simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨ds, hds, -, he⟩ := expr_sound fs fuel p hp hc hce ha hs hv
+    refine ⟨ds, hds, fun x hm => ?_, fun hm _ => ?_⟩
+    · rw [Eval.assignValues, he, outcome_fault hm]; rfl
+    · rw [Eval.assignValues, he, outcome_ok hm]; rfl
+  · next _ hne =>
+    tm_simp at h
+    obtain ⟨codes, hcodes, -, h⟩ := h
+    simp only [Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simp only [IR.Expr.eval] at hv
+    cases hws : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
+    | none => simp [hws] at hv
+    | some ws =>
+      simp only [hws, Option.bind_eq_bind, Option.bind_some] at hv
+      change some _ = some v at hv
+      cases hv
+      obtain ⟨ds, hds, -, he⟩ :=
+        (expr_sound_aux fs fuel p hp hc exprFuel).2 env rhs codes hcodes ρs ρo ws ha hs hws
+      have hlen : rhs.length = (codes.map (·.2)).length := by
+        simp [translateArgs_length hcodes]
+      refine ⟨ds, by simpa [divisors] using hds, fun x hm => ?_, fun hm h2 => ?_⟩
+      · rw [assignValues_many hne, if_pos hlen, he, outcome_fault hm]
+      · rw [assignValues_many hne, if_pos hlen, he, outcome_ok hm]
+        have hwl : ws.length = (codes.map (·.2)).length := by
+          rw [evalList_length hws]; simp
+        rw [← hwl, untuple_tupleVal ws (by intro h0; rw [h0] at hwl; simp only [List.length_nil] at hwl; omega)]
+        rfl
+
+theorem evalList_counted (fs : Funcs) (fuel : Nat) (ρ : Eval.Env) :
+    ∀ l : List Int, IR.Expr.evalList fs fuel ρ (l.map (valueCode ∘ Val.int)) =
+      some (l.map Val.int)
+  | [] => by simp [IR.Expr.evalList]
+  | x :: l => by
+    simp [IR.Expr.evalList, valueCode, IR.Expr.eval, evalList_counted fs fuel ρ l]
+
+/-- The items of a counted loop are the values of `upTo` on the values of
+its bounds. -/
+theorem countedItems_items {ρ : Eval.Env} {lo hi : IR.Expr} {values : List Val}
+    (h : IR.Expr.items fs fuel ρ (countedItems lo hi) = some values) :
+    ∃ a b, IR.Expr.eval fs fuel ρ lo = some (.int a) ∧ IR.Expr.eval fs fuel ρ hi = some (.int b) ∧
+      values = (upTo a b).map .int := by
+  have hext : IR.Expr.items fs fuel ρ (.ext .upTo [lo, hi]) = some values →
+      ∃ a b, IR.Expr.eval fs fuel ρ lo = some (.int a) ∧
+        IR.Expr.eval fs fuel ρ hi = some (.int b) ∧ values = (upTo a b).map .int := by
+    intro h
+    rw [IR.Expr.items] at h
+    cases hlo : IR.Expr.eval fs fuel ρ lo with
+    | none => simp [hlo, bind] at h
+    | some va =>
+      cases hhi : IR.Expr.eval fs fuel ρ hi with
+      | none => cases va <;> simp [hlo, hhi, bind] at h
+      | some vb =>
+        cases va <;> cases vb <;> simp [hlo, hhi, bind, pure] at h
+        exact ⟨_, _, rfl, rfl, h.symm⟩
+  unfold countedItems at h
+  split at h
+  · next a b =>
+    split at h
+    · rw [IR.Expr.items, evalList_counted] at h
+      cases h
+      exact ⟨a, b, by simp [IR.Expr.eval], by simp [IR.Expr.eval], rfl⟩
+    · exact hext h
+  · exact hext h
+
+/-- What the proof of a counted loop gives. `LoopFrame.lean` proves it from
+the shared loop core, and it needs only `StmtSim` for the body and the rest,
+so `stmts_sound_aux` takes it as a premise. -/
+def LoopLaw : Prop :=
+  ∀ (env : Pure.Env) (tail loopTail : Tail) (jumps : Bool) (sp bsp : Span) (init : Option Stmt)
+    (cond : Option Expr) (post : Option Stmt) (loopSS rest : List Stmt) (index : String)
+    (start stop : Expr) (reads : List String) (items : IR.Expr) (loopBody next : IR.Body),
+    Eval.countedHead init cond post = some (index, start, stop, reads) →
+    Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true →
+    env.has index = false →
+    (∀ ρs ρo values, Agree ρs ρo → Scoped env ρs →
+      IR.Expr.items fs fuel ρo items = some values →
+      ∃ a b, values = (upTo a b).map .int ∧ Eval.eval p fuel ρs start = some (.ok (.int a)) ∧
+        Eval.eval p fuel ρs stop = some (.ok (.int b))) →
+    (∀ b k, loopTail.Allows b k →
+      (b = false ∧ (k = .next ∨ k = .cont)) ∨ (b = true ∧ k = .brk)) →
+    StmtSim p fs fuel (env ++ [⟨index, .int⟩]) loopTail loopSS loopBody →
+    StmtSim p fs fuel env tail rest next →
+    StmtSim p fs fuel env tail (.forStmt sp init cond post (.block bsp loopSS) :: rest)
+      (tolean.Core.Loop.lowerLoop sp
+        ((env.filter fun l => (changesList loopSS).contains l.name).map
+          fun l => (l.name, l.type.lean))
+        index .int loopBody items next jumps none)
+
 /-- The end of the statements, where the tail allows it. -/
 theorem nil_sim {env : Pure.Env} {tail : Tail} {body : IR.Body}
     (hb : ∀ ρ, IR.Body.exec fs fuel ρ body = some (.normal ρ)) (ht : tail.Allows false .next) :
@@ -1244,7 +1707,8 @@ theorem jump_sim {env : Pure.Env} {tail : Tail} {body : IR.Body} {st : Stmt} {k 
 
 /-- `stmts_sound` and its case for `if`, by induction on the translator's
 fuel. -/
-theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel) :
+theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    (hl : LoopLaw p fs fuel) :
     ∀ n : Nat,
       (∀ env tail ss body, translateStmts ctx env tail n ss = .ok body →
         StmtSim p fs fuel env tail ss body) ∧
@@ -1253,7 +1717,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
   | 0 => ⟨fun env tail ss body h => by simp [translateStmts] at h,
       fun env tail sp c t els rest body h => by simp [translateIf] at h⟩
   | n + 1 => by
-    obtain ⟨ihs, ihi⟩ := stmts_sound_aux hp hc n
+    obtain ⟨ihs, ihi⟩ := stmts_sound_aux hp hc hl n
     refine ⟨fun env tail ss body h => ?_, fun env tail sp c t els rest body h => ?_⟩
     · cases ss with
       | nil =>
@@ -1371,6 +1835,96 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
               · exact .inl ⟨w, fun ρs ha hs => by rw [Eval.execStmt]; simp [he ρs ha hs], hb⟩
               · exact .inr ⟨y, hy, fun ρs ha hs => by rw [Eval.execStmt]; simp [he ρs ha hs]⟩
+          | @tuple _ _ op l₁ l₂ ls names hn =>
+            -- The source panics when the call does.
+            have hpanic : ∀ kind, AssignKind.ofString? op = some kind → ∀ ρs y,
+                Eval.eval p fuel ρs e = some (.error y) →
+                Eval.execStmt p fuel ρs (.assign sp op (l₁ :: l₂ :: ls) [e]) = some (.panic y) := by
+              intro kind hk ρs y he
+              rw [Eval.execStmt]; simp [hn, hk, Eval.assignValues, he]
+            -- The output binds the call's tuple to `x`, then each name.
+            have hlet : ∀ x ρo w rb o,
+                IR.Body.exec fs fuel ((x, w) :: ρo) (.letTuple names (.var x) rb) = some o →
+                ∃ vs, Eval.untuple names.length w = some vs ∧
+                  IR.Body.exec fs fuel (Eval.pushAll (Eval.bindings names vs) ((x, w) :: ρo)) rb = some o := by
+              intro x ρo w rb o hb
+              simp only [IR.Body.exec, IR.Expr.eval, lookup_cons_eq] at hb
+              cases hu : Eval.untuple names.length w with
+              | none => simp [hu] at hb
+              | some vs => exact ⟨vs, rfl, by simpa [hu] using hb⟩
+            tm_simp at h
+            obtain ⟨-, hlen, h⟩ := h
+            cases hx : names.find? (· != "_") with
+            | none => simp only [hx] at h; exact absurd h reject_ne_ok
+            | some x =>
+              simp only [hx] at h
+              have hxm : x ∈ names := List.mem_of_find?_eq_some hx
+              have hxb : (x != "_") = true := by have := List.find?_some hx; exact this
+              have hxin : ∀ vs : List Val, vs.length = names.length →
+                  x ∈ ((Eval.bindings names vs).reverse).map (·.1) := by
+                intro vs hvl
+                rw [List.map_reverse, List.mem_reverse, bindings_fst hvl]
+                exact List.mem_filter.mpr ⟨hxm, hxb⟩
+              cases hk : AssignKind.ofString? op with
+              | none => simp only [hk] at h; exact absurd h reject_ne_ok
+              | some kind =>
+                cases kind with
+                | compound o => simp only [hk] at h; exact absurd h reject_ne_ok
+                | define =>
+                  simp only [hk] at h
+                  tm_simp at h
+                  obtain ⟨env', hdecl, rb, hrb, rfl⟩ := h
+                  obtain ⟨lsd, rfl, hnames, hfresh⟩ := declareAll_ok hdecl
+                  have hfst : (names.zip sig.result.parts).map (·.1) = names := List.map_fst_zip (by omega)
+                  rw [hfst] at hnames
+                  refine guarded_sim p fs fuel (hz _ (hpanic _ hk))
+                    (pushes_sim p fs fuel hfresh (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
+                  rcases call_bind p fs fuel hp hc hcall hargs hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+                  · obtain ⟨vs, hu, hb⟩ := hlet x ρo w rb o hb
+                    have hvl := untuple_length hu
+                    refine .inl ⟨(Eval.bindings names vs).reverse, fun k => ?_, fun ρs ha hs => ?_, _,
+                      fun m => ?_, hb⟩
+                    · have e1 : ∀ l : List (String × Val), l.any (·.1 == k) = (l.map (·.1)).any (· == k) := by
+                        intro l; simp [List.any_map, Function.comp_def]
+                      have e2 : ∀ l : Pure.Env, l.any (·.name == k) = (l.map (·.name)).any (· == k) := by
+                        intro l; simp [List.any_map, Function.comp_def]
+                      rw [List.any_reverse, e1, e2, bindings_fst hvl, hnames]
+                    · have hnone : names.any (fun z => z != "_" && (ρs.lookup z).isSome) = false := by
+                        refine List.any_eq_false.mpr fun z hz hb' => ?_
+                        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hb'
+                        have hm : z ∈ lsd.map (·.name) := by
+                          rw [hnames]; exact List.mem_filter.mpr ⟨hz, by simpa using hb'.1⟩
+                        obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hm
+                        have := hfresh l hl
+                        rw [← hs] at this
+                        rw [this] at hb'
+                        exact absurd hb'.2 (by simp)
+                      rw [Eval.execStmt]
+                      simp [hn, hk, Eval.assignValues, he ρs ha hs, hu, hnone, pushAll_eq]
+                    · rw [pushAll_eq]; exact lookup_shadow _ _ (hxin vs hvl) m
+                  · exact .inr ⟨y, hy, fun ρs ha hs => hpanic _ hk ρs y (he ρs ha hs)⟩
+                | assign =>
+                  simp only [hk] at h
+                  tm_simp at h
+                  obtain ⟨-, hfit, rb, hrb, rfl⟩ := h
+                  refine guarded_sim p fs fuel (hz _ (hpanic _ hk))
+                    (sets_sim p fs fuel (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
+                  rcases call_bind p fs fuel hp hc hcall hargs hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+                  · obtain ⟨vs, hu, hb⟩ := hlet x ρo w rb o hb
+                    have hvl := untuple_length hu
+                    refine .inl ⟨Eval.bindings names vs, fun b hb' => ?_, fun ρs ha hs => ?_, _,
+                      fun m => ?_, hb⟩
+                    · exact lhsNames_changes hn _ (mem_bindings hb').1
+                    · obtain ⟨ρs', hset⟩ := setAll_some (ρs := ρs) (bs := Eval.bindings names vs)
+                        fun b hb' => by
+                          obtain ⟨hm, hne⟩ := mem_bindings hb'
+                          rw [hs]
+                          exact assignsFit_has hfit (by omega) _ hm hne
+                      refine ⟨ρs', hset, ?_⟩
+                      rw [Eval.execStmt]
+                      simp [hn, hk, Eval.assignValues, he ρs ha hs, hu, hset]
+                    · rw [pushAll_eq]; exact lookup_shadow _ _ (hxin vs hvl) m
+                  · exact .inr ⟨y, hy, fun ρs ha hs => hpanic _ hk ρs y (he ρs ha hs)⟩
         · next hbind =>
           split at h
           -- `return e`
@@ -1406,6 +1960,158 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   cases b <;> cases hwv
                 · obtain ⟨w, -, hwv⟩ := hval _ hv
                   cases hwv
+          -- `return a, b`
+          · next sp e₁ e₂ es =>
+            cases tail with
+            | state names => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
+            | loop names c => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
+            | switch names c => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
+            | ret result monadic =>
+              cases rest with
+              | cons _ _ => simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+              | nil =>
+                tm_simp at h
+                obtain ⟨codes, hcodes, -, -, rfl⟩ := h
+                have key : ∀ ρs ρo v, Agree ρs ρo → Scoped env ρs →
+                    IR.Expr.eval fs fuel ρo (.tuple (codes.map (·.1))) = some v →
+                    ∃ ds ws, IR.Expr.evalList fs fuel ρo (divisors (.tuple (codes.map (·.1)))) = some ds ∧
+                      v = Eval.tupleVal ws ∧
+                      Eval.evalList p fuel ρs (e₁ :: e₂ :: es) = some (outcome ds ws) := by
+                  intro ρs ρo v ha hs hv
+                  simp only [IR.Expr.eval] at hv
+                  cases hws : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
+                  | none => simp [hws] at hv
+                  | some ws =>
+                    simp only [hws, Option.bind_eq_bind, Option.bind_some] at hv
+                    change some _ = some v at hv
+                    cases hv
+                    obtain ⟨ds, hds, -, he⟩ :=
+                      (expr_sound_aux fs fuel p hp hc exprFuel).2 env _ codes hcodes ρs ρo ws ha hs hws
+                    exact ⟨ds, ws, by simpa [divisors] using hds, rfl, he⟩
+                refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_) (fun ρs ρo ha hs hn => ?_)
+                · obtain ⟨ds, ws, hds, -, he⟩ := key ρs ρo v ha hs hv
+                  exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt, he, outcome_fault hm]; rfl⟩
+                have hval : ∀ o, IR.Body.exec fs fuel ρo
+                    (.value (if monadic then IR.Expr.pure (.tuple (codes.map (·.1)))
+                      else .tuple (codes.map (·.1)))) = some o →
+                    ∃ w, IR.Expr.eval fs fuel ρo (.tuple (codes.map (·.1))) = some w ∧ o = .ret w := by
+                  intro o hv
+                  obtain ⟨w, hw, hwv⟩ := out_value fs fuel hv
+                  refine ⟨w, ?_, hwv⟩
+                  cases monadic
+                  · simpa using hw
+                  · simpa [out_pure] using hw
+                refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
+                · obtain ⟨w, hw, hwv⟩ := hval _ hv
+                  cases hwv
+                  obtain ⟨ds, ws, hds, rfl, he⟩ := key ρs ρo _ ha hs hw
+                  rw [exec_single, Eval.execStmt, he, outcome_ok (hn ds hds)]; rfl
+                · obtain ⟨w, -, hwv⟩ := hval _ hv
+                  cases b <;> cases hwv
+                · obtain ⟨w, -, hwv⟩ := hval _ hv
+                  cases hwv
+          -- `a, b := …` and `a, b = …`
+          · next sp op l₁ l₂ ls rhs =>
+            cases hn : Eval.lhsNames (l₁ :: l₂ :: ls) with
+            | none => simp [hn, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some names =>
+              simp only [hn] at h
+              tm_simp at h
+              obtain ⟨⟨c, ts⟩, hvals, hlen, h⟩ := h
+              simp only at hlen h
+              have h2 : 2 ≤ ts.length := by
+                have := lhsNames_length hn
+                simp only [List.length_cons] at this
+                omega
+              have hfst : (names.zip ts).map (·.1) = names := List.map_fst_zip (by omega)
+              -- What the output does once no check fails.
+              have hout : ∀ ρo o rb, NoFault fs fuel c ρo →
+                  IR.Body.exec fs fuel ρo (.letTuple names c rb) = some o → ∃ vs,
+                    vs.length = names.length ∧
+                    (∀ ρs, Agree ρs ρo → Scoped env ρs →
+                      Eval.assignValues p fuel ρs names.length rhs = some (.ok vs)) ∧
+                    IR.Body.exec fs fuel (Eval.pushAll (Eval.bindings names vs) ρo) rb = some o := by
+                intro ρo o rb hnf hv
+                simp only [IR.Body.exec] at hv
+                cases hce : IR.Expr.eval fs fuel ρo c with
+                | none => simp [hce] at hv
+                | some v =>
+                  cases hu : Eval.untuple names.length v with
+                  | none => simp [hce, hu] at hv
+                  | some vs =>
+                    simp only [hce, hu, Option.bind_eq_bind, Option.bind_some] at hv
+                    refine ⟨vs, untuple_length hu, fun ρs ha hs => ?_, hv⟩
+                    obtain ⟨ds, hds, -, hok⟩ := values_sound p fs fuel hp hc hvals ha hs hce
+                    rw [hlen] at hok
+                    rw [hok (hnf ds hds) (by omega), hu]; rfl
+              have hz : ∀ ρs ρo v, Agree ρs ρo → Scoped env ρs → IR.Expr.eval fs fuel ρo c = some v →
+                  ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧
+                    (∀ x, firstFault ds = some x →
+                      Eval.execStmt p fuel ρs (.assign sp op (l₁ :: l₂ :: ls) rhs) = some (.panic x)) := by
+                intro ρs ρo v ha hs hv
+                obtain ⟨ds, hds, hbad, -⟩ := values_sound p fs fuel hp hc hvals ha hs hv
+                refine ⟨ds, hds, fun x hm => ?_⟩
+                have hres := hbad x hm
+                rw [hlen] at hres
+                cases hk : AssignKind.ofString? op with
+                | none => simp [hk, reject, throw, throwThe, MonadExceptOf.throw] at h
+                | some kind => rw [Eval.execStmt]; simp [hn, hk, hres]
+              cases hk : AssignKind.ofString? op with
+              | none => simp only [hk] at h; exact absurd h reject_ne_ok
+              | some kind =>
+                cases kind with
+                | compound o => simp only [hk] at h; exact absurd h reject_ne_ok
+                | define =>
+                  simp only [hk] at h
+                  tm_simp at h
+                  obtain ⟨-, env', hdecl, rb, hrb, rfl⟩ := h
+                  obtain ⟨lsd, rfl, hnames, hfresh⟩ := declareAll_ok hdecl
+                  rw [hfst] at hnames
+                  refine guarded_sim p fs fuel hz
+                    (pushes_sim p fs fuel hfresh (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
+                  obtain ⟨vs, hvl, hvals', hb⟩ := hout ρo o rb hnf hv
+                  refine .inl ⟨(Eval.bindings names vs).reverse, fun k => ?_, fun ρs ha hs => ?_, ?_⟩
+                  · have e1 : ∀ l : List (String × Val), l.any (·.1 == k) = (l.map (·.1)).any (· == k) := by
+                      intro l; simp [List.any_map, Function.comp_def]
+                    have e2 : ∀ l : Pure.Env, l.any (·.name == k) = (l.map (·.name)).any (· == k) := by
+                      intro l; simp [List.any_map, Function.comp_def]
+                    rw [List.any_reverse, e1, e2, bindings_fst hvl, hnames]
+                  · have hnone : names.any (fun x => x != "_" && (ρs.lookup x).isSome) = false := by
+                      refine List.any_eq_false.mpr fun x hx hb' => ?_
+                      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hb'
+                      have hm : x ∈ lsd.map (·.name) := by
+                        rw [hnames]; exact List.mem_filter.mpr ⟨hx, by simpa using hb'.1⟩
+                      obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hm
+                      have := hfresh l hl
+                      rw [← hs] at this
+                      rw [this] at hb'
+                      exact absurd hb'.2 (by simp)
+                    rw [Eval.execStmt]
+                    simp [hn, hk, hvals' ρs ha hs, hnone, pushAll_eq]
+                  · exact ⟨_, fun n => by rw [pushAll_eq], hb⟩
+                | assign =>
+                  simp only [hk] at h
+                  split at h
+                  · split at h
+                    · next _ hfit =>
+                      tm_simp at h
+                      obtain ⟨rb, hrb, rfl⟩ := h
+                      refine guarded_sim p fs fuel hz
+                        (sets_sim p fs fuel (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
+                      obtain ⟨vs, hvl, hvals', hb⟩ := hout ρo o rb hnf hv
+                      refine .inl ⟨Eval.bindings names vs, fun b hb' => ?_, fun ρs ha hs => ?_, ?_⟩
+                      · exact lhsNames_changes hn _ (mem_bindings hb').1
+                      · obtain ⟨ρs', hset⟩ := setAll_some (ρs := ρs) (bs := Eval.bindings names vs)
+                          fun b hb' => by
+                            obtain ⟨hm, hne⟩ := mem_bindings hb'
+                            rw [hs]
+                            exact assignsFit_has hfit (by omega) _ hm hne
+                        refine ⟨ρs', hset, ?_⟩
+                        rw [Eval.execStmt]
+                        simp [hn, hk, hvals' ρs ha hs, hset]
+                      · exact ⟨_, fun n => by rw [pushAll_eq], hb⟩
+                    · tm_simp at h
+                  · tm_simp at h
           -- `x := e`, `x = e` and `x op= e`
           · next sp op sp' x e =>
             cases hk : AssignKind.ofString? op with
@@ -1614,6 +2320,30 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               | _ :: _ :: _, h => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `if`
           · next sp c t els => exact ihi env tail sp c t els rest body h
+          -- a counted loop
+          · next sp init cond post bsp loopSS =>
+            cases head : Eval.countedHead init cond post with
+            | none => simp [head, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some q =>
+              obtain ⟨index, start, stop, reads⟩ := q
+              simp only [head] at h
+              tm_simp at h
+              obtain ⟨safe, ⟨lo, tlo⟩, hlo, ⟨hi, thi⟩, hhi, -, hdiv, inner, declared, loopBody,
+                hbody, next, hnext, rfl⟩ := h
+              obtain ⟨freshIndex, rfl⟩ := declare_ok declared
+              simp only [Bool.and_eq_true, List.isEmpty_iff] at hdiv
+              refine hl env tail _ _ sp bsp init cond post loopSS rest index start stop reads _
+                loopBody next head safe freshIndex (fun ρs ρo values ha hs hv => ?_)
+                (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
+                (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
+              obtain ⟨a, b, ha', hb', rfl⟩ := countedItems_items fs fuel hv
+              obtain ⟨da, hda, -, hea⟩ := expr_sound fs fuel p hp hc hlo ha hs ha'
+              obtain ⟨db, hdb, -, heb⟩ := expr_sound fs fuel p hp hc hhi ha hs hb'
+              rw [hdiv.1, evalList_nil] at hda
+              rw [hdiv.2, evalList_nil] at hdb
+              cases hda
+              cases hdb
+              exact ⟨a, b, rfl, by rw [hea, outcome_nil], by rw [heb, outcome_nil]⟩
           -- `if s; c { … }`, as the block `{ s; if c { … } }`
           · next sp s c t els =>
             refine sim_congr p fs fuel (fun ρ => execStmt_ifInit p fuel sp s c t els ρ)
@@ -1927,9 +2657,10 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
 
 /-- The body that the translator gives for a statement list means what the
 statements mean. -/
-theorem stmts_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel) {n : Nat}
+theorem stmts_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    (hl : LoopLaw p fs fuel) {n : Nat}
     {env : Pure.Env} {tail : Tail} {ss : List Stmt} {body : IR.Body}
     (h : translateStmts ctx env tail n ss = .ok body) : StmtSim p fs fuel env tail ss body :=
-  (stmts_sound_aux p fs fuel hp hc n).1 env tail ss body h
+  (stmts_sound_aux p fs fuel hp hc hl n).1 env tail ss body h
 
 end tolean.Go.Proof

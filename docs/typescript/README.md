@@ -1442,9 +1442,37 @@ A call of a borrowing function that both returns a value and may throw
 fails translation for now. A function that borrows nothing must end with a
 `return`, so that no call can mistake it for a borrow.
 
-Early returns, branches, loops, imported borrows and a `throw` statement
-in a borrowing function remain refused. Borrowing functions receive no
-per-file certificate.
+A borrowing function may also change its maps in branches and loops, throw,
+and return early. An `if` may test a value that a returned value could be,
+or its negation with `!`. Its branches hold `set`, `delete`, `throw`, more
+such `if` statements, and `for…of` loops over an array that is not a borrowed
+map. A `void` function may return early with `if (c) { …; return; }` or
+`if (c) return;` at the top of its body:
+
+```ts
+function put(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): void {
+  if (x < 0n) {
+    throw new Error("negative");
+  }
+  if (m.has(x)) {
+    m.delete(x);
+    return;
+  }
+  for (const k of ks) {
+    m.set(k, x);
+  }
+}
+```
+
+The spec runs an early return as an `else` that holds the rest of the body.
+JavaScript does the same thing here, because the code before the `return`
+completes normally or throws.
+
+Some cases remain refused. A branch or a loop may not forward its map to
+another borrowing function. A function that returns a value may not return
+early. A loop may not `break`, `continue` or `return`, and only `for…of`
+loops are accepted. Imported borrows remain refused, and borrowing functions
+receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
 yet describe the final map as the function's result.

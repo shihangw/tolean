@@ -39,7 +39,11 @@ namespace tolean.Go.Eval
 open tolean.Go.Syntax
 open tolean.Core (Res)
 
-/-- A Go value of the subset. -/
+/-- A Go value of the subset. `pair` holds the results of a function with
+several results (Go specification, "Function types" and "Return
+statements"): `(a, b, c)` is `pair a (pair b c)`, nested to the right as
+Lean's tuples are. No Go variable holds a `pair`; an assignment takes it
+apart. -/
 inductive Val where
   | int (i : Int)
   | bool (b : Bool)
@@ -47,6 +51,9 @@ inductive Val where
   /-- A struct: the value of each field, in the order that its type declares
   them (Go specification, "Struct types"). -/
   | strct (fields : List (String × Val))
+  /-- The results of a call with several results: `pair a (pair b c)` for
+  `a, b, c`. -/
+  | pair (a b : Val)
 deriving Inhabited, Repr
 
 mutual
@@ -61,10 +68,17 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
     match Val.decEqFields a b with
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse (by simp [h])
+  | .pair a b, .pair c d =>
+    match Val.decEq a c, Val.decEq b d with
+    | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
+    | isFalse h, _ => isFalse (by simp [h])
+    | _, isFalse h => isFalse (by simp [h])
   | .int _, .bool _ | .int _, .str _ | .int _, .strct _
   | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
   | .str _, .int _ | .str _, .bool _ | .str _, .strct _
-  | .strct _, .int _ | .strct _, .bool _ | .strct _, .str _ => isFalse (by simp)
+  | .strct _, .int _ | .strct _, .bool _ | .strct _, .str _
+  | .int _, .pair .. | .bool _, .pair .. | .str _, .pair .. | .strct _, .pair ..
+  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _ => isFalse (by simp)
 
 def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
   | [], [] => isTrue rfl
@@ -339,43 +353,115 @@ def withValue (r : Res Val Val) (k : Val → Option Outcome) : Option Outcome :=
 
 @[simp] theorem withValue_none (k : Val → Option Outcome) : withValue none k = none := rfl
 
-/-- A finite counted head with literal bounds. The strict bound keeps the
-last increment within Go's signed 64-bit range. -/
-def countedHead : Option Stmt → Option Expr → Option Stmt → Option (String × List Val)
-  | some (.assign _ ":=" [.ident _ index] [.lit _ .int start]),
-      some (.binary _ "<" (.ident _ test) (.lit _ .int stop)),
+/-- Run `k` on the values of a list of expressions, as `withValue` does. -/
+def withValues (r : Res Val (List Val)) (k : List Val → Option Outcome) : Option Outcome :=
+  match r with
+  | none => none
+  | some (.error x) => some (.panic x)
+  | some (.ok vs) => k vs
+
+@[simp] theorem withValues_ok (vs : List Val) (k : List Val → Option Outcome) :
+    withValues (some (.ok vs)) k = k vs := rfl
+
+@[simp] theorem withValues_error (x : Val) (k : List Val → Option Outcome) :
+    withValues (some (.error x)) k = some (.panic x) := rfl
+
+@[simp] theorem withValues_none (k : List Val → Option Outcome) : withValues none k = none := rfl
+
+/-! ### Several values -/
+
+/-- The results of a function with several results, as one value. -/
+def tupleVal : List Val → Val
+  | [] => .bool true
+  | [v] => v
+  | v :: vs => .pair v (tupleVal vs)
+
+/-- The `n` results that the value `v` holds, for `n` at least 1. -/
+def untuple : Nat → Val → Option (List Val)
+  | 0, _ => none
+  | 1, v => some [v]
+  | n + 2, .pair a b => do return a :: (← untuple (n + 1) b)
+  | _ + 2, _ => none
+
+/-- The names on the left of an assignment, which must all be identifiers.
+`_` is the blank identifier. -/
+def lhsNames : List Expr → Option (List String)
+  | [] => some []
+  | .ident _ x :: rest => do return x :: (← lhsNames rest)
+  | _ :: _ => none
+
+/-- The variables that the names get, in order, without the blank
+identifier, which declares and assigns nothing (Go specification, "Blank
+identifier"). -/
+def bindings (names : List String) (vs : List Val) : List (String × Val) :=
+  (names.zip vs).filter (·.1 != "_")
+
+/-- Declare each variable of `bs` in order. -/
+def pushAll (bs : List (String × Val)) (env : Env) : Env :=
+  bs.foldl (fun env b => b :: env) env
+
+/-- Assign each variable of `bs` in order, when every one is in scope. -/
+def setAll (env : Env) : List (String × Val) → Option Env
+  | [] => some env
+  | (x, v) :: bs => do
+    let _ ← env.lookup x
+    setAll (env.set x v) bs
+
+/-- The names that a bound of a counted loop reads, when the bound is an
+integer literal, a name, `len` of a name, or `+`, `-` and `*` of such bounds.
+Other bounds give `none`. -/
+def boundReads : Expr → Option (List String)
+  | .ident _ name => some [name]
+  | .lit _ .int _ => some []
+  | .paren _ e => boundReads e
+  | .call _ (.ident _ "len") [.ident _ s] false => some ["len", s]
+  | .binary _ op a b =>
+    if op == "+" || op == "-" || op == "*" then do
+      return (← boundReads a) ++ (← boundReads b)
+    else none
+  | _ => none
+
+/-- A counted head `for i := a; i < b; i++`: the counter, the bounds, and the
+names that `b` reads. Go evaluates `b` before each iteration. The bound may
+not read the counter, and `countedBodySafe` keeps the body from changing
+what it reads, so each test sees the value that `b` has before the loop. The
+counter stays below `b`, so `i++` never passes Go's signed 64-bit range. -/
+def countedHead : Option Stmt → Option Expr → Option Stmt →
+    Option (String × Expr × Expr × List String)
+  | some (.assign _ ":=" [.ident _ index] [start]),
+      some (.binary _ "<" (.ident _ test) stop),
       some (.incDec _ "++" (.ident _ step)) => do
     if index != test || index != step then none
-    let a ← intLit? start
-    let b ← intLit? stop
-    if a < 0 || b < 0 || a ≥ 2 ^ 63 || b ≥ 2 ^ 63 then none
-    if (b - a).toNat > 256 then none
-    return (index, (List.range' a.toNat (b - a).toNat).map (fun n => .int (Int.ofNat n)))
+    let _ ← boundReads start
+    let reads ← boundReads stop
+    if reads.contains index then none
+    return (index, start, stop, reads)
   | _, _, _ => none
 
 mutual
 
-/-- This subset does not allow the body to change or shadow the counter.
-It also excludes nested loops until their frame proof is available. -/
-def countedBodySafe (index : String) : Stmt → Bool
-  | .assign _ _ [.ident _ name] [_] => name != index
-  | .incDec _ _ (.ident _ name) => name != index
+/-- This subset does not allow the body to change or shadow the counter or a
+name that the bound reads, given in `fixed`. It also excludes nested loops
+until their frame proof is available. -/
+def countedBodySafe (fixed : List String) : Stmt → Bool
+  | .assign _ _ [.ident _ name] [_] => !fixed.contains name
+  | .incDec _ _ (.ident _ name) => !fixed.contains name
   | .ret _ _ => true
   | .brk _ | .cont _ => true
-  | .block _ ss => countedStatementsSafe index ss
-  | .ifStmt _ none _ t none => countedBodySafe index t
-  | .ifStmt _ none _ t (some e) => countedBodySafe index t && countedBodySafe index e
-  | .switchStmt _ none _ _ cs => countedClausesSafe index cs
-  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => name != index
+  | .block _ ss => countedStatementsSafe fixed ss
+  | .ifStmt _ none _ t none => countedBodySafe fixed t
+  | .ifStmt _ none _ t (some e) => countedBodySafe fixed t && countedBodySafe fixed e
+  | .switchStmt _ none _ _ cs => countedClausesSafe fixed cs
+  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => !fixed.contains name
   | _ => false
 
-def countedStatementsSafe (index : String) : List Stmt → Bool
+def countedStatementsSafe (fixed : List String) : List Stmt → Bool
   | [] => true
-  | s :: ss => countedBodySafe index s && countedStatementsSafe index ss
+  | s :: ss => countedBodySafe fixed s && countedStatementsSafe fixed ss
 
-def countedClausesSafe (index : String) : List CaseClause → Bool
+def countedClausesSafe (fixed : List String) : List CaseClause → Bool
   | [] => true
-  | .mk _ _ body :: cs => countedStatementsSafe index body && countedClausesSafe index cs
+  | .mk _ _ body :: cs => countedStatementsSafe fixed body && countedClausesSafe fixed cs
 
 end
 
@@ -425,10 +511,25 @@ def declNames : Decl → List String
     | .value _ names _ _ => names
     | .import _ raw alias => alias.toList ++ [importName raw]
 
+/-- The declarations of a function's named results. Each named result is a
+local that starts at the zero value of its type (Go specification, "Function
+types" and "Return statements"), so the body runs as if it began with
+`var r T` for each result `r`. Results without names declare nothing. -/
+def resultDecls : Option (List Field) → List Stmt
+  | none => []
+  | some fs => fs.flatMap fun
+    | .mk sp names t _ => names.map fun x => .decl sp (.mk sp "var" [.value sp [x] (some t) []])
+
+/-- A function's body after the declarations of its named results. -/
+def withResults (results : Option (List Field)) : Stmt → Stmt
+  | .block sp ss => .block sp (resultDecls results ++ ss)
+  | s => s
+
 /-- The function `f` of the declarations, as a call of `f` finds it. -/
 def funcOf : Decl → Option (String × List String × Stmt)
-  | .func _ none name params _ body =>
-    if name == "init" || name == "_" then none else some (name, paramNames params, body)
+  | .func _ none name params results body =>
+    if name == "init" || name == "_" then none
+    else some (name, paramNames params, withResults results body)
   | _ => none
 
 /-- The value of a predeclared name, unless the package declares it. -/
@@ -853,8 +954,36 @@ def evalElems (p : Program) (fuel : Nat) (env : Env) : List Expr → Res Val (Li
     (evalElems p fuel env es).andThen fun xs => .ok (x :: xs)
 termination_by es => (fuel, sizeOf es, 0)
 
+/-- The `n` values on the right of an assignment to `n` names: the results of
+one call, or `n` expressions, evaluated in order. -/
+def assignValues (p : Program) (fuel : Nat) (env : Env) (n : Nat) : List Expr → Res Val (List Val)
+  | [e] => (eval p fuel env e).andThen fun v => Res.lift (untuple n v)
+  | es => if es.length = n then evalList p fuel env es else none
+termination_by es => (fuel, sizeOf es, 1)
+
 def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
   | .ret _ [e] => withValue (eval p fuel env e) fun v => some (.ret v)
+  -- `return a, b`: the values are evaluated in order, and the function
+  -- returns all of them (Go specification, "Return statements").
+  | .ret _ (e₁ :: e₂ :: es) =>
+    withValues (evalList p fuel env (e₁ :: e₂ :: es)) fun vs => some (.ret (tupleVal vs))
+  -- `a, b := …` and `a, b = …` (Go specification, "Assignment statements"
+  -- and "Short variable declarations"). The right side is one call of a
+  -- function with as many results as the left side has names, or as many
+  -- expressions, evaluated in order. Then the variables are declared, or
+  -- assigned from left to right. A `:=` whose names include one in scope
+  -- would assign it if the scope is the innermost one, so the subset
+  -- leaves it out.
+  | .assign _ op (l₁ :: l₂ :: ls) rhs => do
+    let names ← lhsNames (l₁ :: l₂ :: ls)
+    let kind ← AssignKind.ofString? op
+    withValues (assignValues p fuel env names.length rhs) fun vs =>
+      match kind with
+      | .define =>
+        if names.any (fun x => x != "_" && (env.lookup x).isSome) then none
+        else some (.normal (pushAll (bindings names vs) env))
+      | .assign => do return .normal (← setAll env (bindings names vs))
+      | .compound _ => none
   | .assign _ op [.ident _ x] [e] =>
     match AssignKind.ofString? op with
     -- `x := e` declares `x` in the innermost scope.
@@ -967,15 +1096,23 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
   -- around them handles the outcome. `go build` refuses one outside them.
   | .brk _ => some (.brk env)
   | .cont _ => some (.cont env)
-  -- Go specification, "For statements with for clause". The body cannot
-  -- change the counter, and literal bounds cannot change between iterations.
-  | .forStmt _ init cond post (.block span body) => do
-    let (index, items) ← countedHead init cond post
-    if !countedBodySafe index (.block span body) then none
+  -- Go specification, "For statements with for clause". The init statement
+  -- runs once, and the condition before each iteration. The body cannot
+  -- change the counter or what the bound reads, so the bound keeps the value
+  -- that it has before the loop, and the counter takes the values of `upTo`.
+  | .forStmt _ init@(some (.assign _ ":=" [.ident _ _] [start]))
+      cond@(some (.binary _ "<" (.ident _ _) stop)) post (.block span body) => do
+    let (index, _, _, reads) ← countedHead init cond post
+    if !countedBodySafe (index :: reads) (.block span body) then none
+    withValue (eval p fuel env start) fun lo =>
+    withValue (eval p fuel env stop) fun hi => do
+    let .int lo := lo | none
+    let .int hi := hi | none
     let out ← tolean.Core.Loop.execLoop
       (fun inner => (exec p fuel inner body).map Outcome.toLoop)
       (fun value outer => some ((index, value) :: outer))
-      (fun outer inner => some (inner.drop (inner.length - outer.length))) env items
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env
+      ((upTo lo hi).map .int)
     match out with
     | .normal inner => some (.normal inner)
     | .ret (.ok value) => some (.ret value)
