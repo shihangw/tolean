@@ -170,7 +170,7 @@ def sections : List Section := [
     ``Proof.throwingCall?_some, ``Proof.zip_sim, ``Proof.zip_sim_value, ``Proof.zip_codes_sim,
     ``Proof.evalList_length, ``Proof.calls_agree, ``Proof.calls_agree_ordinary,
     ``Proof.CallsAgree.ordinary, ``Proof.CallsAgree.borrow, ``Proof.CallsAgree.borrowError,
-    ``Proof.CallsAgree.value, ``Proof.exec_letBorrow, ``Proof.exec_letBorrowValue, ``Proof.borrowDeclStmt_sim,
+    ``Proof.CallsAgree.value, ``Proof.CallsAgree.valueError, ``Proof.decl_state_or_ret_sim_gen, ``Proof.exec_letBorrow, ``Proof.exec_letBorrowValue, ``Proof.borrowDeclStmt_sim,
     ``Proof.borrowValueType_ok, ``Proof.borrowResultLocal_ok, ``Proof.borrow_call_from_agreement,
     ``Proof.borrow_call_error_from_agreement, ``Proof.rebind_or_ret_sim,
     ``Proof.translateBorrowPlain_sim, ``Proof.translateBorrowArg_sim, ``Proof.translateBorrowArgs_sim,

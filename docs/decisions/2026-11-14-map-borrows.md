@@ -104,8 +104,10 @@ so no caller can observe them. The hoisting that moves a throwing call
 into a declaration of its own leaves a call of a borrowing function in
 place, because only the call statement copies the maps back. A function
 that borrows nothing must end with a `return`, so that the output never
-gives an ordinary call a state result. A call of a borrowing function
-that both returns a value and may throw is refused for now.
+gives an ordinary call a state result. A borrowing function that returns
+a value may throw as well. The spec ends the declaration that makes the
+call with the same error, and `CallsAgree.valueError` relates the throw
+of the output to the throw of the source.
 
 Step 8 remains open. Early returns, branches, loops, imported borrowing
 functions and a `throw` statement in a borrowing function remain refused.

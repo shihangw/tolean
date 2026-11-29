@@ -1435,8 +1435,8 @@ The Lean function `put` returns `Except JSError (JSMap Int Int)`, and its
 caller writes `(put m x) >>= fun m =>`. A throw ends the caller with the
 same error. The interpreter does not copy the maps back after a throw. No
 caller can observe them, because the body of a `try` may not make a call.
-A call of a borrowing function that both returns a value and may throw
-fails translation for now. A function that borrows nothing must end with a
+A borrowing function that returns a value may throw too. Its caller then
+writes `(bump m k) >>= fun (n, m) =>`. A function that borrows nothing must end with a
 `return`, so that no call can mistake it for a borrow.
 
 Early returns, branches, loops, imported borrows and a `throw` statement

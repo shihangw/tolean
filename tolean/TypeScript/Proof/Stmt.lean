@@ -4345,27 +4345,35 @@ theorem localStateCall_run {env : Translate.Env} {fn : LocalFn}
       exact hframe.lookup hn
   · rw [bindState_lookup hbs result, if_pos hn, hv]
 
-theorem decl_state_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl} {rest : List Stmt}
+/-- A declaration whose output runs `body`, and then `rb` with the declared
+name bound, means what the source means, when the rest does. The output may
+also end the body with a throw that the source declaration makes too. -/
+theorem decl_state_or_ret_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl} {rest : List Stmt}
     {tail : Tail} {body rb : IR.Body} {bnd : Binding} {ty : Ty} {changes : List String}
     (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
     (hfresh : env.has d.name = false)
     (hsub : ∀ n ∈ changes, n ∈ stmtChanges env.fnChanges (.varDecl s d))
     (hbody : ∀ (ρs ρo : Eval.Env N) (o : Outcome N), Agree ρs ρo → Scoped m env ρs →
-      IR.Body.exec fs fuel ρo body = some o → ∃ w after ρo₂,
+      IR.Body.exec fs fuel ρo body = some o → (∃ w after ρo₂,
         Eval.execStmt m fuel ρs (.varDecl s d) = some (.normal ((d.name, w) :: after)) ∧
         Agree after ρo₂ ∧ Frame changes after ρs ∧
-        IR.Body.exec fs fuel ((d.name, w) :: ρo₂) rb = some o)
+        IR.Body.exec fs fuel ((d.name, w) :: ρo₂) rb = some o) ∨
+      (∃ v, o = .ret v ∧ Eval.execStmt m fuel ρs (.varDecl s d) = some (.ret v)))
     (hrest : StmtSim (N := N) m fs fuel (env.add { name := d.name, binding := bnd, type := ty }) tail rest rb) :
     StmtSim (N := N) m fs fuel env tail (.varDecl s d :: rest) body := by
   intro ρs ρo ha hs
   constructor
   · intro v hv
-    obtain ⟨w, after, ρo₂, hstep, hag, hframe, hb⟩ := hbody ρs ρo _ ha hs hv
-    have hr := (hrest _ _ (agree_cons hag d.name w)
-      (scoped_cons m (scoped_frame hs hframe) d.name bnd ty w)).1 v hb
-    simpa [Eval.exec, hconst, hstep] using hr
+    rcases hbody ρs ρo _ ha hs hv with ⟨w, after, ρo₂, hstep, hag, hframe, hb⟩ | ⟨v', hv', hstep⟩
+    · have hr := (hrest _ _ (agree_cons hag d.name w)
+        (scoped_cons m (scoped_frame hs hframe) d.name bnd ty w)).1 v hb
+      simpa [Eval.exec, hconst, hstep] using hr
+    · cases hv'
+      simp [Eval.exec, hconst, hstep]
   · intro brk ρo' hv
-    obtain ⟨w, after, ρo₂, hstep, hag, hframe, hb⟩ := hbody ρs ρo _ ha hs hv
+    rcases hbody ρs ρo _ ha hs hv with ⟨w, after, ρo₂, hstep, hag, hframe, hb⟩ | ⟨v', hv', -⟩
+    rotate_left
+    · cases brk <;> simp [endOf] at hv'
     obtain ⟨htail, new, out, mod, hex, hag', hnew, hout, hfr⟩ :=
       (hrest _ _ (agree_cons hag d.name w)
         (scoped_cons m (scoped_frame hs hframe) d.name bnd ty w)).2 brk ρo' hb
@@ -4399,9 +4407,25 @@ theorem decl_state_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl} {rest 
       · simp [stmtsChanges, hsub n hn]
       · simp [stmtsChanges, hn]
 
+theorem decl_state_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl} {rest : List Stmt}
+    {tail : Tail} {body rb : IR.Body} {bnd : Binding} {ty : Ty} {changes : List String}
+    (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
+    (hfresh : env.has d.name = false)
+    (hsub : ∀ n ∈ changes, n ∈ stmtChanges env.fnChanges (.varDecl s d))
+    (hbody : ∀ (ρs ρo : Eval.Env N) (o : Outcome N), Agree ρs ρo → Scoped m env ρs →
+      IR.Body.exec fs fuel ρo body = some o → ∃ w after ρo₂,
+        Eval.execStmt m fuel ρs (.varDecl s d) = some (.normal ((d.name, w) :: after)) ∧
+        Agree after ρo₂ ∧ Frame changes after ρs ∧
+        IR.Body.exec fs fuel ((d.name, w) :: ρo₂) rb = some o)
+    (hrest : StmtSim (N := N) m fs fuel (env.add { name := d.name, binding := bnd, type := ty }) tail rest rb) :
+    StmtSim (N := N) m fs fuel env tail (.varDecl s d :: rest) body :=
+  decl_state_or_ret_sim_gen m fs fuel hconst hfresh hsub
+    (fun ρs ρo o ha hs ho => .inl (hbody ρs ρo o ha hs ho)) hrest
+
 /-- A global borrow that returns a value binds it, after it copies its final
-maps back, before the continuation runs. -/
-theorem borrowDeclStmt_sim {env : Translate.Env} {s cs ns : Span} {d : VarDecl} {args : List Expr}
+maps back, before the continuation runs. A throw out of the callee ends the
+body with the same error. -/
+theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {d : VarDecl} {args : List Expr}
     {rest : List Stmt} {tail : Tail} {fn : FnInfo} {indices : List Nat} {ts : List (Span × String)}
     {rb : IR.Body} {outs : List IR.Expr} {bnd : Binding} {ty : Ty}
     (hc : CallsAgree (N := N) m.program fs fuel)
@@ -4417,8 +4441,8 @@ theorem borrowDeclStmt_sim {env : Translate.Env} {s cs ns : Span} {d : VarDecl} 
     (hargs : SimList (N := N) m fs fuel env args outs)
     (hrest : StmtSim (N := N) m fs fuel (env.add { name := d.name, binding := bnd, type := ty }) tail rest rb) :
     StmtSim (N := N) m fs fuel env tail (.varDecl s d :: rest)
-      (.letBorrow false (some d.name) (ts.map (·.2)) fn.ref indices outs rb) := by
-  apply decl_state_sim_gen m fs fuel (changes := ts.map (·.2)) hconst hfresh ?_ ?_ hrest
+      (.letBorrow thr (some d.name) (ts.map (·.2)) fn.ref indices outs rb) := by
+  apply decl_state_or_ret_sim_gen m fs fuel (changes := ts.map (·.2)) hconst hfresh ?_ ?_ hrest
   · intro n hn
     obtain ⟨⟨ms, n'⟩, hm, rfl⟩ := List.mem_map.mp hn
     obtain ⟨i, hi⟩ := mem_borrowTargetsAt hts hm
@@ -4429,12 +4453,37 @@ theorem borrowDeclStmt_sim {env : Translate.Env} {s cs ns : Span} {d : VarDecl} 
     simp only [stmtChanges, hloc, List.mem_append]
     exact Or.inl (List.mem_filterMap.mpr ⟨_, hm', rfl⟩)
   intro ρs ρo o ha hs ho
-  obtain ⟨vs, k, ps, body, params, r, after, w, inner, ρo₂, hmaps, hvs, rfl, hout, hlen, hparams, hnl,
-    hstate, hr, hrun, hw, hinner, hbs, hrb⟩ := exec_letBorrowValue ho
+  obtain ⟨vs, k, ps, body, params, r, res, hmaps, hvs, rfl, hout, hlen, hparams, hnl,
+    hstate, hr, hrun, hcase⟩ := exec_letBorrowValue ho
   have hmapsS : Eval.holdMaps ρs (ts.map (·.2)) = true := by
     rw [holdMaps_congr ha]; exact hmaps
   have hfile := (hs.2.1 fn hfind).2 (by simp [hborrow])
   have hres := (hs.2.1 fn hfind).1
+  have hnum' : (fn.name == "Number") = false := by simpa using hnum
+  rcases hcase with ⟨after, w, inner, ρo₂, rfl, hw, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
+  rotate_left
+  · obtain ⟨source, hsource, hsig, hresult, hown, hrunS⟩ :=
+      hc.valueError k rfl ⟨m.file, fn.name⟩ ps body indices params r vs t
+        (by simpa [hfile] using hout) hparams hstate hr hlen hrun
+    have hvsS := hargs ρs ρo vs ha hs hvs
+    have hl := hs.none hglobal
+    have hbind : Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
+      simp [Eval.bindArgs, hlen]
+    have hfnref : fn.ref = ⟨m.file, fn.name⟩ := hfile
+    rw [hfnref] at hres
+    have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
+      rw [Eval.evalTop, Eval.evalCall]
+      simp [hvsS, hnum', hl, hres, hsource, hown]
+    have hstateS : Eval.evalTopState m (k + 1) ρs (.call cs (.ident ns fn.name) args) =
+        some (.error t, ρs) := by
+      rw [Eval.evalTopState]
+      simp [hl, hvsS, hsig, hts, hnd, hsource, hmapsS, hparams, hresult, hbind, hrunS]
+    refine Or.inr ⟨.error t, rfl, ?_⟩
+    obtain ⟨kind, name, type, init⟩ := d
+    simp only at hinit
+    subst hinit
+    simp [Eval.execStmt, htop, hstateS]
+  refine Or.inl ?_
   obtain ⟨source, afterS, hsource, hsig, hresult, hown, hrunS, hagree⟩ :=
     hc.value k rfl ⟨m.file, fn.name⟩ ps body indices params r vs after
       (by simpa [hfile] using hout) hparams hstate hr hlen hrun
@@ -4449,10 +4498,8 @@ theorem borrowDeclStmt_sim {env : Translate.Env} {s cs ns : Span} {d : VarDecl} 
     intro q hq
     obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hq
     exact hagree _ (List.mem_cons_of_mem _ (List.of_mem_zip hx).2)
-  have hm : (⟨m.program, m.file⟩ : Eval.Scope) = m := rfl
   have hfnref : fn.ref = ⟨m.file, fn.name⟩ := hfile
   rw [hfnref] at hres
-  have hnum' : (fn.name == "Number") = false := by simpa using hnum
   have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
     rw [Eval.evalTop, Eval.evalCall]
     simp [hvsS, hnum', hl, hres, hsource, hown]
@@ -4696,12 +4743,7 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
       · simp only [hnum, ↓reduceIte, bind_ok] at h
         obtain ⟨_, _, h, -⟩ := h
         exact absurd h (reject_ne_ok _ _ _ _ _)
-      simp only [hnum, Bool.false_eq_true, ↓reduceIte, ite_state] at h
-      by_cases hthr : fn.throws = true
-      · simp only [hthr, ↓reduceIte, bind_ok] at h
-        obtain ⟨_, _, h, -⟩ := h
-        exact absurd h (reject_ne_ok _ _ _ _ _)
-      simp only [hthr, Bool.false_eq_true, ↓reduceIte, bind_ok, ite_state] at h
+      simp only [hnum, Bool.false_eq_true, ↓reduceIte, bind_ok, ite_state] at h
       obtain ⟨declared, c₁, hdecl, h⟩ := h
       split at h
       rotate_left
