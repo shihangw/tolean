@@ -22,8 +22,9 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return, and break in a clause; one counted loop at the
-// start of a body, with a break or a continue under a test of the index; calls
+// change locals or return, and break in a clause; counted loops anywhere but
+// inside another loop, with a break or a continue under a test of the index,
+// and with literal bounds or bounds that read the length of a string; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; and a struct type per program, with locals from
@@ -688,7 +689,7 @@ func (g *gen) assign(mark int) bool {
 // stmts writes up to n statements that do not return.
 func (g *gen) stmts(n, depth int) {
 	for range n {
-		switch g.pick(8) {
+		switch g.pick(9) {
 		case 0, 1:
 			t := allTypes[g.pick(len(allTypes))]
 			if g.chance(0.2) {
@@ -748,11 +749,16 @@ func (g *gen) stmts(n, depth int) {
 			if depth > 0 && !g.inLoop {
 				g.stateIfInit(depth - 1)
 			}
-		default:
+		case 7:
 			// The proved counted loop leaves out a body that assigns
 			// several values.
 			if !g.inLoop {
 				g.multiAssign()
+			}
+		default:
+			// A counted loop may stand anywhere, but not inside another loop.
+			if depth > 0 && !g.inLoop && len(g.visible(tInt, true)) > 0 {
+				g.loop()
 			}
 		}
 	}
@@ -1202,8 +1208,8 @@ func (g *gen) multiReturn() {
 	g.line("return %s", strings.Join(es, ", "))
 }
 
-// loop writes the counted loop that may start a body: literal bounds that
-// give at most 256 iterations, and a body that changes a parameter.
+// loop writes a counted loop: literal bounds or bounds that read the length of
+// a string, and a body that changes locals and may break or continue.
 func (g *gen) loop() {
 	start := g.pick(20)
 	stop := start + g.pick(40)
@@ -1216,8 +1222,33 @@ func (g *gen) loop() {
 		start++
 		stop = start - 1
 	}
+	if g.chance(0.1) {
+		// Over 256 iterations, the output computes the list with Go.upTo.
+		stop = start + 300
+	}
+	startText, stopText := fmt.Sprint(start), fmt.Sprint(stop)
+	// A bound may read the length of a string. The body must not change what
+	// the bound reads, so the string cannot be assigned inside the loop.
+	var frozen *local
+	if strs := g.visible(tString, true); len(strs) > 0 && g.chance(0.5) {
+		frozen = strs[g.pick(len(strs))]
+		frozen.used = true
+		frozen.mutable = false
+		n := frozen.name
+		switch g.pick(3) {
+		case 0:
+			stopText = fmt.Sprintf("len(%s)", n)
+		case 1:
+			stopText = fmt.Sprintf("len(%s) + %d", n, g.pick(5))
+		default:
+			stopText = fmt.Sprintf("%d * len(%s)", 1+g.pick(3), n)
+		}
+		if g.chance(0.3) {
+			startText = fmt.Sprintf("len(%s) - %d", n, g.pick(4))
+		}
+	}
 	index := &local{name: g.fresh(), t: tInt}
-	g.line("for %s := %d; %s < %d; %s++ {", index.name, start, index.name, stop, index.name)
+	g.line("for %s := %s; %s < %s; %s++ {", index.name, startText, index.name, stopText, index.name)
 	mark := len(g.locals)
 	g.locals = append(g.locals, index)
 	g.inLoop = true
@@ -1238,6 +1269,9 @@ func (g *gen) loop() {
 	g.indent--
 	g.locals = g.locals[:mark]
 	g.line("}")
+	if frozen != nil {
+		frozen.mutable = true
+	}
 }
 
 func (g *gen) function(f *fn) {
