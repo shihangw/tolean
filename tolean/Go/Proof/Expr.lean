@@ -1758,7 +1758,8 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             simp only [hps] at h
             split at h
             · simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
-            next hns =>
+            · simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            next hns hnsl =>
             tm_simp at h
             obtain ⟨codes, hcodes, hfit, rfl, -⟩ := h
             have hbasic : basicTypeOf ctx te = some et ∧ Eval.zeroOf p te = Eval.basicZeroOf p te := by
@@ -1766,7 +1767,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               | ident _ name =>
                 simp only [elemTypeOf] at hbt
                 split at hbt
-                · simp at hbt; subst hbt; simp at hns
+                · simp at hbt; subst hbt; exact absurd rfl (hns _)
                 · next hs =>
                   refine ⟨hbt, ?_⟩
                   have : p.structs.lookup name = none := by
@@ -1774,6 +1775,10 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                     · rfl
                     · simp [h'] at hs
                   simp [Eval.zeroOf, this]
+              | sliceType _ e =>
+                simp only [elemTypeOf, Option.map_eq_map, Option.map_eq_some_iff] at hbt
+                obtain ⟨_, -, rfl⟩ := hbt
+                exact absurd rfl (hnsl _)
               | _ => simp [elemTypeOf] at hbt
             obtain ⟨w0, hw0⟩ : ∃ w0, IR.Expr.eval fs fuel ρo (zeroCode et) = some w0 := by
               have hb : ∀ u, basicType u = some et → ∃ w0, IR.Expr.eval fs fuel ρo (zeroCode et) = some w0 := by

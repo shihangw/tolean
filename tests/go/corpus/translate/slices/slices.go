@@ -42,6 +42,14 @@ func Scale(k int) []int {
 	return xs
 }
 
+func Rows(n int) [][]int {
+	rows := [][]int{}
+	for i := 0; i < n; i++ {
+		rows = append(rows, []int{i, i * i})
+	}
+	return rows
+}
+
 // Rest sums the elements of xs from index a on.
 func Rest(xs []int, a int) int {
 	ys := xs[a:]
