@@ -162,6 +162,8 @@ theorem translateFuncsFrom_accepted (decls : List Decl) :
       · exact translateFuncsFrom_accepted decls ns acc h
       · next d hd =>
         split
+        · exact translateFuncsFrom_accepted decls ns acc h
+        split
         · next r hr =>
           split
           · next hn =>

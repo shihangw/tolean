@@ -42,4 +42,19 @@ def Pick (flags : List Bool) (i : Int) : (Except String String) :=
         else
           (pure (Go.sliceAt labels (0 : Int) ("")))
 
+def Evens (n : Int) : List Int :=
+  let evens := ([] : List Int)
+  let evens :=
+    List.foldl
+      (fun (evens : List Int) (i : Int) =>
+        let evens :=
+          if decide ((Int.tmod i ((2 : Int))) = (0 : Int)) then
+            let evens := (evens ++ ([i] : List Int))
+            evens
+          else
+            evens
+        evens)
+      evens (Go.upTo (0 : Int) n)
+  evens
+
 end Slices

@@ -67,9 +67,7 @@ private def refused (src : String) : Bool :=
     fn "return Sum3(Mk(x))") ["Sum3", "Mk", "F"] 2 (.ok (.int 12))
 -- Appending, writing an element, `make`, slice expressions, nil,
 -- comparison, keyed elements, slices of structs and nested slices.
-#guard refused (fn "xs := []int{}; xs = append(xs, x); return len(xs)")
 #guard refused (fn "xs := []int{1, 2}; xs[0] = x; return xs[0]")
-#guard refused (fn "xs := make([]int, 0, 4); return len(xs)")
 #guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; return len(ys)")
 #guard refused (fn "var xs []int; if xs == nil { return 1 }; return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{1}; if xs == ys { return 1 }; return 0")
