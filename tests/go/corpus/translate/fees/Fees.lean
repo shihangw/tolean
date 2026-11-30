@@ -76,20 +76,14 @@ def Label (amount : Int) (express : Bool) : String :=
       label
   (label ++ "\n")
 
-def Total.loop1 (bps : Int) :
-    Int → List Int → Int → Id (Sum Int Int)
-  | _, [], total => pure (.inl total)
-  | i, a :: «rest», total => do
-    let mut total := total
-    total := Go.wrap64 (total + (Quote a bps))
-    Total.loop1 bps (i + 1) «rest» total
-
-def Total (amounts : (List Int)) (bps : Int) : Int := Id.run do
-  let mut total : Int := 0
-  match (← Total.loop1 bps 0 amounts total) with
-  | .inr loop => return loop
-  | .inl total_2 =>
-    total := total_2
-  return total
+def Total (amounts : List Int) (bps : Int) : Int :=
+  let total := (0 : Int)
+  let total :=
+    List.foldl
+      (fun (total : Int) (a : Int) =>
+        let total := (Go.wrap64 (total + (Quote a bps)))
+        total)
+      total amounts
+  total
 
 end Fees
