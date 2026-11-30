@@ -3503,10 +3503,10 @@ theorem valueFree_exec : ∀ (b : IR.Body) (fuel : Nat) (ρ : Eval.Env N) (w : V
   | .done .., fuel, ρ, w, _ => by simp [IR.Body.exec]
   | .throw e, fuel, ρ, w, _ => by
     rw [IR.Body.exec]; cases IR.Expr.eval fs fuel ρ e <;> simp
-  | .handle a b, fuel, ρ, w, h => by
+  | .handle a x b, fuel, ρ, w, h => by
     simp only [IR.Body.valueFree, Bool.and_eq_true] at h
     have ha := valueFree_exec a fuel ρ w h.1
-    have hb := valueFree_exec b fuel ρ w h.2
+    have hb := fun ρ' => valueFree_exec b fuel ρ' w h.2
     rw [IR.Body.exec]
     cases hx : IR.Body.exec fs fuel ρ a with
     | none => simp
@@ -5366,7 +5366,17 @@ theorem eval_plain_congr {ρ₁ ρ₂ : Eval.Env N} : ∀ (e : Expr) (ns : List 
         subst h
         have iha := eval_plain_congr a na ha (fun n hn' => hn n (List.mem_append_left _ hn'))
         have ihb := eval_plain_congr b nb hb (fun n hn' => hn n (List.mem_append_right _ hn'))
-        cases op <;> simp only [Eval.eval, iha, ihb]
+        cases op
+        case instanceof =>
+          by_cases hr : ∃ s, b = .ident s "RangeError"
+          · obtain ⟨s, rfl⟩ := hr
+            simp only [plainNames, Option.some.injEq] at hb
+            subst hb
+            rw [Eval.eval, Eval.eval, hn "RangeError" (by simp), iha]
+          · rw [Eval.eval, Eval.eval]
+            · rw [iha, ihb]
+            all_goals (intros; simp_all)
+        all_goals simp only [Eval.eval, iha, ihb]
   | .cond _ a b c, ns, h, hn => by
     simp only [plainNames, Option.bind_eq_bind, Option.pure_def] at h
     cases ha : plainNames a with
@@ -6967,14 +6977,17 @@ theorem translateForOfPattern_sound
           simpa [stmtsChanges] using hfr₂.trans hfr
   · simp at h
 
-/-- A returned value skips the handler, while a thrown value selects it. -/
-theorem handle_returns {sp bsp hsp : Span} {name : String}
+/-- A returned value skips the handler, while a thrown value selects it,
+with the thrown value under the binding where the handler reads it. -/
+theorem handle_returns {sp bsp hsp : Span} {name : String} {bind : Option String}
     {bs hs : List Stmt} {b h : IR.Body} {ρs ρo : Eval.Env N} {v : Except (Val N) (Val N)}
     (hsafe : (Stmt.block bsp bs).catchSafe = true)
-    (hignore : (Stmt.block hsp hs).mentions name = false)
+    (hbind : ∀ t : Val N, (bind.map (·, t)).toList =
+      if (Stmt.block hsp hs).mentions name then [(name, t)] else [])
     (hbret : ∀ v, IR.Body.exec fs fuel ρo b = some (.ret v) → Eval.exec m fuel ρs bs = some (.ret v))
-    (hhret : ∀ v, IR.Body.exec fs fuel ρo h = some (.ret v) → Eval.exec m fuel ρs hs = some (.ret v))
-    (hv : IR.Body.exec fs fuel ρo (.handle b h) = some (.ret v)) :
+    (hhret : ∀ t v, IR.Body.exec fs fuel ((bind.map (·, t)).toList ++ ρo) h = some (.ret v) →
+      Eval.exec m fuel ((bind.map (·, t)).toList ++ ρs) hs = some (.ret v))
+    (hv : IR.Body.exec fs fuel ρo (.handle b bind h) = some (.ret v)) :
     Eval.exec m fuel ρs [.tryCatch sp (.block bsp bs) name (.block hsp hs)] = some (.ret v) := by
   cases he : IR.Body.exec fs fuel ρo b with
   | none => simp [IR.Body.exec, he] at hv
@@ -6987,18 +7000,21 @@ theorem handle_returns {sp bsp hsp : Span} {name : String}
       | ok v' =>
         simp [IR.Body.exec, he] at hv
         subst v
-        simp [Eval.exec, Eval.execStmt, hsafe, hignore, hsrc, Stmt.constAssignedIn]
+        simp [Eval.exec, Eval.execStmt, hsafe, hsrc, Stmt.constAssignedIn]
       | error e =>
-        have hhandler : IR.Body.exec fs fuel ρo h = some (.ret v) := by
+        have hhandler : IR.Body.exec fs fuel ((bind.map (·, e)).toList ++ ρo) h = some (.ret v) := by
           simpa [IR.Body.exec, he] using hv
-        have hdst := hhret v hhandler
-        simp [Eval.exec, Eval.execStmt, hsafe, hignore, hsrc, hdst, Stmt.constAssignedIn]
+        have hdst := hhret e v hhandler
+        rw [hbind] at hdst
+        simp [Eval.exec, Eval.execStmt, hsafe, hsrc, Stmt.constAssignedIn]
+        rw [hdst]
+        simp
 
-theorem handle_end_impossible {b h : IR.Body} {ρ : Eval.Env N} {o : Outcome N}
+theorem handle_end_impossible {b h : IR.Body} {bind : Option String} {ρ : Eval.Env N} {o : Outcome N}
     (ho : (∃ ρ', o = .normal ρ') ∨ (∃ ρ', o = .brk ρ'))
     (hb : IR.Body.exec fs fuel ρ b ≠ some o)
-    (hh : IR.Body.exec fs fuel ρ h ≠ some o) :
-    IR.Body.exec fs fuel ρ (.handle b h) ≠ some o := by
+    (hh : ∀ t, IR.Body.exec fs fuel ((bind.map (·, t)).toList ++ ρ) h ≠ some o) :
+    IR.Body.exec fs fuel ρ (.handle b bind h) ≠ some o := by
   intro hv
   cases he : IR.Body.exec fs fuel ρ b with
   | none => simp [IR.Body.exec, he] at hv
@@ -7009,24 +7025,28 @@ theorem handle_end_impossible {b h : IR.Body} {ρ : Eval.Env N} {o : Outcome N}
       exact hb (he.trans (congrArg some hv))
     | ret r =>
       cases r with
-      | error e => exact hh (by simpa [IR.Body.exec, he] using hv)
+      | error e => exact hh e (by simpa [IR.Body.exec, he] using hv)
       | ok v =>
         rcases ho with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp [IR.Body.exec, he] at hv
 
 /-- Both arms return from the function. Only a thrown completion selects
 the handler, and neither arm has a normal or breaking output completion. -/
-theorem handle_sim {env : Translate.Env} {sp bsp hsp : Span} {name : String}
-    {bs hs : List Stmt} {b h : IR.Body}
+theorem handle_sim {env henv : Translate.Env} {sp bsp hsp : Span} {name : String}
+    {bind : Option String} {bs hs : List Stmt} {b h : IR.Body}
     (hsafe : (Stmt.block bsp bs).catchSafe = true)
-    (hignore : (Stmt.block hsp hs).mentions name = false)
+    (hbind : ∀ t : Val N, (bind.map (·, t)).toList =
+      if (Stmt.block hsp hs).mentions name then [(name, t)] else [])
+    (hscope : ∀ (ρs ρo : Eval.Env N) (t : Val N), Agree ρs ρo → Scoped m env ρs →
+      Agree ((bind.map (·, t)).toList ++ ρs) ((bind.map (·, t)).toList ++ ρo) ∧
+        Scoped m henv ((bind.map (·, t)).toList ++ ρs))
     (hb : StmtSim (N := N) m fs fuel env .ret bs b)
-    (hh : StmtSim (N := N) m fs fuel env .ret hs h) :
+    (hh : StmtSim (N := N) m fs fuel henv .ret hs h) :
     StmtSim (N := N) m fs fuel env .ret
-      [.tryCatch sp (.block bsp bs) name (.block hsp hs)] (.handle b h) := by
+      [.tryCatch sp (.block bsp bs) name (.block hsp hs)] (.handle b bind h) := by
   intro ρs ρo ha hsc
   obtain ⟨hbret, hbend⟩ := hb ρs ρo ha hsc
-  obtain ⟨hhret, hhend⟩ := hh ρs ρo ha hsc
-  refine ⟨fun _ hv => handle_returns m fs fuel hsafe hignore hbret hhret hv, ?_⟩
+  have hhs := fun t => hh _ _ (hscope ρs ρo t ha hsc).1 (hscope ρs ρo t ha hsc).2
+  refine ⟨fun _ hv => handle_returns m fs fuel hsafe hbind hbret (fun t => (hhs t).1) hv, ?_⟩
   intro brk ρ' hv
   exfalso
   apply handle_end_impossible fs fuel (o := endOf brk ρ') ?_ ?_ ?_ hv
@@ -7034,8 +7054,8 @@ theorem handle_sim {env : Translate.Env} {sp bsp hsp : Span} {name : String}
   · intro he
     have := (hbend brk ρ' he).1
     simp [Tail.isRet] at this
-  · intro he
-    have := (hhend brk ρ' he).1
+  · intro t he
+    have := ((hhs t).2 brk ρ' he).1
     simp [Tail.isRet] at this
 
 /-- The statement functions of the translator are sound, at every fuel for
@@ -7313,19 +7333,33 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
             simp only [pure_bind, ite_state] at h
             split at h
             · rename_i hsafe
-              split at h
-              · simp at h
-              · rename_i hi
-                have hignore : handler.mentions name = false := by simpa using hi
-                cases attempt with
-                | block bsp bs =>
-                  cases handler with
-                  | block hsp hs =>
+              cases attempt with
+              | block bsp bs =>
+                cases handler with
+                | block hsp hs =>
+                  simp only [bind_ok] at h
+                  obtain ⟨b, c₁, hb, h⟩ := h
+                  cases hm : (Stmt.block hsp hs).mentions name
+                  · simp only [hm, Bool.false_eq_true, ↓reduceIte, bind_ok, pure_ok] at h
+                    obtain ⟨hc, c₂, hh, rfl, _⟩ := h
+                    exact handle_sim m fs fuel hsafe (by simp [hm])
+                      (fun ρs ρo t ha hsc => by simpa using And.intro ha hsc)
+                      (ihS _ _ _ _ _ _ hb) (ihS _ _ _ _ _ _ hh)
+                  · simp only [hm, ↓reduceIte, bind_ok] at h
+                    obtain ⟨d, c₂, hget, h⟩ := h
+                    simp only [get, getThe, MonadStateOf.get, EStateM.get, EStateM.Result.ok.injEq] at hget
+                    obtain ⟨rfl, rfl⟩ := hget
+                    split at h
+                    all_goals try (simp at h; done)
                     simp only [bind_ok, pure_ok] at h
-                    obtain ⟨b, c₁, hb, hout, c₂, hh, rfl, _⟩ := h
-                    exact handle_sim m fs fuel hsafe hignore (ihS _ _ _ _ _ _ hb) (ihS _ _ _ _ _ _ hh)
-                  | _ => simp at h
+                    obtain ⟨_, c₃, -, env', c₄, hdecl, hh', c₅, hh, rfl, _⟩ := h
+                    obtain ⟨-, rfl, -⟩ := declare_ok hdecl
+                    exact handle_sim m fs fuel hsafe (by simp [hm])
+                      (fun ρs ρo t ha hsc => by
+                        simpa using And.intro (agree_cons ha name t) (scoped_cons m hsc name .const caughtTy t))
+                      (ihS _ _ _ _ _ _ hb) (ihS _ _ _ _ _ _ hh)
                 | _ => simp at h
+              | _ => simp at h
             · simp at h
           · simp at h
         | funDecl sp name tps params rt fbody => exact translateFunDecl_sound m fs fuel ihS h₀
