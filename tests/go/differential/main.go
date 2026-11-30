@@ -348,14 +348,21 @@ func (g *gen) fields(t ty) []string {
 }
 
 // structLocal declares a local of the program's struct type from a
-// positional, keyed or empty literal, then sets one of its fields, which
-// also uses it.
+// positional, keyed or empty literal, or with `var v S` and no value, then
+// sets one of its fields, which also uses it.
 func (g *gen) structLocal() {
 	if g.structName == "" {
 		return
 	}
 	var lit string
-	switch g.pick(3) {
+	switch g.pick(4) {
+	case 3:
+		// No literal, so that no local is read and left unused.
+		l := &local{name: g.fresh(), t: tStruct, used: true}
+		g.line("var %s %s", l.name, g.structName)
+		g.locals = append(g.locals, l)
+		g.setField(l)
+		return
 	case 0:
 		lit = g.structName + "{}"
 	default:
