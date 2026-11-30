@@ -3,7 +3,8 @@ import tolean.Go.Proof.Package
 
 /-! Range loops `for _, x := range s` over a local slice: the translation and
 the interpreter agree, with `break`, `continue`, a switch and a panic in the
-body. The translator refuses the index form, a slice that is not a local, a
+body, and `for i := range s` over the indices of a local slice. The translator
+refuses the index and element form, a slice that is not a local, a
 body that changes the element or the slice, and nested loops. -/
 open tolean.Go
 
@@ -59,9 +60,20 @@ private def refused (src : String) : Bool :=
 -- A panic in the body.
 #guard panics "s := []int{1, 0}; for _, v := range s { x = x / v }; return x" 7
   "runtime error: integer divide by zero"
+-- The indices of a local slice.
+#guard check "s := []int{1, 2, 3}; t := 0; for i := range s { t += i * 10 }; return t" 0 30
+#guard check "s := []int{}; t := x; for i := range s { t += i }; return t" 4 4
+#guard check "s := []int{5, 1, x, 7}; t := 0; for i := range s { t += s[i] }; return t" 9 22
+#guard check "s := []string{\"a\", \"b\", \"c\"}; t := 0; for i := range s { if i == x { break }; t += 1 }; return t" 2 2
+#guard check "s := []int{1, 2, 3, 4}; t := 0; for i := range s { if i % 2 == 0 { continue }; t += i }; return t" 0 4
+#guard panics "s := []int{1, 0, 2}; for i := range s { x = x / s[i] }; return x" 6
+  "runtime error: integer divide by zero"
+#guard refused (fn "s := []int{1}; for i := range s { i++; x += i }; return x")
+#guard refused (fn "s := []int{1}; for i := range s { s = append(s, i) }; return len(s)")
+#guard refused (fn "s := \"ab\"; t := 0; for i := range s { t += i }; return t")
+#guard refused (fn "s := []int{1}; for i := range s { return i }; return x")
 
--- The index form, other iterables, and bodies that change the element or the slice.
-#guard refused (fn "s := []int{1}; t := 0; for i := range s { t += i }; return t")
+-- The index and element form, other iterables, and bodies that change the element or the slice.
 #guard refused (fn "s := []int{1}; t := 0; for i, v := range s { t += i + v }; return t")
 #guard refused (fn "t := 0; for _, v := range []int{1, 2} { t += v }; return t")
 #guard refused (fn "s := []int{1}; for _, v := range s { v++; x += v }; return x")

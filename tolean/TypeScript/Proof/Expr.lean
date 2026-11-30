@@ -304,6 +304,26 @@ theorem translateMember_sound {F : Nat}
     subst hn
     exact length_sound m fs fuel (by simpa using hsp) fun ρs ρo w ha hs hw =>
       hrecv ρs ρo w ha hs (by rwa [eval_value] at hw)
+  split at h
+  · -- `e.name`, on a caught error.
+    split at h
+    all_goals try (simp at h; done)
+    rename_i hname
+    obtain rfl : name = "name" := by simpa using hname
+    simp only [pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    intro ρs ρo w ha hs hw
+    obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw
+    simp only [IR.Expr.evalList] at hvs
+    cases hx : IR.Expr.eval fs fuel ρo o.value with
+    | none => simp [hx] at hvs
+    | some vo =>
+      simp [hx] at hvs
+      subst hvs
+      rw [eval_value] at hx
+      have hobj := hrecv ρs ρo _ ha hs hx
+      cases vo <;> (try simp only [IR.ExprExt.apply] at happ) <;> try (simp at happ; done)
+      simp [Eval.eval, hsp, hobj, happ]
   cases hot : o.type
   case map k v =>
     -- `m.size`, the number of entries.
@@ -954,9 +974,9 @@ theorem translateDictionaryCall_sound {tr : Expr → TM Code} {env : Translate.E
           | none => simp [he] at hv
           | some rv =>
             cases rv <;> simp [he, IR.ExprExt.apply] at hv
-            rename_i fields
-            have ho := htr _ _ _ _ hr ρs ρo (.obj fields) ha hs (by rwa [eval_value] at he)
-            simp [Eval.eval, hs.none hO, ho, ← hv]
+            all_goals
+              have ho := htr _ _ _ _ hr ρs ρo _ ha hs (by rwa [eval_value] at he)
+              simp [Eval.eval, hs.none hO, ho, Eval.Val.ownFields?, ← hv]
         · simp only [pure_ok] at h
           obtain ⟨rfl, -⟩ := h
           refine ⟨?_, fun ref outs hc => by cases hc⟩
@@ -966,9 +986,9 @@ theorem translateDictionaryCall_sound {tr : Expr → TM Code} {env : Translate.E
           | none => simp [he] at hv
           | some rv =>
             cases rv <;> simp [he, IR.ExprExt.apply] at hv
-            rename_i fields
-            have ho := htr _ _ _ _ hr ρs ρo (.obj fields) ha hs (by rwa [eval_value] at he)
-            simp [Eval.eval, hs.none hO, ho, ← hv]
+            all_goals
+              have ho := htr _ _ _ _ hr ρs ρo _ ha hs (by rwa [eval_value] at he)
+              simp [Eval.eval, hs.none hO, ho, Eval.Val.ownFields?, ← hv]
         · simp only [bind_ok, requireFeature_ok] at h
           obtain ⟨_, _, ⟨-, rfl⟩, keyCode, s₂, hk, h⟩ := h
           split at h
@@ -984,11 +1004,11 @@ theorem translateDictionaryCall_sound {tr : Expr → TM Code} {env : Translate.E
               | none => simp [he, hke] at hv
               | some kv =>
                 cases rv <;> simp [he, hke, IR.ExprExt.apply] at hv
-                cases kv <;> simp at hv
-                rename_i fields key
-                have ho := htr _ _ _ _ hr ρs ρo (.obj fields) ha hs (by rwa [eval_value] at he)
-                have hkey := htr _ _ _ _ hk ρs ρo (.str key) ha hs (by rwa [eval_value] at hke)
-                simp [Eval.eval, hs.none hO, ho, hkey, ← hv]
+                all_goals cases kv <;> simp at hv
+                all_goals
+                  have ho := htr _ _ _ _ hr ρs ρo _ ha hs (by rwa [eval_value] at he)
+                  have hkey := htr _ _ _ _ hk ρs ρo _ ha hs (by rwa [eval_value] at hke)
+                  simp [Eval.eval, hs.none hO, ho, hkey, Eval.Val.ownFields?, ← hv]
           · simp at h
         · simp at h
       · simp at h
@@ -1385,17 +1405,23 @@ names. It splits each value on its own, so a new kind of value adds one case,
 not one for each other kind. -/
 theorem apply_recordGet {r : DeclRef} {keys : List String} {ov kv v : Val N}
     (h : IR.ExprExt.apply (.recordGet r keys) [ov, kv] = some v) :
-    ∃ fields k, ov = .obj fields ∧ kv = .str k ∧ Eval.getKey fields k = some v := by
+    ∃ fields k, kv = .str k ∧
+      ((ov = .obj fields ∧ Eval.getKey fields k = some v) ∨
+        (ov = .dict fields ∧ Eval.getOwnKey fields k = v)) := by
   cases ov <;> simp [IR.ExprExt.apply] at h
-  cases kv <;> simp at h
-  exact ⟨_, _, rfl, rfl, h⟩
+  all_goals cases kv <;> simp at h
+  · exact ⟨_, _, rfl, .inl ⟨rfl, h⟩⟩
+  · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
 theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val N}
     (h : IR.ExprExt.apply (.recordGetFlatten r keys) [ov, kv] = some v) :
-    ∃ fields k, ov = .obj fields ∧ kv = .str k ∧ Eval.getKey fields k = some v := by
+    ∃ fields k, kv = .str k ∧
+      ((ov = .obj fields ∧ Eval.getKey fields k = some v) ∨
+        (ov = .dict fields ∧ Eval.getOwnKey fields k = v)) := by
   cases ov <;> simp [IR.ExprExt.apply] at h
-  cases kv <;> simp at h
-  exact ⟨_, _, rfl, rfl, h⟩
+  all_goals cases kv <;> simp at h
+  · exact ⟨_, _, rfl, .inl ⟨rfl, h⟩⟩
+  · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
 theorem regexpLiteral_sound {F : Nat} {env : Translate.Env} {expected : Option Ty}
     {sp : Span} {source : String} {target : Edition} {ctx ctx' : Ctx} {c : Code}
@@ -1648,6 +1674,7 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
         case some r =>
           rcases r with ⟨keyRef, keys, type⟩
           dsimp only at h
+          generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at h
           simp only [ite_state] at h
           split at h
           · simp at h
@@ -1684,6 +1711,13 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
                   cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
                   all_goals first
                     | (change ((Eval.optionalIndexValue (.obj fields) key
+                        (fun _ => Eval.eval m fuel ρs key)) = some v)
+                      ; simpa [Eval.optionalIndexValue, hkey] using hv)
+                    | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
+                case dict fields =>
+                  cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+                  all_goals first
+                    | (change ((Eval.optionalIndexValue (.dict fields) key
                         (fun _ => Eval.eval m fuel ρs key)) = some v)
                       ; simpa [Eval.optionalIndexValue, hkey] using hv)
                     | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
@@ -1804,8 +1838,7 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
         simp only [hel] at h
         simp at h
         obtain ⟨_, _, ⟨rfl, rfl⟩, keyRef, keys, ty, _, ⟨-, rfl⟩, k, s₃, hk, h⟩ := h
-        generalize (if keyRef.file = IR.dictionaryRef.file ∧ keyRef.name = IR.dictionaryRef.name
-          then Ty.string else .enum keyRef) = keyType at hk h
+        generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at hk h
         split at h
         · simp only [pure_ok] at h
           obtain ⟨rfl, -⟩ := h
@@ -1821,8 +1854,9 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
               have h2 := ihE _ _ _ _ _ _ hk ρs ρo kv ha hs hkey
               simp only [hobj, hkey, Option.bind_eq_bind, Option.bind_some, pure_bind] at hv'
               simp only [Eval.eval, h1, h2, Option.bind_eq_bind, Option.bind_some]
-              have hrecord : ∃ fields k, ov = .obj fields ∧ kv = .str k ∧
-                  Eval.getKey fields k = some v := by
+              have hrecord : ∃ fields k, kv = .str k ∧
+                  ((ov = .obj fields ∧ Eval.getKey fields k = some v) ∨
+                    (ov = .dict fields ∧ Eval.getOwnKey fields k = v)) := by
                 cases ty with
                 | optional inner =>
                   cases inner with
@@ -1835,8 +1869,7 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
                 | _ =>
                   simp at hv'
                   exact apply_recordGet hv'
-              obtain ⟨fields, k, rfl, rfl, hget⟩ := hrecord
-              simp_all
+              obtain ⟨fields, k, rfl, ⟨rfl, hget⟩ | ⟨rfl, hget⟩⟩ := hrecord <;> simp_all
         · simp at h
       | unary sp op arg =>
         simp only [translateExprCore] at h

@@ -23,6 +23,15 @@ namespace tolean.TypeScript.IR
 /-- The runtime record type is external to every translated module. -/
 def dictionaryRef : DeclRef := ⟨"#tolean-record", "_root_.tolean.TypeScript.JSRecord"⟩
 
+/-- A `Record<string, V>` whose type alias carries `/** @tolean trusted */`. The
+output type is the same `JSRecord`, but the spec models its values as objects
+without a prototype, so a read of a missing key gives `undefined`. -/
+def trustedDictionaryRef : DeclRef := ⟨"#tolean-trusted-record", "_root_.tolean.TypeScript.JSRecord"⟩
+
+/-- Whether `ref` is the string-keyed record type, trusted or not. -/
+def isDictionaryRef (ref : DeclRef) : Bool :=
+  ref == dictionaryRef || ref == trustedDictionaryRef
+
 export tolean.IR (IntOp Order Division Names ImportedFile leanReserved memberName)
 
 /-- An operation of the abstract number model `JSNumber` on two numbers. -/
@@ -164,6 +173,13 @@ inductive ExprExt where
   is not a literal. The output tests `b < 0` first and throws a `RangeError`
   then, so `Int.toNat` never cuts a negative exponent to zero. -/
   | bigintPowInt
+  /-- `(JSError.name e)`, on a caught error `e`: `e.name`, which is
+  `"RangeError"` for the error of a built-in operation and `"Error"` for
+  the error of `new Error(m)`. -/
+  | errorName
+  /-- `(JSError.isRangeError e)`, on a caught error `e`:
+  `e instanceof RangeError`. -/
+  | errorIsRange
   /-- `((JSNumber.toBigInt? x).getD 0)`, on `x`: `BigInt(x)` on a number.
   The output tests `bigintOfNumberFails` first and throws a `RangeError`
   then, so the default never shows. -/
@@ -426,7 +442,7 @@ instance : tolean.IR.PrintTy TyExt where
   map names := leanName names "JSMap"
   set names := leanName names "JSSet"
   structLiteral _ ref type fields :=
-    if ref == dictionaryRef then
+    if isDictionaryRef ref then
       some ("({ fields := [" ++ ", ".intercalate (fields.map fun (key, value) =>
         "(" ++ tolean.Sexp.quote key ++ ", " ++ value ++ ")") ++ "] } : " ++ type ++ ")")
     else none
@@ -473,7 +489,7 @@ def regexpPatternTerm : JSRegExp.Pattern → String
 open tolean.IR (argument) in
 private def printRecordGet (names : Names) (key : DeclRef) (keys : List String)
     (r k : String) (flatten : Bool) : String :=
-  if key == dictionaryRef then
+  if isDictionaryRef key then
     let get := s!"(_root_.tolean.TypeScript.JSRecord.get? {argument r} {argument k})"
     if flatten then s!"(_root_.Option.join {get})" else get
   else
@@ -521,6 +537,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .bigintOp op, [a, b] => s!"({leanName names "JSBigInt"}.{op.name} {argument a} {argument b})"
   | .bigintNot, [a] => s!"({leanName names "JSBigInt"}.bitNot {argument a})"
   | .bigintPow k, [a] => s!"({argument a} ^ ({k} : {leanName names "Nat"}))"
+  | .errorName, [a] => s!"({leanName names "JSError"}.name {argument a})"
+  | .errorIsRange, [a] => s!"({leanName names "JSError"}.isRangeError {argument a})"
   | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
   | .bigintOfNumber, [a] => s!"(({js}.toBigInt? {argument a}).getD 0)"
   | .bigintOfNumberFails, [a] => s!"({js}.toBigInt? {argument a}).isNone"

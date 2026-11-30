@@ -422,6 +422,11 @@ structure UnionInfo where
 
 def UnionInfo.ref (i : UnionInfo) : DeclRef := ⟨i.file, i.name⟩
 
+/-- The type of the binding of a catch handler that reads it. No source type
+has this name, and code may read only `e.name` and `e instanceof RangeError`
+of it. -/
+def caughtTy : Ty := .param "%caught"
+
 /-- How a name in scope may be used. Only `let`, `array` and `map` locals
 change. An `array` or a `map` local is owned: the function made it, and
 nothing else holds it. A `map` local holds a map or a set. -/
@@ -701,7 +706,7 @@ def fieldSortObligations : List (String × IR.Expr) → List SortObligation
 end
 
 def bodySortObligations : IR.Body → List SortObligation
-  | .handle attempt handler => bodySortObligations attempt ++ bodySortObligations handler
+  | .handle attempt _ handler => bodySortObligations attempt ++ bodySortObligations handler
   | .value e | .exit e _ | .throw e => exprSortObligations e
   | .state _ | .yield .. | .done .. => []
   | .let _ e rest | .letTuple _ e rest | .letLifted _ e rest =>
@@ -747,6 +752,9 @@ structure Ctx where
   target : Edition
   src : Array Char
   lineStarts : Array Nat
+  /-- The spans of the types of the aliases that `/** @tolean trusted */`
+  marks. Such a `Record<string, V>` is a trusted Record. -/
+  trusted : List Span := []
   structs : List StructInfo := []
   /-- The canonical anonymous structures that earlier annotations need. -/
   inlineStructs : List StructInfo := []
@@ -1139,7 +1147,7 @@ def isNumberName (name : String) : Bool :=
 hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
-    name == "Object" || name == "Date" || name == "BigInt"
+    name == "Object" || name == "Date" || name == "RangeError" || name == "BigInt"
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -1294,7 +1302,12 @@ def translateType (t : TypeExpr) : TM Ty := do
   | .array _ elem => return .array (← translateType elem)
   | .ref _ "Record" [.keyword _ "string", value]
     | .ref _ "Readonly" [.ref _ "Record" [.keyword _ "string", value]] =>
-    return .struct IR.dictionaryRef [← translateType value]
+    -- The type of an alias that `/** @tolean trusted */` marks is a trusted
+    -- Record, whose values the spec models as objects without a prototype.
+    let trusted := (← get).trusted.contains t.span
+    if trusted then requireFeature t.span .trustedRecord
+    let ref := if trusted then IR.trustedDictionaryRef else IR.dictionaryRef
+    return .struct ref [← translateType value]
   | .indexed s receiver key =>
     let ty ← translateType receiver
     let .struct ref args := ty |
@@ -1958,7 +1971,7 @@ keys, and `V`. The file must declare or import `K`, so that the output can
 name its constructors. -/
 def recordIndex (c : Ctx) : Ty → Option (DeclRef × List String × Ty)
   | .struct ref [value] =>
-    if ref == IR.dictionaryRef then some (ref, [], .optional value) else none
+    if IR.isDictionaryRef ref then some (ref, [], .optional value) else none
   | .struct ref [] => do
     let info ← c.knownStructs.find? (·.ref == ref)
     let key ← info.key
@@ -1993,7 +2006,7 @@ def translateDictionaryCall (tr : Expr → TM Code) (s : Span)
   let record ← tr obj
   let .struct ref [value] := record.type |
     reject s "calls may name only the function itself, functions declared earlier in this file, or imported ones"
-  unless ref == IR.dictionaryRef do
+  unless IR.isDictionaryRef ref do
     reject s "calls may name only the function itself, functions declared earlier in this file, or imported ones"
   match method, rest with
   | "keys", [] => return ⟨.ext .recordKeys [record.value], false, .array .string⟩
@@ -3005,6 +3018,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     -- `xs.length`, the number of elements of an array.
     if o.type.element?.isSome && name == "length" then
       return ⟨.ext .length [o.value], false, .number⟩
+    -- `e.name`, on the binding of a catch handler.
+    if o.type == caughtTy then
+      unless name == "name" do reject s "a caught error may be read only through e.name; its message is up to the engine"
+      return ⟨.ext .errorName [o.value], false, .string⟩
     -- `m.size`, the number of entries of a map.
     if let .map _ _ := o.type then
       unless name == "size" do reject s "a map has no fields here; use get, has and size"
@@ -3055,8 +3072,9 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       match underlying.bind (recordIndex ctx) with
       | some (keyRef, keys, type) =>
         if type.isMaybe && !type.isOptional then reject s "an optional Record index could give null or undefined"
-        let k ← translateExpr fuel env (some (.enum keyRef)) key
-        unless k.type == .enum keyRef do reject key.span "the key must have the key type of the Record"
+        let keyType := if IR.isDictionaryRef keyRef then Ty.string else .enum keyRef
+        let k ← translateExpr fuel env (some keyType) key
+        unless k.type == keyType do reject key.span "the key must have the key type of the Record"
         let result := (if type.isOptional then type else .optional type).flattenOptional
         let flatten := type matches .optional (.optional _)
         let op := if flatten then IR.ExprExt.optRecordGetFlatten keyRef keys type.isOptional
@@ -3099,10 +3117,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       let (keyRef, keys, type) ← orReject (recordIndex (← get) o.type) s
         ("only an array, a tuple, or a value of a Record type, such as type T = Record<K, V>, whose key type K " ++
           "this file declares or imports, may be indexed")
-      let keyType := if keyRef == IR.dictionaryRef then Ty.string else .enum keyRef
+      let keyType := if IR.isDictionaryRef keyRef then Ty.string else .enum keyRef
       let k ← translateExpr fuel env (some keyType) key
       unless k.type == keyType && !(keyRef == IR.dictionaryRef && inheritedRecordKey key) do
-        reject key.span (if keyRef == IR.dictionaryRef then
+        reject key.span (if IR.isDictionaryRef keyRef then
           "the key must be a string and may not be a literal Object.prototype name"
           else "the key must have the key type of the Record")
       let flatten := type matches .optional (.optional _)
@@ -3678,6 +3696,13 @@ def translateSpread (fuel : Nat) (env : Env) (s : Span) (base : Expr) (rest : Li
 
 def translateBinary (fuel : Nat) (env : Env) (s : Span) (op : BinOp) (l r : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
+  -- `e instanceof RangeError`, on the binding of a catch handler.
+  if op == .instanceof then
+    let .ident _ "RangeError" := r | reject s "instanceof may test only a caught error against RangeError"
+    if env.has "RangeError" then reject s "a local named RangeError hides the global"
+    let a ← translateExpr fuel env none l
+    unless a.type == caughtTy do reject s "instanceof may test only a caught error against RangeError"
+    return ⟨.ext .errorIsRange [a.value], false, .boolean⟩
   -- `a ?? b`: `a` unless it is `null`. JS evaluates `b` only when `a` is
   -- `null`, and so does the evaluator of the output.
   if op == .coalesce then
@@ -4214,6 +4239,24 @@ def localReturnIdent : List Stmt → Option (List Stmt × String)
   | s :: rest => (fun (ss, name) => (s :: ss, name)) <$> localReturnIdent rest
   | [] => none
 
+/-- The names that `e` reads, when it is made only of names, literals,
+parentheses, `!`, `-`, `~`, `typeof`, binary operators and `?:`. Such an
+expression reads its environment only through these names. -/
+def plainNames : Expr → Option (List String)
+  | .ident _ n => some [n]
+  | .number .. | .bigint .. | .bool .. | .string .. | .null _ => some []
+  | .paren _ e => plainNames e
+  | .unary _ .not e | .unary _ .neg e | .unary _ .bitNot e | .unary _ .typeof e => plainNames e
+  | .binary _ _ a b => do return (← plainNames a) ++ (← plainNames b)
+  | .cond _ a b c => do return (← plainNames a) ++ (← plainNames b) ++ (← plainNames c)
+  | _ => none
+
+/-- The statements before a final `return e`, and `e`. -/
+def localReturnValue : List Stmt → Option (List Stmt × Expr)
+  | [.returnStmt _ (some e)] => some ([], e)
+  | s :: rest => (fun (ss, e) => (s :: ss, e)) <$> localReturnValue rest
+  | [] => none
+
 /-- A state-writing local can return one of the captured variables that its
 state tuple already contains. The caller reads the returned value from that
 tuple instead of copying the same value into it twice. -/
@@ -4221,7 +4264,25 @@ def LocalFn.stateReturn (fn : LocalFn) : Option (List Stmt × String) :=
   if fn.ret.isSome && !fn.changes.isEmpty then localReturnIdent (blockStatements fn.body)
   else none
 
+/-- A state-writing local whose final return is not a name: the statements
+before it and the returned expression. The lifted function returns the tuple
+of the changed locals followed by the value. -/
+def LocalFn.stateValue (fn : LocalFn) : Option (List Stmt × Expr) :=
+  if fn.ret.isSome && !fn.changes.isEmpty && fn.stateReturn.isNone then
+    localReturnValue (blockStatements fn.body)
+  else none
+
+/-- The locals that the lifted body of a `stateValue` local ends with: the
+ones it changes and the ones its final expression reads, in the order of its
+parameters. -/
+def LocalFn.valueState (fn : LocalFn) (reads : List String) : List String :=
+  (fn.leanParams.map (·.1)).filter fun n => fn.changes.contains n || reads.contains n
+
 def LocalFn.leanRet (fn : LocalFn) : IR.Ty :=
+  if fn.stateValue.isSome then
+    .tuple (fn.changes.map (fun c => ((fn.captured.find? (·.name == c)).map (·.type.lean)).getD .int) ++
+      [(fn.ret.getD .boolean).lean])
+  else
   match if fn.stateReturn.isSome then none else fn.ret with
   | some t => t.lean
   | none =>
@@ -4292,13 +4353,17 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
       reject s "a local function that returns nothing must change a let local of the function around it"
   | some _ =>
     if !changes.isEmpty then
-      unless captured.any (fun l => body.assigns l.name || body.mutates l.name) do
-        reject s "a value-returning sibling caller must write a captured variable directly"
+      unless captured.any (fun l => body.changesName l.name) do
+        reject s "a value-returning local function that changes captured state must write a captured variable or call a sibling as a statement"
       requireFeature s .localReturnState
-      let some (_, result) := localReturnIdent (blockStatements body)
-        | reject s "a state-writing local function must end by returning a captured variable"
-      unless changes.contains result && (captured.find? (·.name == result)).any (fun l => some l.type == ret) do
-        reject s "a state-writing local function must return a changed captured variable of its return type"
+      match localReturnIdent (blockStatements body) with
+      | some (_, result) =>
+        unless changes.contains result && (captured.find? (·.name == result)).any (fun l => some l.type == ret) do
+          reject s "a state-writing local function must return a changed captured variable of its return type"
+      | none =>
+        let some (_, e) := localReturnValue (blockStatements body)
+          | reject s "a state-writing local function must end with a return"
+        requireFeature e.span .localReturnValue
   return { name, ref := ⟨ctx.file, ctx.currentFunction ++ "." ++ name⟩, captured, changes, params := own,
             ret, body }
 
@@ -4338,7 +4403,7 @@ def localCallProblem (env : Env) (fn : LocalFn) (args : List Expr) : Option Stri
       fn.captured.all (fun l => fn.changes.contains l.name ||
         !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) then
     some s!"'{fn.name}' changes a local that it does not return"
-  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) then
+  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name) then
     some s!"'{fn.name}' returns a value and changes a variable of the function around it"
   else if args.length != fn.params.length then some s!"'{fn.name}' takes {fn.params.length} arguments"
   else none
@@ -4359,7 +4424,7 @@ def translateLocalCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr) 
 /-- Check a state-writing local call whose result is in its state tuple. -/
 def translateLocalStateCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr)
     (result : String) (body : TM IR.Body) : TM (IR.Body × List IR.Expr) := do
-  unless fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) do
+  unless fn.captured.any (fun l => fn.body.changesName l.name) do
     reject s "the local function must write a captured variable"
   unless fn.changes.contains result && (fn.bodyEnv env).has result do
     reject s "the local return must name a changed captured variable"
@@ -4424,6 +4489,43 @@ def translateBorrowCall (env : Env) (s : Span) (fn : FnInfo) (is : List Nat) (ar
   let outs ← translateBorrowArgs env targets fn.params args
   return (targets.map (·.1), .call fn.ref outs)
 
+/-- Check a state-writing local call whose lifted body returns the changed
+locals and then the value, which the call binds to `result`. -/
+def translateLocalValueCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr)
+    (result : String) (body : TM IR.Body) : TM (IR.Body × List IR.Expr) := do
+  unless fn.captured.any (fun l => fn.body.changesName l.name) do
+    reject s "the local function must write a captured variable"
+  if fn.changes.contains result || env.has result then
+    reject s s!"the name '{result}' is taken"
+  match localCallProblem env { fn with ret := none } args with
+  | some why => reject s why
+  | none => pure ()
+  let outs ← translateLocalArgs env fn.params args
+  let b ← withLocalBody (fn.ret.getD .boolean) body
+  unless decide (some b = fn.translated) do
+    reject s s!"a call of '{fn.name}' translates its body another way"
+  return (b, fn.captured.map (fun l => IR.Expr.var l.name) ++ outs)
+
+/-- The lifted body of a `stateValue` local: the statements `ss`, which end
+with the locals of `valueState`, then the tuple of the changed locals and
+the value of `e`. `e` reads only parameters and captured locals, so the
+state that the statements end with is all that it needs. -/
+def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn)
+    (ss : List Stmt) (e : Expr) : TM IR.Body := do
+  let some reads := plainNames e
+    | reject e.span "a state-writing local function may end by returning only names, literals, and operators on them"
+  unless reads.all (fn.bodyEnv env).has do
+    reject e.span "the final return of a state-writing local function may read only its parameters and captured variables"
+  let names := fn.valueState reads
+  let b ← stmts (fn.bodyEnv env) (.state names) ss
+  -- The lifted function returns the tuple only at its end.
+  unless b.valueFree do
+    reject e.span "a state-writing local function may return only at its end"
+  let r := fn.ret.getD .boolean
+  let code ← translateExpr (← fuelLimit) (fn.bodyEnv env) (some r) e
+  unless code.type.assignableTo r do reject e.span "the value does not have the function's return type"
+  return .letState names b (.value (.tuple (fn.changes.map IR.Expr.var ++ [code.value])))
+
 mutual
 
 def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : List Stmt) :
@@ -4453,6 +4555,12 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
           let (b, outs) ← translateLocalStateCall env s fn args result
             (translateStatements fuel (fn.bodyEnv env) (.state fn.changes) ss)
           return .letCall fn.changes fn.ref fn.name fn.closure fn.leanParams fn.leanRet false b outs
+            (tail.returnBody (if (← get).throws then IR.Expr.pure (.var result) else .var result))
+        if let some (ss, e) := fn.stateValue then
+          let result := fn.name ++ "'"
+          let (b, outs) ← translateLocalValueCall env s fn args result
+            (translateStateValue (translateStatements fuel) env fn ss e)
+          return .letCall (fn.changes ++ [result]) fn.ref fn.name fn.closure fn.leanParams fn.leanRet true b outs
             (tail.returnBody (if (← get).throws then IR.Expr.pure (.var result) else .var result))
         let (b, outs) ← translateLocalCall env s fn args
           (translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
@@ -4519,7 +4627,10 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       let b ← withLocalBody (fn.ret.getD .boolean)
         (match fn.stateReturn with
         | some (ss, _) => translateStatements fuel (fn.bodyEnv env) (.state fn.changes) ss
-        | none => translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
+        | none =>
+          match fn.stateValue with
+          | some (ss, e) => translateStateValue (translateStatements fuel) env fn ss e
+          | none => translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
       let fn := { fn with translated := some b }
       let env' ← declare env s name .fn (fn.ret.getD .boolean)
       let env' := { env' with localFns := env'.localFns ++ [fn] }
@@ -4550,13 +4661,20 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         reject s "try and catch must end the function or a returning branch"
       unless attempt.catchSafe do
         reject s "try bodies allow only literal values, reads, strict equality, local initializers, if, return and throw new Error; mutation, calls and other operations need exception analysis"
-      if handler.mentions name then
-        reject s "the first catch subset must ignore its binding; tests and rethrows need typed caught values"
       let .block _ bs := attempt | reject s "try requires a block"
       let .block _ hs := handler | reject s "catch requires a block"
       let b ← translateStatements fuel env .ret bs
+      -- A handler that reads its binding sees the thrown `JSError`, of which
+      -- it may read `e.name` and test `e instanceof RangeError`.
+      if handler.mentions name then
+        unless (← get).errorClasses.isEmpty do
+          reject s "a handler may read its binding only in a file without error classes"
+        requireFeature s .caughtError
+        let env' ← declare env s name .const caughtTy
+        let h ← translateStatements fuel env' .ret hs
+        return .handle b (some name) h
       let h ← translateStatements fuel env .ret hs
-      return .handle b h
+      return .handle b none h
     -- `continue` ends one run of the loop body with the state as it is.
     | .continueStmt s =>
       let some next := tail.continues
@@ -4589,6 +4707,12 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
       let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
       return .letCall fn.changes fn.ref fn.name fn.closure fn.leanParams fn.leanRet false b outs
         (.let d.name (.var result) (← translateStatements fuel env' tail rest))
+    if let some (ss, e) := fn.stateValue then
+      let (b, outs) ← translateLocalValueCall env s fn args d.name
+        (translateStateValue (translateStatements fuel) env fn ss e)
+      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
+      return .letCall (fn.changes ++ [d.name]) fn.ref fn.name fn.closure fn.leanParams fn.leanRet true b outs
+        (← translateStatements fuel env' tail rest)
     let (b, outs) ← translateLocalCall env s fn args
       (translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
@@ -6107,6 +6231,115 @@ def importedFiles (file : String) (m : Module) : List String :=
     | .import _ _ source | .exports _ _ (some source) => Eval.resolvePath file source
     | _ => none).eraseDups
 
+/-! ### Trust annotations
+
+A trust annotation is a JSDoc comment, `/** @tolean trusted */`, right before
+a type alias. It is an assumption that the author declares and Tolean does not
+prove. The decision record `2026-11-30-trust-annotations.md` defines what it
+means for each kind of type. -/
+
+/-- Whether `c` is a space or a line break. -/
+def isTrivia (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- The block comments in `src` from `a` to `b`, a stretch that the lexer
+read as trivia, so it holds only spaces, line breaks and comments: where each
+starts and where it ends, after its `*/`. -/
+def blockCommentsIn (src : Array Char) (a b : Nat) : List (Nat × Nat) := Id.run do
+  let mut out := #[]
+  let mut i := a
+  let mut line := false
+  let mut open_ : Option Nat := none
+  for _ in [0:b - a] do
+    if i < b then
+      let c := src[i]!
+      let next := src[i + 1]?.getD ' '
+      match open_ with
+      | some p =>
+        if c == '*' && next == '/' then
+          out := out.push (p, i + 2)
+          open_ := none
+          i := i + 2
+        else i := i + 1
+      | none =>
+        if line then
+          if c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029' then line := false
+          i := i + 1
+        else if c == '/' && next == '/' then
+          line := true
+          i := i + 2
+        else if c == '/' && next == '*' then
+          open_ := some i
+          i := i + 2
+        else i := i + 1
+  return out.toList
+
+/-- The words of a JSDoc comment, without the `*` that starts each line. -/
+def docWords (text : String) : List String :=
+  ((text.splitToList isTrivia)).filter fun w => !w.isEmpty && w != "*"
+
+/-- The type aliases that carry `/** @tolean trusted */`: each name and the
+span of its type, which `translateType` reads as a trusted Record. Refuse an
+annotation that is not `trusted`, `trusted` on a type that has no meaning for
+it, and an `@tolean` anywhere else in the source, such as on a function or an
+inline type. -/
+def trustedAliases (file : String) (target : Edition) (src : Array Char) (starts : Array Nat)
+    (m : Module) : Except String (List (String × Span)) := do
+  let index (p : Pos) : Nat := (starts[p.line - 1]?.getD 0) + p.col - 1
+  -- The comments come from the lexer's tokens: the text between two tokens
+  -- is trivia, so a quote or a slash in a string or a regular expression
+  -- literal never starts one.
+  let tokens := match Syntax.lex (String.ofList src.toList) target with
+    | .ok tokens => tokens.toList
+    | .error _ => []
+  let bounds := tokens.map fun t => (index t.span.start, index t.span.stop)
+  let gaps := (0 :: bounds.map (·.2)).zip (bounds.map (·.1) ++ [src.size])
+  let comments := gaps.flatMap fun (a, b) => blockCommentsIn src a b
+  let mut trusted := #[]
+  let mut docs : Array (Nat × Nat) := #[]
+  for d in m.decls do
+    let .typeAlias s _ name _ type := d | continue
+    -- The JSDoc comment of the alias: the last comment before it, with only
+    -- trivia and an `export` token between them.
+    let start := index s.start
+    let before := comments.filter fun (_, q) => q ≤ start
+    let some (p, q) := before.getLast? | continue
+    let between := tokens.filter fun t => q ≤ index t.span.start && index t.span.start < start
+    unless between.all (fun t => String.ofList (src.extract (index t.span.start) (index t.span.stop)).toList == "export") do continue
+    unless q - p ≥ 5 && src[p + 2]! == '*' do continue
+    let text := String.ofList (src.extract (p + 3) (q - 2)).toList
+    let _ :: rest := (docWords text).dropWhile (· != "@tolean") | continue
+    let at_ := s!"{file}:{s.start.line}:{s.start.col}"
+    match rest.head? with
+    | some "trusted" =>
+      if (rest.drop 1).contains "@tolean" then
+        throw s!"{at_}: a type alias may carry only one @tolean annotation"
+      -- For a string-keyed Record, trusted means own keys only. No other
+      -- type has a meaning for it yet.
+      match type with
+      | .ref _ "Record" [.keyword _ "string", _]
+        | .ref _ "Readonly" [.ref _ "Record" [.keyword _ "string", _]] => pure ()
+      | _ => throw s!"{at_}: @tolean trusted applies only to a type alias of Record<string, V> or Readonly<Record<string, V>>"
+      docs := docs.push (p, q)
+      trusted := trusted.push (name, type.span)
+    | other =>
+      throw s!"{at_}: unknown annotation '@tolean {other.getD ""}'; the only one is '@tolean trusted'"
+  -- Every other `@tolean` in a block comment is in the wrong place. A line
+  -- comment may mention it freely. This check only refuses: which aliases
+  -- are trusted is settled above.
+  let tag := "@tolean".toList.toArray
+  for (p, q) in comments do
+    if docs.contains (p, q) then continue
+    for i in [p:q] do
+      if src.extract i (i + tag.size) == tag then
+        let line := ((starts.toList.zipIdx.filter fun (s, _) => s ≤ i).map (·.2)).getLast?.getD 0
+        let col := i - (starts[line]?.getD 0) + 1
+        throw s!"{file}:{line + 1}:{col}: @tolean must be in a JSDoc comment, /** @tolean trusted */, right before a type alias"
+  return trusted.toList
+
+/-- The note that `translate` prints for a trusted alias, and that the
+certificate repeats. -/
+def trustNote (name : String) : String := s!"assumes trusted {name} (own keys only)"
+
 /-- Parse and translate `source`, the TypeScript file `file`, which may import
 from the files `deps`: the parsed module, the names that the printer needs,
 the Tolean IR, and what the file exports. -/
@@ -6121,6 +6354,7 @@ def translateFile (file source : String) (target : Edition := .default)
       | .exports s names (some path) => .exports s names (some ((resolved.lookup path).getD path))
       | d => d }
   let src := source.toList.toArray
+  let trusted ← trustedAliases file target src (lineStarts src) m
   -- Every identifier in the source, at any level. A Lean name in this list is
   -- written from the root, and the number type parameter avoids it.
   let idents := match Syntax.lex source target with
@@ -6142,6 +6376,7 @@ def translateFile (file source : String) (target : Edition := .default)
         (f, { ns := d.ns, generic := d.interface.usesNumber, typeParam := d.interface.numberVar }) }
   let ctx : Ctx :=
     { file, target, src, lineStarts := lineStarts src, fuel := 4 * src.size + 4,
+      trusted := trusted.map (·.2),
       inlineFiles := imported.flatMap fun (f, d) => f :: d.imports,
       interfaces := deps.map fun (f, d) => (f, d.interface) }
   match (translateDecls m).run ctx with
@@ -6174,6 +6409,9 @@ structure Translated where
   /-- The files that it imports from, and the files that those import from.
   Its meaning depends on them all. -/
   imports : List String
+  /-- One note for each trust annotation, such as
+  `assumes trusted Counts (own keys only)`. `translate` prints them. -/
+  notes : List String := []
 
 /-- Translate `source`, the TypeScript file `file`, to a Lean file whose
 definitions are in namespace `ns`, for code that runs on the edition
@@ -6182,6 +6420,10 @@ def translateWith (file source ns : String) (target : Edition := .default)
     (deps : List (String × Dependency) := []) (resolved : List (String × String) := []) :
     Except String Translated := do
   let (m, names, decls, iface) ← translateFile file source target deps resolved
+  let src := source.toList.toArray
+  let notes := match trustedAliases file target src (lineStarts src) m with
+    | .ok aliases => aliases.map (trustNote ·.1)
+    | .error _ => []
   -- Inside `namespace A.B`, Lean finds a plain name in `A.B` and `A` first.
   -- So a file whose namespace is, or holds, another file's would let that
   -- file's declarations capture the plain names that the output writes, such
@@ -6193,7 +6435,7 @@ def translateWith (file source ns : String) (target : Edition := .default)
   -- namespace, so it must know the file. The translator only names files it
   -- sees, and this check keeps a later change from printing a bare name.
   if let some r := (decls.flatMap IR.Decl.refs).find? fun r =>
-      r != IR.dictionaryRef && r.file != file && (deps.lookup r.file).isNone then
+      !IR.isDictionaryRef r && r.file != file && (deps.lookup r.file).isNone then
     throw s!"{file}: the output names '{r.name}' of '{r.file}', a file that it does not see"
   let imports := (importedFiles file m).filterMap fun f => (deps.lookup f).map (s!"import {·.module}")
   -- A string is a `JSString`, which the output names only in a file that
@@ -6224,7 +6466,7 @@ def translateWith (file source ns : String) (target : Edition := .default)
      else if usesString then ["import tolean.TypeScript.Spec.String"] else []) ++
     (if usesBigInt then ["import tolean.TypeScript.Spec.BigInt"] else []) ++
     (if usesMap then ["import tolean.TypeScript.Map"] else []) ++
-    (if decls.any (fun d => d.refs.contains IR.dictionaryRef) then
+    (if decls.any (fun d => d.refs.any IR.isDictionaryRef) then
       ["import tolean.TypeScript.Spec.Record"] else []) ++
     (if usesRegExp then ["import tolean.TypeScript.Spec.RegExp"] else []) ++
     (if usesNullish then ["import tolean.TypeScript.Spec.Nullish"] else []) ++
@@ -6242,10 +6484,11 @@ def translateWith (file source ns : String) (target : Edition := .default)
     s!"    _root_.tolean.TypeScript.Eval.Consistent (fun ({o.param} {o.other} : {o.elem.print names}) => ({o.body.print names} : {names.typeParam}))"
   let text := "\n".intercalate
     ([s!"-- Generated by tolean {version} for {target.name} from {file}. Do not edit."] ++
+      (notes.map (s!"-- tolean: " ++ ·)) ++
       header ++
       [s!"namespace {ns}", "", "\n\n".intercalate (decls.map (·.print names) ++ obligations), "", s!"end {ns}", ""])
   let chain := (importedFiles file m).flatMap fun f => f :: ((deps.lookup f).map (·.imports)).getD []
-  return { lean := text, interface := iface, imports := chain.eraseDups }
+  return { lean := text, interface := iface, imports := chain.eraseDups, notes }
 
 /-- Translate `source`, the TypeScript file `file`, to a Lean file whose
 definitions are in namespace `ns`, for code that runs on the edition

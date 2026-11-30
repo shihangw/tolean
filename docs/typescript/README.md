@@ -875,11 +875,13 @@ interface fields, not new array type syntax.
 | `function` with typed parameters and return type | `def` |
 | `function g(a: A): void { … }`, or `const g = (a: A): void => { … }`, at the top of the body of a function `f`, which changes `let` locals of `f`, and a call `g(a);` as a statement | `def f.g`, before `f`. It takes the locals of `f` that its body names, then its own parameters, and it returns the locals that it changes, as a tuple when there are two or more. A call is `let (x, y) := f.g x y a`, which binds those locals again, so a call in a loop body changes the state of the loop. |
 | A local function that changes captured `let` variables and ends with `return total`, where `total` is one of those changed variables | The lifted function returns the captured state. A call binds that state again and reads `total` from it as the call's value. The tuple need not contain a second copy of the same value. The call can initialize a `const` or `let`, or be the whole value of a `return`. This also works in a loop and with a local arrow function. |
-| A local function that calls an earlier sibling which calls no other local function | The lifted definitions appear in callee-before-caller order. The IR passes the sibling closure and checks it at a call. The printed code passes `()` for that closure, since the call names the lifted definition directly. The caller must itself name each variable that the sibling captures. A value-returning caller that changes captured state must also write a captured variable directly and obey the final-return rule above. |
+| A local function that changes captured `let` variables and ends with `return e`, where `e` uses only literals, operators, parameters and captured variables, such as `return total * 2n;` | The lifted function returns the changed variables and then the value of `e` as one tuple, so the body runs once. A call binds the variables again and takes the last element as its value. The call can initialize a `const` or `let`, or be the whole value of a `return`. The body may not `return` earlier. Tolean refuses a final return that reads a body local or calls a function. |
+| A local function that calls an earlier sibling which calls no other local function | The lifted definitions appear in callee-before-caller order. The IR passes the sibling closure and checks it at a call. The printed code passes `()` for that closure, since the call names the lifted definition directly. The caller must itself name each variable that the sibling captures. A value-returning caller that changes captured state must write a captured variable or call a sibling as a statement, as in `add(value); return total;`, and obey the final-return rule above. The interpreter treats such a call statement as a change to captured state, so it keeps the sibling's writes. A caller whose only change comes from a value-returning sibling, such as `const t = add(value);`, stays refused. |
 | `function g(a: A): T { … }` or `const g = (a: A): T => { … }` in the same place, which changes no variable of `f`, called as the whole value of a `const`, a `let` or a `return` | `def f.g` that returns the `T`, and `let v := f.g x a` at the call |
 | A function that calls itself, where each call passes a part of one parameter, the same one in every call. A part is a field of it, a value that a test of `null`, `undefined` or a tag narrows it to, an element of an array in it, an element of a tuple in it, or a part of one of these. | The same `def`, followed by `termination_by p` for the parameter `p`, and `decreasing_by all_goals tolean_decreasing`. Each call passes a value that is smaller by `sizeOf`, and the tactic from `tolean.TypeScript.Decreasing` proves it, so Lean checks that the function ends. Each `match` in such a function names the equation of its value `_h'`, which the tactic reads. Lean defines the function by well-founded recursion, so a claim unfolds it with `unfold` or `simp`, not with `rfl` or `decide`. |
 | `throw new Error(m)`, where `m` is a `string`, as the last statement of a function, of a loop body, or of a branch | `throw (JSError.mk m)`. A function that can throw returns `Except JSError R`, and each value that it returns is `pure` of the value. `JSError`, in `tolean/TypeScript/Spec/Error.lean`, holds the message, or is `JSError.rangeError` for a built-in `RangeError`. |
-| A terminal `try { … } catch (e) { … }` whose try body passes the read-only check and whose handler ignores `e` | `try … catch _ => …` in `Except`. A returned value skips the handler. A thrown error selects the handler with the variables from entry to the try statement. |
+| A terminal `try { … } catch (e) { … }` whose try body passes the read-only check | `try … catch _ => …` in `Except`. A returned value skips the handler. A thrown error selects the handler with the variables from entry to the try statement. |
+| `e.name` and `e instanceof RangeError` in a handler, where `e` is the catch binding | `catch e => …` with `JSError.name e` and `JSError.isRangeError e`. The name is `"RangeError"` for the error of a built-in operation and `"Error"` for the error of `new Error(m)`. Tolean refuses every other use of `e`, including `e.message`, because the engine chooses the message of a `RangeError`. It refuses a handler that reads `e` in a file with error classes, and a declaration named `RangeError`. It needs ES2015. |
 | `const x = f(a)`, `let x = f(a)` or `return f(a)`, where `f` can throw | `f a >>= fun x => …`, which passes the error of the call on. So the function that holds the call can throw too. |
 | A call of `f` inside a larger expression, such as `return f(a) + 1n`, where JS evaluates the call whenever it evaluates the statement | `f a >>= fun r0' => …` before the statement, which reads `r0'` in place of the call. Each operand that JS evaluates before the call, such as `x.count` in `x.count + f(a)`, moves out first, to a `let` of its own, so the output runs the same operations in the same order. A literal whose parts are all literals stays, because it reads nothing and runs nothing, and its type comes from its position. The interpreter runs the statements in this form too (`Eval.Stmt.hoisted`), so the translator translates the body the interpreter runs. |
 | A loop whose body can throw, by a `throw` or a call of a function that can, and that changes a local or returns | The same fold in the `Except` monad: `List.foldlM`, or `forIn` without `Id.run`, followed by `>>= fun (x, y) =>` for the statements after the loop. Each run of the body ends in `pure` of its state, or throws. |
@@ -1025,9 +1027,24 @@ function count(counts: Record<string, number>, key: string): number {
 ```
 
 `Object.hasOwn` ignores inherited properties, so inside the guard the read
-finds the own property. The certificate generator refuses an unguarded read
-with the message "use a Map, or guard the read with Object.hasOwn(record,
-key)".
+finds the own property. An early return works too, and so does a guard
+bound to a local:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  const has = Object.hasOwn(counts, key);
+  if (!has) {
+    return 0;
+  }
+  return counts[key] ?? 0;
+}
+```
+
+A guard must be in the same callback or loop body as the read.
+
+The certificate generator refuses an unguarded read
+with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
+trusted alias.
 
 A key that starts with a literal such as `"item:"` needs no guard, because
 no name of `Object.prototype` starts with that text:
@@ -1042,6 +1059,36 @@ The certificate for `count` has no premise. A prefix that starts such a
 name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
 key must be written in the read itself, not bound to a local first. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
+
+#### Trusted Records
+
+When you know that a Record never finds an inherited property, say so on its
+type alias with `/** @tolean trusted */`. Then reads need no guard:
+
+```ts
+/** @tolean trusted */
+type Counts = Readonly<Record<string, number>>;
+
+function count(counts: Counts, key: string): number {
+  return counts[key] ?? 0;
+}
+```
+
+`tolean translate` prints `note: assumes trusted Counts (own keys only)`,
+and the certificate of each function that takes a `Counts` repeats it. The
+proofs treat a `Counts` value as an object with no prototype. So the
+claim is true only for calls where that is true:
+
+- the caller made the object with `Object.create(null)`, or
+- its keys can never be the name of an `Object.prototype` member, such as
+  user IDs or SKUs in a fixed format.
+
+Parsing with Zod or TypeBox does not make it true: the parsed object still
+inherits from `Object.prototype`. A trusted alias cannot be built with an
+object literal, and a plain `Record<string, V>` cannot pass for it. The
+annotation applies only to an alias of `Record<string, V>` or
+`Readonly<Record<string, V>>`; Tolean refuses it anywhere else. See the
+[decision on trust annotations](../decisions/2026-11-30-trust-annotations.md).
 
 ### Try and catch
 
@@ -1065,8 +1112,17 @@ export function recover(failed: boolean, value: bigint): bigint {
 The try body allows local declarations with initializers, blocks, `if`,
 `return` and `throw new Error(message)`. Its expressions may be primitive
 literals, names, parentheses, logical negation and strict equality or
-inequality. Translation still checks their types and bindings. A catch
-handler must not mention its binding, even in another declaration.
+inequality. A declaration or a `return` may also hold bigint `a ** b`,
+which throws a `RangeError` when `b` is negative. Translation still checks
+their types and bindings.
+
+A handler may read its binding `e` only as `e.name` and as
+`e instanceof RangeError`. The handler can catch two kinds of error: the
+error of `throw new Error(m)` and the `RangeError` of `**`. So `e.name` is
+`"Error"` or `"RangeError"`. TypeScript gives `e` the type `unknown` under
+`useUnknownInCatchVariables`, so a program that type-checks in strict mode
+tests `e instanceof RangeError` before it reads `e.name`. Tolean does not
+need that test.
 
 Assignments and calls in the try body remain refused. Calls need an analysis
 of both captured state and built-in errors before a handler can safely
@@ -1075,8 +1131,8 @@ constructors and nested try statements in the protected body also remain
 refused. In particular, an operation that the evaluator represents as no
 result is not converted into a catchable error.
 
-`finally`, optional catch bindings, `instanceof` tests of the caught value
-and rethrows of that value remain refused. The
+`finally`, optional catch bindings, `e.message`, `instanceof` tests against
+other classes and rethrows of the caught value remain refused. The
 [decision record](../decisions/2026-11-17-try-catch.md) describes the state
 and error representation work that these extensions need.
 
@@ -1310,17 +1366,20 @@ Tolean rejects these, among others:
   around the read of that same record and key. The generated link theorem
   carries an explicit premise that the IR run succeeds. This excludes
   prototype lookups that the model cannot represent. Certification supports
-  direct function-body guards and local guards inside array callbacks and
-  loops. Their helper proofs derive ownership from the local guard rather
-  than an external success premise. Required certificates cover a guarded
-  map and a guarded sum loop over number-valued records, plus an
-  undefined-test callback and sum loop over optional number values. Guards across
-  bindings, enclosing guards and reduce callbacks remain unsupported.
+  direct function-body guards and local guards inside array callbacks
+  (including `reduce`) and loops. Their helper proofs derive ownership from
+  the local guard rather than an external success premise. A guard also
+  covers its branch after other bindings. A negated guard that returns or
+  continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
+  `has` a guard. Required certificates cover each form over number-valued
+  and optional-valued records. A guard outside a callback or loop body
+  does not cover reads inside it.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
   no premise.
   It also refuses other unguarded reads, even with a fallback. Its message names
-  both fixes: use a Map, or guard the read with `Object.hasOwn`. See
+  three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
+  alias `/** @tolean trusted */`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
   Optional-valued Records flatten `undefined` from a missing property and
   from an own `undefined` value to the same optional result. See the
@@ -1547,8 +1606,12 @@ A function that returns a value may return early too, with
 the rest of the body into an `else`, so every path that completes assigns
 the result last.
 
-Some cases remain refused. A loop may not `break`, `continue` or `return`,
-and only `for…of` loops are accepted. Imported borrows remain refused, and
+A loop in a borrowing function may `break` and `continue`. The output's
+`forIn` stops with `ForInStep.done` or goes on with `ForInStep.yield`, and
+the maps travel in its state either way.
+
+Some cases remain refused. A loop may not `return`, and only `for…of` loops
+are accepted. Imported borrows remain refused, and
 borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
@@ -1700,6 +1763,7 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | bigint `/` and `%` (`BigInt::divide`, `BigInt::remainder`) | ES2020 |
   | bigint `**` and the bitwise operators (`BigInt::exponentiate`, `BigInt::bitwiseAND` and the others) | ES2020 |
   | bigint `**` with an exponent that is not a literal, which throws a `RangeError` (`BigInt::exponentiate`, NativeError `RangeError`) | ES2020 |
+  | `e.name` and `e instanceof RangeError` on a catch binding (`Error.prototype.name`, `NativeError.prototype.name`, `InstanceofOperator`) | ES2015 |
   | `BigInt(n)` on a number (the BigInt constructor, NumberToBigInt) | ES2020 |
   | `??` | ES2020 |
   | `?.` | ES2020 |

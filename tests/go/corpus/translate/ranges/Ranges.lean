@@ -45,4 +45,17 @@ def Squares (n : Int) : Int :=
           ForInStep.yield sum))
   sum
 
+def Weighted (a : Int) : (Except String Int) :=
+  let ws := ([a, (2 : Int), (3 : Int)] : List Int)
+  let total := (0 : Int)
+  (List.foldlM
+      (fun (total : Int) (i : Int) =>
+        if (Go.sliceFault ws i) ≠ "" then
+          throw (Go.after (Go.wrap64 (total + (Go.wrap64 ((Go.sliceAt ws i (0 : Int)) * i)))) (Go.sliceFault ws i))
+        else
+          let total := (Go.wrap64 (total + (Go.wrap64 ((Go.sliceAt ws i (0 : Int)) * i))))
+          pure total)
+      total (Go.upTo (0 : Int) (Go.sliceLen ws))) >>= fun total =>
+  (pure total)
+
 end Ranges

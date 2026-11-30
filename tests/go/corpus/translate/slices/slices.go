@@ -33,3 +33,19 @@ func Evens(n int) []int {
 	}
 	return evens
 }
+
+func Scale(k int) []int {
+	xs := []int{1, 2, 3}
+	for i := 0; i < 3; i++ {
+		xs[i] = xs[i] * k
+	}
+	return xs
+}
+
+func Rows(n int) [][]int {
+	rows := [][]int{}
+	for i := 0; i < n; i++ {
+		rows = append(rows, []int{i, i * i})
+	}
+	return rows
+}

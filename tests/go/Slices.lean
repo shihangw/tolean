@@ -65,13 +65,28 @@ private def refused (src : String) : Bool :=
 #guard agree ("func Sum3(xs []int) int {\n return xs[0] + xs[1] + xs[2]\n}\n" ++
     "func Mk(a int) []int {\n return []int{a, a * 2, a * 3}\n}\n" ++
     fn "return Sum3(Mk(x))") ["Sum3", "Mk", "F"] 2 (.ok (.int 12))
+-- Slices of slices: literals, `var`, indexing, `len`, `append` and `xs[i] = e`.
+#guard check "xss := [][]int{[]int{x}, []int{1, 2}}; n := len(xss[1]); return xss[0][0] + xss[1][1] + n" 5 9
+#guard check "var xss [][]int; return len(xss)" 3 0
+#guard check "xss := [][]int{}; xss = append(xss, []int{x, x}); return len(xss) + xss[0][1]" 4 5
+#guard check "xss := [][]int{[]int{1}}; xss[0] = []int{x, 2}; n := len(xss[0]); return xss[0][0] + n" 7 9
+#guard check "xsss := [][][]string{[][]string{[]string{\"ab\"}}}; return len(xsss[0][0][0]) + x" 1 3
+#guard panics "xss := [][]int{[]int{}}; return xss[0][x]" 0 "runtime error: index out of range [0] with length 0"
+#guard panics "xss := [][]int{[]int{1}}; return xss[x][0]" 1 "runtime error: index out of range [1] with length 1"
+#guard agree ("func Sum(xss [][]int) int {\n return xss[0][0] + xss[1][0]\n}\n" ++
+    fn "return Sum([][]int{[]int{x}, []int{3}})") ["Sum", "F"] 2 (.ok (.int 5))
+#guard check "xss := [][]int{[]int{x}, []int{1, 2}}; n := 0; for _, ys := range xss { n += len(ys) }; return n" 3 3
+-- Setting an element of an inner slice, keyed elements and elided types.
+#guard refused (fn "xss := [][]int{[]int{1}}; xss[0][0] = x; return xss[0][0]")
+#guard refused (fn "xss := [][]int{1: []int{x}}; return len(xss)")
+#guard refused (fn "xss := [][]int{{x}}; return xss[0][0]")
+#guard refused (fn "ys := []int{1}; xss := [][]int{ys}; ys[0] = x; return xss[0][0]")
 -- Appending, writing an element, `make`, slice expressions, nil,
--- comparison, keyed elements, slices of structs and nested slices.
-#guard refused (fn "xs := []int{1, 2}; xs[0] = x; return xs[0]")
+-- comparison, keyed elements and slices of structs.
+#guard refused ("func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n")
 #guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; return len(ys)")
 #guard refused (fn "var xs []int; if xs == nil { return 1 }; return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{1}; if xs == ys { return 1 }; return 0")
-#guard refused (fn "xs := []int{2: 5}; return len(xs)")
-#guard refused ("type P struct { A int }\n" ++ fn "ps := []P{P{x}}; return ps[0].A")
-#guard refused (fn "xss := [][]int{[]int{x}}; return xss[0][0]")
+#guard refused (fn "xs := []int{2: 5, 1: 4}; return len(xs)")
+#guard refused ("type P struct { A int }\n" ++ fn "ps := []P{{x}}; return ps[0].A")
 #guard refused (fn "xs := []int{1, 2}; n := 0; for i, v := range xs { n += i * v }; return n")

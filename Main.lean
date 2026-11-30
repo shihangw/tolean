@@ -5,6 +5,7 @@ import tolean.TypeScript.Translate
 import tolean.Go.Syntax.Parser
 import tolean.Go.Syntax.Print
 import tolean.Go.Translate
+import tolean.Go.Certify
 import tolean.Sql.Translate
 import tolean.Chain.Check
 import tolean.TypeScript.Certify
@@ -38,9 +39,11 @@ tolean interpret
 tolean translate [--target ES20xx] [--certify] <input> <output.lean> <Namespace>
     write <input> as Lean definitions; with --certify, also write its
     certificate next to it when some function can have one (see `certify`)
-tolean translate-go --root F [--root G…] [--erase-type T…] [--erase-package P…]
+tolean translate-go [--certify] --root F [--root G…] [--erase-type T…] [--erase-package P…]
     <output.lean> <Namespace> <file.go>…
-    write the Go functions F, G… of one package, and what they reach
+    write the Go functions F, G… of one package, and what they reach; with
+    --certify, also write its certificate next to it for the functions that can
+    have one, and list the others (see tolean/Go/Certify.lean)
 tolean translate-sql <output.lean> <Namespace> --query Q [--query R…]
     --queries <file.sql>… --migrations <file.sql>…
     write the schema the queries reach (from the migrations, in order) and the queries
@@ -74,7 +77,7 @@ def usage : String :=
   "       tolean translate [--target ES20xx] [--certify] <input.ts> <output.lean> <Lean.Namespace>\n" ++
   "       tolean translate-sql <output.lean> <Lean.Namespace> --query Q --queries <file.sql>... --migrations <file.sql>...\n" ++
   "       tolean sql-schema --table T --migrations <file.sql>...\n" ++
-  "       tolean translate-go --root F [--erase-type T] [--erase-package P] <output.lean> <Lean.Namespace> <file.go>...\n" ++
+  "       tolean translate-go [--certify] --root F [--erase-type T] [--erase-package P] <output.lean> <Lean.Namespace> <file.go>...\n" ++
   "       tolean certify [--target ES20xx] <input.ts> <Translated.Module> <Translated.Namespace> <output.lean> <Cert.Namespace> [--manifest <output>.chain.json]\n" ++
   "       tolean chain check <tolean.chain.json> [--passed check,check...]\n" ++
   "       tolean chain graph <tolean.chain.json>\n" ++
@@ -143,6 +146,10 @@ def translateFile (target : Edition) (input output ns : String) (certify : Bool 
   match Translate.translate input source ns target with
   | .ok lean =>
     IO.FS.writeFile output lean
+    -- Each trust annotation is an assumption, so say so where the user sees it.
+    for line in lean.splitOn "\n" do
+      if line.startsWith "-- tolean: assumes " then
+        IO.eprintln s!"{input}: note: {(line.drop "-- tolean: ".length).toString}"
     let classElaboration := match TypeScript.Syntax.parse source target with
       | .ok m => m.decls.any fun | .classDecl _ => true | _ => false
       | .error _ => false
@@ -153,19 +160,43 @@ def translateFile (target : Edition) (input output ns : String) (certify : Bool 
     IO.eprintln message
     return 1
 
+/-- Write the certificate of a Go translation next to it, and record it in
+the manifest. Each function that qualifies gets theorems, and the others are
+listed with their reasons. It fails only when no function qualifies, and then
+removes a certificate that a former run wrote. -/
+def certifyGoAfterTranslate (cfg : Go.Translate.Config) (sources : List (String × String))
+    (output ns : String) : IO UInt32 := do
+  let path := certPath output
+  match Go.Certify.certify sources cfg ns ns (ns ++ "Cert") with
+  | .ok c =>
+    IO.FS.writeFile path c.text
+    for (name, reason) in c.skipped do
+      IO.eprintln s!"{name}: no theorem: {reason}"
+    Chain.recordCertificate (output ++ ".chain.json") path (ns ++ "Cert") (ns ++ "Cert")
+      (c.covered.map fun f => (f, s!"{ns}Cert.{f}_cert")) c.all (parserProved := false)
+      (semantics := Go.Certify.semantics)
+    return 0
+  | .error message =>
+    IO.eprintln message
+    if ← System.FilePath.pathExists path then IO.FS.removeFile path
+    return 1
+
 /-- The `translate-go` options, then the output, the namespace and the files. -/
-partial def translateGo (cfg : Go.Translate.Config) : List String → IO UInt32
-  | "--root" :: f :: rest => translateGo { cfg with roots := cfg.roots ++ [f] } rest
+partial def translateGo (cfg : Go.Translate.Config) (certify : Bool := false) :
+    List String → IO UInt32
+  | "--certify" :: rest => translateGo cfg true rest
+  | "--root" :: f :: rest => translateGo { cfg with roots := cfg.roots ++ [f] } certify rest
   | "--erase-type" :: t :: rest =>
-    translateGo { cfg with eraseTypes := cfg.eraseTypes ++ [t] } rest
+    translateGo { cfg with eraseTypes := cfg.eraseTypes ++ [t] } certify rest
   | "--erase-package" :: p :: rest =>
-    translateGo { cfg with erasePackages := cfg.erasePackages ++ [p] } rest
+    translateGo { cfg with erasePackages := cfg.erasePackages ++ [p] } certify rest
   | output :: ns :: files@(_ :: _) => do
     let sources ← files.mapM fun (path : String) => do return (path, ← IO.FS.readFile path)
     match Go.Translate.translate sources cfg ns with
     | .ok lean =>
       IO.FS.writeFile output lean
       Chain.emit "go" none files output ns
+      if certify then return ← certifyGoAfterTranslate cfg sources output ns
       return 0
     | .error message =>
       IO.eprintln message
@@ -291,7 +322,7 @@ def run (target : Edition) : List String → IO UInt32
   | ["translate", "--certify", input, output, ns] => translateFile target input output ns true
   | "translate-sql" :: rest => translateSql rest
   | "sql-schema" :: rest => sqlSchema rest
-  | "translate-go" :: rest => translateGo { roots := [], eraseTypes := [], erasePackages := [] } rest
+  | "translate-go" :: rest => translateGo { roots := [], eraseTypes := [], erasePackages := [] } false rest
   | "certify" :: input :: transModule :: transNs :: output :: certNs :: rest => do
     let source ← IO.FS.readFile input
     let (proofs, rest) ← match rest with
