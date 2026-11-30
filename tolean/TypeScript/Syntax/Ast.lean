@@ -943,6 +943,22 @@ def Stmt.borrowEarlyReturn (ps : List String) : Stmt → Bool
   | .ifStmt _ c (.returnStmt _ none) none => c.borrowTest && ps.all (fun p => !c.leaks p)
   | _ => false
 
+/-- An early return of a borrowing function that returns a value:
+`if (c) { …; return e; }` or `if (c) return e;` with no `else`. The test and
+the statements before the `return` are those that a branch may hold, and `e`
+is a value that a borrowing function may return. -/
+def Stmt.borrowEarlyValue (ps : List String) : Stmt → Bool
+  | .ifStmt sp c (.block _ ss) none =>
+    match ss.getLast? with
+    | some (.returnStmt _ (some e)) =>
+      e.borrowValue && ps.all (fun p => !e.leaks p) &&
+        (Stmt.ifStmt sp c (.block sp ss.dropLast) none).borrowBranchUpdate ps
+    | _ => false
+  | .ifStmt _ c (.returnStmt _ (some e)) none =>
+    c.borrowTest && ps.all (fun p => !c.leaks p) &&
+      e.borrowValue && ps.all (fun p => !e.leaks p)
+  | _ => false
+
 /-- The statements of a `void` borrowing function with each early return
 turned into an `else` that holds the rest of the body. In JS,
 `if (c) { a; return; } b` runs `a` and completes when `c` holds, and runs
@@ -959,6 +975,26 @@ def Stmt.borrowReturns : List Stmt → List Stmt
     | .ifStmt sp c (.returnStmt bs none) none =>
       [.ifStmt sp c (.block bs []) (some (.block sp (Stmt.borrowReturns rest)))]
     | _ => s :: Stmt.borrowReturns rest
+
+/-- The statements of a borrowing function that returns a value, with each
+`return e` turned into `r = e`. An early return becomes an `else` that holds
+the rest of the body, as in `borrowReturns`, and the body ends with `r = last`
+for its final `return last`. So every path that completes normally assigns
+`r` last. -/
+def Stmt.borrowValueReturns (sp : Span) (r : String) (last : Expr) : List Stmt → List Stmt
+  | [] => [.exprStmt sp (.assign sp .assign (.ident sp r) last)]
+  | s :: rest =>
+    match s with
+    | .ifStmt sp c (.block bs ss) none =>
+      match ss.getLast? with
+      | some (.returnStmt rs (some e)) =>
+        [.ifStmt sp c (.block bs (ss.dropLast ++ [.exprStmt rs (.assign rs .assign (.ident rs r) e)]))
+          (some (.block sp (Stmt.borrowValueReturns sp r last rest)))]
+      | _ => s :: Stmt.borrowValueReturns sp r last rest
+    | .ifStmt sp c (.returnStmt rs (some e)) none =>
+      [.ifStmt sp c (.block rs [.exprStmt rs (.assign rs .assign (.ident rs r) e)])
+        (some (.block sp (Stmt.borrowValueReturns sp r last rest)))]
+    | _ => s :: Stmt.borrowValueReturns sp r last rest
 
 mutual
 /-- The candidate parameters that an update statement names as changed: the
@@ -1017,18 +1053,24 @@ it gives a value. -/
 def Stmt.borrowBody (ret : Option TypeExpr) (r : String) (body : Stmt) : Stmt :=
   match body, body.borrowSplit ret with
   | .block sp _, some (ss, none) => .block sp (Stmt.borrowReturns ss)
-  | .block sp _, some (ss, some e) =>
-    .block sp (ss ++ [.exprStmt sp (.assign sp .assign (.ident sp r) e)])
+  | .block sp _, some (ss, some e) => .block sp (Stmt.borrowValueReturns sp r e ss)
   | _, _ => body
 
+mutual
 /-- The variable that the body of a borrowing function that returns a value
-assigns its value to: the target of the last statement. -/
+assigns its value to: the target of the last statement, or of the last
+statement of the `else` that an early return leaves. -/
 def Stmt.borrowResult? : Stmt → Option String
-  | .block _ ss =>
-    match ss.getLast? with
-    | some (.exprStmt _ (.assign _ .assign (.ident _ r) _)) => some r
-    | _ => none
+  | .block _ ss => Stmt.borrowResultList ss
   | _ => none
+
+def Stmt.borrowResultList : List Stmt → Option String
+  | [] => none
+  | [.exprStmt _ (.assign _ .assign (.ident _ r) _)] => some r
+  | [.ifStmt _ _ _ (some e)] => e.borrowResult?
+  | [_] => none
+  | _ :: s :: ss => Stmt.borrowResultList (s :: ss)
+end
 
 /-- The indices of the parameters whose type is a mutable `Map`. -/
 def mapParamIndices (params : List Param) : List Nat :=
@@ -1044,7 +1086,7 @@ def paramNamesAt (params : List Param) (indices : List Nat) : List String :=
 /-- A statement that may stand at the top of the body of a borrowing
 function. `returns` says whether the function returns a value. -/
 def Stmt.borrowTop (ps : List String) (returns : Bool) (s : Stmt) : Bool :=
-  s.borrowUpdate ps || (!returns && s.borrowEarlyReturn ps)
+  s.borrowUpdate ps || (!returns && s.borrowEarlyReturn ps) || (returns && s.borrowEarlyValue ps)
 
 /-- The candidate map parameters for copy-out, in parameter order. Every
 mutable `Map` parameter must be changed by some statement, and every

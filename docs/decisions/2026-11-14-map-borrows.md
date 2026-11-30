@@ -135,9 +135,14 @@ state check as given, so they did not change. A `void` function that is not
 a borrow now fails with the reason, rather than with `void` as an
 unsupported type.
 
-Step 8 remains open. Imported borrowing functions remain refused. An early
-return in a function that returns a value, and a loop with `break`,
-`continue` or `return`, remain refused too.
+A function that returns a value may return early as well. `borrowBody`
+turns each early `return e` into `r = e` in the branch, and puts the rest of
+the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
+The proofs treat `borrowResult?` and the body as given, so they did not
+change.
+
+Step 8 remains open. Imported borrowing functions remain refused. A loop
+with `break`, `continue` or `return` remains refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared
