@@ -429,7 +429,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     have h0 := hI
-    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, h0]
+    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0]
   · intro ρ hI
     have h0 := hI
     simp [setNames, set_of_lookup h0]
@@ -437,7 +437,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
 theorem Sum_link (x0 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Sum"⟩ [Val.int x0] =
       some (.ok (Val.int (_root_.Calc.Sum x0))) := by
-  go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, decAt, setNames, tolean.Go.IR.Expr.items, List.foldl_map, Function.comp_def]
+  go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, decAt, setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Sum` returns what the interpreter returns for the same call. -/
 theorem Sum_cert (x0 : Int) :

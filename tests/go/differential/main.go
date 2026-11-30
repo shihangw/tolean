@@ -544,6 +544,16 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		b, cb := g.expr(t, depth-1)
 		return "(" + a + " + " + b + ")", ca && cb
 	default:
+		// `==` or `!=` on two struct locals, or on one and the zero struct.
+		if ss := g.visible(tStruct, false); len(ss) > 0 && g.chance(0.15) {
+			a := ss[g.pick(len(ss))].name
+			b := g.structName + "{}"
+			if g.chance(0.5) {
+				b = ss[g.pick(len(ss))].name
+			}
+			op := []string{"==", "!="}[g.pick(2)]
+			return "(" + a + " " + op + " " + b + ")", false
+		}
 		switch g.pick(4) {
 		case 0:
 			a, c := g.expr(tBool, depth-1)
