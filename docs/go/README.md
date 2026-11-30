@@ -375,7 +375,46 @@ the wrapping arithmetic of the output would make it false.
 Three links of the chain are still trusted for a pure function. The parser
 is tested against `go/parser`. The printer writes the IR as Lean text, and
 the corpus tests it. The interpreter states what Go means, and a test
-compares it with the Go runtime on random programs.
+compares it with the Go runtime on random programs. A certificate proves the
+printer link for one package, as the next section describes.
+
+### Certificates
+
+`tolean certify-go` takes the options and the files of `translate-go`, and
+writes a certificate: a Lean file with two theorems for each function that
+it covers.
+
+```sh
+tolean translate-go --root Add Sums.lean Sums sums.go
+tolean certify-go --root Add Sums Sums SumsCert.lean SumsCert sums.go
+```
+
+The certificate holds the declarations that the parser read and the IR that
+`Pure.lean` gives for them. The kernel runs `Pure.translateFuncs` on the
+declarations and checks that it gives that IR. Then `Add_link` states that
+the printed `Sums.Add` computes what the evaluator of the IR gives, for every
+input, and `Add_cert` follows from `translate_sound`:
+
+```lean
+theorem Add_cert (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Add" [.int x0, .int x1] =
+      some (.ok (.int (_root_.Sums.Add x0 x1)))
+```
+
+So when Lean accepts the certificate, the printed function returns what the
+interpreter returns for the same call, or panics with the same message. The
+parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
+the certificate cannot check that `decls` is what the source says.
+
+A theorem covers a function whose parameters and result are `int`, `int64`,
+`bool` or `string`, also when it can panic, and whose body and callees have
+no loop. The certificate lists each other function of the proved path, with
+the reason it has no theorem: a loop, a method, a package-level variable
+that changes, or a struct, slice or tuple. The command refuses a package
+where no function has a theorem. `go run ./check` certifies every
+package of `tests/go/corpus/translate`, and Lean must accept each
+certificate. A package with a file named `certified` must have a theorem
+for every function of the proved path.
 
 That test is `tests/go/differential`. It writes random functions of the
 proved subset, calls each one with random arguments, and requires four

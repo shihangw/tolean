@@ -7,7 +7,11 @@
 //     and contain TEXT.
 //   - corpus/translate/*/: tolean translates the package's .go files with the
 //     options in `args` (the namespace first), the result equals the
-//     committed .lean file in the directory, and Lean compiles it.
+//     committed .lean file in the directory, and Lean compiles it. Then
+//     `tolean certify-go` writes its certificate with the same options, and
+//     Lean must accept it. A package with no function that a certificate
+//     covers must be refused for that reason. When the directory has a file
+//     `certified`, every function of the proved path must have a theorem.
 //   - *.lean: executable interpreter and IR checks, including refusals.
 //   - Any extra paths on the command line are checked like accepted files.
 //
@@ -160,6 +164,52 @@ func checkTranslate(dir string) error {
 	lean.Dir = "../.."
 	if output, err := lean.CombinedOutput(); err != nil {
 		return fmt.Errorf("Lean refused the translation:\n%s", output)
+	}
+	return checkCertificate(dir, ns, opts, sources, got)
+}
+
+// checkCertificate certifies the translation of the package in `dir`, and
+// requires Lean to accept the certificate.
+func checkCertificate(dir, ns string, opts, sources []string, translation []byte) error {
+	_, missing := os.Stat(filepath.Join(dir, "certified"))
+	required := missing == nil
+	work, err := os.MkdirTemp("", "tolean-cert-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	module := filepath.Join(work, ns+".lean")
+	if err := os.WriteFile(module, translation, 0o644); err != nil {
+		return err
+	}
+	cert := filepath.Join(work, ns+"Cert.lean")
+	cmdArgs := append(append([]string{"certify-go"}, opts...), ns, ns, cert, ns+"Cert")
+	cmdArgs = append(cmdArgs, sources...)
+	_, stderr, err := run(tolean, cmdArgs...)
+	if err != nil {
+		if required || !strings.Contains(stderr, "there is no function to certify") {
+			return fmt.Errorf("tolean refused the certificate: %s", strings.TrimSpace(stderr))
+		}
+		return nil
+	}
+	if required && strings.TrimSpace(stderr) != "" {
+		return fmt.Errorf("a function has no theorem: %s", strings.TrimSpace(stderr))
+	}
+	path, err := exec.Command("lake", "env", "printenv", "LEAN_PATH").Output()
+	if err != nil {
+		return err
+	}
+	env := append(os.Environ(), "LEAN_PATH="+strings.TrimSpace(string(path))+string(os.PathListSeparator)+work)
+	for _, args := range [][]string{
+		{"env", "lean", "--root=" + work, "-o", filepath.Join(work, ns+".olean"), module},
+		{"env", "lean", cert},
+	} {
+		lean := exec.Command("lake", args...)
+		lean.Dir = "../.."
+		lean.Env = env
+		if output, err := lean.CombinedOutput(); err != nil {
+			return fmt.Errorf("Lean refused the certificate:\n%s", output)
+		}
 	}
 	return nil
 }
