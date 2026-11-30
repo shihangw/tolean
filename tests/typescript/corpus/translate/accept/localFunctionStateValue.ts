@@ -61,3 +61,28 @@ export function sibling(x: bigint): bigint {
   const value = addTwice(x);
   return value + total;
 }
+
+export function bodyLocal(x: bigint): bigint {
+  let total = 0n;
+  function add(y: bigint): bigint {
+    const before = total;
+    total += y;
+    return before * 2n + total;
+  }
+  const result = add(x);
+  return result + total;
+}
+
+function double(n: bigint): bigint {
+  return n * 2n;
+}
+
+export function callResult(x: bigint): bigint {
+  let total = 1n;
+  function add(y: bigint): bigint {
+    total += y;
+    return double(total) - y;
+  }
+  const value = add(x);
+  return value + total;
+}
