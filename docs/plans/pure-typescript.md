@@ -74,7 +74,7 @@ Node-backed interpreter test cover that case. Optional calls remain refused.
 |---|---|---|
 | An arrow function passed to a function of the program, which reads only `const` values and parameters | `fun` | A callback that changes a variable outside itself |
 | A state-writing local function whose final return is an expression or names a variable other than a changed captured variable | A Lean function that returns the value and the new values of the captured variables, which the call binds again | A `return` before the last statement of such a function |
-| A sibling call whose callee captures variables not named by the caller, a longer chain of sibling calls, or a value-returning caller whose only change comes from a value-returning sibling | Lifted functions with transitive capture and state arguments | Recursive local functions |
+| A sibling call whose callee captures variables or siblings not named by the caller, or a value-returning caller whose only change comes from a value-returning sibling | Lifted functions with transitive capture and state arguments | Recursive local functions |
 | A function-typed field or parameter, such as a comparator in an options object | A field of a function type | A function value that changes state when it is called |
 | A destructured parameter, such as `{ a, b }: Options` | A pattern on the structure | Defaults inside the pattern |
 | A default parameter value | `Option` with a default at the call | A default that reads another parameter |
@@ -332,7 +332,9 @@ leaves a gap.
     [decision](../decisions/2026-11-30-local-function-state.md).
     The second and third slices accept any final return expression, also
     one that reads body locals or calls functions. An earlier `return` in
-    such a function stays refused.
+    such a function stays refused. The fourth slice accepts longer sibling
+    chains, where each caller names every variable and sibling that its
+    callee captures; implicit transitive captures stay refused.
 17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
     catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
     a changed value and throwing anything but an error refused. See the
@@ -408,7 +410,8 @@ that the earlier pull request already contains it.
   changes still have no modeled result. A final return expression is
   accepted, including one that reads body locals or calls functions. Step 14
   still tracks early returns in state-writing local functions, transitive
-  captures and longer sibling call chains.
+  captures. Longer sibling call chains are accepted when each caller names
+  what its callee captures.
   Callers that change state only through a sibling call statement are
   accepted. Callers whose only change comes from a value-returning sibling
   are still refused.
