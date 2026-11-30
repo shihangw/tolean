@@ -1039,4 +1039,134 @@ termination_by ss => (sizeOf ss, 0)
 
 end
 
+/-! ### An init statement whose scope is the rest
+
+An `if` or `switch` with an init statement is the block `{ s; st }`. When
+nothing after it reads the name that `s` declares, the block and the
+statements `s; st; rest` run alike: the binding stays in scope, unused. -/
+
+/-- `e` has the names of `ρ` and no more. -/
+def OKeep (ρ : Env) : Option Outcome → Prop
+  | some (.normal e) => e.map Prod.fst = ρ.map Prod.fst
+  | some (.brk e) => e.map Prod.fst = ρ.map Prod.fst
+  | some (.cont e) => e.map Prod.fst = ρ.map Prod.fst
+  | _ => True
+
+theorem leave_keep {ρ : Env} (u : Outcome) (hu : OShape ρ (some u)) : OKeep ρ (leaveOut ρ u) := by
+  cases u <;> simp only [leaveOut, OShape, OKeep] at hu ⊢ <;> exact hu.leave_eq.1
+
+theorem leave_switch_keep {ρ : Env} (u : Outcome) (hu : OShape ρ (some u)) :
+    OKeep ρ (leaveSwitch ρ u) := by
+  cases u <;> simp only [leaveSwitch, OShape, OKeep] at hu ⊢ <;> exact hu.leave_eq.1
+
+theorem withValue_keep {ρ : Env} (r : Core.Res Val Val) {k : Val → Option Outcome}
+    (hk : ∀ v, OKeep ρ (k v)) : OKeep ρ (withValue r k) := by
+  unfold withValue; split <;> first | trivial | exact hk _
+
+theorem bind_keep {ρ : Env} {o : Option Outcome} {k : Outcome → Option Outcome}
+    (hk : ∀ u, o = some u → OKeep ρ (k u)) : OKeep ρ (o >>= k) := by
+  cases o with
+  | none => trivial
+  | some u => exact hk u rfl
+
+theorem if_keep (ρ : Env) (sp : Span) (c : Expr) (t : Stmt) (els : Option Stmt) :
+    OKeep ρ (execStmt p fuel ρ (.ifStmt sp none c t els)) := by
+  rw [execStmt.eq_def]
+  simp only
+  refine withValue_keep _ fun v => ?_
+  split
+  · split
+    · exact bind_keep fun u hu => by
+        have h1 := execStmt_shape p fuel ρ t
+        rw [hu] at h1
+        exact leave_keep u h1
+    · split
+      · next fs =>
+        exact bind_keep fun u hu => by
+          have h1 := execStmt_shape p fuel ρ fs
+          rw [hu] at h1
+          exact leave_keep u h1
+      · exact leave_keep (.normal ρ) (Shape.refl ρ)
+  · trivial
+
+theorem switch_keep (ρ : Env) (sp : Span) (tag : Option Expr) (bsp : Span) (cs : List CaseClause) :
+    OKeep ρ (execStmt p fuel ρ (.switchStmt sp none tag bsp cs)) := by
+  rw [execStmt.eq_def]
+  simp only
+  refine withValue_keep _ fun v => bind_keep fun u hu => ?_
+  have h1 := execClauses_shape p fuel ρ v cs none
+  rw [hu] at h1
+  exact leave_switch_keep u h1
+
+theorem keep_cons {x : String} {w : Val} {ρ e : Env} (h : e.map Prod.fst = ((x, w) :: ρ).map Prod.fst) :
+    ∃ w' e0, e = (x, w') :: e0 ∧ e0.length = ρ.length := by
+  cases e with
+  | nil => simp at h
+  | cons q e0 =>
+    obtain ⟨n, w'⟩ := q
+    simp only [List.map_cons, List.cons.injEq] at h
+    obtain ⟨rfl, h2⟩ := h
+    exact ⟨w', e0, rfl, by simpa using congrArg List.length h2⟩
+
+theorem execStmt_block_eq (ρ : Env) (sp : Span) (body : List Stmt) :
+    execStmt p fuel ρ (.block sp body) = (exec p fuel ρ body).bind (leaveOut ρ) := by
+  rw [execStmt.eq_def]
+  simp only
+  cases exec p fuel ρ body with
+  | none => rfl
+  | some u => cases u <;> rfl
+
+theorem exec_nil_eq (ρ : Env) : exec p fuel ρ [] = some (.normal ρ) := by
+  rw [exec.eq_def]
+
+theorem exec_cons_eq (ρ : Env) (st : Stmt) (rest : List Stmt) :
+    exec p fuel ρ (st :: rest) = (execStmt p fuel ρ st).bind fun
+      | .normal e => exec p fuel e rest
+      | o => some o := by
+  rw [exec.eq_def]
+  simp only
+  cases execStmt p fuel ρ st with
+  | none => rfl
+  | some u => cases u <;> rfl
+
+/-- The block `{ s; st }`, then `rest`, against `s; st; rest`. -/
+theorem merge_rel {ρ : Env} {s st : Stmt} {rest : List Stmt} {sp : Span}
+    (hs : NoState p x) (hrest : x ∉ stmtsIdents rest)
+    (hinit : ∀ o, execStmt p fuel ρ s = some o →
+      (∃ w, o = .normal ((x, w) :: ρ)) ∨ (∃ v, o = .ret v) ∨ (∃ v, o = .panic v))
+    (hkeep : ∀ ρ1, OKeep ρ1 (execStmt p fuel ρ1 st)) :
+    ORel x ρ.length (exec p fuel ρ (.block sp [s, st] :: rest)) (exec p fuel ρ (s :: st :: rest)) := by
+  rw [exec_cons_eq, execStmt_block_eq, exec_cons_eq, exec_cons_eq]
+  cases h1 : execStmt p fuel ρ s with
+  | none => trivial
+  | some o =>
+    rcases hinit o h1 with ⟨w, rfl⟩ | ⟨v, rfl⟩ | ⟨v, rfl⟩
+    · simp only [Option.bind_some, exec_cons_eq]
+      have hk := hkeep ((x, w) :: ρ)
+      cases h2 : execStmt p fuel ((x, w) :: ρ) st with
+      | none => trivial
+      | some u =>
+        rw [h2] at hk
+        cases u with
+        | ret v => simp [leaveOut, ORel]
+        | panic v => simp [leaveOut, ORel]
+        | normal e =>
+          obtain ⟨w', e0, rfl, hl⟩ := keep_cons hk
+          have hd : ((x, w') :: e0).length - ρ.length = 1 := by simp [hl]
+          simp only [Option.bind_some, exec_nil_eq, leaveOut, hd, List.drop_succ_cons, List.drop_zero]
+          exact exec_ins p fuel x (show Ins x ρ.length e0 ((x, w') :: e0) from ⟨[], e0, w', rfl, rfl, hl⟩)
+            hs rest hrest
+        | brk e =>
+          obtain ⟨w', e0, rfl, hl⟩ := keep_cons hk
+          have hd : ((x, w') :: e0).length - ρ.length = 1 := by simp [hl]
+          simp only [Option.bind_some, leaveOut, hd, List.drop_succ_cons, List.drop_zero, ORel]
+          exact ⟨[], e0, w', rfl, rfl, hl⟩
+        | cont e =>
+          obtain ⟨w', e0, rfl, hl⟩ := keep_cons hk
+          have hd : ((x, w') :: e0).length - ρ.length = 1 := by simp [hl]
+          simp only [Option.bind_some, leaveOut, hd, List.drop_succ_cons, List.drop_zero, ORel]
+          exact ⟨[], e0, w', rfl, rfl, hl⟩
+    · simp [leaveOut, ORel]
+    · simp [leaveOut, ORel]
+
 end tolean.Go.Proof.Unused
