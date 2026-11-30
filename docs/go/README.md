@@ -499,8 +499,7 @@ rewrites the loop with it. A loop that a `break` can end is printed with
 for example on an index or a division, runs in `Except String`, and its
 lemma states that a panic in the body is the panic of the loop. The
 certificate covers a counted loop and a `range` over a slice when the body
-holds no other loop, and calls only functions that have a theorem and no
-loop. The locals and the elements must
+holds no other loop, and calls only functions that have a theorem. The locals and the elements must
 be `int`, `bool`, `string`, or slices of these.
 
 `go run ./check` translates every package of `tests/go/corpus/translate`
