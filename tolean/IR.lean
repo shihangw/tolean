@@ -363,7 +363,8 @@ still throw. -/
 def Body.valueFree : Body T E → Bool
   | .value _ | .exit .. => false
   | .state _ | .yield .. | .done .. | .throw _ => true
-  | .handle a b | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
+  | .handle a _ b => a.valueFree && b.valueFree
+  | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
       .letState _ a b => a.valueFree && b.valueFree
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
       .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest |

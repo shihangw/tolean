@@ -3503,10 +3503,10 @@ theorem valueFree_exec : ∀ (b : IR.Body) (fuel : Nat) (ρ : Eval.Env N) (w : V
   | .done .., fuel, ρ, w, _ => by simp [IR.Body.exec]
   | .throw e, fuel, ρ, w, _ => by
     rw [IR.Body.exec]; cases IR.Expr.eval fs fuel ρ e <;> simp
-  | .handle a b, fuel, ρ, w, h => by
+  | .handle a x b, fuel, ρ, w, h => by
     simp only [IR.Body.valueFree, Bool.and_eq_true] at h
     have ha := valueFree_exec a fuel ρ w h.1
-    have hb := valueFree_exec b fuel ρ w h.2
+    have hb := fun ρ' => valueFree_exec b fuel ρ' w h.2
     rw [IR.Body.exec]
     cases hx : IR.Body.exec fs fuel ρ a with
     | none => simp
@@ -5366,7 +5366,17 @@ theorem eval_plain_congr {ρ₁ ρ₂ : Eval.Env N} : ∀ (e : Expr) (ns : List 
         subst h
         have iha := eval_plain_congr a na ha (fun n hn' => hn n (List.mem_append_left _ hn'))
         have ihb := eval_plain_congr b nb hb (fun n hn' => hn n (List.mem_append_right _ hn'))
-        cases op <;> simp only [Eval.eval, iha, ihb]
+        cases op
+        case instanceof =>
+          by_cases hr : ∃ s, b = .ident s "RangeError"
+          · obtain ⟨s, rfl⟩ := hr
+            simp only [plainNames, Option.some.injEq] at hb
+            subst hb
+            rw [Eval.eval, Eval.eval, hn "RangeError" (by simp), iha]
+          · rw [Eval.eval, Eval.eval]
+            · rw [iha, ihb]
+            all_goals (intros; simp_all)
+        all_goals simp only [Eval.eval, iha, ihb]
   | .cond _ a b c, ns, h, hn => by
     simp only [plainNames, Option.bind_eq_bind, Option.pure_def] at h
     cases ha : plainNames a with
