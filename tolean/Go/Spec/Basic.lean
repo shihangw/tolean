@@ -86,6 +86,29 @@ is in range. -/
 def sliceFault {α : Type _} (xs : List α) (i : Int) : String :=
   if 0 ≤ i ∧ i < sliceLen xs then "" else indexMessage i (sliceLen xs)
 
+/-- `xs[a:]` of a slice: the elements from index `a` on. A low bound out of
+range gives the list as it is, and the translation tests the bound first
+(`sliceFromFault`). -/
+def sliceFrom {α : Type _} (xs : List α) (a : Int) : List α := xs.drop a.toNat
+
+/-- The message of the panic of `xs[a:]` with a low bound `a` out of the range
+of a slice of length `n`. Go writes a negative bound without the length. -/
+def sliceFromMessage (a n : Int) : String :=
+  "runtime error: slice bounds out of range [" ++
+    (if a < 0 then s!"{a}:]" else s!"{a}:{n}]")
+
+theorem sliceFromMessage_ne (a n : Int) : sliceFromMessage a n ≠ "" := by
+  intro h
+  have h' := congrArg String.length h
+  have : "runtime error: slice bounds out of range [".length = 42 := by decide
+  simp only [sliceFromMessage, String.length_append, String.length_empty] at h'
+  omega
+
+/-- The message of the panic that `xs[a:]` causes on a slice, or `""` when
+`0 ≤ a ≤ len(xs)`. -/
+def sliceFromFault {α : Type _} (xs : List α) (a : Int) : String :=
+  if 0 ≤ a ∧ a ≤ sliceLen xs then "" else sliceFromMessage a (sliceLen xs)
+
 /-- The values `a`, `a + 1`, and so on, below `b`: the values that the counter
 of `for i := a; i < b; i++` takes. The list is empty when `b ≤ a`. -/
 def upTo (a b : Int) : List Int := (List.range (b - a).toNat).map fun (k : Nat) => a + k

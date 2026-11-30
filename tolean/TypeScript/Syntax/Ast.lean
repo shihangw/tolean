@@ -1060,15 +1060,39 @@ def Stmt.borrowTargetsList (ps : List String) : List Stmt → List String
   | s :: ss => s.borrowTargets ps ++ Stmt.borrowTargetsList ps ss
 end
 
+mutual
+/-- `return;` turned into `break;`, outside nested loops, whose `break`
+would stop only the nested loop. -/
+def Stmt.returnsToBreaks : Stmt → Stmt
+  | .returnStmt sp none => .breakStmt sp
+  | .ifStmt sp c t none => .ifStmt sp c t.returnsToBreaks none
+  | .ifStmt sp c t (some e) => .ifStmt sp c t.returnsToBreaks (some e.returnsToBreaks)
+  | .block sp ss => .block sp (Stmt.returnsToBreaksList ss)
+  | s => s
+
+def Stmt.returnsToBreaksList : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => s.returnsToBreaks :: Stmt.returnsToBreaksList ss
+end
+
+/-- The statements of a `void` function, where a `return;` in a final
+`for…of` loop becomes `break;`. Nothing runs after that loop, so stopping
+the loop ends the function, as the `return` does in JS. -/
+def Stmt.borrowLoopReturns (ss : List Stmt) : List Stmt :=
+  match ss.getLast? with
+  | some (.forOfStmt sp k x it body) => ss.dropLast ++ [.forOfStmt sp k x it body.returnsToBreaks]
+  | _ => ss
+
 /-- The updates of a borrowing function's body and the value it returns.
 A `void` function may end with a bare `return`, which the updates leave out.
 A function of another return type must end with `return e`, and `e` is the
-value. -/
+value. A `return;` in the final loop of a `void` function becomes
+`break;` (`borrowLoopReturns`). -/
 def Stmt.borrowSplit (ret : Option TypeExpr) : Stmt → Option (List Stmt × Option Expr)
   | .block _ ss =>
     match ret, ss.getLast? with
-    | some (.keyword _ "void"), some (.returnStmt _ none) => some (ss.dropLast, none)
-    | some (.keyword _ "void"), _ => some (ss, none)
+    | some (.keyword _ "void"), some (.returnStmt _ none) => some (Stmt.borrowLoopReturns ss.dropLast, none)
+    | some (.keyword _ "void"), _ => some (Stmt.borrowLoopReturns ss, none)
     | some _, some (.returnStmt _ (some e)) => some (ss.dropLast, some e)
     | _, _ => none
   | _ => none

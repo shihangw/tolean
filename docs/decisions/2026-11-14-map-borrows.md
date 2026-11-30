@@ -144,9 +144,15 @@ change.
 A loop may `break` and `continue` too. The loop translation already carries
 its state through both, so only the shape check changed.
 
-Step 8 remains open. Imported borrowing functions remain refused. A
-`return` inside a loop remains refused too, because the spec runs a borrowing
-body to normal completion only.
+A `void` function may `return;` inside its final loop, outside nested
+loops. `borrowSplit` turns such a `return;` into `break;`
+(`borrowLoopReturns`). Nothing follows the loop, so JavaScript ends the
+function in both cases. The spec and the translator read the same rewritten
+body, so the proofs did not change.
+
+Step 8 remains open. Imported borrowing functions remain refused. Any other
+`return` inside a loop remains refused too, because the spec runs a
+borrowing body to normal completion only.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared
