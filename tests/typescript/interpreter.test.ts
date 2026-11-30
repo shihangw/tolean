@@ -365,6 +365,52 @@ test('BigInt(x) on a number throws a RangeError where Node does, and is exact ot
   expect(large).toBeGreaterThan(0);
 });
 
+test('d.toISOString() gives the text that Node gives, and throws a RangeError on an invalid date', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/dateToISOString.ts', import.meta.url), 'utf8');
+  // Years 0 and 9999 have four digits, and the years past them a sign and
+  // six digits. The ends of the time range and the times just past them check
+  // the invalid dates, as does NaN.
+  const times: Array<number> = [
+    0, -1, 1, 1.9, -1.5, 1709622489010, -62167219200000, -62167219200001, 253402300799999, 253402300800000,
+    -8.64e15, 8.64e15, -8.64e15 - 1, 8.64e15 + 1, NaN, Infinity, -Infinity, 951782400000, 4107542400000,
+  ];
+  for (let i = 0; i < 40; i++) times.push(Math.round((Math.random() * 2 - 1) * 8.64e15));
+  const calls = times.flatMap(t => [{ function: 'iso', args: [t] }, { function: 'isoYear', args: [t] }]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('dateToISOString.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-iso-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let ranges = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    const label = `${call.function}(${call.args[0]})`;
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${label}`);
+    try {
+      const value = fn(...call.args);
+      expect(expected, label).toEqual({ value: encode(value) });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ranges++;
+      expect(expected, label).toEqual({ throws: { error: ['RangeError', []] } });
+    }
+  }
+  expect(ranges).toBeGreaterThan(0);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {

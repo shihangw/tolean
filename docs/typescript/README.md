@@ -829,6 +829,7 @@ interface fields, not new array type syntax.
 | `Date` | `JSDate` (`tolean/TypeScript/Spec/Date.lean`): the time value, as an `Option Int` of milliseconds since the start of 1970 in UTC, where `none` is an invalid date. The subset has no setters, so a date never changes, and a value stands for it. Tolean refuses `===` on dates, because JS compares them as objects. |
 | `new Date(t)` on a number | `JSDate.ofNumber t`: TimeClip of `t`, its integer part, or an invalid date when `t` is not finite or is more than 8.64 × 10^15 from zero |
 | `d.getTime()`, `d.valueOf()`, and the UTC getters `d.getUTCFullYear()`, `getUTCMonth`, `getUTCDate`, `getUTCDay`, `getUTCHours`, `getUTCMinutes`, `getUTCSeconds` and `getUTCMilliseconds` | `JSDate.getTime (N := N) d` and `JSDate.getUTCFullYear (N := N) d` and the others, which follow the calendar of ECMA-262 §21.4.1 on integers. Each is `NaN` for an invalid date. |
+| `const x = d.toISOString()` and `return d.toISOString()`, where `d` is a `Date` | `if JSDate.isInvalid d then throw JSError.rangeError else …`, with `JSDate.toISOString d` as the value. The text is the Date Time String Format in UTC, such as `2024-03-05T07:08:09.010Z`. A year from 0 to 9999 has four digits, and any other year has a sign and six digits, such as `-000001` or `+010000`. JS throws a `RangeError` for an invalid date, and the engine chooses its message, so `JSError.rangeError` carries none. The function returns `Except`. A call inside a larger expression or in a local function is refused. It is in ES2015. |
 | `Date.UTC(year, month, …)` with two to seven numbers | `JSDate.utc (N := N) [year, month, …]`: MakeDay, MakeTime and MakeDate, with the arithmetic of numbers where ECMA-262 uses it, so a large argument rounds as it does in JS. A year from 0 to 99 is a year of the 1900s. |
 | `Date.parse(s)` where `s` is a Date Time String Format literal | `JSDate.parseFormat` recognizes and parses its UTF-16 code units at translation time. The output is `JSDate.number` of the resulting time value, or `none` for NaN. Date-only forms use UTC and may omit the month and day. Date-time forms need a full date and an explicit `Z` or numeric offset. Expanded years, `24:00:00`, and out-of-range fields are covered. This needs ES2016 or later. Other strings and non-literal arguments stay refused. |
 | `Math.min(a, b, …)`, `Math.max(a, b, …)` on numbers | `JSNumber.minimum (N := N) [a, b, …]` and `JSNumber.maximum`. They fold `Math.min` of two numbers over the list, from `Infinity`, as ECMA-262 does, so `Math.min()` is `Infinity`. Tolean refuses a spread argument. |
@@ -1104,11 +1105,10 @@ Tolean rejects these, among others:
 - `new Date()`, `Date.now()`, and a date from a string or from its local
   parts, such as `new Date(2024, 0, 1)`, because they read the clock, parse,
   or read the time zone of the host. The getters of local time, such as
-  `getFullYear`, and the setters stay refused too. `toISOString` stays
-  refused because it throws a `RangeError` for an invalid date. The
-  [built-in RangeError model](../decisions/2026-11-29-built-in-range-errors.md)
-  can carry that error, but the output still needs the Date Time String
-  Format as a function of `JSDate`.
+  `getFullYear`, and the setters stay refused too. `d.toISOString()` is
+  accepted only as the whole value of a declaration or a `return`, because
+  it throws a `RangeError` for an invalid date. `JSON.stringify` of a date
+  stays refused.
   `tests/typescript/date.test.ts` checks the getters, `Date.UTC` and
   recognized `Date.parse` literals against Node on random arguments. One kind of
   argument differs: V8 gives `NaN` when the year passes ±1,000,000, even when
@@ -1685,6 +1685,7 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | bigint `**` and the bitwise operators (`BigInt::exponentiate`, `BigInt::bitwiseAND` and the others) | ES2020 |
   | bigint `**` with an exponent that is not a literal, which throws a `RangeError` (`BigInt::exponentiate`, NativeError `RangeError`) | ES2020 |
   | `BigInt(n)` on a number (the BigInt constructor, NumberToBigInt) | ES2020 |
+  | `d.toISOString()` (Date.prototype.toISOString, the Date Time String Format) | ES2015 |
   | `??` | ES2020 |
   | `?.` | ES2020 |
   | `&&=`, `\|\|=`, `??=` | ES2021 |

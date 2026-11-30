@@ -644,10 +644,10 @@ where
     | .null | .undefined => ascii "null"
     | .bool b => ascii (if b then "true" else "false")
     | .str s => jsonQuote s
-    -- `Date.prototype.toJSON` gives `null` for an invalid date and the text of
-    -- `toISOString` for a valid one, which the model does not have yet.
+    -- `Date.prototype.toJSON` (§21.4.4.37) gives `null` for an invalid date
+    -- and the text of `toISOString` for a valid one.
     | .date none => ascii "null"
-    | .date (some _) => panic! "the interpreter cannot write a date as JSON yet"
+    | .date (some t) => jsonQuote (JSString.ofString (JSDate.isoString t))
     | .num n => if JSNumber.isNaN n || !JSNumber.isFinite n then ascii "null" else (JSNumber.toStr n).units
     | .int _ => panic! "JSON.stringify throws on a bigint"
     | .list items => ascii "[" ++ (ascii ",").intercalate (items.map go) ++ ascii "]"

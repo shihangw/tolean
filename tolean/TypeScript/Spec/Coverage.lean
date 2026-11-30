@@ -364,8 +364,7 @@ def sections : List Section := [
   ⟨"sec-properties-of-the-number-constructor", "21.1.2", "Properties of the Number Constructor",
     [``Proof.out_numberTest, ``isInteger_of_safe]⟩,
   ⟨"sec-bigint-constructor-number-value", "21.2.1.1", "BigInt ( value )",
-    [``Proof.rangeBigInt_out, ``Proof.bigInt_rangeSim, ``Proof.translateRangeBigInt_ok,
-      ``Proof.rangeISO_out, ``Proof.iso_rangeSim, ``Proof.translateRangeISO_ok]⟩,
+    [``Proof.rangeBigInt_out, ``Proof.bigInt_rangeSim, ``Proof.translateRangeBigInt_ok]⟩,
   ⟨"sec-function-properties-of-the-math-object", "21.3.2", "Function Properties of the Math Object",
     [``Proof.eval_math, ``Proof.translateMathCall_sound, ``Proof.out_numberFn,
     ``Proof.out_numberFold]⟩,
@@ -379,6 +378,8 @@ def sections : List Section := [
     [``Proof.eval_dateUtc, ``Proof.translateDateUtc_sound, ``Proof.out_dateUtc]⟩,
   ⟨"sec-properties-of-the-date-prototype-object", "21.4.4", "Properties of the Date Prototype Object",
     [``Proof.eval_dateCall, ``Proof.translateDateCall_ok, ``Proof.out_dateMethod]⟩,
+  ⟨"sec-date.prototype.toisostring", "21.4.4.36", "Date.prototype.toISOString ( )",
+    [``Proof.rangeISO_out, ``Proof.iso_rangeSim, ``Proof.translateRangeISO_ok]⟩,
   -- §22 Text Processing {#sec-text-processing}
   ⟨"sec-string.prototype.at", "22.1.3.1", "String.prototype.at", []⟩,
   ⟨"sec-string.prototype.endswith", "22.1.3.7", "String.prototype.endsWith",
