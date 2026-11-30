@@ -1654,9 +1654,12 @@ def captures (env : Env N) (params : List String) (body : Stmt) : Env N :=
   env.filter fun p => body.mentions p.1 && !params.contains p.1
 
 /-- The body may change one of the variables of `env` that it captures: it
-assigns it, or changes the collection it holds. -/
+assigns it, changes the collection it holds, or calls it as a statement. A
+local function called as a statement returns nothing, so the call is there
+to change the variables that the callee captures, which the caller then
+sees through `writeBack`. -/
 def changesCaptured (env : Env N) (params : List String) (body : Stmt) : Bool :=
-  (captures env params body).any fun p => body.assigns p.1 || body.mutates p.1
+  (captures env params body).any fun p => body.changesName p.1
 
 /-- `env` after a call of a local function with the parameters `params` and
 the body `body`, which ended with the variables `after`: each variable of

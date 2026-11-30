@@ -2965,7 +2965,7 @@ theorem localCallProblem_none {env : Translate.Env} {fn : LocalFn} {args : List 
     (fn.changes.all (fun c => fn.captured.any (·.name == c)) &&
       fn.captured.all (fun l => fn.changes.contains l.name ||
         !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) = true ∧
-    (fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = false ∧
+    (fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name)) = false ∧
     args.length = fn.params.length := by
   unfold localCallProblem at h
   by_cases h0 : isBlockBody fn.body = true
@@ -2980,7 +2980,7 @@ theorem localCallProblem_none {env : Translate.Env} {fn : LocalFn} {args : List 
           fn.captured.all (fun l => fn.changes.contains l.name ||
             !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) = true
       · rw [if_neg (by rw [h3]; decide)] at h
-        by_cases h4 : (fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = true
+        by_cases h4 : (fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name)) = true
         · rw [if_pos h4] at h; simp at h
         rw [if_neg h4] at h
         by_cases h5 : (args.length != fn.params.length) = true
@@ -4441,7 +4441,7 @@ theorem translateLocalStateCall_ok {env : Translate.Env} {s : Span} {fn : LocalF
     {args : List Expr} {result : String} {body : TM IR.Body} {ctx ctx' : Ctx}
     {b : IR.Body} {outs : List IR.Expr}
     (h : translateLocalStateCall env s fn args result body ctx = .ok (b, outs) ctx') :
-    (fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = true ∧
+    (fn.captured.any (fun l => fn.body.changesName l.name)) = true ∧
     fn.changes.contains result = true ∧ (fn.bodyEnv env).has result = true ∧
     localCallProblem env { fn with ret := none } args = none ∧
     (∃ c₁ c₂, body c₁ = .ok b c₂) ∧
@@ -4477,7 +4477,7 @@ theorem changesCaptured_of_local {env : Translate.Env} {fn : LocalFn}
     {ρ : Eval.Env N} (hs : Scoped m env ρ)
     (h1 : (fn.captured.all fun l => fn.body.mentions l.name && (env.lookup l.name).any (·.type == l.type) &&
       !fn.params.any (·.name == l.name)) = true)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true) :
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true) :
     Eval.changesCaptured ρ (fn.params.map (·.name)) fn.body = true := by
   obtain ⟨l, hl, hw⟩ := List.any_eq_true.mp hw
   have hh := List.all_eq_true.mp h1 l hl
@@ -4512,7 +4512,7 @@ theorem localStateCall_run {env : Translate.Env} {fn : LocalFn}
     {args : List Expr} {ss : List Stmt} {result : String}
     {b rb : IR.Body} {outs : List IR.Expr} {ρs ρo : Eval.Env N} {o : Outcome N}
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true)
     (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
@@ -4771,7 +4771,7 @@ theorem localStateDecl_sim {env : Translate.Env} {fn : LocalFn} {args : List Exp
     (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
     (hfresh : env.has d.name = false)
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true) (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
     (hbody : ∀ k, fuel = k + 1 →
@@ -4799,7 +4799,7 @@ theorem localStateDecl_sim {env : Translate.Env} {fn : LocalFn} {args : List Exp
 theorem localStateReturn_sim {env : Translate.Env} {fn : LocalFn} {args : List Expr} {ss : List Stmt}
     {result : String} {b : IR.Body} {outs : List IR.Expr} {s cs ep : Span} {tail : Tail} {throws : Bool}
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true) (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
     (hbody : ∀ k, fuel = k + 1 →
