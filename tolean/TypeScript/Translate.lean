@@ -6052,9 +6052,7 @@ def importTarget (ifaces : List (String × Interface)) (file source : String) (n
     Option (Unit ⊕ FnInfo) := do
   let target ← Eval.resolvePath file source
   let i ← ifaces.lookup target
-  if (i.stringEnum? n.name).isSome then return .inl ()
-  let g ← i.functions.find? (·.name == n.name)
-  return .inr g
+  if (i.stringEnum? n.name).isSome then some (.inl ()) else (i.functions.find? (·.name == n.name)).map .inr
 
 /-- The borrowing functions that `m` imports, under the names it binds, as
 `Eval.importedBorrows` finds them, read from the interfaces `ifaces`. -/
@@ -6117,13 +6115,10 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let reserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
     | .ident name => some name
     | _ => none
-  if let some (n, message) := duplicateExport? m then reject n.span message
-  let ctx ← get
-  unless importsKnown ctx.interfaces ctx.file m do
-    reject default "an import names a file or a name that no translated file offers"
   modify fun c => { c with
     borrows := Eval.moduleBorrows m ++ importBorrows c.interfaces c.file m,
     inlineReserved := reserved, inlinePrefixes := [] }
+  if let some (n, message) := duplicateExport? m then reject n.span message
   m.decls.forM fun decl => do
     if decl matches .errorClass _ _ _ _ then prepareInline decl else pure ()
   let errorShapes := (← get).inlineStructs.map StructInfo.inlineDecl
@@ -6132,6 +6127,9 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let decls ← m.decls.mapM
     (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
   let c ← get
+  -- `translateImport` has refused each import that this check would.
+  unless importsKnown c.interfaces c.file m do
+    reject default "an import names a file or a name that no translated file offers"
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
   return errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes

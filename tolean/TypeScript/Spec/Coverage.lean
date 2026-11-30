@@ -96,6 +96,8 @@ def everySection : Group :=
   ⟨"Every section of the subset", [``Proof.program_sound, ``Proof.translate_sound,
     ``Proof.program_sound_call, ``Proof.translate_sound_call,
     ``Proof.programTranslation_rel, ``Proof.mem_ownExports, ``Proof.mem_reexportedFunctions,
+    ``Proof.mem_ownExports_borrow, ``Proof.mem_reexportedFunctions_borrow, ``Proof.mem_withExports_borrow,
+    ``Proof.importBorrows_eq, ``Proof.flatMap_congr', ``Proof.filterMap_congr',
     ``Proof.mem_reexportedEnums, ``Proof.apply_recordGet, ``Proof.apply_recordGetFlatten,
     ``Proof.expr_sound, ``Proof.stmts_sound,
     ``Proof.decls_sound, ``Proof.decls_sound_call]⟩

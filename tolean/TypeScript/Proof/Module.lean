@@ -1294,9 +1294,6 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
       · simp at hstep
       · simp only [bind_ok, orReject_ok] at hstep
         obtain ⟨fn, s₆, ⟨hfind, rfl⟩, hstep⟩ := hstep
-        simp only [ite_state] at hstep
-        split at hstep
-        · simp at hstep
         simp only [modify_ok] at hstep
         subst hstep
         have hn : fn.name = n.name := by simpa using List.find?_some hfind
@@ -1372,27 +1369,37 @@ its functions. Each runtime declaration still translates from the original
 source tree. -/
 theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
     (h : translateDecls m s = .ok ds s') :
-    importsKnown s.interfaces s.file m = true ∧ ∃ shapes pre s₁ os,
+    importsKnown s'.interfaces s'.file m = true ∧ exportsFaithful s' m = true ∧ ∃ shapes pre s₁ os,
       translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
       m.decls.mapM
         (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
         s₁ = .ok os s' ∧
       IR.functions ds = IR.functions (pre ++ os.filterMap id) := by
-  simp only [translateDecls] at h
+  simp only [translateDecls, bind_ok, modify_ok] at h
+  obtain ⟨_, _, rfl, h⟩ := h
   cases hd : duplicateExport? m with
-  | some n => simp [hd, bind_ok] at h
+  | some n => simp [hd] at h
   | none =>
-    simp only [hd, pure_bind, bind_ok, get_ok] at h
-    obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
-    cases hk : importsKnown s.interfaces s.file m
-    · simp [hk, bind_ok] at h
-    simp only [hk, ite_state, if_true, pure_bind, Bool.not_true, Bool.false_eq_true, unless, if_false,
-      modify_ok, bind_ok, get_ok, pure_ok] at h
-    obtain ⟨_, _, rfl, h⟩ := h
+    simp only [hd, pure_bind, bind_ok, get_ok, pure_ok] at h
     obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
-      _, _, ⟨rfl, rfl⟩, os, s₂, hos, _, _, ⟨rfl, rfl⟩, rfl, rfl⟩ := h
+      _, _, ⟨rfl, rfl⟩, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hk
+    simp only [pure_bind] at h
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hx
+    simp only [pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
     obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
-    refine ⟨rfl, shapes, pre, _, os, ?_, hos, ?_⟩
+    refine ⟨by simpa using hk, by simpa using hx, shapes, pre, _, os, ?_, hos, ?_⟩
     · simpa only [hshapes, inlineStart] using hpre
     · simp only [hshapes, IR.functions, List.filterMap_append]
       have htypes := functions_inlineStructs shapes
@@ -1648,15 +1655,15 @@ theorem translateDecl_ok {thr : String → Bool} {cls : String → Option (Optio
         ((s.functions.map (·.name)).Nodup → (s'.functions.map (·.name)).Nodup) ∧
         (∀ f ∈ more, f.exported = true → ∃ sp tps ps r b, d = .function sp true f.name tps ps r b) ∧
         (∀ f ∈ more, ((f.file = s.file ∧ f.declName = none) ∧ ∃ sp ex tps ps r b, d = .function sp ex f.name tps ps r b) ∨
-          f.borrow = none ∧ ∃ r ∈ declRefs s.file d, r.1 = f.name ∧
+          ∃ r ∈ declRefs s.file d, r.1 = f.name ∧
             ∃ i, s.interfaces.lookup r.2.file = some i ∧ ∃ g ∈ i.functions, g.name = r.2.name ∧ g.ref = f.ref) := by
   cases d with
   | «import» sp names source =>
     simp only [translateDecl, bind_ok, pure_ok] at h
     obtain ⟨u, s₁, h₁, rfl, rfl⟩ := h
     obtain ⟨⟨hf, -⟩, hi, more, hfns, hvia, hex, hnd⟩ := translateImport_ok h₁
-    exact ⟨hf, hi, more, hfns, hnd, fun f hf' he => by simp [(hex f hf').1] at he,
-      fun f hf' => .inr ⟨(hex f hf').2, hvia f hf'⟩⟩
+    exact ⟨hf, hi, more, hfns, hnd, fun f hf' he => by simp [hex f hf'] at he,
+      fun f hf' => .inr (hvia f hf')⟩
   | interface sp ex name tps fields =>
     simp only [translateDecl, map_ok] at h
     obtain ⟨o', h₁, rfl⟩ := h
@@ -1828,7 +1835,7 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
       (∃ more, s'.functions = s.functions ++ more ∧
         (∀ f ∈ more, f.exported = true → ∃ sp tps ps r b, Decl.function sp true f.name tps ps r b ∈ ds) ∧
         ∀ f ∈ more, ((f.file = s.file ∧ f.declName = none) ∧ ∃ sp ex tps ps r b, Decl.function sp ex f.name tps ps r b ∈ ds) ∨
-          f.borrow = none ∧ ∃ r ∈ ds.flatMap (declRefs s.file), r.1 = f.name ∧
+          ∃ r ∈ ds.flatMap (declRefs s.file), r.1 = f.name ∧
             ∃ i, s.interfaces.lookup r.2.file = some i ∧ ∃ g ∈ i.functions, g.name = r.2.name ∧ g.ref = f.ref) ∧
       ((s.functions.map (·.name)).Nodup → (s'.functions.map (·.name)).Nodup) ∧
       DeclsNames P ds s s' ∧
@@ -1868,12 +1875,12 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         exact ⟨sp, tps, ps, r, b, List.mem_cons_of_mem _ hd⟩
     · intro f hf
       rcases List.mem_append.mp hf with hf | hf
-      · rcases hor₁ f hf with ⟨hfl, sp, ex, tps, ps, r, b, hd⟩ | ⟨hb, r, hr, hrest⟩
+      · rcases hor₁ f hf with ⟨hfl, sp, ex, tps, ps, r, b, hd⟩ | ⟨r, hr, hrest⟩
         · exact .inl ⟨hfl, sp, ex, tps, ps, r, b, by rw [hd]; exact List.mem_cons_self ..⟩
-        · exact .inr ⟨hb, r, by rw [List.flatMap_cons]; exact List.mem_append_left _ hr, hrest⟩
-      · rcases hor₂ f hf with ⟨hfl, sp, ex, tps, ps, r, b, hd⟩ | ⟨hb, r, hr, hrest⟩
+        · exact .inr ⟨r, by rw [List.flatMap_cons]; exact List.mem_append_left _ hr, hrest⟩
+      · rcases hor₂ f hf with ⟨hfl, sp, ex, tps, ps, r, b, hd⟩ | ⟨r, hr, hrest⟩
         · exact .inl ⟨⟨hfl.1.trans hf₁, hfl.2⟩, sp, ex, tps, ps, r, b, List.mem_cons_of_mem _ hd⟩
-        · refine .inr ⟨hb, r, ?_, by rw [← hi₁]; exact hrest⟩
+        · refine .inr ⟨r, ?_, by rw [← hi₁]; exact hrest⟩
           rw [List.flatMap_cons, ← hf₁]
           exact List.mem_append_right _ hr
     · -- The functions of the head, then the rest.
@@ -1951,6 +1958,69 @@ them. -/
 def Faithful (p : Eval.Program) (ifaces : List (String × Interface)) : Prop :=
   ∀ t i, ifaces.lookup t = some i → ∀ g ∈ i.functions, ∀ k, ifaces.length ≤ k →
     Eval.resolveExport p k t g.name = some g.ref
+
+/-- The interfaces pass on what the borrow lists of the program's files say:
+each function that an interface offers borrows what its own file's list says
+for it, and its name is no string enum that the file exports. -/
+def FaithfulB (p : Eval.Program) (ifaces : List (String × Interface)) : Prop :=
+  ∀ t i, ifaces.lookup t = some i → ∀ g ∈ i.functions,
+    Eval.borrowAt p g.ref = g.borrow ∧ ∀ k, ifaces.length ≤ k → Eval.exportedEnum p k t g.name = none
+
+theorem flatMap_congr' {α β : Type} {f g : α → List β} :
+    ∀ {l : List α}, (∀ a ∈ l, f a = g a) → l.flatMap f = l.flatMap g
+  | [], _ => rfl
+  | a :: l, h => by
+    simp only [List.flatMap_cons]
+    rw [h a List.mem_cons_self, flatMap_congr' fun b hb => h b (List.mem_cons_of_mem _ hb)]
+
+theorem filterMap_congr' {α β : Type} {f g : α → Option β} :
+    ∀ {l : List α}, (∀ a ∈ l, f a = g a) → l.filterMap f = l.filterMap g
+  | [], _ => rfl
+  | a :: l, h => by
+    simp only [List.filterMap_cons]
+    rw [h a List.mem_cons_self, filterMap_congr' fun b hb => h b (List.mem_cons_of_mem _ hb)]
+
+/-- The borrow list that the translator builds from the interfaces for the
+imports of a file is the one that the spec reads from the program. -/
+theorem importBorrows_eq {P : Eval.Program} {ifaces : List (String × Interface)} {file : String}
+    {m : Module} (hknown : importsKnown ifaces file m = true) (hfaith : Faithful P ifaces)
+    (hB : FaithfulB P ifaces) (hE : FaithfulE P ifaces) (hlen : ifaces.length ≤ P.length) :
+    Eval.importedBorrows P file m = importBorrows ifaces file m := by
+  unfold Eval.importedBorrows importBorrows
+  unfold importsKnown at hknown
+  rw [List.all_eq_true] at hknown
+  refine flatMap_congr' fun d hd => ?_
+  have hk := hknown d hd
+  cases d with
+  | «import» sp names source =>
+    simp only [List.all_eq_true] at hk
+    refine filterMap_congr' fun n hn => ?_
+    have hn' := hk n hn
+    cases ht : importTarget ifaces file source n with
+    | none => simp [ht] at hn'
+    | some x =>
+      unfold importTarget at ht
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at ht
+      obtain ⟨target, htarget, i, hi, ht⟩ := ht
+      cases hse : i.stringEnum? n.name with
+      | some p =>
+        obtain ⟨info, pairs⟩ := p
+        have he := hE target i hi n.name info pairs hse P.length hlen
+        simp only [hse, Option.isSome_some, if_true] at ht
+        cases ht
+        simp [htarget, he]
+      | none =>
+        simp only [hse, Option.isSome_none, Bool.false_eq_true, if_false, Option.map_eq_some_iff] at ht
+        obtain ⟨g, hfind, rfl⟩ := ht
+        have hg := List.mem_of_find?_eq_some hfind
+        have hgn : g.name = n.name := by simpa using List.find?_some hfind
+        obtain ⟨hb, hne⟩ := hB target i hi g hg
+        have hne := hne P.length hlen
+        have hr := hfaith target i hi g hg P.length hlen
+        rw [hgn] at hne hr
+        cases hgb : g.borrow <;>
+          simp [htarget, hne, hr, hb, hgb]
+  | _ => rfl
 
 /-- A function that a declaration adds is named by a name that it binds. -/
 theorem declRefs_bound {file : String} {d : Decl} {r : String × DeclRef} (h : r ∈ declRefs file d) :
@@ -2466,6 +2536,46 @@ theorem mem_reexportedFunctions {c : Ctx} {m : Module} {g : FnInfo} (h : g ∈ c
     exact ⟨t, other, i, g', by simpa [FnInfo.rename] using hex, by simpa [FnInfo.rename] using ht, hi,
       List.mem_of_find?_eq_some hfind, hn, by simp, rfl⟩
 
+/-- A function that a file exports itself borrows what a function of the
+file's own borrows, under a name of `ownExportNames`. -/
+theorem mem_ownExports_borrow {c : Ctx} {m : Module} {g : FnInfo} (h : g ∈ c.ownExports m) :
+    g.name ∈ ownExportNames m ∧ ∃ f ∈ c.functions, f.file = c.file ∧ f.name = g.ref.name ∧ f.borrow = g.borrow := by
+  simp only [Ctx.ownExports, List.mem_filterMap, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨name, hname, own, hown, f, hf, hg⟩ := h
+  simp only [Option.some.injEq] at hg
+  subst hg
+  have hp := List.find?_some hf
+  simp only [Bool.and_eq_true, beq_iff_eq] at hp
+  exact ⟨hname, f, List.mem_of_find?_eq_some hf, hp.1, by simp [FnInfo.ref, hp.2], rfl⟩
+
+/-- A function that a file re-exports borrows what the function it names
+borrows, under a name of `reexportValueNames`. -/
+theorem mem_reexportedFunctions_borrow {c : Ctx} {m : Module} {g : FnInfo}
+    (h : g ∈ c.reexportedFunctions m) :
+    g.name ∈ reexportValueNames m ∧ ∃ t other i g', Eval.reexportSource c.file m g.name = some (t, other) ∧
+      c.interfaces.lookup t = some i ∧ g' ∈ i.functions ∧ g'.name = other ∧ g.borrow = g'.borrow ∧
+      g.ref = g'.ref := by
+  simp only [Ctx.reexportedFunctions, List.mem_filterMap] at h
+  obtain ⟨name, hname, hg⟩ := h
+  split at hg
+  · cases hg
+  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hg
+    obtain ⟨⟨t, other⟩, ht, i, hi, g', hfind, hg⟩ := hg
+    simp only [Option.some.injEq] at hg
+    subst hg
+    have hn : g'.name = other := by simpa using List.find?_some hfind
+    exact ⟨by simpa [FnInfo.rename] using hname, t, other, i, g', by simpa [FnInfo.rename] using ht, hi,
+      List.mem_of_find?_eq_some hfind, hn, rfl, by simp⟩
+
+/-- `withExports` marks functions exported and changes nothing else of them. -/
+theorem mem_withExports_borrow {c : Ctx} {L : List ImportName} {f : FnInfo}
+    (h : f ∈ (c.withExports L).functions) :
+    ∃ f₀ ∈ c.functions, f₀.file = f.file ∧ f₀.name = f.name ∧ f₀.borrow = f.borrow := by
+  simp only [Ctx.withExports, List.mem_map] at h
+  obtain ⟨f₀, hf₀, rfl⟩ := h
+  refine ⟨f₀, hf₀, ?_⟩
+  split <;> simp
+
 /-- A string enum that a file re-exports, in the same way. -/
 theorem mem_reexportedEnums {c : Ctx} {m : Module} {e : EnumInfo} (h : e ∈ c.reexportedEnums m) :
     ∃ name t other i e' pairs, (Eval.enumsOf m true).lookup name = none ∧
@@ -2492,11 +2602,12 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     ∀ (P : Eval.Program), (p.map (·.1)).Nodup → p.length ≤ P.length →
       (∀ t tm, p.lookup t = some tm → P.lookup t = some tm) →
       ifaces.map (·.1) = p.map (·.1) ∧ outs.map (·.1) = p.map (·.1) ∧ IfacesKnown ifaces ∧ Faithful P ifaces ∧
-        FaithfulE P ifaces ∧ Forall₂ (FnRelP P) (Eval.functionsOf p) (IR.functionsOf outs) := by
+        FaithfulB P ifaces ∧ FaithfulE P ifaces ∧ Forall₂ (FnRelP P) (Eval.functionsOf p) (IR.functionsOf outs) := by
   induction h with
   | nil =>
     intro P _ _ _
-    exact ⟨rfl, rfl, fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ _ h => by simp at h, trivial⟩
+    exact ⟨rfl, rfl, fun _ _ h => by simp at h, fun _ _ h => by simp at h, fun _ _ h => by simp at h,
+      fun _ _ h => by simp at h, trivial⟩
   | @snoc p outs ifaces file m decls start finish u nv hrest hfile hfns hifaces htr ih =>
     intro P hnd hlenP hP
     simp only [List.map_append, List.map_cons, List.map_nil, List.nodup_append, List.mem_singleton] at hnd
@@ -2504,7 +2615,7 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     have hP' : ∀ t tm, p.lookup t = some tm → P.lookup t = some tm := fun t tm h =>
       hP t tm (lookup_append_some h)
     simp only [List.length_append, List.length_cons, List.length_nil] at hlenP
-    obtain ⟨hik, hok, hknown, hfaith, hfaithE, hrel⟩ := ih P hnd.1 (by omega) hP'
+    obtain ⟨hik, hok, hknown, hfaith, hfaithB, hfaithE, hrel⟩ := ih P hnd.1 (by omega) hP'
     have hlenI : ifaces.length = p.length := by simpa using congrArg List.length hik
     have hPm : P.lookup file = some m := hP file m (by rw [lookup_append_none hnotin]; simp)
     have hkeys : file ∉ ifaces.map (·.1) := by rw [hik]; exact hnotin
@@ -2513,7 +2624,9 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     simp only [Prod.mk.injEq] at hfns
     obtain ⟨hfns, hen0, hev0, hcls0⟩ := hfns
     -- The file's error classes, then its own translation.
-    obtain ⟨shapes, pre, s₁, os, hpre, hos, hfuncs⟩ := translateDecls_ok htr
+    obtain ⟨hknownI, hfaithX, shapes, pre, s₁, os, hpre, hos, hfuncs⟩ := translateDecls_ok htr
+    have hsI : start.interfaces = ifaces := hifaces
+    have hsF : start.file = file := hfile
     obtain ⟨hf₁, hi₁, hfn₁, hen₁, hev₁, hb₁, hpre0, hcls, hnoClasses⟩ := translateErrorTypes_ok hpre
     have hfile : s₁.file = file := hf₁.trans hfile
     have hfns : s₁.functions = [] := hfn₁.trans hfns
@@ -2533,7 +2646,7 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       rw [hfns']
       refine module_resolves hPm (ifaces := ifaces) hfaith (by omega) (lookup_none_of_not_mem hkeys) hbn ?_
       intro f hf'
-      rcases horig f hf' with ⟨hfl, hd⟩ | ⟨-, r, hr, hrn, i, hi', hg⟩
+      rcases horig f hf' with ⟨hfl, hd⟩ | ⟨r, hr, hrn, i, hi', hg⟩
       · exact .inl ⟨⟨hfl.1.trans hfile, hfl.2⟩, hd⟩
       · exact .inr ⟨r, by rw [← hfile]; exact hr, hrn, i, by rw [← hifaces]; exact hi', hg⟩
     have hresE : ∀ e ∈ finish.enumValues, Eval.resolveEnum ⟨P, file⟩ e.name = some e.members := by
@@ -2544,7 +2657,8 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       exact hv e he
     have hfinishFile : finish.file = file := by rw [hf, hfile]
     have hfinishIfaces : finish.interfaces = ifaces := by rw [hi, hifaces]
-    refine ⟨by simp [hik], by simp [hok], ?_, ?_, ?_, ?_⟩
+    have hknownI : importsKnown ifaces file m = true := by rw [← hfinishFile, ← hfinishIfaces]; exact hknownI
+    refine ⟨by simp [hik], by simp [hok], ?_, ?_, ?_, ?_, ?_⟩
     · intro t i hti g hg
       have hsub : ∀ x, x ∈ ifaces.map (·.1) →
           x ∈ (ifaces ++ [(file, (finish.withExports (exportListed m)).interface u nv (reexportListed m) m)]).map
@@ -2591,6 +2705,57 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
             have := hfaith t' i' hi' g' hg' k (by omega)
             rw [hgn] at this
             simp [Eval.resolveExport, hPm, hnot, hsrc, this, hgr]
+        · simp at hti
+    · intro t i hti g hg
+      by_cases ht : t ∈ ifaces.map (·.1)
+      · obtain ⟨hb, he⟩ := hfaithB t i (by rwa [lookup_append_mem ht] at hti) g hg
+        refine ⟨hb, fun k hk => he k ?_⟩
+        simp only [List.length_append, List.length_cons, List.length_nil] at hk
+        omega
+      · rw [lookup_append_none ht] at hti
+        simp only [List.lookup] at hti
+        split at hti
+        · rename_i hte
+          have hte : t = file := by simpa using hte
+          subst hte
+          simp only [Option.some.injEq] at hti
+          subst hti
+          have hX := hfaithX
+          simp only [exportsFaithful, Bool.and_eq_true, List.all_eq_true] at hX
+          obtain ⟨⟨hXf, hXo⟩, hXr⟩ := hX
+          have hcf : (finish.withExports (exportListed m)).file = t := hfinishFile
+          simp only [Ctx.interface, List.mem_append] at hg
+          rcases hg with hg | hg
+          · obtain ⟨own, hown, -, hgr⟩ := mem_ownExports hg
+            obtain ⟨hon, f, hf, hff, hfn, hfb⟩ := mem_ownExports_borrow hg
+            obtain ⟨f₀, hf₀, hf0f, hf0n, hf0b⟩ := mem_withExports_borrow hf
+            rw [hcf] at hgr hff
+            have hf0file : f₀.file = finish.file := by rw [hf0f, hff, hfinishFile]
+            have h1 := hXf f₀ hf₀
+            simp only [hf0file, bne_self_eq_false, Bool.false_or, beq_iff_eq] at h1
+            have ho := hXo g.name hon
+            simp only [hown, Option.isNone_some, Bool.false_or, Bool.and_eq_true,
+              Option.isNone_iff_eq_none] at ho
+            rw [hfinishFile] at ho
+            refine ⟨?_, fun k hk => ?_⟩
+            · have hgn : g.ref.name = own := by rw [hgr]
+              rw [hgn, ← hf0n] at hfn
+              rw [hgr, ← hfb, ← hf0b, h1, hfn]
+              simp [Eval.borrowAt, hPm]
+            · obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by
+                simp only [List.length_append, List.length_cons, List.length_nil] at hk; omega⟩
+              simp [Eval.exportedEnum, hPm, ho.1, ho.2]
+          · obtain ⟨hrn, t', other, i', g', hsrc, hi', hg', hgn, hgb, hgr⟩ := mem_reexportedFunctions_borrow hg
+            have hi' : ifaces.lookup t' = some i' := by rw [← hfinishIfaces]; exact hi'
+            obtain ⟨hb', he'⟩ := hfaithB t' i' hi' g' hg'
+            refine ⟨by rw [hgr, hgb]; exact hb', fun k hk => ?_⟩
+            simp only [List.length_append, List.length_cons, List.length_nil] at hk
+            obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+            rw [hcf] at hsrc
+            have := he' k (by omega)
+            rw [hgn] at this
+            have hr := Option.isNone_iff_eq_none.mp (hXr g.name hrn)
+            simp [Eval.exportedEnum, hPm, hsrc, this, hr]
         · simp at hti
     · intro t i hti name info pairs hse k hk
       simp only [List.length_append, List.length_cons, List.length_nil] at hk
@@ -2642,7 +2807,9 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
             have hn := hnoClasses hcls0 name hg
             simp [Eval.errorClassIn, hPm, hn]⟩, ?_⟩
       · have hbs : Eval.borrowsOf ⟨P, file⟩ = s₁.borrows := by
-          simp [Eval.borrowsOf, hPm, hb₁, inlineStart]
+          rw [hb₁]
+          simp only [Eval.borrowsOf, hPm, inlineStart, hsI, hsF,
+            importBorrows_eq hknownI hfaith hfaithB hfaithE (by omega)]
         simpa [hbs] using hmode
 
 variable {N : Type} [JSNumber N]
@@ -2656,7 +2823,7 @@ theorem program_sound_call {p : Eval.Program} {outs : List (String × List IR.De
     (hnd : (p.map (·.1)).Nodup) (key : DeclRef) (args : List (Val N)) (fuel : Nat)
     (r : Except (Val N) (Val N)) (hr : IR.callIn (IR.functionsOf outs) key args fuel = some r) :
     Eval.callIn p key args fuel = some r :=
-  calls_agree p (IR.functionsOf outs) (programTranslation_rel h p hnd (Nat.le_refl _) fun _ _ h => h).2.2.2.2.2
+  calls_agree p (IR.functionsOf outs) (programTranslation_rel h p hnd (Nat.le_refl _) fun _ _ h => h).2.2.2.2.2.2
     (fuel + 1) key args r hr
 
 /-- The same, for a call that returns: a call of a function of the output
