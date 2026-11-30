@@ -1405,11 +1405,11 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             simp only [hf, hbi, hsig, Bool.false_eq_true, ↓reduceIte, bind_ok] at h
             obtain ⟨_, -, h⟩ := h
             cases hpanic : sig.panics
-            · simp only [hpanic, Bool.false_eq_true, ↓reduceIte, pure_bind, bind_ok] at h
+            · simp only [hpanic, Bool.false_eq_true, ↓reduceIte, pure_bind] at h
               cases hw : ctx.program.writers.contains f
               rotate_left
               · simp [List.contains_iff_mem.mp hw, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
-              simp only [hw, Bool.false_eq_true, ↓reduceIte, pure_bind, bind_ok] at h
+              simp only [hw, Bool.false_eq_true, ↓reduceIte, bind_ok] at h
               obtain ⟨codes, hcodes, h⟩ := h
               cases hfit : argsFit codes sig.params
               · simp [hfit, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h

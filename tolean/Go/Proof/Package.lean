@@ -153,7 +153,7 @@ theorem findFunc_lookup {V S W : List String} :
     split at h
     · simp only [Option.some.injEq] at h
       subst h
-      simp [hd, List.lookup]
+      simp [hd]
     · next hne =>
       have ih := findFunc_lookup (V := V) (S := S) (W := W) (decls := ds) h hd
       cases hf : Eval.funcOf V S W d' with
