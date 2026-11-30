@@ -1476,7 +1476,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         continue
       let vars := ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
       let simpSet := simpSet ++ if cbBody.anyOp dynamicRecordOp then
-        ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
+        ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
+          safeKeyLemmas (recordReadKeys cbBody)
         else ""
       let trustedBody := fileTrusted
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
@@ -1725,7 +1726,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let simpSet := ", ".intercalate (hfsName ++ stepNames ++ closureLemmas ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
         loopLemmas.toList ++ instantiatedLoops ++ defs)
       let simpSet := simpSet ++ if body.anyOp dynamicRecordOp then
-        ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
+        ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
+          safeKeyLemmas (recordBodyReadKeys body)
         else ""
       let trustedBody := fileTrusted
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
@@ -1896,7 +1898,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       ([r.cert "decls"] ++ retNames ++ resultCarrierNames ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
         loopLemmas.toList ++ defs ++ obligations.map (·.1))
     let some_ := r.write "some" "Option.some"
-    let dynamicLookup := outBody.anyOp dynamicRecordOp ||
+    -- A read of a key with a safe literal prefix succeeds, so only the
+    -- other reads need the success premise.
+    let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => (safeRecordKey key).isNone) ||
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
@@ -1920,13 +1924,15 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       else
       ", tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord"
     let hasUntrusted := dynamicLookup || allRefs.contains IR.dictionaryRef
+    let safeKeys := safeKeyLemmas (recordBodyReadKeys outBody)
+    let safeOnly := !dynamicLookup && !safeKeys.isEmpty
     let simpSet := simpSet ++ if hasTrusted && !hasUntrusted then
       -- Only trusted Records: each read is the record's own lookup, so the
       -- proof keeps `JSRecord.get?` folded and reasons about its result.
       ", Function.comp_def" ++ trustedSimpSet
       else if hasDictionary then
       ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.Eval.decRecord, Function.comp_def, tolean.TypeScript.JSRecord.hasOwn" ++
-        (if dynamicLookup then ", Option.getD" else ", tolean.TypeScript.JSRecord.get?, List.find?_map, Function.comp_def, tolean.TypeScript.Eval.encUndef") ++ recordSimpSet
+        (if dynamicLookup || safeOnly then ", Option.getD" else ", tolean.TypeScript.JSRecord.get?, List.find?_map, Function.comp_def, tolean.TypeScript.Eval.encUndef") ++ recordSimpSet ++ safeKeys
         ++ (if hasTrusted then trustedSimpSet else "")
       else ""
     let rfl := r.full "rfl"

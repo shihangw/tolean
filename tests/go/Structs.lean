@@ -40,6 +40,10 @@ private def point := "type P struct {\n  X int\n  Y int\n  On bool\n}"
 #guard check point "var p P; if p.On { return 1 }; return p.X + p.Y + x" 9 9
 #guard check point "var p P; p.Y = x; var q P; q.X = p.Y * 2; return q.X + q.Y" 4 8
 #guard check "type S struct {\n  N string\n  B bool\n}" "var s S; if s.N == \"\" && !s.B { return x }; return 0" 3 3
+-- A keyed literal that leaves out fields gives them their zero values.
+#guard check point "p := P{X: x}; if p.On { return 0 }; return p.X + p.Y" 6 6
+#guard check point "p := P{Y: x * 2, On: true}; if p.On { return p.X + p.Y }; return 0" 3 6
+#guard check point "if x == 0 { return -1 }; p := P{Y: 8 / x, On: true}; return p.Y" 4 2
 -- Field writes change only the field.
 #guard check point "p := P{1, 2, false}; p.X = x; p.On = true; if p.On { return p.X + p.Y }; return 0" 10 12
 -- A literal's division panics, as Go's does.
@@ -48,7 +52,6 @@ private def point := "type P struct {\n  X int\n  Y int\n  On bool\n}"
 #guard refused "type Q struct { A int }\ntype R struct { Q Q }" "r := R{}; return r.Q.A"
 -- Keys out of order, some keys missing, and struct equality.
 #guard refused point "p := P{Y: 1, X: 2, On: true}; return p.X"
-#guard refused point "p := P{X: 1}; return p.X"
 #guard refused point "p := P{}; q := P{}; if p == q { return 1 }; return 0"
 -- Embedded fields.
 #guard refused "type A struct { N int }\ntype B struct {\n  A\n  M int\n}" "b := B{}; return b.M"

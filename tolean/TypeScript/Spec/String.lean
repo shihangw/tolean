@@ -119,6 +119,12 @@ instance : Append JSString := ⟨fun a b => ⟨a.units ++ b.units⟩⟩
 
 @[simp] theorem units_append (a b : JSString) : (a ++ b).units = a.units ++ b.units := rfl
 
+/-- Joining strings is associative. A certificate uses it to bring the
+literal that starts a key such as `` `item:${a}:${b}` `` to the front. -/
+theorem append_assoc (a b c : JSString) : a ++ b ++ c = a ++ (b ++ c) := by
+  cases a; cases b; cases c
+  exact congrArg JSString.mk (List.append_assoc _ _ _)
+
 /-- Two literals joined are the literal of the joined text, so `simp` can
 join the literals of a claim. -/
 @[simp] theorem ofString_append (a b : String) : ofString a ++ ofString b = ofString (a ++ b) := by

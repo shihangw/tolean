@@ -1044,7 +1044,20 @@ A guard must be in the same callback or loop body as the read.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
-trusted alias. See the
+trusted alias.
+
+A key that starts with a literal such as `"item:"` needs no guard, because
+no name of `Object.prototype` starts with that text:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  return counts[`item:${id}`] ?? 0;
+}
+```
+
+The certificate for `count` has no premise. A prefix that starts such a
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
+key must be written in the read itself, not bound to a local first. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1361,7 +1374,10 @@ Tolean rejects these, among others:
   `has` a guard. Required certificates cover each form over number-valued
   and optional-valued records. A guard outside a callback or loop body
   does not cover reads inside it.
-  It also refuses unguarded reads, even with a fallback. Its message names
+  A read whose key starts with a literal that starts no name of
+  `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
+  no premise.
+  It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
