@@ -1465,8 +1465,12 @@ The spec runs an early return as an `else` that holds the rest of the body.
 JavaScript does the same thing here, because the code before the `return`
 completes normally or throws.
 
-Some cases remain refused. A branch or a loop may not forward its map to
-another borrowing function. A function that returns a value may not return
+A branch or a loop may also forward its map to another borrowing function,
+in a borrowing function and in its caller. The ownership check looks inside
+`if` statements, `for…of` loops and blocks for those calls. A forwarding
+call passes only variables and literals, so `put(m, k, x + 1n)` is refused.
+
+Some cases remain refused. A function that returns a value may not return
 early. A loop may not `break`, `continue` or `return`, and only `for…of`
 loops are accepted. Imported borrows remain refused, and borrowing functions
 receive no per-file certificate.
