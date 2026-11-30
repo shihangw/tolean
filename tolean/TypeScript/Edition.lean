@@ -273,7 +273,7 @@ def Feature.describe : Feature → String
   | .localSiblingCalls => "calls between local functions"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws and early returns, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws and early returns, also of a value, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"

@@ -165,7 +165,7 @@ explains these restrictions and the future work.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| A map borrow with an imported callee, a forwarding call inside a branch or loop, or an early return of a value | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
+| A map borrow with an imported callee, or a forwarding call inside a branch or loop | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
 
 The translator now accepts changed Map parameters in a function whose body
 contains set, delete and forwarding calls with atomic arguments. Set,

@@ -1465,9 +1465,14 @@ The spec runs an early return as an `else` that holds the rest of the body.
 JavaScript does the same thing here, because the code before the `return`
 completes normally or throws.
 
+A function that returns a value may return early too, with
+`if (c) { …; return e; }` or `if (c) return e;`. The spec turns each
+`return e` into an assignment to the function's result variable, and moves
+the rest of the body into an `else`, so every path that completes assigns
+the result last.
+
 Some cases remain refused. A branch or a loop may not forward its map to
-another borrowing function. A function that returns a value may not return
-early. A loop may not `break`, `continue` or `return`, and only `for…of`
+another borrowing function. A loop may not `break`, `continue` or `return`, and only `for…of`
 loops are accepted. Imported borrows remain refused, and borrowing functions
 receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
