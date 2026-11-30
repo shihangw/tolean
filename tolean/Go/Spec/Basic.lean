@@ -67,6 +67,19 @@ theorem indexMessage_ne (i n : Int) : indexMessage i n ≠ "" := by
   simp only [indexMessage, String.length_append, String.length_empty] at h'
   omega
 
+/-- `len(xs)` of a slice: its number of elements. -/
+def sliceLen {α : Type _} (xs : List α) : Int := xs.length
+
+/-- `xs[i]` of a slice: the element at index `i`. An index out of range gives
+`z`, the zero value of the element type, and the translation tests the index
+first (`sliceFault`). -/
+def sliceAt {α : Type _} (xs : List α) (i : Int) (z : α) : α := xs.getD i.toNat z
+
+/-- The message of the panic that `xs[i]` causes on a slice, or `""` when `i`
+is in range. -/
+def sliceFault {α : Type _} (xs : List α) (i : Int) : String :=
+  if 0 ≤ i ∧ i < sliceLen xs then "" else indexMessage i (sliceLen xs)
+
 /-- The values `a`, `a + 1`, and so on, below `b`: the values that the counter
 of `for i := a; i < b; i++` takes. The list is empty when `b ≤ a`. -/
 def upTo (a b : Int) : List Int := (List.range (b - a).toNat).map fun (k : Nat) => a + k

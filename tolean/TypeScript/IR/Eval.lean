@@ -1,5 +1,6 @@
 import tolean.TypeScript.IR
 import tolean.TypeScript.Spec.Eval
+import tolean.TypeScript.Spec.Error
 
 /-!
 The meaning of the Tolean IR with the TypeScript extension, as an evaluator
@@ -26,6 +27,13 @@ namespace tolean.TypeScript.IR
 open tolean.TypeScript.Eval (Val Env Outcome)
 
 variable {N : Type} [JSNumber N]
+
+/-- The value in the interpreter of an error that a translated function
+throws: the object of `new Error(m)`, or the `RangeError` of a built-in
+operation. A certificate encodes the error of an `Except JSError R` with it. -/
+@[simp] def errorVal : JSError → Val N
+  | .mk m => .error "Error" [("message", .str m)]
+  | .rangeError => Eval.rangeError
 
 /-- The functions of the output of `file`, by name: their parameters and their
 body. -/
@@ -199,6 +207,9 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .bigintPow k => match args with
       | [.int a] => some (.int (a ^ k))
       | _ => none
+    | .bigintPowInt => match args with
+      | [.int a, .int b] => some (.int (a ^ b.toNat))
+      | _ => none
     | .stringOrder le => match args with
       | [.str a, .str b] => some (.bool (if le then a.le b else a.lt b))
       | _ => none
@@ -363,6 +374,10 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     -- `JSError.mk m` is the object that `new Error(m)` makes.
     | .error => match args with
       | [.str m] => some (.error "Error" [("message", .str m)])
+      | _ => none
+    -- `JSError.rangeError` is the `RangeError` of a built-in operation.
+    | .rangeError => match args with
+      | [] => some Eval.rangeError
       | _ => none
     | .closure params body => match args with
       | [] => some (.closure params body)
