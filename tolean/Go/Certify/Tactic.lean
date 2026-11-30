@@ -1,6 +1,7 @@
 import Lean.Elab.Tactic
 import tolean.Go.Proof.Package
 import tolean.IR.Equality
+import tolean.Go.Certify.Loop
 
 /-!
 What a Go certificate imports: the encoding of a result that can panic, and
@@ -67,7 +68,7 @@ the printed definitions named in `defs`. -/
 syntax "go_simp" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
+  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
@@ -78,13 +79,13 @@ macro_rules
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*])
 
-/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
-and on the printed definitions named in `defs`, then split each branch. -/
-syntax "go_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+/-- The proof of a link theorem, with the equations of `Body.exec` in
+`defs`. -/
+syntax "go_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_link [$defs,*]) => `(tactic| (
-      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
+  | `(tactic| go_link_with [$defs,*]) => `(tactic| (
+      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
@@ -100,7 +101,24 @@ macro_rules
       -- gives a conjunction of such equations, which `go_and` splits first.
       all_goals repeat' ((first | split | go_split) <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
-      -- Two branches can decide the same order with opposite results.
-      all_goals omega))
+      -- Two branches can decide the same order with opposite results. A
+      -- fold can be left with two step functions that differ in instances
+      -- only, which `rfl` unfolds.
+      all_goals first | omega | rfl))
+
+/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
+and on the printed definitions named in `defs`, then split each branch. -/
+macro "go_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec, $defs,*])
+
+/-- `go_link` for a function with loops. It unfolds each equation of
+`Body.exec` but the loop's, `eq_11`, so that the loop lemmas in `defs`
+rewrite each loop. -/
+macro "go_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
+    tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
+    tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
+    tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
+    $defs,*])
 
 end tolean.Go.Certify

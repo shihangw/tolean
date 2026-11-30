@@ -7,8 +7,7 @@ namespace CalcCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
--- The proved path also translates these functions, which have no theorem here:
--- Sum: a loop has no certificate yet
+set_option maxRecDepth 20000
 
 /-- The declarations of the package, as the parser read them. -/
 def decls : List tolean.Go.Syntax.Decl :=
@@ -398,5 +397,53 @@ theorem Label_cert (x0 : Int) :
       some (.ok (Val.str (_root_.Calc.Label x0))) :=
   tolean.Go.Proof.translate_sound decls order "Label" _ _ _
     (by rw [translated]; exact Label_link x0)
+
+open tolean in
+/-- The loop over `i` in `Sum` runs as the printed `List.foldl`. -/
+theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
+    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "s" = some (Val.int (decAt decInt ρ "s")))
+    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"]) = some vs →
+      ∀ v ∈ vs, Val.int (decInt v) = v) :
+    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["s"] "i"
+      (tolean.IR.Body.let
+          "s"
+          (tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.wrap64)
+            [tolean.IR.Expr.intOp (tolean.IR.IntOp.add) (tolean.IR.Expr.var "s") (tolean.IR.Expr.var "i")])
+          (tolean.IR.Body.state ["s"]))
+      (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"]) rest info) =
+      (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"])).bind fun vs =>
+        tolean.Go.IR.Body.exec fs fuel (setNames ρ ["s"] ((fun (t : Int) => [Val.int t])
+          (vs.foldl (fun s v => (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
+        let s := (Go.wrap64 (s + i))
+        s : Int)) ρ s (decInt v)) (decAt decInt ρ "s")))) rest := by
+  refine exec_fold fs fuel ["s"] "i" _ _ rest info Val.int decInt (fun (t : Int) => [Val.int t]) (fun ρ => decAt decInt ρ "s")
+    (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
+        let s := (Go.wrap64 (s + i))
+        s : Int))
+    (fun ρ => ρ.lookup "s" = some (Val.int (decAt decInt ρ "s"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+  · intro ρ hI n hn
+    have h0 := hI
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl <;> simp [h0]
+  · intro ρ s x hI
+    have h0 := hI
+    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, h0]
+  · intro ρ hI
+    have h0 := hI
+    simp [setNames, set_of_lookup h0]
+
+theorem Sum_link (x0 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Sum"⟩ [Val.int x0] =
+      some (.ok (Val.int (_root_.Calc.Sum x0))) := by
+  go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, decAt, setNames, tolean.Go.IR.Expr.items, List.foldl_map, Function.comp_def]
+
+/-- `Sum` returns what the interpreter returns for the same call. -/
+theorem Sum_cert (x0 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [Val.int x0] =
+      some (.ok (Val.int (_root_.Calc.Sum x0))) :=
+  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+    (by rw [translated]; exact Sum_link x0)
 
 end CalcCert
