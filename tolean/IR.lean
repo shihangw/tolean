@@ -356,11 +356,18 @@ def Body.hasReturningLoop : Body T E → Bool
       info.returns.isSome || body.hasReturningLoop || rest.hasReturningLoop
   | .letCall _ _ _ _ _ _ _ body _ rest => body.hasReturningLoop || rest.hasReturningLoop
 
-/-- The state that a straight-line body returns. Borrow calls check this
-before copying out a parameter, rather than accepting any normal completion. -/
+/-- The state that a body returns on normal completion. Borrow calls check
+this before copying out a parameter, rather than accepting any normal
+completion. A branch that throws completes with no state, so the other
+branch decides; when both branches complete normally, they must return the
+same state. -/
 def Body.returnedState : Body T E → Option (List String)
   | .state names => some names
-  | .let _ _ rest | .letBorrow _ _ _ _ _ _ rest | .bind _ _ _ rest => rest.returnedState
+  | .let _ _ rest | .letBorrow _ _ _ _ _ _ rest | .bind _ _ _ rest | .letState _ _ rest
+  | .fold _ _ _ _ rest _ => rest.returnedState
+  | .ite _ (.throw _) b => b.returnedState
+  | .ite _ a (.throw _) => a.returnedState
+  | .ite _ a b => if a.returnedState == b.returnedState then a.returnedState else none
   | _ => none
 
 /-- A declaration in the output. -/

@@ -159,6 +159,23 @@ or changes the order, and `==` on structs keep the function on the string
 translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
+A pure function may also take, return and build slices of those four types,
+such as `[]int`. It may build one with `[]int{a, b}` or `var xs []int`, read
+`len(xs)`, and read `xs[i]`, which panics as Go does when `i` is out of
+range. The output writes `List Int`, `Go.sliceLen xs` and `Go.sliceAt xs i 0`
+after a test of the index. A local made by a literal, `var xs []int`,
+`make([]int, 0)` or `make([]int, 0, 8)` can grow with `xs = append(xs, a, b)`,
+written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
+or call ever reads it, and it leaves only by `return xs`. The
+[append decision record](../decisions/2026-11-30-go-append.md) gives the
+check. Any other `append`, `make` with a length or a computed capacity,
+`xs[i] = e`, slice expressions,
+`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
+a slice keep the function on the string translation. No code of the proved
+path changes a slice, so a list is exact even when two slices share an
+array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
+reasons, and the corpus package `slices` shows the output.
+
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A
 `switch` may have a tag or none, an init statement, several values in one
 case, and a `default` clause anywhere in its body. The translator writes a
@@ -308,7 +325,7 @@ bounds that could panic. A loop with only a condition stays refused, because
 the proved path has no termination measure for it.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved
-path because its value model has no slices. The older string translator's
+path until the loop core takes a slice as its list of items. The older string translator's
 range support is unchanged and is not covered by this theorem.
 
 `Pure.lean` is a total function, so Lean can reason about it. It does not

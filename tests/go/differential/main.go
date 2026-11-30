@@ -27,8 +27,11 @@
 // and with literal bounds or bounds that read the length of a string; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
-// function changes; and a struct type per program, with locals from
-// positional, keyed and empty literals, field reads and field writes. A
+// function changes; a struct type per program, with locals from
+// positional, keyed and empty literals, field reads and field writes; and
+// slice locals of the basic types from literals, `var xs []T` and
+// make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
+// when i is out of range. A
 // function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
@@ -98,9 +101,15 @@ func (f fn) resultText() string {
 // tStruct is the type of a local that holds the program's struct.
 const tStruct ty = -1
 
+// tSlice is the type of a local that holds a slice. Its elem field is the
+// type of the elements.
+const tSlice ty = -2
+
 type local struct {
-	name    string
-	t       ty
+	name string
+	t    ty
+	// The element type of a slice.
+	elem    ty
 	used    bool
 	mutable bool
 }
@@ -397,6 +406,11 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	}
 	vars := g.visible(t, false)
 	if depth <= 0 || g.chance(0.3) {
+		if !g.noDivide && g.chance(0.2) {
+			if e, ok := g.sliceIndex(t, depth); ok {
+				return e, false
+			}
+		}
 		if fs := g.fields(t); len(fs) > 0 && g.chance(0.3) {
 			return fs[g.pick(len(fs))], false
 		}
@@ -430,6 +444,11 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	}
 	switch t {
 	case tInt, tInt64:
+		if g.chance(0.1) {
+			if e, ok := g.sliceLen(t); ok {
+				return e, false
+			}
+		}
 		if g.chance(0.1) {
 			a, c := g.expr(tString, depth-1)
 			if t == tInt {
@@ -502,6 +521,88 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			return "(" + a + " " + op + " " + b + ")", ca && cb
 		}
 	}
+}
+
+// sliceLocal declares a local slice of a basic type, from a literal with up
+// to three elements, as `var xs []T`, which is empty, or from
+// `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
+// is owned, because no other slice or call ever reads it.
+func (g *gen) sliceLocal() {
+	et := allTypes[g.pick(len(allTypes))]
+	l := &local{name: g.fresh(), t: tSlice, elem: et}
+	if g.chance(0.2) {
+		g.line("var %s []%s", l.name, et)
+	} else if g.chance(0.2) {
+		if g.chance(0.5) {
+			g.line("%s := make([]%s, 0)", l.name, et)
+		} else {
+			g.line("%s := make([]%s, 0, %d)", l.name, et, g.pick(9))
+		}
+	} else {
+		parts := make([]string, g.pick(4))
+		for j := range parts {
+			parts[j], _ = g.expr(et, 1)
+		}
+		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
+	}
+	for n := g.pick(3); n > 0; n-- {
+		value := g.values()
+		parts := make([]string, 1+g.pick(2))
+		for j := range parts {
+			parts[j], _ = value(et, 1)
+		}
+		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
+	}
+	g.locals = append(g.locals, l)
+}
+
+// slices returns the slice locals in scope whose elements have type t.
+func (g *gen) slices(t ty) []*local {
+	var out []*local
+	for _, l := range g.locals {
+		if l.t == tSlice && l.elem == t {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// sliceLen returns len(xs) of a slice local in scope, as a t.
+func (g *gen) sliceLen(t ty) (string, bool) {
+	var all []*local
+	for _, et := range allTypes {
+		all = append(all, g.slices(et)...)
+	}
+	if len(all) == 0 {
+		return "", false
+	}
+	l := all[g.pick(len(all))]
+	l.used = true
+	if t == tInt {
+		return "len(" + l.name + ")", true
+	}
+	return "int64(len(" + l.name + "))", true
+}
+
+// sliceIndex returns xs[i] of a slice local in scope whose elements have
+// type t. It panics when i is out of range.
+func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
+	ls := g.slices(t)
+	if len(ls) == 0 {
+		return "", false
+	}
+	l := ls[g.pick(len(ls))]
+	// Go refuses a constant index that is negative, so a computed index is
+	// not constant, and a constant one is a small literal.
+	i := strconv.Itoa(g.pick(4))
+	if g.chance(0.5) {
+		if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth-1); ok {
+			i = e
+		}
+	}
+	l.used = true
+	g.panics = true
+	return fmt.Sprintf("%s[%s]", l.name, i), true
 }
 
 // index returns int(s[i]) or int64(s[i]). Go refuses a constant index that
@@ -626,6 +727,9 @@ func (g *gen) use(mark int) {
 		}
 		l.used = true
 		switch l.t {
+		case tSlice:
+			g.line("if len(%s) > 0 {", l.name)
+			g.line("\t%s = []%s{}", l.name, l.elem)
 		case tBool:
 			g.line("if %s {", l.name)
 			g.line("\t%s = false", l.name)
@@ -719,6 +823,11 @@ func (g *gen) stmts(n, depth int) {
 				g.line("var %s %s = %s", l.name, t, e)
 			}
 		case 2, 3:
+			// The proved counted loop leaves out slice locals.
+			if !g.inLoop && g.chance(0.15) {
+				g.sliceLocal()
+				continue
+			}
 			// The proved counted loop leaves out struct locals.
 			if !g.inLoop && g.structName != "" && g.chance(0.25) {
 				var outer []*local
@@ -960,7 +1069,11 @@ func (g *gen) ifInit() bool {
 	}
 	c := g.initTest(l)
 	if g.chance(0.3) {
+		// The right operand of && or || may not divide or index.
+		saved := g.noDivide
+		g.noDivide = true
 		d, _ := g.expr(tBool, 1)
+		g.noDivide = saved
 		c = "(" + c + ") " + []string{"&&", "||"}[g.pick(2)] + " " + d
 	}
 	g.line("if %s; %s {", init, c)
