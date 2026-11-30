@@ -146,9 +146,13 @@ as in `let (a, n'11_2) := (G n x)` then `let n := n'11_2`. Such a call cannot
 stand inside an expression, in its arguments, after `var` or in the head of
 an `if`, `for` or `switch`, because Go leaves open whether `x` in
 `x + f()` is read before or after the call. The translator refuses a
-function with such a call with a message. The proved
-path takes these functions only when it proves every function that assigns
-a variable. A function may not declare a name of a variable it uses. The
+function with such a call with a message. When a reached function uses a
+variable that changes, every function that assigns one must be on the
+proved path: a root, or reached from one, and accepted. Otherwise the
+translator refuses the package with a message that names the function and
+the reason, such as "add --root G" for one the roots do not reach, since the
+output would read the variable as its initial value. A function may not
+declare a name of a variable it uses. The
 [decision record](../decisions/2026-11-29-go-package-state.md) gives the
 reasons.
 
@@ -178,10 +182,14 @@ evaluates `i` and `e`; the
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions,
-`xs == nil` (a later step: the list model has no nil flag), keyed elements, slices of structs or of slices, and `range` over
-a slice keep the function on the string translation. Only the statements of
-an owned local change a slice, and no other slice shares its array, so a
-list is exact even when two other slices share one; the
+`xs == nil`, slices of slices, keyed elements whose keys are not growing
+literals, and `range` over a slice keep the function on the string
+translation. Slices of structs, such as `[]P{P{1, "a"}}`, and keyed elements
+such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
+the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
+explains why `xs == nil` waits for a slice model that records `nil`. Only the
+statements of an owned local change a slice, and no other slice shares its
+array, so a list is exact even when two other slices share one; the
 [decision record](../decisions/2026-11-29-go-slices.md) gives the
 reasons, and the corpus package `slices` shows the output.
 

@@ -205,13 +205,20 @@ def basicTypeOf (ctx : Ctx) : Expr → Option Ty
     else basicType name
   | _ => none
 
+/-- The type of the elements of a slice type `[]T`: a struct type of the
+package, or what `basicTypeOf` gives. -/
+def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
+  match te with
+  | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | _ => none
+
 /-- The type that a type expression names: a struct type of the package, or
 what `basicTypeOf` gives. -/
 def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
   | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
   -- `[]T`: the subset takes slices of predeclared types.
-  | .sliceType _ elem => (.slice ·) <$> basicTypeOf ctx elem
+  | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
 /-- The types of struct fields, when each has a predeclared type and a name
@@ -240,6 +247,16 @@ def zeroCode : Ty → IR.Expr
   | .pair .. => .none
   -- A slice is `nil`, which has no elements.
   | .slice t => .list [] t.lean
+
+/-- The zero value of an element of a slice, as code: a struct with the zero
+value of each field, or `zeroCode`. The output gives it for an index out of
+range, which then panics, so the value is never used. -/
+def elemZero (ctx : Ctx) : Ty → IR.Expr
+  | .strct name =>
+    match structTys ctx name with
+    | some tys => .struct (tys.map fun (f, t) => (f, zeroCode t)) ⟨"", name⟩ []
+    | none => .none
+  | t => zeroCode t
 
 /-! ### Expressions -/
 
@@ -548,7 +565,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         pure (.ext .byteAt [cs, ci], .byte)
       | .slice t =>
         unless ti.isNum do reject sp "an index must be an integer"
-        pure (.ext .sliceAt [cs, ci, zeroCode t], t)
+        pure (.ext .sliceAt [cs, ci, elemZero ctx t], t)
       | _ => reject sp "the subset indexes only strings and slices"
     | .call sp (.ident _ f) args false => do
       if env.has f then reject sp s!"'{f}' is a local, not a function"
@@ -635,10 +652,19 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
         unless argsFit codes (tys.map (·.2)) do reject sp "the elements do not fit the fields"
         pure (.struct ((tys.map (·.1)).zip (codes.map (·.1))) ref [], .strct name)
-    -- `[]T{a, b, …}`: a slice of elements of a predeclared type, without keys.
+    -- `[]T{a, b, …}`: a slice of elements of a predeclared type or a struct
+    -- type, without keys.
     | .composite sp (some (.sliceType _ te)) elts => do
-      let some t := basicTypeOf ctx te | reject sp "the subset takes slices only of predeclared types"
-      if elts.any Eval.isKeyed then reject sp "the subset leaves out keys in a slice literal"
+      let some t := elemTypeOf ctx te | reject sp "the subset takes slices only of predeclared types and structs"
+      if elts.any Eval.isKeyed then
+        -- With keys, each element at its index and zeros in the gaps.
+        let some ps := Eval.slicePositions 0 elts
+          | reject sp "the keys of a slice literal must be integer literals that grow, up to 2^20"
+        if t matches .strct _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
+        let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
+        pure (.list (Eval.placeAt (zeroCode t) 0 ps (codes.map (·.1))) t.lean, .slice t)
+      else
       let codes ← translateArgs ctx env fuel elts
       unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
       pure (.list (codes.map (·.1)) t.lean, .slice t)

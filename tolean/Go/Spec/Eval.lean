@@ -1352,6 +1352,30 @@ def zeroOf (p : Program) (te : Expr) : Option Val :=
   | .sliceType _ _ => some (.slice [])
   | _ => none
 
+/-- The bound on the index that a key of a slice literal gives. -/
+def maxSliceKey : Nat := 2 ^ 20
+
+/-- The index of each element of a slice literal (Go specification,
+"Composite literals"), the first being at least `next`: a key gives the
+index, and an element without one takes the index after the previous. The
+subset takes keys that are integer literals up to `maxSliceKey`, with indices
+that grow, so the elements are in the order of their indices; Go refuses a
+key that repeats an index. -/
+def slicePositions : Nat → List Expr → Option (List Nat)
+  | _, [] => some []
+  | next, .keyValue _ (.lit _ .int raw) _ :: es => do
+    let n ← intLit? raw
+    if n < next || maxSliceKey < n then none
+    else (n.toNat :: ·) <$> slicePositions (n.toNat + 1) es
+  | _, .keyValue .. :: _ => none
+  | next, _ :: es => (next :: ·) <$> slicePositions (next + 1) es
+
+/-- The values `vs` at the positions `ps`, which grow from `next`, with `z`
+in the gaps: the elements of a slice literal with keys. -/
+def placeAt {α : Type} (z : α) : Nat → List Nat → List α → List α
+  | next, p :: ps, v :: vs => List.replicate (p - next) z ++ v :: placeAt z (p + 1) ps vs
+  | _, _, _ => []
+
 /-- The element of a composite literal without its key. -/
 def elemValue : Expr → Expr
   | .keyValue _ _ v => v
@@ -1532,10 +1556,15 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     match p.structs.lookup t with
     | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
     | none => none
-  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. The subset
-  -- leaves out elements with an index as key.
-  | .composite _ (some (.sliceType _ _)) elts =>
-    if elts.any isKeyed then none
+  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. With keys,
+  -- each element goes to its index, and the zero value of `T` fills the
+  -- gaps (Go specification, "Composite literals").
+  | .composite _ (some (.sliceType _ te)) elts =>
+    if elts.any isKeyed then
+      match slicePositions 0 elts, zeroOf p te with
+      | some ps, some z =>
+        (evalElems p fuel env elts).andThen fun vs => .ok (.slice (placeAt z 0 ps vs))
+      | _, _ => none
     else (evalList p fuel env elts).andThen fun vs => .ok (.slice vs)
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)

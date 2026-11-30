@@ -1,0 +1,84 @@
+# Step 14 handles indirect state first, and final return expressions return a tuple
+
+**Status:** accepted · **Date:** 2026-11-30
+
+Step 14 of the [plan](../plans/pure-typescript.md) asks for four things:
+general final return expressions in local functions that change captured
+variables, implicit transitive captures, longer chains of sibling calls, and
+value-returning callers that change state only through their siblings. The
+open question was which of them comes first, and how the lifted function
+gives back both its value and the captured state. This record settles both.
+
+## The first slice: a sibling call statement changes captured state
+
+The first slice accepts a value-returning local function that changes
+captured state only by calling a sibling as a statement:
+
+```ts
+function add(value: bigint): void { total += value; }
+function apply(value: bigint): bigint {
+  add(value);
+  return total;
+}
+```
+
+It comes first because it needs no new output form. The lifted `apply`
+already returns the state tuple, and the call reads `total` from it, as the
+[local-function decision](2026-11-12-local-functions.md) describes for a
+direct write.
+
+The interpreter needed one fix. Its call of a local function chooses a path
+with `changesCaptured`. That check counted only assignments and collection
+writes in the body. So for `apply` above it took the plain path, which
+returns the value and drops the caller's changed variables. JS keeps them,
+because `add` writes the binding that `apply` and its caller share. Now
+`changesCaptured` also counts a statement `n(…);` where `n` is a captured
+name (`Stmt.changesName`). A local function that a caller calls as a
+statement returns nothing, and Tolean requires such a function to change a
+captured `let` local, so the call is a change. The check may count a call
+that changes nothing in a particular run. That costs nothing, because the
+state path writes back the values the body left, and those are the old ones.
+
+The translator uses the same predicate. A value-returning local whose
+captured state changes must write a captured variable or call a sibling as a
+statement. The proofs only replace the old test with the new one.
+
+A call of such a function inside a larger expression has no value in the
+interpreter, as for a direct write, and the translator refuses it. Before
+this change, the interpreter gave the value without the sibling's change.
+A test in `interpreter.test.ts` pins this case.
+
+## What stays refused in this slice
+
+A caller whose only change comes from a value-returning sibling, such as
+`const t = add(value);` with an `add` that changes `total`, stays refused.
+The interpreter does not count that call as a change, because the predicate
+looks at call statements only. Counting it needs the closure's body, and the
+proofs do not track which closure each local function name holds outside a
+call.
+
+Transitive captures and longer sibling chains stay refused, as before.
+
+## Final return expressions return the value with the state
+
+For `count += 1n; return count * 2n;`, the lifted function will return the
+tuple of the changed variables and then the value. The call binds the
+variables again and takes the last element as its value. This follows the
+plan's table and computes the body once.
+
+The rejected alternative lifts the body twice: one function returns the
+value and another returns the state. Its proof reuses the existing value and
+state paths, but the output runs the body twice at every call, and nested
+calls multiply that cost.
+
+The tuple form needs a proof step that the code lacks today. At the final
+`return`, the interpreter evaluates the expression in the environment that
+the body built, which includes the body's own `const` locals. The proof's
+statement relation, `StmtSim`, says that a normal end leaves the two sides
+in agreement on the names that were in scope before the statements. It does
+not say that the new locals agree. So the relation cannot show that the
+expression has the same value on both sides. The next slice either adds that
+fact for statement lists that cannot `continue`, or translates
+`ss ++ [return e]` with a tail that keeps the environment at a return, as
+`execReturnState` does. An earlier return in a state-writing local stays
+refused.

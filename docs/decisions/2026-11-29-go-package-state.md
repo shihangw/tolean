@@ -32,11 +32,13 @@ left open, and splits the work into three changes.
   contain `'`, which no Go name has. The translator translates the rewritten
   body, so the proof needs no new case. A `var x T = g(…)` and a call in the
   head of an `if`, `for` or `switch` stay refused.
-- **Every writer must be proved.** If a function that assigns a variable is
-  left out of the proved path, the proved path leaves out every function
-  that uses the variables, and the string translation keeps them as before.
-  If the proved path does thread the variables, a function that it leaves out
-  may not use them, so the translator refuses the package with a message.
+- **Every writer must be proved.** When a reached function uses a variable
+  that changes, every function of the package that assigns one must be on
+  the proved path. If one is not, because the roots do not reach it or the
+  proved path refuses it, the translator refuses the package with a message
+  that names it and gives the reason. Otherwise the string translation would
+  read the variable as its initial value. If the proved path threads the
+  variables, a function that it leaves out may not use them either.
 - A function that declares a parameter, result or local with the name of a
   variable is refused, because the variable is a parameter in the output.
 - A method with a value receiver is the function `T.M` here too, so one
@@ -56,4 +58,6 @@ left open, and splits the work into three changes.
    whole function, because the interpreter's call of a writer now gives the
    new state.
 3. The refusal rule for a writer call nested in an expression in the Go
-   guide's subset rules, and the check that every writer is proved.
+   guide's subset rules, and the check that every writer is proved. The
+   rule itself landed with the second change, so this change adds the
+   check.

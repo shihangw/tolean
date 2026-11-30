@@ -125,5 +125,7 @@ Certificates check this erasure by relating the IR to the printed body.
 The printer emits nested callees before the local that calls them.
 
 A caller that returns a value while changing captured state must write
-some captured variable directly. The interpreter's expression-call guard
-does not yet count state changes made only through sibling calls.
+some captured variable directly, or call a sibling as a statement. The
+interpreter's guard counts such a call statement as a change; see the
+[step 14 decision](2026-11-30-local-function-state.md). A change made only
+through a value-returning sibling is still refused.
