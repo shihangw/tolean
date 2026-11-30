@@ -31,6 +31,10 @@ left open, and splits the work into three changes.
   may not use them, so the translator refuses the package with a message.
 - A function that declares a parameter, result or local with the name of a
   variable is refused, because the variable is a parameter in the output.
+- A method with a value receiver is the function `T.M` here too, so one
+  that uses a variable takes the variables. A call `x.M(…)` of such a method
+  is refused for now, and the interpreter gives no result for one that
+  assigns a variable.
 - A variable's type is its declared type, or `bool` or `string` for a
   literal of that kind, or `int` for an integer literal.
 
