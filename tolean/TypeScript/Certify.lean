@@ -1141,6 +1141,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         if hiddenItems then
           throw s!"{file}: the initial value of a reduce in {name} builds a Map or Set from a list the certificate cannot see"
         let vars := ("a", info.result) :: ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
+        -- A guarded Record read in the callback: the same lemmas as for the
+        -- callbacks of `map` and `filter` below.
+        let record := cbBody.anyOp dynamicRecordOp
+        let recordSimpSet := simpSet ++ if record then
+          ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
+          else ""
         loopLemmas := loopLemmas.push (r.cert lemmaName)
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
@@ -1150,7 +1156,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"      v (List.map {encX} items) = some ({encY} (List.foldl {fn} ({decY} (some v)) items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.evalReduce_foldl_val fs {fuel} ρ {str acc} {str param} _ {encY} {encX} {fn} {decY} ?_ items v hv\n" ++
           s!"  intro a x\n" ++ substHfs ++ unpack ++
-          s!"  {casesOn decls vars}link_tac [{simpSet}]"
+          (if record then "  try clear hI\n" else "") ++
+          s!"  {casesOn decls vars}link_tac [{recordSimpSet}]" ++
+          (if record then
+            s!"\n  all_goals (try (split_record <;> simp_all [{recordSimpSet}]))" else "")
         continue
       let .list method := method | continue
       -- A sort: the lemma needs the comparator to be consistent for every
@@ -1847,7 +1856,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let some_ := r.write "some" "Option.some"
     let dynamicLookup := outBody.anyOp dynamicRecordOp ||
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
-    if unguardedRecordBody [] outBody &&
+    if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
       throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, or guard the read with Object.hasOwn(record, key)"
     if dynamicLookup then recordConditionalFunctions := name :: recordConditionalFunctions
@@ -1862,7 +1871,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let hasDictionary := dynamicLookup ||
       (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef
     let recordSimpSet := if dynamicLookup then
-      ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
+      ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
       ", tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord"
     let simpSet := simpSet ++ if hasDictionary then
@@ -1911,7 +1920,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       (if dynamicLookup then s!"  revert {successName}\n" else "") ++
       s!"  {if returnsLoop then "all_goals " else casesOn decls outParams}link_tac [{simpSet}]" ++
       (if hasDictionary then
-        "\n  all_goals (try simp_all [List.find?_isSome, beq_iff_eq, tolean.TypeScript.Eval.recordFind_isSome_of_mem, tolean.TypeScript.Eval.findMap_snd_getD_of_some, tolean.TypeScript.Eval.recordFind_num_ne_null, tolean.TypeScript.Eval.recordFind_num_ne_undefined, tolean.TypeScript.Eval.recordFind_num_ne_null_of_found, tolean.TypeScript.Eval.recordFind_num_ne_undefined_of_found, tolean.TypeScript.Eval.getKey_encRecord_of_success, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.encUndef_join])" ++
+        "\n  all_goals (try simp_all [List.find?_isSome, beq_iff_eq, tolean.TypeScript.Eval.recordFind_isSome_of_mem, tolean.TypeScript.Eval.findMap_snd_getD_of_some, tolean.TypeScript.Eval.recordFind_num_ne_null, tolean.TypeScript.Eval.recordFind_num_ne_undefined, tolean.TypeScript.Eval.recordFind_num_ne_null_of_found, tolean.TypeScript.Eval.recordFind_num_ne_undefined_of_found, tolean.TypeScript.Eval.getKey_encRecord_of_success, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.encUndef_join])" ++
         "\n  all_goals (try simp_all)\n  all_goals (try first | assumption | rfl | contradiction)"
         else "") ++
       (if literalMaps.isEmpty then "" else

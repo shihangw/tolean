@@ -2023,6 +2023,82 @@ export function guarded(r: Counts, key: string): number {
   }
 });
 
+// The wider Object.hasOwn guards: an enclosing guard, an early return, a
+// local bound to the guard, a reduce callback and a loop that skips with
+// `continue`. Each gives the fallback for an inherited key such as
+// 'toString', as Node does, so the interpreter agrees for every key.
+test('wider Object.hasOwn guards agree with Node on Object.prototype keys', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function enclosing(r: Counts, key: string): number {
+  if (Object.hasOwn(r, key)) {
+    const base = 2;
+    return (r[key] ?? 0) + base;
+  }
+  return 0;
+}
+
+export function early(r: Counts, key: string): number {
+  if (!Object.hasOwn(r, key)) {
+    return -1;
+  }
+  return r[key] ?? 0;
+}
+
+export function bound(r: Counts, key: string): number {
+  const has = Object.hasOwn(r, key);
+  if (has) {
+    return r[key] ?? 0;
+  }
+  return -2;
+}
+
+export function sum(r: Counts, key: string): number {
+  return [key, key].reduce((acc, k) => Object.hasOwn(r, k) ? acc + (r[k] ?? 0) : acc, 0);
+}
+
+export function loop(r: Counts, key: string): number {
+  let total = 0;
+  for (const k of [key, 'apple']) {
+    if (!Object.hasOwn(r, k)) {
+      continue;
+    }
+    total += r[k] ?? 0;
+  }
+  return total;
+}
+`;
+  const record = { apple: 3, toLocaleString: 5 };
+  const keys = ['apple', 'toLocaleString', 'missing', 'toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty'];
+  const functions = ['enclosing', 'early', 'bound', 'sum', 'loop'];
+  const calls = keys.flatMap(key => functions.map(f => ({ function: f, args: [record, key] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-guards-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    expect(typeof node, `${call.function}(${String(call.args[1])})`).toBe('number');
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.

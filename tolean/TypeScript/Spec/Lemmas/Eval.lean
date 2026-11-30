@@ -308,6 +308,24 @@ theorem getKey_encRecord_join_of_own {V : Type} (enc : V → Val N)
     recordOwn (record.fields.map fun (k, v) => (k, enc v)) key = record.hasOwn key := by
   simp [recordOwn, JSRecord.hasOwn, JSRecord.get?, List.find?_map, Function.comp_def]
 
+/-- The same, with ownership stated as a present lookup, the form that
+`simp` gives a negated guard such as `!Object.hasOwn(r, k)` on its other
+branch. -/
+theorem getKey_encRecord_of_get {V : Type} (enc : V → Val N)
+    (record : JSRecord V) (key : JSString) (h : ¬record.get? key = none) :
+    getKey (record.fields.map fun (k, v) => (k, enc v)) key =
+      some (encUndef enc (record.get? key)) := by
+  apply getKey_encRecord_of_own
+  rw [recordOwn_encRecord, JSRecord.hasOwn, Option.isSome_iff_ne_none]
+  exact h
+
+/-- The same for a record of optional values, flattened. -/
+theorem getKey_encRecord_join_of_get {V : Type} (enc : V → Val N)
+    (record : JSRecord (Option V)) (key : JSString) (h : ¬record.get? key = none) :
+    getKey (record.fields.map fun (k, v) => (k, encUndef enc v)) key =
+      some (encUndef enc (record.get? key).join) := by
+  rw [getKey_encRecord_of_get (enc := encUndef enc) record key h, encUndef_join]
+
 /-- If the encoded record does not own a key, its total lookup is absent. -/
 theorem recordOwn_encRecord_none {V : Type} (enc : V → Val N)
     (record : JSRecord V) (key : JSString)

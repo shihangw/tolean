@@ -20,8 +20,32 @@ That premise rules out dynamic reads that resolve to an inherited
 Certification also supports a local guard inside an array callback or loop
 body. The per-element callback proof and loop-step proof derive ownership
 from the true branch of that guard. Their helper theorems need no external
-success premise. The analysis discards ownership evidence at helper entry
-and after bindings, so an outer guard does not justify a later helper read.
+success premise. The analysis discards ownership evidence at helper entry,
+so an outer guard does not justify a read inside a callback or loop body.
+
+Four wider guard forms count as evidence too (`recordGuardForms.ts`,
+`recordGuardFormsOptional.ts`, both required):
+
+- An enclosing guard: a guard keeps covering its branch after bindings of
+  other names, such as `const base = scale * 2`. A binding of the record or
+  the key ends it.
+- An early return: on the `else` side of `!Object.hasOwn(r, k)`, which is
+  the rest of the function after `if (!Object.hasOwn(r, k)) return d;`, or
+  the rest of a loop body after `continue`.
+- A bound guard: `const has = Object.hasOwn(r, k)` makes `has` a guard,
+  negated or not, until `has`, `r` or `k` is bound again.
+- A `reduce` callback, with the same per-element proof as `map` and
+  `filter`.
+
+The analysis only picks the statement of the theorem. The proof still
+checks every read, so a wrong guess can only make Lean refuse the
+certificate. On the negated side, `simp` states ownership as
+`¬record.get? key = none`. The lemmas `getKey_encRecord_of_get` and
+`getKey_encRecord_join_of_get` read the encoded record from that form.
+`recordGuardOtherKey.ts`, `recordGuardRebound.ts` and
+`recordGuardWrongBranch.ts` must still be refused: a guard of another key, a
+key changed after the guard, and a read in the branch where the key is not
+own.
 
 The required certificate cases `recordGuardedCallback.ts` and
 `recordGuardedLoop.ts` cover a guarded map and a guarded sum loop over
@@ -78,9 +102,8 @@ The relevant operations are `OrdinaryGet` (ECMA-262 2024 §10.1.8.1),
 ## Implementation checkpoint
 
 The supported certified subset is intentionally narrower than general
-`Record<string, V>` indexing: direct guarded reads and locally guarded
-callback and loop reads are accepted. Unguarded reads remain refused.
-The generic type and own-key enumeration model remain available. This
-checkpoint does not claim guards across bindings or an enclosing guard
-as evidence for a callback or loop. Reduce callbacks remain outside the
-ownership analysis.
+`Record<string, V>` indexing: guarded reads in the forms above are
+accepted. Unguarded reads remain refused. The generic type and own-key
+enumeration model remain available. An enclosing guard is not evidence for
+a read inside a callback or loop body: the helper proof for that body does
+not see the guard.
