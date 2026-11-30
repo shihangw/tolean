@@ -986,6 +986,49 @@ Tests of an optional nullable value preserve the same distinctions.
 `== null` matches either. A loose non-null test narrows to `T`; a strict
 non-null test may still leave undefined.
 
+### Dictionaries with string keys
+
+Use a `Map<string, V>` for a dictionary whose keys come from data. A
+`Record<string, V>` looks simpler, but a read from it can find a property
+that the object never set. Every plain object inherits the properties of
+`Object.prototype`, so a read with a missing key falls through to them:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  return counts[key] ?? 0;
+}
+
+count({}, 'apple');    // 0
+count({}, 'toString'); // the function Object.prototype.toString, not 0
+```
+
+The `?? 0` fallback does not help, because the inherited function is not
+`undefined`. The result is not a number, so a Lean function that returns
+`Nat` or `Float` cannot describe it. `Map.prototype.get` reads only the
+entries of the map, so `m.get(key) ?? 0` gives `0` for every missing key,
+including `'toString'`. When data arrives as a plain object, the caller
+can convert it once with `new Map(Object.entries(obj))` before it calls the
+translated code.
+
+Tolean still accepts code that keeps a `Record<string, V>`, but it
+certifies a read only when it can show that the key is an own property.
+Guard the read with `Object.hasOwn(record, key)`:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  if (Object.hasOwn(counts, key)) {
+    return counts[key] ?? 0;
+  }
+  return 0;
+}
+```
+
+`Object.hasOwn` ignores inherited properties, so inside the guard the read
+finds the own property. The certificate generator refuses an unguarded read
+with the message "use a Map, or guard the read with Object.hasOwn(record,
+key)". See the
+[decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
+
 ### Try and catch
 
 The first catch subset handles explicit errors without restoring changed
@@ -1259,7 +1302,9 @@ Tolean rejects these, among others:
   map and a guarded sum loop over number-valued records, plus an
   undefined-test callback and sum loop over optional number values. Guards across
   bindings, enclosing guards and reduce callbacks remain unsupported.
-  It also refuses unguarded reads, even with a fallback.
+  It also refuses unguarded reads, even with a fallback. Its message names
+  both fixes: use a Map, or guard the read with `Object.hasOwn`. See
+  [Dictionaries with string keys](#dictionaries-with-string-keys).
   Optional-valued Records flatten `undefined` from a missing property and
   from an own `undefined` value to the same optional result. See the
   [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
@@ -1474,8 +1519,12 @@ The spec runs an early return as an `else` that holds the rest of the body.
 JavaScript does the same thing here, because the code before the `return`
 completes normally or throws.
 
-Some cases remain refused. A branch or a loop may not forward its map to
-another borrowing function. A function that returns a value may not return
+A branch or a loop may also forward its map to another borrowing function,
+in a borrowing function and in its caller. The ownership check looks inside
+`if` statements, `for…of` loops and blocks for those calls. A forwarding
+call may pass computed values too, such as `put(m, k, x + 1n)`.
+
+Some cases remain refused. A function that returns a value may not return
 early. A loop may not `break`, `continue` or `return`, and only `for…of`
 loops are accepted. Imported borrows remain refused, and borrowing functions
 receive no per-file certificate.

@@ -120,6 +120,11 @@ rest of the body into an `else` of that `if`, because JavaScript runs the
 same statements either way. The translator translates that same body, so
 `program_sound` covers these functions without a new proof.
 
+A branch or loop may forward a map to another borrowing function too. The
+ownership check (`borrowOwnershipBody`) and the forwarding check
+(`borrowCallsValid`) now look inside `if` statements, `for…of` loops and
+blocks. The proofs read neither check, so they did not change.
+
 A borrowing body may also read values (issue #334). `Expr.borrowValue` now
 accepts field and element reads, unary operators and `?:` too, and `set`
 arguments and forwarding arguments use it. A `const` declaration of such a
@@ -130,9 +135,9 @@ state check as given, so they did not change. A `void` function that is not
 a borrow now fails with the reason, rather than with `void` as an
 unsupported type.
 
-Step 8 remains open. Imported borrowing functions remain refused. A branch
-or loop that forwards a map, an early return in a function that returns a
-value, and a loop with `break`, `continue` or `return` remain refused too.
+Step 8 remains open. Imported borrowing functions remain refused. An early
+return in a function that returns a value, and a loop with `break`,
+`continue` or `return`, remain refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared

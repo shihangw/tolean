@@ -890,8 +890,15 @@ def Expr.borrowTest : Expr → Bool
   | e => e.borrowValue
 
 mutual
-/-- The updates that may stand inside a branch of a borrowing function. -/
+/-- An update of a borrowing function, at the top of its body or inside a
+branch or loop: a forwarding call, `set`, `delete`, `throw`, `if` or
+`for…of`. -/
 def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
+  | .exprStmt _ (.call _ (.ident _ _) args) =>
+    args.all (fun e => e.borrowAtom || (e.borrowValue && ps.all (fun p => !e.leaks p))) &&
+      ps.all fun p => (args.filter (fun e => match e with
+        | .ident _ name => name == p
+        | _ => false)).length ≤ 1
   | .exprStmt _ (.call _ (.member _ (.ident _ name) method) args) =>
     ps.contains name &&
       ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
@@ -919,17 +926,11 @@ end
 /-- The shape of an update of the candidate parameters `ps`. A forwarding
 call also needs `borrowCallsValid` to establish which arguments change. No
 candidate may appear twice among a call's arguments, so one call never
-borrows the same map for two parameters. An update may also be a `throw`, or
-an `if` whose test is a `borrowTest` and whose branches hold `set`,
-`delete` and `throw` statements. A branch may not forward a map, because the
-ownership check (`borrowOwnershipBody`) reads only the top-level calls. -/
-def Stmt.borrowUpdate (ps : List String) : Stmt → Bool
-  | .exprStmt _ (.call _ (.ident _ _) args) =>
-    args.all (fun e => e.borrowAtom || (e.borrowValue && ps.all (fun p => !e.leaks p))) &&
-      ps.all fun p => (args.filter (fun e => match e with
-        | .ident _ name => name == p
-        | _ => false)).length ≤ 1
-  | s => s.borrowBranchUpdate ps
+borrows the same map for two parameters. An update may also be a `throw`,
+an `if` whose test is a `borrowTest`, or a `for…of` loop, and those hold
+updates in turn. -/
+def Stmt.borrowUpdate (ps : List String) (s : Stmt) : Bool :=
+  s.borrowBranchUpdate ps
 
 /-- An early return of a `void` borrowing function: `if (c) { …; return; }`
 with no `else`, where the test and the statements before the `return` are
@@ -1060,9 +1061,11 @@ def borrowCandidate? (params : List Param) (ret : Option TypeExpr) (body : Stmt)
         params.any (·.name == r) || body.mentions r)) then none
   else some is
 
+mutual
 /-- A forwarded call changes a candidate parameter only when it occurs at
 one of the checked callee's borrowed argument indices, and every such index
-holds a candidate. No parameter may hide that top-level callee. A call of a
+holds a candidate, inside branches and loops too. No parameter may hide
+the callee. A call of a
 function that borrows nothing may not pass a candidate: such a call matters
 only when it throws, and the throw ends the caller's call too. -/
 def Stmt.borrowCallsValid (borrows : List (String × List Nat)) (params : List String)
@@ -1080,7 +1083,19 @@ def Stmt.borrowCallsValid (borrows : List (String × List Nat)) (params : List S
       | none => args.all fun a => match a with
           | .ident _ x => !ps.contains x
           | _ => true
+  | .ifStmt _ _ t e =>
+    t.borrowCallsValid borrows params ps && (match e with
+      | some e => e.borrowCallsValid borrows params ps
+      | none => true)
+  | .forOfStmt _ _ _ _ body => body.borrowCallsValid borrows params ps
+  | .block _ ss => Stmt.borrowCallsValidList borrows params ps ss
   | _ => true
+
+def Stmt.borrowCallsValidList (borrows : List (String × List Nat)) (params : List String)
+    (ps : List String) : List Stmt → Bool
+  | [] => true
+  | s :: ss => s.borrowCallsValid borrows params ps && Stmt.borrowCallsValidList borrows params ps ss
+end
 
 /-- The map parameters whose final values a normal completion copies out.
 Every forwarded call must use an already checked borrowing signature. -/
@@ -1102,43 +1117,64 @@ def borrowTargetsAt (args : List Expr) (is : List Nat) : Option (List (Span × S
 def argsExcept (args : List Expr) (is : List Nat) : List Expr :=
   (args.zipIdx.filter fun (_, j) => !is.contains j).map (·.1)
 
+mutual
 /-- Replace a checked borrow statement by mutation markers for the existing
-ownership test. Every other mention of a borrowing function is refused here,
-so nested calls cannot bypass the check on the caller's source. A call that
-passes the same variable at two borrowed indices is refused, because the
-two parameters would share one map. -/
-def Stmt.borrowOwnershipBody (borrows : List (String × List Nat)) (body : Stmt) : Option Stmt := do
-  let .block sp ss := body | if borrows.any (fun b => body.mentions b.1) then none else some body
-  let ss ← ss.mapM fun s => do
-    match s with
-    | .exprStmt sp (.call cs (.ident ns fn) args) =>
+ownership test, inside `if` statements, `for…of` loops and blocks too. Every
+other mention of a borrowing function is refused here, so nested calls
+cannot bypass the check on the caller's source. A call that passes the same
+variable at two borrowed indices is refused, because the two parameters
+would share one map. -/
+def Stmt.borrowMarkers (borrows : List (String × List Nat)) (s : Stmt) : Option Stmt :=
+  match s with
+  | .exprStmt sp (.call cs (.ident ns fn) args) =>
+    match borrows.lookup fn with
+    | some is => do
+      let targets ← borrowTargetsAt args is
+      let others := argsExcept args is
+      if !decide (targets.map (·.2)).Nodup || targets.any (fun (_, map) => others.any (·.leaks map)) then none
+      else some (.block sp (targets.map fun (ms, map) =>
+        .exprStmt sp (.call cs (.member ns (.ident ms map) "delete") others)))
+    | none => if borrows.any (fun b => s.mentions b.1) then none else some s
+  -- `const v = f(m, x)`, where `f` returns a value too: the markers, then
+  -- `v` holds the other arguments, which is all that it may hold of the
+  -- caller's collections.
+  | .varDecl sp d =>
+    match d.init with
+    | some (.call cs (.ident ns fn) args) =>
       match borrows.lookup fn with
-      | some is =>
+      | some is => do
         let targets ← borrowTargetsAt args is
         let others := argsExcept args is
-        if !decide (targets.map (·.2)).Nodup || targets.any (fun (_, map) => others.any (·.leaks map)) then none
-        else some (.block sp (targets.map fun (ms, map) =>
-          .exprStmt sp (.call cs (.member ns (.ident ms map) "delete") others)))
+        if !decide (targets.map (·.2)).Nodup || targets.any (fun (_, map) => others.any (·.leaks map)) ||
+            borrows.any (fun b => others.any (fun e => (Stmt.exprStmt sp e).mentions b.1)) then none
+        else some (.block sp (targets.map (fun (ms, map) =>
+            .exprStmt sp (.call cs (.member ns (.ident ms map) "delete") others)) ++
+          [.varDecl sp { d with init := some (.array cs others) }]))
       | none => if borrows.any (fun b => s.mentions b.1) then none else some s
-    -- `const v = f(m, x)`, where `f` returns a value too: the markers, then
-    -- `v` holds the other arguments, which is all that it may hold of the
-    -- caller's collections.
-    | .varDecl sp d =>
-      match d.init with
-      | some (.call cs (.ident ns fn) args) =>
-        match borrows.lookup fn with
-        | some is =>
-          let targets ← borrowTargetsAt args is
-          let others := argsExcept args is
-          if !decide (targets.map (·.2)).Nodup || targets.any (fun (_, map) => others.any (·.leaks map)) ||
-              borrows.any (fun b => others.any (fun e => (Stmt.exprStmt sp e).mentions b.1)) then none
-          else some (.block sp (targets.map (fun (ms, map) =>
-              .exprStmt sp (.call cs (.member ns (.ident ms map) "delete") others)) ++
-            [.varDecl sp { d with init := some (.array cs others) }]))
-        | none => if borrows.any (fun b => s.mentions b.1) then none else some s
-      | _ => if borrows.any (fun b => s.mentions b.1) then none else some s
     | _ => if borrows.any (fun b => s.mentions b.1) then none else some s
-  return .block sp ss
+  | .ifStmt sp c t e =>
+    if borrows.any (fun b => (Stmt.exprStmt sp c).mentions b.1) then none
+    else do
+      let t ← t.borrowMarkers borrows
+      match e with
+      | some e => return .ifStmt sp c t (some (← e.borrowMarkers borrows))
+      | none => return .ifStmt sp c t none
+  | .forOfStmt sp k x it body =>
+    if borrows.any (fun b => (Stmt.exprStmt sp it).mentions b.1) then none
+    else return .forOfStmt sp k x it (← body.borrowMarkers borrows)
+  | .block sp ss => return .block sp (← Stmt.borrowMarkersList borrows ss)
+  | _ => if borrows.any (fun b => s.mentions b.1) then none else some s
+
+def Stmt.borrowMarkersList (borrows : List (String × List Nat)) : List Stmt → Option (List Stmt)
+  | [] => some []
+  | s :: ss => return (← s.borrowMarkers borrows) :: (← Stmt.borrowMarkersList borrows ss)
+end
+
+/-- The body with each checked borrow statement replaced by its markers. -/
+def Stmt.borrowOwnershipBody (borrows : List (String × List Nat)) (body : Stmt) : Option Stmt :=
+  match body with
+  | .block sp ss => return .block sp (← Stmt.borrowMarkersList borrows ss)
+  | _ => if borrows.any (fun b => body.mentions b.1) then none else some body
 
 /-- The interpreter and translator share this source-level ownership guard.
 The marker makes a borrowed argument count as changed, but not as an alias

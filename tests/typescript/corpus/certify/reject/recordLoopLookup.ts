@@ -1,4 +1,4 @@
-// expect: a dynamic Record read must be guarded by Object.hasOwn on the same record and key
+// expect: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, or guard the read with Object.hasOwn(record, key)
 type Counts = Record<string, number>;
 
 export function total(r: Counts, keys: string[]): number {
