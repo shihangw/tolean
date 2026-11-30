@@ -1968,6 +1968,61 @@ test('nullable conditional Record receivers agree with Node for both keys', asyn
   }
 });
 
+// A missing key that names a property of Object.prototype, such as
+// 'toString', makes an unguarded Record read return the inherited property,
+// so `?? 0` does not apply. The interpreter leaves the model there, while a
+// read guarded by Object.hasOwn gives the fallback, as Node does.
+test('Record reads with an Object.prototype key agree with Node', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function unguarded(r: Counts, key: string): number {
+  return r[key] ?? 0;
+}
+
+export function guarded(r: Counts, key: string): number {
+  if (Object.hasOwn(r, key)) {
+    return r[key] ?? 0;
+  }
+  return 0;
+}
+`;
+  const record = { apple: 3, toLocaleString: 5 };
+  const inherited = ['toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty'];
+  const keys = ['apple', 'toLocaleString', 'missing', ...inherited];
+  const calls = keys.flatMap(key => ['unguarded', 'guarded'].map(f => ({ function: f, args: [record, key] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-prototype-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    const label = `${call.function}(${String(call.args[1])})`;
+    if (call.function === 'unguarded' && inherited.includes(call.args[1] as string)) {
+      // Node returns the inherited property, which is not a number.
+      expect(typeof node, label).not.toBe('number');
+      expect(value === null || !('value' in value), label).toBe(true);
+    } else {
+      expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', label)
+        .toBe(canonical(encode(node)));
+    }
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.
