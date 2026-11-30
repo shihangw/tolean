@@ -139,10 +139,14 @@ that the package changes. Such a function takes every variable of the
 package's state as its first parameters, and a function that assigns one
 also returns them after its own results. For example, `func Bump(d int) int`
 that assigns `count` becomes `def Bump (count : Int) (d : Int) : (Int × Int)`.
-A call of a function that assigns a variable cannot stand inside an
-expression, because Go leaves open whether `x` in `x + f()` is read before
-or after the call. The translator refuses such a call with a message. For
-now it also refuses a call of such a function as a statement. The proved
+A call of a function that assigns a variable may stand alone: as a
+statement `f(…)`, after `=` or `:=`, or after `return`. The caller then
+assigns the variables too, and takes the new values from the call's tuple,
+as in `let (a, n'11_2) := (G n x)` then `let n := n'11_2`. Such a call cannot
+stand inside an expression, in its arguments, after `var` or in the head of
+an `if`, `for` or `switch`, because Go leaves open whether `x` in
+`x + f()` is read before or after the call. The translator refuses a
+function with such a call with a message. The proved
 path takes these functions only when it proves every function that assigns
 a variable. A function may not declare a name of a variable it uses. The
 [decision record](../decisions/2026-11-29-go-package-state.md) gives the
