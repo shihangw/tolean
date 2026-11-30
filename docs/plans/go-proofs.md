@@ -45,7 +45,7 @@ Go guide documents it from then on.
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
 | Done: `==` and `!=` on structs, as `decide (p = q)` on a structure that derives `DecidableEq`; a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
-| `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
+| Done: `error`, `errors.New` and `fmt.Errorf` with a literal format that starts with `%w`, and `==` or `!=` with `nil` ([decision](../decisions/2026-12-05-go-errors.md)) | `Option GoError`, as today; `Go.isNil` for a comparison with `nil` | Other uses of `fmt` and `errors`, comparing two errors that are not `nil`, package-level sentinel errors, and errors in struct fields or slices |
 
 ### Statements and loops
 

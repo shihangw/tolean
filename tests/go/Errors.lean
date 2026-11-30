@@ -1,0 +1,115 @@
+import tolean.Go.Syntax.Parser
+import tolean.Go.Proof.Package
+
+/-! Errors: `error` values made by `errors.New` and by `fmt.Errorf` with a
+leading `%w`, `nil`, and comparisons with `nil`. The translation and the
+interpreter agree. The translator refuses comparing two errors that are not
+`nil`, other formats of `fmt.Errorf`, other functions of `errors` and `fmt`,
+a package that the file does not import, and a variable that hides it. -/
+open tolean.Go
+
+private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
+  match Syntax.parse ("package k\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n" ++ src) with
+  | .ok file => return file.decls
+  | .error _ => throw "the errors test did not parse"
+
+private def parseBare (src : String) : Except String (List Syntax.Decl) := do
+  match Syntax.parse ("package k\n" ++ src) with
+  | .ok file => return file.decls
+  | .error _ => throw "the errors test did not parse"
+
+/-- Both sides give the same outcome for `F(input)`, which is `expected`. -/
+private def agree (src : String) (roots : List String) (input : Int)
+    (expected : Except Eval.Val Eval.Val) : Bool :=
+  match parseDecls src with
+  | .error _ => false
+  | .ok decls =>
+    let translated := Pure.translateFuncs decls roots
+    let same : Option (Except Eval.Val Eval.Val) → Bool
+      | some (.ok v) => match expected with
+        | .ok w => decide (v = w)
+        | .error _ => false
+      | some (.error v) => match expected with
+        | .error w => decide (v = w)
+        | .ok _ => false
+      | none => false
+    translated.length == roots.length &&
+      same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ [.int input]) &&
+      same (Eval.runIn (Eval.program decls) "F" [.int input])
+
+private def check (src : String) (input : Int) (expected : Eval.Val) : Bool :=
+  agree src ["F"] input (.ok expected)
+
+private def refusedIn (parse : String → Except String (List Syntax.Decl)) (src : String) : Bool :=
+  match parse src with
+  | .error _ => false
+  | .ok decls => (Pure.translateFuncs decls ["F"]).isEmpty
+
+private def refused (src : String) : Bool := refusedIn parseDecls src
+
+private def errFn (body : String) : String :=
+  "func F(x int) error {\n" ++ body ++ "\n}\n"
+
+private def boolFn (body : String) : String :=
+  "func F(x int) bool {\n" ++ body ++ "\n}\n"
+
+-- Making errors.
+
+#guard check (errFn "return nil") 0 (.err none)
+#guard check (errFn "return errors.New(\"bad\")") 0 (.err (errorsNew "bad"))
+#guard check (errFn "if x < 0 { return errors.New(\"negative\") }; return nil") (-1)
+  (.err (errorsNew "negative"))
+#guard check (errFn "if x < 0 { return errors.New(\"negative\") }; return nil") 1 (.err none)
+#guard check (errFn "e := errors.New(\"inner\"); return fmt.Errorf(\"%w\", e)") 0
+  (.err (errorf (errorsNew "inner")))
+#guard check (errFn "return fmt.Errorf(\"%w: while checking\", errors.New(\"inner\"))") 0
+  (.err (errorf (errorsNew "inner")))
+#guard check (errFn "return fmt.Errorf(\"%w\", nil)") 0 (.err (errorf none))
+-- The zero value of `error` is `nil`.
+#guard check (errFn "var e error; return e") 0 (.err none)
+#guard check (errFn "var e error; if x > 0 { e = errors.New(\"pos\") }; return e") 3
+  (.err (errorsNew "pos"))
+
+-- Comparing with `nil`.
+
+#guard check (boolFn "var e error; return e == nil") 0 (.bool true)
+#guard check (boolFn "e := errors.New(\"a\"); return e == nil") 0 (.bool false)
+#guard check (boolFn "e := errors.New(\"a\"); return nil != e") 0 (.bool true)
+#guard check (boolFn "var e error; if x > 0 { e = errors.New(\"a\") }; return e != nil") 2 (.bool true)
+#guard check (boolFn "var e error; if x > 0 { e = errors.New(\"a\") }; return e != nil") 0 (.bool false)
+#guard check (boolFn "return fmt.Errorf(\"%w\", nil) == nil") 0 (.bool false)
+
+-- Errors across functions.
+
+#guard agree ("func Check(x int) error {\n if x < 0 { return errors.New(\"negative\") }\n return nil\n}\n" ++
+  "func F(x int) int {\n if err := Check(x); err != nil { return -1 }\n return x\n}\n")
+  ["Check", "F"] (-5) (.ok (.int (-1)))
+#guard agree ("func Check(x int) error {\n if x < 0 { return errors.New(\"negative\") }\n return nil\n}\n" ++
+  "func F(x int) int {\n if err := Check(x); err != nil { return -1 }\n return x\n}\n")
+  ["Check", "F"] 5 (.ok (.int 5))
+#guard agree ("func Div(a int, b int) (int, error) {\n if b == 0 { return 0, errors.New(\"zero\") }\n return a / b, nil\n}\n" ++
+  "func F(x int) int {\n q, err := Div(10, x)\n if err != nil { return -1 }\n return q\n}\n")
+  ["Div", "F"] 0 (.ok (.int (-1)))
+#guard agree ("func Div(a int, b int) (int, error) {\n if b == 0 { return 0, errors.New(\"zero\") }\n return a / b, nil\n}\n" ++
+  "func F(x int) int {\n q, err := Div(10, x)\n if err != nil { return -1 }\n return q\n}\n")
+  ["Div", "F"] 3 (.ok (.int 3))
+
+-- Refused.
+
+-- Two errors that are not `nil`: Go compares them by identity.
+#guard refused (boolFn "a := errors.New(\"a\"); b := errors.New(\"a\"); return a == b")
+#guard refused (boolFn "a := errors.New(\"a\"); return a != a")
+-- Other formats, verbs, or a format that is not a literal.
+#guard refused (errFn "return fmt.Errorf(\"bad %d\", x)")
+#guard refused (errFn "return fmt.Errorf(\"%w %w\", nil, nil)")
+#guard refused (errFn "return fmt.Errorf(\"x %w\", nil)")
+#guard refused (errFn "f := \"%w\"; return fmt.Errorf(f, nil)")
+-- `%w` needs an error, and `errors.New` a string.
+#guard refused (errFn "return fmt.Errorf(\"%w\", x)")
+#guard refused (errFn "return errors.New(x)")
+-- Other functions of the packages.
+#guard refused (boolFn "e := errors.New(\"a\"); return errors.Is(e, e)")
+#guard refused (errFn "return fmt.Sprintf(\"a\")")
+-- A file that does not import the package.
+#guard refusedIn parseBare (errFn "return errors.New(\"a\")")
+#guard refusedIn parseBare (errFn "return fmt.Errorf(\"%w\", nil)")

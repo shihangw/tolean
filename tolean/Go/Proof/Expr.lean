@@ -176,13 +176,61 @@ theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span
 
 theorem eval_method (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (x : Expr)
     (m f : String) (args : List Expr) (hm : p.methods.lookup m = some f)
-    (hs : p.stateful.contains f = false) (hw : p.writers.contains f = false) :
+    (hs : p.stateful.contains f = false) (hw : p.writers.contains f = false)
+    (hx : Eval.pkgName x = false) :
     Eval.eval p fuel ρ (.call sp (.selector sp' x m) args false) =
       (Eval.evalList p fuel ρ (x :: args)).andThen (callS p fuel f) := by
-  rw [Eval.eval]
-  simp only [hm, hw, Bool.false_eq_true, ↓reduceIte]
-  rw [Eval.callFunc, Eval.stateNames, if_neg (by simpa using hs), Eval.evalIdents]
+  have hw' : f ∉ p.writers := by simpa using hw
+  have e1 : Eval.eval p fuel ρ (.call sp (.selector sp' x m) args false) =
+      Eval.callFunc p fuel ρ f (x :: args) := by
+    have hpc : Eval.pkgCall p ρ x m args = none := by
+      cases x <;> simp_all [Eval.pkgCall, Eval.pkgName]
+    rw [Eval.eval, hpc]
+    simp [hm, hw']
+  rw [e1, Eval.callFunc, Eval.stateNames, if_neg (by simpa using hs), Eval.evalIdents]
   rfl
+
+theorem eval_errorsNew (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
+    (a : Expr) (hl : ρ.lookup "errors" = none) (hi : p.imports.contains "errors" = true) :
+    Eval.eval p fuel ρ (.call sp (.selector sp' (.ident xsp "errors") "New") [a] false) =
+      (Eval.eval p fuel ρ a).andThen fun
+        | .str s => .ok (.err (tolean.Go.errorsNew s))
+        | _ => none := by
+  have hpc : Eval.pkgCall p ρ (.ident xsp "errors") "New" [a] = some .errorsNew := by
+    simpa [Eval.pkgCall, hl] using hi
+  rw [Eval.eval, hpc]
+  simp only [Eval.evalList]
+  rcases Eval.eval p fuel ρ a with _ | _ | w
+  · rfl
+  · rfl
+  · cases w <;> rfl
+
+theorem errorfFormat_eval {p : Eval.Program} {fuel : Nat} {ρ : Eval.Env} {f : Expr}
+    (hf : Eval.errorfFormat f = true) : ∃ s, Eval.eval p fuel ρ f = some (.ok (.str s)) := by
+  unfold Eval.errorfFormat at hf
+  split at hf
+  · next raw =>
+    cases h : Eval.stringLit? raw with
+    | none => simp [h] at hf
+    | some s => exact ⟨s, by simp [Eval.eval, h, Res.lift]⟩
+  · simp at hf
+
+theorem eval_errorf (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
+    (f a : Expr) (hl : ρ.lookup "fmt" = none) (hi : p.imports.contains "fmt" = true)
+    (hf : Eval.errorfFormat f = true) :
+    Eval.eval p fuel ρ (.call sp (.selector sp' (.ident xsp "fmt") "Errorf") [f, a] false) =
+      (Eval.eval p fuel ρ a).andThen fun
+        | .err e => .ok (.err (tolean.Go.errorf e))
+        | _ => none := by
+  have hpc : Eval.pkgCall p ρ (.ident xsp "fmt") "Errorf" [f, a] = some .errorf := by
+    simpa [Eval.pkgCall, hl, hf] using hi
+  obtain ⟨s, hs⟩ := errorfFormat_eval (p := p) (fuel := fuel) (ρ := ρ) hf
+  rw [Eval.eval, hpc]
+  simp only [Eval.evalList, hs, Res.andThen_ok]
+  rcases Eval.eval p fuel ρ a with _ | _ | w
+  · rfl
+  · rfl
+  · cases w <;> rfl
 
 theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none)
@@ -273,6 +321,21 @@ theorem out_ext1 {op : IR.ExprExt} {a : IR.Expr} (h : IR.Expr.eval fs fuel ρ (.
   cases ha : IR.Expr.eval fs fuel ρ a with
   | none => simp [ha] at h
   | some wa => simp [ha] at h; exact ⟨_, rfl, h⟩
+
+/-- `Go.isNil x` on an error. -/
+theorem out_isNil {x : IR.Expr} (h : IR.Expr.eval fs fuel ρ (.ext .isNil [x]) = some v) :
+    ∃ e, IR.Expr.eval fs fuel ρ x = some (.err e) ∧ v = .bool (tolean.Go.isNil e) := by
+  obtain ⟨w, hw, hap⟩ := out_ext1 h
+  cases w <;> simp [IR.ExprExt.apply] at hap
+  exact ⟨_, hw, hap.symm⟩
+
+theorem errNil_eval : IR.Expr.eval fs fuel ρ (.ext .errNil []) = some (.err none) := by
+  simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply]
+
+theorem nilOther_cases {a b x : IR.Expr} (h : nilOther a b = some x) :
+    (a = .ext .errNil [] ∧ x = b) ∨ (b = .ext .errNil [] ∧ x = a) := by
+  unfold nilOther at h
+  split at h <;> simp_all
 
 theorem out_neg {a : IR.Expr} (h : IR.Expr.eval fs fuel ρ (.neg a) = some v) :
     ∃ i, IR.Expr.eval fs fuel ρ a = some (.int i) ∧ v = .int (-i) := by
@@ -389,7 +452,7 @@ def fault : Val → Option Val
   | .int i => if i = 0 then some Eval.divideByZero else none
   | .str m => if m = "" then none else some (.str m)
   | .bool _ | .strct _ => none
-  | .pair .. | .slice _ => none
+  | .pair .. | .slice _ | .err _ => none
 
 /-- The panic of the first check of `ds` that fails. -/
 def firstFault : List Val → Option Val
@@ -777,6 +840,19 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
   case eq =>
     split at h
     · exact absurd h reject_ne_ok
+    · split at h
+      · next hn =>
+        simp only [pure_ok, Prod.mk.injEq] at h
+        obtain ⟨rfl, -⟩ := h
+        obtain ⟨e, hx, rfl⟩ := out_isNil hv
+        rcases nilOther_cases hn with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+        · exact ⟨_, _, errNil_eval, hx, binaryOut_plain (by decide) (by decide) (by decide)
+            (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
+            (by simp [divisors, divisors.divisorsList])⟩
+        · exact ⟨_, _, hx, errNil_eval, binaryOut_plain (by decide) (by decide) (by decide)
+            (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
+            (by simp [divisors, divisors.divisorsList])⟩
+      · exact absurd h reject_ne_ok
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
@@ -787,6 +863,21 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
   case ne =>
     split at h
     · exact absurd h reject_ne_ok
+    · split at h
+      · next hn =>
+        simp only [pure_ok, Prod.mk.injEq] at h
+        obtain ⟨rfl, -⟩ := h
+        obtain ⟨r, hr, rfl⟩ := out_not hv
+        obtain ⟨e, hx, he⟩ := out_isNil hr
+        cases he
+        rcases nilOther_cases hn with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+        · exact ⟨_, _, errNil_eval, hx, binaryOut_plain (by decide) (by decide) (by decide)
+            (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
+            (by simp [divisors, divisors.divisorsList])⟩
+        · exact ⟨_, _, hx, errNil_eval, binaryOut_plain (by decide) (by decide) (by decide)
+            (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
+            (by simp [divisors, divisors.divisorsList])⟩
+      · exact absurd h reject_ne_ok
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
@@ -1402,18 +1493,22 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 rintro fs' rfl; cases te <;> simp [constType] at ht
               have hnot'' : ∀ vs, w ≠ .slice vs := by
                 rintro vs rfl; cases te <;> simp [constType] at ht
+              have hnote : ∀ e, w ≠ .err e := by
+                rintro e rfl; cases te <;> simp [constType] at ht
               have hv' : v = w := by
                 cases w with
                 | pair a b => exact absurd rfl (hnot a b)
                 | strct fs' => exact absurd rfl (hnot' fs')
                 | slice vs => exact absurd rfl (hnot'' vs)
-                | _ => simp [valueCode, IR.Expr.eval] at hv; exact hv.symm
+                | err e => exact absurd rfl (hnote e)
+                | _ => (simp [valueCode, IR.Expr.eval] at hv) <;> exact hv.symm
               subst hv'
               refine ⟨[], ?_, checkVals_nil, ?_⟩
               · cases v with
                 | pair a b => exact absurd rfl (hnot a b)
                 | strct fs' => exact absurd rfl (hnot' fs')
                 | slice vs => exact absurd rfl (hnot'' vs)
+                | err e => exact absurd rfl (hnote e)
                 | _ => simp [valueCode, divisors, IR.Expr.evalList]
               · rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
                 simp [Eval.global, hw, outcome_nil, Res.lift]
@@ -1427,6 +1522,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               simp only [IR.Expr.eval, Option.some.injEq] at hv
               subst hv
               refine ⟨[], by simp [divisors, IR.Expr.evalList], checkVals_nil, ?_⟩
+              rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
+              simp [Eval.global, hc, hb, outcome_nil, Res.lift]
+            · next hb =>
+              simp only [pure_ok, Prod.mk.injEq] at h
+              obtain ⟨rfl, -⟩ := h
+              rw [errNil_eval, Option.some.injEq] at hv
+              subst hv
+              refine ⟨[], by simp [divisors, divisors.divisorsList, IR.Expr.evalList],
+                checkVals_nil, ?_⟩
               rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
               simp [Eval.global, hc, hb, outcome_nil, Res.lift]
             · exact absurd h reject_ne_ok
@@ -1768,8 +1872,50 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp only [andThen_outcome, hc f vs _ (callR_of_callO hv)]
                 exact outcome_some ds v
             · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+      -- `errors.New(s)`.
+      · rename_i a
+        split at h
+        · exact absurd h reject_ne_ok
+        · next hpk =>
+          simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hpk
+          simp only [bind_ok] at h
+          obtain ⟨⟨ca, ta⟩, hca, h⟩ := h
+          cases ta <;> simp only [pure_ok, Prod.mk.injEq] at h <;> try exact absurd h reject_ne_ok
+          obtain ⟨rfl, -⟩ := h
+          obtain ⟨x, hx, hap⟩ := out_ext1 hv
+          obtain ⟨ds, hds, hint, he⟩ := ihe env a ca _ hca ρs ρo x ha hs hx
+          cases x <;> simp [IR.ExprExt.apply] at hap
+          subst hap
+          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, hint, ?_⟩
+          rw [eval_errorsNew (hl := scoped_none hs (by simpa [Pure.Env.has] using hpk.1))
+            (hi := by rw [← hp]; simpa using hpk.2), he]
+          unfold outcome
+          cases firstFault ds <;> rfl
+      -- `fmt.Errorf(f, e)`.
+      · rename_i f a
+        split at h
+        · exact absurd h reject_ne_ok
+        · next hpk =>
+          simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hpk
+          simp only [bind_ok] at h
+          obtain ⟨⟨ca, ta⟩, hca, h⟩ := h
+          cases ta <;> simp only [pure_ok, Prod.mk.injEq] at h <;> try exact absurd h reject_ne_ok
+          obtain ⟨rfl, -⟩ := h
+          obtain ⟨x, hx, hap⟩ := out_ext1 hv
+          obtain ⟨ds, hds, hint, he⟩ := ihe env a ca _ hca ρs ρo x ha hs hx
+          cases x <;> simp [IR.ExprExt.apply] at hap
+          subst hap
+          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, hint, ?_⟩
+          rw [eval_errorf (hl := scoped_none hs (by simpa [Pure.Env.has] using hpk.1.1))
+            (hi := by rw [← hp]; simpa using hpk.1.2) (hf := hpk.2), he]
+          unfold outcome
+          cases firstFault ds <;> rfl
       -- `x.M(…)`: a call of the method's function with `x` first.
-      · next sp x m args =>
+      · next sp x m args _ _ =>
+        split at h
+        · exact absurd h reject_ne_ok
+        next hpx =>
+        simp only [Bool.not_eq_true] at hpx
         simp only [bind_ok] at h
         obtain ⟨codes, hcodes, h⟩ := h
         cases hhd : codes.head? with
@@ -1810,7 +1956,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   simp only [hvs, Option.bind_some] at hv
                   obtain ⟨ds, hds, hint, hargs⟩ := iha env (x :: args) codes hcodes ρs ρo vs ha hs hvs
                   refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
-                  rw [eval_method p fuel ρs _ _ x m _ args hm' hst'.1 hst'.2, hargs]
+                  rw [eval_method p fuel ρs _ _ x m _ args hm' hst'.1 hst'.2 hpx, hargs]
                   simp only [andThen_outcome, hc _ vs _ (callR_of_callO hv)]
                   exact outcome_some ds v
               · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h

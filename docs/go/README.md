@@ -90,8 +90,8 @@ a transfer with pure functions.
 
 ### What is proved
 
-A pure function takes and returns `int`, `int64`, `bool` and `string`
-values, one or several, and calls only other pure functions. Its body may declare locals with
+A pure function takes and returns `int`, `int64`, `bool`, `string` and
+`error` values, one or several, and calls only other pure functions. Its body may declare locals with
 `:=` or `var`, assign them with `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `++`
 and `--`, test with `if`, `else` and `switch`, and return. The translator writes each pure
 function through `tolean/Go/Translate/Pure.lean`, which proves that
@@ -339,6 +339,16 @@ change in the body. The output reads `Go.sliceAt s i` after a bounds test,
 so the function returns `Except`. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
+
+The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
+`fmt.Errorf` with a literal format that starts with `%w` and has no other
+verb, when the file imports the package. An error compares only with `nil`,
+as `Go.isNil e`. Comparing two errors that are not `nil`, package-level
+sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
+struct fields or slices stay refused, because Go compares errors by
+identity, which the model leaves out. The
+[decision record](../decisions/2026-12-05-go-errors.md) gives the details,
+and the corpus package `errs` shows the output.
 
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
