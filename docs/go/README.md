@@ -146,9 +146,13 @@ as in `let (a, n'11_2) := (G n x)` then `let n := n'11_2`. Such a call cannot
 stand inside an expression, in its arguments, after `var` or in the head of
 an `if`, `for` or `switch`, because Go leaves open whether `x` in
 `x + f()` is read before or after the call. The translator refuses a
-function with such a call with a message. The proved
-path takes these functions only when it proves every function that assigns
-a variable. A function may not declare a name of a variable it uses. The
+function with such a call with a message. When a reached function uses a
+variable that changes, every function that assigns one must be on the
+proved path: a root, or reached from one, and accepted. Otherwise the
+translator refuses the package with a message that names the function and
+the reason, such as "add --root G" for one the roots do not reach, since the
+output would read the variable as its initial value. A function may not
+declare a name of a variable it uses. The
 [decision record](../decisions/2026-11-29-go-package-state.md) gives the
 reasons.
 
@@ -172,12 +176,21 @@ after a test of the index. A local made by a literal, `var xs []int`,
 written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
-check. Any other `append`, `make` with a length or a computed capacity,
-`xs[i] = e`, slice expressions,
-`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
-a slice keep the function on the string translation. No code of the proved
-path changes a slice, so a list is exact even when two slices share an
-array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
+check. Such a local can also change an element with `xs[i] = e`, written
+`Go.sliceSet xs i e` after a test of the index, which Go makes after it
+evaluates `i` and `e`; the
+[index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
+gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
+a computed capacity, slice expressions,
+`xs == nil`, slices of slices, keyed elements whose keys are not growing
+literals, and `range` over a slice keep the function on the string
+translation. Slices of structs, such as `[]P{P{1, "a"}}`, and keyed elements
+such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
+the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
+explains why `xs == nil` waits for a slice model that records `nil`. Only the
+statements of an owned local change a slice, and no other slice shares its
+array, so a list is exact even when two other slices share one; the
+[decision record](../decisions/2026-11-29-go-slices.md) gives the
 reasons, and the corpus package `slices` shows the output.
 
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A
@@ -316,7 +329,11 @@ The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
 local, `len` of a local, or a sum, difference or product of those. Each bound
 must have type `int`, must not read the counter, and must contain no division,
-so it cannot panic. The body must not change what the bounds read. The counter
+so it cannot panic. The body must not change what the bounds read. It may set
+an element of a slice whose length alone the bound reads, as
+`for i := 0; i < len(xs); i++ { xs[i] = 2 * xs[i] }`, because that keeps the
+length (`Proof.Bound.counted_bound_fixed`); the package must not declare its
+own `len`. The counter
 must have a fresh, unreserved name. The body may update locals, declare
 iteration-local variables, and use the existing non-returning `if` forms. For
 example, `func Bytes(s string) int` may sum `int(s[i])` with

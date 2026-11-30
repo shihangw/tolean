@@ -901,6 +901,23 @@ theorem basic_divisors {ctx : Ctx} {te : Expr} {t : Ty} (_ht : basicTypeOf ctx t
     divisors (zeroCode t) = [] := by
   cases t <;> simp [zeroCode, divisors, divisors.divisorsList]
 
+theorem zeroFields_divisors :
+    ∀ tys : List (String × Ty),
+      divisors.divisorsFields (tys.map fun (f, t) => (f, zeroCode t)) = []
+  | [] => by simp [divisors.divisorsFields]
+  | (_, t) :: tys => by
+    simp only [List.map_cons, divisors.divisorsFields, zeroFields_divisors tys, List.append_nil]
+    cases t <;> simp [zeroCode, divisors, divisors.divisorsList]
+
+theorem elemZero_divisors (ctx : Ctx) (t : Ty) : divisors (elemZero ctx t) = [] := by
+  cases t with
+  | strct name =>
+    simp only [elemZero]
+    split
+    · simp [divisors, zeroFields_divisors]
+    · simp [divisors]
+  | _ => simp [elemZero, zeroCode, divisors, divisors.divisorsList]
+
 /-- `S{}`: each field's zero value. -/
 theorem zero_fields {ctx : Ctx} {ρ : Eval.Env} :
     ∀ {fields : List (String × Expr)} {tys : List (String × Ty)} {vs : List (String × Val)},
@@ -978,6 +995,87 @@ theorem divisorsFields_zip :
   | [], _ :: _, hl | _ :: _, [], hl => by simp at hl
   | n :: ns, c :: cs, hl => by
     simp [divisors.divisorsFields, divisors.divisorsList, divisorsFields_zip (by simpa using hl : ns.length = cs.length)]
+
+theorem translateArgs_length {ctx : Ctx} {env : Pure.Env} :
+    ∀ {n : Nat} {es : List Expr} {cs : List (IR.Expr × Ty)},
+      translateArgs ctx env n es = .ok cs → cs.length = es.length
+  | _, [], cs, h => by
+    simp only [translateArgs, pure_ok] at h; subst h; rfl
+  | 0, _ :: _, _, h => by simp only [translateArgs] at h; exact absurd h reject_ne_ok
+  | n + 1, _ :: es, cs, h => by
+    simp only [translateArgs] at h
+    tm_simp at h
+    obtain ⟨a, -, b, hb, rfl⟩ := h
+    simp [translateArgs_length hb]
+
+theorem evalList_replicate_append {ρ : Eval.Env} {z : IR.Expr} {w : Val}
+    (hz : IR.Expr.eval fs fuel ρ z = some w) :
+    ∀ (k : Nat) (l : List IR.Expr), IR.Expr.evalList fs fuel ρ (List.replicate k z ++ l) =
+      (IR.Expr.evalList fs fuel ρ l).map (List.replicate k w ++ ·)
+  | 0, l => by cases h : IR.Expr.evalList fs fuel ρ l <;> simp [h]
+  | k + 1, l => by
+    rw [List.replicate_succ, List.cons_append, IR.Expr.evalList, hz,
+      evalList_replicate_append hz k l]
+    cases IR.Expr.evalList fs fuel ρ l <;> simp [List.replicate_succ, bind, Option.bind]
+
+theorem evalList_placeAt {ρ : Eval.Env} {z : IR.Expr} {w : Val}
+    (hz : IR.Expr.eval fs fuel ρ z = some w) :
+    ∀ (n : Nat) (ps : List Nat) (cs : List IR.Expr), ps.length = cs.length →
+      IR.Expr.evalList fs fuel ρ (Eval.placeAt z n ps cs) =
+        (IR.Expr.evalList fs fuel ρ cs).map (Eval.placeAt w n ps)
+  | _, [], [], _ => by simp [Eval.placeAt, IR.Expr.evalList]
+  | _, [], _ :: _, h => by simp at h
+  | _, _ :: _, [], h => by simp at h
+  | n, q :: ps, c :: cs, h => by
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at h
+    simp only [Eval.placeAt]
+    rw [evalList_replicate_append hz, IR.Expr.evalList, evalList_placeAt hz (q + 1) ps cs h,
+      IR.Expr.evalList]
+    cases IR.Expr.eval fs fuel ρ c <;> cases IR.Expr.evalList fs fuel ρ cs <;> simp [Eval.placeAt]
+
+theorem divisorsList_placeAt {z : IR.Expr} (hz : divisors z = []) :
+    ∀ (n : Nat) (ps : List Nat) (cs : List IR.Expr),
+      divisors.divisorsList (Eval.placeAt z n ps cs) = divisors.divisorsList (cs.take ps.length)
+  | _, [], cs => by simp [Eval.placeAt, divisors.divisorsList]
+  | _, _ :: _, [] => by simp [Eval.placeAt, divisors.divisorsList]
+  | n, q :: ps, c :: cs => by
+    have rep : ∀ (k : Nat) (l : List IR.Expr),
+        divisors.divisorsList (List.replicate k z ++ l) = divisors.divisorsList l := by
+      intro k l
+      induction k with
+      | zero => simp
+      | succ k ih => simp [List.replicate_succ, divisors.divisorsList, hz, ih]
+    simp only [Eval.placeAt, rep, divisors.divisorsList, List.length_cons, List.take_succ_cons,
+      divisorsList_placeAt hz (q + 1) ps cs]
+
+theorem slicePositions_length (elts : List Expr) :
+    ∀ (n : Nat) (ps : List Nat), Eval.slicePositions n elts = some ps →
+      ps.length = elts.length := by
+  induction elts with
+  | nil => intro n ps h; simp [Eval.slicePositions] at h; subst h; rfl
+  | cons e es ih =>
+    intro n ps h
+    cases e
+    case keyValue sp k v =>
+      cases k
+      case lit sp' kind raw =>
+        cases kind
+        case int =>
+          simp only [Eval.slicePositions, Option.bind_eq_bind] at h
+          cases hr : Eval.intLit? raw with
+          | none => simp [hr] at h
+          | some m =>
+            simp only [hr, Option.bind_some] at h
+            split at h
+            · simp at h
+            · obtain ⟨rest, hrest, rfl⟩ := Option.map_eq_some_iff.mp h
+              simp [ih _ rest hrest]
+        all_goals simp [Eval.slicePositions] at h
+      all_goals simp [Eval.slicePositions] at h
+    all_goals
+      simp only [Eval.slicePositions] at h
+      obtain ⟨rest, hrest, rfl⟩ := Option.map_eq_some_iff.mp h
+      simp [ih _ rest hrest]
 
 theorem evalElems_eq (p : Eval.Program) (fuel : Nat) (env : Eval.Env) :
     ∀ elts : List Expr, Eval.evalElems p fuel env elts = Eval.evalList p fuel env (elts.map Eval.elemValue)
@@ -1272,10 +1370,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [cs, ci]) =
                 some (.str (sliceFault vs k)) := by
               simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-            have hzd : divisors (zeroCode et) = [] := by
-              cases et <;> simp [zeroCode, divisors, divisors.divisorsList]
+            have hzd := elemZero_divisors ctx et
             refine ⟨da ++ (db ++ [.str (sliceFault vs k)]), ?_, ?_, ?_⟩
-            · have hd : divisors (.ext .sliceAt [cs, ci, zeroCode et]) =
+            · have hd : divisors (.ext .sliceAt [cs, ci, elemZero ctx et]) =
                   divisors cs ++ (divisors ci ++ [.ext .sliceFault [cs, ci]]) := by
                 simp [divisors, divisors.divisorsList, hzd]
               rw [hd]
@@ -1572,12 +1669,75 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simpa using this
       -- `[]T{…}`: a slice literal.
       · next sp tsp te elts =>
-        cases hbt : basicTypeOf ctx te with
-        | none => simp [hbt] at h
+        cases hbt : elemTypeOf ctx te with
+        | none => simp [hbt, reject, throw, throwThe, MonadExceptOf.throw] at h
         | some et =>
           simp only [hbt] at h
+          split at h
+          · next hkeyed =>
+            cases hps : Eval.slicePositions 0 elts with
+            | none => simp [hps, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some ps =>
+            simp only [hps] at h
+            split at h
+            · simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            next hns =>
+            tm_simp at h
+            obtain ⟨codes, hcodes, hfit, rfl, -⟩ := h
+            have hbasic : basicTypeOf ctx te = some et ∧ Eval.zeroOf p te = Eval.basicZeroOf p te := by
+              cases te with
+              | ident _ name =>
+                simp only [elemTypeOf] at hbt
+                split at hbt
+                · simp at hbt; subst hbt; simp at hns
+                · next hs =>
+                  refine ⟨hbt, ?_⟩
+                  have : p.structs.lookup name = none := by
+                    rw [← hp]; cases h' : ctx.program.structs.lookup name
+                    · rfl
+                    · simp [h'] at hs
+                  simp [Eval.zeroOf, this]
+              | _ => simp [elemTypeOf] at hbt
+            obtain ⟨w0, hw0⟩ : ∃ w0, IR.Expr.eval fs fuel ρo (zeroCode et) = some w0 := by
+              have hb : ∀ u, basicType u = some et → ∃ w0, IR.Expr.eval fs fuel ρo (zeroCode et) = some w0 := by
+                intro u hu
+                unfold basicType at hu
+                split at hu <;> simp only [Option.some.injEq, reduceCtorEq] at hu <;> subst hu <;>
+                  simp [zeroCode, IR.Expr.eval]
+              have h1 := hbasic.1
+              unfold basicTypeOf at h1
+              split at h1
+              · split at h1
+                · exact hb _ h1
+                · split at h1
+                  · simp at h1
+                  · exact hb _ h1
+              · simp at h1
+            have hz := basic_zero hbasic.1 hw0
+            rw [hp] at hz
+            have hlen : ps.length = (codes.map (·.1)).length := by
+              rw [slicePositions_length elts 0 ps hps, List.length_map, translateArgs_length hcodes,
+                List.length_map]
+            simp only [IR.Expr.eval, Option.bind_eq_bind] at hv
+            rw [evalList_placeAt hw0 0 ps _ hlen] at hv
+            cases hvs : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
+            | none => simp [hvs] at hv
+            | some vs =>
+              simp [hvs] at hv
+              subst hv
+              obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
+              refine ⟨ds, ?_, hint, ?_⟩
+              · have hzd : divisors (zeroCode et) = [] := by
+                  cases et <;> simp [zeroCode, divisors, divisors.divisorsList]
+                simp only [divisors]
+                rw [divisorsList_placeAt hzd, hlen, List.take_length]
+                exact hds
+              · rw [Eval.eval]
+                simp only [hkeyed, ↓reduceIte, hps, hbasic.2, hz, evalElems_eq, hargs]
+                exact outcome_map ds vs _
+          next hkey =>
           tm_simp at h
-          obtain ⟨hkey, codes, hcodes, hfit, rfl, -⟩ := h
+          obtain ⟨codes, hcodes, hfit, rfl, -⟩ := h
           simp only [IR.Expr.eval, Option.bind_eq_bind] at hv
           cases hvs : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
           | none => simp [hvs] at hv
@@ -1636,5 +1796,53 @@ theorem expr_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel
     ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧ CheckVals ds ∧
       Eval.eval p fuel ρs e = some (outcome ds v) :=
   (expr_sound_aux fs fuel p hp hc n).1 env e c t h ρs ρo v ha hs hv
+
+/-- `xs[i] = v` on a slice gives the list with `v` at `i`, unless the test of
+the index fails. -/
+theorem setIndex_outcome (vs : List Val) (i : Int) (v : Val) :
+    Eval.setIndex (.slice vs) (.int i) v =
+      some (outcome [.str (sliceFault vs i)] (Val.slice (sliceSet vs i v))) := by
+  unfold Eval.setIndex outcome sliceFault
+  by_cases hb : 0 ≤ i ∧ i.toNat < vs.length
+  · have hb' : 0 ≤ i ∧ i < sliceLen vs := by unfold sliceLen; omega
+    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none]
+    simp [sliceSet, hb.1]
+  · have hb' : ¬ (0 ≤ i ∧ i < sliceLen vs) := by unfold sliceLen; omega
+    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, indexMessage_ne]
+    rfl
+
+/-- The code of `x[i] = e` gives a slice only when the interpreter evaluates
+the index and the value to the same slice, or panics because a check of the
+code fails. -/
+theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
+    (h : translateArgs ctx env exprFuel [i, e] = .ok [(ci, ti), (ce, te)])
+    {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
+    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSet [.var x, ci, ce]) = some w) :
+    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSet [.var x, ci, ce])) = some ds ∧
+      CheckVals ds ∧ ρs.lookup x = some old ∧
+      ((Eval.evalList p fuel ρs [i, e]).andThen fun
+          | [vi, ve] => Eval.setIndex old vi ve
+          | _ => none) = some (outcome ds w) := by
+  obtain ⟨a, y, z, hx, hy, hz, happ⟩ := out_ext3 hv
+  simp only [IR.Expr.eval] at hx
+  have hl : IR.Expr.evalList fs fuel ρo ([(ci, ti), (ce, te)].map (·.1)) = some [y, z] := by
+    simp [IR.Expr.evalList, hy, hz]
+  obtain ⟨ds, hds, hck, hev⟩ := (expr_sound_aux fs fuel p hp hc exprFuel).2 env _ _ h ρs ρo _ ha hs hl
+  cases a <;> cases y <;> simp [IR.ExprExt.apply] at happ
+  next vs k =>
+  subst happ
+  have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
+      some (.str (sliceFault vs k)) := by
+    simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
+  refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
+  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
+        divisors.divisorsList ([(ci, ti), (ce, te)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
+      simp [divisors, divisors.divisorsList]
+    rw [hd]
+    exact evalList_append hds (evalList_single hfault)
+  · rw [ha x]; exact hx
+  · rw [hev]
+    exact outcome_then (setIndex_outcome vs k z)
 
 end tolean.Go.Proof

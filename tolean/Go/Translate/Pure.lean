@@ -205,13 +205,20 @@ def basicTypeOf (ctx : Ctx) : Expr → Option Ty
     else basicType name
   | _ => none
 
+/-- The type of the elements of a slice type `[]T`: a struct type of the
+package, or what `basicTypeOf` gives. -/
+def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
+  match te with
+  | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | _ => none
+
 /-- The type that a type expression names: a struct type of the package, or
 what `basicTypeOf` gives. -/
 def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
   | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
   -- `[]T`: the subset takes slices of predeclared types.
-  | .sliceType _ elem => (.slice ·) <$> basicTypeOf ctx elem
+  | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
 /-- The types of struct fields, when each has a predeclared type and a name
@@ -240,6 +247,16 @@ def zeroCode : Ty → IR.Expr
   | .pair .. => .none
   -- A slice is `nil`, which has no elements.
   | .slice t => .list [] t.lean
+
+/-- The zero value of an element of a slice, as code: a struct with the zero
+value of each field, or `zeroCode`. The output gives it for an index out of
+range, which then panics, so the value is never used. -/
+def elemZero (ctx : Ctx) : Ty → IR.Expr
+  | .strct name =>
+    match structTys ctx name with
+    | some tys => .struct (tys.map fun (f, t) => (f, zeroCode t)) ⟨"", name⟩ []
+    | none => .none
+  | t => zeroCode t
 
 /-! ### Expressions -/
 
@@ -337,6 +354,7 @@ def divisors : IR.Expr → List IR.Expr
   | .division _ a b => divisors a ++ divisors b ++ tested b
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .not a => divisors a
   | .neg a => divisors a
   | .decide a => divisors a
@@ -547,7 +565,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         pure (.ext .byteAt [cs, ci], .byte)
       | .slice t =>
         unless ti.isNum do reject sp "an index must be an integer"
-        pure (.ext .sliceAt [cs, ci, zeroCode t], t)
+        pure (.ext .sliceAt [cs, ci, elemZero ctx t], t)
       | _ => reject sp "the subset indexes only strings and slices"
     | .call sp (.ident _ f) args false => do
       if env.has f then reject sp s!"'{f}' is a local, not a function"
@@ -634,10 +652,19 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
         unless argsFit codes (tys.map (·.2)) do reject sp "the elements do not fit the fields"
         pure (.struct ((tys.map (·.1)).zip (codes.map (·.1))) ref [], .strct name)
-    -- `[]T{a, b, …}`: a slice of elements of a predeclared type, without keys.
+    -- `[]T{a, b, …}`: a slice of elements of a predeclared type or a struct
+    -- type, without keys.
     | .composite sp (some (.sliceType _ te)) elts => do
-      let some t := basicTypeOf ctx te | reject sp "the subset takes slices only of predeclared types"
-      if elts.any Eval.isKeyed then reject sp "the subset leaves out keys in a slice literal"
+      let some t := elemTypeOf ctx te | reject sp "the subset takes slices only of predeclared types and structs"
+      if elts.any Eval.isKeyed then
+        -- With keys, each element at its index and zeros in the gaps.
+        let some ps := Eval.slicePositions 0 elts
+          | reject sp "the keys of a slice literal must be integer literals that grow, up to 2^20"
+        if t matches .strct _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
+        let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
+        pure (.list (Eval.placeAt (zeroCode t) 0 ps (codes.map (·.1))) t.lean, .slice t)
+      else
       let codes ← translateArgs ctx env fuel elts
       unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
       pure (.list (codes.map (·.1)) t.lean, .slice t)
@@ -691,6 +718,7 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .sliceAppend args => orderHoist (orderList args)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
     orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
   | .not a => orderScope a
@@ -858,6 +886,7 @@ def stmtChanges : Stmt → List String
   | .assign _ _ lhs _ => lhs.filterMap fun
     | .ident _ n => some n
     | .selector _ (.ident _ n) _ => some n
+    | .index _ (.ident _ n) _ => some n
     | _ => none
   | .incDec _ _ (.ident _ n) => [n]
   | .block _ ss => changesList ss
@@ -1120,6 +1149,17 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
+    -- `x[i] = e` sets an element of the local slice `x`. The index and the
+    -- value are evaluated in order, then the index is tested.
+    | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
+      let some l := env.lookup x | reject sp s!"unknown local '{x}'"
+      let .slice et := l.type | reject sp "the subset sets only elements of slices"
+      let codes ← translateTopArgs ctx env sp [i, e]
+      let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
+      unless ti.isNum do reject sp "an index must be an integer"
+      unless te.fits et do reject sp "the value does not have the type of the elements"
+      let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]
+      return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
     | .incDec sp op (.ident _ x) => do
       let some o := Eval.incDecOp? op | reject sp s!"the operator '{op}' is not supported"
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
@@ -1146,6 +1186,8 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
       unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do
         reject sp "the counted body must not change its counter or what its bound reads, or contain another loop"
+      unless Eval.lenBuiltin ctx.program reads do
+        reject sp "a counted bound may call len only when the package does not declare the name len"
       let (lo, tlo) ← translateExpr ctx env exprFuel start
       let (hi, thi) ← translateExpr ctx env exprFuel stop
       unless tlo.fits .int && thi.fits .int do reject sp "the bounds of a counted loop must be ints"
@@ -1363,7 +1405,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp .. => reject sp "only a function with a body and no receiver can be pure"
   | .gen _ => throw "not a function"
 
-/-- The function appends only to slices that it owns (`Owned.check`). -/
+/-- The function appends to and sets elements of only slices that it owns (`Owned.check`). -/
 def ownsSlices : Decl → Bool
   | .func _ _ _ params _ body => Owned.check (Eval.paramNames params) body
   | .gen _ => true

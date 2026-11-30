@@ -41,7 +41,7 @@ Go guide documents it from then on.
 
 | Go | Lean | Refused |
 |---|---|---|
-| An exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified ([decision](../decisions/2026-11-29-go-package-state.md)) |
+| An exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified; a package where a function that assigns one is not on the proved path, while a reached function uses one ([decision](../decisions/2026-11-29-go-package-state.md)) |
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, `var s S` without a value, a keyed literal that leaves out or reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
@@ -70,7 +70,10 @@ change the separate work on `switch` and `if`.
 |---|---|---|
 | Done: `x = append(x, …)` on a local slice that the function owns ([decision](../decisions/2026-11-30-go-append.md)) | `List T`, with `xs ++ [a, b]` | `append` anywhere else, and on a slice that a parameter, another local or a call may share |
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
-| Next: `xs[i] = e` on an owned local, keyed elements, slices of structs and of slices, and `xs == nil` | `List.set` for an assignment | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Done: slices of structs and keyed elements with growing literal keys ([decision](../decisions/2026-11-30-go-slice-literals.md)) | `List P`; the zeros of the gaps written out | Keys that are not literals or do not grow, keyed literals of structs, elided element types |
+| Done: `xs[i] = e` on an owned local, also in a counted loop over `len(xs)` ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that a `range` walks or that a counted bound reads other than by `len(xs)`, `xs[i] op= e` |
+| Next: slices of slices | | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
 An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first

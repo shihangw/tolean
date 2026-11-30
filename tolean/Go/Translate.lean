@@ -1196,10 +1196,33 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- keeps them as before.
   let prog := Eval.program decls
   let threaded := pure.any fun r => prog.stateful.contains r.2.name
+  -- Every function that assigns one of these variables must be on the proved
+  -- path when a reached function uses one; otherwise the output would read
+  -- the variable as its initial value.
+  let users := funcs.filter fun f =>
+    f.idents.any fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n
+  if !users.isEmpty then
+    for w in prog.writers do
+      if pure.any (·.2.name == w) then continue
+      let known := pure.map (·.2)
+      let reason := match Pure.findFunc decls w with
+        | none => "it is not a function the proved path can find"
+        | some d =>
+          if !funcs.any (·.name == w) then s!"it is not reached from the roots; add --root {w}"
+          else match Pure.translateFunc ⟨prog, known⟩ d with
+            | .error e => s!"the proved path refuses it: {e}"
+            | .ok _ => "it calls a function that the proved path refuses"
+      let what := match (users.find? (!prog.writers.contains ·.name)).orElse fun _ => users.find? (·.name != w),
+          users.find? (·.name == w) with
+        | some u, _ => some (u, s!"'{u.name}' uses a package-level variable that '{w}' assigns")
+        | none, some u => some (u, s!"'{w}' assigns a package-level variable")
+        | none, none => none
+      if let some (u, what) := what then
+        throw s!"{u.file}:{u.span.start.line}:{u.span.start.col}: {what}, and every function that assigns one must be on the proved path, but {reason}"
   for f in funcs do
     if threaded && !(pure.any (·.2.name == f.name)) &&
         f.idents.any (fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n) then
-      throw s!"'{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
+      throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: '{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
   let run : TM String := do
     -- Functions first, so the interface methods they call are known.
     let mut funcTexts := #[]
