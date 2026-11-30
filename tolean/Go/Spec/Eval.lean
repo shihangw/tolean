@@ -1025,18 +1025,29 @@ def fieldNames (fields : List Field) : List String :=
     | .mk _ [] _ _ => []
     | .mk _ names _ _ => names
 
-/-- The functions of the declarations that use state: those that name a
-variable of `vars`, then, `n` times, those that name one of these. -/
-def statefulFuncs (decls : List Decl) (vars : List String) : Nat → List String
-  | 0 => decls.filterMap fun
-    | .func _ none name _ _ body => if (Stmt.idents body).any vars.contains then some name else none
-    | _ => none
-  | n + 1 =>
-    let prev := statefulFuncs decls vars n
-    decls.filterMap fun
+/-- The functions of the declarations that name a variable of `vars` or a
+function of `prev`. -/
+def statefulStep (decls : List Decl) (vars prev : List String) : List String :=
+  decls.filterMap fun
     | .func _ none name _ _ body =>
       if (Stmt.idents body).any fun x => vars.contains x || prev.contains x then some name else none
     | _ => none
+
+/-- `statefulStep` applied to `prev` at most `n` times, until it adds no
+function. Each step keeps the functions of the one before, so a step that
+adds none gives the same list as every later step. -/
+def statefulFrom (decls : List Decl) (vars prev : List String) : Nat → List String
+  | 0 => prev
+  | n + 1 =>
+    let next := statefulStep decls vars prev
+    if next.length ≤ prev.length then next else statefulFrom decls vars next n
+
+/-- The functions of the declarations that use state: those that name a
+variable of `vars`, then, up to `n` times, those that name one of these.
+The search stops as soon as a step adds no function, so a package costs a
+few passes over its declarations rather than one for each function. -/
+def statefulFuncs (decls : List Decl) (vars : List String) (n : Nat) : List String :=
+  statefulFrom decls vars (statefulStep decls vars []) n
 
 /-- The functions of the declarations whose body assigns a variable of
 `vars`. -/
@@ -1573,6 +1584,25 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
       (fun value outer => (outer.lookup index).map fun _ => (k, value) :: outer.set index value)
       (fun outer inner => some (inner.drop (inner.length - outer.length))) env
       ((upTo lo hi).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- `for _, x := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `x` to the next element. The body cannot
+  -- change `x` or `s`, so the elements are those of the slice before the
+  -- loop.
+  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident ssp s)
+      (.block bsp body) => do
+    if x == "_" || x == s || !countedBodySafe [x, s] (.block bsp body) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => some ((x, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env vs
     match out with
     | .normal inner => some (.normal inner)
     | .ret (.ok value) => some (.ret value)

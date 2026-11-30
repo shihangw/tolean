@@ -15,7 +15,8 @@ A local `x` is *owned* when the function has the statement
 - an assignment `x = e` or `x := e`, or a declaration `var x []T` or
   `var x []T = e`, where `e` is a slice literal, a call of `make`, or
   `append(x, …)`. Each of these gives `x` a new array, or keeps its own;
-- `len(x)`, and the base of an index `x[i]`, which only read it;
+- `len(x)`, the base of an index `x[i]`, and the slice of `range x`, which
+  only read it;
 - `return x`, which hands the array to the caller and ends the function.
 
 `x` must not be a parameter, whose array the caller holds. A function passes
@@ -107,6 +108,8 @@ def Stmt.uses : Stmt → List Use
   | .brk _ | .cont _ => []
   | .ifStmt _ i c b e => optStmtUses i ++ Expr.uses c ++ Stmt.uses b ++ optStmtUses e
   | .forStmt _ i c p b => optStmtUses i ++ optExprUses c ++ optStmtUses p ++ Stmt.uses b
+  -- `range x` only reads the elements of `x` that it has before the loop.
+  | .range _ _ k v (.ident _ _) b => optTargetUses k ++ optTargetUses v ++ Stmt.uses b
   | .range _ _ k v x b =>
     optTargetUses k ++ optTargetUses v ++ Expr.uses x ++ Stmt.uses b
   | .switchStmt _ i t _ cs => optStmtUses i ++ optExprUses t ++ clausesUses cs

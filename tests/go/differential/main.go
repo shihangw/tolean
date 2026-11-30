@@ -25,7 +25,8 @@
 // change locals or return, and break in a clause; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
-// condition-only loops for i < b { …; i++ } with a break; calls
+// condition-only loops for i < b { …; i++ } with a break, and range loops
+// for _, e := range s over a slice local, with a break or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
@@ -463,9 +464,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	if len(calls) > 0 && g.chance(0.15) {
 		f := calls[g.pick(len(calls))]
 		args := make([]string, len(f.params))
+		// gc evaluates a call before the other operands, so its arguments
+		// neither divide nor index; the subset refuses the mix.
+		saved := g.noDivide
+		g.noDivide = true
 		for i, p := range f.params {
 			args[i], _ = g.expr(p, depth-1)
 		}
+		g.noDivide = saved
 		return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), false
 	}
 	switch t {
@@ -476,7 +482,11 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			}
 		}
 		if g.chance(0.1) {
+			// gc evaluates len before the other operands, as a call.
+			saved := g.noDivide
+			g.noDivide = true
 			a, c := g.expr(tString, depth-1)
+			g.noDivide = saved
 			if t == tInt {
 				return "len(" + a + ")", c
 			}
@@ -1351,6 +1361,16 @@ func (g *gen) multiReturn() {
 // bounds or bounds that read the length of a string, and a body that changes
 // locals and may break, or continue in a counted loop.
 func (g *gen) loop() {
+	if g.chance(0.2) {
+		// A new slice local to range over.
+		g.sliceLocal()
+		g.rangeLoop(g.locals[len(g.locals)-1])
+		return
+	}
+	if slices := g.visible(tSlice, false); len(slices) > 0 && g.chance(0.3) {
+		g.rangeLoop(slices[g.pick(len(slices))])
+		return
+	}
 	start := g.pick(20)
 	stop := start + g.pick(40)
 	if g.chance(0.1) {
@@ -1435,6 +1455,29 @@ func (g *gen) loop() {
 	if frozen != nil {
 		frozen.mutable = true
 	}
+}
+
+// rangeLoop writes `for _, e := range s` over the slice local s. The body
+// changes neither e nor s, and tests e to break or continue, which also
+// uses e.
+func (g *gen) rangeLoop(s *local) {
+	s.used = true
+	elem := &local{name: g.fresh(), t: s.elem, used: true}
+	g.line("for _, %s := range %s {", elem.name, s.name)
+	mark := len(g.locals)
+	g.locals = append(g.locals, elem)
+	g.inLoop = true
+	g.indent++
+	g.stmts(g.pick(3), 1)
+	g.line("if %s == %s {", elem.name, g.literal(s.elem))
+	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
+	g.line("}")
+	g.assign(mark)
+	g.use(mark + 1)
+	g.inLoop = false
+	g.indent--
+	g.locals = g.locals[:mark]
+	g.line("}")
 }
 
 func (g *gen) function(f *fn) {
@@ -1727,6 +1770,7 @@ func check(seed int64, programs int) error {
   let decls ← match Syntax.parse source with
     | .ok file => pure file.decls
     | .error _ => throw (IO.userError "tolean cannot parse gen.go")
+  let program := Eval.program decls
   let out := Pure.translateFuncs decls order
   let known := out.map (·.2)
   -- The reason for each refusal, as gen.go:LINE:COL: REASON, so that a
@@ -1734,12 +1778,11 @@ func check(seed int64, programs int) error {
   let refusals := order.filterMap fun n =>
     match Pure.findFunc decls n with
     | none => some s!"{n}: not found"
-    | some d => match Pure.translateFunc ⟨Eval.program decls, known⟩ d with
+    | some d => match Pure.translateFunc ⟨program, known⟩ d with
       | .ok _ => if known.any (·.name == n) then none else some s!"{n}: calls a refused function"
       | .error e => some s!"{n}: gen.go:{e}"
   unless refusals.isEmpty do
     throw (IO.userError ("the proved path refuses generated functions:\n" ++ "\n".intercalate refusals))
-  let program := Eval.program decls
   let fs := IR.functions (out.map (·.1))
   -- The value that a call returns, or the panic, as text: Except has no
   -- BEq instance.

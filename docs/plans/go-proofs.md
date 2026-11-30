@@ -52,7 +52,8 @@ Go guide documents it from then on.
 |---|---|---|
 | `for i := a; i < b; i++`, at any position, with bounds of literals, locals, `len` and `+`, `-`, `*` | A same-type integer list computed once from the bounds, lowered through the [shared loop core](../decisions/2026-11-22-shared-loop-core.md) to `Body.fold`. The bound must not refer to the counter and must stay unchanged by the header update and the body. Unlabeled `break` and `continue` in the body, also inside an `if`, a block or a switch, are proved; the output then uses `forIn`. | Labeled `break` and `continue`, a switch that both breaks and continues, other updates or tests, mixed-type bounds, and bodies that assign the counter or change what the bound reads |
 | `for i < b { …; i++ }` with no `continue`, a body that writes `i` only in the trailing `i++`, and a bound that does not read `i` | The counted loop `for i' := i; i' < b; i'++ { i = i'; …; i++ }`, proved equal in the interpreter by `execStmt_while`; `i` keeps its last value. See the [decision record](../decisions/2026-11-30-go-condition-loops.md). | `continue`, other conditions or updates, `return` in the body, and every other condition loop, which has no termination measure |
-| `for _, x := range xs` over a slice or array, with `break`, `continue` and `return` | Elements in order through the shared loop core, printed as `List.foldl` or `forIn`, with the shared return carrier where needed | A body that changes the iterable, including through an alias; range over a map, channel or function iterator |
+| Done: `for _, x := range s` over a local slice, with `break` and `continue` ([decision](../decisions/2026-11-30-go-range-slices.md)) | Elements in order through the shared loop core, printed as `List.foldl` or `forIn` over `s` | A body that changes `x` or `s`, `return` in the body, nested loops, and ranging over anything but a local slice |
+| `for _, x := range` over other slice expressions and arrays, with `return` | The same, with the shared return carrier | Range over a map, channel or function iterator |
 | `for i := range xs` or `for i, x := range xs` over a slice or array | Indices or index-value pairs through the same shared loop core | Lengths outside the modeled `int` range and the same mutation restrictions |
 | An `if` with an init statement, or a `switch`, that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the code after the `if` | Nothing yet. The translator refuses this form, because the code after the statement would run where the init statement's name is still bound. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md) explains why. |
 
@@ -70,6 +71,10 @@ change the separate work on `switch` and `if`.
 | Done: `x = append(x, …)` on a local slice that the function owns ([decision](../decisions/2026-11-30-go-append.md)) | `List T`, with `xs ++ [a, b]` | `append` anywhere else, and on a slice that a parameter, another local or a call may share |
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
 | Next: `xs[i] = e` on an owned local, keyed elements, slices of structs and of slices, and `xs == nil` | `List.set` for an assignment | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+
+An index check inside the argument of a call or `len`, mixed in one statement
+with a check outside one, is refused: gc tests the argument's check first
+([decision](../decisions/2026-11-30-go-check-order.md)).
 
 ### Methods and effects
 
