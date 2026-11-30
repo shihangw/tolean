@@ -261,6 +261,22 @@ structure CallsAgree (p : Eval.Program) (fs : List (DeclRef × List String × IR
       Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
         some (.normal afterS) ∧
       ∀ q ∈ r :: params, afterS.lookup q = after.lookup q
+  /-- A throw out of a borrowing function that returns a value throws the
+  same value in the source. -/
+  valueError : ∀ k, fuel = k + 1 → ∀ key ps body indices params r (vs : List (Val N)) t,
+    fs.lookup key = some (ps, body) →
+    indices.mapM (ps[·]?) = some params →
+    body.returnedState = some (r :: params) →
+    r ∉ ps →
+    ps.length = vs.length →
+    IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some (.ret (.error t)) →
+    ∃ source,
+      (Eval.functionsOf p).lookup key = some (ps, source) ∧
+      (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
+      source.borrowResult? = some r ∧
+      Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) ps source = false ∧
+      Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
+        some (.ret (.error t))
 
 instance : CoeFun (CallsAgree (N := N) p fs fuel)
     (fun _ => ∀ key vs r, callO (N := N) fs fuel key vs = some r → callS p fuel key vs = some r) :=
