@@ -1,5 +1,6 @@
 import tolean.Go.Syntax.Parser
 import tolean.Go.Proof.Package
+import tolean.Go.Translate
 
 /-! Package-level variables that the package changes, on the proved path. A
 function that uses one takes the variables as its first parameters, and one
@@ -104,3 +105,20 @@ assigns state too, so it returns the variables after its results. -/
   ["G", "P.M"] "P.M" [.int 5, .strct [("X", .int 1)]] (.int 6)
 #guard refused "type P struct{ X int }\nvar n = 7\nfunc G() { n = 8 }\nfunc (p P) M() int { return p.X + n }\nfunc F(x int) int { return P{x}.M() }"
   ["G", "P.M", "F"] "F"
+
+/-! Every function that assigns a variable must be on the proved path when a
+reached function uses one, or the package is refused. -/
+
+private def pkgMessage (src : String) (roots : List String) : Option String :=
+  match Translate.translate [("k.go", "package k\n" ++ src)] ⟨roots, [], []⟩ "K" with
+  | .ok _ => none
+  | .error e => some e
+
+-- A writer that the roots do not reach.
+#guard pkgMessage "var n int\nfunc G(x int) { n = n + x }\nfunc F(x int) int { return x + n }" ["F"] ==
+  some "k.go:4:1: 'F' uses a package-level variable that 'G' assigns, and every function that assigns one must be on the proved path, but it is not reached from the roots; add --root G"
+-- With it, both are translated.
+#guard (pkgMessage "var n int\nfunc G(x int) { n = n + x }\nfunc F(x int) int { return x + n }" ["F", "G"]).isNone
+-- A writer that the proved path refuses.
+#guard (pkgMessage "var n int\nfunc G(x int) { n = n + x; if G2() > 0 { n = 0 } }\nfunc G2() int { n = 1; return 1 }\nfunc F(x int) int { return x + n }" ["F", "G"]).any
+  (·.startsWith "k.go:5:1: 'F' uses a package-level variable that 'G' assigns, and every function that assigns one must be on the proved path, but the proved path refuses it: ")
