@@ -98,7 +98,7 @@ tests slice bounds first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops, loops over structs, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, and methods with a value receiver ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops, loops over structs and package state are open |
 
 ## Open questions
 
