@@ -447,12 +447,15 @@ theorem execStmt_for_noBrk (sp : Span) (init : Option Stmt) (cond : Option Expr)
   repeat' split
   all_goals intro hx
   all_goals simp_all
-  obtain ⟨_, _, _, _, _, _, h⟩ := hx
-  refine withValue_ne_brk (fun lo => withValue_ne_brk (fun hi => ?_)) h
-  rcases lo with _ | lo <;> rcases hi with _ | hi <;> simp only [] <;> try (intro h; cases h)
-  intro h
-  obtain ⟨o, _, h⟩ := Option.bind_eq_some_iff.mp h
-  rcases o with _ | (_ | _) | _ | _ <;> simp at h
+  all_goals first
+    | obtain ⟨_, _, _, _, _, _, h⟩ := hx
+    | obtain ⟨-, _, _, _, _, h⟩ := hx
+  all_goals
+    refine withValue_ne_brk (fun lo => withValue_ne_brk (fun hi => ?_)) h
+    rcases lo with _ | lo <;> rcases hi with _ | hi <;> simp only [] <;> try (intro h; cases h)
+    intro h
+    obtain ⟨o, _, h⟩ := Option.bind_eq_some_iff.mp h
+    rcases o with _ | (_ | _) | _ | _ <;> simp at h
 
 mutual
 

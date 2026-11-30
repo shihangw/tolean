@@ -1137,6 +1137,126 @@ theorem sim_congr {env : Pure.Env} {tail : Tail} {a b : Stmt} {rest : List Stmt}
   simp only [changesList, List.mem_append] at hk ⊢
   exact hk.imp_left (hch k)
 
+
+/-! ### Condition-only loops -/
+
+theorem whileIndex_ne (index : String) : Eval.whileIndex index ≠ index := by
+  intro h
+  have := congrArg String.length h
+  simp [Eval.whileIndex] at this
+
+theorem changes_mem {s : Stmt} : ∀ {ss : List Stmt}, s ∈ ss → ∀ k, k ∈ stmtChanges s → k ∈ changesList ss
+  | [], hs, _, _ => by cases hs
+  | t :: ss, hs, k, hk => by
+    simp only [changesList, List.mem_append]
+    rcases List.mem_cons.mp hs with rfl | hs
+    · exact .inl hk
+    · exact .inr (changes_mem hs k hk)
+
+/-- Two loops whose steps agree run alike. -/
+theorem execLoop_congr {σ v r : Type} {body body' : σ → Option (tolean.Core.Loop.Outcome σ r)}
+    {bnd bnd' : v → σ → Option σ} {leave : σ → σ → Option σ}
+    (h : ∀ x e, (bnd x e).bind body = (bnd' x e).bind body') :
+    ∀ (env : σ) (xs : List v), tolean.Core.Loop.execLoop body bnd leave env xs =
+      tolean.Core.Loop.execLoop body' bnd' leave env xs
+  | _, [] => rfl
+  | env, x :: xs => by
+    have hx := h x env
+    simp only [tolean.Core.Loop.execLoop, Bind.bind] at hx ⊢
+    rw [← Option.bind_assoc, hx, Option.bind_assoc]
+    congr 1
+    funext a
+    congr 1
+    funext o
+    cases o <;> simp [execLoop_congr h]
+
+/-- The step of the interpreter's condition-only loop is the step of the
+counted loop that `whileForm` gives: binding `i'` and then running
+`i = i'` gives the binding of `i'` and the new `i` at once. -/
+theorem while_step (p : Eval.Program) (fuel : Nat) (sp isp : Span) (index : String)
+    (body : List Stmt) (x : Eval.Val) (e : Eval.Env) :
+    (((e.lookup index).map fun _ => (Eval.whileIndex index, x) :: e.set index x).bind
+        fun inner => (Eval.exec p fuel inner body).map Eval.Outcome.toLoop) =
+      ((some ((Eval.whileIndex index, x) :: e)).bind fun inner =>
+        (Eval.exec p fuel inner (.assign sp "=" [.ident isp index]
+          [.ident isp (Eval.whileIndex index)] :: body)).map Eval.Outcome.toLoop) := by
+  have hne := whileIndex_ne index
+  have hne' : (Eval.whileIndex index == index) = false := by simp only [beq_eq_false_iff_ne, ne_eq]; exact hne
+  have hne'' : (index == Eval.whileIndex index) = false := by simp only [beq_eq_false_iff_ne, ne_eq]; exact fun h => hne h.symm
+  have hk : List.lookup (Eval.whileIndex index) ((Eval.whileIndex index, x) :: e) = some x := by
+    simp [List.lookup]
+  have hl : List.lookup index ((Eval.whileIndex index, x) :: e) = e.lookup index := by
+    simp [List.lookup, hne'']
+  have hs : Eval.Env.set ((Eval.whileIndex index, x) :: e) index x =
+      (Eval.whileIndex index, x) :: e.set index x := by
+    simp [Eval.Env.set, hne']
+  have hv : Eval.eval p fuel ((Eval.whileIndex index, x) :: e) (.ident isp (Eval.whileIndex index)) =
+      .ok x := by
+    rw [Eval.eval, hk]
+  rw [Option.bind_some, Eval.exec, Eval.execStmt]
+  simp only [show Eval.AssignKind.ofString? "=" = some .assign from rfl, hv, Eval.withValue_ok, hl]
+  cases e.lookup index <;> simp [hs]
+
+/-- The interpreter's condition-only loop is the counted loop that
+`whileForm` gives. -/
+theorem execStmt_while (p : Eval.Program) (fuel : Nat) {sp bsp : Span} {init : Option Stmt}
+    {cond : Option Expr} {post : Option Stmt} {ss : List Stmt} {d : Stmt}
+    (hw : Eval.whileForm sp init cond post bsp ss = some d) (ρ : Eval.Env) :
+    Eval.execStmt p fuel ρ (.forStmt sp init cond post (.block bsp ss)) =
+      Eval.execStmt p fuel ρ d := by
+  unfold Eval.whileForm at hw
+  split at hw
+  · rename_i csp isp index stop
+    split at hw
+    · rename_i lsp step hlast
+      split at hw
+      · cases hw
+      · rename_i hok
+        have hwf : Eval.whileForm sp none (some (.binary csp "<" (.ident isp index) stop)) none bsp ss =
+            some d := by
+          simp only [Eval.whileForm, hlast]; rw [if_neg hok]; exact hw
+        have hstep : step = index := by
+          exact Decidable.byContradiction fun hne => hok (by simp [hne])
+        subst hstep
+        cases hw
+        have hne := whileIndex_ne step
+        rw [Eval.execStmt, Eval.execStmt]
+        simp only [hwf, Eval.countedHead, bne_self_eq_false, Bool.or_self, Bool.false_eq_true,
+          ↓reduceIte, Eval.boundReads, bind, Option.bind, pure]
+        cases hr : Eval.boundReads stop with
+        | none => rfl
+        | some reads =>
+          by_cases hc : Eval.whileIndex step ∈ reads
+          · simp [hc]
+          · simp only [hc, List.elem_eq_mem, decide_false, Bool.false_eq_true, ↓reduceIte]
+            simp only [execLoop_congr (fun x e => while_step p fuel sp isp step ss x e)]
+    · cases hw
+  · cases hw
+
+theorem while_changes {sp bsp : Span} {init : Option Stmt} {cond : Option Expr}
+    {post : Option Stmt} {ss : List Stmt} {d : Stmt}
+    (hw : Eval.whileForm sp init cond post bsp ss = some d) :
+    ∀ k, k ∈ stmtChanges d → k ∈ stmtChanges (.forStmt sp init cond post (.block bsp ss)) := by
+  unfold Eval.whileForm at hw
+  split at hw
+  · rename_i csp isp index stop
+    split at hw
+    · rename_i lsp step hlast
+      split at hw
+      · cases hw
+      · rename_i hok
+        have hstep : step = index := by
+          exact Decidable.byContradiction fun hne => hok (by simp [hne])
+        subst hstep
+        cases hw
+        intro k hk
+        simp only [stmtChanges, changesList, List.filterMap_cons, List.filterMap_nil,
+          List.mem_append, List.mem_singleton] at hk ⊢
+        rcases hk with rfl | hk
+        · exact changes_mem (List.mem_of_getLast? hlast) _ (by simp [stmtChanges])
+        · exact hk
+    · cases hw
+  · cases hw
 /-- The changes of a switch's chain are those of its clauses. -/
 theorem chain_changes {tag : Option Expr} {k : String} :
     ∀ (cs : List CaseClause) (dflt : Option (Span × List Stmt)) (d : Stmt),
@@ -2328,6 +2448,15 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
           · next sp c t els => exact ihi env tail sp c t els rest body h
           -- a counted loop
           · next sp init cond post bsp loopSS =>
+            cases hw : Eval.whileForm sp init cond post bsp loopSS with
+            | some d =>
+              simp only [hw] at h
+              have h' : translateStmts ctx env tail n (d :: rest) = .ok body := by
+                revert h; cases translateStmts ctx env tail n (d :: rest) <;> simp
+              exact sim_congr p fs fuel (fun ρ => execStmt_while p fuel hw ρ) (while_changes hw)
+                (ihs env tail _ body h')
+            | none =>
+            simp only [hw] at h
             cases head : Eval.countedHead init cond post with
             | none => simp [head, reject, throw, throwThe, MonadExceptOf.throw] at h
             | some q =>
