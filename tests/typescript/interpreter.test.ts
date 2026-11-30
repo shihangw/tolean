@@ -2363,6 +2363,58 @@ export function loop(r: Counts, key: string): number {
   }
 });
 
+// A key with a literal prefix that starts no name of Object.prototype needs
+// no guard. Node reads undefined for 'item:toString', so the interpreter
+// agrees with it on every id, including the names of Object.prototype.
+test('Record reads of safe-prefix keys agree with Node on Object.prototype names', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function count(r: Counts, id: string): number {
+  return r[\`item:\${id}\`] ?? 0;
+}
+
+export function plus(r: Counts, id: string): number {
+  return r["item:" + id] ?? -1;
+}
+
+export function nested(r: Counts, id: string): number {
+  return r[\`item:\${id}:\${2}\`] ?? -2;
+}
+
+export function each(r: Counts, id: string): number[] {
+  return [id, 'apple'].map((k) => r[\`item:\${k}\`] ?? 0);
+}
+`;
+  const record = { 'item:apple': 3, 'item:toString': 5, 'item:apple:2': 7 };
+  const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
+  const functions = ['count', 'plus', 'nested', 'each'];
+  const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-safe-keys-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.

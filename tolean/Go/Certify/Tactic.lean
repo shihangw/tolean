@@ -29,6 +29,13 @@ theorem sliceAt_eq {α : Type _} (xs : List α) (i : Int) (z : α) :
   · simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i.toNat < xs.length by omega)]
   · rfl
 
+/-- An element of a slice of slices is a slice, also out of range, where it
+is the zero value: the outer index of `xss[i][j]` can be out of range while
+the output evaluates the expression that panics. -/
+theorem getD_map_slice {α : Type _} (o : Option α) (f : α → List Eval.Val) (d : List Eval.Val) :
+    (o.map fun x => Eval.Val.slice (f x)).getD (.slice d) = .slice ((o.map f).getD d) := by
+  cases o <;> rfl
+
 open Lean Elab Tactic Meta in
 /-- Split the goal on the condition of an `if` in the goal or a hypothesis
 that does not depend on a bound variable. `split` takes only an `if` that the goal matches on at the
@@ -50,6 +57,11 @@ elab "go_split" : tactic => withMainContext do
   let stx ← Term.exprToSyntax (e.getArg! 1)
   evalTactic (← `(tactic| by_cases hc : $stx))
 
+open Lean Elab Tactic in
+/-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
+equations in it. A split on a match of two values gives such a hypothesis. -/
+elab "go_and" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
+
 /-- `simp_all` with the evaluator of the IR, the lemmas about slices, and
 the printed definitions named in `defs`. -/
 syntax "go_simp" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
@@ -61,7 +73,7 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*])
@@ -78,15 +90,16 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*]
       -- A split on a match of a struct names its fields `fs`, with an
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
-      -- the fields are substituted.
+      -- the fields are substituted. A split on a match of a list of values
+      -- gives a conjunction of such equations, which `go_and` splits first.
       all_goals repeat' ((first | split | go_split) <;> try go_simp [$defs,*] <;>
-        try (subst_vars; go_simp [$defs,*]))
+        try (go_and; subst_vars; go_simp [$defs,*]))
       -- Two branches can decide the same order with opposite results.
       all_goals omega))
 
