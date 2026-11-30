@@ -170,8 +170,12 @@ or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Any other `append`, `make` with a length or a computed capacity,
 `xs[i] = e`, slice expressions,
-`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
-a slice keep the function on the string translation. No code of the proved
+`xs == nil`, slices of slices, keyed elements whose keys are not growing
+literals, and `range` over a slice keep the function on the string
+translation. Slices of structs, such as `[]P{P{1, "a"}}`, and keyed elements
+such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
+the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
+explains why `xs == nil` waits for a slice model that records `nil`. No code of the proved
 path changes a slice, so a list is exact even when two slices share an
 array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
 reasons, and the corpus package `slices` shows the output.

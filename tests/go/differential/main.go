@@ -575,8 +575,15 @@ func (g *gen) sliceLocal() {
 		}
 	} else {
 		parts := make([]string, g.pick(4))
+		// Some elements have keys, which grow, so the zero value fills the gaps.
+		next := 0
 		for j := range parts {
 			parts[j], _ = g.expr(et, 1)
+			if g.chance(0.3) {
+				next += g.pick(3)
+				parts[j] = fmt.Sprintf("%d: %s", next, parts[j])
+			}
+			next++
 		}
 		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
 	}
