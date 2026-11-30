@@ -144,6 +144,13 @@ change.
 A loop may `break` and `continue` too. The loop translation already carries
 its state through both, so only the shape check changed.
 
+A call of a borrowing function now finds the function through `resolve`,
+as an ordinary call does, and runs its body in the function's own file. That
+file's borrow list says which parameters the function borrows. For a function
+of the caller's file nothing changes. But the proofs no longer assume that a
+borrowing function lives in the caller's file, which is the first step
+towards imported borrows.
+
 Step 8 remains open. Imported borrowing functions remain refused. A
 `return` inside a loop remains refused too, because the spec runs a borrowing
 body to normal completion only.

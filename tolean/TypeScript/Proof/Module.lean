@@ -2636,16 +2636,10 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       intro x y hxy
       obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, hmode⟩ := hxy
       refine ⟨by simp [hn], hps, hnd, tail, Fu, env, c, c', ht,
-        ⟨fun g hg => ⟨hres g (hsub g hg), ?_⟩, fun e he => hresE e (hsubE e he),
+        ⟨fun g hg => hres g (hsub g hg), fun e he => hresE e (hsubE e he),
           fun k hk => hresC k (hsubC k hk), fun name hg => by
             have hn := hnoClasses hcls0 name hg
             simp [Eval.errorClassIn, hPm, hn]⟩, ?_⟩
-      · intro hborrow
-        have hg' := hsub g hg
-        rw [hfns'] at hg'
-        rcases horig g hg' with ⟨hfl, -⟩ | ⟨hno, -⟩
-        · simp [FnInfo.ref, hfl.2, hfl.1.trans hfile]
-        · simp [hno] at hborrow
       · have hbs : Eval.borrowsOf ⟨P, file⟩ = s₁.borrows := by
           simp [Eval.borrowsOf, hPm, hb₁, inlineStart]
         simpa [hbs] using hmode

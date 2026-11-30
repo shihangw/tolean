@@ -4277,7 +4277,7 @@ theorem borrowCallStmt_sim {thr : Bool} {env : Translate.Env} {sp cs ns : Span} 
     {rest : List Stmt} {tail : Tail} {fn : FnInfo} {indices : List Nat} {ts : List (Span × String)}
     {rb : IR.Body} {outs : List IR.Expr}
     (hc : CallsAgree (N := N) m.program fs fuel)
-    (hfind : fn ∈ env.functions) (hborrow : fn.borrow = some indices)
+    (hfind : fn ∈ env.functions)
     (hglobal : env.has fn.name = false)
     (hloc : env.fnChanges.lookup fn.name = none)
     (hts : borrowTargetsAt args indices = some ts)
@@ -4298,16 +4298,16 @@ theorem borrowCallStmt_sim {thr : Bool} {env : Translate.Env} {sp cs ns : Span} 
     hstate, hrun, hcase⟩ := exec_letBorrow ho
   have hmapsS : Eval.holdMaps ρs (ts.map (·.2)) = true := by
     rw [holdMaps_congr ha]; exact hmaps
-  have hfile := (hs.2.1 fn hfind).2 (by simp [hborrow])
+  have hres := hs.2.1 fn hfind
   rcases hcase with ⟨after, inner, ρo₂, rfl, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
   rotate_left
   · exact Or.inr ⟨.error t, rfl, borrow_call_error_from_agreement m fs k hc ρs sp cs ns fn.name indices args
       ts vs ps body params t (hargs ρs ρo vs ha hs hvs) (hs.none hglobal) hts hnd hmapsS
-      (by simpa [hfile] using hout) hparams hstate hlen hrun⟩
+      fn.ref hres hout hparams hstate hlen hrun⟩
   refine Or.inl ?_
   have hex := borrow_call_from_agreement m fs k hc ρs sp cs ns fn.name indices args ts vs
     ps body params after inner (hargs ρs ρo vs ha hs hvs) (hs.none hglobal) hts hnd hmapsS
-    (by simpa [hfile] using hout) hparams hstate hlen hrun hinner
+    fn.ref hres hout hparams hstate hlen hrun hinner
   have hkeys : inner.map (·.1) = ts.map (·.2) := by
     rw [borrowedMaps_keys hinner, List.map_fst_zip (by omega)]
   refine ⟨inner, ρs.setAll inner, ρo₂, hbs, hrb, hex, fun n hn => ?_,
@@ -4653,7 +4653,7 @@ theorem translateBorrowStmt_sound (hc : CallsAgree (N := N) m.program fs fuel) {
     (hbc : borrowCall? env e = some (fn, is, args))
     (h : translateStatements (F + 1) env tail (.exprStmt s e :: rest) ctx = .ok body ctx') :
     StmtSim (N := N) m fs fuel env tail (.exprStmt s e :: rest) body := by
-  obtain ⟨cs, ns, rfl, hfind, hborrow⟩ := borrowCall?_some hbc
+  obtain ⟨cs, ns, rfl, hfind, -⟩ := borrowCall?_some hbc
   unfold translateStatements at h
   simp only [hlc, hbc, pure_bind, ite_state] at h
   split at h
@@ -4675,7 +4675,7 @@ theorem translateBorrowStmt_sound (hc : CallsAgree (N := N) m.program fs fuel) {
     have hn := List.find?_eq_none.mp hno f hf
     have hne : f.name ≠ fn.name := by simpa using hn
     simpa using Ne.symm hne
-  exact borrowCallStmt_sim m fs fuel hc hfind hborrow hglobal hchanges hts hnd hargs
+  exact borrowCallStmt_sim m fs fuel hc hfind hglobal hchanges hts hnd hargs
     (ihS _ _ _ _ _ _ hrb)
 
 /-- A local statement call uses the translated closure body. -/
@@ -4975,7 +4975,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     (hinit : d.init = some (.call cs (.ident ns fn.name) args))
     (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
     (hfresh : env.has d.name = false)
-    (hfind : fn ∈ env.functions) (hborrow : fn.borrow = some indices)
+    (hfind : fn ∈ env.functions)
     (hnum : fn.name ≠ "Number") (hbig : fn.name ≠ "BigInt")
     (hglobal : env.has fn.name = false)
     (hloc : env.fnChanges.lookup fn.name = none)
@@ -5000,28 +5000,25 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     hstate, hr, hrun, hcase⟩ := exec_letBorrowValue ho
   have hmapsS : Eval.holdMaps ρs (ts.map (·.2)) = true := by
     rw [holdMaps_congr ha]; exact hmaps
-  have hfile := (hs.2.1 fn hfind).2 (by simp [hborrow])
-  have hres := (hs.2.1 fn hfind).1
+  have hres := hs.2.1 fn hfind
   have hnum' : (fn.name == "Number") = false := by simpa using hnum
   have hbig' : (fn.name == "BigInt") = false := by simpa using hbig
   rcases hcase with ⟨after, w, inner, ρo₂, rfl, hw, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
   rotate_left
   · obtain ⟨source, hsource, hsig, hresult, hown, hrunS⟩ :=
-      hc.valueError k rfl ⟨m.file, fn.name⟩ ps body indices params r vs t
-        (by simpa [hfile] using hout) hparams hstate hr hlen hrun
+      hc.valueError k rfl fn.ref ps body indices params r vs t
+        hout hparams hstate hr hlen hrun
     have hvsS := hargs ρs ρo vs ha hs hvs
     have hl := hs.none hglobal
     have hbind : Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
       simp [Eval.bindArgs, hlen]
-    have hfnref : fn.ref = ⟨m.file, fn.name⟩ := hfile
-    rw [hfnref] at hres
     have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
       rw [Eval.evalTop, Eval.evalCall]
       simp [hvsS, hnum', hbig', hl, hres, hsource, hown]
     have hstateS : Eval.evalTopState m (k + 1) ρs (.call cs (.ident ns fn.name) args) =
         some (.error t, ρs) := by
       rw [Eval.evalTopState]
-      simp [hl, hvsS, hsig, hts, hnd, hsource, hmapsS, hparams, hresult, hbind, hrunS]
+      simp [hl, hvsS, hres, hsig, hts, hnd, hsource, hmapsS, hparams, hresult, hbind, hrunS]
     refine Or.inr ⟨.error t, rfl, ?_⟩
     obtain ⟨kind, name, type, init⟩ := d
     simp only at hinit
@@ -5029,8 +5026,8 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     simp [Eval.execStmt, htop, hstateS]
   refine Or.inl ?_
   obtain ⟨source, afterS, hsource, hsig, hresult, hown, hrunS, hagree⟩ :=
-    hc.value k rfl ⟨m.file, fn.name⟩ ps body indices params r vs after
-      (by simpa [hfile] using hout) hparams hstate hr hlen hrun
+    hc.value k rfl fn.ref ps body indices params r vs after
+      hout hparams hstate hr hlen hrun
   have hvsS := hargs ρs ρo vs ha hs hvs
   have hl := hs.none hglobal
   have hbind : Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
@@ -5042,15 +5039,13 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     intro q hq
     obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hq
     exact hagree _ (List.mem_cons_of_mem _ (List.of_mem_zip hx).2)
-  have hfnref : fn.ref = ⟨m.file, fn.name⟩ := hfile
-  rw [hfnref] at hres
   have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
     rw [Eval.evalTop, Eval.evalCall]
     simp [hvsS, hnum', hbig', hl, hres, hsource, hown]
   have hstateS : Eval.evalTopState m (k + 1) ρs (.call cs (.ident ns fn.name) args) =
       some (.ok w, ρs.setAll inner) := by
     rw [Eval.evalTopState]
-    simp [hl, hvsS, hsig, hts, hnd, hsource, hmapsS, hparams, hresult, hbind, hrunS, hwS, hinnerS]
+    simp [hl, hvsS, hres, hsig, hts, hnd, hsource, hmapsS, hparams, hresult, hbind, hrunS, hwS, hinnerS]
   have hkeys : inner.map (·.1) = ts.map (·.2) := by
     rw [borrowedMaps_keys hinner, List.map_fst_zip (by omega)]
   have hframe : Frame (ts.map (·.2)) (ρs.setAll inner) ρs :=
@@ -5792,7 +5787,7 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel)
   rotate_left
   · -- `const x = f(m, a)`, where `f` borrows `m` and returns a value.
     simp only [hbc] at h
-    obtain ⟨cs, ns, rfl, hfind, hborrow⟩ := borrowCall?_some hbc
+    obtain ⟨cs, ns, rfl, hfind, -⟩ := borrowCall?_some hbc
     cases hv : fn.borrowValue with
     | none =>
       simp only [hv] at h
@@ -5834,7 +5829,7 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel)
         have hne : f.name ≠ fn.name := by simpa using hn
         simpa using Ne.symm hne
       exact borrowDeclStmt_sim m fs fuel (d := ⟨kind, name, type, some _⟩) hc rfl (by simpa using hconst)
-        hfresh hfind hborrow (by simpa using hnum) (by simpa using hbig) hglobal hchanges hts hnd hargs (ihS _ _ _ _ _ _ hrb)
+        hfresh hfind (by simpa using hnum) (by simpa using hbig) hglobal hchanges hts hnd hargs (ihS _ _ _ _ _ _ hrb)
   simp only [hbc] at h
   rcases htc : throwingCall? env.functions init with _ | ⟨cs, sp, fname, args⟩
   rotate_left
