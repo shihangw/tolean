@@ -42,3 +42,15 @@ func Weighted(a int) int {
 	}
 	return total
 }
+
+func Tail(a int, k int) int {
+	xs := []int{a, 2, 3, 4}
+	total := 0
+	for _, x := range xs[k:] {
+		total += x
+	}
+	for _, w := range []string{"go", "lean"} {
+		total += len(w)
+	}
+	return total
+}

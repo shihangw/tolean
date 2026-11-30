@@ -58,4 +58,24 @@ def Weighted (a : Int) : (Except String Int) :=
       total (Go.upTo (0 : Int) (Go.sliceLen ws))) >>= fun total =>
   (pure total)
 
+def Tail (a : Int) (k : Int) : (Except String Int) :=
+  let xs := ([a, (2 : Int), (3 : Int), (4 : Int)] : List Int)
+  let total := (0 : Int)
+  if (Go.sliceFromFault xs k) ≠ "" then
+    throw (Go.after (Go.sliceFrom xs k) (Go.sliceFromFault xs k))
+  else
+    let total :=
+      List.foldl
+        (fun (total : Int) (x : Int) =>
+          let total := (Go.wrap64 (total + x))
+          total)
+        total (Go.sliceFrom xs k)
+    let total :=
+      List.foldl
+        (fun (total : Int) (w : String) =>
+          let total := (Go.wrap64 (total + (Go.byteLen w)))
+          total)
+        total (["go", "lean"] : List String)
+    (pure total)
+
 end Ranges

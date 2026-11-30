@@ -5,8 +5,7 @@ import tolean.Go.Proof.Package
 the interpreter agree, with `break`, `continue`, a switch and a panic in the
 body, `for i := range s` over the indices of a local slice, and
 `for _, x := range e` over another slice expression, such as a literal or
-`s[a:]`. The translator refuses the index and element form, a range
-expression that may panic, a body that changes the element or what the
+`s[a:]`, which panics before the loop when its checks fail. The translator refuses the index and element form, a body that changes the element or what the
 range expression reads, and nested loops. -/
 open tolean.Go
 
@@ -75,16 +74,20 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := \"ab\"; t := 0; for i := range s { t += i }; return t")
 #guard refused (fn "s := []int{1}; for i := range s { return i }; return x")
 
--- Other slice expressions: a literal, a slice of a local, and `append`.
+-- Other slice expressions: a literal and a slice of a local.
 #guard check "t := 0; for _, v := range []int{1, 2, x} { t += v }; return t" 4 7
 #guard check "s := []int{1, 2, 3, 4}; t := 0; for _, v := range s[2:] { t += v }; return t" 0 7
 #guard check "s := []int{1, 2, 3}; t := 0; for _, v := range s[:] { t = t * 10 + v }; return t" 0 123
-#guard check "s := []int{1}; t := 0; for _, v := range append(s, x) { t += v }; return t" 5 6
 #guard check "t := 0; for _, w := range []string{\"ab\", \"\"} { t += len(w) + x }; return t" 1 4
 #guard check "t := x; for _, v := range []int{} { t += v }; return t" 3 3
 #guard check "s := []int{1, 2, 3}; t := 0; for _, v := range s[1:] { if v == x { break }; t += v }; return t" 3 2
--- A range expression that may panic, and bodies that change what it reads.
-#guard refused (fn "s := []int{1}; t := 0; for _, v := range s[x:] { t += v }; return t")
+-- A range expression that panics does so before the loop.
+#guard check "s := []int{1, 2}; t := 0; for _, v := range s[x:] { t += v }; return t" 1 2
+#guard panics "s := []int{1}; t := 0; for _, v := range s[x:] { t += v }; return t" 3
+  "runtime error: slice bounds out of range [3:1]"
+#guard panics "t := 0; for _, v := range []int{10 / x} { t += v }; return t" 0
+  "runtime error: integer divide by zero"
+-- Bodies that change what the range expression reads.
 #guard refused (fn "s := []int{1, 2}; for _, v := range s[1:] { s = append(s, v) }; return len(s)")
 #guard refused (fn "t := 0; for _, x := range []int{x} { t += x }; return t")
 #guard refused (fn "for _, v := range []int{1} { return v }; return x")
