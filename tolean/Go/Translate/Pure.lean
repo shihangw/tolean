@@ -1,5 +1,6 @@
 import tolean.Go.IR
 import tolean.Go.Spec.Eval
+import tolean.Go.Translate.Owned
 
 /-!
 The part of the Go translator that builds the Tolean IR, for pure functions.
@@ -476,6 +477,19 @@ def fieldWrap : IR.Expr → Bool
   | .var _ => false
   | _ => true
 
+/-- A literal from 0 up to 2^20, a capacity that `make` can always allocate. -/
+def smallLit (raw : String) : Bool :=
+  match Eval.intLit? raw with
+  | some k => decide (0 ≤ k ∧ k ≤ 1048576)
+  | none => false
+
+/-- The sizes of `make([]T, 0)` or `make([]T, 0, c)`: the length is the
+literal `0`, and the capacity a small literal (`smallLit`). -/
+def sizesOK : List Expr → Bool
+  | [.lit _ .int raw] => Eval.intLit? raw == some 0
+  | [.lit _ .int raw, .lit _ .int rc] => Eval.intLit? raw == some 0 && smallLit rc
+  | _ => false
+
 /-- The arguments fit the parameters, one for one. -/
 def argsFit (codes : List (IR.Expr × Ty)) (params : List Ty) : Bool :=
   codes.length == params.length && (codes.zip params).all fun (c, p) => c.2.fits p
@@ -539,6 +553,27 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       if env.has f then reject sp s!"'{f}' is a local, not a function"
       match Eval.builtin ctx.program f with
       | some b =>
+        -- `append(s, a, b, …)`: the list of `s`, then the others.
+        if b = .append then
+          match args with
+          | a :: es => do
+          let (ca, ta) ← translateExpr ctx env fuel a
+          let .slice t := ta | reject sp "append needs a slice"
+          let codes ← translateArgs ctx env fuel es
+          unless codes.all (·.2.fits t) do reject sp "the elements do not fit the slice"
+          pure (.ext .sliceAppend [ca, .list (codes.map (·.1)) t.lean], .slice t)
+          | [] => reject sp "append needs a slice"
+        -- `make([]T, 0)` and `make([]T, 0, c)` with a small literal
+        -- capacity: an empty slice. Go panics on a length or a capacity out
+        -- of range, which these sizes rule out.
+        else if b = .make then
+          match args with
+          | .sliceType _ te :: sizes => do
+          let some t := basicTypeOf ctx te | reject sp "the subset makes slices only of predeclared types"
+          unless sizesOK sizes do reject sp "the subset makes only empty slices, with a literal capacity"
+          pure (.list [] t.lean, .slice t)
+          | _ => reject sp "make needs a slice type"
+        else
         match args with
         | [a] => do
           let (c, t) ← translateExpr ctx env fuel a
@@ -556,6 +591,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
             | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
             | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
             | _ => reject sp s!"the subset leaves out conversions to '{f}'"
+          | .append | .make => reject sp s!"the subset leaves out this call of '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
       | none => do
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
@@ -1148,6 +1184,11 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp .. => reject sp "only a function with results and no receiver can be pure"
   | .gen _ => throw "not a function"
 
+/-- The function appends only to slices that it owns (`Owned.check`). -/
+def ownsSlices : Decl → Bool
+  | .func _ _ _ params _ body => Owned.check (Eval.paramNames params) body
+  | .gen _ => true
+
 /-- The function `name` of the declarations, as a call of `name` finds it. -/
 def findFunc (decls : List Decl) (name : String) : Option Decl :=
   decls.find? fun
@@ -1165,6 +1206,7 @@ def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × Fn
     else match findFunc decls n with
       | none => translateFuncsFrom decls ns acc
       | some d =>
+        if !ownsSlices d then translateFuncsFrom decls ns acc else
         match translateFunc ⟨Eval.program decls, acc.map (·.2)⟩ d with
         | .ok r => if r.2.name == n then translateFuncsFrom decls ns (acc ++ [r])
           else translateFuncsFrom decls ns acc

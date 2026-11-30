@@ -144,9 +144,25 @@ theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span
     congr 1
 
 theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
-    (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none) :
+    (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none)
+    (hap : b ≠ .append) (hmk : b ≠ .make) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) [a] false) =
       (Eval.eval p fuel ρ a).andThen fun x => Res.lift (Eval.applyBuiltin b x) := by
+  rw [Eval.eval, hl, hb]
+  cases b <;> first | rfl | contradiction
+
+theorem eval_append (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
+    (a : Expr) (es : List Expr) (hb : Eval.builtin p f = some .append) (hl : ρ.lookup f = none) :
+    Eval.eval p fuel ρ (.call sp (.ident sp' f) (a :: es) false) =
+      (Eval.eval p fuel ρ a).andThen fun x =>
+        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals x ws) := by
+  rw [Eval.eval, hl, hb]
+  rfl
+
+theorem eval_make (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' tsp : Span) (f : String)
+    (te : Expr) (sizes : List Expr) (hb : Eval.builtin p f = some .make) (hl : ρ.lookup f = none) :
+    Eval.eval p fuel ρ (.call sp (.ident sp' f) (.sliceType tsp te :: sizes) false) =
+      (Eval.evalList p fuel ρ sizes).andThen fun ns => Eval.makeSlice p te ns := by
   rw [Eval.eval, hl, hb]
   rfl
 
@@ -365,6 +381,27 @@ theorem firstFault_append : ∀ (a b : List Val), firstFault (a ++ b) = (firstFa
     simp only [List.cons_append, firstFault, firstFault_append a b, Option.or_assoc]
 
 theorem outcome_nil {α : Type} (v : α) : outcome [] v = .ok v := by simp [outcome, firstFault]
+
+/-- The sizes that the translator accepts make an empty slice. -/
+theorem make_sizes (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (te : Expr) {sizes : List Expr}
+    (h : sizesOK sizes = true) :
+    ((Eval.evalList p fuel ρ sizes).andThen fun ns => Eval.makeSlice p te ns) =
+      some (outcome [] (.slice [])) := by
+  unfold sizesOK at h
+  split at h
+  · simp only [beq_iff_eq] at h
+    simp [Eval.evalList, Eval.eval, h, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil]
+  · next rc =>
+    simp only [smallLit, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨h0, hc⟩ := h
+    cases hk : Eval.intLit? rc with
+    | none => simp [hk] at hc
+    | some k =>
+      simp only [hk, decide_eq_true_eq] at hc
+      have : ¬ k < 0 := by omega
+      simp [Eval.evalList, Eval.eval, h0, hk, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil, this]
+  · simp at h
+
 
 theorem andThen_outcome {α β : Type} (ds : List Val) (a : α) (f : α → Res Val β) :
     Res.andThen (some (outcome ds a)) f =
@@ -1218,10 +1255,62 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
         cases hbi : Eval.builtin ctx.program f with
         | some bi =>
           rw [hp] at hbi
+          by_cases hap : bi = .append
+          · subst hap
+            simp only [hf, hp, hbi, Bool.false_eq_true, ↓reduceIte] at h
+            match args, h with
+            | [], h => exact absurd h reject_ne_ok
+            | a :: es, h =>
+              simp only [pure_bind, bind_ok] at h
+              obtain ⟨⟨ca, ta⟩, hca, h⟩ := h
+              cases ta with
+              | slice et =>
+                simp only [bind_ok] at h
+                obtain ⟨codes, hcodes, h⟩ := h
+                tm_simp at h
+                obtain ⟨-, rfl, -⟩ := h
+                obtain ⟨x, y, hx, hy, happ⟩ := out_ext2 hv
+                simp only [IR.Expr.eval, Option.bind_eq_bind] at hy
+                cases hws : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
+                | none => simp [hws] at hy
+                | some ws =>
+                  simp [hws] at hy
+                  subst hy
+                  cases x <;> simp [IR.ExprExt.apply] at happ
+                  subst happ
+                  obtain ⟨da, hda, hia, hea⟩ := ihe env a ca _ hca ρs ρo _ ha hs hx
+                  obtain ⟨db, hdb, hib, heb⟩ := iha env es codes hcodes ρs ρo ws ha hs hws
+                  refine ⟨da ++ (db ++ []), ?_, checkVals_append hia (checkVals_append hib checkVals_nil), ?_⟩
+                  · simp only [divisors, divisors.divisorsList]
+                    exact evalList_append hda (evalList_append hdb evalList_nil)
+                  · rw [eval_append p fuel ρs sp sp' f a es hbi hl, hea]
+                    exact outcome_then (by
+                      rw [heb]
+                      exact outcome_then (by simp [Eval.appendVals, Res.lift, outcome_nil]))
+              | _ => exact absurd h reject_ne_ok
+          by_cases hmk : bi = .make
+          · subst hmk
+            simp only [hf, hp, hbi, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, pure_bind] at h
+            match args, h with
+            | e :: sizes, h =>
+              cases e <;> try exact absurd h reject_ne_ok
+              rename_i tsp te
+              cases hbt : basicTypeOf ctx te with
+              | none => simp [hbt] at h
+              | some et =>
+                simp only [hbt] at h
+                tm_simp at h
+                obtain ⟨hsz, rfl, -⟩ := h
+                simp [IR.Expr.eval, IR.Expr.evalList] at hv
+                subst hv
+                refine ⟨[], by simp [divisors, divisors.divisorsList, IR.Expr.evalList], checkVals_nil, ?_⟩
+                rw [eval_make p fuel ρs sp sp' tsp f te sizes hbi hl]
+                exact make_sizes p fuel ρs te hsz
+            | [], h => exact absurd h reject_ne_ok
           match args, h with
           | [arg], h =>
-            have hev := eval_builtin p fuel ρs sp sp' f arg hbi hl
-            simp only [hf, hp, hbi, Bool.false_eq_true, ↓reduceIte, bind_ok, pure_bind] at h
+            have hev := eval_builtin p fuel ρs sp sp' f arg hbi hl hap hmk
+            simp only [hf, hp, hbi, hap, hmk, Bool.false_eq_true, ↓reduceIte, bind_ok, pure_bind] at h
             obtain ⟨⟨ca, tc⟩, hca, h⟩ := h
             cases bi with
             | len =>
@@ -1271,8 +1360,10 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               refine ⟨ds ++ [], by simpa using hds, checkVals_append hint checkVals_nil, ?_⟩
               rw [hev, he]
               exact outcome_then (by simp [hu hus, outcome_nil])
-          | [], h => simp [hf, hp, hbi] at h
-          | _ :: _ :: _, h => simp [hf, hp, hbi] at h
+            | append => exact absurd rfl hap
+            | make => exact absurd rfl hmk
+          | [], h => simp [hf, hp, hbi, hap, hmk] at h
+          | _ :: _ :: _, h => simp [hf, hp, hbi, hap, hmk] at h
         | none =>
           cases hsig : ctx.known.find? (·.name == f) with
           | none => simp [hf, hbi, hsig] at h

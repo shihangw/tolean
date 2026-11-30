@@ -23,3 +23,13 @@ func Pick(flags []bool, i int) string {
 	}
 	return labels[0]
 }
+
+func Evens(n int) []int {
+	evens := make([]int, 0, 8)
+	for i := 0; i < n; i++ {
+		if i%2 == 0 {
+			evens = append(evens, i)
+		}
+	}
+	return evens
+}

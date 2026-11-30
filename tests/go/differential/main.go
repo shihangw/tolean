@@ -29,8 +29,9 @@
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
 // positional, keyed and empty literals, field reads and field writes; and
-// slice locals of the basic types from literals and `var xs []T`, with
-// len(xs) and xs[i], which panics when i is out of range. A
+// slice locals of the basic types from literals, `var xs []T` and
+// make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
+// when i is out of range. A
 // function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
@@ -523,18 +524,34 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 }
 
 // sliceLocal declares a local slice of a basic type, from a literal with up
-// to three elements or as `var xs []T`, which is empty.
+// to three elements, as `var xs []T`, which is empty, or from
+// `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
+// is owned, because no other slice or call ever reads it.
 func (g *gen) sliceLocal() {
 	et := allTypes[g.pick(len(allTypes))]
 	l := &local{name: g.fresh(), t: tSlice, elem: et}
 	if g.chance(0.2) {
 		g.line("var %s []%s", l.name, et)
+	} else if g.chance(0.2) {
+		if g.chance(0.5) {
+			g.line("%s := make([]%s, 0)", l.name, et)
+		} else {
+			g.line("%s := make([]%s, 0, %d)", l.name, et, g.pick(9))
+		}
 	} else {
 		parts := make([]string, g.pick(4))
 		for j := range parts {
 			parts[j], _ = g.expr(et, 1)
 		}
 		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
+	}
+	for n := g.pick(3); n > 0; n-- {
+		value := g.values()
+		parts := make([]string, 1+g.pick(2))
+		for j := range parts {
+			parts[j], _ = value(et, 1)
+		}
+		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
 	g.locals = append(g.locals, l)
 }

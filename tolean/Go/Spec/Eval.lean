@@ -276,11 +276,11 @@ def indexString : Val → Val → Res Val Val
     else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
-/-- A predeclared function of the subset: `len`, and the conversions to
-`int` and `int64`. `convert u` is a conversion to a type of the package whose
-underlying type is the predeclared type `u`. -/
+/-- A predeclared function of the subset: `len`, the conversions to `int` and
+`int64`, `append` and `make`. `convert u` is a conversion to a type of the
+package whose underlying type is the predeclared type `u`. -/
 inductive Builtin where
-  | len | toInt | toInt64
+  | len | toInt | toInt64 | append | make
   | convert (u : String)
 deriving DecidableEq, Repr
 
@@ -298,6 +298,8 @@ def applyBuiltin : Builtin → Val → Option Val
   | .len, _ => none
   | .toInt, v => some v
   | .toInt64, v => some v
+  -- `append` and `make` take other arguments, and `eval` runs them itself.
+  | .append, _ | .make, _ => none
   -- A conversion to a type with the same underlying type keeps the value
   -- (Go specification, "Conversions"). An integer converted to a string
   -- type is the UTF-8 encoding of a code point, which the subset leaves out.
@@ -578,6 +580,8 @@ def builtin (p : Program) (f : String) : Option Builtin :=
     | "len" => some .len
     | "int" => some .toInt
     | "int64" => some .toInt64
+    | "append" => some .append
+    | "make" => some .make
     | _ => none
 
 /-- The value of a constant's expression (Go specification, "Constants" and
@@ -885,6 +889,37 @@ def setField (v : Val) (f : String) (w : Val) : Option Val :=
   | .strct fs => if (fs.lookup f).isSome then some (.strct (fs.map fun (g, u) => (g, if g == f then w else u))) else none
   | _ => none
 
+/-- `append(s, a, b, …)` on a slice: its elements, then the others (Go
+specification, "Appending to and copying slices"). Go writes them into the
+array of `s` when it has room, and the list is exact when no other slice
+shares that array; the translator checks that (`tolean/Go/Translate/Owned.lean`). -/
+def appendVals (s : Val) (ws : List Val) : Option Val :=
+  match s with
+  | .slice vs => some (.slice (vs ++ ws))
+  | _ => none
+
+/-- The run-time panic of `make` with a length or a capacity out of range
+(Go specification, "Making slices, maps and channels" and "Run-time panics"). -/
+def makeSliceLen : Val := .str "runtime error: makeslice: len out of range"
+def makeSliceCap : Val := .str "runtime error: makeslice: cap out of range"
+
+/-- `make([]T, n)` or `make([]T, n, c)`: `n` zero values of the element type
+`te`. A negative length, or a capacity below the length, panics. The
+capacity is not part of the value, because the subset reads no capacity. An
+empty slice needs no zero value. -/
+def makeSlice (p : Program) (te : Expr) (sizes : List Val) : Res Val Val :=
+  let mk (n c : Int) : Res Val Val :=
+    if n < 0 then .fail makeSliceLen
+    else if c < n then .fail makeSliceCap
+    else if n = 0 then .ok (.slice [])
+    else match zeroOf p te with
+      | some z => .ok (.slice (List.replicate n.toNat z))
+      | none => none
+  match sizes with
+  | [.int n] => mk n n
+  | [.int n, .int c] => mk n c
+  | _ => none
+
 /-- Every statement has a positive size, so that a statement with an init
 statement is larger than the same statement without it. -/
 theorem stmt_size_pos (s : Stmt) : 0 < sizeOf s := by
@@ -938,9 +973,18 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     if (env.lookup f).isSome then none
     else match builtin p f with
       | some b =>
-        match args with
-        | [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
-        | _ => none
+        match b, args with
+        -- `append(s, a, b, …)` evaluates its arguments in order (Go
+        -- specification, "Appending to and copying slices").
+        | .append, a :: es =>
+          (eval p fuel env a).andThen fun x =>
+            (evalList p fuel env es).andThen fun ws => Res.lift (appendVals x ws)
+        -- `make([]T, n)` and `make([]T, n, c)` (Go specification, "Making
+        -- slices, maps and channels").
+        | .make, .sliceType _ te :: sizes =>
+          (evalList p fuel env sizes).andThen fun ns => makeSlice p te ns
+        | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
+        | _, _ => none
       | none => callFunc p fuel env f args
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)

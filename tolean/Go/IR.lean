@@ -48,6 +48,8 @@ inductive ExprExt where
   /-- `(Go.sliceFault xs i)`: the message of the panic of `xs[i]` on a slice, or
   `""`. -/
   | sliceFault
+  /-- `(a ++ b)` on two lists: `append(a, b…)` of a slice. -/
+  | sliceAppend
   /-- `(Go.after c m)`: the value `m`, after the output has evaluated `c`. -/
   | after
   /-- `(a, b, …)`: the arguments of a call, evaluated for a test of their
@@ -132,6 +134,7 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
   | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
   | .sliceFault, [a, b] => s!"({leanName names "Go.sliceFault"} {arg a} {arg b})"
+  | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
   | .upTo, [a, b] => s!"({leanName names "Go.upTo"} {arg a} {arg b})"
   | .args, [a] => a

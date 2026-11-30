@@ -149,7 +149,13 @@ A pure function may also take, return and build slices of those four types,
 such as `[]int`. It may build one with `[]int{a, b}` or `var xs []int`, read
 `len(xs)`, and read `xs[i]`, which panics as Go does when `i` is out of
 range. The output writes `List Int`, `Go.sliceLen xs` and `Go.sliceAt xs i 0`
-after a test of the index. `append`, `xs[i] = e`, `make`, slice expressions,
+after a test of the index. A local made by a literal, `var xs []int`,
+`make([]int, 0)` or `make([]int, 0, 8)` can grow with `xs = append(xs, a, b)`,
+written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
+or call ever reads it, and it leaves only by `return xs`. The
+[append decision record](../decisions/2026-11-30-go-append.md) gives the
+check. Any other `append`, `make` with a length or a computed capacity,
+`xs[i] = e`, slice expressions,
 `xs == nil`, keyed elements, slices of structs or of slices, and `range` over
 a slice keep the function on the string translation. No code of the proved
 path changes a slice, so a list is exact even when two slices share an
