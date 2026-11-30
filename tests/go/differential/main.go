@@ -463,9 +463,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	if len(calls) > 0 && g.chance(0.15) {
 		f := calls[g.pick(len(calls))]
 		args := make([]string, len(f.params))
+		// gc evaluates a call before the other operands, so its arguments
+		// neither divide nor index; the subset refuses the mix.
+		saved := g.noDivide
+		g.noDivide = true
 		for i, p := range f.params {
 			args[i], _ = g.expr(p, depth-1)
 		}
+		g.noDivide = saved
 		return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), false
 	}
 	switch t {
@@ -476,7 +481,11 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			}
 		}
 		if g.chance(0.1) {
+			// gc evaluates len before the other operands, as a call.
+			saved := g.noDivide
+			g.noDivide = true
 			a, c := g.expr(tString, depth-1)
+			g.noDivide = saved
 			if t == tInt {
 				return "len(" + a + ")", c
 			}

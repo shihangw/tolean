@@ -239,7 +239,11 @@ gives the reasons. The corpus package `strbytes` shows the output.
 
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
-Go might not evaluate. The corpus package `divide` shows the output.
+Go might not evaluate. It also refuses a statement that mixes an index inside
+the argument of a call or `len` with a division or an index outside one,
+such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
+the specification allows
+([decision](../decisions/2026-11-30-go-check-order.md)). The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
