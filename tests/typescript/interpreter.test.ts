@@ -454,6 +454,45 @@ test('d.toISOString() gives the text that Node gives, and throws a RangeError on
   expect(ranges).toBeGreaterThan(0);
 });
 
+test('JSON.stringify of a date gives the text that Node gives', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/dateJSON.ts', import.meta.url), 'utf8');
+  // Valid dates near the year boundaries of toISOString, and invalid ones,
+  // which JSON.stringify writes as null.
+  const times: Array<number> = [
+    0, -1, 1709622489010, -62167219200001, 253402300800000, 8.64e15, -8.64e15 - 1, 8.64e15 + 1, NaN, Infinity,
+  ];
+  for (let i = 0; i < 20; i++) times.push(Math.round((Math.random() * 2 - 1) * 8.64e15));
+  const calls = times.flatMap((t, i) => [
+    { function: 'json', args: [t] },
+    { function: 'jsonPair', args: [t, times[(i + 1) % times.length] ?? 0] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('dateJSON.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-date-json-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let nulls = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const value = fn(...call.args);
+    if (typeof value === 'string' && value.includes('null')) nulls++;
+    expect(result.results[i], `${call.function}(${call.args.join(', ')})`).toEqual({ value: encode(value) });
+  }
+  expect(nulls).toBeGreaterThan(0);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
