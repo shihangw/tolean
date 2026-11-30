@@ -588,6 +588,8 @@ structure LocalFn where
   /-- The lifted body as the declaration translated it, so that each call can
   check that it translates it the same way. -/
   translated : Option IR.Body := none
+  /-- The return type as the source writes it. -/
+  retType : Option TypeExpr := none
 
 /-- The names in scope, in the order they were declared, and the functions
 that a call may name. -/
@@ -4239,18 +4241,6 @@ def localReturnIdent : List Stmt → Option (List Stmt × String)
   | s :: rest => (fun (ss, name) => (s :: ss, name)) <$> localReturnIdent rest
   | [] => none
 
-/-- The names that `e` reads, when it is made only of names, literals,
-parentheses, `!`, `-`, `~`, `typeof`, binary operators and `?:`. Such an
-expression reads its environment only through these names. -/
-def plainNames : Expr → Option (List String)
-  | .ident _ n => some [n]
-  | .number .. | .bigint .. | .bool .. | .string .. | .null _ => some []
-  | .paren _ e => plainNames e
-  | .unary _ .not e | .unary _ .neg e | .unary _ .bitNot e | .unary _ .typeof e => plainNames e
-  | .binary _ _ a b => do return (← plainNames a) ++ (← plainNames b)
-  | .cond _ a b c => do return (← plainNames a) ++ (← plainNames b) ++ (← plainNames c)
-  | _ => none
-
 /-- The statements before a final `return e`, and `e`. -/
 def localReturnValue : List Stmt → Option (List Stmt × Expr)
   | [.returnStmt _ (some e)] => some ([], e)
@@ -4271,12 +4261,6 @@ def LocalFn.stateValue (fn : LocalFn) : Option (List Stmt × Expr) :=
   if fn.ret.isSome && !fn.changes.isEmpty && fn.stateReturn.isNone then
     localReturnValue (blockStatements fn.body)
   else none
-
-/-- The locals that the lifted body of a `stateValue` local ends with: the
-ones it changes and the ones its final expression reads, in the order of its
-parameters. -/
-def LocalFn.valueState (fn : LocalFn) (reads : List String) : List String :=
-  (fn.leanParams.map (·.1)).filter fun n => fn.changes.contains n || reads.contains n
 
 def LocalFn.leanRet (fn : LocalFn) : IR.Ty :=
   if fn.stateValue.isSome then
@@ -4365,7 +4349,7 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
           | reject s "a state-writing local function must end with a return"
         requireFeature e.span .localReturnValue
   return { name, ref := ⟨ctx.file, ctx.currentFunction ++ "." ++ name⟩, captured, changes, params := own,
-            ret, body }
+            ret, body, retType := some returnType }
 
 /-- `s` is a block, as the body of a function is. -/
 def isBlockBody : Stmt → Bool
@@ -4506,25 +4490,32 @@ def translateLocalValueCall (env : Env) (s : Span) (fn : LocalFn) (args : List E
     reject s s!"a call of '{fn.name}' translates its body another way"
   return (b, fn.captured.map (fun l => IR.Expr.var l.name) ++ outs)
 
-/-- The lifted body of a `stateValue` local: the statements `ss`, which end
-with the locals of `valueState`, then the tuple of the changed locals and
-the value of `e`. `e` reads only parameters and captured locals, so the
-state that the statements end with is all that it needs. -/
+/-- The name that the lifted body of a `stateValue` local gives its value. -/
+def LocalFn.valueName (fn : LocalFn) : String := fn.name ++ "'"
+
+/-- The statements of a `stateValue` local with its final `return e` made a
+declaration of `valueName`, so that `e` runs where the body's own locals are
+in scope. -/
+def LocalFn.valueStatements (fn : LocalFn) (ss : List Stmt) (e : Expr) : List Stmt :=
+  ss ++ [.varDecl e.span { kind := .const, name := fn.valueName, type := fn.retType, init := some e }]
+
+/-- The lifted body of a `stateValue` local: the statements `ss`, then a
+declaration of `valueName` for the value of `e`, which end with the changed
+locals and that name. The function returns their tuple. -/
 def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn)
     (ss : List Stmt) (e : Expr) : TM IR.Body := do
-  let some reads := plainNames e
-    | reject e.span "a state-writing local function may end by returning only names, literals, and operators on them"
-  unless reads.all (fn.bodyEnv env).has do
-    reject e.span "the final return of a state-writing local function may read only its parameters and captured variables"
-  let names := fn.valueState reads
-  let b ← stmts (fn.bodyEnv env) (.state names) ss
+  if fn.body.mentions fn.valueName then
+    reject e.span s!"the name '{fn.valueName}' is taken"
+  let ss' := fn.valueStatements ss e
+  unless fn.captured.all (fun l => fn.changes.contains l.name ||
+      !(stmtsChanges (fn.bodyEnv env).fnChanges ss').contains l.name) do
+    reject e.span s!"'{fn.name}' changes a local that it does not return"
+  let names := fn.changes ++ [fn.valueName]
+  let b ← stmts (fn.bodyEnv env) (.state names) ss'
   -- The lifted function returns the tuple only at its end.
   unless b.valueFree do
     reject e.span "a state-writing local function may return only at its end"
-  let r := fn.ret.getD .boolean
-  let code ← translateExpr (← fuelLimit) (fn.bodyEnv env) (some r) e
-  unless code.type.assignableTo r do reject e.span "the value does not have the function's return type"
-  return .letState names b (.value (.tuple (fn.changes.map IR.Expr.var ++ [code.value])))
+  return .letState names b (.value (.tuple (names.map IR.Expr.var)))
 
 mutual
 

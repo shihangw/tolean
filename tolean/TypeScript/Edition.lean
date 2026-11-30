@@ -304,7 +304,7 @@ def Feature.describe : Feature → String
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
   | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
-  | .localReturnValue => "a local function that changes captured variables and returns an expression of its parameters and captured variables"
+  | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"

@@ -2227,7 +2227,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) :
       rotate_left
       · have heq : params = x :: qs := by simpa [hstate] using hreturned
         exact absurd (mapM_getElem?_mem hp x (by simp [heq])) hx
-      obtain ⟨htail, new, out, mod, hend, ha, hn, ho, hf⟩ :=
+      obtain ⟨htail, new, out, mod, hend, ha, hn, ho, hf, hkp⟩ :=
         (hsim _ _ (fun _ => rfl) (scoped_params henv hres hlen)).2 false after hex
       rcases hmode with ⟨rfl, hown, -⟩ | ⟨is, qs, rfl, hsig, hparams, hreturned⟩
       · simp [Tail.isRet] at htail
@@ -2298,7 +2298,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) :
         ⟨fun n => by
           rw [lookup_isSome, henv]
           simp [List.map_reverse, hz], hres⟩
-      obtain ⟨htail, new, out, mod, hend, ha, hn, ho, hf⟩ :=
+      obtain ⟨htail, new, out, mod, hend, ha, hn, ho, hf, hkp⟩ :=
         (hsim _ _ (fun _ => rfl) hsc).2 false after hex
       have hmod : ∀ q ∈ r :: params, mod.lookup q = after.lookup q := by
         intro q hq

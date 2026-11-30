@@ -32,9 +32,6 @@ stay on the string translation.
 
 ## Why some forms are refused
 
-- `var p S` without a value: the interpreter gives the zero struct, and the
-  translator would need a zero code for each struct type. `S{}` writes the
-  same value and is accepted, so the refusal costs one rewrite.
 - A keyed literal with some fields missing or out of order: Go fills the
   missing fields with zero values and still evaluates the elements in the
   order written. Accepting it would make the proof follow two orders. The
@@ -47,6 +44,15 @@ stay on the string translation.
   values and selectors.
 - A field assignment through anything but a local, such as `f().x = 1`,
   which Go refuses anyway, or `a.b.c = 1`, which needs nested updates.
+
+## `var p S` without a value
+
+This was refused at first, because the translator had no zero code for a
+struct type. A later change writes the code of `S{}` for it, the struct of
+the zero value of each field (`Pure.elemZero`), which the output already
+uses for an index out of range. `elemZero_sound` in `Proof/Stmt.lean` proves
+that this code gives the struct that the interpreter's `zeroOf` gives. The
+differential generator declares some struct locals this way.
 
 ## Proof
 

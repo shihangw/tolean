@@ -6,10 +6,11 @@ namespace Test
 
 set_option linter.unusedVariables false in
 def f.add {N : Type} [JSNumber N] (total : Int) (y : Int) : (Int × Int) :=
-  let total :=
+  let (total, add') :=
     let total := total + y
-    total
-  (total, (total + (1 : Int)))
+    let add' := (total + (1 : Int))
+    (total, add')
+  (total, add')
 
 def f {N : Type} [JSNumber N] (x : Int) : Int :=
   let total := (0 : Int)
@@ -18,10 +19,11 @@ def f {N : Type} [JSNumber N] (x : Int) : Int :=
 
 set_option linter.unusedVariables false in
 def returnCall.scale {N : Type} [JSNumber N] (total : Int) (k : Int) : (Int × Int) :=
-  let (total, k) :=
+  let (total, scale') :=
     let total := total * k
-    (total, k)
-  (total, (total - k))
+    let scale' := (total - k)
+    (total, scale')
+  (total, scale')
 
 def returnCall {N : Type} [JSNumber N] (start : Int) (amount : Int) : Int :=
   let total := start
@@ -30,7 +32,7 @@ def returnCall {N : Type} [JSNumber N] (start : Int) (amount : Int) : Int :=
 
 set_option linter.unusedVariables false in
 def loopCalls.add {N : Type} [JSNumber N] (limit : Int) (total : Int) (count : Int) (x : Int) : (Int × Int × Int) :=
-  let (limit, total, count) :=
+  let (total, count, add') :=
     let count :=
       if x > limit then
         let count := count + (1 : Int)
@@ -38,8 +40,9 @@ def loopCalls.add {N : Type} [JSNumber N] (limit : Int) (total : Int) (count : I
       else
         count
     let total := total + x
-    (limit, total, count)
-  (total, count, (if total > limit then count else (-total)))
+    let add' := (if total > limit then count else (-total))
+    (total, count, add')
+  (total, count, add')
 
 def loopCalls {N : Type} [JSNumber N] (xs : List Int) (limit : Int) : Int :=
   let total := (0 : Int)
@@ -56,10 +59,11 @@ def loopCalls {N : Type} [JSNumber N] (xs : List Int) (limit : Int) : Int :=
 
 set_option linter.unusedVariables false in
 def flags.visit {N : Type} [JSNumber N] (n : N) (seen : N) (step : N) : (N × Bool) :=
-  let (n, seen) :=
+  let (seen, visit') :=
     let seen := (JSNumber.add seen step)
-    (n, seen)
-  (seen, (!((JSNumber.lt n seen)) && !(JSNumber.eq seen ((JSNumber.ofSafeInt (N := N) (0 : Int))))))
+    let visit' := (!((JSNumber.lt n seen)) && !(JSNumber.eq seen ((JSNumber.ofSafeInt (N := N) (0 : Int)))))
+    (seen, visit')
+  (seen, visit')
 
 def flags {N : Type} [JSNumber N] (n : N) : Bool :=
   let seen := (JSNumber.ofSafeInt (N := N) (0 : Int))
@@ -74,15 +78,46 @@ def sibling.add {N : Type} [JSNumber N] (total : Int) (y : Int) : Int :=
 
 set_option linter.unusedVariables false in
 def sibling.addTwice {N : Type} [JSNumber N] (total : Int) (add : Unit) (y : Int) : (Int × Int) :=
-  let (total, y) :=
+  let (total, addTwice') :=
     let total := (sibling.add (N := N) total y)
     let total := (sibling.add (N := N) total y)
-    (total, y)
-  (total, (total * y))
+    let addTwice' := (total * y)
+    (total, addTwice')
+  (total, addTwice')
 
 def sibling {N : Type} [JSNumber N] (x : Int) : Int :=
   let total := (0 : Int)
   let (total, value) := (sibling.addTwice (N := N) total () x)
+  (value + total)
+
+set_option linter.unusedVariables false in
+def bodyLocal.add {N : Type} [JSNumber N] (total : Int) (y : Int) : (Int × Int) :=
+  let (total, add') :=
+    let before := total
+    let total := total + y
+    let add' := ((before * (2 : Int)) + total)
+    (total, add')
+  (total, add')
+
+def bodyLocal {N : Type} [JSNumber N] (x : Int) : Int :=
+  let total := (0 : Int)
+  let (total, result) := (bodyLocal.add (N := N) total x)
+  (result + total)
+
+def double {N : Type} [JSNumber N] (n : Int) : Int :=
+  (n * (2 : Int))
+
+set_option linter.unusedVariables false in
+def callResult.add {N : Type} [JSNumber N] (total : Int) (y : Int) : (Int × Int) :=
+  let (total, add') :=
+    let total := total + y
+    let add' := ((double (N := N) total) - y)
+    (total, add')
+  (total, add')
+
+def callResult {N : Type} [JSNumber N] (x : Int) : Int :=
+  let total := (1 : Int)
+  let (total, value) := (callResult.add (N := N) total x)
   (value + total)
 
 end Test
