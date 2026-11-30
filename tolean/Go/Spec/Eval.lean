@@ -54,6 +54,10 @@ inductive Val where
   /-- The results of a call with several results: `pair a (pair b c)` for
   `a, b, c`. -/
   | pair (a b : Val)
+  /-- A slice: its elements, in order (Go specification, "Slice types"). The
+  subset never changes an element or appends, so a slice is its list of
+  elements, which no other slice shares. -/
+  | slice (elems : List Val)
 deriving Inhabited, Repr
 
 mutual
@@ -73,12 +77,19 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
     | isTrue h1, isTrue h2 => isTrue (by rw [h1, h2])
     | isFalse h, _ => isFalse (by simp [h])
     | _, isFalse h => isFalse (by simp [h])
+  | .slice a, .slice b =>
+    match Val.decEqList a b with
+    | isTrue h => isTrue (h ▸ rfl)
+    | isFalse h => isFalse (by simp [h])
   | .int _, .bool _ | .int _, .str _ | .int _, .strct _
   | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
   | .str _, .int _ | .str _, .bool _ | .str _, .strct _
   | .strct _, .int _ | .strct _, .bool _ | .strct _, .str _
   | .int _, .pair .. | .bool _, .pair .. | .str _, .pair .. | .strct _, .pair ..
-  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _ => isFalse (by simp)
+  | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _
+  | .slice _, .int _ | .slice _, .bool _ | .slice _, .str _ | .slice _, .strct _ | .slice _, .pair ..
+  | .int _, .slice _ | .bool _, .slice _ | .str _, .slice _ | .strct _, .slice _ | .pair .., .slice _ =>
+    isFalse (by simp)
 
 def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
   | [], [] => isTrue rfl
@@ -90,6 +101,15 @@ def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
       | isFalse hv, _ => isFalse (by simp [hv])
       | _, isFalse ha => isFalse (by simp [ha])
     else isFalse (by simp [hn])
+
+def Val.decEqList : (a b : List Val) → Decidable (a = b)
+  | [], [] => isTrue rfl
+  | [], _ :: _ | _ :: _, [] => isFalse (by simp)
+  | v :: a, w :: b =>
+    match Val.decEq v w, Val.decEqList a b with
+    | isTrue hv, isTrue ha => isTrue (by rw [hv, ha])
+    | isFalse hv, _ => isFalse (by simp [hv])
+    | _, isFalse ha => isFalse (by simp [ha])
 
 end
 
@@ -242,25 +262,31 @@ def indexOutOfRange (i : Int) (n : Nat) : Val :=
   .str ("runtime error: index out of range [" ++
     (if i < 0 then s!"{i}]" else s!"{i}] with length {n}"))
 
-/-- `s[i]` on a string (Go specification, "Index expressions"): the byte at
-index `i`, of type `byte`, which the interpreter holds as an integer. An
-index out of range panics. -/
+/-- `s[i]` on a string or a slice (Go specification, "Index expressions"): the
+byte at index `i` of a string, of type `byte`, which the interpreter holds as
+an integer, or the element at index `i` of a slice. An index out of range
+panics. -/
 def indexString : Val → Val → Res Val Val
   | .str s, .int i =>
     if h : 0 ≤ i ∧ i.toNat < (strBytes s).length then .ok (.int (strBytes s)[i.toNat].toNat)
     else .fail (indexOutOfRange i (strBytes s).length)
+  -- On a slice, the element at index `i`.
+  | .slice vs, .int i =>
+    if h : 0 ≤ i ∧ i.toNat < vs.length then .ok vs[i.toNat]
+    else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
-/-- A predeclared function of the subset: `len`, and the conversions to
-`int` and `int64`. `convert u` is a conversion to a type of the package whose
-underlying type is the predeclared type `u`. -/
+/-- A predeclared function of the subset: `len`, the conversions to `int` and
+`int64`, `append` and `make`. `convert u` is a conversion to a type of the
+package whose underlying type is the predeclared type `u`. -/
 inductive Builtin where
-  | len | toInt | toInt64
+  | len | toInt | toInt64 | append | make
   | convert (u : String)
 deriving DecidableEq, Repr
 
 /-- A predeclared function on the value of its argument. `len` of a string is
-its number of bytes (Go specification, "Length and capacity"). A conversion
+its number of bytes, and of a slice its number of elements (Go specification,
+"Length and capacity"). A conversion
 of an integer to `int` or `int64` keeps its value, because every integer
 type of the subset fits in 64 bits (Go specification, "Conversions"). Go
 refuses a conversion of a `bool` or a `string` to an integer type, so the
@@ -268,9 +294,12 @@ interpreter keeps any value, as it does for other programs that Go
 refuses. -/
 def applyBuiltin : Builtin → Val → Option Val
   | .len, .str s => some (.int (strBytes s).length)
+  | .len, .slice vs => some (.int vs.length)
   | .len, _ => none
   | .toInt, v => some v
   | .toInt64, v => some v
+  -- `append` and `make` take other arguments, and `eval` runs them itself.
+  | .append, _ | .make, _ => none
   -- A conversion to a type with the same underlying type keeps the value
   -- (Go specification, "Conversions"). An integer converted to a string
   -- type is the UTF-8 encoding of a code point, which the subset leaves out.
@@ -465,6 +494,65 @@ def countedClausesSafe (fixed : List String) : List CaseClause → Bool
 
 end
 
+
+mutual
+
+/-- Some `continue` of the statement goes to the loop around it. The subset
+has no loop inside a condition-only loop, so every `continue` does. -/
+def stmtContinues : Stmt → Bool
+  | .cont _ => true
+  | .block _ ss => stmtsContinue ss
+  | .ifStmt _ _ _ t e => stmtContinues t || optStmtContinues e
+  | .switchStmt _ _ _ _ cs => clausesContinue cs
+  | _ => false
+
+def stmtsContinue : List Stmt → Bool
+  | [] => false
+  | s :: ss => stmtContinues s || stmtsContinue ss
+
+def optStmtContinues : Option Stmt → Bool
+  | none => false
+  | some s => stmtContinues s
+
+def clausesContinue : List CaseClause → Bool
+  | [] => false
+  | .mk _ _ body :: cs => stmtsContinue body || clausesContinue cs
+
+end
+
+/-- The name under which the interpreter keeps the value of a
+condition-only loop's counter for one iteration. Go names have no `'`, so no
+Go code reads or writes it. -/
+def whileIndex (index : String) : String := index ++ "'"
+
+/-- A condition-only loop `for i < b { …; i++ }` (Go specification, "For
+statements with single condition"), as the counted loop
+`for i' := i; i' < b; i'++ { i = i'; …; i++ }`, where `i'` is
+`whileIndex i`.
+
+The body ends with `i++` and changes `i` nowhere else, and it has no
+`continue`, which would skip the `i++`. The counted loop then gives `i` the
+same values: each iteration starts with `i = i'`, the value that the
+condition-only loop has there, and ends with `i++`, so after the last
+iteration `i` is `b`, as after the condition fails. `countedBodySafe` on the
+counted body keeps `b` from reading `i` and keeps the body from changing what
+`b` reads, so the condition sees the bound that it has before the loop. -/
+def whileForm (sp : Span) (init : Option Stmt) (cond : Option Expr) (post : Option Stmt)
+    (bsp : Span) (body : List Stmt) : Option Stmt :=
+  match init, cond, post with
+  | none, some (.binary csp "<" (.ident isp index) stop), none =>
+    match body.getLast? with
+    | some (.incDec _ "++" (.ident _ step)) =>
+      if step != index || !countedStatementsSafe [index] body.dropLast || stmtsContinue body then
+        none
+      else
+        let k := whileIndex index
+        some (.forStmt sp (some (.assign sp ":=" [.ident isp k] [.ident isp index]))
+          (some (.binary csp "<" (.ident isp k) stop)) (some (.incDec sp "++" (.ident isp k)))
+          (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)))
+    | _ => none
+  | _, _, _ => none
+
 /-- The functions of a package and the names it declares at the top level. -/
 structure Program where
   /-- Each function without a receiver: its name, the names of its
@@ -551,6 +639,8 @@ def builtin (p : Program) (f : String) : Option Builtin :=
     | "len" => some .len
     | "int" => some .toInt
     | "int64" => some .toInt64
+    | "append" => some .append
+    | "make" => some .make
     | _ => none
 
 /-- The value of a constant's expression (Go specification, "Constants" and
@@ -809,12 +899,19 @@ def zeroOf (p : Program) (te : Expr) : Option Val :=
     match p.structs.lookup name with
     | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> basicZeroOf p t
     | none => basicZeroOf p te
+  -- A slice is `nil`, which has no elements.
+  | .sliceType _ _ => some (.slice [])
   | _ => none
 
 /-- The element of a composite literal without its key. -/
 def elemValue : Expr → Expr
   | .keyValue _ _ v => v
   | e => e
+
+/-- The element of a composite literal has a key. -/
+def isKeyed : Expr → Bool
+  | .keyValue .. => true
+  | _ => false
 
 /-- The field that a key of a struct literal names. -/
 def keyName? : Expr → Option String
@@ -849,6 +946,37 @@ def fieldOf (v : Val) (f : String) : Option Val :=
 def setField (v : Val) (f : String) (w : Val) : Option Val :=
   match v with
   | .strct fs => if (fs.lookup f).isSome then some (.strct (fs.map fun (g, u) => (g, if g == f then w else u))) else none
+  | _ => none
+
+/-- `append(s, a, b, …)` on a slice: its elements, then the others (Go
+specification, "Appending to and copying slices"). Go writes them into the
+array of `s` when it has room, and the list is exact when no other slice
+shares that array; the translator checks that (`tolean/Go/Translate/Owned.lean`). -/
+def appendVals (s : Val) (ws : List Val) : Option Val :=
+  match s with
+  | .slice vs => some (.slice (vs ++ ws))
+  | _ => none
+
+/-- The run-time panic of `make` with a length or a capacity out of range
+(Go specification, "Making slices, maps and channels" and "Run-time panics"). -/
+def makeSliceLen : Val := .str "runtime error: makeslice: len out of range"
+def makeSliceCap : Val := .str "runtime error: makeslice: cap out of range"
+
+/-- `make([]T, n)` or `make([]T, n, c)`: `n` zero values of the element type
+`te`. A negative length, or a capacity below the length, panics. The
+capacity is not part of the value, because the subset reads no capacity. An
+empty slice needs no zero value. -/
+def makeSlice (p : Program) (te : Expr) (sizes : List Val) : Res Val Val :=
+  let mk (n c : Int) : Res Val Val :=
+    if n < 0 then .fail makeSliceLen
+    else if c < n then .fail makeSliceCap
+    else if n = 0 then .ok (.slice [])
+    else match zeroOf p te with
+      | some z => .ok (.slice (List.replicate n.toNat z))
+      | none => none
+  match sizes with
+  | [.int n] => mk n n
+  | [.int n, .int c] => mk n c
   | _ => none
 
 /-- Every statement has a positive size, so that a statement with an init
@@ -904,9 +1032,18 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     if (env.lookup f).isSome then none
     else match builtin p f with
       | some b =>
-        match args with
-        | [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
-        | _ => none
+        match b, args with
+        -- `append(s, a, b, …)` evaluates its arguments in order (Go
+        -- specification, "Appending to and copying slices").
+        | .append, a :: es =>
+          (eval p fuel env a).andThen fun x =>
+            (evalList p fuel env es).andThen fun ws => Res.lift (appendVals x ws)
+        -- `make([]T, n)` and `make([]T, n, c)` (Go specification, "Making
+        -- slices, maps and channels").
+        | .make, .sliceType _ te :: sizes =>
+          (evalList p fuel env sizes).andThen fun ns => makeSlice p te ns
+        | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
+        | _, _ => none
       | none => callFunc p fuel env f args
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
@@ -916,6 +1053,11 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     match p.structs.lookup t with
     | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
     | none => none
+  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. The subset
+  -- leaves out elements with an index as key.
+  | .composite _ (some (.sliceType _ _)) elts =>
+    if elts.any isKeyed then none
+    else (evalList p fuel env elts).andThen fun vs => .ok (.slice vs)
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
 
@@ -1111,6 +1253,31 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     let out ← tolean.Core.Loop.execLoop
       (fun inner => (exec p fuel inner body).map Outcome.toLoop)
       (fun value outer => some ((index, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env
+      ((upTo lo hi).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- A condition-only loop `for i < b { …; i++ }` (Go specification, "For
+  -- statements with single condition"). `whileForm` gives the conditions on
+  -- it, and this runs the counted loop that it gives, with the statement
+  -- `i = i'` that starts each iteration folded into the binding of `i'`.
+  | .forStmt sp none cond@(some (.binary _ "<" (.ident isp index) stop)) none (.block bsp body) => do
+    let _ ← whileForm sp none cond none bsp body
+    let k := whileIndex index
+    let reads ← boundReads stop
+    if reads.contains k then none
+    if !countedBodySafe (k :: reads)
+        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) then none
+    withValue (eval p fuel env (.ident isp index)) fun lo =>
+    withValue (eval p fuel env stop) fun hi => do
+    let .int lo := lo | none
+    let .int hi := hi | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => (outer.lookup index).map fun _ => (k, value) :: outer.set index value)
       (fun outer inner => some (inner.drop (inner.length - outer.length))) env
       ((upTo lo hi).map .int)
     match out with

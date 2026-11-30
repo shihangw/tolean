@@ -261,6 +261,22 @@ structure CallsAgree (p : Eval.Program) (fs : List (DeclRef × List String × IR
       Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
         some (.normal afterS) ∧
       ∀ q ∈ r :: params, afterS.lookup q = after.lookup q
+  /-- A throw out of a borrowing function that returns a value throws the
+  same value in the source. -/
+  valueError : ∀ k, fuel = k + 1 → ∀ key ps body indices params r (vs : List (Val N)) t,
+    fs.lookup key = some (ps, body) →
+    indices.mapM (ps[·]?) = some params →
+    body.returnedState = some (r :: params) →
+    r ∉ ps →
+    ps.length = vs.length →
+    IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some (.ret (.error t)) →
+    ∃ source,
+      (Eval.functionsOf p).lookup key = some (ps, source) ∧
+      (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
+      source.borrowResult? = some r ∧
+      Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) ps source = false ∧
+      Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
+        some (.ret (.error t))
 
 instance : CoeFun (CallsAgree (N := N) p fs fuel)
     (fun _ => ∀ key vs r, callO (N := N) fs fuel key vs = some r → callS p fuel key vs = some r) :=
@@ -657,6 +673,20 @@ theorem out_bigintPow {k : Nat} {a : IR.Expr}
   | none => simp [hx, IR.ExprExt.apply] at h
   | some w => cases w <;> simp_all [IR.ExprExt.apply]
 
+/-- The output's `a ^ (Int.toNat b)` gives a value only on two bigints. -/
+theorem out_bigintPowInt {a b : IR.Expr}
+    (h : IR.Expr.eval fs fuel ρ (.ext .bigintPowInt [a, b]) = some v) :
+    ∃ x y, IR.Expr.eval fs fuel ρ a = some (.int x) ∧ IR.Expr.eval fs fuel ρ b = some (.int y) ∧
+      v = .int (x ^ y.toNat) := by
+  simp only [IR.Expr.eval, IR.Expr.evalList] at h
+  cases hx : IR.Expr.eval fs fuel ρ a with
+  | none => simp [hx] at h
+  | some wa =>
+    cases hy : IR.Expr.eval fs fuel ρ b with
+    | none => simp [hx, hy] at h
+    | some wb =>
+      cases wa <;> cases wb <;> simp_all [IR.ExprExt.apply]
+
 end Inversion
 
 /-- The output fields `outs` mean what the properties `ps` mean. -/
@@ -956,6 +986,22 @@ theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.
         callS m.program fuel key vs).bind Except.toOption := by
   rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hl]; rfl
 
+/-- Where bigint `**` gives a value, the exponent is not negative, so
+`powTop` gives the same value. -/
+theorem powTop_of_binary {a b w : Val N} (h : Eval.binary .exp a b = some w) :
+    Eval.powTop a b = some (.ok w) := by
+  unfold Eval.powTop
+  split
+  · rename_i x y
+    simp only [Eval.binary] at h
+    split at h
+    · simp at h
+    · rename_i hy
+      simp only [hy, ↓reduceIte]
+      simp only [Option.some.injEq] at h
+      rw [h]
+  · rw [h]; rfl
+
 /-- An expression that gives a value gives it at the top of a declaration or
 a `return` too. -/
 theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fuel ρ e = some w) :
@@ -964,7 +1010,27 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
   split
   · rw [Eval.eval] at h
     simpa only [Option.bind_eq_bind, bind_toOption] using h
+  · rename_i l r
+    replace h : (do Eval.binary .exp (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) = some w := by
+      rw [Eval.eval] at h
+      · exact h
+      all_goals (intro hc; cases hc)
+    cases hl : Eval.eval m fuel ρ l with
+    | none => simp [hl] at h
+    | some a =>
+      cases hr : Eval.eval m fuel ρ r with
+      | none => simp [hl, hr] at h
+      | some b =>
+        simp only [hl, hr, Option.bind_eq_bind, Option.bind_some] at h ⊢
+        exact powTop_of_binary h
   · simp [h]
+
+/-- Bigint `**` at the top of a declaration or a `return` gives what
+`powTop` gives on the values of its operands. -/
+theorem evalTop_pow (sp : Span) (l r : Expr) (ρ : Eval.Env N) :
+    Eval.evalTop m fuel ρ (.binary sp .exp l r) =
+      (do Eval.powTop (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) := by
+  rw [Eval.evalTop]
 
 /-- A call at the top of a declaration or a `return` gives what the call
 returns or throws. -/

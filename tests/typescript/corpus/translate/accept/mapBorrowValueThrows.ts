@@ -1,5 +1,4 @@
-// expect: 16:3 a call of 'put' may throw, and a borrow that returns a value cannot pass a throw on yet
-// A borrow that returns a value cannot pass a throw on yet.
+// A borrow that returns a value passes a throw out of its body on.
 function check(x: bigint): bigint {
   if (x < 0n) {
     throw new Error("negative");

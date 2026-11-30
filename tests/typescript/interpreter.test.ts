@@ -256,6 +256,66 @@ test('read-only try bodies and ignored catches agree with Node', async () => {
   }
 });
 
+test('bigint ** with an exponent that is not a literal throws a RangeError as Node does', async () => {
+  // Node's message for the RangeError is up to the engine, so the model's
+  // error has no message, and the test compares only the class.
+  const files = ['bigintPowRange.ts', 'bigintPowThrown.ts'];
+  for (const file of files) {
+    const source = readFileSync(new URL(`./corpus/translate/accept/${file}`, import.meta.url), 'utf8');
+    const calls: Array<{ function: string; args: Array<unknown> }> = [];
+    for (const a of [-3n, 0n, 2n, 5n]) {
+      for (const b of [-2n, -1n, 0n, 1n, 3n]) {
+        calls.push({ function: 'power', args: [a, b] });
+        if (file === 'bigintPowRange.ts') {
+          calls.push({ function: 'scaled', args: [a, b] });
+          calls.push({ function: 'caller', args: [a, b] });
+        }
+      }
+      if (file === 'bigintPowRange.ts') calls.push({ function: 'always', args: [a] });
+    }
+    const run = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+        function: c.function, args: c.args.map(encode),
+      })) }] }),
+      encoding: 'utf8',
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+    if (result === undefined || !result.parsed) throw new Error(`${file} did not parse`);
+    expect(result.accepted).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-pow-'));
+    const path = join(dir, 'index.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+    let ranges = 0;
+    for (const [i, call] of calls.entries()) {
+      const fn = mod[call.function];
+      if (fn === undefined) throw new Error(`missing export ${call.function}`);
+      const expected = result.results[i];
+      if (expected === undefined || expected === null) throw new Error(`no modeled result for ${call.function}`);
+      let returned: { value: unknown } | undefined;
+      let thrown: unknown;
+      try {
+        returned = { value: fn(...call.args) };
+      } catch (error) {
+        thrown = error;
+      }
+      if (returned !== undefined) {
+        expect(expected).toEqual({ value: encode(returned.value) });
+      } else if (thrown instanceof RangeError) {
+        ranges++;
+        expect(expected).toEqual({ throws: { error: ['RangeError', []] } });
+      } else {
+        if (!('throws' in expected)) throw new Error(`${call.function} threw in Node only`);
+        expect(canonical(expected.throws)).toBe(shownThrow(thrown));
+      }
+    }
+    expect(ranges).toBeGreaterThan(0);
+  }
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
@@ -3123,6 +3183,14 @@ test('a throw out of a map borrow ends the owner with the same error', async () 
         'export function f(x: bigint): bigint { const m = new Map<bigint, bigint>(); ' +
         'put(m, x); return m.get(1n) ?? 0n; }',
       refused: true,
+    },
+    {
+      // A borrow that returns a value passes the throw on too.
+      source: check +
+        'function put(m: Map<bigint, bigint>, x: bigint): bigint { m.set(2n, x); check(x); m.set(1n, x); return x + 1n; }\n' +
+        'export function f(x: bigint): bigint { const m = new Map<bigint, bigint>(); ' +
+        'const y = put(m, x); return y * 10n + (m.get(1n) ?? 7n) + (m.get(2n) ?? 0n); }',
+      refused: false,
     },
   ];
   const inputs = [-9n, 0n, 17n];
