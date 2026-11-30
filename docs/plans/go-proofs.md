@@ -81,7 +81,10 @@ change the separate work on `switch` and `if`.
 
 An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first
-([decision](../decisions/2026-11-30-go-check-order.md)).
+([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
+slice bound `xs[a:]` comes after another check is refused too, because gc
+tests slice bounds first
+([decision](../decisions/2026-12-04-go-slice-check-order.md)).
 
 ### Methods and effects
 

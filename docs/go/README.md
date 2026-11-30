@@ -273,7 +273,11 @@ Go might not evaluate. It also refuses a statement that mixes an index inside
 the argument of a call or `len` with a division or an index outside one,
 such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
 the specification allows
-([decision](../decisions/2026-11-30-go-check-order.md)). The corpus package `divide` shows the output.
+([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
+bound of each `xs[a:]` before the other checks, so a statement is refused
+unless its slices, with the checks of their bases and bounds, come first,
+such as `s[3] + t[2:][0]`
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
