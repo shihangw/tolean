@@ -336,6 +336,9 @@ def Expr.catchSafe : Expr → Bool
   | .paren _ e | .unary _ .not e => e.catchSafe
   | .unary _ .typeof (.ident ..) => true
   | .binary _ .strictEq a b | .binary _ .strictNe a b => a.catchSafe && b.catchSafe
+  -- bigint `**` can throw only a built-in `RangeError`, which the handler
+  -- may catch. It changes no state.
+  | .binary _ .exp a b => a.catchSafe && b.catchSafe
   | _ => false
 
 mutual
@@ -526,6 +529,41 @@ def Stmt.mutatesClauses (n : String) : List (Option Expr × List Stmt) → Bool
     | none => false) || Stmt.mutatesList n body || Stmt.mutatesClauses n cs
 
 end
+
+mutual
+
+/-- `s` calls the name `n` as a statement of its own, `n(…);`, somewhere
+inside it. A local function that a caller calls this way returns nothing,
+so it exists to change a variable that it captures. -/
+def Stmt.callsAsStatement (n : String) : Stmt → Bool
+  | .exprStmt _ (.call _ (.ident _ m) _) => m == n
+  | .exprStmt .. | .varDecl .. | .destructure .. | .objectDestructure .. | .returnStmt .. | .throwStmt ..
+  | .breakStmt _ | .continueStmt _ | .empty _ => false
+  | .ifStmt _ _ a b => a.callsAsStatement n || (match b with
+    | some b => b.callsAsStatement n
+    | none => false)
+  | .forOfStmt _ _ _ _ b | .forOfPattern _ _ _ _ b | .forStmt _ _ _ _ b | .whileStmt _ _ b
+  | .funDecl _ _ _ _ _ b => b.callsAsStatement n
+  | .block _ ss => Stmt.callsAsStatementList n ss
+  | .switchStmt _ _ cs => Stmt.callsAsStatementClauses n cs
+  | .tryCatch _ b _ h => b.callsAsStatement n || h.callsAsStatement n
+
+def Stmt.callsAsStatementList (n : String) : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.callsAsStatement n || Stmt.callsAsStatementList n ss
+
+def Stmt.callsAsStatementClauses (n : String) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (_, body) :: cs => Stmt.callsAsStatementList n body || Stmt.callsAsStatementClauses n cs
+
+end
+
+/-- `s` may change the variable `n` that a local function captures: it
+assigns it, changes the collection it holds, or calls `n` as a statement,
+which for a captured local function means a call that changes the variables
+that function captures. -/
+def Stmt.changesName (n : String) (s : Stmt) : Bool :=
+  s.assigns n || s.mutates n || s.callsAsStatement n
 
 mutual
 
@@ -869,15 +907,18 @@ def Expr.borrowAtom : Expr → Bool
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. => true
   | _ => false
 
-/-- The value that a borrowing function may return: an atom, a read of a
-map with `get`, `has` or `size`, or arithmetic, comparisons and `??` over
-such values. It calls no function, so it cannot change a map. -/
+/-- A value that a borrowing function may compute: an atom or `null`, a
+read of a map with `get` or `has`, a field read such as `p.id` or `m.size`,
+an element read, or unary and binary operators and `?:` over such values. It
+calls no other function, so it cannot change a map. -/
 def Expr.borrowValue : Expr → Bool
-  | .ident .. | .number .. | .bigint .. | .string .. | .bool .. => true
-  | .member _ (.ident ..) "size" => true
-  | .call _ (.member _ (.ident ..) method) [arg] => (method == "get" || method == "has") && arg.borrowAtom
-  | .paren _ e => e.borrowValue
+  | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ => true
+  | .member _ e _ => e.borrowValue
+  | .index _ a b => a.borrowValue && b.borrowValue
+  | .call _ (.member _ (.ident ..) method) [arg] => (method == "get" || method == "has") && arg.borrowValue
+  | .paren _ e | .unary _ _ e => e.borrowValue
   | .binary _ _ a b => a.borrowValue && b.borrowValue
+  | .cond _ a b c => a.borrowValue && b.borrowValue && c.borrowValue
   | _ => false
 
 /-- The test of an `if` in a borrowing function: a value that
@@ -892,15 +933,22 @@ branch or loop: a forwarding call, `set`, `delete`, `throw`, `if` or
 `for…of`. -/
 def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
   | .exprStmt _ (.call _ (.ident _ _) args) =>
-    args.all (·.borrowAtom) &&
+    args.all (fun e => e.borrowAtom || (e.borrowValue && ps.all (fun p => !e.leaks p))) &&
       ps.all fun p => (args.filter (fun e => match e with
         | .ident _ name => name == p
         | _ => false)).length ≤ 1
   | .exprStmt _ (.call _ (.member _ (.ident _ name) method) args) =>
     ps.contains name &&
       ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
-      args.all (fun e => e.borrowAtom && ps.all (fun p => !e.leaks p))
+      args.all (fun e => e.borrowValue && ps.all (fun p => !e.leaks p))
   | .throwStmt _ e => ps.all fun p => !e.leaks p
+  -- `break` and `continue` in a loop of the body. A function body cannot
+  -- hold either outside a loop, because the parser refuses that.
+  | .breakStmt _ | .continueStmt _ => true
+  -- `const next = (m.get(k) ?? 0n) + x`: a local that holds a value, which
+  -- is not one of the maps.
+  | .varDecl _ { name, init := some e, .. } =>
+    !ps.contains name && e.borrowValue && ps.all (fun p => !e.leaks p)
   | .ifStmt _ c t e =>
     c.borrowTest && ps.all (fun p => !c.leaks p) && t.borrowBranchUpdate ps &&
       (match e with
@@ -1076,6 +1124,11 @@ def mapParamIndices (params : List Param) : List Nat :=
 def paramNamesAt (params : List Param) (indices : List Nat) : List String :=
   indices.filterMap fun i => (params[i]?).map (·.name)
 
+/-- A statement that may stand at the top of the body of a borrowing
+function. `returns` says whether the function returns a value. -/
+def Stmt.borrowTop (ps : List String) (returns : Bool) (s : Stmt) : Bool :=
+  s.borrowUpdate ps || (!returns && s.borrowEarlyReturn ps) || (returns && s.borrowEarlyValue ps)
+
 /-- The candidate map parameters for copy-out, in parameter order. Every
 mutable `Map` parameter must be changed by some statement, and every
 statement must change only candidates. Forwarded calls still need the
@@ -1084,8 +1137,7 @@ def borrowCandidate? (params : List Param) (ret : Option TypeExpr) (body : Stmt)
   let (ss, value) ← body.borrowSplit ret
   let is := mapParamIndices params
   let ps := paramNamesAt params is
-  if is.isEmpty || params.any (·.optional) || ss.isEmpty || !(ss.all fun s => s.borrowUpdate ps || (value.isNone && s.borrowEarlyReturn ps) ||
-      (value.isSome && s.borrowEarlyValue ps)) ||
+  if is.isEmpty || params.any (·.optional) || ss.isEmpty || !(ss.all (·.borrowTop ps value.isSome)) ||
       !(ps.all fun p => ss.any fun s => (s.borrowTargets ps).contains p) ||
       !(value.all fun e => e.borrowValue && ps.all (fun p => !e.leaks p)) ||
       (value.isSome && (let r := borrowResultName (params.map (·.name)) body

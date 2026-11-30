@@ -304,6 +304,26 @@ theorem translateMember_sound {F : Nat}
     subst hn
     exact length_sound m fs fuel (by simpa using hsp) fun ρs ρo w ha hs hw =>
       hrecv ρs ρo w ha hs (by rwa [eval_value] at hw)
+  split at h
+  · -- `e.name`, on a caught error.
+    split at h
+    all_goals try (simp at h; done)
+    rename_i hname
+    obtain rfl : name = "name" := by simpa using hname
+    simp only [pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    intro ρs ρo w ha hs hw
+    obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw
+    simp only [IR.Expr.evalList] at hvs
+    cases hx : IR.Expr.eval fs fuel ρo o.value with
+    | none => simp [hx] at hvs
+    | some vo =>
+      simp [hx] at hvs
+      subst hvs
+      rw [eval_value] at hx
+      have hobj := hrecv ρs ρo _ ha hs hx
+      cases vo <;> (try simp only [IR.ExprExt.apply] at happ) <;> try (simp at happ; done)
+      simp [Eval.eval, hsp, hobj, happ]
   cases hot : o.type
   case map k v =>
     -- `m.size`, the number of entries.
@@ -1102,6 +1122,10 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
         translateNumberCall_sound m fs fuel (fun e ctx c ctx' h => ihE _ _ _ _ _ _ h) hNb h
       exact ⟨hsim, fun ref outs' hout => absurd hout (hnc ref outs')⟩
     simp [hN] at h
+    by_cases hB : name = "BigInt"
+    · subst hB
+      simp at h
+    simp only [hB, ite_false] at h
     split at h
     · simp at h
     · simp at h
@@ -1161,7 +1185,7 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
               · have hname : fn.name = name := by simpa using List.find?_some hfind
                 have hres := (hs.2.1 fn (List.mem_of_find?_eq_some hfind)).1
                 rw [hname] at hres
-                rw [evalCall_eq (hn := hN) (hl := hs.none hlocal'), hargs]
+                rw [evalCall_eq (hn := hN) (hb := hB) (hl := hs.none hlocal'), hargs]
                 simp only [Option.bind_some, hres, callS_append_undefined (hc _ _ _ hr)]
               case hg =>
                 intro x t c₀ o c₁ hgo

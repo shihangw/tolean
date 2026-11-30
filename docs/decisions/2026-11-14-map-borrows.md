@@ -125,14 +125,28 @@ ownership check (`borrowOwnershipBody`) and the forwarding check
 (`borrowCallsValid`) now look inside `if` statements, `for…of` loops and
 blocks. The proofs read neither check, so they did not change.
 
+A borrowing body may also read values (issue #334). `Expr.borrowValue` now
+accepts field and element reads, unary operators and `?:` too, and `set`
+arguments and forwarding arguments use it. A `const` declaration of such a
+value may stand among the updates. The output state check
+(`Body.returnedState`) also looks through `match` branches, so a body that
+tests the kind of a union keeps its maps. The proofs take the body and the
+state check as given, so they did not change. A `void` function that is not
+a borrow now fails with the reason, rather than with `void` as an
+unsupported type.
+
 A function that returns a value may return early as well. `borrowBody`
 turns each early `return e` into `r = e` in the branch, and puts the rest of
 the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
 The proofs treat `borrowResult?` and the body as given, so they did not
 change.
 
-Step 8 remains open. Imported borrowing functions remain refused. A loop
-with `break`, `continue` or `return` remains refused too.
+A loop may `break` and `continue` too. The loop translation already carries
+its state through both, so only the shape check changed.
+
+Step 8 remains open. Imported borrowing functions remain refused. A
+`return` inside a loop remains refused too, because the spec runs a borrowing
+body to normal completion only.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared

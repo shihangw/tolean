@@ -40,33 +40,42 @@ every operand that could reach them.
 - Certificates encode a thrown `JSError` with `IR.errorVal`, which maps each
   constructor to its interpreter value. The old encoder read the message
   field, and a `RangeError` has none.
-- A handler that ignores its binding catches a `RangeError` like any other
-  modeled error. A protected body still refuses `**`, so this does not
-  widen what a `try` statement accepts yet.
+- A handler catches a `RangeError` like any other modeled error. A protected
+  body may hold bigint `**` as the whole value of a declaration or a
+  `return`.
 
 The first operation is bigint `a ** b` whose exponent is not a literal.
 `program_sound` covers both the declaration and the `return`. The proof
 shows that the output throws exactly when `b` is negative, and otherwise
 gives `a ^ b.toNat`.
 
+The second operation is `BigInt(n)` on a number. `JSNumber.toBigInt? n` is
+`toInt n` when `Number.isInteger(n)`, and `none` otherwise. The output
+throws when it is `none`. The proof needs no new number law, because
+`toBigInt?` is defined from `isInteger` and `toInt`, which the model
+already has. What the definition claims about the engine is that `toInt`
+is exact on an integral double, even far past the safe range. Lean cannot
+check that, so `interpreter.test.ts` compares the interpreter with Node on
+fractions, `NaN`, the infinities and integral doubles up to `1.5e300`.
+
 ## What is left out
 
-`BigInt(n)`, `d.toISOString()` and padding with a length that is not a
-literal can use the same model, but each needs its own work, so they stay
-refused for now.
+`d.toISOString()` and padding with a length that is not a literal can use
+the same model, but each needs its own work, so they stay refused for now.
 
-- `BigInt(n)` needs a model of the integer test on the abstract number type,
-  and of the conversion of an integral number to `Int`. Neither exists
-  yet, and both need new number laws that `jsNumberLaws.test.ts` checks.
 - `d.toISOString()` needs the Date Time String Format as a function of
   `JSDate`, including six-digit years.
 - `padStart` and `padEnd` with a dynamic length throw only when the result
   exceeds the engine's string limit. That limit differs between engines, so
   the condition is not one test that the output can write.
 
-Reading `e.message` or `e.name` of a caught `RangeError`, and
-`instanceof RangeError`, also stay refused. A catch binding must still be
-ignored.
+A handler may read `e.name` of its binding and test `e instanceof RangeError`.
+The interpreter binds the thrown value in the handler. Its `name` is
+`"RangeError"` for a built-in error, from `RangeError.prototype`, and
+`"Error"` otherwise. The translator refuses a declaration named
+`RangeError`, so no other error has that class. `e.message` stays refused,
+because the engine chooses the message of a `RangeError`, and the model
+has none.
 
 ## Alternatives
 

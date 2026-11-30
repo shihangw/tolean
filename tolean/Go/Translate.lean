@@ -1140,6 +1140,28 @@ def topoOrder (names : List String) (deps : String → List String) : List Strin
         done := done ++ [n]
   return done ++ names.filter (!done.contains ·)
 
+/-- What a declaration of the package names. -/
+def declDeps (pkg : Pkg) (n : String) : List String :=
+  (pkg.funcs.filter (·.name == n)).flatMap FuncDef.idents ++
+    (pkg.types.filter (·.name == n)).flatMap (exprIdents ·.type) ++
+    (pkg.values.filter (·.name == n)).flatMap fun v => (v.value.map exprIdents).getD []
+
+/-- The functions that the roots reach, each after the functions it calls. -/
+def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
+  let reached := closure pkg cfg.roots
+  let funcs := pkg.funcs.filter fun f => reached.contains f.name
+  topoOrder (funcs.map (·.name)) fun n =>
+    declDeps pkg n ++ (match n.splitOn "." with
+      | [_, m] => funcs.filter (fun f => (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
+      | _ => [])
+
+/-- The order in which `Pure` translates the functions that it may accept:
+those without effects, each after the functions it calls. A certificate
+runs `Pure.translateFuncs` in this order, as `translatePkg` does. -/
+def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
+  let effectful := findEffectful pkg (closure pkg cfg.roots)
+  (funcOrderOf pkg cfg).filter (!effectful.contains ·)
+
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
   let reached := closure pkg cfg.roots
@@ -1149,19 +1171,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   let values := pkg.values.filter fun v => reached.contains v.name
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
   let effectful := findEffectful pkg reached
-  let deps (n : String) : List String :=
-    (pkg.funcs.filter (·.name == n)).flatMap FuncDef.idents ++
-      (pkg.types.filter (·.name == n)).flatMap (exprIdents ·.type) ++
-      (pkg.values.filter (·.name == n)).flatMap fun v => (v.value.map exprIdents).getD []
-  let typeOrder := topoOrder (types.map (·.name)) deps
-  let funcOrder := topoOrder (funcs.map (·.name)) fun n =>
-    deps n ++ (match n.splitOn "." with
-      | [_, m] => funcs.filter (fun f => (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
-      | _ => [])
+  let typeOrder := topoOrder (types.map (·.name)) (declDeps pkg)
+  let funcOrder := funcOrderOf pkg cfg
   -- The pure functions that `Pure` accepts, which a proof covers. It
   -- translates them in the order of `funcOrder`, so that each comes after the
   -- functions it calls.
-  let pure := Pure.translateFuncs decls (funcOrder.filter (!effectful.contains ·))
+  let pure := Pure.translateFuncs decls (pureOrder pkg cfg)
   -- A function that can panic returns an `Except`. Those that the proved
   -- path writes so, then each function here that calls one, until none is
   -- added.
@@ -1181,10 +1196,33 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- keeps them as before.
   let prog := Eval.program decls
   let threaded := pure.any fun r => prog.stateful.contains r.2.name
+  -- Every function that assigns one of these variables must be on the proved
+  -- path when a reached function uses one; otherwise the output would read
+  -- the variable as its initial value.
+  let users := funcs.filter fun f =>
+    f.idents.any fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n
+  if !users.isEmpty then
+    for w in prog.writers do
+      if pure.any (·.2.name == w) then continue
+      let known := pure.map (·.2)
+      let reason := match Pure.findFunc decls w with
+        | none => "it is not a function the proved path can find"
+        | some d =>
+          if !funcs.any (·.name == w) then s!"it is not reached from the roots; add --root {w}"
+          else match Pure.translateFunc ⟨prog, known⟩ d with
+            | .error e => s!"the proved path refuses it: {e}"
+            | .ok _ => "it calls a function that the proved path refuses"
+      let what := match (users.find? (!prog.writers.contains ·.name)).orElse fun _ => users.find? (·.name != w),
+          users.find? (·.name == w) with
+        | some u, _ => some (u, s!"'{u.name}' uses a package-level variable that '{w}' assigns")
+        | none, some u => some (u, s!"'{w}' assigns a package-level variable")
+        | none, none => none
+      if let some (u, what) := what then
+        throw s!"{u.file}:{u.span.start.line}:{u.span.start.col}: {what}, and every function that assigns one must be on the proved path, but {reason}"
   for f in funcs do
     if threaded && !(pure.any (·.2.name == f.name)) &&
         f.idents.any (fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n) then
-      throw s!"'{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
+      throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: '{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
   let run : TM String := do
     -- Functions first, so the interface methods they call are known.
     let mut funcTexts := #[]

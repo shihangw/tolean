@@ -258,9 +258,12 @@ def getProp (fields : List (String × Val N)) (name : String) : Option (Val N) :
 /-- Error.prototype supplies the name when the instance has no own name.
 The constructor tag is independent of this ordinary property. Other reads
 require a modeled own field: errors omit stack and the prototype chain. -/
-def getErrorProp (fields : List (String × Val N)) (name : String) : Option (Val N) :=
+def getErrorProp (cls : String) (fields : List (String × Val N)) (name : String) : Option (Val N) :=
   if name == "name" then
-    some ((fields.lookup name).getD (.str (JSString.ofString "Error")))
+    -- RangeError.prototype has its own name (NativeError.prototype.name,
+    -- ECMA-262 §20.5.6.3.3). The translator refuses a class named
+    -- `RangeError`, so only a built-in operation makes this class.
+    some ((fields.lookup name).getD (.str (JSString.ofString (if cls == "RangeError" then cls else "Error"))))
   else fields.lookup name
 
 /-- `obj[key]` with a string key: the property whose name is `key`, as
@@ -392,6 +395,16 @@ def powTop (a b : Val N) : Option (Except (Val N) (Val N)) :=
   | .int x, .int y => if y < 0 then some (.error rangeError) else some (.ok (.int (x ^ y.toNat)))
   | _, _ => (binary .exp a b).map .ok
 
+/-- `BigInt(x)` on a number (the BigInt constructor, ECMA-262 §21.2.1.1):
+NumberToBigInt (§21.2.1.1.1) gives the integer `x` is when `x` is integral,
+and throws a `RangeError` otherwise, as for `0.5`, `NaN` and `Infinity`.
+The subset passes only numbers. -/
+def bigintOf : List (Val N) → Option (Except (Val N) (Val N))
+  | [.num x] => match JSNumber.toBigInt? x with
+    | some i => some (.ok (.int i))
+    | none => some (.error rangeError)
+  | _ => none
+
 /-- `e` is a bigint literal, perhaps in parentheses, with a value. -/
 def Expr.isBigintLiteral : Expr → Bool
   | .paren _ inner => Expr.isBigintLiteral inner
@@ -403,6 +416,16 @@ parentheses. On bigints it can throw a `RangeError`. -/
 def Expr.powMayThrow : Expr → Bool
   | .binary _ .exp _ r => !Expr.isBigintLiteral r
   | _ => false
+
+/-- `e` is `BigInt(x)`, which throws a `RangeError` when `x` is not an
+integral number. -/
+def Expr.isBigIntCall : Expr → Bool
+  | .call _ (.ident _ "BigInt") [_] => true
+  | _ => false
+
+/-- `e` can throw a built-in `RangeError` as the whole value of a
+declaration or a `return`. -/
+def Expr.mayRangeError (e : Expr) : Bool := Expr.powMayThrow e || Expr.isBigIntCall e
 
 /-- SameValueZero (ECMA-262 §7.2.11) on the values of the subset. Two numbers
 are the same when they are `===` or both `NaN`, and `+0` is the same as `-0`.
@@ -1053,7 +1076,7 @@ def Stmt.hasThrow : Stmt → Bool
   | .funDecl _ _ _ _ _ body => Stmt.hasThrow body
   -- `a ** b` with an exponent that is not a literal throws a `RangeError`
   -- when `b` is negative.
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.powMayThrow e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.mayRangeError e
   | .varDecl .. | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt .. | .breakStmt _ | .continueStmt _
   | .empty _ => false
 
@@ -1672,9 +1695,12 @@ def captures (env : Env N) (params : List String) (body : Stmt) : Env N :=
   env.filter fun p => body.mentions p.1 && !params.contains p.1
 
 /-- The body may change one of the variables of `env` that it captures: it
-assigns it, or changes the collection it holds. -/
+assigns it, changes the collection it holds, or calls it as a statement. A
+local function called as a statement returns nothing, so the call is there
+to change the variables that the callee captures, which the caller then
+sees through `writeBack`. -/
 def changesCaptured (env : Env N) (params : List String) (body : Stmt) : Bool :=
-  (captures env params body).any fun p => body.assigns p.1 || body.mutates p.1
+  (captures env params body).any fun p => body.changesName p.1
 
 /-- `env` after a call of a local function with the parameters `params` and
 the body `body`, which ended with the variables `after`: each variable of
@@ -1770,7 +1796,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     else do
       match ← eval m fuel env obj with
       | .obj fields => getProp fields name
-      | .error _ fields => getErrorProp fields name
+      | .error cls fields => getErrorProp cls fields name
       -- `xs.length`, the number of elements of an array (ECMA-262 §10.4.2).
       -- An array of the subset has fewer than 2^53 elements, so its length
       -- is a safe integer.
@@ -1859,6 +1885,14 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match a with
     | .null | .undefined => eval m fuel env r
     | _ => some a
+  -- `x instanceof RangeError` (InstanceofOperator, ECMA-262 §13.10.2), unless
+  -- a variable hides `RangeError`. An error of the subset is a `RangeError`
+  -- exactly when a built-in operation made it.
+  | .binary _ .instanceof l (.ident _ "RangeError") => do
+    if (env.lookup "RangeError").isSome then none
+    match ← eval m fuel env l with
+    | .error cls _ => some (.bool (cls == "RangeError"))
+    | _ => none
   | .binary _ op l r => do binary op (← eval m fuel env l) (← eval m fuel env r)
   | .cond _ test t f => do
     if (← eval m fuel env test).truthy then eval m fuel env t else eval m fuel env f
@@ -2090,6 +2124,9 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
   -- `Number(b)`, unless a variable hides `Number`. A declaration of the
   -- module named `Number` would hide it too, and the translator refuses it.
   if name == "Number" && (env.lookup "Number").isNone then return .ok (← numberOf vs)
+  -- `BigInt(x)`, unless a variable hides `BigInt`. The translator refuses
+  -- a declaration of the module with that name.
+  if name == "BigInt" && (env.lookup "BigInt").isNone then return ← bigintOf vs
   match fuel with
   | 0 => none
   | fuel + 1 =>
@@ -2382,11 +2419,13 @@ termination_by xs => (fuel, sizeOf body, xs.length + 1)
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
 they make to outer variables and drop the variables they declare. -/
 def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N)
+  -- The handler sees the thrown value under its binding. Where it does not
+  -- mention the binding, the model leaves it out.
   | .tryCatch _ b name h => do
-    if !b.catchSafe || h.mentions name then none
+    if !b.catchSafe then none
     else
       match ← execStmt m fuel env b with
-      | .ret (.error _) => execStmt m fuel env h
+      | .ret (.error t) => execStmt m fuel ((if h.mentions name then [(name, t)] else []) ++ env) h
       | outcome => some outcome
   | .varDecl _ { name, init := some init, .. } => do
     match evalTop m fuel env init with

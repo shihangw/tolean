@@ -47,9 +47,22 @@ When a branch returns, the existing translation puts the code after an `if`
 into its `else` branch. With an init statement, that code would run where the
 init statement's name is still bound in the output and no longer bound in the
 interpreter. The statement proof requires the two environments to agree on
-every name, so the translator refuses this form unless the statement is the
-last one of its list. A later change can lift the restriction with a lemma
-that an output body ignores names outside the translator's scope.
+every name, so the translator first refused this form unless the statement
+was the last one of its list.
+
+The translator now accepts it when the init statement is `v := e`, the
+code after the statement does not name `v`, and `v` is not a package
+variable. It translates `{ v := e; if … }; rest` as `v := e; if …; rest`,
+so `v` stays bound, unused, in `rest`. `Proof/Unused.lean` proves the
+interpreter gives both the same outcome, up to that one binding: a statement
+that does not name `v` runs alike with and without it (`exec_ins`), and an
+`if` or `switch` without an init statement ends with the names it started
+with (`if_keep`, `switch_keep`), so `v` sits right above the outer scope
+when `rest` starts. The statement proof (`simAt_of_orel`) then drops the
+extra binding from the new locals of the outcome. Leaving out the package
+variables keeps calls of functions that use state from reading `v`. Code
+after the statement that reads an outer local named `v` still needs the
+statement to end its list, because the output would read the inner `v`.
 
 ## `break` in a switch
 

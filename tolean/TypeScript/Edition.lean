@@ -177,8 +177,19 @@ inductive Feature where
   (§14.10), with section numbers from ES2024. ES2015 is the oldest target. -/
   | localReturnState
   /-- Calls between local declarations: FunctionDeclarationInstantiation
-  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. -/
+  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. A caller
+  that changes captured bindings only through a sibling's call statement
+  sees them through the same environment record: ExpressionStatement
+  evaluation (§14.5.1), then GetValue (§6.2.5.5) of the binding that the
+  callee's SetMutableBinding (§9.1.1.1.5) wrote. -/
   | localSiblingCalls
+  /-- A local call that changes captured bindings and returns the value of a
+  final expression over its parameters and captured bindings: the body's
+  ReturnStatement (§14.10) evaluates the expression with GetValue (§6.2.5.5)
+  in the function's environment record after the earlier statements ran, and
+  the caller sees the bindings that SetMutableBinding (§9.1.1.1.5) wrote.
+  Section numbers are from ES2024. ES2015 is the oldest target. -/
+  | localReturnValue
   /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
   and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
   The translator accepts flagless literals and their `test` method from ES2015. -/
@@ -212,6 +223,15 @@ inductive Feature where
   ES2024 §6.1.6.2.3) and the NativeError `RangeError` (ES2020 §19.5.5.2,
   ES2024 §20.5.5.2). The engine chooses the message. -/
   | bigintRangeError
+  /-- A catch handler that reads `e.name` or tests `e instanceof RangeError`
+  on its binding: Error.prototype.name (ES2015 §19.5.3.3, ES2024 §20.5.3.3),
+  NativeError.prototype.name (ES2015 §19.5.6.3.3, ES2024 §20.5.6.3.3) and
+  InstanceofOperator (ES2015 §12.9.4, ES2024 §13.10.2). -/
+  | caughtError
+  /-- `BigInt(x)` on a number, which throws a `RangeError` when `x` is not
+  integral: the BigInt constructor (ES2020 §20.2.1.1, ES2024 §21.2.1.1) and
+  NumberToBigInt (ES2020 §20.2.1.1.1, ES2024 §21.2.1.1.1). -/
+  | bigintOfNumber
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -261,18 +281,18 @@ def Feature.since : Feature → Edition
   | .objectHasOwn => .es2022
   | .trustedRecord => .es2015
   | .readonlyClasses => .es2022
-  | .countedFor => .es2015
+  | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
-  | .localReturnState | .localSiblingCalls => .es2015
+  | .localReturnState | .localSiblingCalls | .localReturnValue => .es2015
   | .mapBorrow => .es2015
   | .exponent | .arrayIncludes | .trimWhiteSpace => .es2016
   | .stringPad => .es2017
   | .objectSpread => .es2018
   | .trimStartEnd | .stableSort => .es2019
-  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .nullishCoalescing | .optionalChaining => .es2020
+  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .bigintOfNumber | .nullishCoalescing | .optionalChaining => .es2020
   | .logicalAssignment | .numericSeparators => .es2021
   | .arrayAt | .stringAt => .es2022
   | .arrayFindLast | .arrayToSorted => .es2023
@@ -283,16 +303,19 @@ def Feature.describe : Feature → String
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
-  | .localSiblingCalls => "calls between local functions"
+  | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
+  | .localReturnValue => "a local function that changes captured variables and returns an expression of its parameters and captured variables"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
   | .bigintDivision => "bigint '/' and '%'"
   | .bigintBitwise => "bigint '**' and the bitwise operators"
   | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
+  | .caughtError => "e.name and instanceof RangeError on a caught error"
+  | .bigintOfNumber => "BigInt(x) on a number"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"

@@ -53,3 +53,36 @@ export function siblingState(start: bigint, amount: bigint): bigint {
   const result = twice(amount);
   return result + total;
 }
+
+// The caller changes `total` only through the call of `add`.
+export function indirectState(x: bigint): bigint {
+  let total = 0n;
+  function add(value: bigint): void {
+    total += value;
+  }
+  function apply(value: bigint): bigint {
+    add(value);
+    return total;
+  }
+  const result = apply(x);
+  return result + total;
+}
+
+// The same caller in a loop, and as the value of a return.
+export function indirectLoop(xs: ReadonlyArray<bigint>, last: bigint): bigint {
+  let total = 1n;
+  function scale(value: bigint): void {
+    total = total * 2n + value;
+  }
+  function step(value: bigint): bigint {
+    scale(value);
+    return total;
+  }
+  let sum = 0n;
+  for (const x of xs) {
+    const value = step(x);
+    sum += value;
+  }
+  sum += total;
+  return step(last + sum);
+}

@@ -970,21 +970,22 @@ omit [JSNumber N] in
   | some r => cases r <;> simp [Except.toOption]
 
 theorem evalCall_eq (name : String) (args : List Expr) (ρ : Eval.Env N) (hn : name ≠ "Number")
-    (hl : ρ.lookup name = none) :
+    (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.evalCall m fuel ρ name args =
       (Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs := by
   have hn' : (name == "Number") = false := by simpa using hn
+  have hb' : (name == "BigInt") = false := by simpa using hb
   rw [Eval.evalCall]
   cases Eval.evalList m fuel ρ args <;> cases fuel <;> cases Eval.resolve m name <;>
-    simp only [hn', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
+    simp only [hn', hb', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.Env N)
-    (hn : name ≠ "Number") (hl : ρ.lookup name = none) :
+    (hn : name ≠ "Number") (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.eval m fuel ρ (.call sp (.ident sp' name) args) =
       ((Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs).bind Except.toOption := by
-  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hl]; rfl
+  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hb hl]; rfl
 
 /-- Where bigint `**` gives a value, the exponent is not negative, so
 `powTop` gives the same value. -/
@@ -1014,7 +1015,7 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
     replace h : (do Eval.binary .exp (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) = some w := by
       rw [Eval.eval] at h
       · exact h
-      all_goals (intro hc; cases hc)
+      all_goals first | (intro _ hc; cases hc) | (intro hc; cases hc)
     cases hl : Eval.eval m fuel ρ l with
     | none => simp [hl] at h
     | some a =>
@@ -1067,14 +1068,14 @@ theorem out_call (key : DeclRef) (args : List IR.Expr) (ρ : Eval.Env N) :
 
 /-- An operator that evaluates both operands: not `&&`, `||` or `??`. -/
 def _root_.tolean.TypeScript.Syntax.BinOp.strict : BinOp → Bool
-  | .and | .or | .coalesce => false
+  | .and | .or | .coalesce | .instanceof => false
   | _ => true
 
 theorem eval_binary (sp : Span) (op : BinOp) (l r : Expr) (ρ : Eval.Env N) (hop : op.strict = true) :
     Eval.eval m fuel ρ (.binary sp op l r) =
       (do Eval.binary op (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) := by
   cases op <;> simp [BinOp.strict] at hop <;> rw [Eval.eval] <;>
-    first | rfl | (intro hc; cases hc)
+    first | rfl | (intro _ hc; cases hc) | (intro hc; cases hc)
 
 /-- An operator that tests a value against `null` evaluates both operands. -/
 theorem nullOp_strict {op : BinOp} {b : Bool} (h : nullOp? op = some b) : op.strict = true := by
@@ -1941,7 +1942,39 @@ theorem translateBinary_sound {F : Nat}
       Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
   intro env sp op l r ctx c ctx' h
   unfold translateBinary at h
-  simp only [ite_state] at h
+  by_cases hinst : op = .instanceof
+  · -- `e instanceof RangeError`, on a caught error.
+    subst hinst
+    simp only [show (BinOp.instanceof == BinOp.instanceof) = true from rfl, ↓reduceIte] at h
+    split at h
+    · simp only [ite_state] at h
+      split at h
+      · simp at h
+      rename_i hR
+      simp only [bind_ok] at h
+      obtain ⟨_, s₀, h0, a, s₁, ha, h⟩ := h
+      cases h0
+      split at h
+      rotate_left
+      · simp at h
+      simp only [bind_ok] at h
+      obtain ⟨_, s₂, h2, h⟩ := h
+      cases h2
+      cases h
+      intro ρs ρo v hag hs hv
+      have hRn : ρs.lookup "RangeError" = none := hs.none (by simpa using hR)
+      simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv
+      cases hx : IR.Expr.eval fs fuel ρo a.code with
+      | none => simp [hx] at hv
+      | some x =>
+        have hsrc := ihE _ _ _ _ _ _ ha ρs ρo x hag hs hx
+        cases x <;> simp [hx, IR.ExprExt.apply] at hv
+        subst hv
+        simp [Eval.eval, hRn, hsrc]
+    · simp at h
+  have hinst' : (op == .instanceof) = false := by
+    cases op <;> first | exact absurd rfl hinst | rfl
+  simp only [hinst', Bool.false_eq_true, ↓reduceIte, pure_bind, ite_state] at h
   -- The general path: both operands, then the operator.
   have general : ∀ {s₀ : Ctx}, (translateExpr F env none l >>= fun a => do
         let b ← translateExpr F env none r
@@ -1990,7 +2023,7 @@ theorem translateBinary_sound {F : Nat}
     obtain ⟨⟨hside, hnu⟩, hop⟩ := hund
     replace hop : op = .strictEq ∨ op = .strictNe := by
       revert hop; cases op <;> simp +decide
-    simp only [pure_bind, bind_ok] at h
+    simp only [bind_ok] at h
     obtain ⟨o, s₁, ho, h⟩ := h
     cases hty : o.type <;> simp [hty] at h
     obtain ⟨rfl, -⟩ := h
@@ -2028,7 +2061,7 @@ theorem translateBinary_sound {F : Nat}
     generalize hother : (if l.isNull = true then r else l) = other at h
     split at h
     · simp at h
-    · simp only [pure_bind, bind_ok] at h
+    · simp only [bind_ok] at h
       obtain ⟨o, s₁, ho, h⟩ := h
       cases hty : o.type <;> simp [hty] at h
       all_goals
@@ -2096,11 +2129,11 @@ theorem translateBinary_sound {F : Nat}
             simp [Eval.eval, hw', hright, hbool]
   · cases hn : optionTestOf env l with
     | none =>
-      simp only [hn, pure_bind] at h
+      simp only [hn] at h
       exact general h
     | some t =>
       obtain ⟨name, isNullTest, value, kind⟩ := t
-      simp only [hn, pure_bind] at h
+      simp only [hn] at h
       split at h
       · -- `x === null || e` and `x !== null && e`: `e` sees `x` narrowed.
         rename_i hcond

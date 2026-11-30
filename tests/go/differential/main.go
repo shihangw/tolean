@@ -22,10 +22,12 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return, and break in a clause; counted loops anywhere but
+// change locals or return, and break in a clause; an if or a switch with an
+// init statement that returns, followed by more code; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
-// condition-only loops for i < b { …; i++ } with a break; calls
+// condition-only loops for i < b { …; i++ } with a break, and range loops
+// for _, e := range s over a slice local, with a break or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
@@ -33,7 +35,8 @@
 // calls of methods with a value receiver that read a field; and
 // slice locals of the basic types from literals, `var xs []T` and
 // make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
-// when i is out of range. A
+// when i is out of range, and slices of slices [][]T from literals of
+// literals and `var`, with append, xss[i] = []T{…}, len(xss) and xss[i][j]. A
 // function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
@@ -111,7 +114,9 @@ type local struct {
 	name string
 	t    ty
 	// The element type of a slice.
-	elem    ty
+	elem ty
+	// A slice of slices of elem.
+	nested  bool
 	used    bool
 	mutable bool
 }
@@ -463,9 +468,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	if len(calls) > 0 && g.chance(0.15) {
 		f := calls[g.pick(len(calls))]
 		args := make([]string, len(f.params))
+		// gc evaluates a call before the other operands, so its arguments
+		// neither divide nor index; the subset refuses the mix.
+		saved := g.noDivide
+		g.noDivide = true
 		for i, p := range f.params {
 			args[i], _ = g.expr(p, depth-1)
 		}
+		g.noDivide = saved
 		return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), false
 	}
 	switch t {
@@ -476,7 +486,11 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			}
 		}
 		if g.chance(0.1) {
+			// gc evaluates len before the other operands, as a call.
+			saved := g.noDivide
+			g.noDivide = true
 			a, c := g.expr(tString, depth-1)
+			g.noDivide = saved
 			if t == tInt {
 				return "len(" + a + ")", c
 			}
@@ -552,8 +566,13 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 // sliceLocal declares a local slice of a basic type, from a literal with up
 // to three elements, as `var xs []T`, which is empty, or from
 // `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
-// is owned, because no other slice or call ever reads it.
+// is owned, because no other slice or call ever reads it, and set its
+// elements.
 func (g *gen) sliceLocal() {
+	if g.chance(0.25) {
+		g.nestedLocal()
+		return
+	}
 	et := allTypes[g.pick(len(allTypes))]
 	l := &local{name: g.fresh(), t: tSlice, elem: et}
 	if g.chance(0.2) {
@@ -566,8 +585,15 @@ func (g *gen) sliceLocal() {
 		}
 	} else {
 		parts := make([]string, g.pick(4))
+		// Some elements have keys, which grow, so the zero value fills the gaps.
+		next := 0
 		for j := range parts {
 			parts[j], _ = g.expr(et, 1)
+			if g.chance(0.3) {
+				next += g.pick(3)
+				parts[j] = fmt.Sprintf("%d: %s", next, parts[j])
+			}
+			next++
 		}
 		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
 	}
@@ -579,14 +605,74 @@ func (g *gen) sliceLocal() {
 		}
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
+	// xs[i] = e sets an element, after the index and the value, and panics
+	// when the index is out of range.
+	for n := g.pick(3); n > 0; n-- {
+		i := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
+				i = e
+			}
+		}
+		v, _ := g.values()(et, 1)
+		g.line("%s[%s] = %s", l.name, i, v)
+		g.panics = true
+	}
 	g.locals = append(g.locals, l)
+}
+
+// innerLit returns a literal []T with up to two elements of type et.
+func (g *gen) innerLit(et ty) string {
+	parts := make([]string, g.pick(3))
+	for j := range parts {
+		parts[j], _ = g.values()(et, 1)
+	}
+	return fmt.Sprintf("[]%s{%s}", et, strings.Join(parts, ", "))
+}
+
+// nestedLocal declares a local slice of slices of a basic type, from a
+// literal of inner literals or as `var xss [][]T`. Then it may append an
+// inner literal and set an element to one; the subset refuses setting an
+// element of an inner slice.
+func (g *gen) nestedLocal() {
+	et := allTypes[g.pick(len(allTypes))]
+	l := &local{name: g.fresh(), t: tSlice, elem: et, nested: true}
+	if g.chance(0.2) {
+		g.line("var %s [][]%s", l.name, et)
+	} else {
+		parts := make([]string, g.pick(4))
+		for j := range parts {
+			parts[j] = g.innerLit(et)
+		}
+		g.line("%s := [][]%s{%s}", l.name, et, strings.Join(parts, ", "))
+	}
+	for n := g.pick(3); n > 0; n-- {
+		g.line("%s = append(%s, %s)", l.name, l.name, g.innerLit(et))
+	}
+	for n := g.pick(2); n > 0; n-- {
+		g.line("%s[%d] = %s", l.name, g.pick(3), g.innerLit(et))
+		g.panics = true
+	}
+	g.locals = append(g.locals, l)
+}
+
+// nestedSlices returns the slices of slices in scope whose inner elements
+// have type t.
+func (g *gen) nestedSlices(t ty) []*local {
+	var out []*local
+	for _, l := range g.locals {
+		if l.t == tSlice && l.nested && l.elem == t {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // slices returns the slice locals in scope whose elements have type t.
 func (g *gen) slices(t ty) []*local {
 	var out []*local
 	for _, l := range g.locals {
-		if l.t == tSlice && l.elem == t {
+		if l.t == tSlice && !l.nested && l.elem == t {
 			out = append(out, l)
 		}
 	}
@@ -598,6 +684,7 @@ func (g *gen) sliceLen(t ty) (string, bool) {
 	var all []*local
 	for _, et := range allTypes {
 		all = append(all, g.slices(et)...)
+		all = append(all, g.nestedSlices(et)...)
 	}
 	if len(all) == 0 {
 		return "", false
@@ -613,6 +700,13 @@ func (g *gen) sliceLen(t ty) (string, bool) {
 // sliceIndex returns xs[i] of a slice local in scope whose elements have
 // type t. It panics when i is out of range.
 func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
+	// xss[i][j] reads an element of an inner slice; both indexes may panic.
+	if ns := g.nestedSlices(t); len(ns) > 0 && g.chance(0.4) {
+		l := ns[g.pick(len(ns))]
+		l.used = true
+		g.panics = true
+		return fmt.Sprintf("%s[%d][%d]", l.name, g.pick(3), g.pick(3)), true
+	}
 	ls := g.slices(t)
 	if len(ls) == 0 {
 		return "", false
@@ -754,8 +848,12 @@ func (g *gen) use(mark int) {
 		l.used = true
 		switch l.t {
 		case tSlice:
+			brackets := "[]"
+			if l.nested {
+				brackets = "[][]"
+			}
 			g.line("if len(%s) > 0 {", l.name)
-			g.line("\t%s = []%s{}", l.name, l.elem)
+			g.line("\t%s = %s%s{}", l.name, brackets, l.elem)
 		case tBool:
 			g.line("if %s {", l.name)
 			g.line("\t%s = false", l.name)
@@ -1284,6 +1382,31 @@ func (g *gen) returningIfInit(t ty, depth int) bool {
 	return true
 }
 
+// returningInitThen writes an if, or a tagless switch with one clause, with
+// an init statement that returns, and then more code that ends with a return
+// of type t. The init local goes out of scope at the end of the statement.
+func (g *gen) returningInitThen(t ty, depth int) bool {
+	mark := len(g.locals)
+	l, init, ok := g.initLocal()
+	if !ok {
+		return false
+	}
+	c := g.initTest(l)
+	if g.chance(0.5) {
+		g.line("if %s; %s {", init, c)
+	} else {
+		g.line("switch %s; {", init)
+		g.line("case %s:", c)
+	}
+	g.indent++
+	g.returning(t, depth)
+	g.indent--
+	g.line("}")
+	g.locals = g.locals[:mark]
+	g.returning(t, depth)
+	return true
+}
+
 // returning writes statements that end with a return of type t.
 func (g *gen) returning(t ty, depth int) {
 	mark := len(g.locals)
@@ -1292,6 +1415,7 @@ func (g *gen) returning(t ty, depth int) {
 	switch {
 	case depth > 0 && g.chance(0.15) && g.returningSwitch(t, depth-1):
 	case depth > 0 && g.chance(0.15) && g.returningIfInit(t, depth-1):
+	case depth > 0 && g.chance(0.15) && g.returningInitThen(t, depth-1):
 	case depth > 0 && g.chance(0.3):
 		g.use(mark)
 		c, _ := g.expr(tBool, 2)
@@ -1351,6 +1475,24 @@ func (g *gen) multiReturn() {
 // bounds or bounds that read the length of a string, and a body that changes
 // locals and may break, or continue in a counted loop.
 func (g *gen) loop() {
+	if g.chance(0.2) {
+		// A new slice local to range over.
+		g.sliceLocal()
+		if s := g.locals[len(g.locals)-1]; !s.nested {
+			g.rangeLoop(s)
+		}
+		return
+	}
+	var slices []*local
+	for _, l := range g.visible(tSlice, false) {
+		if !l.nested {
+			slices = append(slices, l)
+		}
+	}
+	if len(slices) > 0 && g.chance(0.3) {
+		g.rangeLoop(slices[g.pick(len(slices))])
+		return
+	}
 	start := g.pick(20)
 	stop := start + g.pick(40)
 	if g.chance(0.1) {
@@ -1435,6 +1577,29 @@ func (g *gen) loop() {
 	if frozen != nil {
 		frozen.mutable = true
 	}
+}
+
+// rangeLoop writes `for _, e := range s` over the slice local s. The body
+// changes neither e nor s, and tests e to break or continue, which also
+// uses e.
+func (g *gen) rangeLoop(s *local) {
+	s.used = true
+	elem := &local{name: g.fresh(), t: s.elem, used: true}
+	g.line("for _, %s := range %s {", elem.name, s.name)
+	mark := len(g.locals)
+	g.locals = append(g.locals, elem)
+	g.inLoop = true
+	g.indent++
+	g.stmts(g.pick(3), 1)
+	g.line("if %s == %s {", elem.name, g.literal(s.elem))
+	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
+	g.line("}")
+	g.assign(mark)
+	g.use(mark + 1)
+	g.inLoop = false
+	g.indent--
+	g.locals = g.locals[:mark]
+	g.line("}")
 }
 
 func (g *gen) function(f *fn) {
@@ -1727,6 +1892,7 @@ func check(seed int64, programs int) error {
   let decls ← match Syntax.parse source with
     | .ok file => pure file.decls
     | .error _ => throw (IO.userError "tolean cannot parse gen.go")
+  let program := Eval.program decls
   let out := Pure.translateFuncs decls order
   let known := out.map (·.2)
   -- The reason for each refusal, as gen.go:LINE:COL: REASON, so that a
@@ -1734,12 +1900,11 @@ func check(seed int64, programs int) error {
   let refusals := order.filterMap fun n =>
     match Pure.findFunc decls n with
     | none => some s!"{n}: not found"
-    | some d => match Pure.translateFunc ⟨Eval.program decls, known⟩ d with
+    | some d => match Pure.translateFunc ⟨program, known⟩ d with
       | .ok _ => if known.any (·.name == n) then none else some s!"{n}: calls a refused function"
       | .error e => some s!"{n}: gen.go:{e}"
   unless refusals.isEmpty do
     throw (IO.userError ("the proved path refuses generated functions:\n" ++ "\n".intercalate refusals))
-  let program := Eval.program decls
   let fs := IR.functions (out.map (·.1))
   -- The value that a call returns, or the panic, as text: Except has no
   -- BEq instance.

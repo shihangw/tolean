@@ -1,4 +1,4 @@
-// expect: 3:3 the first catch subset must ignore its binding
+// expect: 6:12 instanceof may test only a caught error against RangeError
 export function refused(): boolean {
   try {
     throw new Error("first");
