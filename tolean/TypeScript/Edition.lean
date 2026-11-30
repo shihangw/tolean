@@ -303,7 +303,7 @@ def Feature.describe : Feature → String
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
-  | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
+  | .localSiblingCalls => "calls between local functions, also along a chain of siblings, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
