@@ -321,8 +321,16 @@ statements. A labeled `break` or `continue` stays refused.
 
 This proved form refuses early return, nested loops, other comparison or
 update operators, counter mutation, bounds of another integer type, and
-bounds that could panic. A loop with only a condition stays refused, because
-the proved path has no termination measure for it.
+bounds that could panic.
+
+A condition-only loop `for i < b { …; i++ }` is accepted when the body ends
+with `i++`, writes `i` nowhere else, holds no `continue`, and `b` does not
+read `i`. It is proved as the counted loop
+`for i' := i; i' < b; i'++ { i = i'; …; i++ }`, so `i` keeps its last
+value after the loop. Other condition loops stay refused, because the proved
+path has no termination measure for them. The
+[decision record](../decisions/2026-12-01-go-condition-loops.md) gives the
+details, and the corpus package `while` shows the output.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved
 path until the loop core takes a slice as its list of items. The older string translator's

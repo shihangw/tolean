@@ -494,6 +494,65 @@ def countedClausesSafe (fixed : List String) : List CaseClause → Bool
 
 end
 
+
+mutual
+
+/-- Some `continue` of the statement goes to the loop around it. The subset
+has no loop inside a condition-only loop, so every `continue` does. -/
+def stmtContinues : Stmt → Bool
+  | .cont _ => true
+  | .block _ ss => stmtsContinue ss
+  | .ifStmt _ _ _ t e => stmtContinues t || optStmtContinues e
+  | .switchStmt _ _ _ _ cs => clausesContinue cs
+  | _ => false
+
+def stmtsContinue : List Stmt → Bool
+  | [] => false
+  | s :: ss => stmtContinues s || stmtsContinue ss
+
+def optStmtContinues : Option Stmt → Bool
+  | none => false
+  | some s => stmtContinues s
+
+def clausesContinue : List CaseClause → Bool
+  | [] => false
+  | .mk _ _ body :: cs => stmtsContinue body || clausesContinue cs
+
+end
+
+/-- The name under which the interpreter keeps the value of a
+condition-only loop's counter for one iteration. Go names have no `'`, so no
+Go code reads or writes it. -/
+def whileIndex (index : String) : String := index ++ "'"
+
+/-- A condition-only loop `for i < b { …; i++ }` (Go specification, "For
+statements with single condition"), as the counted loop
+`for i' := i; i' < b; i'++ { i = i'; …; i++ }`, where `i'` is
+`whileIndex i`.
+
+The body ends with `i++` and changes `i` nowhere else, and it has no
+`continue`, which would skip the `i++`. The counted loop then gives `i` the
+same values: each iteration starts with `i = i'`, the value that the
+condition-only loop has there, and ends with `i++`, so after the last
+iteration `i` is `b`, as after the condition fails. `countedBodySafe` on the
+counted body keeps `b` from reading `i` and keeps the body from changing what
+`b` reads, so the condition sees the bound that it has before the loop. -/
+def whileForm (sp : Span) (init : Option Stmt) (cond : Option Expr) (post : Option Stmt)
+    (bsp : Span) (body : List Stmt) : Option Stmt :=
+  match init, cond, post with
+  | none, some (.binary csp "<" (.ident isp index) stop), none =>
+    match body.getLast? with
+    | some (.incDec _ "++" (.ident _ step)) =>
+      if step != index || !countedStatementsSafe [index] body.dropLast || stmtsContinue body then
+        none
+      else
+        let k := whileIndex index
+        some (.forStmt sp (some (.assign sp ":=" [.ident isp k] [.ident isp index]))
+          (some (.binary csp "<" (.ident isp k) stop)) (some (.incDec sp "++" (.ident isp k)))
+          (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)))
+    | _ => none
+  | _, _, _ => none
+
 /-- The functions of a package and the names it declares at the top level. -/
 structure Program where
   /-- Each function without a receiver: its name, the names of its
@@ -1428,6 +1487,31 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     let out ← tolean.Core.Loop.execLoop
       (fun inner => (exec p fuel inner body).map Outcome.toLoop)
       (fun value outer => some ((index, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env
+      ((upTo lo hi).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- A condition-only loop `for i < b { …; i++ }` (Go specification, "For
+  -- statements with single condition"). `whileForm` gives the conditions on
+  -- it, and this runs the counted loop that it gives, with the statement
+  -- `i = i'` that starts each iteration folded into the binding of `i'`.
+  | .forStmt sp none cond@(some (.binary _ "<" (.ident isp index) stop)) none (.block bsp body) => do
+    let _ ← whileForm sp none cond none bsp body
+    let k := whileIndex index
+    let reads ← boundReads stop
+    if reads.contains k then none
+    if !countedBodySafe (k :: reads)
+        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) then none
+    withValue (eval p fuel env (.ident isp index)) fun lo =>
+    withValue (eval p fuel env stop) fun hi => do
+    let .int lo := lo | none
+    let .int hi := hi | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => (outer.lookup index).map fun _ => (k, value) :: outer.set index value)
       (fun outer inner => some (inner.drop (inner.length - outer.length))) env
       ((upTo lo hi).map .int)
     match out with

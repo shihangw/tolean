@@ -1024,6 +1024,9 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))
     | .ifStmt sp none c t els => translateIf ctx env tail fuel sp c t els rest
     | .forStmt sp init cond post (.block bsp ss) => do
+      -- `for i < b { …; i++ }` is a counted loop (`Eval.whileForm`).
+      if let some d := Eval.whileForm sp init cond post bsp ss then
+        return ← translateStmts ctx env tail fuel (d :: rest)
       let some (index, start, stop, reads) := Eval.countedHead init cond post
         | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
       unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do

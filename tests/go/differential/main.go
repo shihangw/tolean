@@ -24,7 +24,8 @@
 // init statement, several values in a case and a default anywhere, that
 // change locals or return, and break in a clause; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
-// and with literal bounds or bounds that read the length of a string; calls
+// and with literal bounds or bounds that read the length of a string, and
+// condition-only loops for i < b { …; i++ } with a break; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
@@ -1321,8 +1322,9 @@ func (g *gen) multiReturn() {
 	g.line("return %s", strings.Join(es, ", "))
 }
 
-// loop writes a counted loop: literal bounds or bounds that read the length of
-// a string, and a body that changes locals and may break or continue.
+// loop writes a counted loop, or a condition-only loop that counts: literal
+// bounds or bounds that read the length of a string, and a body that changes
+// locals and may break, or continue in a counted loop.
 func (g *gen) loop() {
 	start := g.pick(20)
 	stop := start + g.pick(40)
@@ -1360,10 +1362,22 @@ func (g *gen) loop() {
 			startText = fmt.Sprintf("len(%s) - %d", n, g.pick(4))
 		}
 	}
-	index := &local{name: g.fresh(), t: tInt}
-	g.line("for %s := %s; %s < %s; %s++ {", index.name, startText, index.name, stopText, index.name)
+	index := &local{name: g.fresh(), t: tInt, used: true}
+	// A condition-only loop `for i < b { …; i++ }` counts with a local
+	// declared before it, which keeps its last value after the loop. Its body
+	// ends with i++ and has no continue, which would skip it.
+	while := g.chance(0.35)
+	if while {
+		g.line("%s := %s", index.name, startText)
+		g.locals = append(g.locals, index)
+		g.line("for %s < %s {", index.name, stopText)
+	} else {
+		g.line("for %s := %s; %s < %s; %s++ {", index.name, startText, index.name, stopText, index.name)
+	}
 	mark := len(g.locals)
-	g.locals = append(g.locals, index)
+	if !while {
+		g.locals = append(g.locals, index)
+	}
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
@@ -1372,16 +1386,27 @@ func (g *gen) loop() {
 		// index.
 		g.line("if %s %s %d {", index.name, []string{"==", "<", ">"}[g.pick(3)], start+g.pick(stop-start+2))
 		g.indent++
-		g.line("%s", []string{"break", "continue"}[g.pick(2)])
+		if while {
+			g.line("break")
+		} else {
+			g.line("%s", []string{"break", "continue"}[g.pick(2)])
+		}
 		g.indent--
 		g.line("}")
 	}
 	g.assign(mark)
-	g.use(mark + 1)
+	if while {
+		g.use(mark)
+		g.line("%s++", index.name)
+	} else {
+		g.use(mark + 1)
+	}
 	g.inLoop = false
 	g.indent--
 	g.locals = g.locals[:mark]
 	g.line("}")
+	// After the loop, code may change the counter of a condition-only loop.
+	index.mutable = true
 	if frozen != nil {
 		frozen.mutable = true
 	}

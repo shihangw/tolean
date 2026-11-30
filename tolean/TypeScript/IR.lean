@@ -160,6 +160,10 @@ inductive ExprExt where
   /-- `(a ^ (k : Nat))`, on `a`: `a ** k` on bigints, where `k` is a bigint
   literal, which is never negative. -/
   | bigintPow (k : Nat)
+  /-- `(a ^ (Int.toNat b))`, on `a` and `b`: `a ** b` on bigints, where `b`
+  is not a literal. The output tests `b < 0` first and throws a `RangeError`
+  then, so `Int.toNat` never cuts a negative exponent to zero. -/
+  | bigintPowInt
   /-- `none`, on no arguments, as an optional value: `undefined`, such as
   the argument of an optional parameter that a call leaves out. -/
   | undefined
@@ -307,6 +311,9 @@ inductive ExprExt where
   | pure
   /-- `(JSError.mk m)`: the error that `new Error(m)` makes, from its message. -/
   | error
+  /-- `JSError.rangeError`, on no arguments: the `RangeError` that a
+  built-in operation throws, whose message the engine chooses. -/
+  | rangeError
   /-- A local function, with the names of its parameters and its body in the
   source, on no arguments. Only `Body.letLifted` binds one, for the IR's
   meaning: the output lifts the function out, and prints no value for it. -/
@@ -507,6 +514,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .bigintOp op, [a, b] => s!"({leanName names "JSBigInt"}.{op.name} {argument a} {argument b})"
   | .bigintNot, [a] => s!"({leanName names "JSBigInt"}.bitNot {argument a})"
   | .bigintPow k, [a] => s!"({argument a} ^ ({k} : {leanName names "Nat"}))"
+  | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
   | .stringOrder le, [a, b] =>
     s!"({leanName names "JSString"}.{if le then "le" else "lt"} {argument a} {argument b})"
   | .stringAppend left right, [a, b] =>
@@ -648,6 +656,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
     s!"({js}.sliceInt {argument xs} {argument a} ({leanName names "some"} {argument b}))"
   | .pure, [a] => s!"({tolean.IR.wrapped (leanName names "pure") a})"
   | .error, [m] => s!"({tolean.IR.wrapped (leanName names "JSError.mk") m})"
+  | .rangeError, [] => leanName names "JSError.rangeError"
   | .errorCase thrown cls fields, args =>
     let kept := (fields.zip args).filterMap fun (f, a) => if f.isSome then some (tolean.IR.argument a) else none
     s!"({(names.ref thrown).1}.{tolean.IR.memberName cls} {" ".intercalate kept})"
