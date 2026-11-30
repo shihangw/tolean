@@ -49,7 +49,10 @@ migrations, in sorted order. The defaults keep most entries short:
   path component that Lean does not read as a name, such as `my-lib`, is
   written `«my-lib»`.
 - A Go package starts from its exported functions, unless `roots` names
-  others.
+  others. `certify` is off for Go too. With it on, the package gets a
+  certificate for each function that can have one, and the certificate lists
+  the others with the reason. `tolean translate` fails only when no function
+  can have one. See [Go certificates](go/README.md#certificates).
 - A SQL file translates each query that it names, unless `queries` lists
   some of them.
 

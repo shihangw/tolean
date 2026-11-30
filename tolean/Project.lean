@@ -3,6 +3,7 @@ import tolean.TypeScript.Translate
 import tolean.TypeScript.Certify
 import tolean.TypeScript.ModuleResolution
 import tolean.Go.Translate
+import tolean.Go.Certify
 import tolean.Sql.Translate
 
 /-!
@@ -236,6 +237,14 @@ def Job.output : Job → String
 def Job.moduleRoot (u : Job) : String :=
   (string? u.settings "moduleRoot").getD ""
 
+/-- The options of a Go unit: its `roots`, or the exported functions of the
+package when it names none. -/
+def goConfig (s : Json) (sources : List (String × String)) : Except String Go.Translate.Config := do
+  let roots ← match strings s "roots" with
+    | [] => Go.Translate.exportedFunctions sources
+    | rs => pure rs
+  return { roots, eraseTypes := strings s "eraseTypes", erasePackages := strings s "erasePackages" }
+
 /-- Translate one unit, given the text of each file it reads. This does no IO,
 so the playground runs it in the browser. -/
 def translateUnit (u : Job) (read : String → Except String String)
@@ -255,11 +264,7 @@ def translateUnit (u : Job) (read : String → Except String String)
     return { output, module, ns, lean := t.lean, interface := some t.interface, imports := t.imports }
   | .go s files =>
     let sources ← files.mapM fun f => return (f, ← read f)
-    let roots ← match strings s "roots" with
-      | [] => Go.Translate.exportedFunctions sources
-      | rs => pure rs
-    let cfg : Go.Translate.Config :=
-      { roots, eraseTypes := strings s "eraseTypes", erasePackages := strings s "erasePackages" }
+    let cfg ← goConfig s sources
     return { output, module, ns, lean := ← Go.Translate.translate sources cfg ns }
   | .sql s queryFile migrations =>
     let text ← read queryFile
@@ -349,7 +354,7 @@ def Job.chainLanguage : Job → String × Option String
   | .sql .. => ("sql", some "PostgreSQL 18")
 
 /-- What one unit writes: its Lean file and manifest, and for a TypeScript
-file with `certify`, its certificate. -/
+file or a Go package with `certify`, its certificate. -/
 def unitWrites (u : Job) (read : String → Except String String) (result : Except String Translation)
     (proofs : List Chain.Obligation := [])
     (configInputs : List (String × String) := []) :
@@ -366,6 +371,21 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
     classElaboration
   let m := { m with sources := m.sources ++ configInputs.map fun (path, text) => Chain.textRef path text }
   let manifest (m : Chain.FileManifest) : Write := .file (t.output ++ ".chain.json") (Chain.manifestText m)
+  if let .go s files := u then
+    unless bool s "certify" false do return [.file t.output t.lean, manifest m]
+    -- As for TypeScript, `certify` makes a package with no function that can
+    -- have a theorem an error. The Go parser is a `partial def`, so the
+    -- manifest keeps it trusted.
+    let sources ← ok (files.mapM fun f => return (f, ← read f))
+    let cfg ← ok (goConfig s sources)
+    let cert := certPath t.output
+    let certNs := t.ns ++ "Cert"
+    let c ← ok (Go.Certify.certify sources cfg t.module t.ns certNs)
+    let certModule ← ok (moduleOf u.moduleRoot cert)
+    let m := Chain.withCertificate m cert c.text certModule certNs
+      (c.covered.map fun f => (f, s!"{certNs}.{f}_cert")) c.all
+      (parserProved := false) (semantics := Go.Certify.semantics)
+    return [.file t.output t.lean, .file cert c.text, manifest m]
   let .typescript s source := u | return [.file t.output t.lean, manifest m]
   unless bool s "certify" false do return [.file t.output t.lean, manifest m]
   -- `certify` asks for a certificate, so a file that cannot have one is an

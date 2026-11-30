@@ -182,9 +182,10 @@ evaluates `i` and `e`; the
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions,
-`xs == nil`, slices of slices, keyed elements whose keys are not growing
+`xs == nil`, `xss[i][j] = e`, keyed elements whose keys are not growing
 literals, and `range` over a slice keep the function on the string
-translation. Slices of structs, such as `[]P{P{1, "a"}}`, and keyed elements
+translation. Slices of structs, such as `[]P{P{1, "a"}}`, slices of slices such as `[][]int{[]int{1}}`
+([decision](../decisions/2026-12-02-go-slices-of-slices.md)), and keyed elements
 such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
 the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
 explains why `xs == nil` waits for a slice model that records `nil`. Only the
@@ -409,7 +410,68 @@ the wrapping arithmetic of the output would make it false.
 Three links of the chain are still trusted for a pure function. The parser
 is tested against `go/parser`. The printer writes the IR as Lean text, and
 the corpus tests it. The interpreter states what Go means, and a test
-compares it with the Go runtime on random programs.
+compares it with the Go runtime on random programs. A certificate proves the
+printer link for one package, as the next section describes.
+
+### Certificates
+
+A certificate is a Lean file with two theorems for each function that it
+covers. `tolean translate` writes one next to the translation of a Go
+package whose settings in `tolean.json` have `"certify": true`, as it does
+for a TypeScript file. The output `Sums.lean` with the namespace `Sums` gets
+`SumsCert.lean` with the namespace `SumsCert`:
+
+```json
+{
+  "go": {
+    "sources": ["src/*.go"],
+    "moduleRoot": "src",
+    "overrides": [{ "sources": ["src/*.go"], "output": "src/Sums.lean", "certify": true }]
+  }
+}
+```
+
+Without a project file, `translate-go --certify` does the same:
+
+```sh
+tolean translate-go --certify --root Add Sums.lean Sums sums.go
+```
+
+The translator picks the functions. Each function that qualifies gets
+theorems, and the certificate lists every other function of the proved
+path with the reason. It refuses the package only when no function
+qualifies. The certificate is recorded in the translation's `.chain.json`.
+
+The certificate holds the declarations that the parser read and the IR that
+`Pure.lean` gives for them. The kernel runs `Pure.translateFuncs` on the
+declarations and checks that it gives that IR. Then `Add_link` states that
+the printed `Sums.Add` computes what the evaluator of the IR gives, for every
+input, and `Add_cert` follows from `translate_sound`:
+
+```lean
+theorem Add_cert (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Add" [.int x0, .int x1] =
+      some (.ok (.int (_root_.Sums.Add x0 x1)))
+```
+
+So when Lean accepts the certificate, the printed function returns what the
+interpreter returns for the same call, or panics with the same message. The
+parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
+the certificate cannot check that `decls` is what the source says.
+
+A theorem covers a function whose parameters and result are `int`, `int64`,
+`bool` or `string`, also when it can panic, and whose body and callees have
+no loop. The reasons for the other functions are a loop, a method, a
+package-level variable that changes, or a struct, slice or tuple. The
+manifest marks the theorems as proved, and the translator as proved only
+when every function of the output has one. It keeps the parser tested,
+because the certificate does not check the parse.
+
+`go run ./check` translates every package of `tests/go/corpus/translate`
+with `--certify`, and Lean must accept each certificate. A package with a
+file named `certified` must have a theorem for every function of the proved
+path. Each project in `tests/go/corpus/projects` sets `"certify": true`, and
+its committed certificate and manifest must be current.
 
 That test is `tests/go/differential`. It writes random functions of the
 proved subset, calls each one with random arguments, and requires four
