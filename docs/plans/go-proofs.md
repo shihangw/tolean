@@ -71,6 +71,10 @@ change the separate work on `switch` and `if`.
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
 | Next: `xs[i] = e` on an owned local, keyed elements, slices of structs and of slices, and `xs == nil` | `List.set` for an assignment | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
 
+An index check inside the argument of a call or `len`, mixed in one statement
+with a check outside one, is refused: gc tests the argument's check first
+([decision](../decisions/2026-11-30-go-check-order.md)).
+
 ### Methods and effects
 
 | Go | Lean | Refused |
