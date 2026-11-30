@@ -33,3 +33,12 @@ func Squares(n int) int {
 	}
 	return sum
 }
+
+func Weighted(a int) int {
+	ws := []int{a, 2, 3}
+	total := 0
+	for i := range ws {
+		total += ws[i] * i
+	}
+	return total
+}

@@ -27,7 +27,8 @@
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
-// for _, e := range s over a slice local, with a break or a continue; calls
+// for _, e := range s and for i := range s over a slice local, with a break
+// or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
@@ -1478,8 +1479,12 @@ func (g *gen) loop() {
 	if g.chance(0.2) {
 		// A new slice local to range over.
 		g.sliceLocal()
+		// A slice of slices is not ranged over, so it needs a use of its own:
+		// nothing after the loop reads a local declared here.
 		if s := g.locals[len(g.locals)-1]; !s.nested {
 			g.rangeLoop(s)
+		} else {
+			g.use(len(g.locals) - 1)
 		}
 		return
 	}
@@ -1579,19 +1584,25 @@ func (g *gen) loop() {
 	}
 }
 
-// rangeLoop writes `for _, e := range s` over the slice local s. The body
+// rangeLoop writes `for _, e := range s`, or `for e := range s` over the
+// indices, over the slice local s. The body
 // changes neither e nor s, and tests e to break or continue, which also
 // uses e.
 func (g *gen) rangeLoop(s *local) {
 	s.used = true
 	elem := &local{name: g.fresh(), t: s.elem, used: true}
-	g.line("for _, %s := range %s {", elem.name, s.name)
+	if g.chance(0.4) {
+		elem.t = tInt
+		g.line("for %s := range %s {", elem.name, s.name)
+	} else {
+		g.line("for _, %s := range %s {", elem.name, s.name)
+	}
 	mark := len(g.locals)
 	g.locals = append(g.locals, elem)
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
-	g.line("if %s == %s {", elem.name, g.literal(s.elem))
+	g.line("if %s == %s {", elem.name, g.literal(elem.t))
 	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
 	g.line("}")
 	g.assign(mark)
@@ -1704,7 +1715,7 @@ func main() {
 	}
 }
 
-func check(seed int64, programs int) error {
+func check(seed int64, programs int) (err error) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		return err
@@ -1717,10 +1728,18 @@ func check(seed int64, programs int) error {
 	if err != nil {
 		return err
 	}
+	// The generated program, its main and the translation stay on a
+	// failure, so that the failing program can be read and rerun.
 	if os.Getenv("TOLEAN_KEEP") != "" {
 		fmt.Printf("differential: files in %s\n", dir)
 	} else {
-		defer os.RemoveAll(dir)
+		defer func() {
+			if err != nil {
+				fmt.Printf("differential: the failing program is in %s\n", dir)
+			} else {
+				os.RemoveAll(dir)
+			}
+		}()
 	}
 
 	g := &gen{r: rand.New(rand.NewSource(seed))}
