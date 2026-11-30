@@ -19,6 +19,14 @@ def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except 
   | .ok v => .ok (enc v)
   | .error m => .error (.str m)
 
+/- `simp [ExprExt.apply]` needs the equations of its `match`, and Lean
+builds them on first use. Building them takes more than the default
+heartbeats, and a certificate would build them again in each proof, so this
+file builds them once and every certificate imports them. -/
+set_option maxHeartbeats 1000000 in
+run_meta do
+  let _ ← Lean.Meta.Match.getEquationsFor ``tolean.Go.IR.ExprExt.apply.match_1
+
 /-- `xs[i]` on a slice, with the test of the index written as the test that
 `Go.sliceFault` makes, so that one split decides both. The output tests the
 index first, so the second branch is never taken. -/
@@ -36,6 +44,15 @@ the output evaluates the expression that panics. -/
 theorem getD_map_slice {α : Type _} (o : Option α) (f : α → List Eval.Val) (d : List Eval.Val) :
     (o.map fun x => Eval.Val.slice (f x)).getD (.slice d) = .slice ((o.map f).getD d) := by
   cases o <;> rfl
+
+/-- Both branches of an element of a slice of slices are slices. With the
+test inside, the match of the next operation on its arguments sees a
+`Val.slice` and reduces, instead of carrying the whole match into each
+branch. -/
+theorem dite_slice {c : Prop} [Decidable c] (a : c → List Eval.Val) (b : List Eval.Val) :
+    (if h : c then Eval.Val.slice (a h) else Eval.Val.slice b) =
+      .slice (if h : c then a h else b) := by
+  split <;> rfl
 
 open Lean Elab Tactic Meta in
 /-- Split the goal on the condition of an `if` in the goal or a hypothesis
@@ -74,8 +91,9 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*])
 
@@ -91,8 +109,9 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*]
       -- A split on a match of a struct names its fields `fs`, with an

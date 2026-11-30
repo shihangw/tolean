@@ -59,6 +59,15 @@ library, because the printed structures belong to the translation. The
 the same test of the index as `Go.sliceFault`, so one split decides the
 index on both sides.
 
+Every link proof runs within Lean's default limit of 200000 heartbeats.
+`simp` needs the equations of the `match` in `ExprExt.apply`, and Lean
+builds them the first time it uses them. That took more than the limit on
+its own, and each certificate built them again in every proof. So
+`Certify/Tactic.lean` builds them once, and every certificate imports them.
+For `xss[i][j]`, `dite_slice` moves the test of `i` inside `Val.slice`. Then
+the `match` of the next operation sees a slice and reduces, and the proof
+does not carry the whole `match` into each branch.
+
 ## Loops
 
 A loop gets a lemma of its own, as in TypeScript's certificates. The
