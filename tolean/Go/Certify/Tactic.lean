@@ -1,6 +1,7 @@
 import Lean.Elab.Tactic
 import tolean.Go.Proof.Package
 import tolean.IR.Equality
+import tolean.Go.Certify.Loop
 
 /-!
 What a Go certificate imports: the encoding of a result that can panic, and
@@ -17,6 +18,14 @@ panic: `.ok` of the encoded value, or `.error` of the panic's message. -/
 def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except Eval.Val Eval.Val
   | .ok v => .ok (enc v)
   | .error m => .error (.str m)
+
+/- `simp [ExprExt.apply]` needs the equations of its `match`, and Lean
+builds them on first use. Building them takes more than the default
+heartbeats, and a certificate would build them again in each proof, so this
+file builds them once and every certificate imports them. -/
+set_option maxHeartbeats 1000000 in
+run_meta do
+  let _ ← Lean.Meta.Match.getEquationsFor ``tolean.Go.IR.ExprExt.apply.match_1
 
 /-- `xs[i]` on a slice, with the test of the index written as the test that
 `Go.sliceFault` makes, so that one split decides both. The output tests the
@@ -35,6 +44,15 @@ the output evaluates the expression that panics. -/
 theorem getD_map_slice {α : Type _} (o : Option α) (f : α → List Eval.Val) (d : List Eval.Val) :
     (o.map fun x => Eval.Val.slice (f x)).getD (.slice d) = .slice ((o.map f).getD d) := by
   cases o <;> rfl
+
+/-- Both branches of an element of a slice of slices are slices. With the
+test inside, the match of the next operation on its arguments sees a
+`Val.slice` and reduces, instead of carrying the whole match into each
+branch. -/
+theorem dite_slice {c : Prop} [Decidable c] (a : c → List Eval.Val) (b : List Eval.Val) :
+    (if h : c then Eval.Val.slice (a h) else Eval.Val.slice b) =
+      .slice (if h : c then a h else b) := by
+  split <;> rfl
 
 open Lean Elab Tactic Meta in
 /-- Split the goal on the condition of an `if` in the goal or a hypothesis
@@ -67,31 +85,33 @@ the printed definitions named in `defs`. -/
 syntax "go_simp" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
+  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*])
 
-/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
-and on the printed definitions named in `defs`, then split each branch. -/
-syntax "go_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+/-- The proof of a link theorem, with the equations of `Body.exec` in
+`defs`. -/
+syntax "go_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_link [$defs,*]) => `(tactic| (
-      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
+  | `(tactic| go_link_with [$defs,*]) => `(tactic| (
+      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, $defs,*]
       -- A split on a match of a struct names its fields `fs`, with an
@@ -101,10 +121,28 @@ macro_rules
       all_goals repeat' ((first | split | go_split) <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
       -- Two branches can decide the same order with opposite results. A
-      -- comparison of two structs compares their fields.
+      -- fold can be left with two step functions that differ in instances
+      -- only, which `rfl` unfolds.
+      -- A comparison of two structs compares their fields.
       all_goals first
         | omega
+        | rfl
         | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
             tolean.Go.Eval.eqBasic]))
+
+/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
+and on the printed definitions named in `defs`, then split each branch. -/
+macro "go_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec, $defs,*])
+
+/-- `go_link` for a function with loops. It unfolds each equation of
+`Body.exec` but the loop's, `eq_11`, so that the loop lemmas in `defs`
+rewrite each loop. -/
+macro "go_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
+    tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
+    tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
+    tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
+    $defs,*])
 
 end tolean.Go.Certify
