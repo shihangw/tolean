@@ -172,12 +172,17 @@ after a test of the index. A local made by a literal, `var xs []int`,
 written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
-check. Any other `append`, `make` with a length or a computed capacity,
-`xs[i] = e`, slice expressions,
+check. Such a local can also change an element with `xs[i] = e`, written
+`Go.sliceSet xs i e` after a test of the index, which Go makes after it
+evaluates `i` and `e`; the
+[index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
+gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
+a computed capacity, slice expressions,
 `xs == nil`, keyed elements, slices of structs or of slices, and `range` over
-a slice keep the function on the string translation. No code of the proved
-path changes a slice, so a list is exact even when two slices share an
-array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
+a slice keep the function on the string translation. Only the statements of
+an owned local change a slice, and no other slice shares its array, so a
+list is exact even when two other slices share one; the
+[decision record](../decisions/2026-11-29-go-slices.md) gives the
 reasons, and the corpus package `slices` shows the output.
 
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A

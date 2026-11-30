@@ -276,6 +276,14 @@ def indexString : Val → Val → Res Val Val
     else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
+/-- `s[i] = v` on a slice (Go specification, "Assignment statements"): the
+slice with `v` at index `i`, after the test of the index. -/
+def setIndex : Val → Val → Val → Res Val Val
+  | .slice vs, .int i, v =>
+    if 0 ≤ i ∧ i.toNat < vs.length then .ok (.slice (vs.set i.toNat v))
+    else .fail (indexOutOfRange i vs.length)
+  | _, _, _ => none
+
 /-- A predeclared function of the subset: `len`, the conversions to `int` and
 `int64`, `append` and `make`. `convert u` is a conversion to a type of the
 package whose underlying type is the predeclared type `u`. -/
@@ -480,6 +488,7 @@ def countedBodySafe (fixed : List String) : Stmt → Bool
     | some names => !names.any fixed.contains
     | none => false
   | .incDec _ _ (.ident _ name) => !fixed.contains name
+  | .assign _ "=" [.index _ (.ident _ name) _] [_] => !fixed.contains name
   | .ret _ _ => true
   | .brk _ | .cont _ => true
   | .block _ ss => countedStatementsSafe fixed ss
@@ -1602,6 +1611,18 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
+  -- `x[i] = e` on a local slice `x`. The index and then the value are
+  -- evaluated, then the index is tested and the element changes (Go
+  -- specification, "Assignment statements": the operands of the index on
+  -- the left and the right side are evaluated first, in the usual order).
+  | .assign _ "=" [.index _ (.ident _ x) i] [e] =>
+    match env.lookup x with
+    | none => none
+    | some old =>
+      withValue ((evalList p fuel env [i, e]).andThen fun
+          | [vi, ve] => setIndex old vi ve
+          | _ => none) fun w =>
+        some (.normal (env.set x w))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x

@@ -1637,4 +1637,52 @@ theorem expr_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel
       Eval.eval p fuel ρs e = some (outcome ds v) :=
   (expr_sound_aux fs fuel p hp hc n).1 env e c t h ρs ρo v ha hs hv
 
+/-- `xs[i] = v` on a slice gives the list with `v` at `i`, unless the test of
+the index fails. -/
+theorem setIndex_outcome (vs : List Val) (i : Int) (v : Val) :
+    Eval.setIndex (.slice vs) (.int i) v =
+      some (outcome [.str (sliceFault vs i)] (Val.slice (sliceSet vs i v))) := by
+  unfold Eval.setIndex outcome sliceFault
+  by_cases hb : 0 ≤ i ∧ i.toNat < vs.length
+  · have hb' : 0 ≤ i ∧ i < sliceLen vs := by unfold sliceLen; omega
+    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none]
+    simp [sliceSet, hb.1]
+  · have hb' : ¬ (0 ≤ i ∧ i < sliceLen vs) := by unfold sliceLen; omega
+    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, indexMessage_ne]
+    rfl
+
+/-- The code of `x[i] = e` gives a slice only when the interpreter evaluates
+the index and the value to the same slice, or panics because a check of the
+code fails. -/
+theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
+    (h : translateArgs ctx env exprFuel [i, e] = .ok [(ci, ti), (ce, te)])
+    {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
+    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSet [.var x, ci, ce]) = some w) :
+    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSet [.var x, ci, ce])) = some ds ∧
+      CheckVals ds ∧ ρs.lookup x = some old ∧
+      ((Eval.evalList p fuel ρs [i, e]).andThen fun
+          | [vi, ve] => Eval.setIndex old vi ve
+          | _ => none) = some (outcome ds w) := by
+  obtain ⟨a, y, z, hx, hy, hz, happ⟩ := out_ext3 hv
+  simp only [IR.Expr.eval] at hx
+  have hl : IR.Expr.evalList fs fuel ρo ([(ci, ti), (ce, te)].map (·.1)) = some [y, z] := by
+    simp [IR.Expr.evalList, hy, hz]
+  obtain ⟨ds, hds, hck, hev⟩ := (expr_sound_aux fs fuel p hp hc exprFuel).2 env _ _ h ρs ρo _ ha hs hl
+  cases a <;> cases y <;> simp [IR.ExprExt.apply] at happ
+  next vs k =>
+  subst happ
+  have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
+      some (.str (sliceFault vs k)) := by
+    simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
+  refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
+  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
+        divisors.divisorsList ([(ci, ti), (ce, te)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
+      simp [divisors, divisors.divisorsList]
+    rw [hd]
+    exact evalList_append hds (evalList_single hfault)
+  · rw [ha x]; exact hx
+  · rw [hev]
+    exact outcome_then (setIndex_outcome vs k z)
+
 end tolean.Go.Proof
