@@ -1387,9 +1387,15 @@ trusted](#what-is-proved-and-what-is-trusted).
 ### Map borrows
 
 A function may change Maps that its caller owns. The function must be
-declared earlier in the same file and contain only `set`, `delete` and
-forwarding calls, followed by a final `return` when it returns a value. Their arguments must be identifiers or
-literal numbers, bigints, strings or booleans. The function reaches the end
+declared earlier in the same file and contain only `set`, `delete`,
+forwarding calls and `const` declarations, followed by a final `return` when
+it returns a value. Their expressions may read values but call no other
+function. They may read a map with `get` and `has`, read fields such as
+`p.id` or `m.size`, and use operators and `?:`. So the usual update
+`m.set(k, (m.get(k) ?? 0n) + delta)` is accepted. A branch may test the
+kind of a union, as in `if (p.kind === 'shelf')`. A `void` function that does
+not qualify fails translation at the statement that stops it, with the list
+of what a borrowing body may hold. The function reaches the end
 of its body, optionally through a terminal bare `return;`. The interpreter
 executes the checked update prefix before copying out the map, so that
 return does not discard the final parameter binding.
@@ -1516,7 +1522,7 @@ completes normally or throws.
 A branch or a loop may also forward its map to another borrowing function,
 in a borrowing function and in its caller. The ownership check looks inside
 `if` statements, `for…of` loops and blocks for those calls. A forwarding
-call passes only variables and literals, so `put(m, k, x + 1n)` is refused.
+call may pass computed values too, such as `put(m, k, x + 1n)`.
 
 A function that returns a value may return early too, with
 `if (c) { …; return e; }` or `if (c) return e;`. The spec turns each

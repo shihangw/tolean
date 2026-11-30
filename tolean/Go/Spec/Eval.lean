@@ -1025,18 +1025,29 @@ def fieldNames (fields : List Field) : List String :=
     | .mk _ [] _ _ => []
     | .mk _ names _ _ => names
 
-/-- The functions of the declarations that use state: those that name a
-variable of `vars`, then, `n` times, those that name one of these. -/
-def statefulFuncs (decls : List Decl) (vars : List String) : Nat → List String
-  | 0 => decls.filterMap fun
-    | .func _ none name _ _ body => if (Stmt.idents body).any vars.contains then some name else none
-    | _ => none
-  | n + 1 =>
-    let prev := statefulFuncs decls vars n
-    decls.filterMap fun
+/-- The functions of the declarations that name a variable of `vars` or a
+function of `prev`. -/
+def statefulStep (decls : List Decl) (vars prev : List String) : List String :=
+  decls.filterMap fun
     | .func _ none name _ _ body =>
       if (Stmt.idents body).any fun x => vars.contains x || prev.contains x then some name else none
     | _ => none
+
+/-- `statefulStep` applied to `prev` at most `n` times, until it adds no
+function. Each step keeps the functions of the one before, so a step that
+adds none gives the same list as every later step. -/
+def statefulFrom (decls : List Decl) (vars prev : List String) : Nat → List String
+  | 0 => prev
+  | n + 1 =>
+    let next := statefulStep decls vars prev
+    if next.length ≤ prev.length then next else statefulFrom decls vars next n
+
+/-- The functions of the declarations that use state: those that name a
+variable of `vars`, then, up to `n` times, those that name one of these.
+The search stops as soon as a step adds no function, so a package costs a
+few passes over its declarations rather than one for each function. -/
+def statefulFuncs (decls : List Decl) (vars : List String) (n : Nat) : List String :=
+  statefulFrom decls vars (statefulStep decls vars []) n
 
 /-- The functions of the declarations whose body assigns a variable of
 `vars`. -/

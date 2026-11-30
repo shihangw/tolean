@@ -125,6 +125,16 @@ ownership check (`borrowOwnershipBody`) and the forwarding check
 (`borrowCallsValid`) now look inside `if` statements, `for…of` loops and
 blocks. The proofs read neither check, so they did not change.
 
+A borrowing body may also read values (issue #334). `Expr.borrowValue` now
+accepts field and element reads, unary operators and `?:` too, and `set`
+arguments and forwarding arguments use it. A `const` declaration of such a
+value may stand among the updates. The output state check
+(`Body.returnedState`) also looks through `match` branches, so a body that
+tests the kind of a union keeps its maps. The proofs take the body and the
+state check as given, so they did not change. A `void` function that is not
+a borrow now fails with the reason, rather than with `void` as an
+unsupported type.
+
 A function that returns a value may return early as well. `borrowBody`
 turns each early `return e` into `r = e` in the branch, and puts the rest of
 the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
