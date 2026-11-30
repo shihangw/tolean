@@ -82,3 +82,33 @@ fact for statement lists that cannot `continue`, or translates
 `ss ++ [return e]` with a tail that keeps the environment at a return, as
 `execReturnState` does. An earlier return in a state-writing local stays
 refused.
+
+## The second slice: a final return over parameters and captured variables
+
+The second slice accepts a state-writing local function whose body ends with
+`return e`, where `e` reads only parameters and captured variables through
+literals and operators. The lifted function returns the tuple of the changed
+variables and then the value of `e`. A `const` initializer or a whole
+`return` can hold the call.
+
+The two proof approaches above were compared by size. Adding the new locals'
+agreement to `StmtSim` changes the relation that every statement case
+proves, so each case of `stmts_sound` would need new work. A tail that keeps
+the environment at a return needs a new `Tail` and new cases in every lemma
+that matches on the tail. This slice takes a third, smaller route that changes
+neither: when `e` reads only names that were in scope before the body, the
+existing `StmtSim` already says that both sides agree on them, so `e` has the
+same value on both sides. The new lemmas are local to the lifted call. The
+translator checks the reads with `plainNames`, and the body before the final
+return must contain no other `return` (`Body.valueFree`), so the prefix
+cannot leave early.
+
+Still refused, with a message each:
+
+- a final return that reads a `const` or `let` declared in the body;
+- a final return that calls a function, or uses a member, index or
+  other construct beyond literals, names and operators;
+- an earlier `return` in a state-writing local function.
+
+Lifting these needs one of the two larger approaches above.
+
