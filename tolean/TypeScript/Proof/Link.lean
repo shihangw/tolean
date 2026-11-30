@@ -1111,6 +1111,13 @@ elab "split_record" : tactic => withMainContext do
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
 
+/-- An `Option` bind distributes over an `if`. A local function lifted with
+guards returns an `if`, and its caller binds the result, so `link_tac` moves
+the bind into each branch before it splits. -/
+theorem ite_optionBind {α β : Type} {c : Prop} [Decidable c] (a b : Option α) (f : α → Option β) :
+    (if c then a else b).bind f = if c then a.bind f else b.bind f := by
+  split <;> rfl
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/
@@ -1124,7 +1131,7 @@ macro_rules
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
         Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
-        bindState, callResult, eqVal, ← List.map_reverse,
+        bindState, callResult, eqVal, ite_optionBind, ← List.map_reverse,
         -- `includes` on an array literal compares with `===` once the list
         -- has reduced, so strict equality on primitives must reduce too.
         Eval.includesVal, Eval.sameValueZero, Eval.strictEq, Eval.setProp,
