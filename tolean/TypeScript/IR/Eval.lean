@@ -223,6 +223,12 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .bigintOfNumberFails => match args with
       | [.num x] => some (.bool (JSNumber.toBigInt? x).isNone)
       | _ => none
+    | .dateISOString => match args with
+      | [.date t] => some (.str (JSDate.toISOString ⟨t⟩))
+      | _ => none
+    | .dateInvalid => match args with
+      | [.date t] => some (.bool (JSDate.isInvalid ⟨t⟩))
+      | _ => none
     | .stringOrder le => match args with
       | [.str a, .str b] => some (.bool (if le then a.le b else a.lt b))
       | _ => none

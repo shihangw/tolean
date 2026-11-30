@@ -110,4 +110,4 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "xs := []int{1}; ys := []int{1}; if xs == ys { return 1 }; return 0")
 #guard refused (fn "xs := []int{2: 5, 1: 4}; return len(xs)")
 #guard refused ("type P struct { A int }\n" ++ fn "ps := []P{{x}}; return ps[0].A")
-#guard refused (fn "xs := []int{1, 2}; n := 0; for i, v := range xs { n += i * v }; return n")
+#guard check "xs := []int{1, 2}; n := 0; for i, v := range xs { n += i * v }; return n" 0 2
