@@ -1880,11 +1880,14 @@ theorem jsonCall_code {span : Span} {a c : Code} {ctx ctx' : Ctx} (h : jsonCall 
     c.code = .ext .jsonStringify [.ascribe a.value a.type.lean] := by
   unfold jsonCall at h
   split at h
-  all_goals first
-    | (simp only [bind_ok, pure_ok] at h
-       obtain ⟨_, _, -, rfl, -⟩ := h
-       rfl)
-    | simp at h
+  · simp at h
+    split at h
+    · obtain ⟨_, _, -, rfl⟩ := EStateM.map_ok.mp h
+      rfl
+    · obtain ⟨rfl, -⟩ := EStateM.pure_ok.mp h
+      rfl
+  · obtain ⟨_, _, hr, -⟩ := EStateM.bind_ok.mp h
+    simp at hr
 
 /-- A string that becomes the constructor of a literal union has the same
 value: the evaluator gives a constructor its string. -/
