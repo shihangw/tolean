@@ -65,9 +65,29 @@ private def message (src : String) (before : List String) (f : String) : Option 
 
 -- A writer called inside an expression is refused.
 #guard message "var n = 7\nfunc G() int { n = 8; return 1 }\nfunc F(x int) int { return x + G() }" ["G"] "F" ==
-  some "4:32: 'G' assigns a package-level variable, so a call of it cannot stand in an expression"
--- So is a writer called as a statement, until the translation threads it.
-#guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(x int) int { G(); return x }" ["G", "F"] "F"
+  some "4:1: 'F' calls 'G', which assigns a package-level variable, inside an expression; such a call must stand alone as a statement, after = or :=, or after return"
+#guard refused "var n = 7\nfunc G(a int) int { n = a; return 1 }\nfunc F(x int) int { y := G(G(x)); return y }" ["G", "F"] "F"
+#guard refused "var n = 7\nfunc G() int { n = 8; return 1 }\nfunc F(x int) int { if G() > 0 { return 1 }; return x }" ["G", "F"] "F"
+#guard refused "var n = 7\nfunc G() int { n = 8; return 1 }\nfunc F(x int) int { x += G(); return x }" ["G", "F"] "F"
+
+/-! A call of a function that assigns state, standing alone. The caller
+assigns state too, so it returns the variables after its results. -/
+
+-- As a statement.
+#guard check "var n = 7\nfunc G() { n++ }\nfunc F(x int) int { G(); G(); return x + n }"
+  ["G", "F"] "F" [.int 1, .int 10] (.pair (.int 13) (.int 3))
+-- After :=, twice in one block, and in a loop.
+#guard check "var n int\nfunc G(d int) int { n = n + d; return n * 10 }\nfunc F(x int) int {\n  a := G(x)\n  b := G(1)\n  for i := 0; i < 2; i++ {\n    c := G(i)\n    a = a + c\n  }\n  return a + b\n}"
+  ["G", "F"] "F" [.int 0, .int 2] (.pair (.int 120) (.int 4))
+-- After =, with two results.
+#guard check "var n = 1\nfunc G() (int, bool) { n = n * 2; return n, true }\nfunc F(x int) int {\n  var a int\n  var ok bool\n  a, ok = G()\n  if ok { return a + x }\n  return 0\n}"
+  ["G", "F"] "F" [.int 1, .int 5] (.pair (.int 7) (.int 2))
+-- After return, and in a branch.
+#guard check "var s string\nfunc G(t string) string { s = s + t; return s }\nfunc F(b bool) string {\n  if b { return G(\"x\") }\n  G(\"y\")\n  return G(\"z\")\n}"
+  ["G", "F"] "F" [.str "a", .bool false] (.pair (.str "ayz") (.str "ayz"))
+-- The arguments read the state before the call.
+#guard check "var n = 3\nfunc G(d int) int { n = n + d; return n }\nfunc F() int { return G(n) }"
+  ["G", "F"] "F" [.int 3] (.pair (.int 6) (.int 6))
 -- A function that declares the name of a variable it uses is refused.
 #guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(n int) int { return n }" ["G", "F"] "F"
 #guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(x int) int { n := x; return n }" ["G", "F"] "F"
