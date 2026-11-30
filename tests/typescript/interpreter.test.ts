@@ -3958,7 +3958,7 @@ test('map borrows with control flow agree with Node', async () => {
       refused: false,
     },
     {
-      // A loop in a borrow may not return yet.
+      // The final loop of a void borrow may return.
       source:
         'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
         '  for (const k of ks) {\n' +
@@ -3967,6 +3967,26 @@ test('map borrows with control flow agree with Node', async () => {
         '    }\n' +
         '    m.set(k, 1n);\n' +
         '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, x, 3n];\n' +
+        '  fill(m, ks);\n' +
+        '  return (m.get(1n) ?? 0n) + (m.get(3n) ?? 0n) * 10n;\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A loop that other statements follow may not return.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === 0n) {\n' +
+        '      return;\n' +
+        '    }\n' +
+        '    m.set(k, 1n);\n' +
+        '  }\n' +
+        '  m.delete(9n);\n' +
         '}\n' +
         'export function f(x: bigint): bigint {\n' +
         '  const m = new Map<bigint, bigint>();\n' +

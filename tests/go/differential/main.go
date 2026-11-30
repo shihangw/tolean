@@ -348,7 +348,7 @@ func (g *gen) fields(t ty) []string {
 }
 
 // structLocal declares a local of the program's struct type from a
-// positional, keyed or empty literal, or with `var v S` and no value, then
+// positional, keyed (perhaps leaving out fields) or empty literal, or with `var v S` and no value, then
 // sets one of its fields, which also uses it.
 func (g *gen) structLocal() {
 	if g.structName == "" {
@@ -367,13 +367,17 @@ func (g *gen) structLocal() {
 		lit = g.structName + "{}"
 	default:
 		keyed := g.chance(0.5)
-		parts := make([]string, len(g.structFields))
+		var parts []string
 		for j, t := range g.structFields {
+			// A keyed literal may leave out a field, which gets its zero value.
+			if keyed && g.chance(0.3) {
+				continue
+			}
 			e, _ := g.expr(t, 1)
 			if keyed {
 				e = fmt.Sprintf("F%d: %s", j, e)
 			}
-			parts[j] = e
+			parts = append(parts, e)
 		}
 		lit = g.structName + "{" + strings.Join(parts, ", ") + "}"
 	}
