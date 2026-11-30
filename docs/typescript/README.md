@@ -951,7 +951,7 @@ interface fields, not new array type syntax.
 | `for (const c of s)`, `[...s]` and `const [c] = s` on a string | A loop over `JSString.codePoints s`, the code points of `s`, each as a string (§22.1.5). A surrogate pair is one string of two code units, so `[..."😀"]` has one element. A lone surrogate is a string of its own code unit, not U+FFFD. `codePoints_units` states that the code points hold the code units of `s`, in order. |
 | `s.indexOf(p)`, where `p` is a string | `JSNumber.ofSafeInt (N := N) (JSString.indexOf s p)`: the first index of `p` in code units, or -1. The empty string is at index 0. |
 | `s.toUpperCase()` and `s.toLowerCase()`, where Tolean can show that `s` is ASCII: a literal of ASCII text, or `+`, `trim`, `slice` or a case change of such strings | `JSString.toUpperAscii s` and `JSString.toLowerAscii s`, which change only `a` to `z` or `A` to `Z`. On other strings the result follows the Unicode version of the engine, which changes between Node releases, so Tolean refuses them. |
-| `JSON.stringify(x)`, where `x` is a string, a number, a boolean, `null` or a member of a literal union, or an array, a tuple or a nullable value of them | `JSString.json x`, a function that `Spec/String.lean` declares but does not define. A proof cannot depend on the text, only on equal values giving equal texts, so every theorem also holds for the real `JSON.stringify`. Tolean refuses an object, because its text follows the order of its keys, which a caller chooses, so two objects with the same Lean value can give different texts. For the same reason it refuses a tuple that ends with a tuple, because Lean writes `[A, [B, C]]` and `[A, B, C]` both as `A × B × C`. The output writes the type of the argument, so `JSON.stringify(null)` is `JSString.json (none : Option Empty)`. A bigint would make it throw, and `undefined` would give `undefined`. A certificate does not cover a file that calls it. |
+| `JSON.stringify(x)`, where `x` is a string, a number, a boolean, `null`, a member of a literal union or a `Date`, or an array, a tuple or a nullable value of them | `JSString.json x`, a function that `Spec/String.lean` declares but does not define. A proof cannot depend on the text, only on equal values giving equal texts, so every theorem also holds for the real `JSON.stringify`. Tolean refuses an object, because its text follows the order of its keys, which a caller chooses, so two objects with the same Lean value can give different texts. For the same reason it refuses a tuple that ends with a tuple, because Lean writes `[A, [B, C]]` and `[A, B, C]` both as `A × B × C`. The output writes the type of the argument, so `JSON.stringify(null)` is `JSString.json (none : Option Empty)`. A date writes `null` when it is invalid and the text of `toISOString` otherwise (Date.prototype.toJSON), so its time value fixes the text. `JSON.stringify` of a type that holds a date is in ES2015. A bigint would make it throw, and `undefined` would give `undefined`. A certificate does not cover a file that calls it. |
 | `a < b`, `a <= b`, `a > b` and `a >= b` on strings | `JSString.lt a b` and `JSString.le a b`, with the operands swapped for `>` and `>=`. JS compares strings by their UTF-16 code units (IsLessThan, ECMA-262 §7.2.13), not by their code points, so `"😀" < "\uFFFF"` is `true`. `JSString.lt_iff` states that `lt` is Lean's order on the lists of code units. |
 | `a / k`, `a % k` on `bigint`, where `k` is a nonzero literal | `Int.tdiv a k`, `Int.tmod a k` (both truncate toward zero, as JS does) |
 | `a ** k` on `bigint`, where `k` is a bigint literal | `a ^ (k : Nat)`. A literal is never negative, so this form never throws. |
@@ -1178,7 +1178,7 @@ Tolean rejects these, among others:
   `getFullYear`, and the setters stay refused too. `d.toISOString()` is
   accepted only as the whole value of a declaration or a `return`, because
   it throws a `RangeError` for an invalid date. `JSON.stringify` of a date
-  stays refused.
+  is accepted, because it never throws: an invalid date becomes `null`.
   `tests/typescript/date.test.ts` checks the getters, `Date.UTC` and
   recognized `Date.parse` literals against Node on random arguments. One kind of
   argument differs: V8 gives `NaN` when the year passes ±1,000,000, even when
@@ -1782,6 +1782,7 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | `e.name` and `e instanceof RangeError` on a catch binding (`Error.prototype.name`, `NativeError.prototype.name`, `InstanceofOperator`) | ES2015 |
   | `BigInt(n)` on a number (the BigInt constructor, NumberToBigInt) | ES2020 |
   | `d.toISOString()` (Date.prototype.toISOString, the Date Time String Format) | ES2015 |
+  | `JSON.stringify` of a `Date` (Date.prototype.toJSON) | ES2015 |
   | `??` | ES2020 |
   | `?.` | ES2020 |
   | `&&=`, `\|\|=`, `??=` | ES2021 |

@@ -380,8 +380,7 @@ a theorem. `covered` holds the functions before it that have one. -/
 def refusal (prog : Eval.Program) (structs : Structs) (ns : String) (covered : List String) :
     IR.Decl → Option String
   | .function name params ret body =>
-    if name.contains '.' then some "a method has no certificate yet"
-    else if prog.stateful.contains name then
+    if prog.stateful.contains name then
       some "a function that uses a package-level variable that changes has no certificate yet"
     else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then

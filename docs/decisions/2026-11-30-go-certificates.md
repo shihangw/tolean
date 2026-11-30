@@ -136,5 +136,10 @@ So no certificate needs a lemma for it yet.
   calls a function with a loop has no lemma yet, and neither does a loop
   with a struct local. A `return` in a loop will need a lemma
   once the proved path accepts it.
-- **Methods and package state.** A method's printed name and a function that
-  takes the package's variables need their own theorem shapes.
+- **Package state.** A function that takes the package's variables needs its
+  own theorem shape.
+
+A method needs no shape of its own. The proved path gives the method `M` on
+`T` the name `T.M` with the receiver as its first parameter, in the
+interpreter, in the IR and in the printed Lean. So the theorem for `T.M` has
+the same form as one for a function, and its proof is the same.
