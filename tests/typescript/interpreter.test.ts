@@ -3184,6 +3184,14 @@ test('a throw out of a map borrow ends the owner with the same error', async () 
         'put(m, x); return m.get(1n) ?? 0n; }',
       refused: true,
     },
+    {
+      // A borrow that returns a value passes the throw on too.
+      source: check +
+        'function put(m: Map<bigint, bigint>, x: bigint): bigint { m.set(2n, x); check(x); m.set(1n, x); return x + 1n; }\n' +
+        'export function f(x: bigint): bigint { const m = new Map<bigint, bigint>(); ' +
+        'const y = put(m, x); return y * 10n + (m.get(1n) ?? 7n) + (m.get(2n) ?? 0n); }',
+      refused: false,
+    },
   ];
   const inputs = [-9n, 0n, 17n];
   const run = spawnSync(tolean, ['interpret'], {

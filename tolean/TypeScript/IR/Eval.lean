@@ -758,8 +758,7 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   -- The body ends with the state of its value `r` and the final maps. The
   -- call binds `r` first, as the source's call does. Each map goes back
   -- into its variable, and then `x` takes the value, as the source declares
-  -- `x` after the call. The translator never makes this call of a function
-  -- that can throw.
+  -- `x` after the call. A throw out of the body passes on.
   | .letBorrow _ (some x) names ref indices args rest => do
     if !Eval.holdMaps ρ names then none
     let vs ← Expr.evalList fs fuel ρ args
@@ -770,10 +769,13 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     if names.length != ps.length then none
     let some (r :: ps') := body.returnedState | none
     if ps' != ps || params.contains r then none
-    let .normal after ← Body.exec fs fuel ((r, .undefined) :: (params.zip vs).reverse) body | none
-    let w ← after.lookup r
-    let inner ← Eval.borrowedMaps after (names.zip ps)
-    Body.exec fs (fuel + 1) ((x, w) :: (← bindState names inner ρ)) rest
+    match ← Body.exec fs fuel ((r, .undefined) :: (params.zip vs).reverse) body with
+    | .normal after =>
+      let w ← after.lookup r
+      let inner ← Eval.borrowedMaps after (names.zip ps)
+      Body.exec fs (fuel + 1) ((x, w) :: (← bindState names inner ρ)) rest
+    | .ret (.error t) => some (.ret (.error t))
+    | _ => none
   | .letLifted name e rest => do Body.exec fs fuel ((name, ← Expr.eval fs fuel ρ e) :: ρ) rest
   | .fold names element body items rest _ => do
     let .list vs ← Expr.eval fs fuel ρ items | none

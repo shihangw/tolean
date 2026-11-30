@@ -290,6 +290,13 @@ assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
 
+The proved path accepts a method with a value receiver on a struct type,
+`func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
+`x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
+name that several types declare and calls of methods that can panic stay
+refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
+the reasons, and the corpus package `methods` shows the output.
+
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
 local, `len` of a local, or a sum, difference or product of those. Each bound
@@ -329,7 +336,7 @@ read `i`. It is proved as the counted loop
 `for i' := i; i' < b; i'++ { i = i'; …; i++ }`, so `i` keeps its last
 value after the loop. Other condition loops stay refused, because the proved
 path has no termination measure for them. The
-[decision record](../decisions/2026-12-01-go-condition-loops.md) gives the
+[decision record](../decisions/2026-11-30-go-condition-loops.md) gives the
 details, and the corpus package `while` shows the output.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved

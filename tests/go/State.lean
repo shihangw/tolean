@@ -75,3 +75,9 @@ private def message (src : String) (before : List String) (f : String) : Option 
 #guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(x int) int { return x + n }" ["F"] "F"
 -- A variable whose address is taken is not modelled.
 #guard refused "var n = 7\nfunc G() *int { return &n }\nfunc F(x int) int { return x + n }" ["G", "F"] "F"
+-- A method may read the variables, but a call of such a method is refused
+-- for now.
+#guard check "type P struct{ X int }\nvar n = 7\nfunc G() { n = 8 }\nfunc (p P) M() int { return p.X + n }"
+  ["G", "P.M"] "P.M" [.int 5, .strct [("X", .int 1)]] (.int 6)
+#guard refused "type P struct{ X int }\nvar n = 7\nfunc G() { n = 8 }\nfunc (p P) M() int { return p.X + n }\nfunc F(x int) int { return P{x}.M() }"
+  ["G", "P.M", "F"] "F"

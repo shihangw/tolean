@@ -4583,14 +4583,12 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let some r := fn.borrowValue
       | reject s s!"'{fn.name}' returns nothing; call it as a statement of its own"
     if fn.name == "Number" then reject s "invalid map borrow"
-    if fn.throws then
-      reject s s!"a call of '{fn.name}' may throw, and a borrow that returns a value cannot pass a throw on yet"
     let declared ← translateAnnotation d.type
     unless declared.all (· == r) do reject s "the call must have the declared type"
     let (names, call) ← translateBorrowCall env s fn is args
     let .call ref outs := call | reject s "invalid map borrow"
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
-    return .letBorrow false (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
+    return .letBorrow fn.throws (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
   match throwingCall? env.functions init with
   -- `const x = f(a)`, where `f` can throw: the output passes its error on, and
   -- binds `x` to the value otherwise.

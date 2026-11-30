@@ -141,21 +141,24 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
   · exact absurd h reject_ne_ok
   · exact absurd h throw_ne_ok
 
-/-- The function that `findFunc` finds is the one that a call finds. -/
-theorem findFunc_lookup {V S W : List String} :
-    ∀ {decls : List Decl} {name : String} {d : Decl} {x : List String × Stmt},
-      findFunc decls name = some d → Eval.funcOf V S W d = some (name, x) →
-      (decls.filterMap (Eval.funcOf V S W)).lookup name = some x
-  | [], _, _, _, h, _ => by simp [findFunc] at h
+/-- The function that a search of the declarations `ds` finds is the one that
+a call finds among their functions. -/
+theorem find_lookup {V S W : List String} :
+    ∀ {ds : List Decl} {name : String} {d : Decl} {x : List String × Stmt},
+      ds.find? (fun
+        | .func _ none n .. => n == name && !(n == "init" || n == "_")
+        | _ => false) = some d → Eval.funcOf V S W d = some (name, x) →
+      (ds.filterMap (Eval.funcOf V S W)).lookup name = some x
+  | [], _, _, _, h, _ => by simp at h
   | d' :: ds, name, d, x, h, hd => by
-    simp only [findFunc, List.find?_cons] at h
+    simp only [List.find?_cons] at h
     simp only [List.filterMap_cons]
     split at h
     · simp only [Option.some.injEq] at h
       subst h
       simp [hd]
     · next hne =>
-      have ih := findFunc_lookup (V := V) (S := S) (W := W) (decls := ds) h hd
+      have ih := find_lookup (V := V) (S := S) (W := W) (ds := ds) h hd
       cases hf : Eval.funcOf V S W d' with
       | none => simpa using ih
       | some y =>
@@ -174,6 +177,13 @@ theorem findFunc_lookup {V S W : List String} :
               · split at hf <;> (try split at hf) <;> simp_all
         have : (name == n') = false := by simpa using Ne.symm hn'
         simp [List.lookup, this, ih]
+
+/-- The function that `findFunc` finds is the one that a call finds. -/
+theorem findFunc_lookup {decls : List Decl} {name : String} {d : Decl}
+    {x : List String × Stmt} (h : findFunc decls name = some d)
+    (hd : funcOfP (Eval.program decls) d = some (name, x)) :
+    (Eval.program decls).funcs.lookup name = some x :=
+  find_lookup h hd
 
 /-! ### The output's functions -/
 

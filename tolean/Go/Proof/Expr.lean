@@ -177,6 +177,16 @@ theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span
       rw [andThen_assoc]
       rfl
 
+theorem eval_method (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (x : Expr)
+    (m f : String) (args : List Expr) (hm : p.methods.lookup m = some f)
+    (hs : p.stateful.contains f = false) (hw : p.writers.contains f = false) :
+    Eval.eval p fuel ρ (.call sp (.selector sp' x m) args false) =
+      (Eval.evalList p fuel ρ (x :: args)).andThen (callS p fuel f) := by
+  rw [Eval.eval]
+  simp only [hm, hw, Bool.false_eq_true, ↓reduceIte]
+  rw [Eval.callFunc, Eval.stateNames, if_neg (by simpa using hs), Eval.evalIdents]
+  rfl
+
 theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none)
     (hap : b ≠ .append) (hmk : b ≠ .make) :
@@ -1431,6 +1441,53 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp only [andThen_outcome, hc f vs _ (callR_of_callO hv)]
                 exact outcome_some ds v
             · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+      -- `x.M(…)`: a call of the method's function with `x` first.
+      · next sp x m args =>
+        simp only [bind_ok] at h
+        obtain ⟨codes, hcodes, h⟩ := h
+        cases hhd : codes.head? with
+        | none => simp [hhd, reject, throw, throwThe, MonadExceptOf.throw] at h
+        | some hd =>
+          obtain ⟨cx, tx⟩ := hd
+          cases tx with
+          | strct t =>
+            simp only [hhd] at h
+            cases hm : (List.lookup m ctx.program.methods == some (Eval.methodName t m))
+            · simp [hm, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            have hm' : p.methods.lookup m = some (Eval.methodName t m) := by
+              rw [← hp]; simpa using hm
+            simp only [hm, ↓reduceIte, pure_bind] at h
+            cases hsig : ctx.known.find? (·.name == Eval.methodName t m) with
+            | none => simp [hsig, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some sig =>
+              simp only [hsig] at h
+              cases hpanic : sig.panics
+              · simp only [hpanic, Bool.false_eq_true, ↓reduceIte] at h
+                by_cases hst : Eval.methodName t m ∈ ctx.program.stateful ∨
+                    Eval.methodName t m ∈ ctx.program.writers
+                · simp [hst] at h
+                have hst' : p.stateful.contains (Eval.methodName t m) = false ∧
+                    p.writers.contains (Eval.methodName t m) = false := by
+                  rw [← hp]; simpa using hst
+                rw [if_neg (by simpa using hst)] at h
+                cases hfit : argsFit codes sig.params
+                · simp [hfit, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+                simp only [hfit, ↓reduceIte, pure, Except.pure, Except.ok.injEq,
+                  Prod.mk.injEq] at h
+                obtain ⟨hc', -⟩ := h
+                subst hc'
+                rw [out_call] at hv
+                cases hvs : IR.Expr.evalList fs fuel ρo (codes.map (·.1)) with
+                | none => simp [hvs] at hv
+                | some vs =>
+                  simp only [hvs, Option.bind_some] at hv
+                  obtain ⟨ds, hds, hint, hargs⟩ := iha env (x :: args) codes hcodes ρs ρo vs ha hs hvs
+                  refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+                  rw [eval_method p fuel ρs _ _ x m _ args hm' hst'.1 hst'.2, hargs]
+                  simp only [andThen_outcome, hc _ vs _ (callR_of_callO hv)]
+                  exact outcome_some ds v
+              · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+          | _ => simp [hhd, reject, throw, throwThe, MonadExceptOf.throw] at h
       -- `x.f`: a field of a struct.
       · next sp x f =>
         simp only [bind_ok] at h

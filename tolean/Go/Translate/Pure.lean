@@ -602,6 +602,21 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
+    -- `x.M(a, …)`: the method `M` of the struct type of `x`, as a call of
+    -- its function `T.M` with `x` first.
+    | .call sp (.selector _ x m) args false => do
+      let codes ← translateArgs ctx env fuel (x :: args)
+      let some (_, .strct t) := codes.head? | reject sp "the subset calls methods only on structs"
+      let f := Eval.methodName t m
+      unless ctx.program.methods.lookup m == some f do
+        reject sp s!"'{m}' is not the only method of that name, on '{t}'"
+      let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure method translated before this function"
+      if sig.panics then
+        reject sp s!"'{f}' can panic, and the subset leaves out calls of methods that can panic"
+      if ctx.program.stateful.contains f || ctx.program.writers.contains f then
+        reject sp s!"'{f}' uses a package-level variable that changes, and the subset leaves out calls of such methods"
+      unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
+      pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.f`: a field of a struct.
     | .selector sp x f => do
       let (c, t) ← translateExpr ctx env fuel x
@@ -1235,7 +1250,7 @@ def ownsSlices : Decl → Bool
 
 /-- The function `name` of the declarations, as a call of `name` finds it. -/
 def findFunc (decls : List Decl) (name : String) : Option Decl :=
-  decls.find? fun
+  (Eval.funcDecls decls).find? fun
     | .func _ none n .. => n == name && !(n == "init" || n == "_")
     | _ => false
 
