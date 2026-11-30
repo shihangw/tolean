@@ -171,7 +171,11 @@ inductive Feature where
   (§14.10), with section numbers from ES2024. ES2015 is the oldest target. -/
   | localReturnState
   /-- Calls between local declarations: FunctionDeclarationInstantiation
-  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. -/
+  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. A caller
+  that changes captured bindings only through a sibling's call statement
+  sees them through the same environment record: ExpressionStatement
+  evaluation (§14.5.1), then GetValue (§6.2.5.5) of the binding that the
+  callee's SetMutableBinding (§9.1.1.1.5) wrote. -/
   | localSiblingCalls
   /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
   and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
@@ -284,7 +288,7 @@ def Feature.describe : Feature → String
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
-  | .localSiblingCalls => "calls between local functions"
+  | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws, early returns, also of a value, and nested forwarding calls, and may return a value"

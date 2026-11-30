@@ -4308,8 +4308,8 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
       reject s "a local function that returns nothing must change a let local of the function around it"
   | some _ =>
     if !changes.isEmpty then
-      unless captured.any (fun l => body.assigns l.name || body.mutates l.name) do
-        reject s "a value-returning sibling caller must write a captured variable directly"
+      unless captured.any (fun l => body.changesName l.name) do
+        reject s "a value-returning local function that changes captured state must write a captured variable or call a sibling as a statement"
       requireFeature s .localReturnState
       let some (_, result) := localReturnIdent (blockStatements body)
         | reject s "a state-writing local function must end by returning a captured variable"
@@ -4354,7 +4354,7 @@ def localCallProblem (env : Env) (fn : LocalFn) (args : List Expr) : Option Stri
       fn.captured.all (fun l => fn.changes.contains l.name ||
         !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) then
     some s!"'{fn.name}' changes a local that it does not return"
-  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) then
+  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name) then
     some s!"'{fn.name}' returns a value and changes a variable of the function around it"
   else if args.length != fn.params.length then some s!"'{fn.name}' takes {fn.params.length} arguments"
   else none
@@ -4375,7 +4375,7 @@ def translateLocalCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr) 
 /-- Check a state-writing local call whose result is in its state tuple. -/
 def translateLocalStateCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr)
     (result : String) (body : TM IR.Body) : TM (IR.Body × List IR.Expr) := do
-  unless fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) do
+  unless fn.captured.any (fun l => fn.body.changesName l.name) do
     reject s "the local function must write a captured variable"
   unless fn.changes.contains result && (fn.bodyEnv env).has result do
     reject s "the local return must name a changed captured variable"

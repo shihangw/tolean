@@ -139,12 +139,20 @@ that the package changes. Such a function takes every variable of the
 package's state as its first parameters, and a function that assigns one
 also returns them after its own results. For example, `func Bump(d int) int`
 that assigns `count` becomes `def Bump (count : Int) (d : Int) : (Int × Int)`.
-A call of a function that assigns a variable cannot stand inside an
-expression, because Go leaves open whether `x` in `x + f()` is read before
-or after the call. The translator refuses such a call with a message. For
-now it also refuses a call of such a function as a statement. The proved
-path takes these functions only when it proves every function that assigns
-a variable. A function may not declare a name of a variable it uses. The
+A call of a function that assigns a variable may stand alone: as a
+statement `f(…)`, after `=` or `:=`, or after `return`. The caller then
+assigns the variables too, and takes the new values from the call's tuple,
+as in `let (a, n'11_2) := (G n x)` then `let n := n'11_2`. Such a call cannot
+stand inside an expression, in its arguments, after `var` or in the head of
+an `if`, `for` or `switch`, because Go leaves open whether `x` in
+`x + f()` is read before or after the call. The translator refuses a
+function with such a call with a message. When a reached function uses a
+variable that changes, every function that assigns one must be on the
+proved path: a root, or reached from one, and accepted. Otherwise the
+translator refuses the package with a message that names the function and
+the reason, such as "add --root G" for one the roots do not reach, since the
+output would read the variable as its initial value. A function may not
+declare a name of a variable it uses. The
 [decision record](../decisions/2026-11-29-go-package-state.md) gives the
 reasons.
 
@@ -170,8 +178,12 @@ or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Any other `append`, `make` with a length or a computed capacity,
 `xs[i] = e`, slice expressions,
-`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
-a slice keep the function on the string translation. No code of the proved
+`xs == nil`, slices of slices, keyed elements whose keys are not growing
+literals, and `range` over a slice keep the function on the string
+translation. Slices of structs, such as `[]P{P{1, "a"}}`, and keyed elements
+such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
+the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
+explains why `xs == nil` waits for a slice model that records `nil`. No code of the proved
 path changes a slice, so a list is exact even when two slices share an
 array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
 reasons, and the corpus package `slices` shows the output.
