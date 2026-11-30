@@ -187,6 +187,13 @@ inductive ExprExt where
   /-- `(JSNumber.toBigInt? x).isNone`, on `x`: `BigInt(x)` throws a
   `RangeError`, because `x` is not integral. -/
   | bigintOfNumberFails
+  /-- `(JSDate.toISOString d)`, on `d`: `d.toISOString()`. The output tests
+  `dateInvalid` first and throws a `RangeError` then, so the empty string
+  of an invalid date never shows. -/
+  | dateISOString
+  /-- `(JSDate.isInvalid d)`, on `d`: `d.toISOString()` throws a
+  `RangeError`, because `d` is an invalid date. -/
+  | dateInvalid
   /-- `none`, on no arguments, as an optional value: `undefined`, such as
   the argument of an optional parameter that a call leaves out. -/
   | undefined
@@ -542,6 +549,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
   | .bigintOfNumber, [a] => s!"(({js}.toBigInt? {argument a}).getD 0)"
   | .bigintOfNumberFails, [a] => s!"({js}.toBigInt? {argument a}).isNone"
+  | .dateISOString, [d] => s!"({leanName names "JSDate"}.toISOString {argument d})"
+  | .dateInvalid, [d] => s!"({leanName names "JSDate"}.isInvalid {argument d})"
   | .stringOrder le, [a, b] =>
     s!"({leanName names "JSString"}.{if le then "le" else "lt"} {argument a} {argument b})"
   | .stringAppend left right, [a, b] =>
