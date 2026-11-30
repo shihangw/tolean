@@ -356,6 +356,19 @@ def Body.hasReturningLoop : Body T E → Bool
       info.returns.isSome || body.hasReturningLoop || rest.hasReturningLoop
   | .letCall _ _ _ _ _ _ _ body _ rest => body.hasReturningLoop || rest.hasReturningLoop
 
+/-- Whether a body never returns a value of its own: it has no `value` or
+`exit`, outside the bodies of the lifted functions that it calls. It may
+still throw. -/
+def Body.valueFree : Body T E → Bool
+  | .value _ | .exit .. => false
+  | .state _ | .yield .. | .done .. | .throw _ => true
+  | .handle a b | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
+      .letState _ a b => a.valueFree && b.valueFree
+  | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
+      .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest |
+      .letCall _ _ _ _ _ _ _ _ _ rest => rest.valueFree
+  | .fold _ _ body _ rest _ => body.valueFree && rest.valueFree
+
 /-- The state that a body returns on normal completion. Borrow calls check
 this before copying out a parameter, rather than accepting any normal
 completion. A branch that throws completes with no state, so the other
