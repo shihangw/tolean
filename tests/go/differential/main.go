@@ -155,6 +155,13 @@ type gen struct {
 	inLoop, literalStrings bool
 	// The function being written divides or calls a function that may panic.
 	panics bool
+	// The number of checks written, and that number when the last line was
+	// written. gc tests the bound of xs[a:] before the other checks of an
+	// expression, so a slice bound comes first in the checks of a statement.
+	checks, lineChecks int
+	// The expression being written is an argument of append, whose checks gc
+	// may test before or after a slice bound, so it reads no xs[a:].
+	noSlice bool
 	// The results of the function being written.
 	results []ty
 	// The expression being written is the right operand of && or ||, or a part
@@ -166,6 +173,7 @@ func (g *gen) line(format string, args ...any) {
 	g.out.WriteString(strings.Repeat("\t", g.indent))
 	fmt.Fprintf(&g.out, format, args...)
 	g.out.WriteString("\n")
+	g.lineChecks = g.checks
 }
 
 func (g *gen) fresh() string {
@@ -613,9 +621,11 @@ func (g *gen) sliceLocal() {
 	for n := g.pick(3); n > 0; n-- {
 		value := g.values()
 		parts := make([]string, 1+g.pick(2))
+		g.noSlice = true
 		for j := range parts {
 			parts[j], _ = value(et, 1)
 		}
+		g.noSlice = false
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
 	// xs[i] = e sets an element, after the index and the value, and panics
@@ -630,6 +640,7 @@ func (g *gen) sliceLocal() {
 		v, _ := g.values()(et, 1)
 		g.line("%s[%s] = %s", l.name, i, v)
 		g.panics = true
+		g.checks++
 	}
 	g.locals = append(g.locals, l)
 }
@@ -665,6 +676,7 @@ func (g *gen) nestedLocal() {
 	for n := g.pick(2); n > 0; n-- {
 		g.line("%s[%d] = %s", l.name, g.pick(3), g.innerLit(et))
 		g.panics = true
+		g.checks++
 	}
 	g.locals = append(g.locals, l)
 }
@@ -718,6 +730,7 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 		l := ns[g.pick(len(ns))]
 		l.used = true
 		g.panics = true
+		g.checks++
 		return fmt.Sprintf("%s[%d][%d]", l.name, g.pick(3), g.pick(3)), true
 	}
 	ls := g.slices(t)
@@ -725,6 +738,25 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 		return "", false
 	}
 	l := ls[g.pick(len(ls))]
+	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
+	// range. gc tests that bound before the other checks of the expression, so
+	// it comes first in the statement, with a constant or a computed bound that
+	// has no check.
+	base := l.name
+	if !g.noSlice && g.checks == g.lineChecks && g.chance(0.3) {
+		a := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			checks := g.checks
+			if e, ok := g.nonConst(tInt, depth-1); ok && g.checks == checks {
+				a = e
+			}
+		}
+		if g.chance(0.2) {
+			a = ""
+		}
+		base = fmt.Sprintf("%s[%s:]", l.name, a)
+		g.checks++
+	}
 	// Go refuses a constant index that is negative, so a computed index is
 	// not constant, and a constant one is a small literal.
 	i := strconv.Itoa(g.pick(4))
@@ -735,21 +767,9 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	}
 	l.used = true
 	g.panics = true
-	base := l.name
+	g.checks++
 	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
 	// range.
-	if g.chance(0.3) {
-		a := strconv.Itoa(g.pick(4))
-		if g.chance(0.5) {
-			if e, ok := g.nonConst(tInt, depth-1); ok {
-				a = e
-			}
-		}
-		if g.chance(0.2) {
-			a = ""
-		}
-		base = fmt.Sprintf("%s[%s:]", l.name, a)
-	}
 	return fmt.Sprintf("%s[%s]", base, i), true
 }
 
@@ -775,6 +795,7 @@ func (g *gen) index(t ty, depth int) (string, bool) {
 		s, i = e, strconv.Itoa(g.pick(6))
 	}
 	g.panics = true
+	g.checks++
 	return fmt.Sprintf("%s(%s[%s])", t, s, i), true
 }
 
@@ -821,6 +842,7 @@ func (g *gen) division(t ty, op string, depth int) (string, bool) {
 		}
 	}
 	g.panics = true
+	g.checks++
 	return "(" + a + " " + op + " " + b + ")", false
 }
 
@@ -845,6 +867,7 @@ func (g *gen) panicking(t ty) (string, bool) {
 		g.literalStrings = false
 	}
 	g.panics = true
+	g.checks++
 	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), true
 }
 
@@ -930,6 +953,7 @@ func (g *gen) assign(mark int) bool {
 			e = strconv.Itoa(1 + g.pick(9))
 		} else {
 			g.panics = true
+			g.checks++
 		}
 		g.line("%s %s %s", l.name, []string{"/=", "%="}[g.pick(2)], e)
 	case l.t.isInt() && g.chance(0.5):
