@@ -42,3 +42,15 @@ func Weighted(a int) int {
 	}
 	return total
 }
+
+func Indexed(a int) int {
+	ps := []int{a, 4, a + 1}
+	total := 0
+	for i, p := range ps {
+		if p == 4 {
+			continue
+		}
+		total += (i + 1) * p
+	}
+	return total
+}

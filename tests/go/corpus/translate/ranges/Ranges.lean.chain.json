@@ -1,9 +1,9 @@
 {"tolean": "0.3.1",
  "sources":
- [{"sha256": "f1cf9a353fbf3eb4ce1b7a5a7297c7c52a392acda01f538315a1cc29a916540c",
+ [{"sha256": "780f0a6e8c094d5660dbdd414d4355b61c6d7705fbb9c5ab9f07214213c4d1a4",
    "path": "corpus/translate/ranges/ranges.go"}],
  "output":
- {"sha256": "1ab89bb6b451efe3bb0a1a50d89ddcd5597c5bc24d445ba26b1e2e1d07f85768",
+ {"sha256": "202114bafd56f376517307698baa8c68e6737a4379e74ca8e43ac9e475b91a42",
   "path": "corpus/translate/ranges/Ranges.lean"},
  "nodes":
  [{"status": "tested",
