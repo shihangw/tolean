@@ -90,10 +90,15 @@ class-elaboration boundary remains, the translator is proved for this file.
 The interpreter is then the link the proof trusts. A class certificate proves
 the structural elaboration result, but it keeps semantic preservation tested.
 The certificate also proves that the parser gives the program its theorems
-are about, so the printer that wrote the program is not trusted. -/
+are about, so the printer that wrote the program is not trusted. A Go
+certificate cannot prove that, because the Go parser is a `partial def`:
+with `parserProved` false, the parser stays a trusted link of each theorem,
+and `semantics` names the interpreter that the theorems are about. -/
 def withCertificate (m : FileManifest) (certFile certText certModule certNs : String)
     (theorems : List (String × String)) (allFunctions : Bool)
-    (classElaboration : Bool := false) : FileManifest :=
+    (classElaboration : Bool := false) (parserProved : Bool := true)
+    (semantics : String × String :=
+      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval")) : FileManifest :=
   let axioms := ["propext", "Classical.choice", "Quot.sound"]
   let certNodes := theorems.map fun (fn, thm) =>
     ({ id := s!"certificate:{fn}", kind := "proof", status := .proved
@@ -101,10 +106,12 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
        «theorem» := some thm, axioms } : Node)
   let extra : List Node := [
     { id := "semantics", kind := "spec", status := .trusted
-      label := "TypeScript semantics (interpreter)", module := some "tolean.TypeScript.Spec.Eval" },
-    { id := "parsed", kind := "proof", status := .proved
-      label := "the parser gives the program of the certificate", module := some certModule
-      «theorem» := some s!"{certNs}.program_parsed", axioms }] ++
+      label := semantics.1, module := some semantics.2 }] ++
+    (if parserProved then [
+      { id := "parsed", kind := "proof", status := .proved
+        label := "the parser gives the program of the certificate", module := some certModule
+        «theorem» := some s!"{certNs}.program_parsed", axioms }]
+    else []) ++
     (if classElaboration then [
       { id := "elaborated", kind := "proof", status := .proved
         label := "the kernel checks the structural class elaboration result"
@@ -123,9 +130,13 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
       [("parsed", "elaborated"), ("elaborated", "class-elaboration")] ++
       theorems.map fun (fn, _) => ("class-elaboration", s!"certificate:{fn}")
     else []
-  let certEdges := ("parser", "parsed") :: classEdges ++ theorems.flatMap fun (fn, _) =>
+  -- Without a proof of the parse, the certificate's theorems are about the
+  -- tree that the trusted parser gave, so they rest on the parser itself.
+  let parsed := if parserProved then "parsed" else "parser"
+  let certEdges := (if parserProved then [("parser", "parsed")] else []) ++ classEdges ++
+    theorems.flatMap fun (fn, _) =>
     [(if classElaboration then ("elaborated", s!"certificate:{fn}") else
-        ("parsed", s!"certificate:{fn}")),
+        (parsed, s!"certificate:{fn}")),
      ("semantics", s!"certificate:{fn}"), (s!"certificate:{fn}", "translator")]
   { m with
     nodes := nodes ++ extra ++ certNodes
@@ -137,10 +148,12 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
 /-- Record a certificate in the file manifest at `path`. -/
 def recordCertificate (path : System.FilePath) (certFile certModule certNs : String)
     (theorems : List (String × String)) (allFunctions : Bool)
-    (classElaboration : Bool := false) : IO Unit := do
+    (classElaboration : Bool := false) (parserProved : Bool := true)
+    (semantics : String × String :=
+      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval")) : IO Unit := do
   let m : FileManifest ← readJson path
   writeJson path
     (withCertificate m certFile (← IO.FS.readFile certFile) certModule certNs theorems
-      allFunctions classElaboration)
+      allFunctions classElaboration parserProved semantics)
 
 end tolean.Chain
