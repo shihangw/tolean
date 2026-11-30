@@ -1524,8 +1524,12 @@ A function that returns a value may return early too, with
 the rest of the body into an `else`, so every path that completes assigns
 the result last.
 
-Some cases remain refused. A loop may not `break`, `continue` or `return`,
-and only `for…of` loops are accepted. Imported borrows remain refused, and
+A loop in a borrowing function may `break` and `continue`. The output's
+`forIn` stops with `ForInStep.done` or goes on with `ForInStep.yield`, and
+the maps travel in its state either way.
+
+Some cases remain refused. A loop may not `return`, and only `for…of` loops
+are accepted. Imported borrows remain refused, and
 borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not

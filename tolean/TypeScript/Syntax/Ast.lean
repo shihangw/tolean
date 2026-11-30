@@ -901,6 +901,9 @@ def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
       ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
       args.all (fun e => e.borrowAtom && ps.all (fun p => !e.leaks p))
   | .throwStmt _ e => ps.all fun p => !e.leaks p
+  -- `break` and `continue` in a loop of the body. A function body cannot
+  -- hold either outside a loop, because the parser refuses that.
+  | .breakStmt _ | .continueStmt _ => true
   | .ifStmt _ c t e =>
     c.borrowTest && ps.all (fun p => !c.leaks p) && t.borrowBranchUpdate ps &&
       (match e with
