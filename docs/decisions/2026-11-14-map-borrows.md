@@ -126,7 +126,8 @@ ownership check (`borrowOwnershipBody`) and the forwarding check
 blocks. The proofs read neither check, so they did not change.
 
 Step 8 remains open. Imported borrowing functions remain refused. An early
-return in a function that returns a value, and a loop with `break`, `continue` or `return` remain refused too.
+return in a function that returns a value, and a loop with `break`,
+`continue` or `return`, remain refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared
