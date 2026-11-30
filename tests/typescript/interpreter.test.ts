@@ -799,6 +799,8 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     { function: 'accumulate', args: [encode([start, amount])] },
     { function: 'captured', args: [encode(start), encode(amount)] },
     { function: 'siblingState', args: [encode(start), encode(amount)] },
+    { function: 'indirectState', args: [encode(start)] },
+    { function: 'indirectLoop', args: [encode([start, amount]), encode(amount)] },
   ]);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
@@ -823,18 +825,51 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     accumulate: (xs: Array<bigint>) => bigint;
     captured: (factor: bigint, x: bigint) => bigint;
     siblingState: (start: bigint, amount: bigint) => bigint;
+    indirectState: (x: bigint) => bigint;
+    indirectLoop: (xs: Array<bigint>, last: bigint) => bigint;
   };
   for (const [i, [start, amount]] of inputs.entries()) {
-    expect(result.results[9 * i]).toEqual({ value: encode(mod.f(start)) });
-    expect(result.results[9 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
-    expect(result.results[9 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
-    expect(result.results[9 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
-    expect(result.results[9 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
-    expect(result.results[9 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
-    expect(result.results[9 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
-    expect(result.results[9 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
-    expect(result.results[9 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[11 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
+    expect(result.results[11 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[11 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
+    expect(result.results[11 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
+    expect(result.results[11 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
+    expect(result.results[11 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
+    expect(result.results[11 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
+    expect(result.results[11 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i + 9]).toEqual({ value: encode(mod.indirectState(start)) });
+    expect(result.results[11 * i + 10]).toEqual({ value: encode(mod.indirectLoop([start, amount], amount)) });
   }
+});
+
+test('a call that changes state only through a sibling has no value inside an expression', () => {
+  // `apply` changes `total` only by calling `add`. JS gives 2x; an
+  // interpreter that dropped the change would give x. The interpreter
+  // keeps no state for a call inside an expression, so it gives no value,
+  // and the translator refuses the program.
+  const source =
+    'export function f(x: bigint): bigint {\n' +
+    '  let total = 0n;\n' +
+    '  function add(value: bigint): void {\n' +
+    '    total += value;\n' +
+    '  }\n' +
+    '  function apply(value: bigint): bigint {\n' +
+    '    add(value);\n' +
+    '    return total;\n' +
+    '  }\n' +
+    '  return apply(x) + total;\n' +
+    '}\n';
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: [{ function: 'f', args: [encode(5n)] }] }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
 });
 
 test(`the interpreter agrees with Node ${process.version} on random programs`, async () => {
