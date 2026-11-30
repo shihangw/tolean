@@ -16,7 +16,7 @@ A local `x` is *owned* when the function has the statement
 - an assignment `x = e` or `x := e`, or a declaration `var x []T` or
   `var x []T = e`, where `e` is a slice literal, a call of `make`, or
   `append(x, …)`. Each of these gives `x` a new array, or keeps its own;
-- `len(x)`, the base of an index `x[i]`, and the slice of `range x`, which
+- `len(x)`, the base of an index `x[i]` or `x[a:][i]`, and the slice of `range x`, which
   only read it;
 - `return x`, which hands the array to the caller and ends the function.
 
@@ -68,6 +68,9 @@ def Expr.uses : Expr → List Use
   | .selector _ o _ => Expr.uses o
   -- `x[i]` only reads an element of `x`.
   | .index _ (.ident _ _) i => Expr.uses i
+  -- `x[a:][i]` only reads an element of `x` too: the slice `x[a:]` is gone
+  -- once the element is read.
+  | .index _ (.sliceExpr _ (.ident _ _) l h) i => optExprUses l ++ optExprUses h ++ Expr.uses i
   | .index _ o i => Expr.uses o ++ Expr.uses i
   | .sliceExpr _ o l h => Expr.uses o ++ optExprUses l ++ optExprUses h
   -- `len(x)` only reads the length of `x`.

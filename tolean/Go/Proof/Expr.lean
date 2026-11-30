@@ -510,6 +510,20 @@ theorem slice_outcome (vs : List Val) (i : Int) (z : Val) :
     simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, indexMessage_ne]
     rfl
 
+/-- `xs[a:]` on a slice gives the elements from `a` on, unless the test of
+the bound fails. -/
+theorem sliceFrom_outcome (vs : List Val) (a : Int) :
+    Eval.sliceFromVal (.slice vs) (.int a) =
+      some (outcome [.str (sliceFromFault vs a)] (Val.slice (sliceFrom vs a))) := by
+  unfold Eval.sliceFromVal outcome sliceFromFault
+  by_cases hb : 0 ≤ a ∧ a.toNat ≤ vs.length
+  · have hb' : 0 ≤ a ∧ a ≤ sliceLen vs := by unfold sliceLen; omega
+    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none]
+    simp [sliceFrom]
+  · have hb' : ¬ (0 ≤ a ∧ a ≤ sliceLen vs) := by unfold sliceLen; omega
+    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, sliceFromMessage_ne]
+    simp [sliceLen]
+
 theorem outcome_eq_ok {α : Type} {ds : List Val} {v u : α} (h : outcome ds v = .ok u) : v = u := by
   unfold outcome at h
   split at h
@@ -1545,6 +1559,69 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               Except.bind] at h
         | _ =>
           simp [reject, throw, throwThe, MonadExceptOf.throw] at h
+      -- `xs[a:]` and `xs[:]` on a slice.
+      · next sp s lo =>
+        cases lo with
+        | some lo =>
+          simp only [bind_ok] at h
+          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, h⟩ := h
+          cases ts with
+          | slice et =>
+            by_cases hti : ti.isNum = true
+            · simp only [hti, ↓reduceIte, pure_bind, pure_ok, Prod.mk.injEq] at h
+              obtain ⟨rfl, -⟩ := h
+              obtain ⟨x, y, hx, hy, happ⟩ := out_ext2 hv
+              obtain ⟨da, hda, hia, hs1⟩ := ihe env s cs _ hcs ρs ρo x ha hs hx
+              obtain ⟨db, hdb, hib, hs2⟩ := ihe env lo ci ti hci ρs ρo y ha hs hy
+              cases x <;> cases y <;> simp [IR.ExprExt.apply] at happ
+              next vs k =>
+              subst happ
+              have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFromFault [cs, ci]) =
+                  some (.str (sliceFromFault vs k)) := by
+                simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
+              refine ⟨da ++ (db ++ [.str (sliceFromFault vs k)]), ?_, ?_, ?_⟩
+              · have hd : divisors (.ext .sliceFrom [cs, ci]) =
+                    divisors cs ++ (divisors ci ++ [.ext .sliceFromFault [cs, ci]]) := by
+                  simp [divisors, divisors.divisorsList]
+                rw [hd]
+                exact evalList_append hda (evalList_append hdb (evalList_single hfault))
+              · exact checkVals_append hia (checkVals_append hib (checkVals_str _))
+              · rw [Eval.eval, hs1, hs2]
+                exact outcome_then (outcome_then (sliceFrom_outcome vs k))
+            · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
+                Except.bind] at h
+          | _ =>
+            simp [reject, throw, throwThe, MonadExceptOf.throw] at h
+        | none =>
+          simp only [bind_ok] at h
+          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, h⟩ := h
+          simp only [pure_ok, Prod.mk.injEq] at hci
+          obtain ⟨rfl, rfl⟩ := hci
+          cases ts with
+          | slice et =>
+            simp only [Ty.isNum, ↓reduceIte, pure_bind, pure_ok, Prod.mk.injEq] at h
+            obtain ⟨rfl, -⟩ := h
+            obtain ⟨x, y, hx, hy, happ⟩ := out_ext2 hv
+            obtain ⟨da, hda, hia, hs1⟩ := ihe env s cs _ hcs ρs ρo x ha hs hx
+            simp only [IR.Expr.eval, Option.some.injEq] at hy
+            subst hy
+            cases x <;> simp [IR.ExprExt.apply] at happ
+            next vs =>
+            subst happ
+            have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFromFault [cs, .int 0]) =
+                some (.str (sliceFromFault vs 0)) := by
+              simp [IR.Expr.eval, IR.Expr.evalList, hx, IR.ExprExt.apply]
+            refine ⟨da ++ [.str (sliceFromFault vs 0)], ?_, ?_, ?_⟩
+            · have hd : divisors (.ext .sliceFrom [cs, .int 0]) =
+                  divisors cs ++ [.ext .sliceFromFault [cs, .int 0]] := by
+                simp [divisors, divisors.divisorsList]
+              rw [hd]
+              exact evalList_append hda (evalList_single hfault)
+            · exact checkVals_append hia (checkVals_str _)
+            · rw [Eval.eval, hs1]
+              exact outcome_then (sliceFrom_outcome vs 0)
+          | _ =>
+            simp [reject, throw, throwThe, MonadExceptOf.throw] at h
       -- A call of `len`, a conversion, or a translated function.
       · next sp sp' f args =>
         cases hf : env.has f with

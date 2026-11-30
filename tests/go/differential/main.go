@@ -35,9 +35,10 @@
 // positional, keyed and empty literals, field reads and field writes, and
 // calls of methods with a value receiver that read a field; and
 // slice locals of the basic types from literals, `var xs []T` and
-// make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
-// when i is out of range, and slices of slices [][]T from literals of
-// literals and `var`, with append, xss[i] = []T{…}, len(xss) and xss[i][j]. A
+// make([]T, 0, c), with xs = append(xs, …), len(xs), xs[i] and xs[a:][i],
+// which panic when i or a is out of range, and slices of slices [][]T from
+// literals of literals and `var`, with append, xss[i] = []T{…}, len(xss) and
+// xss[i][j]. A
 // function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
@@ -734,7 +735,22 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	}
 	l.used = true
 	g.panics = true
-	return fmt.Sprintf("%s[%s]", l.name, i), true
+	base := l.name
+	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
+	// range.
+	if g.chance(0.3) {
+		a := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst(tInt, depth-1); ok {
+				a = e
+			}
+		}
+		if g.chance(0.2) {
+			a = ""
+		}
+		base = fmt.Sprintf("%s[%s:]", l.name, a)
+	}
+	return fmt.Sprintf("%s[%s]", base, i), true
 }
 
 // index returns int(s[i]) or int64(s[i]). Go refuses a constant index that

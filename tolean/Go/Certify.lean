@@ -200,7 +200,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
     let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
+    -- The proof can need more than the default heartbeats: a slice of
+    -- slices, as in `g[i][j]`, makes many branches.
     theorems := theorems.push <|
+      s!"set_option maxHeartbeats 400000 in\n" ++
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
