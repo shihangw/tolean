@@ -343,8 +343,7 @@ theorem eval_valueCodes (fs : Funcs) (fuel : Nat) (env : Eval.Env) (values : Lis
 means, from the shared loop core's refinement. -/
 theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fuel := by
   intro env tail loopTail jumps sp st loopSS rest index ty items
-    loopBody next changes freshIndex source loopTailOk simBody simRest
-  intro s t agree scope
+    loopBody next s t changes freshIndex agree scope source loopTailOk simBody simRest
   have key : ∀ out, IR.Body.exec fs fuel t
       (tolean.Core.Loop.lowerLoop sp
         ((env.filter fun l => (changesList loopSS).contains l.name).map
@@ -360,7 +359,7 @@ theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fue
     cases hitems : IR.Expr.items fs fuel t items with
     | none => simp [hitems] at executed
     | some values =>
-      have sourceValues := source s t values agree scope hitems
+      have sourceValues := source values hitems
       rw [hitems] at executed
       change (do
         let value ← tolean.Core.Loop.runFold
