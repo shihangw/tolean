@@ -134,6 +134,20 @@ does for a constant. A variable that some code changes stays on the string
 translation, as the
 [decision record](../decisions/2026-11-26-go-package-variables.md) explains.
 
+A pure function may also read or assign an unexported package-level variable
+that the package changes. Such a function takes every variable of the
+package's state as its first parameters, and a function that assigns one
+also returns them after its own results. For example, `func Bump(d int) int`
+that assigns `count` becomes `def Bump (count : Int) (d : Int) : (Int × Int)`.
+A call of a function that assigns a variable cannot stand inside an
+expression, because Go leaves open whether `x` in `x + f()` is read before
+or after the call. The translator refuses such a call with a message. For
+now it also refuses a call of such a function as a statement. The proved
+path takes these functions only when it proves every function that assigns
+a variable. A function may not declare a name of a variable it uses. The
+[decision record](../decisions/2026-11-29-go-package-state.md) gives the
+reasons.
+
 A pure function may also use a struct type of the package whose fields have
 those four types, such as `type Point struct { X int; Y int }`. It may build
 one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
