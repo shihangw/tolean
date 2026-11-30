@@ -365,6 +365,49 @@ test('BigInt(x) on a number throws a RangeError where Node does, and is exact ot
   expect(large).toBeGreaterThan(0);
 });
 
+test('a handler reads e.name and tests instanceof RangeError on a caught error as Node does', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/caughtRangeError.ts', import.meta.url), 'utf8');
+  const calls: Array<{ function: string; args: Array<unknown> }> = [];
+  for (const a of [-3n, 0n, 1n, 2n]) {
+    for (const b of [-2n, -1n, 0n, 1n, 3n]) {
+      calls.push({ function: 'power', args: [a, b] });
+      for (const fail of [false, true]) {
+        calls.push({ function: 'isRange', args: [a, b, fail] });
+        calls.push({ function: 'both', args: [a, b, fail] });
+      }
+    }
+  }
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('caughtRangeError.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-caught-range-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  const seen = new Set<string>();
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${call.function}`);
+    // Every function catches what its try body throws, so Node returns.
+    const value = fn(...call.args);
+    seen.add(String(value));
+    expect(expected, `${call.function}(${call.args.join(', ')})`).toEqual({ value: encode(value) });
+  }
+  // Both kinds of error reach the handlers.
+  for (const v of ['RangeError', 'Error', 'range RangeError', 'true', 'false']) expect(seen).toContain(v);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
@@ -840,6 +883,46 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     expect(result.results[11 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
     expect(result.results[11 * i + 9]).toEqual({ value: encode(mod.indirectState(start)) });
     expect(result.results[11 * i + 10]).toEqual({ value: encode(mod.indirectLoop([start, amount], amount)) });
+  }
+});
+
+test('a local that changes state and returns an expression agrees with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/localFunctionStateValue.ts', import.meta.url), 'utf8');
+  const inputs = fc.sample(fc.tuple(fc.bigInt(), fc.bigInt(), fc.integer({ min: -1000, max: 1000 })),
+    { seed, numRuns: 50 });
+  const calls = inputs.flatMap(([start, amount, n]) => [
+    { function: 'f', args: [encode(start)] },
+    { function: 'returnCall', args: [encode(start), encode(amount)] },
+    { function: 'loopCalls', args: [encode([start, amount, start]), encode(amount)] },
+    { function: 'flags', args: [encode(n)] },
+    { function: 'sibling', args: [encode(start)] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-local-state-value-'));
+  const path = join(dir, 'local.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as {
+    f: (x: bigint) => bigint;
+    returnCall: (start: bigint, amount: bigint) => bigint;
+    loopCalls: (xs: Array<bigint>, limit: bigint) => bigint;
+    flags: (n: number) => boolean;
+    sibling: (x: bigint) => bigint;
+  };
+  for (const [i, [start, amount, n]] of inputs.entries()) {
+    expect(result.results[5 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[5 * i + 1]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[5 * i + 2]).toEqual({ value: encode(mod.loopCalls([start, amount, start], amount)) });
+    expect(result.results[5 * i + 3]).toEqual({ value: encode(mod.flags(n)) });
+    expect(result.results[5 * i + 4]).toEqual({ value: encode(mod.sibling(start)) });
   }
 });
 

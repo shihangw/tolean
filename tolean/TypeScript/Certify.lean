@@ -400,7 +400,7 @@ end
 
 /-- The names that a loop body reads. -/
 def bodyNames : IR.Body → List String
-  | .handle a b => bodyNames a ++ bodyNames b
+  | .handle a _ b => bodyNames a ++ bodyNames b
   | .value e => exprNames e
   | .state _ | .yield .. | .done .. => []
   | .exit e _ | .throw e => exprNames e
@@ -433,7 +433,7 @@ end
 
 /-- The callbacks in a body, inner ones first, in the order of the source. -/
 partial def bodyCallbacks : IR.Body → List Callback
-  | .handle a b => bodyCallbacks a ++ bodyCallbacks b
+  | .handle a _ b => bodyCallbacks a ++ bodyCallbacks b
   | .value e => exprCallbacks e
   | .state _ | .yield .. | .done .. => []
   | .exit e _ => exprCallbacks e
@@ -552,7 +552,7 @@ def conditionCallFields (callee : String) : List (String × IR.Expr) → List Co
 end
 
 def bodyConditionCalls (callee : String) : IR.Body → List ConditionalCall
-  | .handle a b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
+  | .handle a _ b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
   | .value e | .exit e _ => conditionCalls callee e
   | .let _ e rest | .letTuple _ e rest => conditionCalls callee e ++ bodyConditionCalls callee rest
   | .letState _ a b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
@@ -569,7 +569,7 @@ def bodyConditionCalls (callee : String) : IR.Body → List ConditionalCall
 
 /-- Tagged narrowing needs guarded conditions over the original union value. -/
 def hasTaggedConditionScope : IR.Body → Bool
-  | .handle a b => hasTaggedConditionScope a || hasTaggedConditionScope b
+  | .handle a _ b => hasTaggedConditionScope a || hasTaggedConditionScope b
   | .matchTag .. => true
   | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
   | .bind _ _ _ rest | .letCall _ _ _ _ _ _ _ _ _ rest | .letLifted _ _ rest
@@ -636,7 +636,7 @@ def casesOn (decls : List IR.Decl) (vars : List (String × IR.Ty)) : String :=
 
 /-- The loops of a body, inner ones first, in the order of the source. -/
 partial def loopsOf : IR.Body → List (List String × String × IR.Body × IR.LoopInfo × IR.Expr)
-  | .handle a b => loopsOf a ++ loopsOf b
+  | .handle a _ b => loopsOf a ++ loopsOf b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. => []
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest => loopsOf rest
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b => loopsOf a ++ loopsOf b
@@ -652,7 +652,7 @@ def loopGuards (span : Span) : IR.Body →
   | .matchNull n kind a b =>
     ((loopGuards span a).map ((n, false, kind, true) :: ·)).orElse fun _ =>
       (loopGuards span b).map ((n, true, kind, true) :: ·)
-  | .handle a b | .ite _ a b | .letState _ a b |
+  | .handle a _ b | .ite _ a b | .letState _ a b |
       .matchTag _ _ _ _ _ a b =>
     (loopGuards span a).orElse fun _ => loopGuards span b
   | .fold _ _ body _ rest info =>
@@ -667,7 +667,7 @@ def loopGuards (span : Span) : IR.Body →
 
 /-- The closure values that calls in a body require from their environment. -/
 def closureReads : IR.Body → List (String × IR.Expr)
-  | .handle a b => closureReads a ++ closureReads b
+  | .handle a _ b => closureReads a ++ closureReads b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
     .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ _ rest => closureReads rest

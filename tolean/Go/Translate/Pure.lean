@@ -206,10 +206,11 @@ def basicTypeOf (ctx : Ctx) : Expr → Option Ty
   | _ => none
 
 /-- The type of the elements of a slice type `[]T`: a struct type of the
-package, or what `basicTypeOf` gives. -/
+package, what `basicTypeOf` gives, or a slice of such elements. -/
 def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
   | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
 /-- The type that a type expression names: a struct type of the package, or
@@ -660,7 +661,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         -- With keys, each element at its index and zeros in the gaps.
         let some ps := Eval.slicePositions 0 elts
           | reject sp "the keys of a slice literal must be integer literals that grow, up to 2^20"
-        if t matches .strct _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
+        if t matches .strct _ | .slice _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
         unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
         pure (.list (Eval.placeAt (zeroCode t) 0 ps (codes.map (·.1))) t.lean, .slice t)
@@ -1030,6 +1031,27 @@ def assignsFit (env : Env) (xs : List (String × Ty)) : Bool :=
     | some l => t.fits l.type
     | none => false
 
+/-- The name that an init statement `x := e` declares. -/
+def initName? : Stmt → Option String
+  | .assign _ ":=" [.ident _ x] [_] => some x
+  | _ => none
+
+/-- `body` is the block `{ s; st }` of an `if` or `switch` with the init
+statement `s`, which declares a name that `rest` does not use and that is
+no variable of the package. -/
+def initScopeEnds (p : Eval.Program) (body rest : List Stmt) : Bool :=
+  match body with
+  | [s, st] =>
+    match initName? s with
+    | some x =>
+      (match st with
+        | .ifStmt _ none _ _ _ => true
+        | .switchStmt _ none _ _ _ => true
+        | _ => false) &&
+      !(Eval.stmtsIdents rest).contains x && !(p.vars.any (·.1 == x))
+    | none => false
+  | _ => false
+
 mutual
 
 /-- The body for the statements `ss`, which end as `tail` says. -/
@@ -1266,9 +1288,13 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .block sp body => do
       if exitsList true body then
         unless tail.jumps do reject sp "only a branch that always returns may return"
-        unless rest.isEmpty do
-          reject sp "a block, or an if or switch with an init statement, that returns, breaks or continues must end its statements"
-        translateStmts ctx env tail fuel body
+        if rest.isEmpty then translateStmts ctx env tail fuel body
+        -- `if v := f(); c { return … }` with more code after it: the code
+        -- after it does not read `v`, so `v` may stay in scope there.
+        else if initScopeEnds ctx.program body rest then
+          translateStmts ctx env tail fuel (body ++ rest)
+        else
+          reject sp "a block, or an if or switch with an init statement, that returns, breaks or continues must end its statements, unless it is an if or switch whose init statement declares one name that the code after it does not use"
       else
         let names := changedNames body env
         if names.isEmpty then reject sp "a block that does not return must change a local"

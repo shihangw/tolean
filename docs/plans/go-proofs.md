@@ -55,7 +55,7 @@ Go guide documents it from then on.
 | Done: `for _, x := range s` over a local slice, with `break` and `continue` ([decision](../decisions/2026-11-30-go-range-slices.md)) | Elements in order through the shared loop core, printed as `List.foldl` or `forIn` over `s` | A body that changes `x` or `s`, `return` in the body, nested loops, and ranging over anything but a local slice |
 | `for _, x := range` over other slice expressions and arrays, with `return` | The same, with the shared return carrier | Range over a map, channel or function iterator |
 | `for i := range xs` or `for i, x := range xs` over a slice or array | Indices or index-value pairs through the same shared loop core | Lengths outside the modeled `int` range and the same mutation restrictions |
-| An `if` with an init statement, or a `switch`, that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the code after the `if` | Nothing yet. The translator refuses this form, because the code after the statement would run where the init statement's name is still bound. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md) explains why. |
+| Done: an `if` or `switch` with an init statement `v := e` that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the `if` and the code after it, proved by the frame lemma of `Proof/Unused.lean`. See the [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md). | Code after the statement that reads the init statement's name (an outer local of that name), a name that is a package variable, and an init statement other than `v := e`. A plain block or a switch without an init statement that returns must still end its statements. |
 
 Go supplies each loop head and its `HeadSim`, not a second fold proof.
 The shared interpreter requires `brk` and `cont` cases in Go's `Outcome`, and Go now has them.
@@ -72,7 +72,8 @@ change the separate work on `switch` and `if`.
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
 | Done: slices of structs and keyed elements with growing literal keys ([decision](../decisions/2026-11-30-go-slice-literals.md)) | `List P`; the zeros of the gaps written out | Keys that are not literals or do not grow, keyed literals of structs, elided element types |
 | Done: `xs[i] = e` on an owned local, also in a counted loop over `len(xs)` ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that a `range` walks or that a counted bound reads other than by `len(xs)`, `xs[i] op= e` |
-| Next: slices of slices | | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Done: slices of slices ([decision](../decisions/2026-12-02-go-slices-of-slices.md)) | `List (List T)` | `xss[i][j] = e`, keyed literals of slices, inner literals without their type |
+| Next: slice expressions `xs[a:b]` | | Expressions whose capacity a later `append` reads |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
 An index check inside the argument of a call or `len`, mixed in one statement
@@ -91,7 +92,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool` and `string` without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, structs, slices, tuples, methods and package state are open |
 
 ## Open questions
 

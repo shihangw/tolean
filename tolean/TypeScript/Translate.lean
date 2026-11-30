@@ -422,6 +422,11 @@ structure UnionInfo where
 
 def UnionInfo.ref (i : UnionInfo) : DeclRef := ⟨i.file, i.name⟩
 
+/-- The type of the binding of a catch handler that reads it. No source type
+has this name, and code may read only `e.name` and `e instanceof RangeError`
+of it. -/
+def caughtTy : Ty := .param "%caught"
+
 /-- How a name in scope may be used. Only `let`, `array` and `map` locals
 change. An `array` or a `map` local is owned: the function made it, and
 nothing else holds it. A `map` local holds a map or a set. -/
@@ -701,7 +706,7 @@ def fieldSortObligations : List (String × IR.Expr) → List SortObligation
 end
 
 def bodySortObligations : IR.Body → List SortObligation
-  | .handle attempt handler => bodySortObligations attempt ++ bodySortObligations handler
+  | .handle attempt _ handler => bodySortObligations attempt ++ bodySortObligations handler
   | .value e | .exit e _ | .throw e => exprSortObligations e
   | .state _ | .yield .. | .done .. => []
   | .let _ e rest | .letTuple _ e rest | .letLifted _ e rest =>
@@ -1139,7 +1144,7 @@ def isNumberName (name : String) : Bool :=
 hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
-    name == "Object" || name == "Date" || name == "BigInt"
+    name == "Object" || name == "Date" || name == "RangeError" || name == "BigInt"
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -3005,6 +3010,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     -- `xs.length`, the number of elements of an array.
     if o.type.element?.isSome && name == "length" then
       return ⟨.ext .length [o.value], false, .number⟩
+    -- `e.name`, on the binding of a catch handler.
+    if o.type == caughtTy then
+      unless name == "name" do reject s "a caught error may be read only through e.name; its message is up to the engine"
+      return ⟨.ext .errorName [o.value], false, .string⟩
     -- `m.size`, the number of entries of a map.
     if let .map _ _ := o.type then
       unless name == "size" do reject s "a map has no fields here; use get, has and size"
@@ -3678,6 +3687,13 @@ def translateSpread (fuel : Nat) (env : Env) (s : Span) (base : Expr) (rest : Li
 
 def translateBinary (fuel : Nat) (env : Env) (s : Span) (op : BinOp) (l r : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
+  -- `e instanceof RangeError`, on the binding of a catch handler.
+  if op == .instanceof then
+    let .ident _ "RangeError" := r | reject s "instanceof may test only a caught error against RangeError"
+    if env.has "RangeError" then reject s "a local named RangeError hides the global"
+    let a ← translateExpr fuel env none l
+    unless a.type == caughtTy do reject s "instanceof may test only a caught error against RangeError"
+    return ⟨.ext .errorIsRange [a.value], false, .boolean⟩
   -- `a ?? b`: `a` unless it is `null`. JS evaluates `b` only when `a` is
   -- `null`, and so does the evaluator of the output.
   if op == .coalesce then
@@ -4214,6 +4230,24 @@ def localReturnIdent : List Stmt → Option (List Stmt × String)
   | s :: rest => (fun (ss, name) => (s :: ss, name)) <$> localReturnIdent rest
   | [] => none
 
+/-- The names that `e` reads, when it is made only of names, literals,
+parentheses, `!`, `-`, `~`, `typeof`, binary operators and `?:`. Such an
+expression reads its environment only through these names. -/
+def plainNames : Expr → Option (List String)
+  | .ident _ n => some [n]
+  | .number .. | .bigint .. | .bool .. | .string .. | .null _ => some []
+  | .paren _ e => plainNames e
+  | .unary _ .not e | .unary _ .neg e | .unary _ .bitNot e | .unary _ .typeof e => plainNames e
+  | .binary _ _ a b => do return (← plainNames a) ++ (← plainNames b)
+  | .cond _ a b c => do return (← plainNames a) ++ (← plainNames b) ++ (← plainNames c)
+  | _ => none
+
+/-- The statements before a final `return e`, and `e`. -/
+def localReturnValue : List Stmt → Option (List Stmt × Expr)
+  | [.returnStmt _ (some e)] => some ([], e)
+  | s :: rest => (fun (ss, e) => (s :: ss, e)) <$> localReturnValue rest
+  | [] => none
+
 /-- A state-writing local can return one of the captured variables that its
 state tuple already contains. The caller reads the returned value from that
 tuple instead of copying the same value into it twice. -/
@@ -4221,7 +4255,25 @@ def LocalFn.stateReturn (fn : LocalFn) : Option (List Stmt × String) :=
   if fn.ret.isSome && !fn.changes.isEmpty then localReturnIdent (blockStatements fn.body)
   else none
 
+/-- A state-writing local whose final return is not a name: the statements
+before it and the returned expression. The lifted function returns the tuple
+of the changed locals followed by the value. -/
+def LocalFn.stateValue (fn : LocalFn) : Option (List Stmt × Expr) :=
+  if fn.ret.isSome && !fn.changes.isEmpty && fn.stateReturn.isNone then
+    localReturnValue (blockStatements fn.body)
+  else none
+
+/-- The locals that the lifted body of a `stateValue` local ends with: the
+ones it changes and the ones its final expression reads, in the order of its
+parameters. -/
+def LocalFn.valueState (fn : LocalFn) (reads : List String) : List String :=
+  (fn.leanParams.map (·.1)).filter fun n => fn.changes.contains n || reads.contains n
+
 def LocalFn.leanRet (fn : LocalFn) : IR.Ty :=
+  if fn.stateValue.isSome then
+    .tuple (fn.changes.map (fun c => ((fn.captured.find? (·.name == c)).map (·.type.lean)).getD .int) ++
+      [(fn.ret.getD .boolean).lean])
+  else
   match if fn.stateReturn.isSome then none else fn.ret with
   | some t => t.lean
   | none =>
@@ -4295,10 +4347,14 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
       unless captured.any (fun l => body.changesName l.name) do
         reject s "a value-returning local function that changes captured state must write a captured variable or call a sibling as a statement"
       requireFeature s .localReturnState
-      let some (_, result) := localReturnIdent (blockStatements body)
-        | reject s "a state-writing local function must end by returning a captured variable"
-      unless changes.contains result && (captured.find? (·.name == result)).any (fun l => some l.type == ret) do
-        reject s "a state-writing local function must return a changed captured variable of its return type"
+      match localReturnIdent (blockStatements body) with
+      | some (_, result) =>
+        unless changes.contains result && (captured.find? (·.name == result)).any (fun l => some l.type == ret) do
+          reject s "a state-writing local function must return a changed captured variable of its return type"
+      | none =>
+        let some (_, e) := localReturnValue (blockStatements body)
+          | reject s "a state-writing local function must end with a return"
+        requireFeature e.span .localReturnValue
   return { name, ref := ⟨ctx.file, ctx.currentFunction ++ "." ++ name⟩, captured, changes, params := own,
             ret, body }
 
@@ -4424,6 +4480,43 @@ def translateBorrowCall (env : Env) (s : Span) (fn : FnInfo) (is : List Nat) (ar
   let outs ← translateBorrowArgs env targets fn.params args
   return (targets.map (·.1), .call fn.ref outs)
 
+/-- Check a state-writing local call whose lifted body returns the changed
+locals and then the value, which the call binds to `result`. -/
+def translateLocalValueCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr)
+    (result : String) (body : TM IR.Body) : TM (IR.Body × List IR.Expr) := do
+  unless fn.captured.any (fun l => fn.body.changesName l.name) do
+    reject s "the local function must write a captured variable"
+  if fn.changes.contains result || env.has result then
+    reject s s!"the name '{result}' is taken"
+  match localCallProblem env { fn with ret := none } args with
+  | some why => reject s why
+  | none => pure ()
+  let outs ← translateLocalArgs env fn.params args
+  let b ← withLocalBody (fn.ret.getD .boolean) body
+  unless decide (some b = fn.translated) do
+    reject s s!"a call of '{fn.name}' translates its body another way"
+  return (b, fn.captured.map (fun l => IR.Expr.var l.name) ++ outs)
+
+/-- The lifted body of a `stateValue` local: the statements `ss`, which end
+with the locals of `valueState`, then the tuple of the changed locals and
+the value of `e`. `e` reads only parameters and captured locals, so the
+state that the statements end with is all that it needs. -/
+def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn)
+    (ss : List Stmt) (e : Expr) : TM IR.Body := do
+  let some reads := plainNames e
+    | reject e.span "a state-writing local function may end by returning only names, literals, and operators on them"
+  unless reads.all (fn.bodyEnv env).has do
+    reject e.span "the final return of a state-writing local function may read only its parameters and captured variables"
+  let names := fn.valueState reads
+  let b ← stmts (fn.bodyEnv env) (.state names) ss
+  -- The lifted function returns the tuple only at its end.
+  unless b.valueFree do
+    reject e.span "a state-writing local function may return only at its end"
+  let r := fn.ret.getD .boolean
+  let code ← translateExpr (← fuelLimit) (fn.bodyEnv env) (some r) e
+  unless code.type.assignableTo r do reject e.span "the value does not have the function's return type"
+  return .letState names b (.value (.tuple (fn.changes.map IR.Expr.var ++ [code.value])))
+
 mutual
 
 def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : List Stmt) :
@@ -4453,6 +4546,12 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
           let (b, outs) ← translateLocalStateCall env s fn args result
             (translateStatements fuel (fn.bodyEnv env) (.state fn.changes) ss)
           return .letCall fn.changes fn.ref fn.name fn.closure fn.leanParams fn.leanRet false b outs
+            (tail.returnBody (if (← get).throws then IR.Expr.pure (.var result) else .var result))
+        if let some (ss, e) := fn.stateValue then
+          let result := fn.name ++ "'"
+          let (b, outs) ← translateLocalValueCall env s fn args result
+            (translateStateValue (translateStatements fuel) env fn ss e)
+          return .letCall (fn.changes ++ [result]) fn.ref fn.name fn.closure fn.leanParams fn.leanRet true b outs
             (tail.returnBody (if (← get).throws then IR.Expr.pure (.var result) else .var result))
         let (b, outs) ← translateLocalCall env s fn args
           (translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
@@ -4519,7 +4618,10 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       let b ← withLocalBody (fn.ret.getD .boolean)
         (match fn.stateReturn with
         | some (ss, _) => translateStatements fuel (fn.bodyEnv env) (.state fn.changes) ss
-        | none => translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
+        | none =>
+          match fn.stateValue with
+          | some (ss, e) => translateStateValue (translateStatements fuel) env fn ss e
+          | none => translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
       let fn := { fn with translated := some b }
       let env' ← declare env s name .fn (fn.ret.getD .boolean)
       let env' := { env' with localFns := env'.localFns ++ [fn] }
@@ -4550,13 +4652,20 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         reject s "try and catch must end the function or a returning branch"
       unless attempt.catchSafe do
         reject s "try bodies allow only literal values, reads, strict equality, local initializers, if, return and throw new Error; mutation, calls and other operations need exception analysis"
-      if handler.mentions name then
-        reject s "the first catch subset must ignore its binding; tests and rethrows need typed caught values"
       let .block _ bs := attempt | reject s "try requires a block"
       let .block _ hs := handler | reject s "catch requires a block"
       let b ← translateStatements fuel env .ret bs
+      -- A handler that reads its binding sees the thrown `JSError`, of which
+      -- it may read `e.name` and test `e instanceof RangeError`.
+      if handler.mentions name then
+        unless (← get).errorClasses.isEmpty do
+          reject s "a handler may read its binding only in a file without error classes"
+        requireFeature s .caughtError
+        let env' ← declare env s name .const caughtTy
+        let h ← translateStatements fuel env' .ret hs
+        return .handle b (some name) h
       let h ← translateStatements fuel env .ret hs
-      return .handle b h
+      return .handle b none h
     -- `continue` ends one run of the loop body with the state as it is.
     | .continueStmt s =>
       let some next := tail.continues
@@ -4589,6 +4698,12 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
       let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
       return .letCall fn.changes fn.ref fn.name fn.closure fn.leanParams fn.leanRet false b outs
         (.let d.name (.var result) (← translateStatements fuel env' tail rest))
+    if let some (ss, e) := fn.stateValue then
+      let (b, outs) ← translateLocalValueCall env s fn args d.name
+        (translateStateValue (translateStatements fuel) env fn ss e)
+      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
+      return .letCall (fn.changes ++ [d.name]) fn.ref fn.name fn.closure fn.leanParams fn.leanRet true b outs
+        (← translateStatements fuel env' tail rest)
     let (b, outs) ← translateLocalCall env s fn args
       (translateStatements fuel (fn.bodyEnv env) fn.tail (blockStatements fn.body))
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r

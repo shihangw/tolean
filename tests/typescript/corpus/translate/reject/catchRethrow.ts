@@ -1,4 +1,4 @@
-// expect: 3:3 the first catch subset must ignore its binding
+// expect: 6:11 tolean supports only 'throw new Error(message)'
 export function refused(): bigint {
   try {
     throw new Error("first");
