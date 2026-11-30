@@ -340,7 +340,8 @@ theorem borrow_call_from_agreement
     (hts : borrowTargetsAt args indices = some ts)
     (hnd : (ts.map (·.2)).Nodup)
     (hmaps : Eval.holdMaps ρ (ts.map (·.2)) = true)
-    (hout : fs.lookup ⟨m.file, fn⟩ = some (ps, body))
+    (key : DeclRef) (hres : Eval.resolve m fn = some key)
+    (hout : fs.lookup key = some (ps, body))
     (hparams : indices.mapM (ps[·]?) = some params)
     (hstate : body.returnedState = some params)
     (hlen : ps.length = vs.length)
@@ -349,7 +350,7 @@ theorem borrow_call_from_agreement
     Eval.execStmt m (k + 1) ρ (.exprStmt sp (.call cs (.ident ns fn) args)) =
       some (.normal (ρ.setAll inner)) := by
   obtain ⟨source, afterS, hsource, hsig, hrunS, hagree⟩ :=
-    hc.borrow k rfl ⟨m.file, fn⟩ ps body indices params vs after hout hparams hstate hlen hrun
+    hc.borrow k rfl key ps body indices params vs after hout hparams hstate hlen hrun
   have hbind : Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
     simp [Eval.bindArgs, hlen]
   have hinnerS : Eval.borrowedMaps afterS ((ts.map (·.2)).zip params) = some inner := by
@@ -359,7 +360,7 @@ theorem borrow_call_from_agreement
     obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hq
     exact hagree _ (List.of_mem_zip hx).2
   rw [Eval.execStmt]
-  simp [hargs, hglobal, hsig, hts, hnd, hmaps, hsource, hparams, hbind, hrunS, hinnerS]
+  simp [hargs, hglobal, hres, hsig, hts, hnd, hmaps, hsource, hparams, hbind, hrunS, hinnerS]
 
 /-- The call invariant supplies a source throw with the same value, which
 the call statement passes on. -/
@@ -374,7 +375,8 @@ theorem borrow_call_error_from_agreement
     (hts : borrowTargetsAt args indices = some ts)
     (hnd : (ts.map (·.2)).Nodup)
     (hmaps : Eval.holdMaps ρ (ts.map (·.2)) = true)
-    (hout : fs.lookup ⟨m.file, fn⟩ = some (ps, body))
+    (key : DeclRef) (hres : Eval.resolve m fn = some key)
+    (hout : fs.lookup key = some (ps, body))
     (hparams : indices.mapM (ps[·]?) = some params)
     (hstate : body.returnedState = some params)
     (hlen : ps.length = vs.length)
@@ -382,11 +384,11 @@ theorem borrow_call_error_from_agreement
     Eval.execStmt m (k + 1) ρ (.exprStmt sp (.call cs (.ident ns fn) args)) =
       some (.ret (.error t)) := by
   obtain ⟨source, hsource, hsig, hrunS⟩ :=
-    hc.borrowError k rfl ⟨m.file, fn⟩ ps body indices params vs t hout hparams hstate hlen hrun
+    hc.borrowError k rfl key ps body indices params vs t hout hparams hstate hlen hrun
   have hbind : Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
     simp [Eval.bindArgs, hlen]
   rw [Eval.execStmt]
-  simp [hargs, hglobal, hsig, hts, hnd, hmaps, hsource, hparams, hbind, hrunS]
+  simp [hargs, hglobal, hres, hsig, hts, hnd, hmaps, hsource, hparams, hbind, hrunS]
 
 open tolean.TypeScript.Translate
 

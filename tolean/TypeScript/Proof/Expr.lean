@@ -1183,7 +1183,7 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
               have hargs := zip_sim_value m fs fuel ?hg args fn.params _ first _ hle hcodes
                 ρs ρo vs ha hs hx
               · have hname : fn.name = name := by simpa using List.find?_some hfind
-                have hres := (hs.2.1 fn (List.mem_of_find?_eq_some hfind)).1
+                have hres := hs.2.1 fn (List.mem_of_find?_eq_some hfind)
                 rw [hname] at hres
                 rw [evalCall_eq (hn := hN) (hb := hB) (hl := hs.none hlocal'), hargs]
                 simp only [Option.bind_some, hres, callS_append_undefined (hc _ _ _ hr)]
