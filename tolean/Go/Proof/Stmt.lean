@@ -1420,6 +1420,48 @@ theorem zero_sound {ctx : Ctx} (hp : ctx.program = p) {te : Expr} {t : Ty}
 theorem guarded_zeroCode (t : Ty) (b : IR.Body) : guarded (zeroCode t) b = b := by
   cases t <;> simp [guarded, zeroCode, divisors, divisors.divisorsList]
 
+theorem guarded_elemZero (ctx : Ctx) (t : Ty) (b : IR.Body) : guarded (elemZero ctx t) b = b := by
+  simp [guarded, elemZero_divisors]
+
+/-- `var x T` without a value: the code of the zero value of `T`, a struct
+of the zero values of its fields for a struct type, has the value that the
+interpreter gives. -/
+theorem elemZero_sound {ctx : Ctx} (hp : ctx.program = p) {te : Expr} {t : Ty}
+    (ht : resolveType ctx te = some t) {ρ : Eval.Env} {w : Val}
+    (hw : IR.Expr.eval fs fuel ρ (elemZero ctx t) = some w) : Eval.zeroOf p te = some w := by
+  cases t with
+  | strct name =>
+    cases te with
+    | ident sp n =>
+      simp only [resolveType] at ht
+      split at ht
+      · simp only [Option.some.injEq, Ty.strct.injEq] at ht
+        subst ht
+        simp only [elemZero] at hw
+        cases hst : structTys ctx n with
+        | none => simp [hst, IR.Expr.eval] at hw
+        | some tys =>
+          obtain ⟨fields, hfl, -, hft⟩ := structTys_some hst
+          simp only [hst, IR.Expr.eval, Option.bind_eq_bind] at hw
+          cases hws : IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zeroCode t)) with
+          | none => simp [hws] at hw
+          | some ws =>
+            simp [hws] at hw
+            subst hw
+            obtain ⟨-, hm⟩ := zero_fields hft hws
+            subst hp
+            simp only [Eval.zeroOf, hfl]
+            rw [show List.mapM (fun x : String × Expr => (fun x_1 => (x.fst, x_1)) <$>
+                Eval.basicZeroOf ctx.program x.snd) fields = some ws from hm]
+            rfl
+      · exact absurd ht (by
+          intro h'
+          simp only [basicTypeOf] at h'
+          split at h' <;> (try split at h') <;> (try simp only [basicType] at h') <;> (try split at h') <;> simp_all)
+    | sliceType => simp [resolveType] at ht
+    | _ => simp [resolveType] at ht
+  | _ => exact zero_sound p fs fuel hp ht (by simpa [elemZero] using hw)
+
 /-- The source's expression has the value of its code when no divisor of the
 code is zero. -/
 theorem expr_ok {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel) {n : Nat}
@@ -2550,15 +2592,15 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               match values, h with
               | [], h =>
                 tm_simp at h
-                obtain ⟨-, env', hdecl, rb, hrb, rfl⟩ := h
+                obtain ⟨env', hdecl, rb, hrb, rfl⟩ := h
                 obtain ⟨hfresh, rfl⟩ := declare_ok hdecl
-                rw [guarded_zeroCode]
+                rw [guarded_elemZero]
                 intro ρs ρo ha hs
                 refine push_sim (P := fun _ => True) p fs fuel hfresh (fun ρo o _ hv => ?_)
                   (ihs _ tail rest rb hrb) ρs ρo ha hs trivial
                 obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
                 refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
-                have hz := zero_sound p fs fuel hp ht hw
+                have hz := elemZero_sound p fs fuel hp ht hw
                 rw [Eval.execStmt]; simp [hz]
               | [e], h =>
                 tm_simp at h
