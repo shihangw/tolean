@@ -2673,17 +2673,21 @@ theorem translate_sound_call {file source : String} {target : Edition} {m : Modu
     | error message => simp [hp, helab, Except.mapError, bind, Except.bind] at h
     | ok m =>
       simp only [hp, helab, Except.mapError, bind, Except.bind] at h
+      -- `trustedAliases` either refuses the file or gives the spans of the
+      -- trusted aliases, which only the translator's start holds.
       split at h
       · cases h
       · rename_i r heq
         split at heq
         · cases heq
-        · rename_i decls' ctx' hrun
-          simp only [pure, Except.pure, Except.ok.injEq] at heq
-          cases heq
-          simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, -, rfl⟩ := h
-          exact program_sound_call (.snoc false "N" .nil rfl rfl rfl hrun) (by simp) _ args fuel v hv
+        · split at heq
+          · cases heq
+          · rename_i decls' ctx' hrun
+            simp only [pure, Except.pure, Except.ok.injEq] at heq
+            cases heq
+            simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, -, rfl⟩ := h
+            exact program_sound_call (.snoc false "N" .nil rfl rfl rfl hrun) (by simp) _ args fuel v hv
 
 /-- The same, for one file and a call that returns: a call of a function of
 `decls` gives a value only when the interpreter gives the same value for the

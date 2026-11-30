@@ -230,6 +230,8 @@ partial def toJson : Val Float → Json
   | .undefined => Json.mkObj [("undefined", Json.bool true)]
   | .list xs => Json.arr (xs.map toJson).toArray
   | .obj fs => Json.mkObj [("object", Json.arr (fs.map fun (k, v) => Json.arr #[Json.str k, toJson v]).toArray)]
+  -- An object without a prototype, as `Object.create(null)` makes one.
+  | .dict fs => Json.mkObj [("dict", Json.arr (fs.map fun (k, v) => Json.arr #[Json.str k, toJson v]).toArray)]
   | .map es => Json.mkObj [("map", Json.arr (es.map fun (k, v) => Json.arr #[toJson k, toJson v]).toArray)]
   | .set xs => Json.mkObj [("set", Json.arr (xs.map toJson).toArray)]
   | .error cls fs =>
@@ -269,11 +271,15 @@ partial def ofJson (j : Json) : Except String (Val Float) :=
       let .ok (s : String) := d.getStr? | throw "a date is not a time value"
       let some i := s.toInt? | throw s!"not a time value: {s}"
       return .date (some i)
+    let readFields (fields : Array Json) : Except String (List (String × Val Float)) := do
+      let fields ← fields.mapM fun f => do
+        let #[k, v] := (← f.getArr?) | throw "an object field is not a [key, value] pair"
+        return (← k.getStr?, ← ofJson v)
+      return fields.toList
+    if let .ok (fields : Array Json) := j.getObjValAs? (Array Json) "dict" then
+      return .dict (← readFields fields)
     let fields ← j.getObjValAs? (Array Json) "object"
-    let fields ← fields.mapM fun f => do
-      let #[k, v] := (← f.getArr?) | throw "an object field is not a [key, value] pair"
-      return (← k.getStr?, ← ofJson v)
-    return .obj fields.toList
+    return .obj (← readFields fields)
 
 /-- The file name that each program has. -/
 def file : String := "main.ts"

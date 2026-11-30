@@ -23,6 +23,15 @@ namespace tolean.TypeScript.IR
 /-- The runtime record type is external to every translated module. -/
 def dictionaryRef : DeclRef := ⟨"#tolean-record", "_root_.tolean.TypeScript.JSRecord"⟩
 
+/-- A `Record<string, V>` whose type alias carries `/** @tolean trusted */`. The
+output type is the same `JSRecord`, but the spec models its values as objects
+without a prototype, so a read of a missing key gives `undefined`. -/
+def trustedDictionaryRef : DeclRef := ⟨"#tolean-trusted-record", "_root_.tolean.TypeScript.JSRecord"⟩
+
+/-- Whether `ref` is the string-keyed record type, trusted or not. -/
+def isDictionaryRef (ref : DeclRef) : Bool :=
+  ref == dictionaryRef || ref == trustedDictionaryRef
+
 export tolean.IR (IntOp Order Division Names ImportedFile leanReserved memberName)
 
 /-- An operation of the abstract number model `JSNumber` on two numbers. -/
@@ -419,7 +428,7 @@ instance : tolean.IR.PrintTy TyExt where
   map names := leanName names "JSMap"
   set names := leanName names "JSSet"
   structLiteral _ ref type fields :=
-    if ref == dictionaryRef then
+    if isDictionaryRef ref then
       some ("({ fields := [" ++ ", ".intercalate (fields.map fun (key, value) =>
         "(" ++ tolean.Sexp.quote key ++ ", " ++ value ++ ")") ++ "] } : " ++ type ++ ")")
     else none
@@ -466,7 +475,7 @@ def regexpPatternTerm : JSRegExp.Pattern → String
 open tolean.IR (argument) in
 private def printRecordGet (names : Names) (key : DeclRef) (keys : List String)
     (r k : String) (flatten : Bool) : String :=
-  if key == dictionaryRef then
+  if isDictionaryRef key then
     let get := s!"(_root_.tolean.TypeScript.JSRecord.get? {argument r} {argument k})"
     if flatten then s!"(_root_.Option.join {get})" else get
   else

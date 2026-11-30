@@ -1025,9 +1025,39 @@ function count(counts: Record<string, number>, key: string): number {
 
 `Object.hasOwn` ignores inherited properties, so inside the guard the read
 finds the own property. The certificate generator refuses an unguarded read
-with the message "use a Map, or guard the read with Object.hasOwn(record,
-key)". See the
+with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
+trusted alias. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
+
+#### Trusted Records
+
+When you know that a Record never finds an inherited property, say so on its
+type alias with `/** @tolean trusted */`. Then reads need no guard:
+
+```ts
+/** @tolean trusted */
+type Counts = Readonly<Record<string, number>>;
+
+function count(counts: Counts, key: string): number {
+  return counts[key] ?? 0;
+}
+```
+
+`tolean translate` prints `note: assumes trusted Counts (own keys only)`,
+and the certificate of each function that takes a `Counts` repeats it. The
+proofs treat a `Counts` value as an object with no prototype. So the
+claim is true only for calls where that is true:
+
+- the caller made the object with `Object.create(null)`, or
+- its keys can never be the name of an `Object.prototype` member, such as
+  user IDs or SKUs in a fixed format.
+
+Parsing with Zod or TypeBox does not make it true: the parsed object still
+inherits from `Object.prototype`. A trusted alias cannot be built with an
+object literal, and a plain `Record<string, V>` cannot pass for it. The
+annotation applies only to an alias of `Record<string, V>` or
+`Readonly<Record<string, V>>`; Tolean refuses it anywhere else. See the
+[decision on trust annotations](../decisions/2026-12-02-trust-annotations.md).
 
 ### Try and catch
 
@@ -1303,7 +1333,8 @@ Tolean rejects these, among others:
   undefined-test callback and sum loop over optional number values. Guards across
   bindings, enclosing guards and reduce callbacks remain unsupported.
   It also refuses unguarded reads, even with a fallback. Its message names
-  both fixes: use a Map, or guard the read with `Object.hasOwn`. See
+  three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
+  alias `/** @tolean trusted */`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
   Optional-valued Records flatten `undefined` from a missing property and
   from an own `undefined` value to the same optional result. See the

@@ -143,6 +143,10 @@ def translateFile (target : Edition) (input output ns : String) (certify : Bool 
   match Translate.translate input source ns target with
   | .ok lean =>
     IO.FS.writeFile output lean
+    -- Each trust annotation is an assumption, so say so where the user sees it.
+    for line in lean.splitOn "\n" do
+      if line.startsWith "-- tolean: assumes " then
+        IO.eprintln s!"{input}: note: {(line.drop "-- tolean: ".length).toString}"
     let classElaboration := match TypeScript.Syntax.parse source target with
       | .ok m => m.decls.any fun | .classDecl _ => true | _ => false
       | .error _ => false

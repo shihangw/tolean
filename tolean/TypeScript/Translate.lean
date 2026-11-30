@@ -747,6 +747,9 @@ structure Ctx where
   target : Edition
   src : Array Char
   lineStarts : Array Nat
+  /-- The spans of the types of the aliases that `/** @tolean trusted */`
+  marks. Such a `Record<string, V>` is a trusted Record. -/
+  trusted : List Span := []
   structs : List StructInfo := []
   /-- The canonical anonymous structures that earlier annotations need. -/
   inlineStructs : List StructInfo := []
@@ -1294,7 +1297,12 @@ def translateType (t : TypeExpr) : TM Ty := do
   | .array _ elem => return .array (← translateType elem)
   | .ref _ "Record" [.keyword _ "string", value]
     | .ref _ "Readonly" [.ref _ "Record" [.keyword _ "string", value]] =>
-    return .struct IR.dictionaryRef [← translateType value]
+    -- The type of an alias that `/** @tolean trusted */` marks is a trusted
+    -- Record, whose values the spec models as objects without a prototype.
+    let trusted := (← get).trusted.contains t.span
+    if trusted then requireFeature t.span .trustedRecord
+    let ref := if trusted then IR.trustedDictionaryRef else IR.dictionaryRef
+    return .struct ref [← translateType value]
   | .indexed s receiver key =>
     let ty ← translateType receiver
     let .struct ref args := ty |
@@ -1958,7 +1966,7 @@ keys, and `V`. The file must declare or import `K`, so that the output can
 name its constructors. -/
 def recordIndex (c : Ctx) : Ty → Option (DeclRef × List String × Ty)
   | .struct ref [value] =>
-    if ref == IR.dictionaryRef then some (ref, [], .optional value) else none
+    if IR.isDictionaryRef ref then some (ref, [], .optional value) else none
   | .struct ref [] => do
     let info ← c.knownStructs.find? (·.ref == ref)
     let key ← info.key
@@ -1993,7 +2001,7 @@ def translateDictionaryCall (tr : Expr → TM Code) (s : Span)
   let record ← tr obj
   let .struct ref [value] := record.type |
     reject s "calls may name only the function itself, functions declared earlier in this file, or imported ones"
-  unless ref == IR.dictionaryRef do
+  unless IR.isDictionaryRef ref do
     reject s "calls may name only the function itself, functions declared earlier in this file, or imported ones"
   match method, rest with
   | "keys", [] => return ⟨.ext .recordKeys [record.value], false, .array .string⟩
@@ -3055,8 +3063,9 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       match underlying.bind (recordIndex ctx) with
       | some (keyRef, keys, type) =>
         if type.isMaybe && !type.isOptional then reject s "an optional Record index could give null or undefined"
-        let k ← translateExpr fuel env (some (.enum keyRef)) key
-        unless k.type == .enum keyRef do reject key.span "the key must have the key type of the Record"
+        let keyType := if IR.isDictionaryRef keyRef then Ty.string else .enum keyRef
+        let k ← translateExpr fuel env (some keyType) key
+        unless k.type == keyType do reject key.span "the key must have the key type of the Record"
         let result := (if type.isOptional then type else .optional type).flattenOptional
         let flatten := type matches .optional (.optional _)
         let op := if flatten then IR.ExprExt.optRecordGetFlatten keyRef keys type.isOptional
@@ -3099,10 +3108,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       let (keyRef, keys, type) ← orReject (recordIndex (← get) o.type) s
         ("only an array, a tuple, or a value of a Record type, such as type T = Record<K, V>, whose key type K " ++
           "this file declares or imports, may be indexed")
-      let keyType := if keyRef == IR.dictionaryRef then Ty.string else .enum keyRef
+      let keyType := if IR.isDictionaryRef keyRef then Ty.string else .enum keyRef
       let k ← translateExpr fuel env (some keyType) key
       unless k.type == keyType && !(keyRef == IR.dictionaryRef && inheritedRecordKey key) do
-        reject key.span (if keyRef == IR.dictionaryRef then
+        reject key.span (if IR.isDictionaryRef keyRef then
           "the key must be a string and may not be a literal Object.prototype name"
           else "the key must have the key type of the Record")
       let flatten := type matches .optional (.optional _)
@@ -6058,6 +6067,110 @@ def importedFiles (file : String) (m : Module) : List String :=
     | .import _ _ source | .exports _ _ (some source) => Eval.resolvePath file source
     | _ => none).eraseDups
 
+/-! ### Trust annotations
+
+A trust annotation is a JSDoc comment, `/** @tolean trusted */`, right before
+a type alias. It is an assumption that the author declares and Tolean does not
+prove. The decision record `2026-11-30-trust-annotations.md` defines what it
+means for each kind of type. -/
+
+/-- Whether `c` is a space or a line break. -/
+def isTrivia (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- The `/** … */` comment that ends right before `start` in `src`, with only
+spaces, line breaks and an `export` keyword between them: where the comment
+starts and ends, and its text between the delimiters. -/
+def docCommentBefore (src : Array Char) (start : Nat) : Option (Nat × Nat × String) := Id.run do
+  let skip (i : Nat) : Nat := Id.run do
+    let mut i := i
+    for _ in [0:i] do
+      if i > 0 && isTrivia src[i - 1]! then i := i - 1
+    return i
+  let mut i := skip start
+  -- A span that starts after `export` still has the comment before it.
+  if i ≥ 6 && String.ofList (src.extract (i - 6) i).toList == "export" then
+    i := skip (i - 6)
+  unless i ≥ 5 && src[i - 1]! == '/' && src[i - 2]! == '*' do return none
+  let stop := i
+  let mut j := i - 2
+  let mut found := none
+  for _ in [0:i] do
+    if found.isNone && j > 0 then
+      j := j - 1
+      if src[j]! == '/' && src[j + 1]! == '*' then found := some j
+  let some p := found | return none
+  unless p + 3 ≤ stop - 2 && src[p + 2]! == '*' do return none
+  return some (p, stop, String.ofList (src.extract (p + 3) (stop - 2)).toList)
+
+/-- The words of a JSDoc comment, without the `*` that starts each line. -/
+def docWords (text : String) : List String :=
+  ((text.splitToList isTrivia)).filter fun w => !w.isEmpty && w != "*"
+
+/-- The type aliases that carry `/** @tolean trusted */`: each name and the
+span of its type, which `translateType` reads as a trusted Record. Refuse an
+annotation that is not `trusted`, `trusted` on a type that has no meaning for
+it, and an `@tolean` anywhere else in the source, such as on a function or an
+inline type. -/
+def trustedAliases (file : String) (src : Array Char) (starts : Array Nat) (m : Module) :
+    Except String (List (String × Span)) := do
+  let index (p : Pos) : Nat := (starts[p.line - 1]?.getD 0) + p.col - 1
+  let mut trusted := #[]
+  let mut ranges : Array (Nat × Nat) := #[]
+  for d in m.decls do
+    let .typeAlias s _ name _ type := d | continue
+    let some (p, q, text) := docCommentBefore src (index s.start) | continue
+    let _ :: rest := (docWords text).dropWhile (· != "@tolean") | continue
+    let at_ := s!"{file}:{s.start.line}:{s.start.col}"
+    match rest.head? with
+    | some "trusted" =>
+      if (rest.drop 1).contains "@tolean" then
+        throw s!"{at_}: a type alias may carry only one @tolean annotation"
+      -- For a string-keyed Record, trusted means own keys only. No other
+      -- type has a meaning for it yet.
+      match type with
+      | .ref _ "Record" [.keyword _ "string", _]
+        | .ref _ "Readonly" [.ref _ "Record" [.keyword _ "string", _]] => pure ()
+      | _ => throw s!"{at_}: @tolean trusted applies only to a type alias of Record<string, V> or Readonly<Record<string, V>>"
+      ranges := ranges.push (p, q)
+      trusted := trusted.push (name, type.span)
+    | other =>
+      throw s!"{at_}: unknown annotation '@tolean {other.getD ""}'; the only one is '@tolean trusted'"
+  -- Every other `@tolean` in a block comment is in the wrong place. A line
+  -- comment or a string may mention it freely. The scan's state: `0` in
+  -- code, `1` in a line comment, `2` in a block comment, or the quote that
+  -- opened a string.
+  let tag := "@tolean".toList.toArray
+  let mut state : Char := '0'
+  let mut skip := 0
+  for i in [0:src.size] do
+    if skip > 0 then
+      skip := skip - 1
+      continue
+    let c := src[i]!
+    let next := src[i + 1]?.getD ' '
+    if state == '0' then
+      if c == '/' && (next == '/' || next == '*') then
+        state := if next == '/' then '1' else '2'
+        skip := 1
+      else if c == '"' || c == '\'' || c == '`' then state := c
+    else if state == '1' then
+      if c == '\n' then state := '0'
+    else if state == '2' then
+      if c == '*' && next == '/' then
+        state := '0'
+        skip := 1
+      else if src.extract i (i + tag.size) == tag && !ranges.any (fun (p, q) => p ≤ i && i < q) then
+        let line := ((starts.toList.zipIdx.filter fun (s, _) => s ≤ i).map (·.2)).getLast?.getD 0
+        let col := i - (starts[line]?.getD 0) + 1
+        throw s!"{file}:{line + 1}:{col}: @tolean must be in a JSDoc comment, /** @tolean trusted */, right before a type alias"
+    else if c == '\\' then skip := 1
+    else if c == state then state := '0'
+  return trusted.toList
+
+/-- The note that `translate` prints for a trusted alias, and that the
+certificate repeats. -/
+def trustNote (name : String) : String := s!"assumes trusted {name} (own keys only)"
+
 /-- Parse and translate `source`, the TypeScript file `file`, which may import
 from the files `deps`: the parsed module, the names that the printer needs,
 the Tolean IR, and what the file exports. -/
@@ -6072,6 +6185,7 @@ def translateFile (file source : String) (target : Edition := .default)
       | .exports s names (some path) => .exports s names (some ((resolved.lookup path).getD path))
       | d => d }
   let src := source.toList.toArray
+  let trusted ← trustedAliases file src (lineStarts src) m
   -- Every identifier in the source, at any level. A Lean name in this list is
   -- written from the root, and the number type parameter avoids it.
   let idents := match Syntax.lex source target with
@@ -6093,6 +6207,7 @@ def translateFile (file source : String) (target : Edition := .default)
         (f, { ns := d.ns, generic := d.interface.usesNumber, typeParam := d.interface.numberVar }) }
   let ctx : Ctx :=
     { file, target, src, lineStarts := lineStarts src, fuel := 4 * src.size + 4,
+      trusted := trusted.map (·.2),
       inlineFiles := imported.flatMap fun (f, d) => f :: d.imports,
       interfaces := deps.map fun (f, d) => (f, d.interface) }
   match (translateDecls m).run ctx with
@@ -6125,6 +6240,9 @@ structure Translated where
   /-- The files that it imports from, and the files that those import from.
   Its meaning depends on them all. -/
   imports : List String
+  /-- One note for each trust annotation, such as
+  `assumes trusted Counts (own keys only)`. `translate` prints them. -/
+  notes : List String := []
 
 /-- Translate `source`, the TypeScript file `file`, to a Lean file whose
 definitions are in namespace `ns`, for code that runs on the edition
@@ -6133,6 +6251,10 @@ def translateWith (file source ns : String) (target : Edition := .default)
     (deps : List (String × Dependency) := []) (resolved : List (String × String) := []) :
     Except String Translated := do
   let (m, names, decls, iface) ← translateFile file source target deps resolved
+  let src := source.toList.toArray
+  let notes := match trustedAliases file src (lineStarts src) m with
+    | .ok aliases => aliases.map (trustNote ·.1)
+    | .error _ => []
   -- Inside `namespace A.B`, Lean finds a plain name in `A.B` and `A` first.
   -- So a file whose namespace is, or holds, another file's would let that
   -- file's declarations capture the plain names that the output writes, such
@@ -6144,7 +6266,7 @@ def translateWith (file source ns : String) (target : Edition := .default)
   -- namespace, so it must know the file. The translator only names files it
   -- sees, and this check keeps a later change from printing a bare name.
   if let some r := (decls.flatMap IR.Decl.refs).find? fun r =>
-      r != IR.dictionaryRef && r.file != file && (deps.lookup r.file).isNone then
+      !IR.isDictionaryRef r && r.file != file && (deps.lookup r.file).isNone then
     throw s!"{file}: the output names '{r.name}' of '{r.file}', a file that it does not see"
   let imports := (importedFiles file m).filterMap fun f => (deps.lookup f).map (s!"import {·.module}")
   -- A string is a `JSString`, which the output names only in a file that
@@ -6175,7 +6297,7 @@ def translateWith (file source ns : String) (target : Edition := .default)
      else if usesString then ["import tolean.TypeScript.Spec.String"] else []) ++
     (if usesBigInt then ["import tolean.TypeScript.Spec.BigInt"] else []) ++
     (if usesMap then ["import tolean.TypeScript.Map"] else []) ++
-    (if decls.any (fun d => d.refs.contains IR.dictionaryRef) then
+    (if decls.any (fun d => d.refs.any IR.isDictionaryRef) then
       ["import tolean.TypeScript.Spec.Record"] else []) ++
     (if usesRegExp then ["import tolean.TypeScript.Spec.RegExp"] else []) ++
     (if usesNullish then ["import tolean.TypeScript.Spec.Nullish"] else []) ++
@@ -6193,10 +6315,11 @@ def translateWith (file source ns : String) (target : Edition := .default)
     s!"    _root_.tolean.TypeScript.Eval.Consistent (fun ({o.param} {o.other} : {o.elem.print names}) => ({o.body.print names} : {names.typeParam}))"
   let text := "\n".intercalate
     ([s!"-- Generated by tolean {version} for {target.name} from {file}. Do not edit."] ++
+      (notes.map (s!"-- tolean: " ++ ·)) ++
       header ++
       [s!"namespace {ns}", "", "\n\n".intercalate (decls.map (·.print names) ++ obligations), "", s!"end {ns}", ""])
   let chain := (importedFiles file m).flatMap fun f => f :: ((deps.lookup f).map (·.imports)).getD []
-  return { lean := text, interface := iface, imports := chain.eraseDups }
+  return { lean := text, interface := iface, imports := chain.eraseDups, notes }
 
 /-- Translate `source`, the TypeScript file `file`, to a Lean file whose
 definitions are in namespace `ns`, for code that runs on the edition
