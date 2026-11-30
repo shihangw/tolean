@@ -1610,7 +1610,7 @@ func main() {
 	}
 }
 
-func check(seed int64, programs int) error {
+func check(seed int64, programs int) (err error) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		return err
@@ -1623,10 +1623,18 @@ func check(seed int64, programs int) error {
 	if err != nil {
 		return err
 	}
+	// The generated program, its main and the translation stay on a
+	// failure, so that the failing program can be read and rerun.
 	if os.Getenv("TOLEAN_KEEP") != "" {
 		fmt.Printf("differential: files in %s\n", dir)
 	} else {
-		defer os.RemoveAll(dir)
+		defer func() {
+			if err != nil {
+				fmt.Printf("differential: the failing program is in %s\n", dir)
+			} else {
+				os.RemoveAll(dir)
+			}
+		}()
 	}
 
 	g := &gen{r: rand.New(rand.NewSource(seed))}
