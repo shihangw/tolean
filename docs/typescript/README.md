@@ -1057,7 +1057,7 @@ inherits from `Object.prototype`. A trusted alias cannot be built with an
 object literal, and a plain `Record<string, V>` cannot pass for it. The
 annotation applies only to an alias of `Record<string, V>` or
 `Readonly<Record<string, V>>`; Tolean refuses it anywhere else. See the
-[decision on trust annotations](../decisions/2026-12-02-trust-annotations.md).
+[decision on trust annotations](../decisions/2026-11-30-trust-annotations.md).
 
 ### Try and catch
 

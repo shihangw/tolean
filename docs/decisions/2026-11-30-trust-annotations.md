@@ -1,6 +1,6 @@
 # Trust annotations
 
-**Status:** accepted · **Date:** 2026-12-02
+**Status:** accepted · **Date:** 2026-11-30
 
 A plain `Record<string, V>` inherits the properties of `Object.prototype`,
 so Tolean refuses an unguarded read such as `counts[key] ?? 0` (see the
@@ -13,12 +13,12 @@ that depends on it say so.
 
 ## The decision
 
-- `/** @tolean trusted */`, the whole or the last part of a JSDoc comment
-  right before a type alias, marks the alias as trusted. The translator
-  prints `note: assumes trusted <Alias> (own keys only)`. The generated Lean
-  file has the same line as a header comment, and every link theorem whose
-  function has a trusted value in its signature says "This link assumes
-  trusted <Alias> (own keys only)".
+- `/** @tolean trusted */`, or a line `@tolean trusted` in the JSDoc comment
+  right before a type alias, marks the alias as trusted. For an alias
+  `Counts`, the translator prints `note: assumes trusted Counts (own keys
+  only)`. The generated Lean file has the same line as a header comment.
+  Every link theorem whose function takes or returns a trusted value says
+  "This link assumes trusted Counts (own keys only)".
 - Each kind of type that can be trusted has exactly one meaning, listed
   here. A kind that this list does not name cannot be trusted.
 

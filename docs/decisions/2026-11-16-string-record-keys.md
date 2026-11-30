@@ -62,7 +62,7 @@ the data, so it is weaker than any claim that Tolean makes today. The
 refusal message now names both fixes: "use a Map, or guard the read with
 Object.hasOwn(record, key)". The guide section "Dictionaries with string
 keys" explains the reason with the `toString` example. The
-[decision on trust annotations](2026-12-02-trust-annotations.md) later
+[decision on trust annotations](2026-11-30-trust-annotations.md) later
 added a third fix, a `/** @tolean trusted */` alias, and the message names
 it too.
 
