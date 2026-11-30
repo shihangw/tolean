@@ -37,9 +37,11 @@ A theorem covers a function whose parameters and result are `int`, `int64`,
 panics and returns such a value, and whose body and callees have no loop.
 The certificate defines an encoder for each struct, which gives the
 interpreter's value of a printed structure, and a slice maps the encoder of
-its elements. Each other function of the proved path is left out, with the
-reason. A loop would need a lemma about the fold, as TypeScript's
-certificates have, and a tuple needs an encoder.
+its elements. A function with several results returns a tuple, which the
+interpreter gives as `Val.pair` of the first and the rest. Each other
+function of the proved path is left out, with the reason. A loop would need
+a lemma about the fold, as TypeScript's certificates have, and a slice of
+slices needs an encoder.
 -/
 namespace tolean.Go.Syntax
 
@@ -70,8 +72,9 @@ abbrev Structs := List (String × List (String × IR.Ty))
 /-- The Lean type and the encoder of a parameter or result type that a
 theorem covers, in a certificate of the translation with namespace `ns`.
 The encoder is a function to `Eval.Val`. A struct has the encoder `encS`
-that the certificate defines, and a slice maps the encoder of its
-elements. -/
+that the certificate defines, a slice maps the encoder of its elements, and
+the results of a function with several results are `Val.pair` of the first
+and the rest, as `Eval.tupleVal` builds them. -/
 def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × String)
   | .int => some ("Int", "Val.int")
   | .bool => some ("Bool", "Val.bool")
@@ -81,6 +84,16 @@ def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × Stri
       some (s!"_root_.{ns}.{tolean.IR.identName name}", tolean.IR.identName s!"enc{name}")
     else none
   | .list (.list _) => none
+  | .tuple (a :: b :: rest) => do
+    let parts ← (a :: b :: rest).attach.mapM fun ⟨t, _⟩ => encoder structs ns t
+    let n := parts.length
+    -- The `i`th part of `t : A × B × C` is `t.2.….1`, and the last is
+    -- `t.2.….2`.
+    let proj (i : Nat) : String :=
+      "t" ++ String.join (List.replicate (min i (n - 1)) ".2") ++ (if i + 1 < n then ".1" else "")
+    let encs := parts.mapIdx fun i (_, enc) => s!"({enc} {proj i})"
+    let value := encs.dropLast.foldr (fun e acc => s!"(Val.pair {e} {acc})") (encs.getLast?.getD "")
+    return (s!"({" × ".intercalate (parts.map (·.1))})", s!"(fun t => {value})")
   | .list t => do
     let (ty, enc) ← encoder structs ns t
     return (s!"(List {ty})", s!"(fun xs => Val.slice (xs.map {enc}))")
@@ -126,7 +139,7 @@ def refusal (prog : Eval.Program) (structs : Structs) (ns : String) (covered : L
     else if hasFold body then some "a loop has no certificate yet"
     else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
-      some "only int, int64, bool, string, struct and slice parameters and results have a certificate yet"
+      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
     else none
