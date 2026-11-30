@@ -683,4 +683,360 @@ termination_by ss => (sizeOf ss, 0)
 
 end
 
+/-! ### Where the bindings of a scope end up
+
+A statement keeps the names of the environment it starts from, in their
+places, below what it adds. -/
+
+/-- `e` has the names of `ρ`, in their places, below new bindings. -/
+def Shape (ρ e : Env) : Prop :=
+  ρ.length ≤ e.length ∧ (e.map Prod.fst).drop (e.length - ρ.length) = ρ.map Prod.fst
+
+def OShape (ρ : Env) : Option Outcome → Prop
+  | some (.normal e) => Shape ρ e
+  | some (.brk e) => Shape ρ e
+  | some (.cont e) => Shape ρ e
+  | _ => True
+
+theorem Shape.refl (ρ : Env) : Shape ρ ρ := by simp [Shape]
+
+theorem Shape.cons {ρ e : Env} (h : Shape ρ e) (q : String × Val) : Shape ρ (q :: e) := by
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨by simp; omega, ?_⟩
+  have : (q :: e).length - ρ.length = (e.length - ρ.length) + 1 := by simp; omega
+  rw [this, List.map_cons, List.drop_succ_cons, h2]
+
+theorem set_fst : ∀ (e : Env) (n : String) (v : Val),
+    (e.set n v).map Prod.fst = e.map Prod.fst ∧ (e.set n v).length = e.length
+  | [], _, _ => by simp [Env.set]
+  | (m, u) :: e, n, v => by
+    simp only [Env.set]
+    split
+    · simp
+    · have := set_fst e n v; simp [this.1, this.2]
+
+theorem Shape.set {ρ e : Env} (h : Shape ρ e) (n : String) (v : Val) : Shape ρ (e.set n v) := by
+  obtain ⟨h1, h2⟩ := set_fst e n v
+  unfold Shape; rw [h1, h2]; exact h
+
+theorem Shape.pushAll : ∀ (bs : List (String × Val)) {ρ e : Env}, Shape ρ e →
+    Shape ρ (Eval.pushAll bs e)
+  | [], _, _, h => h
+  | q :: bs, _, _, h => Shape.pushAll bs (h.cons q)
+
+theorem Shape.setAll : ∀ (bs : List (String × Val)) {ρ e e' : Env}, Shape ρ e →
+    Eval.setAll e bs = some e' → Shape ρ e'
+  | [], _, _, _, h, he => by simp [Eval.setAll] at he; exact he ▸ h
+  | (n, v) :: bs, _, e, _, h, he => by
+    simp only [Eval.setAll, bind, Option.bind] at he
+    cases hl : e.lookup n with
+    | none => simp [hl] at he
+    | some _ => simp only [hl] at he; exact Shape.setAll bs (h.set n v) he
+
+theorem Shape.trans {ρ e e' : Env} (h : Shape ρ e) (h' : Shape e e') : Shape ρ e' := by
+  obtain ⟨h1, h2⟩ := h
+  obtain ⟨h1', h2'⟩ := h'
+  refine ⟨by omega, ?_⟩
+  have : e'.length - ρ.length = (e'.length - e.length) + (e.length - ρ.length) := by omega
+  rw [this, ← List.drop_drop, h2', h2]
+
+theorem Shape.leave {ρ e : Env} (h : Shape ρ e) : Shape ρ (e.drop (e.length - ρ.length)) := by
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨by simp; omega, ?_⟩
+  have : (e.drop (e.length - ρ.length)).length - ρ.length = 0 := by simp; omega
+  rw [this, List.drop_zero, List.map_drop, h2]
+
+theorem Shape.leave_eq {ρ e : Env} (h : Shape ρ e) :
+    (e.drop (e.length - ρ.length)).map Prod.fst = ρ.map Prod.fst ∧
+      (e.drop (e.length - ρ.length)).length = ρ.length := by
+  obtain ⟨h1, h2⟩ := h
+  refine ⟨by rw [List.map_drop, h2], by simp; omega⟩
+
+theorem withValue_shape {ρ : Env} (r : Core.Res Val Val) {k : Val → Option Outcome}
+    (hk : ∀ v, OShape ρ (k v)) : OShape ρ (withValue r k) := by
+  unfold withValue; split <;> first | trivial | exact hk _
+
+theorem withValues_shape {ρ : Env} (r : Core.Res Val (List Val)) {k : List Val → Option Outcome}
+    (hk : ∀ v, OShape ρ (k v)) : OShape ρ (withValues r k) := by
+  unfold withValues; split <;> first | trivial | exact hk _
+
+theorem bind_shape {ρ : Env} {o : Option Outcome} {k : Outcome → Option Outcome}
+    (hk : ∀ u, o = some u → OShape ρ (k u)) : OShape ρ (o >>= k) := by
+  cases o with
+  | none => trivial
+  | some u => exact hk u rfl
+
+theorem leave_shape {ρ ρ' : Env} (hρ : Shape ρ ρ') (u : Outcome) (hu : OShape ρ' (some u)) :
+    OShape ρ (leaveOut ρ u) := by
+  cases u <;> simp only [leaveOut, OShape] at hu ⊢ <;> exact (hρ.trans hu).leave
+
+theorem leave_switch_shape {ρ : Env} (u : Outcome) (hu : OShape ρ (some u)) :
+    OShape ρ (leaveSwitch ρ u) := by
+  cases u <;> simp only [leaveSwitch, OShape] at hu ⊢ <;> exact hu.leave
+
+def LShape (ρ : Env) : Option (Core.Loop.Outcome Env (Except Val Val)) → Prop
+  | some (.normal e) => Shape ρ e
+  | _ => True
+
+theorem execLoop_shape {α : Type} (bA : Env → Option Outcome) (bindA : α → Env → Option Env)
+    (hbind : ∀ v e e', bindA v e = some e' → Shape e e')
+    (hbody : ∀ e, OShape e (bA e)) :
+    ∀ (items : List α) (ρ e : Env), Shape ρ e →
+      LShape ρ (Core.Loop.execLoop (fun i => (bA i).map Outcome.toLoop) bindA
+          (fun o i => some (i.drop (i.length - o.length))) e items)
+  | [], ρ, e, h => by simpa [Core.Loop.execLoop, LShape] using h
+  | v :: vs, ρ, e, h => by
+    simp only [Core.Loop.execLoop]
+    cases hb : bindA v e with
+    | none => simp [LShape]
+    | some e' =>
+      have he' := hbind v e e' hb
+      have hbo := hbody e'
+      cases ho : bA e' with
+      | none => simp [ho, LShape]
+      | some u =>
+        rw [ho] at hbo
+        cases u <;> simp only [OShape] at hbo <;>
+          simp only [ho, bind, Option.bind, Option.map, Outcome.toLoop, pure, LShape]
+        · exact execLoop_shape bA bindA hbind hbody vs ρ _ (h.trans (he'.trans hbo).leave)
+        · exact h.trans (he'.trans hbo).leave
+        · exact execLoop_shape bA bindA hbind hbody vs ρ _ (h.trans (he'.trans hbo).leave)
+
+theorem LShape.finish {ρ : Env} {o : Option (Core.Loop.Outcome Env (Except Val Val))}
+    (h : LShape ρ o) :
+    OShape ρ
+      (o >>= fun out => match out with
+        | .normal inner => some (.normal inner)
+        | .ret (.ok value) => some (.ret value)
+        | .ret (.error value) => some (.panic value)
+        | _ => none) := by
+  rcases o with _ | ⟨u⟩
+  · trivial
+  · cases u with
+    | normal e => exact h
+    | ret r => cases r <;> trivial
+    | _ => trivial
+
+mutual
+
+theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) := by
+    generalize hs0 : s = s0
+    rw [execStmt.eq_def]
+    split
+    · exact withValue_shape _ fun _ => trivial
+    · exact withValues_shape _ fun _ => trivial
+    · next op l₁ l₂ ls rhs =>
+      cases lhsNames (l₁ :: l₂ :: ls) with
+      | none => trivial
+      | some names =>
+      cases AssignKind.ofString? op with
+      | none => trivial
+      | some kind =>
+      simp only [bind, Option.bind]
+      refine withValues_shape _ fun vs => ?_
+      split
+      · split
+        · trivial
+        · exact Shape.pushAll _ (.refl ρ)
+      · cases he : setAll ρ (bindings names vs) with
+        | none => trivial
+        | some e => exact Shape.setAll _ (.refl ρ) he
+      · trivial
+    · split
+      · exact withValue_shape _ fun _ => (Shape.refl ρ).cons _
+      · refine withValue_shape _ fun v => ?_
+        simp only [bind, Option.bind]
+        cases ρ.lookup _ with
+        | none => trivial
+        | some _ => exact (Shape.refl ρ).set _ _
+      · split
+        · trivial
+        · exact withValue_shape _ fun w => (Shape.refl ρ).set _ _
+      · trivial
+    · next _ _ _ _ fld _ =>
+      refine withValue_shape _ fun v => ?_
+      simp only [bind, Option.bind]
+      cases ρ.lookup _ with
+      | none => trivial
+      | some old =>
+        cases hf : setField old fld v <;> simp [hf, OShape, (Shape.refl ρ).set]
+    · simp only [bind, Option.bind]
+      cases incDecOp? _ with
+      | none => trivial
+      | some o =>
+        cases ρ.lookup _ with
+        | none => trivial
+        | some old =>
+          cases hb : binary o old (.int 1) <;> simp [hb, OShape, (Shape.refl ρ).set]
+    · split
+      · exact withValue_shape _ fun _ => (Shape.refl ρ).cons _
+      · simp only [bind, Option.bind]
+        cases zeroOf p _ with
+        | none => trivial
+        | some z => exact (Shape.refl ρ).cons _
+      · trivial
+    · next sp st c t els =>
+      refine bind_shape fun u hu => ?_
+      have h1 := execStmt_shape ρ st
+      rw [hu] at h1
+      cases u <;> simp only [OShape] at h1 ⊢
+      all_goals first
+        | trivial
+        | exact h1.leave
+        | skip
+      next e1 =>
+      exact bind_shape fun v hv => by
+        have h2 := execStmt_shape e1 (.ifStmt sp none c t els)
+        rw [hv] at h2
+        exact leave_shape h1 v h2
+    · next c t els =>
+      refine withValue_shape _ fun v => ?_
+      split
+      · split
+        · exact bind_shape fun u hu => by
+            have h1 := execStmt_shape ρ t
+            rw [hu] at h1
+            exact leave_shape (.refl ρ) u h1
+        · split
+          · next fs =>
+            exact bind_shape fun u hu => by
+              have h1 := execStmt_shape ρ fs
+              rw [hu] at h1
+              exact leave_shape (.refl ρ) u h1
+          · exact leave_shape (.refl ρ) (.normal ρ) (Shape.refl ρ)
+      · trivial
+    · next sp st tag bsp cs =>
+      refine bind_shape fun u hu => ?_
+      have h1 := execStmt_shape ρ st
+      rw [hu] at h1
+      cases u <;> simp only [OShape] at h1 ⊢
+      all_goals first
+        | trivial
+        | exact h1.leave
+        | skip
+      next e1 =>
+      exact bind_shape fun v hv => by
+        have h2 := execStmt_shape e1 (.switchStmt sp none tag bsp cs)
+        rw [hv] at h2
+        exact leave_shape h1 v h2
+    · next _ tag _ cs =>
+      refine withValue_shape _ fun v => bind_shape fun u hu => ?_
+      have h1 := execClauses_shape ρ v cs none
+      rw [hu] at h1
+      exact leave_switch_shape u h1
+    · next body =>
+      refine bind_shape fun u hu => ?_
+      have h1 := exec_shape ρ body
+      rw [hu] at h1
+      exact leave_shape (.refl ρ) u h1
+    · exact Shape.refl ρ
+    · exact Shape.refl ρ
+    · next _ _ _ _ start _ _ _ stop post _ body =>
+      cases countedHead _ _ _ with
+      | none => trivial
+      | some q =>
+        obtain ⟨index, _, _, reads⟩ := q
+        simp only [bind, Option.bind]
+        split
+        · trivial
+        refine withValue_shape _ fun lo => withValue_shape _ fun hi => ?_
+        split
+        · split
+          · exact LShape.finish (execLoop_shape _
+              (fun value outer => some ((index, value) :: outer))
+              (fun v e e' he => by cases he; exact (Shape.refl e).cons _)
+              (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
+          · trivial
+        · trivial
+    · next sp span isp index stop bsp body =>
+      simp only [bind, Option.bind]
+      cases whileForm sp none (some (Expr.binary span "<" (Expr.ident isp index) stop)) none bsp body
+      · trivial
+      cases boundReads stop
+      · trivial
+      simp only
+      split
+      · trivial
+      split
+      · trivial
+      refine withValue_shape _ fun lo => withValue_shape _ fun hi' => ?_
+      split
+      · split
+        · exact LShape.finish (execLoop_shape _
+            (fun value outer => (outer.lookup index).map fun _ =>
+              (whileIndex index, value) :: outer.set index value)
+            (fun v e e' he => by
+              simp only at he
+              cases hl : e.lookup index with
+              | none => simp [hl] at he
+              | some _ =>
+                simp only [hl, Option.map_some, Option.some.injEq] at he
+                subst he
+                exact ((Shape.refl e).set _ _).cons _)
+            (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
+        · trivial
+      · trivial
+    · next _ _ _ xv ssp sv bsp body =>
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      refine withValue_shape _ fun v => ?_
+      split
+      · exact LShape.finish (execLoop_shape _
+          (fun value outer => some ((xv, value) :: outer))
+          (fun v e e' he => by cases he; exact (Shape.refl e).cons _)
+          (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
+      · trivial
+    · trivial
+termination_by (sizeOf s, 0)
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (apply Prod.Lex.left; subst hs0; simp; first | omega | exact stmt_sizeOf_pos _)
+    | (apply Prod.Lex.right; omega)
+
+theorem execClauses_shape (ρ : Env) (v : Val) :
+    ∀ (cs : List CaseClause) (dflt : Option (List Stmt)),
+      OShape ρ (execClauses p fuel ρ v cs dflt)
+  | [], none => by simpa [execClauses, OShape] using Shape.refl ρ
+  | [], some bd => by
+    rw [execClauses.eq_def]
+    exact exec_shape ρ bd
+  | .mk _ none body :: rest, _ => by
+    rw [execClauses.eq_def]
+    exact execClauses_shape ρ v rest (some body)
+  | .mk _ (some es) body :: rest, dflt => by
+    rw [execClauses.eq_def]
+    simp only
+    split
+    · trivial
+    · trivial
+    · exact exec_shape ρ body
+    · exact execClauses_shape ρ v rest dflt
+termination_by cs dflt => (sizeOf cs + sizeOf dflt, 0)
+
+theorem exec_shape (ρ : Env) : ∀ ss : List Stmt, OShape ρ (exec p fuel ρ ss)
+  | [] => by simpa [exec, OShape] using Shape.refl ρ
+  | st :: rest => by
+    rw [exec.eq_def]
+    simp only
+    refine bind_shape fun u hu => ?_
+    have h1 := execStmt_shape ρ st
+    rw [hu] at h1
+    cases u <;> simp only [OShape] at h1 ⊢
+    all_goals first
+      | trivial
+      | exact h1
+      | skip
+    next e1 =>
+    have h2 := exec_shape e1 rest
+    cases hr : exec p fuel e1 rest with
+    | none => trivial
+    | some w =>
+      rw [hr] at h2
+      cases w <;> simp only [OShape] at h2 ⊢ <;> first | trivial | exact h1.trans h2
+termination_by ss => (sizeOf ss, 0)
+
+end
+
 end tolean.Go.Proof.Unused
