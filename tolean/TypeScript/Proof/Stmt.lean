@@ -2225,17 +2225,6 @@ theorem translateReturnCall_ok {env : Translate.Env} {s cs sp : Span}
     exact ⟨_, c, _, _, hc, hcode⟩
   · simp at h
 
-theorem rangePow?_some {e l r : Expr} {ps : Span} (h : rangePow? e = some (ps, l, r)) :
-    e = .binary ps .exp l r := by
-  unfold rangePow? at h
-  split at h
-  · split at h
-    · simp only [Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl, rfl⟩ := h
-      rfl
-    · simp at h
-  · simp at h
-
 /-- What `translateRangePow` gives: the power and the test of the codes of
 the two operands. -/
 theorem translateRangePow_ok {env : Translate.Env} {s : Span} {l r : Expr} {ctx ctx' : Ctx}
@@ -2512,20 +2501,23 @@ theorem topDecl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : 
       · rwa [List.append_assoc]
       · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
 
-/-- `const x = a ** b`, where `b` is not a literal: the output throws the
-`RangeError` when `b` is negative, as the source does, and binds `x` to the
-power otherwise. -/
-theorem rangePowDecl_sim {env env' : Translate.Env} {s ps : Span} {d : VarDecl} {l r : Expr}
-    {rest : List Stmt} {tail : Tail} {a bc : IR.Expr} {rb : IR.Body} {b : Binding} (c : Ctx)
-    (hinit : d.init = some (.binary ps .exp l r))
-    (hconst : (Stmt.varDecl s d).constAssignedIn rest = false) (hfresh : env.has d.name = false)
-    (henv : env' = env.add { name := d.name, binding := b, type := .bigint })
-    (hl : Sim (N := N) m fs fuel env l a) (hr : Sim (N := N) m fs fuel env r bc)
-    (hrest : StmtSim (N := N) m fs fuel env' tail rest rb) :
-    StmtSim (N := N) m fs fuel env tail (.varDecl s d :: rest)
-      (.ite (.order .lt bc (.int 0)) (rangeThrow c (.ext .bigintPowInt [a, bc]))
-        (.let d.name (.ext .bigintPowInt [a, bc]) rb)) := by
-  refine topDecl_sim m fs fuel hinit hconst hfresh henv (fun ρs ρo o ha hs ho => ?_) hrest
+/-- What the output of an operation that can throw a built-in `RangeError`
+does: `.ite test (rangeThrow c val) k` throws what the source's `evalTop`
+throws, or runs `k`, and then `val` gives the source's value. -/
+def RangeSim (env : Translate.Env) (e : Expr) (val test : IR.Expr) : Prop :=
+  ∀ (ρs ρo : Eval.Env N) (c : Ctx) (k : IR.Body) (o : Outcome N), Agree ρs ρo → Scoped m env ρs →
+    IR.Body.exec fs fuel ρo (.ite test (rangeThrow c val) k) = some o →
+    (∃ t, Eval.evalTop m fuel ρs e = some (.error t) ∧ o = .ret (.error t)) ∨
+    (IR.Body.exec fs fuel ρo k = some o ∧
+      ∀ w, IR.Expr.eval fs fuel ρo val = some w → Eval.evalTop m fuel ρs e = some (.ok w))
+
+/-- `a ** b`, where `b` is not a literal: the output throws the `RangeError`
+when `b` is negative, as the source does. -/
+theorem pow_rangeSim {env : Translate.Env} {ps : Span} {l r : Expr} {a bc : IR.Expr}
+    (hl : Sim (N := N) m fs fuel env l a) (hr : Sim (N := N) m fs fuel env r bc) :
+    RangeSim (N := N) m fs fuel env (.binary ps .exp l r) (.ext .bigintPowInt [a, bc])
+      (.order .lt bc (.int 0)) := by
+  intro ρs ρo c k o ha hs ho
   obtain ⟨y, hy, hcase⟩ := rangePow_out fs fuel ho
   have hry := hr ρs ρo _ ha hs hy
   rcases hcase with ⟨hneg, ⟨x, hx⟩, rfl⟩ | ⟨hneg, hk⟩
@@ -2534,54 +2526,108 @@ theorem rangePowDecl_sim {env env' : Translate.Env} {s ps : Span} {d : VarDecl} 
     rw [evalTop_pow, hl ρs ρo _ ha hs hx, hry]
     simp [powTop_int, hneg]
   · right
+    refine ⟨hk, fun w hp => ?_⟩
+    obtain ⟨x, y', hx, hy', rfl⟩ := out_bigintPowInt fs fuel hp
+    rw [hy] at hy'
+    cases hy'
+    rw [evalTop_pow, hl ρs ρo _ ha hs hx, hry]
+    simp [powTop_int, hneg]
+
+/-- The output of `BigInt(x)` tests whether `x` converts. When it does not,
+the output evaluates the conversion and throws the `RangeError`; otherwise
+it runs `k`. -/
+theorem rangeBigInt_out {a : IR.Expr} {k : IR.Body} {c : Ctx} {ρo : Eval.Env N} {o : Outcome N}
+    (h : IR.Body.exec fs fuel ρo (.ite (.ext .bigintOfNumberFails [a]) (rangeThrow c (.ext .bigintOfNumber [a])) k) =
+      some o) :
+    ∃ n, IR.Expr.eval fs fuel ρo a = some (.num n) ∧
+      ((JSNumber.toBigInt? n = none ∧ o = .ret (.error Eval.rangeError)) ∨
+        ((JSNumber.toBigInt? n).isSome ∧ IR.Body.exec fs fuel ρo k = some o)) := by
+  simp only [IR.Body.exec, IR.Expr.eval, IR.Expr.evalList] at h
+  cases hv : IR.Expr.eval fs fuel ρo a with
+  | none => simp [hv] at h
+  | some v =>
+    cases v <;> simp only [hv, Option.bind_eq_bind, Option.bind_some] at h <;>
+      try (simp [IR.ExprExt.apply] at h; done)
+    rename_i n
+    refine ⟨n, rfl, ?_⟩
+    cases hb : JSNumber.toBigInt? n
+    · left
+      simp [IR.ExprExt.apply, hb, rangeThrow, IR.Body.exec, IR.Expr.eval, IR.Expr.evalList, hv,
+        eval_wrapError] at h
+      exact ⟨rfl, h.symm⟩
+    · right
+      simp [IR.ExprExt.apply, hb] at h
+      exact ⟨rfl, h⟩
+
+/-- `BigInt(x)` on a number: the output throws the `RangeError` when `x`
+is not integral, as the source does. -/
+theorem bigInt_rangeSim {env : Translate.Env} {s sp : Span} {x : Expr} {a : IR.Expr}
+    (hx : Sim (N := N) m fs fuel env x a) (hfree : env.has "BigInt" = false) :
+    RangeSim (N := N) m fs fuel env (.call s (.ident sp "BigInt") [x]) (.ext .bigintOfNumber [a])
+      (.ext .bigintOfNumberFails [a]) := by
+  intro ρs ρo c k o ha hs ho
+  obtain ⟨n, hn, hcase⟩ := rangeBigInt_out fs fuel ho
+  have hl : ρs.lookup "BigInt" = none := hs.none hfree
+  have htop : Eval.evalTop m fuel ρs (.call s (.ident sp "BigInt") [x]) = Eval.bigintOf [.num n] := by
+    rw [evalTop_call]
+    simp [Eval.evalCall, Eval.evalList, hx ρs ρo _ ha hs hn, hl]
+  rcases hcase with ⟨hb, rfl⟩ | ⟨hb, hk⟩
+  · left
+    exact ⟨_, by rw [htop]; simp [Eval.bigintOf, hb], rfl⟩
+  · right
+    refine ⟨hk, fun w hw => ?_⟩
+    obtain ⟨i, hi⟩ := Option.isSome_iff_exists.mp hb
+    simp [IR.Expr.eval, IR.Expr.evalList, hn, IR.ExprExt.apply, hi] at hw
+    rw [htop]
+    simp [Eval.bigintOf, hi, ← hw]
+
+/-- `const x = e`, where `e` can throw a built-in `RangeError`: the output
+throws it when the source does, and binds `x` to the value otherwise. -/
+theorem rangeDecl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : Expr}
+    {rest : List Stmt} {tail : Tail} {val test : IR.Expr} {rb : IR.Body} {b : Binding} {ty : Ty} (c : Ctx)
+    (hinit : d.init = some init)
+    (hconst : (Stmt.varDecl s d).constAssignedIn rest = false) (hfresh : env.has d.name = false)
+    (henv : env' = env.add { name := d.name, binding := b, type := ty })
+    (hsim : RangeSim (N := N) m fs fuel env init val test)
+    (hrest : StmtSim (N := N) m fs fuel env' tail rest rb) :
+    StmtSim (N := N) m fs fuel env tail (.varDecl s d :: rest)
+      (.ite test (rangeThrow c val) (.let d.name val rb)) := by
+  refine topDecl_sim m fs fuel hinit hconst hfresh henv (fun ρs ρo o ha hs ho => ?_) hrest
+  rcases hsim ρs ρo c _ o ha hs ho with h | ⟨hk, hw⟩
+  · exact .inl h
+  · right
     simp only [IR.Body.exec] at hk
-    cases hp : IR.Expr.eval fs fuel ρo (.ext .bigintPowInt [a, bc]) with
+    cases hp : IR.Expr.eval fs fuel ρo val with
     | none => simp [hp] at hk
     | some v =>
-      obtain ⟨x, y', hx, hy', rfl⟩ := out_bigintPowInt fs fuel hp
-      rw [hy] at hy'
-      cases hy'
       simp only [hp, Option.bind_eq_bind, Option.bind_some] at hk
-      refine ⟨_, ?_, hk⟩
-      rw [evalTop_pow, hl ρs ρo _ ha hs hx, hry]
-      simp [powTop_int, hneg]
+      exact ⟨_, hw v hp, hk⟩
 
-/-- `return a ** b`, where `b` is not a literal, from the function or from a
-loop body: the output throws the `RangeError` when `b` is negative, as the
-source does, and returns the power otherwise. -/
-theorem rangePowReturn_sim {env : Translate.Env} {s ps : Span} {l r : Expr} {tail : Tail}
-    {a bc : IR.Expr} (c : Ctx)
-    (hl : Sim (N := N) m fs fuel env l a) (hr : Sim (N := N) m fs fuel env r bc) :
-    StmtSim (N := N) m fs fuel env tail [.returnStmt s (some (.binary ps .exp l r))]
-      (.ite (.order .lt bc (.int 0)) (rangeThrow c (.ext .bigintPowInt [a, bc]))
-        (tail.returnBody (IR.Expr.pure (.ext .bigintPowInt [a, bc])))) := by
+/-- `return e`, where `e` can throw a built-in `RangeError`, from the
+function or from a loop body: the output throws it when the source does, and
+returns the value otherwise. -/
+theorem rangeReturn_sim {env : Translate.Env} {s : Span} {e : Expr} {tail : Tail}
+    {val test : IR.Expr} (c : Ctx) (hsim : RangeSim (N := N) m fs fuel env e val test) :
+    StmtSim (N := N) m fs fuel env tail [.returnStmt s (some e)]
+      (.ite test (rangeThrow c val) (tail.returnBody (IR.Expr.pure val))) := by
   intro ρs ρo ha hs
-  have hout : ∀ o, IR.Body.exec fs fuel ρo (.ite (.order .lt bc (.int 0)) (rangeThrow c (.ext .bigintPowInt [a, bc]))
-        (tail.returnBody (IR.Expr.pure (.ext .bigintPowInt [a, bc])))) = some o →
-      ∃ t, o = .ret t ∧ Eval.evalTop m fuel ρs (.binary ps .exp l r) = some t := by
+  have hout : ∀ o, IR.Body.exec fs fuel ρo (.ite test (rangeThrow c val)
+        (tail.returnBody (IR.Expr.pure val))) = some o →
+      ∃ t, o = .ret t ∧ Eval.evalTop m fuel ρs e = some t := by
     intro o ho
-    obtain ⟨y, hy, hcase⟩ := rangePow_out fs fuel ho
-    have hry := hr ρs ρo _ ha hs hy
-    rcases hcase with ⟨hneg, ⟨x, hx⟩, rfl⟩ | ⟨hneg, hk⟩
-    · refine ⟨_, rfl, ?_⟩
-      rw [evalTop_pow, hl ρs ρo _ ha hs hx, hry]
-      simp [powTop_int, hneg]
-    · have hret : IR.Body.exec fs fuel ρo (tail.returnBody (IR.Expr.pure (.ext .bigintPowInt [a, bc]))) =
-          (do return .ret (.ok (← IR.Expr.eval fs fuel ρo (.ext .bigintPowInt [a, bc])))) := by
-        have hp := eval_pureIf (fs := fs) (fuel := fuel) (p := True) (.ext .bigintPowInt [a, bc]) ρo
+    rcases hsim ρs ρo c _ o ha hs ho with ⟨t, ht, rfl⟩ | ⟨hk, hw⟩
+    · exact ⟨_, rfl, ht⟩
+    · have hret : IR.Body.exec fs fuel ρo (tail.returnBody (IR.Expr.pure val)) =
+          (do return .ret (.ok (← IR.Expr.eval fs fuel ρo val))) := by
+        have hp := eval_pureIf (fs := fs) (fuel := fuel) (p := True) val ρo
         simp only [if_true] at hp
         cases tail <;> simp only [Tail.returnBody, IR.Body.exec, hp]
       rw [hret] at hk
-      cases hp : IR.Expr.eval fs fuel ρo (.ext .bigintPowInt [a, bc]) with
+      cases hp : IR.Expr.eval fs fuel ρo val with
       | none => simp [hp] at hk
       | some v =>
-        obtain ⟨x, y', hx, hy', rfl⟩ := out_bigintPowInt fs fuel hp
-        rw [hy] at hy'
-        cases hy'
         simp only [hp, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.some.injEq] at hk
-        refine ⟨_, hk.symm, ?_⟩
-        rw [evalTop_pow, hl ρs ρo _ ha hs hx, hry]
-        simp [powTop_int, hneg]
+        exact ⟨_, hk.symm, hw v hp⟩
   constructor
   · intro v hv
     obtain ⟨t, ht, he⟩ := hout _ hv
@@ -2591,6 +2637,45 @@ theorem rangePowReturn_sim {env : Translate.Env} {s ps : Span} {l r : Expr} {tai
   · intro brk ρo' hv
     obtain ⟨t, ht, -⟩ := hout _ hv
     cases brk <;> simp [endOf] at ht
+
+/-- What `translateRangeBigInt` checks and gives: the code of the number,
+and that no local hides `BigInt`. -/
+theorem translateRangeBigInt_ok {env : Translate.Env} {s : Span} {x : Expr} {ctx ctx' : Ctx}
+    {val test : IR.Expr} (h : translateRangeBigInt env s x ctx = .ok (val, test) ctx') :
+    ∃ F ca c₁ c₂, translateExpr F env (some .number) x c₁ = .ok ca c₂ ∧ env.has "BigInt" = false ∧
+      val = .ext .bigintOfNumber [ca.value] ∧ test = .ext .bigintOfNumberFails [ca.value] := by
+  unfold translateRangeBigInt at h
+  simp only [bind_ok, get_ok, ite_state] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+  split at h
+  rotate_left
+  · simp at h
+  simp only [pure_bind, ite_state] at h
+  split at h
+  · simp at h
+  rename_i hfree
+  simp only [bind_ok, fuelLimit_ok] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, ca, s₁, ha, h⟩ := h
+  split at h
+  rotate_left
+  · simp at h
+  cases hr : requireFeature s .bigintOfNumber s₁ <;> simp [hr, Functor.map, EStateM.map] at h
+  obtain ⟨⟨rfl, rfl⟩, -⟩ := h
+  exact ⟨_, ca, _, _, ha, by simpa using hfree, rfl, rfl⟩
+
+/-- What `translateRange` gives: the output of the operation throws the
+`RangeError` where the source does. -/
+theorem translateRange_ok (hc : CallsAgree (N := N) m.program fs fuel) {env : Translate.Env} {e : Expr}
+    {ctx ctx' : Ctx} {val test : IR.Expr} (h : translateRange env e ctx = .ok (val, test) ctx') :
+    RangeSim (N := N) m fs fuel env e val test := by
+  unfold translateRange at h
+  split at h
+  · obtain ⟨F₁, F₂, ca, cb, _, _, _, _, ha, hb, rfl, rfl⟩ := translateRangePow_ok h
+    exact pow_rangeSim m fs fuel (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha))
+      (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hb))
+  · obtain ⟨F, ca, _, _, ha, hfree, rfl, rfl⟩ := translateRangeBigInt_ok h
+    exact bigInt_rangeSim m fs fuel (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha)) hfree
+  · simp at h
 
 /-- `throw new Error(m)`, anywhere in the function: the output throws the
 error that the source's `new Error(m)` makes, as `Thrown.error` of it when
@@ -2965,7 +3050,7 @@ theorem localCallProblem_none {env : Translate.Env} {fn : LocalFn} {args : List 
     (fn.changes.all (fun c => fn.captured.any (·.name == c)) &&
       fn.captured.all (fun l => fn.changes.contains l.name ||
         !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) = true ∧
-    (fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = false ∧
+    (fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name)) = false ∧
     args.length = fn.params.length := by
   unfold localCallProblem at h
   by_cases h0 : isBlockBody fn.body = true
@@ -2980,7 +3065,7 @@ theorem localCallProblem_none {env : Translate.Env} {fn : LocalFn} {args : List 
           fn.captured.all (fun l => fn.changes.contains l.name ||
             !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) = true
       · rw [if_neg (by rw [h3]; decide)] at h
-        by_cases h4 : (fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = true
+        by_cases h4 : (fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name)) = true
         · rw [if_pos h4] at h; simp at h
         rw [if_neg h4] at h
         by_cases h5 : (args.length != fn.params.length) = true
@@ -4116,7 +4201,11 @@ theorem localCall_value {env : Translate.Env} {fn : LocalFn} {k : Nat} {b : IR.B
     rcases hnum with h | h
     · rw [← hblk] at hgs; simp [h]
     · simp [h]
-  simp only [Option.bind_eq_bind, Option.bind_some, hnum', Bool.false_eq_true, ↓reduceIte, hgs, hchg,
+  have hbig : (fn.name == "BigInt" && (ρs.lookup "BigInt").isNone) = false := by
+    by_cases hn : fn.name = "BigInt"
+    · rw [← hn, ← hblk] at *; simp [hgs]
+    · simp [hn]
+  simp only [Option.bind_eq_bind, Option.bind_some, hnum', hbig, Bool.false_eq_true, ↓reduceIte, hgs, hchg,
     callLocal_block, bindArgs_eq (show vs.length = (fn.params.map (·.name)).length by simpa using hlen)]
   simp [hst]
 
@@ -4441,7 +4530,7 @@ theorem translateLocalStateCall_ok {env : Translate.Env} {s : Span} {fn : LocalF
     {args : List Expr} {result : String} {body : TM IR.Body} {ctx ctx' : Ctx}
     {b : IR.Body} {outs : List IR.Expr}
     (h : translateLocalStateCall env s fn args result body ctx = .ok (b, outs) ctx') :
-    (fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name)) = true ∧
+    (fn.captured.any (fun l => fn.body.changesName l.name)) = true ∧
     fn.changes.contains result = true ∧ (fn.bodyEnv env).has result = true ∧
     localCallProblem env { fn with ret := none } args = none ∧
     (∃ c₁ c₂, body c₁ = .ok b c₂) ∧
@@ -4477,7 +4566,7 @@ theorem changesCaptured_of_local {env : Translate.Env} {fn : LocalFn}
     {ρ : Eval.Env N} (hs : Scoped m env ρ)
     (h1 : (fn.captured.all fun l => fn.body.mentions l.name && (env.lookup l.name).any (·.type == l.type) &&
       !fn.params.any (·.name == l.name)) = true)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true) :
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true) :
     Eval.changesCaptured ρ (fn.params.map (·.name)) fn.body = true := by
   obtain ⟨l, hl, hw⟩ := List.any_eq_true.mp hw
   have hh := List.all_eq_true.mp h1 l hl
@@ -4512,7 +4601,7 @@ theorem localStateCall_run {env : Translate.Env} {fn : LocalFn}
     {args : List Expr} {ss : List Stmt} {result : String}
     {b rb : IR.Body} {outs : List IR.Expr} {ρs ρo : Eval.Env N} {o : Outcome N}
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true)
     (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
@@ -4560,9 +4649,14 @@ theorem localStateCall_run {env : Translate.Env} {fn : LocalFn}
     · rw [← hn, hgs]
       simp
     · simp [hn]
+  have hbig : (fn.name == "BigInt" && (ρs.lookup "BigInt").isNone) = false := by
+    by_cases hn : fn.name = "BigInt"
+    · rw [← hn, hgs]
+      simp
+    · simp [hn]
   refine ⟨v, after, ρo₂, ?_, ?_, ?_, hframe, ?_, hrb⟩
   · intro cs ep
-    simp [Eval.evalTop, Eval.evalCall, hva, hnum, hgs, hchanges]
+    simp [Eval.evalTop, Eval.evalCall, hva, hnum, hbig, hgs, hchanges]
   · intro cs ep
     simp [Eval.evalTopState, hgs, hchanges, hva, hcall]
   · intro n
@@ -4663,7 +4757,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
     (hfresh : env.has d.name = false)
     (hfind : fn ∈ env.functions) (hborrow : fn.borrow = some indices)
-    (hnum : fn.name ≠ "Number")
+    (hnum : fn.name ≠ "Number") (hbig : fn.name ≠ "BigInt")
     (hglobal : env.has fn.name = false)
     (hloc : env.fnChanges.lookup fn.name = none)
     (hts : borrowTargetsAt args indices = some ts)
@@ -4690,6 +4784,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
   have hfile := (hs.2.1 fn hfind).2 (by simp [hborrow])
   have hres := (hs.2.1 fn hfind).1
   have hnum' : (fn.name == "Number") = false := by simpa using hnum
+  have hbig' : (fn.name == "BigInt") = false := by simpa using hbig
   rcases hcase with ⟨after, w, inner, ρo₂, rfl, hw, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
   rotate_left
   · obtain ⟨source, hsource, hsig, hresult, hown, hrunS⟩ :=
@@ -4703,7 +4798,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     rw [hfnref] at hres
     have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
       rw [Eval.evalTop, Eval.evalCall]
-      simp [hvsS, hnum', hl, hres, hsource, hown]
+      simp [hvsS, hnum', hbig', hl, hres, hsource, hown]
     have hstateS : Eval.evalTopState m (k + 1) ρs (.call cs (.ident ns fn.name) args) =
         some (.error t, ρs) := by
       rw [Eval.evalTopState]
@@ -4732,7 +4827,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
   rw [hfnref] at hres
   have htop : Eval.evalTop m (k + 1) ρs (.call cs (.ident ns fn.name) args) = none := by
     rw [Eval.evalTop, Eval.evalCall]
-    simp [hvsS, hnum', hl, hres, hsource, hown]
+    simp [hvsS, hnum', hbig', hl, hres, hsource, hown]
   have hstateS : Eval.evalTopState m (k + 1) ρs (.call cs (.ident ns fn.name) args) =
       some (.ok w, ρs.setAll inner) := by
     rw [Eval.evalTopState]
@@ -4771,7 +4866,7 @@ theorem localStateDecl_sim {env : Translate.Env} {fn : LocalFn} {args : List Exp
     (hconst : (Stmt.varDecl s d).constAssignedIn rest = false)
     (hfresh : env.has d.name = false)
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true) (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
     (hbody : ∀ k, fuel = k + 1 →
@@ -4799,7 +4894,7 @@ theorem localStateDecl_sim {env : Translate.Env} {fn : LocalFn} {args : List Exp
 theorem localStateReturn_sim {env : Translate.Env} {fn : LocalFn} {args : List Expr} {ss : List Stmt}
     {result : String} {b : IR.Body} {outs : List IR.Expr} {s cs ep : Span} {tail : Tail} {throws : Bool}
     (hp : localCallProblem env { fn with ret := none } args = none)
-    (hw : (fn.captured.any fun l => fn.body.assigns l.name || fn.body.mutates l.name) = true)
+    (hw : (fn.captured.any fun l => fn.body.changesName l.name) = true)
     (hname : (fn.bodyEnv env).has result = true) (hnames : fn.changes.contains result = true)
     (hsr : fn.stateReturn = some (ss, result))
     (hbody : ∀ k, fuel = k + 1 →
@@ -4973,12 +5068,19 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
       · simp only [hnum, ↓reduceIte, bind_ok] at h
         obtain ⟨_, _, h, -⟩ := h
         exact absurd h (reject_ne_ok _ _ _ _ _)
-      simp only [hnum, Bool.false_eq_true, ↓reduceIte, bind_ok, ite_state] at h
+      simp only [hnum, Bool.false_eq_true, ↓reduceIte, ite_state] at h
+      by_cases hbig : (fn.name == "BigInt") = true
+      · simp only [hbig, ↓reduceIte, bind_ok] at h
+        obtain ⟨_, _, h, -⟩ := h
+        exact absurd h (reject_ne_ok _ _ _ _ _)
+      simp only [hbig, Bool.false_eq_true, ↓reduceIte, bind_ok, ite_state] at h
       obtain ⟨declared, c₁, hdecl, h⟩ := h
-      split at h
+      by_cases hall : Option.all (fun x => x == r) declared = true
       rotate_left
-      · simp at h
-      simp only [bind_ok] at h
+      · simp only [hall, Bool.false_eq_true, ↓reduceIte, bind_ok] at h
+        obtain ⟨_, _, h, -⟩ := h
+        exact absurd h (reject_ne_ok _ _ _ _ _)
+      simp only [hall, ↓reduceIte, bind_ok] at h
       obtain ⟨⟨names, call⟩, c₂, hcall, h⟩ := h
       obtain ⟨hglobal, ts, outs, hts, rfl, hnd, rfl, hargs⟩ := translateBorrowCall_sim m fs fuel hc hcall
       simp only [bind_ok, pure_ok] at h
@@ -4997,7 +5099,7 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
         have hne : f.name ≠ fn.name := by simpa using hn
         simpa using Ne.symm hne
       exact borrowDeclStmt_sim m fs fuel (d := ⟨kind, name, type, some _⟩) hc rfl (by simpa using hconst)
-        hfresh hfind hborrow (by simpa using hnum) hglobal hchanges hts hnd hargs (ihS _ _ _ _ _ _ hrb)
+        hfresh hfind hborrow (by simpa using hnum) (by simpa using hbig) hglobal hchanges hts hnd hargs (ihS _ _ _ _ _ _ hrb)
   simp only [hbc] at h
   rcases htc : throwingCall? env.functions init with _ | ⟨cs, sp, fname, args⟩
   rotate_left
@@ -5012,11 +5114,10 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
     exact bind_sim m fs fuel (d := ⟨kind, name, type, some _⟩) rfl (by simpa using hconst) hfresh rfl
       (translateCall_callSim m fs fuel hc htr hcode) (ihS _ _ _ _ _ _ hrb)
   simp only [htc] at h
-  rcases hrp : rangePow? init with _ | ⟨ps, l, r⟩
+  cases hmr : Eval.Expr.mayRangeError init
   rotate_left
-  · -- `const x = a ** b`, where `b` is not a literal.
-    simp only [hrp] at h
-    obtain rfl := rangePow?_some hrp
+  · -- `const x = e`, where `e` can throw a built-in `RangeError`.
+    simp only [hmr, ↓reduceIte] at h
     simp only [bind_ok] at h
     obtain ⟨p, c₂, hpow, h⟩ := h
     obtain ⟨pow, test⟩ := p
@@ -5027,12 +5128,10 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel) {F 
     · simp at h
     simp only [bind_ok, get_ok, pure_ok] at h
     obtain ⟨env', c₃, hdeclare, _, _, ⟨rfl, rfl⟩, rb, c₄, hrb, rfl, -⟩ := h
-    obtain ⟨F₁, F₂, ca, cb, _, _, _, _, ha, hb, rfl, rfl⟩ := translateRangePow_ok hpow
     obtain ⟨hfresh, rfl, -⟩ := declare_ok hdeclare
-    exact rangePowDecl_sim m fs fuel (d := ⟨kind, name, type, some _⟩) _ rfl (by simpa using hconst) hfresh rfl
-      (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha))
-      (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hb)) (ihS _ _ _ _ _ _ hrb)
-  simp only [hrp] at h
+    exact rangeDecl_sim m fs fuel (d := ⟨kind, name, type, some _⟩) _ rfl (by simpa using hconst) hfresh rfl
+      (translateRange_ok m fs fuel hc hpow) (ihS _ _ _ _ _ _ hrb)
+  simp only [hmr, Bool.false_eq_true, ↓reduceIte] at h
   simp only [ite_state] at h
   cases type with
   | none =>
@@ -6226,11 +6325,10 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
             obtain ⟨F', c, ctx₁, ctx₂, htr, hcode⟩ := translateReturnCall_ok hrc
             exact returnCall_sim m fs fuel (translateCall_callSim m fs fuel hc htr hcode)
           simp only [htc] at h
-          rcases hrp : rangePow? v with _ | ⟨ps, l, r⟩
+          cases hmr : Eval.Expr.mayRangeError v
           rotate_left
-          · -- `return a ** b`, where `b` is not a literal.
-            simp only [hrp] at h
-            obtain rfl := rangePow?_some hrp
+          · -- `return e`, where `e` can throw a built-in `RangeError`.
+            simp only [hmr, ↓reduceIte] at h
             simp only [bind_ok] at h
             obtain ⟨p, c₂, hpow, h⟩ := h
             obtain ⟨pow, test⟩ := p
@@ -6241,11 +6339,8 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
             · simp at h
             simp only [bind_ok, get_ok, pure_ok] at h
             obtain ⟨_, _, ⟨rfl, rfl⟩, rfl, -⟩ := h
-            obtain ⟨F₁, F₂, ca, cb, _, _, _, _, ha, hb, rfl, rfl⟩ := translateRangePow_ok hpow
-            exact rangePowReturn_sim m fs fuel _
-              (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha))
-              (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hb))
-          simp only [hrp] at h
+            exact rangeReturn_sim m fs fuel _ (translateRange_ok m fs fuel hc hpow)
+          simp only [hmr, Bool.false_eq_true, ↓reduceIte] at h
           -- The output returns the value of the code, from the function or
           -- from its loop.
           have hret : ∀ (ρ : Eval.Env N) (c : IR.Expr), IR.Body.exec fs fuel ρ (tail.returnBody c) =

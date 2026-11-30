@@ -25,7 +25,8 @@
 // change locals or return, and break in a clause; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
-// condition-only loops for i < b { …; i++ } with a break; calls
+// condition-only loops for i < b { …; i++ } with a break, and range loops
+// for _, e := range s over a slice local, with a break or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
@@ -561,7 +562,8 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 // sliceLocal declares a local slice of a basic type, from a literal with up
 // to three elements, as `var xs []T`, which is empty, or from
 // `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
-// is owned, because no other slice or call ever reads it.
+// is owned, because no other slice or call ever reads it, and set its
+// elements.
 func (g *gen) sliceLocal() {
 	et := allTypes[g.pick(len(allTypes))]
 	l := &local{name: g.fresh(), t: tSlice, elem: et}
@@ -575,8 +577,15 @@ func (g *gen) sliceLocal() {
 		}
 	} else {
 		parts := make([]string, g.pick(4))
+		// Some elements have keys, which grow, so the zero value fills the gaps.
+		next := 0
 		for j := range parts {
 			parts[j], _ = g.expr(et, 1)
+			if g.chance(0.3) {
+				next += g.pick(3)
+				parts[j] = fmt.Sprintf("%d: %s", next, parts[j])
+			}
+			next++
 		}
 		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
 	}
@@ -587,6 +596,19 @@ func (g *gen) sliceLocal() {
 			parts[j], _ = value(et, 1)
 		}
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
+	}
+	// xs[i] = e sets an element, after the index and the value, and panics
+	// when the index is out of range.
+	for n := g.pick(3); n > 0; n-- {
+		i := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
+				i = e
+			}
+		}
+		v, _ := g.values()(et, 1)
+		g.line("%s[%s] = %s", l.name, i, v)
+		g.panics = true
 	}
 	g.locals = append(g.locals, l)
 }
@@ -1360,6 +1382,16 @@ func (g *gen) multiReturn() {
 // bounds or bounds that read the length of a string, and a body that changes
 // locals and may break, or continue in a counted loop.
 func (g *gen) loop() {
+	if g.chance(0.2) {
+		// A new slice local to range over.
+		g.sliceLocal()
+		g.rangeLoop(g.locals[len(g.locals)-1])
+		return
+	}
+	if slices := g.visible(tSlice, false); len(slices) > 0 && g.chance(0.3) {
+		g.rangeLoop(slices[g.pick(len(slices))])
+		return
+	}
 	start := g.pick(20)
 	stop := start + g.pick(40)
 	if g.chance(0.1) {
@@ -1444,6 +1476,29 @@ func (g *gen) loop() {
 	if frozen != nil {
 		frozen.mutable = true
 	}
+}
+
+// rangeLoop writes `for _, e := range s` over the slice local s. The body
+// changes neither e nor s, and tests e to break or continue, which also
+// uses e.
+func (g *gen) rangeLoop(s *local) {
+	s.used = true
+	elem := &local{name: g.fresh(), t: s.elem, used: true}
+	g.line("for _, %s := range %s {", elem.name, s.name)
+	mark := len(g.locals)
+	g.locals = append(g.locals, elem)
+	g.inLoop = true
+	g.indent++
+	g.stmts(g.pick(3), 1)
+	g.line("if %s == %s {", elem.name, g.literal(s.elem))
+	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
+	g.line("}")
+	g.assign(mark)
+	g.use(mark + 1)
+	g.inLoop = false
+	g.indent--
+	g.locals = g.locals[:mark]
+	g.line("}")
 }
 
 func (g *gen) function(f *fn) {

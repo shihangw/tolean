@@ -1013,7 +1013,7 @@ exponent is not a literal, which throws a `RangeError` when it is negative. -/
 def stmtThrows (fns : List FnInfo) : Stmt → Bool
   | .tryCatch .. => true
   | .throwStmt .. => true
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e || Eval.Expr.powMayThrow e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e || Eval.Expr.mayRangeError e
   -- Only a map borrow that can throw stays a statement call after the
   -- hoisting (`Eval.hoistThrows`).
   | .exprStmt _ e => callsThrowing fns e
@@ -1139,7 +1139,7 @@ def isNumberName (name : String) : Bool :=
 hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
-    name == "Object" || name == "Date"
+    name == "Object" || name == "Date" || name == "BigInt"
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -3283,6 +3283,8 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
   if name == "Number" then
     if env.has "Number" then noCall
     return ← translateNumberCall (translateExpr fuel env none) s args
+  if name == "BigInt" then
+    reject s "BigInt(x) must be the whole value of a const, a let or a return, where the output can throw its RangeError"
   if (name == "isNaN" || name == "isFinite") && !env.functions.any (·.name == name) then
     reject s s!"the global {name} converts its argument to a number; use Number.{name}"
   let fn ← orReject (env.functions.find? (·.name == name)) s
@@ -3859,12 +3861,6 @@ def translateReturnCall (env : Env) (s : Span) (cs sp : Span) (name : String)
   let .call ref outs := code.code | reject s "unsupported call"
   return (ref, outs)
 
-/-- The parts of `e` when it is `a ** b` whose exponent is not a bigint
-literal: the span, `a` and `b`. -/
-def rangePow? : Expr → Option (Span × Expr × Expr)
-  | .binary s .exp l r => if Eval.Expr.powMayThrow (.binary s .exp l r) then some (s, l, r) else none
-  | _ => none
-
 /-- `a ** b` on bigints, where `b` is not a literal, as the whole value of a
 declaration or a `return`: the code of the power, and of the test `b < 0`
 on which JS throws a `RangeError` (BigInt::exponentiate, ECMA-262
@@ -3877,6 +3873,26 @@ def translateRangePow (env : Env) (s : Span) (l r : Expr) : TM (IR.Expr × IR.Ex
   unless a.type == .bigint && b.type == .bigint do reject s "'**' needs two bigints"
   requireFeature s .bigintRangeError
   return (.ext .bigintPowInt [a.value, b.value], .order .lt b.value (.int 0))
+
+/-- `BigInt(x)` on a number, as the whole value of a declaration or a
+`return`: the code of the integer, and of the test that `x` is not
+integral, on which JS throws a `RangeError` (NumberToBigInt, ECMA-262
+§21.2.1.1.1). -/
+def translateRangeBigInt (env : Env) (s : Span) (x : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the BigInt call out of it"
+  if env.has "BigInt" then reject s "a local named BigInt hides the global"
+  let a ← translateExpr (← fuelLimit) env (some .number) x
+  unless a.type == .number do reject s "BigInt(x) needs a number"
+  requireFeature s .bigintOfNumber
+  return (.ext .bigintOfNumber [a.value], .ext .bigintOfNumberFails [a.value])
+
+/-- An operation that can throw a built-in `RangeError`, as the whole value
+of a declaration or a `return` (`Eval.Expr.mayRangeError`): the code of
+its value, and of the test on which it throws. -/
+def translateRange (env : Env) : Expr → TM (IR.Expr × IR.Expr)
+  | .binary s .exp l r => translateRangePow env s l r
+  | .call s (.ident _ "BigInt") [x] => translateRangeBigInt env s x
+  | e => reject e.span "unsupported operation"
 
 /-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
 the output gives no value where the source's operands give none, and throws
@@ -4276,8 +4292,8 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
       reject s "a local function that returns nothing must change a let local of the function around it"
   | some _ =>
     if !changes.isEmpty then
-      unless captured.any (fun l => body.assigns l.name || body.mutates l.name) do
-        reject s "a value-returning sibling caller must write a captured variable directly"
+      unless captured.any (fun l => body.changesName l.name) do
+        reject s "a value-returning local function that changes captured state must write a captured variable or call a sibling as a statement"
       requireFeature s .localReturnState
       let some (_, result) := localReturnIdent (blockStatements body)
         | reject s "a state-writing local function must end by returning a captured variable"
@@ -4322,7 +4338,7 @@ def localCallProblem (env : Env) (fn : LocalFn) (args : List Expr) : Option Stri
       fn.captured.all (fun l => fn.changes.contains l.name ||
         !(stmtsChanges (fn.bodyEnv env).fnChanges (blockStatements fn.body)).contains l.name)) then
     some s!"'{fn.name}' changes a local that it does not return"
-  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) then
+  else if fn.ret.isSome && fn.captured.any (fun l => fn.body.changesName l.name) then
     some s!"'{fn.name}' returns a value and changes a variable of the function around it"
   else if args.length != fn.params.length then some s!"'{fn.name}' takes {fn.params.length} arguments"
   else none
@@ -4343,7 +4359,7 @@ def translateLocalCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr) 
 /-- Check a state-writing local call whose result is in its state tuple. -/
 def translateLocalStateCall (env : Env) (s : Span) (fn : LocalFn) (args : List Expr)
     (result : String) (body : TM IR.Body) : TM (IR.Body × List IR.Expr) := do
-  unless fn.captured.any (fun l => fn.body.assigns l.name || fn.body.mutates l.name) do
+  unless fn.captured.any (fun l => fn.body.changesName l.name) do
     reject s "the local function must write a captured variable"
   unless fn.changes.contains result && (fn.bodyEnv env).has result do
     reject s "the local return must name a changed captured variable"
@@ -4449,9 +4465,10 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         let (ref, outs) ← translateReturnCall env s cs sp name args
         return .bind "r" ref outs (tail.returnBody (IR.Expr.pure (.var "r")))
       | none =>
-        -- `return a ** b`, where `b` is not a literal: a negative `b` throws.
-        if let some (ps, l, r) := rangePow? v then
-          let (pow, test) ← translateRangePow env ps l r
+        -- `return a ** b`, where `b` is not a literal, or `return BigInt(x)`:
+        -- these can throw a `RangeError`.
+        if Eval.Expr.mayRangeError v then
+          let (pow, test) ← translateRange env v
           unless (← get).returnType == .bigint do
             reject s "the value does not have the function's return type"
           return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
@@ -4583,6 +4600,7 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let some r := fn.borrowValue
       | reject s s!"'{fn.name}' returns nothing; call it as a statement of its own"
     if fn.name == "Number" then reject s "invalid map borrow"
+    if fn.name == "BigInt" then reject s "invalid map borrow"
     let declared ← translateAnnotation d.type
     unless declared.all (· == r) do reject s "the call must have the declared type"
     let (names, call) ← translateBorrowCall env s fn is args
@@ -4596,9 +4614,10 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let (ref, outs, env') ← translateBindHead env s d cs sp name args
     return .bind d.name ref outs (← translateStatements fuel env' tail rest)
   | none =>
-    -- `const x = a ** b`, where `b` is not a literal: a negative `b` throws.
-    if let some (ps, l, r) := rangePow? init then
-      let (pow, test) ← translateRangePow env ps l r
+    -- `const x = a ** b`, where `b` is not a literal, or `const x =
+    -- BigInt(y)`: these can throw a `RangeError`.
+    if Eval.Expr.mayRangeError init then
+      let (pow, test) ← translateRange env init
       let declared ← translateAnnotation d.type
       unless declared.all (· == .bigint) do reject s "the value must have the declared type"
       let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint

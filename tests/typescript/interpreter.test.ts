@@ -316,6 +316,55 @@ test('bigint ** with an exponent that is not a literal throws a RangeError as No
   }
 });
 
+test('BigInt(x) on a number throws a RangeError where Node does, and is exact otherwise', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/bigintOfNumber.ts', import.meta.url), 'utf8');
+  // Integral doubles far past the safe range check that the model's integer
+  // is exact; fractions, NaN and the infinities throw.
+  const xs: Array<number> = [
+    0, -0, 1, -1, 0.5, -2.5, 3, 2 ** 53, 2 ** 53 + 2, -(2 ** 60), 1e21, 1.5e300, -1.7976931348623157e308,
+    5e-324, NaN, Infinity, -Infinity,
+    ...fc.sample(fc.double(), { numRuns: 200, seed: 12 }),
+    ...fc.sample(fc.integer({ min: -(2 ** 31), max: 2 ** 31 }), { numRuns: 50, seed: 13 }),
+  ];
+  const calls = xs.flatMap((x) => ['toBig', 'doubled', 'caller'].map((f) => ({ function: f, args: [x] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map((c) => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('bigintOfNumber.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-of-number-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let ranges = 0;
+  let large = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${call.function}(${call.args[0]})`);
+    try {
+      const value = fn(...call.args);
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ value: encode(value) });
+      if (typeof value === 'bigint' && (value > 2n ** 53n || value < -(2n ** 53n))) large++;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ranges++;
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ throws: { error: ['RangeError', []] } });
+    }
+  }
+  expect(ranges).toBeGreaterThan(0);
+  expect(large).toBeGreaterThan(0);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
@@ -750,6 +799,8 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     { function: 'accumulate', args: [encode([start, amount])] },
     { function: 'captured', args: [encode(start), encode(amount)] },
     { function: 'siblingState', args: [encode(start), encode(amount)] },
+    { function: 'indirectState', args: [encode(start)] },
+    { function: 'indirectLoop', args: [encode([start, amount]), encode(amount)] },
   ]);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
@@ -774,18 +825,51 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     accumulate: (xs: Array<bigint>) => bigint;
     captured: (factor: bigint, x: bigint) => bigint;
     siblingState: (start: bigint, amount: bigint) => bigint;
+    indirectState: (x: bigint) => bigint;
+    indirectLoop: (xs: Array<bigint>, last: bigint) => bigint;
   };
   for (const [i, [start, amount]] of inputs.entries()) {
-    expect(result.results[9 * i]).toEqual({ value: encode(mod.f(start)) });
-    expect(result.results[9 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
-    expect(result.results[9 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
-    expect(result.results[9 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
-    expect(result.results[9 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
-    expect(result.results[9 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
-    expect(result.results[9 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
-    expect(result.results[9 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
-    expect(result.results[9 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[11 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
+    expect(result.results[11 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[11 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
+    expect(result.results[11 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
+    expect(result.results[11 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
+    expect(result.results[11 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
+    expect(result.results[11 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
+    expect(result.results[11 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i + 9]).toEqual({ value: encode(mod.indirectState(start)) });
+    expect(result.results[11 * i + 10]).toEqual({ value: encode(mod.indirectLoop([start, amount], amount)) });
   }
+});
+
+test('a call that changes state only through a sibling has no value inside an expression', () => {
+  // `apply` changes `total` only by calling `add`. JS gives 2x; an
+  // interpreter that dropped the change would give x. The interpreter
+  // keeps no state for a call inside an expression, so it gives no value,
+  // and the translator refuses the program.
+  const source =
+    'export function f(x: bigint): bigint {\n' +
+    '  let total = 0n;\n' +
+    '  function add(value: bigint): void {\n' +
+    '    total += value;\n' +
+    '  }\n' +
+    '  function apply(value: bigint): bigint {\n' +
+    '    add(value);\n' +
+    '    return total;\n' +
+    '  }\n' +
+    '  return apply(x) + total;\n' +
+    '}\n';
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: [{ function: 'f', args: [encode(5n)] }] }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
 });
 
 test(`the interpreter agrees with Node ${process.version} on random programs`, async () => {

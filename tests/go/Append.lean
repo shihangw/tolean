@@ -78,5 +78,5 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "xs := make([]int, 0, x); return len(xs)")
 #guard refused (fn "xs := make([]int, 0, 2000000); return len(xs)")
 #guard refused (fn "xs := make([]int, 1, 4); return len(xs)")
--- Still left out: index assignment.
-#guard refused (fn "xs := []int{}; xs = append(xs, 1); xs[0] = x; return xs[0]")
+-- Index assignment on an appended slice (tests/go/SliceSet.lean has more).
+#guard check "xs := []int{}; xs = append(xs, 1); xs[0] = x; return xs[0]" 4 4

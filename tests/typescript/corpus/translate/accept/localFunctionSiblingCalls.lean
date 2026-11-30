@@ -66,4 +66,44 @@ def siblingState (start : Int) (amount : Int) : Int :=
   let result := total
   (result + total)
 
+set_option linter.unusedVariables false in
+def indirectState.add (total : Int) (value : Int) : Int :=
+  let total := total + value
+  total
+
+set_option linter.unusedVariables false in
+def indirectState.apply (total : Int) (add : Unit) (value : Int) : Int :=
+  let total := (indirectState.add total value)
+  total
+
+def indirectState (x : Int) : Int :=
+  let total := (0 : Int)
+  let total := (indirectState.apply total () x)
+  let result := total
+  (result + total)
+
+set_option linter.unusedVariables false in
+def indirectLoop.scale (total : Int) (value : Int) : Int :=
+  let total := ((total * (2 : Int)) + value)
+  total
+
+set_option linter.unusedVariables false in
+def indirectLoop.step (total : Int) (scale : Unit) (value : Int) : Int :=
+  let total := (indirectLoop.scale total value)
+  total
+
+def indirectLoop (xs : List Int) (last : Int) : Int :=
+  let total := (1 : Int)
+  let sum := (0 : Int)
+  let (total, sum) :=
+    List.foldl
+      (fun ((total, sum) : Int × Int) (x : Int) =>
+        let total := (indirectLoop.step total () x)
+        let value := total
+        let sum := sum + value
+        (total, sum))
+      (total, sum) xs
+  let sum := sum + total
+  (indirectLoop.step total () ((last + sum)))
+
 end Test

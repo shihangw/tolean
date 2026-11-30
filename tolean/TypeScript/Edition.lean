@@ -171,7 +171,11 @@ inductive Feature where
   (§14.10), with section numbers from ES2024. ES2015 is the oldest target. -/
   | localReturnState
   /-- Calls between local declarations: FunctionDeclarationInstantiation
-  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. -/
+  (§10.2.11) and [[Call]] (§10.2.1), with ES2024 section numbers. A caller
+  that changes captured bindings only through a sibling's call statement
+  sees them through the same environment record: ExpressionStatement
+  evaluation (§14.5.1), then GetValue (§6.2.5.5) of the binding that the
+  callee's SetMutableBinding (§9.1.1.1.5) wrote. -/
   | localSiblingCalls
   /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
   and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
@@ -206,6 +210,10 @@ inductive Feature where
   ES2024 §6.1.6.2.3) and the NativeError `RangeError` (ES2020 §19.5.5.2,
   ES2024 §20.5.5.2). The engine chooses the message. -/
   | bigintRangeError
+  /-- `BigInt(x)` on a number, which throws a `RangeError` when `x` is not
+  integral: the BigInt constructor (ES2020 §20.2.1.1, ES2024 §21.2.1.1) and
+  NumberToBigInt (ES2020 §20.2.1.1.1, ES2024 §21.2.1.1.1). -/
+  | bigintOfNumber
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -265,7 +273,7 @@ def Feature.since : Feature → Edition
   | .stringPad => .es2017
   | .objectSpread => .es2018
   | .trimStartEnd | .stableSort => .es2019
-  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .nullishCoalescing | .optionalChaining => .es2020
+  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .bigintOfNumber | .nullishCoalescing | .optionalChaining => .es2020
   | .logicalAssignment | .numericSeparators => .es2021
   | .arrayAt | .stringAt => .es2022
   | .arrayFindLast | .arrayToSorted => .es2023
@@ -275,7 +283,7 @@ def Feature.describe : Feature → String
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
-  | .localSiblingCalls => "calls between local functions"
+  | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
@@ -285,6 +293,7 @@ def Feature.describe : Feature → String
   | .bigintDivision => "bigint '/' and '%'"
   | .bigintBitwise => "bigint '**' and the bitwise operators"
   | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
+  | .bigintOfNumber => "BigInt(x) on a number"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"
