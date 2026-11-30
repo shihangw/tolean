@@ -482,8 +482,11 @@ that the evaluator runs the loop as the printed `List.foldl`. It holds in
 every environment where the locals that the loop reads have values of their
 types, and it reads them back with decoders such as `decInt`. Each lemma
 follows from `exec_fold` in `Certify/Loop.lean`, and the link theorem
-rewrites the loop with it. The certificate covers a counted loop and a
-`range` over a slice when the body cannot `break`, `return` or panic,
+rewrites the loop with it. A loop that a `break` can end is printed with
+`forIn`, and its lemma states that instead. A loop whose body can panic,
+for example on an index or a division, runs in `Except String`, and its
+lemma states that a panic in the body is the panic of the loop. The
+certificate covers a counted loop and a `range` over a slice when the body
 calls no function and holds no other loop. The locals and the elements must
 be `int`, `bool`, `string`, or slices of these.
 

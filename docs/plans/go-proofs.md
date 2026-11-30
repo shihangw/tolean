@@ -95,7 +95,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops whose bodies cannot `break`, `return`, panic or call a function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that can end early or panic, loops that call functions or nest, loops over structs, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break` or panic, whose bodies call no function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that call functions or nest, loops over structs, methods and package state are open |
 
 ## Open questions
 
