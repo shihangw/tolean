@@ -1210,7 +1210,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
           let (c, t') ← translateStmtExpr ctx env e
           unless t'.fits t do reject sp "the value does not have the declared type"
           pure c
-        | [] => if t matches .strct _ then reject sp "the subset declares a struct with a literal" else pure (zeroCode t)
+        | [] => pure (elemZero ctx t)
         | _ => reject sp "declare one variable at a time"
       let env' ← declare env sp x t
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))

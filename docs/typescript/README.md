@@ -1027,7 +1027,22 @@ function count(counts: Record<string, number>, key: string): number {
 ```
 
 `Object.hasOwn` ignores inherited properties, so inside the guard the read
-finds the own property. The certificate generator refuses an unguarded read
+finds the own property. An early return works too, and so does a guard
+bound to a local:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  const has = Object.hasOwn(counts, key);
+  if (!has) {
+    return 0;
+  }
+  return counts[key] ?? 0;
+}
+```
+
+A guard must be in the same callback or loop body as the read.
+
+The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
 trusted alias. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
@@ -1338,12 +1353,14 @@ Tolean rejects these, among others:
   around the read of that same record and key. The generated link theorem
   carries an explicit premise that the IR run succeeds. This excludes
   prototype lookups that the model cannot represent. Certification supports
-  direct function-body guards and local guards inside array callbacks and
-  loops. Their helper proofs derive ownership from the local guard rather
-  than an external success premise. Required certificates cover a guarded
-  map and a guarded sum loop over number-valued records, plus an
-  undefined-test callback and sum loop over optional number values. Guards across
-  bindings, enclosing guards and reduce callbacks remain unsupported.
+  direct function-body guards and local guards inside array callbacks
+  (including `reduce`) and loops. Their helper proofs derive ownership from
+  the local guard rather than an external success premise. A guard also
+  covers its branch after other bindings. A negated guard that returns or
+  continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
+  `has` a guard. Required certificates cover each form over number-valued
+  and optional-valued records. A guard outside a callback or loop body
+  does not cover reads inside it.
   It also refuses unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See
