@@ -141,8 +141,12 @@ the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
 The proofs treat `borrowResult?` and the body as given, so they did not
 change.
 
-Step 8 remains open. Imported borrowing functions remain refused. A loop
-with `break`, `continue` or `return` remains refused too.
+A loop may `break` and `continue` too. The loop translation already carries
+its state through both, so only the shape check changed.
+
+Step 8 remains open. Imported borrowing functions remain refused. A
+`return` inside a loop remains refused too, because the spec runs a borrowing
+body to normal completion only.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared

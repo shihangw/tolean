@@ -942,6 +942,9 @@ def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
       ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
       args.all (fun e => e.borrowValue && ps.all (fun p => !e.leaks p))
   | .throwStmt _ e => ps.all fun p => !e.leaks p
+  -- `break` and `continue` in a loop of the body. A function body cannot
+  -- hold either outside a loop, because the parser refuses that.
+  | .breakStmt _ | .continueStmt _ => true
   -- `const next = (m.get(k) ?? 0n) + x`: a local that holds a value, which
   -- is not one of the maps.
   | .varDecl _ { name, init := some e, .. } =>

@@ -75,6 +75,12 @@ def sliceLen {α : Type _} (xs : List α) : Int := xs.length
 first (`sliceFault`). -/
 def sliceAt {α : Type _} (xs : List α) (i : Int) (z : α) : α := xs.getD i.toNat z
 
+/-- `xs[i] = v` on a slice: the list with `v` at index `i`. An index out of
+range leaves the list as it is, and the translation tests the index first
+(`sliceFault`). -/
+def sliceSet {α : Type _} (xs : List α) (i : Int) (v : α) : List α :=
+  if 0 ≤ i then xs.set i.toNat v else xs
+
 /-- The message of the panic that `xs[i]` causes on a slice, or `""` when `i`
 is in range. -/
 def sliceFault {α : Type _} (xs : List α) (i : Int) : String :=
