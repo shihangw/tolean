@@ -853,6 +853,8 @@ test('a local that changes state and returns an expression agrees with Node', as
     { function: 'loopCalls', args: [encode([start, amount, start]), encode(amount)] },
     { function: 'flags', args: [encode(n)] },
     { function: 'sibling', args: [encode(start)] },
+    { function: 'bodyLocal', args: [encode(start)] },
+    { function: 'callResult', args: [encode(start)] },
   ]);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
@@ -873,13 +875,17 @@ test('a local that changes state and returns an expression agrees with Node', as
     loopCalls: (xs: Array<bigint>, limit: bigint) => bigint;
     flags: (n: number) => boolean;
     sibling: (x: bigint) => bigint;
+    bodyLocal: (x: bigint) => bigint;
+    callResult: (x: bigint) => bigint;
   };
   for (const [i, [start, amount, n]] of inputs.entries()) {
-    expect(result.results[5 * i]).toEqual({ value: encode(mod.f(start)) });
-    expect(result.results[5 * i + 1]).toEqual({ value: encode(mod.returnCall(start, amount)) });
-    expect(result.results[5 * i + 2]).toEqual({ value: encode(mod.loopCalls([start, amount, start], amount)) });
-    expect(result.results[5 * i + 3]).toEqual({ value: encode(mod.flags(n)) });
-    expect(result.results[5 * i + 4]).toEqual({ value: encode(mod.sibling(start)) });
+    expect(result.results[7 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[7 * i + 1]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[7 * i + 2]).toEqual({ value: encode(mod.loopCalls([start, amount, start], amount)) });
+    expect(result.results[7 * i + 3]).toEqual({ value: encode(mod.flags(n)) });
+    expect(result.results[7 * i + 4]).toEqual({ value: encode(mod.sibling(start)) });
+    expect(result.results[7 * i + 5]).toEqual({ value: encode(mod.bodyLocal(start)) });
+    expect(result.results[7 * i + 6]).toEqual({ value: encode(mod.callResult(start)) });
   }
 });
 
