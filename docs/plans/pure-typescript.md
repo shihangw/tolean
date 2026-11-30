@@ -333,6 +333,9 @@ leaves a gap.
     value-returning sibling stays refused. Final return expressions will
     return the state tuple and then the value; see the
     [decision](../decisions/2026-11-30-local-function-state.md).
+    The second and third slices accept any final return expression, also
+    one that reads body locals or calls functions. An earlier `return` in
+    such a function stays refused.
 17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
     catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
     a changed value and throwing anything but an error refused. See the
@@ -405,10 +408,10 @@ that the earlier pull request already contains it.
   changing body with a final value return before it calls `execStmt`, then
   runs `execReturnState` once and writes the captured values back. This fixes
   execution order, not the supported syntax. Earlier returns with captured
-  changes still have no modeled result. A final return expression over
-  parameters and captured variables is accepted. Step 14 still tracks final
-  returns that read body locals or call functions, transitive captures and
-  longer sibling call chains.
+  changes still have no modeled result. A final return expression is
+  accepted, including one that reads body locals or calls functions. Step 14
+  still tracks early returns in state-writing local functions, transitive
+  captures and longer sibling call chains.
   Callers that change state only through a sibling call statement are
   accepted. Callers whose only change comes from a value-returning sibling
   are still refused.
