@@ -58,7 +58,7 @@ theorem eval_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
     simp only [eval, evalElems_same h hs elts hx.2]
   | .composite _ (some (.sliceType sp te)) elts, hx => by
     simp only [Expr.idents, optExprIdents, List.mem_append, not_or] at hx
-    simp only [eval, evalList_same h hs elts hx.2]
+    simp only [eval, evalList_same h hs elts hx.2, evalElems_same h hs elts hx.2]
   | .call _ (.ident _ g) args false, hx => by
     simp only [Expr.idents, List.mem_append, List.mem_singleton, not_or] at hx
     have hg : a.lookup g = b.lookup g := h g (Ne.symm hx.1)
@@ -388,7 +388,7 @@ theorem execLoop_ins {d : Nat} {α : Type} (bA bB : Env → Option Outcome)
       cases ha : bA a' <;> cases hb' : bB b' <;> rw [ha, hb'] at hb <;> simp only [ORel] at hb
       · simp [h1, h2, ha, hb', LRel]
       · next u u' =>
-        cases u <;> cases u' <;> simp only [ORel] at hb
+        cases u <;> cases u' <;> simp only at hb
         all_goals simp only [h1, h2, ha, hb', bind, Option.bind, Option.map, Outcome.toLoop, pure]
         all_goals first
           | (subst hb; simp [LRel])
@@ -411,7 +411,7 @@ theorem LRel.finish {d : Nat} {o o' : Option (Core.Loop.Outcome Env (Except Val 
   rcases o with _ | ⟨u⟩ <;> rcases o' with _ | ⟨u'⟩ <;> simp only [LRel] at h
   · trivial
   all_goals try contradiction
-  all_goals (cases u <;> cases u' <;> simp only [LRel] at h)
+  all_goals (cases u <;> cases u' <;> simp only at h)
   all_goals first
     | contradiction
     | (simp only [bind, Option.bind, ORel]; exact h)
@@ -554,24 +554,88 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
             exact ⟨hx.1.2, hx.2⟩)) fun v v' hv => leave_rel x h v v' hv
     · next _ tag _ cs =>
       simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or, List.nil_append] at hx
-      have htag : (match tag with
-          | none => Core.Res.ok (Val.bool true)
-          | some e => eval p fuel a e) = (match tag with
-          | none => Core.Res.ok (Val.bool true)
-          | some e => eval p fuel b e) := by
-        cases tag with
-        | none => rfl
-        | some e => exact eval_same p fuel x hS hs e hx.1
-      rw [htag]
-      refine withValue_rel x _ fun v => ?_
-      exact ORel.bind x (execClauses_ins h hs v cs none hx.2 (by simp))
-        fun u u' hu => leave_switch_rel x h u u' hu
+      rcases tag with _ | e <;> simp only [optExprIdents] at hx <;> simp only
+      rotate_left
+      rw [eval_same p fuel x hS hs e hx.1]
+      all_goals exact withValue_rel x _ fun v =>
+        ORel.bind x (execClauses_ins h hs v cs none hx.2 nofun) fun u u' hu =>
+          leave_switch_rel x h u u' hu
     · next body =>
       simp only [Stmt.idents] at hx
       exact ORel.bind x (exec_ins h hs body hx) fun u u' hu => leave_rel x h u u' hu
     · exact h
     · exact h
-    all_goals sorry
+    · next _ _ _ _ start _ _ _ stop post _ body =>
+      have hst : x ∉ Expr.idents start := fun hm => hx (by simp [Stmt.idents, optStmtIdents, exprsIdents, hm])
+      have hsp : x ∉ Expr.idents stop := fun hm => hx (by simp [Stmt.idents, optExprIdents, Expr.idents, hm])
+      have hb : x ∉ stmtsIdents body := fun hm => hx (by simp [Stmt.idents, hm])
+      cases countedHead _ _ _ with
+      | none => trivial
+      | some q =>
+        obtain ⟨index, _, _, reads⟩ := q
+        simp only [bind, Option.bind]
+        split
+        · trivial
+        rw [eval_same p fuel x hS hs start hst, eval_same p fuel x hS hs stop hsp]
+        refine withValue_rel x _ fun lo => withValue_rel x _ fun hi => ?_
+        split
+        · split
+          · exact LRel.finish x (execLoop_ins x _ _ (fun value outer => some ((index, value) :: outer))
+              (fun value outer => some ((index, value) :: outer))
+              (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (index, v)⟩)
+              (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
+          · trivial
+        · trivial
+    · next sp span isp index stop bsp body =>
+      have hi : index ≠ x := fun e => hx (by simp [Stmt.idents, optExprIdents, Expr.idents, e])
+      have hie : x ∉ Expr.idents (.ident isp index) := by simpa [Expr.idents] using Ne.symm hi
+      have hsp : x ∉ Expr.idents stop := fun hm => hx (by simp [Stmt.idents, optExprIdents, Expr.idents, hm])
+      have hb : x ∉ stmtsIdents body := fun hm => hx (by simp [Stmt.idents, optStmtIdents, hm])
+      simp only [bind, Option.bind]
+      cases whileForm sp none (some (Expr.binary span "<" (Expr.ident isp index) stop)) none bsp body
+      · trivial
+      cases boundReads stop
+      · trivial
+      simp only
+      split
+      · trivial
+      split
+      · trivial
+      rw [eval_same p fuel x hS hs _ hie, eval_same p fuel x hS hs stop hsp]
+      refine withValue_rel x _ fun lo => withValue_rel x _ fun hi' => ?_
+      split
+      · split
+        · exact LRel.finish x (execLoop_ins x _ _
+            (fun value outer => (outer.lookup index).map fun _ =>
+              (whileIndex index, value) :: outer.set index value)
+            (fun value outer => (outer.lookup index).map fun _ =>
+              (whileIndex index, value) :: outer.set index value)
+            (fun v a' b' h' => by
+              simp only
+              rw [lookup_ins x h' index hi]
+              cases b'.lookup index with
+              | none => exact .inl ⟨rfl, rfl⟩
+              | some _ => exact .inr ⟨_, _, rfl, rfl, Ins.cons x (Ins.set x h' hi v) _⟩)
+            (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
+        · trivial
+      · trivial
+    · next _ _ _ xv ssp sv bsp body =>
+      have hse : x ∉ Expr.idents (.ident ssp sv) := fun hm => hx (by
+        simp only [Expr.idents, List.mem_singleton] at hm; simp [Stmt.idents, Expr.idents, hm])
+      have hb : x ∉ stmtsIdents body := fun hm => hx (by simp [Stmt.idents, hm])
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      rw [eval_same p fuel x hS hs _ hse]
+      refine withValue_rel x _ fun v => ?_
+      split
+      · exact LRel.finish x (execLoop_ins x _ _
+          (fun value outer => some ((xv, value) :: outer))
+          (fun value outer => some ((xv, value) :: outer))
+          (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (xv, v)⟩)
+          (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
+      · trivial
+    · trivial
 termination_by s => (sizeOf s, 0)
 decreasing_by
   all_goals first
