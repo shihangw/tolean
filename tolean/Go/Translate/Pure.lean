@@ -1027,6 +1027,28 @@ def assignsFit (env : Env) (xs : List (String × Ty)) : Bool :=
     | some l => t.fits l.type
     | none => false
 
+/-- The name that an init statement `x := e` or `var x T = e` declares. -/
+def initName? : Stmt → Option String
+  | .assign _ ":=" [.ident _ x] [_] => some x
+  | .decl _ (.mk _ "var" [.value _ [x] (some _) _]) => some x
+  | _ => none
+
+/-- `body` is the block `{ s; st }` of an `if` or `switch` with the init
+statement `s`, which declares a name that `rest` does not use and that is
+no variable of the package. -/
+def initScopeEnds (p : Eval.Program) (body rest : List Stmt) : Bool :=
+  match body with
+  | [s, st] =>
+    match initName? s with
+    | some x =>
+      (match st with
+        | .ifStmt _ none _ _ _ => true
+        | .switchStmt _ none _ _ _ => true
+        | _ => false) &&
+      !(Eval.stmtsIdents rest).contains x && !(p.vars.any (·.1 == x))
+    | none => false
+  | _ => false
+
 mutual
 
 /-- The body for the statements `ss`, which end as `tail` says. -/
@@ -1250,9 +1272,13 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .block sp body => do
       if exitsList true body then
         unless tail.jumps do reject sp "only a branch that always returns may return"
-        unless rest.isEmpty do
-          reject sp "a block, or an if or switch with an init statement, that returns, breaks or continues must end its statements"
-        translateStmts ctx env tail fuel body
+        if rest.isEmpty then translateStmts ctx env tail fuel body
+        -- `if v := f(); c { return … }` with more code after it: the code
+        -- after it does not read `v`, so `v` may stay in scope there.
+        else if initScopeEnds ctx.program body rest then
+          translateStmts ctx env tail fuel (body ++ rest)
+        else
+          reject sp "a block, or an if or switch with an init statement, that returns, breaks or continues must end its statements, unless it is an if or switch whose init statement declares one name that the code after it does not use"
       else
         let names := changedNames body env
         if names.isEmpty then reject sp "a block that does not return must change a local"

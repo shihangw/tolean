@@ -1,4 +1,4 @@
-import tolean.Go.Spec.Eval
+import tolean.Go.Proof.Expr
 
 /-! A binding that the code never names changes nothing.
 
