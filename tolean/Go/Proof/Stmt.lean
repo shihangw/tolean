@@ -1,6 +1,7 @@
 import tolean.Go.Proof.Expr
 import tolean.Go.Proof.Switch
 import tolean.Go.Proof.LoopScope
+import tolean.Go.Proof.Unused
 
 /-!
 The translation of a statement list means what the statements mean.
@@ -1871,6 +1872,63 @@ theorem jump_sim {env : Pure.Env} {tail : Tail} {body : IR.Body} {st : Stmt} {k 
     subst hv
     exact ⟨k, [], ρs, ht, exec_single_out p fuel (hst ρs), fun n _ => ha n, by simp, Frame.refl _ ρs⟩
 
+/-- An init statement `x := e` ends with `x` bound in front, or
+returns or panics. -/
+theorem initName_exec {s : Stmt} {x : String} (hn : initName? s = some x) (ρ : Eval.Env) :
+    ∀ o, Eval.execStmt p fuel ρ s = some o →
+      (∃ w, o = .normal ((x, w) :: ρ)) ∨ (∃ v, o = .ret v) ∨ (∃ v, o = .panic v) := by
+  intro o ho
+  unfold initName? at hn
+  split at hn
+  · cases hn
+    rw [Eval.execStmt.eq_def] at ho
+    simp only [AssignKind.ofString?] at ho
+    unfold Eval.withValue at ho
+    split at ho <;> simp at ho <;> simp [← ho]
+  · cases hn
+
+/-- Statements `ss` mean what `ss'` mean when they run alike but for a
+binding of `x` that `ss'` keep below what they add. -/
+theorem simAt_of_orel {env : Pure.Env} {tail : Tail} {ss ss' : List Stmt} {body : IR.Body}
+    {ρs ρo : Eval.Env} {x : String}
+    (hs : SimAt p fs fuel env tail ss' body ρs ρo)
+    (hr : Unused.ORel x ρs.length (Eval.exec p fuel ρs ss) (Eval.exec p fuel ρs ss'))
+    (hc : ∀ k, k ∈ changesList ss' → k ∈ changesList ss) :
+    SimAt p fs fuel env tail ss body ρs ρo := by
+  refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
+  · rw [hs.1 v hv] at hr
+    cases ho : Eval.exec p fuel ρs ss with
+    | none => rw [ho] at hr; exact hr.elim
+    | some o =>
+      rw [ho] at hr
+      cases o <;> simp only [Unused.ORel] at hr
+      rw [hr]
+  · obtain ⟨k, new, mod, hk, hex, hag, hnew, hfr⟩ := hs.2.1 b ρo' hv
+    rw [hex] at hr
+    have hlen := hfr.length
+    have key : ∀ a, Unused.Ins x ρs.length a (new ++ mod) →
+        ∃ pre, a = pre ++ mod ∧ ∀ q ∈ pre, q ∈ new := by
+      rintro a ⟨pre, suf, w, rfl, hb, hl⟩
+      rw [show pre ++ (x, w) :: suf = (pre ++ [(x, w)]) ++ suf by simp] at hb
+      obtain ⟨h1, h2⟩ := List.append_inj' hb (by rw [hl, hlen])
+      subst h1 h2
+      exact ⟨pre, rfl, fun q hq => by simp [hq]⟩
+    cases ho : Eval.exec p fuel ρs ss with
+    | none => rw [ho] at hr; cases k <;> exact hr.elim
+    | some o =>
+      rw [ho] at hr
+      cases k <;> cases o <;> simp only [Jump.out, Unused.ORel] at hr
+      all_goals
+        obtain ⟨pre, rfl, hpre⟩ := key _ hr
+        exact ⟨_, pre, mod, hk, rfl, hag, fun q hq => hnew q (hpre q hq), hfr.mono hc⟩
+  · rw [hs.2.2 y hv] at hr
+    cases ho : Eval.exec p fuel ρs ss with
+    | none => rw [ho] at hr; exact hr.elim
+    | some o =>
+      rw [ho] at hr
+      cases o <;> simp only [Unused.ORel] at hr
+      rw [hr]
+
 /-- `stmts_sound` and its case for `if`, by induction on the translator's
 fuel. -/
 theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
@@ -2684,7 +2742,39 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
           · next sp bbody =>
             split at h
             · cases rest with
-              | cons _ _ => split at h <;> simp [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
+              | cons r rs =>
+                tm_simp at h
+                obtain ⟨-, ⟨hne, -⟩ | ⟨-, hm, h⟩⟩ := h
+                · simp at hne
+                rw [hp] at hm
+                have sim := ihs env tail _ body h
+                rcases bbody with _ | ⟨s, _ | ⟨st, _ | ⟨_, _⟩⟩⟩
+                all_goals try (simp [initScopeEnds] at hm; done)
+                cases hn : initName? s with
+                | none => simp [initScopeEnds, hn] at hm
+                | some x =>
+                  simp only [initScopeEnds, hn, Bool.and_eq_true, Bool.not_eq_true'] at hm
+                  obtain ⟨⟨hst, hrest⟩, hvar⟩ := hm
+                  have hrest' : x ∉ Eval.stmtsIdents (r :: rs) := by simpa using hrest
+                  have hns : Unused.NoState p x := by
+                    intro g hg
+                    unfold Eval.stateNames at hg
+                    split at hg
+                    · obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hg
+                      have := List.any_eq_false.mp hvar q hq
+                      simp at this
+                    · simp at hg
+                  have hkeep : ∀ ρ1, Unused.OKeep ρ1 (Eval.execStmt p fuel ρ1 st) := by
+                    intro ρ1
+                    split at hst
+                    · exact Unused.if_keep p fuel ρ1 _ _ _ _
+                    · exact Unused.switch_keep p fuel ρ1 _ _ _ _
+                    · simp at hst
+                  intro ρs ρo ha hsc
+                  refine simAt_of_orel p fs fuel (sim ρs ρo ha hsc)
+                    (Unused.merge_rel p fuel x hns hrest' (initName_exec p fuel hn ρs) hkeep) ?_
+                  intro k hk
+                  simpa [changesList, stmtChanges, List.append_assoc] using hk
               | nil =>
                 tm_simp at h
                 obtain ⟨-, h⟩ := h
