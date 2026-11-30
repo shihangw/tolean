@@ -177,6 +177,13 @@ inductive Feature where
   evaluation (§14.5.1), then GetValue (§6.2.5.5) of the binding that the
   callee's SetMutableBinding (§9.1.1.1.5) wrote. -/
   | localSiblingCalls
+  /-- A local call that changes captured bindings and returns the value of a
+  final expression over its parameters and captured bindings: the body's
+  ReturnStatement (§14.10) evaluates the expression with GetValue (§6.2.5.5)
+  in the function's environment record after the earlier statements ran, and
+  the caller sees the bindings that SetMutableBinding (§9.1.1.1.5) wrote.
+  Section numbers are from ES2024. ES2015 is the oldest target. -/
+  | localReturnValue
   /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
   and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
   The translator accepts flagless literals and their `test` method from ES2015. -/
@@ -267,7 +274,7 @@ def Feature.since : Feature → Edition
   | .regexpReplace => .es2015
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
-  | .localReturnState | .localSiblingCalls => .es2015
+  | .localReturnState | .localSiblingCalls | .localReturnValue => .es2015
   | .mapBorrow => .es2015
   | .exponent | .arrayIncludes | .trimWhiteSpace => .es2016
   | .stringPad => .es2017
@@ -284,6 +291,7 @@ def Feature.describe : Feature → String
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
   | .localSiblingCalls => "calls between local functions, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
+  | .localReturnValue => "a local function that changes captured variables and returns an expression of its parameters and captured variables"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
