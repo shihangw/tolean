@@ -88,6 +88,9 @@ assigns state too, so it returns the variables after its results. -/
 -- The arguments read the state before the call.
 #guard check "var n = 3\nfunc G(d int) int { n = n + d; return n }\nfunc F() int { return G(n) }"
   ["G", "F"] "F" [.int 3] (.pair (.int 6) (.int 6))
+-- In a range loop over a slice.
+#guard check "var n int\nfunc G(d int) int { n = n + d; return n }\nfunc F(xs []int) int {\n  s := 0\n  for _, x := range xs {\n    y := G(x)\n    s = s + y\n  }\n  return s\n}"
+  ["G", "F"] "F" [.int 0, .slice [.int 1, .int 2, .int 3]] (.pair (.int 10) (.int 6))
 -- A function that declares the name of a variable it uses is refused.
 #guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(n int) int { return n }" ["G", "F"] "F"
 #guard refused "var n = 7\nfunc G() { n = 8 }\nfunc F(x int) int { n := x; return n }" ["G", "F"] "F"
