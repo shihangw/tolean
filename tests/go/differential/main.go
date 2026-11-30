@@ -22,7 +22,8 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return, and break in a clause; counted loops anywhere but
+// change locals or return, and break in a clause; an if or a switch with an
+// init statement that returns, followed by more code; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
@@ -1315,6 +1316,31 @@ func (g *gen) returningIfInit(t ty, depth int) bool {
 	return true
 }
 
+// returningInitThen writes an if, or a tagless switch with one clause, with
+// an init statement that returns, and then more code that ends with a return
+// of type t. The init local goes out of scope at the end of the statement.
+func (g *gen) returningInitThen(t ty, depth int) bool {
+	mark := len(g.locals)
+	l, init, ok := g.initLocal()
+	if !ok {
+		return false
+	}
+	c := g.initTest(l)
+	if g.chance(0.5) {
+		g.line("if %s; %s {", init, c)
+	} else {
+		g.line("switch %s; {", init)
+		g.line("case %s:", c)
+	}
+	g.indent++
+	g.returning(t, depth)
+	g.indent--
+	g.line("}")
+	g.locals = g.locals[:mark]
+	g.returning(t, depth)
+	return true
+}
+
 // returning writes statements that end with a return of type t.
 func (g *gen) returning(t ty, depth int) {
 	mark := len(g.locals)
@@ -1323,6 +1349,7 @@ func (g *gen) returning(t ty, depth int) {
 	switch {
 	case depth > 0 && g.chance(0.15) && g.returningSwitch(t, depth-1):
 	case depth > 0 && g.chance(0.15) && g.returningIfInit(t, depth-1):
+	case depth > 0 && g.chance(0.15) && g.returningInitThen(t, depth-1):
 	case depth > 0 && g.chance(0.3):
 		g.use(mark)
 		c, _ := g.expr(tBool, 2)
