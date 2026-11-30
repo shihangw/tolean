@@ -43,8 +43,8 @@ Go guide documents it from then on.
 |---|---|---|
 | An exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified; a package where a function that assigns one is not on the proved path, while a reached function uses one ([decision](../decisions/2026-11-29-go-package-state.md)) |
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
-| Done: `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
-| A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that leaves out or reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
+| Done: a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
+| A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
 
 ### Statements and loops
@@ -75,7 +75,8 @@ change the separate work on `switch` and `if`.
 | Done: slices of structs and keyed elements with growing literal keys ([decision](../decisions/2026-11-30-go-slice-literals.md)) | `List P`; the zeros of the gaps written out | Keys that are not literals or do not grow, keyed literals of structs, elided element types |
 | Done: `xs[i] = e` on an owned local, also in a counted loop over `len(xs)` ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that a `range` walks or that a counted bound reads other than by `len(xs)`, `xs[i] op= e` |
 | Done: slices of slices ([decision](../decisions/2026-12-02-go-slices-of-slices.md)) | `List (List T)` | `xss[i][j] = e`, keyed literals of slices, inner literals without their type |
-| Next: slice expressions `xs[a:b]` | | Expressions whose capacity a later `append` reads |
+| Done: slice expressions `xs[a:]` and `xs[:]` ([decision](../decisions/2026-12-03-go-slice-from.md)) | `Go.sliceFrom`, `List.drop` after a test of the bound | A high bound `xs[a:b]` or `xs[a:b:c]`, which can reach past the length up to the capacity; strings; `append` or `xs[i] = e` on a slice that shares its array |
+| Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
 An index check inside the argument of a call or `len`, mixed in one statement
@@ -94,7 +95,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices and several results without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, slices of slices, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, methods and package state are open |
 
 ## Open questions
 

@@ -33,15 +33,15 @@ This module does not need to be trusted. If it writes a wrong term or a wrong
 theorem, Lean refuses the file.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
-`bool`, `string`, a struct of the package, or a slice of these, or that
+`bool`, `string`, a struct of the package, or a slice of these or of
+slices of them, or that
 panics and returns such a value, and whose body and callees have no loop.
 The certificate defines an encoder for each struct, which gives the
 interpreter's value of a printed structure, and a slice maps the encoder of
 its elements. A function with several results returns a tuple, which the
 interpreter gives as `Val.pair` of the first and the rest. Each other
 function of the proved path is left out, with the reason. A loop would need
-a lemma about the fold, as TypeScript's certificates have, and a slice of
-slices needs an encoder.
+a lemma about the fold, as TypeScript's certificates have.
 -/
 namespace tolean.Go.Syntax
 
@@ -83,7 +83,6 @@ def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × Stri
     if (structs.lookup name).isSome then
       some (s!"_root_.{ns}.{tolean.IR.identName name}", tolean.IR.identName s!"enc{name}")
     else none
-  | .list (.list _) => none
   | .tuple (a :: b :: rest) => do
     let parts ← (a :: b :: rest).attach.mapM fun ⟨t, _⟩ => encoder structs ns t
     let n := parts.length
@@ -201,7 +200,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
     let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
+    -- The proof can need more than the default heartbeats: a slice of
+    -- slices, as in `g[i][j]`, makes many branches.
     theorems := theorems.push <|
+      s!"set_option maxHeartbeats 400000 in\n" ++
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++

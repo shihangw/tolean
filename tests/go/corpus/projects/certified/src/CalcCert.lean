@@ -363,6 +363,7 @@ def ir : List tolean.Go.IR.Decl :=
 theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by
   decide +kernel
 
+set_option maxHeartbeats 400000 in
 theorem Clamp_link (x0 : Int) (x1 : Int) (x2 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Clamp"⟩ [Val.int x0, Val.int x1, Val.int x2] =
       some (.ok (Val.int (_root_.Calc.Clamp x0 x1 x2))) := by
@@ -375,6 +376,7 @@ theorem Clamp_cert (x0 : Int) (x1 : Int) (x2 : Int) :
   tolean.Go.Proof.translate_sound decls order "Clamp" _ _ _
     (by rw [translated]; exact Clamp_link x0 x1 x2)
 
+set_option maxHeartbeats 400000 in
 theorem Share_link (x0 : Int) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Share"⟩ [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Calc.Share x0 x1)) := by
@@ -387,6 +389,7 @@ theorem Share_cert (x0 : Int) (x1 : Int) :
   tolean.Go.Proof.translate_sound decls order "Share" _ _ _
     (by rw [translated]; exact Share_link x0 x1)
 
+set_option maxHeartbeats 400000 in
 theorem Label_link (x0 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Label"⟩ [Val.int x0] =
       some (.ok (Val.str (_root_.Calc.Label x0))) := by

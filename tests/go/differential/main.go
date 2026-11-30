@@ -35,9 +35,10 @@
 // positional, keyed and empty literals, field reads and field writes, and
 // calls of methods with a value receiver that read a field; and
 // slice locals of the basic types from literals, `var xs []T` and
-// make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
-// when i is out of range, and slices of slices [][]T from literals of
-// literals and `var`, with append, xss[i] = []T{…}, len(xss) and xss[i][j]. A
+// make([]T, 0, c), with xs = append(xs, …), len(xs), xs[i] and xs[a:][i],
+// which panic when i or a is out of range, and slices of slices [][]T from
+// literals of literals and `var`, with append, xss[i] = []T{…}, len(xss) and
+// xss[i][j]. A
 // function that may panic is called only
 // where the subset allows it: alone after :=, =, var or return. Go's main
 // recovers each panic and prints its message. The generator also writes
@@ -348,7 +349,7 @@ func (g *gen) fields(t ty) []string {
 }
 
 // structLocal declares a local of the program's struct type from a
-// positional, keyed or empty literal, or with `var v S` and no value, then
+// positional, keyed (perhaps leaving out fields) or empty literal, or with `var v S` and no value, then
 // sets one of its fields, which also uses it.
 func (g *gen) structLocal() {
 	if g.structName == "" {
@@ -367,13 +368,17 @@ func (g *gen) structLocal() {
 		lit = g.structName + "{}"
 	default:
 		keyed := g.chance(0.5)
-		parts := make([]string, len(g.structFields))
+		var parts []string
 		for j, t := range g.structFields {
+			// A keyed literal may leave out a field, which gets its zero value.
+			if keyed && g.chance(0.3) {
+				continue
+			}
 			e, _ := g.expr(t, 1)
 			if keyed {
 				e = fmt.Sprintf("F%d: %s", j, e)
 			}
-			parts[j] = e
+			parts = append(parts, e)
 		}
 		lit = g.structName + "{" + strings.Join(parts, ", ") + "}"
 	}
@@ -730,7 +735,22 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	}
 	l.used = true
 	g.panics = true
-	return fmt.Sprintf("%s[%s]", l.name, i), true
+	base := l.name
+	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
+	// range.
+	if g.chance(0.3) {
+		a := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst(tInt, depth-1); ok {
+				a = e
+			}
+		}
+		if g.chance(0.2) {
+			a = ""
+		}
+		base = fmt.Sprintf("%s[%s:]", l.name, a)
+	}
+	return fmt.Sprintf("%s[%s]", base, i), true
 }
 
 // index returns int(s[i]) or int64(s[i]). Go refuses a constant index that

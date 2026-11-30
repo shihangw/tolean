@@ -1044,7 +1044,20 @@ A guard must be in the same callback or loop body as the read.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
-trusted alias. See the
+trusted alias.
+
+A key that starts with a literal such as `"item:"` needs no guard, because
+no name of `Object.prototype` starts with that text:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  return counts[`item:${id}`] ?? 0;
+}
+```
+
+The certificate for `count` has no premise. A prefix that starts such a
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
+key must be written in the read itself, not bound to a local first. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1361,7 +1374,10 @@ Tolean rejects these, among others:
   `has` a guard. Required certificates cover each form over number-valued
   and optional-valued records. A guard outside a callback or loop body
   does not cover reads inside it.
-  It also refuses unguarded reads, even with a fallback. Its message names
+  A read whose key starts with a literal that starts no name of
+  `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
+  no premise.
+  It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
@@ -1591,8 +1607,14 @@ A loop in a borrowing function may `break` and `continue`. The output's
 `forIn` stops with `ForInStep.done` or goes on with `ForInStep.yield`, and
 the maps travel in its state either way.
 
-Some cases remain refused. A loop may not `return`, and only `for…of` loops
-are accepted. Imported borrows remain refused, and
+A `void` function may also `return;` inside its final loop, when no
+statement follows that loop. The spec runs that `return` as a `break`,
+because stopping the loop ends the function either way. A `return` in a
+nested loop would stop only the nested loop as a `break`, so it stays
+refused.
+
+Some cases remain refused. Any other `return` inside a loop is refused, and
+only `for…of` loops are accepted. Imported borrows remain refused, and
 borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
