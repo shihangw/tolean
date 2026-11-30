@@ -1027,10 +1027,9 @@ def assignsFit (env : Env) (xs : List (String × Ty)) : Bool :=
     | some l => t.fits l.type
     | none => false
 
-/-- The name that an init statement `x := e` or `var x T = e` declares. -/
+/-- The name that an init statement `x := e` declares. -/
 def initName? : Stmt → Option String
   | .assign _ ":=" [.ident _ x] [_] => some x
-  | .decl _ (.mk _ "var" [.value _ [x] (some _) _]) => some x
   | _ => none
 
 /-- `body` is the block `{ s; st }` of an `if` or `switch` with the init

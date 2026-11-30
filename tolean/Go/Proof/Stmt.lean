@@ -1871,7 +1871,7 @@ theorem jump_sim {env : Pure.Env} {tail : Tail} {body : IR.Body} {st : Stmt} {k 
     subst hv
     exact ⟨k, [], ρs, ht, exec_single_out p fuel (hst ρs), fun n _ => ha n, by simp, Frame.refl _ ρs⟩
 
-/-- An init statement that declares `x` ends with `x` bound in front, or
+/-- An init statement `x := e` ends with `x` bound in front, or
 returns or panics. -/
 theorem initName_exec {s : Stmt} {x : String} (hn : initName? s = some x) (ρ : Eval.Env) :
     ∀ o, Eval.execStmt p fuel ρ s = some o →
@@ -1884,16 +1884,6 @@ theorem initName_exec {s : Stmt} {x : String} (hn : initName? s = some x) (ρ : 
     simp only [AssignKind.ofString?] at ho
     unfold Eval.withValue at ho
     split at ho <;> simp at ho <;> simp [← ho]
-  · cases hn
-    rw [Eval.execStmt.eq_def] at ho
-    simp only at ho
-    split at ho
-    · unfold Eval.withValue at ho
-      split at ho <;> simp at ho <;> simp [← ho]
-    · simp only [bind, Option.bind] at ho
-      split at ho <;> simp [pure] at ho
-      simp [← ho]
-    · simp at ho
   · cases hn
 
 /-- Statements `ss` mean what `ss'` mean when they run alike but for a
