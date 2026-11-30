@@ -47,89 +47,143 @@ theorem paramList_names {ctx : Ctx} :
         simp only [Eval.paramNames] at this ⊢
         simp [this, Function.comp_def]
 
+theorem stateParams_names {ctx : Ctx} :
+    ∀ {vs : List (String × Option Expr × Val)} {st : List (String × Ty)},
+      stateParams ctx vs = some st → st.map (·.1) = vs.map (·.1)
+  | [], st, h => by simp only [stateParams, Option.some.injEq] at h; subst h; rfl
+  | (x, te, v) :: rest, st, h => by
+    simp only [stateParams] at h
+    obtain ⟨t, -, h⟩ := Option.bind_eq_some_iff.mp h
+    obtain ⟨st', hr, h⟩ := Option.bind_eq_some_iff.mp h
+    have h : _ = st := Option.some.inj h
+    subst h
+    simp [stateParams_names hr]
+
+/-- The function that `Eval.funcOf` gives for a declaration, with the
+program's state. -/
+abbrev funcOfP (p : Eval.Program) : Decl → Option (String × List String × Stmt) :=
+  Eval.funcOf (p.vars.map (·.1)) p.stateful p.writers
+
+/-- What `funcShape` gives is what `Eval.funcOf` gives. -/
+theorem funcShape_ok {ctx : Ctx} {sp : Span} {name : String} {params : List Field}
+    {results : Option (List Field)}
+    {bsp : Span} {body : List Stmt} {ps : List (String × Ty)} {result : Ty} {ss : List Stmt}
+    (h : funcShape ctx sp name params results bsp body = .ok (ps, result, ss))
+    (hn : (name == "init" || name == "_") = false) :
+    ∃ bsp', funcOfP ctx.program (.func sp none name params results (.block bsp body)) =
+      some (name, ps.map (·.1), .block bsp' ss) := by
+  unfold funcShape at h
+  cases hps : paramList ctx params with
+  | none => simp [hps] at h <;> exact absurd h reject_ne_ok
+  | some ps₀ =>
+  cases hrs : resultList ctx (results.getD []) with
+  | none => simp [hps, hrs] at h <;> exact absurd h reject_ne_ok
+  | some rs =>
+  simp only [hps, hrs] at h
+  cases hst : ctx.program.stateful.contains name
+  · rw [hst] at h
+    simp only [Bool.not_false, ↓reduceIte] at h
+    tm_simp at h
+    obtain ⟨-, rfl, -, rfl⟩ := h
+    refine ⟨bsp, ?_⟩
+    have hst' : name ∉ ctx.program.stateful := by simpa using hst
+    simp [funcOfP, Eval.funcOf, hn, hst', paramList_names hps, Eval.withResults]
+  · rw [hst] at h
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    split at h
+    · exact absurd h reject_ne_ok
+    next hsh =>
+      cases hsp : stateParams ctx ctx.program.vars with
+      | none => simp [hsp] at h <;> exact absurd h reject_ne_ok
+      | some st =>
+      simp only [hsp] at h
+      tm_simp at h
+      obtain ⟨-, h⟩ := h
+      split at h
+      · next bsp' ss' hb =>
+        tm_simp at h
+        obtain ⟨rfl, -, rfl⟩ := h
+        refine ⟨bsp', ?_⟩
+        have hst' : name ∈ ctx.program.stateful := by simpa using hst
+        have hsh' := hsh
+        simp only [Bool.not_eq_true] at hsh'
+        simp only [funcOfP, Eval.funcOf, hn, hst, hsh', Bool.false_eq_true, ↓reduceIte, hb,
+          Option.some.injEq, Prod.mk.injEq, true_and, and_true]
+        simp [stateParams_names hsp, paramList_names hps]
+        all_goals simpa using hsh'
+      · exact absurd h reject_ne_ok
+
 /-- What `translateFunc` gives for a function that it accepts. -/
 theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
     (h : translateFunc ctx d = .ok (decl, sig)) :
-    ∃ sp name fields results bsp body, ∃ (ps : List (String × Ty)) (result : Ty) (monadic : Bool)
+    ∃ name bsp ss, ∃ (ps : List (String × Ty)) (result : Ty) (monadic : Bool)
       (ret : IR.Ty) (b : IR.Body),
-      d = .func sp none name fields results (.block bsp body) ∧
-      ps.map (·.1) = Eval.paramNames fields ∧
+      funcOfP ctx.program d = some (name, ps.map (·.1), .block bsp ss) ∧
+      (∃ sp params results body, d = .func sp none name params results body) ∧
       decl = .function name (ps.map fun (n, t) => (n, t.lean)) ret b ∧
       sig.name = name ∧
-      translateTop ctx (ps.map fun (n, t) => Local.mk n t) result monadic
-        (Eval.resultDecls results ++ body) = .ok b := by
+      translateTop ctx (ps.map fun (n, t) => Local.mk n t) result monadic ss = .ok b := by
   unfold translateFunc at h
   split at h
   · next sp name params rt bsp body =>
     tm_simp at h
-    obtain ⟨-, h⟩ := h
-    cases hps : paramList ctx params with
-    | none => simp [hps, reject, throw, throwThe, MonadExceptOf.throw] at h
-    | some ps =>
-      cases hr : resultTy ctx rt with
-      | none => simp [hps, hr, reject, throw, throwThe, MonadExceptOf.throw] at h
-      | some result =>
-        simp only [hps, hr] at h
-        tm_simp at h
-        obtain ⟨-, -, b, hb, h⟩ := h
-        rcases h with ⟨-, h⟩ | ⟨-, -, b', hb', h⟩
-        · simp only [Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          exact ⟨sp, name, params, _, bsp, body, ps, result, false, _, b, rfl, paramList_names hps,
-            rfl, rfl, hb⟩
-        · simp only [Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          exact ⟨sp, name, params, _, bsp, body, ps, result, true, _, b', rfl, paramList_names hps,
-            rfl, rfl, hb'⟩
+    obtain ⟨hok, ⟨ps, result, ss⟩, hsh, -, -, b, hb, h⟩ := h
+    have hn : (name == "init" || name == "_") = false := by
+      cases hi : name == "init" <;> cases hu : name == "_" <;> simp_all [nameOK, takenNames]
+    obtain ⟨bsp', hf⟩ := funcShape_ok hsh hn
+    rcases h with ⟨-, h⟩ | ⟨-, -, b', hb', h⟩
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨name, bsp', ss, ps, result, false, _, b, hf, ⟨_, _, _, _, rfl⟩, rfl, rfl, hb⟩
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨name, bsp', ss, ps, result, true, _, b', hf, ⟨_, _, _, _, rfl⟩, rfl, rfl, hb'⟩
   · exact absurd h reject_ne_ok
   · exact absurd h throw_ne_ok
 
 /-- The function that a search of the declarations `ds` finds is the one that
 a call finds among their functions. -/
-theorem find_lookup :
-    ∀ {ds : List Decl} {name : String} {sp : Span} {r : Option (List Field)} {n : String}
-      {fields : List Field} {results : Option (List Field)} {body : Stmt},
+theorem find_lookup {V S W : List String} :
+    ∀ {ds : List Decl} {name : String} {d : Decl} {x : List String × Stmt},
       ds.find? (fun
         | .func _ none n .. => n == name && !(n == "init" || n == "_")
-        | _ => false) = some (.func sp r n fields results body) →
-      (ds.filterMap Eval.funcOf).lookup name = some (Eval.paramNames fields, Eval.withResults results body)
-  | [], _, _, _, _, _, _, _, h => by simp at h
-  | d :: ds, name, sp, r, n, fields, results, body, h => by
+        | _ => false) = some d → Eval.funcOf V S W d = some (name, x) →
+      (ds.filterMap (Eval.funcOf V S W)).lookup name = some x
+  | [], _, _, _, h, _ => by simp at h
+  | d' :: ds, name, d, x, h, hd => by
     simp only [List.find?_cons] at h
     simp only [List.filterMap_cons]
     split at h
-    · next hd =>
-      simp only [Option.some.injEq] at h
+    · simp only [Option.some.injEq] at h
       subst h
-      cases r with
-      | some _ => simp at hd
-      | none =>
-        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_eq_eq_not, Bool.not_true,
-          Bool.or_eq_false_iff] at hd
-        obtain ⟨rfl, h1, h2⟩ := hd
-        simp [Eval.funcOf, h1, h2]
-    · next hd =>
-      have ih := find_lookup (ds := ds) h
-      cases d with
-      | gen _ => simpa [Eval.funcOf] using ih
-      | func sp' r' n' fields' results' body' =>
-        cases r' with
-        | some _ => simpa [Eval.funcOf] using ih
-        | none =>
-          have hd' : (n' == name && !(n' == "init" || n' == "_")) = false := hd
-          by_cases hi : (n' == "init" || n' == "_") = true
-          · simpa [Eval.funcOf, hi] using ih
-          · have hne : n' ≠ name := by
-              intro heq; subst heq; simp [hi] at hd'
-            have hne' : (name == n') = false := by simpa using Ne.symm hne
-            simp [Eval.funcOf, hi, List.lookup, hne', ih]
+      simp [hd]
+    · next hne =>
+      have ih := find_lookup (V := V) (S := S) (W := W) (ds := ds) h hd
+      cases hf : Eval.funcOf V S W d' with
+      | none => simpa using ih
+      | some y =>
+        obtain ⟨n', y'⟩ := y
+        have hn' : n' ≠ name := by
+          intro heq; subst heq
+          cases d' with
+          | gen _ => simp [Eval.funcOf] at hf
+          | func _ r n _ _ _ =>
+            cases r with
+            | some _ => simp [Eval.funcOf] at hf
+            | none =>
+              simp only [Eval.funcOf] at hf
+              split at hf
+              · simp at hf
+              · split at hf <;> (try split at hf) <;> simp_all
+        have : (name == n') = false := by simpa using Ne.symm hn'
+        simp [List.lookup, this, ih]
 
 /-- The function that `findFunc` finds is the one that a call finds. -/
-theorem findFunc_lookup {decls : List Decl} {name : String} {sp : Span} {r : Option (List Field)}
-    {n : String} {fields : List Field} {results : Option (List Field)} {body : Stmt}
-    (h : findFunc decls name = some (.func sp r n fields results body)) :
-    (Eval.program decls).funcs.lookup name = some (Eval.paramNames fields, Eval.withResults results body) :=
-  find_lookup h
+theorem findFunc_lookup {decls : List Decl} {name : String} {d : Decl}
+    {x : List String × Stmt} (h : findFunc decls name = some d)
+    (hd : funcOfP (Eval.program decls) d = some (name, x)) :
+    (Eval.program decls).funcs.lookup name = some x :=
+  find_lookup h hd
 
 /-! ### The output's functions -/
 
@@ -266,9 +320,14 @@ theorem body_agree (fuel : Nat)
   simp only [Prod.mk.injEq] at hx
   obtain ⟨rfl, rfl⟩ := hx
   obtain ⟨r, hr, hr1⟩ := List.mem_map.mp hmem
-  obtain ⟨d, ks, hfind, htr⟩ := translateFuncsFrom_accepted decls order [] (by simp [Accepted]) r hr
-  obtain ⟨sp, name, fields, results, bsp, body, ps, result, monadic, ret', b', rfl, hnames, hdecl,
-    hsig, hstmts⟩ := translateFunc_ok htr
+  have hr' : r ∈ translateFuncsFrom decls order [] := by
+    simp only [translateFuncs] at hr
+    split at hr
+    · exact hr
+    · exact (List.mem_filter.mp hr).1
+  obtain ⟨d, ks, hfind, htr⟩ := translateFuncsFrom_accepted decls order [] (by simp [Accepted]) r hr'
+  obtain ⟨name, bsp, ss, ps, result, monadic, ret', b', hfo, -, hdecl, hsig, hstmts⟩ :=
+    translateFunc_ok htr
   rw [hr1] at hdecl
   simp only [IR.Decl.function.injEq] at hdecl
   obtain ⟨rfl, rfl, -, rfl⟩ := hdecl
@@ -278,9 +337,9 @@ theorem body_agree (fuel : Nat)
       ps.map (·.1) := by simp
   rw [hps] at hlen ⊢
   have hlen' : ps.length = vs.length := by simpa using hlen
-  refine ⟨_, _, findFunc_lookup hfind, by rw [← hnames]; exact hlen, fun o hex hno => ?_⟩
+  refine ⟨_, _, findFunc_lookup hfind hfo, hlen, fun o hex hno => ?_⟩
   have hb := hsim _ _ (Agree.refl _) (scoped_params ps vs hlen')
-  rw [← hnames, Eval.withResults, execStmt_block]
+  rw [execStmt_block]
   cases o with
   | ret v => rw [hb.1 v hex]; rfl
   | panic x => rw [hb.2.2 x hex]; rfl
