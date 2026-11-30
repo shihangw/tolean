@@ -1,4 +1,4 @@
-// expect: 9:3 a called sibling may not call another local function yet
+// expect: 9:3 a sibling call requires each captured variable to be named in its caller
 export function f(x: bigint): bigint {
   function first(value: bigint): bigint {
     return value + 1n;
