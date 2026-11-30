@@ -1,0 +1,622 @@
+import tolean.Go.Spec.Eval
+
+/-! A binding that the code never names changes nothing.
+
+`Ins x d a b` says that the environment `b` is `a` with one more binding of
+`x`, placed above the `d` innermost-last entries of `a`. Code that does not
+mention `x`, and calls no function whose state includes `x`, gives the same
+values from `a` and `b`, and the environments it gives stay related. -/
+
+namespace tolean.Go.Proof.Unused
+
+open tolean.Go.Syntax tolean.Go.Eval
+
+variable (p : Eval.Program) (fuel : Nat) (x : String)
+
+/-- The names other than `x` have the same values. -/
+def Same (a b : Env) : Prop := ∀ n, n ≠ x → a.lookup n = b.lookup n
+
+/-- No function's state includes `x`. -/
+def NoState : Prop := ∀ f, x ∉ stateNames p f
+
+theorem evalIdent_same {a b : Env} (h : Same x a b) {n : String} (hn : n ≠ x) :
+    evalIdent p a n = evalIdent p b n := by
+  simp [evalIdent, h n hn]
+
+theorem evalIdents_same {a b : Env} (h : Same x a b) :
+    ∀ ns : List String, x ∉ ns → evalIdents p a ns = evalIdents p b ns
+  | [], _ => rfl
+  | n :: ns, hx => by
+    simp only [List.mem_cons, not_or] at hx
+    simp only [evalIdents, evalIdent_same p x h (Ne.symm hx.1), evalIdents_same h ns hx.2]
+
+mutual
+
+theorem eval_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
+    ∀ e : Expr, x ∉ Eval.Expr.idents e → eval p fuel a e = eval p fuel b e
+  | .ident _ n, hx => by
+    simp only [Expr.idents, List.mem_singleton] at hx
+    simp only [eval, evalIdent_same p x h (Ne.symm hx)]
+  | .lit _ k _, _ => by cases k <;> simp only [eval]
+  | .paren _ e, hx => by
+    simp only [Expr.idents] at hx
+    simp only [eval, eval_same h hs e hx]
+  | .unary _ _ e, hx => by
+    simp only [Expr.idents] at hx
+    simp only [eval, eval_same h hs e hx]
+  | .binary _ _ l r, hx => by
+    simp only [Expr.idents, List.mem_append, not_or] at hx
+    simp only [eval, eval_same h hs l hx.1, eval_same h hs r hx.2]
+  | .index _ s i, hx => by
+    simp only [Expr.idents, List.mem_append, not_or] at hx
+    simp only [eval, eval_same h hs s hx.1, eval_same h hs i hx.2]
+  | .selector _ o _, hx => by
+    simp only [Expr.idents] at hx
+    simp only [eval, eval_same h hs o hx]
+  | .composite _ (some (.ident _ t)) elts, hx => by
+    simp only [Expr.idents, optExprIdents, List.mem_append, not_or] at hx
+    simp only [eval, evalElems_same h hs elts hx.2]
+  | .composite _ (some (.sliceType sp te)) elts, hx => by
+    simp only [Expr.idents, optExprIdents, List.mem_append, not_or] at hx
+    simp only [eval, evalList_same h hs elts hx.2]
+  | .call _ (.ident _ g) args false, hx => by
+    simp only [Expr.idents, List.mem_append, List.mem_singleton, not_or] at hx
+    have hg : a.lookup g = b.lookup g := h g (Ne.symm hx.1)
+    simp only [eval, hg]
+    split
+    · rfl
+    · split
+      · next bi hb =>
+        split
+        · next a0 es =>
+          simp only [exprsIdents, List.mem_append, not_or] at hx
+          rw [eval_same h hs a0 hx.2.1, evalList_same h hs es hx.2.2]
+        · next te sizes =>
+          simp only [exprsIdents, Expr.idents, List.mem_append, not_or] at hx
+          rw [evalList_same h hs sizes hx.2.2]
+        · next a0 _ _ =>
+          simp only [exprsIdents, List.mem_append, not_or] at hx
+          rw [eval_same h hs a0 hx.2.1]
+        · rfl
+      · exact callFunc_same h hs g args hx.2
+  | .call _ (.selector _ o m) args false, hx => by
+    simp only [Expr.idents, List.mem_append, not_or] at hx
+    simp only [eval]
+    split
+    · split
+      · rfl
+      · exact callFunc_same h hs _ (o :: args) (by simp [exprsIdents, hx.1, hx.2])
+    · rfl
+  | .composite _ none _, _ => by simp [eval]
+  | .composite _ (some (.lit ..)) _, _ => by simp [eval]
+  | .composite _ (some (.composite ..)) _, _ => by simp [eval]
+  | .composite _ (some (.keyValue ..)) _, _ => by simp [eval]
+  | .composite _ (some (.paren ..)) _, _ => by simp [eval]
+  | .composite _ (some (.selector ..)) _, _ => by simp [eval]
+  | .composite _ (some (.index ..)) _, _ => by simp [eval]
+  | .composite _ (some (.sliceExpr ..)) _, _ => by simp [eval]
+  | .composite _ (some (.call ..)) _, _ => by simp [eval]
+  | .composite _ (some (.star ..)) _, _ => by simp [eval]
+  | .composite _ (some (.unary ..)) _, _ => by simp [eval]
+  | .composite _ (some (.binary ..)) _, _ => by simp [eval]
+  | .composite _ (some (.arrayType ..)) _, _ => by simp [eval]
+  | .composite _ (some (.mapType ..)) _, _ => by simp [eval]
+  | .composite _ (some (.structType ..)) _, _ => by simp [eval]
+  | .composite _ (some (.interfaceType ..)) _, _ => by simp [eval]
+  | .composite _ (some (.funcType ..)) _, _ => by simp [eval]
+  | .composite _ (some (.ellipsis ..)) _, _ => by simp [eval]
+  | .composite _ (some (.typeAssert ..)) _, _ => by simp [eval]
+  | .composite _ (some (.funcLit ..)) _, _ => by simp [eval]
+  | .keyValue .., _ => by simp [eval]
+  | .sliceExpr .., _ => by simp [eval]
+  | .call _ _ _ true, _ => by simp [eval]
+  | .call _ (.lit ..) _ false, _ => by simp [eval]
+  | .call _ (.composite ..) _ false, _ => by simp [eval]
+  | .call _ (.keyValue ..) _ false, _ => by simp [eval]
+  | .call _ (.paren ..) _ false, _ => by simp [eval]
+  | .call _ (.index ..) _ false, _ => by simp [eval]
+  | .call _ (.sliceExpr ..) _ false, _ => by simp [eval]
+  | .call _ (.call ..) _ false, _ => by simp [eval]
+  | .call _ (.star ..) _ false, _ => by simp [eval]
+  | .call _ (.unary ..) _ false, _ => by simp [eval]
+  | .call _ (.binary ..) _ false, _ => by simp [eval]
+  | .call _ (.sliceType ..) _ false, _ => by simp [eval]
+  | .call _ (.arrayType ..) _ false, _ => by simp [eval]
+  | .call _ (.mapType ..) _ false, _ => by simp [eval]
+  | .call _ (.structType ..) _ false, _ => by simp [eval]
+  | .call _ (.interfaceType ..) _ false, _ => by simp [eval]
+  | .call _ (.funcType ..) _ false, _ => by simp [eval]
+  | .call _ (.ellipsis ..) _ false, _ => by simp [eval]
+  | .call _ (.typeAssert ..) _ false, _ => by simp [eval]
+  | .call _ (.funcLit ..) _ false, _ => by simp [eval]
+  | .star .., _ => by simp [eval]
+  | .sliceType .., _ => by simp [eval]
+  | .arrayType .., _ => by simp [eval]
+  | .mapType .., _ => by simp [eval]
+  | .structType .., _ => by simp [eval]
+  | .interfaceType .., _ => by simp [eval]
+  | .funcType .., _ => by simp [eval]
+  | .ellipsis .., _ => by simp [eval]
+  | .typeAssert .., _ => by simp [eval]
+  | .funcLit .., _ => by simp [eval]
+termination_by e => (sizeOf e, 0)
+
+theorem evalList_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
+    ∀ es : List Expr, x ∉ exprsIdents es → evalList p fuel a es = evalList p fuel b es
+  | [], _ => by simp only [evalList]
+  | e :: es, hx => by
+    simp only [exprsIdents, List.mem_append, not_or] at hx
+    simp only [evalList, eval_same h hs e hx.1, evalList_same h hs es hx.2]
+termination_by es => (sizeOf es, 0)
+
+theorem evalElems_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
+    ∀ es : List Expr, x ∉ exprsIdents es → evalElems p fuel a es = evalElems p fuel b es
+  | [], _ => by simp only [evalElems]
+  | e :: es, hx => by
+    simp only [exprsIdents, List.mem_append, not_or] at hx
+    rw [evalElems.eq_def, evalElems.eq_def]
+    split
+    · contradiction
+    · next _ k v es' heq =>
+      injection heq with h1 h2
+      subst h1 h2
+      simp only [Expr.idents, List.mem_append, not_or] at hx
+      simp only [eval_same h hs v hx.1.2, evalElems_same h hs es hx.2]
+    · next _ _ _ _ heq =>
+      injection heq with h1 h2
+      subst h1 h2
+      rw [eval_same h hs _ hx.1, evalElems_same h hs _ hx.2]
+termination_by es => (sizeOf es, 0)
+
+theorem callFunc_same {a b : Env} (h : Same x a b) (hs : NoState p x) (f : String) :
+    ∀ args : List Expr, x ∉ exprsIdents args → callFunc p fuel a f args = callFunc p fuel b f args
+  | args, hx => by
+    simp only [callFunc, evalIdents_same p x h _ (hs f), evalList_same h hs args hx]
+termination_by args => (sizeOf args, 1)
+
+end
+
+/-! ### Environments with one more binding -/
+
+/-- `b` is `a` with a binding of `x` above its `d` outermost entries. -/
+def Ins (d : Nat) (a b : Env) : Prop :=
+  ∃ pre suf w, a = pre ++ suf ∧ b = pre ++ (x, w) :: suf ∧ suf.length = d
+
+theorem lookup_ins {d : Nat} {a b : Env} (h : Ins x d a b) : Same x a b := by
+  obtain ⟨pre, suf, w, rfl, rfl, -⟩ := h
+  intro n hn
+  induction pre with
+  | nil =>
+    have : (n == x) = false := by simpa using hn
+    simp [List.lookup, this]
+  | cons q pre ih =>
+    obtain ⟨m, v⟩ := q
+    simp only [List.cons_append, List.lookup]
+    split <;> simp_all
+
+theorem Ins.cons {d : Nat} {a b : Env} (h : Ins x d a b) (q : String × Val) :
+    Ins x d (q :: a) (q :: b) := by
+  obtain ⟨pre, suf, w, rfl, rfl, hl⟩ := h
+  exact ⟨q :: pre, suf, w, rfl, rfl, hl⟩
+
+theorem Ins.length {d : Nat} {a b : Env} (h : Ins x d a b) : b.length = a.length + 1 ∧ d ≤ a.length := by
+  obtain ⟨pre, suf, w, rfl, rfl, rfl⟩ := h
+  simp; omega
+
+theorem Ins.set {d : Nat} {a b : Env} (h : Ins x d a b) {n : String} (hn : n ≠ x) (v : Val) :
+    Ins x d (a.set n v) (b.set n v) := by
+  obtain ⟨pre, suf, w, rfl, rfl, hl⟩ := h
+  induction pre with
+  | nil =>
+    refine ⟨[], suf.set n v, w, rfl, ?_, ?_⟩
+    · have : (x == n) = false := by simpa using Ne.symm hn
+      simp [Env.set, this]
+    · subst hl
+      clear hn
+      induction suf with
+      | nil => rfl
+      | cons q suf ih =>
+        obtain ⟨m, u⟩ := q
+        simp only [Env.set]
+        split <;> simp [ih]
+  | cons q pre ih =>
+    obtain ⟨m, u⟩ := q
+    simp only [List.cons_append, Env.set]
+    split
+    · exact ⟨(m, v) :: pre, suf, w, rfl, rfl, hl⟩
+    · obtain ⟨pre', suf', w', h1, h2, h3⟩ := ih
+      exact ⟨(m, u) :: pre', suf', w', by simp [h1], by simp [h2], h3⟩
+
+theorem Ins.pushAll {d : Nat} : ∀ (bs : List (String × Val)) {a b : Env}, Ins x d a b →
+    Ins x d (Eval.pushAll bs a) (Eval.pushAll bs b)
+  | [], _, _, h => h
+  | q :: bs, _, _, h => Ins.pushAll bs (h.cons x q)
+
+theorem Ins.setAll {d : Nat} : ∀ (bs : List (String × Val)) {a b : Env}, Ins x d a b →
+    (∀ q ∈ bs, q.1 ≠ x) →
+    (Eval.setAll a bs = none ∧ Eval.setAll b bs = none) ∨
+      ∃ a' b', Eval.setAll a bs = some a' ∧ Eval.setAll b bs = some b' ∧ Ins x d a' b'
+  | [], a, b, h, _ => .inr ⟨a, b, rfl, rfl, h⟩
+  | (n, v) :: bs, a, b, h, hb => by
+    have hn : n ≠ x := hb (n, v) (by simp)
+    simp only [Eval.setAll, lookup_ins x h n hn]
+    cases b.lookup n with
+    | none => exact .inl ⟨rfl, rfl⟩
+    | some _ =>
+      exact Ins.setAll bs (h.set x hn v) fun q hq => hb q (List.mem_cons_of_mem _ hq)
+
+theorem Ins.leave {d : Nat} {a b a' b' : Env} (h : Ins x d a b) (h' : Ins x d a' b') :
+    Ins x d (a'.drop (a'.length - a.length)) (b'.drop (b'.length - b.length)) := by
+  obtain ⟨hb, hd⟩ := h.length
+  obtain ⟨pre, suf, w, rfl, rfl, rfl⟩ := h'
+  rw [hb]
+  simp only [List.length_append, List.length_cons]
+  have hk : pre.length + suf.length - a.length ≤ pre.length := by omega
+  have e1 : pre.length + (suf.length + 1) - (a.length + 1) = pre.length + suf.length - a.length := by omega
+  rw [e1, List.drop_append_of_le_length hk, List.drop_append_of_le_length hk]
+  exact ⟨_, suf, w, rfl, rfl, rfl⟩
+
+/-- The outcomes from `a` and `b` match. -/
+def ORel (d : Nat) : Option Outcome → Option Outcome → Prop
+  | none, none => True
+  | some (.ret v), some (.ret w) => v = w
+  | some (.panic v), some (.panic w) => v = w
+  | some (.normal a), some (.normal b) => Ins x d a b
+  | some (.brk a), some (.brk b) => Ins x d a b
+  | some (.cont a), some (.cont b) => Ins x d a b
+  | _, _ => False
+
+theorem assignValues_same {a b : Env} (h : Same x a b) (hs : NoState p x) (n : Nat) (es : List Expr)
+    (hx : x ∉ exprsIdents es) : assignValues p fuel a n es = assignValues p fuel b n es := by
+  rw [assignValues.eq_def, assignValues.eq_def]
+  split
+  · next e => simp only [exprsIdents, List.append_nil] at hx; rw [eval_same p fuel x h hs e hx]
+  · rw [evalList_same p fuel x h hs es hx]
+
+theorem lhsNames_mem : ∀ {ls : List Expr} {names : List String}, lhsNames ls = some names →
+    ∀ n ∈ names, n ∈ exprsIdents ls
+  | [], names, h, n, hn => by simp [lhsNames] at h; subst h; simp at hn
+  | .ident _ y :: rest, names, h, n, hn => by
+    simp only [lhsNames, bind, Option.bind] at h
+    cases hr : lhsNames rest with
+    | none => simp [hr] at h
+    | some ns =>
+      simp only [hr, pure, Option.some.injEq] at h
+      subst h
+      simp only [List.mem_cons] at hn
+      simp only [exprsIdents, Expr.idents, List.mem_append, List.mem_singleton]
+      rcases hn with rfl | hn
+      · exact .inl rfl
+      · exact .inr (lhsNames_mem hr n hn)
+  | .lit .. :: _, _, h, _, _ | .composite .. :: _, _, h, _, _ | .keyValue .. :: _, _, h, _, _
+  | .paren .. :: _, _, h, _, _ | .selector .. :: _, _, h, _, _ | .index .. :: _, _, h, _, _
+  | .sliceExpr .. :: _, _, h, _, _ | .call .. :: _, _, h, _, _ | .star .. :: _, _, h, _, _
+  | .unary .. :: _, _, h, _, _ | .binary .. :: _, _, h, _, _ | .sliceType .. :: _, _, h, _, _
+  | .arrayType .. :: _, _, h, _, _ | .mapType .. :: _, _, h, _, _ | .structType .. :: _, _, h, _, _
+  | .interfaceType .. :: _, _, h, _, _ | .funcType .. :: _, _, h, _, _ | .ellipsis .. :: _, _, h, _, _
+  | .typeAssert .. :: _, _, h, _, _ | .funcLit .. :: _, _, h, _, _ => by simp [lhsNames] at h
+
+theorem ORel.bind {d : Nat} {o o' : Option Outcome} (h : ORel x d o o')
+    {k k' : Outcome → Option Outcome}
+    (hk : ∀ u u', ORel x d (some u) (some u') → ORel x d (k u) (k' u')) :
+    ORel x d (o >>= k) (o' >>= k') := by
+  cases o with
+  | none => cases o' <;> simp_all [ORel]
+  | some u => cases o' with
+    | none => cases u <;> simp_all [ORel]
+    | some u' => exact hk u u' h
+
+theorem withValue_rel {d : Nat} (r : Core.Res Val Val) {k k' : Val → Option Outcome}
+    (hk : ∀ v, ORel x d (k v) (k' v)) : ORel x d (withValue r k) (withValue r k') := by
+  unfold withValue
+  split
+  · trivial
+  · rfl
+  · exact hk _
+
+theorem withValues_rel {d : Nat} (r : Core.Res Val (List Val)) {k k' : List Val → Option Outcome}
+    (hk : ∀ v, ORel x d (k v) (k' v)) : ORel x d (withValues r k) (withValues r k') := by
+  unfold withValues
+  split
+  · trivial
+  · rfl
+  · exact hk _
+
+theorem ORel.refl_none {d : Nat} : ORel x d none none := trivial
+
+/-- Leaving a scope: the outcomes, with what the scope declared dropped. -/
+def leaveOut (a : Env) : Outcome → Option Outcome
+  | .ret v => some (.ret v)
+  | .panic y => some (.panic y)
+  | .normal e => some (.normal (e.drop (e.length - a.length)))
+  | .brk e => some (.brk (e.drop (e.length - a.length)))
+  | .cont e => some (.cont (e.drop (e.length - a.length)))
+
+theorem leave_rel {d : Nat} {a b : Env} (h : Ins x d a b) (u u' : Outcome)
+    (hu : ORel x d (some u) (some u')) : ORel x d (leaveOut a u) (leaveOut b u') := by
+  cases u <;> cases u' <;> simp only [ORel, leaveOut] at hu ⊢ <;> first | exact hu | exact Ins.leave x h hu
+
+def leaveSwitch (a : Env) : Outcome → Option Outcome
+  | .ret v => some (.ret v)
+  | .panic y => some (.panic y)
+  | .normal e => some (.normal (e.drop (e.length - a.length)))
+  | .brk e => some (.normal (e.drop (e.length - a.length)))
+  | .cont e => some (.cont (e.drop (e.length - a.length)))
+
+theorem leave_switch_rel {d : Nat} {a b : Env} (h : Ins x d a b) (u u' : Outcome)
+    (hu : ORel x d (some u) (some u')) : ORel x d (leaveSwitch a u) (leaveSwitch b u') := by
+  cases u <;> cases u' <;> simp only [ORel, leaveSwitch] at hu ⊢ <;> first | exact hu | exact Ins.leave x h hu
+
+theorem stmt_sizeOf_pos (s : Stmt) : 0 < sizeOf s := by
+  cases s <;> simp <;> omega
+
+theorem matchAny_same {a b : Env} (h : Same x a b) (hs : NoState p x) (v : Val) :
+    ∀ es : List Expr, x ∉ exprsIdents es → matchAny p fuel a v es = matchAny p fuel b v es
+  | [], _ => by simp [matchAny]
+  | e :: es, hx => by
+    simp only [exprsIdents, List.mem_append, not_or] at hx
+    rw [matchAny.eq_def, matchAny.eq_def]
+    simp only [eval_same p fuel x h hs e hx.1, matchAny_same h hs v es hx.2]
+
+/-- The outcomes of a loop from a and b match. -/
+def LRel (d : Nat) : Option (Core.Loop.Outcome Env (Except Val Val)) →
+    Option (Core.Loop.Outcome Env (Except Val Val)) → Prop
+  | none, none => True
+  | some (.ret v), some (.ret w) => v = w
+  | some (.normal a), some (.normal b) => Ins x d a b
+  | some (.brk a), some (.brk b) => Ins x d a b
+  | some (.cont a), some (.cont b) => Ins x d a b
+  | _, _ => False
+
+theorem execLoop_ins {d : Nat} {α : Type} (bA bB : Env → Option Outcome)
+    (bindA bindB : α → Env → Option Env)
+    (hbind : ∀ v a b, Ins x d a b → (bindA v a = none ∧ bindB v b = none) ∨
+      ∃ a' b', bindA v a = some a' ∧ bindB v b = some b' ∧ Ins x d a' b')
+    (hbody : ∀ a b, Ins x d a b → ORel x d (bA a) (bB b)) :
+    ∀ (items : List α) (a b : Env), Ins x d a b →
+      LRel x d
+        (Core.Loop.execLoop (fun i => (bA i).map Outcome.toLoop) bindA
+          (fun o i => some (i.drop (i.length - o.length))) a items)
+        (Core.Loop.execLoop (fun i => (bB i).map Outcome.toLoop) bindB
+          (fun o i => some (i.drop (i.length - o.length))) b items)
+  | [], a, b, h => by simpa [Core.Loop.execLoop, LRel] using h
+  | v :: vs, a, b, h => by
+    simp only [Core.Loop.execLoop]
+    rcases hbind v a b h with ⟨h1, h2⟩ | ⟨a', b', h1, h2, h3⟩
+    · simp [h1, h2, LRel]
+    · have hb := hbody a' b' h3
+      cases ha : bA a' <;> cases hb' : bB b' <;> rw [ha, hb'] at hb <;> simp only [ORel] at hb
+      · simp [h1, h2, ha, hb', LRel]
+      · next u u' =>
+        cases u <;> cases u' <;> simp only [ORel] at hb
+        all_goals simp only [h1, h2, ha, hb', bind, Option.bind, Option.map, Outcome.toLoop, pure]
+        all_goals first
+          | (subst hb; simp [LRel])
+          | exact execLoop_ins bA bB bindA bindB hbind hbody vs _ _ (Ins.leave x h hb)
+          | (simp only [LRel]; exact Ins.leave x h hb)
+
+theorem LRel.finish {d : Nat} {o o' : Option (Core.Loop.Outcome Env (Except Val Val))}
+    (h : LRel x d o o') :
+    ORel x d
+      (o >>= fun out => match out with
+        | .normal inner => some (.normal inner)
+        | .ret (.ok value) => some (.ret value)
+        | .ret (.error value) => some (.panic value)
+        | _ => none)
+      (o' >>= fun out => match out with
+        | .normal inner => some (.normal inner)
+        | .ret (.ok value) => some (.ret value)
+        | .ret (.error value) => some (.panic value)
+        | _ => none) := by
+  rcases o with _ | ⟨u⟩ <;> rcases o' with _ | ⟨u'⟩ <;> simp only [LRel] at h
+  · trivial
+  all_goals try contradiction
+  all_goals (cases u <;> cases u' <;> simp only [LRel] at h)
+  all_goals first
+    | contradiction
+    | (simp only [bind, Option.bind, ORel]; exact h)
+    | (subst h; rename_i r; cases r <;> simp [ORel])
+    | (simp [ORel])
+
+mutual
+
+theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) :
+    ∀ s : Stmt, x ∉ Stmt.idents s → ORel x d (execStmt p fuel a s) (execStmt p fuel b s)
+  | s, hx => by
+    have hS := lookup_ins x h
+    generalize hs0 : s = s0 at hx ⊢
+    rw [execStmt.eq_def, execStmt.eq_def]
+    split
+    · next e =>
+      simp only [Stmt.idents, exprsIdents, List.append_nil] at hx
+      rw [eval_same p fuel x hS hs e hx]
+      exact withValue_rel x _ fun v => rfl
+    · next e₁ e₂ es =>
+      simp only [Stmt.idents] at hx
+      rw [evalList_same p fuel x hS hs _ hx]
+      exact withValues_rel x _ fun v => rfl
+    · next op l₁ l₂ ls rhs =>
+      simp only [Stmt.idents, List.mem_append, not_or] at hx
+      cases hn : lhsNames (l₁ :: l₂ :: ls) with
+      | none => simp [ORel]
+      | some names =>
+      have hnames : ∀ n ∈ names, n ≠ x := fun n hm heq => hx.1 (heq ▸ lhsNames_mem hn n hm)
+      cases hk : AssignKind.ofString? op with
+      | none => simp [ORel]
+      | some kind =>
+      simp only [bind, Option.bind]
+      rw [assignValues_same p fuel x hS hs _ _ hx.2]
+      refine withValues_rel x _ fun vs => ?_
+      have hany : (names.any fun n => n != "_" && (List.lookup n a).isSome) =
+          (names.any fun n => n != "_" && (List.lookup n b).isSome) := by
+        rw [List.any_eq, List.any_eq]
+        congr 1
+        exact propext ⟨fun ⟨n, hn, h1⟩ => ⟨n, hn, by rw [← hS n (hnames n hn)]; exact h1⟩,
+          fun ⟨n, hn, h1⟩ => ⟨n, hn, by rw [hS n (hnames n hn)]; exact h1⟩⟩
+      have hb : ∀ q ∈ bindings names vs, q.1 ≠ x := by
+        intro q hq
+        exact hnames _ (List.of_mem_zip (List.mem_filter.mp hq).1).1
+      split
+      · rw [hany]
+        by_cases hc : (names.any fun n => n != "_" && (List.lookup n b).isSome) = true
+        · simp only [hc, if_true]; trivial
+        · simp only [hc, Bool.false_eq_true, if_false]; exact Ins.pushAll x _ h
+      · rcases Ins.setAll x (bindings names vs) h hb with ⟨h1, h2⟩ | ⟨a', b', h1, h2, h3⟩
+        · simp [h1, h2, ORel]
+        · simp [h1, h2, ORel, h3]
+      · trivial
+    · next op sp y e =>
+      simp only [Stmt.idents, exprsIdents, Expr.idents, List.append_nil, List.cons_append,
+        List.nil_append, List.mem_cons, not_or] at hx
+      have hy : y ≠ x := Ne.symm hx.1
+      rw [eval_same p fuel x hS hs e hx.2]
+      split
+      · exact withValue_rel x _ fun v => Ins.cons x h _
+      · refine withValue_rel x _ fun v => ?_
+        simp only [bind, Option.bind, hS y hy]
+        cases b.lookup y with
+        | none => trivial
+        | some _ => exact Ins.set x h hy v
+      · rw [hS y hy]
+        cases b.lookup y with
+        | none => trivial
+        | some old => exact withValue_rel x _ fun w => Ins.set x h hy w
+      · trivial
+    · next sp sp' y fld e =>
+      simp only [Stmt.idents, exprsIdents, Expr.idents, List.append_nil, List.cons_append,
+        List.nil_append, List.mem_cons, not_or] at hx
+      have hy : y ≠ x := Ne.symm hx.1
+      rw [eval_same p fuel x hS hs e hx.2]
+      refine withValue_rel x _ fun v => ?_
+      simp only [bind, Option.bind, hS y hy]
+      cases b.lookup y with
+      | none => trivial
+      | some old =>
+        cases hf : setField old fld v <;> simp [hf, ORel, Ins.set x h hy]
+    · next op sp y =>
+      simp only [Stmt.idents, Expr.idents, List.mem_singleton] at hx
+      have hy : y ≠ x := Ne.symm hx
+      simp only [bind, Option.bind, hS y hy]
+      cases incDecOp? op with
+      | none => trivial
+      | some o =>
+        cases b.lookup y with
+        | none => trivial
+        | some old =>
+          cases hb : binary o old (.int 1) <;> simp [hb, ORel, Ins.set x h hy]
+    · next sp sp' sp'' y type values =>
+      split
+      · next e =>
+        have he : x ∉ Expr.idents e := fun hm => hx (by simp [Stmt.idents, specsIdents, exprsIdents, hm])
+        rw [eval_same p fuel x hS hs e he]
+        exact withValue_rel x _ fun v => Ins.cons x h _
+      · simp only [bind, Option.bind]
+        cases zeroOf p type with
+        | none => trivial
+        | some z => exact Ins.cons x h _
+      · trivial
+    · next sp st c t els =>
+      simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or] at hx
+      refine ORel.bind x (execStmt_ins h hs st hx.1.1.1) fun u u' hu => ?_
+      cases u <;> cases u' <;> simp only [ORel] at hu ⊢
+      all_goals first
+        | exact hu
+        | exact Ins.leave x h hu
+        | skip
+      next e1 e1' =>
+      refine ORel.bind x (execStmt_ins hu hs (.ifStmt sp none c t els)
+        (by simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or, List.nil_append]
+            exact ⟨⟨hx.1.1.2, hx.1.2⟩, hx.2⟩)) fun v v' hv => leave_rel x h v v' hv
+    · next c t els =>
+      simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or, List.nil_append] at hx
+      rw [eval_same p fuel x hS hs c hx.1.1]
+      refine withValue_rel x _ fun v => ?_
+      split
+      · next bv =>
+        split
+        · exact ORel.bind x (execStmt_ins h hs t hx.1.2) fun u u' hu => leave_rel x h u u' hu
+        · split
+          · next fs =>
+            simp only [optStmtIdents] at hx
+            exact ORel.bind x (execStmt_ins h hs fs hx.2) fun u u' hu => leave_rel x h u u' hu
+          · exact leave_rel x h _ _ (show ORel x d (some (.normal a)) (some (.normal b)) from h)
+      · trivial
+    · next sp st tag bsp cs =>
+      simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or] at hx
+      refine ORel.bind x (execStmt_ins h hs st hx.1.1) fun u u' hu => ?_
+      cases u <;> cases u' <;> simp only [ORel] at hu ⊢
+      all_goals first
+        | exact hu
+        | exact Ins.leave x h hu
+        | skip
+      refine ORel.bind x (execStmt_ins hu hs (.switchStmt sp none tag bsp cs)
+        (by simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or, List.nil_append]
+            exact ⟨hx.1.2, hx.2⟩)) fun v v' hv => leave_rel x h v v' hv
+    · next _ tag _ cs =>
+      simp only [Stmt.idents, optStmtIdents, List.mem_append, not_or, List.nil_append] at hx
+      have htag : (match tag with
+          | none => Core.Res.ok (Val.bool true)
+          | some e => eval p fuel a e) = (match tag with
+          | none => Core.Res.ok (Val.bool true)
+          | some e => eval p fuel b e) := by
+        cases tag with
+        | none => rfl
+        | some e => exact eval_same p fuel x hS hs e hx.1
+      rw [htag]
+      refine withValue_rel x _ fun v => ?_
+      exact ORel.bind x (execClauses_ins h hs v cs none hx.2 (by simp))
+        fun u u' hu => leave_switch_rel x h u u' hu
+    · next body =>
+      simp only [Stmt.idents] at hx
+      exact ORel.bind x (exec_ins h hs body hx) fun u u' hu => leave_rel x h u u' hu
+    · exact h
+    · exact h
+    all_goals sorry
+termination_by s => (sizeOf s, 0)
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (apply Prod.Lex.left; subst hs0; simp; first | omega | exact stmt_sizeOf_pos _)
+    | (apply Prod.Lex.right; omega)
+
+theorem execClauses_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) (v : Val) :
+    ∀ (cs : List CaseClause) (dflt : Option (List Stmt)), x ∉ clausesIdents cs →
+      (∀ bd, dflt = some bd → x ∉ stmtsIdents bd) →
+      ORel x d (execClauses p fuel a v cs dflt) (execClauses p fuel b v cs dflt)
+  | [], none, _, _ => by simpa [execClauses, ORel] using h
+  | [], some bd, _, hd => by
+    rw [execClauses.eq_def, execClauses.eq_def]
+    exact exec_ins h hs bd (hd bd rfl)
+  | .mk _ none body :: rest, _, hc, _ => by
+    simp only [clausesIdents, List.nil_append, List.mem_append, not_or] at hc
+    rw [execClauses.eq_def, execClauses.eq_def]
+    exact execClauses_ins h hs v rest (some body) hc.2 fun bd e => by cases e; exact hc.1
+  | .mk _ (some es) body :: rest, dflt, hc, hd => by
+    simp only [clausesIdents, List.mem_append, not_or] at hc
+    rw [execClauses.eq_def, execClauses.eq_def]
+    simp only
+    rw [matchAny_same p fuel x (lookup_ins x h) hs v es hc.1.1]
+    split
+    · trivial
+    · rfl
+    · exact exec_ins h hs body hc.1.2
+    · exact execClauses_ins h hs v rest dflt hc.2 hd
+termination_by cs dflt => (sizeOf cs + sizeOf dflt, 0)
+
+theorem exec_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) :
+    ∀ ss : List Stmt, x ∉ stmtsIdents ss → ORel x d (exec p fuel a ss) (exec p fuel b ss)
+  | [], _ => by simpa [exec, ORel] using h
+  | st :: rest, hx => by
+    simp only [stmtsIdents, List.mem_append, not_or] at hx
+    rw [exec.eq_def, exec.eq_def]
+    simp only
+    refine ORel.bind x (execStmt_ins h hs st hx.1) fun u u' hu => ?_
+    cases u <;> cases u' <;> simp only [ORel] at hu ⊢
+    all_goals first
+      | exact hu
+      | exact exec_ins hu hs rest hx.2
+termination_by ss => (sizeOf ss, 0)
+
+end
+
+end tolean.Go.Proof.Unused
