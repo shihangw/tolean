@@ -929,6 +929,10 @@ def stmtChanges : Stmt → List String
   | .ifStmt _ init _ t e => changesOption init ++ stmtChanges t ++ changesOption e
   | .switchStmt _ init _ _ cs => changesOption init ++ changesClauses cs
   | .forStmt _ _ _ _ body => stmtChanges body
+  -- `for i, x := range s` runs `x := s[i]` first.
+  | .range _ _ _ none _ body => stmtChanges body
+  | .range _ _ (some (.ident _ "_")) _ _ body => stmtChanges body
+  | .range _ _ (some (.ident _ _)) (some (.ident _ v)) _ body => v :: stmtChanges body
   | .range _ _ _ _ _ body => stmtChanges body
   | _ => []
 
@@ -1278,6 +1282,27 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         x t.lean body (.var s) next jumps none
+    -- `for i, x := range s` over a local slice `s`: the loop over its
+    -- indices, whose body starts with `x := s[i]`.
+    | .range sp (some ":=") (some (.ident isp i)) (some (.ident xsp x)) (.ident ssp s)
+        (.block bsp (b :: body)) => do
+      if i == "_" || x == "_" || i == s || x == s || i == x then
+        reject sp "the index and the element of a range loop need their own names"
+      unless Eval.countedBodySafe [i, s] (.block bsp (b :: body)) do
+        reject sp "a range body must not change its index or the slice, or contain another loop"
+      let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
+      let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
+      let ss := Stmt.assign bsp ":=" [.ident xsp x] [.index sp (.ident ssp s) (.ident isp i)] ::
+        b :: body
+      let inner ← declare env sp i .int
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let loopBody ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        i .int loopBody (.ext .upTo [.int 0, .ext .sliceLen [.var s]]) next jumps none
     -- `for i := range s` over a local slice `s`: a loop over its indices,
     -- `Go.upTo 0 (Go.sliceLen s)`.
     | .range sp (some ":=") (some (.ident _ i)) none (.ident _ s) (.block bsp ss) => do

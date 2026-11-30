@@ -2686,6 +2686,45 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 simp only [bind, pure, Option.bind_some]
                 congr 1
               | _ => simp [hls, ht, reject, throw, throwThe, MonadExceptOf.throw] at h
+          -- a range loop over the indices and elements of a local slice
+          · next sp isp x xsp y ssp s bsp b0 body0 hne =>
+            by_cases hx : (x == "_" || y == "_" || x == s || y == s || x == y) = true
+            · simp [hx, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
+            tm_simp at h
+            simp only [Bool.not_eq_true] at hx
+            obtain ⟨safe, h⟩ := h
+            cases hls : env.lookup s with
+            | none => simp [hls, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some l =>
+              cases ht : l.type with
+              | slice t =>
+                simp only [hls, ht] at h
+                tm_simp at h
+                obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
+                obtain ⟨freshIndex, rfl⟩ := declare_ok declared
+                refine hl env tail _ _ sp _ _ rest x .int _ loopBody next
+                  (by simp [stmtChanges, changesList]) freshIndex
+                  (fun ρs ρo values ha hs hv => ?_)
+                  (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
+                  (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
+                obtain ⟨vs, hv', rfl⟩ : ∃ vs, ρo.lookup s = some (.slice vs) ∧
+                    values = (upTo 0 (sliceLen vs)).map .int := by
+                  simp only [IR.Expr.items, IR.Expr.eval, IR.Expr.evalList, bind, Option.bind,
+                    pure] at hv
+                  cases hq : ρo.lookup s with
+                  | none => simp [hq] at hv
+                  | some w =>
+                    cases w <;> simp [hq, IR.ExprExt.apply] at hv
+                    exact ⟨_, rfl, hv.symm⟩
+                have hsrc : ρs.lookup s = some (.slice vs) := by rw [ha s]; exact hv'
+                rw [Eval.execStmt]
+                simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+                  Eval.eval, Eval.evalIdent, hsrc, Eval.withValue, sourceLoop, Eval.pairRunner_eq]
+                simp only [bind, pure, Option.bind_some]
+                congr 1
+                all_goals exact hne
+              | _ => simp [hls, ht, reject, throw, throwThe, MonadExceptOf.throw] at h
           -- a range loop over the indices of a local slice
           · next _ sp _ x _ s bsp loopSS =>
             by_cases hx : (x == "_" || x == s) = true
