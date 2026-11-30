@@ -7,7 +7,14 @@ its other operands: in `("é" + s[1])[len(s[3])]` gc panics on the index `3`
 first. The translator refuses a statement that mixes an index check inside
 such an argument with a check outside one, and keeps those where every
 order gives the same panic or gc's order is the interpreter's. Seed
-589164818 of the differential test found the case. -/
+589164818 of the differential test found the case.
+
+gc also tests the bound of each `xs[a:]` before the other checks: with `s`
+empty, `s[0:][3] + s[1:][3]` panics with `slice bounds out of range [1:0]`.
+The translator keeps a statement only when its slices, with the checks of
+their bases and bounds, come first in its checks, and, unless all its checks are slice bounds, no check sits in
+the argument of a call, `len` or `append`.
+Seed 3 of the differential test, on the CI of #371, found the case. -/
 open tolean.Go
 
 private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
@@ -63,3 +70,23 @@ private def refused (src : String) : Bool :=
 -- One index check, or no check outside the arguments, keeps the statement.
 #guard check "t := []string{\"ab\"}; return 2 * x + len(t[0])" 5 12
 #guard check "s := []int{x}; return s[0] + len(s)" 5 6
+
+-- The bound of `xs[a:]` after another check: gc tests the bound first.
+#guard refused (fn "s := []string{}; return len(s[0:][3] + s[1:][3])")
+#guard refused (fn "s := []int{}; t := []int{1}; return s[3] + t[2:][0]")
+#guard refused (fn "s := []int{}; return 1 / x + s[2:][0]")
+-- An index check between two slice bounds.
+#guard refused (fn "s := []int{}; t := []int{1}; return s[3:][0] + t[2:][0]")
+-- A slice bound inside the argument of len or append, and another check.
+#guard refused (fn "s := []string{\"a\"}; return len(s[2:]) + len(s[0])")
+#guard refused (fn "s := []int{}; t := []int{1}; s = append(s, t[2:][0]); return s[0] + x")
+-- Slice bounds first keep the statement, in the interpreter's order.
+-- The checks that a slice needs come with it: those of its base and its bound.
+#guard panics "s := []int{x}; t := []int{}; return s[t[1]:][0]" 0
+  "runtime error: index out of range [1] with length 0"
+#guard check "xss := [][]int{[]int{1, 2}}; s := []int{}; return xss[0][x:][0] + len(s)" 1 2
+#guard panics "s := []int{}; t := []int{1}; return t[2:][0] + s[3]" 0
+  "runtime error: slice bounds out of range [2:1]"
+#guard panics "s := []int{}; t := []int{1}; return t[1:][2] + s[3]" 0
+  "runtime error: index out of range [2] with length 0"
+#guard check "s := []int{1, 2, x}; return s[1:][1] + s[0]" 7 8
