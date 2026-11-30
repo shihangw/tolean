@@ -29,7 +29,8 @@
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
-// positional, keyed and empty literals, field reads and field writes; and
+// positional, keyed and empty literals, field reads and field writes, and
+// calls of methods with a value receiver that read a field; and
 // slice locals of the basic types from literals, `var xs []T` and
 // make([]T, 0, c), with xs = append(xs, …), len(xs) and xs[i], which panics
 // when i is out of range. A
@@ -139,7 +140,9 @@ type gen struct {
 	// The name and field types of the program's struct type, if any.
 	structName   string
 	structFields []ty
-	next         int
+	// The fields that a method SGj of the struct type S reads, by index.
+	structMethods []int
+	next          int
 	// Inside a loop, a string assignment reads no string local and calls
 	// nothing, so that a string cannot double on each iteration.
 	inLoop, literalStrings bool
@@ -285,7 +288,7 @@ func (g *gen) variables(p int) {
 // structType declares the program's struct type, or none. Its fields are
 // F0, F1, … with basic types.
 func (g *gen) structType(p int) {
-	g.structName, g.structFields = "", nil
+	g.structName, g.structFields, g.structMethods = "", nil, nil
 	if g.chance(0.4) {
 		return
 	}
@@ -298,6 +301,23 @@ func (g *gen) structType(p int) {
 	}
 	g.line("}")
 	g.line("")
+	// Methods with a value receiver, each reading a field: SGj returns Fj, or
+	// twice Fj for an int, through a receiver that it changes. The names differ
+	// across the package, because the subset calls only a method whose name
+	// one type declares.
+	for j, t := range g.structFields {
+		if !g.chance(0.5) {
+			continue
+		}
+		g.structMethods = append(g.structMethods, j)
+		g.line("func (r %s) %sG%d() %s {", g.structName, g.structName, j, t)
+		if t == tInt {
+			g.line("\tr.F%d = r.F%d * 2", j, j)
+		}
+		g.line("\treturn r.F%d", j)
+		g.line("}")
+		g.line("")
+	}
 }
 
 // fields returns the fields `v.Fj` of type t of the struct locals in scope.
@@ -310,6 +330,11 @@ func (g *gen) fields(t ty) []string {
 		for j, ft := range g.structFields {
 			if ft == t {
 				out = append(out, fmt.Sprintf("%s.F%d", l.name, j))
+			}
+		}
+		for _, j := range g.structMethods {
+			if g.structFields[j] == t {
+				out = append(out, fmt.Sprintf("%s.%sG%d()", l.name, g.structName, j))
 			}
 		}
 	}
@@ -1543,6 +1568,9 @@ func check(seed int64, programs int) error {
 		g.callable = nil
 		g.constants(p)
 		g.structType(p)
+		for _, j := range g.structMethods {
+			order = append(order, fmt.Sprintf("%s.%sG%d", g.structName, g.structName, j))
+		}
 		for j := range 1 + g.pick(4) {
 			f := fn{name: fmt.Sprintf("P%dF%d", p, j), result: allTypes[g.pick(len(allTypes))]}
 			if g.chance(0.25) {

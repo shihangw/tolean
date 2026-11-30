@@ -1,6 +1,6 @@
 # Go condition-only loops that count
 
-**Status:** accepted · **Date:** 2026-12-01
+**Status:** accepted · **Date:** 2026-11-30
 
 Go has no `while`; `for cond { … }` takes its place. A general condition
 loop has no termination measure, so the proved path refused all of them.
