@@ -210,6 +210,12 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .bigintPowInt => match args with
       | [.int a, .int b] => some (.int (a ^ b.toNat))
       | _ => none
+    | .bigintOfNumber => match args with
+      | [.num x] => some (.int ((JSNumber.toBigInt? x).getD 0))
+      | _ => none
+    | .bigintOfNumberFails => match args with
+      | [.num x] => some (.bool (JSNumber.toBigInt? x).isNone)
+      | _ => none
     | .stringOrder le => match args with
       | [.str a, .str b] => some (.bool (if le then a.le b else a.lt b))
       | _ => none

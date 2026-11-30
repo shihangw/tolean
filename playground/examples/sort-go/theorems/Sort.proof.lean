@@ -9,33 +9,52 @@ def ins (x : Int) : List Int → List Int
   | [] => [x]
   | y :: ys => if x ≤ y then x :: y :: ys else y :: ins x ys
 
+/-- One step of the loop in `Insert`, as the translation writes it. -/
+def step (x : Int) : List Int × Bool → Int → List Int × Bool :=
+  fun ((out, placed) : List Int × Bool) (y : Int) =>
+    let (out, placed) :=
+      if (!(placed) && decide (x ≤ y)) then
+        let out := (out ++ ([x] : List Int))
+        let placed := true
+        (out, placed)
+      else
+        (out, placed)
+    let out := (out ++ ([y] : List Int))
+    (out, placed)
+
 /-- Once `x` is placed, the loop copies the rest. -/
-theorem loop_placed (x : Int) : ∀ (ys out : List Int) (i : Int),
-    Insert.loop1 x i ys true out = pure (.inl (true, out ++ ys))
-  | [], out, i => by simp [Insert.loop1]
-  | y :: ys, out, i => by
-    simp [Insert.loop1, loop_placed x ys]
+theorem loop_placed (x : Int) : ∀ (ys out : List Int),
+    ys.foldl (step x) (out, true) = (out ++ ys, true)
+  | [], out => by simp
+  | y :: ys, out => by
+    simp only [List.foldl_cons, step, Bool.not_true, Bool.false_and, Bool.false_eq_true,
+      ↓reduceIte]
+    rw [loop_placed x ys]
+    simp
 
 /-- Before `x` is placed, the loop and a final append build `out ++ ins x ys`. -/
-theorem loop_unplaced (x : Int) : ∀ (ys out : List Int) (i : Int),
-    (match (Insert.loop1 x i ys false out).run with
-      | .inl (p, o) => if p then o else o ++ [x]
-      | .inr r => r) = out ++ ins x ys
-  | [], out, i => by simp [Insert.loop1, ins, Id.run] <;> rfl
-  | y :: ys, out, i => by
+theorem loop_unplaced (x : Int) : ∀ (ys out : List Int),
+    (let r := ys.foldl (step x) (out, false); if !r.2 then r.1 ++ [x] else r.1) =
+      out ++ ins x ys
+  | [], out => by simp [ins]
+  | y :: ys, out => by
     by_cases h : x ≤ y
-    · simp [Insert.loop1, ins, h, loop_placed, Id.run] <;> rfl
-    · have := loop_unplaced x ys (out ++ [y]) (i + 1)
-      simp [Insert.loop1, ins, h, Id.run] at this ⊢
-      simpa using this
+    · simp only [List.foldl_cons, step, h, decide_true, Bool.not_false, Bool.and_self,
+        ↓reduceIte]
+      rw [loop_placed x ys]
+      simp [ins, h]
+    · have := loop_unplaced x ys (out ++ [y])
+      simp only [List.foldl_cons, step, h, decide_false, Bool.not_false, Bool.and_false,
+        Bool.false_eq_true, ↓reduceIte] at this ⊢
+      rw [this]
+      simp [ins, h]
 
 theorem insert_eq (xs : List Int) (x : Int) : Sorting.Insert xs x = ins x xs := by
-  have := loop_unplaced x xs [] 0
+  have := loop_unplaced x xs []
+  rw [List.nil_append] at this
+  rw [← this]
   unfold Sorting.Insert
-  simp only [Id.run] at this ⊢
-  split at this
-  · next p o heq => rw [heq]; cases p <;> simp at this <;> exact this
-  · next r heq => rw [heq]; exact this
+  rfl
 
 theorem sort_loop (xs out : List Int) (i : Int) :
     «Sort».loop1 i xs out = pure (.inl (xs.foldl (fun acc x => ins x acc) out)) := by

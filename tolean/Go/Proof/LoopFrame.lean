@@ -118,15 +118,15 @@ theorem leave_related (env : Pure.Env) (ss : List Stmt)
 must discard that binding as well as declarations made by the body. -/
 theorem bound_body_frame (p : Eval.Program) (fs : Funcs) (fuel : Nat)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body)
-    (index : String) (value : Eval.Val) (freshIndex : env.has index = false)
-    (sim : StmtSim p fs fuel (env ++ [⟨index, .int⟩]) tail ss body)
+    (index : String) (ty : Ty) (value : Eval.Val) (freshIndex : env.has index = false)
+    (sim : StmtSim p fs fuel (env ++ [⟨index, ty⟩]) tail ss body)
     (s t innerT : Eval.Env) (agree : Agree s t) (scope : Scoped env s) (b : Bool)
     (done : IR.Body.exec fs fuel ((index, value) :: t) body = some (irEnd b innerT)) :
     ∃ k innerS, tail.Allows b k ∧ Eval.exec p fuel ((index, value) :: s) ss = some (k.out innerS) ∧
       Inner env ss s t innerS innerT := by
   obtain ⟨k, innerS, allows, executed, fresh, modified, shape, agreement, freshNames, frame⟩ :=
     body_frame p fs fuel _ ss tail body sim _ _ innerT
-      (agree_cons agree index value) (scoped_cons scope index .int value) b done
+      (agree_cons agree index value) (scoped_cons scope index ty value) b done
   cases modified with
   | nil => simp [Frame] at frame
   | cons entry modified =>
@@ -224,8 +224,8 @@ Unlike exact simulation, this does not require failed target calls to fail in
 the source. -/
 theorem loop_refines (p : Eval.Program) (fs : Funcs) (fuel : Nat)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body)
-    (index : String) (freshIndex : env.has index = false)
-    (sim : StmtSim p fs fuel (env ++ [⟨index, .int⟩]) tail ss body)
+    (index : String) (ty : Ty) (freshIndex : env.has index = false)
+    (sim : StmtSim p fs fuel (env ++ [⟨index, ty⟩]) tail ss body)
     (loopTail : ∀ b k, tail.Allows b k →
       (b = false ∧ (k = .next ∨ k = .cont)) ∨ (b = true ∧ k = .brk))
     (s t : Eval.Env) (agree : Agree s t) (scope : Scoped env s)
@@ -264,19 +264,19 @@ theorem loop_refines (p : Eval.Program) (fs : Funcs) (fuel : Nat)
         simp only [ht, Option.map_some, IR.loopOutcome, Option.some.injEq] at executed
         subst out
         have hs := (sim _ _ (agree_cons h.1 index value)
-          (scoped_cons h.2.1 index .int value)).1 result ht
+          (scoped_cons h.2.1 index ty value)).1 result ht
         exact ⟨.ret (.ok result), by simp [hs, Eval.Outcome.toLoop], rfl⟩
       | panic x =>
         simp only [ht, Option.map_some, IR.loopOutcome, Option.some.injEq] at executed
         subst out
         have hs := (sim _ _ (agree_cons h.1 index value)
-          (scoped_cons h.2.1 index .int value)).2.2 x ht
+          (scoped_cons h.2.1 index ty value)).2.2 x ht
         exact ⟨.ret (.error x), by simp [hs, Eval.Outcome.toLoop], rfl⟩
       | normal innerT =>
         simp only [ht, Option.map_some, IR.loopOutcome, Option.some.injEq] at executed
         subst out
         obtain ⟨k, innerS, allows, hs, frame⟩ :=
-          bound_body_frame p fs fuel env ss tail body index value freshIndex sim
+          bound_body_frame p fs fuel env ss tail body index ty value freshIndex sim
             s t innerT h.1 h.2.1 false ht
         rcases loopTail false k allows with ⟨-, rfl | rfl⟩ | ⟨h', -⟩
         · exact ⟨.normal innerS, by simp [hs, Jump.out, Eval.Outcome.toLoop], frame⟩
@@ -286,7 +286,7 @@ theorem loop_refines (p : Eval.Program) (fs : Funcs) (fuel : Nat)
         simp only [ht, Option.map_some, IR.loopOutcome, Option.some.injEq] at executed
         subst out
         obtain ⟨k, innerS, allows, hs, frame⟩ :=
-          bound_body_frame p fs fuel env ss tail body index value freshIndex sim
+          bound_body_frame p fs fuel env ss tail body index ty value freshIndex sim
             s t innerT h.1 h.2.1 true ht
         rcases loopTail true k allows with ⟨h', -⟩ | ⟨-, rfl⟩
         · cases h'
@@ -339,65 +339,20 @@ theorem eval_valueCodes (fs : Funcs) (fuel : Nat) (env : Eval.Env) (values : Lis
   | cons value values ih =>
     simp [IR.Expr.evalList, eval_valueCode fs fuel env value, ih]
 
-/-- The interpreter's counted loop, once its bounds have values. -/
-theorem execStmt_counted (p : Eval.Program) (fuel : Nat) {s : Eval.Env} {sp bsp : Span}
-    {init : Option Stmt} {cond : Option Expr} {post : Option Stmt} {loopSS : List Stmt}
-    {index : String} {start stop : Expr} {reads : List String} {a b : Int}
-    (head : Eval.countedHead init cond post = some (index, start, stop, reads))
-    (safe : Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true)
-    (hlo : Eval.eval p fuel s start = some (.ok (.int a)))
-    (hhi : Eval.eval p fuel s stop = some (.ok (.int b))) :
-    Eval.execStmt p fuel s (.forStmt sp init cond post (.block bsp loopSS)) =
-      (tolean.Core.Loop.execLoop
-        (fun inner => (Eval.exec p fuel inner loopSS).map Eval.Outcome.toLoop)
-        (fun value outer => some ((index, value) :: outer))
-        LoopScope.sourceLeave s ((upTo a b).map .int)).bind Eval.Outcome.fromLoop := by
-  have head' := head
-  clear head
-  unfold Eval.countedHead at head'
-  split at head'
-  · simp only [bind, pure] at head'
-    split at head'
-    · simp at head'
-    · rename_i sp1 sp2 index' start' sp3 sp4 test stop' sp5 sp6 step hne
-      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hne
-      obtain ⟨rfl, rfl⟩ := hne
-      cases hs : Eval.boundReads start' with
-      | none => simp [hs] at head'
-      | some r0 =>
-        cases hr : Eval.boundReads stop' with
-        | none => simp [hs, hr] at head'
-        | some r =>
-          by_cases hc : r.contains index' = true
-          · simp [hs, hr] at head'
-            exact absurd (by simpa using hc) head'.1
-          · simp only [hs, hr, hc, Option.bind_some, Bool.false_eq_true, ↓reduceIte,
-              Option.some.injEq, Prod.mk.injEq] at head'
-            obtain ⟨rfl, rfl, rfl, rfl⟩ := head'
-            rw [Eval.execStmt]
-            simp only [Eval.countedHead, hs, hr, hc, bind, Option.bind, safe, bne_self_eq_false,
-              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlo, hhi,
-              Eval.withValue, pure]
-            first
-              | rfl
-              | (congr 1; funext o; rcases o with _ | ⟨_ | _⟩ | _ | _ <;> rfl)
-  · simp at head'
-
 /-- A counted loop and the statements after it mean what their source
 means, from the shared loop core's refinement. -/
 theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fuel := by
-  intro env tail loopTail jumps sp bsp init cond post loopSS rest index start stop reads items
-    loopBody next head safe freshIndex bounds loopTailOk simBody simRest
+  intro env tail loopTail jumps sp st loopSS rest index ty items
+    loopBody next changes freshIndex source loopTailOk simBody simRest
   intro s t agree scope
   have key : ∀ out, IR.Body.exec fs fuel t
       (tolean.Core.Loop.lowerLoop sp
         ((env.filter fun l => (changesList loopSS).contains l.name).map
           fun l => (l.name, l.type.lean))
-        index .int loopBody items next jumps none) = some out →
-      (Eval.exec p fuel s (.forStmt sp init cond post (.block bsp loopSS) :: rest) = some out ∧
+        index ty.lean loopBody items next jumps none) = some out →
+      (Eval.exec p fuel s (st :: rest) = some out ∧
         ∀ b ρ, out ≠ irEnd b ρ) ∨
-      ∃ source target, Eval.execStmt p fuel s
-          (.forStmt sp init cond post (.block bsp loopSS)) = some (.normal source) ∧
+      ∃ source target, Eval.execStmt p fuel s st = some (.normal source) ∧
         Agree source target ∧ Scoped env source ∧ Frame (changesList loopSS) source s ∧
         IR.Body.exec fs fuel target next = some out := by
     intro out executed
@@ -405,14 +360,14 @@ theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fue
     cases hitems : IR.Expr.items fs fuel t items with
     | none => simp [hitems] at executed
     | some values =>
-      obtain ⟨a, b, rfl, hlo, hhi⟩ := bounds s t values agree scope hitems
+      have sourceValues := source s t values agree scope hitems
       rw [hitems] at executed
       change (do
         let value ← tolean.Core.Loop.runFold
           (fun inner => (IR.Body.exec fs fuel inner loopBody).map IR.loopOutcome)
           (fun value outer => some ((index, value) :: outer))
           (fun outer inner => IR.bindState (changedNames loopSS env) inner outer) t
-          ((upTo a b).map .int)
+          values
         match value with
         | .normal inner => IR.Body.exec fs fuel inner next
         | .ret (.ok value) => some (.ret value)
@@ -422,16 +377,14 @@ theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fue
           (fun inner => (IR.Body.exec fs fuel inner loopBody).map IR.loopOutcome)
           (fun value outer => some ((index, value) :: outer))
           (fun outer inner => IR.bindState (changedNames loopSS env) inner outer) t
-          ((upTo a b).map .int) with
+          values with
       | none => simp [targetRun] at executed
       | some targetOut =>
         obtain ⟨sourceOut, sourceRun, related⟩ :=
-          LoopFrame.loop_refines p fs fuel env loopSS _ loopBody index freshIndex simBody
+          LoopFrame.loop_refines p fs fuel env loopSS _ loopBody index ty freshIndex simBody
             loopTailOk s t agree scope _ targetRun
-        have sourceStmt : Eval.execStmt p fuel s
-            (.forStmt sp init cond post (.block bsp loopSS)) =
-            Eval.Outcome.fromLoop sourceOut := by
-          rw [execStmt_counted p fuel head safe hlo hhi, sourceRun]
+        have sourceStmt : Eval.execStmt p fuel s st = Eval.Outcome.fromLoop sourceOut := by
+          rw [sourceValues, sourceLoop, sourceRun]
           rfl
         cases targetOut <;> cases sourceOut <;>
           simp only [tolean.Core.Loop.Outcome.Rel] at related
@@ -463,7 +416,7 @@ theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fue
     · obtain ⟨k, new, mod, hk, hex, hag, hnew, hfr'⟩ :=
         (simRest source inner ha hs).2.1 b target hnext
       refine ⟨k, new, mod, hk, by rw [exec_cons_normal p fuel step]; exact hex, hag, hnew, ?_⟩
-      simpa [changesList, stmtChanges] using hfr'.trans hfr
+      simpa [changesList, changes] using hfr'.trans hfr
   · rcases key _ executed with done | ⟨source, target, step, ha, hs, -, hnext⟩
     · exact done.1
     · rw [exec_cons_normal p fuel step]

@@ -374,6 +374,16 @@ def powTop (a b : Val N) : Option (Except (Val N) (Val N)) :=
   | .int x, .int y => if y < 0 then some (.error rangeError) else some (.ok (.int (x ^ y.toNat)))
   | _, _ => (binary .exp a b).map .ok
 
+/-- `BigInt(x)` on a number (the BigInt constructor, ECMA-262 §21.2.1.1):
+NumberToBigInt (§21.2.1.1.1) gives the integer `x` is when `x` is integral,
+and throws a `RangeError` otherwise, as for `0.5`, `NaN` and `Infinity`.
+The subset passes only numbers. -/
+def bigintOf : List (Val N) → Option (Except (Val N) (Val N))
+  | [.num x] => match JSNumber.toBigInt? x with
+    | some i => some (.ok (.int i))
+    | none => some (.error rangeError)
+  | _ => none
+
 /-- `e` is a bigint literal, perhaps in parentheses, with a value. -/
 def Expr.isBigintLiteral : Expr → Bool
   | .paren _ inner => Expr.isBigintLiteral inner
@@ -385,6 +395,16 @@ parentheses. On bigints it can throw a `RangeError`. -/
 def Expr.powMayThrow : Expr → Bool
   | .binary _ .exp _ r => !Expr.isBigintLiteral r
   | _ => false
+
+/-- `e` is `BigInt(x)`, which throws a `RangeError` when `x` is not an
+integral number. -/
+def Expr.isBigIntCall : Expr → Bool
+  | .call _ (.ident _ "BigInt") [_] => true
+  | _ => false
+
+/-- `e` can throw a built-in `RangeError` as the whole value of a
+declaration or a `return`. -/
+def Expr.mayRangeError (e : Expr) : Bool := Expr.powMayThrow e || Expr.isBigIntCall e
 
 /-- SameValueZero (ECMA-262 §7.2.11) on the values of the subset. Two numbers
 are the same when they are `===` or both `NaN`, and `+0` is the same as `-0`.
@@ -1035,7 +1055,7 @@ def Stmt.hasThrow : Stmt → Bool
   | .funDecl _ _ _ _ _ body => Stmt.hasThrow body
   -- `a ** b` with an exponent that is not a literal throws a `RangeError`
   -- when `b` is negative.
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.powMayThrow e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.mayRangeError e
   | .varDecl .. | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt .. | .breakStmt _ | .continueStmt _
   | .empty _ => false
 
@@ -2069,6 +2089,9 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
   -- `Number(b)`, unless a variable hides `Number`. A declaration of the
   -- module named `Number` would hide it too, and the translator refuses it.
   if name == "Number" && (env.lookup "Number").isNone then return .ok (← numberOf vs)
+  -- `BigInt(x)`, unless a variable hides `BigInt`. The translator refuses
+  -- a declaration of the module with that name.
+  if name == "BigInt" && (env.lookup "BigInt").isNone then return ← bigintOf vs
   match fuel with
   | 0 => none
   | fuel + 1 =>
