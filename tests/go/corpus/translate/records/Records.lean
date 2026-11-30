@@ -11,10 +11,10 @@ structure Item where
   Name : String := ""
   Price : Int := 0
   Sold : Bool := false
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
-def Make (name : String) (price : Int) : Item := Id.run do
-  return ({ Name := name, Price := price } : Item)
+def Make (name : String) (price : Int) : Item :=
+  ({ Name := name, Price := price, Sold := false } : Item)
 
 def Sell (it : Item) : Item :=
   let it := { it with Sold := true }

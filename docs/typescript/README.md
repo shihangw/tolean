@@ -875,7 +875,8 @@ interface fields, not new array type syntax.
 | `function` with typed parameters and return type | `def` |
 | `function g(a: A): void { … }`, or `const g = (a: A): void => { … }`, at the top of the body of a function `f`, which changes `let` locals of `f`, and a call `g(a);` as a statement | `def f.g`, before `f`. It takes the locals of `f` that its body names, then its own parameters, and it returns the locals that it changes, as a tuple when there are two or more. A call is `let (x, y) := f.g x y a`, which binds those locals again, so a call in a loop body changes the state of the loop. |
 | A local function that changes captured `let` variables and ends with `return total`, where `total` is one of those changed variables | The lifted function returns the captured state. A call binds that state again and reads `total` from it as the call's value. The tuple need not contain a second copy of the same value. The call can initialize a `const` or `let`, or be the whole value of a `return`. This also works in a loop and with a local arrow function. |
-| A local function that changes captured `let` variables and ends with `return e`, such as `return total * 2n;`, `return before + total;` where `before` is a body local, or `return double(total);` | The lifted body binds the value of `e` to a fresh name, `g'` for a local `g`, then returns the changed variables and that value as one tuple, so the body runs once. `e` can be any expression that a `const` initializer accepts there. A call binds the variables again and takes the last element as its value. The call can initialize a `const` or `let`, or be the whole value of a `return`. The body may not `return` earlier, and may not name `g'` itself. |
+| A local function that changes captured `let` variables and ends with `return e`, such as `return total * 2n;`, `return before + total;` where `before` is a body local, or `return double(total);` | The lifted body binds the value of `e` to a fresh name, `g'` for a local `g`, then returns the changed variables and that value as one tuple, so the body runs once. `e` can be any expression that a `const` initializer accepts there. A call binds the variables again and takes the last element as its value. The call can initialize a `const` or `let`, or be the whole value of a `return`. The body may not name `g'` itself, and may return earlier only in guards at its start (next row). |
+| A state-writing local function from the row above whose body starts with guards, `if (c) return e;` or `if (c) { return e; }` | Each guard becomes an `if` in the lifted body. Its first branch returns the captured variables, still unchanged, and the value of `e`. Its other branch holds the rest of the body. The interpreter runs a guard the same way, keeping the environment at the guard's return. |
 | A local function that calls an earlier sibling, which may itself call earlier siblings, as in a chain `addFour` → `addTwice` → `add` | The lifted definitions appear in callee-before-caller order. The IR passes the sibling closure and checks it at a call. The printed code passes `()` for that closure, since the call names the lifted definition directly. The caller must itself name each variable and each sibling that the callee captures, so a caller at the end of a chain names the siblings further down that its callee calls. A value-returning caller that changes captured state must write a captured variable or call a sibling as a statement, as in `add(value); return total;`, and obey the final-return rule above. The interpreter treats such a call statement as a change to captured state, so it keeps the sibling's writes. A caller whose only change comes from a value-returning sibling, such as `const t = add(value);`, stays refused. |
 | `function g(a: A): T { … }` or `const g = (a: A): T => { … }` in the same place, which changes no variable of `f`, called as the whole value of a `const`, a `let` or a `return` | `def f.g` that returns the `T`, and `let v := f.g x a` at the call |
 | A function that calls itself, where each call passes a part of one parameter, the same one in every call. A part is a field of it, a value that a test of `null`, `undefined` or a tag narrows it to, an element of an array in it, an element of a tuple in it, or a part of one of these. | The same `def`, followed by `termination_by p` for the parameter `p`, and `decreasing_by all_goals tolean_decreasing`. Each call passes a value that is smaller by `sizeOf`, and the tactic from `tolean.TypeScript.Decreasing` proves it, so Lean checks that the function ends. Each `match` in such a function names the equation of its value `_h'`, which the tactic reads. Lean defines the function by well-founded recursion, so a claim unfolds it with `unfold` or `simp`, not with `rfl` or `decide`. |
@@ -1044,7 +1045,20 @@ A guard must be in the same callback or loop body as the read.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
-trusted alias. See the
+trusted alias.
+
+A key that starts with a literal such as `"item:"` needs no guard, because
+no name of `Object.prototype` starts with that text:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  return counts[`item:${id}`] ?? 0;
+}
+```
+
+The certificate for `count` has no premise. A prefix that starts such a
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
+key must be written in the read itself, not bound to a local first. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1361,7 +1375,10 @@ Tolean rejects these, among others:
   `has` a guard. Required certificates cover each form over number-valued
   and optional-valued records. A guard outside a callback or loop body
   does not cover reads inside it.
-  It also refuses unguarded reads, even with a fallback. Its message names
+  A read whose key starts with a literal that starts no name of
+  `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
+  no premise.
+  It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
@@ -1425,7 +1442,10 @@ Tolean rejects these, among others:
   around it, one that throws, and one without a
   return type. It refuses one that uses an array, a map or a set that the
   function around it owns. A state-writing local that returns a value must
-  end with `return`, and may not return earlier.
+  end with `return`. It may return earlier only in guards at the start of
+  its body, and only when its final return is not a changed captured
+  variable, as in `return total;`. A return after any other statement, in
+  a branch with an `else`, or inside a loop or a `switch` is refused.
   A sibling call is refused when the callee is declared later, or captures
   a variable or a sibling that the caller does not itself name. A value-returning sibling caller that changes state only through
   its calls is refused too.
@@ -1591,8 +1611,14 @@ A loop in a borrowing function may `break` and `continue`. The output's
 `forIn` stops with `ForInStep.done` or goes on with `ForInStep.yield`, and
 the maps travel in its state either way.
 
-Some cases remain refused. A loop may not `return`, and only `for…of` loops
-are accepted. Imported borrows remain refused, and
+A `void` function may also `return;` inside its final loop, when no
+statement follows that loop. The spec runs that `return` as a `break`,
+because stopping the loop ends the function either way. A `return` in a
+nested loop would stop only the nested loop as a `break`, so it stays
+refused.
+
+Some cases remain refused. Any other `return` inside a loop is refused, and
+only `for…of` loops are accepted. Imported borrows remain refused, and
 borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not

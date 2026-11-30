@@ -3,7 +3,7 @@
  [{"sha256": "e165ec1dab59866f46bc447f26ba06d71d4e33a0660c64cf6afba3a899a7bd73",
    "path": "corpus/translate/results/results.go"}],
  "output":
- {"sha256": "f5c4e55a363bde91a9d94ed9dbd383e4464443bb40775c48c138f13460dcb1e9",
+ {"sha256": "bba8f18912cc30632ffc5e876776bcd8c21dc0bafc4aa385be370a6e4eda070c",
   "path": "corpus/translate/results/Results.lean"},
  "nodes":
  [{"status": "tested",

@@ -916,6 +916,37 @@ test('a chain of sibling local functions agrees with Node', async () => {
   }
 });
 
+test('guards at the start of a state-writing local function agree with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/localFunctionGuardReturn.ts', import.meta.url), 'utf8');
+  const inputs = fc.sample(fc.tuple(fc.bigInt({ min: -50n, max: 50n }), fc.bigInt({ min: -50n, max: 50n })),
+    { seed, numRuns: 50 });
+  const calls = inputs.flatMap(([x, y]) => [
+    { function: 'f', args: [encode(x), encode(y)] },
+    { function: 'g', args: [encode(x), encode(y)] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-guard-return-'));
+  const path = join(dir, 'guard.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as {
+    f: (x: bigint, y: bigint) => bigint;
+    g: (x: bigint, y: bigint) => bigint;
+  };
+  for (const [i, [x, y]] of inputs.entries()) {
+    expect(result.results[2 * i]).toEqual({ value: encode(mod.f(x, y)) });
+    expect(result.results[2 * i + 1]).toEqual({ value: encode(mod.g(x, y)) });
+  }
+});
+
 test('a local that changes state and returns an expression agrees with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/localFunctionStateValue.ts', import.meta.url), 'utf8');
   const inputs = fc.sample(fc.tuple(fc.bigInt(), fc.bigInt(), fc.integer({ min: -1000, max: 1000 })),
@@ -2357,6 +2388,58 @@ export function loop(r: Counts, key: string): number {
     if (fn === undefined) throw new Error(`missing export ${call.function}`);
     const node = fn(...call.args);
     expect(typeof node, `${call.function}(${String(call.args[1])})`).toBe('number');
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+});
+
+// A key with a literal prefix that starts no name of Object.prototype needs
+// no guard. Node reads undefined for 'item:toString', so the interpreter
+// agrees with it on every id, including the names of Object.prototype.
+test('Record reads of safe-prefix keys agree with Node on Object.prototype names', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function count(r: Counts, id: string): number {
+  return r[\`item:\${id}\`] ?? 0;
+}
+
+export function plus(r: Counts, id: string): number {
+  return r["item:" + id] ?? -1;
+}
+
+export function nested(r: Counts, id: string): number {
+  return r[\`item:\${id}:\${2}\`] ?? -2;
+}
+
+export function each(r: Counts, id: string): number[] {
+  return [id, 'apple'].map((k) => r[\`item:\${k}\`] ?? 0);
+}
+`;
+  const record = { 'item:apple': 3, 'item:toString': 5, 'item:apple:2': 7 };
+  const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
+  const functions = ['count', 'plus', 'nested', 'each'];
+  const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-safe-keys-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
     const value = result.results[i];
     expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
       .toBe(canonical(encode(node)));
@@ -3860,7 +3943,7 @@ test('map borrows with control flow agree with Node', async () => {
       refused: false,
     },
     {
-      // A loop in a borrow may not return yet.
+      // The final loop of a void borrow may return.
       source:
         'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
         '  for (const k of ks) {\n' +
@@ -3869,6 +3952,26 @@ test('map borrows with control flow agree with Node', async () => {
         '    }\n' +
         '    m.set(k, 1n);\n' +
         '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, x, 3n];\n' +
+        '  fill(m, ks);\n' +
+        '  return (m.get(1n) ?? 0n) + (m.get(3n) ?? 0n) * 10n;\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A loop that other statements follow may not return.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === 0n) {\n' +
+        '      return;\n' +
+        '    }\n' +
+        '    m.set(k, 1n);\n' +
+        '  }\n' +
+        '  m.delete(9n);\n' +
         '}\n' +
         'export function f(x: bigint): bigint {\n' +
         '  const m = new Map<bigint, bigint>();\n' +

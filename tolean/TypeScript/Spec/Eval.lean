@@ -247,6 +247,13 @@ def objectPrototypeNames : List String :=
    "toString", "valueOf", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__",
    "__lookupSetter__"]
 
+/-- No name of `Object.prototype` starts with the code units of `p`, so no
+key that starts with `p`, such as `` `item:${id}` ``, names one of them.
+The certificate generator uses this to prove a read of such a key with no
+guard. -/
+def safeKeyPrefix (p : String) : Bool :=
+  objectPrototypeNames.all fun n => !(JSString.ofString p).units.isPrefixOf (JSString.ofString n).units
+
 /-- `obj.name` on an object literal with `fields` (`OrdinaryGet`, ECMA-262
 §10.1.8.1): the value of its own property, or `undefined` when it has none.
 A property of `Object.prototype` leaves the subset. -/
@@ -2181,16 +2188,17 @@ and the arguments `vs` (`[[Call]]`, ECMA-262 §10.2.1): the body runs with
 each parameter bound to its argument, in front of the variables of the
 caller that it captures. The call gives what the body returns, or
 `undefined` when the body runs to its end, and the caller's variables with
-the values that the body left in them. For a final return, `execReturnState`
-keeps the environment alongside the value. An earlier return in a body
-that changes captured variables still gives no result. -/
+the values that the body left in them. For a final return, `execGuarded`
+keeps the environment alongside the value, also at a guard's return. Any
+other earlier return in a body that changes captured variables still gives
+no result. -/
 def callLocal (m : Scope) (fuel : Nat) (env : Env N) (params : List String) (body : Stmt)
     (vs : List (Val N)) : Option (Except (Val N) (Val N) × Env N) := do
   -- A function declaration has a block for its body.
   let .block sp ss := body | none
   let inner := (← bindArgs params vs) ++ captures env params body
   if changesCaptured env params body && endsValueReturn ss then do
-    let (value, after) ← execReturnState m fuel inner ss
+    let (value, after) ← execGuarded m fuel inner ss
     return (value, writeBack env after params body)
   match ← execStmt m fuel inner (.block sp ss) with
   | .normal after => some (.ok .undefined, writeBack env after params body)
@@ -2214,6 +2222,27 @@ def execReturnState (m : Scope) (fuel : Nat) (env : Env N) :
     execReturnState m fuel after rest
   | [] => none
 termination_by ss => (fuel, sizeOf ss, 0)
+
+/-- The body of a state-writing local function that may start with guards,
+`if (c) return e;` or `if (c) { return e; }`, each before the rest of the
+body, which ends in a return: where the test holds, the guard's return ends
+the call, with the environment in which it runs; otherwise the rest runs.
+A guard counts only where the statements after it end in a return. The
+statements after the guards run as `execReturnState` runs them. -/
+def execGuarded (m : Scope) (fuel : Nat) (env : Env N) :
+    List Stmt → Option (Except (Val N) (Val N) × Env N)
+  | .ifStmt sp test (.returnStmt rp (some e)) none :: rest => do
+    if (Stmt.ifStmt sp test (.returnStmt rp (some e)) none).constAssignedIn rest then none
+    if (← eval m fuel env test).truthy then
+      if endsValueReturn rest then execReturnState m fuel env [.returnStmt rp (some e)] else none
+    else execGuarded m fuel env rest
+  | .ifStmt sp test (.block bp [.returnStmt rp (some e)]) none :: rest => do
+    if (Stmt.ifStmt sp test (.block bp [.returnStmt rp (some e)]) none).constAssignedIn rest then none
+    if (← eval m fuel env test).truthy then
+      if endsValueReturn rest then execReturnState m fuel env [.returnStmt rp (some e)] else none
+    else execGuarded m fuel env rest
+  | ss => execReturnState m fuel env ss
+termination_by ss => (fuel, sizeOf ss, 1)
 
 /-- The value of `e` as the whole value of a declaration or a `return`: `.ok`
 of its value, or `.error` of what it throws when it is a call that throws or

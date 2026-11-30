@@ -356,6 +356,7 @@ def divisors : IR.Expr → List IR.Expr
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceFrom args => divisorsList args ++ [.ext .sliceFromFault args]
   | .not a => divisors a
   | .neg a => divisors a
   | .decide a => divisors a
@@ -403,6 +404,7 @@ def panicCode : IR.Expr := .string "runtime error: integer divide by zero"
 def isIndexCheck : IR.Expr → Bool
   | .ext .indexFault _ => true
   | .ext .sliceFault _ => true
+  | .ext .sliceFromFault _ => true
   | _ => false
 
 /-- The test that the check `k` fails, and the message of the panic. -/
@@ -475,13 +477,11 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .ge => compare sp .ge a ta b tb
   | .eq =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
@@ -490,6 +490,20 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
 in `names`, in order. -/
 def keysInOrder (elts : List Expr) (names : List String) : Bool :=
   !elts.any (Eval.keyName? · |>.isSome) || elts.map Eval.keyName? == names.map some
+
+/-- The fields of a keyed struct literal whose keys `keys` name some of the
+fields `tys`, in the order of the fields: the code of the element for a field
+that a key names, and the zero code for each other field. Each element's
+type must fit its field. -/
+def fillKeyed : List (String × Ty) → List String → List (IR.Expr × Ty) →
+    Option (List (String × IR.Expr))
+  | [], [], [] => some []
+  | (f, t) :: tys, [], [] => ((f, zeroCode t) :: ·) <$> fillKeyed tys [] []
+  | (f, t) :: tys, k :: ks, c :: cs =>
+    if k == f then
+      if c.2.fits t then ((f, c.1) :: ·) <$> fillKeyed tys ks cs else none
+    else ((f, zeroCode t) :: ·) <$> fillKeyed tys (k :: ks) (c :: cs)
+  | _, _, _ => none
 
 /-- The object of `c.f` needs parentheses unless it is a name. -/
 def fieldWrap : IR.Expr → Bool
@@ -568,6 +582,18 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         unless ti.isNum do reject sp "an index must be an integer"
         pure (.ext .sliceAt [cs, ci, elemZero ctx t], t)
       | _ => reject sp "the subset indexes only strings and slices"
+    -- `xs[a:]` and `xs[:]` on a slice, after a test of the bound. The result
+    -- shares the array of `xs`, so `Owned.check` keeps both from changing.
+    | .sliceExpr sp s lo none => do
+      let (cs, ts) ← translateExpr ctx env fuel s
+      let (ci, ti) ← match lo with
+        | some a => translateExpr ctx env fuel a
+        | none => pure (.int 0, .int)
+      match ts with
+      | .slice t =>
+        unless ti.isNum do reject sp "a slice bound must be an integer"
+        pure (.ext .sliceFrom [cs, ci], .slice t)
+      | _ => reject sp "the subset slices only slices, with no high bound"
     | .call sp (.ident _ f) args false => do
       if env.has f then reject sp s!"'{f}' is a local, not a function"
       match Eval.builtin ctx.program f with
@@ -647,6 +673,14 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
       let ref : DeclRef := ⟨"", name⟩
       if elts.isEmpty then pure (.struct (tys.map fun (f, t) => (f, zeroCode t)) ref [], .strct name)
+      else if elts.any (Eval.keyName? · |>.isSome) && !keysInOrder elts (tys.map (·.1)) then do
+        -- Keys that leave out fields: the others get their zero values.
+        let some keys := elts.mapM Eval.keyName?
+          | reject sp "a struct literal must key all its elements or none"
+        let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        let some fl := fillKeyed tys keys codes
+          | reject sp "a keyed struct literal must name fields once, in the order of the fields, with values that fit"
+        pure (.struct fl ref [], .strct name)
       else
         unless keysInOrder elts (tys.map (·.1)) do
           reject sp "a keyed struct literal must name every field once, in order"
@@ -720,6 +754,7 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
     orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
   | .not a => orderScope a

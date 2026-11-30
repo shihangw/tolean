@@ -82,4 +82,18 @@ def Rows (n : Int) : List (List Int) :=
       rows (Go.upTo (0 : Int) n)
   rows
 
+def Rest (xs : List Int) (a : Int) : (Except String Int) :=
+  if (Go.sliceFromFault xs a) ≠ "" then
+    throw (Go.after (Go.sliceFrom xs a) (Go.sliceFromFault xs a))
+  else
+    let ys := (Go.sliceFrom xs a)
+    let n := (0 : Int)
+    let n :=
+      List.foldl
+        (fun (n : Int) (x : Int) =>
+          let n := (Go.wrap64 (n + x))
+          n)
+        n ys
+    (pure n)
+
 end Slices

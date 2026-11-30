@@ -199,11 +199,39 @@ def BinOp.ofString? : String → Option BinOp
 
 /-- `==` on two values of the same type (Go specification, "Comparison
 operators"). -/
-def eqVal : Val → Val → Option Bool
+def eqBasic : Val → Val → Option Bool
   | .int a, .int b => some (decide (a = b))
   | .bool a, .bool b => some (decide (a = b))
   | .str a, .str b => some (decide (a = b))
   | _, _ => none
+
+/-- Two structs with the same field names are equal when each pair of
+fields is (Go specification, "Comparison operators": "Struct types are
+comparable if all their field types are comparable. Two struct values are
+equal if their corresponding non-blank field values are equal."). The subset's
+fields have basic types. -/
+def eqFields : List (String × Val) → List (String × Val) → Option Bool
+  | [], [] => some true
+  | (f, a) :: fs, (g, b) :: gs => do
+    unless f == g do none
+    let x ← eqBasic a b
+    let y ← eqFields fs gs
+    return x && y
+  | _, _ => none
+
+def eqVal : Val → Val → Option Bool
+  | .int a, .int b => some (decide (a = b))
+  | .bool a, .bool b => some (decide (a = b))
+  | .str a, .str b => some (decide (a = b))
+  | .strct fs, .strct gs => eqFields fs gs
+  | _, _ => none
+
+theorem eqFields_nil : eqFields [] [] = some true := rfl
+theorem eqFields_cons (f g : String) (a b : Val) (fs gs : List (String × Val)) :
+    eqFields ((f, a) :: fs) ((g, b) :: gs) =
+      if f = g then (do let x ← eqBasic a b; let y ← eqFields fs gs; return x && y) else none := by
+  simp only [eqFields]
+  by_cases h : f = g <;> simp [h]
 
 /-- The bytes of a string (Go specification, "String types"): a Go string is
 a sequence of bytes, and the bytes of a Lean `String` are its UTF-8
@@ -274,6 +302,15 @@ def indexString : Val → Val → Res Val Val
   | .slice vs, .int i =>
     if h : 0 ≤ i ∧ i.toNat < vs.length then .ok vs[i.toNat]
     else .fail (indexOutOfRange i vs.length)
+  | _, _ => none
+
+/-- `s[a:]` on a slice (Go specification, "Slice expressions"): the elements
+from index `a` on, after the test `0 ≤ a ≤ len(s)`. The high bound is the
+length, so the capacity never matters. -/
+def sliceFromVal : Val → Val → Res Val Val
+  | .slice vs, .int a =>
+    if 0 ≤ a ∧ a.toNat ≤ vs.length then .ok (.slice (vs.drop a.toNat))
+    else .fail (.str (tolean.Go.sliceFromMessage a vs.length))
   | _, _ => none
 
 /-- `s[i] = v` on a slice (Go specification, "Assignment statements"): the
@@ -1519,6 +1556,13 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
   -- evaluated in order, then the index is checked.
   | .index _ s i =>
     (eval p fuel env s).andThen fun x => (eval p fuel env i).andThen fun y => indexString x y
+  -- `s[a:]` and `s[:]`, which is `s[0:]`, on a slice: `s`, then `a`, then the
+  -- test of the bound. A high bound may exceed the length up to the
+  -- capacity, which the subset does not model, so it is left out.
+  | .sliceExpr _ s (some a) none =>
+    (eval p fuel env s).andThen fun x => (eval p fuel env a).andThen fun y => sliceFromVal x y
+  | .sliceExpr _ s none none =>
+    (eval p fuel env s).andThen fun x => sliceFromVal x (.int 0)
   -- A call of a predeclared function, `len` or a conversion, which takes
   -- one argument, or of a function of the package. A variable of the same
   -- name would hide the function, and the subset has no function values.

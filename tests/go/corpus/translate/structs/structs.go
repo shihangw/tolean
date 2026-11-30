@@ -27,3 +27,7 @@ func Deposit(owner string, amount int64) int64 {
 	}
 	return a.Balance
 }
+
+func Same(x int, y int) bool {
+	return Point{x, y} == Point{X: y, Y: x}
+}
