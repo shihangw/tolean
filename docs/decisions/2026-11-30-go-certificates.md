@@ -35,7 +35,7 @@ makes it a link of each theorem, instead of claiming a proof of the parse.
 
 The certificates cover functions whose parameters and results are `int`,
 `int64`, `bool`, `string`, a struct of the package, or a slice of one of
-these, and whose bodies and callees have no loop. A function that can panic is covered too: its result is `.error` of
+these. A function that can panic is covered too: its result is `.error` of
 the message. The certificate lists each other function with the reason, and
 the translator refuses to certify a package where no function is covered.
 The functions are picked automatically, so a user names none.
@@ -59,6 +59,39 @@ library, because the printed structures belong to the translation. The
 the same test of the index as `Go.sliceFault`, so one split decides the
 index on both sides.
 
+Every link proof runs within Lean's default limit of 200000 heartbeats.
+`simp` needs the equations of the `match` in `ExprExt.apply`, and Lean
+builds them the first time it uses them. That took more than the limit on
+its own, and each certificate built them again in every proof. So
+`Certify/Tactic.lean` builds them once, and every certificate imports them.
+For `xss[i][j]`, `dite_slice` moves the test of `i` inside `Val.slice`. Then
+the `match` of the next operation sees a slice and reduces, and the proof
+does not carry the whole `match` into each branch.
+
+## Loops
+
+A loop gets a lemma of its own, as in TypeScript's certificates. The
+evaluator runs a loop with `runFold`, which binds each element and then
+copies the changed locals back with `bindState`. The printed definition runs
+`List.foldl` over Lean values. So the lemma for a loop states that, in every
+environment where the locals have values of their types, the evaluator gives
+the environment with the locals set to the result of the printed fold.
+
+The lemma reads the starting state and the other locals that the body reads
+back from the environment, with decoders such as `decInt` and
+`decSlice decInt`. `exec_fold` in `Certify/Loop.lean` proves the lemma from
+two facts about one step: the body ends normally, and the locals it leaves
+are the encoded result of the printed step. `go_link` proves that step for
+an arbitrary environment, so it needs lemmas about `Env.set` on an unknown
+list, such as `lookup_set_ne`.
+
+The link theorem then uses the lemma as a rewrite rule. This works only if
+`simp` reaches the loop with a concrete environment, so it must not unfold
+the loop first. `go_loop_link` therefore unfolds every equation of
+`Body.exec` except the loop's. A certificate with loops also raises
+`maxRecDepth`, because a loop over a long literal list, such as `0` to `255`,
+makes the IR deep.
+
 ## What stays open
 
 - **The parser.** The Go parser is a `partial def`, so the kernel cannot run
@@ -67,7 +100,10 @@ index on both sides.
   they are what the source says. TypeScript's certificates check the parser
   too, because its parser is total. Making the Go parser total would close
   this link, and it is a separate change.
-- **Loops.** A loop needs a lemma that runs the fold as the printed
-  `List.foldl` or `forIn`, as TypeScript's loop lemmas do.
+- **Loops that a `break`, a `return` or a panic can end.** The output runs
+  them with `forIn` or in the `Except` monad, so they need lemmas about
+  `forIn` and `List.foldlM`, as TypeScript has for `forIn`. A loop whose body
+  calls a function or holds another loop also has no lemma yet, and neither
+  does a loop over structs.
 - **Methods and package state.** A method's printed name and a function that
   takes the package's variables need their own theorem shapes.
