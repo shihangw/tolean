@@ -167,6 +167,10 @@ def Expr.items (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : E
     let .int a ← Expr.eval fs fuel ρ lo | none
     let .int b ← Expr.eval fs fuel ρ hi | none
     return (tolean.Go.upTo a b).map .int
+  -- A local slice: its elements.
+  | .var name => do
+    let .slice vs ← ρ.lookup name | none
+    return vs
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
 
