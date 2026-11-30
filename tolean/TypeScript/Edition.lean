@@ -210,6 +210,11 @@ inductive Feature where
   integral: the BigInt constructor (ES2020 §20.2.1.1, ES2024 §21.2.1.1) and
   NumberToBigInt (ES2020 §20.2.1.1.1, ES2024 §21.2.1.1.1). -/
   | bigintOfNumber
+  /-- `d.toISOString()`, which throws a `RangeError` for an invalid date:
+  Date.prototype.toISOString (ES2015 §20.3.4.36, ES2024 §21.4.4.36) and the
+  Date Time String Format with expanded years (ES2015 §20.3.1.16, ES2024
+  §21.4.1.32). -/
+  | dateToISOString
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -263,6 +268,7 @@ def Feature.since : Feature → Edition
   | .regexpReplace => .es2015
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
+  | .dateToISOString => .es2015
   | .localReturnState | .localSiblingCalls => .es2015
   | .mapBorrow => .es2015
   | .exponent | .arrayIncludes | .trimWhiteSpace => .es2016
@@ -290,6 +296,7 @@ def Feature.describe : Feature → String
   | .bigintBitwise => "bigint '**' and the bitwise operators"
   | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
   | .bigintOfNumber => "BigInt(x) on a number"
+  | .dateToISOString => "Date.prototype.toISOString"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"

@@ -1024,7 +1024,7 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
       | some b =>
         simp only [hl, hr, Option.bind_eq_bind, Option.bind_some] at h ⊢
         exact powTop_of_binary h
-  · simp [h]
+  all_goals simp [h]
 
 /-- Bigint `**` at the top of a declaration or a `return` gives what
 `powTop` gives on the values of its operands. -/

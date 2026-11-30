@@ -402,9 +402,15 @@ def Expr.isBigIntCall : Expr → Bool
   | .call _ (.ident _ "BigInt") [_] => true
   | _ => false
 
+/-- `e` is a call `d.toISOString()`, which throws a `RangeError` on an
+invalid date. -/
+def Expr.isISOCall : Expr → Bool
+  | .call _ (.member _ _ "toISOString") [] => true
+  | _ => false
+
 /-- `e` can throw a built-in `RangeError` as the whole value of a
 declaration or a `return`. -/
-def Expr.mayRangeError (e : Expr) : Bool := Expr.powMayThrow e || Expr.isBigIntCall e
+def Expr.mayRangeError (e : Expr) : Bool := Expr.powMayThrow e || Expr.isBigIntCall e || Expr.isISOCall e
 
 /-- SameValueZero (ECMA-262 §7.2.11) on the values of the subset. Two numbers
 are the same when they are `===` or both `NaN`, and `+0` is the same as `-0`.
@@ -425,7 +431,11 @@ def sameValue : Val N → Val N → Option Bool
 /-- A method of a date with the time value `t` that takes no arguments, on
 the values of its arguments (`JSDate.method?`). -/
 def dateMethod (method : String) (t : Option Int) : List (Val N) → Option (Val N)
-  | [] => (JSDate.method? method).map fun f => .num (f ⟨t⟩)
+  | [] =>
+    -- `d.toISOString()` gives no value for an invalid date, and `evalTop`
+    -- throws the `RangeError` then.
+    if method == "toISOString" then t.map fun t => .str (JSString.ofString (JSDate.isoString t))
+    else (JSDate.method? method).map fun f => .num (f ⟨t⟩)
   | _ => none
 
 /-- Date.parse accepts only a recognized literal, with no evaluation of a
@@ -2158,6 +2168,14 @@ a bigint `**` that throws a `RangeError` (`powTop`). -/
 def evalTop (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Except (Val N) (Val N))
   | .call _ (.ident _ name) args => evalCall m fuel env name args
   | .binary _ .exp l r => do powTop (← eval m fuel env l) (← eval m fuel env r)
+  -- `d.toISOString()` throws a `RangeError` when `d` is an invalid date
+  -- (Date.prototype.toISOString, §21.4.4.36).
+  | .call s (.member sp recv "toISOString") [] =>
+    match eval m fuel env (.call s (.member sp recv "toISOString") []) with
+    | some w => some (.ok w)
+    | none => match eval m fuel env recv with
+      | some (.date none) => some (.error rangeError)
+      | _ => none
   | e => (eval m fuel env e).map .ok
 termination_by e => (fuel, sizeOf e, 1)
 

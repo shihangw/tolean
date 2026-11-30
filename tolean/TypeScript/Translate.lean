@@ -3886,12 +3886,25 @@ def translateRangeBigInt (env : Env) (s : Span) (x : Expr) : TM (IR.Expr × IR.E
   requireFeature s .bigintOfNumber
   return (.ext .bigintOfNumber [a.value], .ext .bigintOfNumberFails [a.value])
 
+/-- `d.toISOString()` on a date, as the whole value of a declaration or a
+`return`: the code of the text, and of the test that `d` is invalid, on
+which JS throws a `RangeError` (Date.prototype.toISOString, ECMA-262
+§21.4.4.36). -/
+def translateRangeISO (env : Env) (s : Span) (recv : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the toISOString call out of it"
+  if recv.namesGlobal then reject s "toISOString needs a date"
+  let d ← translateExpr (← fuelLimit) env none recv
+  unless d.type == .date do reject s "toISOString needs a date"
+  requireFeature s .dateToISOString
+  return (.ext .dateISOString [d.value], .ext .dateInvalid [d.value])
+
 /-- An operation that can throw a built-in `RangeError`, as the whole value
 of a declaration or a `return` (`Eval.Expr.mayRangeError`): the code of
 its value, and of the test on which it throws. -/
 def translateRange (env : Env) : Expr → TM (IR.Expr × IR.Expr)
   | .binary s .exp l r => translateRangePow env s l r
   | .call s (.ident _ "BigInt") [x] => translateRangeBigInt env s x
+  | .call s (.member _ recv "toISOString") [] => translateRangeISO env s recv
   | e => reject e.span "unsupported operation"
 
 /-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
