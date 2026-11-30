@@ -2563,7 +2563,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 have hsrc : ρs.lookup s = some (.slice values) := by rw [ha s]; exact hv'
                 rw [Eval.execStmt]
                 simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
-                  Eval.eval, hsrc, Eval.withValue, sourceLoop]
+                  Eval.eval, Eval.evalIdent, hsrc, Eval.withValue, sourceLoop]
                 simp only [bind, pure, Option.bind_some]
                 congr 1
               | _ => simp [hls, ht, reject, throw, throwThe, MonadExceptOf.throw] at h
