@@ -1738,6 +1738,25 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     | .ret (.ok value) => some (.ret value)
     | .ret (.error value) => some (.panic value)
     | _ => none
+  -- `for _, x := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `x` to the next element. The body cannot
+  -- change `x` or `s`, so the elements are those of the slice before the
+  -- loop.
+  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident ssp s)
+      (.block bsp body) => do
+    if x == "_" || x == s || !countedBodySafe [x, s] (.block bsp body) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => some ((x, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env vs
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
   | _ => none
 termination_by s => (fuel, sizeOf s, 0)
 

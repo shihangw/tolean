@@ -864,6 +864,7 @@ def stmtChanges : Stmt → List String
   | .ifStmt _ init _ t e => changesOption init ++ stmtChanges t ++ changesOption e
   | .switchStmt _ init _ _ cs => changesOption init ++ changesClauses cs
   | .forStmt _ _ _ _ body => stmtChanges body
+  | .range _ _ _ _ _ body => stmtChanges body
   | _ => []
 
 def changesList : List Stmt → List String
@@ -1161,6 +1162,23 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         index .int body (countedItems lo hi) next jumps none
+    -- `for _, x := range s` over a local slice `s`: a loop over its
+    -- elements.
+    | .range sp (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident _ s) (.block bsp ss) => do
+      if x == "_" || x == s then reject sp "the element of a range loop needs its own name"
+      unless Eval.countedBodySafe [x, s] (.block bsp ss) do
+        reject sp "a range body must not change its element or the slice, or contain another loop"
+      let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
+      let .slice t := l.type | reject sp "the subset ranges only over a local slice"
+      let inner ← declare env sp x t
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        x t.lean body (.var s) next jumps none
     -- `if s; c { … }` is the block `{ s; if c { … } }`.
     | .ifStmt sp (some s) c t els =>
       translateStmts ctx env tail fuel (.block sp [s, .ifStmt sp none c t els] :: rest)

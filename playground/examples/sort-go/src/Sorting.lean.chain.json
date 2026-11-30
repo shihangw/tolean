@@ -3,7 +3,7 @@
  [{"sha256": "7519f25e378b348d1cecc0c8724caefa588d0c53cacb3ce770c11c0d6249f9d3",
    "path": "src/sort.go"}],
  "output":
- {"sha256": "db4c737473effe9ca8922d1db39ea2d5bd60f9747434d9cfa1b61b96ba444b5a",
+ {"sha256": "4c9204a50e2a3ff5428373fb8793935afa1570a0f553d5f0c8ef4a453ffc4bab",
   "path": "src/Sorting.lean"},
  "nodes":
  [{"status": "tested",

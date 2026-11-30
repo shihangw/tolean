@@ -298,6 +298,13 @@ assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
 
+The proved path accepts `for _, x := range s` over a local slice `s`, with
+`break` and `continue`, when the body changes neither `x` nor `s` and holds
+no other loop. It folds over `s` with `List.foldl` or `forIn`. The index
+forms `for i := range s` and `for i, x := range s` stay refused. The
+[decision record](../decisions/2026-11-30-go-range-slices.md) gives the
+details, and the corpus package `ranges` shows the output.
+
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
 `x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
@@ -347,8 +354,7 @@ path has no termination measure for them. The
 [decision record](../decisions/2026-11-30-go-condition-loops.md) gives the
 details, and the corpus package `while` shows the output.
 The other restrictions keep the loop within the existing state-only body
-translation and the leading-loop proof. Slice ranges remain outside the proved
-path until the loop core takes a slice as its list of items. The older string translator's
+translation and the leading-loop proof. Ranges over slices use the same loop core; see below. The older string translator's
 range support is unchanged and is not covered by this theorem.
 
 `Pure.lean` is a total function, so Lean can reason about it. It does not

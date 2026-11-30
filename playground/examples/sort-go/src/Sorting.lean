@@ -7,29 +7,29 @@ namespace Sorting
 
 open tolean
 
-def Insert.loop1 (x : Int) :
-    Int → List Int → Bool → (List Int) → Id (Sum (Bool × (List Int)) (List Int))
-  | _, [], placed, out => pure (.inl (placed, out))
-  | i, y :: «rest», placed, out => do
-    let mut placed := placed
-    let mut out := out
-    if ((!placed) && (decide (x <= y))) then
-      out := (out ++ [x])
-      placed := true
-    out := (out ++ [y])
-    Insert.loop1 x (i + 1) «rest» placed out
-
-def Insert (xs : (List Int)) (x : Int) : (List Int) := Id.run do
-  let mut out := ([] : List Int)
-  let mut placed := false
-  match (← Insert.loop1 x 0 xs placed out) with
-  | .inr loop => return loop
-  | .inl (placed_2, out_2) =>
-    placed := placed_2
-    out := out_2
-  if (!placed) then
-    out := (out ++ [x])
-  return out
+def Insert (xs : List Int) (x : Int) : List Int :=
+  let out := ([] : List Int)
+  let placed := false
+  let (out, placed) :=
+    List.foldl
+      (fun ((out, placed) : List Int × Bool) (y : Int) =>
+        let (out, placed) :=
+          if (!(placed) && decide (x ≤ y)) then
+            let out := (out ++ ([x] : List Int))
+            let placed := true
+            (out, placed)
+          else
+            (out, placed)
+        let out := (out ++ ([y] : List Int))
+        (out, placed))
+      (out, placed) xs
+  let out :=
+    if !(placed) then
+      let out := (out ++ ([x] : List Int))
+      out
+    else
+      out
+  out
 
 def «Sort».loop1  :
     Int → List Int → (List Int) → Id (Sum (List Int) (List Int))
