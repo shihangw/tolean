@@ -1,0 +1,1 @@
+a map borrow must return its changed parameters on normal completion
