@@ -3619,6 +3619,49 @@ test('map borrows with control flow agree with Node', async () => {
         '}\n',
       refused: false,
     },
+    {
+      // A loop in a borrow may break and continue.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === x) {\n' +
+        '      continue;\n' +
+        '    }\n' +
+        '    if (m.has(k)) {\n' +
+        '      m.delete(k);\n' +
+        '      break;\n' +
+        '    }\n' +
+        '    m.set(k, x);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(4n, 1n);\n' +
+        '  const ks: ReadonlyArray<bigint> = [3n, 0n, 4n, 17n];\n' +
+        '  fill(m, ks, x);\n' +
+        '  return (m.get(3n) ?? 50n) * 10000n + (m.get(0n) ?? 50n) * 100n + (m.has(4n) ? 1n : 0n) * 10n + (m.has(17n) ? 1n : 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A loop in a borrow may not return yet.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === 0n) {\n' +
+        '      return;\n' +
+        '    }\n' +
+        '    m.set(k, 1n);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, x];\n' +
+        '  fill(m, ks);\n' +
+        '  return m.get(1n) ?? 0n;\n' +
+        '}\n',
+      refused: true,
+    },
   ];
   const inputs = [-9n, 0n, 3n, 4n, 17n];
   const run = spawnSync(tolean, ['interpret'], {

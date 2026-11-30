@@ -562,7 +562,8 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 // sliceLocal declares a local slice of a basic type, from a literal with up
 // to three elements, as `var xs []T`, which is empty, or from
 // `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
-// is owned, because no other slice or call ever reads it.
+// is owned, because no other slice or call ever reads it, and set its
+// elements.
 func (g *gen) sliceLocal() {
 	et := allTypes[g.pick(len(allTypes))]
 	l := &local{name: g.fresh(), t: tSlice, elem: et}
@@ -595,6 +596,19 @@ func (g *gen) sliceLocal() {
 			parts[j], _ = value(et, 1)
 		}
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
+	}
+	// xs[i] = e sets an element, after the index and the value, and panics
+	// when the index is out of range.
+	for n := g.pick(3); n > 0; n-- {
+		i := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
+				i = e
+			}
+		}
+		v, _ := g.values()(et, 1)
+		g.line("%s[%s] = %s", l.name, i, v)
+		g.panics = true
 	}
 	g.locals = append(g.locals, l)
 }

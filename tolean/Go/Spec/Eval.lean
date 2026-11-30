@@ -276,6 +276,14 @@ def indexString : Val → Val → Res Val Val
     else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
+/-- `s[i] = v` on a slice (Go specification, "Assignment statements"): the
+slice with `v` at index `i`, after the test of the index. -/
+def setIndex : Val → Val → Val → Res Val Val
+  | .slice vs, .int i, v =>
+    if 0 ≤ i ∧ i.toNat < vs.length then .ok (.slice (vs.set i.toNat v))
+    else .fail (indexOutOfRange i vs.length)
+  | _, _, _ => none
+
 /-- A predeclared function of the subset: `len`, the conversions to `int` and
 `int64`, `append` and `make`. `convert u` is a conversion to a type of the
 package whose underlying type is the predeclared type `u`. -/
@@ -436,14 +444,20 @@ def setAll (env : Env) : List (String × Val) → Option Env
     let _ ← env.lookup x
     setAll (env.set x v) bs
 
+/-- The key that stands for `len(s)` among the names that a bound reads. No
+Go identifier contains a parenthesis, so it is never a name. A body may
+change the elements of `s`, but not its length, when the bound reads `s`
+only through `len(s)`. -/
+def lenKey (s : String) : String := "len(" ++ s ++ ")"
+
 /-- The names that a bound of a counted loop reads, when the bound is an
 integer literal, a name, `len` of a name, or `+`, `-` and `*` of such bounds.
-Other bounds give `none`. -/
+`len(s)` reads `len` and `lenKey s`. Other bounds give `none`. -/
 def boundReads : Expr → Option (List String)
   | .ident _ name => some [name]
   | .lit _ .int _ => some []
   | .paren _ e => boundReads e
-  | .call _ (.ident _ "len") [.ident _ s] false => some ["len", s]
+  | .call _ (.ident _ "len") [.ident _ s] false => some ["len", lenKey s]
   | .binary _ op a b =>
     if op == "+" || op == "-" || op == "*" then do
       return (← boundReads a) ++ (← boundReads b)
@@ -469,24 +483,32 @@ def countedHead : Option Stmt → Option Expr → Option Stmt →
 
 mutual
 
+/-- `name` is one that the body must neither change nor shadow: one of
+`fixed`, or a slice whose length `fixed` reads (`lenKey`). -/
+def fixedName (fixed : List String) (name : String) : Bool :=
+  fixed.contains name || fixed.contains (lenKey name)
+
 /-- This subset does not allow the body to change or shadow the counter or a
-name that the bound reads, given in `fixed`. It also excludes nested loops
-until their frame proof is available. -/
+name that the bound reads, given in `fixed`. It may set an element of a
+slice whose length alone the bound reads, which keeps the length
+(`Proof.Bound.counted_bound_fixed`). It also excludes nested loops until
+their frame proof is available. -/
 def countedBodySafe (fixed : List String) : Stmt → Bool
-  | .assign _ _ [.ident _ name] [_] => !fixed.contains name
+  | .assign _ _ [.ident _ name] [_] => !fixedName fixed name
+  | .assign _ "=" [.index _ (.ident _ name) _] [_] => !fixed.contains name
   -- `a, b := g(…)`, as a call of a function that assigns state gives.
   | .assign _ _ (l₁ :: l₂ :: ls) [_] =>
     match lhsNames (l₁ :: l₂ :: ls) with
-    | some names => !names.any fixed.contains
+    | some names => !names.any (fixedName fixed)
     | none => false
-  | .incDec _ _ (.ident _ name) => !fixed.contains name
+  | .incDec _ _ (.ident _ name) => !fixedName fixed name
   | .ret _ _ => true
   | .brk _ | .cont _ => true
   | .block _ ss => countedStatementsSafe fixed ss
   | .ifStmt _ none _ t none => countedBodySafe fixed t
   | .ifStmt _ none _ t (some e) => countedBodySafe fixed t && countedBodySafe fixed e
   | .switchStmt _ none _ _ cs => countedClausesSafe fixed cs
-  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => !fixed.contains name
+  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => !fixedName fixed name
   | _ => false
 
 def countedStatementsSafe (fixed : List String) : List Stmt → Bool
@@ -704,6 +726,12 @@ def builtin (p : Program) (f : String) : Option Builtin :=
     | "append" => some .append
     | "make" => some .make
     | _ => none
+
+/-- `len` in a bound is the predeclared function: the package does not declare
+the name. A body may set an element of a slice whose length the bound reads,
+and only the predeclared `len` keeps its result. -/
+def lenBuiltin (p : Program) (reads : List String) : Bool :=
+  !reads.contains "len" || builtin p "len" == some .len
 
 /-- The value of a constant's expression (Go specification, "Constants" and
 "Constant declarations"): an integer or string literal, an integer literal
@@ -1631,6 +1659,18 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
+  -- `x[i] = e` on a local slice `x`. The index and then the value are
+  -- evaluated, then the index is tested and the element changes (Go
+  -- specification, "Assignment statements": the operands of the index on
+  -- the left and the right side are evaluated first, in the usual order).
+  | .assign _ "=" [.index _ (.ident _ x) i] [e] =>
+    match env.lookup x with
+    | none => none
+    | some old =>
+      withValue ((evalList p fuel env [i, e]).andThen fun
+          | [vi, ve] => setIndex old vi ve
+          | _ => none) fun w =>
+        some (.normal (env.set x w))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x
@@ -1727,7 +1767,7 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
   | .forStmt _ init@(some (.assign _ ":=" [.ident _ _] [start]))
       cond@(some (.binary _ "<" (.ident _ _) stop)) post (.block span body) => do
     let (index, _, _, reads) ← countedHead init cond post
-    if !countedBodySafe (index :: reads) (.block span body) then none
+    if !countedBodySafe (index :: reads) (.block span body) || !lenBuiltin p reads then none
     withValue (eval p fuel env start) fun lo =>
     withValue (eval p fuel env stop) fun hi => do
     let .int lo := lo | none
@@ -1752,7 +1792,8 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     let reads ← boundReads stop
     if reads.contains k then none
     if !countedBodySafe (k :: reads)
-        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) then none
+        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) ||
+        !lenBuiltin p reads then none
     withValue (eval p fuel env (.ident isp index)) fun lo =>
     withValue (eval p fuel env stop) fun hi => do
     let .int lo := lo | none

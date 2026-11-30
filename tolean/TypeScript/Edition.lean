@@ -294,7 +294,7 @@ def Feature.describe : Feature → String
   | .localReturnValue => "a local function that changes captured variables and returns an expression of its parameters and captured variables"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
