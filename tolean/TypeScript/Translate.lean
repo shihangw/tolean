@@ -5196,6 +5196,32 @@ def translateAlias (s : Span) (exported : Bool) (name : String) (typeParams : Li
     typeParams := [], aliases := c.aliases ++ [{ file := c.file, name, exported, typeParams, type := ty }] }
   return .alias name typeParams ty.lean
 
+/-- Why a function that returns `void` is not a map borrow, at the place
+that stops it. Only a map borrow may return `void`, so without this the
+error would name `void` as the unsupported type. -/
+def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeExpr) (body : Stmt) :
+    Option (Span × String) :=
+  let is := mapParamIndices params
+  let ps := paramNamesAt params is
+  let pre := "a function that returns void must be a map borrow, which changes its Map parameters: "
+  if !typeParams.isEmpty then some (ret.span, pre ++ "a generic function cannot be one")
+  else if is.isEmpty then some (ret.span, pre ++ "this function has no parameter of type Map")
+  else match params.find? (·.optional) with
+  | some p => some (p.span, pre ++ "a map borrow may not have optional parameters")
+  | none =>
+    match body.borrowSplit (some ret) with
+    | none => some (body.span, pre ++ "the body must be a block")
+    | some (ss, _) =>
+      match ss.find? (fun s => !s.borrowTop ps false) with
+      | some s => some (s.span, pre ++ "a map borrow may hold only set, delete and throw statements, \
+          calls that pass its maps on, const declarations, if statements, for…of loops over a \
+          variable and early returns, and its expressions may only read values, with get, has, \
+          fields and operators, and call no other function")
+      | none =>
+        match ps.find? (fun p => !ss.any fun s => (s.borrowTargets ps).contains p) with
+        | some p => some (ret.span, pre ++ s!"the map parameter '{p}' is never changed")
+        | none => none
+
 /-- The type of a parameter of type `type`, after parameters of the types
 `before`: `T`, or the optional `T` of `x?: T`, which is `undefined` when a
 call leaves it out. TypeScript lets no required parameter follow an optional
@@ -5220,7 +5246,13 @@ def functionReturnType (borrow : Option (List Nat)) (value : Option Ty) (types :
   | some is, some v => do
     let tys ← orReject (is.mapM (types[·]?)) s "the borrowed parameter has no type"
     return .tuple (v :: tys)
-  | none, _ => isolated (translateReturnType env params rt body)
+  | none, _ => isolated do
+    -- Only a map borrow may return `void`, so say why this function is not
+    -- one, rather than that `void` is not a type.
+    if let .keyword _ "void" := rt then
+      if let some (sp, why) := borrowRefusal (← get).typeParams params rt body then
+        reject sp why
+    translateReturnType env params rt body
 
 /-- A borrowing function must keep the borrow that the module gives it and
 return its value and its changed maps on normal completion. No other call
