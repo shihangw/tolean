@@ -124,7 +124,7 @@ remaining goal reads. -/
 def trustedFinish (indent simpSet : String) : String :=
   s!"{indent}all_goals (try simp_all [{simpSet}])\n" ++
   s!"{indent}all_goals (try (obtain ⟨_, _⟩ := Option.ne_none_iff_exists'.mp ‹_ ≠ none›; simp_all [encUndef]))\n" ++
-  s!"{indent}all_goals (try first | assumption | rfl | contradiction)\n"
+  s!"{indent}all_goals (try first | assumption | rfl | contradiction)"
 
 /-- Every identifier in `source`, at any level, as `Translate.translateFile`
 finds them. -/
@@ -1486,7 +1486,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
         (if cbBody.anyOp dynamicRecordOp then
           s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
-        (if trustedBody then "\n" ++ (trustedFinish "  " simpSet).dropRightWhile (· == '\n') else "")
+        (if trustedBody then "\n" ++ trustedFinish "  " simpSet else "")
     let mut index := 0
     let mut returnsLoop := false
     let loopSteps (indent simpSet : String) (lemmas : List String) :=
@@ -1759,7 +1759,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"    {if instantiatedLoops.isEmpty then casesOn decls loopVars else "all_goals "}link_tac [{simpSet}, {", ".intercalate hypNames}{if restricted then ", hs" else ""}]\n" ++
         (if body.anyOp dynamicRecordOp then
           s!"    all_goals (try (split_record <;> simp_all [{simpSet}]))\n" else "") ++
-        (if trustedBody then trustedFinish "    " simpSet else "") ++
+        (if trustedBody then trustedFinish "    " simpSet ++ "\n" else "") ++
         childRewrites ++
         (if !restricted || literalMaps.isEmpty then "" else
           s!"    all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n") ++
