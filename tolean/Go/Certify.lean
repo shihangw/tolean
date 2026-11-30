@@ -1,10 +1,9 @@
-import Lean.Elab.Tactic
 import tolean.Go.Translate
-import tolean.Go.Proof.Package
-import tolean.IR.Equality
 
 /-!
-`tolean certify-go`: a certificate for the translation of one Go package.
+A certificate for the translation of one Go package. `tolean translate-go
+--certify` writes it, and so does `tolean translate` for a Go unit with
+`"certify": true`.
 
 The certificate holds the parsed declarations of the package and the IR that
 `Pure.lean` gives for them, both as Lean terms, and two theorems for each
@@ -50,53 +49,6 @@ end tolean.Go.Syntax
 namespace tolean.Go.Certify
 
 open tolean tolean.Go.Syntax
-
-/-- The value that the interpreter gives for a result of a function that can
-panic: `.ok` of the encoded value, or `.error` of the panic's message. -/
-def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except Eval.Val Eval.Val
-  | .ok v => .ok (enc v)
-  | .error m => .error (.str m)
-
-open Lean Elab Tactic Meta in
-/-- Split the goal on the condition of an `if` that does not depend on a
-bound variable. `split` takes only an `if` that the goal matches on at the
-top, and the evaluator binds the result of a branch before it matches. -/
-elab "go_split" : tactic => withMainContext do
-  let target ← instantiateMVars (← getMainTarget)
-  -- A condition that a hypothesis decides already is left alone, so that
-  -- the split cannot repeat itself.
-  let known ← (← getLocalHyps).toList.mapM fun h => do instantiateMVars (← inferType h)
-  let decided (c : Lean.Expr) : Bool :=
-    known.any fun t => t == c || t == mkNot c
-  let some e := target.find? fun e =>
-      (e.isAppOfArity ``ite 5 || e.isAppOfArity ``dite 5) && !e.hasLooseBVars &&
-        !decided (e.getArg! 1)
-    | throwError "go_split: no undecided if in the goal"
-  let stx ← Term.exprToSyntax (e.getArg! 1)
-  evalTactic (← `(tactic| by_cases hc : $stx))
-
-/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
-and on the printed definitions named in `defs`, then split each branch. -/
-syntax "go_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
-
-macro_rules
-  | `(tactic| go_link [$defs,*]) => `(tactic| (
-      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
-        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
-        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal, tolean.Go.Eval.Env.set, tolean.Go.Eval.tupleVal,
-        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll, tolean.Go.after, encExcept,
-        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, $defs,*]
-      all_goals repeat' ((first | split | go_split) <;> try simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions, tolean.Go.IR.Body.exec,
-        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
-        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal, tolean.Go.Eval.Env.set, tolean.Go.Eval.tupleVal,
-        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll, tolean.Go.after, encExcept,
-        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, $defs,*])
-      -- Two branches can decide the same order with opposite results.
-      all_goals omega))
 
 /-- Whether a body has a loop. -/
 def hasFold : IR.Body → Bool
@@ -147,12 +99,27 @@ def refusal (prog : Eval.Program) (covered : List String) : IR.Decl → Option S
     else none
   | _ => some "not a function"
 
+/-- A certificate and what it covers. -/
+structure Certificate where
+  text : String
+  /-- The functions with a theorem. -/
+  covered : List String
+  /-- Each other function of the proved path, with the reason. -/
+  skipped : List (String × String)
+  /-- Every function of the translation has a theorem. -/
+  all : Bool
+
+/-- The interpreter that a certificate's theorems are about, for the chain
+manifest. -/
+def semantics : String × String := ("Go semantics (interpreter)", "tolean.Go.Spec.Eval")
+
 /-- The certificate of the package in `files` (path and source), translated
-by `translate-go` with `cfg` as the Lean module `leanModule` with namespace
-`transNs`. It also gives each function of the proved path that it leaves out,
-with the reason. -/
+with `cfg` as the Lean module `leanModule` with namespace `transNs`. Each
+function that qualifies gets theorems, and the certificate lists every other
+function of the proved path with the reason. It is an error only when no
+function qualifies. -/
 def certify (files : List (String × String)) (cfg : Translate.Config)
-    (leanModule transNs certNs : String) : Except String (String × List (String × String)) := do
+    (leanModule transNs certNs : String) : Except String Certificate := do
   let parsed ← files.mapM fun (path, src) =>
     match parse src with
     | .ok f => .ok (path, f)
@@ -203,8 +170,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     ["-- The proved path also translates these functions, which have no theorem here:"] ++
       skipped.map fun (n, r) => s!"-- {n}: {r}"
   let text := "\n".intercalate ([
-    s!"-- Generated by tolean certify-go from {", ".intercalate (files.map (·.1))}. Do not edit.",
-    "import tolean.Go.Certify",
+    s!"-- Generated by tolean from {", ".intercalate (files.map (·.1))}. Do not edit.",
+    "import tolean.Go.Certify.Tactic",
     s!"import {leanModule}",
     "",
     s!"namespace {certNs}",
@@ -226,6 +193,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by",
     "  decide +kernel",
     ""] ++ theorems.toList.intersperse "" ++ ["", s!"end {certNs}", ""])
-  return (text, skipped)
+  let all := skipped.isEmpty && (Translate.funcOrderOf pkg cfg).all covered.contains
+  return { text, covered, skipped, all }
 
 end tolean.Go.Certify

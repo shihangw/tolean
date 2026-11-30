@@ -386,14 +386,32 @@ printer link for one package, as the next section describes.
 
 ### Certificates
 
-`tolean certify-go` takes the options and the files of `translate-go`, and
-writes a certificate: a Lean file with two theorems for each function that
-it covers.
+A certificate is a Lean file with two theorems for each function that it
+covers. `tolean translate` writes one next to the translation of a Go
+package whose settings in `tolean.json` have `"certify": true`, as it does
+for a TypeScript file. The output `Sums.lean` with the namespace `Sums` gets
+`SumsCert.lean` with the namespace `SumsCert`:
+
+```json
+{
+  "go": {
+    "sources": ["src/*.go"],
+    "moduleRoot": "src",
+    "overrides": [{ "sources": ["src/*.go"], "output": "src/Sums.lean", "certify": true }]
+  }
+}
+```
+
+Without a project file, `translate-go --certify` does the same:
 
 ```sh
-tolean translate-go --root Add Sums.lean Sums sums.go
-tolean certify-go --root Add Sums Sums SumsCert.lean SumsCert sums.go
+tolean translate-go --certify --root Add Sums.lean Sums sums.go
 ```
+
+The translator picks the functions. Each function that qualifies gets
+theorems, and the certificate lists every other function of the proved
+path with the reason. It refuses the package only when no function
+qualifies. The certificate is recorded in the translation's `.chain.json`.
 
 The certificate holds the declarations that the parser read and the IR that
 `Pure.lean` gives for them. The kernel runs `Pure.translateFuncs` on the
@@ -414,13 +432,17 @@ the certificate cannot check that `decls` is what the source says.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool` or `string`, also when it can panic, and whose body and callees have
-no loop. The certificate lists each other function of the proved path, with
-the reason it has no theorem: a loop, a method, a package-level variable
-that changes, or a struct, slice or tuple. The command refuses a package
-where no function has a theorem. `go run ./check` certifies every
-package of `tests/go/corpus/translate`, and Lean must accept each
-certificate. A package with a file named `certified` must have a theorem
-for every function of the proved path.
+no loop. The reasons for the other functions are a loop, a method, a
+package-level variable that changes, or a struct, slice or tuple. The
+manifest marks the theorems as proved, and the translator as proved only
+when every function of the output has one. It keeps the parser tested,
+because the certificate does not check the parse.
+
+`go run ./check` translates every package of `tests/go/corpus/translate`
+with `--certify`, and Lean must accept each certificate. A package with a
+file named `certified` must have a theorem for every function of the proved
+path. Each project in `tests/go/corpus/projects` sets `"certify": true`, and
+its committed certificate and manifest must be current.
 
 That test is `tests/go/differential`. It writes random functions of the
 proved subset, calls each one with random arguments, and requires four

@@ -88,7 +88,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `tolean certify-go` covers functions of `int`, `bool` and `string` without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, structs, slices, tuples, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool` and `string` without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, structs, slices, tuples, methods and package state are open |
 
 ## Open questions
 
