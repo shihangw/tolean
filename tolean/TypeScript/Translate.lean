@@ -2627,7 +2627,10 @@ def StringMethod.feature : IR.StringMethod → Option Feature
 
 /-- `JSON.stringify` gives a string on a value of type `t`, and the Lean value
 fixes the text: a string, a number, a boolean, `null`, a member of a literal
-union, or an array, a tuple or a nullable value of such values. Two JS values
+union, a `Date`, or an array, a tuple or a nullable value of such values. A
+date writes `null` when it is invalid and the text of `toISOString`
+otherwise (Date.prototype.toJSON, ECMA-262 §21.4.4.37), so its time value
+fixes the text. Two JS values
 that Tolean gives the same Lean value must give the same text, or a theorem
 about the output could be false in JS. An object breaks that: a caller may
 pass `{ y: 1, x: 2 }` for an interface that declares `x` first, or an object
@@ -2643,7 +2646,7 @@ def Ty.jsonSafe : Nat → Ty → Bool
   | 0, _ => false
   | fuel + 1, t =>
     match t with
-    | .number | .boolean | .string | .null | .enum _ => true
+    | .number | .boolean | .string | .null | .enum _ | .date => true
     | .nullable v | .array v => Ty.jsonSafe fuel v
     | .tuple ts => !(ts.getLast?.any (· matches .tuple _)) && ts.all (Ty.jsonSafe fuel)
     | _ => false
@@ -2651,11 +2654,23 @@ def Ty.jsonSafe : Nat → Ty → Bool
 /-- How deep `JSON.stringify` may look into the type of its argument. -/
 def jsonDepth : Nat := 64
 
+/-- A value of type `t` may hold a `Date`, which `JSON.stringify` writes
+through Date.prototype.toJSON. `fuel` bounds the depth of the type. -/
+def Ty.jsonDate : Nat → Ty → Bool
+  | 0, _ => false
+  | fuel + 1, t =>
+    match t with
+    | .date => true
+    | .nullable v | .array v => Ty.jsonDate fuel v
+    | .tuple ts => ts.any (Ty.jsonDate fuel)
+    | _ => false
+
 /-- The code for `JSON.stringify(x)`, where `a` is the code of `x`, at `span`. -/
 def jsonCall (span : Span) (a : Code) : TM Code := do
   unless Ty.jsonSafe jsonDepth a.type do
-    reject span ("JSON.stringify needs a string, a number, a boolean or null, or an array, a tuple or a " ++
+    reject span ("JSON.stringify needs a string, a number, a boolean, null or a Date, or an array, a tuple or a " ++
       "nullable value of them; an object's text depends on the order of its keys, which a caller chooses")
+  if Ty.jsonDate jsonDepth a.type then requireFeature span .dateToJSON
   return ⟨.ext .jsonStringify [.ascribe a.value a.type.lean], false, .string⟩
 
 /-- The method changes case, which the model has only on ASCII strings. -/

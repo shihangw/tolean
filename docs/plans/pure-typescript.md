@@ -310,10 +310,9 @@ leaves a gap.
     adds a `RangeError` whose message the program cannot read, and bigint
     `**` with a non-literal exponent now uses it as the whole value of a
     declaration or a `return`, and so do `BigInt(n)` on a number and
-    `d.toISOString()`. `JSON.stringify` of a date could use the same text,
-    but the output's `JSString.json` has no case for `JSDate` yet, so the
-    translator refuses it. The interpreter already writes a valid date as
-    the text of `toISOString`. A dynamic padding length throws only past
+    `d.toISOString()`. `JSON.stringify` of a date, or of an array, a tuple
+    or a nullable value of dates, writes that text, or `null` for an invalid
+    date. It never throws, so it is accepted anywhere. A dynamic padding length throws only past
     an engine's string limit, which differs between engines.
 13. **P2.** Readonly ordinary classes elaborate to interfaces, object
     constructors and free method functions before interpretation and
