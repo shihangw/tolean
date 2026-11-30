@@ -123,7 +123,12 @@ macro_rules
       -- Two branches can decide the same order with opposite results. A
       -- fold can be left with two step functions that differ in instances
       -- only, which `rfl` unfolds.
-      all_goals first | omega | rfl))
+      -- A comparison of two structs compares their fields.
+      all_goals first
+        | omega
+        | rfl
+        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
+            tolean.Go.Eval.eqBasic]))
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR
 and on the printed definitions named in `defs`, then split each branch. -/

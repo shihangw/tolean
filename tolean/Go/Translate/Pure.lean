@@ -1,4 +1,5 @@
 import tolean.Go.IR
+import tolean.IR.Equality
 import tolean.Go.Spec.Eval
 import tolean.Go.Translate.Owned
 
@@ -483,13 +484,11 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .ge => compare sp .ge a ta b tb
   | .eq =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
@@ -789,20 +788,74 @@ where
     | [] => some (false, false)
     | (_, e) :: es => orderJoin (orderScope e) (orderFields es)
 
+/-- The check is the low bound of `xs[a:]`. -/
+def isSliceFromCheck : IR.Expr → Bool
+  | .ext .sliceFromFault _ => true
+  | _ => false
+
+/-- The checks of each outermost `xs[a:]` of `c`, in order: those of `xs` and
+`a`, then the test of the bound. -/
+def sliceChecks : IR.Expr → List IR.Expr
+  | .ext .sliceFrom args => divisors (.ext .sliceFrom args)
+  | .ext _ args => sliceChecksList args
+  | .call _ args => sliceChecksList args
+  | .division _ a b => sliceChecks a ++ sliceChecks b
+  | .intOp _ a b => sliceChecks a ++ sliceChecks b
+  | .order _ a b => sliceChecks a ++ sliceChecks b
+  | .eq a b => sliceChecks a ++ sliceChecks b
+  | .ne a b => sliceChecks a ++ sliceChecks b
+  | .and a b => sliceChecks a ++ sliceChecks b
+  | .or a b => sliceChecks a ++ sliceChecks b
+  | .not a => sliceChecks a
+  | .neg a => sliceChecks a
+  | .decide a => sliceChecks a
+  | .field a _ _ => sliceChecks a
+  | .tuple es => sliceChecksList es
+  | .list items _ => sliceChecksList items
+  | .struct fields _ _ => sliceChecksFields fields
+  | .structUpdate base fields => sliceChecks base ++ sliceChecksFields fields
+  | _ => []
+where
+  sliceChecksList : List IR.Expr → List IR.Expr
+    | [] => []
+    | e :: es => sliceChecks e ++ sliceChecksList es
+  sliceChecksFields : List (String × IR.Expr) → List IR.Expr
+    | [] => []
+    | (_, e) :: es => sliceChecks e ++ sliceChecksFields es
+
+/-- gc evaluates each `xs[a:]` of an expression, with the checks that its
+value needs, before the other checks: `s[3] + t[2:][0]` panics with
+`slice bounds out of range [2:1]` on go1.26, where the interpreter tests
+`s[3]` first. Its order is the interpreter's when the checks of the slices
+come first in the checks of `c`, and, unless they are all of its checks, no
+check sits in the argument of a call, `len` or `append`, whose order against
+a slice is not settled. -/
+def slicesFirst (c : IR.Expr) : Bool :=
+  let ds := divisors c
+  let ss := sliceChecks c
+  !ds.any isSliceFromCheck ||
+    (decide (ds.take ss.length = ss) &&
+      (ds.drop ss.length).all (!isSliceFromCheck ·) &&
+      (ds.length == ss.length ||
+      match orderScope c with
+      | some (h, _) => !h
+      | none => false))
+
 /-- gc tests the checks of `c` in the order of the interpreter, or `c` has
 no index check, so any order gives the same panic. -/
 def orderKnown (c : IR.Expr) : Bool :=
-  !(divisors c).any isIndexCheck ||
+  slicesFirst c &&
+  (!(divisors c).any isIndexCheck ||
     match orderScope c with
     | some (h, p) => !(h && p)
-    | none => false
+    | none => false)
 
 /-- The expression of a statement, when gc tests its checks in the
 interpreter's order. -/
 def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
   let r ← translateExpr ctx env exprFuel e
   unless orderKnown r.1 do
-    reject e.span "gc may test an index in the argument of a call or len before the other checks"
+    reject e.span "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
   pure r
 
 theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
@@ -820,7 +873,7 @@ def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
     TM (List (IR.Expr × Ty)) := do
   let codes ← translateArgs ctx env exprFuel es
   unless orderKnown (.tuple (codes.map (·.1))) do
-    reject sp "gc may test an index in the argument of a call or len before the other checks"
+    reject sp "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
   pure codes
 
 theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}

@@ -2163,16 +2163,17 @@ and the arguments `vs` (`[[Call]]`, ECMA-262 §10.2.1): the body runs with
 each parameter bound to its argument, in front of the variables of the
 caller that it captures. The call gives what the body returns, or
 `undefined` when the body runs to its end, and the caller's variables with
-the values that the body left in them. For a final return, `execReturnState`
-keeps the environment alongside the value. An earlier return in a body
-that changes captured variables still gives no result. -/
+the values that the body left in them. For a final return, `execGuarded`
+keeps the environment alongside the value, also at a guard's return. Any
+other earlier return in a body that changes captured variables still gives
+no result. -/
 def callLocal (m : Scope) (fuel : Nat) (env : Env N) (params : List String) (body : Stmt)
     (vs : List (Val N)) : Option (Except (Val N) (Val N) × Env N) := do
   -- A function declaration has a block for its body.
   let .block sp ss := body | none
   let inner := (← bindArgs params vs) ++ captures env params body
   if changesCaptured env params body && endsValueReturn ss then do
-    let (value, after) ← execReturnState m fuel inner ss
+    let (value, after) ← execGuarded m fuel inner ss
     return (value, writeBack env after params body)
   match ← execStmt m fuel inner (.block sp ss) with
   | .normal after => some (.ok .undefined, writeBack env after params body)
@@ -2196,6 +2197,27 @@ def execReturnState (m : Scope) (fuel : Nat) (env : Env N) :
     execReturnState m fuel after rest
   | [] => none
 termination_by ss => (fuel, sizeOf ss, 0)
+
+/-- The body of a state-writing local function that may start with guards,
+`if (c) return e;` or `if (c) { return e; }`, each before the rest of the
+body, which ends in a return: where the test holds, the guard's return ends
+the call, with the environment in which it runs; otherwise the rest runs.
+A guard counts only where the statements after it end in a return. The
+statements after the guards run as `execReturnState` runs them. -/
+def execGuarded (m : Scope) (fuel : Nat) (env : Env N) :
+    List Stmt → Option (Except (Val N) (Val N) × Env N)
+  | .ifStmt sp test (.returnStmt rp (some e)) none :: rest => do
+    if (Stmt.ifStmt sp test (.returnStmt rp (some e)) none).constAssignedIn rest then none
+    if (← eval m fuel env test).truthy then
+      if endsValueReturn rest then execReturnState m fuel env [.returnStmt rp (some e)] else none
+    else execGuarded m fuel env rest
+  | .ifStmt sp test (.block bp [.returnStmt rp (some e)]) none :: rest => do
+    if (Stmt.ifStmt sp test (.block bp [.returnStmt rp (some e)]) none).constAssignedIn rest then none
+    if (← eval m fuel env test).truthy then
+      if endsValueReturn rest then execReturnState m fuel env [.returnStmt rp (some e)] else none
+    else execGuarded m fuel env rest
+  | ss => execReturnState m fuel env ss
+termination_by ss => (fuel, sizeOf ss, 1)
 
 /-- The value of `e` as the whole value of a declaration or a `return`: `.ok`
 of its value, or `.error` of what it throws when it is a call that throws or
@@ -2228,18 +2250,19 @@ def evalTopState (m : Scope) (fuel : Nat) (env : Env N) :
       match fuel with
       | 0 => none
       | k + 1 =>
-        let is ← (borrowsOf m).lookup name
+        let key ← resolve m name
+        let is ← (borrowsOf { m with file := key.file }).lookup key.name
         let targets ← borrowTargetsAt args is
         let targets := targets.map (·.2)
         if !decide targets.Nodup then none
-        let (params, body) ← (functionsOf m.program).lookup ⟨m.file, name⟩
+        let (params, body) ← (functionsOf m.program).lookup key
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
         let r ← body.borrowResult?
         -- A throw out of the body ends the declaration with the same
         -- error. The maps are not copied back: the body of a `try` may not
         -- make a call, so no caller can observe them.
-        match ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body with
+        match ← execStmt { m with file := key.file } k ((r, .undefined) :: (← bindArgs params vs)) body with
         | .normal after =>
           let v ← after.lookup r
           let inner ← borrowedMaps after (targets.zip ps)
@@ -2505,16 +2528,19 @@ def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N
         | (.error t, _) => some (.ret (.error t))
       | some _ => none
       | none =>
-        let is ← (borrowsOf m).lookup name
+        -- The function runs in its own file (`resolve`), as `evalCall` runs
+        -- one, and that file says which parameters it borrows.
+        let key ← resolve m name
+        let is ← (borrowsOf { m with file := key.file }).lookup key.name
         let targets ← borrowTargetsAt args is
         let targets := targets.map (·.2)
         -- One map passed for two changed parameters would be shared, so
         -- copying each parameter back would not be the JS meaning.
         if !decide targets.Nodup then none
-        let (params, body) ← (functionsOf m.program).lookup ⟨m.file, name⟩
+        let (params, body) ← (functionsOf m.program).lookup key
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
-        match ← execStmt m fuel (← bindArgs params vs) body with
+        match ← execStmt { m with file := key.file } fuel (← bindArgs params vs) body with
         | .normal after => return .normal (env.setAll (← borrowedMaps after (targets.zip ps)))
         -- A throw ends the caller too. No `try` body may make a call
         -- (`Stmt.catchSafe`), so nothing can observe the maps after it.

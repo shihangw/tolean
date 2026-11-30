@@ -10,13 +10,13 @@ open tolean
 structure Point where
   X : Int := 0
   Y : Int := 0
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 structure Account where
   Owner : String := ""
   Balance : Int := 0
   Open : Bool := false
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 def Origin  : Point :=
   ({ X := (0 : Int), Y := (0 : Int) } : Point)
@@ -34,5 +34,8 @@ def Deposit (owner : String) (amount : Int) : Int :=
     else
       a
   a.Balance
+
+def Same (x : Int) (y : Int) : Bool :=
+  decide (({ X := x, Y := y } : Point) = ({ X := y, Y := x } : Point))
 
 end Structs

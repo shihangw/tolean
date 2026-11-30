@@ -162,10 +162,12 @@ one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
 field once in order, `Point{X: x}`, which names some fields in order and
 gives the others their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
-with `p.X = e`. The output declares a `structure`, and writes
-`{ p with X := e }` for the assignment. Embedded fields, a field of another
-type, a keyed literal that changes the order of the fields, and `==` on structs keep the function on the string
-translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+with `p.X = e`, and compare two with `==` or `!=`, which compares every
+field. The output declares a `structure`, which derives `DecidableEq` when
+every field has one of the four types, writes `{ p with X := e }` for the
+assignment and `decide (p = q)` for `p == q`. Embedded fields, a field of
+another type, and a keyed literal that changes the order of the fields keep
+the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
 A pure function may also take, return and build slices of those four types,
@@ -271,7 +273,11 @@ Go might not evaluate. It also refuses a statement that mixes an index inside
 the argument of a call or `len` with a division or an index outside one,
 such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
 the specification allows
-([decision](../decisions/2026-11-30-go-check-order.md)). The corpus package `divide` shows the output.
+([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
+bound of each `xs[a:]` before the other checks, so a statement is refused
+unless its slices, with the checks of their bases and bounds, come first,
+such as `s[3] + t[2:][0]`
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
@@ -482,8 +488,11 @@ that the evaluator runs the loop as the printed `List.foldl`. It holds in
 every environment where the locals that the loop reads have values of their
 types, and it reads them back with decoders such as `decInt`. Each lemma
 follows from `exec_fold` in `Certify/Loop.lean`, and the link theorem
-rewrites the loop with it. The certificate covers a counted loop and a
-`range` over a slice when the body cannot `break`, `return` or panic,
+rewrites the loop with it. A loop that a `break` can end is printed with
+`forIn`, and its lemma states that instead. A loop whose body can panic,
+for example on an index or a division, runs in `Except String`, and its
+lemma states that a panic in the body is the panic of the loop. The
+certificate covers a counted loop and a `range` over a slice when the body
 calls no function and holds no other loop. The locals and the elements must
 be `int`, `bool`, `string`, or slices of these.
 

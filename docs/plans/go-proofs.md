@@ -43,8 +43,8 @@ Go guide documents it from then on.
 |---|---|---|
 | An exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified; a package where a function that assigns one is not on the proved path, while a reached function uses one ([decision](../decisions/2026-11-29-go-package-state.md)) |
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
-| Done: a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
-| A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
+| Done: `==` and `!=` on structs, as `decide (p = q)` on a structure that derives `DecidableEq`; a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
+| A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
 
 ### Statements and loops
@@ -81,7 +81,10 @@ change the separate work on `switch` and `if`.
 
 An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first
-([decision](../decisions/2026-11-30-go-check-order.md)).
+([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
+slice bound `xs[a:]` comes after another check is refused too, because gc
+tests slice bounds first
+([decision](../decisions/2026-12-04-go-slice-check-order.md)).
 
 ### Methods and effects
 
@@ -95,7 +98,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops whose bodies cannot `break`, `return`, panic or call a function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that can end early or panic, loops that call functions or nest, loops over structs, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break` or panic, whose bodies call no function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that call functions or nest, loops over structs, methods and package state are open |
 
 ## Open questions
 

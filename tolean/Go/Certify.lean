@@ -46,10 +46,13 @@ TypeScript's certificates. The lemma states that the evaluator runs the
 loop as the printed `List.foldl`, in every environment where the locals
 that the loop changes or reads have values of their types. The lemma reads
 them back with decoders such as `decInt`, and follows from `exec_fold` in
-`Certify/Loop.lean`. The link theorem rewrites the loop with it. A loop has a
-lemma when its body cannot `break`, `return` or panic, calls no function,
-holds no loop, and its locals and elements are `int`, `bool`, `string` or
-slices of these.
+`Certify/Loop.lean`. The link theorem rewrites the loop with it. A loop that
+a `break` can end is printed with `forIn`, and its lemma follows from
+`exec_forIn`. A loop whose body can panic runs in `Except String`, printed
+with `List.foldlM`, or with `forIn` when it can also break. Its lemma
+follows from `exec_foldM` or `exec_forInM`. A loop has a lemma when its body
+calls no function and holds no loop, and its locals and elements are `int`,
+`bool`, `string` or slices of these.
 -/
 namespace tolean.Go.Syntax
 
@@ -222,15 +225,14 @@ def termIn {α : Type} [Repr α] (by_ : String) (x : α) : String :=
 
 /-- A rewrite rule, named `lname`, for the loop `fold` of the function
 `fname` with the parameters `params`: the evaluator runs it as the printed
-`List.foldl`, in each environment where the locals that it reads have values
-of their types. Its proof applies `exec_fold`. The error says why the loop
-has none. -/
+`List.foldl`, `List.foldlM` or `forIn`, in each environment where the locals
+that it reads have values of their types. Its proof applies `exec_fold` or
+one of its variants. The error says why the loop has none. -/
 def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (String × IR.Ty)) :
     IR.Body → Except String String
   | .fold stateNames element body items _ info => do
-    if info.breaks || info.returns.isSome then
-      throw "a loop that a break or a return can end has no certificate yet"
-    if body.throws then throw "a loop whose body can panic has no certificate yet"
+    if info.returns.isSome then
+      throw "a loop that a return can end has no certificate yet"
     if !(loopsOf body).isEmpty then throw "a loop in a loop has no certificate yet"
     if !body.refs.isEmpty then throw "a loop whose body calls a function has no certificate yet"
     if stateNames.isEmpty then throw "a loop that changes no local has no certificate yet"
@@ -266,8 +268,17 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     let decS (ρ : String) : String :=
       let parts := state.map fun (n, _, _, dec) => s!"decAt {dec} {ρ} {quote n}"
       if count == 1 then String.join parts else "(" ++ ", ".intercalate parts ++ ")"
-    let lines := "\n".intercalate (tolean.IR.indentBy "        " (body.lines names))
-    let fn := s!"fun {tolean.IR.foldBinders names stateNames element info} => (\n{lines} : {stateTy})"
+    -- A body that can panic runs in `Except String`, and the output folds it
+    -- with `List.foldlM`.
+    let throws := body.throws
+    let lines := "\n".intercalate (tolean.IR.indentBy "        " (body.lines names throws))
+    -- A loop that a `break` can end runs with `forIn`, and its step gives a
+    -- `ForInStep`.
+    let breaks := info.breaks
+    let stepVal := if breaks then s!"ForInStep ({stateTy})" else stateTy
+    let stepTy := if throws then s!"Except String ({stepVal})"
+      else if breaks then s!"Id ({stepVal})" else stateTy
+    let fn := s!"fun {tolean.IR.foldBinders names stateNames element info} => (\n{lines} : {stepTy})"
     let fn := if others.isEmpty then fn else
       s!"(fun {" ".intercalate (others.map fun (n, ty, _, _) => s!"({tolean.IR.identName n} : {ty})")} => {fn}) " ++
         " ".intercalate (others.map fun (n, _, _, dec) => s!"(decAt {dec} ρ {quote n})")
@@ -279,8 +290,21 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"    obtain ⟨{", ".intercalate ((List.range count).map (s!"s{·}"))}⟩ := s\n"
     let alts := " | ".intercalate (List.replicate count "rfl")
     let stateHyps := (List.range count).map fun i => s!"set_of_lookup h{i}"
+    let run := if breaks then s!"forIn vs ({decS "ρ"}) (fun v s => {step} ρ ({decX} v) s)"
+      else if throws then s!"vs.foldlM (fun s v => {step} ρ s ({decX} v)) ({decS "ρ"})"
+      else s!"vs.foldl (fun s v => {step} ρ s ({decX} v)) ({decS "ρ"})"
+    let result := if throws then
+        s!"        afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (setNames ρ {term stateNames} ({encS} t)) rest)\n" ++
+        s!"          ({run}) := by\n"
+      else
+        s!"        tolean.Go.IR.Body.exec fs fuel (setNames ρ {term stateNames} ({encS}\n" ++
+        s!"          ({if breaks then s!"Id.run ({run})" else run}))) rest := by\n"
+    let what := if breaks then "forIn" else if throws then "List.foldlM" else "List.foldl"
+    let rule := match breaks, throws with
+      | true, true => "exec_forInM" | true, false => "exec_forIn"
+      | false, true => "exec_foldM" | false, false => "exec_fold"
     return s!"open tolean in\n" ++
-      s!"/-- The loop over `{element}` in `{fname}` runs as the printed `List.foldl`. -/\n" ++
+      s!"/-- The loop over `{element}` in `{fname}` runs as the printed `{what}`. -/\n" ++
       s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)\n" ++
       s!"    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)\n" ++
       s!"    (ρ : tolean.Go.Eval.Env) (hI : {inv "ρ"})\n" ++
@@ -290,9 +314,8 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"      ({termIn "        " body})\n" ++
       s!"      ({termIn "        " items}) rest info) =\n" ++
       s!"      (tolean.Go.IR.Expr.items fs fuel ρ ({termIn "        " items})).bind fun vs =>\n" ++
-      s!"        tolean.Go.IR.Body.exec fs fuel (setNames ρ {term stateNames} ({encS}\n" ++
-      s!"          (vs.foldl (fun s v => {step} ρ s ({decX} v)) ({decS "ρ"})))) rest := by\n" ++
-      s!"  refine exec_fold fs fuel {term stateNames} {quote element} _ _ rest info {encX} {decX} {encS} (fun ρ => {decS "ρ"})\n" ++
+      result ++
+      s!"  refine {rule} fs fuel {term stateNames} {quote element} _ _ rest info {encX} {decX} {encS} (fun ρ => {decS "ρ"})\n" ++
       s!"    {step}\n" ++
       s!"    (fun ρ => {inv "ρ"}) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv\n" ++
       s!"  · intro ρ hI n hn\n" ++
@@ -301,7 +324,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"    rcases hn with {alts} <;> simp [{", ".intercalate ((List.range count).map (s!"h{·}"))}]\n" ++
       s!"  · intro ρ s x hI\n" ++
       s!"    {bindHyps}\n" ++ destruct ++
-      s!"    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, {", ".intercalate hyps}]\n" ++
+      s!"    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate hyps}]\n" ++
       s!"  · intro ρ hI\n" ++
       s!"    {bindHyps}\n" ++
       s!"    simp [setNames, {", ".intercalate stateHyps}]"
@@ -395,7 +418,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
     let loopSet := if loopNames.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
-      loopNames ++ ["decAt", "setNames", "tolean.Go.IR.Expr.items", "List.foldl_map",
+      loopNames ++ ["decAt", "setNames", "tolean.Go.IR.Expr.items", "List.foldl_map", "List.foldlM_map", "afterFold",
         "Function.comp_def"]
     let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|

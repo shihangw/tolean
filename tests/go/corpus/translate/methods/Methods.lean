@@ -10,7 +10,7 @@ open tolean
 structure Point where
   X : Int := 0
   Y : Int := 0
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 def Point.Manhattan (p : Point) : Int :=
   let dx := p.X

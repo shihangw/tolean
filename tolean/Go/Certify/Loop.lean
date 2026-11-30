@@ -243,4 +243,265 @@ theorem exec_fold {α σ : Type} (fs : List (DeclRef × List String × IR.Body))
     rw [hdec ρ hI] at this
     simp [this]
 
+/-- What the evaluator does after a loop whose body can panic: it goes on
+with `k` of the state, or panics with the message. A definition, not a
+`match`, so that the loop lemma of a certificate states the same term. -/
+def afterFold {σ : Type} (k : σ → Option Eval.Outcome) : Except String σ → Option Eval.Outcome
+  | .ok t => k t
+  | .error m => some (.panic (.str m))
+
+@[simp] theorem afterFold_ok {σ : Type} (k : σ → Option Eval.Outcome) (t : σ) :
+    afterFold k (.ok t) = k t := rfl
+@[simp] theorem afterFold_error {σ : Type} (k : σ → Option Eval.Outcome) (m : String) :
+    afterFold k (.error m) = some (.panic (.str m)) := rfl
+
+/-- What one run of a loop body must give for the printed step `r`: a
+`.yield t` is a run that ends normally, and a `.done t` one that breaks, both
+with the locals `names` set to `encS t`. A definition, not a `match` in the
+lemmas, so that `simp` rewrites it once the step is a constructor, and a
+proof splits each `if` of the step first. -/
+def ForInRan {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) : ForInStep σ → Prop
+  | .yield t => ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t)
+  | .done t => ∃ inner, out = some (.brk inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t)
+
+/-- `ForInRan` for a step that can panic: an `.error m` is a run that panics
+with the string `m`. -/
+def ForInRanM {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) : Except String (ForInStep σ) → Prop
+  | .ok r => ForInRan names encS out r
+  | .error m => out = some (.panic (.str m))
+
+/-- `ForInRanM` for a loop that no `break` can end. -/
+def FoldRanM {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) : Except String σ → Prop
+  | .ok t => ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t)
+  | .error m => out = some (.panic (.str m))
+
+@[simp] theorem forInRan_yield {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (t : σ) : ForInRan names encS out (.yield t) =
+      ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t) := rfl
+@[simp] theorem forInRan_done {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (t : σ) : ForInRan names encS out (.done t) =
+      ∃ inner, out = some (.brk inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t) := rfl
+@[simp] theorem forInRanM_ok {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (r : ForInStep σ) :
+    ForInRanM names encS out (.ok r) = ForInRan names encS out r := rfl
+@[simp] theorem forInRanM_error {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (m : String) :
+    ForInRanM names encS out (.error m) = (out = some (.panic (.str m))) := rfl
+@[simp] theorem foldRanM_ok {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (t : σ) : FoldRanM names encS out (.ok t) =
+      ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t) := rfl
+@[simp] theorem foldRanM_error {σ : Type} (names : List String) (encS : σ → List Val)
+    (out : Option Eval.Outcome) (m : String) :
+    FoldRanM names encS out (.error m) = (out = some (.panic (.str m))) := rfl
+
+/-- `exec_fold` for a loop whose body can panic. The printed definition runs
+it with `List.foldlM` in `Except String`, and a step that throws `m` is a run
+of the body that panics with the string `m`. -/
+theorem exec_foldM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
+    (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
+    (encX : α → Val) (decX : Val → α) (encS : σ → List Val) (dec : Env → σ)
+    (step : Env → σ → α → Except String σ) (I : Env → Prop)
+    (hnodup : names.Nodup) (hlen : ∀ s, (encS s).length = names.length)
+    (hsome : ∀ ρ, I ρ → ∀ n ∈ names, (ρ.lookup n).isSome)
+    (hbody : ∀ ρ s x, I ρ → FoldRanM names encS
+      (IR.Body.exec fs fuel ((element, encX x) :: setNames ρ names (encS s)) body) (step ρ s x))
+    (hdec : ∀ ρ, I ρ → setNames ρ names (encS (dec ρ)) = ρ)
+    (ρ : Env) (hI : I ρ)
+    (hv : ∀ vs, IR.Expr.items fs fuel ρ items = some vs → ∀ v ∈ vs, encX (decX v) = v) :
+    IR.Body.exec fs fuel ρ (.fold names element body items rest info) =
+      (IR.Expr.items fs fuel ρ items).bind fun vs =>
+        afterFold (fun t => IR.Body.exec fs fuel (setNames ρ names (encS t)) rest)
+          (vs.foldlM (fun s v => step ρ s (decX v)) (dec ρ)) := by
+  have key : ∀ (vs : List Val), (∀ v ∈ vs, encX (decX v) = v) → ∀ s,
+      tolean.Core.Loop.runFold
+        (fun inner => (IR.Body.exec fs fuel inner body).map IR.loopOutcome)
+        (fun value outer => some ((element, value) :: outer))
+        (fun outer inner => IR.bindState names inner outer) (setNames ρ names (encS s)) vs =
+      some (match vs.foldlM (fun s v => step ρ s (decX v)) s with
+        | .ok t => .normal (setNames ρ names (encS t))
+        | .error m => .ret (.error (.str m))) := by
+    intro vs
+    induction vs with
+    | nil => intro _ s; rfl
+    | cons v vs ih =>
+      intro hvs s
+      have hb0 := hbody ρ s (decX v) hI
+      have hve : encX (decX v) = v := hvs v (by simp)
+      rw [hve] at hb0
+      simp only [List.foldlM_cons]
+      cases hst : step ρ s (decX v) with
+      | error m =>
+        rw [hst] at hb0
+        simp only [FoldRanM] at hb0
+        simp only [tolean.Core.Loop.runFold, hb0, Option.map_some, IR.loopOutcome,
+          Option.bind_eq_bind, Option.bind_some]
+        rfl
+      | ok t =>
+        rw [hst] at hb0
+        simp only [FoldRanM] at hb0
+        obtain ⟨inner, hex, hmap⟩ := hb0
+        have hs : ∀ n ∈ names, ((setNames ρ names (encS s)).lookup n).isSome := by
+          intro n hn
+          rw [isSome_lookup_setNames]
+          exact hsome ρ hI n hn
+        have hb := bindState_eq names inner _ _ hs hmap
+        rw [setNames_setNames _ _ _ _ hnodup (hlen _) (hlen _)] at hb
+        simp only [tolean.Core.Loop.runFold, hex, Option.map_some, IR.loopOutcome,
+          Option.bind_eq_bind, Option.bind_some, hb]
+        exact ih (fun w hw => hvs w (by simp [hw])) t
+  simp only [IR.Body.exec]
+  cases hit : IR.Expr.items fs fuel ρ items with
+  | none => rfl
+  | some vs =>
+    have := key vs (hv vs hit) (dec ρ)
+    rw [hdec ρ hI] at this
+    simp only [Option.bind_eq_bind, Option.bind_some, this]
+    cases List.foldlM (fun s v => step ρ s (decX v)) (dec ρ) vs <;> rfl
+
+/-- `exec_fold` for a loop that a `break` can end. The printed definition
+runs it with `forIn`, whose step gives `.done` at a `break`. The step takes
+the element first, as `forIn` passes it. -/
+theorem exec_forIn {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
+    (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
+    (encX : α → Val) (decX : Val → α) (encS : σ → List Val) (dec : Env → σ)
+    (step : Env → α → σ → Id (ForInStep σ)) (I : Env → Prop)
+    (hnodup : names.Nodup) (hlen : ∀ s, (encS s).length = names.length)
+    (hsome : ∀ ρ, I ρ → ∀ n ∈ names, (ρ.lookup n).isSome)
+    (hbody : ∀ ρ s x, I ρ → ForInRan names encS
+      (IR.Body.exec fs fuel ((element, encX x) :: setNames ρ names (encS s)) body) (step ρ x s))
+    (hdec : ∀ ρ, I ρ → setNames ρ names (encS (dec ρ)) = ρ)
+    (ρ : Env) (hI : I ρ)
+    (hv : ∀ vs, IR.Expr.items fs fuel ρ items = some vs → ∀ v ∈ vs, encX (decX v) = v) :
+    IR.Body.exec fs fuel ρ (.fold names element body items rest info) =
+      (IR.Expr.items fs fuel ρ items).bind fun vs =>
+        IR.Body.exec fs fuel
+          (setNames ρ names (encS (Id.run (forIn vs (dec ρ) fun v s => step ρ (decX v) s)))) rest := by
+  have hs : ∀ s, ∀ n ∈ names, ((setNames ρ names (encS s)).lookup n).isSome := by
+    intro s n hn
+    rw [isSome_lookup_setNames]
+    exact hsome ρ hI n hn
+  have key : ∀ (vs : List Val), (∀ v ∈ vs, encX (decX v) = v) → ∀ s,
+      tolean.Core.Loop.runFold
+        (fun inner => (IR.Body.exec fs fuel inner body).map IR.loopOutcome)
+        (fun value outer => some ((element, value) :: outer))
+        (fun outer inner => IR.bindState names inner outer) (setNames ρ names (encS s)) vs =
+      some (.normal (setNames ρ names (encS (Id.run (forIn vs s fun v s => step ρ (decX v) s))))) := by
+    intro vs
+    induction vs with
+    | nil => intro _ s; rfl
+    | cons v vs ih =>
+      intro hvs s
+      have hb0 := hbody ρ s (decX v) hI
+      have hve : encX (decX v) = v := hvs v (by simp)
+      rw [hve] at hb0
+      simp only [List.forIn_cons]
+      cases hst : (step ρ (decX v) s : ForInStep σ) with
+      | done t =>
+        rw [hst] at hb0
+        simp only [ForInRan] at hb0
+        obtain ⟨inner, hex, hmap⟩ := hb0
+        have hb := bindState_eq names inner _ _ (hs s) hmap
+        rw [setNames_setNames _ _ _ _ hnodup (hlen _) (hlen _)] at hb
+        simp only [tolean.Core.Loop.runFold, hex, Option.map_some, IR.loopOutcome,
+          Option.bind_eq_bind, Option.bind_some, hb]
+        rfl
+      | yield t =>
+        rw [hst] at hb0
+        simp only [ForInRan] at hb0
+        obtain ⟨inner, hex, hmap⟩ := hb0
+        have hb := bindState_eq names inner _ _ (hs s) hmap
+        rw [setNames_setNames _ _ _ _ hnodup (hlen _) (hlen _)] at hb
+        simp only [tolean.Core.Loop.runFold, hex, Option.map_some, IR.loopOutcome,
+          Option.bind_eq_bind, Option.bind_some, hb]
+        rw [ih (fun w hw => hvs w (by simp [hw])) t]
+        rfl
+  simp only [IR.Body.exec]
+  cases hit : IR.Expr.items fs fuel ρ items with
+  | none => rfl
+  | some vs =>
+    have := key vs (hv vs hit) (dec ρ)
+    rw [hdec ρ hI] at this
+    simp [this]
+
+/-- `exec_forIn` for a loop whose body can also panic. The printed definition
+runs it with `forIn` in `Except String`. -/
+theorem exec_forInM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
+    (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
+    (encX : α → Val) (decX : Val → α) (encS : σ → List Val) (dec : Env → σ)
+    (step : Env → α → σ → Except String (ForInStep σ)) (I : Env → Prop)
+    (hnodup : names.Nodup) (hlen : ∀ s, (encS s).length = names.length)
+    (hsome : ∀ ρ, I ρ → ∀ n ∈ names, (ρ.lookup n).isSome)
+    (hbody : ∀ ρ s x, I ρ → ForInRanM names encS
+      (IR.Body.exec fs fuel ((element, encX x) :: setNames ρ names (encS s)) body) (step ρ x s))
+    (hdec : ∀ ρ, I ρ → setNames ρ names (encS (dec ρ)) = ρ)
+    (ρ : Env) (hI : I ρ)
+    (hv : ∀ vs, IR.Expr.items fs fuel ρ items = some vs → ∀ v ∈ vs, encX (decX v) = v) :
+    IR.Body.exec fs fuel ρ (.fold names element body items rest info) =
+      (IR.Expr.items fs fuel ρ items).bind fun vs =>
+        afterFold (fun t => IR.Body.exec fs fuel (setNames ρ names (encS t)) rest)
+          (forIn vs (dec ρ) fun v s => step ρ (decX v) s) := by
+  have hs : ∀ s, ∀ n ∈ names, ((setNames ρ names (encS s)).lookup n).isSome := by
+    intro s n hn
+    rw [isSome_lookup_setNames]
+    exact hsome ρ hI n hn
+  have key : ∀ (vs : List Val), (∀ v ∈ vs, encX (decX v) = v) → ∀ s,
+      tolean.Core.Loop.runFold
+        (fun inner => (IR.Body.exec fs fuel inner body).map IR.loopOutcome)
+        (fun value outer => some ((element, value) :: outer))
+        (fun outer inner => IR.bindState names inner outer) (setNames ρ names (encS s)) vs =
+      some (match (forIn vs s fun v s => step ρ (decX v) s : Except String σ) with
+        | .ok t => .normal (setNames ρ names (encS t))
+        | .error m => .ret (.error (.str m))) := by
+    intro vs
+    induction vs with
+    | nil => intro _ s; rfl
+    | cons v vs ih =>
+      intro hvs s
+      have hb0 := hbody ρ s (decX v) hI
+      have hve : encX (decX v) = v := hvs v (by simp)
+      rw [hve] at hb0
+      simp only [List.forIn_cons]
+      cases hst : step ρ (decX v) s with
+      | error m =>
+        rw [hst] at hb0
+        simp only [ForInRanM] at hb0
+        simp only [tolean.Core.Loop.runFold, hb0, Option.map_some, IR.loopOutcome,
+          Option.bind_eq_bind, Option.bind_some]
+        rfl
+      | ok r =>
+        cases r with
+        | done t =>
+          rw [hst] at hb0
+          simp only [ForInRanM, ForInRan] at hb0
+          obtain ⟨inner, hex, hmap⟩ := hb0
+          have hb := bindState_eq names inner _ _ (hs s) hmap
+          rw [setNames_setNames _ _ _ _ hnodup (hlen _) (hlen _)] at hb
+          simp only [tolean.Core.Loop.runFold, hex, Option.map_some, IR.loopOutcome,
+            Option.bind_eq_bind, Option.bind_some, hb]
+          rfl
+        | yield t =>
+          rw [hst] at hb0
+          simp only [ForInRanM, ForInRan] at hb0
+          obtain ⟨inner, hex, hmap⟩ := hb0
+          have hb := bindState_eq names inner _ _ (hs s) hmap
+          rw [setNames_setNames _ _ _ _ hnodup (hlen _) (hlen _)] at hb
+          simp only [tolean.Core.Loop.runFold, hex, Option.map_some, IR.loopOutcome,
+            Option.bind_eq_bind, Option.bind_some, hb]
+          rw [ih (fun w hw => hvs w (by simp [hw])) t]
+          rfl
+  simp only [IR.Body.exec]
+  cases hit : IR.Expr.items fs fuel ρ items with
+  | none => rfl
+  | some vs =>
+    have := key vs (hv vs hit) (dec ρ)
+    rw [hdec ρ hI] at this
+    simp only [Option.bind_eq_bind, Option.bind_some, this]
+    cases (forIn vs (dec ρ) fun v s => step ρ (decX v) s : Except String σ) <;> rfl
+
 end tolean.Go.Certify

@@ -916,6 +916,37 @@ test('a chain of sibling local functions agrees with Node', async () => {
   }
 });
 
+test('guards at the start of a state-writing local function agree with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/localFunctionGuardReturn.ts', import.meta.url), 'utf8');
+  const inputs = fc.sample(fc.tuple(fc.bigInt({ min: -50n, max: 50n }), fc.bigInt({ min: -50n, max: 50n })),
+    { seed, numRuns: 50 });
+  const calls = inputs.flatMap(([x, y]) => [
+    { function: 'f', args: [encode(x), encode(y)] },
+    { function: 'g', args: [encode(x), encode(y)] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-guard-return-'));
+  const path = join(dir, 'guard.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as {
+    f: (x: bigint, y: bigint) => bigint;
+    g: (x: bigint, y: bigint) => bigint;
+  };
+  for (const [i, [x, y]] of inputs.entries()) {
+    expect(result.results[2 * i]).toEqual({ value: encode(mod.f(x, y)) });
+    expect(result.results[2 * i + 1]).toEqual({ value: encode(mod.g(x, y)) });
+  }
+});
+
 test('a local that changes state and returns an expression agrees with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/localFunctionStateValue.ts', import.meta.url), 'utf8');
   const inputs = fc.sample(fc.tuple(fc.bigInt(), fc.bigInt(), fc.integer({ min: -1000, max: 1000 })),

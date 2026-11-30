@@ -92,6 +92,25 @@ the loop first. `go_loop_link` therefore unfolds every equation of
 `maxRecDepth`, because a loop over a long literal list, such as `0` to `255`,
 makes the IR deep.
 
+A loop that can end early or panic uses the same plan with a different
+printed form. A `break` makes the output print `forIn`, whose step gives
+`ForInStep.done` at a `break` and `ForInStep.yield` otherwise. A body that
+can panic runs in `Except String`, and the output prints `List.foldlM`, or
+`forIn` when the body can also break. `exec_forIn`, `exec_foldM` and
+`exec_forInM` prove the lemmas for these forms. The evaluator stops a loop
+at a panic and gives the panic as the result of the whole loop. So the
+lemma states the rest of the function with `afterFold`, which goes on with
+the final state or panics with the message.
+
+The condition on one step is a definition, `ForInRan`, and not a `match`
+in the lemma. `simp` rewrites it once the step is a constructor, after
+`go_link` has split each `if` of the step. When `go_link` split the
+`match` itself, it left equations such as `.yield s = .yield t` that the
+proof did not close.
+
+A `return` inside a loop is not on the proved path of the Go translator.
+So no certificate needs a lemma for it yet.
+
 ## What stays open
 
 - **The parser.** The Go parser is a `partial def`, so the kernel cannot run
@@ -100,10 +119,9 @@ makes the IR deep.
   they are what the source says. TypeScript's certificates check the parser
   too, because its parser is total. Making the Go parser total would close
   this link, and it is a separate change.
-- **Loops that a `break`, a `return` or a panic can end.** The output runs
-  them with `forIn` or in the `Except` monad, so they need lemmas about
-  `forIn` and `List.foldlM`, as TypeScript has for `forIn`. A loop whose body
-  calls a function or holds another loop also has no lemma yet, and neither
-  does a loop over structs.
+- **Loops with calls, nested loops and loops over structs.** A loop whose
+  body calls a function or holds another loop has no lemma yet, and neither
+  does a loop with a struct local. A `return` in a loop will need a lemma
+  once the proved path accepts it.
 - **Methods and package state.** A method's printed name and a function that
   takes the package's variables need their own theorem shapes.
