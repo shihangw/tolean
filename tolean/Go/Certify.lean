@@ -54,7 +54,7 @@ open tolean tolean.Go.Syntax
 
 /-- Whether a body has a loop. -/
 def hasFold : IR.Body → Bool
-  | .handle a b => hasFold a || hasFold b
+  | .handle a _ b => hasFold a || hasFold b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
       .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => hasFold rest
