@@ -76,6 +76,10 @@ An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first
 ([decision](../decisions/2026-11-30-go-check-order.md)).
 
+An index check inside the argument of a call or `len`, mixed in one statement
+with a check outside one, is refused: gc tests the argument's check first
+([decision](../decisions/2026-11-30-go-check-order.md)).
+
 ### Methods and effects
 
 | Go | Lean | Refused |
