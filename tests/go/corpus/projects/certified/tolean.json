@@ -1,0 +1,7 @@
+{
+  "go": {
+    "sources": ["src/*.go"],
+    "moduleRoot": "src",
+    "overrides": [{ "sources": ["src/*.go"], "output": "src/Calc.lean", "namespace": "Calc", "certify": true }]
+  }
+}
