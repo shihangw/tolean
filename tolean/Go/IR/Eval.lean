@@ -54,11 +54,11 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .sliceLen, [.slice vs] => some (.int (tolean.Go.sliceLen vs))
   | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)
   | .sliceFault, [.slice vs, .int i] => some (.str (tolean.Go.sliceFault vs i))
-  | .sliceFrom, [.slice vs, .int a] => some (.slice (tolean.Go.sliceFrom vs a))
-  | .sliceFromFault, [.slice vs, .int a] => some (.str (tolean.Go.sliceFromFault vs a))
   | .sliceSet, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
   | .sliceAppend, [.slice a, .slice b] => some (.slice (a ++ b))
   | .after, [_, m] => some m
+  | .sliceFrom, [.slice vs, .int a] => some (.slice (tolean.Go.sliceFrom vs a))
+  | .sliceFromFault, [.slice vs, .int a] => some (.str (tolean.Go.sliceFromFault vs a))
   -- The output binds the tuple to `_` and never reads it, so its value is
   -- not a Go value. The evaluator gives it the arguments' first value, or
   -- `true` for none, so that it has one exactly when every argument has one.

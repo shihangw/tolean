@@ -48,11 +48,6 @@ inductive ExprExt where
   /-- `(Go.sliceFault xs i)`: the message of the panic of `xs[i]` on a slice, or
   `""`. -/
   | sliceFault
-  /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
-  | sliceFrom
-  /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
-  `""`. -/
-  | sliceFromFault
   /-- `(Go.sliceSet xs i v)`: `xs` with `v` at index `i`, for `xs[i] = v`. -/
   | sliceSet
   /-- `(a ++ b)` on two lists: `append(a, b…)` of a slice. -/
@@ -65,6 +60,11 @@ inductive ExprExt where
   /-- `(Go.upTo a b)`: the values of a counter from `a` up to below `b`. Only
   a loop's list of items uses it. -/
   | upTo
+  /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
+  | sliceFrom
+  /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
+  `""`. -/
+  | sliceFromFault
 deriving BEq, Repr, Inhabited, DecidableEq
 
 abbrev Ty := tolean.IR.Ty TyExt
