@@ -1162,7 +1162,7 @@ theorem execLoop_congr {σ v r : Type} {body body' : σ → Option (tolean.Core.
   | _, [] => rfl
   | env, x :: xs => by
     have hx := h x env
-    simp only [tolean.Core.Loop.execLoop, Bind.bind, Option.bind_eq_bind] at hx ⊢
+    simp only [tolean.Core.Loop.execLoop, Bind.bind] at hx ⊢
     rw [← Option.bind_assoc, hx, Option.bind_assoc]
     congr 1
     funext a
@@ -1226,7 +1226,6 @@ theorem execStmt_while (p : Eval.Program) (fuel : Nat) {sp bsp : Span} {init : O
         cases hr : Eval.boundReads stop with
         | none => rfl
         | some reads =>
-          simp only [List.contains_cons, List.contains_nil, Bool.or_false]
           by_cases hc : Eval.whileIndex step ∈ reads
           · simp [hc]
           · simp only [hc, List.elem_eq_mem, decide_false, Bool.false_eq_true, ↓reduceIte]
