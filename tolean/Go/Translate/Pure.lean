@@ -597,7 +597,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
         if sig.panics then
           reject sp s!"'{f}' can panic, so a call of it must stand alone after :=, =, var or return"
-        let codes ← translateArgs ctx env fuel args
+        if ctx.program.writers.contains f then
+          reject sp s!"'{f}' assigns a package-level variable, so a call of it cannot stand in an expression"
+        let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.M(a, …)`: the method `M` of the struct type of `x`, as a call of
@@ -611,6 +613,8 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure method translated before this function"
       if sig.panics then
         reject sp s!"'{f}' can panic, and the subset leaves out calls of methods that can panic"
+      if ctx.program.stateful.contains f || ctx.program.writers.contains f then
+        reject sp s!"'{f}' uses a package-level variable that changes, and the subset leaves out calls of such methods"
       unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
       pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.f`: a field of a struct.
@@ -658,11 +662,112 @@ out two values that may panic. -/
 def checkedOnce (codes : List IR.Expr) : Bool :=
   (codes.filter fun c => !(divisors c).isEmpty).length ≤ 1
 
+/-! ### The order of the checks
+
+Go fixes the order of calls only (Go specification, "Order of
+evaluation"). gc evaluates the calls of an expression, and `len` and
+`append`, before its other operands, so the checks in their arguments come
+first: in `s[1][len(s[3])]` gc tests the index `3` before the index `1`. The
+interpreter and the output test the checks left to right. They agree with gc
+when the checks of each part of an expression all sit in such arguments, or
+none of them does. -/
+
+/-- Combines what two parts hold: a check inside the argument of a call,
+`len` or `append`, and a check outside any. -/
+def orderJoin : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
+  | some (h₁, p₁), some (h₂, p₂) => some (h₁ || h₂, p₁ || p₂)
+  | _, _ => none
+
+/-- The arguments of a call, `len` or `append`, which gc evaluates first. -/
+def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
+  | some (h, p) => if h && p then none else some (h || p, false)
+  | none => none
+
+/-- Whether `c` holds a check inside the argument of a call, `len` or
+`append`, and whether it holds one outside any, or `none` when the arguments
+of one call mix both. -/
+def orderScope : IR.Expr → Option (Bool × Bool)
+  | .call _ args => orderHoist (orderList args)
+  | .ext .byteLen args => orderHoist (orderList args)
+  | .ext .sliceLen args => orderHoist (orderList args)
+  | .ext .sliceAppend args => orderHoist (orderList args)
+  | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
+  | .division _ a b =>
+    orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
+  | .not a => orderScope a
+  | .neg a => orderScope a
+  | .decide a => orderScope a
+  | .intOp _ a b => orderJoin (orderScope a) (orderScope b)
+  | .order _ a b => orderJoin (orderScope a) (orderScope b)
+  | .eq a b => orderJoin (orderScope a) (orderScope b)
+  | .ne a b => orderJoin (orderScope a) (orderScope b)
+  | .and a b => orderJoin (orderScope a) (orderScope b)
+  | .or a b => orderJoin (orderScope a) (orderScope b)
+  | .ext _ args => orderList args
+  | .tuple es => orderList es
+  | .field a _ _ => orderScope a
+  | .struct fields _ _ => orderFields fields
+  | .structUpdate base fields => orderJoin (orderScope base) (orderFields fields)
+  | .list items _ => orderList items
+  | _ => some (false, false)
+where
+  orderList : List IR.Expr → Option (Bool × Bool)
+    | [] => some (false, false)
+    | e :: es => orderJoin (orderScope e) (orderList es)
+  orderFields : List (String × IR.Expr) → Option (Bool × Bool)
+    | [] => some (false, false)
+    | (_, e) :: es => orderJoin (orderScope e) (orderFields es)
+
+/-- gc tests the checks of `c` in the order of the interpreter, or `c` has
+no index check, so any order gives the same panic. -/
+def orderKnown (c : IR.Expr) : Bool :=
+  !(divisors c).any isIndexCheck ||
+    match orderScope c with
+    | some (h, p) => !(h && p)
+    | none => false
+
+/-- The expression of a statement, when gc tests its checks in the
+interpreter's order. -/
+def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
+  let r ← translateExpr ctx env exprFuel e
+  unless orderKnown r.1 do
+    reject e.span "gc may test an index in the argument of a call or len before the other checks"
+  pure r
+
+theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
+    (h : translateStmtExpr ctx env e = .ok r) : translateExpr ctx env exprFuel e = .ok r := by
+  unfold translateStmtExpr at h
+  cases hr : translateExpr ctx env exprFuel e with
+  | error => simp [hr, bind, Except.bind] at h
+  | ok r' =>
+    simp only [hr, bind, Except.bind] at h
+    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
+
+/-- The arguments of a call bound by a statement, when gc tests their checks
+in the interpreter's order. -/
+def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
+    TM (List (IR.Expr × Ty)) := do
+  let codes ← translateArgs ctx env exprFuel es
+  unless orderKnown (.tuple (codes.map (·.1))) do
+    reject sp "gc may test an index in the argument of a call or len before the other checks"
+  pure codes
+
+theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
+    {r : List (IR.Expr × Ty)}
+    (h : translateTopArgs ctx env sp es = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
+  unfold translateTopArgs at h
+  cases hr : translateArgs ctx env exprFuel es with
+  | error => simp [hr, bind, Except.bind] at h
+  | ok r' =>
+    simp only [hr, bind, Except.bind] at h
+    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
+
 /-- The values on the right of `a, b := …` or `a, b = …`, as one tuple, and
 their types: a call with several results, or several expressions. -/
 def translateValues (ctx : Ctx) (env : Env) (sp : Span) : List Expr → TM (IR.Expr × List Ty)
   | [e] => do
-    let (c, t) ← translateExpr ctx env exprFuel e
+    let (c, t) ← translateStmtExpr ctx env e
     pure (c, t.parts)
   | es => do
     let codes ← translateArgs ctx env exprFuel es
@@ -684,9 +789,9 @@ inductive BindForm where
 arguments and the signature of `f`. -/
 def panicCallee? (ctx : Ctx) (env : Env) : Expr → Option (String × List Expr × FnSig)
   | .call _ (.ident _ f) args false =>
-    if env.has f || (Eval.builtin ctx.program f).isSome then none
+    if env.has f || (Eval.builtin ctx.program f).isSome || ctx.program.writers.contains f then none
     else match ctx.known.find? (·.name == f) with
-      | some sig => if sig.panics then some (f, args, sig) else none
+      | some sig => if sig.panics then some (f, Eval.stateArgs ctx.program f args, sig) else none
       | none => none
   | _ => none
 
@@ -914,7 +1019,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
   | fuel + 1, st :: rest =>
     match bindCall? ctx env st with
     | some (form, sp, f, args, sig) => do
-      let codes ← translateArgs ctx env exprFuel args
+      let codes ← translateTopArgs ctx env sp args
       unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
       let cs := codes.map (·.1)
       let ref : DeclRef := ⟨"", f⟩
@@ -963,7 +1068,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .ret sp [e] => do
       let .ret result monadic := tail | reject sp "only a branch that always returns may return"
       unless rest.isEmpty do reject sp "the code after return is unreachable"
-      let (c, t) ← translateExpr ctx env exprFuel e
+      let (c, t) ← translateStmtExpr ctx env e
       unless t.fits result do reject sp "the value does not have the result type"
       pure (guarded c (.value (if monadic then IR.Expr.pure c else c)))
     -- `return a, b`: a tuple of the values.
@@ -993,7 +1098,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       | _ => reject sp s!"the operator '{op}' does not take several values"
     | .assign sp op [.ident _ x] [e] => do
       let some kind := AssignKind.ofString? op | reject sp s!"the operator '{op}' is not supported"
-      let (c, t) ← translateExpr ctx env exprFuel e
+      let (c, t) ← translateStmtExpr ctx env e
       match kind with
       | .define =>
         let env' ← declare env sp x t.typed
@@ -1013,7 +1118,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let .strct name := l.type | reject sp "the subset sets only fields of structs"
       let some tys := structTys ctx name | reject sp s!"the struct '{name}' has a field outside the subset"
       let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
-      let (c, t) ← translateExpr ctx env exprFuel e
+      let (c, t) ← translateStmtExpr ctx env e
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
@@ -1027,7 +1132,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let some t := resolveType ctx te | reject sp "the subset has no such type"
       let c ← match values with
         | [e] => do
-          let (c, t') ← translateExpr ctx env exprFuel e
+          let (c, t') ← translateStmtExpr ctx env e
           unless t'.fits t do reject sp "the value does not have the declared type"
           pure c
         | [] => if t matches .strct _ then reject sp "the subset declares a struct with a literal" else pure (zeroCode t)
@@ -1139,7 +1244,7 @@ def translateIf (ctx : Ctx) (env : Env) (tail : Tail) : Nat → Span → Expr �
     Option Stmt → List Stmt → TM IR.Body
   | 0, sp, _, _, _, _ => reject sp "the statements are nested too deeply"
   | fuel + 1, sp, c, t, els, rest => do
-    let (cond, ct) ← translateExpr ctx env exprFuel c
+    let (cond, ct) ← translateStmtExpr ctx env c
     unless ct = .bool do reject sp "a condition must be a boolean"
     let thenSS := blockStatements t
     let elseSS := elseStatements els
@@ -1192,18 +1297,57 @@ def resultTy (ctx : Ctx) (results : List Field) : Option Ty := do
   let ts ← resultList ctx results
   if ts.isEmpty then none else some (Ty.tuple ts)
 
+/-- The type of a variable of state: the type that its declaration names, or
+the default type of its literal. -/
+def stateType (ctx : Ctx) : Option Expr → Eval.Val → Option Ty
+  | some te, _ => resolveType ctx te
+  | none, .bool _ => some .bool
+  | none, .str _ => some .string
+  | none, _ => none
+
+/-- The variables of state, each with its type, as parameters. -/
+def stateParams (ctx : Ctx) : List (String × Option Expr × Eval.Val) → Option (List (String × Ty))
+  | [] => some []
+  | (x, te, v) :: rest => do
+    let t ← stateType ctx te v
+    return (x, t) :: (← stateParams ctx rest)
+
+/-- What a function of the package runs, as `Eval.funcOf` gives it: its
+parameters, with the variables of state in front when it uses state, its
+result types, with the state's after them when it assigns state, and its
+statements. -/
+def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
+    (results : Option (List Field)) (bsp : Span) (body : List Stmt) :
+    TM (List (String × Ty) × Ty × List Stmt) := do
+  let some ps := paramList ctx params | reject sp "a parameter has a type outside the subset"
+  let some rs := resultList ctx (results.getD []) | reject sp "the result has a type outside the subset"
+  let p := ctx.program
+  if !p.stateful.contains name then
+    if rs.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
+    return (ps, Ty.tuple rs, Eval.resultDecls results ++ body)
+  let vars := p.vars.map (·.1)
+  if (Eval.paramNames params ++ Eval.fieldNames (results.getD []) ++
+      Eval.Stmt.declares (.block bsp body)).any vars.contains then
+    reject sp s!"'{name}' declares a name of a package-level variable that it uses"
+  let some st := stateParams ctx p.vars | reject sp "a package-level variable has a type outside the subset"
+  let writer := p.writers.contains name
+  let result := if writer then rs ++ st.map (·.2) else rs
+  if result.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
+  let .block _ ss := Eval.funcBody vars writer results (.block bsp body)
+    | reject sp "the body is not a block"
+  return (st ++ ps, Ty.tuple result, ss)
+
 /-- A pure function: its declaration in the output, and its signature. -/
 def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
-  | .func sp none name params (some results) (.block _ body) => do
+  | .func sp none name params results (.block bsp body) => do
     unless nameOK name do reject sp s!"the name '{name}' is reserved"
-    let some ps := paramList ctx params | reject sp "a parameter has a type outside the subset"
-    let some result := resultTy ctx results | reject sp "the result has a type outside the subset"
+    -- Named results are locals that start at their zero values, as
+    -- `Eval.withResults` declares them. A function that uses state takes it
+    -- in front of its parameters, and one that assigns it returns it.
+    let (ps, result, body) ← funcShape ctx sp name params results bsp body
     unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
     unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
-    -- Named results are locals that start at their zero values, as
-    -- `Eval.withResults` declares them.
-    let body := Eval.resultDecls (some results) ++ body
     let b ← translateTop ctx env result false body
     if !b.throws then
       return (.function name (ps.map fun (n, t) => (n, t.lean)) result.lean b,
@@ -1215,7 +1359,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     let b ← translateTop ctx env result true body
     return (.function name (ps.map fun (n, t) => (n, t.lean)) (.except .string result.lean) b,
       ⟨name, ps.map (·.2), result, true⟩)
-  | .func sp .. => reject sp "only a function with results and no receiver can be pure"
+  | .func sp .. => reject sp "only a function with a body and no receiver can be pure"
   | .gen _ => throw "not a function"
 
 /-- The function appends only to slices that it owns (`Owned.check`). -/
@@ -1249,6 +1393,11 @@ def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × Fn
 /-- The pure functions of a package that the translator accepts, from the
 declarations of all its files, in the order `order`. -/
 def translateFuncs (decls : List Decl) (order : List String) : List (IR.Decl × FnSig) :=
-  translateFuncsFrom decls order []
+  let out := translateFuncsFrom decls order []
+  let p := Eval.program decls
+  -- A function that uses a package-level variable that changes is kept only
+  -- when every function that assigns one is translated too.
+  if p.writers.all fun w => out.any (·.2.name == w) then out
+  else out.filter fun r => !p.stateful.contains r.2.name
 
 end tolean.Go.Pure

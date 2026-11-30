@@ -3375,7 +3375,7 @@ test('map borrows with control flow agree with Node', async () => {
     },
     {
       source:
-        '// A non-void borrow may not return early yet.\n' +
+        '// A borrow that returns a value may return early.\n' +
         'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
         '  if (x > 3n) {\n' +
         '    return 0n;\n' +
@@ -3388,11 +3388,11 @@ test('map borrows with control flow agree with Node', async () => {
         '  const y = bump(m, x);\n' +
         '  return y + (m.get(x) ?? 0n);\n' +
         '}\n',
-      refused: true,
+      refused: false,
     },
     {
       source:
-        '// A branch may not forward its map yet.\n' +
+        '// A branch may forward its map.\n' +
         'function put(m: Map<bigint, bigint>, x: bigint): void { m.set(x, 1n); }\n' +
         'function maybe(m: Map<bigint, bigint>, x: bigint): void {\n' +
         '  m.delete(0n);\n' +
@@ -3405,7 +3405,72 @@ test('map borrows with control flow agree with Node', async () => {
         '  maybe(m, x);\n' +
         '  return m.get(x) ?? 0n;\n' +
         '}\n',
+      refused: false,
+    },
+    {
+      // Loops and branches forward maps, in a borrow and in its caller.
+      source:
+        'function put(m: Map<bigint, bigint>, k: bigint, x: bigint): void { m.set(k, x); }\n' +
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): bigint {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k > x) {\n' +
+        '      put(m, k, x);\n' +
+        '    } else {\n' +
+        '      m.delete(k);\n' +
+        '    }\n' +
+        '  }\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, 4n, 9n];\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(1n, 2n);\n' +
+        '  if (x !== 3n) {\n' +
+        '    put(m, 20n, x);\n' +
+        '  }\n' +
+        '  for (const k of ks) {\n' +
+        '    put(m, k + 10n, k);\n' +
+        '  }\n' +
+        '  const y = fill(m, ks, x);\n' +
+        '  return y * 1000n + (m.get(1n) ?? 5n) * 100n + (m.get(9n) ?? 0n) * 10n + (m.get(20n) ?? 7n) + (m.get(14n) ?? 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A branch may not read an alias of a map that a call there changes.
+      source:
+        'function put(m: Map<bigint, bigint>, x: bigint): void { m.set(x, 1n); }\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const n = m;\n' +
+        '  if (x > 0n) {\n' +
+        '    put(m, x);\n' +
+        '  }\n' +
+        '  return n.get(x) ?? 0n;\n' +
+        '}\n',
       refused: true,
+    },
+    {
+      // Early returns of a value, with and without braces.
+      source:
+        'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
+        '  m.set(1n, x);\n' +
+        '  if (x < 0n) {\n' +
+        '    m.delete(2n);\n' +
+        '    return 99n;\n' +
+        '  }\n' +
+        '  if (m.has(x)) return x * 2n;\n' +
+        '  m.set(x, 9n);\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(2n, 6n);\n' +
+        '  m.set(4n, 5n);\n' +
+        '  const y = bump(m, x);\n' +
+        '  return y * 1000n + (m.get(1n) ?? 0n) * 100n + (m.get(2n) ?? 0n) * 10n + (m.get(x) ?? 0n);\n' +
+        '}\n',
+      refused: false,
     },
   ];
   const inputs = [-9n, 0n, 3n, 4n, 17n];

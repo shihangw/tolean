@@ -1175,6 +1175,16 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
         panicking := panicking ++ [f.name]
         grown := true
   let names : tolean.IR.Names := { clashes := (Eval.program decls).names }
+  -- When the proved path passes the package-level variables that change, a
+  -- function that it leaves out may not use one, or call a function that does.
+  -- When it leaves out every function that uses them, the string translation
+  -- keeps them as before.
+  let prog := Eval.program decls
+  let threaded := pure.any fun r => prog.stateful.contains r.2.name
+  for f in funcs do
+    if threaded && !(pure.any (·.2.name == f.name)) &&
+        f.idents.any (fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n) then
+      throw s!"'{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
   let run : TM String := do
     -- Functions first, so the interface methods they call are known.
     let mut funcTexts := #[]

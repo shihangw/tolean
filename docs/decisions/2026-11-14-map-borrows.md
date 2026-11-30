@@ -120,9 +120,19 @@ rest of the body into an `else` of that `if`, because JavaScript runs the
 same statements either way. The translator translates that same body, so
 `program_sound` covers these functions without a new proof.
 
-Step 8 remains open. Imported borrowing functions remain refused. A branch
-or loop that forwards a map, an early return in a function that returns a
-value, and a loop with `break`, `continue` or `return` remain refused too.
+A branch or loop may forward a map to another borrowing function too. The
+ownership check (`borrowOwnershipBody`) and the forwarding check
+(`borrowCallsValid`) now look inside `if` statements, `for…of` loops and
+blocks. The proofs read neither check, so they did not change.
+
+A function that returns a value may return early as well. `borrowBody`
+turns each early `return e` into `r = e` in the branch, and puts the rest of
+the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
+The proofs treat `borrowResult?` and the body as given, so they did not
+change.
+
+Step 8 remains open. Imported borrowing functions remain refused. A loop
+with `break`, `continue` or `return` remains refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared
