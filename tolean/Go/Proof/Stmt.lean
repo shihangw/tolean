@@ -1718,7 +1718,7 @@ theorem values_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fu
     obtain ⟨⟨ce, te⟩, hce, h⟩ := h
     simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
-    obtain ⟨ds, hds, -, he⟩ := expr_sound fs fuel p hp hc hce ha hs hv
+    obtain ⟨ds, hds, -, he⟩ := expr_sound fs fuel p hp hc (translateStmtExpr_ok hce) ha hs hv
     refine ⟨ds, hds, fun x hm => ?_, fun hm _ => ?_⟩
     · rw [Eval.assignValues, he, outcome_fault hm]; rfl
     · rw [Eval.assignValues, he, outcome_ok hm]; rfl
@@ -1883,7 +1883,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   some ds ∧ (∀ x, firstFault ds = some x → Eval.execStmt p fuel ρs st =
                     some (.panic x)) := by
             intro st hst ρs ρo v ha hs hv
-            obtain ⟨ds, hds, hzero⟩ := call_zero p fs fuel hp hc hcall hargs ha hs hv
+            obtain ⟨ds, hds, hzero⟩ := call_zero p fs fuel hp hc hcall (translateTopArgs_ok hargs) ha hs hv
             exact ⟨ds, hds, fun x hm => hst ρs x (hzero x hm)⟩
           cases hshape with
           | ret =>
@@ -1906,14 +1906,14 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   obtain ⟨u, hu, rfl⟩ := out_value fs fuel hv
                   cases monadic <;> simp [out_pure, IR.Expr.eval] at hu <;> rw [hu]
                 refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
-                · rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, he, hb⟩ | ⟨y, hy, -⟩
+                · rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, he, hb⟩ | ⟨y, hy, -⟩
                   · cases hval w _ hb
                     rw [exec_single, Eval.execStmt, he ρs ha hs]; rfl
                   · cases hy
-                · rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, -, hb⟩ | ⟨y, hy, -⟩
+                · rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, -, hb⟩ | ⟨y, hy, -⟩
                   · cases b <;> cases hval w _ hb
                   · cases b <;> cases hy
-                · rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, -, hb⟩ | ⟨y', hy, he⟩
+                · rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, -, hb⟩ | ⟨y', hy, he⟩
                   · cases hval w _ hb
                   · cases hy
                     rw [exec_single, Eval.execStmt, he ρs ha hs]; rfl
@@ -1924,7 +1924,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             refine guarded_sim p fs fuel
               (hz _ fun ρs _ he => by rw [Eval.execStmt]; simp [AssignKind.ofString?, he])
               (push_sim p fs fuel hfresh (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-            rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+            rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
             · exact .inl ⟨w, fun ρs ha hs => by
                 rw [Eval.execStmt]; simp [AssignKind.ofString?, he ρs ha hs], hb⟩
             · exact .inr ⟨y, hy, fun ρs ha hs => by
@@ -1942,7 +1942,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 (hz _ fun ρs _ he => by rw [Eval.execStmt]; simp [AssignKind.ofString?, he])
                 (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
                   (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-              rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+              rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
               · refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
                 obtain ⟨old, hold⟩ := hold ρs hs
                 rw [Eval.execStmt]; simp [AssignKind.ofString?, he ρs ha hs, hold]
@@ -1959,7 +1959,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               refine guarded_sim p fs fuel
                 (hz _ fun ρs _ he => by rw [Eval.execStmt]; simp [he])
                 (push_sim p fs fuel hfresh (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-              rcases call_bind p fs fuel hp hc hcall hargs hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+              rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hn hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
               · exact .inl ⟨w, fun ρs ha hs => by rw [Eval.execStmt]; simp [he ρs ha hs], hb⟩
               · exact .inr ⟨y, hy, fun ρs ha hs => by rw [Eval.execStmt]; simp [he ρs ha hs]⟩
           | @tuple _ _ op l₁ l₂ ls names hn =>
@@ -2006,7 +2006,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   rw [hfst] at hnames
                   refine guarded_sim p fs fuel (hz _ (hpanic _ hk))
                     (pushes_sim p fs fuel hfresh (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
-                  rcases call_bind p fs fuel hp hc hcall hargs hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+                  rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
                   · obtain ⟨vs, hu, hb⟩ := hlet x ρo w rb o hb
                     have hvl := untuple_length hu
                     refine .inl ⟨(Eval.bindings names vs).reverse, fun k => ?_, fun ρs ha hs => ?_, _,
@@ -2036,7 +2036,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   obtain ⟨-, hfit, rb, hrb, rfl⟩ := h
                   refine guarded_sim p fs fuel (hz _ (hpanic _ hk))
                     (sets_sim p fs fuel (fun ρo o hnf hv => ?_) (ihs _ tail rest rb hrb))
-                  rcases call_bind p fs fuel hp hc hcall hargs hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
+                  rcases call_bind p fs fuel hp hc hcall (translateTopArgs_ok hargs) hnf hv with ⟨w, he, hb⟩ | ⟨y, hy, he⟩
                   · obtain ⟨vs, hu, hb⟩ := hlet x ρo w rb o hb
                     have hvl := untuple_length hu
                     refine .inl ⟨Eval.bindings names vs, fun b hb' => ?_, fun ρs ha hs => ?_, _,
@@ -2067,7 +2067,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 tm_simp at h
                 obtain ⟨⟨ce, te⟩, hce, -, rfl⟩ := h
                 refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_) (fun ρs ρo ha hs hn => ?_)
-                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hce ha hs hv
+                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv
                   exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt, hz x hm]; rfl⟩
                 have hval : ∀ o, IR.Body.exec fs fuel ρo
                     (.value (if monadic then IR.Expr.pure ce else ce)) = some o →
@@ -2081,7 +2081,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 refine ⟨fun v hv => ?_, fun b ρo' hv => ?_, fun y hv => ?_⟩
                 · obtain ⟨w, hw, hwv⟩ := hval _ hv
                   cases hwv
-                  have he := expr_ok p fs fuel hp hc hce ha hs hw hn
+                  have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hw hn
                   rw [exec_single, Eval.execStmt, he]; rfl
                 · obtain ⟨w, -, hwv⟩ := hval _ hv
                   cases b <;> cases hwv
@@ -2253,11 +2253,11 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 obtain ⟨hfresh, rfl⟩ := declare_ok hdecl
                 refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
                   (push_sim p fs fuel hfresh (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hce ha hs hv
+                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv
                   exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt]; simp [hk, hz x hm]⟩
                 obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
                 refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
-                have he := expr_ok p fs fuel hp hc hce ha hs hw hn
+                have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hw hn
                 rw [Eval.execStmt]; simp [hk, he]
               | assign =>
                 cases hl : env.lookup x with
@@ -2269,11 +2269,11 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
                     (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
                       (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-                  · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hce ha hs hv
+                  · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv
                     exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt]; simp [hk, hz x hm]⟩
                   obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
                   refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
-                  have he := expr_ok p fs fuel hp hc hce ha hs hw hn
+                  have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hw hn
                   have hsome : (ρs.lookup x).isSome := by rw [hs x]; exact env_has_of_lookup hl
                   obtain ⟨old, hold⟩ := Option.isSome_iff_exists.mp hsome
                   rw [Eval.execStmt]; simp [hk, he, hold]
@@ -2295,7 +2295,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                     intro ρs ρo w ha hs hw
                     obtain ⟨va, vb, hva, hvb, hout⟩ := translateBinary_out hbin hw
                     simp only [IR.Expr.eval] at hva
-                    obtain ⟨db, hdb, hib, he⟩ := expr_sound fs fuel p hp hc hce ha hs hvb
+                    obtain ⟨db, hdb, hib, he⟩ := expr_sound fs fuel p hp hc (translateStmtExpr_ok hce) ha hs hvb
                     obtain ⟨ds, hds, -, hres⟩ :=
                       hout [] db (by simp [divisors, IR.Expr.evalList]) checkVals_nil hdb hib
                     refine ⟨ds, va, hds, by rw [ha x]; exact hva, ?_⟩
@@ -2369,7 +2369,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                       (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
                         (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
                     · obtain ⟨old, u, -, hu, -⟩ := key ρo v hv
-                      obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hce ha hs hu
+                      obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hu
                       exact ⟨ds, by rw [hdiv]; exact hds,
                         fun y hm => by rw [Eval.execStmt]; simp [hz y hm, Eval.withValue]⟩
                     obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
@@ -2377,7 +2377,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                     obtain ⟨old, u, hold, hu, hset⟩ := key ρo w hw
                     have hn' : NoFault fs fuel ce ρo := by
                       intro ds hds; exact hn ds (by rw [hdiv]; exact hds)
-                    have he := expr_ok p fs fuel hp hc hce ha hs hu hn'
+                    have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hu hn'
                     rw [Eval.execStmt]; simp [he, Eval.withValue, ha x, hold, hset]
               | _ => simp [hlt, reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `x++` and `x--`
@@ -2438,11 +2438,11 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 obtain ⟨hfresh, rfl⟩ := declare_ok hdecl
                 refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
                   (push_sim p fs fuel hfresh (fun ρo o hn hv => ?_) (ihs _ tail rest rb hrb))
-                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hc' ha hs hv
+                · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hc') ha hs hv
                   exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt]; simp [hz x hm]⟩
                 obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
                 refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
-                have he := expr_ok p fs fuel hp hc hc' ha hs hw hn
+                have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hc') ha hs hw hn
                 rw [Eval.execStmt]; simp [he]
               | _ :: _ :: _, h => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `if`
@@ -2610,7 +2610,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             (∀ x, firstFault ds = some x → Eval.execStmt p fuel ρs (.ifStmt sp none c t els) =
               some (.panic x)) := by
         intro ρs ρo v ha hs hv
-        obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hcond ha hs hv
+        obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hv
         exact ⟨ds, hds, fun x hm => by rw [Eval.execStmt, hz x hm]; rfl⟩
       split at h
       -- A branch returns, breaks or continues: the rest joins the other branch.
@@ -2659,7 +2659,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             exact Tail.close_next hjumps hk
         refine ⟨fun v hv => ?_, fun b' ρo' hv => ?_, fun y hv => ?_⟩
         · obtain ⟨b, hb, hex⟩ := out_ite fs fuel hv
-          have hcb := expr_ok p fs fuel hp hc hcond ha hs hb hn
+          have hcb := expr_ok p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hb hn
           cases b
           · simp only [Bool.false_eq_true, ↓reduceIte] at hex
             exact hfalse hcb ((simF ρs ρo ha hs).1 v hex) (fun _ h => by cases h)
@@ -2668,7 +2668,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             have hr := (simT ρs ρo ha hs).1 v hex
             exact exec_cons_ret p fuel (if_ret p fuel hcb (by simpa [branchOf] using hr))
         · obtain ⟨b, hb, hex⟩ := out_ite fs fuel hv
-          have hcb := expr_ok p fs fuel hp hc hcond ha hs hb hn
+          have hcb := expr_ok p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hb hn
           cases b
           · simp only [Bool.false_eq_true, ↓reduceIte] at hex
             obtain ⟨k, new, mod, hk, hexs, hag, hnew, hfr⟩ := (simF ρs ρo ha hs).2.1 b' ρo' hex
@@ -2701,7 +2701,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             simp only [changesList_block] at hn
             simp [changesList, stmtChanges, hn]
         · obtain ⟨b, hb, hex⟩ := out_ite fs fuel hv
-          have hcb := expr_ok p fs fuel hp hc hcond ha hs hb hn
+          have hcb := expr_ok p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hb hn
           cases b
           · simp only [Bool.false_eq_true, ↓reduceIte] at hex
             exact hfalse hcb ((simF ρs ρo ha hs).2.2 y hex) (fun _ h => by cases h)
@@ -2736,11 +2736,11 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
           rcases out_letState fs fuel hv with ⟨x, hbr, rfl⟩ | ⟨inner, ρ₁, hbr, hbind, hrest⟩
           · left
             obtain ⟨b, hb, hex⟩ := out_ite fs fuel hbr
-            have hcb := expr_ok p fs fuel hp hc hcond ha hs hb hn
+            have hcb := expr_ok p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hb hn
             exact ⟨x, rfl, if_panic p fuel hcb ((simB b ρs ρo ha hs).2.2 x hex)⟩
           right
           obtain ⟨b, hb, hex⟩ := out_ite fs fuel hbr
-          have hcb := expr_ok p fs fuel hp hc hcond ha hs hb hn
+          have hcb := expr_ok p fs fuel hp hc (translateStmtExpr_ok hcond) ha hs hb hn
           obtain ⟨k, new, mod, hk, hexs, hag, hnew, hfr⟩ := (simB b ρs ρo ha hs).2.1 false inner hex
           simp only [Tail.Allows] at hk
           subst hk
