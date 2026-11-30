@@ -1009,6 +1009,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         r.full s!"{transNs}.{name}" ::
           body.lifted.map (fun (ref, _, _, _) => r.full s!"{transNs}.{ref.name}")
       | _ => [])
+  -- A local function lifted with guards returns an `if` that its caller
+  -- binds, so the bind must move into the branches.
+  let guarded := decls.any fun d => match d with
+    | .function _ _ _ body => body.lifted.any (fun (_, _, _, b) => b matches .ite ..)
+    | _ => false
+  let defs := defs ++ (if guarded then [r.full "tolean.TypeScript.IR.ite_optionBind"] else [])
   let outputFs := s!"({r.full "tolean.TypeScript.IR.functionsOf"} [(\"\", {r.cert "decls"})])"
   let envLemmas := ["Env.set_cons", "Env.lookup_cons", "Env.lookup_set_same", "Env.lookup_set_ne",
     "Env.set_set", "Env.length_set"].map r.eval

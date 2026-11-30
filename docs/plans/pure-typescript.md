@@ -321,20 +321,36 @@ leaves a gap.
     inheritance, accessors and mutable fields remain refused.
     The [decision record](../decisions/2026-11-17-readonly-classes.md) distinguishes
     these proof boundaries. The existing `extends Error` subset is separate.
-14. **P1.** Local functions: general final return expressions in functions
-    that change captured variables, implicit transitive captures, longer
-    sibling call chains, and value-returning callers with only indirect state changes.
-    The first slice accepts a value-returning caller that changes captured
-    state only by calling a sibling as a statement. The interpreter now counts
-    such a call as a change. A caller whose only change comes from a
-    value-returning sibling stays refused. Final return expressions will
-    return the state tuple and then the value; see the
-    [decision](../decisions/2026-11-30-local-function-state.md).
-    The second and third slices accept any final return expression, also
-    one that reads body locals or calls functions. An earlier `return` in
-    such a function stays refused. The fourth slice accepts longer sibling
-    chains, where each caller names every variable and sibling that its
-    callee captures; implicit transitive captures stay refused.
+14. **P1.** Local functions (closed): general final return expressions in
+    functions that change captured variables, longer sibling call chains,
+    value-returning callers with indirect state changes, and earlier returns.
+    The slices, in the order they landed:
+    - A value-returning caller that changes captured state only by calling a
+      sibling as a statement. The interpreter counts such a call as a change.
+    - Any final return expression, also one that reads body locals or calls
+      functions. The lifted function returns the state tuple and then the
+      value; see the [decision](../decisions/2026-11-30-local-function-state.md).
+    - Longer sibling chains, where each caller names every variable and
+      sibling that its callee captures.
+    - Guard returns at the start of the body, `if (c) return e;` or
+      `if (c) { return e; }`, with the statements after them joining the
+      other branch.
+
+    Step 14 is closed. What it leaves refused, each with a message and a
+    reason in the decision record:
+    - A caller whose only change comes from a value-returning sibling call.
+      Counting it needs the closure's body outside a call, which the proofs
+      do not track.
+    - Implicit transitive captures. The caller must name what its callee
+      captures.
+    - Any other earlier `return` in a state-writing local: a guard after
+      another statement, a guard with an `else` or with statements before its
+      `return`, a guard in a body that returns a changed captured name such
+      as `return total;`, and a `return` inside a loop or a `switch`. These
+      need the environment at an arbitrary return, so `.ret` in `execStmt`
+      must carry it, or a new `Tail` must keep it. Either changes every
+      statement case of `stmts_sound`. A later step may take this on; it is
+      not a small slice.
 17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
     catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
     a changed value and throwing anything but an error refused. See the
@@ -408,13 +424,11 @@ that the earlier pull request already contains it.
   runs `execReturnState` once and writes the captured values back. This fixes
   execution order, not the supported syntax. Earlier returns with captured
   changes still have no modeled result. A final return expression is
-  accepted, including one that reads body locals or calls functions. Step 14
-  still tracks early returns in state-writing local functions, transitive
-  captures. Longer sibling call chains are accepted when each caller names
-  what its callee captures.
-  Callers that change state only through a sibling call statement are
-  accepted. Callers whose only change comes from a value-returning sibling
-  are still refused.
+  accepted, including one that reads body locals or calls functions. Step 14,
+  now closed, added leading guard returns and longer sibling chains, and
+  callers that change state only through a sibling call statement. Other
+  earlier returns, implicit transitive captures and callers whose only
+  change comes from a value-returning sibling stay refused.
 
 - **Preserve both map-escape regression tests.**
   The [review on #231](https://github.com/shihangw/tolean/pull/231#discussion_r4577273721)
