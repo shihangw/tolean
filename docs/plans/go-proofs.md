@@ -41,7 +41,7 @@ Go guide documents it from then on.
 
 | Go | Lean | Refused |
 |---|---|---|
-| A call of a function that assigns a package-level `var`, as a statement, after `:=` or `=`, or after `return`; an exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | The variables passed as parameters and returned in a tuple ([decision](../decisions/2026-11-29-go-package-state.md)), or a `def` for the rest | A call of such a function inside an expression, whose order against a read Go leaves unspecified |
+| An exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified ([decision](../decisions/2026-11-29-go-package-state.md)) |
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, `var s S` without a value, a keyed literal that leaves out or reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |

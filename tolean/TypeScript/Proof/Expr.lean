@@ -1102,6 +1102,10 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
         translateNumberCall_sound m fs fuel (fun e ctx c ctx' h => ihE _ _ _ _ _ _ h) hNb h
       exact ⟨hsim, fun ref outs' hout => absurd hout (hnc ref outs')⟩
     simp [hN] at h
+    by_cases hB : name = "BigInt"
+    · subst hB
+      simp at h
+    simp only [hB, ite_false] at h
     split at h
     · simp at h
     · simp at h
@@ -1161,7 +1165,7 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
               · have hname : fn.name = name := by simpa using List.find?_some hfind
                 have hres := (hs.2.1 fn (List.mem_of_find?_eq_some hfind)).1
                 rw [hname] at hres
-                rw [evalCall_eq (hn := hN) (hl := hs.none hlocal'), hargs]
+                rw [evalCall_eq (hn := hN) (hb := hB) (hl := hs.none hlocal'), hargs]
                 simp only [Option.bind_some, hres, callS_append_undefined (hc _ _ _ hr)]
               case hg =>
                 intro x t c₀ o c₁ hgo

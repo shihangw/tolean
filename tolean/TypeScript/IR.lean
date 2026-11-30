@@ -164,6 +164,13 @@ inductive ExprExt where
   is not a literal. The output tests `b < 0` first and throws a `RangeError`
   then, so `Int.toNat` never cuts a negative exponent to zero. -/
   | bigintPowInt
+  /-- `((JSNumber.toBigInt? x).getD 0)`, on `x`: `BigInt(x)` on a number.
+  The output tests `bigintOfNumberFails` first and throws a `RangeError`
+  then, so the default never shows. -/
+  | bigintOfNumber
+  /-- `(JSNumber.toBigInt? x).isNone`, on `x`: `BigInt(x)` throws a
+  `RangeError`, because `x` is not integral. -/
+  | bigintOfNumberFails
   /-- `none`, on no arguments, as an optional value: `undefined`, such as
   the argument of an optional parameter that a call leaves out. -/
   | undefined
@@ -515,6 +522,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .bigintNot, [a] => s!"({leanName names "JSBigInt"}.bitNot {argument a})"
   | .bigintPow k, [a] => s!"({argument a} ^ ({k} : {leanName names "Nat"}))"
   | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
+  | .bigintOfNumber, [a] => s!"(({js}.toBigInt? {argument a}).getD 0)"
+  | .bigintOfNumberFails, [a] => s!"({js}.toBigInt? {argument a}).isNone"
   | .stringOrder le, [a, b] =>
     s!"({leanName names "JSString"}.{if le then "le" else "lt"} {argument a} {argument b})"
   | .stringAppend left right, [a, b] =>

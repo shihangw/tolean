@@ -206,6 +206,10 @@ inductive Feature where
   ES2024 §6.1.6.2.3) and the NativeError `RangeError` (ES2020 §19.5.5.2,
   ES2024 §20.5.5.2). The engine chooses the message. -/
   | bigintRangeError
+  /-- `BigInt(x)` on a number, which throws a `RangeError` when `x` is not
+  integral: the BigInt constructor (ES2020 §20.2.1.1, ES2024 §21.2.1.1) and
+  NumberToBigInt (ES2020 §20.2.1.1.1, ES2024 §21.2.1.1.1). -/
+  | bigintOfNumber
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -265,7 +269,7 @@ def Feature.since : Feature → Edition
   | .stringPad => .es2017
   | .objectSpread => .es2018
   | .trimStartEnd | .stableSort => .es2019
-  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .nullishCoalescing | .optionalChaining => .es2020
+  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .bigintOfNumber | .nullishCoalescing | .optionalChaining => .es2020
   | .logicalAssignment | .numericSeparators => .es2021
   | .arrayAt | .stringAt => .es2022
   | .arrayFindLast | .arrayToSorted => .es2023
@@ -285,6 +289,7 @@ def Feature.describe : Feature → String
   | .bigintDivision => "bigint '/' and '%'"
   | .bigintBitwise => "bigint '**' and the bitwise operators"
   | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
+  | .bigintOfNumber => "BigInt(x) on a number"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"
