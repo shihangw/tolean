@@ -1479,8 +1479,12 @@ func (g *gen) loop() {
 	if g.chance(0.2) {
 		// A new slice local to range over.
 		g.sliceLocal()
+		// A slice of slices is not ranged over, so it needs a use of its own:
+		// nothing after the loop reads a local declared here.
 		if s := g.locals[len(g.locals)-1]; !s.nested {
 			g.rangeLoop(s)
+		} else {
+			g.use(len(g.locals) - 1)
 		}
 		return
 	}
