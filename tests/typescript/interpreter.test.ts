@@ -2236,6 +2236,67 @@ export function guarded(r: Counts, key: string): number {
   }
 });
 
+// A trusted Record is an object with no prototype in the spec, the value
+// that `Object.create(null)` makes. Node reads only its own properties, so an
+// unguarded read with the key 'toString' gives the fallback, and the
+// interpreter, given the same object as a `dict`, agrees for every key.
+test('trusted Record reads agree with Node on an object with no prototype', async () => {
+  const source = `/** @tolean trusted */
+type Counts = Readonly<Record<string, number>>;
+
+export function count(r: Counts, key: string): number {
+  return r[key] ?? 0;
+}
+
+export function maybe(key: string, r?: Counts): number {
+  return r?.[key] ?? -1;
+}
+
+export function present(r: Counts, key: string): boolean {
+  return r[key] !== undefined;
+}
+
+export function owns(r: Counts, key: string): boolean {
+  return Object.hasOwn(r, key);
+}
+
+export function names(r: Counts): string[] {
+  return Object.keys(r);
+}
+`;
+  const record = Object.assign(Object.create(null) as Record<string, number>, { apple: 3, toLocaleString: 5, 7: 1 });
+  const dict = { dict: Object.entries(record).map(([k, v]): [string, Value] => [k, encode(v)]) } as unknown as Value;
+  const keys = ['apple', 'toLocaleString', '7', 'missing', 'toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty'];
+  const calls: Array<{ function: string; args: Array<unknown>; encoded: Array<Value> }> = [
+    ...keys.flatMap(key => ['count', 'present', 'owns'].map(f => ({ function: f, args: [record, key], encoded: [dict, encode(key)] }))),
+    ...keys.map(key => ({ function: 'maybe', args: [key, record], encoded: [encode(key), dict] })),
+    ...keys.map(key => ({ function: 'maybe', args: [key], encoded: [encode(key)] })),
+    { function: 'names', args: [record], encoded: [dict] },
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({ function: c.function, args: c.encoded })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-trusted-record-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const value = result.results[i];
+    const label = `${call.function}(${call.args.map(a => typeof a === 'string' ? a : 'r').join(', ')})`;
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', label)
+      .toBe(canonical(encode(fn(...call.args))));
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.

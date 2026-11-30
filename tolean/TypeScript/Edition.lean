@@ -162,6 +162,12 @@ inductive Feature where
   /-- Object.hasOwn (ES2022 §20.1.2.13), which tests an own property without
   consulting Object.prototype. -/
   | objectHasOwn
+  /-- A Record that `/** @tolean trusted */` marks, an object with no
+  prototype. ObjectCreate with a null prototype (OrdinaryObjectCreate,
+  §10.1.12) makes one, and OrdinaryGet (§10.1.8.1) then reads only its own
+  properties, because [[GetPrototypeOf]] gives null. ES2015 specifies both,
+  with `Object.create` (§19.1.2.2 in ES2015, §20.1.2.2 in ES2024). -/
+  | trustedRecord
   | readonlyClasses
   /-- The counted `for` loop: `ForStatement` and `ForBodyEvaluation`
   (§14.7.4.2 in ES2024). -/
@@ -278,6 +284,7 @@ deriving BEq, Repr, Inhabited
 
 def Feature.since : Feature → Edition
   | .objectHasOwn => .es2022
+  | .trustedRecord => .es2015
   | .readonlyClasses => .es2022
   | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
@@ -298,6 +305,7 @@ def Feature.since : Feature → Edition
 
 def Feature.describe : Feature → String
   | .objectHasOwn => "Object.hasOwn"
+  | .trustedRecord => "a trusted Record, an object with no prototype"
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"

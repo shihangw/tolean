@@ -646,6 +646,22 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
           (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (xv, v)⟩)
           (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
       · trivial
+    · next _ _ _ xv ssp sv bsp body =>
+      have hse : x ∉ Expr.idents (.ident ssp sv) := fun hm => hx (by
+        simp only [Expr.idents, List.mem_singleton] at hm; simp [Stmt.idents, Expr.idents, hm])
+      have hb : x ∉ stmtsIdents body := fun hm => hx (by simp [Stmt.idents, hm])
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      rw [eval_same p fuel x hS hs _ hse]
+      refine withValue_rel x _ fun v => ?_
+      split
+      · exact LRel.finish x (execLoop_ins x _ _
+          (fun value outer => some ((xv, value) :: outer))
+          (fun value outer => some ((xv, value) :: outer))
+          (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (xv, v)⟩)
+          (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
+      · trivial
     · trivial
 termination_by s => (sizeOf s, 0)
 decreasing_by
@@ -989,6 +1005,17 @@ theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) 
                 exact ((Shape.refl e).set _ _).cons _)
             (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
         · trivial
+      · trivial
+    · next _ _ _ xv ssp sv bsp body =>
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      refine withValue_shape _ fun v => ?_
+      split
+      · exact LShape.finish (execLoop_shape _
+          (fun value outer => some ((xv, value) :: outer))
+          (fun v e e' he => by cases he; exact (Shape.refl e).cons _)
+          (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
       · trivial
     · next _ _ _ xv ssp sv bsp body =>
       simp only [bind, Option.bind]
