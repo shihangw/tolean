@@ -339,9 +339,11 @@ leaves a gap.
     request, so it is split into two slices. The model has no result for it
     today: `execStmt` gives `.ret` with the value only, without the
     environment that the captured variables must be read from.
-    - **Guard returns.** A `return` inside an `if` at the top level of the
-      body, written `if (c) { …; return e; }` with the statements after the
-      `if` joining its other branch. `execReturnState` gets cases for an
+    - **Guard returns (done).** Guards at the start of the body,
+      `if (c) return e;` or `if (c) { return e; }`, with the statements
+      after them joining the other branch. Guards later in the body, guards
+      whose branch runs other statements first, and guards in a body that
+      returns a changed captured name such as `return total;` stay refused. `execReturnState` gets cases for an
       `if` whose branch ends in a `return`, so it keeps the environment
       at each return. The translator gives each branch the same
       `.state (changes ++ [g'])` tail that the final return uses. The proof

@@ -186,3 +186,27 @@ environment, so it gets cases for such an `if`. The translator ends each
 branch with the tail that the third slice uses for the final return. Returns
 inside loops or a `switch` stay refused until the second slice, which takes
 the general route.
+
+## The guard slice
+
+The first of the two slices accepts guards only at the start of the body,
+and only `if (c) return e;` or `if (c) { return e; }` with no `else`. Before
+any guard runs, the body has changed nothing, so the guard's return needs no
+state from statements before it. In the model, `callLocal` runs the body
+with `execGuarded`. It walks the leading guards, evaluates each test, and at
+a guard that fires runs `execReturnState` on that guard's `return`. After
+the guards it runs `execReturnState` as before. A guard counts only where
+the statements after it end in a value return. This keeps `callLocal`
+unchanged for every body without guards (`execGuarded_of_returnState`).
+
+The translator lifts a guard to an `if` on the translated test. Its first
+branch is the third slice's lifted body for `return e` alone, and its other
+branch is the lifted rest of the body. The proof states what a lifted body
+gives as `LiftSim`. `liftSim_leaf` proves it for the third slice's body,
+taken out of the old call lemma, and `liftSim_guard` proves it for each
+guard. `StmtSim` and `Tail` do not change.
+
+This slice does not accept guards after another statement, a guard branch
+that runs statements before its return, or guards in a body whose final
+return is a changed captured name (the `stateReturn` path). These need the
+environment at an arbitrary return, which is the second slice.
