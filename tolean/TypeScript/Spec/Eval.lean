@@ -1509,9 +1509,6 @@ structure Scope where
   program : Program
   file : String
 
-def borrowsOf (m : Scope) : List (String × List Nat) :=
-  ((m.program.lookup m.file).map moduleBorrows).getD []
-
 /-- `path` with `.` and `..` segments resolved, or none when `..` would leave
 the root. -/
 def normalizeSegments : List String → List String → Option (List String)
@@ -1620,6 +1617,34 @@ def exportedEnum (p : Program) : Nat → String → String → Option (List (Str
     | none =>
       let (target, other) ← reexportSource file m name
       exportedEnum p fuel target other
+
+/-- The parameters that the function `key` of `p` borrows, as its own file
+finds them (`moduleBorrows`), or none when it borrows none. -/
+def borrowAt (p : Program) (key : DeclRef) : Option (List Nat) := do
+  let m ← p.lookup key.file
+  (moduleBorrows m).lookup key.name
+
+/-- The borrowing functions that `m`, the module of `file`, imports, each
+under the name that the import binds, with the parameters it borrows. An
+import binds a name to what the file it names exports under it
+(`resolveExport`). A name that file exports as a string enum is the enum, and
+a module exports each name once, so such a name borrows nothing. -/
+def importedBorrows (p : Program) (file : String) (m : Module) : List (String × List Nat) :=
+  m.decls.flatMap fun
+    | .import _ names source => (names.filter (!·.typeOnly)).filterMap fun n => do
+      let target ← resolvePath file source
+      if (exportedEnum p p.length target n.name).isSome then none
+      let key ← resolveExport p p.length target n.name
+      let is ← borrowAt p key
+      return (n.binding, is)
+    | _ => []
+
+/-- The functions that a call in the file of `m` treats as borrowing ones:
+the file's own (`moduleBorrows`) and the ones it imports. -/
+def borrowsOf (m : Scope) : List (String × List Nat) :=
+  match m.program.lookup m.file with
+  | some md => moduleBorrows md ++ importedBorrows m.program m.file md
+  | none => []
 
 /-- What the declaration `d` of the file `file` binds the name `name` to, when
 it is a string enum or an import of `name` without `type`: the members of the

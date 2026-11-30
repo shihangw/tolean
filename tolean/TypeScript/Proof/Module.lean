@@ -524,7 +524,7 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
       ∃ more, s'.functions = s.functions ++ more ∧
         (∀ f ∈ more, ∃ r ∈ declRefs s.file (.import sp names source), r.1 = f.name ∧
           ∃ i, s.interfaces.lookup r.2.file = some i ∧ ∃ g ∈ i.functions, g.name = r.2.name ∧ g.ref = f.ref) ∧
-        (∀ f ∈ more, f.exported = false ∧ f.borrow = none) ∧
+        (∀ f ∈ more, f.exported = false) ∧
         ((s.functions.map (·.name)).Nodup → (s'.functions.map (·.name)).Nodup) := by
   unfold translateImport at h
   simp only [bind_ok, get_ok, orReject_ok] at h
@@ -540,7 +540,7 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
       ∃ more, s'.functions = s₁.functions ++ more ∧
         (∀ f ∈ more, ∃ a ∈ names.filter (!·.typeOnly), a.binding = f.name ∧
           ∃ g ∈ iface.functions, g.name = a.name ∧ g.ref = f.ref) ∧
-        (∀ f ∈ more, f.exported = false ∧ f.borrow = none) ∧
+        (∀ f ∈ more, f.exported = false) ∧
         ((s₁.functions.map (·.name)).Nodup → (s'.functions.map (·.name)).Nodup) by
     obtain ⟨hf, hi, more, hfns, hvia, hex, hnd⟩ := key
     refine ⟨hf, hi, more, hfns, fun f hf' => ?_, hex, hnd⟩
@@ -609,10 +609,6 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
       · simp at hstep
       · simp only [bind_ok, orReject_ok] at hstep
         obtain ⟨fn, s₆, ⟨hfind, rfl⟩, hstep⟩ := hstep
-        simp only [ite_state] at hstep
-        split at hstep
-        · simp at hstep
-        rename_i hborrow
         simp only [modify_ok] at hstep
         subst hstep
         obtain ⟨hf, hi, more, hfns, hvia, hex, hnd⟩ := ih _ hloop
@@ -625,7 +621,7 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
           · exact import_via_cons (hvia f hf')
         · intro f hf'
           rcases List.mem_cons.mp hf' with rfl | hf'
-          · exact ⟨rfl, by simpa using hborrow⟩
+          · rfl
           · exact hex f hf'
         · intro hnd₀
           have := hnd (by
@@ -1365,7 +1361,7 @@ theorem functions_insertInlineDecls (decls : List (Option IR.Decl)) (prefixes : 
 
 def inlineStart (m : Module) (s : Ctx) : Ctx :=
   { s with
-    borrows := Eval.moduleBorrows m
+    borrows := Eval.moduleBorrows m ++ importBorrows s.interfaces s.file m
     inlinePrefixes := []
     inlineReserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
       | .ident name => some name
@@ -1376,22 +1372,27 @@ its functions. Each runtime declaration still translates from the original
 source tree. -/
 theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
     (h : translateDecls m s = .ok ds s') :
-    ∃ shapes pre s₁ os,
+    importsKnown s.interfaces s.file m = true ∧ ∃ shapes pre s₁ os,
       translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
       m.decls.mapM
         (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
         s₁ = .ok os s' ∧
       IR.functions ds = IR.functions (pre ++ os.filterMap id) := by
-  simp only [translateDecls, bind_ok, modify_ok] at h
-  obtain ⟨_, _, rfl, h⟩ := h
+  simp only [translateDecls] at h
   cases hd : duplicateExport? m with
-  | some n => simp [hd] at h
+  | some n => simp [hd, bind_ok] at h
   | none =>
-    simp only [hd, pure_bind, bind_ok, get_ok, pure_ok] at h
+    simp only [hd, pure_bind, bind_ok, get_ok] at h
+    obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+    cases hk : importsKnown s.interfaces s.file m
+    · simp [hk, bind_ok] at h
+    simp only [hk, ite_state, if_true, pure_bind, Bool.not_true, Bool.false_eq_true, unless, if_false,
+      modify_ok, bind_ok, get_ok, pure_ok] at h
+    obtain ⟨_, _, rfl, h⟩ := h
     obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
       _, _, ⟨rfl, rfl⟩, os, s₂, hos, _, _, ⟨rfl, rfl⟩, rfl, rfl⟩ := h
     obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
-    refine ⟨shapes, pre, _, os, ?_, hos, ?_⟩
+    refine ⟨rfl, shapes, pre, _, os, ?_, hos, ?_⟩
     · simpa only [hshapes, inlineStart] using hpre
     · simp only [hshapes, IR.functions, List.filterMap_append]
       have htypes := functions_inlineStructs shapes
