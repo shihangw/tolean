@@ -571,6 +571,9 @@ structure Program where
   /-- Each type that the package declares over a predeclared type, such as
   `type Celsius int`: its name and the name of the predeclared type. -/
   types : List (String × String) := []
+  /-- Each method name that one method of the package declares, and the
+  name of its function, `T.M`. -/
+  methods : List (String × String) := []
 
 /-- The names of the parameters, in order. A parameter without a name, as in
 `func f(int) int`, still takes an argument, and its name is `_`, which no
@@ -612,6 +615,54 @@ def resultDecls : Option (List Field) → List Stmt
 def withResults (results : Option (List Field)) : Stmt → Stmt
   | .block sp ss => .block sp (resultDecls results ++ ss)
   | s => s
+
+/-- The name and the type name of a value receiver `(r T)` or `(T)`. A
+pointer receiver `(r *T)` leaves the subset. -/
+def recvOf : List Field → Option (String × String)
+  | [.mk _ [r] (.ident _ t) _] => some (r, t)
+  | [.mk _ [] (.ident _ t) _] => some ("_", t)
+  | _ => none
+
+/-- The name of the function that a method `M` with a receiver of type `T`
+is: `T.M`, which no Go identifier can be. -/
+def methodName (t m : String) : String := t ++ "." ++ m
+
+/-- A declaration as a function without a receiver. A method
+`func (r T) M(ps) R { … }` is the function `T.M(r T, ps) R` (Go
+specification, "Method declarations" and "Method values": `x.M(a)` calls it
+with `x` as its first argument). -/
+def asFunc : Decl → Option Decl
+  | .func sp none name params results body => some (.func sp none name params results body)
+  | .func sp (some recv) name params results body =>
+    match recvOf recv with
+    | some (r, t) =>
+      if name == "_" then none
+      else some (.func sp none (methodName t name) (.mk sp [r] (.ident sp t) none :: params) results body)
+    | none => none
+  | .gen _ => none
+
+/-- The function declarations of a package, with each method as a function. -/
+def funcDecls (decls : List Decl) : List Decl := decls.filterMap asFunc
+
+/-- The names of all methods of the declarations, with their repeats. -/
+def methodNames (decls : List Decl) : List String :=
+  decls.filterMap fun
+    | .func _ (some _) name .. => some name
+    | _ => none
+
+/-- Each method name that one method of the package declares, and the
+function of that method. A call `x.M(…)` with such a name can only call
+that method, since the subset has no embedded fields, interfaces or
+function-typed fields. A name that several types declare is left out. -/
+def methodTable (decls : List Decl) : List (String × String) :=
+  decls.filterMap fun
+    | .func _ (some recv) name .. =>
+      match recvOf recv with
+      | some (_, t) =>
+        if name != "_" && (methodNames decls).count name == 1 then some (name, methodName t name)
+        else none
+      | none => none
+    | _ => none
 
 /-- The function `f` of the declarations, as a call of `f` finds it. -/
 def funcOf : Decl → Option (String × List String × Stmt)
@@ -852,7 +903,8 @@ def declVars (names written : List String) : Decl → List (String × Option Exp
 
 /-- The program of the declarations of a package's files. -/
 def program (decls : List Decl) : Program where
-  funcs := decls.filterMap funcOf
+  funcs := (funcDecls decls).filterMap funcOf
+  methods := methodTable decls
   names := decls.flatMap declNames
   types := decls.flatMap (declTypes (decls.flatMap declNames))
   consts := decls.flatMap (declConsts (decls.flatMap declNames)) ++
@@ -1045,6 +1097,13 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
         | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
         | _, _ => none
       | none => callFunc p fuel env f args
+  -- `x.M(a, …)` calls the method `M` with `x` as the receiver, evaluated
+  -- before the arguments (Go specification, "Calls" and "Order of
+  -- evaluation").
+  | .call _ (.selector _ x m) args false =>
+    match p.methods.lookup m with
+    | some f => callFunc p fuel env f (x :: args)
+    | none => none
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
   -- `T{…}`: the elements are evaluated in order (Go specification, "Order
