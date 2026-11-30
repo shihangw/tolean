@@ -1,4 +1,4 @@
-// expect: 3:3 the first catch subset must ignore its binding
+// expect: 3:3 'Error' would hide the function or global Error
 export function refused(): bigint {
   try {
     throw new Error("first");

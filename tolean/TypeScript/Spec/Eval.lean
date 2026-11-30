@@ -253,9 +253,12 @@ def getProp (fields : List (String × Val N)) (name : String) : Option (Val N) :
 /-- Error.prototype supplies the name when the instance has no own name.
 The constructor tag is independent of this ordinary property. Other reads
 require a modeled own field: errors omit stack and the prototype chain. -/
-def getErrorProp (fields : List (String × Val N)) (name : String) : Option (Val N) :=
+def getErrorProp (cls : String) (fields : List (String × Val N)) (name : String) : Option (Val N) :=
   if name == "name" then
-    some ((fields.lookup name).getD (.str (JSString.ofString "Error")))
+    -- RangeError.prototype has its own name (NativeError.prototype.name,
+    -- ECMA-262 §20.5.6.3.3). The translator refuses a class named
+    -- `RangeError`, so only a built-in operation makes this class.
+    some ((fields.lookup name).getD (.str (JSString.ofString (if cls == "RangeError" then cls else "Error"))))
   else fields.lookup name
 
 /-- `obj[key]` with a string key: the property whose name is `key`, as
@@ -1772,7 +1775,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     else do
       match ← eval m fuel env obj with
       | .obj fields => getProp fields name
-      | .error _ fields => getErrorProp fields name
+      | .error cls fields => getErrorProp cls fields name
       -- `xs.length`, the number of elements of an array (ECMA-262 §10.4.2).
       -- An array of the subset has fewer than 2^53 elements, so its length
       -- is a safe integer.
@@ -1858,6 +1861,14 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match a with
     | .null | .undefined => eval m fuel env r
     | _ => some a
+  -- `x instanceof RangeError` (InstanceofOperator, ECMA-262 §13.10.2), unless
+  -- a variable hides `RangeError`. An error of the subset is a `RangeError`
+  -- exactly when a built-in operation made it.
+  | .binary _ .instanceof l (.ident _ "RangeError") => do
+    if (env.lookup "RangeError").isSome then none
+    match ← eval m fuel env l with
+    | .error cls _ => some (.bool (cls == "RangeError"))
+    | _ => none
   | .binary _ op l r => do binary op (← eval m fuel env l) (← eval m fuel env r)
   | .cond _ test t f => do
     if (← eval m fuel env test).truthy then eval m fuel env t else eval m fuel env f
@@ -2384,11 +2395,13 @@ termination_by xs => (fuel, sizeOf body, xs.length + 1)
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
 they make to outer variables and drop the variables they declare. -/
 def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N)
+  -- The handler sees the thrown value under its binding. Where it does not
+  -- mention the binding, the model leaves it out.
   | .tryCatch _ b name h => do
-    if !b.catchSafe || h.mentions name then none
+    if !b.catchSafe then none
     else
       match ← execStmt m fuel env b with
-      | .ret (.error _) => execStmt m fuel env h
+      | .ret (.error t) => execStmt m fuel ((if h.mentions name then [(name, t)] else []) ++ env) h
       | outcome => some outcome
   | .varDecl _ { name, init := some init, .. } => do
     match evalTop m fuel env init with
