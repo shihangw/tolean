@@ -7,7 +7,7 @@ translator is proved only for pure functions: those that take and return
 `int`, `int64`, `bool` and `string` values, and whose bodies declare and
 assign locals, read the package's literal constants and unchanged variables,
 use types declared over a basic type, build and change structs of those
-values, test with `if` and `switch`, and return. The [Go guide](../go/README.md)
+values, build, index and take the length of slices of them, test with `if` and `switch`, and return. The [Go guide](../go/README.md)
 describes that part. Everything else still goes through the older string
 translation in `tolean/Go/Translate.lean`, which Lean cannot reason about,
 because it builds text with `partial def`.
@@ -66,7 +66,7 @@ change the separate work on `switch` and `if`.
 
 | Go | Lean | Refused |
 |---|---|---|
-| `[]T{…}`, `len`, `append` and `xs[i]` | `List T`, with `xs[i]?` in `Except` for an index out of range | A slice that the function shares and also changes, since two slices can share a backing array |
+| `x = append(x, …)` on a local slice that no other slice can reach, `xs[i] = e`, keyed elements, slices of structs and of slices, and `xs == nil` | `List T`, with `++` for `append` and `List.set` for an assignment | A slice that the function shares and also changes, since two slices can share a backing array, and slice expressions `xs[a:b]`, whose capacity a later `append` reads |
 | `make([]T, 0, n)` | `[]` | `make` with a nonzero length |
 
 ### Methods and effects

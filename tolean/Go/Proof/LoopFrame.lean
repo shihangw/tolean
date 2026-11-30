@@ -312,6 +312,15 @@ theorem eval_valueCode (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
       eval_valueCode fs fuel env b, Eval.tupleVal]
   | .strct fields => by
     simp [valueCode, IR.Expr.eval, eval_valueCodeFields fs fuel env fields]
+  | .slice vs => by
+    simp [valueCode, IR.Expr.eval, eval_valueCodeList fs fuel env vs]
+
+theorem eval_valueCodeList (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
+    ∀ vs : List Eval.Val, IR.Expr.evalList fs fuel env (valueCodeList vs) = some vs
+  | [] => by simp [valueCodeList, IR.Expr.evalList]
+  | v :: rest => by
+    simp [valueCodeList, IR.Expr.evalList, eval_valueCode fs fuel env v,
+      eval_valueCodeList fs fuel env rest]
 
 theorem eval_valueCodeFields (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
     ∀ fields : List (String × Eval.Val),
