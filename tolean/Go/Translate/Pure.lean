@@ -597,8 +597,6 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
         if sig.panics then
           reject sp s!"'{f}' can panic, so a call of it must stand alone after :=, =, var or return"
-        if ctx.program.writers.contains f then
-          reject sp s!"'{f}' assigns a package-level variable, so a call of it cannot stand in an expression"
         let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
@@ -789,7 +787,7 @@ inductive BindForm where
 arguments and the signature of `f`. -/
 def panicCallee? (ctx : Ctx) (env : Env) : Expr → Option (String × List Expr × FnSig)
   | .call _ (.ident _ f) args false =>
-    if env.has f || (Eval.builtin ctx.program f).isSome || ctx.program.writers.contains f then none
+    if env.has f || (Eval.builtin ctx.program f).isSome then none
     else match ctx.known.find? (·.name == f) with
       | some sig => if sig.panics then some (f, Eval.stateArgs ctx.program f args, sig) else none
       | none => none
@@ -1329,11 +1327,14 @@ def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
   if (Eval.paramNames params ++ Eval.fieldNames (results.getD []) ++
       Eval.Stmt.declares (.block bsp body)).any vars.contains then
     reject sp s!"'{name}' declares a name of a package-level variable that it uses"
+  unless Eval.Stmt.callsOK p.writers (.block bsp body) do
+    let ws := p.writers.filter (Eval.Stmt.idents (.block bsp body)).contains
+    reject sp s!"'{name}' calls {", ".intercalate (ws.map (s!"'{·}'"))}, which assigns a package-level variable, inside an expression; such a call must stand alone as a statement, after = or :=, or after return"
   let some st := stateParams ctx p.vars | reject sp "a package-level variable has a type outside the subset"
   let writer := p.writers.contains name
   let result := if writer then rs ++ st.map (·.2) else rs
   if result.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
-  let .block _ ss := Eval.funcBody vars writer results (.block bsp body)
+  let .block _ ss := Eval.funcBody vars p.writers p.arities writer results (.block bsp body)
     | reject sp "the body is not a block"
   return (st ++ ps, Ty.tuple result, ss)
 

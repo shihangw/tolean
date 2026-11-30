@@ -1454,7 +1454,7 @@ theorem incDec_strict {op : String} {o : BinOp} (ho : Eval.incDecOp? op = some o
 
 theorem panicCallee_some {ctx : Ctx} {env : Pure.Env} {e : Expr} {f : String} {args : List Expr}
     {sig : FnSig} (h : panicCallee? ctx env e = some (f, args, sig)) :
-    env.has f = false ∧ Eval.builtin ctx.program f = none ∧ ctx.program.writers.contains f = false ∧
+    env.has f = false ∧ Eval.builtin ctx.program f = none ∧
       ∃ csp fsp args₀, args = Eval.stateArgs ctx.program f args₀ ∧
         e = .call csp (.ident fsp f) args₀ false := by
   unfold panicCallee? at h
@@ -1469,7 +1469,7 @@ theorem panicCallee_some {ctx : Ctx} {env : Pure.Env} {e : Expr} {f : String} {a
           obtain ⟨rfl, rfl, -⟩ := h
           simp only [Bool.or_eq_true, Option.isSome_iff_ne_none, not_or, ne_eq,
             Decidable.not_not, Bool.not_eq_true] at hg
-          exact ⟨by simpa using hg.1.1, hg.1.2, by simpa using hg.2, csp, fsp, args', rfl, rfl⟩
+          exact ⟨by simpa using hg.1, hg.2, csp, fsp, args', rfl, rfl⟩
         · simp at h
       · simp at h
   · simp at h
@@ -1512,10 +1512,9 @@ theorem eval_panicCall {ctx : Ctx} {env : Pure.Env} {e : Expr} {f : String} {arg
     {sig : FnSig} (hp : ctx.program = p) (h : panicCallee? ctx env e = some (f, args, sig))
     {ρs : Eval.Env} (hs : Scoped env ρs) :
     Eval.eval p fuel ρs e = (Eval.evalList p fuel ρs args).andThen (callS p fuel f) := by
-  obtain ⟨hf, hb, hw, csp, fsp, args₀, rfl, rfl⟩ := panicCallee_some h
-  rw [hp] at hb hw ⊢
-  have hw' : f ∉ p.writers := by simpa using hw
-  simp [eval_call p fuel ρs csp fsp f args₀ hb, scoped_none hs hf, hw']
+  obtain ⟨hf, hb, csp, fsp, args₀, rfl, rfl⟩ := panicCallee_some h
+  rw [hp] at hb ⊢
+  simp [eval_call p fuel ρs csp fsp f args₀ hb, scoped_none hs hf]
 
 /-- The arguments of a call of a function that can panic: the source's
 evaluate to the code's values, or panic when a divisor is zero. -/
