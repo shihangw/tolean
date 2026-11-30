@@ -215,7 +215,7 @@ def Accepted (decls : List Decl) (out : List (IR.Decl × FnSig)) : Prop :=
 
 theorem translateFuncsFrom_accepted (decls : List Decl) :
     ∀ (order : List String) (acc : List (IR.Decl × FnSig)), Accepted decls acc →
-      Accepted decls (translateFuncsFrom decls order acc)
+      Accepted decls (translateFuncsFrom decls (Eval.program decls) order acc)
   | [], acc, h => by simpa [translateFuncsFrom] using h
   | n :: ns, acc, h => by
     simp only [translateFuncsFrom]
@@ -320,7 +320,7 @@ theorem body_agree (fuel : Nat)
   simp only [Prod.mk.injEq] at hx
   obtain ⟨rfl, rfl⟩ := hx
   obtain ⟨r, hr, hr1⟩ := List.mem_map.mp hmem
-  have hr' : r ∈ translateFuncsFrom decls order [] := by
+  have hr' : r ∈ translateFuncsFrom decls (Eval.program decls) order [] := by
     simp only [translateFuncs] at hr
     split at hr
     · exact hr

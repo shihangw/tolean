@@ -1727,6 +1727,7 @@ func check(seed int64, programs int) error {
   let decls ← match Syntax.parse source with
     | .ok file => pure file.decls
     | .error _ => throw (IO.userError "tolean cannot parse gen.go")
+  let program := Eval.program decls
   let out := Pure.translateFuncs decls order
   let known := out.map (·.2)
   -- The reason for each refusal, as gen.go:LINE:COL: REASON, so that a
@@ -1734,12 +1735,11 @@ func check(seed int64, programs int) error {
   let refusals := order.filterMap fun n =>
     match Pure.findFunc decls n with
     | none => some s!"{n}: not found"
-    | some d => match Pure.translateFunc ⟨Eval.program decls, known⟩ d with
+    | some d => match Pure.translateFunc ⟨program, known⟩ d with
       | .ok _ => if known.any (·.name == n) then none else some s!"{n}: calls a refused function"
       | .error e => some s!"{n}: gen.go:{e}"
   unless refusals.isEmpty do
     throw (IO.userError ("the proved path refuses generated functions:\n" ++ "\n".intercalate refusals))
-  let program := Eval.program decls
   let fs := IR.functions (out.map (·.1))
   -- The value that a call returns, or the panic, as text: Except has no
   -- BEq instance.
