@@ -10,7 +10,7 @@ open tolean
 structure Cell where
   Row : Int := 0
   Col : Int := 0
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 def At (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
   if (Go.sliceFault g i) ≠ "" then

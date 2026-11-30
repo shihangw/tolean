@@ -162,10 +162,12 @@ one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
 field once in order, `Point{X: x}`, which names some fields in order and
 gives the others their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
-with `p.X = e`. The output declares a `structure`, and writes
-`{ p with X := e }` for the assignment. Embedded fields, a field of another
-type, a keyed literal that changes the order of the fields, and `==` on structs keep the function on the string
-translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+with `p.X = e`, and compare two with `==` or `!=`, which compares every
+field. The output declares a `structure`, which derives `DecidableEq` when
+every field has one of the four types, writes `{ p with X := e }` for the
+assignment and `decide (p = q)` for `p == q`. Embedded fields, a field of
+another type, and a keyed literal that changes the order of the fields keep
+the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
 A pure function may also take, return and build slices of those four types,
