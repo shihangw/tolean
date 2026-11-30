@@ -1534,8 +1534,14 @@ A loop in a borrowing function may `break` and `continue`. The output's
 `forIn` stops with `ForInStep.done` or goes on with `ForInStep.yield`, and
 the maps travel in its state either way.
 
-Some cases remain refused. A loop may not `return`, and only `for…of` loops
-are accepted. Imported borrows remain refused, and
+A `void` function may also `return;` inside its final loop, when no
+statement follows that loop. The spec runs that `return` as a `break`,
+because stopping the loop ends the function either way. A `return` in a
+nested loop would stop only the nested loop as a `break`, so it stays
+refused.
+
+Some cases remain refused. Any other `return` inside a loop is refused, and
+only `for…of` loops are accepted. Imported borrows remain refused, and
 borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
