@@ -108,7 +108,13 @@ theorem eval_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
   | .composite _ (some (.typeAssert ..)) _, _ => by simp [eval]
   | .composite _ (some (.funcLit ..)) _, _ => by simp [eval]
   | .keyValue .., _ => by simp [eval]
-  | .sliceExpr .., _ => by simp [eval]
+  | .sliceExpr _ s (some l) none, hx => by
+    simp only [Expr.idents, optExprIdents, List.mem_append, not_or] at hx
+    simp only [eval, eval_same h hs s hx.1.1, eval_same h hs l hx.1.2]
+  | .sliceExpr _ s none none, hx => by
+    simp only [Expr.idents, optExprIdents, List.mem_append, not_or] at hx
+    simp only [eval, eval_same h hs s hx.1.1]
+  | .sliceExpr _ _ _ (some _), _ => by simp [eval]
   | .call _ _ _ true, _ => by simp [eval]
   | .call _ (.lit ..) _ false, _ => by simp [eval]
   | .call _ (.composite ..) _ false, _ => by simp [eval]

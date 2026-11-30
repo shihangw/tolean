@@ -61,14 +61,34 @@ private def refused (src : String) : Bool :=
   "runtime error: index out of range [0] with length 0"
 -- The divisor comes before the index, as Go evaluates them.
 #guard panics "xs := []int{1}; return xs[5 / x]" 0 "runtime error: integer divide by zero"
+-- `xs[a:]` and `xs[:]`, and a low bound out of range.
+#guard check "xs := []int{1, 2, 3}; ys := xs[x:]; return len(ys) * 10 + ys[0]" 1 22
+#guard check "xs := []int{1, 2, 3}; return len(xs[x:])" 3 0
+#guard check "xs := []int{1, 2, 3}; n := len(xs[:]); return n + xs[:][x]" 0 4
+#guard check "xs := []int{1, 2}; return xs[x:][0]" 1 2
+#guard panics "xs := []int{1, 2, 3}; return len(xs[x:])" 4
+  "runtime error: slice bounds out of range [4:3]"
+#guard panics "xs := []int{1, 2, 3}; return len(xs[x:])" (-1)
+  "runtime error: slice bounds out of range [-1:]"
+#guard panics "xs := []int{1}; return len(xs[1 / x:])" 0 "runtime error: integer divide by zero"
 -- Slices as parameters and results.
+#guard agree ("func Tail(xs []int, a int) []int {\n return xs[a:]\n}\n" ++
+    fn "ys := Tail([]int{1, 2, 3}, x); return len(ys)") ["Tail", "F"] 1 (.ok (.int 2))
 #guard agree ("func Sum3(xs []int) int {\n return xs[0] + xs[1] + xs[2]\n}\n" ++
     "func Mk(a int) []int {\n return []int{a, a * 2, a * 3}\n}\n" ++
     fn "return Sum3(Mk(x))") ["Sum3", "Mk", "F"] 2 (.ok (.int 12))
 -- Appending, writing an element, `make`, slice expressions, nil,
 -- comparison, keyed elements, slices of structs and nested slices.
 #guard refused ("func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n")
-#guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; return len(ys)")
+#guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:3]; return len(ys)")
+#guard refused (fn "xs := []int{1, 2, 3}; ys := xs[:2]; return len(ys)")
+#guard refused (fn "s := \"abc\"; t := s[1:]; return len(t)")
+-- The result of `xs[a:]` shares the array of `xs`, so neither may change.
+#guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; xs[1] = 9; return ys[0]")
+#guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; ys = append(ys, 4); return xs[2]")
+#guard refused (fn "xs := []int{1, 2, 3}; xs = append(xs[1:], 4); return len(xs)")
+-- Reading an element through `xs[a:]` keeps `xs` owned.
+#guard check "xs := []int{1, 2, 3}; xs[0] = 7; return xs[x:][0]" 0 7
 #guard refused (fn "var xs []int; if xs == nil { return 1 }; return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{1}; if xs == ys { return 1 }; return 0")
 #guard refused (fn "xs := []int{2: 5, 1: 4}; return len(xs)")

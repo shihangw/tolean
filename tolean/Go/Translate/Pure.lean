@@ -355,6 +355,7 @@ def divisors : IR.Expr → List IR.Expr
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceFrom args => divisorsList args ++ [.ext .sliceFromFault args]
   | .not a => divisors a
   | .neg a => divisors a
   | .decide a => divisors a
@@ -402,6 +403,7 @@ def panicCode : IR.Expr := .string "runtime error: integer divide by zero"
 def isIndexCheck : IR.Expr → Bool
   | .ext .indexFault _ => true
   | .ext .sliceFault _ => true
+  | .ext .sliceFromFault _ => true
   | _ => false
 
 /-- The test that the check `k` fails, and the message of the panic. -/
@@ -567,6 +569,18 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         unless ti.isNum do reject sp "an index must be an integer"
         pure (.ext .sliceAt [cs, ci, elemZero ctx t], t)
       | _ => reject sp "the subset indexes only strings and slices"
+    -- `xs[a:]` and `xs[:]` on a slice, after a test of the bound. The result
+    -- shares the array of `xs`, so `Owned.check` keeps both from changing.
+    | .sliceExpr sp s lo none => do
+      let (cs, ts) ← translateExpr ctx env fuel s
+      let (ci, ti) ← match lo with
+        | some a => translateExpr ctx env fuel a
+        | none => pure (.int 0, .int)
+      match ts with
+      | .slice t =>
+        unless ti.isNum do reject sp "a slice bound must be an integer"
+        pure (.ext .sliceFrom [cs, ci], .slice t)
+      | _ => reject sp "the subset slices only slices, with no high bound"
     | .call sp (.ident _ f) args false => do
       if env.has f then reject sp s!"'{f}' is a local, not a function"
       match Eval.builtin ctx.program f with
@@ -719,6 +733,7 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
     orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
   | .not a => orderScope a

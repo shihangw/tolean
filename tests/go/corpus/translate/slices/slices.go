@@ -41,3 +41,13 @@ func Scale(k int) []int {
 	}
 	return xs
 }
+
+// Rest sums the elements of xs from index a on.
+func Rest(xs []int, a int) int {
+	ys := xs[a:]
+	n := 0
+	for _, x := range ys {
+		n += x
+	}
+	return n
+}

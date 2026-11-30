@@ -48,6 +48,11 @@ inductive ExprExt where
   /-- `(Go.sliceFault xs i)`: the message of the panic of `xs[i]` on a slice, or
   `""`. -/
   | sliceFault
+  /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
+  | sliceFrom
+  /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
+  `""`. -/
+  | sliceFromFault
   /-- `(Go.sliceSet xs i v)`: `xs` with `v` at index `i`, for `xs[i] = v`. -/
   | sliceSet
   /-- `(a ++ b)` on two lists: `append(a, b…)` of a slice. -/
@@ -136,6 +141,8 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
   | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
   | .sliceFault, [a, b] => s!"({leanName names "Go.sliceFault"} {arg a} {arg b})"
+  | .sliceFrom, [a, b] => s!"({leanName names "Go.sliceFrom"} {arg a} {arg b})"
+  | .sliceFromFault, [a, b] => s!"({leanName names "Go.sliceFromFault"} {arg a} {arg b})"
   | .sliceSet, [a, b, v] => s!"({leanName names "Go.sliceSet"} {arg a} {arg b} {arg v})"
   | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
