@@ -80,8 +80,25 @@ private def dividing : String :=
 
 -- A tag with only a default would evaluate the tag for nothing.
 #guard refused "switch x { default: return 1 }"
--- A switch or an init-if that returns must end the function.
-#guard refused "if d := x; d > 0 { return d }; return 0"
+-- An init-if or a switch with an init statement that returns, with code
+-- after it that does not use the init statement's name.
+#guard check "if d := x; d > 0 { return d }; return 0" 5 5
+#guard check "if d := x; d > 0 { return d }; return 0" (-2) 0
+#guard check "r := 1; if d := x * 2; d > 10 { return d }; r = r + x; return r" 7 14
+#guard check "r := 1; if d := x * 2; d > 10 { return d }; r = r + x; return r" 3 4
+#guard check "switch d := x * 2; d { case 4, 6: return d }; return 0" 2 4
+#guard check "switch d := x * 2; d { case 4, 6: return d }; return 0" 3 6
+#guard check "switch d := x * 2; d { case 4, 6: return d }; return 0" 5 0
+#guard check "r := 0; switch d := x + 1; { case d > 3: return d }; r = x; return r" 5 6
+#guard check "r := 0; switch d := x + 1; { case d > 3: return d }; r = x; return r" 1 1
+#guard checkRes "if d := 10 / x; d > 2 { return d }; return 0" 0 (.error Eval.divideByZero)
+-- The code after it reads an outer local of the same name, or the if has an
+-- else, or the switch has two clauses (an if with an else), so it must end
+-- the function.
+#guard refused "switch d := x * 2; d { case 4: return 1; case 6: return 2 }; return 0"
+#guard refused "d := 1; if d := x; d > 0 { return d }; return d"
+#guard refused "if d := x; d > 0 { return d } else { x = 1 }; return x"
+-- A switch that returns must end the function.
 -- A tagless case must be a boolean, and the types must match.
 #guard refused "switch { case x: return 1 }; return 0"
 #guard refused "switch x { case \"a\": return 1 }; return 0"

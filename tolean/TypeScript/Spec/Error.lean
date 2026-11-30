@@ -28,4 +28,16 @@ inductive JSError where
   | rangeError
 deriving DecidableEq, Repr, Inhabited
 
+/-- `e.name` on a caught error: `"Error"`, which an error of `new Error(m)`
+inherits from Error.prototype (ECMA-262 §20.5.3.3), or `"RangeError"`, from
+RangeError.prototype (§20.5.6.3.3). -/
+def JSError.name : JSError → JSString
+  | .mk _ => JSString.ofString "Error"
+  | .rangeError => JSString.ofString "RangeError"
+
+/-- `e instanceof RangeError` on a caught error (§13.10.2). -/
+def JSError.isRangeError : JSError → Bool
+  | .mk _ => false
+  | .rangeError => true
+
 end tolean.TypeScript

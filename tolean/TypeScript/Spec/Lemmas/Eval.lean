@@ -22,6 +22,17 @@ def decRecord {V : Type} (dec : Option (Val N) → V) : Option (Val N) → JSRec
   | some (.obj fields) => ⟨fields.map fun (key, value) => (key, dec (some value))⟩
   | _ => ⟨[]⟩
 
+/-- A record of a trusted type is an object without a prototype, as
+`Object.create(null)` makes one. This is how a certificate states the
+assumption that `/** @tolean trusted */` declares. -/
+def encTrustedRecord {V : Type} (enc : V → Val N) (record : JSRecord V) : Val N :=
+  .dict (record.fields.map fun (key, value) => (key, enc value))
+
+/-- Decode the fields of an object without a prototype. -/
+def decTrustedRecord {V : Type} (dec : Option (Val N) → V) : Option (Val N) → JSRecord V
+  | some (.dict fields) => ⟨fields.map fun (key, value) => (key, dec (some value))⟩
+  | _ => ⟨[]⟩
+
 /-! ### String-keyed record lookup -/
 
 /-- Lookup succeeds exactly when the key is own or is not a name on
@@ -302,6 +313,39 @@ theorem getKey_encRecord_join_of_own {V : Type} (enc : V → Val N)
     getKey (record.fields.map fun (k, v) => (k, encUndef enc v)) key =
       some (encUndef enc (record.get? key).join) := by
   rw [getKey_encRecord_of_own (enc := encUndef enc) record key h, encUndef_join]
+
+/-- A read of a trusted record gives its own property or `undefined`, as the
+record model's lookup does. No premise is needed, because the object has no
+prototype. -/
+@[simp] theorem getOwnKey_encRecord {V : Type} (enc : V → Val N)
+    (record : JSRecord V) (key : JSString) :
+    getOwnKey (record.fields.map fun (k, v) => (k, enc v)) key = encUndef enc (record.get? key) := by
+  simp only [getOwnKey, JSRecord.get?, List.find?_map, Function.comp_def]
+  cases record.fields.find? (fun p => JSString.ofString p.1 == key) <;> rfl
+
+/-- An encoded optional value is `undefined` exactly when it is absent, when
+the encoder never gives `undefined`. -/
+theorem encUndef_eq_undefined {α : Type} {enc : α → Val N} (h : ∀ v, enc v ≠ .undefined)
+    (x : Option α) : encUndef enc x = .undefined ↔ x = none := by
+  cases x <;> simp [encUndef, h]
+
+/-- An encoded optional value is never `null`, when the encoder never gives
+`null`. -/
+theorem encUndef_ne_null {α : Type} {enc : α → Val N} (h : ∀ v, enc v ≠ .null)
+    (x : Option α) : encUndef enc x ≠ .null := by
+  cases x <;> simp [encUndef, h]
+
+/-- A present optional value encodes as its value, whatever the default. -/
+theorem encUndef_of_ne_none {α : Type} {enc : α → Val N} {x : Option α} (hx : x ≠ none)
+    (d : α) : encUndef enc x = enc (x.getD d) := by
+  cases x <;> simp_all [encUndef]
+
+/-- The same read on a trusted record of optional values, flattened. -/
+theorem getOwnKey_encRecord_join {V : Type} (enc : V → Val N)
+    (record : JSRecord (Option V)) (key : JSString) :
+    getOwnKey (record.fields.map fun (k, v) => (k, encUndef enc v)) key =
+      encUndef enc (record.get? key).join := by
+  rw [getOwnKey_encRecord (enc := encUndef enc), encUndef_join]
 
 @[simp] theorem recordOwn_encRecord {V : Type} (enc : V → Val N)
     (record : JSRecord V) (key : JSString) :

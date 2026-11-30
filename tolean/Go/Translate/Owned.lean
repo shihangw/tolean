@@ -1,21 +1,23 @@
 import tolean.Go.Syntax.Ast
 
 /-!
-The check that makes `append` exact on the proved path.
+The check that makes `append` and `x[i] = e` exact on the proved path.
 
 A Go slice is a view of a backing array, and `append` writes into that array
-when it has room. Two slices that share an array can then see each other's
-appends, which a `List` cannot show. The proved path models a slice as the
+when it has room, and `x[i] = e` always writes into it. Two slices that
+share an array can then see each other's appends and elements, which a
+`List` cannot show. The proved path models a slice as the
 list of its elements, so it accepts `append` only on a slice whose array no
 other slice can reach.
 
 A local `x` is *owned* when the function has the statement
-`x = append(x, …)` somewhere, and every other use of `x` is one of these:
+`x = append(x, …)` or `x[i] = e` somewhere, and every other use of `x` is one of these:
 
 - an assignment `x = e` or `x := e`, or a declaration `var x []T` or
   `var x []T = e`, where `e` is a slice literal, a call of `make`, or
   `append(x, …)`. Each of these gives `x` a new array, or keeps its own;
-- `len(x)`, and the base of an index `x[i]`, which only read it;
+- `len(x)`, the base of an index `x[i]`, and the slice of `range x`, which
+  only read it;
 - `return x`, which hands the array to the caller and ends the function.
 
 `x` must not be a parameter, whose array the caller holds. A function passes
@@ -41,6 +43,8 @@ inductive Use where
   | read (name : String)
   /-- `x` given a value that is not a new slice. -/
   | assign (name : String)
+  /-- `x[i] = e`. -/
+  | setAt (name : String)
   /-- A call of `append` anywhere else. -/
   | strayAppend
 deriving BEq, Repr
@@ -98,6 +102,8 @@ def Stmt.uses : Stmt → List Use
   | .assign _ op [.ident _ x] [e] =>
     if (op == "=" || op == ":=") && fresh e then Expr.uses e
     else .assign x :: Expr.uses e
+  -- `x[i] = e` changes an element of `x`.
+  | .assign _ "=" [.index _ (.ident _ x) i] [e] => .setAt x :: Expr.uses i ++ Expr.uses e
   | .assign _ _ lhs rhs => targetsUses lhs ++ exprsUses rhs
   | .incDec _ _ t => Expr.uses t
   | .decl _ d => genUses d
@@ -107,6 +113,8 @@ def Stmt.uses : Stmt → List Use
   | .brk _ | .cont _ => []
   | .ifStmt _ i c b e => optStmtUses i ++ Expr.uses c ++ Stmt.uses b ++ optStmtUses e
   | .forStmt _ i c p b => optStmtUses i ++ optExprUses c ++ optStmtUses p ++ Stmt.uses b
+  -- `range x` only reads the elements of `x` that it has before the loop.
+  | .range _ _ k v (.ident _ _) b => optTargetUses k ++ optTargetUses v ++ Stmt.uses b
   | .range _ _ k v x b =>
     optTargetUses k ++ optTargetUses v ++ Expr.uses x ++ Stmt.uses b
   | .switchStmt _ i t _ cs => optStmtUses i ++ optExprUses t ++ clausesUses cs
@@ -152,11 +160,11 @@ def specsUses : List Spec → List Use
 
 end
 
-/-- The function with parameters `params` and body `body` appends only to
-owned locals. -/
+/-- The function with parameters `params` and body `body` appends to, and sets
+elements of, only owned locals. -/
 def check (params : List String) (body : Stmt) : Bool :=
   let uses := Stmt.uses body
-  let owned := uses.filterMap fun | .appendTo x => some x | _ => none
+  let owned := uses.filterMap fun | .appendTo x | .setAt x => some x | _ => none
   !uses.contains .strayAppend &&
     owned.all fun x => !params.contains x && !uses.contains (.read x) && !uses.contains (.assign x)
 

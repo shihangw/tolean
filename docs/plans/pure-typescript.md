@@ -74,7 +74,7 @@ Node-backed interpreter test cover that case. Optional calls remain refused.
 |---|---|---|
 | An arrow function passed to a function of the program, which reads only `const` values and parameters | `fun` | A callback that changes a variable outside itself |
 | A state-writing local function whose final return is an expression or names a variable other than a changed captured variable | A Lean function that returns the value and the new values of the captured variables, which the call binds again | A `return` before the last statement of such a function |
-| A sibling call whose callee captures variables not named by the caller, a longer chain of sibling calls, or a value-returning caller that changes state only through sibling calls | Lifted functions with transitive capture and state arguments | Recursive local functions |
+| A sibling call whose callee captures variables not named by the caller, a longer chain of sibling calls, or a value-returning caller whose only change comes from a value-returning sibling | Lifted functions with transitive capture and state arguments | Recursive local functions |
 | A function-typed field or parameter, such as a comparator in an options object | A field of a function type | A function value that changes state when it is called |
 | A destructured parameter, such as `{ a, b }: Options` | A pattern on the structure | Defaults inside the pattern |
 | A default parameter value | `Option` with a default at the call | A default that reads another parameter |
@@ -192,11 +192,12 @@ write the certificate.
 | TypeScript | Lean | Refused |
 |---|---|---|
 | `**` on `bigint` (§6.1.6.2.3) whose exponent is not a literal | `a ^ b.toNat`, after a check that `b` is not negative. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. Done for the whole value of a declaration or a `return`. | `>>>` on a `bigint`, because it throws; `**` with a non-literal exponent inside a larger expression |
-| `BigInt(n)` (§21.2.1.1) | A conversion that throws a `RangeError` when `n` is not an integer. Its message is up to the engine, so this needs a built-in error whose message the program cannot read. | |
+| `BigInt(n)` (§21.2.1.1) | `(JSNumber.toBigInt? n).getD 0`, after a check that `n` is an integer. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. The call must be the whole value of a declaration or a `return`. | |
 | `d.toISOString()` | The Date Time String Format of `JSDate`. It throws a `RangeError` for an invalid date, so this needs a built-in error whose message the program cannot read. | Local-time getters, setters, and `Date.now()` |
 
 `JSError.rangeError` models a built-in `RangeError`, whose message the
 program cannot read ([decision](../decisions/2026-11-29-built-in-range-errors.md)).
+A catch handler may read `e.name` of it and test `e instanceof RangeError`.
 The remaining operations above can throw it once their own models exist. The new number laws are hypotheses, as the
 current ones are. `jsNumberLaws.test.ts` checks each of them on every
 maintained Node release line.
@@ -305,12 +306,10 @@ leaves a gap.
     measures, mutual recursion and `while` loops also remain refused because
     the translator has no checked termination obligation for them. See the
     [decision record](../decisions/2026-11-17-recursion-certificates.md).
-12. **P1.** `BigInt(number)`, `toISOString`, and non-literal padding
-    lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
+12. **P1.** `toISOString` and non-literal padding lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
     adds a `RangeError` whose message the program cannot read, and bigint
     `**` with a non-literal exponent now uses it as the whole value of a
-    declaration or a `return`. `BigInt(n)` still needs number laws for the
-    integer test and the conversion to `Int`. `toISOString` needs the Date
+    declaration or a `return`, and so does `BigInt(n)` on a number. `toISOString` needs the Date
     Time String Format of `JSDate`. A dynamic padding length throws only past
     an engine's string limit, which differs between engines.
 13. **P2.** Readonly ordinary classes elaborate to interfaces, object
@@ -325,6 +324,12 @@ leaves a gap.
 14. **P1.** Local functions: general final return expressions in functions
     that change captured variables, implicit transitive captures, longer
     sibling call chains, and value-returning callers with only indirect state changes.
+    The first slice accepts a value-returning caller that changes captured
+    state only by calling a sibling as a statement. The interpreter now counts
+    such a call as a change. A caller whose only change comes from a
+    value-returning sibling stays refused. Final return expressions will
+    return the state tuple and then the value; see the
+    [decision](../decisions/2026-11-30-local-function-state.md).
 17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
     catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
     a changed value and throwing anything but an error refused. See the
@@ -397,9 +402,13 @@ that the earlier pull request already contains it.
   changing body with a final value return before it calls `execStmt`, then
   runs `execReturnState` once and writes the captured values back. This fixes
   execution order, not the supported syntax. Earlier returns with captured
-  changes still have no modeled result. Step 14 still tracks general final
-  return expressions, transitive captures, longer sibling call chains and
-  callers whose local functions change state only indirectly.
+  changes still have no modeled result. A final return expression over
+  parameters and captured variables is accepted. Step 14 still tracks final
+  returns that read body locals or call functions, transitive captures and
+  longer sibling call chains.
+  Callers that change state only through a sibling call statement are
+  accepted. Callers whose only change comes from a value-returning sibling
+  are still refused.
 
 - **Preserve both map-escape regression tests.**
   The [review on #231](https://github.com/shihangw/tolean/pull/231#discussion_r4577273721)
@@ -433,6 +442,18 @@ that the earlier pull request already contains it.
 
 An open question ends with a recommendation until a step decides it. A
 decision record then states the choice and any limits that remain.
+
+- How should a local function return both its value and the captured state
+  when its final return is an expression? And which part of step 14 comes
+  first?
+
+  Decision: the lifted function returns the tuple of the changed variables
+  and then the value, so the output runs the body once. Lifting the body
+  twice, once for the value and once for the state, is rejected because it
+  runs the body twice at every call. The first slice instead handles callers
+  that change state only through a sibling call statement, because it needs
+  no new output form. See the
+  [decision record](../decisions/2026-11-30-local-function-state.md).
 
 - How should a certificate cover a generic function or interface? Before the
   generic codecs, the certifier had no encoder for a type parameter, so a file

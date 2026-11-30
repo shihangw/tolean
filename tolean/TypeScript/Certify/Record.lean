@@ -38,7 +38,7 @@ def RecordGuardVars.forget (bound : RecordGuardVars) (name : String) : RecordGua
   (bound.filter (·.1 != name)).map fun (v, owners) => (v, owners.forget name)
 
 def recordBodyGuards : IR.Body → RecordOwners
-  | .handle attempt handler => recordBodyGuards attempt ++ recordBodyGuards handler
+  | .handle attempt _ handler => recordBodyGuards attempt ++ recordBodyGuards handler
   | .ite condition yes no =>
     ownRecordGuard [] condition ++ ownRecordGuardElse [] condition ++
       recordBodyGuards yes ++ recordBodyGuards no

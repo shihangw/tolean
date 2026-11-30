@@ -110,6 +110,22 @@ def Refs.codecBinders (r : Refs) (nv : String) : String :=
   String.join (r.codecs.map fun (name, codec) =>
     s!" \{{name} : Type} ({codec} : tolean.TypeScript.Eval.Codec {nv} {name})")
 
+/-- The lemmas that read a trusted Record, an object without a prototype. -/
+def trustedSimpSet : String :=
+  ", tolean.TypeScript.Eval.encTrustedRecord, tolean.TypeScript.Eval.decTrustedRecord, " ++
+  "tolean.TypeScript.Eval.getOwnKey_encRecord, tolean.TypeScript.Eval.getOwnKey_encRecord_join, " ++
+  "tolean.TypeScript.Eval.recordOwn_encRecord, tolean.TypeScript.JSRecord.hasOwn, " ++
+  "tolean.TypeScript.Eval.encUndef_eq_undefined, tolean.TypeScript.Eval.encUndef_join, " ++
+  "tolean.TypeScript.Eval.encUndef_ne_null, tolean.TypeScript.Eval.encUndef_of_ne_none"
+
+/-- The steps after `link_tac` for a trusted Record read: simplify with
+`trustedSimpSet`, then name the value of a read that is present, which the
+remaining goal reads. -/
+def trustedFinish (indent simpSet : String) : String :=
+  s!"{indent}all_goals (try simp_all [{simpSet}])\n" ++
+  s!"{indent}all_goals (try (obtain ⟨_, _⟩ := Option.ne_none_iff_exists'.mp ‹_ ≠ none›; simp_all [encUndef]))\n" ++
+  s!"{indent}all_goals (try first | assumption | rfl | contradiction)"
+
 /-- Every identifier in `source`, at any level, as `Translate.translateFile`
 finds them. -/
 def sourceIdents (source : String) (target : Edition) : List String :=
@@ -140,6 +156,9 @@ def encoderOf (r : Refs) : IR.Ty → Option String
     if ref == IR.dictionaryRef then
       let [value] := args | none
       return s!"({r.eval "encRecord"} {← encoderOf r value})"
+    if ref == IR.trustedDictionaryRef then
+      let [value] := args | none
+      return s!"({r.eval "encTrustedRecord"} {← encoderOf r value})"
     let codecs ← args.mapM fun
       | .param name => r.codec name
       | _ => none
@@ -172,6 +191,9 @@ def decoderOf (r : Refs) : IR.Ty → Option String
     if ref == IR.dictionaryRef then
       let [value] := args | none
       return s!"({r.eval "decRecord"} {← decoderOf r value})"
+    if ref == IR.trustedDictionaryRef then
+      let [value] := args | none
+      return s!"({r.eval "decTrustedRecord"} {← decoderOf r value})"
     let codecs ← args.mapM fun
       | .param name => r.codec name
       | _ => none
@@ -400,7 +422,7 @@ end
 
 /-- The names that a loop body reads. -/
 def bodyNames : IR.Body → List String
-  | .handle a b => bodyNames a ++ bodyNames b
+  | .handle a _ b => bodyNames a ++ bodyNames b
   | .value e => exprNames e
   | .state _ | .yield .. | .done .. => []
   | .exit e _ | .throw e => exprNames e
@@ -433,7 +455,7 @@ end
 
 /-- The callbacks in a body, inner ones first, in the order of the source. -/
 partial def bodyCallbacks : IR.Body → List Callback
-  | .handle a b => bodyCallbacks a ++ bodyCallbacks b
+  | .handle a _ b => bodyCallbacks a ++ bodyCallbacks b
   | .value e => exprCallbacks e
   | .state _ | .yield .. | .done .. => []
   | .exit e _ => exprCallbacks e
@@ -552,7 +574,7 @@ def conditionCallFields (callee : String) : List (String × IR.Expr) → List Co
 end
 
 def bodyConditionCalls (callee : String) : IR.Body → List ConditionalCall
-  | .handle a b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
+  | .handle a _ b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
   | .value e | .exit e _ => conditionCalls callee e
   | .let _ e rest | .letTuple _ e rest => conditionCalls callee e ++ bodyConditionCalls callee rest
   | .letState _ a b => bodyConditionCalls callee a ++ bodyConditionCalls callee b
@@ -569,7 +591,7 @@ def bodyConditionCalls (callee : String) : IR.Body → List ConditionalCall
 
 /-- Tagged narrowing needs guarded conditions over the original union value. -/
 def hasTaggedConditionScope : IR.Body → Bool
-  | .handle a b => hasTaggedConditionScope a || hasTaggedConditionScope b
+  | .handle a _ b => hasTaggedConditionScope a || hasTaggedConditionScope b
   | .matchTag .. => true
   | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
   | .bind _ _ _ rest | .letCall _ _ _ _ _ _ _ _ _ rest | .letLifted _ _ rest
@@ -636,7 +658,7 @@ def casesOn (decls : List IR.Decl) (vars : List (String × IR.Ty)) : String :=
 
 /-- The loops of a body, inner ones first, in the order of the source. -/
 partial def loopsOf : IR.Body → List (List String × String × IR.Body × IR.LoopInfo × IR.Expr)
-  | .handle a b => loopsOf a ++ loopsOf b
+  | .handle a _ b => loopsOf a ++ loopsOf b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. => []
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest => loopsOf rest
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b => loopsOf a ++ loopsOf b
@@ -652,7 +674,7 @@ def loopGuards (span : Span) : IR.Body →
   | .matchNull n kind a b =>
     ((loopGuards span a).map ((n, false, kind, true) :: ·)).orElse fun _ =>
       (loopGuards span b).map ((n, true, kind, true) :: ·)
-  | .handle a b | .ite _ a b | .letState _ a b |
+  | .handle a _ b | .ite _ a b | .letState _ a b |
       .matchTag _ _ _ _ _ a b =>
     (loopGuards span a).orElse fun _ => loopGuards span b
   | .fold _ _ body _ rest info =>
@@ -667,7 +689,7 @@ def loopGuards (span : Span) : IR.Body →
 
 /-- The closure values that calls in a body require from their environment. -/
 def closureReads : IR.Body → List (String × IR.Expr)
-  | .handle a b => closureReads a ++ closureReads b
+  | .handle a _ b => closureReads a ++ closureReads b
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
     .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ _ rest => closureReads rest
@@ -711,6 +733,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- own declarations under "".
   let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
   let parsed ← (Syntax.parse source target).mapError (·.render file)
+  -- The type aliases that `/** @tolean trusted */` marks. Each is an
+  -- assumption, which every theorem that uses it names.
+  let trustedSpans := match Translate.trustedAliases file target source.toList.toArray
+      (Translate.lineStarts source.toList.toArray) parsed with
+    | .ok aliases => aliases
+    | .error _ => []
+  let trustedNames := trustedSpans.map (·.1)
   let hasClasses := parsed.decls.any (· matches .classDecl _)
   if !(Eval.borrowsOf ⟨[("", m)], ""⟩).isEmpty then
     throw s!"{file}: a map borrow has no certificate yet"
@@ -1004,6 +1033,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let r := r.withCodecs typeParams
     let functionGeneric := generic ++ r.codecBinders nv
     let functionLoopLemmasStart := loopLemmas.size
+    -- The IR keeps a Record's kind in its parameter types, not in each
+    -- read, so a body's proof uses the trusted lemmas when the file has one.
+    let fileTrusted := outParams.any (fun p => p.2.refs.contains IR.trustedDictionaryRef) ||
+      outRet.refs.contains IR.trustedDictionaryRef
     let codecLemmas := r.codecs.flatMap fun (_, c) =>
       [s!"{c}.decode_encode", s!"{c}.encode_ne_null", s!"{c}.encode_ne_undefined"]
     -- A callback gets a lemma before the loops, because a loop's body can
@@ -1445,8 +1478,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let simpSet := simpSet ++ if cbBody.anyOp dynamicRecordOp then
         ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
         else ""
+      let trustedBody := fileTrusted
+      let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       thms := thms.push <|
+        -- A read of a trusted Record in a callback unfolds the evaluator
+        -- deeper than the file's default budget.
+        (if trustedBody then "set_option maxRecDepth 200000 in\n" else "") ++
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
         s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
@@ -1456,7 +1494,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         (if cbBody.anyOp dynamicRecordOp then "  try clear hI\n" else "") ++
         s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
         (if cbBody.anyOp dynamicRecordOp then
-          s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "")
+          s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
+        (if trustedBody then "\n" ++ trustedFinish "  " simpSet else "")
     let mut index := 0
     let mut returnsLoop := false
     let loopSteps (indent simpSet : String) (lemmas : List String) :=
@@ -1688,6 +1727,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let simpSet := simpSet ++ if body.anyOp dynamicRecordOp then
         ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
         else ""
+      let trustedBody := fileTrusted
+      let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
       let childRewrites := String.join (instantiatedLoops.map fun lemma =>
         s!"    all_goals (try rw [{lemma}])\n") ++
         (if instantiatedLoops.isEmpty then "" else
@@ -1727,6 +1768,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"    {if instantiatedLoops.isEmpty then casesOn decls loopVars else "all_goals "}link_tac [{simpSet}, {", ".intercalate hypNames}{if restricted then ", hs" else ""}]\n" ++
         (if body.anyOp dynamicRecordOp then
           s!"    all_goals (try (split_record <;> simp_all [{simpSet}]))\n" else "") ++
+        (if trustedBody then trustedFinish "    " simpSet ++ "\n" else "") ++
         childRewrites ++
         (if !restricted || literalMaps.isEmpty then "" else
           s!"    all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n") ++
@@ -1858,7 +1900,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
-      throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, or guard the read with Object.hasOwn(record, key)"
+      throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, guard the read with Object.hasOwn(record, key), or mark the type alias /** @tolean trusted */ when its keys are own keys only"
     if dynamicLookup then recordConditionalFunctions := name :: recordConditionalFunctions
     let successName := name ++ "_record_success"
     let runName := r.full (if retainsError then "tolean.TypeScript.IR.callIn" else "tolean.TypeScript.IR.runIn")
@@ -1868,15 +1910,24 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!" ({successName} : ({runName} (N := {nv}) {outputFs} ⟨\"\", {str name}⟩ {list args}).isSome = true)"
       else ""
     let binders := binders ++ successBinder
-    let hasDictionary := dynamicLookup ||
-      (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef
+    let allRefs := outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs
+    -- A trusted Record is an object without a prototype in the spec, so its
+    -- reads need no premise. The theorem names the assumption instead.
+    let hasTrusted := allRefs.contains IR.trustedDictionaryRef
+    let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef
     let recordSimpSet := if dynamicLookup then
       ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
       ", tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord"
-    let simpSet := simpSet ++ if hasDictionary then
+    let hasUntrusted := dynamicLookup || allRefs.contains IR.dictionaryRef
+    let simpSet := simpSet ++ if hasTrusted && !hasUntrusted then
+      -- Only trusted Records: each read is the record's own lookup, so the
+      -- proof keeps `JSRecord.get?` folded and reasons about its result.
+      ", Function.comp_def" ++ trustedSimpSet
+      else if hasDictionary then
       ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.Eval.decRecord, Function.comp_def, tolean.TypeScript.JSRecord.hasOwn" ++
         (if dynamicLookup then ", Option.getD" else ", tolean.TypeScript.JSRecord.get?, List.find?_map, Function.comp_def, tolean.TypeScript.Eval.encUndef") ++ recordSimpSet
+        ++ (if hasTrusted then trustedSimpSet else "")
       else ""
     let rfl := r.full "rfl"
     let sourceCall := if retainsError then
@@ -1910,7 +1961,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       loopRewrites ++
       s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))"
     thms := thms.push <|
-      (if dynamicLookup then
+      (if hasTrusted then
+        s!"/-- This link {", ".intercalate (trustedNames.map Translate.trustNote)}. -/\n"
+      else if dynamicLookup then
         "/-- This link assumes that the IR run returns a result. -/\n"
         else "") ++
       s!"theorem {name}_link {functionGeneric} {binders} :\n" ++
@@ -1921,7 +1974,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"  {if returnsLoop then "all_goals " else casesOn decls outParams}link_tac [{simpSet}]" ++
       (if hasDictionary then
         "\n  all_goals (try simp_all [List.find?_isSome, beq_iff_eq, tolean.TypeScript.Eval.recordFind_isSome_of_mem, tolean.TypeScript.Eval.findMap_snd_getD_of_some, tolean.TypeScript.Eval.recordFind_num_ne_null, tolean.TypeScript.Eval.recordFind_num_ne_undefined, tolean.TypeScript.Eval.recordFind_num_ne_null_of_found, tolean.TypeScript.Eval.recordFind_num_ne_undefined_of_found, tolean.TypeScript.Eval.getKey_encRecord_of_success, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.encUndef_join])" ++
-        "\n  all_goals (try simp_all)\n  all_goals (try first | assumption | rfl | contradiction)"
+        "\n  all_goals (try simp_all)" ++
+        -- A trusted read that is present: name its value, which the
+        -- remaining goal then reads.
+        (if hasTrusted then
+          "\n  all_goals (try (obtain ⟨_, _⟩ := Option.ne_none_iff_exists'.mp ‹_ ≠ none›; simp_all [encUndef]))"
+          else "") ++
+        "\n  all_goals (try first | assumption | rfl | contradiction)"
         else "") ++
       (if literalMaps.isEmpty then "" else
         s!"\n  all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n" ++
@@ -2020,7 +2079,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "/-- The state that the translator starts from. The source text serves only in",
     "the message of a refusal, so the start leaves it out. -/",
     "def start : tolean.TypeScript.Translate.Ctx :=",
-    s!"  \{ file := \"\", target := .{target.name.toLower}, src := #[], lineStarts := #[], fuel := 4 * sourceChars.length + 4 }",
+    s!"  \{ file := \"\", target := .{target.name.toLower}, src := #[], lineStarts := #[], fuel := 4 * sourceChars.length + 4" ++
+      (if trustedSpans.isEmpty then "" else
+        -- The aliases that `/** @tolean trusted */` marks: the assumption is
+        -- part of the translator's start, so the reader sees it here too.
+        ",\n    trusted := [" ++ ", ".intercalate (trustedSpans.map fun (_, s) =>
+          s!"⟨⟨{s.start.line}, {s.start.col}⟩, ⟨{s.stop.line}, {s.stop.col}⟩⟩") ++ "]") ++ " }",
     "",
     "/-- The translator gives `decls` for the program: the kernel runs it and",
     "compares the trees. With a `link` theorem for each function, the theorems",

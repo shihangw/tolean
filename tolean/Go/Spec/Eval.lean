@@ -276,6 +276,14 @@ def indexString : Val → Val → Res Val Val
     else .fail (indexOutOfRange i vs.length)
   | _, _ => none
 
+/-- `s[i] = v` on a slice (Go specification, "Assignment statements"): the
+slice with `v` at index `i`, after the test of the index. -/
+def setIndex : Val → Val → Val → Res Val Val
+  | .slice vs, .int i, v =>
+    if 0 ≤ i ∧ i.toNat < vs.length then .ok (.slice (vs.set i.toNat v))
+    else .fail (indexOutOfRange i vs.length)
+  | _, _, _ => none
+
 /-- A predeclared function of the subset: `len`, the conversions to `int` and
 `int64`, `append` and `make`. `convert u` is a conversion to a type of the
 package whose underlying type is the predeclared type `u`. -/
@@ -436,14 +444,20 @@ def setAll (env : Env) : List (String × Val) → Option Env
     let _ ← env.lookup x
     setAll (env.set x v) bs
 
+/-- The key that stands for `len(s)` among the names that a bound reads. No
+Go identifier contains a parenthesis, so it is never a name. A body may
+change the elements of `s`, but not its length, when the bound reads `s`
+only through `len(s)`. -/
+def lenKey (s : String) : String := "len(" ++ s ++ ")"
+
 /-- The names that a bound of a counted loop reads, when the bound is an
 integer literal, a name, `len` of a name, or `+`, `-` and `*` of such bounds.
-Other bounds give `none`. -/
+`len(s)` reads `len` and `lenKey s`. Other bounds give `none`. -/
 def boundReads : Expr → Option (List String)
   | .ident _ name => some [name]
   | .lit _ .int _ => some []
   | .paren _ e => boundReads e
-  | .call _ (.ident _ "len") [.ident _ s] false => some ["len", s]
+  | .call _ (.ident _ "len") [.ident _ s] false => some ["len", lenKey s]
   | .binary _ op a b =>
     if op == "+" || op == "-" || op == "*" then do
       return (← boundReads a) ++ (← boundReads b)
@@ -469,19 +483,32 @@ def countedHead : Option Stmt → Option Expr → Option Stmt →
 
 mutual
 
+/-- `name` is one that the body must neither change nor shadow: one of
+`fixed`, or a slice whose length `fixed` reads (`lenKey`). -/
+def fixedName (fixed : List String) (name : String) : Bool :=
+  fixed.contains name || fixed.contains (lenKey name)
+
 /-- This subset does not allow the body to change or shadow the counter or a
-name that the bound reads, given in `fixed`. It also excludes nested loops
-until their frame proof is available. -/
+name that the bound reads, given in `fixed`. It may set an element of a
+slice whose length alone the bound reads, which keeps the length
+(`Proof.Bound.counted_bound_fixed`). It also excludes nested loops until
+their frame proof is available. -/
 def countedBodySafe (fixed : List String) : Stmt → Bool
-  | .assign _ _ [.ident _ name] [_] => !fixed.contains name
-  | .incDec _ _ (.ident _ name) => !fixed.contains name
+  | .assign _ _ [.ident _ name] [_] => !fixedName fixed name
+  | .assign _ "=" [.index _ (.ident _ name) _] [_] => !fixed.contains name
+  -- `a, b := g(…)`, as a call of a function that assigns state gives.
+  | .assign _ _ (l₁ :: l₂ :: ls) [_] =>
+    match lhsNames (l₁ :: l₂ :: ls) with
+    | some names => !names.any (fixedName fixed)
+    | none => false
+  | .incDec _ _ (.ident _ name) => !fixedName fixed name
   | .ret _ _ => true
   | .brk _ | .cont _ => true
   | .block _ ss => countedStatementsSafe fixed ss
   | .ifStmt _ none _ t none => countedBodySafe fixed t
   | .ifStmt _ none _ t (some e) => countedBodySafe fixed t && countedBodySafe fixed e
   | .switchStmt _ none _ _ cs => countedClausesSafe fixed cs
-  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => !fixed.contains name
+  | .decl _ (.mk _ "var" [.value _ [name] _ _]) => !fixedName fixed name
   | _ => false
 
 def countedStatementsSafe (fixed : List String) : List Stmt → Bool
@@ -578,9 +605,12 @@ structure Program where
   vars : List (String × Option Expr × Val) := []
   /-- The functions that use a variable of `vars`, or call such a function. -/
   stateful : List String := []
-  /-- The functions whose body assigns a variable of `vars`. Each returns the
-  final value of every variable of `vars` after its own results. -/
+  /-- The functions whose body assigns a variable of `vars`, or calls such a
+  function. Each returns the final value of every variable of `vars` after
+  its own results. -/
   writers : List String := []
+  /-- The number of results of each function. -/
+  arities : List (String × Nat) := []
   /-- Each method name that one method of the package declares, and the
   name of its function, `T.M`. -/
   methods : List (String × String) := []
@@ -696,6 +726,12 @@ def builtin (p : Program) (f : String) : Option Builtin :=
     | "append" => some .append
     | "make" => some .make
     | _ => none
+
+/-- `len` in a bound is the predeclared function: the package does not declare
+the name. A body may set an element of a slice whose length the bound reads,
+and only the predeclared `len` keeps its result. -/
+def lenBuiltin (p : Program) (reads : List String) : Bool :=
+  !reads.contains "len" || builtin p "len" == some .len
 
 /-- The value of a constant's expression (Go specification, "Constants" and
 "Constant declarations"): an integer or string literal, an integer literal
@@ -1050,11 +1086,147 @@ def statefulFuncs (decls : List Decl) (vars : List String) (n : Nat) : List Stri
   statefulFrom decls vars (statefulStep decls vars []) n
 
 /-- The functions of the declarations whose body assigns a variable of
-`vars`. -/
-def writerFuncs (decls : List Decl) (vars : List String) : List String :=
-  decls.filterMap fun
+`vars`, then, `n` times, those that name one of these. -/
+def writerFuncs (decls : List Decl) (vars : List String) : Nat → List String
+  | 0 => decls.filterMap fun
     | .func _ none name _ _ body => if (Stmt.writes body).any vars.contains then some name else none
     | _ => none
+  | n + 1 =>
+    let prev := writerFuncs decls vars n
+    decls.filterMap fun
+    | .func _ none name _ _ body =>
+      if (Stmt.writes body).any vars.contains || (Stmt.idents body).any prev.contains then some name
+      else none
+    | _ => none
+
+/-- The number of results that the result list of a function declares. -/
+def resultCount (results : Option (List Field)) : Nat :=
+  (results.getD []).foldr (fun (.mk _ names _ _) n => max names.length 1 + n) 0
+
+/-- The number of results of each function of the declarations. -/
+def arityTable (decls : List Decl) : List (String × Nat) :=
+  decls.filterMap fun
+    | .func _ none name _ results _ => some (name, resultCount results)
+    | _ => none
+
+/-- `e` is a call `g(…)` of a function `g` of `writers`. -/
+def writerCall? (writers : List String) : Expr → Option String
+  | .call _ (.ident _ g) _ false => if writers.contains g then some g else none
+  | _ => none
+
+/-- None of the names is one of `writers`. -/
+def noWriter (writers : List String) (names : List String) : Bool :=
+  !names.any writers.contains
+
+/-- Each call of a function of `writers` in the statement stands alone: as a
+statement `g(…)`, after `=` or `:=`, or after `return`, with no such call in
+its arguments, and only in a block, a branch of an `if`, the body of a loop or
+a clause of a switch. A call inside an expression would change the state at
+a point that Go leaves unspecified ("Order of evaluation"), so it is outside
+the model. -/
+def Stmt.callsOK (writers : List String) : Stmt → Bool
+  | .block _ ss => ss.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+  | .expr _ (.call _ (.ident _ _) args false) => noWriter writers (exprsIdents args)
+  | .assign _ op lhs [.call _ (.ident _ g) args false] =>
+    (op == "=" || op == ":=" || !writers.contains g) &&
+      noWriter writers (exprsIdents lhs ++ exprsIdents args)
+  | .ret _ [.call _ (.ident _ _) args false] => noWriter writers (exprsIdents args)
+  | .ifStmt _ i c b e =>
+    noWriter writers (optStmtIdents i ++ Expr.idents c) && Stmt.callsOK writers b &&
+      (match e with | some e => Stmt.callsOK writers e | none => true)
+  | .forStmt _ i c p b =>
+    noWriter writers (optStmtIdents i ++ optExprIdents c ++ optStmtIdents p) && Stmt.callsOK writers b
+  | .range _ _ k v x b =>
+    noWriter writers (optExprIdents k ++ optExprIdents v ++ Expr.idents x) && Stmt.callsOK writers b
+  | .switchStmt _ i t _ cs =>
+    noWriter writers (optStmtIdents i ++ optExprIdents t) &&
+      cs.attach.all fun ⟨.mk _ es body, _⟩ =>
+        noWriter writers (match es with | some es => exprsIdents es | none => []) &&
+          body.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+  | s => noWriter writers (Stmt.idents s)
+decreasing_by
+  all_goals first
+    | (simp_wf; omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
+       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
+       simp at h1 h2 ⊢
+       omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
+       omega)
+
+/-- The name under which a call of a function that assigns state at `sp`
+gives the new value of `x`. Go names have no `'`, so no Go code reads it. -/
+def stateName (x : String) (sp : Span) : String := s!"{x}'{sp.start.line}_{sp.start.col}"
+
+/-- `x = x'` for each variable `x` of `vars`. -/
+def stateBack (vars : List String) (sp : Span) : List Stmt :=
+  vars.map fun x => .assign sp "=" [.ident sp x] [.ident sp (stateName x sp)]
+
+/-- One statement for a list that stands where one is expected: the
+statement itself, or a block of the list. -/
+def Stmt.threadOne (sp : Span) : List Stmt → Stmt
+  | [s] => s
+  | ss => .block sp ss
+
+/-- The statement with each call `g(…)` of a function that assigns state
+taking the new state (Go specification, "Calls"). `vars` are the variables of
+state, `arity` gives the number of results of each function, and `k` is the
+number of results of the function that the statement stands in.
+
+- `g(…)` becomes `_, …, _, v₁, …, vₙ = g(…)`;
+- `a, b = g(…)` becomes `a, b, v₁, …, vₙ = g(…)`;
+- `a, b := g(…)` becomes `a, b, v₁', …, vₙ' := g(…)`, then `vᵢ = vᵢ'`;
+- `return g(…)` becomes `r₁', …, rₖ', v₁', …, vₙ' := g(…)`, then `vᵢ = vᵢ'`,
+  then `return r₁', …, rₖ'`. -/
+def Stmt.thread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
+    Stmt → List Stmt
+  | .block sp ss => [.block sp (ss.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s)]
+  | .expr sp e =>
+    match writerCall? writers e with
+    | some g =>
+      [.assign sp "=" (List.replicate ((arity.lookup g).getD 0) (.ident sp "_") ++
+        vars.map (.ident sp)) [e]]
+    | none => [.expr sp e]
+  | .assign sp op lhs [e] =>
+    match writerCall? writers e with
+    | some _ =>
+      if op == "=" then [.assign sp "=" (lhs ++ vars.map (.ident sp)) [e]]
+      else if op == ":=" then
+        .assign sp ":=" (lhs ++ vars.map fun x => .ident sp (stateName x sp)) [e] :: stateBack vars sp
+      else [.assign sp op lhs [e]]
+    | none => [.assign sp op lhs [e]]
+  | .ret sp [e] =>
+    match writerCall? writers e with
+    | some _ =>
+      let rs := (List.range k).map fun i => stateName s!"result{i}" sp
+      .assign sp ":=" ((rs ++ vars.map (stateName · sp)).map (.ident sp)) [e] ::
+        (stateBack vars sp ++ [.ret sp (rs.map (.ident sp))])
+    | none => [.ret sp [e]]
+  | .ifStmt sp i c b e =>
+    [.ifStmt sp i c (Stmt.threadOne sp (Stmt.thread vars writers arity k b))
+      (match e with
+        | some e => some (Stmt.threadOne sp (Stmt.thread vars writers arity k e))
+        | none => none)]
+  | .forStmt sp i c p b => [.forStmt sp i c p (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
+  | .range sp op key v x b =>
+    [.range sp op key v x (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
+  | .switchStmt sp i t bsp cs =>
+    [.switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
+      .mk csp es (body.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s))]
+  | s => [s]
+decreasing_by
+  all_goals first
+    | (simp_wf; omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
+       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
+       simp at h1 h2 ⊢
+       omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
+       omega)
 
 /-- `return es` in a function that assigns state: the values, then the final
 value of each variable of `vars`. A bare `return` of a function with named
@@ -1090,10 +1262,12 @@ decreasing_by
 /-- The body that a function of the program runs. A function that assigns
 state returns the state after its results, and one without results returns
 the state when it reaches its end. -/
-def funcBody (vars : List String) (writer : Bool) (results : Option (List Field)) (body : Stmt) :
-    Stmt :=
+def funcBody (vars writers : List String) (arity : List (String × Nat)) (writer : Bool)
+    (results : Option (List Field)) (body : Stmt) : Stmt :=
   if !writer then withResults results body
-  else match body, results with
+  else
+    let body := Stmt.threadOne default (Stmt.thread vars writers arity (resultCount results) body)
+    match body, results with
     | .block sp ss, none =>
       .block sp ((ss.map (Stmt.withState vars false)) ++ [.ret sp (vars.map (.ident sp))])
     | _, _ => Stmt.withState vars (!(fieldNames (results.getD [])).isEmpty) (withResults results body)
@@ -1101,13 +1275,16 @@ def funcBody (vars : List String) (writer : Bool) (results : Option (List Field)
 /-- The function `f` of the declarations, as a call of `f` finds it. `vars`
 are the variables of state, `stateful` the functions that use them and
 `writers` those that assign them. -/
-def funcOf (vars stateful writers : List String) : Decl → Option (String × List String × Stmt)
+def funcOf (vars stateful writers : List String) (arity : List (String × Nat)) :
+    Decl → Option (String × List String × Stmt)
   | .func _ none name params results body =>
     if name == "init" || name == "_" then none
     else if stateful.contains name then
-      if (paramNames params ++ fieldNames (results.getD []) ++ Stmt.declares body).any vars.contains
+      if (paramNames params ++ fieldNames (results.getD []) ++ Stmt.declares body).any vars.contains ||
+        !Stmt.callsOK writers body
       then none
-      else some (name, vars ++ paramNames params, funcBody vars (writers.contains name) results body)
+      else some (name, vars ++ paramNames params,
+        funcBody vars writers arity (writers.contains name) results body)
     else some (name, paramNames params, withResults results body)
   | _ => none
 
@@ -1117,8 +1294,10 @@ def program (decls : List Decl) : Program :=
   let fs := funcDecls decls
   let vars := decls.flatMap (declVars names (decls.flatMap declWrites) true)
   let stateful := statefulFuncs fs (vars.map (·.1)) fs.length
-  let writers := writerFuncs fs (vars.map (·.1))
-  { funcs := fs.filterMap (funcOf (vars.map (·.1)) stateful writers)
+  let writers := writerFuncs fs (vars.map (·.1)) fs.length
+  let arities := arityTable fs
+  { funcs := fs.filterMap (funcOf (vars.map (·.1)) stateful writers arities)
+    arities := arities
     methods := methodTable decls
     names := names
     types := decls.flatMap (declTypes names)
@@ -1172,6 +1351,30 @@ def zeroOf (p : Program) (te : Expr) : Option Val :=
   -- A slice is `nil`, which has no elements.
   | .sliceType _ _ => some (.slice [])
   | _ => none
+
+/-- The bound on the index that a key of a slice literal gives. -/
+def maxSliceKey : Nat := 2 ^ 20
+
+/-- The index of each element of a slice literal (Go specification,
+"Composite literals"), the first being at least `next`: a key gives the
+index, and an element without one takes the index after the previous. The
+subset takes keys that are integer literals up to `maxSliceKey`, with indices
+that grow, so the elements are in the order of their indices; Go refuses a
+key that repeats an index. -/
+def slicePositions : Nat → List Expr → Option (List Nat)
+  | _, [] => some []
+  | next, .keyValue _ (.lit _ .int raw) _ :: es => do
+    let n ← intLit? raw
+    if n < next || maxSliceKey < n then none
+    else (n.toNat :: ·) <$> slicePositions (n.toNat + 1) es
+  | _, .keyValue .. :: _ => none
+  | next, _ :: es => (next :: ·) <$> slicePositions (next + 1) es
+
+/-- The values `vs` at the positions `ps`, which grow from `next`, with `z`
+in the gaps: the elements of a slice literal with keys. -/
+def placeAt {α : Type} (z : α) : Nat → List Nat → List α → List α
+  | next, p :: ps, v :: vs => List.replicate (p - next) z ++ v :: placeAt z (p + 1) ps vs
+  | _, _, _ => []
 
 /-- The element of a composite literal without its key. -/
 def elemValue : Expr → Expr
@@ -1335,11 +1538,9 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
           (evalList p fuel env sizes).andThen fun ns => makeSlice p te ns
         | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
         | _, _ => none
-      | none =>
-        -- A call of a function that assigns state would change the state
-        -- inside an expression, which the model does not have.
-        if p.writers.contains f then none
-        else callFunc p fuel env f args
+      -- A call of a function that assigns state stands alone in a statement
+      -- (`Stmt.callsOK`), and gives the new state after its results.
+      | none => callFunc p fuel env f args
   -- `x.M(a, …)` calls the method `M` with `x` as the receiver, evaluated
   -- before the arguments (Go specification, "Calls" and "Order of
   -- evaluation"). A method that assigns state is outside the model here too.
@@ -1355,10 +1556,15 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     match p.structs.lookup t with
     | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
     | none => none
-  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. The subset
-  -- leaves out elements with an index as key.
-  | .composite _ (some (.sliceType _ _)) elts =>
-    if elts.any isKeyed then none
+  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. With keys,
+  -- each element goes to its index, and the zero value of `T` fills the
+  -- gaps (Go specification, "Composite literals").
+  | .composite _ (some (.sliceType _ te)) elts =>
+    if elts.any isKeyed then
+      match slicePositions 0 elts, zeroOf p te with
+      | some ps, some z =>
+        (evalElems p fuel env elts).andThen fun vs => .ok (.slice (placeAt z 0 ps vs))
+      | _, _ => none
     else (evalList p fuel env elts).andThen fun vs => .ok (.slice vs)
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
@@ -1453,6 +1659,18 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
+  -- `x[i] = e` on a local slice `x`. The index and then the value are
+  -- evaluated, then the index is tested and the element changes (Go
+  -- specification, "Assignment statements": the operands of the index on
+  -- the left and the right side are evaluated first, in the usual order).
+  | .assign _ "=" [.index _ (.ident _ x) i] [e] =>
+    match env.lookup x with
+    | none => none
+    | some old =>
+      withValue ((evalList p fuel env [i, e]).andThen fun
+          | [vi, ve] => setIndex old vi ve
+          | _ => none) fun w =>
+        some (.normal (env.set x w))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x
@@ -1549,7 +1767,7 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
   | .forStmt _ init@(some (.assign _ ":=" [.ident _ _] [start]))
       cond@(some (.binary _ "<" (.ident _ _) stop)) post (.block span body) => do
     let (index, _, _, reads) ← countedHead init cond post
-    if !countedBodySafe (index :: reads) (.block span body) then none
+    if !countedBodySafe (index :: reads) (.block span body) || !lenBuiltin p reads then none
     withValue (eval p fuel env start) fun lo =>
     withValue (eval p fuel env stop) fun hi => do
     let .int lo := lo | none
@@ -1574,7 +1792,8 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     let reads ← boundReads stop
     if reads.contains k then none
     if !countedBodySafe (k :: reads)
-        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) then none
+        (.block bsp (.assign sp "=" [.ident isp index] [.ident isp k] :: body)) ||
+        !lenBuiltin p reads then none
     withValue (eval p fuel env (.ident isp index)) fun lo =>
     withValue (eval p fuel env stop) fun hi => do
     let .int lo := lo | none
@@ -1584,6 +1803,43 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
       (fun value outer => (outer.lookup index).map fun _ => (k, value) :: outer.set index value)
       (fun outer inner => some (inner.drop (inner.length - outer.length))) env
       ((upTo lo hi).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- `for _, x := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `x` to the next element. The body cannot
+  -- change `x` or `s`, so the elements are those of the slice before the
+  -- loop.
+  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident ssp s)
+      (.block bsp body) => do
+    if x == "_" || x == s || !countedBodySafe [x, s] (.block bsp body) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => some ((x, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env vs
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- `for i := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `i` to the next index, from 0 up to below
+  -- the length of the slice. The body cannot change `i` or `s`.
+  | .range _ (some ":=") (some (.ident _ i)) none (.ident ssp s) (.block bsp body) => do
+    if i == "_" || i == s || !countedBodySafe [i, s] (.block bsp body) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => some ((i, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env
+      ((upTo 0 (sliceLen vs)).map .int)
     match out with
     | .normal inner => some (.normal inner)
     | .ret (.ok value) => some (.ret value)

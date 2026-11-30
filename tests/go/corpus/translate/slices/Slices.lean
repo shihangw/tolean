@@ -57,4 +57,29 @@ def Evens (n : Int) : List Int :=
       evens (Go.upTo (0 : Int) n)
   evens
 
+def Scale (k : Int) : (Except String (List Int)) :=
+  let xs := ([(1 : Int), (2 : Int), (3 : Int)] : List Int)
+  (List.foldlM
+      (fun (xs : List Int) (i : Int) =>
+        if (Go.sliceFault xs i) ≠ "" then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        else
+          if (Go.sliceFault xs i) ≠ "" then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          else
+            let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
+            pure xs)
+      xs ([(0 : Int), (1 : Int), (2 : Int)] : List Int)) >>= fun xs =>
+  (pure xs)
+
+def Rows (n : Int) : List (List Int) :=
+  let rows := ([] : List (List Int))
+  let rows :=
+    List.foldl
+      (fun (rows : List (List Int)) (i : Int) =>
+        let rows := (rows ++ ([([i, (Go.wrap64 (i * i))] : List Int)] : List (List Int)))
+        rows)
+      rows (Go.upTo (0 : Int) n)
+  rows
+
 end Slices

@@ -47,6 +47,11 @@ inductive Val (N : Type) where
   | undefined
   | list (items : List (Val N))
   | obj (fields : List (String × Val N))
+  /-- An object whose prototype is `null`, as `Object.create(null)` makes one
+  (ECMA-262 §20.1.2.2 and OrdinaryObjectCreate, §10.1.12). It inherits no
+  property, so a read of a key that it does not have gives `undefined`. A
+  value of a trusted `Record<string, V>` type is one of these. -/
+  | dict (fields : List (String × Val N))
   /-- A `Map`: its entries, in the order that `set` first added each key
   (ECMA-262 §24.1). -/
   | map (entries : List (Val N × Val N))
@@ -89,7 +94,7 @@ def Val.truthy : Val N → Bool
   | .bool b => b
   | .str s => !s.isEmpty
   | .null | .undefined => false
-  | .list _ | .obj _ | .map _ | .set _ | .error _ _ | .date _ | .closure _ _ => true
+  | .list _ | .obj _ | .dict _ | .map _ | .set _ | .error _ _ | .date _ | .closure _ _ => true
 
 /-- The result of `typeof` (ECMA-262 §13.5.3.1) on the values of the
 subset. `null` is `"object"`, and so are an array and an object, which are
@@ -101,7 +106,7 @@ def Val.typeOf : Val N → String
   | .bool _ => "boolean"
   | .str _ => "string"
   | .undefined => "undefined"
-  | .null | .list _ | .obj _ | .map _ | .set _ | .error _ _ | .date _ => "object"
+  | .null | .list _ | .obj _ | .dict _ | .map _ | .set _ | .error _ _ | .date _ => "object"
   | .closure _ _ => "function"
 
 /-- The variables in scope, innermost first. -/
@@ -207,16 +212,16 @@ def strictEq : Val N → Val N → Option Bool
   | .undefined, .undefined => some true
   | .regexp _, .null | .null, .regexp _ | .regexp _, .undefined | .undefined, .regexp _ => some false
   | .undefined, .int _ | .undefined, .num _ | .undefined, .bool _ | .undefined, .str _
-  | .undefined, .null | .undefined, .list _ | .undefined, .obj _ | .undefined, .map _
+  | .undefined, .null | .undefined, .list _ | .undefined, .obj _ | .undefined, .dict _ | .undefined, .map _
   | .undefined, .set _ | .undefined, .error _ _ | .undefined, .date _ | .undefined, .closure _ _ => some false
   | .int _, .undefined | .num _, .undefined | .bool _, .undefined | .str _, .undefined
-  | .null, .undefined | .list _, .undefined | .obj _, .undefined | .map _, .undefined
+  | .null, .undefined | .list _, .undefined | .obj _, .undefined | .dict _, .undefined | .map _, .undefined
   | .set _, .undefined | .error _ _, .undefined | .date _, .undefined | .closure _ _, .undefined => some false
   | .null, .int _ | .null, .num _ | .null, .bool _ | .null, .str _ | .null, .list _
-  | .null, .obj _ | .null, .map _ | .null, .set _ | .null, .error _ _ | .null, .date _
+  | .null, .obj _ | .null, .dict _ | .null, .map _ | .null, .set _ | .null, .error _ _ | .null, .date _
   | .null, .closure _ _ => some false
   | .int _, .null | .num _, .null | .bool _, .null | .str _, .null | .list _, .null
-  | .obj _, .null | .map _, .null | .set _, .null | .error _ _, .null | .date _, .null
+  | .obj _, .null | .dict _, .null | .map _, .null | .set _, .null | .error _ _, .null | .date _, .null
   | .closure _ _, .null => some false
   | _, _ => none
 
@@ -253,9 +258,12 @@ def getProp (fields : List (String × Val N)) (name : String) : Option (Val N) :
 /-- Error.prototype supplies the name when the instance has no own name.
 The constructor tag is independent of this ordinary property. Other reads
 require a modeled own field: errors omit stack and the prototype chain. -/
-def getErrorProp (fields : List (String × Val N)) (name : String) : Option (Val N) :=
+def getErrorProp (cls : String) (fields : List (String × Val N)) (name : String) : Option (Val N) :=
   if name == "name" then
-    some ((fields.lookup name).getD (.str (JSString.ofString "Error")))
+    -- RangeError.prototype has its own name (NativeError.prototype.name,
+    -- ECMA-262 §20.5.6.3.3). The translator refuses a class named
+    -- `RangeError`, so only a built-in operation makes this class.
+    some ((fields.lookup name).getD (.str (JSString.ofString (if cls == "RangeError" then cls else "Error"))))
   else fields.lookup name
 
 /-- `obj[key]` with a string key: the property whose name is `key`, as
@@ -267,6 +275,19 @@ def getKey (fields : List (String × Val N)) (key : JSString) : Option (Val N) :
   match (fields.find? fun p => JSString.ofString p.1 == key).map (·.2) with
   | some v => some v
   | none => if objectPrototypeNames.any (fun n => JSString.ofString n == key) then none else some .undefined
+
+/-- `obj[key]` on an object without a prototype: the own property whose name
+is `key`, or `undefined` when it has none (`OrdinaryGet`, ECMA-262
+§10.1.8.1, where `[[GetPrototypeOf]]` gives `null`). Names compare by their
+UTF-16 code units, as in `getKey`. -/
+def getOwnKey (fields : List (String × Val N)) (key : JSString) : Val N :=
+  ((fields.find? fun p => JSString.ofString p.1 == key).map (·.2)).getD .undefined
+
+/-- The own properties of an object, with or without a prototype. `Object.keys`,
+`Object.entries` and `Object.hasOwn` read only these. -/
+def Val.ownFields? : Val N → Option (List (String × Val N))
+  | .obj fields | .dict fields => some fields
+  | _ => none
 
 /-- Object.keys and Object.entries use OrdinaryOwnPropertyKeys
 (ECMA-262 §10.1.11.1, §20.1.2.19 and §20.1.2.5). -/
@@ -374,6 +395,16 @@ def powTop (a b : Val N) : Option (Except (Val N) (Val N)) :=
   | .int x, .int y => if y < 0 then some (.error rangeError) else some (.ok (.int (x ^ y.toNat)))
   | _, _ => (binary .exp a b).map .ok
 
+/-- `BigInt(x)` on a number (the BigInt constructor, ECMA-262 §21.2.1.1):
+NumberToBigInt (§21.2.1.1.1) gives the integer `x` is when `x` is integral,
+and throws a `RangeError` otherwise, as for `0.5`, `NaN` and `Infinity`.
+The subset passes only numbers. -/
+def bigintOf : List (Val N) → Option (Except (Val N) (Val N))
+  | [.num x] => match JSNumber.toBigInt? x with
+    | some i => some (.ok (.int i))
+    | none => some (.error rangeError)
+  | _ => none
+
 /-- `e` is a bigint literal, perhaps in parentheses, with a value. -/
 def Expr.isBigintLiteral : Expr → Bool
   | .paren _ inner => Expr.isBigintLiteral inner
@@ -385,6 +416,16 @@ parentheses. On bigints it can throw a `RangeError`. -/
 def Expr.powMayThrow : Expr → Bool
   | .binary _ .exp _ r => !Expr.isBigintLiteral r
   | _ => false
+
+/-- `e` is `BigInt(x)`, which throws a `RangeError` when `x` is not an
+integral number. -/
+def Expr.isBigIntCall : Expr → Bool
+  | .call _ (.ident _ "BigInt") [_] => true
+  | _ => false
+
+/-- `e` can throw a built-in `RangeError` as the whole value of a
+declaration or a `return`. -/
+def Expr.mayRangeError (e : Expr) : Bool := Expr.powMayThrow e || Expr.isBigIntCall e
 
 /-- SameValueZero (ECMA-262 §7.2.11) on the values of the subset. Two numbers
 are the same when they are `===` or both `NaN`, and `+0` is the same as `-0`.
@@ -570,7 +611,7 @@ def Val.jsonThrows : Val N → Bool
   | .int _ => true
   | .closure _ _ => true
   | .list items => jsonThrowsList items
-  | .obj fields | .error _ fields => jsonThrowsFields fields
+  | .obj fields | .dict fields | .error _ fields => jsonThrowsFields fields
   | _ => false
 
 /-- `JSON.stringify` throws on an element of `items`. -/
@@ -621,7 +662,7 @@ where
     | .num n => if JSNumber.isNaN n || !JSNumber.isFinite n then ascii "null" else (JSNumber.toStr n).units
     | .int _ => panic! "JSON.stringify throws on a bigint"
     | .list items => ascii "[" ++ (ascii ",").intercalate (items.map go) ++ ascii "]"
-    | .obj fields | .error _ fields =>
+    | .obj fields | .dict fields | .error _ fields =>
       let present := fields.filter fun (_, x) => !(x matches .undefined)
       ascii "{" ++
         (ascii ",").intercalate (present.map fun (k, x) => jsonQuote (JSString.ofString k) ++ ascii ":" ++ go x) ++
@@ -1035,7 +1076,7 @@ def Stmt.hasThrow : Stmt → Bool
   | .funDecl _ _ _ _ _ body => Stmt.hasThrow body
   -- `a ** b` with an exponent that is not a literal throws a `RangeError`
   -- when `b` is negative.
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.powMayThrow e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.mayRangeError e
   | .varDecl .. | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt .. | .breakStmt _ | .continueStmt _
   | .empty _ => false
 
@@ -1654,9 +1695,12 @@ def captures (env : Env N) (params : List String) (body : Stmt) : Env N :=
   env.filter fun p => body.mentions p.1 && !params.contains p.1
 
 /-- The body may change one of the variables of `env` that it captures: it
-assigns it, or changes the collection it holds. -/
+assigns it, changes the collection it holds, or calls it as a statement. A
+local function called as a statement returns nothing, so the call is there
+to change the variables that the callee captures, which the caller then
+sees through `writeBack`. -/
 def changesCaptured (env : Env N) (params : List String) (body : Stmt) : Bool :=
-  (captures env params body).any fun p => body.assigns p.1 || body.mutates p.1
+  (captures env params body).any fun p => body.changesName p.1
 
 /-- `env` after a call of a local function with the parameters `params` and
 the body `body`, which ended with the variables `after`: each variable of
@@ -1693,6 +1737,9 @@ def optionalIndexValue (receiver : Val N) (key : Expr) (readKey : Unit → Optio
   | .obj fields =>
     let .str k ← readKey () | none
     getKey fields k
+  | .dict fields =>
+    let .str k ← readKey () | none
+    return getOwnKey fields k
   | _ => none
 
 set_option maxHeartbeats 2000000 in
@@ -1749,7 +1796,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     else do
       match ← eval m fuel env obj with
       | .obj fields => getProp fields name
-      | .error _ fields => getErrorProp fields name
+      | .error cls fields => getErrorProp cls fields name
       -- `xs.length`, the number of elements of an array (ECMA-262 §10.4.2).
       -- An array of the subset has fewer than 2^53 elements, so its length
       -- is a safe integer.
@@ -1796,6 +1843,9 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     | .obj fields =>
       let .str k ← eval m fuel env key | none
       getKey fields k
+    | .dict fields =>
+      let .str k ← eval m fuel env key | none
+      return getOwnKey fields k
     | _ => none
   | .unary _ .not arg => do return .bool !(← eval m fuel env arg).truthy
   -- `typeof x` names the type of the value of `x` (ECMA-262 §13.5.3.1). On a
@@ -1835,6 +1885,14 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match a with
     | .null | .undefined => eval m fuel env r
     | _ => some a
+  -- `x instanceof RangeError` (InstanceofOperator, ECMA-262 §13.10.2), unless
+  -- a variable hides `RangeError`. An error of the subset is a `RangeError`
+  -- exactly when a built-in operation made it.
+  | .binary _ .instanceof l (.ident _ "RangeError") => do
+    if (env.lookup "RangeError").isSome then none
+    match ← eval m fuel env l with
+    | .error cls _ => some (.bool (cls == "RangeError"))
+    | _ => none
   | .binary _ op l r => do binary op (← eval m fuel env l) (← eval m fuel env r)
   | .cond _ test t f => do
     if (← eval m fuel env test).truthy then eval m fuel env t else eval m fuel env f
@@ -1875,15 +1933,15 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     return .bool (← sameValue (← eval m fuel env a) (← eval m fuel env b))
   | .call _ (.member _ (.ident _ "Object") "keys") [arg] => do
     if (env.lookup "Object").isSome then none
-    let .obj fields ← eval m fuel env arg | none
+    let some fields := (← eval m fuel env arg).ownFields? | none
     return recordProperties fields false
   | .call _ (.member _ (.ident _ "Object") "entries") [arg] => do
     if (env.lookup "Object").isSome then none
-    let .obj fields ← eval m fuel env arg | none
+    let some fields := (← eval m fuel env arg).ownFields? | none
     return recordProperties fields true
   | .call _ (.member _ (.ident _ "Object") "hasOwn") [arg, key] => do
     if (env.lookup "Object").isSome then none
-    let .obj fields ← eval m fuel env arg | none
+    let some fields := (← eval m fuel env arg).ownFields? | none
     let .str key ← eval m fuel env key | none
     return .bool (recordOwn fields key)
   -- `xs.map(x => e)` and the other methods of an array that take a callback
@@ -2066,6 +2124,9 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
   -- `Number(b)`, unless a variable hides `Number`. A declaration of the
   -- module named `Number` would hide it too, and the translator refuses it.
   if name == "Number" && (env.lookup "Number").isNone then return .ok (← numberOf vs)
+  -- `BigInt(x)`, unless a variable hides `BigInt`. The translator refuses
+  -- a declaration of the module with that name.
+  if name == "BigInt" && (env.lookup "BigInt").isNone then return ← bigintOf vs
   match fuel with
   | 0 => none
   | fuel + 1 =>
@@ -2358,11 +2419,13 @@ termination_by xs => (fuel, sizeOf body, xs.length + 1)
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
 they make to outer variables and drop the variables they declare. -/
 def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N)
+  -- The handler sees the thrown value under its binding. Where it does not
+  -- mention the binding, the model leaves it out.
   | .tryCatch _ b name h => do
-    if !b.catchSafe || h.mentions name then none
+    if !b.catchSafe then none
     else
       match ← execStmt m fuel env b with
-      | .ret (.error _) => execStmt m fuel env h
+      | .ret (.error t) => execStmt m fuel ((if h.mentions name then [(name, t)] else []) ++ env) h
       | outcome => some outcome
   | .varDecl _ { name, init := some init, .. } => do
     match evalTop m fuel env init with

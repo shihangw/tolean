@@ -144,6 +144,7 @@ def listItems? : Val N → Option (List (Val N))
 @[simp] def optionalRecordIndex : List (Val N) → Option (Val N)
   | [.null, _] | [.undefined, _] => some .undefined
   | [.obj fields, .str k] => Eval.getKey fields k
+  | [.dict fields, .str k] => some (Eval.getOwnKey fields k)
   | _ => none
 
 /-- An operation that TypeScript adds, on the values of its arguments. The
@@ -207,8 +208,20 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .bigintPow k => match args with
       | [.int a] => some (.int (a ^ k))
       | _ => none
+    | .errorName => match args with
+      | [.error cls fields] => Eval.getErrorProp cls fields "name"
+      | _ => none
+    | .errorIsRange => match args with
+      | [.error cls _] => some (.bool (cls == "RangeError"))
+      | _ => none
     | .bigintPowInt => match args with
       | [.int a, .int b] => some (.int (a ^ b.toNat))
+      | _ => none
+    | .bigintOfNumber => match args with
+      | [.num x] => some (.int ((JSNumber.toBigInt? x).getD 0))
+      | _ => none
+    | .bigintOfNumberFails => match args with
+      | [.num x] => some (.bool (JSNumber.toBigInt? x).isNone)
       | _ => none
     | .stringOrder le => match args with
       | [.str a, .str b] => some (.bool (if le then a.le b else a.lt b))
@@ -250,15 +263,16 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     -- `r[k]`, as the spec evaluates it: the property that the string `k` names.
     | .recordGet _ _ | .recordGetFlatten _ _ => match args with
       | [.obj fields, .str k] => Eval.getKey fields k
+      | [.dict fields, .str k] => some (Eval.getOwnKey fields k)
       | _ => none
     | .recordKeys => match args with
-      | [.obj fields] => some (Eval.recordProperties fields false)
+      | [.obj fields] | [.dict fields] => some (Eval.recordProperties fields false)
       | _ => none
     | .recordEntries => match args with
-      | [.obj fields] => some (Eval.recordProperties fields true)
+      | [.obj fields] | [.dict fields] => some (Eval.recordProperties fields true)
       | _ => none
     | .recordHasOwn => match args with
-      | [.obj fields, .str key] => some (.bool (Eval.recordOwn fields key))
+      | [.obj fields, .str key] | [.dict fields, .str key] => some (.bool (Eval.recordOwn fields key))
       | _ => none
     | .optRecordGet _ _ _ | .optRecordGetFlatten _ _ _ => optionalRecordIndex args
     -- `x ∈ xs` and `List.any xs (JSNumber.sameValueZero x)`: whether an
@@ -667,9 +681,9 @@ termination_by fields => (fuel, sizeOf fields, 0)
 branch or a loop body, with the bindings it has made. -/
 def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     Body → Option (Outcome N)
-  | .handle attempt handler => do
+  | .handle attempt bind handler => do
     match ← Body.exec fs fuel ρ attempt with
-    | .ret (.error _) => Body.exec fs fuel ρ handler
+    | .ret (.error t) => Body.exec fs fuel ((bind.map (·, t)).toList ++ ρ) handler
     | outcome => some outcome
   | .value e => do return .ret (.ok (← Expr.eval fs fuel ρ e))
   | .state _ | .yield .. => some (.normal ρ)
