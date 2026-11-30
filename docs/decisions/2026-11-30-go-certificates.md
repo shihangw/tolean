@@ -33,12 +33,23 @@ when every function of the output has one. `Chain.withCertificate` takes
 `parserProved := false` for Go, so the manifest keeps the parser tested and
 makes it a link of each theorem, instead of claiming a proof of the parse.
 
-The first certificates cover functions whose parameters and results are
-`int`, `int64`, `bool` or `string`, and whose bodies and callees have no
-loop. A function that can panic is covered too: its result is `.error` of
+The certificates cover functions whose parameters and results are `int`,
+`int64`, `bool`, `string`, a struct of the package, or a slice of one of
+these, and whose bodies and callees have no loop. A function that can panic is covered too: its result is `.error` of
 the message. The certificate lists each other function with the reason, and
 the translator refuses to certify a package where no function is covered.
 The functions are picked automatically, so a user names none.
+
+A theorem states its parameters and result as the interpreter's values, so
+each printed type needs an encoder to `Eval.Val`. A struct's encoder is a
+definition in the certificate: `encPoint p` is `.strct` of each field of `p`,
+in the order that the type declares them, as the interpreter builds a
+struct. A slice maps the encoder of its elements, so `[]Point` is
+`.slice (ps.map encPoint)`. The encoders live in the certificate, not in the
+library, because the printed structures belong to the translation. The
+`go_link` tactic gets one lemma for slices: `sliceAt_eq` writes `xs[i]` with
+the same test of the index as `Go.sliceFault`, so one split decides the
+index on both sides.
 
 ## What stays open
 
@@ -50,7 +61,7 @@ The functions are picked automatically, so a user names none.
   this link, and it is a separate change.
 - **Loops.** A loop needs a lemma that runs the fold as the printed
   `List.foldl` or `forIn`, as TypeScript's loop lemmas do.
-- **Structs, slices, tuples and named types.** Each needs an encoder from the
-  printed Lean type to the interpreter's values.
+- **Tuples.** A function with several results needs an encoder for the
+  printed tuple.
 - **Methods and package state.** A method's printed name and a function that
   takes the package's variables need their own theorem shapes.

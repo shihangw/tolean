@@ -112,3 +112,37 @@ Still refused, with a message each:
 
 Lifting these needs one of the two larger approaches above.
 
+## The third slice: any final return expression
+
+The third slice lifts the first two refusals of the second slice. The
+translator reads `ss; return e` as `ss; const g' = e`, where `g'` is the
+local's name with a prime, refused when the body already names it. It
+translates those statements with the tail `.state (changes ++ [g'])`, so `e`
+is translated by the ordinary declaration path, in the environment of the
+body's own locals, and every expression that a `const` initializer accepts
+works, calls included.
+
+The proof adds one conjunct, `Keeps`, to the normal end of `StmtSim`: for a
+`.state names` tail, each name of `names` that the source binds at the end
+has the same value in the output. Most statement cases pass it through
+unchanged, since their source environment is the same list split
+differently, and the cases that end with no new bindings get it from the
+`Agree` they already prove (`Keeps.of_agree`, `Keeps.of_frame`). This gives
+the value of `g'`, which is a name declared in the body and so outside
+what `Agree` on the outer environment covers. A source lemma,
+`returnState_of_decl`, shows that the statements ending in `const g' = e`
+end with `g'` bound to what `execReturnState` returns for the statements
+ending in `return e`, in front of the same environment; it needs only that
+both final statements have the same `constAssignedIn` effect.
+
+This was chosen over the alternatives recorded above. Translating the body
+with a `ret` tail and a source tuple `return [changes..., e]` gives no
+`Frame` at the return, so writing back unchanged captured variables could
+not be proved without a new semantic frame lemma. Binding the result name at
+the caller breaks `Agree` and the check that each call translates the body
+the same way. A new `Tail`, or full agreement on new locals, changes far more
+cases than one conjunct that most cases pass through.
+
+An earlier `return` in a state-writing local function stays refused, by
+`Body.valueFree`.
+
