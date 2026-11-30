@@ -1,5 +1,6 @@
 import tolean.Go.Proof.Expr
 import tolean.Go.Proof.Switch
+import tolean.Go.Proof.LoopScope
 
 /-!
 The translation of a statement list means what the statements mean.
@@ -1783,29 +1784,78 @@ theorem countedItems_items {ρ : Eval.Env} {lo hi : IR.Expr} {values : List Val}
     · exact hext h
   · exact hext h
 
-/-- What the proof of a counted loop gives. `LoopFrame.lean` proves it from
-the shared loop core, and it needs only `StmtSim` for the body and the rest,
-so `stmts_sound_aux` takes it as a premise. -/
+/-- The interpreter's loop over the values `values`, binding each to
+`index` before the body `loopSS` runs. -/
+def sourceLoop (p : Eval.Program) (fuel : Nat) (index : String) (loopSS : List Stmt)
+    (s : Eval.Env) (values : List Val) : Option Eval.Outcome :=
+  (tolean.Core.Loop.execLoop
+    (fun inner => (Eval.exec p fuel inner loopSS).map Eval.Outcome.toLoop)
+    (fun value outer => some ((index, value) :: outer))
+    LoopScope.sourceLeave s values).bind Eval.Outcome.fromLoop
+
+/-- What the proof of a loop gives: a statement `st` that runs `loopSS` over
+the values of `items`, which the output folds over. `LoopFrame.lean` proves
+it from the shared loop core, and it needs only `StmtSim` for the body and
+the rest, so `stmts_sound_aux` takes it as a premise. -/
 def LoopLaw : Prop :=
-  ∀ (env : Pure.Env) (tail loopTail : Tail) (jumps : Bool) (sp bsp : Span) (init : Option Stmt)
-    (cond : Option Expr) (post : Option Stmt) (loopSS rest : List Stmt) (index : String)
-    (start stop : Expr) (reads : List String) (items : IR.Expr) (loopBody next : IR.Body),
-    Eval.countedHead init cond post = some (index, start, stop, reads) →
-    Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true →
+  ∀ (env : Pure.Env) (tail loopTail : Tail) (jumps : Bool) (sp : Span) (st : Stmt)
+    (loopSS rest : List Stmt) (index : String) (ty : Ty) (items : IR.Expr)
+    (loopBody next : IR.Body),
+    stmtChanges st = changesList loopSS →
     env.has index = false →
     (∀ ρs ρo values, Agree ρs ρo → Scoped env ρs →
       IR.Expr.items fs fuel ρo items = some values →
-      ∃ a b, values = (upTo a b).map .int ∧ Eval.eval p fuel ρs start = some (.ok (.int a)) ∧
-        Eval.eval p fuel ρs stop = some (.ok (.int b))) →
+      Eval.execStmt p fuel ρs st = sourceLoop p fuel index loopSS ρs values) →
     (∀ b k, loopTail.Allows b k →
       (b = false ∧ (k = .next ∨ k = .cont)) ∨ (b = true ∧ k = .brk)) →
-    StmtSim p fs fuel (env ++ [⟨index, .int⟩]) loopTail loopSS loopBody →
+    StmtSim p fs fuel (env ++ [⟨index, ty⟩]) loopTail loopSS loopBody →
     StmtSim p fs fuel env tail rest next →
-    StmtSim p fs fuel env tail (.forStmt sp init cond post (.block bsp loopSS) :: rest)
+    StmtSim p fs fuel env tail (st :: rest)
       (tolean.Core.Loop.lowerLoop sp
         ((env.filter fun l => (changesList loopSS).contains l.name).map
           fun l => (l.name, l.type.lean))
-        index .int loopBody items next jumps none)
+        index ty.lean loopBody items next jumps none)
+
+/-- The interpreter's counted loop, once its bounds have values. -/
+theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
+    {init : Option Stmt} {cond : Option Expr} {post : Option Stmt} {loopSS : List Stmt}
+    {index : String} {start stop : Expr} {reads : List String} {a b : Int}
+    (head : Eval.countedHead init cond post = some (index, start, stop, reads))
+    (safe : Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true)
+    (hlo : Eval.eval p fuel s start = some (.ok (.int a)))
+    (hhi : Eval.eval p fuel s stop = some (.ok (.int b))) :
+    Eval.execStmt p fuel s (.forStmt sp init cond post (.block bsp loopSS)) =
+      sourceLoop p fuel index loopSS s ((upTo a b).map .int) := by
+  have head' := head
+  clear head
+  unfold Eval.countedHead at head'
+  split at head'
+  · simp only [bind, pure] at head'
+    split at head'
+    · simp at head'
+    · rename_i sp1 sp2 index' start' sp3 sp4 test stop' sp5 sp6 step hne
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hne
+      obtain ⟨rfl, rfl⟩ := hne
+      cases hs : Eval.boundReads start' with
+      | none => simp [hs] at head'
+      | some r0 =>
+        cases hr : Eval.boundReads stop' with
+        | none => simp [hs, hr] at head'
+        | some r =>
+          by_cases hc : r.contains index' = true
+          · simp [hs, hr] at head'
+            exact absurd (by simpa using hc) head'.1
+          · simp only [hs, hr, hc, Option.bind_some, Bool.false_eq_true, ↓reduceIte,
+              Option.some.injEq, Prod.mk.injEq] at head'
+            obtain ⟨rfl, rfl, rfl, rfl⟩ := head'
+            rw [Eval.execStmt]
+            simp only [Eval.countedHead, hs, hr, hc, bind, Option.bind, safe, bne_self_eq_false,
+              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlo, hhi,
+              Eval.withValue, pure, sourceLoop]
+            first
+              | rfl
+              | (congr 1; funext o; rcases o with _ | ⟨_ | _⟩ | _ | _ <;> rfl)
+  · simp at head'
 
 /-- The end of the statements, where the tail allows it. -/
 theorem nil_sim {env : Pure.Env} {tail : Tail} {body : IR.Body}
@@ -2469,8 +2519,8 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 hbody, next, hnext, rfl⟩ := h
               obtain ⟨freshIndex, rfl⟩ := declare_ok declared
               simp only [Bool.and_eq_true, List.isEmpty_iff] at hdiv
-              refine hl env tail _ _ sp bsp init cond post loopSS rest index start stop reads _
-                loopBody next head safe freshIndex (fun ρs ρo values ha hs hv => ?_)
+              refine hl env tail _ _ sp _ loopSS rest index .int _
+                loopBody next rfl freshIndex (fun ρs ρo values ha hs hv => ?_)
                 (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                 (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
               obtain ⟨a, b, ha', hb', rfl⟩ := countedItems_items fs fuel hv
@@ -2480,7 +2530,43 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               rw [hdiv.2, evalList_nil] at hdb
               cases hda
               cases hdb
-              exact ⟨a, b, rfl, by rw [hea, outcome_nil], by rw [heb, outcome_nil]⟩
+              exact execStmt_counted p fuel head safe (by rw [hea, outcome_nil])
+                (by rw [heb, outcome_nil])
+          -- a range loop over a local slice
+          · next sp _ _ x _ s bsp loopSS =>
+            by_cases hx : (x == "_" || x == s) = true
+            · simp [hx, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
+            tm_simp at h
+            simp only [Bool.not_eq_true] at hx
+            obtain ⟨safe, h⟩ := h
+            cases hls : env.lookup s with
+            | none => simp [hls, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some l =>
+              cases ht : l.type with
+              | slice t =>
+                simp only [hls, ht] at h
+                tm_simp at h
+                obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
+                obtain ⟨freshIndex, rfl⟩ := declare_ok declared
+                refine hl env tail _ _ sp _ loopSS rest x t _ loopBody next rfl freshIndex
+                  (fun ρs ρo values ha hs hv => ?_)
+                  (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
+                  (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
+                have hv' : ρo.lookup s = some (.slice values) := by
+                  rw [IR.Expr.items] at hv
+                  cases hq : ρo.lookup s with
+                  | none => simp [hq, bind] at hv
+                  | some w =>
+                    cases w <;> simp [hq, bind, pure] at hv
+                    rw [hv]
+                have hsrc : ρs.lookup s = some (.slice values) := by rw [ha s]; exact hv'
+                rw [Eval.execStmt]
+                simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+                  Eval.eval, Eval.evalIdent, hsrc, Eval.withValue, sourceLoop]
+                simp only [bind, pure, Option.bind_some]
+                congr 1
+              | _ => simp [hls, ht, reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `if s; c { … }`, as the block `{ s; if c { … } }`
           · next sp s c t els =>
             refine sim_congr p fs fuel (fun ρ => execStmt_ifInit p fuel sp s c t els ρ)
