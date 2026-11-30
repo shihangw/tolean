@@ -529,6 +529,41 @@ end
 
 mutual
 
+/-- `s` calls the name `n` as a statement of its own, `n(…);`, somewhere
+inside it. A local function that a caller calls this way returns nothing,
+so it exists to change a variable that it captures. -/
+def Stmt.callsAsStatement (n : String) : Stmt → Bool
+  | .exprStmt _ (.call _ (.ident _ m) _) => m == n
+  | .exprStmt .. | .varDecl .. | .destructure .. | .objectDestructure .. | .returnStmt .. | .throwStmt ..
+  | .breakStmt _ | .continueStmt _ | .empty _ => false
+  | .ifStmt _ _ a b => a.callsAsStatement n || (match b with
+    | some b => b.callsAsStatement n
+    | none => false)
+  | .forOfStmt _ _ _ _ b | .forOfPattern _ _ _ _ b | .forStmt _ _ _ _ b | .whileStmt _ _ b
+  | .funDecl _ _ _ _ _ b => b.callsAsStatement n
+  | .block _ ss => Stmt.callsAsStatementList n ss
+  | .switchStmt _ _ cs => Stmt.callsAsStatementClauses n cs
+  | .tryCatch _ b _ h => b.callsAsStatement n || h.callsAsStatement n
+
+def Stmt.callsAsStatementList (n : String) : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.callsAsStatement n || Stmt.callsAsStatementList n ss
+
+def Stmt.callsAsStatementClauses (n : String) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (_, body) :: cs => Stmt.callsAsStatementList n body || Stmt.callsAsStatementClauses n cs
+
+end
+
+/-- `s` may change the variable `n` that a local function captures: it
+assigns it, changes the collection it holds, or calls `n` as a statement,
+which for a captured local function means a call that changes the variables
+that function captures. -/
+def Stmt.changesName (n : String) (s : Stmt) : Bool :=
+  s.assigns n || s.mutates n || s.callsAsStatement n
+
+mutual
+
 /-- `e` mentions a name that `p` holds for. Such an expression may give the
 collection of that name, such as `(s)`, `s satisfies T`, `c ? s : t` or
 `f(s)`. So may the arguments of a `new`: `new Map([[k, s]])` holds `s` as a
@@ -904,6 +939,9 @@ def Stmt.borrowBranchUpdate (ps : List String) : Stmt → Bool
       ((method == "set" && args.length == 2) || (method == "delete" && args.length == 1)) &&
       args.all (fun e => e.borrowValue && ps.all (fun p => !e.leaks p))
   | .throwStmt _ e => ps.all fun p => !e.leaks p
+  -- `break` and `continue` in a loop of the body. A function body cannot
+  -- hold either outside a loop, because the parser refuses that.
+  | .breakStmt _ | .continueStmt _ => true
   -- `const next = (m.get(k) ?? 0n) + x`: a local that holds a value, which
   -- is not one of the maps.
   | .varDecl _ { name, init := some e, .. } =>

@@ -845,6 +845,8 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     { function: 'accumulate', args: [encode([start, amount])] },
     { function: 'captured', args: [encode(start), encode(amount)] },
     { function: 'siblingState', args: [encode(start), encode(amount)] },
+    { function: 'indirectState', args: [encode(start)] },
+    { function: 'indirectLoop', args: [encode([start, amount]), encode(amount)] },
   ]);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
@@ -869,18 +871,91 @@ test('local returns and sibling calls preserve captured state and agree with Nod
     accumulate: (xs: Array<bigint>) => bigint;
     captured: (factor: bigint, x: bigint) => bigint;
     siblingState: (start: bigint, amount: bigint) => bigint;
+    indirectState: (x: bigint) => bigint;
+    indirectLoop: (xs: Array<bigint>, last: bigint) => bigint;
   };
   for (const [i, [start, amount]] of inputs.entries()) {
-    expect(result.results[9 * i]).toEqual({ value: encode(mod.f(start)) });
-    expect(result.results[9 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
-    expect(result.results[9 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
-    expect(result.results[9 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
-    expect(result.results[9 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
-    expect(result.results[9 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
-    expect(result.results[9 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
-    expect(result.results[9 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
-    expect(result.results[9 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[11 * i + 1]).toEqual({ value: encode(mod.tally(start, amount)) });
+    expect(result.results[11 * i + 2]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[11 * i + 3]).toEqual({ value: encode(mod.loopCalls([start, amount])) });
+    expect(result.results[11 * i + 4]).toEqual({ value: encode(mod.capturedTotal([start, amount])) });
+    expect(result.results[11 * i + 5]).toEqual({ value: encode(mod.calculate(start)) });
+    expect(result.results[11 * i + 6]).toEqual({ value: encode(mod.accumulate([start, amount])) });
+    expect(result.results[11 * i + 7]).toEqual({ value: encode(mod.captured(start, amount)) });
+    expect(result.results[11 * i + 8]).toEqual({ value: encode(mod.siblingState(start, amount)) });
+    expect(result.results[11 * i + 9]).toEqual({ value: encode(mod.indirectState(start)) });
+    expect(result.results[11 * i + 10]).toEqual({ value: encode(mod.indirectLoop([start, amount], amount)) });
   }
+});
+
+test('a local that changes state and returns an expression agrees with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/localFunctionStateValue.ts', import.meta.url), 'utf8');
+  const inputs = fc.sample(fc.tuple(fc.bigInt(), fc.bigInt(), fc.integer({ min: -1000, max: 1000 })),
+    { seed, numRuns: 50 });
+  const calls = inputs.flatMap(([start, amount, n]) => [
+    { function: 'f', args: [encode(start)] },
+    { function: 'returnCall', args: [encode(start), encode(amount)] },
+    { function: 'loopCalls', args: [encode([start, amount, start]), encode(amount)] },
+    { function: 'flags', args: [encode(n)] },
+    { function: 'sibling', args: [encode(start)] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-local-state-value-'));
+  const path = join(dir, 'local.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as {
+    f: (x: bigint) => bigint;
+    returnCall: (start: bigint, amount: bigint) => bigint;
+    loopCalls: (xs: Array<bigint>, limit: bigint) => bigint;
+    flags: (n: number) => boolean;
+    sibling: (x: bigint) => bigint;
+  };
+  for (const [i, [start, amount, n]] of inputs.entries()) {
+    expect(result.results[5 * i]).toEqual({ value: encode(mod.f(start)) });
+    expect(result.results[5 * i + 1]).toEqual({ value: encode(mod.returnCall(start, amount)) });
+    expect(result.results[5 * i + 2]).toEqual({ value: encode(mod.loopCalls([start, amount, start], amount)) });
+    expect(result.results[5 * i + 3]).toEqual({ value: encode(mod.flags(n)) });
+    expect(result.results[5 * i + 4]).toEqual({ value: encode(mod.sibling(start)) });
+  }
+});
+
+test('a call that changes state only through a sibling has no value inside an expression', () => {
+  // `apply` changes `total` only by calling `add`. JS gives 2x; an
+  // interpreter that dropped the change would give x. The interpreter
+  // keeps no state for a call inside an expression, so it gives no value,
+  // and the translator refuses the program.
+  const source =
+    'export function f(x: bigint): bigint {\n' +
+    '  let total = 0n;\n' +
+    '  function add(value: bigint): void {\n' +
+    '    total += value;\n' +
+    '  }\n' +
+    '  function apply(value: bigint): bigint {\n' +
+    '    add(value);\n' +
+    '    return total;\n' +
+    '  }\n' +
+    '  return apply(x) + total;\n' +
+    '}\n';
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: [{ function: 'f', args: [encode(5n)] }] }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
 });
 
 test(`the interpreter agrees with Node ${process.version} on random programs`, async () => {
@@ -3589,6 +3664,49 @@ test('map borrows with control flow agree with Node', async () => {
         '  return y * 1000n + (m.get(1n) ?? 0n) * 100n + (m.get(2n) ?? 0n) * 10n + (m.get(x) ?? 0n);\n' +
         '}\n',
       refused: false,
+    },
+    {
+      // A loop in a borrow may break and continue.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === x) {\n' +
+        '      continue;\n' +
+        '    }\n' +
+        '    if (m.has(k)) {\n' +
+        '      m.delete(k);\n' +
+        '      break;\n' +
+        '    }\n' +
+        '    m.set(k, x);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(4n, 1n);\n' +
+        '  const ks: ReadonlyArray<bigint> = [3n, 0n, 4n, 17n];\n' +
+        '  fill(m, ks, x);\n' +
+        '  return (m.get(3n) ?? 50n) * 10000n + (m.get(0n) ?? 50n) * 100n + (m.has(4n) ? 1n : 0n) * 10n + (m.has(17n) ? 1n : 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A loop in a borrow may not return yet.
+      source:
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>): void {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k === 0n) {\n' +
+        '      return;\n' +
+        '    }\n' +
+        '    m.set(k, 1n);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, x];\n' +
+        '  fill(m, ks);\n' +
+        '  return m.get(1n) ?? 0n;\n' +
+        '}\n',
+      refused: true,
     },
   ];
   const inputs = [-9n, 0n, 3n, 4n, 17n];

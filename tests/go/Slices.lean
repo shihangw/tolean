@@ -67,11 +67,11 @@ private def refused (src : String) : Bool :=
     fn "return Sum3(Mk(x))") ["Sum3", "Mk", "F"] 2 (.ok (.int 12))
 -- Appending, writing an element, `make`, slice expressions, nil,
 -- comparison, keyed elements, slices of structs and nested slices.
-#guard refused (fn "xs := []int{1, 2}; xs[0] = x; return xs[0]")
+#guard refused ("func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n")
 #guard refused (fn "xs := []int{1, 2, 3}; ys := xs[1:]; return len(ys)")
 #guard refused (fn "var xs []int; if xs == nil { return 1 }; return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{1}; if xs == ys { return 1 }; return 0")
-#guard refused (fn "xs := []int{2: 5}; return len(xs)")
-#guard refused ("type P struct { A int }\n" ++ fn "ps := []P{P{x}}; return ps[0].A")
+#guard refused (fn "xs := []int{2: 5, 1: 4}; return len(xs)")
+#guard refused ("type P struct { A int }\n" ++ fn "ps := []P{{x}}; return ps[0].A")
 #guard refused (fn "xss := [][]int{[]int{x}}; return xss[0][0]")
 #guard refused (fn "xs := []int{1, 2}; n := 0; for i, v := range xs { n += i * v }; return n")

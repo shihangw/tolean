@@ -22,7 +22,8 @@
 // /=, %=, ++ and --; if statements that change locals or return, with and
 // without an init statement; expression switches with and without a tag, an
 // init statement, several values in a case and a default anywhere, that
-// change locals or return, and break in a clause; counted loops anywhere but
+// change locals or return, and break in a clause; an if or a switch with an
+// init statement that returns, followed by more code; counted loops anywhere but
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
@@ -562,7 +563,8 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 // sliceLocal declares a local slice of a basic type, from a literal with up
 // to three elements, as `var xs []T`, which is empty, or from
 // `make([]T, 0)` or `make([]T, 0, c)`. Then it may append to it: the slice
-// is owned, because no other slice or call ever reads it.
+// is owned, because no other slice or call ever reads it, and set its
+// elements.
 func (g *gen) sliceLocal() {
 	et := allTypes[g.pick(len(allTypes))]
 	l := &local{name: g.fresh(), t: tSlice, elem: et}
@@ -576,8 +578,15 @@ func (g *gen) sliceLocal() {
 		}
 	} else {
 		parts := make([]string, g.pick(4))
+		// Some elements have keys, which grow, so the zero value fills the gaps.
+		next := 0
 		for j := range parts {
 			parts[j], _ = g.expr(et, 1)
+			if g.chance(0.3) {
+				next += g.pick(3)
+				parts[j] = fmt.Sprintf("%d: %s", next, parts[j])
+			}
+			next++
 		}
 		g.line("%s := []%s{%s}", l.name, et, strings.Join(parts, ", "))
 	}
@@ -588,6 +597,19 @@ func (g *gen) sliceLocal() {
 			parts[j], _ = value(et, 1)
 		}
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
+	}
+	// xs[i] = e sets an element, after the index and the value, and panics
+	// when the index is out of range.
+	for n := g.pick(3); n > 0; n-- {
+		i := strconv.Itoa(g.pick(4))
+		if g.chance(0.5) {
+			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
+				i = e
+			}
+		}
+		v, _ := g.values()(et, 1)
+		g.line("%s[%s] = %s", l.name, i, v)
+		g.panics = true
 	}
 	g.locals = append(g.locals, l)
 }
@@ -1294,6 +1316,31 @@ func (g *gen) returningIfInit(t ty, depth int) bool {
 	return true
 }
 
+// returningInitThen writes an if, or a tagless switch with one clause, with
+// an init statement that returns, and then more code that ends with a return
+// of type t. The init local goes out of scope at the end of the statement.
+func (g *gen) returningInitThen(t ty, depth int) bool {
+	mark := len(g.locals)
+	l, init, ok := g.initLocal()
+	if !ok {
+		return false
+	}
+	c := g.initTest(l)
+	if g.chance(0.5) {
+		g.line("if %s; %s {", init, c)
+	} else {
+		g.line("switch %s; {", init)
+		g.line("case %s:", c)
+	}
+	g.indent++
+	g.returning(t, depth)
+	g.indent--
+	g.line("}")
+	g.locals = g.locals[:mark]
+	g.returning(t, depth)
+	return true
+}
+
 // returning writes statements that end with a return of type t.
 func (g *gen) returning(t ty, depth int) {
 	mark := len(g.locals)
@@ -1302,6 +1349,7 @@ func (g *gen) returning(t ty, depth int) {
 	switch {
 	case depth > 0 && g.chance(0.15) && g.returningSwitch(t, depth-1):
 	case depth > 0 && g.chance(0.15) && g.returningIfInit(t, depth-1):
+	case depth > 0 && g.chance(0.15) && g.returningInitThen(t, depth-1):
 	case depth > 0 && g.chance(0.3):
 		g.use(mark)
 		c, _ := g.expr(tBool, 2)

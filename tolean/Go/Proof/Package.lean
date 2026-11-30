@@ -1,4 +1,5 @@
 import tolean.Go.Proof.LoopFrame
+import tolean.Go.Proof.Bound
 
 /-!
 The translation of a package's pure functions means what the functions mean.
@@ -62,7 +63,7 @@ theorem stateParams_names {ctx : Ctx} :
 /-- The function that `Eval.funcOf` gives for a declaration, with the
 program's state. -/
 abbrev funcOfP (p : Eval.Program) : Decl → Option (String × List String × Stmt) :=
-  Eval.funcOf (p.vars.map (·.1)) p.stateful p.writers
+  Eval.funcOf (p.vars.map (·.1)) p.stateful p.writers p.arities
 
 /-- What `funcShape` gives is what `Eval.funcOf` gives. -/
 theorem funcShape_ok {ctx : Ctx} {sp : Span} {name : String} {params : List Field}
@@ -93,6 +94,10 @@ theorem funcShape_ok {ctx : Ctx} {sp : Span} {name : String} {params : List Fiel
     split at h
     · exact absurd h reject_ne_ok
     next hsh =>
+      split at h
+      rotate_left
+      · exact absurd h reject_ne_ok
+      next hco =>
       cases hsp : stateParams ctx ctx.program.vars with
       | none => simp [hsp] at h <;> exact absurd h reject_ne_ok
       | some st =>
@@ -107,8 +112,10 @@ theorem funcShape_ok {ctx : Ctx} {sp : Span} {name : String} {params : List Fiel
         have hst' : name ∈ ctx.program.stateful := by simpa using hst
         have hsh' := hsh
         simp only [Bool.not_eq_true] at hsh'
-        simp only [funcOfP, Eval.funcOf, hn, hst, hsh', Bool.false_eq_true, ↓reduceIte, hb,
-          Option.some.injEq, Prod.mk.injEq, true_and, and_true]
+        have hco' : Eval.Stmt.callsOK ctx.program.writers (.block bsp body) = true := by
+          simpa using hco
+        simp only [funcOfP, Eval.funcOf, hn, hst, hsh', hco', Bool.not_true, Bool.or_false,
+          Bool.false_eq_true, ↓reduceIte, hb, Option.some.injEq, Prod.mk.injEq, true_and, and_true]
         simp [stateParams_names hsp, paramList_names hps]
         all_goals simpa using hsh'
       · exact absurd h reject_ne_ok
@@ -143,12 +150,12 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
 
 /-- The function that a search of the declarations `ds` finds is the one that
 a call finds among their functions. -/
-theorem find_lookup {V S W : List String} :
+theorem find_lookup {V S W : List String} {A : List (String × Nat)} :
     ∀ {ds : List Decl} {name : String} {d : Decl} {x : List String × Stmt},
       ds.find? (fun
         | .func _ none n .. => n == name && !(n == "init" || n == "_")
-        | _ => false) = some d → Eval.funcOf V S W d = some (name, x) →
-      (ds.filterMap (Eval.funcOf V S W)).lookup name = some x
+        | _ => false) = some d → Eval.funcOf V S W A d = some (name, x) →
+      (ds.filterMap (Eval.funcOf V S W A)).lookup name = some x
   | [], _, _, _, h, _ => by simp at h
   | d' :: ds, name, d, x, h, hd => by
     simp only [List.find?_cons] at h
@@ -158,8 +165,8 @@ theorem find_lookup {V S W : List String} :
       subst h
       simp [hd]
     · next hne =>
-      have ih := find_lookup (V := V) (S := S) (W := W) (ds := ds) h hd
-      cases hf : Eval.funcOf V S W d' with
+      have ih := find_lookup (V := V) (S := S) (W := W) (A := A) (ds := ds) h hd
+      cases hf : Eval.funcOf V S W A d' with
       | none => simpa using ih
       | some y =>
         obtain ⟨n', y'⟩ := y
