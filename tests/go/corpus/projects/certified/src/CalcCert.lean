@@ -5,6 +5,7 @@ import Calc
 namespace CalcCert
 
 open tolean.Go.Certify
+open tolean.Go.Eval (Val)
 
 -- The proved path also translates these functions, which have no theorem here:
 -- Sum: a loop has no certificate yet
@@ -363,38 +364,38 @@ theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir
   decide +kernel
 
 theorem Clamp_link (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Clamp"⟩ [.int x0, .int x1, .int x2] =
-      some (.ok (.int (_root_.Calc.Clamp x0 x1 x2))) := by
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Clamp"⟩ [Val.int x0, Val.int x1, Val.int x2] =
+      some (.ok (Val.int (_root_.Calc.Clamp x0 x1 x2))) := by
   go_link [ir, _root_.Calc.Clamp]
 
 /-- `Clamp` returns what the interpreter returns for the same call. -/
 theorem Clamp_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Clamp" [.int x0, .int x1, .int x2] =
-      some (.ok (.int (_root_.Calc.Clamp x0 x1 x2))) :=
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Clamp" [Val.int x0, Val.int x1, Val.int x2] =
+      some (.ok (Val.int (_root_.Calc.Clamp x0 x1 x2))) :=
   tolean.Go.Proof.translate_sound decls order "Clamp" _ _ _
     (by rw [translated]; exact Clamp_link x0 x1 x2)
 
 theorem Share_link (x0 : Int) (x1 : Int) :
-    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Share"⟩ [.int x0, .int x1] =
-      some (encExcept (.int) (_root_.Calc.Share x0 x1)) := by
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Share"⟩ [Val.int x0, Val.int x1] =
+      some (encExcept Val.int (_root_.Calc.Share x0 x1)) := by
   go_link [ir, _root_.Calc.Clamp, _root_.Calc.Share]
 
 /-- `Share` returns what the interpreter returns for the same call. -/
 theorem Share_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Share" [.int x0, .int x1] =
-      some (encExcept (.int) (_root_.Calc.Share x0 x1)) :=
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Share" [Val.int x0, Val.int x1] =
+      some (encExcept Val.int (_root_.Calc.Share x0 x1)) :=
   tolean.Go.Proof.translate_sound decls order "Share" _ _ _
     (by rw [translated]; exact Share_link x0 x1)
 
 theorem Label_link (x0 : Int) :
-    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Label"⟩ [.int x0] =
-      some (.ok (.str (_root_.Calc.Label x0))) := by
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Label"⟩ [Val.int x0] =
+      some (.ok (Val.str (_root_.Calc.Label x0))) := by
   go_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label]
 
 /-- `Label` returns what the interpreter returns for the same call. -/
 theorem Label_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Label" [.int x0] =
-      some (.ok (.str (_root_.Calc.Label x0))) :=
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Label" [Val.int x0] =
+      some (.ok (Val.str (_root_.Calc.Label x0))) :=
   tolean.Go.Proof.translate_sound decls order "Label" _ _ _
     (by rw [translated]; exact Label_link x0)
 
