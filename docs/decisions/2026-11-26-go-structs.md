@@ -75,7 +75,8 @@ such structure in the corpus. Certificates prove a struct comparison with
 `eqFields_nil` and `eqFields_cons`. These are tried only on goals that
 `omega` leaves, because the lemmas in the main `simp` set made another
 certificate run past its heartbeat limit. The corpus package `structs` has
-an example, `Same`.
+an example, `Same`, and the differential generator compares struct locals
+with each other and with the zero struct.
 
 ## Proof
 
