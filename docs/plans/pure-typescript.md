@@ -165,7 +165,7 @@ explains these restrictions and the future work.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| A map borrow with an imported callee, or a forwarding call inside a branch or loop | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
+| A map borrow with an imported callee | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
 
 The translator now accepts changed Map parameters in a function whose body
 contains set, delete and forwarding calls with atomic arguments. Set,
@@ -191,13 +191,13 @@ write the certificate.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| `**` on `bigint` (§6.1.6.2.3) whose exponent is not a literal | `a ^ b.toNat`, after a check that `b` is not negative. JS throws a `RangeError` otherwise, so this needs a built-in error whose message the program cannot read. | `>>>` on a `bigint`, because it throws |
+| `**` on `bigint` (§6.1.6.2.3) whose exponent is not a literal | `a ^ b.toNat`, after a check that `b` is not negative. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. Done for the whole value of a declaration or a `return`. | `>>>` on a `bigint`, because it throws; `**` with a non-literal exponent inside a larger expression |
 | `BigInt(n)` (§21.2.1.1) | A conversion that throws a `RangeError` when `n` is not an integer. Its message is up to the engine, so this needs a built-in error whose message the program cannot read. | |
 | `d.toISOString()` | The Date Time String Format of `JSDate`. It throws a `RangeError` for an invalid date, so this needs a built-in error whose message the program cannot read. | Local-time getters, setters, and `Date.now()` |
 
-`Except` and per-file error classes already exist, but their errors carry
-specified messages. They do not model the opaque message of a built-in
-`RangeError`. The new number laws are hypotheses, as the
+`JSError.rangeError` models a built-in `RangeError`, whose message the
+program cannot read ([decision](../decisions/2026-11-29-built-in-range-errors.md)).
+The remaining operations above can throw it once their own models exist. The new number laws are hypotheses, as the
 current ones are. `jsNumberLaws.test.ts` checks each of them on every
 maintained Node release line.
 
@@ -305,9 +305,14 @@ leaves a gap.
     measures, mutual recursion and `while` loops also remain refused because
     the translator has no checked termination obligation for them. See the
     [decision record](../decisions/2026-11-17-recursion-certificates.md).
-12. **P1.** Non-literal `bigint` exponents, `BigInt(number)`,
-    `toISOString`, and non-literal padding lengths. These still need a
-    model of built-in errors whose messages the program cannot read.
+12. **P1.** `BigInt(number)`, `toISOString`, and non-literal padding
+    lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
+    adds a `RangeError` whose message the program cannot read, and bigint
+    `**` with a non-literal exponent now uses it as the whole value of a
+    declaration or a `return`. `BigInt(n)` still needs number laws for the
+    integer test and the conversion to `Int`. `toISOString` needs the Date
+    Time String Format of `JSDate`. A dynamic padding length throws only past
+    an engine's string limit, which differs between engines.
 13. **P2.** Readonly ordinary classes elaborate to interfaces, object
     constructors and free method functions before interpretation and
     translation. Dispatch requires exactly one statically known class type.

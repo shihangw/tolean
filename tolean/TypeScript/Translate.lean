@@ -1008,11 +1008,12 @@ def callsThrowing (fns : List FnInfo) (e : Expr) : Bool := (throwingCall? fns e)
 mutual
 
 /-- `s` can throw: it holds a `throw`, or a declaration or a `return` whose
-value is a call of a function of `fns` that can throw. -/
+value is a call of a function of `fns` that can throw, or a bigint `**` whose
+exponent is not a literal, which throws a `RangeError` when it is negative. -/
 def stmtThrows (fns : List FnInfo) : Stmt → Bool
   | .tryCatch .. => true
   | .throwStmt .. => true
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e || Eval.Expr.powMayThrow e
   -- Only a map borrow that can throw stays a statement call after the
   -- hoisting (`Eval.hoistThrows`).
   | .exprStmt _ e => callsThrowing fns e
@@ -2094,7 +2095,9 @@ def applyOperator (s : Span) (op : BinOp) (r : Expr) (a b : Code) : TM Code := d
     let message := "'**' needs two bigints and a bigint literal exponent, such as x ** 2n " ++
       "(JS throws on a negative one)"
     unless bothBigInt do reject s message
-    let some k := bigintLiteralNat? r | reject s message
+    let some k := bigintLiteralNat? r
+      | reject s ("'**' with an exponent that is not a literal must be the whole value of a " ++
+          "declaration or a return, where the output can throw its RangeError")
     requireFeature s .bigintBitwise
     return ⟨.ext (.bigintPow k) [a.value], false, .bigint⟩
   -- On numbers, the operators work on ToInt32 of each operand (§7.1.6).
@@ -3856,6 +3859,32 @@ def translateReturnCall (env : Env) (s : Span) (cs sp : Span) (name : String)
   let .call ref outs := code.code | reject s "unsupported call"
   return (ref, outs)
 
+/-- The parts of `e` when it is `a ** b` whose exponent is not a bigint
+literal: the span, `a` and `b`. -/
+def rangePow? : Expr → Option (Span × Expr × Expr)
+  | .binary s .exp l r => if Eval.Expr.powMayThrow (.binary s .exp l r) then some (s, l, r) else none
+  | _ => none
+
+/-- `a ** b` on bigints, where `b` is not a literal, as the whole value of a
+declaration or a `return`: the code of the power, and of the test `b < 0`
+on which JS throws a `RangeError` (BigInt::exponentiate, ECMA-262
+§6.1.6.2.3). The function must return `Except`; a local function cannot
+throw. -/
+def translateRangePow (env : Env) (s : Span) (l r : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the '**' out of it"
+  let a ← translateExpr (← fuelLimit) env (some .bigint) l
+  let b ← translateExpr (← fuelLimit) env (some .bigint) r
+  unless a.type == .bigint && b.type == .bigint do reject s "'**' needs two bigints"
+  requireFeature s .bigintRangeError
+  return (.ext .bigintPowInt [a.value, b.value], .order .lt b.value (.int 0))
+
+/-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
+the output gives no value where the source's operands give none, and throws
+`JSError.rangeError`, as `Thrown.error` of it when the file declares error
+classes. Lean drops the unused `let`. -/
+def rangeThrow (c : Ctx) (pow : IR.Expr) : IR.Body :=
+  .let "_" pow (.throw (c.wrapError (.ext .rangeError [])))
+
 /-- `throw new Error(m)` ends the function with the error. `throw new C(m,
 args)`, for an error class `C` of the file as `Eval.Stmt.hoisted` writes it,
 throws `Thrown.«C»` of the message and the fields. -/
@@ -4420,6 +4449,12 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         let (ref, outs) ← translateReturnCall env s cs sp name args
         return .bind "r" ref outs (tail.returnBody (IR.Expr.pure (.var "r")))
       | none =>
+        -- `return a ** b`, where `b` is not a literal: a negative `b` throws.
+        if let some (ps, l, r) := rangePow? v then
+          let (pow, test) ← translateRangePow env ps l r
+          unless (← get).returnType == .bigint do
+            reject s "the value does not have the function's return type"
+          return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
         modify fun c => { c with returning := true }
         let returnType := (← get).returnType
         let code ← translateExpr (← fuelLimit) env (some returnType) v
@@ -4548,14 +4583,12 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let some r := fn.borrowValue
       | reject s s!"'{fn.name}' returns nothing; call it as a statement of its own"
     if fn.name == "Number" then reject s "invalid map borrow"
-    if fn.throws then
-      reject s s!"a call of '{fn.name}' may throw, and a borrow that returns a value cannot pass a throw on yet"
     let declared ← translateAnnotation d.type
     unless declared.all (· == r) do reject s "the call must have the declared type"
     let (names, call) ← translateBorrowCall env s fn is args
     let .call ref outs := call | reject s "invalid map borrow"
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
-    return .letBorrow false (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
+    return .letBorrow fn.throws (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
   match throwingCall? env.functions init with
   -- `const x = f(a)`, where `f` can throw: the output passes its error on, and
   -- binds `x` to the value otherwise.
@@ -4563,6 +4596,13 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let (ref, outs, env') ← translateBindHead env s d cs sp name args
     return .bind d.name ref outs (← translateStatements fuel env' tail rest)
   | none =>
+    -- `const x = a ** b`, where `b` is not a literal: a negative `b` throws.
+    if let some (ps, l, r) := rangePow? init then
+      let (pow, test) ← translateRangePow env ps l r
+      let declared ← translateAnnotation d.type
+      unless declared.all (· == .bigint) do reject s "the value must have the declared type"
+      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint
+      return .ite test (rangeThrow (← get) pow) (.let d.name pow (← translateStatements fuel env' tail rest))
     -- `const xs: Array<T> = [...]` (or `T[]`) is an owned array, which the
     -- function may push to. Any other array literal is a value.
     let mutableAnnotation := match d.type with

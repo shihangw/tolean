@@ -201,6 +201,11 @@ inductive Feature where
   BigInt::bitwiseAND, BigInt::bitwiseOR, BigInt::bitwiseXOR,
   BigInt::leftShift, BigInt::signedRightShift and BigInt::bitwiseNOT. -/
   | bigintBitwise
+  /-- bigint `**` whose exponent is not a literal, which throws a `RangeError`
+  when the exponent is negative: BigInt::exponentiate (ES2020 §6.1.6.2.3,
+  ES2024 §6.1.6.2.3) and the NativeError `RangeError` (ES2020 §19.5.5.2,
+  ES2024 §20.5.5.2). The engine chooses the message. -/
+  | bigintRangeError
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -260,7 +265,7 @@ def Feature.since : Feature → Edition
   | .stringPad => .es2017
   | .objectSpread => .es2018
   | .trimStartEnd | .stableSort => .es2019
-  | .bigint | .bigintDivision | .bigintBitwise | .nullishCoalescing | .optionalChaining => .es2020
+  | .bigint | .bigintDivision | .bigintBitwise | .bigintRangeError | .nullishCoalescing | .optionalChaining => .es2020
   | .logicalAssignment | .numericSeparators => .es2021
   | .arrayAt | .stringAt => .es2022
   | .arrayFindLast | .arrayToSorted => .es2023
@@ -273,12 +278,13 @@ def Feature.describe : Feature → String
   | .localSiblingCalls => "calls between local functions"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws and early returns, also of a value, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
   | .bigintDivision => "bigint '/' and '%'"
   | .bigintBitwise => "bigint '**' and the bitwise operators"
+  | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"

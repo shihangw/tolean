@@ -84,16 +84,19 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
   · exact absurd h reject_ne_ok
   · exact absurd h throw_ne_ok
 
-/-- The function that `findFunc` finds is the one that a call finds. -/
-theorem findFunc_lookup :
-    ∀ {decls : List Decl} {name : String} {sp : Span} {r : Option (List Field)} {n : String}
+/-- The function that a search of the declarations `ds` finds is the one that
+a call finds among their functions. -/
+theorem find_lookup :
+    ∀ {ds : List Decl} {name : String} {sp : Span} {r : Option (List Field)} {n : String}
       {fields : List Field} {results : Option (List Field)} {body : Stmt},
-      findFunc decls name = some (.func sp r n fields results body) →
-      (Eval.program decls).funcs.lookup name = some (Eval.paramNames fields, Eval.withResults results body)
-  | [], _, _, _, _, _, _, _, h => by simp [findFunc] at h
+      ds.find? (fun
+        | .func _ none n .. => n == name && !(n == "init" || n == "_")
+        | _ => false) = some (.func sp r n fields results body) →
+      (ds.filterMap Eval.funcOf).lookup name = some (Eval.paramNames fields, Eval.withResults results body)
+  | [], _, _, _, _, _, _, _, h => by simp at h
   | d :: ds, name, sp, r, n, fields, results, body, h => by
-    simp only [findFunc, List.find?_cons] at h
-    simp only [Eval.program, List.filterMap_cons]
+    simp only [List.find?_cons] at h
+    simp only [List.filterMap_cons]
     split at h
     · next hd =>
       simp only [Option.some.injEq] at h
@@ -106,8 +109,7 @@ theorem findFunc_lookup :
         obtain ⟨rfl, h1, h2⟩ := hd
         simp [Eval.funcOf, h1, h2]
     · next hd =>
-      have ih := findFunc_lookup (decls := ds) h
-      simp only [Eval.program] at ih
+      have ih := find_lookup (ds := ds) h
       cases d with
       | gen _ => simpa [Eval.funcOf] using ih
       | func sp' r' n' fields' results' body' =>
@@ -121,6 +123,13 @@ theorem findFunc_lookup :
               intro heq; subst heq; simp [hi] at hd'
             have hne' : (name == n') = false := by simpa using Ne.symm hne
             simp [Eval.funcOf, hi, List.lookup, hne', ih]
+
+/-- The function that `findFunc` finds is the one that a call finds. -/
+theorem findFunc_lookup {decls : List Decl} {name : String} {sp : Span} {r : Option (List Field)}
+    {n : String} {fields : List Field} {results : Option (List Field)} {body : Stmt}
+    (h : findFunc decls name = some (.func sp r n fields results body)) :
+    (Eval.program decls).funcs.lookup name = some (Eval.paramNames fields, Eval.withResults results body) :=
+  find_lookup h
 
 /-! ### The output's functions -/
 
@@ -161,6 +170,8 @@ theorem translateFuncsFrom_accepted (decls : List Decl) :
     · split
       · exact translateFuncsFrom_accepted decls ns acc h
       · next d hd =>
+        split
+        · exact translateFuncsFrom_accepted decls ns acc h
         split
         · next r hr =>
           split

@@ -9,14 +9,23 @@ that can throw returns `Except JSError T`, and `throw new Error(m)` becomes
 `throw (JSError.mk m)`. The object also has a `stack` property in Node, but
 ECMA-262 does not define it, so the model leaves it out.
 
+Some built-in operations throw a `RangeError` (ECMA-262 §20.5.5.2, NativeError
+objects), such as `a ** b` on bigints when `b` is negative (BigInt::exponentiate,
+§6.1.6.2.3). The engine chooses its message, so `rangeError` carries none:
+the model gives no value for a program that reads it.
+
 Editions: every edition Tolean supports. The `Error` constructor and its
-`message` property are in the first edition.
+`message` property are in the first edition. `RangeError` is too; bigint
+`**` comes in ES2020.
 -/
 namespace tolean.TypeScript
 
-/-- An object that `new Error(message)` makes: its message. -/
-structure JSError where
-  message : JSString
+/-- What a translated function throws: an object that `new Error(message)`
+makes, with its message, or a `RangeError` that a built-in operation throws,
+whose message the engine chooses. -/
+inductive JSError where
+  | mk (message : JSString)
+  | rangeError
 deriving DecidableEq, Repr, Inhabited
 
 end tolean.TypeScript

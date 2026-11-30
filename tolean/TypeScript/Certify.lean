@@ -1828,8 +1828,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         let ok := r.full "Except.ok"
         let error := r.full "Except.error"
         s!"(fun result => match result with | {ok} value => {ok} ({valueEnc} value) | " ++
-          s!"{error} error => {error} ({r.eval "Val.error"} \"Error\" " ++
-          s!"[(\"message\", {r.eval "Val.str"} error.message)]))"
+          s!"{error} error => {error} ({r.full "tolean.TypeScript.IR.errorVal"} (N := {nv}) error))"
       else valueEnc
     let args ← outParams.mapM fun (p, t) => do
       let some e := encoderOf r t | throw s!"{file}: cannot encode the parameter {p}"
@@ -1850,7 +1849,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
-      throw s!"{file}: a dynamic Record read must be guarded by Object.hasOwn on the same record and key"
+      throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, or guard the read with Object.hasOwn(record, key)"
     if dynamicLookup then recordConditionalFunctions := name :: recordConditionalFunctions
     let successName := name ++ "_record_success"
     let runName := r.full (if retainsError then "tolean.TypeScript.IR.callIn" else "tolean.TypeScript.IR.runIn")

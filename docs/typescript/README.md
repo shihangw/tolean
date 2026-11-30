@@ -878,7 +878,7 @@ interface fields, not new array type syntax.
 | A local function that calls an earlier sibling which calls no other local function | The lifted definitions appear in callee-before-caller order. The IR passes the sibling closure and checks it at a call. The printed code passes `()` for that closure, since the call names the lifted definition directly. The caller must itself name each variable that the sibling captures. A value-returning caller that changes captured state must also write a captured variable directly and obey the final-return rule above. |
 | `function g(a: A): T { … }` or `const g = (a: A): T => { … }` in the same place, which changes no variable of `f`, called as the whole value of a `const`, a `let` or a `return` | `def f.g` that returns the `T`, and `let v := f.g x a` at the call |
 | A function that calls itself, where each call passes a part of one parameter, the same one in every call. A part is a field of it, a value that a test of `null`, `undefined` or a tag narrows it to, an element of an array in it, an element of a tuple in it, or a part of one of these. | The same `def`, followed by `termination_by p` for the parameter `p`, and `decreasing_by all_goals tolean_decreasing`. Each call passes a value that is smaller by `sizeOf`, and the tactic from `tolean.TypeScript.Decreasing` proves it, so Lean checks that the function ends. Each `match` in such a function names the equation of its value `_h'`, which the tactic reads. Lean defines the function by well-founded recursion, so a claim unfolds it with `unfold` or `simp`, not with `rfl` or `decide`. |
-| `throw new Error(m)`, where `m` is a `string`, as the last statement of a function, of a loop body, or of a branch | `throw (JSError.mk m)`. A function that can throw returns `Except JSError R`, and each value that it returns is `pure` of the value. `JSError`, in `tolean/TypeScript/Spec/Error.lean`, holds the message. |
+| `throw new Error(m)`, where `m` is a `string`, as the last statement of a function, of a loop body, or of a branch | `throw (JSError.mk m)`. A function that can throw returns `Except JSError R`, and each value that it returns is `pure` of the value. `JSError`, in `tolean/TypeScript/Spec/Error.lean`, holds the message, or is `JSError.rangeError` for a built-in `RangeError`. |
 | A terminal `try { … } catch (e) { … }` whose try body passes the read-only check and whose handler ignores `e` | `try … catch _ => …` in `Except`. A returned value skips the handler. A thrown error selects the handler with the variables from entry to the try statement. |
 | `const x = f(a)`, `let x = f(a)` or `return f(a)`, where `f` can throw | `f a >>= fun x => …`, which passes the error of the call on. So the function that holds the call can throw too. |
 | A call of `f` inside a larger expression, such as `return f(a) + 1n`, where JS evaluates the call whenever it evaluates the statement | `f a >>= fun r0' => …` before the statement, which reads `r0'` in place of the call. Each operand that JS evaluates before the call, such as `x.count` in `x.count + f(a)`, moves out first, to a `let` of its own, so the output runs the same operations in the same order. A literal whose parts are all literals stays, because it reads nothing and runs nothing, and its type comes from its position. The interpreter runs the statements in this form too (`Eval.Stmt.hoisted`), so the translator translates the body the interpreter runs. |
@@ -950,7 +950,8 @@ interface fields, not new array type syntax.
 | `JSON.stringify(x)`, where `x` is a string, a number, a boolean, `null` or a member of a literal union, or an array, a tuple or a nullable value of them | `JSString.json x`, a function that `Spec/String.lean` declares but does not define. A proof cannot depend on the text, only on equal values giving equal texts, so every theorem also holds for the real `JSON.stringify`. Tolean refuses an object, because its text follows the order of its keys, which a caller chooses, so two objects with the same Lean value can give different texts. For the same reason it refuses a tuple that ends with a tuple, because Lean writes `[A, [B, C]]` and `[A, B, C]` both as `A × B × C`. The output writes the type of the argument, so `JSON.stringify(null)` is `JSString.json (none : Option Empty)`. A bigint would make it throw, and `undefined` would give `undefined`. A certificate does not cover a file that calls it. |
 | `a < b`, `a <= b`, `a > b` and `a >= b` on strings | `JSString.lt a b` and `JSString.le a b`, with the operands swapped for `>` and `>=`. JS compares strings by their UTF-16 code units (IsLessThan, ECMA-262 §7.2.13), not by their code points, so `"😀" < "\uFFFF"` is `true`. `JSString.lt_iff` states that `lt` is Lean's order on the lists of code units. |
 | `a / k`, `a % k` on `bigint`, where `k` is a nonzero literal | `Int.tdiv a k`, `Int.tmod a k` (both truncate toward zero, as JS does) |
-| `a ** k` on `bigint`, where `k` is a bigint literal | `a ^ (k : Nat)`. JS throws a `RangeError` when the exponent is negative, so the exponent must be a literal, which never is. |
+| `a ** k` on `bigint`, where `k` is a bigint literal | `a ^ (k : Nat)`. A literal is never negative, so this form never throws. |
+| `const x = a ** b` and `return a ** b` on `bigint`, where `b` is not a literal | `if b < 0 then let _ := a ^ (Int.toNat b); throw JSError.rangeError else …`, with `a ^ (Int.toNat b)` as the value. JS throws a `RangeError` when `b` is negative, and its message is up to the engine, so `JSError.rangeError` carries none. The function returns `Except`. The `**` must be the whole value of the declaration or the `return`, and a local function may not hold it. It is in ES2020. The [decision record](../decisions/2026-11-29-built-in-range-errors.md) explains the model. |
 | `a & b`, `a \| b`, `a ^ b` and `~a` on `bigint` | `JSBigInt.bitAnd a b`, `JSBigInt.bitOr a b`, `JSBigInt.bitXor a b` and `JSBigInt.bitNot a` (`tolean/TypeScript/Spec/BigInt.lean`). JS applies them to the two's complement of each operand, with as many copies of the sign bit as it needs, so `-6n & 3n` is `2n`. Lean has no such operations on `Int`, so the model defines them from the ones on `Nat`. |
 | `a << n` and `a >> n` on `bigint` | `JSBigInt.shiftLeft a n` and `JSBigInt.shiftRight a n`. `a << n` is `a × 2^n`. A negative `n` shifts the other way, and a right shift rounds down, so `-5n >> 1n` is `-3n`. Tolean refuses `>>>`, because JS throws a `TypeError` for it on bigints. An engine throws a `RangeError` when a bigint gets too large for it, as `1n << (2n ** 40n)` does, and the model has no such limit, as for `*`. |
 | `{ a, b: e }` building a declared interface | structure instance |
@@ -984,6 +985,49 @@ Tests of an optional nullable value preserve the same distinctions.
 `=== null` matches only null, `=== undefined` matches only undefined, and
 `== null` matches either. A loose non-null test narrows to `T`; a strict
 non-null test may still leave undefined.
+
+### Dictionaries with string keys
+
+Use a `Map<string, V>` for a dictionary whose keys come from data. A
+`Record<string, V>` looks simpler, but a read from it can find a property
+that the object never set. Every plain object inherits the properties of
+`Object.prototype`, so a read with a missing key falls through to them:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  return counts[key] ?? 0;
+}
+
+count({}, 'apple');    // 0
+count({}, 'toString'); // the function Object.prototype.toString, not 0
+```
+
+The `?? 0` fallback does not help, because the inherited function is not
+`undefined`. The result is not a number, so a Lean function that returns
+`Nat` or `Float` cannot describe it. `Map.prototype.get` reads only the
+entries of the map, so `m.get(key) ?? 0` gives `0` for every missing key,
+including `'toString'`. When data arrives as a plain object, the caller
+can convert it once with `new Map(Object.entries(obj))` before it calls the
+translated code.
+
+Tolean still accepts code that keeps a `Record<string, V>`, but it
+certifies a read only when it can show that the key is an own property.
+Guard the read with `Object.hasOwn(record, key)`:
+
+```ts
+function count(counts: Record<string, number>, key: string): number {
+  if (Object.hasOwn(counts, key)) {
+    return counts[key] ?? 0;
+  }
+  return 0;
+}
+```
+
+`Object.hasOwn` ignores inherited properties, so inside the guard the read
+finds the own property. The certificate generator refuses an unguarded read
+with the message "use a Map, or guard the read with Object.hasOwn(record,
+key)". See the
+[decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 ### Try and catch
 
@@ -1023,7 +1067,8 @@ and rethrows of that value remain refused. The
 and error representation work that these extensions need.
 
 Certificates for results of type `Except JSError R` compare both returned
-values and thrown messages. They use the call evaluator instead of the
+values and thrown errors, which `IR.errorVal` encodes: an `Error` with its
+message, or a `RangeError` without one. They use the call evaluator instead of the
 value-only evaluator. Error-class unions still need a certificate encoder.
 Loops in functions with an Except result need exception-aware loop
 invariants, including loops whose early return slots carry that result.
@@ -1058,10 +1103,11 @@ Tolean rejects these, among others:
 - `new Date()`, `Date.now()`, and a date from a string or from its local
   parts, such as `new Date(2024, 0, 1)`, because they read the clock, parse,
   or read the time zone of the host. The getters of local time, such as
-  `getFullYear`, and the setters stay refused too. `toISOString` waits for
-  a model of built-in errors with messages that source code cannot read,
-  because it throws a `RangeError` whose message is up to the engine.
-  The existing per-file error classes require a specified message.
+  `getFullYear`, and the setters stay refused too. `toISOString` stays
+  refused because it throws a `RangeError` for an invalid date. The
+  [built-in RangeError model](../decisions/2026-11-29-built-in-range-errors.md)
+  can carry that error, but the output still needs the Date Time String
+  Format as a function of `JSDate`.
   `tests/typescript/date.test.ts` checks the getters, `Date.UTC` and
   recognized `Date.parse` literals against Node on random arguments. One kind of
   argument differs: V8 gives `NaN` when the year passes ±1,000,000, even when
@@ -1256,7 +1302,9 @@ Tolean rejects these, among others:
   map and a guarded sum loop over number-valued records, plus an
   undefined-test callback and sum loop over optional number values. Guards across
   bindings, enclosing guards and reduce callbacks remain unsupported.
-  It also refuses unguarded reads, even with a fallback.
+  It also refuses unguarded reads, even with a fallback. Its message names
+  both fixes: use a Map, or guard the read with `Object.hasOwn`. See
+  [Dictionaries with string keys](#dictionaries-with-string-keys).
   Optional-valued Records flatten `undefined` from a missing property and
   from an own `undefined` value to the same optional result. See the
   [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
@@ -1435,8 +1483,8 @@ The Lean function `put` returns `Except JSError (JSMap Int Int)`, and its
 caller writes `(put m x) >>= fun m =>`. A throw ends the caller with the
 same error. The interpreter does not copy the maps back after a throw. No
 caller can observe them, because the body of a `try` may not make a call.
-A call of a borrowing function that both returns a value and may throw
-fails translation for now. A function that borrows nothing must end with a
+A borrowing function that returns a value may throw too. Its caller then
+writes `(bump m k) >>= fun (n, m) =>`. A function that borrows nothing must end with a
 `return`, so that no call can mistake it for a borrow.
 
 A borrowing function may also change its maps in branches and loops, throw,
@@ -1465,16 +1513,20 @@ The spec runs an early return as an `else` that holds the rest of the body.
 JavaScript does the same thing here, because the code before the `return`
 completes normally or throws.
 
+A branch or a loop may also forward its map to another borrowing function,
+in a borrowing function and in its caller. The ownership check looks inside
+`if` statements, `for…of` loops and blocks for those calls. A forwarding
+call passes only variables and literals, so `put(m, k, x + 1n)` is refused.
+
 A function that returns a value may return early too, with
 `if (c) { …; return e; }` or `if (c) return e;`. The spec turns each
 `return e` into an assignment to the function's result variable, and moves
 the rest of the body into an `else`, so every path that completes assigns
 the result last.
 
-Some cases remain refused. A branch or a loop may not forward its map to
-another borrowing function. A loop may not `break`, `continue` or `return`, and only `for…of`
-loops are accepted. Imported borrows remain refused, and borrowing functions
-receive no per-file certificate.
+Some cases remain refused. A loop may not `break`, `continue` or `return`,
+and only `for…of` loops are accepted. Imported borrows remain refused, and
+borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
 yet describe the final map as the function's result.
@@ -1624,6 +1676,7 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | bigint (literals, type, `+ - *`, comparisons) | ES2020 |
   | bigint `/` and `%` (`BigInt::divide`, `BigInt::remainder`) | ES2020 |
   | bigint `**` and the bitwise operators (`BigInt::exponentiate`, `BigInt::bitwiseAND` and the others) | ES2020 |
+  | bigint `**` with an exponent that is not a literal, which throws a `RangeError` (`BigInt::exponentiate`, NativeError `RangeError`) | ES2020 |
   | `??` | ES2020 |
   | `?.` | ES2020 |
   | `&&=`, `\|\|=`, `??=` | ES2021 |

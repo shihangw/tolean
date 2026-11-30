@@ -1,12 +1,16 @@
 import tolean.Go.IR
 import tolean.Go.Spec.Eval
+import tolean.Go.Translate.Owned
 
 /-!
 The part of the Go translator that builds the Tolean IR, for pure functions.
 
 A pure function here takes and returns `int`, `int64`, `bool` and `string`
-values, and calls only pure functions that this part has already
-translated. It may read a constant of the package whose value is a literal, or a
+values, structs, and slices of the first four, and calls only pure functions
+that this part has already translated. A slice is a `List`: the subset never
+changes an element of a slice or appends to one, so no two slices share
+elements that change, and `len(xs)` and `xs[i]` read the list.
+It may read a constant of the package whose value is a literal, or a
 package-level variable with such a value that nothing in the package
 changes, and the output writes that value where the function reads the name. Its body may declare and assign locals, use `+=`, `-=`, `*=`,
 `/=`, `%=`, `++` and `--`, test with `if`, `else` and `switch`, and return.
@@ -50,6 +54,8 @@ inductive Ty where
   | pair (a b : Ty)
   /-- A struct type that the package declares, by its name. -/
   | strct (name : String)
+  /-- A slice of elements of a type, which the subset never changes. -/
+  | slice (elem : Ty)
 deriving DecidableEq, Repr, Inhabited
 
 /-- The types of the results that a type holds: the elements of a `pair`, or
@@ -72,6 +78,7 @@ def Ty.lean : Ty → IR.Ty
   | .int | .int64 | .untyped | .byte => .int
   | .strct name => .struct ⟨"", name⟩
   | .pair a b => .tuple (a.lean :: Ty.leanRest b)
+  | .slice a => .list a.lean
 
 /-- The elements of `A × B × C` after the first. -/
 def Ty.leanRest : Ty → List IR.Ty
@@ -80,6 +87,7 @@ def Ty.leanRest : Ty → List IR.Ty
   | .string => [.string]
   | .int | .int64 | .untyped | .byte => [.int]
   | .strct name => [.struct ⟨"", name⟩]
+  | .slice a => [.list a.lean]
 
 end
 
@@ -87,13 +95,13 @@ end
 at 8 bits, which the subset leaves out. -/
 def Ty.isInt : Ty → Bool
   | .int | .int64 | .untyped => true
-  | .bool | .string | .byte | .pair .. | .strct _ => false
+  | .bool | .string | .byte | .pair .. | .strct _ | .slice _ => false
 
 /-- The integer types, which an integer constant can take and which the
 orders compare. -/
 def Ty.isNum : Ty → Bool
   | .int | .int64 | .untyped | .byte => true
-  | .bool | .string | .pair .. | .strct _ => false
+  | .bool | .string | .pair .. | .strct _ | .slice _ => false
 
 /-- The type that two operands share: the same type, or an untyped constant
 and an integer type. Two untyped constants share none, because the subset
@@ -202,6 +210,8 @@ what `basicTypeOf` gives. -/
 def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
   | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  -- `[]T`: the subset takes slices of predeclared types.
+  | .sliceType _ elem => (.slice ·) <$> basicTypeOf ctx elem
   | _ => none
 
 /-- The types of struct fields, when each has a predeclared type and a name
@@ -228,6 +238,8 @@ def zeroCode : Ty → IR.Expr
   | .strct _ => .none
   -- No declared variable has several values.
   | .pair .. => .none
+  -- A slice is `nil`, which has no elements.
+  | .slice t => .list [] t.lean
 
 /-! ### Expressions -/
 
@@ -241,10 +253,17 @@ def valueCode : Eval.Val → IR.Expr
   | .str s => .string s
   | .pair a b => .tuple [valueCode a, valueCode b]
   | .strct fs => .struct (valueCodeFields fs) ⟨"", ""⟩ []
+  -- No constant and no item of a counted loop is a slice, so the translator
+  -- writes no slice this way, and the element type `Int` is never printed.
+  | .slice vs => .list (valueCodeList vs) .int
 
 def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
   | [] => []
   | (f, v) :: fs => (f, valueCode v) :: valueCodeFields fs
+
+def valueCodeList : List Eval.Val → List IR.Expr
+  | [] => []
+  | v :: vs => valueCode v :: valueCodeList vs
 
 end
 
@@ -268,7 +287,7 @@ def constType (ctx : Ctx) (type : Option Expr) (v : Eval.Val) : Option Ty :=
     | none, .int _ => some .untyped
     | none, .bool _ => some .bool
     | none, .str _ => some .string
-    | none, .pair .. | none, .strct _ => none
+    | none, .pair .. | none, .strct _ | none, .slice _ => none
     | some te, _ => resolveType ctx te
   match t?, v with
   | some t, .int n => if t.isInt && -2 ^ 63 ≤ n && n < 2 ^ 63 then some t else none
@@ -317,6 +336,7 @@ of `&&` or `||`. -/
 def divisors : IR.Expr → List IR.Expr
   | .division _ a b => divisors a ++ divisors b ++ tested b
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
+  | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .not a => divisors a
   | .neg a => divisors a
   | .decide a => divisors a
@@ -332,6 +352,7 @@ def divisors : IR.Expr → List IR.Expr
   | .field a _ _ => divisors a
   | .struct fields _ _ => divisorsFields fields
   | .structUpdate base fields => divisors base ++ divisorsFields fields
+  | .list items _ => divisorsList items
   | _ => []
 where
   divisorsList : List IR.Expr → List IR.Expr
@@ -362,6 +383,7 @@ def panicCode : IR.Expr := .string "runtime error: integer divide by zero"
 /-- The check is the test of an index, rather than a divisor. -/
 def isIndexCheck : IR.Expr → Bool
   | .ext .indexFault _ => true
+  | .ext .sliceFault _ => true
   | _ => false
 
 /-- The test that the check `k` fails, and the message of the panic. -/
@@ -435,11 +457,13 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .eq =>
     match ta.unify tb with
     | some (.strct _) => reject sp "the subset does not compare structs"
+    | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
     | some (.strct _) => reject sp "the subset does not compare structs"
+    | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
 
@@ -452,6 +476,19 @@ def keysInOrder (elts : List Expr) (names : List String) : Bool :=
 def fieldWrap : IR.Expr → Bool
   | .var _ => false
   | _ => true
+
+/-- A literal from 0 up to 2^20, a capacity that `make` can always allocate. -/
+def smallLit (raw : String) : Bool :=
+  match Eval.intLit? raw with
+  | some k => decide (0 ≤ k ∧ k ≤ 1048576)
+  | none => false
+
+/-- The sizes of `make([]T, 0)` or `make([]T, 0, c)`: the length is the
+literal `0`, and the capacity a small literal (`smallLit`). -/
+def sizesOK : List Expr → Bool
+  | [.lit _ .int raw] => Eval.intLit? raw == some 0
+  | [.lit _ .int raw, .lit _ .int rc] => Eval.intLit? raw == some 0 && smallLit rc
+  | _ => false
 
 /-- The arguments fit the parameters, one for one. -/
 def argsFit (codes : List (IR.Expr × Ty)) (params : List Ty) : Bool :=
@@ -499,22 +536,53 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let (a, ta) ← translateExpr ctx env fuel l
       let (b, tb) ← translateExpr ctx env fuel r
       translateBinary sp o a ta b tb
-    -- `s[i]` on a string: a byte, after a test of the index.
+    -- `s[i]` on a string, a byte, or on a slice, an element, after a test of
+    -- the index.
     | .index sp s i => do
       let (cs, ts) ← translateExpr ctx env fuel s
       let (ci, ti) ← translateExpr ctx env fuel i
-      unless ts = .string do reject sp "the subset indexes only strings"
-      unless ti.isNum do reject sp "an index must be an integer"
-      pure (.ext .byteAt [cs, ci], .byte)
+      match ts with
+      | .string =>
+        unless ti.isNum do reject sp "an index must be an integer"
+        pure (.ext .byteAt [cs, ci], .byte)
+      | .slice t =>
+        unless ti.isNum do reject sp "an index must be an integer"
+        pure (.ext .sliceAt [cs, ci, zeroCode t], t)
+      | _ => reject sp "the subset indexes only strings and slices"
     | .call sp (.ident _ f) args false => do
       if env.has f then reject sp s!"'{f}' is a local, not a function"
       match Eval.builtin ctx.program f with
       | some b =>
+        -- `append(s, a, b, …)`: the list of `s`, then the others.
+        if b = .append then
+          match args with
+          | a :: es => do
+          let (ca, ta) ← translateExpr ctx env fuel a
+          let .slice t := ta | reject sp "append needs a slice"
+          let codes ← translateArgs ctx env fuel es
+          unless codes.all (·.2.fits t) do reject sp "the elements do not fit the slice"
+          pure (.ext .sliceAppend [ca, .list (codes.map (·.1)) t.lean], .slice t)
+          | [] => reject sp "append needs a slice"
+        -- `make([]T, 0)` and `make([]T, 0, c)` with a small literal
+        -- capacity: an empty slice. Go panics on a length or a capacity out
+        -- of range, which these sizes rule out.
+        else if b = .make then
+          match args with
+          | .sliceType _ te :: sizes => do
+          let some t := basicTypeOf ctx te | reject sp "the subset makes slices only of predeclared types"
+          unless sizesOK sizes do reject sp "the subset makes only empty slices, with a literal capacity"
+          pure (.list [] t.lean, .slice t)
+          | _ => reject sp "make needs a slice type"
+        else
         match args with
         | [a] => do
           let (c, t) ← translateExpr ctx env fuel a
           match b with
-          | .len => if t = .string then pure (.ext .byteLen [c], .int) else reject sp "the subset takes len only of a string"
+          | .len =>
+            match t with
+            | .string => pure (.ext .byteLen [c], .int)
+            | .slice _ => pure (.ext .sliceLen [c], .int)
+            | _ => reject sp "the subset takes len only of a string or a slice"
           | .toInt => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers"
           | .toInt64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers"
           | .convert u =>
@@ -523,6 +591,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
             | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
             | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
             | _ => reject sp s!"the subset leaves out conversions to '{f}'"
+          | .append | .make => reject sp s!"the subset leaves out this call of '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
       | none => do
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
@@ -531,6 +600,19 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel args
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
+    -- `x.M(a, …)`: the method `M` of the struct type of `x`, as a call of
+    -- its function `T.M` with `x` first.
+    | .call sp (.selector _ x m) args false => do
+      let codes ← translateArgs ctx env fuel (x :: args)
+      let some (_, .strct t) := codes.head? | reject sp "the subset calls methods only on structs"
+      let f := Eval.methodName t m
+      unless ctx.program.methods.lookup m == some f do
+        reject sp s!"'{m}' is not the only method of that name, on '{t}'"
+      let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure method translated before this function"
+      if sig.panics then
+        reject sp s!"'{f}' can panic, and the subset leaves out calls of methods that can panic"
+      unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
+      pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.f`: a field of a struct.
     | .selector sp x f => do
       let (c, t) ← translateExpr ctx env fuel x
@@ -550,6 +632,13 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
         unless argsFit codes (tys.map (·.2)) do reject sp "the elements do not fit the fields"
         pure (.struct ((tys.map (·.1)).zip (codes.map (·.1))) ref [], .strct name)
+    -- `[]T{a, b, …}`: a slice of elements of a predeclared type, without keys.
+    | .composite sp (some (.sliceType _ te)) elts => do
+      let some t := basicTypeOf ctx te | reject sp "the subset takes slices only of predeclared types"
+      if elts.any Eval.isKeyed then reject sp "the subset leaves out keys in a slice literal"
+      let codes ← translateArgs ctx env fuel elts
+      unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
+      pure (.list (codes.map (·.1)) t.lean, .slice t)
     | e => reject e.span "this expression is not supported"
 
 def translateArgs (ctx : Ctx) (env : Env) : Nat → List Expr → TM (List (IR.Expr × Ty))
@@ -946,6 +1035,9 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))
     | .ifStmt sp none c t els => translateIf ctx env tail fuel sp c t els rest
     | .forStmt sp init cond post (.block bsp ss) => do
+      -- `for i < b { …; i++ }` is a counted loop (`Eval.whileForm`).
+      if let some d := Eval.whileForm sp init cond post bsp ss then
+        return ← translateStmts ctx env tail fuel (d :: rest)
       let some (index, start, stop, reads) := Eval.countedHead init cond post
         | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
       unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do
@@ -1108,9 +1200,14 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp .. => reject sp "only a function with results and no receiver can be pure"
   | .gen _ => throw "not a function"
 
+/-- The function appends only to slices that it owns (`Owned.check`). -/
+def ownsSlices : Decl → Bool
+  | .func _ _ _ params _ body => Owned.check (Eval.paramNames params) body
+  | .gen _ => true
+
 /-- The function `name` of the declarations, as a call of `name` finds it. -/
 def findFunc (decls : List Decl) (name : String) : Option Decl :=
-  decls.find? fun
+  (Eval.funcDecls decls).find? fun
     | .func _ none n .. => n == name && !(n == "init" || n == "_")
     | _ => false
 
@@ -1125,6 +1222,7 @@ def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × Fn
     else match findFunc decls n with
       | none => translateFuncsFrom decls ns acc
       | some d =>
+        if !ownsSlices d then translateFuncsFrom decls ns acc else
         match translateFunc ⟨Eval.program decls, acc.map (·.2)⟩ d with
         | .ok r => if r.2.name == n then translateFuncsFrom decls ns (acc ++ [r])
           else translateFuncsFrom decls ns acc

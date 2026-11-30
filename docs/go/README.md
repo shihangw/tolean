@@ -145,6 +145,23 @@ or changes the order, and `==` on structs keep the function on the string
 translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
+A pure function may also take, return and build slices of those four types,
+such as `[]int`. It may build one with `[]int{a, b}` or `var xs []int`, read
+`len(xs)`, and read `xs[i]`, which panics as Go does when `i` is out of
+range. The output writes `List Int`, `Go.sliceLen xs` and `Go.sliceAt xs i 0`
+after a test of the index. A local made by a literal, `var xs []int`,
+`make([]int, 0)` or `make([]int, 0, 8)` can grow with `xs = append(xs, a, b)`,
+written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
+or call ever reads it, and it leaves only by `return xs`. The
+[append decision record](../decisions/2026-11-30-go-append.md) gives the
+check. Any other `append`, `make` with a length or a computed capacity,
+`xs[i] = e`, slice expressions,
+`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
+a slice keep the function on the string translation. No code of the proved
+path changes a slice, so a list is exact even when two slices share an
+array; the [decision record](../decisions/2026-11-29-go-slices.md) gives the
+reasons, and the corpus package `slices` shows the output.
+
 An `if` may have an init statement, as in `if d := x - y; d > 0 { … }`. A
 `switch` may have a tag or none, an init statement, several values in one
 case, and a `default` clause anywhere in its body. The translator writes a
@@ -259,6 +276,13 @@ assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
 
+The proved path accepts a method with a value receiver on a struct type,
+`func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
+`x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
+name that several types declare and calls of methods that can panic stay
+refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
+the reasons, and the corpus package `methods` shows the output.
+
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
 local, `len` of a local, or a sum, difference or product of those. Each bound
@@ -290,11 +314,19 @@ statements. A labeled `break` or `continue` stays refused.
 
 This proved form refuses early return, nested loops, other comparison or
 update operators, counter mutation, bounds of another integer type, and
-bounds that could panic. A loop with only a condition stays refused, because
-the proved path has no termination measure for it.
+bounds that could panic.
+
+A condition-only loop `for i < b { …; i++ }` is accepted when the body ends
+with `i++`, writes `i` nowhere else, holds no `continue`, and `b` does not
+read `i`. It is proved as the counted loop
+`for i' := i; i' < b; i'++ { i = i'; …; i++ }`, so `i` keeps its last
+value after the loop. Other condition loops stay refused, because the proved
+path has no termination measure for them. The
+[decision record](../decisions/2026-11-30-go-condition-loops.md) gives the
+details, and the corpus package `while` shows the output.
 The other restrictions keep the loop within the existing state-only body
 translation and the leading-loop proof. Slice ranges remain outside the proved
-path because its value model has no slices. The older string translator's
+path until the loop core takes a slice as its list of items. The older string translator's
 range support is unchanged and is not covered by this theorem.
 
 `Pure.lean` is a total function, so Lean can reason about it. It does not

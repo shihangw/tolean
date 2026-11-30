@@ -361,6 +361,31 @@ def binary : BinOp → Val N → Val N → Option (Val N)
   | .looseNe, a, b => (looseEq a b).map (.bool ∘ not)
   | _, _, _ => none
 
+/-- The `RangeError` that a built-in operation throws (NativeError objects,
+ECMA-262 §20.5.5.2). The engine chooses its message, so the value has no
+`message` property and a program that reads one has no value. -/
+def rangeError : Val N := .error "RangeError" []
+
+/-- `a ** b` as the whole value of a declaration or a `return`: on bigints, it
+throws a `RangeError` when `b` is negative (BigInt::exponentiate,
+§6.1.6.2.3). Otherwise it is `binary`. -/
+def powTop (a b : Val N) : Option (Except (Val N) (Val N)) :=
+  match a, b with
+  | .int x, .int y => if y < 0 then some (.error rangeError) else some (.ok (.int (x ^ y.toNat)))
+  | _, _ => (binary .exp a b).map .ok
+
+/-- `e` is a bigint literal, perhaps in parentheses, with a value. -/
+def Expr.isBigintLiteral : Expr → Bool
+  | .paren _ inner => Expr.isBigintLiteral inner
+  | .bigint _ text => (bigintLiteral text).isSome
+  | _ => false
+
+/-- `e` is `a ** b` whose exponent is not a bigint literal, perhaps in
+parentheses. On bigints it can throw a `RangeError`. -/
+def Expr.powMayThrow : Expr → Bool
+  | .binary _ .exp _ r => !Expr.isBigintLiteral r
+  | _ => false
+
 /-- SameValueZero (ECMA-262 §7.2.11) on the values of the subset. Two numbers
 are the same when they are `===` or both `NaN`, and `+0` is the same as `-0`.
 Any other two values are the same when they are `===` (SameValueNonNumber,
@@ -1008,6 +1033,9 @@ def Stmt.hasThrow : Stmt → Bool
   | .switchStmt _ _ cs => Stmt.hasThrowClauses cs
   -- A `throw` in a local function throws from the function that calls it.
   | .funDecl _ _ _ _ _ body => Stmt.hasThrow body
+  -- `a ** b` with an exponent that is not a literal throws a `RangeError`
+  -- when `b` is negative.
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => Expr.powMayThrow e
   | .varDecl .. | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt .. | .breakStmt _ | .continueStmt _
   | .empty _ => false
 
@@ -2102,9 +2130,11 @@ def execReturnState (m : Scope) (fuel : Nat) (env : Env N) :
 termination_by ss => (fuel, sizeOf ss, 0)
 
 /-- The value of `e` as the whole value of a declaration or a `return`: `.ok`
-of its value, or `.error` of what it throws when it is a call that throws. -/
+of its value, or `.error` of what it throws when it is a call that throws or
+a bigint `**` that throws a `RangeError` (`powTop`). -/
 def evalTop (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Except (Val N) (Val N))
   | .call _ (.ident _ name) args => evalCall m fuel env name args
+  | .binary _ .exp l r => do powTop (← eval m fuel env l) (← eval m fuel env r)
   | e => (eval m fuel env e).map .ok
 termination_by e => (fuel, sizeOf e, 1)
 
@@ -2138,10 +2168,16 @@ def evalTopState (m : Scope) (fuel : Nat) (env : Env N) :
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
         let r ← body.borrowResult?
-        let .normal after ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body | none
-        let v ← after.lookup r
-        let inner ← borrowedMaps after (targets.zip ps)
-        return (.ok v, env.setAll inner)
+        -- A throw out of the body ends the declaration with the same
+        -- error. The maps are not copied back: the body of a `try` may not
+        -- make a call, so no caller can observe them.
+        match ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body with
+        | .normal after =>
+          let v ← after.lookup r
+          let inner ← borrowedMaps after (targets.zip ps)
+          return (.ok v, env.setAll inner)
+        | .ret (.error t) => return (.error t, env)
+        | _ => none
   | _ => none
 termination_by e => (fuel, sizeOf e, 1)
 

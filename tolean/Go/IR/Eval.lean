@@ -9,7 +9,8 @@ values of the interpreter in `Spec/Eval.lean`.
 Each constructor of `IR.Expr` and `IR.Body` is one form of Lean code. The
 evaluator gives it the value that the printed Lean computes, written as a Go
 value: an `Int` is `Val.int`, a `Bool` is `Val.bool`, a `String` is
-`Val.str` and a structure is `Val.strct`, with its fields in order. A tuple
+`Val.str`, a structure is `Val.strct`, with its fields in order, and a list
+is `Val.slice`. A tuple
 `(a, b, c)` is `Val.pair a (Val.pair b c)`. `{ s with f := e }` replaces the
 fields it names, each of which `s` must have. A `Prop` such as `a < b` has the
 value of its `decide`.
@@ -50,6 +51,10 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .strGt, [.str a, .str b] => some (.bool (tolean.Go.strGt a b))
   | .strGe, [.str a, .str b] => some (.bool (tolean.Go.strGe a b))
   | .indexFault, [.str s, .int i] => some (.str (tolean.Go.indexFault s i))
+  | .sliceLen, [.slice vs] => some (.int (tolean.Go.sliceLen vs))
+  | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)
+  | .sliceFault, [.slice vs, .int i] => some (.str (tolean.Go.sliceFault vs i))
+  | .sliceAppend, [.slice a, .slice b] => some (.slice (a ++ b))
   | .after, [_, m] => some m
   -- The output binds the tuple to `_` and never reads it, so its value is
   -- not a Go value. The evaluator gives it the arguments' first value, or
@@ -126,6 +131,8 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     return .bool (x || y)
   | .decide p => Expr.eval fs fuel ρ p
   | .ext op args => do op.apply (← Expr.evalList fs fuel ρ args)
+  -- `[a, b, c]`: a list is a slice.
+  | .list items _ => do return .slice (← Expr.evalList fs fuel ρ items)
   -- `(a, b, c)` is `(a, (b, c))` in Lean.
   | .tuple es => do return Eval.tupleVal (← Expr.evalList fs fuel ρ es)
   -- `{ x := a, y := b : S }` and `{ s with x := a }` on a structure, and

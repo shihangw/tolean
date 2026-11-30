@@ -46,6 +46,23 @@ refused for dictionary lookups. Object literals with `__proto__` also
 remain refused because that spelling can set the prototype instead of
 creating an own property.
 
+## Map is the recommended dictionary
+
+We decided on 2026-11-30 to recommend `Map<string, V>` for dictionaries
+whose keys come from data, and to keep refusing unguarded Record reads.
+An unguarded read such as `counts[key] ?? 0` returns the inherited function
+`Object.prototype.toString` when `key` is `"toString"`. The fallback does
+not apply, because that value is not `undefined`. `Map.prototype.get`
+(§24.1.3.6) reads only the map's own entries, so `m.get(key) ?? 0` has a
+proof with no premise.
+
+An earlier proposal accepted unguarded reads under a premise that the run
+never reads a prototype key. We dropped it because that premise depends on
+the data, so it is weaker than any claim that Tolean makes today. The
+refusal message now names both fixes: "use a Map, or guard the read with
+Object.hasOwn(record, key)". The guide section "Dictionaries with string
+keys" explains the reason with the `toString` example.
+
 ## Own-key order
 
 `Object.keys` and `Object.entries` must use the same order as JavaScript:
