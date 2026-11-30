@@ -418,7 +418,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
           (vs.foldl (fun s v => (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
         let s := (Go.wrap64 (s + i))
         s : Int)) ρ s (decInt v)) (decAt decInt ρ "s")))) rest := by
-  refine exec_fold fs fuel ["s"] "i" _ _ rest info Val.int decInt (fun (t : Int) => [Val.int t]) (fun ρ => decAt decInt ρ "s")
+  refine exec_fold _ _ ["s"] "i" _ _ rest info Val.int decInt (fun (t : Int) => [Val.int t]) (fun ρ => decAt decInt ρ "s")
     (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
         let s := (Go.wrap64 (s + i))
         s : Int))
