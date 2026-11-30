@@ -1192,7 +1192,7 @@ theorem while_step (p : Eval.Program) (fuel : Nat) (sp isp : Span) (index : Stri
     simp [Eval.Env.set, hne']
   have hv : Eval.eval p fuel ((Eval.whileIndex index, x) :: e) (.ident isp (Eval.whileIndex index)) =
       .ok x := by
-    rw [Eval.eval, hk]
+    rw [Eval.eval, Eval.evalIdent, hk]
   rw [Option.bind_some, Eval.exec, Eval.execStmt]
   simp only [show Eval.AssignKind.ofString? "=" = some .assign from rfl, hv, Eval.withValue_ok, hl]
   cases e.lookup index <;> simp [hs]
