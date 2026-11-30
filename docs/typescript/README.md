@@ -1514,8 +1514,8 @@ The Lean function `put` returns `Except JSError (JSMap Int Int)`, and its
 caller writes `(put m x) >>= fun m =>`. A throw ends the caller with the
 same error. The interpreter does not copy the maps back after a throw. No
 caller can observe them, because the body of a `try` may not make a call.
-A call of a borrowing function that both returns a value and may throw
-fails translation for now. A function that borrows nothing must end with a
+A borrowing function that returns a value may throw too. Its caller then
+writes `(bump m k) >>= fun (n, m) =>`. A function that borrows nothing must end with a
 `return`, so that no call can mistake it for a borrow.
 
 A borrowing function may also change its maps in branches and loops, throw,
@@ -1544,11 +1544,20 @@ The spec runs an early return as an `else` that holds the rest of the body.
 JavaScript does the same thing here, because the code before the `return`
 completes normally or throws.
 
-Some cases remain refused. A branch or a loop may not forward its map to
-another borrowing function. A function that returns a value may not return
-early. A loop may not `break`, `continue` or `return`, and only `for…of`
-loops are accepted. Imported borrows remain refused, and borrowing functions
-receive no per-file certificate.
+A branch or a loop may also forward its map to another borrowing function,
+in a borrowing function and in its caller. The ownership check looks inside
+`if` statements, `for…of` loops and blocks for those calls. A forwarding
+call passes only variables and literals, so `put(m, k, x + 1n)` is refused.
+
+A function that returns a value may return early too, with
+`if (c) { …; return e; }` or `if (c) return e;`. The spec turns each
+`return e` into an assignment to the function's result variable, and moves
+the rest of the body into an `else`, so every path that completes assigns
+the result last.
+
+Some cases remain refused. A loop may not `break`, `continue` or `return`,
+and only `for…of` loops are accepted. Imported borrows remain refused, and
+borrowing functions receive no per-file certificate.
 Optional parameters and generic borrowing functions remain refused too.
 The certifier also refuses borrowing functions: its link proof does not
 yet describe the final map as the function's result.

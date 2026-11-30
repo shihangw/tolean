@@ -2212,7 +2212,7 @@ mutual
 for every fuel. -/
 theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) :
     ∀ fuel, CallsAgree (N := N) p fs fuel
-  | 0 => ⟨fun key vs v h => by simp [callO] at h, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega⟩
+  | 0 => ⟨fun key vs v h => by simp [callO] at h, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega⟩
   | fuel + 1 => by
     have hc : ∀ k ≤ fuel, CallsAgree (N := N) p fs k := fun k hk => calls_agree hrel k
     constructor
@@ -2334,6 +2334,27 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) :
         refine ⟨.block sp ss, mod, hlS, hsig, hresult, hown, ?_, hmod⟩
         rw [execStmt_block, hrun]
         simp [hf.length]
+    · intro k hk key ps b indices params r vs t hl hp hstate hr hlen hex
+      have hsame : k = fuel := by omega
+      subst k
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+      have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
+      rcases hmode with ⟨-, ⟨rfl, -, hrs⟩ | ⟨is, qs, rfl, -, hparams, hreturned⟩⟩ |
+          ⟨x, is, qs, henv, -, rfl, hsig, hparams, hreturned, hresult, hown⟩
+      · simp [hrs] at hstate
+      · have heq : qs = r :: params := by simpa [hstate] using hreturned.symm
+        exact absurd (mapM_getElem?_mem hparams r (by simp [heq])) hr
+      have heq : r = x ∧ params = qs := by simpa [hstate] using hreturned
+      obtain ⟨rfl, rfl⟩ := heq
+      have hi : is = indices := mapM_getElem?_inj hnd hparams hp
+      subst is
+      have hz : (ps.zip vs).map Prod.fst = ps := List.map_fst_zip (by omega)
+      have hsc : Scoped ⟨p, key.file⟩ env ((r, (.undefined : Val N)) :: (ps.zip vs).reverse) :=
+        ⟨fun n => by
+          rw [lookup_isSome, henv]
+          simp [List.map_reverse, hz], hres⟩
+      have hrun := (hsim _ _ (fun _ => rfl) hsc).1 _ hex
+      exact ⟨bS, hlS, hsig, hresult, hown, block_ret ⟨p, key.file⟩ fuel bS hrun⟩
 
 theorem calls_agree_ordinary
     (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) (fuel : Nat)

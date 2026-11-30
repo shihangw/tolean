@@ -2192,10 +2192,16 @@ def evalTopState (m : Scope) (fuel : Nat) (env : Env N) :
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
         let r ← body.borrowResult?
-        let .normal after ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body | none
-        let v ← after.lookup r
-        let inner ← borrowedMaps after (targets.zip ps)
-        return (.ok v, env.setAll inner)
+        -- A throw out of the body ends the declaration with the same
+        -- error. The maps are not copied back: the body of a `try` may not
+        -- make a call, so no caller can observe them.
+        match ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body with
+        | .normal after =>
+          let v ← after.lookup r
+          let inner ← borrowedMaps after (targets.zip ps)
+          return (.ok v, env.setAll inner)
+        | .ret (.error t) => return (.error t, env)
+        | _ => none
   | _ => none
 termination_by e => (fuel, sizeOf e, 1)
 

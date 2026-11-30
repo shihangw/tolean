@@ -41,7 +41,7 @@ Go guide documents it from then on.
 
 | Go | Lean | Refused |
 |---|---|---|
-| A package-level `var` that some code assigns, an exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | State over the package's variables, or a `def` for the rest | A read whose order against an assignment Go leaves unspecified |
+| A call of a function that assigns a package-level `var`, as a statement, after `:=` or `=`, or after `return`; an exported `var`, a `var` whose initial value is no literal, and a `const` built with `iota`, another constant or an operator | The variables passed as parameters and returned in a tuple ([decision](../decisions/2026-11-29-go-package-state.md)), or a `def` for the rest | A call of such a function inside an expression, whose order against a read Go leaves unspecified |
 | A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, `var s S` without a value, a keyed literal that leaves out or reorders fields, `==` on structs, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
@@ -51,7 +51,7 @@ Go guide documents it from then on.
 | Go | Lean | Refused |
 |---|---|---|
 | `for i := a; i < b; i++`, at any position, with bounds of literals, locals, `len` and `+`, `-`, `*` | A same-type integer list computed once from the bounds, lowered through the [shared loop core](../decisions/2026-11-22-shared-loop-core.md) to `Body.fold`. The bound must not refer to the counter and must stay unchanged by the header update and the body. Unlabeled `break` and `continue` in the body, also inside an `if`, a block or a switch, are proved; the output then uses `forIn`. | Labeled `break` and `continue`, a switch that both breaks and continues, other updates or tests, mixed-type bounds, and bodies that assign the counter or change what the bound reads |
-| `for i < b { …; i++ }` with no `continue`, a body that writes `i` only in the trailing `i++`, and a bound that does not read `i` | The counted loop `for i' := i; i' < b; i'++ { i = i'; …; i++ }`, proved equal in the interpreter by `execStmt_while`; `i` keeps its last value. See the [decision record](../decisions/2026-12-01-go-condition-loops.md). | `continue`, other conditions or updates, `return` in the body, and every other condition loop, which has no termination measure |
+| `for i < b { …; i++ }` with no `continue`, a body that writes `i` only in the trailing `i++`, and a bound that does not read `i` | The counted loop `for i' := i; i' < b; i'++ { i = i'; …; i++ }`, proved equal in the interpreter by `execStmt_while`; `i` keeps its last value. See the [decision record](../decisions/2026-11-30-go-condition-loops.md). | `continue`, other conditions or updates, `return` in the body, and every other condition loop, which has no termination measure |
 | `for _, x := range xs` over a slice or array, with `break`, `continue` and `return` | Elements in order through the shared loop core, printed as `List.foldl` or `forIn`, with the shared return carrier where needed | A body that changes the iterable, including through an alias; range over a map, channel or function iterator |
 | `for i := range xs` or `for i, x := range xs` over a slice or array | Indices or index-value pairs through the same shared loop core | Lengths outside the modeled `int` range and the same mutation restrictions |
 | An `if` with an init statement, or a `switch`, that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the code after the `if` | Nothing yet. The translator refuses this form, because the code after the statement would run where the init statement's name is still bound. The [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md) explains why. |
@@ -75,7 +75,7 @@ change the separate work on `switch` and `if`.
 
 | Go | Lean | Refused |
 |---|---|---|
-| A method on a value receiver | A function that takes the receiver first | Pointer receivers |
+| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
 

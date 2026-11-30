@@ -245,23 +245,26 @@ theorem exec_letBorrow {fs : List (DeclRef × List String × IR.Body)}
               | ok _ => simp [hv, hf, hl, hp, hn, hs, hr] at h
             | _ => simp [hv, hf, hl, hp, hn, hs, hr] at h
 
-/-- A successful call of a borrowing function that returns a value binds
-its variable, and supplies the value and the callee's final maps. -/
+/-- A call of a borrowing function that returns a value either completes
+normally, binds its variable and supplies the value and the callee's final
+maps, or throws, and then the whole body throws the same value. -/
 theorem exec_letBorrowValue {fs : List (DeclRef × List String × IR.Body)}
     {fuel : Nat} {ρ : Eval.Env N} {thr : Bool} {x : String} {names : List String} {ref : DeclRef} {indices : List Nat}
     {args : List IR.Expr} {rest : IR.Body} {o : Outcome N}
     (h : IR.Body.exec fs fuel ρ (.letBorrow thr (some x) names ref indices args rest) = some o) :
-    ∃ vs k ps body params r after w inner ρ₂,
+    ∃ vs k ps body params r res,
       Eval.holdMaps ρ names = true ∧
       IR.Expr.evalList fs fuel ρ args = some vs ∧ fuel = k + 1 ∧
       fs.lookup ref = some (ps, body) ∧ ps.length = vs.length ∧
       indices.mapM (ps[·]?) = some params ∧ names.length = params.length ∧
       body.returnedState = some (r :: params) ∧ r ∉ ps ∧
-      IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some (.normal after) ∧
-      after.lookup r = some w ∧
-      Eval.borrowedMaps after (names.zip params) = some inner ∧
-      IR.bindState names inner ρ = some ρ₂ ∧
-      IR.Body.exec fs fuel ((x, w) :: ρ₂) rest = some o := by
+      IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some res ∧
+      ((∃ after w inner ρ₂, res = .normal after ∧
+        after.lookup r = some w ∧
+        Eval.borrowedMaps after (names.zip params) = some inner ∧
+        IR.bindState names inner ρ = some ρ₂ ∧
+        IR.Body.exec fs fuel ((x, w) :: ρ₂) rest = some o) ∨
+       (∃ t, res = .ret (.error t) ∧ o = .ret (.error t))) := by
   simp only [IR.Body.exec] at h
   by_cases hm : Eval.holdMaps ρ names = true
   rotate_left
@@ -313,8 +316,15 @@ theorem exec_letBorrowValue {fs : List (DeclRef × List String × IR.Body)}
                       | none => simp [hv, hf, hl, hp, hn, hs, hr, hrun, hw, hi, hb] at h
                       | some ρ₂ =>
                         simp [hv, hf, hl, hp, hn, hs, hr, hrun, hw, hi, hb] at h
-                        exact ⟨vs, k, ps, body, ps', r, after, w, inner, ρ₂, hm, rfl, rfl, rfl, hl, hp, hn,
-                          hs, hr, hrun, hw, hi, hb, h⟩
+                        exact ⟨vs, k, ps, body, ps', r, _, hm, rfl, rfl, rfl, hl, hp, hn,
+                          hs, hr, hrun, .inl ⟨after, w, inner, ρ₂, rfl, hw, hi, hb, h⟩⟩
+                | ret v =>
+                  cases v with
+                  | error t =>
+                    simp [hv, hf, hl, hp, hn, hs, hr, hrun] at h
+                    exact ⟨vs, k, ps, body, ps', r, _, hm, rfl, rfl, rfl, hl, hp, hn,
+                      hs, hr, hrun, .inr ⟨t, rfl, h.symm⟩⟩
+                  | ok _ => simp [hv, hf, hl, hp, hn, hs, hr, hrun] at h
                 | _ => simp [hv, hf, hl, hp, hn, hs, hr, hrun] at h
 
 /-- The call invariant supplies a source normal completion with the same
