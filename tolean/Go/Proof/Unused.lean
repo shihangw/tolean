@@ -493,6 +493,17 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
       | none => trivial
       | some old =>
         cases hf : setField old fld v <;> simp [hf, ORel, Ins.set x h hy]
+    · next _ _ _ y i e =>
+      have hy : y ≠ x := fun he => hx (by simp [Stmt.idents, exprsIdents, Expr.idents, he])
+      have hie : x ∉ exprsIdents [i, e] := fun hm => hx (by
+        simp only [exprsIdents, List.append_nil, List.mem_append] at hm
+        rcases hm with hm | hm <;> simp [Stmt.idents, exprsIdents, Expr.idents, hm])
+      rw [hS y hy]
+      cases b.lookup y with
+      | none => trivial
+      | some old =>
+        rw [evalList_same p fuel x hS hs _ hie]
+        exact withValue_rel x _ fun w => Ins.set x h hy w
     · next op sp y =>
       simp only [Stmt.idents, Expr.idents, List.mem_singleton] at hx
       have hy : y ≠ x := Ne.symm hx
@@ -860,6 +871,9 @@ theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) 
       | none => trivial
       | some old =>
         cases hf : setField old fld v <;> simp [hf, OShape, (Shape.refl ρ).set]
+    · cases ρ.lookup _ with
+      | none => trivial
+      | some old => exact withValue_shape _ fun w => (Shape.refl ρ).set _ _
     · simp only [bind, Option.bind]
       cases incDecOp? _ with
       | none => trivial
