@@ -3352,6 +3352,29 @@ test('map borrows with control flow agree with Node', async () => {
         '}\n',
       refused: true,
     },
+    {
+      // A borrow reads its map and computes what it stores (issue #334).
+      source:
+        'interface Shelf { readonly kind: "shelf"; readonly id: bigint; }\n' +
+        'interface Outside { readonly kind: "outside"; }\n' +
+        'type Place = Shelf | Outside;\n' +
+        'function post(m: Map<bigint, bigint>, p: Place, delta: bigint): void {\n' +
+        '  if (p.kind === "shelf") {\n' +
+        '    const next = (m.get(p.id) ?? 0n) + delta;\n' +
+        '    m.set(p.id, next > 10n ? 10n : next);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const a: Place = { kind: "shelf", id: 1n };\n' +
+        '  const b: Place = { kind: "outside" };\n' +
+        '  post(m, a, x);\n' +
+        '  post(m, b, x);\n' +
+        '  post(m, a, -x * 2n);\n' +
+        '  return m.get(1n) ?? 99n;\n' +
+        '}\n',
+      refused: false,
+    },
   ];
   const inputs = [-9n, 0n, 3n, 4n, 17n];
   const run = spawnSync(tolean, ['interpret'], {

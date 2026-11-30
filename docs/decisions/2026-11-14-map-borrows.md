@@ -120,6 +120,16 @@ rest of the body into an `else` of that `if`, because JavaScript runs the
 same statements either way. The translator translates that same body, so
 `program_sound` covers these functions without a new proof.
 
+A borrowing body may also read values (issue #334). `Expr.borrowValue` now
+accepts field and element reads, unary operators and `?:` too, and `set`
+arguments and forwarding arguments use it. A `const` declaration of such a
+value may stand among the updates. The output state check
+(`Body.returnedState`) also looks through `match` branches, so a body that
+tests the kind of a union keeps its maps. The proofs take the body and the
+state check as given, so they did not change. A `void` function that is not
+a borrow now fails with the reason, rather than with `void` as an
+unsupported type.
+
 Step 8 remains open. Imported borrowing functions remain refused. A branch
 or loop that forwards a map, an early return in a function that returns a
 value, and a loop with `break`, `continue` or `return` remain refused too.
