@@ -987,22 +987,6 @@ theorem powTop_of_binary {a b w : Val N} (h : Eval.binary .exp a b = some w) :
       rw [h]
   · rw [h]; rfl
 
-/-- Where bigint `**` gives a value, the exponent is not negative, so
-`powTop` gives the same value. -/
-theorem powTop_of_binary {a b w : Val N} (h : Eval.binary .exp a b = some w) :
-    Eval.powTop a b = some (.ok w) := by
-  unfold Eval.powTop
-  split
-  · rename_i x y
-    simp only [Eval.binary] at h
-    split at h
-    · simp at h
-    · rename_i hy
-      simp only [hy, ↓reduceIte]
-      simp only [Option.some.injEq] at h
-      rw [h]
-  · rw [h]; rfl
-
 /-- An expression that gives a value gives it at the top of a declaration or
 a `return` too. -/
 theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fuel ρ e = some w) :
