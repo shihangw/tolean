@@ -1621,29 +1621,48 @@ func (g *gen) loop() {
 	}
 }
 
-// rangeLoop writes `for _, e := range s`, or `for e := range s` over the
-// indices, over the slice local s. The body
-// changes neither e nor s, and tests e to break or continue, which also
+// rangeLoop writes `for _, e := range s`, `for e := range s` over the
+// indices, or `for i, e := range s`, over the slice local s. The body
+// changes neither i, e nor s, and tests e to break or continue, which also
 // uses e.
 func (g *gen) rangeLoop(s *local) {
 	s.used = true
 	elem := &local{name: g.fresh(), t: s.elem, used: true}
-	if g.chance(0.4) {
+	var index *local
+	switch r := g.pick(10); {
+	case r < 4:
 		elem.t = tInt
 		g.line("for %s := range %s {", elem.name, s.name)
-	} else {
+	case r < 7:
+		index = &local{name: g.fresh(), t: tInt, used: true}
+		// The translation reads `s[i]` with a bounds check, so the function
+		// returns `Except`.
+		g.panics = true
+		g.line("for %s, %s := range %s {", index.name, elem.name, s.name)
+	default:
 		g.line("for _, %s := range %s {", elem.name, s.name)
 	}
 	mark := len(g.locals)
+	if index != nil {
+		g.locals = append(g.locals, index)
+	}
 	g.locals = append(g.locals, elem)
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
-	g.line("if %s == %s {", elem.name, g.literal(elem.t))
+	if index != nil {
+		g.line("if %s == %s || %s == %d {", elem.name, g.literal(elem.t), index.name, g.pick(4))
+	} else {
+		g.line("if %s == %s {", elem.name, g.literal(elem.t))
+	}
 	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
 	g.line("}")
 	g.assign(mark)
-	g.use(mark + 1)
+	if index != nil {
+		g.use(mark + 2)
+	} else {
+		g.use(mark + 1)
+	}
 	g.inLoop = false
 	g.indent--
 	g.locals = g.locals[:mark]
