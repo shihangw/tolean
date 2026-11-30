@@ -59,6 +59,12 @@ the own properties, and the result still inherits from `Object.prototype`.
 ## Refused
 
 - An annotation other than `@tolean trusted`.
+- Comments come from the lexer: the text between two tokens is the only
+  place a comment can be, so a quote or `/*` in a string or a regular
+  expression literal never starts one. The JSDoc comment of an alias is the
+  last comment before it, with at most `export` between them. That comment
+  alone decides whether the alias is trusted. The check for a misplaced
+  `@tolean` runs over the other block comments and can only refuse.
 - `@tolean trusted` on an alias of any other type, on an inline type, on a
   function, or anywhere in a block comment that is not right before a type
   alias.

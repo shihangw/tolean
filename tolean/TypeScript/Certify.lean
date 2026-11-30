@@ -735,7 +735,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   let parsed ← (Syntax.parse source target).mapError (·.render file)
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
   -- assumption, which every theorem that uses it names.
-  let trustedSpans := match Translate.trustedAliases file source.toList.toArray
+  let trustedSpans := match Translate.trustedAliases file target source.toList.toArray
       (Translate.lineStarts source.toList.toArray) parsed with
     | .ok aliases => aliases
     | .error _ => []

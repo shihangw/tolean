@@ -6075,30 +6075,37 @@ means for each kind of type. -/
 /-- Whether `c` is a space or a line break. -/
 def isTrivia (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
-/-- The `/** … */` comment that ends right before `start` in `src`, with only
-spaces, line breaks and an `export` keyword between them: where the comment
-starts and ends, and its text between the delimiters. -/
-def docCommentBefore (src : Array Char) (start : Nat) : Option (Nat × Nat × String) := Id.run do
-  let skip (i : Nat) : Nat := Id.run do
-    let mut i := i
-    for _ in [0:i] do
-      if i > 0 && isTrivia src[i - 1]! then i := i - 1
-    return i
-  let mut i := skip start
-  -- A span that starts after `export` still has the comment before it.
-  if i ≥ 6 && String.ofList (src.extract (i - 6) i).toList == "export" then
-    i := skip (i - 6)
-  unless i ≥ 5 && src[i - 1]! == '/' && src[i - 2]! == '*' do return none
-  let stop := i
-  let mut j := i - 2
-  let mut found := none
-  for _ in [0:i] do
-    if found.isNone && j > 0 then
-      j := j - 1
-      if src[j]! == '/' && src[j + 1]! == '*' then found := some j
-  let some p := found | return none
-  unless p + 3 ≤ stop - 2 && src[p + 2]! == '*' do return none
-  return some (p, stop, String.ofList (src.extract (p + 3) (stop - 2)).toList)
+/-- The block comments in `src` from `a` to `b`, a stretch that the lexer
+read as trivia, so it holds only spaces, line breaks and comments: where each
+starts and where it ends, after its `*/`. -/
+def blockCommentsIn (src : Array Char) (a b : Nat) : List (Nat × Nat) := Id.run do
+  let mut out := #[]
+  let mut i := a
+  let mut line := false
+  let mut open_ : Option Nat := none
+  for _ in [0:b - a] do
+    if i < b then
+      let c := src[i]!
+      let next := src[i + 1]?.getD ' '
+      match open_ with
+      | some p =>
+        if c == '*' && next == '/' then
+          out := out.push (p, i + 2)
+          open_ := none
+          i := i + 2
+        else i := i + 1
+      | none =>
+        if line then
+          if c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029' then line := false
+          i := i + 1
+        else if c == '/' && next == '/' then
+          line := true
+          i := i + 2
+        else if c == '/' && next == '*' then
+          open_ := some i
+          i := i + 2
+        else i := i + 1
+  return out.toList
 
 /-- The words of a JSDoc comment, without the `*` that starts each line. -/
 def docWords (text : String) : List String :=
@@ -6109,14 +6116,31 @@ span of its type, which `translateType` reads as a trusted Record. Refuse an
 annotation that is not `trusted`, `trusted` on a type that has no meaning for
 it, and an `@tolean` anywhere else in the source, such as on a function or an
 inline type. -/
-def trustedAliases (file : String) (src : Array Char) (starts : Array Nat) (m : Module) :
-    Except String (List (String × Span)) := do
+def trustedAliases (file : String) (target : Edition) (src : Array Char) (starts : Array Nat)
+    (m : Module) : Except String (List (String × Span)) := do
   let index (p : Pos) : Nat := (starts[p.line - 1]?.getD 0) + p.col - 1
+  -- The comments come from the lexer's tokens: the text between two tokens
+  -- is trivia, so a quote or a slash in a string or a regular expression
+  -- literal never starts one.
+  let tokens := match Syntax.lex (String.ofList src.toList) target with
+    | .ok tokens => tokens.toList
+    | .error _ => []
+  let bounds := tokens.map fun t => (index t.span.start, index t.span.stop)
+  let gaps := (0 :: bounds.map (·.2)).zip (bounds.map (·.1) ++ [src.size])
+  let comments := gaps.flatMap fun (a, b) => blockCommentsIn src a b
   let mut trusted := #[]
-  let mut ranges : Array (Nat × Nat) := #[]
+  let mut docs : Array (Nat × Nat) := #[]
   for d in m.decls do
     let .typeAlias s _ name _ type := d | continue
-    let some (p, q, text) := docCommentBefore src (index s.start) | continue
+    -- The JSDoc comment of the alias: the last comment before it, with only
+    -- trivia and an `export` token between them.
+    let start := index s.start
+    let before := comments.filter fun (_, q) => q ≤ start
+    let some (p, q) := before.getLast? | continue
+    let between := tokens.filter fun t => q ≤ index t.span.start && index t.span.start < start
+    unless between.all (fun t => String.ofList (src.extract (index t.span.start) (index t.span.stop)).toList == "export") do continue
+    unless q - p ≥ 5 && src[p + 2]! == '*' do continue
+    let text := String.ofList (src.extract (p + 3) (q - 2)).toList
     let _ :: rest := (docWords text).dropWhile (· != "@tolean") | continue
     let at_ := s!"{file}:{s.start.line}:{s.start.col}"
     match rest.head? with
@@ -6129,40 +6153,21 @@ def trustedAliases (file : String) (src : Array Char) (starts : Array Nat) (m : 
       | .ref _ "Record" [.keyword _ "string", _]
         | .ref _ "Readonly" [.ref _ "Record" [.keyword _ "string", _]] => pure ()
       | _ => throw s!"{at_}: @tolean trusted applies only to a type alias of Record<string, V> or Readonly<Record<string, V>>"
-      ranges := ranges.push (p, q)
+      docs := docs.push (p, q)
       trusted := trusted.push (name, type.span)
     | other =>
       throw s!"{at_}: unknown annotation '@tolean {other.getD ""}'; the only one is '@tolean trusted'"
   -- Every other `@tolean` in a block comment is in the wrong place. A line
-  -- comment or a string may mention it freely. The scan's state: `0` in
-  -- code, `1` in a line comment, `2` in a block comment, or the quote that
-  -- opened a string.
+  -- comment may mention it freely. This check only refuses: which aliases
+  -- are trusted is settled above.
   let tag := "@tolean".toList.toArray
-  let mut state : Char := '0'
-  let mut skip := 0
-  for i in [0:src.size] do
-    if skip > 0 then
-      skip := skip - 1
-      continue
-    let c := src[i]!
-    let next := src[i + 1]?.getD ' '
-    if state == '0' then
-      if c == '/' && (next == '/' || next == '*') then
-        state := if next == '/' then '1' else '2'
-        skip := 1
-      else if c == '"' || c == '\'' || c == '`' then state := c
-    else if state == '1' then
-      if c == '\n' then state := '0'
-    else if state == '2' then
-      if c == '*' && next == '/' then
-        state := '0'
-        skip := 1
-      else if src.extract i (i + tag.size) == tag && !ranges.any (fun (p, q) => p ≤ i && i < q) then
+  for (p, q) in comments do
+    if docs.contains (p, q) then continue
+    for i in [p:q] do
+      if src.extract i (i + tag.size) == tag then
         let line := ((starts.toList.zipIdx.filter fun (s, _) => s ≤ i).map (·.2)).getLast?.getD 0
         let col := i - (starts[line]?.getD 0) + 1
         throw s!"{file}:{line + 1}:{col}: @tolean must be in a JSDoc comment, /** @tolean trusted */, right before a type alias"
-    else if c == '\\' then skip := 1
-    else if c == state then state := '0'
   return trusted.toList
 
 /-- The note that `translate` prints for a trusted alias, and that the
@@ -6183,7 +6188,7 @@ def translateFile (file source : String) (target : Edition := .default)
       | .exports s names (some path) => .exports s names (some ((resolved.lookup path).getD path))
       | d => d }
   let src := source.toList.toArray
-  let trusted ← trustedAliases file src (lineStarts src) m
+  let trusted ← trustedAliases file target src (lineStarts src) m
   -- Every identifier in the source, at any level. A Lean name in this list is
   -- written from the root, and the number type parameter avoids it.
   let idents := match Syntax.lex source target with
@@ -6250,7 +6255,7 @@ def translateWith (file source ns : String) (target : Edition := .default)
     Except String Translated := do
   let (m, names, decls, iface) ← translateFile file source target deps resolved
   let src := source.toList.toArray
-  let notes := match trustedAliases file src (lineStarts src) m with
+  let notes := match trustedAliases file target src (lineStarts src) m with
     | .ok aliases => aliases.map (trustNote ·.1)
     | .error _ => []
   -- Inside `namespace A.B`, Lean finds a plain name in `A.B` and `A` first.
