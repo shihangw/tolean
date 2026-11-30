@@ -1170,6 +1170,167 @@ theorem structLit_all (p : Eval.Program) (fields : List (String × Expr)) (elts 
     erw [this']
     rfl
 
+theorem lookup_zip_none {f : String} :
+    ∀ {ks : List String} {vs : List Val}, f ∉ ks → (ks.zip vs).lookup f = none
+  | [], _, _ => by simp
+  | _ :: _, [], _ => by simp
+  | k :: ks, v :: vs, h => by
+    simp only [List.mem_cons, not_or] at h
+    have hk : (f == k) = false := by simpa using h.1
+    simp [List.lookup, hk, lookup_zip_none h.2]
+
+theorem mapM_keys_all :
+    ∀ {elts : List Expr} {keys : List String}, elts.mapM Eval.keyName? = some keys →
+      elts.all (Eval.keyName? · |>.isSome) = true
+  | [], _, _ => rfl
+  | e :: es, keys, h => by
+    simp only [List.mapM_cons, bind, Option.bind] at h
+    cases he : Eval.keyName? e with
+    | none => simp [he] at h
+    | some k =>
+      cases hes : es.mapM Eval.keyName? with
+      | none => simp [he, hes] at h
+      | some ks => simp [he, mapM_keys_all hes]
+
+/-- A struct literal whose elements all have keys, which name distinct
+fields: each named field has its element's value, and the others their zero
+value. -/
+theorem structLit_keyed (p : Eval.Program) (fields : List (String × Expr)) (elts : List Expr)
+    (vs : List Val) {keys : List String} (hks : elts.mapM Eval.keyName? = some keys)
+    (hnd : keys.Nodup) (hsub : keys.Sublist (fields.map (·.1))) :
+    Eval.structLit p fields elts vs = Val.strct <$> fields.mapM (fun x =>
+      match (keys.zip vs).lookup x.1 with
+      | some v => some (x.1, v)
+      | none => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf p x.2)) := by
+  unfold Eval.structLit
+  have hin : keys.all (fields.lookup · |>.isSome) = true := by
+    rw [List.all_eq_true]
+    intro k hk'
+    obtain ⟨⟨f, t⟩, hf, rfl⟩ := List.mem_map.mp (hsub.subset hk')
+    exact List.lookup_isSome_iff.mpr ⟨(f, t), hf, by simp⟩
+  simp only [mapM_keys_all hks, hks, ↓reduceIte]
+  simp [hnd, hin]
+  have key : ∀ o : Option (List (String × Val)), (o.bind fun l => some (Val.strct l)) = o.map Val.strct :=
+    fun o => by cases o <;> rfl
+  exact key _
+
+/-- A keyed struct literal that leaves out fields: its fields evaluate the
+elements' codes in order, with the zero code of each field that no key
+names, and give the struct that the interpreter builds. -/
+theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
+    ∀ {fields : List (String × Expr)} {tys : List (String × Ty)} {ks : List String}
+      {cs : List (IR.Expr × Ty)} {fl : List (String × IR.Expr)} {ws : List (String × Val)},
+      fieldTys ctx fields = some tys → (fields.map (·.1)).Nodup →
+      fillKeyed tys ks cs = some fl → IR.Expr.evalFields fs fuel ρ fl = some ws →
+      ∃ vs, IR.Expr.evalList fs fuel ρ (cs.map (·.1)) = some vs ∧
+        divisors.divisorsFields fl = divisors.divisorsList (cs.map (·.1)) ∧
+        ks.Sublist (fields.map (·.1)) ∧
+        ∀ L : String → Option Val, (∀ f ∈ fields.map (·.1), L f = (ks.zip vs).lookup f) →
+          fields.mapM (fun x => match L x.1 with
+            | some v => some (x.1, v)
+            | none => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf ctx.program x.2)) = some ws
+  | [], tys, ks, cs, fl, ws, ht, _, hf, hw => by
+    simp only [fieldTys, Option.some.injEq] at ht
+    subst ht
+    match ks, cs, hf with
+    | [], [], hf =>
+      simp only [fillKeyed, Option.some.injEq] at hf
+      subst hf
+      simp only [IR.Expr.evalFields, Option.some.injEq] at hw
+      subst hw
+      exact ⟨[], by simp [IR.Expr.evalList], by simp [divisors.divisorsFields, divisors.divisorsList],
+        by simp, fun _ _ => rfl⟩
+    | [], _ :: _, hf => simp [fillKeyed] at hf
+    | _ :: _, _, hf => simp [fillKeyed] at hf
+  | (f, te) :: rest, tys, ks, cs, fl, ws, ht, hn, hf, hw => by
+    simp only [fieldTys] at ht
+    cases hb : basicTypeOf ctx te with
+    | none => simp [hb] at ht
+    | some t =>
+    cases hr : fieldTys ctx rest with
+    | none => simp [hb, hr] at ht
+    | some rtys =>
+    simp only [hb, hr, Option.bind_eq_bind, Option.bind_some] at ht
+    split at ht
+    · simp at ht
+      subst ht
+      simp only [List.map_cons, List.nodup_cons] at hn
+      have hrn := fieldTys_names hr
+      match ks, cs with
+      | [], [] =>
+        simp only [fillKeyed, Option.map_eq_map, Option.map_eq_some_iff] at hf
+        obtain ⟨fl', hf', rfl⟩ := hf
+        simp only [IR.Expr.evalFields, Option.bind_eq_bind] at hw
+        cases hz : IR.Expr.eval fs fuel ρ (zeroCode t) with
+        | none => simp [hz] at hw
+        | some w0 =>
+        cases hws : IR.Expr.evalFields fs fuel ρ fl' with
+        | none => simp [hz, hws] at hw
+        | some ws' =>
+        simp [hz, hws] at hw
+        subst hw
+        obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hr hn.2 hf' hws
+        have hnot : f ∉ ([] : List String) := fun hm' => hn.1 (hsub.subset hm')
+        refine ⟨vs, hvs, ?_, hsub.trans (List.sublist_cons_self _ _), fun L hL => ?_⟩
+        · simp [divisors.divisorsFields, hd, basic_divisors hb]
+        · have hLf : L f = none := by rw [hL f (by simp)]; exact lookup_zip_none hnot
+          simp only [List.mapM_cons, hLf, basic_zero hb hz]
+          rw [hm L (fun g hg => hL g (by simp [hg]))]
+          rfl
+      | [], _ :: _ => simp [fillKeyed] at hf
+      | _ :: _, [] => simp [fillKeyed] at hf
+      | k :: ks, c :: cs =>
+        simp only [fillKeyed] at hf
+        by_cases hkf : (k == f) = true
+        · have hk : k = f := by simpa using hkf
+          subst hk
+          simp only [hkf, ↓reduceIte] at hf
+          split at hf
+          · simp only [Option.map_eq_map, Option.map_eq_some_iff] at hf
+            obtain ⟨fl', hf', rfl⟩ := hf
+            simp only [IR.Expr.evalFields, Option.bind_eq_bind] at hw
+            cases hc : IR.Expr.eval fs fuel ρ c.1 with
+            | none => simp [hc] at hw
+            | some v =>
+            cases hws : IR.Expr.evalFields fs fuel ρ fl' with
+            | none => simp [hc, hws] at hw
+            | some ws' =>
+            simp [hc, hws] at hw
+            subst hw
+            obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hr hn.2 hf' hws
+            refine ⟨v :: vs, by simp [IR.Expr.evalList, hc, hvs], ?_, hsub.cons_cons _, fun L hL => ?_⟩
+            · simp [divisors.divisorsFields, divisors.divisorsList, hd]
+            · have hLf : L k = some v := by rw [hL k (by simp)]; simp
+              simp only [List.mapM_cons, hLf]
+              rw [hm L (fun g hg => by
+                rw [hL g (by simp [hg])]
+                have hgk : (g == k) = false := by
+                  simp only [beq_eq_false_iff_ne]; rintro rfl; exact hn.1 (by simpa [hrn] using hg)
+                simp [List.lookup, hgk])]
+              rfl
+          · simp at hf
+        · simp only [hkf, Bool.false_eq_true, ↓reduceIte, Option.map_eq_map, Option.map_eq_some_iff] at hf
+          obtain ⟨fl', hf', rfl⟩ := hf
+          simp only [IR.Expr.evalFields, Option.bind_eq_bind] at hw
+          cases hz : IR.Expr.eval fs fuel ρ (zeroCode t) with
+          | none => simp [hz] at hw
+          | some w0 =>
+          cases hws : IR.Expr.evalFields fs fuel ρ fl' with
+          | none => simp [hz, hws] at hw
+          | some ws' =>
+          simp [hz, hws] at hw
+          subst hw
+          obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hr hn.2 hf' hws
+          have hnot : f ∉ (k :: ks) := fun hm' => hn.1 (hsub.subset hm')
+          refine ⟨vs, hvs, ?_, hsub.trans (List.sublist_cons_self _ _), fun L hL => ?_⟩
+          · simp [divisors.divisorsFields, hd, basic_divisors hb]
+          · have hLf : L f = none := by rw [hL f (by simp)]; exact lookup_zip_none hnot
+            simp only [List.mapM_cons, hLf, basic_zero hb hz]
+            rw [hm L (fun g hg => hL g (by simp [hg]))]
+            rfl
+    · simp at ht
+termination_by fields => fields.length
+
 variable (p : Eval.Program) (fs) (fuel)
 
 /-- `expr_sound` and its case for argument lists, by induction on the
@@ -1632,6 +1793,40 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               rfl
           · have he' : elts.isEmpty = false := List.isEmpty_eq_false_iff.mpr he
             simp only [he', Bool.false_eq_true, ↓reduceIte] at h
+            by_cases hpart : (elts.any (Eval.keyName? · |>.isSome) &&
+                !keysInOrder elts (tys.map (·.1))) = true
+            · simp only [hpart, ↓reduceIte] at h
+              cases hks : elts.mapM Eval.keyName? with
+              | none => simp [hks, reject, throw, throwThe, MonadExceptOf.throw] at h
+              | some keys =>
+              simp only [hks] at h
+              tm_simp at h
+              obtain ⟨codes, hcodes, h⟩ := h
+              cases hfk : fillKeyed tys keys codes with
+              | none => simp [hfk, reject, throw, throwThe, MonadExceptOf.throw] at h
+              | some fl =>
+              simp only [hfk, pure_ok, Prod.mk.injEq] at h
+              obtain ⟨rfl, -⟩ := h
+              simp only [IR.Expr.eval, Option.bind_eq_bind] at hv
+              cases hws : IR.Expr.evalFields fs fuel ρo fl with
+              | none => simp [hws] at hv
+              | some ws =>
+              simp [hws] at hv
+              subst hv
+              obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hft hnd hfk hws
+              obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
+              refine ⟨ds, by simpa [divisors, hd] using hds, hint, ?_⟩
+              have hkn : keys.Nodup := hsub.nodup hnd
+              have hm' := hm (fun f => (keys.zip vs).lookup f) (fun _ _ => rfl)
+              rw [hp] at hm'
+              rw [Eval.eval]
+              simp only [hfl]
+              rw [evalElems_eq, hargs]
+              have := outcome_then (da := ds) (db := []) (a := vs) (w := Val.strct ws)
+                (g := fun us => Res.lift (Eval.structLit p fields elts us))
+                (by simp [Res.lift, structLit_keyed p fields elts vs hks hkn hsub, hm', outcome_nil])
+              simpa using this
+            simp only [hpart, Bool.false_eq_true, ↓reduceIte] at h
             tm_simp at h
             obtain ⟨hko, codes, hcodes, hfit, rfl, -⟩ := h
             have hk : elts.any (Eval.keyName? · |>.isSome) = true →

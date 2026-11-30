@@ -13,8 +13,8 @@ structure Item where
   Sold : Bool := false
 deriving Inhabited
 
-def Make (name : String) (price : Int) : Item := Id.run do
-  return ({ Name := name, Price := price } : Item)
+def Make (name : String) (price : Int) : Item :=
+  ({ Name := name, Price := price, Sold := false } : Item)
 
 def Sell (it : Item) : Item :=
   let it := { it with Sold := true }
