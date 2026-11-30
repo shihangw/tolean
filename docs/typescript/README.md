@@ -1464,7 +1464,8 @@ trusted](#what-is-proved-and-what-is-trusted).
 ### Map borrows
 
 A function may change Maps that its caller owns. The function must be
-declared earlier in the same file and contain only `set`, `delete`,
+declared earlier in the same file, or be imported from another file of the
+project, and contain only `set`, `delete`,
 forwarding calls and `const` declarations, followed by a final `return` when
 it returns a value. Their expressions may read values but call no other
 function. They may read a map with `get` and `has`, read fields such as
@@ -1506,6 +1507,14 @@ The callee may forward its borrowed map to an earlier borrowing function in
 the same file. It must pass that map exactly once. For example,
 `function forward(m: Map<bigint, bigint>, x: bigint): void { change(m, x); }`
 passes the final map from `change` back through `forward` to its caller.
+A function forwards only to borrowing functions of its own file, so it may
+not forward its map to an imported one.
+
+A file may import a borrowing function, also under another name or through
+a re-export, and call it as it calls its own. The file that declares the
+function decides which parameters it borrows, and the importing file reads
+that from the declaring file's interface. In Lean the call names the
+declaring file's definition, such as `_root_.Lib.put m k`.
 Each call rebinds the map, so updates before and after the forwarded call
 remain visible.
 

@@ -1380,7 +1380,7 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
   cases hd : duplicateExport? m with
   | some n => simp [hd] at h
   | none =>
-    simp only [hd, pure_bind, bind_ok, get_ok, pure_ok] at h
+    simp only [hd, pure_bind, bind_ok, get_ok] at h
     obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
       _, _, ⟨rfl, rfl⟩, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
     split at h
@@ -1389,7 +1389,6 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
       obtain ⟨_, _, h, -⟩ := h
       exact absurd h (reject_ne_ok _ _ _ _ _)
     rename_i hk
-    simp only [pure_bind] at h
     split at h
     rotate_left
     · rw [bind_ok] at h

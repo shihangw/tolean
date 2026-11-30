@@ -320,7 +320,7 @@ def Feature.describe : Feature → String
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
