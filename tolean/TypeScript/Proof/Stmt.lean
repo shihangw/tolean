@@ -2663,6 +2663,78 @@ theorem translateRangeBigInt_ok {env : Translate.Env} {s : Span} {x : Expr} {ctx
   obtain ⟨⟨rfl, rfl⟩, -⟩ := h
   exact ⟨_, ca, _, _, ha, by simpa using hfree, rfl, rfl⟩
 
+/-- The output of `d.toISOString()` tests whether `d` is invalid. When it
+is, the output evaluates the text and throws the `RangeError`; otherwise it
+runs `k`. -/
+theorem rangeISO_out {a : IR.Expr} {k : IR.Body} {c : Ctx} {ρo : Eval.Env N} {o : Outcome N}
+    (h : IR.Body.exec fs fuel ρo (.ite (.ext .dateInvalid [a]) (rangeThrow c (.ext .dateISOString [a])) k) =
+      some o) :
+    ∃ t, IR.Expr.eval fs fuel ρo a = some (.date t) ∧
+      ((t = none ∧ o = .ret (.error Eval.rangeError)) ∨ (t.isSome ∧ IR.Body.exec fs fuel ρo k = some o)) := by
+  simp only [IR.Body.exec, IR.Expr.eval, IR.Expr.evalList] at h
+  cases hv : IR.Expr.eval fs fuel ρo a with
+  | none => simp [hv] at h
+  | some v =>
+    cases v <;> simp only [hv, Option.bind_eq_bind, Option.bind_some] at h <;>
+      try (simp [IR.ExprExt.apply] at h; done)
+    rename_i t
+    refine ⟨t, rfl, ?_⟩
+    cases t
+    · left
+      simp [IR.ExprExt.apply, JSDate.isInvalid, rangeThrow, IR.Body.exec, IR.Expr.eval, IR.Expr.evalList, hv,
+        eval_wrapError] at h
+      exact ⟨rfl, h.symm⟩
+    · right
+      simp [IR.ExprExt.apply, JSDate.isInvalid] at h
+      exact ⟨rfl, h⟩
+
+/-- `d.toISOString()` on a date: the output throws the `RangeError` when `d`
+is invalid, as the source does, and gives the text of the date otherwise. -/
+theorem iso_rangeSim {env : Translate.Env} {s sp : Span} {recv : Expr} {a : IR.Expr}
+    (hx : Sim (N := N) m fs fuel env recv a) (hg : recv.namesGlobal = false) :
+    RangeSim (N := N) m fs fuel env (.call s (.member sp recv "toISOString") []) (.ext .dateISOString [a])
+      (.ext .dateInvalid [a]) := by
+  intro ρs ρo c k o ha hs ho
+  obtain ⟨t, ht, hcase⟩ := rangeISO_out fs fuel ho
+  have hrecv := hx ρs ρo _ ha hs ht
+  have hcall := eval_dateCall m fuel s sp recv "toISOString" hg (by decide) ρs hrecv
+  rcases hcase with ⟨rfl, rfl⟩ | ⟨hb, hk⟩
+  · left
+    refine ⟨_, ?_, rfl⟩
+    rw [Eval.evalTop]
+    simp [hcall, hrecv, Eval.dateMethod]
+  · right
+    refine ⟨hk, fun w hw => ?_⟩
+    obtain ⟨u, rfl⟩ := Option.isSome_iff_exists.mp hb
+    simp [IR.Expr.eval, IR.Expr.evalList, ht, IR.ExprExt.apply, JSDate.toISOString] at hw
+    rw [Eval.evalTop]
+    simp [hcall, Eval.dateMethod, ← hw]
+
+/-- What `translateRangeISO` checks and gives: the code of the date, and
+that the receiver names no global. -/
+theorem translateRangeISO_ok {env : Translate.Env} {s : Span} {recv : Expr} {ctx ctx' : Ctx}
+    {val test : IR.Expr} (h : translateRangeISO env s recv ctx = .ok (val, test) ctx') :
+    ∃ F d c₁ c₂, translateExpr F env none recv c₁ = .ok d c₂ ∧ recv.namesGlobal = false ∧
+      val = .ext .dateISOString [d.value] ∧ test = .ext .dateInvalid [d.value] := by
+  unfold translateRangeISO at h
+  simp only [bind_ok, get_ok, ite_state] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+  split at h
+  rotate_left
+  · simp at h
+  simp only [pure_bind, ite_state] at h
+  split at h
+  · simp at h
+  rename_i hg
+  simp only [bind_ok, fuelLimit_ok] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, d, s₁, hd, h⟩ := h
+  split at h
+  rotate_left
+  · simp at h
+  cases hr : requireFeature s .dateToISOString s₁ <;> simp [hr, Functor.map, EStateM.map] at h
+  obtain ⟨⟨rfl, rfl⟩, -⟩ := h
+  exact ⟨_, d, _, _, hd, by simpa using hg, rfl, rfl⟩
+
 /-- What `translateRange` gives: the output of the operation throws the
 `RangeError` where the source does. -/
 theorem translateRange_ok (hc : CallsAgree (N := N) m.program fs fuel) {env : Translate.Env} {e : Expr}
@@ -2675,6 +2747,8 @@ theorem translateRange_ok (hc : CallsAgree (N := N) m.program fs fuel) {env : Tr
       (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hb))
   · obtain ⟨F, ca, _, _, ha, hfree, rfl, rfl⟩ := translateRangeBigInt_ok h
     exact bigInt_rangeSim m fs fuel (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ ha)) hfree
+  · obtain ⟨F, d, _, _, hd, hg, rfl, rfl⟩ := translateRangeISO_ok h
+    exact iso_rangeSim m fs fuel (sim_value m fs fuel ((expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hd)) hg
   · simp at h
 
 /-- `throw new Error(m)`, anywhere in the function: the output throws the
