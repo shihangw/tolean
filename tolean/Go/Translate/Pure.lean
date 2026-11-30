@@ -1160,6 +1160,8 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
       unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do
         reject sp "the counted body must not change its counter or what its bound reads, or contain another loop"
+      unless Eval.lenBuiltin ctx.program reads do
+        reject sp "a counted bound may call len only when the package does not declare the name len"
       let (lo, tlo) ← translateExpr ctx env exprFuel start
       let (hi, thi) ← translateExpr ctx env exprFuel stop
       unless tlo.fits .int && thi.fits .int do reject sp "the bounds of a counted loop must be ints"

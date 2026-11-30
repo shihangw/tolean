@@ -25,14 +25,40 @@ it.
   parameter. Nothing may read it except `len(xs)`, `xs[j]` and
   `return xs`. It may be given only a new slice.
 
+## Counted loops over `len(xs)`
+
+`for i := 0; i < len(xs); i++ { xs[i] = … }` is accepted. Go evaluates
+`i < len(xs)` before each iteration, and the interpreter evaluates the bound
+once, before the loop. The two agree because the body cannot change what the
+bound reads, and this is proved, not assumed:
+
+- `Eval.boundReads` gives `len(xs)` the reads `len` and `Eval.lenKey xs`,
+  not `xs`. `Eval.countedBodySafe` refuses a body that assigns, declares or
+  shadows `xs`, but allows `xs[j] = e`.
+- `Proof.Bound.stmt_ok` shows that a body that the check accepts keeps the
+  value of each name the bound reads, and keeps the length of each slice
+  whose `len` it reads. `xs[j] = e` keeps the length because `Eval.setIndex`
+  gives a list of the same length (`Proof.Bound.setIndex_slice`).
+- `Proof.Bound.bound_rel` shows that the bound then has the same value, up
+  to the contents of a slice that only `len` reads, and
+  `Proof.Bound.counted_bound_fixed` concludes that an integer bound has the
+  same value after each iteration as before it.
+- This needs `len` to be the predeclared function. A package may declare its
+  own `len`, so the interpreter and the translator refuse such a bound
+  (`Eval.lenBuiltin`).
+
+The `range` loop over `xs` stays refused. It walks the elements, not just the
+length, so a set element would change what later iterations see.
+
 ## Refused
 
 - `xs[i] = e` on a parameter, whose array the caller sees, or on a slice
   that another slice, call or struct may share.
-- `xs[i] = e` in the body of a counted loop whose bound reads `xs`, as in
-  `for i := 0; i < len(xs); i++`, and in a `range` loop over `xs`. Both
+- `xs[i] = e` in a `range` loop over `xs`, and in a counted loop whose
+  bound reads `xs` other than through `len(xs)`, as in `i < xs[0]`. Both
   loops fix the names that their bound or slice reads
-  (`Eval.countedBodySafe`). A later step can relax this for `len(xs)`,
-  which `xs[i] = e` does not change.
+  (`Eval.countedBodySafe`).
+- A counted bound that calls `len` when the package declares the name `len`
+  (`Eval.lenBuiltin`).
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.

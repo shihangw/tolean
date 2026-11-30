@@ -70,8 +70,9 @@ change the separate work on `switch` and `if`.
 |---|---|---|
 | Done: `x = append(x, …)` on a local slice that the function owns ([decision](../decisions/2026-11-30-go-append.md)) | `List T`, with `xs ++ [a, b]` | `append` anywhere else, and on a slice that a parameter, another local or a call may share |
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
-| Done: `xs[i] = e` on an owned local ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that the bound of a counted loop reads or that a `range` walks, `xs[i] op= e` |
-| Next: keyed elements, slices of structs and of slices, and `xs == nil` | | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Done: `xs[i] = e` on an owned local ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that a `range` walks or that a counted bound reads other than by `len(xs)`, `xs[i] op= e` |
+| Next: keyed elements, slices of structs and of slices | | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
 An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first

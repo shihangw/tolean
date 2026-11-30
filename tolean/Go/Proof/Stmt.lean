@@ -1821,6 +1821,7 @@ theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
     {index : String} {start stop : Expr} {reads : List String} {a b : Int}
     (head : Eval.countedHead init cond post = some (index, start, stop, reads))
     (safe : Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true)
+    (hlen : Eval.lenBuiltin p reads = true)
     (hlo : Eval.eval p fuel s start = some (.ok (.int a)))
     (hhi : Eval.eval p fuel s stop = some (.ok (.int b))) :
     Eval.execStmt p fuel s (.forStmt sp init cond post (.block bsp loopSS)) =
@@ -1849,7 +1850,7 @@ theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
             obtain ⟨rfl, rfl, rfl, rfl⟩ := head'
             rw [Eval.execStmt]
             simp only [Eval.countedHead, hs, hr, hc, bind, Option.bind, safe, bne_self_eq_false,
-              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlo, hhi,
+              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlen, hlo, hhi,
               Eval.withValue, pure, sourceLoop]
             first
               | rfl
@@ -2545,7 +2546,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               obtain ⟨index, start, stop, reads⟩ := q
               simp only [head] at h
               tm_simp at h
-              obtain ⟨safe, ⟨lo, tlo⟩, hlo, ⟨hi, thi⟩, hhi, -, hdiv, inner, declared, loopBody,
+              obtain ⟨safe, hlen, ⟨lo, tlo⟩, hlo, ⟨hi, thi⟩, hhi, -, hdiv, inner, declared, loopBody,
                 hbody, next, hnext, rfl⟩ := h
               obtain ⟨freshIndex, rfl⟩ := declare_ok declared
               simp only [Bool.and_eq_true, List.isEmpty_iff] at hdiv
@@ -2560,7 +2561,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               rw [hdiv.2, evalList_nil] at hdb
               cases hda
               cases hdb
-              exact execStmt_counted p fuel head safe (by rw [hea, outcome_nil])
+              exact execStmt_counted p fuel head safe (hp ▸ hlen) (by rw [hea, outcome_nil])
                 (by rw [heb, outcome_nil])
           -- a range loop over a local slice
           · next sp _ _ x _ s bsp loopSS =>

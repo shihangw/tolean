@@ -178,7 +178,7 @@ evaluates `i` and `e`; the
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions,
-`xs == nil`, keyed elements, slices of structs or of slices, and `range` over
+`xs == nil` (a later step: the list model has no nil flag), keyed elements, slices of structs or of slices, and `range` over
 a slice keep the function on the string translation. Only the statements of
 an owned local change a slice, and no other slice shares its array, so a
 list is exact even when two other slices share one; the
@@ -321,7 +321,11 @@ The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
 local, `len` of a local, or a sum, difference or product of those. Each bound
 must have type `int`, must not read the counter, and must contain no division,
-so it cannot panic. The body must not change what the bounds read. The counter
+so it cannot panic. The body must not change what the bounds read. It may set
+an element of a slice whose length alone the bound reads, as
+`for i := 0; i < len(xs); i++ { xs[i] = 2 * xs[i] }`, because that keeps the
+length (`Proof.Bound.counted_bound_fixed`); the package must not declare its
+own `len`. The counter
 must have a fresh, unreserved name. The body may update locals, declare
 iteration-local variables, and use the existing non-returning `if` forms. For
 example, `func Bytes(s string) int` may sum `int(s[i])` with

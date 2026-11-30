@@ -59,5 +59,17 @@ private def refused (src : String) : Bool :=
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")
 #guard refused (fn "xs := []int{1, 2}; for _, v := range xs { xs[0] = v + x }; return xs[0]")
-#guard refused (fn "xs := []int{1, 2}; for i := 0; i < len(xs); i++ { xs[i] = x }; return xs[0]")
+-- Setting an element keeps the length that the bound reads
+-- (`Proof.Bound.counted_bound_fixed`).
+#guard check "xs := []int{1, 2, 3}; for i := 0; i < len(xs); i++ { xs[i] = xs[i] * x }; return xs[0] + xs[1] + xs[2]" 2 12
+#guard check "xs := []int{1, 2, 3}; for i := 0; i < len(xs) - 1; i++ { xs[i+1] = xs[i] + x }; return xs[2]" 5 11
+#guard check "xs := []int{4, 5}; for i := 0; i < len(xs); i++ { if i == 0 { continue }; xs[i] = x }; return xs[0] + xs[1]" 7 11
+#guard panics "xs := []int{1, 2}; for i := 0; i < len(xs); i++ { xs[i] = 10 / (x - i) }; return 0" 1 "runtime error: integer divide by zero"
+-- The bound reads `xs` itself, or the body changes its length.
+#guard refused (fn "xs := []int{1, 2}; for i := 0; i < len(xs); i++ { xs = append(xs, x) }; return xs[0]")
+#guard refused (fn "xs := []int{1, 2}; for i := 0; i < len(xs); i++ { xs = []int{x} }; return xs[0]")
+#guard refused (fn "xs := []int{1, 2}; for i := 0; i < xs[0]; i++ { xs[0] = x }; return xs[0]")
+#guard refused (fn "xs := []int{1, 2}; for i := 0; i < len(xs); i++ { xs := []int{x}; xs[0] = 1 }; return xs[0]")
+-- `len` that the package declares is not the predeclared function.
+#guard refused "func len(xs []int) int {\n\treturn x0\n}\n\nvar x0 = 1\n\nfunc F(x int) int {\n\txs := []int{1}\n\tfor i := 0; i < len(xs); i++ {\n\t\txs[i] = x\n\t}\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; xs[0] = \"a\"; return 0")
