@@ -571,6 +571,19 @@ structure Program where
   /-- Each type that the package declares over a predeclared type, such as
   `type Celsius int`: its name and the name of the predeclared type. -/
   types : List (String × String) := []
+  /-- Each package-level variable that some code of the package changes and
+  that the subset models: its name, its type when the declaration names one,
+  and its initial value. A function that uses one takes the current value of
+  each as a parameter, in front of its own parameters. -/
+  vars : List (String × Option Expr × Val) := []
+  /-- The functions that use a variable of `vars`, or call such a function. -/
+  stateful : List String := []
+  /-- The functions whose body assigns a variable of `vars`. Each returns the
+  final value of every variable of `vars` after its own results. -/
+  writers : List String := []
+  /-- Each method name that one method of the package declares, and the
+  name of its function, `T.M`. -/
+  methods : List (String × String) := []
 
 /-- The names of the parameters, in order. A parameter without a name, as in
 `func f(int) int`, still takes an argument, and its name is `_`, which no
@@ -613,12 +626,53 @@ def withResults (results : Option (List Field)) : Stmt → Stmt
   | .block sp ss => .block sp (resultDecls results ++ ss)
   | s => s
 
-/-- The function `f` of the declarations, as a call of `f` finds it. -/
-def funcOf : Decl → Option (String × List String × Stmt)
-  | .func _ none name params results body =>
-    if name == "init" || name == "_" then none
-    else some (name, paramNames params, withResults results body)
+/-- The name and the type name of a value receiver `(r T)` or `(T)`. A
+pointer receiver `(r *T)` leaves the subset. -/
+def recvOf : List Field → Option (String × String)
+  | [.mk _ [r] (.ident _ t) _] => some (r, t)
+  | [.mk _ [] (.ident _ t) _] => some ("_", t)
   | _ => none
+
+/-- The name of the function that a method `M` with a receiver of type `T`
+is: `T.M`, which no Go identifier can be. -/
+def methodName (t m : String) : String := t ++ "." ++ m
+
+/-- A declaration as a function without a receiver. A method
+`func (r T) M(ps) R { … }` is the function `T.M(r T, ps) R` (Go
+specification, "Method declarations" and "Method values": `x.M(a)` calls it
+with `x` as its first argument). -/
+def asFunc : Decl → Option Decl
+  | .func sp none name params results body => some (.func sp none name params results body)
+  | .func sp (some recv) name params results body =>
+    match recvOf recv with
+    | some (r, t) =>
+      if name == "_" then none
+      else some (.func sp none (methodName t name) (.mk sp [r] (.ident sp t) none :: params) results body)
+    | none => none
+  | .gen _ => none
+
+/-- The function declarations of a package, with each method as a function. -/
+def funcDecls (decls : List Decl) : List Decl := decls.filterMap asFunc
+
+/-- The names of all methods of the declarations, with their repeats. -/
+def methodNames (decls : List Decl) : List String :=
+  decls.filterMap fun
+    | .func _ (some _) name .. => some name
+    | _ => none
+
+/-- Each method name that one method of the package declares, and the
+function of that method. A call `x.M(…)` with such a name can only call
+that method, since the subset has no embedded fields, interfaces or
+function-typed fields. A name that several types declare is left out. -/
+def methodTable (decls : List Decl) : List (String × String) :=
+  decls.filterMap fun
+    | .func _ (some recv) name .. =>
+      match recvOf recv with
+      | some (_, t) =>
+        if name != "_" && (methodNames decls).count name == 1 then some (name, methodName t name)
+        else none
+      | none => none
+    | _ => none
 
 /-- The value of a predeclared name, unless the package declares it. -/
 def predeclared (p : Program) (name : String) : Option Val :=
@@ -836,10 +890,11 @@ starts at the type's zero value. Without a type, an integer variable is an
 `int`, the default type of its literal. A variable with any other initial value
 leaves the subset, because its value would depend on the order of package
 initialization. -/
-def declVars (names written : List String) : Decl → List (String × Option Expr × Val)
+def declVars (names written : List String) (mutable : Bool := false) :
+    Decl → List (String × Option Expr × Val)
   | .gen (.mk _ "var" specs) => specs.filterMap fun
     | .value _ [x] type values =>
-      if exported x || written.contains x || x == "_" then none
+      if exported x || written.contains x != mutable || x == "_" then none
       else match values, type with
         | [e], _ => constValue? names e |>.map fun v =>
           match type, v with
@@ -850,14 +905,229 @@ def declVars (names written : List String) : Decl → List (String × Option Exp
     | _ => none
   | _ => []
 
+/-! ### Package-level variables that change
+
+A variable that some function changes is state. The interpreter models it by
+passing: a function that uses such a variable takes the current value of every
+one as a parameter, in front of its own, and a function that assigns one
+returns the final value of every one after its own results. A call of a
+function that assigns one is outside the model, since a call inside an
+expression gives one value. The check that a function uses a variable is
+syntactic: it names it. A function that uses state and declares a local, a
+parameter or a result with the name of such a variable is outside the model,
+because the value that the function passes on would be the local's. -/
+
+mutual
+
+/-- Every name that an expression mentions, outside function literals. -/
+def Expr.idents : Expr → List String
+  | .ident _ n => [n]
+  | .lit .. => []
+  | .composite _ t es => optExprIdents t ++ exprsIdents es
+  | .keyValue _ k v => Expr.idents k ++ Expr.idents v
+  | .paren _ e => Expr.idents e
+  | .selector _ o _ => Expr.idents o
+  | .index _ o i => Expr.idents o ++ Expr.idents i
+  | .sliceExpr _ o l h => Expr.idents o ++ optExprIdents l ++ optExprIdents h
+  | .call _ f as _ => Expr.idents f ++ exprsIdents as
+  | .star _ e => Expr.idents e
+  | .unary _ _ a => Expr.idents a
+  | .binary _ _ l r => Expr.idents l ++ Expr.idents r
+  | .sliceType .. | .arrayType .. | .mapType .. | .structType .. | .interfaceType ..
+  | .funcType .. | .ellipsis .. | .funcLit .. => []
+  | .typeAssert _ o _ => Expr.idents o
+
+def exprsIdents : List Expr → List String
+  | [] => []
+  | e :: es => Expr.idents e ++ exprsIdents es
+
+def optExprIdents : Option Expr → List String
+  | none => []
+  | some e => Expr.idents e
+
+/-- Every name that a statement mentions or declares, outside function
+literals. -/
+def Stmt.idents : Stmt → List String
+  | .block _ ss => stmtsIdents ss
+  | .expr _ e => Expr.idents e
+  | .assign _ _ lhs rhs => exprsIdents lhs ++ exprsIdents rhs
+  | .incDec _ _ t => Expr.idents t
+  | .decl _ (.mk _ _ specs) => specsIdents specs
+  | .ret _ es => exprsIdents es
+  | .brk _ | .cont _ => []
+  | .ifStmt _ i c b e => optStmtIdents i ++ Expr.idents c ++ Stmt.idents b ++ optStmtIdents e
+  | .forStmt _ i c p b => optStmtIdents i ++ optExprIdents c ++ optStmtIdents p ++ Stmt.idents b
+  | .range _ _ k v x b => optExprIdents k ++ optExprIdents v ++ Expr.idents x ++ Stmt.idents b
+  | .switchStmt _ i t _ cs => optStmtIdents i ++ optExprIdents t ++ clausesIdents cs
+  | .typeSwitch _ i g _ cs => optStmtIdents i ++ Stmt.idents g ++ clausesIdents cs
+  | .deferStmt _ c => Expr.idents c
+
+def stmtsIdents : List Stmt → List String
+  | [] => []
+  | s :: ss => Stmt.idents s ++ stmtsIdents ss
+
+def optStmtIdents : Option Stmt → List String
+  | none => []
+  | some s => Stmt.idents s
+
+def clausesIdents : List CaseClause → List String
+  | [] => []
+  | .mk _ es body :: cs => (match es with | some es => exprsIdents es | none => []) ++
+      stmtsIdents body ++ clausesIdents cs
+
+def specsIdents : List Spec → List String
+  | [] => []
+  | .value _ ns _ vs :: rest => ns ++ exprsIdents vs ++ specsIdents rest
+  | _ :: rest => specsIdents rest
+
+end
+
+/-- The names that a statement declares: the left of `:=`, of a `range`
+with `:=` and of a type switch's guard, and the names of `var` and `const`
+specs. -/
+def Stmt.declares : Stmt → List String
+  | .block _ ss => ss.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .assign _ ":=" lhs _ => exprsIdents lhs
+  | .decl _ (.mk _ _ specs) => specs.flatMap fun
+    | .value _ ns _ _ => ns
+    | _ => []
+  | .ifStmt _ i _ b e =>
+    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares b ++
+      (match e with | some e => Stmt.declares e | none => [])
+  | .forStmt _ i _ p b =>
+    (match i with | some i => Stmt.declares i | none => []) ++
+      (match p with | some p => Stmt.declares p | none => []) ++ Stmt.declares b
+  | .range _ op k v _ b =>
+    (if op == some ":=" then optExprIdents k ++ optExprIdents v else []) ++ Stmt.declares b
+  | .switchStmt _ i _ _ cs =>
+    (match i with | some i => Stmt.declares i | none => []) ++
+      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .typeSwitch _ i g _ cs =>
+    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares g ++
+      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | _ => []
+decreasing_by
+  all_goals first
+    | (simp_wf; omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
+       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
+       simp at h1 h2 ⊢
+       omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
+       omega)
+
+/-- The names of the parameters or results of a function, with `_` for one
+without a name. -/
+def fieldNames (fields : List Field) : List String :=
+  fields.flatMap fun
+    | .mk _ [] _ _ => []
+    | .mk _ names _ _ => names
+
+/-- The functions of the declarations that name a variable of `vars` or a
+function of `prev`. -/
+def statefulStep (decls : List Decl) (vars prev : List String) : List String :=
+  decls.filterMap fun
+    | .func _ none name _ _ body =>
+      if (Stmt.idents body).any fun x => vars.contains x || prev.contains x then some name else none
+    | _ => none
+
+/-- `statefulStep` applied to `prev` at most `n` times, until it adds no
+function. Each step keeps the functions of the one before, so a step that
+adds none gives the same list as every later step. -/
+def statefulFrom (decls : List Decl) (vars prev : List String) : Nat → List String
+  | 0 => prev
+  | n + 1 =>
+    let next := statefulStep decls vars prev
+    if next.length ≤ prev.length then next else statefulFrom decls vars next n
+
+/-- The functions of the declarations that use state: those that name a
+variable of `vars`, then, up to `n` times, those that name one of these.
+The search stops as soon as a step adds no function, so a package costs a
+few passes over its declarations rather than one for each function. -/
+def statefulFuncs (decls : List Decl) (vars : List String) (n : Nat) : List String :=
+  statefulFrom decls vars (statefulStep decls vars []) n
+
+/-- The functions of the declarations whose body assigns a variable of
+`vars`. -/
+def writerFuncs (decls : List Decl) (vars : List String) : List String :=
+  decls.filterMap fun
+    | .func _ none name _ _ body => if (Stmt.writes body).any vars.contains then some name else none
+    | _ => none
+
+/-- `return es` in a function that assigns state: the values, then the final
+value of each variable of `vars`. A bare `return` of a function with named
+results stays as it is, outside the model. -/
+def Stmt.withState (vars : List String) (named : Bool) : Stmt → Stmt
+  | .block sp ss => .block sp (ss.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s)
+  | .ret sp es =>
+    if named && es.isEmpty then .ret sp es else .ret sp (es ++ vars.map (.ident sp))
+  | .ifStmt sp i c b e =>
+    .ifStmt sp i c (Stmt.withState vars named b)
+      (match e with | some e => some (Stmt.withState vars named e) | none => none)
+  | .forStmt sp i c p b => .forStmt sp i c p (Stmt.withState vars named b)
+  | .range sp op k v x b => .range sp op k v x (Stmt.withState vars named b)
+  | .switchStmt sp i t bsp cs =>
+    .switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
+      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
+  | .typeSwitch sp i g bsp cs =>
+    .typeSwitch sp i g bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
+      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
+  | s => s
+decreasing_by
+  all_goals first
+    | (simp_wf; omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
+       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
+       simp at h1 h2 ⊢
+       omega)
+    | (simp_wf
+       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
+       omega)
+
+/-- The body that a function of the program runs. A function that assigns
+state returns the state after its results, and one without results returns
+the state when it reaches its end. -/
+def funcBody (vars : List String) (writer : Bool) (results : Option (List Field)) (body : Stmt) :
+    Stmt :=
+  if !writer then withResults results body
+  else match body, results with
+    | .block sp ss, none =>
+      .block sp ((ss.map (Stmt.withState vars false)) ++ [.ret sp (vars.map (.ident sp))])
+    | _, _ => Stmt.withState vars (!(fieldNames (results.getD [])).isEmpty) (withResults results body)
+
+/-- The function `f` of the declarations, as a call of `f` finds it. `vars`
+are the variables of state, `stateful` the functions that use them and
+`writers` those that assign them. -/
+def funcOf (vars stateful writers : List String) : Decl → Option (String × List String × Stmt)
+  | .func _ none name params results body =>
+    if name == "init" || name == "_" then none
+    else if stateful.contains name then
+      if (paramNames params ++ fieldNames (results.getD []) ++ Stmt.declares body).any vars.contains
+      then none
+      else some (name, vars ++ paramNames params, funcBody vars (writers.contains name) results body)
+    else some (name, paramNames params, withResults results body)
+  | _ => none
+
 /-- The program of the declarations of a package's files. -/
-def program (decls : List Decl) : Program where
-  funcs := decls.filterMap funcOf
-  names := decls.flatMap declNames
-  types := decls.flatMap (declTypes (decls.flatMap declNames))
-  consts := decls.flatMap (declConsts (decls.flatMap declNames)) ++
-    decls.flatMap (declVars (decls.flatMap declNames) (decls.flatMap declWrites))
-  structs := decls.flatMap declStructs
+def program (decls : List Decl) : Program :=
+  let names := decls.flatMap declNames
+  let fs := funcDecls decls
+  let vars := decls.flatMap (declVars names (decls.flatMap declWrites) true)
+  let stateful := statefulFuncs fs (vars.map (·.1)) fs.length
+  let writers := writerFuncs fs (vars.map (·.1))
+  { funcs := fs.filterMap (funcOf (vars.map (·.1)) stateful writers)
+    methods := methodTable decls
+    names := names
+    types := decls.flatMap (declTypes names)
+    consts := decls.flatMap (declConsts names) ++
+      decls.flatMap (declVars names (decls.flatMap declWrites))
+    structs := decls.flatMap declStructs
+    vars := vars
+    stateful := stateful
+    writers := writers }
 
 /-- The value of a package-level name that no variable hides: a constant of
 the package, or a predeclared name that the package does not declare (Go
@@ -984,6 +1254,30 @@ statement is larger than the same statement without it. -/
 theorem stmt_size_pos (s : Stmt) : 0 < sizeOf s := by
   cases s <;> simp <;> omega
 
+/-- The value of the name `name`: a variable hides a constant of the package
+and a predeclared name (Go specification, "Declarations and scope"). -/
+def evalIdent (p : Program) (env : Env) (name : String) : Res Val Val :=
+  match env.lookup name with
+  | some v => .ok v
+  | none => Res.lift (global p name)
+
+/-- The values of the names `xs`, in order. -/
+def evalIdents (p : Program) (env : Env) : List String → Res Val (List Val)
+  | [] => .ok []
+  | x :: xs => (evalIdent p env x).andThen fun v => (evalIdents p env xs).andThen fun vs => .ok (v :: vs)
+
+/-- The variables of state that a call of `f` passes in front of its
+arguments: all of them when `f` uses state, and none otherwise. -/
+def stateNames (p : Program) (f : String) : List String :=
+  if p.stateful.contains f then p.vars.map (·.1) else []
+
+/-- The arguments of a call of `f` as the translator writes them: the
+variables of state that it passes, then the call's own arguments. A call
+reads the state before its arguments, which cannot change it, because a call
+of a function that assigns state is outside the model inside an expression. -/
+def stateArgs (p : Program) (f : String) (args : List Expr) : List Expr :=
+  (stateNames p f).map (.ident default) ++ args
+
 mutual
 
 /-- The value of `e`. `fuel` bounds the depth of nested calls, so that the
@@ -993,10 +1287,7 @@ evaluation. -/
 def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
   -- A variable hides a constant of the package and a predeclared name (Go
   -- specification, "Declarations and scope").
-  | .ident _ name =>
-    match env.lookup name with
-    | some v => .ok v
-    | none => Res.lift (global p name)
+  | .ident _ name => evalIdent p env name
   | .lit _ .int raw => Res.lift (do return .int (← intLit? raw))
   | .lit _ .string raw => Res.lift (do return .str (← stringLit? raw))
   | .paren _ e => eval p fuel env e
@@ -1044,7 +1335,18 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
           (evalList p fuel env sizes).andThen fun ns => makeSlice p te ns
         | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
         | _, _ => none
-      | none => callFunc p fuel env f args
+      | none =>
+        -- A call of a function that assigns state would change the state
+        -- inside an expression, which the model does not have.
+        if p.writers.contains f then none
+        else callFunc p fuel env f args
+  -- `x.M(a, …)` calls the method `M` with `x` as the receiver, evaluated
+  -- before the arguments (Go specification, "Calls" and "Order of
+  -- evaluation"). A method that assigns state is outside the model here too.
+  | .call _ (.selector _ x m) args false =>
+    match p.methods.lookup m with
+    | some f => if p.writers.contains f then none else callFunc p fuel env f (x :: args)
+    | none => none
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
   -- `T{…}`: the elements are evaluated in order (Go specification, "Order
@@ -1067,7 +1369,9 @@ to its argument, and the body runs. A panic in the body is a panic of the
 call (Go specification, "Handling panics"), because the subset has no
 `recover`. -/
 def callFunc (p : Program) (fuel : Nat) (env : Env) (f : String) (args : List Expr) : Res Val Val :=
+    (evalIdents p env (stateNames p f)).andThen fun ss =>
     (evalList p fuel env args).andThen fun vs =>
+      let vs := ss ++ vs
       match fuel with
       | 0 => none
       | fuel + 1 =>
@@ -1280,6 +1584,25 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
       (fun value outer => (outer.lookup index).map fun _ => (k, value) :: outer.set index value)
       (fun outer inner => some (inner.drop (inner.length - outer.length))) env
       ((upTo lo hi).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
+  -- `for _, x := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `x` to the next element. The body cannot
+  -- change `x` or `s`, so the elements are those of the slice before the
+  -- loop.
+  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident ssp s)
+      (.block bsp body) => do
+    if x == "_" || x == s || !countedBodySafe [x, s] (.block bsp body) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => (exec p fuel inner body).map Outcome.toLoop)
+      (fun value outer => some ((x, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env vs
     match out with
     | .normal inner => some (.normal inner)
     | .ret (.ok value) => some (.ret value)

@@ -1018,7 +1018,7 @@ exponent is not a literal, which throws a `RangeError` when it is negative. -/
 def stmtThrows (fns : List FnInfo) : Stmt → Bool
   | .tryCatch .. => true
   | .throwStmt .. => true
-  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e || Eval.Expr.powMayThrow e
+  | .varDecl _ { init := some e, .. } | .returnStmt _ (some e) => callsThrowing fns e || Eval.Expr.mayRangeError e
   -- Only a map borrow that can throw stays a statement call after the
   -- hoisting (`Eval.hoistThrows`).
   | .exprStmt _ e => callsThrowing fns e
@@ -1144,7 +1144,7 @@ def isNumberName (name : String) : Bool :=
 hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
-    name == "Object" || name == "Date" || name == "RangeError"
+    name == "Object" || name == "Date" || name == "RangeError" || name == "BigInt"
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -3292,6 +3292,8 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
   if name == "Number" then
     if env.has "Number" then noCall
     return ← translateNumberCall (translateExpr fuel env none) s args
+  if name == "BigInt" then
+    reject s "BigInt(x) must be the whole value of a const, a let or a return, where the output can throw its RangeError"
   if (name == "isNaN" || name == "isFinite") && !env.functions.any (·.name == name) then
     reject s s!"the global {name} converts its argument to a number; use Number.{name}"
   let fn ← orReject (env.functions.find? (·.name == name)) s
@@ -3875,12 +3877,6 @@ def translateReturnCall (env : Env) (s : Span) (cs sp : Span) (name : String)
   let .call ref outs := code.code | reject s "unsupported call"
   return (ref, outs)
 
-/-- The parts of `e` when it is `a ** b` whose exponent is not a bigint
-literal: the span, `a` and `b`. -/
-def rangePow? : Expr → Option (Span × Expr × Expr)
-  | .binary s .exp l r => if Eval.Expr.powMayThrow (.binary s .exp l r) then some (s, l, r) else none
-  | _ => none
-
 /-- `a ** b` on bigints, where `b` is not a literal, as the whole value of a
 declaration or a `return`: the code of the power, and of the test `b < 0`
 on which JS throws a `RangeError` (BigInt::exponentiate, ECMA-262
@@ -3893,6 +3889,26 @@ def translateRangePow (env : Env) (s : Span) (l r : Expr) : TM (IR.Expr × IR.Ex
   unless a.type == .bigint && b.type == .bigint do reject s "'**' needs two bigints"
   requireFeature s .bigintRangeError
   return (.ext .bigintPowInt [a.value, b.value], .order .lt b.value (.int 0))
+
+/-- `BigInt(x)` on a number, as the whole value of a declaration or a
+`return`: the code of the integer, and of the test that `x` is not
+integral, on which JS throws a `RangeError` (NumberToBigInt, ECMA-262
+§21.2.1.1.1). -/
+def translateRangeBigInt (env : Env) (s : Span) (x : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the BigInt call out of it"
+  if env.has "BigInt" then reject s "a local named BigInt hides the global"
+  let a ← translateExpr (← fuelLimit) env (some .number) x
+  unless a.type == .number do reject s "BigInt(x) needs a number"
+  requireFeature s .bigintOfNumber
+  return (.ext .bigintOfNumber [a.value], .ext .bigintOfNumberFails [a.value])
+
+/-- An operation that can throw a built-in `RangeError`, as the whole value
+of a declaration or a `return` (`Eval.Expr.mayRangeError`): the code of
+its value, and of the test on which it throws. -/
+def translateRange (env : Env) : Expr → TM (IR.Expr × IR.Expr)
+  | .binary s .exp l r => translateRangePow env s l r
+  | .call s (.ident _ "BigInt") [x] => translateRangeBigInt env s x
+  | e => reject e.span "unsupported operation"
 
 /-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
 the output gives no value where the source's operands give none, and throws
@@ -4465,9 +4481,10 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         let (ref, outs) ← translateReturnCall env s cs sp name args
         return .bind "r" ref outs (tail.returnBody (IR.Expr.pure (.var "r")))
       | none =>
-        -- `return a ** b`, where `b` is not a literal: a negative `b` throws.
-        if let some (ps, l, r) := rangePow? v then
-          let (pow, test) ← translateRangePow env ps l r
+        -- `return a ** b`, where `b` is not a literal, or `return BigInt(x)`:
+        -- these can throw a `RangeError`.
+        if Eval.Expr.mayRangeError v then
+          let (pow, test) ← translateRange env v
           unless (← get).returnType == .bigint do
             reject s "the value does not have the function's return type"
           return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
@@ -4606,14 +4623,13 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let some r := fn.borrowValue
       | reject s s!"'{fn.name}' returns nothing; call it as a statement of its own"
     if fn.name == "Number" then reject s "invalid map borrow"
-    if fn.throws then
-      reject s s!"a call of '{fn.name}' may throw, and a borrow that returns a value cannot pass a throw on yet"
+    if fn.name == "BigInt" then reject s "invalid map borrow"
     let declared ← translateAnnotation d.type
     unless declared.all (· == r) do reject s "the call must have the declared type"
     let (names, call) ← translateBorrowCall env s fn is args
     let .call ref outs := call | reject s "invalid map borrow"
     let env' ← declare env s d.name (if d.kind == .const then .const else .«let») r
-    return .letBorrow false (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
+    return .letBorrow fn.throws (some d.name) names ref is outs (← translateStatements fuel env' tail rest)
   match throwingCall? env.functions init with
   -- `const x = f(a)`, where `f` can throw: the output passes its error on, and
   -- binds `x` to the value otherwise.
@@ -4621,9 +4637,10 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     let (ref, outs, env') ← translateBindHead env s d cs sp name args
     return .bind d.name ref outs (← translateStatements fuel env' tail rest)
   | none =>
-    -- `const x = a ** b`, where `b` is not a literal: a negative `b` throws.
-    if let some (ps, l, r) := rangePow? init then
-      let (pow, test) ← translateRangePow env ps l r
+    -- `const x = a ** b`, where `b` is not a literal, or `const x =
+    -- BigInt(y)`: these can throw a `RangeError`.
+    if Eval.Expr.mayRangeError init then
+      let (pow, test) ← translateRange env init
       let declared ← translateAnnotation d.type
       unless declared.all (· == .bigint) do reject s "the value must have the declared type"
       let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint
@@ -5202,6 +5219,32 @@ def translateAlias (s : Span) (exported : Bool) (name : String) (typeParams : Li
     typeParams := [], aliases := c.aliases ++ [{ file := c.file, name, exported, typeParams, type := ty }] }
   return .alias name typeParams ty.lean
 
+/-- Why a function that returns `void` is not a map borrow, at the place
+that stops it. Only a map borrow may return `void`, so without this the
+error would name `void` as the unsupported type. -/
+def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeExpr) (body : Stmt) :
+    Option (Span × String) :=
+  let is := mapParamIndices params
+  let ps := paramNamesAt params is
+  let pre := "a function that returns void must be a map borrow, which changes its Map parameters: "
+  if !typeParams.isEmpty then some (ret.span, pre ++ "a generic function cannot be one")
+  else if is.isEmpty then some (ret.span, pre ++ "this function has no parameter of type Map")
+  else match params.find? (·.optional) with
+  | some p => some (p.span, pre ++ "a map borrow may not have optional parameters")
+  | none =>
+    match body.borrowSplit (some ret) with
+    | none => some (body.span, pre ++ "the body must be a block")
+    | some (ss, _) =>
+      match ss.find? (fun s => !s.borrowTop ps false) with
+      | some s => some (s.span, pre ++ "a map borrow may hold only set, delete and throw statements, \
+          calls that pass its maps on, const declarations, if statements, for…of loops over a \
+          variable and early returns, and its expressions may only read values, with get, has, \
+          fields and operators, and call no other function")
+      | none =>
+        match ps.find? (fun p => !ss.any fun s => (s.borrowTargets ps).contains p) with
+        | some p => some (ret.span, pre ++ s!"the map parameter '{p}' is never changed")
+        | none => none
+
 /-- The type of a parameter of type `type`, after parameters of the types
 `before`: `T`, or the optional `T` of `x?: T`, which is `undefined` when a
 call leaves it out. TypeScript lets no required parameter follow an optional
@@ -5226,7 +5269,13 @@ def functionReturnType (borrow : Option (List Nat)) (value : Option Ty) (types :
   | some is, some v => do
     let tys ← orReject (is.mapM (types[·]?)) s "the borrowed parameter has no type"
     return .tuple (v :: tys)
-  | none, _ => isolated (translateReturnType env params rt body)
+  | none, _ => isolated do
+    -- Only a map borrow may return `void`, so say why this function is not
+    -- one, rather than that `void` is not a type.
+    if let .keyword _ "void" := rt then
+      if let some (sp, why) := borrowRefusal (← get).typeParams params rt body then
+        reject sp why
+    translateReturnType env params rt body
 
 /-- A borrowing function must keep the borrow that the module gives it and
 return its value and its changed maps on normal completion. No other call

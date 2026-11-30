@@ -134,6 +134,20 @@ does for a constant. A variable that some code changes stays on the string
 translation, as the
 [decision record](../decisions/2026-11-26-go-package-variables.md) explains.
 
+A pure function may also read or assign an unexported package-level variable
+that the package changes. Such a function takes every variable of the
+package's state as its first parameters, and a function that assigns one
+also returns them after its own results. For example, `func Bump(d int) int`
+that assigns `count` becomes `def Bump (count : Int) (d : Int) : (Int × Int)`.
+A call of a function that assigns a variable cannot stand inside an
+expression, because Go leaves open whether `x` in `x + f()` is read before
+or after the call. The translator refuses such a call with a message. For
+now it also refuses a call of such a function as a statement. The proved
+path takes these functions only when it proves every function that assigns
+a variable. A function may not declare a name of a variable it uses. The
+[decision record](../decisions/2026-11-29-go-package-state.md) gives the
+reasons.
+
 A pure function may also use a struct type of the package whose fields have
 those four types, such as `type Point struct { X int; Y int }`. It may build
 one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
@@ -225,7 +239,11 @@ gives the reasons. The corpus package `strbytes` shows the output.
 
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
-Go might not evaluate. The corpus package `divide` shows the output.
+Go might not evaluate. It also refuses a statement that mixes an index inside
+the argument of a call or `len` with a division or an index outside one,
+such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
+the specification allows
+([decision](../decisions/2026-11-30-go-check-order.md)). The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
@@ -276,6 +294,20 @@ assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
 
+The proved path accepts `for _, x := range s` over a local slice `s`, with
+`break` and `continue`, when the body changes neither `x` nor `s` and holds
+no other loop. It folds over `s` with `List.foldl` or `forIn`. The index
+forms `for i := range s` and `for i, x := range s` stay refused. The
+[decision record](../decisions/2026-11-30-go-range-slices.md) gives the
+details, and the corpus package `ranges` shows the output.
+
+The proved path accepts a method with a value receiver on a struct type,
+`func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
+`x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
+name that several types declare and calls of methods that can panic stay
+refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
+the reasons, and the corpus package `methods` shows the output.
+
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
 local, `len` of a local, or a sum, difference or product of those. Each bound
@@ -315,11 +347,10 @@ read `i`. It is proved as the counted loop
 `for i' := i; i' < b; i'++ { i = i'; …; i++ }`, so `i` keeps its last
 value after the loop. Other condition loops stay refused, because the proved
 path has no termination measure for them. The
-[decision record](../decisions/2026-12-01-go-condition-loops.md) gives the
+[decision record](../decisions/2026-11-30-go-condition-loops.md) gives the
 details, and the corpus package `while` shows the output.
 The other restrictions keep the loop within the existing state-only body
-translation and the leading-loop proof. Slice ranges remain outside the proved
-path until the loop core takes a slice as its list of items. The older string translator's
+translation and the leading-loop proof. Ranges over slices use the same loop core; see below. The older string translator's
 range support is unchanged and is not covered by this theorem.
 
 `Pure.lean` is a total function, so Lean can reason about it. It does not

@@ -261,6 +261,22 @@ structure CallsAgree (p : Eval.Program) (fs : List (DeclRef × List String × IR
       Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
         some (.normal afterS) ∧
       ∀ q ∈ r :: params, afterS.lookup q = after.lookup q
+  /-- A throw out of a borrowing function that returns a value throws the
+  same value in the source. -/
+  valueError : ∀ k, fuel = k + 1 → ∀ key ps body indices params r (vs : List (Val N)) t,
+    fs.lookup key = some (ps, body) →
+    indices.mapM (ps[·]?) = some params →
+    body.returnedState = some (r :: params) →
+    r ∉ ps →
+    ps.length = vs.length →
+    IR.Body.exec fs k ((r, .undefined) :: (ps.zip vs).reverse) body = some (.ret (.error t)) →
+    ∃ source,
+      (Eval.functionsOf p).lookup key = some (ps, source) ∧
+      (Eval.borrowsOf ⟨p, key.file⟩).lookup key.name = some indices ∧
+      source.borrowResult? = some r ∧
+      Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) ps source = false ∧
+      Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
+        some (.ret (.error t))
 
 instance : CoeFun (CallsAgree (N := N) p fs fuel)
     (fun _ => ∀ key vs r, callO (N := N) fs fuel key vs = some r → callS p fuel key vs = some r) :=
@@ -954,21 +970,22 @@ omit [JSNumber N] in
   | some r => cases r <;> simp [Except.toOption]
 
 theorem evalCall_eq (name : String) (args : List Expr) (ρ : Eval.Env N) (hn : name ≠ "Number")
-    (hl : ρ.lookup name = none) :
+    (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.evalCall m fuel ρ name args =
       (Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs := by
   have hn' : (name == "Number") = false := by simpa using hn
+  have hb' : (name == "BigInt") = false := by simpa using hb
   rw [Eval.evalCall]
   cases Eval.evalList m fuel ρ args <;> cases fuel <;> cases Eval.resolve m name <;>
-    simp only [hn', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
+    simp only [hn', hb', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.Env N)
-    (hn : name ≠ "Number") (hl : ρ.lookup name = none) :
+    (hn : name ≠ "Number") (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.eval m fuel ρ (.call sp (.ident sp' name) args) =
       ((Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs).bind Except.toOption := by
-  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hl]; rfl
+  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hb hl]; rfl
 
 /-- Where bigint `**` gives a value, the exponent is not negative, so
 `powTop` gives the same value. -/

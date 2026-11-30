@@ -104,8 +104,10 @@ so no caller can observe them. The hoisting that moves a throwing call
 into a declaration of its own leaves a call of a borrowing function in
 place, because only the call statement copies the maps back. A function
 that borrows nothing must end with a `return`, so that the output never
-gives an ordinary call a state result. A call of a borrowing function
-that both returns a value and may throw is refused for now.
+gives an ordinary call a state result. A borrowing function that returns
+a value may throw as well. The spec ends the declaration that makes the
+call with the same error, and `CallsAgree.valueError` relates the throw
+of the output to the throw of the source.
 
 A borrowing function may also change its maps inside `if` statements and
 `for…of` loops, and it may `throw`. The translator already turns these
@@ -118,9 +120,29 @@ rest of the body into an `else` of that `if`, because JavaScript runs the
 same statements either way. The translator translates that same body, so
 `program_sound` covers these functions without a new proof.
 
-Step 8 remains open. Imported borrowing functions remain refused. A branch
-or loop that forwards a map, an early return in a function that returns a
-value, and a loop with `break`, `continue` or `return` remain refused too.
+A branch or loop may forward a map to another borrowing function too. The
+ownership check (`borrowOwnershipBody`) and the forwarding check
+(`borrowCallsValid`) now look inside `if` statements, `for…of` loops and
+blocks. The proofs read neither check, so they did not change.
+
+A borrowing body may also read values (issue #334). `Expr.borrowValue` now
+accepts field and element reads, unary operators and `?:` too, and `set`
+arguments and forwarding arguments use it. A `const` declaration of such a
+value may stand among the updates. The output state check
+(`Body.returnedState`) also looks through `match` branches, so a body that
+tests the kind of a union keeps its maps. The proofs take the body and the
+state check as given, so they did not change. A `void` function that is not
+a borrow now fails with the reason, rather than with `void` as an
+unsupported type.
+
+A function that returns a value may return early as well. `borrowBody`
+turns each early `return e` into `r = e` in the branch, and puts the rest of
+the body in an `else`. `borrowResult?` follows the last `else` to find `r`.
+The proofs treat `borrowResult?` and the body as given, so they did not
+change.
+
+Step 8 remains open. Imported borrowing functions remain refused. A loop
+with `break`, `continue` or `return` remains refused too.
 Borrowing functions receive no per-file certificate yet. A wider
 result must preserve the final parameter bindings on every supported
 completion path; the statement proof must also relate newly declared

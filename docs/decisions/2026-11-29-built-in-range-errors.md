@@ -49,15 +49,20 @@ The first operation is bigint `a ** b` whose exponent is not a literal.
 shows that the output throws exactly when `b` is negative, and otherwise
 gives `a ^ b.toNat`.
 
+The second operation is `BigInt(n)` on a number. `JSNumber.toBigInt? n` is
+`toInt n` when `Number.isInteger(n)`, and `none` otherwise. The output
+throws when it is `none`. The proof needs no new number law, because
+`toBigInt?` is defined from `isInteger` and `toInt`, which the model
+already has. What the definition claims about the engine is that `toInt`
+is exact on an integral double, even far past the safe range. Lean cannot
+check that, so `interpreter.test.ts` compares the interpreter with Node on
+fractions, `NaN`, the infinities and integral doubles up to `1.5e300`.
+
 ## What is left out
 
-`BigInt(n)`, `d.toISOString()` and padding with a length that is not a
-literal can use the same model, but each needs its own work, so they stay
-refused for now.
+`d.toISOString()` and padding with a length that is not a literal can use
+the same model, but each needs its own work, so they stay refused for now.
 
-- `BigInt(n)` needs a model of the integer test on the abstract number type,
-  and of the conversion of an integral number to `Int`. Neither exists
-  yet, and both need new number laws that `jsNumberLaws.test.ts` checks.
 - `d.toISOString()` needs the Date Time String Format as a function of
   `JSDate`, including six-digit years.
 - `padStart` and `padEnd` with a dynamic length throw only when the result

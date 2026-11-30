@@ -171,6 +171,13 @@ inductive ExprExt where
   /-- `(JSError.isRangeError e)`, on a caught error `e`:
   `e instanceof RangeError`. -/
   | errorIsRange
+  /-- `((JSNumber.toBigInt? x).getD 0)`, on `x`: `BigInt(x)` on a number.
+  The output tests `bigintOfNumberFails` first and throws a `RangeError`
+  then, so the default never shows. -/
+  | bigintOfNumber
+  /-- `(JSNumber.toBigInt? x).isNone`, on `x`: `BigInt(x)` throws a
+  `RangeError`, because `x` is not integral. -/
+  | bigintOfNumberFails
   /-- `none`, on no arguments, as an optional value: `undefined`, such as
   the argument of an optional parameter that a call leaves out. -/
   | undefined
@@ -524,6 +531,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .errorName, [a] => s!"({leanName names "JSError"}.name {argument a})"
   | .errorIsRange, [a] => s!"({leanName names "JSError"}.isRangeError {argument a})"
   | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
+  | .bigintOfNumber, [a] => s!"(({js}.toBigInt? {argument a}).getD 0)"
+  | .bigintOfNumberFails, [a] => s!"({js}.toBigInt? {argument a}).isNone"
   | .stringOrder le, [a, b] =>
     s!"({leanName names "JSString"}.{if le then "le" else "lt"} {argument a} {argument b})"
   | .stringAppend left right, [a, b] =>

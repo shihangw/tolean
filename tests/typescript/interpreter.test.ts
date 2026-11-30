@@ -316,6 +316,55 @@ test('bigint ** with an exponent that is not a literal throws a RangeError as No
   }
 });
 
+test('BigInt(x) on a number throws a RangeError where Node does, and is exact otherwise', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/bigintOfNumber.ts', import.meta.url), 'utf8');
+  // Integral doubles far past the safe range check that the model's integer
+  // is exact; fractions, NaN and the infinities throw.
+  const xs: Array<number> = [
+    0, -0, 1, -1, 0.5, -2.5, 3, 2 ** 53, 2 ** 53 + 2, -(2 ** 60), 1e21, 1.5e300, -1.7976931348623157e308,
+    5e-324, NaN, Infinity, -Infinity,
+    ...fc.sample(fc.double(), { numRuns: 200, seed: 12 }),
+    ...fc.sample(fc.integer({ min: -(2 ** 31), max: 2 ** 31 }), { numRuns: 50, seed: 13 }),
+  ];
+  const calls = xs.flatMap((x) => ['toBig', 'doubled', 'caller'].map((f) => ({ function: f, args: [x] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map((c) => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('bigintOfNumber.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-of-number-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let ranges = 0;
+  let large = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${call.function}(${call.args[0]})`);
+    try {
+      const value = fn(...call.args);
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ value: encode(value) });
+      if (typeof value === 'bigint' && (value > 2n ** 53n || value < -(2n ** 53n))) large++;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ranges++;
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ throws: { error: ['RangeError', []] } });
+    }
+  }
+  expect(ranges).toBeGreaterThan(0);
+  expect(large).toBeGreaterThan(0);
+});
+
 test('a handler reads e.name and tests instanceof RangeError on a caught error as Node does', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/caughtRangeError.ts', import.meta.url), 'utf8');
   const calls: Array<{ function: string; args: Array<unknown> }> = [];
@@ -2011,6 +2060,61 @@ test('nullable conditional Record receivers agree with Node for both keys', asyn
   }
 });
 
+// A missing key that names a property of Object.prototype, such as
+// 'toString', makes an unguarded Record read return the inherited property,
+// so `?? 0` does not apply. The interpreter leaves the model there, while a
+// read guarded by Object.hasOwn gives the fallback, as Node does.
+test('Record reads with an Object.prototype key agree with Node', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function unguarded(r: Counts, key: string): number {
+  return r[key] ?? 0;
+}
+
+export function guarded(r: Counts, key: string): number {
+  if (Object.hasOwn(r, key)) {
+    return r[key] ?? 0;
+  }
+  return 0;
+}
+`;
+  const record = { apple: 3, toLocaleString: 5 };
+  const inherited = ['toString', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty'];
+  const keys = ['apple', 'toLocaleString', 'missing', ...inherited];
+  const calls = keys.flatMap(key => ['unguarded', 'guarded'].map(f => ({ function: f, args: [record, key] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-prototype-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    const label = `${call.function}(${String(call.args[1])})`;
+    if (call.function === 'unguarded' && inherited.includes(call.args[1] as string)) {
+      // Node returns the inherited property, which is not a number.
+      expect(typeof node, label).not.toBe('number');
+      expect(value === null || !('value' in value), label).toBe(true);
+    } else {
+      expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', label)
+        .toBe(canonical(encode(node)));
+    }
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.
@@ -3227,6 +3331,14 @@ test('a throw out of a map borrow ends the owner with the same error', async () 
         'put(m, x); return m.get(1n) ?? 0n; }',
       refused: true,
     },
+    {
+      // A borrow that returns a value passes the throw on too.
+      source: check +
+        'function put(m: Map<bigint, bigint>, x: bigint): bigint { m.set(2n, x); check(x); m.set(1n, x); return x + 1n; }\n' +
+        'export function f(x: bigint): bigint { const m = new Map<bigint, bigint>(); ' +
+        'const y = put(m, x); return y * 10n + (m.get(1n) ?? 7n) + (m.get(2n) ?? 0n); }',
+      refused: false,
+    },
   ];
   const inputs = [-9n, 0n, 17n];
   const run = spawnSync(tolean, ['interpret'], {
@@ -3355,7 +3467,7 @@ test('map borrows with control flow agree with Node', async () => {
     },
     {
       source:
-        '// A non-void borrow may not return early yet.\n' +
+        '// A borrow that returns a value may return early.\n' +
         'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
         '  if (x > 3n) {\n' +
         '    return 0n;\n' +
@@ -3368,11 +3480,11 @@ test('map borrows with control flow agree with Node', async () => {
         '  const y = bump(m, x);\n' +
         '  return y + (m.get(x) ?? 0n);\n' +
         '}\n',
-      refused: true,
+      refused: false,
     },
     {
       source:
-        '// A branch may not forward its map yet.\n' +
+        '// A branch may forward its map.\n' +
         'function put(m: Map<bigint, bigint>, x: bigint): void { m.set(x, 1n); }\n' +
         'function maybe(m: Map<bigint, bigint>, x: bigint): void {\n' +
         '  m.delete(0n);\n' +
@@ -3385,7 +3497,95 @@ test('map borrows with control flow agree with Node', async () => {
         '  maybe(m, x);\n' +
         '  return m.get(x) ?? 0n;\n' +
         '}\n',
+      refused: false,
+    },
+    {
+      // Loops and branches forward maps, in a borrow and in its caller.
+      source:
+        'function put(m: Map<bigint, bigint>, k: bigint, x: bigint): void { m.set(k, x); }\n' +
+        'function fill(m: Map<bigint, bigint>, ks: ReadonlyArray<bigint>, x: bigint): bigint {\n' +
+        '  for (const k of ks) {\n' +
+        '    if (k > x) {\n' +
+        '      put(m, k, x);\n' +
+        '    } else {\n' +
+        '      m.delete(k);\n' +
+        '    }\n' +
+        '  }\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const ks: ReadonlyArray<bigint> = [1n, 4n, 9n];\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(1n, 2n);\n' +
+        '  if (x !== 3n) {\n' +
+        '    put(m, 20n, x);\n' +
+        '  }\n' +
+        '  for (const k of ks) {\n' +
+        '    put(m, k + 10n, k);\n' +
+        '  }\n' +
+        '  const y = fill(m, ks, x);\n' +
+        '  return y * 1000n + (m.get(1n) ?? 5n) * 100n + (m.get(9n) ?? 0n) * 10n + (m.get(20n) ?? 7n) + (m.get(14n) ?? 0n);\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // A branch may not read an alias of a map that a call there changes.
+      source:
+        'function put(m: Map<bigint, bigint>, x: bigint): void { m.set(x, 1n); }\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const n = m;\n' +
+        '  if (x > 0n) {\n' +
+        '    put(m, x);\n' +
+        '  }\n' +
+        '  return n.get(x) ?? 0n;\n' +
+        '}\n',
       refused: true,
+    },
+    {
+      // A borrow reads its map and computes what it stores (issue #334).
+      source:
+        'interface Shelf { readonly kind: "shelf"; readonly id: bigint; }\n' +
+        'interface Outside { readonly kind: "outside"; }\n' +
+        'type Place = Shelf | Outside;\n' +
+        'function post(m: Map<bigint, bigint>, p: Place, delta: bigint): void {\n' +
+        '  if (p.kind === "shelf") {\n' +
+        '    const next = (m.get(p.id) ?? 0n) + delta;\n' +
+        '    m.set(p.id, next > 10n ? 10n : next);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const a: Place = { kind: "shelf", id: 1n };\n' +
+        '  const b: Place = { kind: "outside" };\n' +
+        '  post(m, a, x);\n' +
+        '  post(m, b, x);\n' +
+        '  post(m, a, -x * 2n);\n' +
+        '  return m.get(1n) ?? 99n;\n' +
+        '}\n',
+      refused: false,
+    },
+    {
+      // Early returns of a value, with and without braces.
+      source:
+        'function bump(m: Map<bigint, bigint>, x: bigint): bigint {\n' +
+        '  m.set(1n, x);\n' +
+        '  if (x < 0n) {\n' +
+        '    m.delete(2n);\n' +
+        '    return 99n;\n' +
+        '  }\n' +
+        '  if (m.has(x)) return x * 2n;\n' +
+        '  m.set(x, 9n);\n' +
+        '  return x;\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  m.set(2n, 6n);\n' +
+        '  m.set(4n, 5n);\n' +
+        '  const y = bump(m, x);\n' +
+        '  return y * 1000n + (m.get(1n) ?? 0n) * 100n + (m.get(2n) ?? 0n) * 10n + (m.get(x) ?? 0n);\n' +
+        '}\n',
+      refused: false,
     },
   ];
   const inputs = [-9n, 0n, 3n, 4n, 17n];
