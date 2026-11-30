@@ -954,21 +954,22 @@ omit [JSNumber N] in
   | some r => cases r <;> simp [Except.toOption]
 
 theorem evalCall_eq (name : String) (args : List Expr) (ρ : Eval.Env N) (hn : name ≠ "Number")
-    (hl : ρ.lookup name = none) :
+    (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.evalCall m fuel ρ name args =
       (Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs := by
   have hn' : (name == "Number") = false := by simpa using hn
+  have hb' : (name == "BigInt") = false := by simpa using hb
   rw [Eval.evalCall]
   cases Eval.evalList m fuel ρ args <;> cases fuel <;> cases Eval.resolve m name <;>
-    simp only [hn', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
+    simp only [hn', hb', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.Env N)
-    (hn : name ≠ "Number") (hl : ρ.lookup name = none) :
+    (hn : name ≠ "Number") (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.eval m fuel ρ (.call sp (.ident sp' name) args) =
       ((Eval.evalList m fuel ρ args).bind fun vs => (Eval.resolve m name).bind fun key =>
         callS m.program fuel key vs).bind Except.toOption := by
-  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hl]; rfl
+  rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hb hl]; rfl
 
 /-- Where bigint `**` gives a value, the exponent is not negative, so
 `powTop` gives the same value. -/
