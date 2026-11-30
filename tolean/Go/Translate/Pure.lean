@@ -206,10 +206,11 @@ def basicTypeOf (ctx : Ctx) : Expr → Option Ty
   | _ => none
 
 /-- The type of the elements of a slice type `[]T`: a struct type of the
-package, or what `basicTypeOf` gives. -/
+package, what `basicTypeOf` gives, or a slice of such elements. -/
 def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
   | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
 /-- The type that a type expression names: a struct type of the package, or
@@ -660,7 +661,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         -- With keys, each element at its index and zeros in the gaps.
         let some ps := Eval.slicePositions 0 elts
           | reject sp "the keys of a slice literal must be integer literals that grow, up to 2^20"
-        if t matches .strct _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
+        if t matches .strct _ | .slice _ then reject sp "the subset fills the gaps of a keyed slice literal only with zeros of predeclared types"
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
         unless codes.all (·.2.fits t) do reject sp "the elements do not fit the element type"
         pure (.list (Eval.placeAt (zeroCode t) 0 ps (codes.map (·.1))) t.lean, .slice t)

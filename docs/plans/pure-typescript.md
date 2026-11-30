@@ -197,6 +197,7 @@ write the certificate.
 
 `JSError.rangeError` models a built-in `RangeError`, whose message the
 program cannot read ([decision](../decisions/2026-11-29-built-in-range-errors.md)).
+A catch handler may read `e.name` of it and test `e instanceof RangeError`.
 The remaining operations above can throw it once their own models exist. The new number laws are hypotheses, as the
 current ones are. `jsNumberLaws.test.ts` checks each of them on every
 maintained Node release line.
@@ -401,8 +402,10 @@ that the earlier pull request already contains it.
   changing body with a final value return before it calls `execStmt`, then
   runs `execReturnState` once and writes the captured values back. This fixes
   execution order, not the supported syntax. Earlier returns with captured
-  changes still have no modeled result. Step 14 still tracks general final
-  return expressions, transitive captures and longer sibling call chains.
+  changes still have no modeled result. A final return expression over
+  parameters and captured variables is accepted. Step 14 still tracks final
+  returns that read body locals or call functions, transitive captures and
+  longer sibling call chains.
   Callers that change state only through a sibling call statement are
   accepted. Callers whose only change comes from a value-returning sibling
   are still refused.

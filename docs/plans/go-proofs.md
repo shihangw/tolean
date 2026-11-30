@@ -73,7 +73,8 @@ change the separate work on `switch` and `if`.
 | Done: `make([]T, 0)` and `make([]T, 0, c)` with a literal `c` up to 2^20 | `[]` | `make` with a nonzero or computed length, or a computed capacity |
 | Done: slices of structs and keyed elements with growing literal keys ([decision](../decisions/2026-11-30-go-slice-literals.md)) | `List P`; the zeros of the gaps written out | Keys that are not literals or do not grow, keyed literals of structs, elided element types |
 | Done: `xs[i] = e` on an owned local, also in a counted loop over `len(xs)` ([decision](../decisions/2026-12-01-go-slice-assign.md)) | `Go.sliceSet`, `List.set` after a test of the index | A parameter or a shared slice, a slice that a `range` walks or that a counted bound reads other than by `len(xs)`, `xs[i] op= e` |
-| Next: slices of slices | | Slice expressions `xs[a:b]`, whose capacity a later `append` reads |
+| Done: slices of slices ([decision](../decisions/2026-12-02-go-slices-of-slices.md)) | `List (List T)` | `xss[i][j] = e`, keyed literals of slices, inner literals without their type |
+| Next: slice expressions `xs[a:b]` | | Expressions whose capacity a later `append` reads |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
 An index check inside the argument of a call or `len`, mixed in one statement
@@ -92,7 +93,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool` and `string` without loops ([decision](../decisions/2026-11-30-go-certificates.md)). Loops, structs, slices, tuples, methods and package state are open |
 
 ## Open questions
 
