@@ -5309,7 +5309,7 @@ theorem translateStateValue_ok {stmts : Translate.Env → Tail → List Stmt →
     rotate_left
     · simp at h
     rename_i hvf
-    simp only [pure_bind, bind_ok, fuelLimit_ok] at h
+    simp only [bind_ok, fuelLimit_ok] at h
     obtain ⟨F, c₃, ⟨rfl, rfl⟩, code, c₄, hc, h⟩ := h
     simp only [ite_state] at h
     split at h
@@ -5521,7 +5521,7 @@ theorem localStateValueCall_run {env : Translate.Env} {fn : LocalFn}
   cases htv : IR.Expr.evalList fs k ρ1 (fn.changes.map IR.Expr.var ++ [code.value]) with
   | none => simp [htv] at hrun
   | some tv =>
-  simp only [htv, Option.bind_some, Option.pure_def, Option.bind_eq_bind, Option.some.injEq,
+  simp only [htv, Option.bind_some, Option.pure_def, Option.some.injEq,
     Outcome.ret.injEq, Except.ok.injEq] at hrun
   subst hrun
   obtain ⟨cvs, cvl, rfl, hcvs, hcl1, hlen1⟩ := evalList_append_inv fs k htv
@@ -5768,7 +5768,7 @@ theorem translateLocalReturn_sound (hc : CallsAgree (N := N) m.program fs fuel)
       obtain ⟨_, _, _, _, _, hlen⟩ := localCallProblem_none hp
       exact localStateReturn_sim m fs fuel hp hw hname hn hsr (fun k hk => ihL k hk _ _ _ _ _ _ hb)
         (translateLocalArgs_sim m fs fuel hc _ _ _ _ _ hlen hargs)
-    simp only [hsr, pure_bind, bind_ok, get_ok, pure_ok] at h
+    simp only [hsr, pure_bind] at h
     rcases hsv : lfn.stateValue with _ | ⟨ss, e⟩
     rotate_left
     · simp only [hsv, bind_ok, get_ok, pure_ok] at h
@@ -5862,7 +5862,7 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel)
           (by simpa using hconst) hfresh hp hw hname hn hsr
           (fun k hk => ihL k hk _ _ _ _ _ _ hb)
           (translateLocalArgs_sim m fs fuel hc _ _ _ _ _ hlen hargs) (ihS _ _ _ _ _ _ hrb)
-      simp only [hsr, bind_ok] at h
+      simp only [hsr] at h
       rcases hsv : lfn.stateValue with _ | ⟨ss, e⟩
       rotate_left
       · simp only [hsv, bind_ok, pure_ok] at h
