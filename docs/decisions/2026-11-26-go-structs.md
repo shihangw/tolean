@@ -32,10 +32,10 @@ stay on the string translation.
 
 ## Why some forms are refused
 
-- A keyed literal with some fields missing or out of order: Go fills the
-  missing fields with zero values and still evaluates the elements in the
-  order written. Accepting it would make the proof follow two orders. The
-  forms above cover the common uses, and the rest can come later.
+- A keyed literal with fields out of order: Go still evaluates the
+  elements in the order written, so the output would have to evaluate them
+  in one order and place them in another. Accepting it would make the proof
+  follow two orders.
 - `==` and `!=` on structs: the output would need a decidable equality on
   every generated structure. The proved path refuses the comparison until a
   program needs it.
@@ -53,6 +53,17 @@ the zero value of each field (`Pure.elemZero`), which the output already
 uses for an index out of range. `elemZero_sound` in `Proof/Stmt.lean` proves
 that this code gives the struct that the interpreter's `zeroOf` gives. The
 differential generator declares some struct locals this way.
+
+## A keyed literal that leaves out fields
+
+This was refused at first too. A later change accepts it when the keys name
+fields in the order of the fields: the output's literal writes every field,
+with the element's code for a named field and the zero code for the others
+(`Pure.fillKeyed`). The elements are then still evaluated in the order
+written. `fillKeyed_sound` and `structLit_keyed` in `Proof/Expr.lean` prove
+that the result is the struct that the interpreter builds, with the
+elements' divisors in order. The differential generator leaves out some
+fields of keyed literals.
 
 ## Proof
 
