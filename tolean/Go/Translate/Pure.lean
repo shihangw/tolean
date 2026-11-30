@@ -1358,25 +1358,25 @@ def findFunc (decls : List Decl) (name : String) : Option Decl :=
 /-- Translate the functions named in `order`, in that order, after those in
 `acc`. A function that the translator refuses is left out, and so is any
 function that calls it. -/
-def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × FnSig) →
+def translateFuncsFrom (decls : List Decl) (p : Eval.Program) : List String → List (IR.Decl × FnSig) →
     List (IR.Decl × FnSig)
   | [], acc => acc
   | n :: ns, acc =>
-    if acc.any (·.2.name == n) then translateFuncsFrom decls ns acc
+    if acc.any (·.2.name == n) then translateFuncsFrom decls p ns acc
     else match findFunc decls n with
-      | none => translateFuncsFrom decls ns acc
+      | none => translateFuncsFrom decls p ns acc
       | some d =>
-        if !ownsSlices d then translateFuncsFrom decls ns acc else
-        match translateFunc ⟨Eval.program decls, acc.map (·.2)⟩ d with
-        | .ok r => if r.2.name == n then translateFuncsFrom decls ns (acc ++ [r])
-          else translateFuncsFrom decls ns acc
-        | .error _ => translateFuncsFrom decls ns acc
+        if !ownsSlices d then translateFuncsFrom decls p ns acc else
+        match translateFunc ⟨p, acc.map (·.2)⟩ d with
+        | .ok r => if r.2.name == n then translateFuncsFrom decls p ns (acc ++ [r])
+          else translateFuncsFrom decls p ns acc
+        | .error _ => translateFuncsFrom decls p ns acc
 
 /-- The pure functions of a package that the translator accepts, from the
 declarations of all its files, in the order `order`. -/
 def translateFuncs (decls : List Decl) (order : List String) : List (IR.Decl × FnSig) :=
-  let out := translateFuncsFrom decls order []
   let p := Eval.program decls
+  let out := translateFuncsFrom decls p order []
   -- A function that uses a package-level variable that changes is kept only
   -- when every function that assigns one is translated too.
   if p.writers.all fun w => out.any (·.2.name == w) then out
