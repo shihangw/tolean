@@ -462,14 +462,14 @@ parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
-`bool`, `string`, a struct of the package, or a slice of one of these, also
+`bool`, `string`, a struct of the package, or a slice of one of these or of
+a slice of one, also
 when it can panic, and a function with several such results, and whose body and callees have no loop. The certificate
 defines an encoder for each struct, such as `encPoint`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
 the interpreter returns them. The reasons for the other functions are a
-loop, a method, a package-level variable that changes, or a slice of slices.
-The
+loop, a method, or a package-level variable that changes. The
 manifest marks the theorems as proved, and the translator as proved only
 when every function of the output has one. It keeps the parser tested,
 because the certificate does not check the parse.
