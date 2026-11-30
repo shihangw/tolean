@@ -2268,18 +2268,19 @@ def evalTopState (m : Scope) (fuel : Nat) (env : Env N) :
       match fuel with
       | 0 => none
       | k + 1 =>
-        let is ← (borrowsOf m).lookup name
+        let key ← resolve m name
+        let is ← (borrowsOf { m with file := key.file }).lookup key.name
         let targets ← borrowTargetsAt args is
         let targets := targets.map (·.2)
         if !decide targets.Nodup then none
-        let (params, body) ← (functionsOf m.program).lookup ⟨m.file, name⟩
+        let (params, body) ← (functionsOf m.program).lookup key
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
         let r ← body.borrowResult?
         -- A throw out of the body ends the declaration with the same
         -- error. The maps are not copied back: the body of a `try` may not
         -- make a call, so no caller can observe them.
-        match ← execStmt m k ((r, .undefined) :: (← bindArgs params vs)) body with
+        match ← execStmt { m with file := key.file } k ((r, .undefined) :: (← bindArgs params vs)) body with
         | .normal after =>
           let v ← after.lookup r
           let inner ← borrowedMaps after (targets.zip ps)
@@ -2545,16 +2546,19 @@ def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N
         | (.error t, _) => some (.ret (.error t))
       | some _ => none
       | none =>
-        let is ← (borrowsOf m).lookup name
+        -- The function runs in its own file (`resolve`), as `evalCall` runs
+        -- one, and that file says which parameters it borrows.
+        let key ← resolve m name
+        let is ← (borrowsOf { m with file := key.file }).lookup key.name
         let targets ← borrowTargetsAt args is
         let targets := targets.map (·.2)
         -- One map passed for two changed parameters would be shared, so
         -- copying each parameter back would not be the JS meaning.
         if !decide targets.Nodup then none
-        let (params, body) ← (functionsOf m.program).lookup ⟨m.file, name⟩
+        let (params, body) ← (functionsOf m.program).lookup key
         if !holdMaps env targets then none
         let ps ← is.mapM (params[·]?)
-        match ← execStmt m fuel (← bindArgs params vs) body with
+        match ← execStmt { m with file := key.file } fuel (← bindArgs params vs) body with
         | .normal after => return .normal (env.setAll (← borrowedMaps after (targets.zip ps)))
         -- A throw ends the caller too. No `try` body may make a call
         -- (`Stmt.catchSafe`), so nothing can observe the maps after it.
