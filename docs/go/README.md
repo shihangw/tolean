@@ -182,13 +182,15 @@ check. Such a local can also change an element with `xs[i] = e`, written
 evaluates `i` and `e`; the
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
-a computed capacity, slice expressions,
+a computed capacity, slice expressions with a high bound such as `xs[a:b]`,
 `xs == nil`, `xss[i][j] = e`, keyed elements whose keys are not growing
 literals, and `range` over a slice keep the function on the string
 translation. Slices of structs, such as `[]P{P{1, "a"}}`, slices of slices such as `[][]int{[]int{1}}`
 ([decision](../decisions/2026-12-02-go-slices-of-slices.md)), and keyed elements
 such as `[]int{2: x, 5: y}`, whose gaps the output fills with zeros, are on
-the proved path; the [decision record](../decisions/2026-11-30-go-slice-literals.md)
+the proved path, and so are `xs[a:]` and `xs[:]`, written
+`Go.sliceFrom xs a` after a test of the bound
+([decision](../decisions/2026-12-03-go-slice-from.md)); the [decision record](../decisions/2026-11-30-go-slice-literals.md)
 explains why `xs == nil` waits for a slice model that records `nil`. Only the
 statements of an owned local change a slice, and no other slice shares its
 array, so a list is exact even when two other slices share one; the
@@ -464,15 +466,26 @@ the certificate cannot check that `decls` is what the source says.
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
 a slice of one, also
-when it can panic, and a function with several such results, and whose body and callees have no loop. The certificate
+when it can panic, and a function with several such results. The certificate
 defines an encoder for each struct, such as `encPoint`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
 the interpreter returns them. The reasons for the other functions are a
-loop, a method, or a package-level variable that changes. The
+loop that the certificate cannot prove yet, a method, or a package-level
+variable that changes. The
 manifest marks the theorems as proved, and the translator as proved only
 when every function of the output has one. It keeps the parser tested,
 because the certificate does not check the parse.
+
+A loop gets a lemma before the theorem of its function. The lemma states
+that the evaluator runs the loop as the printed `List.foldl`. It holds in
+every environment where the locals that the loop reads have values of their
+types, and it reads them back with decoders such as `decInt`. Each lemma
+follows from `exec_fold` in `Certify/Loop.lean`, and the link theorem
+rewrites the loop with it. The certificate covers a counted loop and a
+`range` over a slice when the body cannot `break`, `return` or panic,
+calls no function and holds no other loop. The locals and the elements must
+be `int`, `bool`, `string`, or slices of these.
 
 `go run ./check` translates every package of `tests/go/corpus/translate`
 with `--certify`, and Lean must accept each certificate. A package with a

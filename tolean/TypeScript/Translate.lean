@@ -4519,7 +4519,7 @@ def LocalFn.valueStatements (fn : LocalFn) (ss : List Stmt) (e : Expr) : List St
 /-- The lifted body of a `stateValue` local: the statements `ss`, then a
 declaration of `valueName` for the value of `e`, which end with the changed
 locals and that name. The function returns their tuple. -/
-def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn)
+def translateStateLeaf (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn)
     (ss : List Stmt) (e : Expr) : TM IR.Body := do
   if fn.body.mentions fn.valueName then
     reject e.span s!"the name '{fn.valueName}' is taken"
@@ -4531,8 +4531,32 @@ def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env
   let b ← stmts (fn.bodyEnv env) (.state names) ss'
   -- The lifted function returns the tuple only at its end.
   unless b.valueFree do
-    reject e.span "a state-writing local function may return only at its end"
+    reject e.span "a state-writing local function may return early only in a guard at the start of its body"
   return .letState names b (.value (.tuple (names.map IR.Expr.var)))
+
+/-- A guard, `if (c) return e;` or `if (c) { return e; }`: its test and the
+expression it returns. -/
+def guardReturn? : Stmt → Option (Expr × Expr)
+  | .ifStmt _ test (.returnStmt _ (some e)) none => some (test, e)
+  | .ifStmt _ test (.block _ [.returnStmt _ (some e)]) none => some (test, e)
+  | _ => none
+
+/-- The lifted body of a `stateValue` local whose statements `ss` may start
+with guards: each guard is an `if` whose first branch returns the tuple of
+the changed locals, unchanged so far, and the guard's value, and whose other
+branch is the rest of the body. The statements after the guards are
+translated as `translateStateLeaf` does. -/
+def translateStateValue (stmts : Env → Tail → List Stmt → TM IR.Body) (env : Env) (fn : LocalFn) :
+    List Stmt → Expr → TM IR.Body
+  | s :: ss, e => do
+    match guardReturn? s with
+    | some (test, r) =>
+      requireFeature test.span .localGuardReturn
+      let c ← translateExpr (← fuelLimit) (fn.bodyEnv env) none test
+      unless c.type == .boolean do reject test.span "a condition must be a boolean"
+      return .ite c.code (← translateStateLeaf stmts env fn [] r) (← translateStateValue stmts env fn ss e)
+    | none => translateStateLeaf stmts env fn (s :: ss) e
+  | [], e => translateStateLeaf stmts env fn [] e
 
 mutual
 

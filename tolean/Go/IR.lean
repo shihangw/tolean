@@ -60,6 +60,11 @@ inductive ExprExt where
   /-- `(Go.upTo a b)`: the values of a counter from `a` up to below `b`. Only
   a loop's list of items uses it. -/
   | upTo
+  /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
+  | sliceFrom
+  /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
+  `""`. -/
+  | sliceFromFault
 deriving BEq, Repr, Inhabited, DecidableEq
 
 abbrev Ty := tolean.IR.Ty TyExt
@@ -136,6 +141,8 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
   | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
   | .sliceFault, [a, b] => s!"({leanName names "Go.sliceFault"} {arg a} {arg b})"
+  | .sliceFrom, [a, b] => s!"({leanName names "Go.sliceFrom"} {arg a} {arg b})"
+  | .sliceFromFault, [a, b] => s!"({leanName names "Go.sliceFromFault"} {arg a} {arg b})"
   | .sliceSet, [a, b, v] => s!"({leanName names "Go.sliceSet"} {arg a} {arg b} {arg v})"
   | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"

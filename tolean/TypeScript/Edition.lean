@@ -190,6 +190,12 @@ inductive Feature where
   the caller sees the bindings that SetMutableBinding (§9.1.1.1.5) wrote.
   Section numbers are from ES2024. ES2015 is the oldest target. -/
   | localReturnValue
+  /-- A state-writing local function whose body starts with guards,
+  `if (c) return e;`: IfStatement evaluation (§14.6.2) runs the guard's
+  ReturnStatement (§14.10) where the test holds, before any statement of the
+  body changed a captured binding, and the caller sees the bindings that the
+  body left. Section numbers are from ES2024. ES2015 is the oldest target. -/
+  | localGuardReturn
   /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
   and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
   The translator accepts flagless literals and their `test` method from ES2015. -/
@@ -292,7 +298,7 @@ def Feature.since : Feature → Edition
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
   | .dateToISOString => .es2015
-  | .localReturnState | .localSiblingCalls | .localReturnValue => .es2015
+  | .localReturnState | .localSiblingCalls | .localReturnValue | .localGuardReturn => .es2015
   | .mapBorrow => .es2015
   | .exponent | .arrayIncludes | .trimWhiteSpace => .es2016
   | .stringPad => .es2017
@@ -311,6 +317,7 @@ def Feature.describe : Feature → String
   | .localReturnState => "a local function that returns a value and changes captured variables"
   | .localSiblingCalls => "calls between local functions, also along a chain of siblings, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
+  | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"

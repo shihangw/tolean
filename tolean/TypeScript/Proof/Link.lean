@@ -1111,6 +1111,14 @@ elab "split_record" : tactic => withMainContext do
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
 
+/-- An `Option` bind distributes over an `if`. A local function lifted with
+guards returns an `if`, and its caller binds the result. A certificate for
+such a file passes this lemma to `link_tac`, which then moves the bind into
+each branch before it splits. -/
+theorem ite_optionBind {α β : Type} {c : Prop} [Decidable c] (a b : Option α) (f : α → Option β) :
+    (if c then a else b).bind f = if c then a.bind f else b.bind f := by
+  split <;> rfl
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/

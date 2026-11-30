@@ -338,6 +338,24 @@ leaves a gap.
     such a function stays refused. The fourth slice accepts longer sibling
     chains, where each caller names every variable and sibling that its
     callee captures; implicit transitive captures stay refused.
+    An earlier `return` in a state-writing local is too large for one pull
+    request, so it is split into two slices. The model has no result for it
+    today: `execStmt` gives `.ret` with the value only, without the
+    environment that the captured variables must be read from.
+    - **Guard returns (done).** Guards at the start of the body,
+      `if (c) return e;` or `if (c) { return e; }`, with the statements
+      after them joining the other branch. Guards later in the body, guards
+      whose branch runs other statements first, and guards in a body that
+      returns a changed captured name such as `return total;` stay refused. `execReturnState` gets cases for an
+      `if` whose branch ends in a `return`, so it keeps the environment
+      at each return. The translator gives each branch the same
+      `.state (changes ++ [g'])` tail that the final return uses. The proof
+      adds one case to the return-state lemmas and reuses `Keeps`. No
+      statement relation changes.
+    - **Returns inside loops and `switch`.** These need the environment on
+      the `.ret` outcome of `execStmt`, or a new `Tail`. Either one
+      changes every statement case of `stmts_sound`, so this is a separate
+      pull request after the guard slice and stays refused until then.
 17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
     catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
     a changed value and throwing anything but an error refused. See the

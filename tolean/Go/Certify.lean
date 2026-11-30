@@ -34,14 +34,22 @@ theorem, Lean refuses the file.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of these or of
-slices of them, or that
-panics and returns such a value, and whose body and callees have no loop.
+slices of them, or that panics and returns such a value.
 The certificate defines an encoder for each struct, which gives the
 interpreter's value of a printed structure, and a slice maps the encoder of
 its elements. A function with several results returns a tuple, which the
 interpreter gives as `Val.pair` of the first and the rest. Each other
-function of the proved path is left out, with the reason. A loop would need
-a lemma about the fold, as TypeScript's certificates have.
+function of the proved path is left out, with the reason.
+
+A loop gets a lemma of its own before the theorem of its function, as in
+TypeScript's certificates. The lemma states that the evaluator runs the
+loop as the printed `List.foldl`, in every environment where the locals
+that the loop changes or reads have values of their types. The lemma reads
+them back with decoders such as `decInt`, and follows from `exec_fold` in
+`Certify/Loop.lean`. The link theorem rewrites the loop with it. A loop has a
+lemma when its body cannot `break`, `return` or panic, calls no function,
+holds no loop, and its locals and elements are `int`, `bool`, `string` or
+slices of these.
 -/
 namespace tolean.Go.Syntax
 
@@ -53,17 +61,6 @@ end tolean.Go.Syntax
 namespace tolean.Go.Certify
 
 open tolean tolean.Go.Syntax
-
-/-- Whether a body has a loop. -/
-def hasFold : IR.Body → Bool
-  | .handle a _ b => hasFold a || hasFold b
-  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
-  | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
-      .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => hasFold rest
-  | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
-      .letState _ a b => hasFold a || hasFold b
-  | .fold .. => true
-  | .letCall _ _ _ _ _ _ _ body _ rest => hasFold body || hasFold rest
 
 /-- The structs that a certificate can encode: each struct of the package
 whose fields have predeclared types, with the IR type of each field. -/
@@ -122,10 +119,190 @@ def structEncoder (structs : Structs) (ns name : String) (fields : List (String 
 " ++
   s!"  .strct [{", ".intercalate items}]"
 
+
+mutual
+
+/-- The variables that `e` reads. -/
+def exprVars : IR.Expr → List String
+  | .var n => [n]
+  | .push n a | .update _ n a => n :: exprVars a
+  | .matchNull n a b _ => n :: (exprVars a ++ exprVars b)
+  | .call _ args | .tuple args | .ext _ args | .list args _ => exprVarsList args
+  | .struct fields _ _ => exprVarsFields fields
+  | .structUpdate base fields => exprVars base ++ exprVarsFields fields
+  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
+  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => exprVars a
+  | .ite a b c => exprVars a ++ exprVars b ++ exprVars c
+  | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
+    exprVars a ++ exprVars b
+  | .listMethod _ items _ _ body _ => exprVars items ++ exprVars body
+  | .listFold items init _ _ _ body _ => exprVars items ++ exprVars init ++ exprVars body
+  | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
+
+def exprVarsList : List IR.Expr → List String
+  | [] => []
+  | e :: es => exprVars e ++ exprVarsList es
+
+def exprVarsFields : List (String × IR.Expr) → List String
+  | [] => []
+  | (_, e) :: fs => exprVars e ++ exprVarsFields fs
+
+end
+
+/-- The variables that a loop body reads, and the names that it binds. -/
+def bodyVars : IR.Body → List String × List String
+  | .value e | .throw e | .exit e _ => (exprVars e, [])
+  | .state ns | .yield ns _ | .done ns _ => (ns, [])
+  | .let n e rest | .letLifted n e rest =>
+    let (r, b) := bodyVars rest
+    (exprVars e ++ r, n :: b)
+  | .letTuple ns e rest =>
+    let (r, b) := bodyVars rest
+    (exprVars e ++ r, ns ++ b)
+  | .ite c a b =>
+    let (ra, ba) := bodyVars a
+    let (rb, bb) := bodyVars b
+    (exprVars c ++ ra ++ rb, ba ++ bb)
+  | .letState ns a b =>
+    let (ra, ba) := bodyVars a
+    let (rb, bb) := bodyVars b
+    (ra ++ rb, ns ++ ba ++ bb)
+  | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
+    let (ra, ba) := bodyVars a
+    let (rb, bb) := bodyVars b
+    (ra ++ rb, ba ++ bb)
+  | .fold ns e body items rest _ =>
+    let (r1, b1) := bodyVars body
+    let (r2, b2) := bodyVars rest
+    (exprVars items ++ r1 ++ r2, e :: ns ++ b1 ++ b2)
+  | .bind n _ args rest =>
+    let (r, b) := bodyVars rest
+    (exprVarsList args ++ r, n :: b)
+  | .letArray n _ elems rest =>
+    let (r, b) := bodyVars rest
+    (exprVarsList elems ++ r, n :: b)
+  | .letBorrow _ result ns _ _ args rest =>
+    let (r, b) := bodyVars rest
+    (exprVarsList args ++ r, result.toList ++ ns ++ b)
+  | .letCall ns _ _ value _ _ _ body args rest =>
+    let (r1, b1) := bodyVars body
+    let (r2, b2) := bodyVars rest
+    (exprVars value ++ r1 ++ exprVarsList args ++ r2, ns ++ b1 ++ b2)
+
+/-- The decoder of a type that a loop lemma reads back from the environment:
+a function from `Eval.Val` to the Lean value. -/
+def decoder : IR.Ty → Option String
+  | .int => some "decInt"
+  | .bool => some "decBool"
+  | .string => some "decStr"
+  | .list t => do return s!"(decSlice {← decoder t})"
+  | _ => none
+
+/-- The loops of a body, outer ones first. -/
+def loopsOf : IR.Body → List IR.Body
+  | .ite _ a b | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
+    loopsOf a ++ loopsOf b
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => loopsOf rest
+  | .letCall _ _ _ _ _ _ _ body _ rest => loopsOf body ++ loopsOf rest
+  | f@(.fold _ _ body _ rest _) => f :: (loopsOf body ++ loopsOf rest)
+  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
+
 def term {α : Type} [Repr α] (x : α) : String := (repr x).pretty 100
 
 def indent (text : String) : String :=
   "\n".intercalate ((text.splitOn "\n").map ("  " ++ ·))
+
+/-- `term x`, with each line after the first indented by `by_`. -/
+def termIn {α : Type} [Repr α] (by_ : String) (x : α) : String :=
+  "\n".intercalate (match (term x).splitOn "\n" with
+    | first :: rest => first :: rest.map (by_ ++ ·)
+    | [] => [])
+
+/-- A rewrite rule, named `lname`, for the loop `fold` of the function
+`fname` with the parameters `params`: the evaluator runs it as the printed
+`List.foldl`, in each environment where the locals that it reads have values
+of their types. Its proof applies `exec_fold`. The error says why the loop
+has none. -/
+def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (String × IR.Ty)) :
+    IR.Body → Except String String
+  | .fold stateNames element body items _ info => do
+    if info.breaks || info.returns.isSome then
+      throw "a loop that a break or a return can end has no certificate yet"
+    if body.throws then throw "a loop whose body can panic has no certificate yet"
+    if !(loopsOf body).isEmpty then throw "a loop in a loop has no certificate yet"
+    if !body.refs.isEmpty then throw "a loop whose body calls a function has no certificate yet"
+    if stateNames.isEmpty then throw "a loop that changes no local has no certificate yet"
+    let typed := stateNames.zip info.stateTypes ++ info.scope ++ params
+    let (reads, binds) := bodyVars body
+    let captured := reads.eraseDups.filter fun n =>
+      n != element && !stateNames.contains n && !binds.contains n
+    let unsupported := "only int, bool, string and slice locals have a loop certificate yet"
+    -- Each local of the state, then each other local that the body reads:
+    -- its name, Lean type, encoder and decoder.
+    let codec (n : String) : Except String (String × String × String × String) := do
+      let some t := typed.lookup n | throw unsupported
+      let some (ty, enc) := encoder [] "" t | throw unsupported
+      let some dec := decoder t | throw unsupported
+      return (n, ty, enc, dec)
+    let state ← stateNames.mapM codec
+    let others ← captured.mapM codec
+    let some (_, encX) := encoder [] "" info.elem | throw unsupported
+    let some decX := decoder info.elem | throw unsupported
+    let quote := Sexp.quote
+    let inv (ρ : String) : String :=
+      " ∧ ".intercalate ((state ++ others).map fun (n, _, enc, dec) =>
+        s!"{ρ}.lookup {quote n} = some ({enc} (decAt {dec} {ρ} {quote n}))")
+    let count := state.length
+    let stateTy := " × ".intercalate (state.map (·.2.1))
+    -- The `i`th part of the state `t`, as `encoder` writes it for a tuple.
+    let proj (i : Nat) : String :=
+      "t" ++ String.join (List.replicate (min i (count - 1)) ".2") ++ (if i + 1 < count then ".1" else "")
+    let encS := s!"(fun (t : {stateTy}) => [{", ".intercalate (state.mapIdx fun i (_, _, enc, _) => s!"{enc} {proj i}")}])"
+    let decS (ρ : String) : String :=
+      let parts := state.map fun (n, _, _, dec) => s!"decAt {dec} {ρ} {quote n}"
+      if count == 1 then String.join parts else "(" ++ ", ".intercalate parts ++ ")"
+    let lines := "\n".intercalate (tolean.IR.indentBy "        " (body.lines names))
+    let fn := s!"fun {tolean.IR.foldBinders names stateNames element info} => (\n{lines} : {stateTy})"
+    let fn := if others.isEmpty then fn else
+      s!"(fun {" ".intercalate (others.map fun (n, ty, _, _) => s!"({tolean.IR.identName n} : {ty})")} => {fn}) " ++
+        " ".intercalate (others.map fun (n, _, _, dec) => s!"(decAt {dec} ρ {quote n})")
+    let step := s!"(fun ({if others.isEmpty then "_" else "ρ"} : tolean.Go.Eval.Env) => {fn})"
+    let hyps := (List.range (count + others.length)).map (s!"h{·}")
+    let bindHyps := if hyps.length == 1 then "have h0 := hI"
+      else "obtain ⟨" ++ ", ".intercalate hyps ++ "⟩ := hI"
+    let destruct := if count ≤ 1 then "" else
+      s!"    obtain ⟨{", ".intercalate ((List.range count).map (s!"s{·}"))}⟩ := s\n"
+    let alts := " | ".intercalate (List.replicate count "rfl")
+    let stateHyps := (List.range count).map fun i => s!"set_of_lookup h{i}"
+    return s!"open tolean in\n" ++
+      s!"/-- The loop over `{element}` in `{fname}` runs as the printed `List.foldl`. -/\n" ++
+      s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)\n" ++
+      s!"    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)\n" ++
+      s!"    (ρ : tolean.Go.Eval.Env) (hI : {inv "ρ"})\n" ++
+      s!"    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ ({termIn "        " items}) = some vs →\n" ++
+      s!"      ∀ v ∈ vs, {encX} ({decX} v) = v) :\n" ++
+      s!"    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold {term stateNames} {quote element}\n" ++
+      s!"      ({termIn "        " body})\n" ++
+      s!"      ({termIn "        " items}) rest info) =\n" ++
+      s!"      (tolean.Go.IR.Expr.items fs fuel ρ ({termIn "        " items})).bind fun vs =>\n" ++
+      s!"        tolean.Go.IR.Body.exec fs fuel (setNames ρ {term stateNames} ({encS}\n" ++
+      s!"          (vs.foldl (fun s v => {step} ρ s ({decX} v)) ({decS "ρ"})))) rest := by\n" ++
+      s!"  refine exec_fold fs fuel {term stateNames} {quote element} _ _ rest info {encX} {decX} {encS} (fun ρ => {decS "ρ"})\n" ++
+      s!"    {step}\n" ++
+      s!"    (fun ρ => {inv "ρ"}) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv\n" ++
+      s!"  · intro ρ hI n hn\n" ++
+      s!"    {bindHyps}\n" ++
+      s!"    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn\n" ++
+      s!"    rcases hn with {alts} <;> simp [{", ".intercalate ((List.range count).map (s!"h{·}"))}]\n" ++
+      s!"  · intro ρ s x hI\n" ++
+      s!"    {bindHyps}\n" ++ destruct ++
+      s!"    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, {", ".intercalate hyps}]\n" ++
+      s!"  · intro ρ hI\n" ++
+      s!"    {bindHyps}\n" ++
+      s!"    simp [setNames, {", ".intercalate stateHyps}]"
+  | _ => throw "not a loop"
 
 /-- Why the certificate leaves out the function `d`, or `none` when it has
 a theorem. `covered` holds the functions before it that have one. -/
@@ -135,7 +312,6 @@ def refusal (prog : Eval.Program) (structs : Structs) (ns : String) (covered : L
     if name.contains '.' then some "a method has no certificate yet"
     else if prog.stateful.contains name then
       some "a function that uses a package-level variable that changes has no certificate yet"
-    else if hasFold body then some "a loop has no certificate yet"
     else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
       some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
@@ -183,11 +359,25 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut covered : List String := []
   let mut skipped : List (String × String) := []
   let mut theorems : Array String := #[]
+  -- The loop lemmas so far: a theorem uses those of its callees too.
+  let mut loopNames : List String := []
+  let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret _ := d | continue
     if let some reason := refusal prog structs transNs covered d then
       skipped := skipped ++ [(name, reason)]
       continue
+    let .function _ _ _ body := d | continue
+    let lemmas := (loopsOf body).zipIdx.mapM fun (l, i) =>
+      loopLemma names name (tolean.IR.identName s!"{name}_loop{i + 1}") params l
+    let lemmas ← match lemmas with
+      | .ok ls => pure ls
+      | .error reason =>
+        skipped := skipped ++ [(name, reason)]
+        continue
+    let lemmaNames := ((loopsOf body).zipIdx.map fun (_, i) => tolean.IR.identName s!"{name}_loop{i + 1}")
+    loopNames := loopNames ++ lemmaNames
+    theorems := theorems ++ lemmas.toArray
     covered := covered ++ [name]
     let xs := (List.range params.length).map (s!"x{·}")
     let types := params.map fun (_, t) => ((encoder structs transNs t).map Prod.fst).getD ""
@@ -199,12 +389,17 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let result := (resultCode structs transNs ret call).getD ""
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
+    -- A function with loops, or one that calls one, rewrites each loop with
+    -- its lemma.
+    let loopSet := if loopNames.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
+      loopNames ++ ["decAt", "setNames", "tolean.Go.IR.Expr.items", "List.foldl_map",
+        "Function.comp_def"]
     let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  go_link [{", ".intercalate ("ir" :: callees ++ encoders)}]"
+      s!"  {if loopSet.isEmpty then "go_link" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call. -/\n" ++
       s!"theorem {cname} {binders} :\n" ++
@@ -227,7 +422,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "",
     "open tolean.Go.Certify",
     "open tolean.Go.Eval (Val)",
-    ""] ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
+    ""] ++
+    -- A loop lemma's proof and a link theorem with one unfold the IR of the
+    -- whole package, which can be deeper than the default allows.
+    (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++ [
     "/-- The declarations of the package, as the parser read them. -/",
     "def decls : List tolean.Go.Syntax.Decl :=",

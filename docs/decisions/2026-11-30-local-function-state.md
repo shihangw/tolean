@@ -168,3 +168,45 @@ The caller must still name each variable and each sibling that its callee
 captures, so `third` that calls `second`, which calls `first`, must name
 `first` too. Implicit transitive captures stay refused, with the existing
 message.
+
+## Splitting the earlier return
+
+An earlier `return` in a state-writing local has no result in the model.
+`callLocal` gives `none` when `execStmt` ends in `.ret` and the body
+changes captured variables, because `.ret` carries the value but not the
+environment that `writeBack` reads. Giving it one in general means adding
+the environment to `.ret`, or a `Tail` that keeps it. Both change the
+relation that each statement case of `stmts_sound` proves. That is too
+much for one pull request.
+
+The work is split in two. The first slice accepts only guard returns: an
+`if` at the top level of the body whose branch ends in `return`.
+`execReturnState` already walks the top-level statements and keeps the
+environment, so it gets cases for such an `if`. The translator ends each
+branch with the tail that the third slice uses for the final return. Returns
+inside loops or a `switch` stay refused until the second slice, which takes
+the general route.
+
+## The guard slice
+
+The first of the two slices accepts guards only at the start of the body,
+and only `if (c) return e;` or `if (c) { return e; }` with no `else`. Before
+any guard runs, the body has changed nothing, so the guard's return needs no
+state from statements before it. In the model, `callLocal` runs the body
+with `execGuarded`. It walks the leading guards, evaluates each test, and at
+a guard that fires runs `execReturnState` on that guard's `return`. After
+the guards it runs `execReturnState` as before. A guard counts only where
+the statements after it end in a value return. This keeps `callLocal`
+unchanged for every body without guards (`execGuarded_of_returnState`).
+
+The translator lifts a guard to an `if` on the translated test. Its first
+branch is the third slice's lifted body for `return e` alone, and its other
+branch is the lifted rest of the body. The proof states what a lifted body
+gives as `LiftSim`. `liftSim_leaf` proves it for the third slice's body,
+taken out of the old call lemma, and `liftSim_guard` proves it for each
+guard. `StmtSim` and `Tail` do not change.
+
+This slice does not accept guards after another statement, a guard branch
+that runs statements before its return, or guards in a body whose final
+return is a changed captured name (the `stateReturn` path). These need the
+environment at an arbitrary return, which is the second slice.
