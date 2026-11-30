@@ -45,7 +45,10 @@ each printed type needs an encoder to `Eval.Val`. A struct's encoder is a
 definition in the certificate: `encPoint p` is `.strct` of each field of `p`,
 in the order that the type declares them, as the interpreter builds a
 struct. A slice maps the encoder of its elements, so `[]Point` is
-`.slice (ps.map encPoint)`. The encoders live in the certificate, not in the
+`.slice (ps.map encPoint)`. A function with several results prints a tuple
+`A × B × C`, and the interpreter returns `pair a (pair b c)`, so the
+encoder of `t` is `Val.pair (encA t.1) (Val.pair (encB t.2.1) (encC t.2.2))`.
+The encoders live in the certificate, not in the
 library, because the printed structures belong to the translation. The
 `go_link` tactic gets one lemma for slices: `sliceAt_eq` writes `xs[i]` with
 the same test of the index as `Go.sliceFault`, so one split decides the
@@ -61,7 +64,7 @@ index on both sides.
   this link, and it is a separate change.
 - **Loops.** A loop needs a lemma that runs the fold as the printed
   `List.foldl` or `forIn`, as TypeScript's loop lemmas do.
-- **Tuples.** A function with several results needs an encoder for the
-  printed tuple.
+- **Slices of slices.** `[][]T` needs the encoder of a slice to nest, and
+  `go_link` needs lemmas for `xss[i][j]`.
 - **Methods and package state.** A method's printed name and a function that
   takes the package's variables need their own theorem shapes.

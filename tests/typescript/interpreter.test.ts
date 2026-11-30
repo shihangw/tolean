@@ -886,6 +886,36 @@ test('local returns and sibling calls preserve captured state and agree with Nod
   }
 });
 
+test('a chain of sibling local functions agrees with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/localFunctionSiblingChain.ts', import.meta.url), 'utf8');
+  const inputs = fc.sample(fc.bigInt(), { seed, numRuns: 50 });
+  const calls = inputs.flatMap((x) => [
+    { function: 'f', args: [encode(x)] },
+    { function: 'g', args: [encode(x)] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-sibling-chain-'));
+  const path = join(dir, 'chain.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as {
+    f: (x: bigint) => bigint;
+    g: (x: bigint) => bigint;
+  };
+  for (const [i, x] of inputs.entries()) {
+    expect(result.results[2 * i]).toEqual({ value: encode(mod.f(x)) });
+    expect(result.results[2 * i + 1]).toEqual({ value: encode(mod.g(x)) });
+  }
+});
+
 test('a local that changes state and returns an expression agrees with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/localFunctionStateValue.ts', import.meta.url), 'utf8');
   const inputs = fc.sample(fc.tuple(fc.bigInt(), fc.bigInt(), fc.integer({ min: -1000, max: 1000 })),
