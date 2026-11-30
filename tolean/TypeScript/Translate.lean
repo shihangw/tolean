@@ -422,6 +422,11 @@ structure UnionInfo where
 
 def UnionInfo.ref (i : UnionInfo) : DeclRef := ⟨i.file, i.name⟩
 
+/-- The type of the binding of a catch handler that reads it. No source type
+has this name, and code may read only `e.name` and `e instanceof RangeError`
+of it. -/
+def caughtTy : Ty := .param "%caught"
+
 /-- How a name in scope may be used. Only `let`, `array` and `map` locals
 change. An `array` or a `map` local is owned: the function made it, and
 nothing else holds it. A `map` local holds a map or a set. -/
@@ -701,7 +706,7 @@ def fieldSortObligations : List (String × IR.Expr) → List SortObligation
 end
 
 def bodySortObligations : IR.Body → List SortObligation
-  | .handle attempt handler => bodySortObligations attempt ++ bodySortObligations handler
+  | .handle attempt _ handler => bodySortObligations attempt ++ bodySortObligations handler
   | .value e | .exit e _ | .throw e => exprSortObligations e
   | .state _ | .yield .. | .done .. => []
   | .let _ e rest | .letTuple _ e rest | .letLifted _ e rest =>
@@ -1139,7 +1144,7 @@ def isNumberName (name : String) : Bool :=
 hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
-    name == "Object" || name == "Date" || name == "BigInt"
+    name == "Object" || name == "Date" || name == "RangeError" || name == "BigInt"
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -3005,6 +3010,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     -- `xs.length`, the number of elements of an array.
     if o.type.element?.isSome && name == "length" then
       return ⟨.ext .length [o.value], false, .number⟩
+    -- `e.name`, on the binding of a catch handler.
+    if o.type == caughtTy then
+      unless name == "name" do reject s "a caught error may be read only through e.name; its message is up to the engine"
+      return ⟨.ext .errorName [o.value], false, .string⟩
     -- `m.size`, the number of entries of a map.
     if let .map _ _ := o.type then
       unless name == "size" do reject s "a map has no fields here; use get, has and size"
@@ -3678,6 +3687,13 @@ def translateSpread (fuel : Nat) (env : Env) (s : Span) (base : Expr) (rest : Li
 
 def translateBinary (fuel : Nat) (env : Env) (s : Span) (op : BinOp) (l r : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
+  -- `e instanceof RangeError`, on the binding of a catch handler.
+  if op == .instanceof then
+    let .ident _ "RangeError" := r | reject s "instanceof may test only a caught error against RangeError"
+    if env.has "RangeError" then reject s "a local named RangeError hides the global"
+    let a ← translateExpr fuel env none l
+    unless a.type == caughtTy do reject s "instanceof may test only a caught error against RangeError"
+    return ⟨.ext .errorIsRange [a.value], false, .boolean⟩
   -- `a ?? b`: `a` unless it is `null`. JS evaluates `b` only when `a` is
   -- `null`, and so does the evaluator of the output.
   if op == .coalesce then
@@ -4655,13 +4671,20 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         reject s "try and catch must end the function or a returning branch"
       unless attempt.catchSafe do
         reject s "try bodies allow only literal values, reads, strict equality, local initializers, if, return and throw new Error; mutation, calls and other operations need exception analysis"
-      if handler.mentions name then
-        reject s "the first catch subset must ignore its binding; tests and rethrows need typed caught values"
       let .block _ bs := attempt | reject s "try requires a block"
       let .block _ hs := handler | reject s "catch requires a block"
       let b ← translateStatements fuel env .ret bs
+      -- A handler that reads its binding sees the thrown `JSError`, of which
+      -- it may read `e.name` and test `e instanceof RangeError`.
+      if handler.mentions name then
+        unless (← get).errorClasses.isEmpty do
+          reject s "a handler may read its binding only in a file without error classes"
+        requireFeature s .caughtError
+        let env' ← declare env s name .const caughtTy
+        let h ← translateStatements fuel env' .ret hs
+        return .handle b (some name) h
       let h ← translateStatements fuel env .ret hs
-      return .handle b h
+      return .handle b none h
     -- `continue` ends one run of the loop body with the state as it is.
     | .continueStmt s =>
       let some next := tail.continues
