@@ -457,6 +457,20 @@ theorem execStmt_for_noBrk (sp : Span) (init : Option Stmt) (cond : Option Expr)
     obtain ⟨o, _, h⟩ := Option.bind_eq_some_iff.mp h
     rcases o with _ | (_ | _) | _ | _ <;> simp at h
 
+theorem execStmt_range_noBrk (sp : Span) (op : Option String) (k v : Option Expr) (x : Expr)
+    (body : Stmt) (ρ e : Eval.Env) :
+    Eval.execStmt p fuel ρ (.range sp op k v x body) ≠ some (.brk e) := by
+  rw [Eval.execStmt.eq_def]
+  repeat' split
+  all_goals intro hx
+  all_goals simp_all
+  all_goals
+    refine withValue_ne_brk (fun w => ?_) hx
+    rcases w with _ | _ | _ | _ | _ | vs <;> simp only [] <;> try (intro h; cases h)
+    intro h
+    obtain ⟨o, _, h⟩ := Option.bind_eq_some_iff.mp h
+    rcases o with _ | (_ | _) | _ | _ <;> simp at h
+
 mutual
 
 theorem execStmt_noBrk : ∀ (s : Stmt), breaks s = false → ∀ (ρ e : Eval.Env),
@@ -594,13 +608,7 @@ theorem execStmt_noBrk : ∀ (s : Stmt), breaks s = false → ∀ (ρ e : Eval.E
     repeat' split
     all_goals intro hx
     all_goals simp_all
-  | .range .., _, ρ, e => by
-    rw [Eval.execStmt.eq_def]
-    try unfold Eval.withValue
-    try unfold Eval.withValues
-    repeat' split
-    all_goals intro hx
-    all_goals simp_all
+  | .range sp op k v x body, _, ρ, e => execStmt_range_noBrk p fuel sp op k v x body ρ e
   | .typeSwitch .., _, ρ, e => by
     rw [Eval.execStmt.eq_def]
     try unfold Eval.withValue

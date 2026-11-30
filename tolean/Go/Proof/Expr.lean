@@ -162,20 +162,17 @@ theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span
     (args : List Expr) (hb : Eval.builtin p f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) args false) =
       if (ρ.lookup f).isSome then none
-      else if p.writers.contains f then none
       else (Eval.evalList p fuel ρ (Eval.stateArgs p f args)).andThen (callS p fuel f) := by
   rw [Eval.eval]
   split
   · rfl
   · rw [hb]
     simp only
-    split
-    · rfl
-    · rw [Eval.callFunc, Eval.stateArgs, evalList_idents, andThen_assoc]
-      congr 1
-      funext ss
-      rw [andThen_assoc]
-      rfl
+    rw [Eval.callFunc, Eval.stateArgs, evalList_idents, andThen_assoc]
+    congr 1
+    funext ss
+    rw [andThen_assoc]
+    rfl
 
 theorem eval_method (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (x : Expr)
     (m f : String) (args : List Expr) (hm : p.methods.lookup m = some f)
@@ -1513,10 +1510,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             obtain ⟨_, -, h⟩ := h
             cases hpanic : sig.panics
             · simp only [hpanic, Bool.false_eq_true, ↓reduceIte, pure_bind] at h
-              cases hw : ctx.program.writers.contains f
-              rotate_left
-              · simp [List.contains_iff_mem.mp hw, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
-              simp only [hw, Bool.false_eq_true, ↓reduceIte, bind_ok] at h
+              simp only [bind_ok] at h
               obtain ⟨codes, hcodes, h⟩ := h
               cases hfit : argsFit codes sig.params
               · simp [hfit, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
@@ -1531,9 +1525,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp only [hvs, Option.bind_some] at hv
                 obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
                 refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
-                rw [hp] at hbi hw hargs
+                rw [hp] at hbi hargs
                 rw [eval_call p fuel ρs sp sp' f args hbi, hl]
-                simp only [hw, Bool.false_eq_true, ↓reduceIte, Bool.false_eq_true]
+                try simp only [Bool.false_eq_true, ↓reduceIte]
                 rw [hargs]
                 simp only [andThen_outcome, hc f vs _ (callR_of_callO hv)]
                 exact outcome_some ds v

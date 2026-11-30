@@ -614,8 +614,6 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
         if sig.panics then
           reject sp s!"'{f}' can panic, so a call of it must stand alone after :=, =, var or return"
-        if ctx.program.writers.contains f then
-          reject sp s!"'{f}' assigns a package-level variable, so a call of it cannot stand in an expression"
         let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
@@ -815,7 +813,7 @@ inductive BindForm where
 arguments and the signature of `f`. -/
 def panicCallee? (ctx : Ctx) (env : Env) : Expr → Option (String × List Expr × FnSig)
   | .call _ (.ident _ f) args false =>
-    if env.has f || (Eval.builtin ctx.program f).isSome || ctx.program.writers.contains f then none
+    if env.has f || (Eval.builtin ctx.program f).isSome then none
     else match ctx.known.find? (·.name == f) with
       | some sig => if sig.panics then some (f, Eval.stateArgs ctx.program f args, sig) else none
       | none => none
@@ -892,6 +890,7 @@ def stmtChanges : Stmt → List String
   | .ifStmt _ init _ t e => changesOption init ++ stmtChanges t ++ changesOption e
   | .switchStmt _ init _ _ cs => changesOption init ++ changesClauses cs
   | .forStmt _ _ _ _ body => stmtChanges body
+  | .range _ _ _ _ _ body => stmtChanges body
   | _ => []
 
 def changesList : List Stmt → List String
@@ -1189,6 +1188,23 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         index .int body (countedItems lo hi) next jumps none
+    -- `for _, x := range s` over a local slice `s`: a loop over its
+    -- elements.
+    | .range sp (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident _ s) (.block bsp ss) => do
+      if x == "_" || x == s then reject sp "the element of a range loop needs its own name"
+      unless Eval.countedBodySafe [x, s] (.block bsp ss) do
+        reject sp "a range body must not change its element or the slice, or contain another loop"
+      let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
+      let .slice t := l.type | reject sp "the subset ranges only over a local slice"
+      let inner ← declare env sp x t
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        x t.lean body (.var s) next jumps none
     -- `if s; c { … }` is the block `{ s; if c { … } }`.
     | .ifStmt sp (some s) c t els =>
       translateStmts ctx env tail fuel (.block sp [s, .ifStmt sp none c t els] :: rest)
@@ -1337,11 +1353,14 @@ def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
   if (Eval.paramNames params ++ Eval.fieldNames (results.getD []) ++
       Eval.Stmt.declares (.block bsp body)).any vars.contains then
     reject sp s!"'{name}' declares a name of a package-level variable that it uses"
+  unless Eval.Stmt.callsOK p.writers (.block bsp body) do
+    let ws := p.writers.filter (Eval.Stmt.idents (.block bsp body)).contains
+    reject sp s!"'{name}' calls {", ".intercalate (ws.map (s!"'{·}'"))}, which assigns a package-level variable, inside an expression; such a call must stand alone as a statement, after = or :=, or after return"
   let some st := stateParams ctx p.vars | reject sp "a package-level variable has a type outside the subset"
   let writer := p.writers.contains name
   let result := if writer then rs ++ st.map (·.2) else rs
   if result.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
-  let .block _ ss := Eval.funcBody vars writer results (.block bsp body)
+  let .block _ ss := Eval.funcBody vars p.writers p.arities writer results (.block bsp body)
     | reject sp "the body is not a block"
   return (st ++ ps, Ty.tuple result, ss)
 
@@ -1384,25 +1403,25 @@ def findFunc (decls : List Decl) (name : String) : Option Decl :=
 /-- Translate the functions named in `order`, in that order, after those in
 `acc`. A function that the translator refuses is left out, and so is any
 function that calls it. -/
-def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × FnSig) →
+def translateFuncsFrom (decls : List Decl) (p : Eval.Program) : List String → List (IR.Decl × FnSig) →
     List (IR.Decl × FnSig)
   | [], acc => acc
   | n :: ns, acc =>
-    if acc.any (·.2.name == n) then translateFuncsFrom decls ns acc
+    if acc.any (·.2.name == n) then translateFuncsFrom decls p ns acc
     else match findFunc decls n with
-      | none => translateFuncsFrom decls ns acc
+      | none => translateFuncsFrom decls p ns acc
       | some d =>
-        if !ownsSlices d then translateFuncsFrom decls ns acc else
-        match translateFunc ⟨Eval.program decls, acc.map (·.2)⟩ d with
-        | .ok r => if r.2.name == n then translateFuncsFrom decls ns (acc ++ [r])
-          else translateFuncsFrom decls ns acc
-        | .error _ => translateFuncsFrom decls ns acc
+        if !ownsSlices d then translateFuncsFrom decls p ns acc else
+        match translateFunc ⟨p, acc.map (·.2)⟩ d with
+        | .ok r => if r.2.name == n then translateFuncsFrom decls p ns (acc ++ [r])
+          else translateFuncsFrom decls p ns acc
+        | .error _ => translateFuncsFrom decls p ns acc
 
 /-- The pure functions of a package that the translator accepts, from the
 declarations of all its files, in the order `order`. -/
 def translateFuncs (decls : List Decl) (order : List String) : List (IR.Decl × FnSig) :=
-  let out := translateFuncsFrom decls order []
   let p := Eval.program decls
+  let out := translateFuncsFrom decls p order []
   -- A function that uses a package-level variable that changes is kept only
   -- when every function that assigns one is translated too.
   if p.writers.all fun w => out.any (·.2.name == w) then out

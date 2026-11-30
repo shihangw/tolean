@@ -951,6 +951,7 @@ interface fields, not new array type syntax.
 | `a < b`, `a <= b`, `a > b` and `a >= b` on strings | `JSString.lt a b` and `JSString.le a b`, with the operands swapped for `>` and `>=`. JS compares strings by their UTF-16 code units (IsLessThan, ECMA-262 §7.2.13), not by their code points, so `"😀" < "\uFFFF"` is `true`. `JSString.lt_iff` states that `lt` is Lean's order on the lists of code units. |
 | `a / k`, `a % k` on `bigint`, where `k` is a nonzero literal | `Int.tdiv a k`, `Int.tmod a k` (both truncate toward zero, as JS does) |
 | `a ** k` on `bigint`, where `k` is a bigint literal | `a ^ (k : Nat)`. A literal is never negative, so this form never throws. |
+| `const x = BigInt(n)` and `return BigInt(n)`, where `n` is a `number` | `if (JSNumber.toBigInt? n).isNone then throw JSError.rangeError else …`, with `(JSNumber.toBigInt? n).getD 0` as the value. `JSNumber.toBigInt? n` is the integer that `n` is when `Number.isInteger(n)`, exact however large `n` is, and `none` otherwise. JS throws a `RangeError` then, as for `0.5`, `NaN` and `Infinity`. As for `**` below, the call must be the whole value of the declaration or the `return`, and a local function may not hold it. Tolean refuses `BigInt` on a bigint or a string, and a declaration named `BigInt`. It is in ES2020. |
 | `const x = a ** b` and `return a ** b` on `bigint`, where `b` is not a literal | `if b < 0 then let _ := a ^ (Int.toNat b); throw JSError.rangeError else …`, with `a ^ (Int.toNat b)` as the value. JS throws a `RangeError` when `b` is negative, and its message is up to the engine, so `JSError.rangeError` carries none. The function returns `Except`. The `**` must be the whole value of the declaration or the `return`, and a local function may not hold it. It is in ES2020. The [decision record](../decisions/2026-11-29-built-in-range-errors.md) explains the model. |
 | `a & b`, `a \| b`, `a ^ b` and `~a` on `bigint` | `JSBigInt.bitAnd a b`, `JSBigInt.bitOr a b`, `JSBigInt.bitXor a b` and `JSBigInt.bitNot a` (`tolean/TypeScript/Spec/BigInt.lean`). JS applies them to the two's complement of each operand, with as many copies of the sign bit as it needs, so `-6n & 3n` is `2n`. Lean has no such operations on `Int`, so the model defines them from the ones on `Nat`. |
 | `a << n` and `a >> n` on `bigint` | `JSBigInt.shiftLeft a n` and `JSBigInt.shiftRight a n`. `a << n` is `a × 2^n`. A negative `n` shifts the other way, and a right shift rounds down, so `-5n >> 1n` is `-3n`. Tolean refuses `>>>`, because JS throws a `TypeError` for it on bigints. An engine throws a `RangeError` when a bigint gets too large for it, as `1n << (2n ** 40n)` does, and the model has no such limit, as for `*`. |
@@ -1387,9 +1388,15 @@ trusted](#what-is-proved-and-what-is-trusted).
 ### Map borrows
 
 A function may change Maps that its caller owns. The function must be
-declared earlier in the same file and contain only `set`, `delete` and
-forwarding calls, followed by a final `return` when it returns a value. Their arguments must be identifiers or
-literal numbers, bigints, strings or booleans. The function reaches the end
+declared earlier in the same file and contain only `set`, `delete`,
+forwarding calls and `const` declarations, followed by a final `return` when
+it returns a value. Their expressions may read values but call no other
+function. They may read a map with `get` and `has`, read fields such as
+`p.id` or `m.size`, and use operators and `?:`. So the usual update
+`m.set(k, (m.get(k) ?? 0n) + delta)` is accepted. A branch may test the
+kind of a union, as in `if (p.kind === 'shelf')`. A `void` function that does
+not qualify fails translation at the statement that stops it, with the list
+of what a borrowing body may hold. The function reaches the end
 of its body, optionally through a terminal bare `return;`. The interpreter
 executes the checked update prefix before copying out the map, so that
 return does not discard the final parameter binding.
@@ -1516,7 +1523,7 @@ completes normally or throws.
 A branch or a loop may also forward its map to another borrowing function,
 in a borrowing function and in its caller. The ownership check looks inside
 `if` statements, `for…of` loops and blocks for those calls. A forwarding
-call passes only variables and literals, so `put(m, k, x + 1n)` is refused.
+call may pass computed values too, such as `put(m, k, x + 1n)`.
 
 A function that returns a value may return early too, with
 `if (c) { …; return e; }` or `if (c) return e;`. The spec turns each
@@ -1677,6 +1684,7 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | bigint `/` and `%` (`BigInt::divide`, `BigInt::remainder`) | ES2020 |
   | bigint `**` and the bitwise operators (`BigInt::exponentiate`, `BigInt::bitwiseAND` and the others) | ES2020 |
   | bigint `**` with an exponent that is not a literal, which throws a `RangeError` (`BigInt::exponentiate`, NativeError `RangeError`) | ES2020 |
+  | `BigInt(n)` on a number (the BigInt constructor, NumberToBigInt) | ES2020 |
   | `??` | ES2020 |
   | `?.` | ES2020 |
   | `&&=`, `\|\|=`, `??=` | ES2021 |

@@ -117,6 +117,12 @@ def JSNumber.maximum {N : Type} [JSNumber N] (xs : List N) : N := xs.foldl max n
 when `x` is finite and its truncation is `x`. -/
 def JSNumber.isInteger {N : Type} [JSNumber N] (x : N) : Bool := isFinite x && eq (trunc x) x
 
+/-- `BigInt(x)` on a number (NumberToBigInt, §21.2.1.1.1): the integer that
+`x` is when it is integral, and `none` when JS throws a `RangeError`.
+`toInt` drops no fraction then, so it gives `x` exactly, however large. -/
+def JSNumber.toBigInt? {N : Type} [JSNumber N] (x : N) : Option Int :=
+  if isInteger x then toInt x else none
+
 /-- The integer in `[-2^31, 2^31)` that is `i` modulo 2^32. -/
 def wrapInt32 (i : Int) : Int :=
   let b := i % 4294967296

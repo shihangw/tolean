@@ -316,6 +316,55 @@ test('bigint ** with an exponent that is not a literal throws a RangeError as No
   }
 });
 
+test('BigInt(x) on a number throws a RangeError where Node does, and is exact otherwise', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/bigintOfNumber.ts', import.meta.url), 'utf8');
+  // Integral doubles far past the safe range check that the model's integer
+  // is exact; fractions, NaN and the infinities throw.
+  const xs: Array<number> = [
+    0, -0, 1, -1, 0.5, -2.5, 3, 2 ** 53, 2 ** 53 + 2, -(2 ** 60), 1e21, 1.5e300, -1.7976931348623157e308,
+    5e-324, NaN, Infinity, -Infinity,
+    ...fc.sample(fc.double(), { numRuns: 200, seed: 12 }),
+    ...fc.sample(fc.integer({ min: -(2 ** 31), max: 2 ** 31 }), { numRuns: 50, seed: 13 }),
+  ];
+  const calls = xs.flatMap((x) => ['toBig', 'doubled', 'caller'].map((f) => ({ function: f, args: [x] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map((c) => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('bigintOfNumber.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-of-number-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let ranges = 0;
+  let large = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${call.function}(${call.args[0]})`);
+    try {
+      const value = fn(...call.args);
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ value: encode(value) });
+      if (typeof value === 'bigint' && (value > 2n ** 53n || value < -(2n ** 53n))) large++;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ranges++;
+      expect(expected, `${call.function}(${call.args[0]})`).toEqual({ throws: { error: ['RangeError', []] } });
+    }
+  }
+  expect(ranges).toBeGreaterThan(0);
+  expect(large).toBeGreaterThan(0);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
@@ -3449,6 +3498,29 @@ test('map borrows with control flow agree with Node', async () => {
         '  return n.get(x) ?? 0n;\n' +
         '}\n',
       refused: true,
+    },
+    {
+      // A borrow reads its map and computes what it stores (issue #334).
+      source:
+        'interface Shelf { readonly kind: "shelf"; readonly id: bigint; }\n' +
+        'interface Outside { readonly kind: "outside"; }\n' +
+        'type Place = Shelf | Outside;\n' +
+        'function post(m: Map<bigint, bigint>, p: Place, delta: bigint): void {\n' +
+        '  if (p.kind === "shelf") {\n' +
+        '    const next = (m.get(p.id) ?? 0n) + delta;\n' +
+        '    m.set(p.id, next > 10n ? 10n : next);\n' +
+        '  }\n' +
+        '}\n' +
+        'export function f(x: bigint): bigint {\n' +
+        '  const m = new Map<bigint, bigint>();\n' +
+        '  const a: Place = { kind: "shelf", id: 1n };\n' +
+        '  const b: Place = { kind: "outside" };\n' +
+        '  post(m, a, x);\n' +
+        '  post(m, b, x);\n' +
+        '  post(m, a, -x * 2n);\n' +
+        '  return m.get(1n) ?? 99n;\n' +
+        '}\n',
+      refused: false,
     },
     {
       // Early returns of a value, with and without braces.
