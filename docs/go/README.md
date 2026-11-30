@@ -159,12 +159,12 @@ reasons.
 A pure function may also use a struct type of the package whose fields have
 those four types, such as `type Point struct { X int; Y int }`. It may build
 one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
-field once in order, or declare one with `var p Point`, which holds the zero
+field once in order, `Point{X: x}`, which names some fields in order and
+gives the others their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`. The output declares a `structure`, and writes
 `{ p with X := e }` for the assignment. Embedded fields, a field of another
-type, a keyed literal that leaves out a field
-or changes the order, and `==` on structs keep the function on the string
+type, a keyed literal that changes the order of the fields, and `==` on structs keep the function on the string
 translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 

@@ -491,6 +491,20 @@ in `names`, in order. -/
 def keysInOrder (elts : List Expr) (names : List String) : Bool :=
   !elts.any (Eval.keyName? · |>.isSome) || elts.map Eval.keyName? == names.map some
 
+/-- The fields of a keyed struct literal whose keys `keys` name some of the
+fields `tys`, in the order of the fields: the code of the element for a field
+that a key names, and the zero code for each other field. Each element's
+type must fit its field. -/
+def fillKeyed : List (String × Ty) → List String → List (IR.Expr × Ty) →
+    Option (List (String × IR.Expr))
+  | [], [], [] => some []
+  | (f, t) :: tys, [], [] => ((f, zeroCode t) :: ·) <$> fillKeyed tys [] []
+  | (f, t) :: tys, k :: ks, c :: cs =>
+    if k == f then
+      if c.2.fits t then ((f, c.1) :: ·) <$> fillKeyed tys ks cs else none
+    else ((f, zeroCode t) :: ·) <$> fillKeyed tys (k :: ks) (c :: cs)
+  | _, _, _ => none
+
 /-- The object of `c.f` needs parentheses unless it is a name. -/
 def fieldWrap : IR.Expr → Bool
   | .var _ => false
@@ -647,6 +661,14 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
       let ref : DeclRef := ⟨"", name⟩
       if elts.isEmpty then pure (.struct (tys.map fun (f, t) => (f, zeroCode t)) ref [], .strct name)
+      else if elts.any (Eval.keyName? · |>.isSome) && !keysInOrder elts (tys.map (·.1)) then do
+        -- Keys that leave out fields: the others get their zero values.
+        let some keys := elts.mapM Eval.keyName?
+          | reject sp "a struct literal must key all its elements or none"
+        let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        let some fl := fillKeyed tys keys codes
+          | reject sp "a keyed struct literal must name fields once, in the order of the fields, with values that fit"
+        pure (.struct fl ref [], .strct name)
       else
         unless keysInOrder elts (tys.map (·.1)) do
           reject sp "a keyed struct literal must name every field once, in order"
