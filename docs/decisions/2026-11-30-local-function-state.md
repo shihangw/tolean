@@ -168,3 +168,21 @@ The caller must still name each variable and each sibling that its callee
 captures, so `third` that calls `second`, which calls `first`, must name
 `first` too. Implicit transitive captures stay refused, with the existing
 message.
+
+## Splitting the earlier return
+
+An earlier `return` in a state-writing local has no result in the model.
+`callLocal` gives `none` when `execStmt` ends in `.ret` and the body
+changes captured variables, because `.ret` carries the value but not the
+environment that `writeBack` reads. Giving it one in general means adding
+the environment to `.ret`, or a `Tail` that keeps it. Both change the
+relation that each statement case of `stmts_sound` proves. That is too
+much for one pull request.
+
+The work is split in two. The first slice accepts only guard returns: an
+`if` at the top level of the body whose branch ends in `return`.
+`execReturnState` already walks the top-level statements and keeps the
+environment, so it gets cases for such an `if`. The translator ends each
+branch with the tail that the third slice uses for the final return. Returns
+inside loops or a `switch` stay refused until the second slice, which takes
+the general route.
