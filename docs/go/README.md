@@ -323,8 +323,9 @@ reasons, and the corpus package `multi` shows the output.
 
 The proved path accepts `for _, x := range s` over a local slice `s`, with
 `break` and `continue`, when the body changes neither `x` nor `s` and holds
-no other loop. It folds over `s` with `List.foldl` or `forIn`. The index
-forms `for i := range s` and `for i, x := range s` stay refused. The
+no other loop. It folds over `s` with `List.foldl` or `forIn`. It also
+accepts `for i := range s` under the same rules for `i`, and folds over
+`Go.upTo 0 (Go.sliceLen s)`. The form `for i, x := range s` stays refused. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
 

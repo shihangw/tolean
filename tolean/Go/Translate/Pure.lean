@@ -1258,6 +1258,23 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         x t.lean body (.var s) next jumps none
+    -- `for i := range s` over a local slice `s`: a loop over its indices,
+    -- `Go.upTo 0 (Go.sliceLen s)`.
+    | .range sp (some ":=") (some (.ident _ i)) none (.ident _ s) (.block bsp ss) => do
+      if i == "_" || i == s then reject sp "the index of a range loop needs its own name"
+      unless Eval.countedBodySafe [i, s] (.block bsp ss) do
+        reject sp "a range body must not change its index or the slice, or contain another loop"
+      let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
+      let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
+      let inner ← declare env sp i .int
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        i .int body (.ext .upTo [.int 0, .ext .sliceLen [.var s]]) next jumps none
     -- `if s; c { … }` is the block `{ s; if c { … } }`.
     | .ifStmt sp (some s) c t els =>
       translateStmts ctx env tail fuel (.block sp [s, .ifStmt sp none c t els] :: rest)

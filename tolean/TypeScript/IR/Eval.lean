@@ -144,6 +144,7 @@ def listItems? : Val N → Option (List (Val N))
 @[simp] def optionalRecordIndex : List (Val N) → Option (Val N)
   | [.null, _] | [.undefined, _] => some .undefined
   | [.obj fields, .str k] => Eval.getKey fields k
+  | [.dict fields, .str k] => some (Eval.getOwnKey fields k)
   | _ => none
 
 /-- An operation that TypeScript adds, on the values of its arguments. The
@@ -262,15 +263,16 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     -- `r[k]`, as the spec evaluates it: the property that the string `k` names.
     | .recordGet _ _ | .recordGetFlatten _ _ => match args with
       | [.obj fields, .str k] => Eval.getKey fields k
+      | [.dict fields, .str k] => some (Eval.getOwnKey fields k)
       | _ => none
     | .recordKeys => match args with
-      | [.obj fields] => some (Eval.recordProperties fields false)
+      | [.obj fields] | [.dict fields] => some (Eval.recordProperties fields false)
       | _ => none
     | .recordEntries => match args with
-      | [.obj fields] => some (Eval.recordProperties fields true)
+      | [.obj fields] | [.dict fields] => some (Eval.recordProperties fields true)
       | _ => none
     | .recordHasOwn => match args with
-      | [.obj fields, .str key] => some (.bool (Eval.recordOwn fields key))
+      | [.obj fields, .str key] | [.dict fields, .str key] => some (.bool (Eval.recordOwn fields key))
       | _ => none
     | .optRecordGet _ _ _ | .optRecordGetFlatten _ _ _ => optionalRecordIndex args
     -- `x ∈ xs` and `List.any xs (JSNumber.sameValueZero x)`: whether an
