@@ -1642,8 +1642,8 @@ def borrowAt (p : Program) (key : DeclRef) : Option (List Nat) := do
   (moduleBorrows m).lookup key.name
 
 /-- The borrowing functions that `m`, the module of `file`, imports, each
-under the name that the import binds, with the parameters it borrows. An
-import binds a name to what the file it names exports under it
+under the name that the import binds, with the parameters it borrows. Each
+imported name is bound to what the file it names exports under it
 (`resolveExport`). A name that file exports as a string enum is the enum, and
 a module exports each name once, so such a name borrows nothing. -/
 def importedBorrows (p : Program) (file : String) (m : Module) : List (String × List Nat) :=
