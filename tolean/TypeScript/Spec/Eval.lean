@@ -242,6 +242,13 @@ def objectPrototypeNames : List String :=
    "toString", "valueOf", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__",
    "__lookupSetter__"]
 
+/-- No name of `Object.prototype` starts with the code units of `p`, so no
+key that starts with `p`, such as `` `item:${id}` ``, names one of them.
+The certificate generator uses this to prove a read of such a key with no
+guard. -/
+def safeKeyPrefix (p : String) : Bool :=
+  objectPrototypeNames.all fun n => !(JSString.ofString p).units.isPrefixOf (JSString.ofString n).units
+
 /-- `obj.name` on an object literal with `fields` (`OrdinaryGet`, ECMA-262
 §10.1.8.1): the value of its own property, or `undefined` when it has none.
 A property of `Object.prototype` leaves the subset. -/

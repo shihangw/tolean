@@ -303,6 +303,39 @@ theorem getKey_encRecord_join_of_own {V : Type} (enc : V → Val N)
       some (encUndef enc (record.get? key).join) := by
   rw [getKey_encRecord_of_own (enc := encUndef enc) record key h, encUndef_join]
 
+/-- A key that starts with a safe prefix names no `Object.prototype`
+property, so its lookup succeeds whether or not the record owns it. -/
+theorem getKey_prefix_success (fields : List (String × Val N)) (p : String)
+    (hp : safeKeyPrefix p = true) (s : JSString) :
+    (getKey fields (JSString.ofString p ++ s)).isSome = true := by
+  apply (getKey_success_iff _ _).2
+  apply Or.inr
+  rw [List.any_eq_false]
+  intro n hn heq
+  have hn' := List.all_eq_true.1 hp n hn
+  have hunits : (JSString.ofString n).units = (JSString.ofString p).units ++ s.units := by
+    have := beq_iff_eq.1 heq
+    rw [this]
+    rfl
+  rw [hunits] at hn'
+  have hpre : (JSString.ofString p).units.isPrefixOf ((JSString.ofString p).units ++ s.units) = true :=
+    List.isPrefixOf_iff_prefix.2 (List.prefix_append _ _)
+  simp_all
+
+/-- The record lookup of a key with a safe prefix, with no guard. -/
+theorem getKey_encRecord_of_prefix (p : String) (hp : safeKeyPrefix p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord V) (s : JSString) :
+    getKey (record.fields.map fun (k, v) => (k, enc v)) (JSString.ofString p ++ s) =
+      some (encUndef enc (record.get? (JSString.ofString p ++ s))) :=
+  getKey_encRecord_of_success enc record _ (getKey_prefix_success _ p hp s)
+
+/-- The same for a record of optional values, flattened. -/
+theorem getKey_encRecord_join_of_prefix (p : String) (hp : safeKeyPrefix p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord (Option V)) (s : JSString) :
+    getKey (record.fields.map fun (k, v) => (k, encUndef enc v)) (JSString.ofString p ++ s) =
+      some (encUndef enc (record.get? (JSString.ofString p ++ s)).join) := by
+  rw [getKey_encRecord_of_prefix p hp (encUndef enc) record s, encUndef_join]
+
 @[simp] theorem recordOwn_encRecord {V : Type} (enc : V → Val N)
     (record : JSRecord V) (key : JSString) :
     recordOwn (record.fields.map fun (k, v) => (k, enc v)) key = record.hasOwn key := by

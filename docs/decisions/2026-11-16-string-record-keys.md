@@ -37,6 +37,23 @@ a constant `??` fallback: JavaScript may read an inherited
 replacing that property with `undefined`. `Object.keys` and `Object.entries`
 remain supported because they enumerate own properties.
 
+## Keys with a safe prefix
+
+A read needs no guard when its key starts with a literal that starts no
+name of `Object.prototype`. Examples are `` r[`item:${id}`] ``,
+`r["item:" + id]` and `` r[`item:${id}:${n}`] ``. Such a key can never
+name an inherited property, so the read finds an own property or
+`undefined`. Its function then has no success premise: `r[k] ?? d` is
+proved for every key. `safeKeyPrefix` (`Spec/Eval.lean`) checks the
+literal against `objectPrototypeNames`. The certificate proves that check
+with `decide`, then rewrites the lookup with `getKey_encRecord_of_prefix`
+or its flattened form. `JSString.append_assoc` brings the literal to the
+front of a longer key. The reject cases `recordKeyPrototypePrefix.ts`
+(`` `to${id}` ``), `recordKeyUnderscorePrefix.ts` (`"__" + id`),
+`recordKeyNoPrefix.ts` and `recordKeySuffixOnly.ts` keep these refused.
+A key bound to a local first, or a literal key alone, still needs a guard.
+`recordSafeKey.ts` is the required certificate.
+
 Optional-valued Records use `Option.join` when printed. This makes a missing
 property and an own property whose value is `undefined` both produce the
 single optional result required by TypeScript.

@@ -1027,7 +1027,20 @@ function count(counts: Record<string, number>, key: string): number {
 `Object.hasOwn` ignores inherited properties, so inside the guard the read
 finds the own property. The certificate generator refuses an unguarded read
 with the message "use a Map, or guard the read with Object.hasOwn(record,
-key)". See the
+key)".
+
+A key that starts with a literal such as `"item:"` needs no guard, because
+no name of `Object.prototype` starts with that text:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  return counts[`item:${id}`] ?? 0;
+}
+```
+
+The certificate for `count` has no premise. A prefix that starts such a
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
+key must be written in the read itself, not bound to a local first. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 ### Try and catch
@@ -1303,7 +1316,10 @@ Tolean rejects these, among others:
   map and a guarded sum loop over number-valued records, plus an
   undefined-test callback and sum loop over optional number values. Guards across
   bindings, enclosing guards and reduce callbacks remain unsupported.
-  It also refuses unguarded reads, even with a fallback. Its message names
+  A read whose key starts with a literal that starts no name of
+  `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
+  no premise.
+  It also refuses other unguarded reads, even with a fallback. Its message names
   both fixes: use a Map, or guard the read with `Object.hasOwn`. See
   [Dictionaries with string keys](#dictionaries-with-string-keys).
   Optional-valued Records flatten `undefined` from a missing property and
