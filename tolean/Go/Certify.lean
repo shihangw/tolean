@@ -51,7 +51,7 @@ a `break` can end is printed with `forIn`, and its lemma follows from
 `exec_forIn`. A loop whose body can panic runs in `Except String`, printed
 with `List.foldlM`, or with `forIn` when it can also break. Its lemma
 follows from `exec_foldM` or `exec_forInM`. A loop has a lemma when its body
-holds no loop and calls only functions that have a theorem and no loop, and
+holds no loop and calls only functions that have a theorem, and
 its locals and elements are `int`, `bool`, `string` or slices of these.
 -/
 namespace tolean.Go.Syntax
@@ -223,6 +223,11 @@ def termIn {α : Type} [Repr α] (by_ : String) (x : α) : String :=
     | first :: rest => first :: rest.map (by_ ++ ·)
     | [] => [])
 
+/-- What a link theorem needs besides the loop lemmas to run a loop. -/
+def loopSimps : List String :=
+  ["decAt", "setNames", "tolean.Go.IR.Expr.items", "List.foldl_map", "List.foldlM_map", "afterFold",
+    "Function.comp_def"]
+
 /-- What a loop lemma needs to know about the rest of the function and the
 package. -/
 structure LoopCalls where
@@ -233,6 +238,8 @@ structure LoopCalls where
   depth : List (String × Nat) := []
   /-- The definitions that unfold a call: `ir` and the printed functions. -/
   defs : List String := []
+  /-- The loop lemmas of the functions before this one. -/
+  loops : List String := []
 
 /-- The type of `e` where the locals have the types `env`, when it is plain
 to see: a literal, a local, a list with its element type, or an integer
@@ -276,7 +283,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     let callRefs := body.refs.map (·.name)
     let fuelNeed ← callRefs.foldlM (fun m r => do
       let some d := calls.depth.lookup r
-        | throw "a loop whose body calls a function with a loop has no certificate yet"
+        | throw "a loop whose body calls a function that has no certificate has no lemma"
       return max m (d + 1)) 0
     let withCalls := !callRefs.isEmpty
     let fs := "fs"
@@ -369,7 +376,16 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"    rcases hn with {alts} <;> simp [{", ".intercalate ((List.range count).map (s!"h{·}"))}]\n" ++
       s!"  · intro ρ s x hI\n" ++
       s!"    {bindHyps}\n" ++ destruct ++
-      s!"    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ (if withCalls then calls.defs else []))}]\n" ++
+      -- A callee with a loop runs it through that loop's lemma.
+      (let calleeLoops := withCalls && !calls.loops.isEmpty
+       let extra := if !withCalls then [] else calls.defs ++
+         (if calleeLoops then calls.loops ++ loopSimps else [])
+       -- `decAt` unfolds there, for the callee's locals, so the locals
+       -- of this loop become variables first: `h0` would rewrite its own
+       -- `decAt` forever.
+       let gens := if calleeLoops then String.join ((state ++ others).zipIdx.map fun ((n, _, _, dec), i) =>
+         s!"    generalize decAt {dec} ρ {quote n} = c{i} at *\n") else ""
+       gens ++ s!"    {if calleeLoops then "go_loop_link" else "go_link"} [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ extra)}]\n") ++
       s!"  · intro ρ hI\n" ++
       s!"    {bindHyps}\n" ++
       s!"    simp [setNames, {", ".intercalate stateHyps}]"
@@ -445,7 +461,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       locals := letTypes params body
       depth := depths
       defs := "ir" :: encoders ++
-        covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}" }
+        covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"
+      loops := loopNames }
     let lemmas := (loopsOf body).zipIdx.mapM fun (l, i) =>
       loopLemma names name (tolean.IR.identName s!"{name}_loop{i + 1}") params calls l
     let lemmas ← match lemmas with
@@ -457,10 +474,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     loopNames := loopNames ++ lemmaNames
     theorems := theorems ++ lemmas.toArray
     covered := covered ++ [name]
-    if (loopsOf body).isEmpty then
-      let refDepths := body.refs.map fun r => (depths.lookup r.name).map (· + 1)
-      if refDepths.all Option.isSome then
-        depths := depths ++ [(name, refDepths.foldl (fun m d => max m (d.getD 0)) 0)]
+    let refDepths := body.refs.map fun r => (depths.lookup r.name).map (· + 1)
+    if refDepths.all Option.isSome then
+      depths := depths ++ [(name, refDepths.foldl (fun m d => max m (d.getD 0)) 0)]
     let xs := (List.range params.length).map (s!"x{·}")
     let types := params.map fun (_, t) => ((encoder structs transNs t).map Prod.fst).getD ""
     let encs := params.map fun (_, t) => ((encoder structs transNs t).map Prod.snd).getD ""
@@ -474,8 +490,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
     let loopSet := if loopNames.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
-      loopNames ++ ["decAt", "setNames", "tolean.Go.IR.Expr.items", "List.foldl_map", "List.foldlM_map", "afterFold",
-        "Function.comp_def"]
+      loopNames ++ loopSimps
     let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|
       s!"theorem {lname} {binders} :\n" ++

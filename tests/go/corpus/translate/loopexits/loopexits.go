@@ -57,3 +57,21 @@ func Shares(n int, d int) (int, int) {
 	}
 	return s, c
 }
+
+// Sum adds the elements of xs.
+func Sum(xs []int) int {
+	total := 0
+	for _, x := range xs {
+		total += x
+	}
+	return total
+}
+
+// SumRows adds the sums of the rows, each through Sum and its loop.
+func SumRows(rows [][]int) int {
+	total := 0
+	for _, r := range rows {
+		total += Sum(r)
+	}
+	return total
+}
