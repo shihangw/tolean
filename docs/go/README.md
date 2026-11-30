@@ -273,7 +273,11 @@ Go might not evaluate. It also refuses a statement that mixes an index inside
 the argument of a call or `len` with a division or an index outside one,
 such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
 the specification allows
-([decision](../decisions/2026-11-30-go-check-order.md)). The corpus package `divide` shows the output.
+([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
+bound of each `xs[a:]` before the other checks, so a statement is refused
+unless its slices, with the checks of their bases and bounds, come first,
+such as `s[3] + t[2:][0]`
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
@@ -328,7 +332,11 @@ The proved path accepts `for _, x := range s` over a local slice `s`, with
 `break` and `continue`, when the body changes neither `x` nor `s` and holds
 no other loop. It folds over `s` with `List.foldl` or `forIn`. It also
 accepts `for i := range s` under the same rules for `i`, and folds over
-`Go.upTo 0 (Go.sliceLen s)`. The form `for i, x := range s` stays refused. The
+`Go.upTo 0 (Go.sliceLen s)`. It accepts `for i, x := range s` as that
+index loop whose body starts with `x := s[i]`, when `i`, `x` and `s` are
+three names, neither is `_`, and the body is not empty. The element may
+change in the body. The output reads `Go.sliceAt s i` after a bounds test,
+so the function returns `Except`. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
 
@@ -484,8 +492,11 @@ that the evaluator runs the loop as the printed `List.foldl`. It holds in
 every environment where the locals that the loop reads have values of their
 types, and it reads them back with decoders such as `decInt`. Each lemma
 follows from `exec_fold` in `Certify/Loop.lean`, and the link theorem
-rewrites the loop with it. The certificate covers a counted loop and a
-`range` over a slice when the body cannot `break`, `return` or panic,
+rewrites the loop with it. A loop that a `break` can end is printed with
+`forIn`, and its lemma states that instead. A loop whose body can panic,
+for example on an index or a division, runs in `Except String`, and its
+lemma states that a panic in the body is the panic of the loop. The
+certificate covers a counted loop and a `range` over a slice when the body
 calls no function and holds no other loop. The locals and the elements must
 be `int`, `bool`, `string`, or slices of these.
 

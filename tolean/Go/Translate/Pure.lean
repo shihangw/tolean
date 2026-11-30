@@ -1,4 +1,5 @@
 import tolean.Go.IR
+import tolean.IR.Equality
 import tolean.Go.Spec.Eval
 import tolean.Go.Translate.Owned
 
@@ -781,20 +782,74 @@ where
     | [] => some (false, false)
     | (_, e) :: es => orderJoin (orderScope e) (orderFields es)
 
+/-- The check is the low bound of `xs[a:]`. -/
+def isSliceFromCheck : IR.Expr → Bool
+  | .ext .sliceFromFault _ => true
+  | _ => false
+
+/-- The checks of each outermost `xs[a:]` of `c`, in order: those of `xs` and
+`a`, then the test of the bound. -/
+def sliceChecks : IR.Expr → List IR.Expr
+  | .ext .sliceFrom args => divisors (.ext .sliceFrom args)
+  | .ext _ args => sliceChecksList args
+  | .call _ args => sliceChecksList args
+  | .division _ a b => sliceChecks a ++ sliceChecks b
+  | .intOp _ a b => sliceChecks a ++ sliceChecks b
+  | .order _ a b => sliceChecks a ++ sliceChecks b
+  | .eq a b => sliceChecks a ++ sliceChecks b
+  | .ne a b => sliceChecks a ++ sliceChecks b
+  | .and a b => sliceChecks a ++ sliceChecks b
+  | .or a b => sliceChecks a ++ sliceChecks b
+  | .not a => sliceChecks a
+  | .neg a => sliceChecks a
+  | .decide a => sliceChecks a
+  | .field a _ _ => sliceChecks a
+  | .tuple es => sliceChecksList es
+  | .list items _ => sliceChecksList items
+  | .struct fields _ _ => sliceChecksFields fields
+  | .structUpdate base fields => sliceChecks base ++ sliceChecksFields fields
+  | _ => []
+where
+  sliceChecksList : List IR.Expr → List IR.Expr
+    | [] => []
+    | e :: es => sliceChecks e ++ sliceChecksList es
+  sliceChecksFields : List (String × IR.Expr) → List IR.Expr
+    | [] => []
+    | (_, e) :: es => sliceChecks e ++ sliceChecksFields es
+
+/-- gc evaluates each `xs[a:]` of an expression, with the checks that its
+value needs, before the other checks: `s[3] + t[2:][0]` panics with
+`slice bounds out of range [2:1]` on go1.26, where the interpreter tests
+`s[3]` first. Its order is the interpreter's when the checks of the slices
+come first in the checks of `c`, and, unless they are all of its checks, no
+check sits in the argument of a call, `len` or `append`, whose order against
+a slice is not settled. -/
+def slicesFirst (c : IR.Expr) : Bool :=
+  let ds := divisors c
+  let ss := sliceChecks c
+  !ds.any isSliceFromCheck ||
+    (decide (ds.take ss.length = ss) &&
+      (ds.drop ss.length).all (!isSliceFromCheck ·) &&
+      (ds.length == ss.length ||
+      match orderScope c with
+      | some (h, _) => !h
+      | none => false))
+
 /-- gc tests the checks of `c` in the order of the interpreter, or `c` has
 no index check, so any order gives the same panic. -/
 def orderKnown (c : IR.Expr) : Bool :=
-  !(divisors c).any isIndexCheck ||
+  slicesFirst c &&
+  (!(divisors c).any isIndexCheck ||
     match orderScope c with
     | some (h, p) => !(h && p)
-    | none => false
+    | none => false)
 
 /-- The expression of a statement, when gc tests its checks in the
 interpreter's order. -/
 def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
   let r ← translateExpr ctx env exprFuel e
   unless orderKnown r.1 do
-    reject e.span "gc may test an index in the argument of a call or len before the other checks"
+    reject e.span "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
   pure r
 
 theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
@@ -812,7 +867,7 @@ def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
     TM (List (IR.Expr × Ty)) := do
   let codes ← translateArgs ctx env exprFuel es
   unless orderKnown (.tuple (codes.map (·.1))) do
-    reject sp "gc may test an index in the argument of a call or len before the other checks"
+    reject sp "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
   pure codes
 
 theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
@@ -929,6 +984,10 @@ def stmtChanges : Stmt → List String
   | .ifStmt _ init _ t e => changesOption init ++ stmtChanges t ++ changesOption e
   | .switchStmt _ init _ _ cs => changesOption init ++ changesClauses cs
   | .forStmt _ _ _ _ body => stmtChanges body
+  -- `for i, x := range s` runs `x := s[i]` first.
+  | .range _ _ _ none _ body => stmtChanges body
+  | .range _ _ (some (.ident _ "_")) _ _ body => stmtChanges body
+  | .range _ _ (some (.ident _ _)) (some (.ident _ v)) _ body => v :: stmtChanges body
   | .range _ _ _ _ _ body => stmtChanges body
   | _ => []
 
@@ -1278,6 +1337,27 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         x t.lean body (.var s) next jumps none
+    -- `for i, x := range s` over a local slice `s`: the loop over its
+    -- indices, whose body starts with `x := s[i]`.
+    | .range sp (some ":=") (some (.ident isp i)) (some (.ident xsp x)) (.ident ssp s)
+        (.block bsp (b :: body)) => do
+      if i == "_" || x == "_" || i == s || x == s || i == x then
+        reject sp "the index and the element of a range loop need their own names"
+      unless Eval.countedBodySafe [i, s] (.block bsp (b :: body)) do
+        reject sp "a range body must not change its index or the slice, or contain another loop"
+      let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
+      let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
+      let ss := Stmt.assign bsp ":=" [.ident xsp x] [.index sp (.ident ssp s) (.ident isp i)] ::
+        b :: body
+      let inner ← declare env sp i .int
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let loopBody ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
+        i .int loopBody (.ext .upTo [.int 0, .ext .sliceLen [.var s]]) next jumps none
     -- `for i := range s` over a local slice `s`: a loop over its indices,
     -- `Go.upTo 0 (Go.sliceLen s)`.
     | .range sp (some ":=") (some (.ident _ i)) none (.ident _ s) (.block bsp ss) => do

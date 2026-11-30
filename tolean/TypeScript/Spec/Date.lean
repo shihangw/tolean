@@ -90,6 +90,38 @@ def minFromTime (t : Int) : Int := (t / 60000) % 60
 def secFromTime (t : Int) : Int := (t / 1000) % 60
 def msFromTime (t : Int) : Int := t % 1000
 
+/-- The digits of `n`, with zeros in front to make `w` digits or more. -/
+def isoDigits (w : Nat) (n : Nat) : String :=
+  let s := toString n
+  "".pushn '0' (w - s.length) ++ s
+
+/-- The year in the Date Time String Format (§21.4.1.32): four digits for a
+year from 0 to 9999, and otherwise a sign and six digits, an expanded year
+(§21.4.1.32.2). -/
+def isoYear (y : Int) : String :=
+  if 0 ≤ y ∧ y ≤ 9999 then isoDigits 4 y.toNat
+  else (if y < 0 then "-" else "+") ++ isoDigits 6 y.natAbs
+
+/-- The text of `d.toISOString()` for the time value `t`
+(Date.prototype.toISOString, §21.4.4.36): the Date Time String Format in
+UTC, such as `2024-03-05T07:08:09.010Z`. -/
+def isoString (t : Int) : String :=
+  isoYear (yearFromTime t) ++ "-" ++ isoDigits 2 (monthFromTime t + 1).toNat ++ "-" ++
+    isoDigits 2 (dateFromTime t).toNat ++ "T" ++ isoDigits 2 (hourFromTime t).toNat ++ ":" ++
+    isoDigits 2 (minFromTime t).toNat ++ ":" ++ isoDigits 2 (secFromTime t).toNat ++ "." ++
+    isoDigits 3 (msFromTime t).toNat ++ "Z"
+
+/-- `d.toISOString()` on a valid date. An invalid date throws a
+`RangeError`, which the output tests with `isInvalid` first, so the
+empty string never shows. -/
+def toISOString (d : JSDate) : JSString :=
+  match d.time with
+  | some t => JSString.ofString (isoString t)
+  | none => JSString.ofString ""
+
+/-- The date is invalid: its time value is `NaN`. -/
+def isInvalid (d : JSDate) : Bool := d.time.isNone
+
 variable {N : Type} [JSNumber N]
 
 /-- TimeClip(time): `NaN` for a number that is not finite or is more than

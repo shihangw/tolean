@@ -56,7 +56,7 @@ Go guide documents it from then on.
 | Done: `for _, x := range s` over a local slice, with `break` and `continue` ([decision](../decisions/2026-11-30-go-range-slices.md)) | Elements in order through the shared loop core, printed as `List.foldl` or `forIn` over `s` | A body that changes `x` or `s`, `return` in the body, nested loops, and ranging over anything but a local slice |
 | `for _, x := range` over other slice expressions and arrays, with `return` | The same, with the shared return carrier | Range over a map, channel or function iterator |
 | Done: `for i := range s` over a local slice ([decision](../decisions/2026-11-30-go-range-slices.md)) | `Go.upTo 0 (Go.sliceLen s)` through the shared loop core | A body that changes `i` or `s`, `return` in the body, nested loops, and ranging over a string or anything but a local slice |
-| `for i, x := range xs` over a slice or array | Index-value pairs through the same shared loop core | Lengths outside the modeled `int` range and the same mutation restrictions |
+| Done: `for i, x := range s` over a local slice ([decision](../decisions/2026-11-30-go-range-slices.md)) | The index loop over `Go.upTo 0 (Go.sliceLen s)` whose body starts with `x := s[i]` | A body that changes `i` or `s`, an empty body, `_` for either name, `return` in the body, nested loops, arrays, and ranging over anything but a local slice |
 | Done: an `if` or `switch` with an init statement `v := e` that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the `if` and the code after it, proved by the frame lemma of `Proof/Unused.lean`. See the [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md). | Code after the statement that reads the init statement's name (an outer local of that name), a name that is a package variable, and an init statement other than `v := e`. A plain block or a switch without an init statement that returns must still end its statements. |
 
 Go supplies each loop head and its `HeadSim`, not a second fold proof.
@@ -81,7 +81,10 @@ change the separate work on `switch` and `if`.
 
 An index check inside the argument of a call or `len`, mixed in one statement
 with a check outside one, is refused: gc tests the argument's check first
-([decision](../decisions/2026-11-30-go-check-order.md)).
+([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
+slice bound `xs[a:]` comes after another check is refused too, because gc
+tests slice bounds first
+([decision](../decisions/2026-12-04-go-slice-check-order.md)).
 
 ### Methods and effects
 
@@ -95,7 +98,7 @@ with a check outside one, is refused: gc tests the argument's check first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops whose bodies cannot `break`, `return`, panic or call a function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that can end early or panic, loops that call functions or nest, loops over structs, methods and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break` or panic, whose bodies call no function ([decision](../decisions/2026-11-30-go-certificates.md)). Loops that call functions or nest, loops over structs, methods and package state are open |
 
 ## Open questions
 

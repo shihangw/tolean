@@ -3913,12 +3913,31 @@ def translateRangeBigInt (env : Env) (s : Span) (x : Expr) : TM (IR.Expr × IR.E
   requireFeature s .bigintOfNumber
   return (.ext .bigintOfNumber [a.value], .ext .bigintOfNumberFails [a.value])
 
+/-- `d.toISOString()` on a date, as the whole value of a declaration or a
+`return`: the code of the text, and of the test that `d` is invalid, on
+which JS throws a `RangeError` (Date.prototype.toISOString, ECMA-262
+§21.4.4.36). -/
+def translateRangeISO (env : Env) (s : Span) (recv : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the toISOString call out of it"
+  if recv.namesGlobal then reject s "toISOString needs a date"
+  let d ← translateExpr (← fuelLimit) env none recv
+  unless d.type == .date do reject s "toISOString needs a date"
+  requireFeature s .dateToISOString
+  return (.ext .dateISOString [d.value], .ext .dateInvalid [d.value])
+
+/-- The type of the value of an operation that `translateRange` takes: the
+text of `d.toISOString()` is a string, and the others give a bigint. -/
+def rangeType : Expr → Ty
+  | .call _ (.member _ _ "toISOString") [] => .string
+  | _ => .bigint
+
 /-- An operation that can throw a built-in `RangeError`, as the whole value
 of a declaration or a `return` (`Eval.Expr.mayRangeError`): the code of
 its value, and of the test on which it throws. -/
 def translateRange (env : Env) : Expr → TM (IR.Expr × IR.Expr)
   | .binary s .exp l r => translateRangePow env s l r
   | .call s (.ident _ "BigInt") [x] => translateRangeBigInt env s x
+  | .call s (.member _ recv "toISOString") [] => translateRangeISO env s recv
   | e => reject e.span "unsupported operation"
 
 /-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
@@ -4589,7 +4608,7 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         -- these can throw a `RangeError`.
         if Eval.Expr.mayRangeError v then
           let (pow, test) ← translateRange env v
-          unless (← get).returnType == .bigint do
+          unless (← get).returnType == rangeType v do
             reject s "the value does not have the function's return type"
           return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
         modify fun c => { c with returning := true }
@@ -4755,8 +4774,8 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     if Eval.Expr.mayRangeError init then
       let (pow, test) ← translateRange env init
       let declared ← translateAnnotation d.type
-      unless declared.all (· == .bigint) do reject s "the value must have the declared type"
-      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint
+      unless declared.all (· == rangeType init) do reject s "the value must have the declared type"
+      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») (rangeType init)
       return .ite test (rangeThrow (← get) pow) (.let d.name pow (← translateStatements fuel env' tail rest))
     -- `const xs: Array<T> = [...]` (or `T[]`) is an owned array, which the
     -- function may push to. Any other array literal is a value.

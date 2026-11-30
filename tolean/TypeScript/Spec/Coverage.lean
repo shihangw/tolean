@@ -396,6 +396,8 @@ def sections : List Section := [
     [``Proof.eval_dateUtc, ``Proof.translateDateUtc_sound, ``Proof.out_dateUtc]⟩,
   ⟨"sec-properties-of-the-date-prototype-object", "21.4.4", "Properties of the Date Prototype Object",
     [``Proof.eval_dateCall, ``Proof.translateDateCall_ok, ``Proof.out_dateMethod]⟩,
+  ⟨"sec-date.prototype.toisostring", "21.4.4.36", "Date.prototype.toISOString ( )",
+    [``Proof.rangeISO_out, ``Proof.iso_rangeSim, ``Proof.translateRangeISO_ok]⟩,
   -- §22 Text Processing {#sec-text-processing}
   ⟨"sec-string.prototype.at", "22.1.3.1", "String.prototype.at", []⟩,
   ⟨"sec-string.prototype.endswith", "22.1.3.7", "String.prototype.endsWith",
