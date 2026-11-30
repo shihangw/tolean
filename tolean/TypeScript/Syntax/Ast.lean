@@ -336,6 +336,9 @@ def Expr.catchSafe : Expr → Bool
   | .paren _ e | .unary _ .not e => e.catchSafe
   | .unary _ .typeof (.ident ..) => true
   | .binary _ .strictEq a b | .binary _ .strictNe a b => a.catchSafe && b.catchSafe
+  -- bigint `**` can throw only a built-in `RangeError`, which the handler
+  -- may catch. It changes no state.
+  | .binary _ .exp a b => a.catchSafe && b.catchSafe
   | _ => false
 
 mutual

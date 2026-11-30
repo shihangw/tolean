@@ -164,6 +164,13 @@ inductive ExprExt where
   is not a literal. The output tests `b < 0` first and throws a `RangeError`
   then, so `Int.toNat` never cuts a negative exponent to zero. -/
   | bigintPowInt
+  /-- `(JSError.name e)`, on a caught error `e`: `e.name`, which is
+  `"RangeError"` for the error of a built-in operation and `"Error"` for
+  the error of `new Error(m)`. -/
+  | errorName
+  /-- `(JSError.isRangeError e)`, on a caught error `e`:
+  `e instanceof RangeError`. -/
+  | errorIsRange
   /-- `none`, on no arguments, as an optional value: `undefined`, such as
   the argument of an optional parameter that a call leaves out. -/
   | undefined
@@ -514,6 +521,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .bigintOp op, [a, b] => s!"({leanName names "JSBigInt"}.{op.name} {argument a} {argument b})"
   | .bigintNot, [a] => s!"({leanName names "JSBigInt"}.bitNot {argument a})"
   | .bigintPow k, [a] => s!"({argument a} ^ ({k} : {leanName names "Nat"}))"
+  | .errorName, [a] => s!"({leanName names "JSError"}.name {argument a})"
+  | .errorIsRange, [a] => s!"({leanName names "JSError"}.isRangeError {argument a})"
   | .bigintPowInt, [a, b] => s!"({argument a} ^ ({leanName names "Int.toNat"} {argument b}))"
   | .stringOrder le, [a, b] =>
     s!"({leanName names "JSString"}.{if le then "le" else "lt"} {argument a} {argument b})"

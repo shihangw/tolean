@@ -263,9 +263,10 @@ deriving Repr, Inhabited
 
 /-- The body of a function: `let`s that end in a value. -/
 inductive Body (T E : Type) where
-  /-- Run `handler` when `attempt` throws, without binding the thrown value.
-  Both bodies run from the same entry environment. -/
-  | handle (attempt handler : Body T E)
+  /-- Run `handler` when `attempt` throws. Both bodies run from the same
+  entry environment, and the handler sees the thrown value under `bind`
+  when it is not `none`. -/
+  | handle (attempt : Body T E) (bind : Option String) (handler : Body T E)
   /-- The value of the function. -/
   | value (e : Expr T E)
   /-- The locals that a branch or a loop body changes: `x` or `(x, y)`. -/
@@ -346,7 +347,7 @@ deriving Repr, Inhabited
 
 /-- Whether a body contains a loop whose body can return from its function. -/
 def Body.hasReturningLoop : Body T E → Bool
-  | .handle a b => a.hasReturningLoop || b.hasReturningLoop
+  | .handle a _ b => a.hasReturningLoop || b.hasReturningLoop
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
       .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => rest.hasReturningLoop
@@ -456,7 +457,7 @@ def Expr.refsFields : List (String × Expr T E) → List DeclRef
 end
 
 def Body.refs : Body T E → List DeclRef
-  | .handle a b => a.refs ++ b.refs
+  | .handle a _ b => a.refs ++ b.refs
   | .value e => e.refs
   | .state _ | .yield .. | .done .. => []
   | .exit e _ => e.refs
@@ -559,7 +560,7 @@ def Expr.usesStringFields (opUses : E → Bool) : List (String × Expr T E) → 
 end
 
 def Body.usesString (opUses : E → Bool) : Body T E → Bool
-  | .handle a b => a.usesString opUses || b.usesString opUses
+  | .handle a _ b => a.usesString opUses || b.usesString opUses
   | .value e => Expr.usesString opUses e
   | .state _ | .yield .. | .done .. => false
   | .exit e _ => Expr.usesString opUses e
@@ -633,7 +634,7 @@ def Expr.usesMapFields : List (String × Expr T E) → Bool
 end
 
 def Body.usesMap : Body T E → Bool
-  | .handle a b => a.usesMap || b.usesMap
+  | .handle a _ b => a.usesMap || b.usesMap
   | .value e | .exit e _ => e.usesMap onMap
   | .state _ | .yield .. | .done .. => false
   | .let _ e rest | .letTuple _ e rest => e.usesMap onMap || rest.usesMap
@@ -691,7 +692,7 @@ def Expr.anyOpFields : List (String × Expr T E) → Bool
 end
 
 def Body.anyOp : Body T E → Bool
-  | .handle a b => a.anyOp || b.anyOp
+  | .handle a _ b => a.anyOp || b.anyOp
   | .value e | .exit e _ | .throw e => e.anyOp p
   | .state _ | .yield .. | .done .. => false
   | .let _ e rest | .letTuple _ e rest => e.anyOp p || rest.anyOp
@@ -763,7 +764,7 @@ def Expr.mentionsFields : List (String × Expr T E) → Bool
 end
 
 def Body.mentions : Body T E → Bool
-  | .handle a b => a.mentions || b.mentions
+  | .handle a _ b => a.mentions || b.mentions
   | .value e | .exit e _ | .throw e => e.mentions onTy onOp
   | .state _ | .yield .. | .done .. => false
   | .let _ e rest | .letTuple _ e rest => e.mentions onTy onOp || rest.mentions
@@ -1072,7 +1073,7 @@ def Division.apply : Division → Int → Int → Int
 
 /-- The body tests the tag of the local `name` somewhere. -/
 def Body.testsTag (name : String) : Body T E → Bool
-  | .handle a b => a.testsTag name || b.testsTag name
+  | .handle a _ b => a.testsTag name || b.testsTag name
   | .matchTag n _ _ _ _ a b => n == name || a.testsTag name || b.testsTag name
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest => rest.testsTag name
   | .ite _ a b | .matchNull _ _ a b | .letState _ a b => a.testsTag name || b.testsTag name
@@ -1182,7 +1183,7 @@ def forgetParts (depths : List (String × Int)) (names : List String) : List (St
 /-- Each call of `self` in the body passes as its argument `i` a part of `p`
 at least `need` steps below it. -/
 def Body.callsShrink (self : DeclRef) (i : Nat) (need : Int) (depths : List (String × Int)) : Body T E → Bool
-  | .handle a b => a.callsShrink self i need depths && b.callsShrink self i need depths
+  | .handle a _ b => a.callsShrink self i need depths && b.callsShrink self i need depths
   | .value e | .exit e _ => e.callsShrink self i need depths
   | .state _ | .yield .. | .done .. => true
   | .let name e rest =>
@@ -1248,7 +1249,7 @@ end
 
 /-- The body calls `self`. -/
 def Body.calls (self : DeclRef) : Body T E → Bool
-  | .handle a b => a.calls self || b.calls self
+  | .handle a _ b => a.calls self || b.calls self
   | .value e | .exit e _ => e.calls self
   | .state _ | .yield .. | .done .. => false
   | .let _ e rest | .letTuple _ e rest => e.calls self || rest.calls self
@@ -1458,7 +1459,8 @@ or a loop body that can throw runs in, the end of a branch or of a run of a
 loop body is `pure` of its state, and the body of a loop that can throw runs
 in the monad with `>>=`. -/
 def Body.lines (names : Names) (monadic : Bool := false) : Body T E → List String
-  | .handle a b => ["try"] ++ indent (a.lines names true) ++ ["catch _ =>"] ++ indent (b.lines names true)
+  | .handle a x b => ["try"] ++ indent (a.lines names true) ++
+      [s!"catch {(x.map identName).getD "_"} =>"] ++ indent (b.lines names true)
   | .value e => [e.print names]
   | .state ns => [inMonad names monadic (tuple ns)]
   | .yield ns slot =>
@@ -1625,7 +1627,7 @@ end
 /-- The functions that the calls of a body lifted out, with their
 parameters, result types and bodies. A callee comes before its caller. -/
 def Body.lifted : Body T E → List (DeclRef × List (String × Ty T) × Ty T × Body T E)
-  | .handle a b => a.lifted ++ b.lifted
+  | .handle a _ b => a.lifted ++ b.lifted
   | .letCall _ r _ _ ps rt _ body _ rest => body.lifted ++ (r, ps, rt, body) :: rest.lifted
   | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest | .letLifted _ _ rest | .bind _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest =>

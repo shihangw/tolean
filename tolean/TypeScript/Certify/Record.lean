@@ -17,7 +17,7 @@ def ownRecordGuard : IR.Expr → RecordOwners
   | _ => []
 
 def recordBodyGuards : IR.Body → RecordOwners
-  | .handle attempt handler => recordBodyGuards attempt ++ recordBodyGuards handler
+  | .handle attempt _ handler => recordBodyGuards attempt ++ recordBodyGuards handler
   | .ite condition yes no =>
     ownRecordGuard condition ++ recordBodyGuards yes ++ recordBodyGuards no
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest

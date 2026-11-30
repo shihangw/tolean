@@ -206,6 +206,11 @@ inductive Feature where
   ES2024 §6.1.6.2.3) and the NativeError `RangeError` (ES2020 §19.5.5.2,
   ES2024 §20.5.5.2). The engine chooses the message. -/
   | bigintRangeError
+  /-- A catch handler that reads `e.name` or tests `e instanceof RangeError`
+  on its binding: Error.prototype.name (ES2015 §19.5.3.3, ES2024 §20.5.3.3),
+  NativeError.prototype.name (ES2015 §19.5.6.3.3, ES2024 §20.5.6.3.3) and
+  InstanceofOperator (ES2015 §12.9.4, ES2024 §13.10.2). -/
+  | caughtError
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -254,7 +259,7 @@ deriving BEq, Repr, Inhabited
 def Feature.since : Feature → Edition
   | .objectHasOwn => .es2022
   | .readonlyClasses => .es2022
-  | .countedFor => .es2015
+  | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
   | .stringNumberArguments => .es2015
@@ -285,6 +290,7 @@ def Feature.describe : Feature → String
   | .bigintDivision => "bigint '/' and '%'"
   | .bigintBitwise => "bigint '**' and the bitwise operators"
   | .bigintRangeError => "bigint '**' with an exponent that is not a literal"
+  | .caughtError => "e.name and instanceof RangeError on a caught error"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"

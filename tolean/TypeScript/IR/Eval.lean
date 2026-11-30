@@ -207,6 +207,12 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .bigintPow k => match args with
       | [.int a] => some (.int (a ^ k))
       | _ => none
+    | .errorName => match args with
+      | [.error cls fields] => Eval.getErrorProp cls fields "name"
+      | _ => none
+    | .errorIsRange => match args with
+      | [.error cls _] => some (.bool (cls == "RangeError"))
+      | _ => none
     | .bigintPowInt => match args with
       | [.int a, .int b] => some (.int (a ^ b.toNat))
       | _ => none
@@ -667,9 +673,9 @@ termination_by fields => (fuel, sizeOf fields, 0)
 branch or a loop body, with the bindings it has made. -/
 def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     Body → Option (Outcome N)
-  | .handle attempt handler => do
+  | .handle attempt bind handler => do
     match ← Body.exec fs fuel ρ attempt with
-    | .ret (.error _) => Body.exec fs fuel ρ handler
+    | .ret (.error t) => Body.exec fs fuel ((bind.map (·, t)).toList ++ ρ) handler
     | outcome => some outcome
   | .value e => do return .ret (.ok (← Expr.eval fs fuel ρ e))
   | .state _ | .yield .. => some (.normal ρ)

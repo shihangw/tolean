@@ -304,6 +304,26 @@ theorem translateMember_sound {F : Nat}
     subst hn
     exact length_sound m fs fuel (by simpa using hsp) fun ρs ρo w ha hs hw =>
       hrecv ρs ρo w ha hs (by rwa [eval_value] at hw)
+  split at h
+  · -- `e.name`, on a caught error.
+    split at h
+    all_goals try (simp at h; done)
+    rename_i hname
+    obtain rfl : name = "name" := by simpa using hname
+    simp only [pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    intro ρs ρo w ha hs hw
+    obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw
+    simp only [IR.Expr.evalList] at hvs
+    cases hx : IR.Expr.eval fs fuel ρo o.value with
+    | none => simp [hx] at hvs
+    | some vo =>
+      simp [hx] at hvs
+      subst hvs
+      rw [eval_value] at hx
+      have hobj := hrecv ρs ρo _ ha hs hx
+      cases vo <;> (try simp only [IR.ExprExt.apply] at happ) <;> try (simp at happ; done)
+      simp [Eval.eval, hsp, hobj, happ]
   cases hot : o.type
   case map k v =>
     -- `m.size`, the number of entries.

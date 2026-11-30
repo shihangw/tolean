@@ -1,4 +1,4 @@
-// expect: 4:3 the first catch subset must ignore its binding
+// expect: 4:3 a handler may read its binding only in a file without error classes
 class C extends Error {}
 export function refused(): bigint {
   try {
