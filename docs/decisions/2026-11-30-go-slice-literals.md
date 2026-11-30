@@ -30,8 +30,8 @@ This record adds the first two and explains why the third waits.
 - Keys above 2^20, as for `make`.
 - A keyed literal of structs. The gaps would need a struct's zero value in
   the interpreter as well, which is left for later.
-- Elements without their type, such as `[]P{{1, "a"}}`, and slices of
-  slices.
+- Elements without their type, such as `[]P{{1, "a"}}`. Slices of slices
+  came later ([decision](2026-12-02-go-slices-of-slices.md)).
 - `xs == nil` and `xs != nil`. The subset models a slice as the list of its
   elements, so `nil` and an empty slice such as `[]int{}` or `make([]int, 0)`
   have the same value. Go tells them apart. Supporting the comparison needs

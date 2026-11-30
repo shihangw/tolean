@@ -41,3 +41,11 @@ func Scale(k int) []int {
 	}
 	return xs
 }
+
+func Rows(n int) [][]int {
+	rows := [][]int{}
+	for i := 0; i < n; i++ {
+		rows = append(rows, []int{i, i * i})
+	}
+	return rows
+}
