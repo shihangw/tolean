@@ -57,7 +57,8 @@ looks at call statements only. Counting it needs the closure's body, and the
 proofs do not track which closure each local function name holds outside a
 call.
 
-Transitive captures and longer sibling chains stay refused, as before.
+Transitive captures and longer sibling chains stay refused, as before. The
+fourth slice, below, accepts the longer chains.
 
 ## Final return expressions return the value with the state
 
@@ -146,3 +147,24 @@ cases than one conjunct that most cases pass through.
 An earlier `return` in a state-writing local function stays refused, by
 `Body.valueFree`.
 
+## The fourth slice: longer sibling chains
+
+The fourth slice drops the refusal of a called sibling that calls another
+local function, so `addFour` can call `addTwice`, which calls `add`. It
+was picked over an earlier `return` in a state-writing local function
+because it needs no new proof. The interpreter has no result for an early
+return with captured changes, so that needs new semantics as well as new
+proofs.
+
+The refusal was in `translateLocalHead`, which only narrows the subset.
+`program_sound` does not rely on it. Each call checks again what its proof
+needs, through `localCallProblem` and the check that the call translates
+the body the same way. A call down a chain is one more sibling call with the
+same facts: the callee's closure is a captured value of the caller, which
+the caller passes on, as a plain sibling call already does. So the proof of
+the existing sibling case covers chains, and the slice adds no lemma.
+
+The caller must still name each variable and each sibling that its callee
+captures, so `third` that calls `second`, which calls `first`, must name
+`first` too. Implicit transitive captures stay refused, with the existing
+message.

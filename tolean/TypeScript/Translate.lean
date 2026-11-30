@@ -4331,8 +4331,6 @@ def translateLocalHead (env : Env) (s : Span) (name : String) (typeParams : List
       requireFeature s .localSiblingCalls
       let some sibling := env.localFns.find? (·.name == l.name)
         | reject s s!"the local function '{l.name}' is not declared here"
-      if sibling.captured.any (·.binding == .fn) then
-        reject s "a called sibling may not call another local function yet"
       unless sibling.captured.all (fun c => body.mentions c.name && !own.any (·.name == c.name)) do
         reject s "a sibling call requires each captured variable to be named in its caller"
     if l.binding == .array || l.binding == .map then

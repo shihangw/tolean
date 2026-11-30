@@ -70,5 +70,5 @@
   ["semantics", "certificate:Label"],
   ["certificate:Label", "translator"]],
  "certificate":
- {"sha256": "9d53e5720b3592a2a4b91fe4a80801ff930936be2c771902d64ebad486dc3bcc",
+ {"sha256": "dcdf008ec1441d7aadd563051c0a8a2c176eedb6943a868893545de7e6141edf",
   "path": "src/CalcCert.lean"}}
