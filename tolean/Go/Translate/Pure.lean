@@ -354,6 +354,7 @@ def divisors : IR.Expr → List IR.Expr
   | .division _ a b => divisors a ++ divisors b ++ tested b
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .not a => divisors a
   | .neg a => divisors a
   | .decide a => divisors a
@@ -717,6 +718,7 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .sliceAppend args => orderHoist (orderList args)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
     orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
   | .not a => orderScope a
@@ -884,6 +886,7 @@ def stmtChanges : Stmt → List String
   | .assign _ _ lhs _ => lhs.filterMap fun
     | .ident _ n => some n
     | .selector _ (.ident _ n) _ => some n
+    | .index _ (.ident _ n) _ => some n
     | _ => none
   | .incDec _ _ (.ident _ n) => [n]
   | .block _ ss => changesList ss
@@ -1167,6 +1170,17 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
+    -- `x[i] = e` sets an element of the local slice `x`. The index and the
+    -- value are evaluated in order, then the index is tested.
+    | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
+      let some l := env.lookup x | reject sp s!"unknown local '{x}'"
+      let .slice et := l.type | reject sp "the subset sets only elements of slices"
+      let codes ← translateTopArgs ctx env sp [i, e]
+      let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
+      unless ti.isNum do reject sp "an index must be an integer"
+      unless te.fits et do reject sp "the value does not have the type of the elements"
+      let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]
+      return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
     | .incDec sp op (.ident _ x) => do
       let some o := Eval.incDecOp? op | reject sp s!"the operator '{op}' is not supported"
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
@@ -1193,6 +1207,8 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         | reject sp "a counted loop needs the form for i := a; i < b; i++, where b reads names, integer literals, len, +, - and *, but not i"
       unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do
         reject sp "the counted body must not change its counter or what its bound reads, or contain another loop"
+      unless Eval.lenBuiltin ctx.program reads do
+        reject sp "a counted bound may call len only when the package does not declare the name len"
       let (lo, tlo) ← translateExpr ctx env exprFuel start
       let (hi, thi) ← translateExpr ctx env exprFuel stop
       unless tlo.fits .int && thi.fits .int do reject sp "the bounds of a counted loop must be ints"
@@ -1414,7 +1430,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp .. => reject sp "only a function with a body and no receiver can be pure"
   | .gen _ => throw "not a function"
 
-/-- The function appends only to slices that it owns (`Owned.check`). -/
+/-- The function appends to and sets elements of only slices that it owns (`Owned.check`). -/
 def ownsSlices : Decl → Bool
   | .func _ _ _ params _ body => Owned.check (Eval.paramNames params) body
   | .gen _ => true

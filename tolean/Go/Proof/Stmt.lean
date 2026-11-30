@@ -1810,6 +1810,7 @@ theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
     {index : String} {start stop : Expr} {reads : List String} {a b : Int}
     (head : Eval.countedHead init cond post = some (index, start, stop, reads))
     (safe : Eval.countedBodySafe (index :: reads) (.block bsp loopSS) = true)
+    (hlen : Eval.lenBuiltin p reads = true)
     (hlo : Eval.eval p fuel s start = some (.ok (.int a)))
     (hhi : Eval.eval p fuel s stop = some (.ok (.int b))) :
     Eval.execStmt p fuel s (.forStmt sp init cond post (.block bsp loopSS)) =
@@ -1838,7 +1839,7 @@ theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
             obtain ⟨rfl, rfl, rfl, rfl⟩ := head'
             rw [Eval.execStmt]
             simp only [Eval.countedHead, hs, hr, hc, bind, Option.bind, safe, bne_self_eq_false,
-              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlo, hhi,
+              Bool.or_self, Bool.false_eq_true, ↓reduceIte, Bool.not_true, hlen, hlo, hhi,
               Eval.withValue, pure, sourceLoop]
             first
               | rfl
@@ -2476,6 +2477,37 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                     have he := expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hu hn'
                     rw [Eval.execStmt]; simp [he, Eval.withValue, ha x, hold, hset]
               | _ => simp [hlt, reject, throw, throwThe, MonadExceptOf.throw] at h
+          -- `x[i] = e`
+          · next sp sp1 sp2 x i e =>
+            cases hl : env.lookup x with
+            | none => simp [hl, reject, throw, throwThe, MonadExceptOf.throw] at h
+            | some l =>
+              simp only [hl] at h
+              cases hlt : l.type with
+              | slice et =>
+                simp only [hlt] at h
+                tm_simp at h
+                obtain ⟨codes, hcodes, h⟩ := h
+                rcases codes with _ | ⟨⟨ci, ti⟩, _ | ⟨⟨ce, te⟩, _ | ⟨_, _⟩⟩⟩
+                all_goals try (simp [reject, throw, throwThe, MonadExceptOf.throw] at h; done)
+                tm_simp at h
+                obtain ⟨-, -, rb, hrb, rfl⟩ := h
+                have hargs := translateTopArgs_ok hcodes
+                refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
+                  (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
+                    (fun ρo o' hn hv => ?_) (ihs _ tail rest rb hrb))
+                · obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hv
+                  refine ⟨ds, hds, fun y hm => ?_⟩
+                  rw [outcome_fault hm] at hres
+                  rw [Eval.execStmt]; simp only [hold]
+                  exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
+                obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
+                refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
+                obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hw
+                rw [outcome_ok (hn ds hds)] at hres
+                rw [Eval.execStmt]; simp only [hold]
+                exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
+              | _ => simp [hlt, reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `x++` and `x--`
           · next sp op sp' x =>
             cases ho : Eval.incDecOp? op with
@@ -2560,7 +2592,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               obtain ⟨index, start, stop, reads⟩ := q
               simp only [head] at h
               tm_simp at h
-              obtain ⟨safe, ⟨lo, tlo⟩, hlo, ⟨hi, thi⟩, hhi, -, hdiv, inner, declared, loopBody,
+              obtain ⟨safe, hlen, ⟨lo, tlo⟩, hlo, ⟨hi, thi⟩, hhi, -, hdiv, inner, declared, loopBody,
                 hbody, next, hnext, rfl⟩ := h
               obtain ⟨freshIndex, rfl⟩ := declare_ok declared
               simp only [Bool.and_eq_true, List.isEmpty_iff] at hdiv
@@ -2575,7 +2607,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               rw [hdiv.2, evalList_nil] at hdb
               cases hda
               cases hdb
-              exact execStmt_counted p fuel head safe (by rw [hea, outcome_nil])
+              exact execStmt_counted p fuel head safe (hp ▸ hlen) (by rw [hea, outcome_nil])
                 (by rw [heb, outcome_nil])
           -- a range loop over a local slice
           · next sp _ _ x _ s bsp loopSS =>

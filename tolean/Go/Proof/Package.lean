@@ -1,4 +1,5 @@
 import tolean.Go.Proof.LoopFrame
+import tolean.Go.Proof.Bound
 
 /-!
 The translation of a package's pure functions means what the functions mean.
