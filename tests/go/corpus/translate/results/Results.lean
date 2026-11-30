@@ -10,7 +10,7 @@ open tolean
 structure Pt where
   X : Int := 0
   Y : Int := 0
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 def Split (p : Pt) : (Int × Int) :=
   (p.X, p.Y)

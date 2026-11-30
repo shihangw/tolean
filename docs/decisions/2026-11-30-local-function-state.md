@@ -210,3 +210,26 @@ This slice does not accept guards after another statement, a guard branch
 that runs statements before its return, or guards in a body whose final
 return is a changed captured name (the `stateReturn` path). These need the
 environment at an arbitrary return, which is the second slice.
+
+## Closing step 14
+
+Step 14 closes with the guard slice. No small, well-defined slice remains:
+
+- A guard after another statement returns state that the earlier
+  statements changed. `execGuarded` would have to run those statements and
+  keep the environment, and the proof would have to carry `Keeps` through
+  them. That is the general return with an environment, not a guard case.
+- A guard with an `else` scopes the rest of the body in a block, so it is
+  not the same as a leading guard. Its only gain over writing the guard
+  without `else` is syntax.
+- A guard in a body that ends with `return total;` goes through the
+  `stateReturn` path, which has its own model and proofs. It would need the
+  guard machinery a second time for a form that `return total + 0n;` already
+  reaches.
+- Returns inside loops or a `switch` need the environment on `.ret`, or a
+  new `Tail`, and change every statement case of `stmts_sound`.
+
+These stay refused with their messages, as do callers whose only change
+comes from a value-returning sibling and implicit transitive captures, for
+the reasons above. A later step can give `.ret` an environment and accept
+all earlier returns at once.

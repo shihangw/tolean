@@ -1032,10 +1032,16 @@ def transType (td : TypeDef) : TM String := do
   match td.type with
   | .structType _ fields =>
     let mut lines := [s!"structure {leanName td.name} where"]
+    -- A structure of `Int`, `Bool` and `String` fields also derives
+    -- `DecidableEq`, so that the output can compare two of them with `=`.
+    let mut basic := true
     for (fname, ty) in fieldNames fields do
       let t ← resolveType ty
-      lines := lines ++ [s!"  {leanName fname} : {← leanType t} := {← zeroOf t}"]
-    return "\n".intercalate lines ++ "\nderiving Inhabited"
+      let lt ← leanType t
+      unless lt == "Int" || lt == "Bool" || lt == "String" do basic := false
+      lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
+    return "\n".intercalate lines ++
+      (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
   | .interfaceType .. =>
     let used := (← get).methods.filter (·.1 == td.name)
     let stateVar := (← get).stateVar

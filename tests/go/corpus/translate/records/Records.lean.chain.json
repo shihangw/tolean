@@ -3,7 +3,7 @@
  [{"sha256": "9065b734d4db8f5c741f51f9599b26ce9df56cc232c62b6b2a5e0e1ac13d7128",
    "path": "corpus/translate/records/records.go"}],
  "output":
- {"sha256": "fec21ed4fdbb969ca0bafcd2aa94140a0620132a30c9da7f98cbe6300a421bec",
+ {"sha256": "39f8c4af9e7a7176a6ec74a029d6148370df8d786f9b83f3727df99724c41d48",
   "path": "corpus/translate/records/Records.lean"},
  "nodes":
  [{"status": "tested",
