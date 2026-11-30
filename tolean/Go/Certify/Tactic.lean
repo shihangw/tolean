@@ -100,7 +100,11 @@ macro_rules
       -- gives a conjunction of such equations, which `go_and` splits first.
       all_goals repeat' ((first | split | go_split) <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
-      -- Two branches can decide the same order with opposite results.
-      all_goals omega))
+      -- Two branches can decide the same order with opposite results. A
+      -- comparison of two structs compares their fields.
+      all_goals first
+        | omega
+        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
+            tolean.Go.Eval.eqBasic]))
 
 end tolean.Go.Certify

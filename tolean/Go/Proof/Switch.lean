@@ -167,6 +167,7 @@ theorem caseTest_eval {ρ : Eval.Env} {tag : Option Expr} {v : Val} (ht : TagVal
     · simp only [Res.andThen_ok]
       cases v <;> cases w <;>
         simp [Eval.operate, Eval.binary, Eval.eqVal, boolOf, Res.lift]
+      cases Eval.eqFields _ _ <;> rfl
 
 theorem matchAny_nil (ρ : Eval.Env) (v : Val) : Eval.matchAny p fuel ρ v [] = some (.ok false) := by
   rw [Eval.matchAny]

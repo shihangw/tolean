@@ -199,11 +199,39 @@ def BinOp.ofString? : String → Option BinOp
 
 /-- `==` on two values of the same type (Go specification, "Comparison
 operators"). -/
-def eqVal : Val → Val → Option Bool
+def eqBasic : Val → Val → Option Bool
   | .int a, .int b => some (decide (a = b))
   | .bool a, .bool b => some (decide (a = b))
   | .str a, .str b => some (decide (a = b))
   | _, _ => none
+
+/-- Two structs with the same field names are equal when each pair of
+fields is (Go specification, "Comparison operators": "Struct types are
+comparable if all their field types are comparable. Two struct values are
+equal if their corresponding non-blank field values are equal."). The subset's
+fields have basic types. -/
+def eqFields : List (String × Val) → List (String × Val) → Option Bool
+  | [], [] => some true
+  | (f, a) :: fs, (g, b) :: gs => do
+    unless f == g do none
+    let x ← eqBasic a b
+    let y ← eqFields fs gs
+    return x && y
+  | _, _ => none
+
+def eqVal : Val → Val → Option Bool
+  | .int a, .int b => some (decide (a = b))
+  | .bool a, .bool b => some (decide (a = b))
+  | .str a, .str b => some (decide (a = b))
+  | .strct fs, .strct gs => eqFields fs gs
+  | _, _ => none
+
+theorem eqFields_nil : eqFields [] [] = some true := rfl
+theorem eqFields_cons (f g : String) (a b : Val) (fs gs : List (String × Val)) :
+    eqFields ((f, a) :: fs) ((g, b) :: gs) =
+      if f = g then (do let x ← eqBasic a b; let y ← eqFields fs gs; return x && y) else none := by
+  simp only [eqFields]
+  by_cases h : f = g <;> simp [h]
 
 /-- The bytes of a string (Go specification, "String types"): a Go string is
 a sequence of bytes, and the bytes of a Lean `String` are its UTF-8

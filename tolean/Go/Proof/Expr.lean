@@ -763,7 +763,6 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
   case eq =>
     split at h
     · exact absurd h reject_ne_ok
-    · exact absurd h reject_ne_ok
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
@@ -773,7 +772,6 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
     · exact absurd h reject_ne_ok
   case ne =>
     split at h
-    · exact absurd h reject_ne_ok
     · exact absurd h reject_ne_ok
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h

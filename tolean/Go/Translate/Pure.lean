@@ -475,13 +475,11 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .ge => compare sp .ge a ta b tb
   | .eq =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
-    | some (.strct _) => reject sp "the subset does not compare structs"
     | some (.slice _) => reject sp "the subset does not compare slices"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
