@@ -1597,18 +1597,6 @@ theorem declareAll_ok {sp : Span} : ∀ {xs : List (String × Ty)} {env env' : P
           simp only [Bool.or_eq_false_iff] at this
           exact this.1
 
-theorem translateArgs_length {ctx : Ctx} {env : Pure.Env} :
-    ∀ {n : Nat} {es : List Expr} {cs : List (IR.Expr × Ty)},
-      translateArgs ctx env n es = .ok cs → cs.length = es.length
-  | _, [], cs, h => by
-    simp only [translateArgs, pure_ok] at h; subst h; rfl
-  | 0, _ :: _, _, h => by simp only [translateArgs] at h; exact absurd h reject_ne_ok
-  | n + 1, _ :: es, cs, h => by
-    simp only [translateArgs] at h
-    tm_simp at h
-    obtain ⟨a, -, b, hb, rfl⟩ := h
-    simp [translateArgs_length hb]
-
 theorem untuple_tupleVal : ∀ vs : List Val, vs ≠ [] → Eval.untuple vs.length (Eval.tupleVal vs) = some vs
   | [], h => absurd rfl h
   | [_], _ => rfl
