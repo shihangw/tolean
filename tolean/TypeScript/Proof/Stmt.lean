@@ -492,6 +492,19 @@ def Ends : Tail → Bool → Option (Outcome N) → Eval.Env N → Prop
   | .loop .., false, r, e => r = some (.normal e) ∨ r = some (.cont e)
   | .cont .., false, r, e => r = some (.cont e)
 
+/-- At a normal end of statements whose tail is `.state names`, the output has
+each of `names` that the interpreter has, with the same value. The output reads
+those names for the tuple that it returns, so a name that the statements
+declare can be one of them. -/
+def Keeps : Tail → Bool → Eval.Env N → Eval.Env N → Prop
+  | .state names, false, e, ρ => ∀ n ∈ names, ∀ v, e.lookup n = some v → ρ.lookup n = some v
+  | _, _, _, _ => True
+
+omit [JSNumber N] in
+theorem Keeps.of_agree {tail : Tail} {brk : Bool} {e ρ : Eval.Env N} (h : Agree e ρ) : Keeps tail brk e ρ := by
+  cases tail <;> cases brk <;> simp only [Keeps] <;> intros <;> simp_all [Agree]
+
+
 /-- The output body `body` means what the statements `ss` mean. A return gives
 the same value. An end, which only a body for a branch or a loop has, gives
 environments that agree on the old names: each side has new bindings, which
@@ -508,7 +521,8 @@ def StmtSim (env : Translate.Env) (tail : Tail) (ss : List Stmt) (body : IR.Body
     (∀ brk ρo', IR.Body.exec fs fuel ρo body = some (endOf brk ρo') →
       tail.isRet = false ∧ ∃ new out mod, Ends tail brk (Eval.exec m fuel ρs ss) (new ++ mod) ∧
         Agree (out ++ mod) ρo' ∧ (∀ p ∈ new, env.has p.1 = false) ∧
-        (∀ p ∈ out, env.has p.1 = false) ∧ Frame (stmtsChanges env.fnChanges ss) mod ρs)
+        (∀ p ∈ out, env.has p.1 = false) ∧ Frame (stmtsChanges env.fnChanges ss) mod ρs ∧
+        Keeps tail brk (new ++ mod) ρo')
 
 omit [JSNumber N] in
 theorem Ends.congr {tail : Tail} {brk : Bool} {r r' : Option (Outcome N)} {e : Eval.Env N} (h : r = r') :
@@ -757,7 +771,7 @@ theorem decl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : Exp
     exact ((hrest _ _ (ha' w) (hs' w)).1 v hb)
   · intro brk ρo' hv
     obtain ⟨w, hw, hb⟩ := hbody ρo _ hv
-    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
+    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
     obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := [(name, w)]) (b := ρs) hfr
     -- The new bindings of either side, and the declared name, are not in `env`.
     have hfr₁ : ∀ l : Eval.Env N,
@@ -773,10 +787,11 @@ theorem decl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : Exp
         simp only [List.mem_singleton] at hq
         subst hq
         rw [hk]; exact hfresh
-    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_⟩
+    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_, ?_⟩
     · rw [hstep w (hw ρs ha hs), List.append_assoc]; exact hex
     · rwa [List.append_assoc]
     · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
+    · rwa [List.append_assoc]
 
 omit [JSNumber N] in
 theorem lookup_append_fresh {n : String} :
@@ -786,6 +801,21 @@ theorem lookup_append_fresh {n : String} :
     have hk : (n == k) = false := by simpa using Ne.symm (h (k, v) (List.mem_cons_self ..))
     simp only [List.cons_append, List.lookup, hk]
     exact lookup_append_fresh mod fun p hp => h p (List.mem_cons_of_mem _ hp)
+
+omit [JSNumber N] in
+/-- An end whose interpreter side has no new bindings keeps every name: each
+name that it has is one of `env`, which the output's new bindings miss. -/
+theorem Keeps.of_frame {m : Eval.Scope} {env : Translate.Env} {tail : Tail} {brk : Bool}
+    {out mod ρs ρo' : Eval.Env N} (hag : Agree (out ++ mod) ρo') (hout : ∀ p ∈ out, env.has p.1 = false)
+    (hfr : Frame c mod ρs) (hs : Scoped m env ρs) : Keeps tail brk mod ρo' := by
+  have key : ∀ n v, mod.lookup n = some v → ρo'.lookup n = some v := by
+    intro n v hv
+    have hin : env.has n = true := by
+      rw [← hs.1 n, ← Frame.isSome n hfr, hv]; rfl
+    rw [← hag n, lookup_append_fresh mod fun p hp heq => by
+      have := hout p hp; rw [heq, hin] at this; exact absurd this (by simp)]
+    exact hv
+  cases tail <;> cases brk <;> simp only [Keeps] <;> intros <;> apply key <;> assumption
 
 /-- The output `br` runs `whenTrue` when the interpreter's test is truthy, and
 `whenFalse` when it is not. -/
@@ -858,7 +888,7 @@ theorem if_early_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
   · intro brk ρo' hv
     obtain ⟨w, hw, hb⟩ := hbr ρs ρo _ ha hs hv
     cases htr : w.truthy <;> simp only [htr, Bool.false_eq_true, ↓reduceIte] at hb
-    · obtain ⟨htl, new, out, mod, hex, hag, hnew, hout, hfr⟩ := (hwf ρs ρo ha hsF).2 brk ρo' hb
+    · obtain ⟨htl, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ := (hwf ρs ρo ha hsF).2 brk ρo' hb
       cases e with
       | none =>
         simp only [Option.map_none, Option.getD_none, List.nil_append] at hex hfr
@@ -866,7 +896,7 @@ theorem if_early_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
           (by simp [branchStatements, htr, Eval.exec]) (Frame.refl _ _)
         refine ⟨htl, new, out, mod, Ends.congr (by simp [Eval.exec, hif]) hex, hag,
           fun p hp => (hF p.1) ▸ hnew p hp, fun p hp => (hF p.1) ▸ hout p hp,
-          hfr.mono fun n hn => by simp [stmtsChanges, hn]⟩
+          hfr.mono fun n hn => by simp [stmtsChanges, hn], hkp⟩
       | some f =>
         obtain rfl := hrest rfl
         simp only [Option.map_some, Option.getD_some, List.append_nil] at hex hfr
@@ -874,12 +904,13 @@ theorem if_early_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
         have hif := if_ends m fuel (sp := sp) (t := t) (e := some f) hw
           (by simpa [branchStatements, htr] using hex) hfr
         refine ⟨htl, [], out, mod, by simpa [exec_single] using hif, hag, by simp,
-          fun p hp => (hF p.1) ▸ hout p hp, hfr.mono fun n hn => ?_⟩
+          fun p hp => (hF p.1) ▸ hout p hp, hfr.mono fun n hn => ?_,
+          Keeps.of_frame hag (fun p hp => (hF p.1) ▸ hout p hp) hfr hs⟩
         rw [stmtsChanges_block] at hn
         simp [stmtsChanges, stmtChanges, hn]
     · -- The first branch ends in a `continue` or a `break`, which ends the
       -- statements.
-      obtain ⟨htl0, new, out, mod, hex, hag, -, hout, hfr⟩ := (hwt ρs ρo ha hsT).2 brk ρo' hb
+      obtain ⟨htl0, new, out, mod, hex, hag, -, hout, hfr, hkp⟩ := (hwt ρs ρo ha hsT).2 brk ρo' hb
       have htl := htail.1 htl0
       have hfr' : Frame (stmtsChanges env.fnChanges (.ifStmt sp test t e :: rest)) mod ρs := hfr.mono fun n hn => by
         rw [stmtsChanges_block] at hn
@@ -889,11 +920,11 @@ theorem if_early_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
         have hif := if_jump m fuel (sp := sp) (e := e) (.inl rfl) hw
           (by simpa [branchStatements, htr] using hcont) hfr
         exact ⟨htl, [], out, mod, Ends.congr (by simp [Eval.exec, hif]) (hends mod), hag, by simp,
-          fun p hp => (hT p.1) ▸ hout p hp, hfr'⟩
+          fun p hp => (hT p.1) ▸ hout p hp, hfr', Keeps.of_frame hag (fun p hp => (hT p.1) ▸ hout p hp) hfr hs⟩
       · have hif := if_jump m fuel (sp := sp) (e := e) (.inr rfl) hw
           (by simpa [branchStatements, htr] using hex.brk) hfr
         exact ⟨htl, [], out, mod, Ends.congr (by simp [Eval.exec, hif]) (Ends.of_brk htl mod), hag, by simp,
-          fun p hp => (hT p.1) ▸ hout p hp, hfr'⟩
+          fun p hp => (hT p.1) ▸ hout p hp, hfr', Keeps.of_frame hag (fun p hp => (hT p.1) ▸ hout p hp) hfr hs⟩
 
 /-- An `if` whose branches end in the state of the locals they change. -/
 theorem if_state_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {t : Stmt}
@@ -946,9 +977,9 @@ theorem if_state_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
               Frame (stmtsChanges env.fnChanges (branchStatements w t e)) mod ρs := by
             unfold branchStatements
             cases htr : w.truthy <;> simp only [htr, Bool.false_eq_true, ↓reduceIte] at hbw ⊢
-            · obtain ⟨-, new, out, mod, h1, h2, -, h3, h4⟩ := (hwf ρs ρo ha hsF).2 false inner hbw
+            · obtain ⟨-, new, out, mod, h1, h2, -, h3, h4, hkp⟩ := (hwf ρs ρo ha hsF).2 false inner hbw
               exact ⟨new, out, mod, h1, h2, fun p hp => (hF p.1) ▸ h3 p hp, h4⟩
-            · obtain ⟨-, new, out, mod, h1, h2, -, h3, h4⟩ := (hwt ρs ρo ha hsT).2 false inner hbw
+            · obtain ⟨-, new, out, mod, h1, h2, -, h3, h4, hkp⟩ := (hwt ρs ρo ha hsT).2 false inner hbw
               exact ⟨new, out, mod, h1, h2, fun p hp => (hT p.1) ▸ h3 p hp, h4⟩
           obtain ⟨new, out, mod, hex, hag, hnew, hfr⟩ := hside
           have hsub : ∀ n, n ∈ stmtsChanges env.fnChanges (branchStatements w t e) →
@@ -997,9 +1028,9 @@ theorem if_state_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
   · intro brk ρo' hv
     rcases key _ hv with ⟨v', hv', -⟩ | ⟨mod, ρo₂, hif, hag, hfr, hb⟩
     · cases brk <;> simp [endOf] at hv'
-    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
       (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hif]) hex, hag₂, hnew, hout, ?_⟩
+    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hif]) hex, hag₂, hnew, hout, ?_, hkp⟩
     simpa [stmtsChanges] using hfr₂.trans hfr
 
 theorem branch_ite {env : Translate.Env} {test : Expr} {c : IR.Expr} {wt wf : IR.Body}
@@ -1110,7 +1141,7 @@ theorem loop_sim {env bodyEnv : Translate.Env} {x : String} {elemType : Ty} {nam
       · cases hbs : IR.bindState names inner ρo with
         | none => cases brk <;> simp [endOf, hb, hbs] at h
         | some ρo₁ =>
-          obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr⟩ := (hbody _ _ ha' hs').2 brk inner hb
+          obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hbody _ _ ha' hs').2 brk inner hb
           -- The body runs to its end or to a `continue`, and the loop goes on,
           -- or it runs to a `break`, and the loop ends.
           obtain ⟨e, he, hdrop, hlen⟩ : ∃ e,
@@ -1641,9 +1672,9 @@ theorem letState_sim {env : Translate.Env} {st : Stmt} {rest : List Stmt} {tail 
   · intro brk ρo' hv
     rcases key _ hv with ⟨v', hv', -⟩ | ⟨mod, ρo₂, hst, hag, hfr, hb⟩
     · cases brk <;> simp [endOf] at hv'
-    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
       (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_⟩
+    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_, hkp⟩
     simpa [stmtsChanges] using hfr₂.trans hfr
 
 /-- The output `body` of the clauses `cs` of a `switch` on `sw` whose clauses
@@ -1690,7 +1721,7 @@ theorem state_default_sim {env : Translate.Env} {sw : SwitchOn} {known : Option 
     exact ⟨fun _ h => (by obtain ⟨_, _, _, h⟩ := h; cases h), fun _ _ _ _ _ => by
       rw [Eval.execSwitch]; exact execFrom_ret_drop m fuel hex⟩
   intro ρs ρo inner ha hs hv
-  obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr⟩ := (hb ρs ρo ha hs).2 false inner hv
+  obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hb ρs ρo ha hs).2 false inner hv
   refine ⟨fun _ h => (by obtain ⟨_, _, _, h⟩ := h; cases h), fun _ _ _ _ _ => ⟨new, out, mod, ?_, hag, hnew, ?_⟩⟩
   · rw [Eval.execSwitch]; exact execFrom_normal m fuel hex (.inl rfl)
   · exact hfr.mono fun n hn => by simpa [stmtsChanges] using (stmtsChanges_dropBreak _ body ▸ hn)
@@ -1711,7 +1742,7 @@ theorem state_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr} 
       rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl)]; exact execFrom_ret_drop m fuel hex⟩
   intro ρs ρo inner ha hs hv
   have hsT := hsT ρs hs
-  obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr⟩ := (hb ρs ρo ha hsT).2 false inner hv
+  obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hb ρs ρo ha hsT).2 false inner hv
   refine ⟨fun h => (by cases h), fun fields k _ _ hknown =>
     ⟨new, out, mod, ?_, hag, fun p hp => by rw [← hT]; exact hnew p hp, hfr.mono fun n hn => ?_⟩⟩
   · rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl)]
@@ -1761,7 +1792,7 @@ theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known ot
   rw [hk] at hk2
   cases hk2
   rcases hbr with ⟨rfl, h⟩ | ⟨hne, hother, h⟩
-  · obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr⟩ := (hwt ρs ρo ha hsT).2 false inner h
+  · obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hwt ρs ρo ha hsT).2 false inner h
     refine ⟨new, out, mod, ?_, hag, fun p hp => by rw [← hT]; exact hnew p hp, hfr.mono fun n hn => ?_⟩
     · rw [execSwitch_case m fuel hst, if_pos rfl]; exact execFrom_normal m fuel hex hlast
     · simp only [List.flatMap_cons, stmtsChanges_append, List.mem_append]
@@ -2057,9 +2088,9 @@ theorem translateLoop_sound (hc : CallsAgree (N := N) m.program fs fuel) {F : Na
       · intro brk ρo' hv
         rcases key _ hv with ⟨w, hw, -⟩ | ⟨mod, ρo₂, hst, hag, hfr, hb⟩
         · cases brk <;> cases hw
-        obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+        obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
           (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-        refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst]) hex, hag₂, hnew, hout, ?_⟩
+        refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst]) hex, hag₂, hnew, hout, ?_, hkp⟩
         simpa [stmtsChanges] using hfr₂.trans hfr
 
 /-- `translateSwitch` is sound, when the functions it calls are with one unit of fuel less. -/
@@ -2331,7 +2362,7 @@ theorem bind_sim {env env' : Translate.Env} {s cs sp : Span} {d : VarDecl} {name
       | error t => cases brk <;> simp [hr, endOf] at hv
       | ok w =>
         simp only [hr, Option.bind_eq_bind, Option.bind_some] at hv
-        obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hv
+        obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hv
         obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := [(x, w)]) (b := ρs) hfr
         -- The new bindings of either side, and the declared name, are not in `env`.
         have hfr₁ : ∀ l : Eval.Env N,
@@ -2347,10 +2378,11 @@ theorem bind_sim {env env' : Translate.Env} {s cs sp : Span} {d : VarDecl} {name
             simp only [List.mem_singleton] at hq
             subst hq
             rw [hk]; exact hfresh
-        refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_⟩
+        refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_, ?_⟩
         · rw [hstepOk w hsc, List.append_assoc]; exact hex
         · rwa [List.append_assoc]
         · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
+        · rwa [List.append_assoc]
 
 /-- `return f(a)` where `f` can throw, from the function or from a loop
 body: the output returns or throws what the call returns or throws. -/
@@ -2481,7 +2513,7 @@ theorem topDecl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : 
   · intro brk ρo' hv
     rcases hbody ρs ρo _ ha hs hv with ⟨t, ht, ho⟩ | ⟨w, hw, hb⟩
     · cases brk <;> simp [endOf] at ho
-    · obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
+    · obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
       obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := [(x, w)]) (b := ρs) hfr
       have hfr₁ : ∀ l : Eval.Env N,
           (∀ p ∈ l, (env.add { name := x, binding := b, type := ty }).has p.1 = false) →
@@ -2496,10 +2528,11 @@ theorem topDecl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : 
           simp only [List.mem_singleton] at hq
           subst hq
           rw [hk]; exact hfresh
-      refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_⟩
+      refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_, ?_⟩
       · rw [hstepOk w hw, List.append_assoc]; exact hex
       · rwa [List.append_assoc]
       · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
+      · rwa [List.append_assoc]
 
 /-- What the output of an operation that can throw a built-in `RangeError`
 does: `.ite test (rangeThrow c val) k` throws what the source's `evalTop`
@@ -3927,7 +3960,7 @@ theorem localPrefix_frame {env : Translate.Env} {fn : LocalFn} {k : Nat} {b : IR
     simp only [List.all_eq_true, Bool.and_eq_true]
     exact fun l hl => (h1 l hl).1
   obtain ⟨hag, hsc⟩ := localBody_env m fs fuel h1' h2 ha hs hcv hlen
-  obtain ⟨_, new, out, mod, hex, hag', hnew, hout, hfr⟩ :=
+  obtain ⟨_, new, out, mod, hex, hag', hnew, hout, hfr, hkp⟩ :=
     (hbody _ _ hag hsc).2 false inner hrun
   have hcapt : ∀ n, n ∈ fn.captured.map (·.name) → (fn.bodyEnv env).has n = true := by
     intro n hn
@@ -4062,7 +4095,7 @@ theorem localCall_void {env : Translate.Env} {fn : LocalFn} {k : Nat} {b : IR.Bo
       true := by
     simp only [List.all_eq_true, Bool.and_eq_true]; exact fun l hl => (h1 l hl).1
   obtain ⟨hag, hsc⟩ := localBody_env m fs fuel h1' h2 ha hs hcv hlen
-  obtain ⟨-, new, out, mod, hex, hag', hnew, hout, hfr⟩ :=
+  obtain ⟨-, new, out, mod, hex, hag', hnew, hout, hfr, hkp⟩ :=
     (hbody _ _ hag hsc).2 false inner (by simpa [endOf] using hrun)
   simp only [Ends] at hex
   have hlenm := hfr.length
@@ -4180,9 +4213,9 @@ theorem rebind_sim {env : Translate.Env} {st : Stmt} {rest : List Stmt} {tail : 
     simp [Eval.exec, hst0, hst, this]
   · intro brk ρo' hv
     obtain ⟨mod, ρo₂, hst, hag, hfr, hb⟩ := key _ hv
-    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+    obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
       (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_⟩
+    refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_, hkp⟩
     simpa [stmtsChanges] using hfr₂.trans hfr
 
 /-- `rebind_sim`, for a statement that may also end the body with a throw
@@ -4220,9 +4253,9 @@ theorem rebind_or_ret_sim {env : Translate.Env} {st : Stmt} {rest : List Stmt} {
       simp [Eval.exec, hst0, hst]
   · intro brk ρo' hv
     rcases key _ hv with ⟨mod, ρo₂, hst, hag, hfr, hb⟩ | ⟨w, hw, -⟩
-    · obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+    · obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
         (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-      refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_⟩
+      refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst0, hst]) hex, hag₂, hnew, hout, ?_, hkp⟩
       simpa [stmtsChanges] using hfr₂.trans hfr
     · cases brk <;> simp [endOf] at hw
 
@@ -4432,7 +4465,7 @@ theorem decl_sim_gen {env env' : Translate.Env} {s : Span} {d : VarDecl} {init :
     exact ((hrest _ _ (ha' w) (hs' w)).1 v hb)
   · intro brk ρo' hv
     obtain ⟨w, hw, hb⟩ := hbody ρs ρo _ ha hs hv
-    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
+    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ := (hrest _ _ (ha' w) (hs' w)).2 brk ρo' hb
     obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := [(name, w)]) (b := ρs) hfr
     -- The new bindings of either side, and the declared name, are not in `env`.
     have hfr₁ : ∀ l : Eval.Env N,
@@ -4448,10 +4481,11 @@ theorem decl_sim_gen {env env' : Translate.Env} {s : Span} {d : VarDecl} {init :
         simp only [List.mem_singleton] at hq
         subst hq
         rw [hk]; exact hfresh
-    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_⟩
+    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_, ?_⟩
     · rw [hstep w hw, List.append_assoc]; exact hex
     · rwa [List.append_assoc]
     · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
+    · rwa [List.append_assoc]
 
 omit [JSNumber N] in
 theorem bindState_fresh {x : String} {w : Val N} {ρ : Eval.Env N} (h : ρ.lookup x = none) :
@@ -4881,7 +4915,7 @@ theorem decl_state_or_ret_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl}
     rcases hbody ρs ρo _ ha hs hv with ⟨w, after, ρo₂, hstep, hag, hframe, hb⟩ | ⟨v', hv', -⟩
     rotate_left
     · cases brk <;> simp [endOf] at hv'
-    obtain ⟨htail, new, out, mod, hex, hag', hnew, hout, hfr⟩ :=
+    obtain ⟨htail, new, out, mod, hex, hag', hnew, hout, hfr, hkp⟩ :=
       (hrest _ _ (agree_cons hag d.name w)
         (scoped_cons m (scoped_frame hs hframe) d.name bnd ty w)).2 brk ρo' hb
     obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := [(d.name, w)]) (b := after) hfr
@@ -4900,7 +4934,7 @@ theorem decl_state_or_ret_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl}
         rw [hk]
         exact hfresh
     refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_,
-      hfresh' new hnew, hfresh' out hout, ?_⟩
+      hfresh' new hnew, hfresh' out hout, ?_, ?_⟩
     · have he : Eval.exec m fuel ρs (.varDecl s d :: rest) =
           Eval.exec m fuel ((d.name, w) :: after) rest := by
         simp [Eval.exec, hconst, hstep]
@@ -4913,6 +4947,7 @@ theorem decl_state_or_ret_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl}
       rcases hn with hn | hn
       · simp [stmtsChanges, hsub n hn]
       · simp [stmtsChanges, hn]
+    · simpa only [List.append_assoc] using hkp
 
 theorem decl_state_sim_gen {env : Translate.Env} {s : Span} {d : VarDecl} {rest : List Stmt}
     {tail : Tail} {body rb : IR.Body} {bnd : Binding} {ty : Ty} {changes : List String}
@@ -6118,7 +6153,7 @@ theorem binds_sim {env env' : Translate.Env} {stmt : Stmt} {rest : List Stmt} {t
     exact (hrest _ _ (ha.append _) (hs' ws hl)).1 v hb
   · intro brk ρo' hv
     obtain ⟨ws, hl, hw, hb⟩ := hbody ρo _ hv
-    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr⟩ :=
+    obtain ⟨htail, new, out, mod, hex, hag, hnew, hout, hfr, hkp⟩ :=
       (hrest _ _ (ha.append _) (hs' ws hl)).2 brk ρo' hb
     obtain ⟨ρ₁, ρ₂, rfl, h₁, h₂⟩ := Frame.split (a := (names.zip ws).reverse) (b := ρs) hfr
     have hfr₁ : ∀ l : Eval.Env N, (∀ p ∈ l, env'.has p.1 = false) →
@@ -6131,10 +6166,11 @@ theorem binds_sim {env env' : Translate.Env} {stmt : Stmt} {rest : List Stmt} {t
         exact this.1
       · obtain ⟨q, hq, hk⟩ := Frame.mem h₁ hp
         rw [hk]; exact hkeys ws q hq
-    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_⟩
+    refine ⟨htail, new ++ ρ₁, out ++ ρ₁, ρ₂, ?_, ?_, hfr₁ new hnew, hfr₁ out hout, ?_, ?_⟩
     · rw [hw ρs ha hs, List.append_assoc]; exact hex
     · rwa [List.append_assoc]
     · exact h₂.mono hch
+    · rwa [List.append_assoc]
 
 theorem declarePlaces_ok {s : Span} {b : Binding} {quoted : Bool} :
     ∀ {env env' : Translate.Env} {reads : List (String × Ty × IR.Expr)} {ctx ctx' : Ctx},
@@ -6807,7 +6843,7 @@ theorem loopPattern_sim {env bodyEnv : Translate.Env} {x : String} {p : ArrayPat
       · cases hbs : IR.bindState names inner' ρo with
         | none => cases brk <;> simp [endOf, hb0, hbs] at h
         | some ρo₁ =>
-          obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr⟩ := (hbody _ _ ha' hs').2 brk inner' hb
+          obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hbody _ _ ha' hs').2 brk inner' hb
           -- The body runs to its end or to a `continue`, and the loop goes on,
           -- or it runs to a `break`, and the loop ends.
           obtain ⟨e, he, hdrop, hlen⟩ : ∃ e,
@@ -6961,9 +6997,9 @@ theorem translateForOfPattern_sound
         · intro brk ρo' hv
           rcases key _ hv with ⟨w, hw, -⟩ | ⟨mod, ρo₂, hst, hag, hfr, hb⟩
           · cases brk <;> cases hw
-          obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂⟩ :=
+          obtain ⟨htail, new, out, mod₂, hex, hag₂, hnew, hout, hfr₂, hkp⟩ :=
             (hrest mod ρo₂ hag (scoped_frame hs hfr)).2 brk ρo' hb
-          refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst]) hex, hag₂, hnew, hout, ?_⟩
+          refine ⟨htail, new, out, mod₂, Ends.congr (by simp [Eval.exec, hst]) hex, hag₂, hnew, hout, ?_, hkp⟩
           simpa [stmtsChanges] using hfr₂.trans hfr
   · simp at h
 
@@ -7097,7 +7133,7 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
           refine ⟨fun v hv => by simp [IR.Body.exec, exec_stepEnd] at hv, fun brk ρo' hv => ?_⟩
           simp only [IR.Body.exec, exec_stepEnd] at hv
           obtain ⟨rfl, rfl⟩ := endOf_normal hv
-          exact ⟨rfl, [], [], ρs, by simp [Ends, Eval.exec], ha, by simp, by simp, Frame.refl _ _⟩
+          exact ⟨rfl, [], [], ρs, by simp [Ends, Eval.exec], ha, by simp, by simp, Frame.refl _ _, Keeps.of_agree ha⟩
       | cons stmt rest =>
         cases stmt with
         | varDecl sp d => exact ihV _ _ _ _ _ _ _ _ h
@@ -7239,9 +7275,9 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
           · intro brk ρo' hv
             obtain ⟨w, hw, hb⟩ := key _ hv
             obtain ⟨hhas, hch, hex⟩ := update_sound m fs fuel hc hu ha hs hw
-            obtain ⟨htail, new, out, mod, hexr, ha', hnew, hout, hfr⟩ :=
+            obtain ⟨htail, new, out, mod, hexr, ha', hnew, hout, hfr, hkp⟩ :=
               (hrest _ _ (agree_set ha (hs.some hhas)) (hs' w)).2 brk ρo' hb
-            refine ⟨htail, new, out, mod, Ends.congr (by simp [Eval.exec, hex]) hexr, ha', hnew, hout, ?_⟩
+            refine ⟨htail, new, out, mod, Ends.congr (by simp [Eval.exec, hex]) hexr, ha', hnew, hout, ?_, hkp⟩
             refine (hfr.trans (Frame.set (c := [name]) (by simp) ρs)).mono ?_
             intro n hn
             simp only [List.mem_append, List.mem_singleton] at hn
@@ -7270,7 +7306,7 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
               rw [exec_stepEnd] at hv
               obtain ⟨rfl, rfl⟩ := endOf_normal hv
               exact ⟨htl, [], [], ρs, Ends.congr (by simp [Eval.exec, Eval.execStmt]) (hends ρs), ha,
-                by simp, by simp, Frame.refl _ _⟩
+                by simp, by simp, Frame.refl _ _, Keeps.of_agree ha⟩
         | breakStmt sp =>
           -- `break` ends the loop in its state as it is.
           cases htb : tail.breaks with
@@ -7292,7 +7328,7 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
               cases brk <;> simp [IR.Body.exec, endOf] at hv
               subst hv
               exact ⟨htl, [], [], ρs, Ends.congr (by simp [Eval.exec, Eval.execStmt]) (Ends.of_brk htl ρs), ha,
-                by simp, by simp, Frame.refl _ _⟩
+                by simp, by simp, Frame.refl _ _, Keeps.of_agree ha⟩
         | throwStmt sp value =>
           simp only [ite_state] at h
           split at h
