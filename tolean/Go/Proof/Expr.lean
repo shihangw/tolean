@@ -132,16 +132,50 @@ theorem callR_of_callO {fs : Funcs} {fuel : Nat} {ref : DeclRef} {vs : List Val}
         | some o => cases o <;> simp [hl, hlen, hex] at h ⊢; exact h
       · simp [hl, hlen] at h
 
+theorem andThen_assoc {ε α β γ : Type} (x : Res ε α) (f : α → Res ε β) (g : β → Res ε γ) :
+    (x.andThen f).andThen g = x.andThen fun a => (f a).andThen g := by
+  rcases x with _ | _ | _ <;> rfl
+
+theorem andThen_ok_right {ε α : Type} (x : Res ε α) : x.andThen (fun a => .ok a) = x := by
+  rcases x with _ | _ | _ <;> rfl
+
+/-- The names of state in front of a call's arguments evaluate first, each
+to its value. -/
+theorem evalList_idents (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (args : List Expr) :
+    ∀ xs : List String, Eval.evalList p fuel ρ (xs.map (.ident default) ++ args) =
+      (Eval.evalIdents p ρ xs).andThen fun ss =>
+        (Eval.evalList p fuel ρ args).andThen fun vs => .ok (ss ++ vs)
+  | [] => by
+    simp only [List.map_nil, List.nil_append, Eval.evalIdents, Res.andThen_ok, List.nil_append]
+    exact (andThen_ok_right _).symm
+  | x :: xs => by
+    simp only [List.map_cons, List.cons_append]
+    rw [Eval.evalList, Eval.evalIdents, evalList_idents p fuel ρ args xs]
+    have he : Eval.eval p fuel ρ (.ident default x) = Eval.evalIdent p ρ x := by rw [Eval.eval]
+    rw [he]
+    rcases Eval.evalIdent p ρ x with _ | _ | v
+    · rfl
+    · rfl
+    · simp only [Res.andThen_ok, andThen_assoc, List.cons_append]
+
 theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (args : List Expr) (hb : Eval.builtin p f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) args false) =
       if (ρ.lookup f).isSome then none
-      else (Eval.evalList p fuel ρ args).andThen (callS p fuel f) := by
+      else if p.writers.contains f then none
+      else (Eval.evalList p fuel ρ (Eval.stateArgs p f args)).andThen (callS p fuel f) := by
   rw [Eval.eval]
   split
   · rfl
-  · rw [hb, Eval.callFunc]
-    congr 1
+  · rw [hb]
+    simp only
+    split
+    · rfl
+    · rw [Eval.callFunc, Eval.stateArgs, evalList_idents, andThen_assoc]
+      congr 1
+      funext ss
+      rw [andThen_assoc]
+      rfl
 
 theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none) :
@@ -1005,7 +1039,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
           obtain ⟨rfl, -⟩ := h
           simp only [IR.Expr.eval] at hv
           refine ⟨[], by simp [divisors, IR.Expr.evalList], checkVals_nil, ?_⟩
-          rw [Eval.eval, ha name, hv, outcome_nil]
+          rw [Eval.eval, Eval.evalIdent, ha name, hv, outcome_nil]
         · next hl =>
           split at h
           -- A constant of the package.
@@ -1030,7 +1064,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 | pair a b => exact absurd rfl (hnot a b)
                 | strct fs' => exact absurd rfl (hnot' fs')
                 | _ => simp [valueCode, divisors, IR.Expr.evalList]
-              · rw [Eval.eval, scoped_none hs (env_lookup_none hl), ← hp]
+              · rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
                 simp [Eval.global, hw, outcome_nil, Res.lift]
             · exact absurd h reject_ne_ok
           -- `true` or `false`.
@@ -1042,7 +1076,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               simp only [IR.Expr.eval, Option.some.injEq] at hv
               subst hv
               refine ⟨[], by simp [divisors, IR.Expr.evalList], checkVals_nil, ?_⟩
-              rw [Eval.eval, scoped_none hs (env_lookup_none hl), ← hp]
+              rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
               simp [Eval.global, hc, hb, outcome_nil, Res.lift]
             · exact absurd h reject_ne_ok
       -- An integer literal.
@@ -1216,6 +1250,10 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             obtain ⟨_, -, h⟩ := h
             cases hpanic : sig.panics
             · simp only [hpanic, Bool.false_eq_true, ↓reduceIte, pure_bind, bind_ok] at h
+              cases hw : ctx.program.writers.contains f
+              rotate_left
+              · simp [List.contains_iff_mem.mp hw, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+              simp only [hw, Bool.false_eq_true, ↓reduceIte, pure_bind, bind_ok] at h
               obtain ⟨codes, hcodes, h⟩ := h
               cases hfit : argsFit codes sig.params
               · simp [hfit, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
@@ -1228,10 +1266,12 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               | none => simp [hvs] at hv
               | some vs =>
                 simp only [hvs, Option.bind_some] at hv
-                obtain ⟨ds, hds, hint, hargs⟩ := iha env args codes hcodes ρs ρo vs ha hs hvs
+                obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
                 refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
-                rw [hp] at hbi
-                rw [eval_call p fuel ρs sp sp' f args hbi, hl, hargs]
+                rw [hp] at hbi hw hargs
+                rw [eval_call p fuel ρs sp sp' f args hbi, hl]
+                simp only [hw, Bool.false_eq_true, ↓reduceIte, Bool.false_eq_true]
+                rw [hargs]
                 simp only [andThen_outcome, hc f vs _ (callR_of_callO hv)]
                 exact outcome_some ds v
             · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h

@@ -528,7 +528,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure function translated before this one"
         if sig.panics then
           reject sp s!"'{f}' can panic, so a call of it must stand alone after :=, =, var or return"
-        let codes ← translateArgs ctx env fuel args
+        if ctx.program.writers.contains f then
+          reject sp s!"'{f}' assigns a package-level variable, so a call of it cannot stand in an expression"
+        let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.f`: a field of a struct.
@@ -595,9 +597,9 @@ inductive BindForm where
 arguments and the signature of `f`. -/
 def panicCallee? (ctx : Ctx) (env : Env) : Expr → Option (String × List Expr × FnSig)
   | .call _ (.ident _ f) args false =>
-    if env.has f || (Eval.builtin ctx.program f).isSome then none
+    if env.has f || (Eval.builtin ctx.program f).isSome || ctx.program.writers.contains f then none
     else match ctx.known.find? (·.name == f) with
-      | some sig => if sig.panics then some (f, args, sig) else none
+      | some sig => if sig.panics then some (f, Eval.stateArgs ctx.program f args, sig) else none
       | none => none
   | _ => none
 
@@ -1082,18 +1084,57 @@ def resultTy (ctx : Ctx) (results : List Field) : Option Ty := do
   let ts ← resultList ctx results
   if ts.isEmpty then none else some (Ty.tuple ts)
 
+/-- The type of a variable of state: the type that its declaration names, or
+the default type of its literal. -/
+def stateType (ctx : Ctx) : Option Expr → Eval.Val → Option Ty
+  | some te, _ => resolveType ctx te
+  | none, .bool _ => some .bool
+  | none, .str _ => some .string
+  | none, _ => none
+
+/-- The variables of state, each with its type, as parameters. -/
+def stateParams (ctx : Ctx) : List (String × Option Expr × Eval.Val) → Option (List (String × Ty))
+  | [] => some []
+  | (x, te, v) :: rest => do
+    let t ← stateType ctx te v
+    return (x, t) :: (← stateParams ctx rest)
+
+/-- What a function of the package runs, as `Eval.funcOf` gives it: its
+parameters, with the variables of state in front when it uses state, its
+result types, with the state's after them when it assigns state, and its
+statements. -/
+def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
+    (results : Option (List Field)) (bsp : Span) (body : List Stmt) :
+    TM (List (String × Ty) × Ty × List Stmt) := do
+  let some ps := paramList ctx params | reject sp "a parameter has a type outside the subset"
+  let some rs := resultList ctx (results.getD []) | reject sp "the result has a type outside the subset"
+  let p := ctx.program
+  if !p.stateful.contains name then
+    if rs.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
+    return (ps, Ty.tuple rs, Eval.resultDecls results ++ body)
+  let vars := p.vars.map (·.1)
+  if (Eval.paramNames params ++ Eval.fieldNames (results.getD []) ++
+      Eval.Stmt.declares (.block bsp body)).any vars.contains then
+    reject sp s!"'{name}' declares a name of a package-level variable that it uses"
+  let some st := stateParams ctx p.vars | reject sp "a package-level variable has a type outside the subset"
+  let writer := p.writers.contains name
+  let result := if writer then rs ++ st.map (·.2) else rs
+  if result.isEmpty then reject sp "only a function with results, or one that assigns a package-level variable, can be pure"
+  let .block _ ss := Eval.funcBody vars writer results (.block bsp body)
+    | reject sp "the body is not a block"
+  return (st ++ ps, Ty.tuple result, ss)
+
 /-- A pure function: its declaration in the output, and its signature. -/
 def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
-  | .func sp none name params (some results) (.block _ body) => do
+  | .func sp none name params results (.block bsp body) => do
     unless nameOK name do reject sp s!"the name '{name}' is reserved"
-    let some ps := paramList ctx params | reject sp "a parameter has a type outside the subset"
-    let some result := resultTy ctx results | reject sp "the result has a type outside the subset"
+    -- Named results are locals that start at their zero values, as
+    -- `Eval.withResults` declares them. A function that uses state takes it
+    -- in front of its parameters, and one that assigns it returns it.
+    let (ps, result, body) ← funcShape ctx sp name params results bsp body
     unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
     unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
-    -- Named results are locals that start at their zero values, as
-    -- `Eval.withResults` declares them.
-    let body := Eval.resultDecls (some results) ++ body
     let b ← translateTop ctx env result false body
     if !b.throws then
       return (.function name (ps.map fun (n, t) => (n, t.lean)) result.lean b,
@@ -1105,7 +1146,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     let b ← translateTop ctx env result true body
     return (.function name (ps.map fun (n, t) => (n, t.lean)) (.except .string result.lean) b,
       ⟨name, ps.map (·.2), result, true⟩)
-  | .func sp .. => reject sp "only a function with results and no receiver can be pure"
+  | .func sp .. => reject sp "only a function with a body and no receiver can be pure"
   | .gen _ => throw "not a function"
 
 /-- The function `name` of the declarations, as a call of `name` finds it. -/
@@ -1133,6 +1174,11 @@ def translateFuncsFrom (decls : List Decl) : List String → List (IR.Decl × Fn
 /-- The pure functions of a package that the translator accepts, from the
 declarations of all its files, in the order `order`. -/
 def translateFuncs (decls : List Decl) (order : List String) : List (IR.Decl × FnSig) :=
-  translateFuncsFrom decls order []
+  let out := translateFuncsFrom decls order []
+  let p := Eval.program decls
+  -- A function that uses a package-level variable that changes is kept only
+  -- when every function that assigns one is translated too.
+  if p.writers.all fun w => out.any (·.2.name == w) then out
+  else out.filter fun r => !p.stateful.contains r.2.name
 
 end tolean.Go.Pure
