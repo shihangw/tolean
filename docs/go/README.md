@@ -359,8 +359,9 @@ slice type, such as a literal, `s[a:]`, `s[:]` or a call. The output computes
 `e` once, before the loop. When `e` can panic, as on the bound of `s[a:]`,
 the panic comes before the loop, as in Go. The body may not change `x` or
 any local that `e` reads. `range append(…)` and the index forms over
-anything but a local slice are refused. A certificate does not cover these
-loops yet. The
+anything but a local slice are refused. A certificate covers a range over a
+literal list, but not over a sliced expression such as `s[a:]` or `s[:]`
+or over a call. The
 [decision record](../decisions/2026-12-05-go-range-expr.md) gives the
 details, and the corpus package `rangeexprs` shows the output.
 
