@@ -29,7 +29,7 @@ def Deposit (owner : String) (amount : Int) : Int :=
   let a := ({ Owner := owner, Balance := (0 : Int), Open := true } : Account)
   let a :=
     if a.Open then
-      let a := { a with Balance := (Go.wrap64 (a.Balance + amount)) }
+      let a := ({ a with Balance := (Go.wrap64 (a.Balance + amount)) } : type_of% a)
       a
     else
       a

@@ -322,6 +322,8 @@ def sections : List Section := [
     ``Proof.returnCall_sim]⟩,
   ⟨"sec-switch-statement", "14.12", "The switch Statement",
     [``Proof.execCase_ret, ``Proof.exec_clauseStatements, ``Proof.execFrom_ret, ``Proof.execSwitch_case,
+    ``Proof.execFrom_label, ``Proof.execFrom_group,
+    ``Proof.stmtsChanges_clauseGroup,
     ``Proof.matchTag_exec, ``Proof.switchOf_eval, ``Proof.clauses_nil_sim, ``Proof.clauses_default_sim,
     ``Proof.clauses_last_sim, ``Proof.clauses_case_sim, ``Proof.switch_sim, ``Proof.translateSwitch_sound,
     ``Proof.translateClauses_sound, ``Proof.execCase_drop, ``Proof.dropBreak_endsInThrow, ``Proof.exec_endsInThrow, ``Proof.execFrom_normal,

@@ -6,6 +6,7 @@ type Shape = Circle | Square | Dot;
 export function f(s: Shape): bigint {
   switch (s.kind) {
     case 'circle':
+      s.r;
     case 'square':
       return 1n;
     default:
