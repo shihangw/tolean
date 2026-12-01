@@ -354,6 +354,17 @@ so the function returns `Except`. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
 
+It also accepts `for _, x := range e` over any pure expression `e` of a
+slice type, such as a literal, `s[a:]`, `s[:]` or a call. The output computes
+`e` once, before the loop. When `e` can panic, as on the bound of `s[a:]`,
+the panic comes before the loop, as in Go. The body may not change `x` or
+any local that `e` reads. `range append(…)` and the index forms over
+anything but a local slice are refused. A certificate covers a range over a
+literal list, but not over a sliced expression such as `s[a:]` or `s[:]`
+or over a call. The
+[decision record](../decisions/2026-12-05-go-range-expr.md) gives the
+details, and the corpus package `rangeexprs` shows the output.
+
 The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 `fmt.Errorf` with a literal format that starts with `%w` and has no other
 verb, when the file imports the package by its exact standard library path,

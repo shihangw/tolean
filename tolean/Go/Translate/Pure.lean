@@ -438,6 +438,12 @@ def isIndexCheck : IR.Expr → Bool
   | .ext .sliceFromFault _ => true
   | _ => false
 
+/-- `c` is the counter list `Go.upTo a b`, which a loop reads as integers
+rather than as a slice. The translation of an expression never gives one. -/
+def isUpTo : IR.Expr → Bool
+  | .ext .upTo _ => true
+  | _ => false
+
 /-- The test that the check `k` fails, and the message of the panic. -/
 def failTest (k : IR.Expr) : IR.Expr :=
   if isIndexCheck k then .ne k (.string "") else .eq k (.int 0)
@@ -1469,6 +1475,27 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         i .int loopBody (.ext .upTo [.int 0, .ext .sliceLen [.var s]]) next jumps none
+    -- `for _, x := range e` over another expression of a slice, such as a
+    -- call, a literal or `xs[:]`: a loop over the elements of its value,
+    -- which the output computes once, after the tests of its checks, such
+    -- as the bound of `xs[a:]`: the source panics there before the loop.
+    | .range sp (some ":=") (some (.ident _ "_")) (some (.ident _ x)) e (.block bsp ss) => do
+      if x == "_" || (Eval.Expr.idents e).contains x then
+        reject sp "the element of a range loop needs its own name"
+      unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
+        reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
+      let (c, te) ← translateStmtExpr ctx env e
+      let .slice t := te | reject sp "the subset ranges only over a slice"
+      if isUpTo c then reject sp "the range expression must be a slice"
+      let inner ← declare env sp x t
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return guarded c (tolean.Core.Loop.lowerLoop sp
+        (changed.map fun l => (l.name, l.type.lean)) x t.lean body c next jumps none)
     -- `for i := range s` over a local slice `s`: a loop over its indices,
     -- `Go.upTo 0 (Go.sliceLen s)`.
     | .range sp (some ":=") (some (.ident _ i)) none (.ident _ s) (.block bsp ss) => do

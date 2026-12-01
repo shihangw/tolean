@@ -2007,15 +2007,16 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     | .ret (.ok value) => some (.ret value)
     | .ret (.error value) => some (.panic value)
     | _ => none
-  -- `for _, x := range s` over a local slice (Go specification, "For
-  -- statements with range clause"). The range expression is evaluated once,
-  -- and each iteration binds a new `x` to the next element. The body cannot
-  -- change `x` or `s`, so the elements are those of the slice before the
-  -- loop.
-  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) (.ident ssp s)
+  -- `for _, x := range e` over a slice (Go specification, "For statements
+  -- with range clause"). The range expression is evaluated once, before
+  -- the loop, and each iteration binds a new `x` to the next element. The
+  -- body cannot change `x` or a name that `e` reads, so the elements are
+  -- those of the slice before the loop.
+  | .range _ (some ":=") (some (.ident _ "_")) (some (.ident _ x)) e
       (.block bsp body) => do
-    if x == "_" || x == s || !countedBodySafe [x, s] (.block bsp body) then none
-    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    if x == "_" || (Expr.idents e).contains x ||
+        !countedBodySafe (x :: Expr.idents e) (.block bsp body) then none
+    withValue (eval p fuel env e) fun v => do
     let .slice vs := v | none
     let out ← tolean.Core.Loop.execLoop
       (fun inner => (exec p fuel inner body).map Outcome.toLoop)

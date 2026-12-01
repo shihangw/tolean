@@ -4,10 +4,11 @@ import tolean.Go.Proof.Package
 /-! Range loops `for _, x := range s` over a local slice: the translation and
 the interpreter agree, with `break`, `continue`, a switch and a panic in the
 body, `for i := range s` over the indices of a local slice, and
-`for i, x := range s`. The translator
-handles `for i, x := range s` as the index loop whose body starts with
-`x := s[i]`. It refuses a slice that is not a local, a
-body that changes the element or the slice, and nested loops. -/
+`for i, x := range s`, handled as the index loop whose body starts with
+`x := s[i]`, and `for _, x := range e` over another slice expression, such
+as a literal or `s[a:]`, which panics before the loop when its checks fail.
+The translator refuses a body that changes the element or what the range
+expression reads, and nested loops. -/
 open tolean.Go
 
 private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
@@ -75,6 +76,24 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := \"ab\"; t := 0; for i := range s { t += i }; return t")
 #guard refused (fn "s := []int{1}; for i := range s { return i }; return x")
 
+-- Other slice expressions: a literal and a slice of a local.
+#guard check "t := 0; for _, v := range []int{1, 2, x} { t += v }; return t" 4 7
+#guard check "s := []int{1, 2, 3, 4}; t := 0; for _, v := range s[2:] { t += v }; return t" 0 7
+#guard check "s := []int{1, 2, 3}; t := 0; for _, v := range s[:] { t = t * 10 + v }; return t" 0 123
+#guard check "t := 0; for _, w := range []string{\"ab\", \"\"} { t += len(w) + x }; return t" 1 4
+#guard check "t := x; for _, v := range []int{} { t += v }; return t" 3 3
+#guard check "s := []int{1, 2, 3}; t := 0; for _, v := range s[1:] { if v == x { break }; t += v }; return t" 3 2
+-- A range expression that panics does so before the loop.
+#guard check "s := []int{1, 2}; t := 0; for _, v := range s[x:] { t += v }; return t" 1 2
+#guard panics "s := []int{1}; t := 0; for _, v := range s[x:] { t += v }; return t" 3
+  "runtime error: slice bounds out of range [3:1]"
+#guard panics "t := 0; for _, v := range []int{10 / x} { t += v }; return t" 0
+  "runtime error: integer divide by zero"
+-- Bodies that change what the range expression reads.
+#guard refused (fn "s := []int{1, 2}; for _, v := range s[1:] { s = append(s, v) }; return len(s)")
+#guard refused (fn "t := 0; for _, x := range []int{x} { t += x }; return t")
+#guard refused (fn "for _, v := range []int{1} { return v }; return x")
+
 -- The index and the element of a local slice.
 #guard check "s := []int{1, 2, x}; t := 0; for i, v := range s { t += i * v }; return t" 5 12
 #guard check "s := []int{}; t := x; for i, v := range s { t += i + v }; return t" 4 4
@@ -88,10 +107,13 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := []int{1}; for i, i := range s { x += i }; return x")
 #guard refused (fn "s := []int{1}; for i, v := range s { }; return x")
 
+#guard check "t := 0; for _, v := range []int{1, 2} { t += v }; return t" 0 3
+
 -- Other iterables, and bodies that change the element or the slice.
-#guard refused (fn "t := 0; for _, v := range []int{1, 2} { t += v }; return t")
 #guard refused (fn "s := []int{1}; for _, v := range s { v++; x += v }; return x")
 #guard refused (fn "s := []int{1}; for _, v := range s { s = append(s, v) }; return len(s)")
 #guard refused (fn "s := []int{1}; for _, v := range s { for i := 0; i < v; i++ { x++ } }; return x")
 #guard refused (fn "s := \"ab\"; t := 0; for _, c := range s { t += int(c) }; return t")
 #guard refused (fn "s := []int{1}; for _, v := range s { return v }; return x")
+-- `range xs[a:]` only reads `xs`, so `xs` keeps its own array for `append`.
+#guard check "s := make([]int, 0); s = append(s, x, 2); t := 0; for _, v := range s[1:] { t += v }; return t" 5 2
