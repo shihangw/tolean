@@ -43,7 +43,8 @@ Go guide documents it from then on.
 |---|---|---|
 | Done: a `const` built with `iota`, earlier constants and the operators `-`, `!`, `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, comparisons, `&&` and `||`, specs that repeat the one before, and an unexported `var` whose value is such a constant expression ([decision](../decisions/2026-12-06-go-constant-expressions.md)) | The value, exact as Go computes it, inlined on the proved path and written as a `def` | A constant from a later one, a float, rune or other constant, `&`, `|`, `^`, `&^`, `len` and conversions in a constant, and an untyped `var` from a non-literal integer expression, whose type may be a typed constant's |
 | An exported `var`, and a `var` whose initial value is no constant expression | A `def` | A call of a function that assigns a package-level `var` inside an expression, whose order against a read Go leaves unspecified; a package where a function that assigns one is not on the proved path, while a reached function uses one ([decision](../decisions/2026-11-29-go-package-state.md)) |
-| A conversion to a named type over `string`, and a named type over another named type or over a composite type | `abbrev` | Methods on a named type of a basic type, until methods are added |
+| Done: a conversion of a string to a named type over `string`, and a named type over another named type ([decision](../decisions/2026-12-05-go-named-type-chains.md)) | `abbrev`; the conversion is its operand | An integer converted to a string type, a cycle of types, and methods on a named type of a basic type |
+| Later: a named type over a composite type, such as `type Pair [2]int` or `type Q P` for a struct `P` | Needs arrays, and struct identity under a second name | Refused until then |
 | Done: `==` and `!=` on structs, as `decide (p = q)` on a structure that derives `DecidableEq`; a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
 | Done: `error`, `errors.New` and `fmt.Errorf` with a literal format that starts with `%w`, and `==` or `!=` with `nil` ([decision](../decisions/2026-12-05-go-errors.md)) | `Option GoError`, as today; `Go.isNil` for a comparison with `nil` | Other uses of `fmt` and `errors`, comparing two errors that are not `nil`, package-level sentinel errors, and errors in struct fields or slices |
@@ -87,16 +88,20 @@ with a check outside one, is refused: gc tests the argument's check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
-([decision](../decisions/2026-12-04-go-slice-check-order.md)).
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). Slices and
+checks that all sit inside the arguments of calls are kept when the slices
+come first
+([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
 ### Methods and effects
 
 | Go | Lean | Refused |
 |---|---|---|
-| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
+| Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
 
 ### Checks
 

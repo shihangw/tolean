@@ -97,6 +97,12 @@ and `--`, test with `if`, `else` and `switch`, and return. The translator writes
 function through `tolean/Go/Translate/Pure.lean`, which proves that
 translation, and it writes everything else as before.
 
+A parameter without a name, as in `func Ignore(int) int`, still takes an
+argument. The output names it `_`, as the interpreter binds it. A function,
+parameter or local whose name Lean reads as a keyword, such as `partial`, is
+written quoted, as `«partial»`. A field with such a name keeps the function
+on the string translation. The corpus package `fallback` shows both.
+
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
 group. The constant's value must be an integer or string literal, an integer
@@ -116,15 +122,18 @@ reasons, and the corpus package `consts` shows the output.
 A pure function may also use a type that the package declares over `int`,
 `int64`, `bool` or `string`, such as `type Celsius int` or the alias
 `type Count = int64`, for its parameters, results, locals and constants. It
-may convert a value to such a type over `int`, `int64` or `bool`, as in
-`Celsius(x)`, and back with `int(c)` or `int64(c)`. A conversion keeps the
+may convert a value to such a type, as in `Celsius(x)` or `Name(s)`, and back
+with `int(c)` or `int64(c)`. A type may also be declared over another such
+type of the package, as in `type Reading Celsius`, in any order. A conversion keeps the
 value, so the output uses the underlying type, `Int` or `Bool`, and writes the
 operand alone. Go's type checker keeps `Celsius` apart from `int`, so the
 translator reads only programs that `go build` accepts. A conversion to a
-type over `string` keeps the function on the string translation, because
-Go turns an integer converted to a string type into a code point. A type
-over another type of the package or over a composite type does too. The
-[decision record](../decisions/2026-11-26-go-named-types.md) gives the
+type over `string` is proved only for an operand of type `string`; an
+integer operand keeps the function on the string translation, because Go
+turns it into a code point. A type over a composite type, or a cycle of
+types, does too. The
+[decision record](../decisions/2026-11-26-go-named-types.md) and
+[its follow-up](../decisions/2026-12-05-go-named-type-chains.md) give the
 reasons, and the corpus package `named` shows the output.
 
 A pure function may also read a package-level variable that nothing in the
@@ -553,6 +562,11 @@ from `tests/go` after `lake build`:
 ```sh
 go run ./differential
 ```
+
+A failing seed is a bug in the generator, the translator or the printer;
+[this record](../decisions/2026-12-05-go-differential-seeds.md) shows
+one of each. Rebuild `tolean` before a run, because a stale binary gives
+false failures.
 
 `TOLEAN_SEED` repeats a run, `TOLEAN_PROGRAMS` sets the number of random
 programs, and `TOLEAN_KEEP=1` keeps the generated files.

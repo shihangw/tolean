@@ -113,6 +113,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/lean-build
 
+      - uses: actions/cache@v5
+        with:
+          path: .lake/certificate-check/typescript/${{ matrix.shard }}/2
+          key: certificates-ts-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
+          restore-keys: certificates-ts-${{ runner.os }}-${{ matrix.shard }}-
+
       - name: Per-file certificates for the translation corpus
         working-directory: tests/typescript
         run: SHARD=${{ matrix.shard }}/2 ./checkCertify.sh
@@ -131,13 +137,25 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/lean-build
 
+      - uses: actions/cache@v5
+        with:
+          path: .lake/certificate-check/go
+          key: certificates-go-${{ runner.os }}-${{ github.sha }}
+          restore-keys: certificates-go-${{ runner.os }}-
+
       - name: Go parser and translator against go/parser
         working-directory: tests/go
-        run: go run ./check
+        run: |
+          go test ./internal/certcheck ./differential
+          go run ./check
 
       - name: Go interpreter and translation against the Go runtime, on random programs
         working-directory: tests/go
         run: go run ./differential
+
+      - name: Lean accepts every claimed certificate in a fixed Go differential sample
+        working-directory: tests/go
+        run: TOLEAN_CERTIFY_ONLY=1 TOLEAN_SEED=20261130 TOLEAN_PROGRAMS=5 go run ./differential
 
       - name: SQL translator against PostgreSQL
         working-directory: tests/sql

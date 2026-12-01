@@ -48,7 +48,7 @@ private def refused (consts body : String) : Bool :=
 -- A constant of a type of the package over int. NamedTypes.lean has more.
 #guard check "type T int\nconst A T = 2" "return x + int(A)" 1 3
 -- A constant of a type over another type of the package.
-#guard refused "type T int\ntype U T\nconst A U = 2" "return x + int(A)"
+#guard check "type T int\ntype U T\nconst A U = 2" "return x + int(A)" 1 3
 -- iota, and a spec without values that repeats the one before it.
 #guard check "const (\n  A = iota\n  B\n  C\n)" "return x + C" 1 3
 #guard check "const (\n  _ = iota\n  KB = 1 << (10 * iota)\n  MB\n)" "return x + MB" 0 1048576

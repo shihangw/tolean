@@ -992,18 +992,38 @@ def declStructs : Decl → List (String × List (String × Expr))
 underlying type. -/
 def basicTypes : List String := ["int", "int64", "bool", "string"]
 
-/-- The types of one top-level declaration that the subset models (Go
-specification, "Type declarations"): a type definition or alias over a
-predeclared type, such as `type Celsius int`, when the package does not
-declare the predeclared name. Its underlying type is that predeclared type.
-A type over another type of the package, or over a composite type, leaves the
-subset. -/
-def declTypes (names : List String) : Decl → List (String × String)
+/-- The type definitions and aliases of one top-level declaration whose type
+is a name, such as `type Celsius int` or `type Temp Celsius`. -/
+def declNamedTypes : Decl → List (String × String)
   | .gen (.mk _ "type" specs) => specs.filterMap fun
-    | .type _ x (.ident _ u) _ =>
-      if basicTypes.contains u && !names.contains u then some (x, u) else none
+    | .type _ x (.ident _ u) _ => some (x, u)
     | _ => none
   | _ => []
+
+/-- The predeclared type under the type name `u`, following the types of
+the package in `named` at most `fuel` times: `u` itself when it is a
+predeclared type of the subset that the package does not declare, or the
+type under the type that the package gives `u`. -/
+def underlying (names : List String) (named : List (String × String)) :
+    Nat → String → Option String
+  | fuel, u =>
+    if basicTypes.contains u && !names.contains u then some u
+    else match fuel with
+      | 0 => none
+      | n + 1 =>
+        match named.lookup u with
+        | some v => underlying names named n v
+        | none => none
+
+/-- The types of the package that the subset models (Go specification,
+"Type declarations" and "Underlying types"): a type definition or alias
+over a predeclared type, such as `type Celsius int`, when the package does
+not declare the predeclared name, or over another such type of the package,
+such as `type Temp Celsius`. Its underlying type is that predeclared type.
+A type over a composite type, or a cycle, leaves the subset. -/
+def declTypes (names : List String) (decls : List Decl) : List (String × String) :=
+  let named := decls.flatMap declNamedTypes
+  named.filterMap fun (x, u) => (x, ·) <$> underlying names named named.length u
 
 /-! ### Package-level variables
 
@@ -1534,7 +1554,7 @@ def program (decls : List Decl) : Program :=
     methods := methodTable decls
     imports := packageImports decls
     names := names
-    types := decls.flatMap (declTypes names)
+    types := declTypes names decls
     consts := consts ++
       decls.flatMap (declVars names (decls.flatMap declWrites) false constVals)
     structs := decls.flatMap declStructs
