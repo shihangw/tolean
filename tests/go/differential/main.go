@@ -67,6 +67,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tolean/tests/go/internal/certcheck"
 )
 
 const tolean = "../../.lake/build/bin/tolean"
@@ -1829,6 +1831,7 @@ func check(seed int64, programs int) (err error) {
 	var order []string
 	var calls []call
 	for p := range programs {
+		start, first := g.out.Len(), len(order)
 		g.callable = nil
 		g.constants(p)
 		g.structType(p)
@@ -1859,6 +1862,36 @@ func check(seed int64, programs int) (err error) {
 				calls = append(calls, c)
 			}
 		}
+		if os.Getenv("TOLEAN_CERTIFY_ONLY") == "1" {
+			sample := filepath.Join(dir, fmt.Sprintf("sample%d", p))
+			if err := os.MkdirAll(sample, 0o755); err != nil {
+				return err
+			}
+			source := "package main\n" + namedTypes + "\n" + g.out.String()[start:]
+			if err := os.WriteFile(filepath.Join(sample, "gen.go"), []byte(source), 0o644); err != nil {
+				return err
+			}
+			args := []string{"translate-go", "--certify"}
+			for _, name := range order[first:] {
+				args = append(args, "--root", name)
+			}
+			module := filepath.Join(sample, "Diff.lean")
+			args = append(args, module, "Diff", "gen.go")
+			if _, err := run(sample, toleanPath, args...); err != nil {
+				return err
+			}
+			issue, err := differentialIssue(root, seed, p)
+			if err != nil {
+				return err
+			}
+			if err := certcheck.Compile(root, module, filepath.Join(sample, "DiffCert.lean"), issue); err != nil {
+				return fmt.Errorf("program %d: %w", p, err)
+			}
+		}
+	}
+	if os.Getenv("TOLEAN_CERTIFY_ONLY") == "1" {
+		fmt.Printf("differential: checked every claimed-covered function in %d programs (expected failures listed above)\n", programs)
+		return nil
 	}
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {
@@ -2039,4 +2072,19 @@ func check(seed int64, programs int) (err error) {
 	}
 	fmt.Printf("differential: %d functions and %d calls agree with go run\n", len(order), len(calls))
 	return nil
+}
+
+func differentialIssue(root string, seed int64, program int) (string, error) {
+	text, err := os.ReadFile(filepath.Join(root, "tests/certificates/expected-failures.tsv"))
+	if err != nil {
+		return "", err
+	}
+	key := fmt.Sprintf("go-differential:%d:%d", seed, program)
+	for _, line := range strings.Split(string(text), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == key {
+			return fields[1], nil
+		}
+	}
+	return "", nil
 }
