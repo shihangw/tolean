@@ -104,3 +104,24 @@ private def refused (src : String) : Bool :=
     fn "s := []int{1}; t := []int{}; v, _ := G(t[0], len(s[2:]) > 0); if v { return 1 }; return 0") with
   | .ok decls => (Pure.translateFuncs decls ["G", "F"]).map (·.2.name) == ["G"]
   | .error _ => false
+
+/-! Nested slices (#394): gc evaluates an inner `xs[a:]` in the base or the
+bound of another slice before the other checks there. The translator refuses
+a slice whose base or bound has a check before such an inner slice. -/
+#guard refused (fn "xs := []int{1}; return len(xs[1/x + xs[2:][0]:])")
+#guard refused (fn "s := []int{}; t := []int{1}; u := []int{}; return len(u[s[3] + t[2:][0]:])")
+-- An inner slice that comes first in the bound is kept, and agrees with Go.
+#guard panics "t := []int{1}; u := []int{5, 6}; return len(u[t[2:][0]:])" 0
+  "runtime error: slice bounds out of range [2:1]"
+#guard check "t := []int{1, 1}; u := []int{5, 6}; return len(u[t[1:][0]:]) + x" 0 1
+#guard panics "t := []int{1, 1}; u := []int{5}; return len(u[t[1:][0] + 2:])" 0
+  "runtime error: slice bounds out of range [3:1]"
+
+/-! Several values (#398): `return a, b` and `a, b := …` follow the same
+rule as one value. -/
+#guard refused "func F(x int) (int, int) {\n s := []int{}; t := []int{1}; return s[3] + t[2:][0], x\n}\n"
+#guard refused (fn "s := []int{}; t := []int{1}; a, b := s[3] + t[2:][0], x; return a + b")
+#guard refused (fn "s := []int{}; t := []int{1}; a, b := 0, 0; a, b = s[3] + t[2:][0], x; return a + b")
+-- Values where only one has checks are kept, and agree with Go.
+#guard panics "t := []int{}; a, b := t[1:][0], x; return a + b" 0
+  "runtime error: slice bounds out of range [1:0]"

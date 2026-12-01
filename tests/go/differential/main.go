@@ -1886,6 +1886,29 @@ var regressionCases = []regression{
 		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
 		want:   "true",
 	},
+	{
+		// gc evaluates the inner slice in the bound of another slice before
+		// the division (#394).
+		name:   "division before a nested slice",
+		source: "func F() bool {\n\tx := 0\n\txs := []int{1}\n\treturn len(xs[1/x+xs[2:][0]:]) > 0\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		name:   "index before a nested slice",
+		source: "func F() bool {\n\ts := []int{}\n\tt := []int{1}\n\tu := []int{}\n\treturn len(u[s[3]+t[2:][0]:]) > 0\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		// return a, b and a, b := … follow the rule of one value (#398).
+		name:   "index before a slice in return a, b",
+		source: "func G(x int) (int, int) {\n\ts := []int{}\n\tt := []int{1}\n\treturn s[3] + t[2:][0], x\n}\n\nfunc F() bool {\n\ta, b := G(0)\n\treturn a == b\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		name:   "index before a slice in a, b := …",
+		source: "func F() bool {\n\tx := 0\n\ts := []int{}\n\tt := []int{1}\n\ta, b := s[3]+t[2:][0], x\n\treturn a == b\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
 }
 
 // regressions runs each regression in Go and checks that the proved path

@@ -62,3 +62,26 @@ a check, and it never appears in an argument of `append`.
 Modelling gc's hoisting in the interpreter would tie the semantics to one
 compiler, in an area that the specification leaves open.
 `tests/go/EvalOrder.lean` holds the regression.
+
+## Follow-up: nested slices and several values (#394, #398)
+
+The rule above only looked at the outermost slices of a statement. It took
+all the checks of an outermost slice as one ordered group, without looking
+inside its base and bound. In `len(xs[1/x + xs[2:][0]:])` with `x = 0`, and
+in `len(u[s[3] + t[2:][0]:])`, gc evaluates the inner `xs[2:]` first and
+panics with `slice bounds out of range [2:1]`. The interpreter and the
+output tested the division or the index first.
+
+`Pure.slicesNested` now applies `slicesFirst` again to the base and the bound
+of every slice, at every depth, and `orderKnown` requires it. Any slice whose
+base or bound has a check before an inner slice is refused.
+
+The rule was also skipped for several values. `return a, b` and
+`a, b := …` with several expressions translated their values with
+`translateArgs`, which never calls `orderKnown`. So
+`return s[3] + t[2:][0], x` was kept. Both now use `translateTopArgs`, which
+applies the same rule as one value.
+
+The regressions are in `tests/go/EvalOrder.lean`. Four more cases in
+`tests/go/differential` run under `go run`: each checks Go's panic message
+and checks that the proved path refuses the function.
