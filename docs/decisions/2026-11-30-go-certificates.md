@@ -150,6 +150,10 @@ of the certificate, and it names the library's decoders and loop helpers in
 full, such as `tolean.Go.Certify.decStr`. A struct named `Str` would
 otherwise define a `decStr` that hides the library's.
 
+A loop over a list literal, which is the range of a counted loop with
+constant bounds, inside a branch is left out of the certificate for now:
+`simp` loops on the printed function of some of these (#416).
+
 A function that uses package state needs no shape of its own either. The
 interpreter and the printed Lean both pass the package's variables as
 parameters before the others, and return their new values after the
