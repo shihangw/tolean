@@ -3649,8 +3649,8 @@ theorem readOptionalMark_past {ok b : Bool} {s s' : ParseState} (hR : Ready s)
   · exact ⟨hR', Kept.past _ _ _, (PastSkel.tok hq1).of_eq (by simp [optionalMark, punctWord, hq2]),
       by simp [hok]⟩
 
-theorem parseParam_wf {T : Edition} {ok : Bool} :
-    GivesW T (fun p : Param => Param.wf p = true ∧ WordsOK T p.words) (Parse.parseParam ok) := by
+theorem parseParam_wf {T : Edition} {ok isField : Bool} :
+    GivesW T (fun p : Param => Param.wf p = true ∧ WordsOK T p.words) (Parse.parseParam ok isField) := by
   intro s p s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseParam] at h
@@ -3692,7 +3692,7 @@ theorem parseParam_wf {T : Edition} {ok : Bool} :
 
 /-- An arrow function's parameter is never optional. -/
 theorem parseParam_notOptional {s s' : ParseState} {p : Param} (hR : Ready s)
-    (h : Parse.parseParam false s = .ok p s') : p.optional = false := by
+    (h : Parse.parseParam false false s = .ok p s') : p.optional = false := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseParam] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -3731,7 +3731,7 @@ theorem parseParam_notOptional {s s' : ParseState} {p : Param} (hR : Ready s)
 
 /-- `parseParam` reads tokens with the skeleton of the printed parameter. -/
 theorem parseParam_skel {ok : Bool} {s s' : ParseState} {p : Param} (hR : Ready s)
-    (h : Parse.parseParam ok s = .ok p s') :
+    (h : Parse.parseParam ok false s = .ok p s') :
     PastSkel s s' (skel p.words.flatten) := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseParam] at h
@@ -6114,8 +6114,8 @@ theorem parseEnum_wf {T : Edition} (start : Pos) (exported : Bool) :
   simpa [Decl.wf, exprName] using hnr
 
 /-- A parameter of a constructor lexes back and is well formed. -/
-theorem parseCtorParam_wf {T : Edition} :
-    GivesW T (fun p : CtorParam => p.param.wf = true ∧ WordsOK T p.words) Parse.parseCtorParam := by
+theorem parseCtorParam_wf {T : Edition} {isField : Bool} :
+    GivesW T (fun p : CtorParam => p.param.wf = true ∧ WordsOK T p.words) (Parse.parseCtorParam isField) := by
   intro s p s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseCtorParam] at h

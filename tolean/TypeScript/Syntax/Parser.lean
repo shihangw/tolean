@@ -594,8 +594,9 @@ def readOptionalMark (optionalOK : Bool) : ParseM Bool := do
     return true
   return false
 
-/-- A parameter, which may be optional when `optionalOK` is true. -/
-def parseParam (optionalOK : Bool) : ParseM Param := do
+/-- A parameter, which may be optional when `optionalOK` is true.
+Error-class field declarations use the same syntax and set `isField`. -/
+def parseParam (optionalOK : Bool) (isField : Bool := false) : ParseM Param := do
   let t ← peek
   if t.isPunct "..." then failAt t "rest parameters are not supported"
   if t.isPunct "[" || t.isPunct "{" then
@@ -609,7 +610,9 @@ def parseParam (optionalOK : Bool) : ParseM Param := do
     discard advance
     type := some (← parseType (← budget))
   let next ← peek
-  if next.isPunct "=" then failAt next "default values are not supported"
+  if next.isPunct "=" then
+    failAt next (if isField then "default values are not supported"
+      else "default parameter values are not supported; remove the default and pass the value explicitly at each call")
   return { span := ← spanFrom t.span.start, name, optional, type }
 
 /-- The kinds of the first tokens of an arrow function: `a =>`, `()`, `(a,`,
@@ -1394,12 +1397,12 @@ def parseEnum (start : Pos) (exported : Bool) : ParseM Decl := do
   return .enum (← spanFrom start) exported name members.toList
 
 /-- A parameter of a constructor: `readonly` before it declares a field. -/
-def parseCtorParam : ParseM CtorParam := do
+def parseCtorParam (isField : Bool := false) : ParseM CtorParam := do
   let t ← peek
   let next ← peekAt 1
   let readonly := t.isIdent "readonly" && !next.newlineBefore && next.isAnyIdent
   if readonly then discard advance
-  let param ← parseParam true
+  let param ← parseParam true isField
   -- The parameter's span starts at `readonly`, as in `tsc`.
   return { readonly, param := { param with span := ← spanFrom t.span.start } }
 
@@ -1468,7 +1471,7 @@ def parseClassMember : ParseM ClassMember := do
 def errorFieldStep (fields : Array CtorParam) : ParseM (Array CtorParam × Bool) := do
   let t ← peek
   if !t.isIdent "readonly" then return (fields, false)
-  let field ← parseCtorParam
+  let field ← parseCtorParam (isField := true)
   unless field.readonly && !field.param.optional do
     failAt t "an error field must be a required readonly field"
   if fields.any (fun f => f.param.name == field.param.name) then
