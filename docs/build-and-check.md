@@ -27,6 +27,29 @@ shell, from `.github/workflows/ci.yml`. It also runs the number laws on
 every maintained Node release line (`nix run .#test-engines`), and it fails
 if a check leaves a committed file changed.
 
+The certificate checks compile every generated theorem, including
+certificates that cover only part of a file. `checkCertify.sh` checks the
+TypeScript translation, certificate and parser acceptance corpora, plus
+five fixed-seed programs from the interpreter's generator.
+`go run ./check` checks the Go corpora and the issue repros in
+`tests/certificates`. CI also checks a fixed Go differential sample:
+
+```sh
+cd tests/go
+TOLEAN_CERTIFY_ONLY=1 TOLEAN_SEED=20261130 TOLEAN_PROGRAMS=5 go run ./differential
+go test ./internal/certcheck
+```
+
+`tests/certificates/expected-failures.tsv` lists known certificate
+rejections with their issue numbers. Differential entries name a seed
+and program index. CI fails on an unlisted rejection
+and on a listed case that now passes. A fix must remove its entry, but
+keep the fixture. A listed case must still generate a certificate and
+its translation must compile. Successful checks cache both oleans under
+`.lake/certificate-check`; remove that directory to force a cold run.
+See [the decision record](decisions/2026-11-30-compile-covered-certificates.md)
+for the coverage and cache rules.
+
 CI runs in stages. The `build` job runs `lake build --wfail` and saves
 Lake's build output in the Actions cache. Then the checks above run in
 three jobs at once, `typescript`, `certify` and `other`, which restore that
