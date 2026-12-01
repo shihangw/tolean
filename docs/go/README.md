@@ -286,7 +286,12 @@ the specification allows
 bound of each `xs[a:]` before the other checks, so a statement is refused
 unless its slices, with the checks of their bases and bounds, come first,
 such as `s[3] + t[2:][0]`
-([decision](../decisions/2026-12-04-go-slice-check-order.md)). The corpus package `divide` shows the output.
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). The same
+rule applies inside the base and the bound of each slice, so
+`len(xs[1/x + xs[2:][0]:])` is refused, and across all the values of
+`return a, b` and `a, b := …`. A slice whose base and bound both have checks,
+such as `ss[:][3][1/x:]`, is refused too, because gc may test the bound
+first. The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
@@ -348,6 +353,17 @@ change in the body. The output reads `Go.sliceAt s i` after a bounds test,
 so the function returns `Except`. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
+
+It also accepts `for _, x := range e` over any pure expression `e` of a
+slice type, such as a literal, `s[a:]`, `s[:]` or a call. The output computes
+`e` once, before the loop. When `e` can panic, as on the bound of `s[a:]`,
+the panic comes before the loop, as in Go. The body may not change `x` or
+any local that `e` reads. `range append(…)` and the index forms over
+anything but a local slice are refused. A certificate covers a range over a
+literal list, but not over a sliced expression such as `s[a:]` or `s[:]`
+or over a call. The
+[decision record](../decisions/2026-12-05-go-range-expr.md) gives the
+details, and the corpus package `rangeexprs` shows the output.
 
 The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 `fmt.Errorf` with a literal format that starts with `%w` and has no other

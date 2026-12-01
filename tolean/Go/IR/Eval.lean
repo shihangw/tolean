@@ -167,7 +167,8 @@ def Expr.evalFields (fs : List (DeclRef × List String × Body)) (fuel : Nat) (�
   | (f, e) :: es => do return (f, ← Expr.eval fs fuel ρ e) :: (← Expr.evalFields fs fuel ρ es)
 termination_by es => (fuel, sizeOf es, 0)
 
-/-- The items of a loop: a list, or the values of `Go.upTo` on two integers. -/
+/-- The items of a loop: a list, the values of `Go.upTo` on two integers, or
+the elements of a slice. -/
 def Expr.items (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env) :
     Expr → Option (List Val)
   | .list items _ => Expr.evalList fs fuel ρ items
@@ -179,8 +180,11 @@ def Expr.items (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : E
   | .var name => do
     let .slice vs ← ρ.lookup name | none
     return vs
-  | _ => none
-termination_by e => (fuel, sizeOf e, 0)
+  -- Any other expression of a slice: the elements of its value.
+  | e => do
+    let .slice vs ← Expr.eval fs fuel ρ e | none
+    return vs
+termination_by e => (fuel, sizeOf e, 1)
 
 /-- Run a body: it returns the function's value, or it ends in the state of a
 branch, with the bindings it has made. -/

@@ -104,3 +104,47 @@ private def refused (src : String) : Bool :=
     fn "s := []int{1}; t := []int{}; v, _ := G(t[0], len(s[2:]) > 0); if v { return 1 }; return 0") with
   | .ok decls => (Pure.translateFuncs decls ["G", "F"]).map (·.2.name) == ["G"]
   | .error _ => false
+
+/-! Nested slices (#394): gc evaluates an inner `xs[a:]` in the base or the
+bound of another slice before the other checks there. The translator refuses
+a slice whose base or bound has a check before such an inner slice. -/
+#guard refused (fn "xs := []int{1}; return len(xs[1/x + xs[2:][0]:])")
+#guard refused (fn "s := []int{}; t := []int{1}; u := []int{}; return len(u[s[3] + t[2:][0]:])")
+-- An inner slice that comes first in the bound is kept, and agrees with Go.
+#guard panics "t := []int{1}; u := []int{5, 6}; return len(u[t[2:][0]:])" 0
+  "runtime error: slice bounds out of range [2:1]"
+#guard check "t := []int{1, 1}; u := []int{5, 6}; return len(u[t[1:][0]:]) + x" 0 1
+#guard panics "t := []int{1, 1}; u := []int{5}; return len(u[t[1:][0] + 2:])" 0
+  "runtime error: slice bounds out of range [3:1]"
+
+/-! Several values (#398): `return a, b` and `a, b := …` follow the same
+rule as one value. -/
+#guard refused "func F(x int) (int, int) {\n s := []int{}; t := []int{1}; return s[3] + t[2:][0], x\n}\n"
+#guard refused (fn "s := []int{}; t := []int{1}; a, b := s[3] + t[2:][0], x; return a + b")
+#guard refused (fn "s := []int{}; t := []int{1}; a, b := 0, 0; a, b = s[3] + t[2:][0], x; return a + b")
+-- Values where only one has checks are kept, and agree with Go.
+#guard panics "t := []int{}; a, b := t[1:][0], x; return a + b" 0
+  "runtime error: slice bounds out of range [1:0]"
+
+/-! Base and bound (#424 review): gc may test a check of the bound of
+`xs[a:]` before one of its base. With `x = 0`, `len(ss[:][3][1/x:])` panics
+with a division by zero in Go, where the interpreter tests `[3]` first. A
+slice whose base and bound both have such checks is refused, in every form
+of statement. -/
+#guard refused (fn "ss := [][]int{}; return len(ss[:][3][1/x:])")
+#guard refused (fn "ss := [][]int{}; return len(ss[:][3][0:1/x])")
+#guard refused (fn "ss := [][]int{}; s := []int{}; return len(ss[s[3]][1/x:])")
+#guard refused (fn "ss := [][]int{}; s := []int{}; return len(ss[1/x][s[3]:])")
+#guard refused (fn "ss := [][]int{}; a, b := len(ss[:][3][1/x:]), x; return a + b")
+#guard refused (fn "ss := [][]int{}; a, b := 0, 0; a, b = len(ss[:][3][1/x:]), x; return a + b")
+#guard refused "func F(x int) (int, int) {\n ss := [][]int{}; return len(ss[:][3][1/x:]), x\n}\n"
+#guard match parseDecls ("func G(a int, b int) int {\n return a + b\n}\n" ++
+    "func P(a int, b int) int {\n return a / b\n}\n" ++
+    fn "ss := [][]int{}; return G(len(ss[:][3][1/x:]), x) + P(len(ss[:][3][1/x:]), x)") with
+  | .ok decls => (Pure.translateFuncs decls ["G", "P", "F"]).map (·.2.name) == ["G", "P"]
+  | .error _ => false
+-- A base or a bound alone with checks is kept, and agrees with Go.
+#guard panics "ss := [][]int{}; return len(ss[:][3][1:])" 0
+  "runtime error: index out of range [3] with length 0"
+#guard panics "t := []int{1}; return len(t[1/x:])" 0
+  "runtime error: integer divide by zero"
