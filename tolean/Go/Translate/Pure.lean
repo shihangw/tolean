@@ -827,19 +827,15 @@ where
 value needs, before the other checks: `s[3] + t[2:][0]` panics with
 `slice bounds out of range [2:1]` on go1.26, where the interpreter tests
 `s[3]` first. Its order is the interpreter's when the checks of the slices
-come first in the checks of `c`, and, unless they are all of its checks, no
-check sits in the argument of a call, `len` or `append`, whose order against
-a slice is not settled. -/
+come first in the checks of `c`. A slice inside the argument of a call,
+`len` or `append` with a check outside them, or the reverse, mixes the two
+kinds that `orderScope` tells apart, so `orderKnown` refuses it. -/
 def slicesFirst (c : IR.Expr) : Bool :=
   let ds := divisors c
   let ss := sliceChecks c
   !ds.any isSliceFromCheck ||
     (decide (ds.take ss.length = ss) &&
-      (ds.drop ss.length).all (!isSliceFromCheck ·) &&
-      (ds.length == ss.length ||
-      match orderScope c with
-      | some (h, _) => !h
-      | none => false))
+      (ds.drop ss.length).all (!isSliceFromCheck ·))
 
 /-- gc tests the checks of `c` in the order of the interpreter, or `c` has
 no index check, so any order gives the same panic. -/

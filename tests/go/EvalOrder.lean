@@ -12,8 +12,8 @@ order gives the same panic or gc's order is the interpreter's. Seed
 gc also tests the bound of each `xs[a:]` before the other checks: with `s`
 empty, `s[0:][3] + s[1:][3]` panics with `slice bounds out of range [1:0]`.
 The translator keeps a statement only when its slices, with the checks of
-their bases and bounds, come first in its checks, and, unless all its checks are slice bounds, no check sits in
-the argument of a call, `len` or `append`.
+their bases and bounds, come first in its checks. Like any check, a slice may not sit inside the
+argument of a call, `len` or `append` while another check sits outside.
 Seed 3 of the differential test, on the CI of #371, found the case. -/
 open tolean.Go
 
@@ -77,9 +77,18 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := []int{}; return 1 / x + s[2:][0]")
 -- An index check between two slice bounds.
 #guard refused (fn "s := []int{}; t := []int{1}; return s[3:][0] + t[2:][0]")
--- A slice bound inside the argument of len or append, and another check.
-#guard refused (fn "s := []string{\"a\"}; return len(s[2:]) + len(s[0])")
-#guard refused (fn "s := []int{}; t := []int{1}; s = append(s, t[2:][0]); return s[0] + x")
+-- A slice inside the argument of len with a check outside, and the reverse.
+#guard refused (fn "s := []string{\"a\"}; return len(s[2:]) + s[0]")
+#guard refused (fn "s := []int{x}; t := []int{1}; return s[x] + len(t[2:])")
+-- Slices and checks all inside the arguments of calls, `len` and `append`,
+-- slices first. Seed 103 of the differential test found the call.
+#guard panics "s := []string{\"a\"}; return len(s[2:]) + len(s[0])" 0
+  "runtime error: slice bounds out of range [2:1]"
+#guard panics "s := []int{}; t := []int{1}; s = append(s, t[2:][0]); return s[0] + x" 0
+  "runtime error: slice bounds out of range [2:1]"
+#guard agree ("func G(a int, b bool) (bool, int) {\n return b, a\n}\n" ++
+    fn "s := []int{1}; v, _ := G(s[:][3], x > 0); if v { return 1 }; return 0") ["G", "F"] 0
+  (.error (.str "runtime error: index out of range [3] with length 1"))
 -- Slice bounds first keep the statement, in the interpreter's order.
 -- The checks that a slice needs come with it: those of its base and its bound.
 #guard panics "s := []int{x}; t := []int{}; return s[t[1]:][0]" 0
@@ -90,3 +99,8 @@ private def refused (src : String) : Bool :=
 #guard panics "s := []int{}; t := []int{1}; return t[1:][2] + s[3]" 0
   "runtime error: index out of range [2] with length 0"
 #guard check "s := []int{1, 2, x}; return s[1:][1] + s[0]" 7 8
+-- In the arguments of a call too, gc tests a slice bound first.
+#guard match parseDecls ("func G(a int, b bool) (bool, int) {\n return b, a\n}\n" ++
+    fn "s := []int{1}; t := []int{}; v, _ := G(t[0], len(s[2:]) > 0); if v { return 1 }; return 0") with
+  | .ok decls => (Pure.translateFuncs decls ["G", "F"]).map (·.2.name) == ["G"]
+  | .error _ => false
