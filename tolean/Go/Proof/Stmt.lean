@@ -1408,7 +1408,16 @@ theorem zero_sound {ctx : Ctx} (hp : ctx.program = p) {te : Expr} {t : Ty}
         · rfl
         · simp [h'] at hs
       rw [this]
-      exact basic_zero ht hw
+      split at ht
+      · next he =>
+        simp only [Option.some.injEq] at ht
+        subst ht
+        simp [zeroCode, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hw
+        subst hw
+        simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none, Bool.not_eq_true'] at he
+        obtain ⟨⟨rfl, hl⟩, hn⟩ := he
+        simpa [Eval.basicZeroOf, hl] using hn
+      · exact basic_zero ht hw
   | sliceType sp elem =>
     simp only [resolveType] at ht
     obtain ⟨et, -, rfl⟩ := Option.map_eq_some_iff.mp ht
@@ -1456,6 +1465,8 @@ theorem elemZero_sound {ctx : Ctx} (hp : ctx.program = p) {te : Expr} {t : Ty}
             rfl
       · exact absurd ht (by
           intro h'
+          split at h'
+          · simp at h'
           simp only [basicTypeOf] at h'
           split at h' <;> (try split at h') <;> (try simp only [basicType] at h') <;> (try split at h') <;> simp_all)
     | sliceType => simp [resolveType] at ht

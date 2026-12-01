@@ -1,0 +1,70 @@
+# A review-policy nudge, not a security control. It posts the commit status
+# `review-gate` on a PR's head commit: success when some PR comment, review
+# body or review comment mentions the head SHA (the first seven characters
+# are enough), failure otherwise. The independent review summary carries
+# "Head: <sha7>", so posting or updating it satisfies the gate. AGENTS.md
+# describes it.
+#
+# It runs as the workflow on main and never checks out PR code. Review events
+# would run the PR's version of the workflow, so they are not triggers; a
+# review that mentions the head counts at the next PR push or PR comment.
+name: review-gate
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  status:
+    name: post review-gate status
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request
+              ? context.payload.pull_request.number
+              : context.payload.issue.number;
+            // Read the PR afresh: the event payload may hold an older head.
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (pr.base.ref !== 'main') return;
+            const sha = pr.head.sha;
+            const short = sha.slice(0, 7);
+            const post = (state, description) => github.rest.repos.createCommitStatus({
+              owner, repo, sha, state, context: 'review-gate',
+              description: description.slice(0, 140),
+              target_url: context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + context.runId,
+            });
+            await post('pending', 'Looking for a PR comment that mentions ' + short);
+            try {
+              const lists = await Promise.all([
+                github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 }),
+                github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 }),
+                github.paginate(github.rest.pulls.listReviewComments, { owner, repo, pull_number: number, per_page: 100 }),
+              ]);
+              const found = lists.flat().some((c) => (c.body || '').includes(short));
+              if (found) {
+                await post('success', 'A PR comment mentions head ' + short);
+              } else {
+                const message = 'No PR comment mentions head ' + short + '; post your independent review summary';
+                await post('failure', message);
+                core.notice(message + ' (see .agents/skills/independent-code-reviewer/SKILL.md).');
+              }
+            } catch (e) {
+              await post('error', 'The gate could not read the PR comments: ' + e.message);
+              core.setFailed('The gate could not read the PR comments for ' + sha + ': ' + e.stack);
+            }
