@@ -60,6 +60,9 @@ inductive ExprExt where
   /-- `(Go.upTo a b)`: the values of a counter from `a` up to below `b`. Only
   a loop's list of items uses it. -/
   | upTo
+  /-- `a` itself, on a string: a conversion to a type of the package over
+  `string`. -/
+  | asString
   /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
   | sliceFrom
   /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
@@ -147,6 +150,7 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
   | .upTo, [a, b] => s!"({leanName names "Go.upTo"} {arg a} {arg b})"
+  | .asString, [a] => a
   | .args, [a] => a
   | .args, args@(_ :: _) => "(" ++ ", ".intercalate args ++ ")"
   | _, _ => ""

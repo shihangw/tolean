@@ -1711,6 +1711,23 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil])
               · simp [htc] at h
             | convert u =>
+              by_cases hbs : basicType u = some .string
+              · -- A conversion to a type over `string` keeps a string.
+                have hu : u = "string" := by
+                  revert hbs; unfold basicType; split <;> simp
+                simp only [hbs] at h
+                split at h
+                · simp only [pure_ok, Prod.mk.injEq] at h
+                  obtain ⟨rfl, -⟩ := h
+                  obtain ⟨x, hx, happ⟩ := out_ext1 hv
+                  obtain ⟨ds, hds, hint, he⟩ := ihe env arg ca _ hca ρs ρo x ha hs hx
+                  cases x <;> simp [IR.ExprExt.apply] at happ
+                  subst happ
+                  refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
+                    checkVals_append hint checkVals_nil, ?_⟩
+                  rw [hev, he]
+                  exact outcome_then (by simp [Eval.applyBuiltin, hu, outcome_nil])
+                · exact absurd h reject_ne_ok
               -- A conversion to a type of the package over `int`, `int64`
               -- or `bool` keeps the value.
               have hu : u ≠ "string" → Eval.applyBuiltin (.convert u) v = some v := by
@@ -1719,6 +1736,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   | some .int => if tc.isNum then pure (ca, Ty.int) else reject sp "the subset converts only integers to an integer type"
                   | some .int64 => if tc.isNum then pure (ca, Ty.int64) else reject sp "the subset converts only integers to an integer type"
                   | some .bool => if tc = .bool then pure (ca, Ty.bool) else reject sp "the subset converts only a bool to a bool type"
+                  | some .string =>
+                    if tc = .string then pure (.ext .asString [ca], .string)
+                    else reject sp "the subset converts only a string to a string type"
                   | _ => reject sp s!"the subset leaves out conversions to '{f}'" : TM (IR.Expr × Ty)) = .ok (c, t') →
                   c = ca ∧ u ≠ "string" := by
                 intro t' h'
@@ -1726,7 +1746,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 | none => simp [hb] at h'
                 | some bt =>
                   have hs : u ≠ "string" := by
-                    rintro rfl; simp [basicType] at hb; subst hb; simp [basicType, reject, throw, throwThe, MonadExceptOf.throw] at h'
+                    rintro rfl; exact hbs (by simp [basicType])
                   cases bt <;> simp [hb] at h' <;> (try split at h') <;>
                     simp_all [pure_ok]
               obtain ⟨rfl, hus⟩ := hok t h
