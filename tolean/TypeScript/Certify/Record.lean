@@ -81,14 +81,17 @@ def recordBodyReadKeys : IR.Body → List IR.Expr
     recordBodyReadKeys body ++ recordReadKeysList args ++ recordBodyReadKeys rest
   | .letLifted _ _ rest => recordBodyReadKeys rest
 
-/-- The certificate lemma instances for the safe keys of a body. -/
-def safeKeyLemmas (keys : List IR.Expr) : String :=
+/-- The certificate lemma instances for the safe keys of a body.
+`safeProof p` names a theorem that `p` is a safe prefix. The certificate
+proves each prefix once: deciding it in every `simp` call that takes these
+lemmas is slow enough to exhaust a proof's heartbeats. -/
+def safeKeyLemmas (safeProof : String → String) (keys : List IR.Expr) : String :=
   let prefixes := (keys.filterMap safeRecordKey).eraseDups
   (if prefixes.isEmpty then "" else ", tolean.TypeScript.JSString.append_assoc") ++
   String.join (prefixes.flatMap fun p =>
     let lit := (repr p).pretty
-    [s!", (tolean.TypeScript.Eval.getKey_encRecord_join_of_prefix {lit} (by decide))",
-     s!", (tolean.TypeScript.Eval.getKey_encRecord_of_prefix {lit} (by decide))"])
+    [s!", (tolean.TypeScript.Eval.getKey_encRecord_join_of_prefix {lit} {safeProof p})",
+     s!", (tolean.TypeScript.Eval.getKey_encRecord_of_prefix {lit} {safeProof p})"])
 
 /-- The guards that locals hold: `const has = Object.hasOwn(r, k)` binds
 `has` to the evidence for `(r, k)`. -/
@@ -133,6 +136,11 @@ def recordBodyGuards : IR.Body → RecordOwners
 
 mutual
 
+/-- Whether `e` has a Record read that neither an `Object.hasOwn` guard in
+`owners` nor a safe key prefix covers. It visits every child, as
+`recordReadKeys` does, so a read inside an array, an object or a call
+argument is judged by the same rule as a read on its own. Children under a
+binder, such as a callback body, start with no guards. -/
 def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
   | .ext op args =>
     let owned := match args with
@@ -144,20 +152,32 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
     unguardedRecordExpr owners condition ||
       unguardedRecordExpr (ownRecordGuard [] condition ++ owners) yes ||
       unguardedRecordExpr (ownRecordGuardElse [] condition ++ owners) no
-  | .coalesce value fallback _ | .eq value fallback | .ne value fallback =>
-    unguardedRecordExpr owners value || unguardedRecordExpr owners fallback
-  | .not value | .propNot value | .decide value | .isNone value | .isSome value =>
-    unguardedRecordExpr owners value
+  | .call _ args | .tuple args | .list args _ => unguardedRecordExprs owners args
+  | .struct fields _ _ => unguardedRecordFields owners fields
+  | .structUpdate base fields =>
+    unguardedRecordExpr owners base || unguardedRecordFields owners fields
+  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
+  | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ | .ascribe a _ =>
+    unguardedRecordExpr owners a
+  | .matchNull _ whenNull whenValue _ =>
+    unguardedRecordExpr owners whenNull || unguardedRecordExpr [] whenValue
+  | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
+    unguardedRecordExpr owners a || unguardedRecordExpr owners b
   | .listMethod _ items _ _ body _ =>
     unguardedRecordExpr owners items || unguardedRecordExpr [] body
   | .listFold items init _ _ _ body _ =>
     unguardedRecordExpr owners items || unguardedRecordExpr owners init ||
       unguardedRecordExpr [] body
-  | expr => expr.anyOp dynamicRecordOp
+  | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false
 
 def unguardedRecordExprs (owners : RecordOwners) : List IR.Expr → Bool
   | [] => false
   | head :: tail => unguardedRecordExpr owners head || unguardedRecordExprs owners tail
+
+def unguardedRecordFields (owners : RecordOwners) : List (String × IR.Expr) → Bool
+  | [] => false
+  | (_, e) :: fs => unguardedRecordExpr owners e || unguardedRecordFields owners fs
 
 end
 
@@ -185,6 +205,19 @@ def unguardedRecordBody (owners : RecordOwners := []) (bound : RecordGuardVars :
   | .fold _ _ body items rest _ =>
     unguardedRecordExpr owners items ||
       unguardedRecordBody [] [] body || unguardedRecordBody [] [] rest
-  | body => body.anyOp dynamicRecordOp
+  | .handle attempt _ handler =>
+    unguardedRecordBody owners bound attempt || unguardedRecordBody [] [] handler
+  | .letArray name _ elems rest =>
+    unguardedRecordExprs owners elems ||
+      unguardedRecordBody (owners.forget name) (bound.forget name) rest
+  | .matchNull _ _ yes no | .matchTag _ _ _ _ _ yes no =>
+    unguardedRecordBody [] [] yes || unguardedRecordBody [] [] no
+  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+    unguardedRecordExprs owners args || unguardedRecordBody [] [] rest
+  | .letCall _ _ _ _ _ _ _ body args rest =>
+    unguardedRecordBody [] [] body || unguardedRecordExprs owners args ||
+      unguardedRecordBody [] [] rest
+  | .letLifted _ _ rest => unguardedRecordBody owners bound rest
+  | .state _ | .yield .. | .done .. => false
 
 end tolean.TypeScript.Certify
