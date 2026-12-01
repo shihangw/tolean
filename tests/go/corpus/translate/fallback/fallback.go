@@ -1,6 +1,7 @@
-// Package fallback holds pure functions that the proved path refuses, so
-// that the older string translation writes them, as it did before. Each
-// caller then calls them the way that translation declares them.
+// Package fallback holds pure functions that the proved path once refused
+// and the older string translation wrote. The proved path now names a
+// parameter without a name `_`, as the interpreter binds it, and quotes a
+// name that Lean reads as a keyword.
 package fallback
 
 // Ignore has a parameter without a name, which still takes an argument.

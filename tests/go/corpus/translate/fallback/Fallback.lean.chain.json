@@ -1,9 +1,9 @@
 {"tolean": "0.3.1",
  "sources":
- [{"sha256": "71f195ee71c21903416ad3f91bbd32eea07559711e74943299689dedaf1dfdb4",
+ [{"sha256": "72c43c2c2835e7d3041e070177e5b7d9199eef7c5c40e0d64f2ce1288a98cb32",
    "path": "corpus/translate/fallback/fallback.go"}],
  "output":
- {"sha256": "867100a4e53a1a1770f06ebbec7a0b1bc0b4997596fec5c4971bd1c1920f6b0c",
+ {"sha256": "c20e7a325d8cc6dc280e8e5b051aa6046bcb5f0d7a9a27637f10980504a578a0",
   "path": "corpus/translate/fallback/Fallback.lean"},
  "nodes":
  [{"status": "tested",

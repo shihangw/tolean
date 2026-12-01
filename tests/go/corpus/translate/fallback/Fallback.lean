@@ -7,13 +7,13 @@ namespace Fallback
 
 open tolean
 
-def Ignore (_ : Int) : Int := Id.run do
-  return 7
+def Ignore (_ : Int) : Int :=
+  (7 : Int)
 
-def «partial» (x : Int) : Int := Id.run do
-  return x
+def «partial» (x : Int) : Int :=
+  x
 
-def Caller  : Int := Id.run do
-  return (Go.wrap64 ((Ignore 42) + («partial» 1)))
+def Caller  : Int :=
+  (Go.wrap64 ((Ignore ((42 : Int))) + («partial» ((1 : Int)))))
 
 end Fallback

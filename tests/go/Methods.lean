@@ -64,8 +64,8 @@ private def scale : String := "func (p P) Scale(k int) P {\n p.X = p.X * k\n p.Y
   "c := C(x); return c.Get()"
 #guard refused (sum ++ "type Q struct {\n Z int\n}\nfunc (q Q) Sum() int {\n return q.Z\n}\n")
   ["P.Sum", "Q.Sum"] "p := P{x, 1}; return p.Sum()"
--- A receiver without a name, as for parameters.
-#guard refused "func (P) Zero() int {\n return 0\n}\n" ["P.Zero"] "p := P{x, 1}; return p.Zero()"
+-- A receiver without a name, as for parameters: it binds `_`.
+#guard check "func (P) Zero() int {\n return 0\n}\n" ["P.Zero"] "p := P{x, 1}; return p.Zero()" 5 0
 -- A method that can panic.
 #guard refused "func (p P) Div() int {\n return p.X / p.Y\n}\n" ["P.Div"] "p := P{x, 0}; return p.Div()"
 -- A method that the translator has not seen first.
