@@ -5,3 +5,17 @@
 - New decision record: `docs/decisions/YYYY-MM-DD-<slug>.md`, dated when decided; the docs build enforces the prefix.
 - Lean proofs about the parser (do-blocks, loops, fuel, the round trip): load the `proof` skill (`.agents/skills/proof/SKILL.md`).
 - After you open or push a PR, or when asked to monitor PRs or check comments: load the `code-contributor` skill (`.agents/skills/code-contributor/SKILL.md`).
+
+## Review gate
+
+The `review-gate` status is a review-policy nudge, not a security control.
+It passes on a pull request's head commit when some comment on the PR (a PR
+comment, a review body or an inline review comment) mentions that head SHA.
+The first seven characters are enough. It fails otherwise. Post or update the
+independent review summary from
+`.agents/skills/independent-code-reviewer/SKILL.md`, whose `Head:` line names
+the reviewed commit. Any push changes the head, so it needs a new review.
+The gate re-checks on each push and each PR comment, but not on review
+events, so a review alone counts only from the next push or PR comment.
+Anyone who can comment can satisfy it, and anyone with write access can
+post the status, so it reminds; it does not enforce.
