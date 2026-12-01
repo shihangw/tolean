@@ -111,3 +111,16 @@ func WriteRead(g []int, i, n, m int) int {
 	k := a[m]
 	return g[k]
 }
+
+// Wrapped indexes into a literal that holds a row of g.
+func Wrapped(g [][]int, i, j, k int) int {
+	a := [][]int{g[i]}
+	return a[j][k]
+}
+
+// Copied indexes through literals that hold elements of g.
+func Copied(g []int, i, j, k int) int {
+	a := []int{g[i]}
+	b := []int{a[j]}
+	return b[k]
+}

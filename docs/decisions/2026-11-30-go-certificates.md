@@ -78,7 +78,8 @@ loop or a write, as in `j := g[i]; k := g[j]; g[k]` on a `[]int`.
 Rules that followed values through the function missed one such form after
 another, so the rule (`deepIndex`) is an allowlist that reads only the
 syntax. A function that indexes has a theorem only if each slice that it
-indexes is a parameter, a local list literal, or an index of one of them,
+indexes is a parameter, a local list literal of constants and parameters
+that hold no slice, or an index of one of them,
 none of them bound again, and each position is built from `int` parameters
 that keep their value, constants, counters of loops over constants or up to
 such a bound, and `len` of such a slice. In addition, no parameter, result,

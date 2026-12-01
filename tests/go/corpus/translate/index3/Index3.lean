@@ -239,4 +239,31 @@ def WriteRead (g : List Int) (i : Int) (n : Int) (m : Int) : (Except String Int)
         else
           (pure (Go.sliceAt g k (0 : Int)))
 
+def Wrapped (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after ([(Go.sliceAt g i ([] : List Int))] : List (List Int)) (Go.sliceFault g i))
+  else
+    let a := ([(Go.sliceAt g i ([] : List Int))] : List (List Int))
+    if (Go.sliceFault a j) ≠ "" then
+      throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault a j))
+    else
+      if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
+        throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+      else
+        (pure (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))
+
+def Copied (g : List Int) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after ([(Go.sliceAt g i (0 : Int))] : List Int) (Go.sliceFault g i))
+  else
+    let a := ([(Go.sliceAt g i (0 : Int))] : List Int)
+    if (Go.sliceFault a j) ≠ "" then
+      throw (Go.after ([(Go.sliceAt a j (0 : Int))] : List Int) (Go.sliceFault a j))
+    else
+      let b := ([(Go.sliceAt a j (0 : Int))] : List Int)
+      if (Go.sliceFault b k) ≠ "" then
+        throw (Go.after (Go.sliceAt b k (0 : Int)) (Go.sliceFault b k))
+      else
+        (pure (Go.sliceAt b k (0 : Int)))
+
 end Index3

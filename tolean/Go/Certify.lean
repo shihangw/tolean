@@ -285,6 +285,21 @@ def binders : IR.Body → List (String × Option IR.Expr)
   | .letBorrow _ r ns _ _ _ rest => (r.toList ++ ns).map (·, none) ++ binders rest
   | .letCall ns _ _ _ _ _ _ body _ rest => ns.map (·, none) ++ binders body ++ binders rest
 
+/-- Whether `e` may be an item of a list literal that `deepIndex` lets the
+proof index: built from constants, other literals, and names that `param`
+allows, without an index, a call or another local. -/
+def literalItem (param : String → Bool) : IR.Expr → Bool
+  | .int _ | .bool _ | .string _ => true
+  | .var n => param n
+  | .ext .wrap64 [a] | .neg a => literalItem param a
+  | .intOp _ a b => literalItem param a && literalItem param b
+  | .list items _ => literalItemList param items
+  | _ => false
+where
+  literalItemList (param : String → Bool) : List IR.Expr → Bool
+    | [] => true
+    | e :: es => literalItem param e && literalItemList param es
+
 mutual
 
 /-- Whether `e` is a slice that the link proof can index (`deepIndex`):
@@ -317,9 +332,9 @@ Following values through the function missed one form after another, so
 the rule allows only indexes whose parts it can read off the syntax: the
 position is built from `int` parameters, constants, the counters of loops
 over a list literal of constants or up to such a bound, and `len` of such a
-slice, and the slice is a parameter,
-a local list literal or an index of one of them, where neither is bound
-again. A loop element, the result of a call and a slice written through are
+slice, and the slice is a parameter, a local list literal of constants and
+parameters that hold no slice, or an index of one of them, where neither is
+bound again. A loop element, the result of a call and a slice written through are
 not such slices. Types still bound the depth: in a function that indexes,
 no parameter, result, literal or loop may have a type that takes three
 indexes, counting a string as one. -/
@@ -330,15 +345,21 @@ def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) :
     | _ => none
   let bound := binders body
   let once (n : String) := (bound.filter (·.1 == n)).length
-  -- A parameter, or a local with a single binding, the `let` of a list literal.
+  let param (n : String) :=
+    params.any (fun (m, t) => m == n && t == .int) && once n == 0
+  -- A parameter that keeps its value and holds no slice: an item of a list
+  -- literal that the proof may index.
+  let item (n : String) :=
+    params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
+  -- A parameter, or a local with a single binding, the `let` of a list literal
+  -- whose items index nothing.
   let slice (n : String) :=
     (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
-      | (m, some (.list ..)) => m == n && !(params.any (·.1 == n))
+      | (m, some (.list items _)) => m == n && !(params.any (·.1 == n)) &&
+        items.all (literalItem item)
       | _ => false)
   -- An `int` parameter that keeps its value, or the counter of a loop over
   -- a list literal that nothing binds again.
-  let param (n : String) :=
-    params.any (fun (m, t) => m == n && t == .int) && once n == 0
   -- The bounds of a counter: built from such parameters, constants and `len`.
   let bounds := allowedPosition slice param
   let position (n : String) :=
