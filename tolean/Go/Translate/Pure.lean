@@ -682,6 +682,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
             | some .int => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers to an integer type"
             | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
             | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
+            | some .string =>
+              if t = .string then pure (.ext .asString [c], .string)
+              else reject sp "the subset converts only a string to a string type"
             | _ => reject sp s!"the subset leaves out conversions to '{f}'"
           | .append | .make => reject sp s!"the subset leaves out this call of '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
