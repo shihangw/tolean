@@ -37,6 +37,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"tolean/tests/go/internal/certcheck"
@@ -220,15 +221,23 @@ func checkCertificate(dir, ns string, opts, sources []string) error {
 		}
 		return nil
 	}
-	if required && strings.TrimSpace(stderr) != "" {
-		return fmt.Errorf("a function has no theorem: %s", strings.TrimSpace(stderr))
-	}
 	// A file `uncovered` names the functions that must have no theorem yet,
-	// one to a line, so that a refusal cannot turn into a broken theorem.
+	// one to a line, so that a refusal cannot turn into a broken theorem. In
+	// a package marked certified, every other function must have one.
+	var uncovered []string
 	if names, err := os.ReadFile(filepath.Join(dir, "uncovered")); err == nil {
-		for _, name := range strings.Fields(string(names)) {
-			if !strings.Contains(stderr, name+": no theorem") {
-				return fmt.Errorf("%s has a theorem, but uncovered lists it", name)
+		uncovered = strings.Fields(string(names))
+	}
+	for _, name := range uncovered {
+		if !strings.Contains(stderr, name+": no theorem") {
+			return fmt.Errorf("%s has a theorem, but uncovered lists it", name)
+		}
+	}
+	if required {
+		for _, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+			name, _, found := strings.Cut(line, ": no theorem")
+			if line != "" && (!found || !slices.Contains(uncovered, name)) {
+				return fmt.Errorf("a function has no theorem: %s", line)
 			}
 		}
 	}

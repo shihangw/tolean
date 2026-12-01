@@ -71,20 +71,22 @@ does not carry the whole `match` into each branch.
 Three levels, as in `g[i][j][k]`, still exceed the heartbeat limit, even at
 1000000, because the link proof unfolds and splits every index again. The
 certificate leaves out such a function until link lemmas for one index each
-let the proof compose them (#406). The rule (`deepIndex`) goes by types
-rather than by the indexes that it sees in a row, because a local such as
-`a := g[i]`, a loop element or `len(g[i][j])` hides levels from a count. It
-leaves out a function that indexes at all and in which any parameter,
-result, list literal or loop has a type that takes three indexes, counting a
-string as one, such as `[][][]int` or `[][]string`. It also leaves out an index inside an index,
-such as `xs[ys[i]]`, which splits just as often.
+let the proof compose them (#406). The same holds when one index takes its
+position or its slice from another, through a local, a call, a branch, a
+loop or a write, as in `j := g[i]; k := g[j]; g[k]` on a `[]int`.
 
-Three indexes in a chain exceed the limit too when locals or calls carry
-the chain, as in `j := g[i]; k := g[j]; g[k]` on a `[]int`, or
-`g := Source(); g[i][j][k]`. `bodyReadDepth` follows the chain through each
-local: a local holds the chain of its value, the result of a call or the
-element of a loop over a slice adds one, and `xs[i] = v` gives back the
-chain of `xs`. The certificate leaves out a chain of three.
+Rules that followed values through the function missed one such form after
+another, so the rule (`deepIndex`) is an allowlist that reads only the
+syntax. A function that indexes has a theorem only if each slice that it
+indexes is a parameter, a local list literal, or an index of one of them,
+none of them bound again, and each position is built from `int` parameters
+that keep their value, constants, counters of loops over constants or up to
+such a bound, and `len` of such a slice. In addition, no parameter, result,
+literal or loop of the function may have a type that takes three indexes,
+counting a string as one, such as `[][][]int` or `[][]string`. This leaves
+out indexes at a loop element of another slice, as in `xs[i]` for each `i`
+of `is`, and indexes of a local slice written through, as in `xs[i] = v`,
+whose certificates compiled before. They come back with the link lemmas.
 
 ## Loops
 

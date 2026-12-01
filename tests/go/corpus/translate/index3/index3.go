@@ -56,3 +56,58 @@ func Chain(g []int, i int) int {
 	k := g[j]
 	return g[k]
 }
+
+// CalledLen reads a length two levels into the result of a call.
+func CalledLen(i, j int) int {
+	g := Source()
+	return len(g[i][j])
+}
+
+// Source2 returns a slice of slices of slices with a second result.
+func Source2() ([][][]int, int) { return [][][]int{}, 0 }
+
+// Called2 indexes into the first result of a call.
+func Called2(i, j, k int) int {
+	g, _ := Source2()
+	return g[i][j][k]
+}
+
+// Two indexes twice.
+func Two(g []int, i int) int { return g[i] + g[i+1] }
+
+// ViaHelper indexes at the result of a helper that indexes.
+func ViaHelper(g []int, i int) int {
+	j := Two(g, i)
+	k := g[j]
+	return g[k]
+}
+
+// BranchJoin indexes at a local that a branch assigns from an index.
+func BranchJoin(g []int, i int, b bool) int {
+	j := 0
+	if b {
+		j = g[i]
+	}
+	k := g[j]
+	return g[k]
+}
+
+// LoopJoin indexes at a local that a loop assigns from an index.
+func LoopJoin(g []int, i int) int {
+	j := 0
+	for n := 0; n < 2; n++ {
+		j = g[i]
+	}
+	k := g[j]
+	return g[k]
+}
+
+// WriteRead stores an element of g in a slice, reads it back and indexes
+// g at it.
+func WriteRead(g []int, i, n, m int) int {
+	a := []int{0, 0}
+	j := g[i]
+	a[n] = j
+	k := a[m]
+	return g[k]
+}

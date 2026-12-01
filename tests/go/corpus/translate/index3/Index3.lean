@@ -136,4 +136,107 @@ def Chain (g : List Int) (i : Int) : (Except String Int) :=
       else
         (pure (Go.sliceAt g k (0 : Int)))
 
+def CalledLen (i : Int) (j : Int) : (Except String Int) :=
+  let g := (Source)
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
+      throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    else
+      (pure (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))))
+
+def Source2  : (List (List (List Int)) × Int) :=
+  (([] : List (List (List Int))), (0 : Int))
+
+def Called2 (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  let (g, _) := (Source2)
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
+      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    else
+      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k) ≠ "" then
+        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k))
+      else
+        (pure (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)))
+
+def Two (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault g (Go.wrap64 (i + (1 : Int)))) ≠ "" then
+      throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) (Go.sliceFault g (Go.wrap64 (i + (1 : Int)))))
+    else
+      (pure (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))))
+
+def ViaHelper (g : List Int) (i : Int) : (Except String Int) :=
+  (Two g i) >>= fun j =>
+  if (Go.sliceFault g j) ≠ "" then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  else
+    let k := (Go.sliceAt g j (0 : Int))
+    if (Go.sliceFault g k) ≠ "" then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    else
+      (pure (Go.sliceAt g k (0 : Int)))
+
+def BranchJoin (g : List Int) (i : Int) (b : Bool) : (Except String Int) :=
+  let j := (0 : Int)
+  (if b then
+    if (Go.sliceFault g i) ≠ "" then
+      throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+    else
+      let j := (Go.sliceAt g i (0 : Int))
+      pure j
+  else
+    pure j) >>= fun j =>
+  if (Go.sliceFault g j) ≠ "" then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  else
+    let k := (Go.sliceAt g j (0 : Int))
+    if (Go.sliceFault g k) ≠ "" then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    else
+      (pure (Go.sliceAt g k (0 : Int)))
+
+def LoopJoin (g : List Int) (i : Int) : (Except String Int) :=
+  let j := (0 : Int)
+  (List.foldlM
+      (fun (j : Int) (n : Int) =>
+        if (Go.sliceFault g i) ≠ "" then
+          throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+        else
+          let j := (Go.sliceAt g i (0 : Int))
+          pure j)
+      j ([(0 : Int), (1 : Int)] : List Int)) >>= fun j =>
+  if (Go.sliceFault g j) ≠ "" then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  else
+    let k := (Go.sliceAt g j (0 : Int))
+    if (Go.sliceFault g k) ≠ "" then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    else
+      (pure (Go.sliceAt g k (0 : Int)))
+
+def WriteRead (g : List Int) (i : Int) (n : Int) (m : Int) : (Except String Int) :=
+  let a := ([(0 : Int), (0 : Int)] : List Int)
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+  else
+    let j := (Go.sliceAt g i (0 : Int))
+    if (Go.sliceFault a n) ≠ "" then
+      throw (Go.after (Go.sliceSet a n j) (Go.sliceFault a n))
+    else
+      let a := (Go.sliceSet a n j)
+      if (Go.sliceFault a m) ≠ "" then
+        throw (Go.after (Go.sliceAt a m (0 : Int)) (Go.sliceFault a m))
+      else
+        let k := (Go.sliceAt a m (0 : Int))
+        if (Go.sliceFault g k) ≠ "" then
+          throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+        else
+          (pure (Go.sliceAt g k (0 : Int)))
+
 end Index3

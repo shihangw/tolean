@@ -269,109 +269,98 @@ def isIndex : IR.Expr → Bool
   | .ext .sliceSet _ => true
   | _ => false
 
-/-- The maximum of `ns`, or `0`. -/
-def maxOf (ns : List Nat) : Nat := ns.foldl max 0
+/-- The names that `b` binds, once for each binding, with the value of a
+`let` and the items of a loop. -/
+def binders : IR.Body → List (String × Option IR.Expr)
+  | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => []
+  | .let n e rest | .letLifted n e rest => (n, some e) :: binders rest
+  | .letTuple ns _ rest => ns.map (·, none) ++ binders rest
+  | .letArray n _ _ rest => (n, none) :: binders rest
+  | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b => binders a ++ binders b
+  | .matchNull n _ a b => (n, none) :: binders a ++ binders b
+  | .handle a bind b => bind.toList.map (·, none) ++ binders a ++ binders b
+  | .fold ns x body items rest _ =>
+    ns.map (·, none) ++ (x, some items) :: binders body ++ binders rest
+  | .bind n _ _ rest => (n, none) :: binders rest
+  | .letBorrow _ r ns _ _ _ rest => (r.toList ++ ns).map (·, none) ++ binders rest
+  | .letCall ns _ _ _ _ _ _ body _ rest => ns.map (·, none) ++ binders body ++ binders rest
 
 mutual
 
-/-- How many indexes `e` takes in a chain, where an index of an index, as in
-`g[i][j]` or `xs[ys[i]]`, adds one to the chain of its arguments. A local
-counts the chain of its value (`env`), so that `j := g[i]; g[j]` is two. -/
-def readDepth (env : List (String × Nat)) (e : IR.Expr) : Nat :=
-  match e with
-  | .var n => (env.lookup n).getD 0
-  | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => 0
-  | .push _ a | .update _ _ a => readDepth env a
-  | .matchNull _ a b _ => max (readDepth env a) (readDepth env b)
-  | .ext k args =>
-    let d := readDepthList env args
-    -- The tests of an index give no element to index again, and `xs[i] = v`
-    -- gives the slice `xs` back.
-    match k, args with
-    | .sliceAt, _ | .byteAt, _ => d + 1
-    | .sliceSet, xs :: _ => readDepth env xs
-    | _, _ => d
-  | .call _ args | .tuple args | .list args _ => readDepthList env args
-  | .struct fields _ _ => readDepthFields env fields
-  | .structUpdate base fields => max (readDepth env base) (readDepthFields env fields)
-  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
-  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => readDepth env a
-  | .ite a b c => max (readDepth env a) (max (readDepth env b) (readDepth env c))
-  | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
-  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
-    max (readDepth env a) (readDepth env b)
-  | .listMethod _ items _ _ body _ => max (readDepth env items) (readDepth env body)
-  | .listFold items init _ _ _ body _ =>
-    max (readDepth env items) (max (readDepth env init) (readDepth env body))
+/-- Whether `e` is a slice that the link proof can index (`deepIndex`):
+a name that `slice` allows, or an index of one at a position that
+`allowedPosition` allows. -/
+def allowedSlice (slice position : String → Bool) : IR.Expr → Bool
+  | .var n => slice n
+  | .ext .sliceAt [xs, i, _] => allowedSlice slice position xs && allowedPosition slice position i
+  | _ => false
 
-def readDepthList (env : List (String × Nat)) : List IR.Expr → Nat
-  | [] => 0
-  | e :: es => max (readDepth env e) (readDepthList env es)
-
-def readDepthFields (env : List (String × Nat)) : List (String × IR.Expr) → Nat
-  | [] => 0
-  | (_, e) :: fs => max (readDepth env e) (readDepthFields env fs)
+/-- Whether `e` is a position that the link proof can index at: built from
+constants, names that `position` allows, and `len` of an allowed slice. -/
+def allowedPosition (slice position : String → Bool) : IR.Expr → Bool
+  | .int _ => true
+  | .var n => position n
+  | .ext .wrap64 [a] | .neg a => allowedPosition slice position a
+  | .intOp _ a b => allowedPosition slice position a && allowedPosition slice position b
+  | .ext .sliceLen [xs] | .ext .byteLen [xs] => allowedSlice slice position xs
+  | _ => false
 
 end
 
-/-- The longest chain of indexes in `b` (`readDepth`). The result of a call
-counts as one index, because the callee may return an element. -/
-def bodyReadDepth (env : List (String × Nat)) : IR.Body → Nat
-  | .value e | .throw e | .exit e _ => readDepth env e
-  | .state _ | .yield .. | .done .. => 0
-  | .let n e rest | .letLifted n e rest =>
-    let d := readDepth env e
-    max d (bodyReadDepth ((n, d) :: env) rest)
-  | .letTuple ns e rest =>
-    let d := readDepth env e
-    max d (bodyReadDepth (ns.map (·, d) ++ env) rest)
-  | .letArray n _ args rest =>
-    let d := readDepthList env args
-    max d (bodyReadDepth ((n, d) :: env) rest)
-  | .ite c a b => max (readDepth env c) (max (bodyReadDepth env a) (bodyReadDepth env b))
-  | .letState _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
-    max (bodyReadDepth env a) (bodyReadDepth env b)
-  | .handle a bind b =>
-    max (bodyReadDepth env a) (bodyReadDepth ((bind.toList.map (·, 1)) ++ env) b)
-  | .fold _ x body items rest _ =>
-    let d := readDepth env items
-    -- The element of a list literal, such as the range of a counted loop,
-    -- is one of its items rather than an index.
-    let e := match items with | .list .. => d | _ => d + 1
-    max d (max (bodyReadDepth ((x, e) :: env) body) (bodyReadDepth env rest))
-  | .bind n _ args rest =>
-    let d := readDepthList env args
-    max d (bodyReadDepth ((n, d + 1) :: env) rest)
-  | .letBorrow _ r ns _ _ args rest =>
-    let d := readDepthList env args
-    max d (bodyReadDepth ((r.toList ++ ns).map (·, d + 1) ++ env) rest)
-  | .letCall ns _ _ value _ _ _ body args rest =>
-    let d := max (readDepth env value) (readDepthList env args)
-    max d (max (bodyReadDepth env body) (bodyReadDepth (ns.map (·, d + 1) ++ env) rest))
-
 /-- Whether the function with `params`, result `ret` and `body` may index
-three levels deep, as in `g[i][j][k]`, or indexes with an index, as in
-`xs[ys[i]]`. The link proof unfolds and splits each index again, and such
-functions exceed the heartbeat limit (#406), and so do three indexes in a
-chain through locals or calls, as in `j := g[i]; k := g[j]; g[k]`
-(`bodyReadDepth`). The rule also goes by types, so that
-a local such as `a := g[i]` or a loop element cannot hide a level: in a
-function that indexes at all, any parameter, result, literal or loop whose
-type takes three indexes counts. -/
+in a way that the link proof cannot afford (#406). The proof unfolds and
+splits each index again, and when an index takes its position or its slice
+from another index, through a local, a call, a branch, a loop or a write,
+the splits multiply past the heartbeat limit.
+
+Following values through the function missed one form after another, so
+the rule allows only indexes whose parts it can read off the syntax: the
+position is built from `int` parameters, constants, the counters of loops
+over a list literal of constants or up to such a bound, and `len` of such a
+slice, and the slice is a parameter,
+a local list literal or an index of one of them, where neither is bound
+again. A loop element, the result of a call and a slice written through are
+not such slices. Types still bound the depth: in a function that indexes,
+no parameter, result, literal or loop may have a type that takes three
+indexes, counting a string as one. -/
 def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
   let (es, ts) := bodyParts body
   let tys := ret :: params.map (·.2) ++ ts ++ es.filterMap fun
     | .list _ t => some (.list t)
     | _ => none
+  let bound := binders body
+  let once (n : String) := (bound.filter (·.1 == n)).length
+  -- A parameter, or a local with a single binding, the `let` of a list literal.
+  let slice (n : String) :=
+    (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
+      | (m, some (.list ..)) => m == n && !(params.any (·.1 == n))
+      | _ => false)
+  -- An `int` parameter that keeps its value, or the counter of a loop over
+  -- a list literal that nothing binds again.
+  let param (n : String) :=
+    params.any (fun (m, t) => m == n && t == .int) && once n == 0
+  -- The bounds of a counter: built from such parameters, constants and `len`.
+  let bounds := allowedPosition slice param
+  let position (n : String) :=
+    param n || (once n == 1 && !(params.any (·.1 == n)) && bound.any fun
+        | (m, some (.list items _)) => m == n && items.all fun
+          | .int _ => true
+          | _ => false
+        | (m, some (.ext .upTo [a, b])) => m == n && bounds a && bounds b
+        | _ => false)
+  let base := allowedSlice slice position
+  let pos := allowedPosition slice position
+  let allowed : IR.Expr → Bool
+    | .ext .sliceAt (xs :: i :: _) | .ext .sliceFault (xs :: i :: _)
+    | .ext .byteAt (xs :: i :: _) | .ext .indexFault (xs :: i :: _)
+    | .ext .sliceSet (xs :: i :: _) => base xs && pos i
+    | _ => true
   -- A function that indexes nothing keeps its theorem, whatever its types.
-  es.any isIndex && tys.any (fun t => indexLevels t ≥ 3 || match t with
+  es.any isIndex && (tys.any (fun t => indexLevels t ≥ 3 || match t with
       | .except _ t => indexLevels t ≥ 3
       | .tuple ts => ts.any (indexLevels · ≥ 3)
       | _ => false) ||
-    (es.any fun e => isIndex e && match e with
-      | .ext _ (_ :: i :: _) => (subExprs i).any isIndex
-      | _ => false) ||
-    bodyReadDepth [] body ≥ 3
+    !(es.all allowed))
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
@@ -611,7 +600,7 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
     else if deepIndex params ret body then
-      some "indexes three levels deep, such as g[i][j][k], also of a [][]string, or an index inside an index, have no certificate yet (#406)"
+      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len have a certificate yet, up to two levels (#406)"
     else none
   | _ => some "not a function"
 
