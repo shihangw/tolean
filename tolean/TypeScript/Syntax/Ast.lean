@@ -1083,17 +1083,85 @@ def Stmt.borrowLoopReturns (ss : List Stmt) : List Stmt :=
   | some (.forOfStmt sp k x it body) => ss.dropLast ++ [.forOfStmt sp k x it body.returnsToBreaks]
   | _ => ss
 
+mutual
+/-- Whether `s` holds a `break` outside nested loops. In a `switch` clause
+such a `break` ends the `switch`. -/
+def Stmt.breaksOut : Stmt → Bool
+  | .breakStmt _ => true
+  | .ifStmt _ _ t e => t.breaksOut || (match e with
+    | some e => e.breaksOut
+    | none => false)
+  | .block _ ss => Stmt.breaksOutList ss
+  | _ => false
+
+def Stmt.breaksOutList : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.breaksOut || Stmt.breaksOutList ss
+end
+
+/-- The statements of a `switch` clause without its final `break;`, or its
+final `return;` when `returnOk`. Only the last clause may lack both, because
+any other would fall through to the next. No other `break` may end the
+`switch` early. -/
+def Stmt.switchClauseBody (returnOk last : Bool) (ss : List Stmt) : Option (List Stmt) := do
+  let body ← match ss.getLast? with
+    | some (.breakStmt _) => some ss.dropLast
+    | some (.returnStmt _ none) => if returnOk then some ss.dropLast else none
+    | _ => if last then some ss else none
+  if Stmt.breaksOutList body then none else some body
+
+/-- The clauses of `switch (d)` as `if (d === a) { … } else if …`, with a
+`default` clause, which must come last, as the final `else`, or none when
+no clause does anything. JS evaluates
+`d` once and then each label in order until one is strictly equal to it
+(ECMA-262 §14.12.4). When `d` and the labels only read values, as a
+borrowing function's tests do, evaluating `d` again for each test gives the
+same value, so the chain runs the same clause. -/
+def Stmt.switchChain (sp : Span) (d : Expr) (returnOk : Bool) :
+    List (Option Expr × List Stmt) → Option (Option Stmt)
+  | [] => some none
+  | [(none, ss)] => do
+    let body ← Stmt.switchClauseBody returnOk true ss
+    some (if body.isEmpty then none else some (.block sp body))
+  | (none, _) :: _ :: _ => none
+  | (some lab, ss) :: rest => do
+    let body ← Stmt.switchClauseBody returnOk rest.isEmpty ss
+    let e ← Stmt.switchChain sp d returnOk rest
+    -- Trailing clauses that do nothing can go: no later clause depends on
+    -- them.
+    if body.isEmpty && e.isNone then some none
+    else some (some (.ifStmt sp (.binary sp .strictEq d lab) (.block sp body) e))
+
+/-- The statements of a borrowing function with each top-level `switch`
+written as an `if` chain (`switchChain`). A clause of the last statement of
+a `void` function may end with `return;`, which ends the function as the end
+of the chain does. A `switch` that does not fit stays, and the borrow check
+refuses it. -/
+def Stmt.borrowSwitches (void : Bool) : List Stmt → List Stmt
+  | [] => []
+  | s :: rest =>
+    let s' := match s with
+      | .switchStmt sp d cs =>
+        match Stmt.switchChain sp d (void && rest.isEmpty) cs with
+        | some (some c) => c
+        | some none => .block sp []
+        | none => s
+      | _ => s
+    s' :: Stmt.borrowSwitches void rest
+
 /-- The updates of a borrowing function's body and the value it returns.
 A `void` function may end with a bare `return`, which the updates leave out.
 A function of another return type must end with `return e`, and `e` is the
 value. A `return;` in the final loop of a `void` function becomes
-`break;` (`borrowLoopReturns`). -/
+`break;` (`borrowLoopReturns`), and a `switch` becomes an `if` chain
+(`borrowSwitches`). -/
 def Stmt.borrowSplit (ret : Option TypeExpr) : Stmt → Option (List Stmt × Option Expr)
   | .block _ ss =>
     match ret, ss.getLast? with
-    | some (.keyword _ "void"), some (.returnStmt _ none) => some (Stmt.borrowLoopReturns ss.dropLast, none)
-    | some (.keyword _ "void"), _ => some (Stmt.borrowLoopReturns ss, none)
-    | some _, some (.returnStmt _ (some e)) => some (ss.dropLast, some e)
+    | some (.keyword _ "void"), some (.returnStmt _ none) =>
+      some (Stmt.borrowLoopReturns (Stmt.borrowSwitches true ss.dropLast), none)
+    | some (.keyword _ "void"), _ => some (Stmt.borrowLoopReturns (Stmt.borrowSwitches true ss), none)
+    | some _, some (.returnStmt _ (some e)) => some (Stmt.borrowSwitches false ss.dropLast, some e)
     | _, _ => none
   | _ => none
 
