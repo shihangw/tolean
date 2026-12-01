@@ -705,16 +705,29 @@ def importBindings : Decl → List (String × String)
     | _ => []
   | _ => []
 
+/-- Standard library paths whose package clause names the last part of the
+path, so that an import of one without an alias binds that name. -/
+def knownStdPaths : List String :=
+  ["errors", "fmt", "strings", "strconv", "bytes", "math", "math/bits", "sort",
+   "unicode", "unicode/utf8", "time", "context", "io", "os", "sync", "slices", "maps"]
+
 /-- The paths that the package imports under their own names, keeping a
-path only when no import of any file binds the same name to another path.
+path only when no import of any file may bind the same name to another path.
 The declarations of a package come from all its files, and each file has
 its own imports: `a.go` may import `errors` while `b.go` imports
 `example.com/errors`, so a call `errors.New` in `b.go` is not the
-standard library's. Since the declarations do not record their file, a name
-that two imports bind to different paths gives no package meaning at all. -/
+standard library's. An import without an alias binds the name in the
+package clause of the imported package, which need not be the last part of
+its path: `example.com/custom` may say `package errors`. The translator
+does not read that clause, so an import without an alias of a path outside
+`knownStdPaths` may bind any name, and then no path keeps its meaning.
+Since the declarations do not record their file, a name that two imports
+bind to different paths gives no package meaning at all. -/
 def packageImports (decls : List Decl) : List String :=
   let bindings := decls.flatMap importBindings
-  (decls.flatMap importsOf).filter fun path =>
+  let unknown := (decls.flatMap importsOf).any (!knownStdPaths.contains ·)
+  if unknown then []
+  else (decls.flatMap importsOf).filter fun path =>
     bindings.all fun (n, q) => n != importName path || q == path
 
 /-- `x` names a package whose functions the subset calls, `errors` or `fmt`.

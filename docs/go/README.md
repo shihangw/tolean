@@ -347,7 +347,10 @@ verb, when the file imports the package by its exact standard library path,
 `fmt`, such as `example.com/errors`, may define `New` otherwise, so its calls
 stay refused, and so do these calls in every file of the package when any
 file binds the name `errors` or `fmt` to another path, since the
-declarations of a package do not record their file. The arguments of `errors.New` and `fmt.Errorf` count as call
+declarations of a package do not record their file. An import without an
+alias binds the name in the imported package clause, which can be `errors`
+or `fmt` for any path, so an import without an alias of a path outside a
+short list of standard library paths refuses these calls too. The arguments of `errors.New` and `fmt.Errorf` count as call
 arguments for the order of checks: Go evaluates them first, so an expression
 that mixes a check inside them with one outside is refused, as for other
 calls. An error compares only with `nil`,

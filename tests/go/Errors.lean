@@ -141,3 +141,9 @@ private def parseTwo (other : String) (src : String) : Except String (List Synta
 #guard refusedIn (parseTwo "errors \"example.com/e\"") (boolFn "return errors.New(\"x\") == nil")
 -- The same standard path in both files keeps the meaning.
 #guard !refusedIn (parseTwo "\"errors\"") (boolFn "return errors.New(\"x\") == nil")
+-- An import without an alias binds the name in the imported package's
+-- clause, which may be `errors` or `fmt` for any path.
+#guard refusedIn (parseTwo "\"example.com/custom\"") (boolFn "return errors.New(\"x\") == nil")
+#guard refusedIn (parseTwo "\"example.com/custom\"") (boolFn "return fmt.Errorf(\"%w\", nil) == nil")
+-- A known standard path keeps the meaning.
+#guard !refusedIn (parseTwo "\"strings\"") (boolFn "return errors.New(\"x\") == nil")

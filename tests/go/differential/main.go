@@ -1826,6 +1826,26 @@ var regressionCases = []regression{
 		want: "true",
 	},
 	{
+		// A package whose path ends in custom but whose package clause
+		// says errors: the import binds the name errors.
+		name:   "errors named by its package clause",
+		source: "import \"example.com/reg/custom\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"custom/custom.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		others: []string{"import \"errors\"\n\nfunc G() error {\n\treturn errors.New(\"g\")\n}\n"},
+		want:   "true",
+	},
+	{
+		name:   "fmt named by its package clause",
+		source: "import \"example.com/reg/custom\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"custom/custom.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
+		want:   "true",
+	},
+	{
 		// Another file imports the standard errors; F's file imports its
 		// own package named errors.
 		name:   "errors from another path in a second file",
