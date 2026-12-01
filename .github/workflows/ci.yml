@@ -146,7 +146,7 @@ jobs:
       - name: Go parser and translator against go/parser
         working-directory: tests/go
         run: |
-          go test ./internal/certcheck
+          go test ./internal/certcheck ./differential
           go run ./check
 
       - name: Go interpreter and translation against the Go runtime, on random programs
