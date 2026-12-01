@@ -33,10 +33,16 @@ slice bound is kept only when:
 - the checks of its outermost slices (`sliceChecks`: those of the base and
   the bound, then the bound's test) come first in `divisors`, so gc's order
   and the interpreter's agree;
-- no other slice bound comes later;
-- unless all of its checks belong to slices, no check sits in the argument
-  of a call, `len` or `append`. The order of those checks against a slice is
-  not settled.
+- no other slice bound comes later.
+
+The existing rule of `orderKnown` still applies: a statement may not mix
+checks inside the arguments of a call, `len` or `append` with checks
+outside them. A slice counts as a check where it sits.
+
+The first version of this rule (#374) also refused a slice next to another
+check when both were inside the arguments of one call. That refusal was not
+needed, and the generator writes such calls: with seed 103,
+`v, _ := G(s[:][3], …)` was refused. It is now allowed.
 
 `translate_sound` is unchanged, because the translator only refuses more.
 
@@ -50,8 +56,8 @@ a check, and it never appears in an argument of `append`.
   or `1 / x + s[2:][0]`.
 - A statement with two slices that have an index between them, such as
   `s[3:][0] + t[2:][0]`.
-- A slice inside the argument of `len` or `append`, together with a check
-  outside the slices.
+- A slice inside the argument of a call, `len` or `append`, with a check
+  outside those arguments, or the reverse, such as `len(s[2:]) + s[0]`.
 
 Modelling gc's hoisting in the interpreter would tie the semantics to one
 compiler, in an area that the specification leaves open.

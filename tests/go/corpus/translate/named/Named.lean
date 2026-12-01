@@ -13,6 +13,10 @@ abbrev Fahrenheit := Int
 
 abbrev Open := Bool
 
+abbrev Reading := Celsius
+
+abbrev City := String
+
 def Boiling : Celsius := 100
 
 def ToFahrenheit (c : Int) : Int :=
@@ -24,5 +28,11 @@ def Boils (c : Int) : Bool :=
 def Closed (o : Bool) : Bool :=
   let shut := false
   decide (o = shut)
+
+def Warmer (r : Int) : Int :=
+  (Go.wrap64 (r + (1 : Int)))
+
+def Home (s : String) : String :=
+  s
 
 end Named

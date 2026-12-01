@@ -3984,6 +3984,62 @@ test('a map borrow switch keeps case-label evaluation and the clauses\' shared s
   }
 });
 
+// Issue #391: a case with no statements groups its label with the next
+// clause. The fixtures run in the interpreter and in Node on every member.
+test('grouped case labels agree with Node', async () => {
+  const fixture = (name: string) =>
+    readFileSync(new URL(`./corpus/translate/accept/${name}.ts`, import.meta.url), 'utf8');
+  const shapes = [{ kind: 'circle', r: 1 }, { kind: 'square', side: 2 }, { kind: 'point' }];
+  const ids = ['a', 'b'];
+  const place = fc.oneof(
+    fc.constantFrom(...ids).map(id => ({ kind: 'shelf' as const, id })),
+    fc.constant({ kind: 'outside' as const }),
+    fc.constant({ kind: 'lost' as const }),
+  );
+  const move = fc.record({ from: place, to: place, count: fc.bigInt({ min: -9n, max: 9n }) });
+  const moves = fc.sample(fc.array(move, { maxLength: 5 }), { seed, numRuns: 30 });
+  const programs = [
+    { name: 'switchGroupedCases', source: fixture('switchGroupedCases'), function: 'hasArea', inputs: shapes },
+    { name: 'switchGroupedBreak', source: fixture('switchGroupedBreak'), function: 'corners', inputs: shapes },
+    {
+      name: 'mapBorrowSwitchGroup',
+      source: fixture('mapBorrowSwitchGroup') +
+        'export function total(moves: ReadonlyArray<Move>): bigint {\n' +
+        '  const stock = applyAll(moves);\n' +
+        '  return (stock.get(\'a\') ?? 0n) * 100n + (stock.get(\'b\') ?? 0n);\n' +
+        '}\n',
+      function: 'total',
+      inputs: moves,
+    },
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({
+      programs: programs.map(p => ({
+        files: [], source: p.source, calls: p.inputs.map(x => ({ function: p.function, args: [encode(x)] })),
+      })),
+    }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [n, program] of programs.entries()) {
+    const result = results[n];
+    expect(result?.parsed, program.name).toBe(true);
+    if (!result?.parsed) return;
+    expect(result.accepted, program.name).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-grouped-cases-'));
+    const js = ts.transpileModule(program.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText;
+    writeFileSync(join(dir, 'main.mjs'), js);
+    const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as Record<string, (x: unknown) => unknown>;
+    for (const [i, x] of program.inputs.entries()) {
+      expect(result.results[i], program.name).toEqual({ value: encode(mod[program.function]!(x)) });
+    }
+  }
+});
+
+
 test('map borrows with control flow agree with Node', async () => {
   const cases = [
     {

@@ -186,7 +186,17 @@ def takenNames : List String :=
   leanKeywords ++ tolean.IR.leanReserved ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
 
+/-- Lean keywords that the printer quotes as `«name»` (`IR.identName`), so a
+Go name may be one. -/
+def quotedOK (name : String) : Bool :=
+  tolean.IR.leanReserved.contains name && !["_root_", "Type", "Prop", "Sort"].contains name
+
 def nameOK (name : String) : Bool := !takenNames.contains name
+
+/-- A name that a function, a parameter or a local may have: one that
+`nameOK` accepts, or a keyword that the printer quotes. A field keeps to
+`nameOK`, because the printer writes field names as they are. -/
+def bindOK (name : String) : Bool := nameOK name || quotedOK name
 
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty
@@ -672,6 +682,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
             | some .int => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers to an integer type"
             | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
             | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
+            | some .string =>
+              if t = .string then pure (.ext .asString [c], .string)
+              else reject sp "the subset converts only a string to a string type"
             | _ => reject sp s!"the subset leaves out conversions to '{f}'"
           | .append | .make => reject sp s!"the subset leaves out this call of '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
@@ -879,19 +892,15 @@ where
 value needs, before the other checks: `s[3] + t[2:][0]` panics with
 `slice bounds out of range [2:1]` on go1.26, where the interpreter tests
 `s[3]` first. Its order is the interpreter's when the checks of the slices
-come first in the checks of `c`, and, unless they are all of its checks, no
-check sits in the argument of a call, `len` or `append`, whose order against
-a slice is not settled. -/
+come first in the checks of `c`. A slice inside the argument of a call,
+`len` or `append` with a check outside them, or the reverse, mixes the two
+kinds that `orderScope` tells apart, so `orderKnown` refuses it. -/
 def slicesFirst (c : IR.Expr) : Bool :=
   let ds := divisors c
   let ss := sliceChecks c
   !ds.any isSliceFromCheck ||
     (decide (ds.take ss.length = ss) &&
-      (ds.drop ss.length).all (!isSliceFromCheck ·) &&
-      (ds.length == ss.length ||
-      match orderScope c with
-      | some (h, _) => !h
-      | none => false))
+      (ds.drop ss.length).all (!isSliceFromCheck ·))
 
 /-- gc tests the checks of `c` in the order of the interpreter, or `c` has
 no index check, so any order gives the same panic. -/
@@ -1165,7 +1174,7 @@ def changedNames (ss : List Stmt) (env : Env) : List String :=
 already, so a lookup never depends on the order of the scope. -/
 def declare (env : Env) (sp : Span) (name : String) (type : Ty) : TM Env :=
   if env.has name then reject sp s!"'{name}' is declared already; the subset does not shadow"
-  else if !nameOK name then reject sp s!"the name '{name}' is reserved"
+  else if !bindOK name then reject sp s!"the name '{name}' is reserved"
   else pure (env ++ [⟨name, type⟩])
 
 /-- Declare the names that `a, b := …` gives values of the types `ts`. `_`
@@ -1530,11 +1539,13 @@ def translateTop (ctx : Ctx) (env : Env) (result : Ty) (monadic : Bool) (ss : Li
   translateStmts ctx env (.ret result monadic) stmtFuel ss
 
 /-- The parameters and their types. A parameter without a name, as in
-`func f(int) int`, still takes an argument, so this part refuses it and the
-older string translation writes the function. -/
+`func f(int) int`, still takes an argument. It gets the name `_`, as the
+interpreter binds it (`Eval.paramNames`), which no Go code can read. -/
 def paramList (ctx : Ctx) : List Field → Option (List (String × Ty))
   | [] => some []
-  | .mk _ [] _ _ :: _ => none
+  | .mk _ [] te _ :: rest => do
+    let t ← resolveType ctx te
+    return ("_", t) :: (← paramList ctx rest)
   | .mk _ names te _ :: rest => do
     let t ← resolveType ctx te
     return names.map (·, t) ++ (← paramList ctx rest)
@@ -1599,13 +1610,14 @@ def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
 /-- A pure function: its declaration in the output, and its signature. -/
 def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp none name params results (.block bsp body) => do
-    unless nameOK name do reject sp s!"the name '{name}' is reserved"
+    unless bindOK name do reject sp s!"the name '{name}' is reserved"
     -- Named results are locals that start at their zero values, as
     -- `Eval.withResults` declares them. A function that uses state takes it
     -- in front of its parameters, and one that assigns it returns it.
     let (ps, result, body) ← funcShape ctx sp name params results bsp body
-    unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
-    unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
+    -- Several parameters may be `_`: the interpreter binds none of them.
+    unless ((ps.map (·.1)).filter (· != "_")).Nodup do reject sp "two parameters have one name"
+    unless ps.all (fun (n, _) => n == "_" || bindOK n) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
     let b ← translateTop ctx env result false body
     if !b.throws then

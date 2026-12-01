@@ -1,10 +1,5 @@
 # Source path or differential seed and index, then the issue that tracks Lean's rejection.
-tests/certificates/issue-395.ts #395
-tests/certificates/issue-396.ts #396
-tests/certificates/issue-399.go #399
-tests/certificates/issue-402.go #402
 tests/certificates/issue-405.go #405
 tests/certificates/issue-406.go #406
-go-differential:20261130:1 #410
-go-differential:20261130:2 #410
-go-differential:20261130:4 #410
+go-differential:20261130:3 #410
+go-differential:20261130:4 #423

@@ -124,6 +124,30 @@ def structEncoder (structs : Structs) (ns name : String) (fields : List (String 
   s!"  .strct [{", ".intercalate items}]"
 
 
+/-- The equation that `a = b` for the struct `name` decides by its fields, as
+`Eval.eqVal` compares two struct values, when every field has a basic type:
+the output derives `DecidableEq` for such a struct only. A link theorem
+rewrites with it a comparison of two struct parameters, whose fields
+`simp` cannot see. -/
+def structEq (ns name : String) (fields : List (String × IR.Ty)) : Option String :=
+  if !fields.all (fun (_, t) => match t with | .int | .bool | .string => true | _ => false) then
+    none
+  else
+    let ty := s!"_root_.{ns}.{tolean.IR.identName name}"
+    let parts := fields.map fun (f, _) =>
+      s!"decide (a.{tolean.IR.identName f} = b.{tolean.IR.identName f})"
+    -- `&&` nests to the right, as `simp` writes `decide` of a conjunction.
+    let rhs := match parts.reverse with
+      | [] => "true"
+      | last :: rest => rest.foldl (fun acc p => s!"{p} && ({acc})") last
+    some (s!"/-- Two `{name}`s are equal when their fields are. -/
+" ++
+      s!"theorem {s!"eq.{tolean.IR.identName name}"} (a b : {ty}) :
+" ++
+      s!"    decide (a = b) = ({rhs}) := by
+" ++
+      "  cases a; cases b; simp\n")
+
 mutual
 
 /-- The variables that `e` reads. -/
@@ -496,7 +520,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let ctx : Pure.Ctx := { program := prog, known := [] }
   let structs : Structs := prog.structs.filterMap fun (name, _) =>
     (Pure.structTys ctx name).map fun tys => (name, tys.map fun (f, t) => (f, t.lean))
-  let encoders := structs.map fun (n, _) => s!"enc.{tolean.IR.identName n}"
+  let encoders := structs.map (fun (n, _) => s!"enc.{tolean.IR.identName n}") ++
+    structs.filterMap fun (n, fs) => (structEq transNs n fs).map fun _ => s!"eq.{tolean.IR.identName n}"
   -- The decoders of the structs that have one, which a link theorem
   -- unfolds on the struct values that a loop starts from.
   let decoders := structs.filterMap fun (n, fs) =>
@@ -585,6 +610,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- whole package, which can be deeper than the default allows.
     (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
+    (structs.filterMap fun (n, fs) => structEq transNs n fs) ++
     (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ [
     "/-- The declarations of the package, as the parser read them. -/",
     "def decls : List tolean.Go.Syntax.Decl :=",

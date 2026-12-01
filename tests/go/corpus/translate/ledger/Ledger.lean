@@ -13,7 +13,7 @@ structure Line where
   Account : String := ""
   Side : Side := ""
   Amount : Int := 0
-deriving Inhabited
+deriving Inhabited, DecidableEq
 
 structure Store (State : Type) where
   Debit : Go.Context → String → Int → StateM State (Int × Go.error)

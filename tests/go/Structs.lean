@@ -59,3 +59,11 @@ private def point := "type P struct {\n  X int\n  Y int\n  On bool\n}"
 #guard refused point "p := P{Y: 1, X: 2, On: true}; return p.X"
 -- Embedded fields.
 #guard refused "type A struct { N int }\ntype B struct {\n  A\n  M int\n}" "b := B{}; return b.M"
+-- The printed update names the type of its base: Lean may elaborate
+-- `{ p with … }` after `decide (p ≠ p)` needs its type, which seed 110 of the
+-- differential test found.
+#guard check point "p := P{}; p.X = x; b := p != p; if b { return 0 }; return p.X" 5 5
+#guard match parseDecls point "p := P{}; p.X = x; b := p != p; if b { return 0 }; return p.X" with
+  | .ok decls => (Pure.translateFuncs decls ["F"]).any fun r =>
+      ((tolean.IR.Decl.print {} r.1).splitOn "({ p with X := x } : type_of% p)").length > 1
+  | .error _ => false
