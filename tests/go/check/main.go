@@ -226,7 +226,12 @@ func checkCertificate(dir, ns string, opts, sources []string) error {
 	// a package marked certified, every other function must have one.
 	var uncovered []string
 	if names, err := os.ReadFile(filepath.Join(dir, "uncovered")); err == nil {
-		uncovered = strings.Fields(string(names))
+		for _, line := range strings.Split(string(names), "\n") {
+			// A line that starts with # says why, such as the issue that tracks it.
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				uncovered = append(uncovered, line)
+			}
+		}
 	}
 	for _, name := range uncovered {
 		if !strings.Contains(stderr, name+": no theorem") {

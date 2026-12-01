@@ -88,7 +88,7 @@ addition, no parameter, result, literal or loop of the function may have a
 type that takes three indexes, counting a string as one, such as `[][][]int` or `[][]string`. This leaves
 out indexes at a loop element of another slice, as in `xs[i]` for each `i`
 of `is`, and indexes of a local slice written through, as in `xs[i] = v`,
-whose certificates compiled before. They come back with the link lemmas.
+whose certificates compiled before. Restoring them is #425.
 
 ## Loops
 
