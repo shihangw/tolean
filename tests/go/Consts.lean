@@ -72,6 +72,19 @@ private def refused (consts body : String) : Bool :=
 #guard constType "type Day int\nconst Sun Day = 1\nconst Mon = 1 + Sun << 1" "Mon" == some "Day"
 #guard constType "type Day int\nconst Sun Day = 1\nconst Late = Sun > 0" "Late" == none
 #guard constType "const A = 1\nconst B = A + 1" "B" == none
+-- Typed operands of two types are a compile error in Go, even over the same
+-- predeclared type, and so is a typed value for a constant of another type.
+#guard refused "type D int\ntype W int\nconst A D = 1\nconst B W = 2\nconst C = A + B" "return x + int(C)"
+#guard refused "type D int\ntype W int\nconst A D = 1\nconst B W = 2\nconst C = A < B" "if C { return 1 }; return x"
+#guard refused "type D int\nconst A D = 1\nconst B int = A" "return x + B"
+-- A typed constant must fit its type at every step, as `go build` checks:
+-- A * 4 leaves int64 although A * 4 / 8 would fit. Untyped steps are exact.
+#guard refused "type Day int\nconst A Day = 1 << 62\nconst B = A * 4 / 8" "return x + int(B)"
+#guard refused "type Day int\nconst A Day = 1 << 62\nconst B int = A * 4 / 8" "return x + B"
+#guard refused "const A int64 = 1 << 62\nconst B = A * 4 >> 3" "var y int64 = B; return x + int(y)"
+#guard check "const A int64 = 1 << 62\nconst B = A >> 3 * 4" "var y int64 = B; return x + int(y)" 0 2305843009213693952
+#guard check "const A = 1 << 62\nconst B int = A * 4 / 8" "return x + B" 0 2305843009213693952
+#guard refused "const A int64 = 1 << 63" "var y int64 = A; return x + int(y)"
 #guard check "const (\n  A, B = iota, -iota\n  C, D\n)" "return x * C + D" 10 9
 -- A constant from other constants and operators, exact before it is used.
 #guard check "const A = 2\nconst B = A" "return x + B" 1 3

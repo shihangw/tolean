@@ -36,10 +36,17 @@ read only literal constants.
   runes, `&`, `|`, `^`, `&^`, `len` and conversions in constants, shifts
   by more than 512, and variables whose value is no constant expression,
   which depend on the order of package initialization.
-- **Types.** A constant without a type of its own takes the type of its
-  expression (`Eval.constType`): `Mon = Sun + 1` for a `Sun` of type
+- **Types.** `Eval.constExpr` gives each value its type name, `none` when
+  untyped. A constant without a type of its own takes the type of its
+  expression: `Mon = Sun + 1` for a `Sun` of type
   `Day` is a `Day`, as a spec that repeats a typed one is. A comparison
-  is an untyped boolean.
+  is an untyped boolean. Two typed operands must have the same type name,
+  so constants of `type D int` and `type W int` do not mix, and an alias
+  and its target are refused the same way, conservatively. Every typed
+  result, also an intermediate one, must fit its type: `A * 4 / 8` for
+  `A Day = 1 << 62` leaves the subset, as `go build` refuses it. A
+  constant or variable with a type takes only an untyped value or one of
+  that type, and it must fit.
 - **Testing.**
   - `tests/go/Consts.lean` checks the translation against the interpreter
     and the refusals, and pins the types above.
