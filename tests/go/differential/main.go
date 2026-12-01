@@ -240,6 +240,30 @@ func (g *gen) constants(p int) {
 			c.untyped = true
 			decl = c.name + " = " + value
 		}
+		// A constant expression: iota, or the constant before it of the
+		// same type, under operators. Go evaluates it exactly.
+		if j > 0 && g.chance(0.5) {
+			prev := g.consts[j-1]
+			same := prev.t == c.t && prev.untyped == c.untyped
+			var expr string
+			switch {
+			case c.t.isInt() && same && g.chance(0.5):
+				expr = fmt.Sprintf("(%s%%97 - iota) << %d", prev.name, g.pick(3))
+			case c.t.isInt():
+				expr = fmt.Sprintf("iota*%d - (%s)/3", 1+g.pick(5), value)
+			case c.t == tString && same:
+				expr = prev.name + " + \"x\""
+			case c.t == tBool && same:
+				expr = "!" + prev.name + " || iota > 2"
+			}
+			if expr != "" {
+				if c.untyped {
+					decl = c.name + " = " + expr
+				} else {
+					decl = c.name + " " + c.t.String() + " = " + expr
+				}
+			}
+		}
 		if grouped {
 			g.line("%s", decl)
 		} else {

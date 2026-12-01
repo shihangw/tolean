@@ -49,11 +49,27 @@ private def refused (consts body : String) : Bool :=
 #guard check "type T int\nconst A T = 2" "return x + int(A)" 1 3
 -- A constant of a type over another type of the package.
 #guard refused "type T int\ntype U T\nconst A U = 2" "return x + int(A)"
--- Forms that leave the subset: iota, a constant from another constant, and
--- one too large for int64.
-#guard refused "const (\n  A = iota\n  B\n)" "return x + B"
-#guard refused "const A = 2\nconst B = A" "return x + B"
+-- iota, and a spec without values that repeats the one before it.
+#guard check "const (\n  A = iota\n  B\n  C\n)" "return x + C" 1 3
+#guard check "const (\n  _ = iota\n  KB = 1 << (10 * iota)\n  MB\n)" "return x + MB" 0 1048576
+#guard check "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "return x + int(Mon)" 0 2
+#guard check "const (\n  A, B = iota, -iota\n  C, D\n)" "return x * C + D" 10 9
+-- A constant from other constants and operators, exact before it is used.
+#guard check "const A = 2\nconst B = A" "return x + B" 1 3
+#guard check "const A = 3\nconst B = (A*7 - 1) / 4 % 3" "return x + B" 0 2
+#guard check "const Big = 1 << 70\nconst Small = Big >> 68" "return x + Small" 0 4
+#guard check "const S = \"a\" + \"b\"\nconst T = S == \"ab\" && !false" "if T { return x + len(S) }; return 0" 1 3
+#guard check "const A = -7\nconst B = A / 2\nconst C = A % 2" "return x * B + C" 10 (-31)
+-- Forms that leave the subset: a constant from a later one, a zero divisor,
+-- a negative shift, a float, and one too large for int64.
+#guard refused "const B = A + 1\nconst A = 2" "return x + B"
+#guard refused "const A = 0\nconst B = 1 / A" "return x + B"
+#guard refused "const A = 1 >> -1" "return x + A"
+#guard refused "const A = 3.5\nconst B = A * 2" "return x + B"
 #guard refused "const Big = 9223372036854775808" "return x + Big"
+#guard refused "const Big = 1 << 63" "return x + Big"
+-- A package that declares `iota` itself.
+#guard refused "var iota = 3\nconst A = iota" "return x + A"
 -- An exported package-level `var` stays on the string path.
 #guard refused "var V = 2" "return x + V"
 
@@ -71,5 +87,11 @@ private def refused (consts body : String) : Bool :=
 #guard refused "var n = 7\nfunc G() { f := func() { n += 1 }; f() }" "return x + n"
 -- An exported variable, which another package can assign.
 #guard refused "var N = 7" "return x + N"
--- A variable whose initial value is no literal.
+-- A variable whose initial value is a constant expression.
+#guard check "const A = 2\nvar n int = A * 3" "return x + n" 1 7
+#guard check "const S = \"ab\"\nvar s = S + \"c\"" "return x + len(s)" 1 4
+-- Without a type, an integer variable from a constant expression may take a
+-- typed constant's type, so it stays refused.
+#guard refused "const A = 2\nvar n = A * 3" "return x + n"
+-- A variable whose initial value is no constant expression.
 #guard refused "var n = len(\"ab\")" "return x + n"

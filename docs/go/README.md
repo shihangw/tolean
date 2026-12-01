@@ -102,8 +102,14 @@ level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
 group. The constant's value must be an integer or string literal, an integer
 literal after `-`, `true` or `false`, and a typed constant must have one of
 the four types above. The output writes the value where the function reads
-the name. A constant that uses `iota`, another constant or an operator keeps
-the function on the string translation. The
+the name. A constant may also use `iota`, constants declared before it and the
+operators `-`, `!`, `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, comparisons, `&&`
+and `||`, and a spec without values repeats the one before it, as in
+`const ( Low Level = iota; Mid; High )`. The value is exact, as Go computes
+constants, and the output writes it. An unexported `var` may start at such a
+constant expression when it has a type or is not an integer. A constant from a
+later one, a float or rune, other operators and calls keep the function on
+the string translation. The
 [decision record](../decisions/2026-11-26-go-package-constants.md) gives the
 reasons, and the corpus package `consts` shows the output.
 

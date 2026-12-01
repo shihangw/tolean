@@ -870,14 +870,104 @@ def constValue? (names : List String) : Expr → Option Val
       | _ => none
   | _ => none
 
-/-- The constants of one top-level declaration that the subset models: a
-`const` spec that declares one name with one value. A spec without a value
-repeats the one before it, with `iota`, so it leaves the subset. -/
-def declConsts (names : List String) : Decl → List (String × Option Expr × Val)
-  | .gen (.mk _ "const" specs) => specs.filterMap fun
-    | .value _ [x] type [e] => (fun v => (x, type, v)) <$> constValue? names e
+/-- The largest shift count of a constant expression that the subset
+evaluates. Go evaluates constants exactly, and a larger count would only
+make huge numbers. -/
+def maxConstShift : Nat := 512
+
+/-- The value of a constant expression (Go specification, "Constant
+expressions"): what `constValue?` reads, `iota` when `iota` is `some`,
+an earlier constant of the package in `env`, and the operators `-`, `!`,
+`+`, `-`, `*`, `/`, `%`, `<<`, `>>`, comparisons, `&&` and `||` on
+them. Go evaluates integer constants exactly, without wrapping, and
+`go build` refuses a program whose typed constant does not fit its type, so
+exact `Int` arithmetic gives Go's value. `/` truncates and `%` takes the
+sign of the dividend, as on integers at run time. A zero divisor, a negative
+or too large shift count, or a name the package declares otherwise leave the
+subset. -/
+def constExpr (names : List String) (env : List (String × Val)) (iota : Option Int) :
+    Expr → Option Val
+  | .paren _ e => constExpr names env iota e
+  | .ident sp name =>
+    match env.lookup name with
+    | some v => some v
+    | none =>
+      if name == "iota" && !names.contains "iota" then (.int ·) <$> iota
+      else constValue? names (.ident sp name)
+  | .unary _ "-" a =>
+    match constExpr names env iota a with
+    | some (.int n) => some (.int (-n))
     | _ => none
-  | _ => []
+  | .unary _ "!" a =>
+    match constExpr names env iota a with
+    | some (.bool x) => some (.bool !x)
+    | _ => none
+  | .binary _ op a b =>
+    match constExpr names env iota a, constExpr names env iota b with
+    | some x, some y => constBinary op x y
+    | _, _ => none
+  | e => constValue? names e
+where
+  /-- One binary operator on two constant values. -/
+  constBinary : String → Val → Val → Option Val
+    | "+", .int a, .int b => some (.int (a + b))
+    | "+", .str a, .str b => some (.str (a ++ b))
+    | "-", .int a, .int b => some (.int (a - b))
+    | "*", .int a, .int b => some (.int (a * b))
+    | "/", .int a, .int b => if b = 0 then none else some (.int (a.tdiv b))
+    | "%", .int a, .int b => if b = 0 then none else some (.int (a.tmod b))
+    | "<<", .int a, .int b =>
+      if 0 ≤ b && b ≤ maxConstShift then some (.int (a * 2 ^ b.toNat)) else none
+    | ">>", .int a, .int b =>
+      if 0 ≤ b && b ≤ maxConstShift then some (.int (a / 2 ^ b.toNat)) else none
+    | "==", .int a, .int b => some (.bool (decide (a = b)))
+    | "!=", .int a, .int b => some (.bool (decide (a ≠ b)))
+    | "<", .int a, .int b => some (.bool (decide (a < b)))
+    | "<=", .int a, .int b => some (.bool (decide (a ≤ b)))
+    | ">", .int a, .int b => some (.bool (decide (a > b)))
+    | ">=", .int a, .int b => some (.bool (decide (a ≥ b)))
+    | "==", .str a, .str b => some (.bool (decide (a = b)))
+    | "!=", .str a, .str b => some (.bool (decide (a ≠ b)))
+    | "==", .bool a, .bool b => some (.bool (a == b))
+    | "!=", .bool a, .bool b => some (.bool (a != b))
+    | "&&", .bool a, .bool b => some (.bool (a && b))
+    | "||", .bool a, .bool b => some (.bool (a || b))
+    | _, _, _ => none
+
+/-- The constants of one `const` declaration, after the constants `env` of
+the declarations before it (Go specification, "Constant declarations" and
+"Iota"). The `i`th spec has `iota` = `i`. A spec without a type and values
+repeats the type and values of the last one that has values. A spec gives a
+constant for each name whose value `constExpr` reads, and the names and
+values must be as many. A constant that uses a later one leaves the subset. -/
+def specConsts (names : List String) :
+    List (String × Option Expr × Val) → Nat → Option (Option Expr × List Expr) → List Spec →
+      List (String × Option Expr × Val)
+  | env, _, _, [] => env
+  | env, i, last, spec :: rest =>
+    match spec with
+    | .value _ xs type values =>
+      let cur := if values.isEmpty && type.isNone then last else some (type, values)
+      match cur with
+      | some (te, es) =>
+        let vs := if xs.length == es.length then
+          (xs.zip es).filterMap fun (x, e) =>
+            if x == "_" then none
+            else (fun v => (x, te, v)) <$>
+              constExpr names (env.map fun (n, _, v) => (n, v)) (some i) e
+          else []
+        specConsts names (env ++ vs) (i + 1) cur rest
+      | none => specConsts names env (i + 1) cur rest
+    | _ => specConsts names env (i + 1) last rest
+
+/-- The constants of the package that the subset models, in the order of the
+declarations, each declaration after the ones before it. -/
+def packageConsts (names : List String) : List (String × Option Expr × Val) →
+    List Decl → List (String × Option Expr × Val)
+  | env, [] => env
+  | env, .gen (.mk _ "const" specs) :: ds =>
+    packageConsts names (specConsts names env 0 none specs) ds
+  | env, _ :: ds => packageConsts names env ds
 
 /-- The fields of a struct type, each with its own name (Go specification,
 "Struct types"): `X, Y int` declares two. An embedded field has no name of
@@ -1045,16 +1135,22 @@ starts at the type's zero value. Without a type, an integer variable is an
 `int`, the default type of its literal. A variable with any other initial value
 leaves the subset, because its value would depend on the order of package
 initialization. -/
-def declVars (names written : List String) (mutable : Bool := false) :
+def declVars (names written : List String) (mutable : Bool := false)
+    (consts : List (String × Val) := []) :
     Decl → List (String × Option Expr × Val)
   | .gen (.mk _ "var" specs) => specs.filterMap fun
     | .value _ [x] type values =>
       if exported x || written.contains x != mutable || x == "_" then none
       else match values, type with
-        | [e], _ => constValue? names e |>.map fun v =>
-          match type, v with
-          | none, .int _ => (x, some (.ident default "int"), v)
-          | _, _ => (x, type, v)
+        | [e], _ =>
+          -- A constant expression, such as `Base + 1`, has its value. Without
+          -- a type, an integer variable takes the type of its expression,
+          -- which may be a typed constant's, so only a literal gives `int`.
+          match constExpr names consts none e, type with
+          | some (.int _), none => constValue? names e |>.map fun v =>
+            (x, some (.ident default "int"), v)
+          | some v, _ => some (x, type, v)
+          | none, _ => none
         | [], some t => (fun v => (x, some t, v)) <$> basicZero names t
         | _, _ => none
     | _ => none
@@ -1426,8 +1522,10 @@ def funcOf (vars stateful writers : List String) (arity : List (String × Nat)) 
 /-- The program of the declarations of a package's files. -/
 def program (decls : List Decl) : Program :=
   let names := decls.flatMap declNames
+  let consts := packageConsts names [] decls
+  let constVals := consts.map fun (n, _, v) => (n, v)
   let fs := funcDecls decls
-  let vars := decls.flatMap (declVars names (decls.flatMap declWrites) true)
+  let vars := decls.flatMap (declVars names (decls.flatMap declWrites) true constVals)
   let stateful := statefulFuncs fs (vars.map (·.1)) fs.length
   let writers := writerFuncs fs (vars.map (·.1)) fs.length
   let arities := arityTable fs
@@ -1437,8 +1535,8 @@ def program (decls : List Decl) : Program :=
     imports := packageImports decls
     names := names
     types := decls.flatMap (declTypes names)
-    consts := decls.flatMap (declConsts names) ++
-      decls.flatMap (declVars names (decls.flatMap declWrites))
+    consts := consts ++
+      decls.flatMap (declVars names (decls.flatMap declWrites) false constVals)
     structs := decls.flatMap declStructs
     vars := vars
     stateful := stateful

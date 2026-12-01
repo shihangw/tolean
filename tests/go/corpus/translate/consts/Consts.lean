@@ -7,6 +7,8 @@ namespace Consts
 
 open tolean
 
+abbrev Level := Int
+
 def Limit : Int := 100
 
 def Fee : Int := 3
@@ -16,6 +18,16 @@ def Prefix : String := "id-"
 def Enabled : Bool := true
 
 def fallback : String := ""
+
+def Low : Level := 0
+
+def Mid : Level := 1
+
+def High : Level := 2
+
+def KB : Int := 1024
+
+def Page : Int := 4096
 
 def Capped (n : Int) : Int :=
   if decide (n > (100 : Int)) then
@@ -37,5 +49,14 @@ def NameOr (name : String) : String :=
     ""
   else
     name
+
+def Severity (n : Int) : Int :=
+  if decide (n ≥ (4096 : Int)) then
+    (2 : Int)
+  else
+    if decide (n ≥ (1024 : Int)) then
+      (1 : Int)
+    else
+      (0 : Int)
 
 end Consts
