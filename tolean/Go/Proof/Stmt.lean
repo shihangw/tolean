@@ -1768,6 +1768,7 @@ theorem values_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fu
   · next _ hne =>
     tm_simp at h
     obtain ⟨codes, hcodes, -, h⟩ := h
+    replace hcodes := translateTopArgs_ok hcodes
     simp only [Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     simp only [IR.Expr.eval] at hv
@@ -2269,6 +2270,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               | nil =>
                 tm_simp at h
                 obtain ⟨codes, hcodes, -, -, rfl⟩ := h
+                replace hcodes := translateTopArgs_ok hcodes
                 have key : ∀ ρs ρo v, Agree ρs ρo → Scoped env ρs →
                     IR.Expr.eval fs fuel ρo (.tuple (codes.map (·.1))) = some v →
                     ∃ ds ws, IR.Expr.evalList fs fuel ρo (divisors (.tuple (codes.map (·.1)))) = some ds ∧
