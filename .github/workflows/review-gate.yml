@@ -1,0 +1,64 @@
+# Requires a review of the PR's current head commit with no blocking
+# findings. The review must be pinned to the head commit and name it in a
+# "Reviewed-head: <sha>" line, so any push needs a new review. AGENTS.md
+# describes the format.
+#
+# A pull_request_review run has GITHUB_SHA set to the PR's merge commit,
+# but GitHub attaches its check run to the PR's head commit, the same
+# commit the pull_request runs report on. The script reads the head from
+# the event payload, not from GITHUB_SHA.
+name: review-gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review-gate:
+    name: review-gate
+    if: github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const head = context.payload.pull_request.head.sha;
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+              per_page: 100,
+            });
+            const pinned = reviews
+              .filter((r) => r.commit_id === head && r.state !== 'DISMISSED' &&
+                (r.body || '').includes('Reviewed-head: ' + head))
+              .sort((a, b) => new Date(a.submitted_at) - new Date(b.submitted_at));
+            const fix = 'Post a PR review on commit ' + head + ' whose body has the lines ' +
+              '"Reviewed-head: ' + head + '" and "Verdict: no blocking findings".';
+            if (pinned.length === 0) {
+              core.setFailed('No review for head ' + head + '. ' + fix);
+              return;
+            }
+            const latest = pinned[pinned.length - 1];
+            const lines = (latest.body || '').split(/\r?\n/).map((l) => l.trim().toLowerCase());
+            const clean = lines.includes('verdict: no blocking findings');
+            const blocking = lines.includes('verdict: blocking findings');
+            if (blocking) {
+              core.setFailed('The latest review of head ' + head + ' (' + latest.html_url + ') has blocking findings. ' +
+                'Fix them, push, and get a new review. ' + fix);
+            } else if (!clean) {
+              core.setFailed('The latest review of head ' + head + ' (' + latest.html_url + ') has no verdict line. ' + fix);
+            } else {
+              core.info('Review ' + latest.html_url + ' of head ' + head + ' has no blocking findings.');
+            }
