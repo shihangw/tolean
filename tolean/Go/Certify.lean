@@ -368,10 +368,10 @@ def slicing : IR.Expr → Bool
 functions before it that are (`free`). It must neither index nor slice,
 and call only such functions of the package: an imported or a recursive
 callee, which is not among them, counts as one that indexes, and so does a
-method (`T.M`). -/
-def indexFree (free : List String) (name : String) (body : IR.Body) : Bool :=
+method (`T.M`). A struct that it builds (`types`) is no callee. -/
+def indexFree (free types : List String) (name : String) (body : IR.Body) : Bool :=
   !name.contains '.' && !((bodyParts body).1.any slicing) &&
-    body.refs.all fun r => free.contains r.name
+    body.refs.all fun r => free.contains r.name || types.contains r.name
 
 /-- Whether the function with `params`, result `ret` and `body` may index
 in a way that the link proof cannot afford (#406). The proof unfolds and
@@ -773,7 +773,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
-    if indexFree free name body then
+    if indexFree free (structs.map (·.1)) name body then
       free := name :: free
     if let some reason := refusal structs transNs covered free d then
       skipped := skipped ++ [(name, reason)]
