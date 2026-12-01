@@ -29,10 +29,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+
+	"tolean/tests/go/internal/certcheck"
 )
 
 const tolean = "../../.lake/build/bin/tolean"
@@ -52,6 +58,10 @@ func main() {
 			fmt.Printf("FAIL %s: %v\n", path, err)
 			failed++
 		}
+		if err := checkParseCertificate(path); err != nil {
+			fmt.Printf("FAIL %s: %v\n", path, err)
+			failed++
+		}
 	}
 	for _, path := range reject {
 		if err := checkReject(path); err != nil {
@@ -66,24 +76,28 @@ func main() {
 			failed++
 		}
 	}
-projects, _ := filepath.Glob("corpus/projects/*/tolean.json")
-for _, config := range projects {
-if err := checkProject(filepath.Dir(config)); err != nil {
-fmt.Printf("FAIL %s: %v\n", filepath.Dir(config), err)
-failed++
-}
-}
-leanChecks, _ := filepath.Glob("*.lean")
-for _, path := range leanChecks {
-cmd := exec.Command("lake", "env", "lean", filepath.Join("tests/go", path))
-cmd.Dir = "../.."
-if output, err := cmd.CombinedOutput(); err != nil {
-fmt.Printf("FAIL %s: %v\n%s", path, err, output)
-failed++
-}
-}
-fmt.Printf("corpus: %d accepted files, %d refused files, %d translated packages, %d projects, %d Lean checks, %d failures\n",
-len(accept), len(reject), len(translate), len(projects), len(leanChecks), failed)
+	projects, _ := filepath.Glob("corpus/projects/*/tolean.json")
+	for _, config := range projects {
+		if err := checkProject(filepath.Dir(config)); err != nil {
+			fmt.Printf("FAIL %s: %v\n", filepath.Dir(config), err)
+			failed++
+		}
+	}
+	if err := checkIssueCertificates(); err != nil {
+		fmt.Printf("FAIL certificate regressions: %v\n", err)
+		failed++
+	}
+	leanChecks, _ := filepath.Glob("*.lean")
+	for _, path := range leanChecks {
+		cmd := exec.Command("lake", "env", "lean", filepath.Join("tests/go", path))
+		cmd.Dir = "../.."
+		if output, err := cmd.CombinedOutput(); err != nil {
+			fmt.Printf("FAIL %s: %v\n%s", path, err, output)
+			failed++
+		}
+	}
+	fmt.Printf("corpus: %d accepted files, %d refused files, %d translated packages, %d projects, %d Lean checks, %d failures\n",
+		len(accept), len(reject), len(translate), len(projects), len(leanChecks), failed)
 	if failed > 0 {
 		os.Exit(1)
 	}
@@ -211,21 +225,109 @@ func checkCertificate(dir, ns string, opts, sources []string) error {
 	if err := checkCertManifest(module + ".chain.json"); err != nil {
 		return err
 	}
-	path, err := exec.Command("lake", "env", "printenv", "LEAN_PATH").Output()
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		return err
 	}
-	env := append(os.Environ(), "LEAN_PATH="+strings.TrimSpace(string(path))+string(os.PathListSeparator)+work)
-	for _, args := range [][]string{
-		{"env", "lean", "--root=" + work, "-o", filepath.Join(work, ns+".olean"), module},
-		{"env", "lean", cert},
-	} {
-		lean := exec.Command("lake", args...)
-		lean.Dir = "../.."
-		lean.Env = env
-		if output, err := lean.CombinedOutput(); err != nil {
-			return fmt.Errorf("Lean refused the certificate:\n%s", output)
+	return certcheck.Compile(root, module, cert, "")
+}
+
+// Parse fixtures need not translate. Once generation succeeds, however, Lean
+// must accept the whole certificate, even when it covers only some functions.
+func checkParseCertificate(source string) error {
+	return checkSourceCertificate(source, "", false)
+}
+
+func checkSourceCertificate(source, issue string, required bool) error {
+	file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+	if err != nil {
+		return err
+	}
+	args := []string{"translate-go"}
+	for _, decl := range file.Decls {
+		if f, ok := decl.(*ast.FuncDecl); ok {
+			name := f.Name.Name
+			if f.Recv != nil {
+				t := f.Recv.List[0].Type
+				if p, ok := t.(*ast.StarExpr); ok {
+					t = p.X
+				}
+				if receiver, ok := t.(*ast.Ident); ok {
+					name = receiver.Name + "." + name
+				}
+			}
+			args = append(args, "--root", name)
 		}
+	}
+	work, err := os.MkdirTemp("", "tolean-source-cert-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	module := filepath.Join(work, "Repro.lean")
+	args = append(args, module, "Repro", source)
+	_, stderr, err := run(tolean, args...)
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); !required && ok && exit.ExitCode() == 1 &&
+			strings.TrimSpace(stderr) != "" && !strings.Contains(stderr, "uncaught exception") {
+			return nil
+		}
+		return fmt.Errorf("translate %s: %w\n%s", source, err, stderr)
+	}
+	args = append([]string{"translate-go", "--certify"}, args[1:]...)
+	_, stderr, err = run(tolean, args...)
+	if err != nil {
+		if !required && strings.Contains(stderr, "there is no function to certify") {
+			return nil
+		}
+		return fmt.Errorf("%s must generate a certificate, not refuse it: %w\n%s", source, err, stderr)
+	}
+	if err := checkCertManifest(module + ".chain.json"); err != nil {
+		return err
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		return err
+	}
+	return certcheck.Compile(root, module, filepath.Join(work, "ReproCert.lean"), issue)
+}
+
+func checkIssueCertificates() error {
+	text, err := os.ReadFile("../certificates/expected-failures.tsv")
+	if err != nil {
+		return err
+	}
+	expected := map[string]string{}
+	sample := regexp.MustCompile(`^go-differential:20261130:[0-4]$`)
+	for _, line := range strings.Split(string(text), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if len(fields) != 2 || !strings.HasPrefix(fields[1], "#") || expected[fields[0]] != "" ||
+			(!strings.HasPrefix(fields[0], "tests/certificates/issue-") && !sample.MatchString(fields[0])) {
+			return fmt.Errorf("invalid expected-failure entry: %q", line)
+		}
+		if !sample.MatchString(fields[0]) {
+			if _, err := os.Stat(filepath.Join("../..", fields[0])); err != nil {
+				return err
+			}
+		}
+		expected[fields[0]] = fields[1]
+	}
+	sources, err := filepath.Glob("../certificates/*.go")
+	if err != nil {
+		return err
+	}
+	var failures []string
+	for _, source := range sources {
+		key := "tests/certificates/" + filepath.Base(source)
+		if err := checkSourceCertificate(source, expected[key], true); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%s", strings.Join(failures, "\n"))
 	}
 	return nil
 }
