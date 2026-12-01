@@ -365,13 +365,13 @@ theorem parsePrimary_simple (f : Nat) (s : ParseState) (x u : Token) (r : List T
     Parse.parsePrimary (f + 1) s = .ok e (past s x (u :: r)) := by
   unfold simpleExpr at he
   split at he <;> simp only [Option.some.injEq, reduceCtorEq] at he <;> subst he <;>
-    simp_all [Parse.parsePrimary, Parse.peek_eq hs, Parse.advance_eq hs, discard, Functor.mapConst,
+    simp_all [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok, Parse.peek_eq hs, Parse.advance_eq hs, discard, Functor.mapConst,
       EStateM.map, bind, EStateM.bind, pure, EStateM.pure]
 
 theorem parsePrimary_ident (f : Nat) (s : ParseState) (x u : Token) (r : List Token) (name : String)
     (hs : s.rest = x :: u :: r) (hx : x.kind = .ident name) (hn : name ∉ Parse.refusedNames) :
     Parse.parsePrimary (f + 1) s = .ok (.ident x.span name) (past s x (u :: r)) := by
-  simp [Parse.parsePrimary, Parse.peek_eq hs, hx, Parse.readName, Parse.advance_eq hs, hn,
+  simp [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok, Parse.peek_eq hs, hx, Parse.readName, Parse.advance_eq hs, hn,
     bind, EStateM.bind, pure, EStateM.pure]
 
 /-! ### Where each level stops -/
@@ -871,7 +871,8 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       · rw [Parse.iterate_true (acc' := acc.push x') (s' := s₁)]
         · exact hit
         · have hcc : c.kind ≠ .punct "," := by rw [hc]; exact punct_ne hclose
-          simp [Parse.listStep, Parse.peek_eq hs', Token.isPunct, hkc', hrefuse t s htk, hp,
+          simp [Parse.listStep, Parse.diagnoseArrowDefault, get, getThe, MonadStateOf.get, EStateM.get,
+            Parse.peek_eq hs', Token.isPunct, hkc', hrefuse t s htk, hp,
             Parse.peek_eq hs₁, hc, hclose, bind, EStateM.bind, pure, EStateM.pure]
       · rw [he']; simp [he]
     | cons y ys =>
@@ -887,7 +888,8 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       refine ⟨res, s', ?_, ?_, leaves_trans hL (leaves_trans (leaves_advance hs₁ hl₁) hL')⟩
       · rw [Parse.iterate_true (acc' := acc.push x') (s' := s₂)]
         · exact hit
-        · simp [Parse.listStep, Parse.peek_eq hs', Token.isPunct, hkc', hrefuse t s htk, hp,
+        · simp [Parse.listStep, Parse.diagnoseArrowDefault, get, getThe, MonadStateOf.get, EStateM.get,
+            Parse.peek_eq hs', Token.isPunct, hkc', hrefuse t s htk, hp,
             Parse.peek_eq hs₁, hd, discard, Functor.mapConst, Function.comp_apply, EStateM.map,
             Parse.advance_cons hs₁ (by simp), s₂, bind, EStateM.bind, pure, EStateM.pure]
       · rw [he']; simp [he]
@@ -1660,7 +1662,7 @@ theorem parsePrimary_paren {T : Edition} (f : Nat) (sp : Span) (inner : Expr)
   let s₃ : ParseState := { s₂ with rest := u :: r, left := s₂.left - 1, lastStop := rp.span.stop }
   refine ⟨.paren ⟨lp.span.start, s₃.lastStop⟩ inner', s₃, ?_, by simp [Expr.erase, he],
     leaves_trans (leaves_advance hs₁ hl) (leaves_trans hL (leaves_advance hs₂ (by rw [hL.left_eq, hs₂])))⟩
-  simp only [Parse.parsePrimary]
+  simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok]
   rw [Parse.bind_eq (Parse.peek_eq hs₁)]
   simp only [hlp]
   rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs₁ (by simp)))]
@@ -3292,15 +3294,6 @@ theorem Parse.startsArrow_eq (s : ParseState) :
   have : Parse.startsArrow s = .ok (Parse.arrowStart ((s.rest.take 4).map (·.kind))) s := rfl
   rw [this, List.map_take, arrowStart_take]
 
-/-- Arrow-default diagnostics change only errors, never successful parses. -/
-theorem Parse.diagnoseArrowDefault_ok {p : ParseM α} {s s' : ParseState} {a : α} :
-    Parse.diagnoseArrowDefault p s = .ok a s' ↔ p s = .ok a s' := by
-  unfold Parse.diagnoseArrowDefault
-  cases hp : p s with
-  | ok b s₁ => rfl
-  | error e s₁ =>
-    cases ht : Parse.defaultArrowBefore e.span.start s.rest <;> simp [ht]
-
 /-- `( params )`, which `parseArrowParams` reads. -/
 theorem parseArrowParams_reads {T : Edition} (ps : List Param)
     (hps : ∀ p ∈ ps, p.wf = true ∧ (!p.optional) = true)
@@ -3443,6 +3436,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     obtain ⟨e', s₁, hp, hee, hL⟩ := hR sp p ps b rfl s ts rest hT hs hl ht hn hr hends ha
     refine ⟨e', s₁, ?_, hee, hL⟩
     simp only [Parse.parseAssign]
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
     have hopt : ∀ q ∈ ps, q.optional = false := fun q hq => by
       simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
       simpa using (he.1.1.2 q hq).2
@@ -3491,6 +3485,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     refine ⟨.assign ⟨x.span.start, s₃.lastStop⟩ op t' v', s₃, ?_, by simp [Expr.erase, het, hev],
       leaves_trans hL₁ (leaves_trans hLk hL₃)⟩
     simp only [Parse.parseAssign]
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
     rw [Parse.bind_eq hsa]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [Parse.pure_bind]
@@ -3516,6 +3511,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hpa := hends.2.2 s₁ hL₁.rest_eq
     refine ⟨e', s₁, ?_, hee, hL₁⟩
     simp only [Parse.parseAssign]
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
     rw [Parse.bind_eq hsa]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [Parse.pure_bind]
@@ -3574,7 +3570,7 @@ theorem parsePrimary_array {T : Edition} (f : Nat) (sp : Span) (es : List Expr)
   obtain ⟨lp, its, rp, rfl, hlp, _, _⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   obtain ⟨e', s', hp, hee, hL⟩ := h s _ rest hT hs hl ht hn hr he ha
   refine ⟨e', s', ?_, hee, hL⟩
-  simp only [Parse.parsePrimary]
+  simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok]
   rw [Parse.bind_eq (Parse.peek_eq (by simpa using hs))]
   simp only [hlp]
   exact hp
@@ -3589,7 +3585,7 @@ theorem parsePrimary_new {T : Edition} (f : Nat) (sp : Span) (c : String) (targs
   obtain ⟨nw, ts₁, rfl, hnw, _⟩ := Touching.cons_one ht'
   obtain ⟨e', s', hp, hee, hL⟩ := h s _ rest hT hs hl ht hn hr he ha
   refine ⟨e', s', ?_, hee, hL⟩
-  simp only [Parse.parsePrimary]
+  simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok]
   rw [Parse.bind_eq (Parse.peek_eq (by simpa using hs))]
   simp only [hnw]
   exact hp
@@ -3602,7 +3598,7 @@ theorem parsePrimary_object {T : Edition} (f : Nat) (sp : Span) (ps : List Prope
   obtain ⟨lp, its, rp, rfl, hlp, _, _⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   obtain ⟨e', s', hp, hee, hL⟩ := h s _ rest hT hs hl ht hn hr he ha
   refine ⟨e', s', ?_, hee, hL⟩
-  simp only [Parse.parsePrimary]
+  simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok]
   rw [Parse.bind_eq (Parse.peek_eq (by simpa using hs))]
   simp only [hlp]
   exact hp

@@ -715,8 +715,7 @@ theorem source_reads {T : Edition} (m : Module) (hm : m.wf T = true) (hw : ∀ l
       target := T } ts e rfl rfl rfl he rfl hlaid
   refine ⟨m', ?_, herase⟩
   simp only [List.getLastD_concat, List.length_append, List.length_singleton] at hp
-  simp [parseChars, Module.source, hlex, parseTokens, EStateM.run, Parse.diagnoseArrowDefault,
-    bind, Except.bind, hp]
+  simp [parseChars, Module.source, hlex, parseTokens, EStateM.run, bind, Except.bind, hp]
 
 /-- The parser's round trip on source text: when the parser gives the module
 `m` from some characters, it reads the printed source of `m` as `m` again,

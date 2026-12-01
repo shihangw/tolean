@@ -478,7 +478,8 @@ theorem parseVarDecl_reads {T : Edition} (d : VarDecl) (hd : d.wf T = true) :
   refine ⟨d', { s' with rest := rest, left := s'.left - 1, lastStop := semi.span.stop }, ?_, hd',
     leaves_trans hL (leaves_advance hL.rest_eq (by rw [hL.left_eq, hL.rest_eq]))⟩
   simp only [Parse.parseVarDecl]
-  rw [Parse.bind_eq hp, Parse.bind_eq (endStatement_semi hL.rest_eq hr hsemi)]
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl), Parse.bind_eq hp]
+  rw [Parse.bind_eq (Parse.diagnoseArrowDefault_ok.mpr (endStatement_semi hL.rest_eq hr hsemi))]
   rfl
 
 /-! ### Reading a statement -/
@@ -841,6 +842,7 @@ theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r
     exact Parse.failAt_ne_ok _ _ _ _ _ ha
   | succ b =>
   simp only [Parse.parseAssign] at ha
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at ha
   rw [Parse.bind_eq (startsArrow_self s), if_pos hst, Parse.bind_ok] at ha
   obtain ⟨e', s', ha, -⟩ := ha
   exact localArrowRest_arrow ha hr
@@ -913,6 +915,7 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (sp : Span) (d : V
   obtain ⟨d', s', hp, hd', hL⟩ := parseVarDecl_reads d hw s ts rest hT hs hl h1 hn hr
   have hdecl : ∃ d₀ s₀, Parse.parseDeclaration s = .ok d₀ s₀ := by
     simp only [Parse.parseVarDecl] at hp
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at hp
     rw [Parse.bind_ok] at hp
     obtain ⟨d₀, s₀, h₀, -⟩ := hp
     exact ⟨d₀, s₀, h₀⟩

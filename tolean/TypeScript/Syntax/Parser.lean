@@ -45,6 +45,9 @@ structure ParseState where
   loopDepth : Nat := 0
   /-- Syntax newer than the target is refused. -/
   target : Edition := .default
+  /-- Only failed parses set this flag, so enclosing diagnostic wrappers do
+  not repeat a lookahead for the same error. -/
+  arrowDefaultChecked : Bool := false
 
 abbrev ParseM := EStateM ParseError ParseState
 
@@ -554,20 +557,6 @@ def leftHandSideStep (parseIndex : ParseM Expr) (parseArgs : ParseM (List Expr))
     failAt t "non-null assertions are not supported"
   else return (expr, false)
 
-/-- One step of a loop over a list in `open … close`: an item that `parseItem`
-reads, and the `,` after it, unless `close` comes. `refuse` checks the next
-token before the item. -/
-def listStep {α : Type} (close : String) (refuse : Token → ParseM Unit) (parseItem : ParseM α)
-    (items : Array α) : ParseM (Array α × Bool) := do
-  let t ← peek
-  if t.isPunct close then return (items, false)
-  refuse t
-  let items := items.push (← parseItem)
-  let t ← peek
-  if t.isPunct "," then discard advance
-  else if !t.isPunct close then unexpected t s!"',' or '{close}'"
-  return (items, true)
-
 /-- What `parseArrayLiteral` refuses before an element. -/
 def refuseElement (t : Token) : ParseM Unit := do
   if t.isPunct "," then failAt t "array holes are not supported"
@@ -674,32 +663,54 @@ def defaultArrowToken : List Token → Option Token
         defaultArrowTail 0 rest then some eq else none
   | _ => none
 
-/-- Find an untyped arrow default before the original error. A later arrow
-must not replace the diagnostic for an earlier, unrelated error. -/
-def defaultArrowBefore (stop : Pos) : List Token → Option Token
-  | [] => none
-  | t :: rest =>
-    if t.span.start.line > stop.line ||
-        t.span.start.line == stop.line && t.span.start.col > stop.col then none
-    else
-      match defaultArrowToken (t :: rest) with
-      | some eq =>
-        if eq.span.start.line < stop.line ||
-            eq.span.start.line == stop.line && eq.span.start.col ≤ stop.col then some eq else none
-      | none => defaultArrowBefore stop rest
+/-- A constant-size prefix check keeps ordinary expressions on their original
+tail-call path. The longer check runs only after a candidate fails. -/
+def defaultArrowHead : List Token → Bool
+  | lp :: name :: eq :: _ =>
+    lp.isPunct "(" && (name.kind matches .ident _) && eq.isPunct "="
+  | _ => false
+
+/-- Find the initializer of one variable declaration. The parser has already
+read the declaration successfully before this diagnostic checks its terminator. -/
+def defaultArrowInitializer : List Token → List Token
+  | [] => []
+  | t :: rest => if t.isPunct "=" then rest else defaultArrowInitializer rest
 
 /-- Keep successful parses unchanged. On failure, give the parameter-default
 diagnostic for an untyped arrow head that the short lookahead did not find.
-Check the whole module because a parenthesized assignment can parse before
-a return annotation, and only the enclosing declaration then fails. -/
-def diagnoseArrowDefault (p : ParseM α) : ParseM α := fun s =>
+Only a local comma, arrow or return-annotation error triggers the check.
+The failure state records that the check ran, even when it found no arrow. -/
+@[inline] def diagnoseArrowDefault (p : ParseM α) (head : Option (List Token) := none) : ParseM α := fun s =>
+  if !defaultArrowHead (head.getD s.rest) then p s else
   match p s with
   | .ok a s' => .ok a s'
   | .error e s' =>
-    match defaultArrowBefore e.span.start s.rest with
-    | some t => .error { span := t.span, message :=
-        "default parameter values are not supported; remove the default and pass the value explicitly at each call" } s'
-    | none => .error e s'
+    let here := s'.rest.head?.getD s'.eof
+    if s'.arrowDefaultChecked || here.span.start != e.span.start ||
+        !(here.isPunct "," || here.isPunct "=>" || here.isPunct ":") then .error e s'
+    else
+      let s' := { s' with arrowDefaultChecked := true }
+      match defaultArrowToken (head.getD s.rest) with
+      | some t => .error { span := t.span, message :=
+          "default parameter values are not supported; remove the default and pass the value explicitly at each call" } s'
+      | none => .error e s'
+
+/-- One step of a loop over a list in `open … close`: an item that `parseItem`
+reads, and the `,` after it, unless `close` comes. `refuse` checks the next
+token before the item. A delimiter error belongs to this item, not a nested
+conditional branch that parsed successfully. -/
+def listStep {α : Type} (close : String) (refuse : Token → ParseM Unit) (parseItem : ParseM α)
+    (items : Array α) : ParseM (Array α × Bool) := do
+  let t ← peek
+  if t.isPunct close then return (items, false)
+  refuse t
+  let head ← get
+  let items := items.push (← parseItem)
+  diagnoseArrowDefault (head := some head.rest) do
+    let t ← peek
+    if t.isPunct "," then discard advance
+    else if !t.isPunct close then unexpected t s!"',' or '{close}'"
+    return (items, true)
 
 /-- The parameters of an arrow function: a list in parentheses, or one name. -/
 def parseArrowParams : ParseM (List Param) := do
@@ -724,11 +735,14 @@ def parseExpression (fuel : Nat) : ParseM Expr := do
 
 def parseAssign (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
+  let head ← get
   if ← startsArrow then return ← parseArrow fuel
   let start := (← peek).span.start
   let lhs ← parseConditional fuel
   let t ← peek
-  if t.isPunct "=>" then failAt t "an arrow function cannot stand here; put it in parentheses"
+  if t.isPunct "=>" then
+    diagnoseArrowDefault (head := some head.rest)
+      (failAt t "an arrow function cannot stand here; put it in parentheses")
   let some (op, width) ← peekAssignOp | return lhs
   unless lhs.isSimpleTarget do failAt t "only a name, a property or an element can be assigned"
   match op with
@@ -876,7 +890,7 @@ def parseNew (fuel : Nat) : ParseM Expr := do
   let args ← parseArguments fuel
   return .new (← spanFrom t.span.start) callee typeArgs args
 
-def parsePrimary (fuel : Nat) : ParseM Expr := do
+def parsePrimary (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
   let fuel + 1 := fuel | outOfFuel
   let t ← peek
   match t.kind with
@@ -951,8 +965,10 @@ def parseDeclaration : ParseM VarDecl := do
 
 /-- `const` or `let`, through the end of the statement. -/
 def parseVarDecl : ParseM VarDecl := do
+  let head ← get
   let decl ← parseDeclaration
-  endStatement
+  diagnoseArrowDefault
+    (head := some (if decl.init.isSome then defaultArrowInitializer head.rest else [])) endStatement
   return decl
 
 /-- One step of the loop over the places of an array pattern, after the `[`
@@ -1833,7 +1849,7 @@ end Parse
 `target`. The last token is `eof`. -/
 def parseTokens (tokens : List Token) (target : Edition := .default) : Except ParseError Module :=
   let eof := tokens.getLastD { kind := .eof, span := ⟨⟨1, 1⟩, ⟨1, 1⟩⟩, newlineBefore := false }
-  match (Parse.diagnoseArrowDefault Parse.parseModule).run { rest := tokens, left := tokens.length, eof, target } with
+  match Parse.parseModule.run { rest := tokens, left := tokens.length, eof, target } with
   | .ok m _ => .ok m
   | .error e _ => .error e
 

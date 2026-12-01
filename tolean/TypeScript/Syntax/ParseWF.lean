@@ -2113,8 +2113,10 @@ theorem listStep_inv {α : Type} {T : Edition} {wf : α → Bool} {tokens : α �
   · rw [if_neg hc, Parse.pure_bind, Parse.bind_ok] at h
     obtain ⟨_, s₁, hr1, h⟩ := h
     obtain rfl := hrefuse _ _ _ hr1
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s₁ = .ok s₁ s₁ from rfl)] at h
     rw [Parse.bind_ok] at h
     obtain ⟨y, s₂, hy, h⟩ := h
+    rw [Parse.diagnoseArrowDefault_ok] at h
     obtain ⟨hR₂, hK₂, ⟨ysrc, hysrc, hyskel⟩, hywf, hyafter⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hy
     obtain ⟨z, r₂, hs₂⟩ := hR₂.cons
     rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
@@ -2330,6 +2332,7 @@ theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseAssign] at h
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at h
   rw [Parse.bind_eq (Parse.startsArrow_eq s)] at h
   cases harr : Parse.arrowStart (s.rest.map (·.kind)) with
   | true =>
@@ -2347,7 +2350,10 @@ theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.
   obtain ⟨y, r₁, hs₁⟩ := gl.ready.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₁)] at h
   by_cases harrow : y.isPunct "=>" = true
-  · rw [if_pos harrow] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
+  · rw [if_pos harrow, Parse.bind_ok] at h
+    obtain ⟨_, _, hf, -⟩ := h
+    rw [Parse.diagnoseArrowDefault_ok] at hf
+    exact absurd hf (Parse.failAt_ne_ok _ _ _ _ _)
   rw [if_neg harrow, Parse.pure_bind, Parse.bind_ok] at h
   obtain ⟨v, s₂, hv, h⟩ := h
   have hT₁ : s₁.target = T := gl.kept.target_eq.trans hT
@@ -3272,7 +3278,7 @@ theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse
     GivesE T .primary (Parse.parsePrimary (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
-  simp only [Parse.parsePrimary] at h
+  simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   have hadv : x.kind ≠ .eof → Ready (past s x r) := fun hx => hR.past hs (hR.more hs hx)
   have htok : x.kind ≠ .eof → Word.ok T [x.kind] = true := fun hne => hT ▸ hR.tok (by simp [hs]) hne
@@ -3919,7 +3925,7 @@ theorem exprs_give (T : Edition) : ∀ f : Nat,
       | (simp only [Parse.parseArrayLiteral] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseProperty] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseObjectLiteral] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
-      | (simp only [Parse.parsePrimary] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
+      | (simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
   | f + 1 => by
     obtain ⟨hE, hA, hC, hB, hU, hP, hL, hArgs, hArr, hProp, hObj, hPrim, hW, hNew⟩ := exprs_give T f
     exact ⟨parseExpression_gives hA, parseAssign_gives hA hC hW, parseConditional_gives hA (hB 0),
@@ -4225,9 +4231,11 @@ theorem parseVarDecl_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : To
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
     (h : Parse.parseVarDecl s = .ok d s') : Ready s' ∧ Kept s s' ∧ d.wf T = true ∧ WordsOK T d.words := by
   simp only [Parse.parseVarDecl] at h
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at h
   rw [Parse.bind_ok] at h; obtain ⟨d₁, s₁, hd, h⟩ := h
   obtain ⟨hR₁, hK₁, hw, hok⟩ := parseDeclaration_inv hR hT hs hx hd
   rw [Parse.bind_ok] at h; obtain ⟨_, s₂, he, h⟩ := h
+  rw [Parse.diagnoseArrowDefault_ok] at he
   obtain ⟨hR₂, hK₂⟩ := endStatement_inv hR₁ he
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   exact ⟨hR₂, hK₁.trans hK₂, hw, hok⟩
@@ -5683,7 +5691,9 @@ theorem listStep_wf {α : Type} {T : Edition} {P : α → Prop} {close : String}
   rw [if_neg hc, Parse.pure_bind, Parse.bind_ok] at h
   obtain ⟨_, s₁, hr1, h⟩ := h
   obtain rfl := hrefuse _ _ _ hr1
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s₁ = .ok s₁ s₁ from rfl)] at h
   rw [Parse.bind_ok] at h; obtain ⟨y, s₂, hy, h⟩ := h
+  rw [Parse.diagnoseArrowDefault_ok] at h
   obtain ⟨hR₂, hK₂, hyw⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hy
   have hwf' : ∀ x ∈ (items.push y).toList, P x := by
     intro x' hx'
@@ -7002,7 +7012,6 @@ theorem parseTokens_wf {toks : List Token} {T : Edition} {m : Module}
   split at h
   · rename_i m' s' hm
     simp only [Except.ok.injEq] at h; subst h
-    have hm := Parse.diagnoseArrowDefault_ok.mp hm
     exact parseModule_wf ⟨⟨by simp, rfl⟩, by simp, by simpa using he, hlex⟩ rfl rfl rfl hm
   · cases h
 
