@@ -90,12 +90,18 @@ a transfer with pure functions.
 
 ### What is proved
 
-A pure function takes and returns `int`, `int64`, `bool` and `string`
-values, one or several, and calls only other pure functions. Its body may declare locals with
+A pure function takes and returns `int`, `int64`, `bool`, `string` and
+`error` values, one or several, and calls only other pure functions. Its body may declare locals with
 `:=` or `var`, assign them with `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `++`
 and `--`, test with `if`, `else` and `switch`, and return. The translator writes each pure
 function through `tolean/Go/Translate/Pure.lean`, which proves that
 translation, and it writes everything else as before.
+
+A parameter without a name, as in `func Ignore(int) int`, still takes an
+argument. The output names it `_`, as the interpreter binds it. A function,
+parameter or local whose name Lean reads as a keyword, such as `partial`, is
+written quoted, as `«partial»`. A field with such a name keeps the function
+on the string translation. The corpus package `fallback` shows both.
 
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
@@ -343,6 +349,27 @@ so the function returns `Except`. The
 [decision record](../decisions/2026-11-30-go-range-slices.md) gives the
 details, and the corpus package `ranges` shows the output.
 
+The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
+`fmt.Errorf` with a literal format that starts with `%w` and has no other
+verb, when the file imports the package by its exact standard library path,
+`"errors"` or `"fmt"`. A package of another path whose name is `errors` or
+`fmt`, such as `example.com/errors`, may define `New` otherwise, so its calls
+stay refused, and so do these calls in every file of the package when any
+file binds the name `errors` or `fmt` to another path, since the
+declarations of a package do not record their file. An import without an
+alias binds the name in the imported package clause, which can be `errors`
+or `fmt` for any path, so an import without an alias of a path outside a
+short list of standard library paths refuses these calls too. The arguments of `errors.New` and `fmt.Errorf` count as call
+arguments for the order of checks: Go evaluates them first, so an expression
+that mixes a check inside them with one outside is refused, as for other
+calls. An error compares only with `nil`,
+as `Go.isNil e`. Comparing two errors that are not `nil`, package-level
+sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
+struct fields or slices stay refused, because Go compares errors by
+identity, which the model leaves out. The
+[decision record](../decisions/2026-12-05-go-errors.md) gives the details,
+and the corpus package `errs` shows the output.
+
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
 `x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
@@ -486,8 +513,10 @@ defines an encoder for each struct, such as `encPoint`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
 the interpreter returns them. The reasons for the other functions are a
-loop that the certificate cannot prove yet, a method, or a package-level
-variable that changes. The
+loop that the certificate cannot prove yet. A function that uses
+package-level variables takes them as parameters and returns their new
+values after its results, in the interpreter and in the printed Lean, so
+its theorem has the form of any other. The
 manifest marks the theorems as proved, and the translator as proved only
 when every function of the output has one. It keeps the parser tested,
 because the certificate does not check the parse.
@@ -527,6 +556,11 @@ from `tests/go` after `lake build`:
 ```sh
 go run ./differential
 ```
+
+A failing seed is a bug in the generator, the translator or the printer;
+[this record](../decisions/2026-12-05-go-differential-seeds.md) shows
+one of each. Rebuild `tolean` before a run, because a stale binary gives
+false failures.
 
 `TOLEAN_SEED` repeats a run, `TOLEAN_PROGRAMS` sets the number of random
 programs, and `TOLEAN_KEEP=1` keeps the generated files.

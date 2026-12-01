@@ -325,7 +325,7 @@ def Feature.describe : Feature → String
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
@@ -366,3 +366,9 @@ end tolean.TypeScript
 -- field uses OrdinaryGet (ES2024 §10.1.8.1). A named union of anonymous shapes
 -- uses the existing strict tag tests and SwitchStatement (ES2024 §14.12).
 -- Every supported target has these operations.
+
+-- A case clause with no statements, as in `case 'a': case 'b': return 1;`,
+-- shares the body of the next clause, because CaseBlockEvaluation (ES2015
+-- §13.12.9, ES2024 §14.12.4) runs on from a matched clause until a clause
+-- completes abruptly. An empty clause completes normally, so it adds no
+-- edition gate. Every supported target has this rule.

@@ -150,6 +150,41 @@ loops. `borrowSplit` turns such a `return;` into `break;`
 function in both cases. The spec and the translator read the same rewritten
 body, so the proofs did not change.
 
+A borrowing body may hold a `switch` at its top level (issue #334).
+`borrowSplit` writes it as an `if` chain (`borrowSwitches`): each clause
+becomes `if (d === label)`, and a `default` clause becomes the final `else`.
+JavaScript evaluates the scrutinee once, but the chain evaluates it for each
+test. That is the same here, because a borrowing body's tests only read
+values. Each clause must end with `break;`, so no clause falls through, and
+no other `break` may end the `switch` early. In the last statement of a
+`void` function a clause may end with `return;` instead, because nothing
+runs after the `switch`. A `switch` that does not fit stays as it is, and the
+borrow check refuses it with the usual message. The spec and the translator
+read the same rewritten body, so the proofs did not change.
+
+Two limits keep the `if` chain exact (issues #407 and #408). A trailing
+clause that does nothing goes only when its label is a literal, because JS
+evaluates a label when no case before it matched, and another label may
+change a map or throw. A `switch` whose clauses all do nothing goes only
+when its scrutinee is a literal too. And a `switch` whose clauses declare a
+local outside braces stays a `switch`, so the borrow check refuses it. The
+clauses share one scope, so such a local has a temporal dead zone across
+them, and two clauses may not declare the same name. Separate branches
+would lose both. A clause that is one block followed by `break;` keeps its
+declarations in the block, which the branch holds as it is.
+
+A `switch` on the tag of a union may end in a `default` that checks that
+the cases cover every member, as in `const unhandled: never = place;`
+(issue #392). The `if` chain could not hold it: after the cases before the
+last one, a single member is left, and the translator refuses a test of its
+tag. So `borrowSwitches` keeps such a `switch` as a `switch`
+(`endsInNeverCheck`). The translator then reads it as for an ordinary
+function, as a `match` on the tag, and `checksNever` checks the `default`.
+In the last statement of a `void` function, a clause's `return;` becomes
+`break;`, because nothing follows. The borrow checks read the kept `switch`
+as an `if` on its scrutinee that holds all its clauses (`borrowView`). The
+spec runs the same body, so `program_sound` covers it without new proofs.
+
 A call of a borrowing function now finds the function through `resolve`,
 as an ordinary call does, and runs its body in the function's own file. That
 file's borrow list says which parameters the function borrows. For a function
@@ -171,16 +206,36 @@ already ensured, so no file of the corpus that was accepted before is refused
 now. A borrowing function still forwards only to borrowing functions of its
 own file.
 
-Step 8 remains open. Any other
-`return` inside a loop remains refused too, because the spec runs a
-borrowing body to normal completion only.
-Borrowing functions receive no per-file certificate yet. A wider
-result must preserve the final parameter bindings on every supported
-completion path; the statement proof must also relate newly declared
-source and output variables before a returned value can be copied out.
+## What Step 8 leaves out
+
+Step 8 is closed. Four narrowings remain, and each is refused at
+translation.
+
+A borrowing function may not forward its maps to an imported borrowing
+function. The forwarding check (`borrowCallsValid`) reads only the borrow list
+of the function's own file. Lifting this would need that check to read the
+imported list too. No program of the corpus or of the issues needs it.
+
+A `return` inside a loop is refused, except a `return;` in the final loop of
+a `void` function. The spec runs a borrowing body to normal completion
+only. A `return` in the middle of a loop would need the loop translation to
+carry an early exit together with the maps. The reject fixture
+`mapBorrowLoopEarlyReturn.ts` records this.
+
+A `switch` must stand at the top of the body. Each of its clauses must end
+with `break;`, except the last, or with `return;` in the final statement of
+a `void` function. The rewrite into an `if` chain is exact only for these
+shapes. A clause that falls through would need the rest of the `switch` to
+run as well.
+
+`tolean certify` refuses a file that declares a borrowing function. It
+checks the file on its own, and when the file's borrow list (`borrowsOf`)
+is not empty it stops with "a map borrow has no certificate yet". So the
+file's other functions get no certificate either. `program_sound` still
+covers these files.
 
 Reject fixtures in `tests/typescript/corpus/translate/reject/mapBorrow*.ts`
-and `tests/typescript/corpus/translate/projects/reject/importedMapBorrow`
+and `tests/typescript/corpus/translate/projects/reject/importedBorrowForward`
 record this boundary. Each of them fails translation today. Several of the
 refusals still use a general message, such as the one for a `void` return
 type, because the translator accepts no borrow shape that they would match.

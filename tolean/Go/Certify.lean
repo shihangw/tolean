@@ -421,12 +421,10 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
 
 /-- Why the certificate leaves out the function `d`, or `none` when it has
 a theorem. `covered` holds the functions before it that have one. -/
-def refusal (prog : Eval.Program) (structs : Structs) (ns : String) (covered : List String) :
+def refusal (structs : Structs) (ns : String) (covered : List String) :
     IR.Decl → Option String
-  | .function name params ret body =>
-    if prog.stateful.contains name then
-      some "a function that uses a package-level variable that changes has no certificate yet"
-    else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
+  | .function _ params ret body =>
+    if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
       some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
@@ -484,7 +482,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret _ := d | continue
-    if let some reason := refusal prog structs transNs covered d then
+    if let some reason := refusal structs transNs covered d then
       skipped := skipped ++ [(name, reason)]
       continue
     let .function _ _ _ body := d | continue

@@ -46,7 +46,7 @@ Go guide documents it from then on.
 | Later: a named type over a composite type, such as `type Pair [2]int` or `type Q P` for a struct `P` | Needs arrays, and struct identity under a second name | Refused until then |
 | Done: `==` and `!=` on structs, as `decide (p = q)` on a structure that derives `DecidableEq`; a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
 | A struct with a field outside `int`, `int64`, `bool` and `string`, a keyed literal that reorders fields, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
-| `error`, `errors.New` and `fmt.Errorf` with a leading `%w` | `Option GoError`, as today | Other uses of `fmt` |
+| Done: `error`, `errors.New` and `fmt.Errorf` with a literal format that starts with `%w`, and `==` or `!=` with `nil` ([decision](../decisions/2026-12-05-go-errors.md)) | `Option GoError`, as today; `Go.isNil` for a comparison with `nil` | Other uses of `fmt` and `errors`, comparing two errors that are not `nil`, package-level sentinel errors, and errors in struct fields or slices |
 
 ### Statements and loops
 
@@ -87,23 +87,26 @@ with a check outside one, is refused: gc tests the argument's check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
-([decision](../decisions/2026-12-04-go-slice-check-order.md)).
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). Slices and
+checks that all sit inside the arguments of calls are kept when the slices
+come first
+([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
 ### Methods and effects
 
 | Go | Lean | Refused |
 |---|---|---|
-| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
-| Later: certificates for functions that use package state | The proved path accepts them, but the certificate's `translated` theorem fails. The kernel cannot run `translateFuncs` on such a package, because the spec functions that thread state (`Stmt.declares`, `Stmt.callsOK`, `Stmt.thread` and `Stmt.withState` in `Spec/Eval.lean`) use well-founded recursion. They need structural recursion first | The certificate leaves these functions out |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
+| Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
 
 ### Checks
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, and methods with a value receiver ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Package state is open; nested loops wait on the proved path (see Statements and loops) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
 
 ## Open questions
 

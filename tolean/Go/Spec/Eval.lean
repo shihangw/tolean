@@ -58,6 +58,9 @@ inductive Val where
   subset never changes an element or appends, so a slice is its list of
   elements, which no other slice shares. -/
   | slice (elems : List Val)
+  /-- A value of type `error`: `none` is `nil`, and otherwise how the error
+  was made (`errors.New` or `fmt.Errorf` with a leading `%w`). -/
+  | err (e : tolean.Go.error)
 deriving Inhabited, Repr
 
 mutual
@@ -81,6 +84,7 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
     match Val.decEqList a b with
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse (by simp [h])
+  | .err a, .err b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
   | .int _, .bool _ | .int _, .str _ | .int _, .strct _
   | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
   | .str _, .int _ | .str _, .bool _ | .str _, .strct _
@@ -88,7 +92,10 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
   | .int _, .pair .. | .bool _, .pair .. | .str _, .pair .. | .strct _, .pair ..
   | .pair .., .int _ | .pair .., .bool _ | .pair .., .str _ | .pair .., .strct _
   | .slice _, .int _ | .slice _, .bool _ | .slice _, .str _ | .slice _, .strct _ | .slice _, .pair ..
-  | .int _, .slice _ | .bool _, .slice _ | .str _, .slice _ | .strct _, .slice _ | .pair .., .slice _ =>
+  | .int _, .slice _ | .bool _, .slice _ | .str _, .slice _ | .strct _, .slice _ | .pair .., .slice _
+  | .err _, .int _ | .err _, .bool _ | .err _, .str _ | .err _, .strct _ | .err _, .pair ..
+  | .err _, .slice _ | .int _, .err _ | .bool _, .err _ | .str _, .err _ | .strct _, .err _
+  | .pair .., .err _ | .slice _, .err _ =>
     isFalse (by simp)
 
 def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
@@ -224,6 +231,9 @@ def eqVal : Val → Val → Option Bool
   | .bool a, .bool b => some (decide (a = b))
   | .str a, .str b => some (decide (a = b))
   | .strct fs, .strct gs => eqFields fs gs
+  -- Go compares an error with `nil`. Two errors that are not `nil` compare
+  -- by the identity of what made them, which the model leaves out.
+  | .err a, .err b => if a.isNone || b.isNone then some (a.isNone && b.isNone) else none
   | _, _ => none
 
 theorem eqFields_nil : eqFields [] [] = some true := rfl
@@ -651,6 +661,9 @@ structure Program where
   /-- Each method name that one method of the package declares, and the
   name of its function, `T.M`. -/
   methods : List (String × String) := []
+  /-- The complete paths of the packages that the file imports under their
+  own names, such as `errors`, `fmt` or `example.com/errors`. -/
+  imports : List String := []
 
 /-- The names of the parameters, in order. A parameter without a name, as in
 `func f(int) int`, still takes an argument, and its name is `_`, which no
@@ -667,6 +680,71 @@ standard library helper that the WebAssembly build of the library does not
 have, so the playground's translator would not link. -/
 def importName (raw : String) : String :=
   String.ofList (((raw.splitOn "/").getLast?.getD raw).toList.filter (· != '"'))
+
+/-- The quoted path of an import without its quotes, dropped character by
+character for the same reason as in `importName`. -/
+def importPath (raw : String) : String :=
+  String.ofList (raw.toList.filter (· != '"'))
+
+/-- The complete paths of the packages that one declaration imports under
+their own names. The subset gives standard library meaning to `errors.New`
+and `fmt.Errorf` only when the path is exactly `errors` or `fmt`: a package
+`example.com/errors` also has the name `errors` but may define `New`
+otherwise. -/
+def importsOf : Decl → List String
+  | .gen (.mk _ _ specs) => specs.flatMap fun
+    | .import _ raw none => [importPath raw]
+    | _ => []
+  | _ => []
+
+/-- The name and complete path of each import of one declaration: its
+alias when it has one, else the last part of its path. -/
+def importBindings : Decl → List (String × String)
+  | .gen (.mk _ _ specs) => specs.flatMap fun
+    | .import _ raw alias => [(alias.getD (importName raw), importPath raw)]
+    | _ => []
+  | _ => []
+
+/-- Standard library paths whose package clause names the last part of the
+path, so that an import of one without an alias binds that name. -/
+def knownStdPaths : List String :=
+  ["errors", "fmt", "strings", "strconv", "bytes", "math", "math/bits", "sort",
+   "unicode", "unicode/utf8", "time", "context", "io", "os", "sync", "slices", "maps"]
+
+/-- The paths that the package imports under their own names, keeping a
+path only when no import of any file may bind the same name to another path.
+The declarations of a package come from all its files, and each file has
+its own imports: `a.go` may import `errors` while `b.go` imports
+`example.com/errors`, so a call `errors.New` in `b.go` is not the
+standard library's. An import without an alias binds the name in the
+package clause of the imported package, which need not be the last part of
+its path: `example.com/custom` may say `package errors`. The translator
+does not read that clause, so an import without an alias of a path outside
+`knownStdPaths` may bind any name, and then no path keeps its meaning.
+Since the declarations do not record their file, a name that two imports
+bind to different paths gives no package meaning at all. -/
+def packageImports (decls : List Decl) : List String :=
+  let bindings := decls.flatMap importBindings
+  let unknown := (decls.flatMap importsOf).any (!knownStdPaths.contains ·)
+  if unknown then []
+  else (decls.flatMap importsOf).filter fun path =>
+    bindings.all fun (n, q) => n != importName path || q == path
+
+/-- `x` names a package whose functions the subset calls, `errors` or `fmt`.
+A method call on `x` is then a call of the package. -/
+def pkgName : Expr → Bool
+  | .ident _ n => n == "errors" || n == "fmt"
+  | _ => false
+
+/-- A format of `fmt.Errorf` that the subset models: a string literal that
+starts with `%w` and has no other verb, so that the error wraps the first
+argument, its only one, and the rest of the message is text. -/
+def errorfFormat : Expr → Bool
+  | .lit _ .string raw =>
+    match stringLit? raw with
+    | some f => f.startsWith "%w" && (f.toList.filter (· == '%')).length == 1
+    | none => false
+  | _ => false
 
 /-- The names that one top-level declaration binds. `init` and `_` bind
 nothing, and a method binds no package name. An import binds its name, or the
@@ -747,6 +825,8 @@ def predeclared (p : Program) (name : String) : Option Val :=
   else match name with
     | "true" => some (.bool true)
     | "false" => some (.bool false)
+    -- `nil` as an error. The subset uses it only where an error goes.
+    | "nil" => some (.err none)
     | _ => none
 
 /-- The predeclared function that the name `f` calls, unless the package
@@ -972,6 +1052,8 @@ def basicZero (names : List String) : Expr → Option Val
       | "int" | "int64" => some (.int 0)
       | "bool" => some (.bool false)
       | "string" => some (.str "")
+      -- An error is `nil`.
+      | "error" => some (.err none)
       | _ => none
   | _ => none
 
@@ -1075,41 +1157,40 @@ def specsIdents : List Spec → List String
 
 end
 
+mutual
+
 /-- The names that a statement declares: the left of `:=`, of a `range`
 with `:=` and of a type switch's guard, and the names of `var` and `const`
 specs. -/
 def Stmt.declares : Stmt → List String
-  | .block _ ss => ss.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .block _ ss => stmtsDeclares ss
   | .assign _ ":=" lhs _ => exprsIdents lhs
   | .decl _ (.mk _ _ specs) => specs.flatMap fun
     | .value _ ns _ _ => ns
     | _ => []
-  | .ifStmt _ i _ b e =>
-    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares b ++
-      (match e with | some e => Stmt.declares e | none => [])
-  | .forStmt _ i _ p b =>
-    (match i with | some i => Stmt.declares i | none => []) ++
-      (match p with | some p => Stmt.declares p | none => []) ++ Stmt.declares b
+  | .ifStmt _ i _ b e => optStmtDeclares i ++ Stmt.declares b ++ optStmtDeclares e
+  | .forStmt _ i _ p b => optStmtDeclares i ++ optStmtDeclares p ++ Stmt.declares b
   | .range _ op k v _ b =>
     (if op == some ":=" then optExprIdents k ++ optExprIdents v else []) ++ Stmt.declares b
-  | .switchStmt _ i _ _ cs =>
-    (match i with | some i => Stmt.declares i | none => []) ++
-      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
-  | .typeSwitch _ i g _ cs =>
-    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares g ++
-      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .switchStmt _ i _ _ cs => optStmtDeclares i ++ clausesDeclares cs
+  | .typeSwitch _ i g _ cs => optStmtDeclares i ++ Stmt.declares g ++ clausesDeclares cs
   | _ => []
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.declares` of each statement, in order. -/
+def stmtsDeclares : List Stmt → List String
+  | [] => []
+  | s :: ss => Stmt.declares s ++ stmtsDeclares ss
+
+def optStmtDeclares : Option Stmt → List String
+  | none => []
+  | some s => Stmt.declares s
+
+/-- `Stmt.declares` of each statement of each clause. -/
+def clausesDeclares : List CaseClause → List String
+  | [] => []
+  | .mk _ _ body :: cs => stmtsDeclares body ++ clausesDeclares cs
+
+end
 
 /-- The names of the parameters or results of a function, with `_` for one
 without a name. -/
@@ -1175,6 +1256,8 @@ def writerCall? (writers : List String) : Expr → Option String
 def noWriter (writers : List String) (names : List String) : Bool :=
   !names.any writers.contains
 
+mutual
+
 /-- Each call of a function of `writers` in the statement stands alone: as a
 statement `g(…)`, after `=` or `:=`, or after `return`, with no such call in
 its arguments, and only in a block, a branch of an `if`, the body of a loop or
@@ -1182,7 +1265,7 @@ a clause of a switch. A call inside an expression would change the state at
 a point that Go leaves unspecified ("Order of evaluation"), so it is outside
 the model. -/
 def Stmt.callsOK (writers : List String) : Stmt → Bool
-  | .block _ ss => ss.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+  | .block _ ss => stmtsCallsOK writers ss
   | .expr _ (.call _ (.ident _ _) args false) => noWriter writers (exprsIdents args)
   | .assign _ op lhs [.call _ (.ident _ g) args false] =>
     (op == "=" || op == ":=" || !writers.contains g) &&
@@ -1190,28 +1273,33 @@ def Stmt.callsOK (writers : List String) : Stmt → Bool
   | .ret _ [.call _ (.ident _ _) args false] => noWriter writers (exprsIdents args)
   | .ifStmt _ i c b e =>
     noWriter writers (optStmtIdents i ++ Expr.idents c) && Stmt.callsOK writers b &&
-      (match e with | some e => Stmt.callsOK writers e | none => true)
+      optCallsOK writers e
   | .forStmt _ i c p b =>
     noWriter writers (optStmtIdents i ++ optExprIdents c ++ optStmtIdents p) && Stmt.callsOK writers b
   | .range _ _ k v x b =>
     noWriter writers (optExprIdents k ++ optExprIdents v ++ Expr.idents x) && Stmt.callsOK writers b
   | .switchStmt _ i t _ cs =>
-    noWriter writers (optStmtIdents i ++ optExprIdents t) &&
-      cs.attach.all fun ⟨.mk _ es body, _⟩ =>
-        noWriter writers (match es with | some es => exprsIdents es | none => []) &&
-          body.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+    noWriter writers (optStmtIdents i ++ optExprIdents t) && clausesCallsOK writers cs
   | s => noWriter writers (Stmt.idents s)
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.callsOK` of each statement. -/
+def stmtsCallsOK (writers : List String) : List Stmt → Bool
+  | [] => true
+  | s :: ss => Stmt.callsOK writers s && stmtsCallsOK writers ss
+
+def optCallsOK (writers : List String) : Option Stmt → Bool
+  | none => true
+  | some s => Stmt.callsOK writers s
+
+/-- Each clause calls no writer in its expressions, and its statements pass
+`Stmt.callsOK`. -/
+def clausesCallsOK (writers : List String) : List CaseClause → Bool
+  | [] => true
+  | .mk _ es body :: cs =>
+    (noWriter writers (match es with | some es => exprsIdents es | none => []) &&
+      stmtsCallsOK writers body) && clausesCallsOK writers cs
+
+end
 
 /-- The name under which a call of a function that assigns state at `sp`
 gives the new value of `x`. Go names have no `'`, so no Go code reads it. -/
@@ -1227,6 +1315,8 @@ def Stmt.threadOne (sp : Span) : List Stmt → Stmt
   | [s] => s
   | ss => .block sp ss
 
+mutual
+
 /-- The statement with each call `g(…)` of a function that assigns state
 taking the new state (Go specification, "Calls"). `vars` are the variables of
 state, `arity` gives the number of results of each function, and `k` is the
@@ -1239,7 +1329,7 @@ number of results of the function that the statement stands in.
   then `return r₁', …, rₖ'`. -/
 def Stmt.thread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
     Stmt → List Stmt
-  | .block sp ss => [.block sp (ss.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s)]
+  | .block sp ss => [.block sp (stmtsThread vars writers arity k ss)]
   | .expr sp e =>
     match writerCall? writers e with
     | some g =>
@@ -1263,58 +1353,66 @@ def Stmt.thread (vars writers : List String) (arity : List (String × Nat)) (k :
     | none => [.ret sp [e]]
   | .ifStmt sp i c b e =>
     [.ifStmt sp i c (Stmt.threadOne sp (Stmt.thread vars writers arity k b))
-      (match e with
-        | some e => some (Stmt.threadOne sp (Stmt.thread vars writers arity k e))
-        | none => none)]
+      (optThread vars writers arity k sp e)]
   | .forStmt sp i c p b => [.forStmt sp i c p (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
   | .range sp op key v x b =>
     [.range sp op key v x (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
-  | .switchStmt sp i t bsp cs =>
-    [.switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s))]
+  | .switchStmt sp i t bsp cs => [.switchStmt sp i t bsp (clausesThread vars writers arity k cs)]
   | s => [s]
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.thread` of each statement, in order. -/
+def stmtsThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
+    List Stmt → List Stmt
+  | [] => []
+  | s :: ss => Stmt.thread vars writers arity k s ++ stmtsThread vars writers arity k ss
+
+def optThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) (sp : Span) :
+    Option Stmt → Option Stmt
+  | none => none
+  | some e => some (Stmt.threadOne sp (Stmt.thread vars writers arity k e))
+
+/-- `stmtsThread` of the statements of each clause. -/
+def clausesThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
+    List CaseClause → List CaseClause
+  | [] => []
+  | .mk csp es body :: cs => .mk csp es (stmtsThread vars writers arity k body) ::
+      clausesThread vars writers arity k cs
+
+end
+
+mutual
 
 /-- `return es` in a function that assigns state: the values, then the final
 value of each variable of `vars`. A bare `return` of a function with named
 results stays as it is, outside the model. -/
 def Stmt.withState (vars : List String) (named : Bool) : Stmt → Stmt
-  | .block sp ss => .block sp (ss.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s)
+  | .block sp ss => .block sp (stmtsWithState vars named ss)
   | .ret sp es =>
     if named && es.isEmpty then .ret sp es else .ret sp (es ++ vars.map (.ident sp))
   | .ifStmt sp i c b e =>
-    .ifStmt sp i c (Stmt.withState vars named b)
-      (match e with | some e => some (Stmt.withState vars named e) | none => none)
+    .ifStmt sp i c (Stmt.withState vars named b) (optWithState vars named e)
   | .forStmt sp i c p b => .forStmt sp i c p (Stmt.withState vars named b)
   | .range sp op k v x b => .range sp op k v x (Stmt.withState vars named b)
-  | .switchStmt sp i t bsp cs =>
-    .switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
-  | .typeSwitch sp i g bsp cs =>
-    .typeSwitch sp i g bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
+  | .switchStmt sp i t bsp cs => .switchStmt sp i t bsp (clausesWithState vars named cs)
+  | .typeSwitch sp i g bsp cs => .typeSwitch sp i g bsp (clausesWithState vars named cs)
   | s => s
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.withState` of each statement. -/
+def stmtsWithState (vars : List String) (named : Bool) : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => Stmt.withState vars named s :: stmtsWithState vars named ss
+
+def optWithState (vars : List String) (named : Bool) : Option Stmt → Option Stmt
+  | none => none
+  | some e => some (Stmt.withState vars named e)
+
+/-- `stmtsWithState` of the statements of each clause. -/
+def clausesWithState (vars : List String) (named : Bool) : List CaseClause → List CaseClause
+  | [] => []
+  | .mk csp es body :: cs => .mk csp es (stmtsWithState vars named body) ::
+      clausesWithState vars named cs
+
+end
 
 /-- The body that a function of the program runs. A function that assigns
 state returns the state after its results, and one without results returns
@@ -1356,6 +1454,7 @@ def program (decls : List Decl) : Program :=
   { funcs := fs.filterMap (funcOf (vars.map (·.1)) stateful writers arities)
     arities := arities
     methods := methodTable decls
+    imports := packageImports decls
     names := names
     types := declTypes names decls
     consts := decls.flatMap (declConsts names) ++
@@ -1393,6 +1492,8 @@ def basicZeroOf (p : Program) : Expr → Option Val
       | "int" | "int64" => some (.int 0)
       | "bool" => some (.bool false)
       | "string" => some (.str "")
+      -- `error`, whose zero value is `nil`.
+      | "error" => some (.err none)
       | _ => none
   | _ => none
 
@@ -1538,6 +1639,27 @@ of a function that assigns state is outside the model inside an expression. -/
 def stateArgs (p : Program) (f : String) (args : List Expr) : List Expr :=
   (stateNames p f).map (.ident default) ++ args
 
+/-- A function of a package that the subset calls. -/
+inductive PkgFn where
+  /-- `errors.New(s)`. -/
+  | errorsNew
+  /-- `fmt.Errorf("%w…", e)`. -/
+  | errorf
+deriving DecidableEq
+
+/-- The function of a package that `x.m(args)` calls, when `x` names the
+package `errors` or `fmt`: the file imports it and no variable hides it. -/
+def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option PkgFn
+  | .ident _ n, m, args =>
+    if (env.lookup n).isSome then none
+    else if n == "errors" && m == "New" && args.length == 1 && p.imports.contains "errors" then
+      some .errorsNew
+    else if n == "fmt" && m == "Errorf" && p.imports.contains "fmt" &&
+        (match args with | [f, _] => errorfFormat f | _ => false) then
+      some .errorf
+    else none
+  | _, _, _ => none
+
 mutual
 
 /-- The value of `e`. `fuel` bounds the depth of nested calls, so that the
@@ -1605,13 +1727,26 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
       -- A call of a function that assigns state stands alone in a statement
       -- (`Stmt.callsOK`), and gives the new state after its results.
       | none => callFunc p fuel env f args
+  -- `errors.New(s)`: a new error that is not `nil` (package `errors`), and
+  -- `fmt.Errorf("%w…", e)`: an error that wraps `e` (package `fmt`). The
+  -- format is a string literal, so evaluating it cannot fail. Otherwise
   -- `x.M(a, …)` calls the method `M` with `x` as the receiver, evaluated
   -- before the arguments (Go specification, "Calls" and "Order of
   -- evaluation"). A method that assigns state is outside the model here too.
   | .call _ (.selector _ x m) args false =>
-    match p.methods.lookup m with
-    | some f => if p.writers.contains f then none else callFunc p fuel env f (x :: args)
-    | none => none
+    match pkgCall p env x m args with
+    | some .errorsNew =>
+      (evalList p fuel env args).andThen fun
+        | [.str s] => .ok (.err (tolean.Go.errorsNew s))
+        | _ => none
+    | some .errorf =>
+      (evalList p fuel env args).andThen fun
+        | [_, .err e] => .ok (.err (tolean.Go.errorf e))
+        | _ => none
+    | none =>
+      match p.methods.lookup m with
+      | some f => if p.writers.contains f then none else callFunc p fuel env f (x :: args)
+      | none => none
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
   -- `T{…}`: the elements are evaluated in order (Go specification, "Order
