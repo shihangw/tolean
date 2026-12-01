@@ -1,9 +1,9 @@
 {"tolean": "0.3.1",
  "sources":
- [{"sha256": "6ab696aecfbb0fe922d48a08a613a33c61012bf5b431ef7fac6dac08f3962332",
+ [{"sha256": "499688897160e4ee9e461ccfc6b76e1a292f0c328a38ab4bcc81913acd49303d",
    "path": "corpus/translate/structeq/structeq.go"}],
  "output":
- {"sha256": "00f08f84771978ea81516294535de7ae25ecb0e2a1abd36c7b8cd65c5ff5f181",
+ {"sha256": "326442271a1aa120d67e17670de2357551b2d3a67f833aedbf612d206a54ac70",
   "path": "corpus/translate/structeq/Structeq.lean"},
  "nodes":
  [{"status": "tested",
