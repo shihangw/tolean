@@ -113,3 +113,17 @@ private def boolFn (body : String) : String :=
 -- A file that does not import the package.
 #guard refusedIn parseBare (errFn "return errors.New(\"a\")")
 #guard refusedIn parseBare (errFn "return fmt.Errorf(\"%w\", nil)")
+
+-- A package whose name is `errors` or `fmt` but whose path is not the
+-- standard library's: its `New` or `Errorf` may return anything.
+private def parseOther (src : String) : Except String (List Syntax.Decl) := do
+  match Syntax.parse ("package k\n\nimport (\n\t\"example.com/errors\"\n\t\"example.com/x/fmt\"\n)\n" ++ src) with
+  | .ok file => return file.decls
+  | .error _ => throw "the errors test did not parse"
+#guard refusedIn parseOther (errFn "return errors.New(\"a\")")
+#guard refusedIn parseOther (boolFn "return errors.New(\"x\") == nil")
+#guard refusedIn parseOther (errFn "return fmt.Errorf(\"%w\", nil)")
+-- Go evaluates the arguments of the constructors before the other checks of
+-- the expression, so mixing the two orders is refused, as for other calls.
+#guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (errors.New(ss[2]) == nil)")
+#guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)")

@@ -661,8 +661,8 @@ structure Program where
   /-- Each method name that one method of the package declares, and the
   name of its function, `T.M`. -/
   methods : List (String × String) := []
-  /-- The packages that the file imports under their own names, such as
-  `errors` and `fmt`. -/
+  /-- The complete paths of the packages that the file imports under their
+  own names, such as `errors`, `fmt` or `example.com/errors`. -/
   imports : List String := []
 
 /-- The names of the parameters, in order. A parameter without a name, as in
@@ -681,10 +681,19 @@ have, so the playground's translator would not link. -/
 def importName (raw : String) : String :=
   String.ofList (((raw.splitOn "/").getLast?.getD raw).toList.filter (· != '"'))
 
-/-- The packages that one declaration imports under their own names. -/
+/-- The quoted path of an import without its quotes, dropped character by
+character for the same reason as in `importName`. -/
+def importPath (raw : String) : String :=
+  String.ofList (raw.toList.filter (· != '"'))
+
+/-- The complete paths of the packages that one declaration imports under
+their own names. The subset gives standard library meaning to `errors.New`
+and `fmt.Errorf` only when the path is exactly `errors` or `fmt`: a package
+`example.com/errors` also has the name `errors` but may define `New`
+otherwise. -/
 def importsOf : Decl → List String
   | .gen (.mk _ _ specs) => specs.flatMap fun
-    | .import _ raw none => [importName raw]
+    | .import _ raw none => [importPath raw]
     | _ => []
   | _ => []
 

@@ -342,7 +342,13 @@ details, and the corpus package `ranges` shows the output.
 
 The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 `fmt.Errorf` with a literal format that starts with `%w` and has no other
-verb, when the file imports the package. An error compares only with `nil`,
+verb, when the file imports the package by its exact standard library path,
+`"errors"` or `"fmt"`. A package of another path whose name is `errors` or
+`fmt`, such as `example.com/errors`, may define `New` otherwise, so its calls
+stay refused. The arguments of `errors.New` and `fmt.Errorf` count as call
+arguments for the order of checks: Go evaluates them first, so an expression
+that mixes a check inside them with one outside is refused, as for other
+calls. An error compares only with `nil`,
 as `Go.isNil e`. Comparing two errors that are not `nil`, package-level
 sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
 struct fields or slices stay refused, because Go compares errors by

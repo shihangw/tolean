@@ -1779,6 +1779,108 @@ func run(dir, name string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// regression is a program whose Go behavior once disagreed with the proved
+// translation. Go must print want for F(), and the proved path must refuse F.
+type regression struct {
+	name   string
+	source string
+	// files are more files of the module, by path, such as a package of
+	// its own named errors.
+	files map[string]string
+	want  string
+}
+
+var regressionCases = []regression{
+	{
+		// Go evaluates the argument of errors.New before the other index
+		// of the comparison, so it panics at index 2.
+		name: "errors.New argument order",
+		source: "import \"errors\"\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
+			"\treturn (xs[1] == 0) == (errors.New(ss[2]) == nil)\n}\n",
+		want: "index out of range [2] with length 0",
+	},
+	{
+		name: "fmt.Errorf argument order",
+		source: "import (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
+			"\treturn (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)\n}\n",
+		want: "index out of range [2] with length 0",
+	},
+	{
+		// A package of the module named errors whose New returns nil.
+		name:   "errors from another path",
+		source: "import \"example.com/reg/errors\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"errors/errors.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		want: "true",
+	},
+	{
+		name:   "fmt from another path",
+		source: "import \"example.com/reg/fmt\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"fmt/fmt.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		want: "true",
+	},
+}
+
+// regressions runs each regression in Go and checks that the proved path
+// refuses it.
+func regressions() error {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		return err
+	}
+	for _, r := range regressionCases {
+		dir, err := os.MkdirTemp("", "tolean-regression-")
+		if err != nil {
+			return err
+		}
+		files := map[string]string{
+			"go.mod":  "module example.com/reg\n\ngo 1.22\n",
+			"gen.go":  "package main\n\n" + r.source,
+			"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif F() {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
+		}
+		for path, text := range r.files {
+			files[path] = text
+		}
+		for path, text := range files {
+			full := filepath.Join(dir, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+				return err
+			}
+		}
+		out, err := run(dir, "go", "run", ".")
+		if err != nil {
+			return fmt.Errorf("%s: %v", r.name, err)
+		}
+		if !strings.Contains(out, r.want) {
+			return fmt.Errorf("%s: go printed %q, want %q", r.name, out, r.want)
+		}
+		// The proved path must refuse F: the interpreter and the IR would
+		// disagree with what Go printed.
+		check := "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n\n" +
+			"def source : String := " + leanString("package main\n\n"+r.source) + "\n\n" +
+			"#eval show IO Unit from do\n" +
+			"  let .ok file := Syntax.parse source | throw (IO.userError \"parse\")\n" +
+			"  unless (Pure.translateFuncs file.decls [\"F\"]).isEmpty do\n" +
+			"    throw (IO.userError \"the proved path translates F\")\n"
+		checkPath := filepath.Join(dir, "Check.lean")
+		if err := os.WriteFile(checkPath, []byte(check), 0o644); err != nil {
+			return err
+		}
+		if _, err := run(root, "lake", "env", "lean", checkPath); err != nil {
+			return fmt.Errorf("%s: Go prints %q: %v", r.name, out, err)
+		}
+		os.RemoveAll(dir)
+	}
+	fmt.Printf("differential: %d regressions\n", len(regressionCases))
+	return nil
+}
+
 func main() {
 	seed := time.Now().UnixNano() % 1_000_000_000
 	if s := os.Getenv("TOLEAN_SEED"); s != "" {
@@ -1787,6 +1889,10 @@ func main() {
 	programs := 100
 	if s := os.Getenv("TOLEAN_PROGRAMS"); s != "" {
 		programs, _ = strconv.Atoi(s)
+	}
+	if err := regressions(); err != nil {
+		fmt.Printf("FAIL regressions: %v\n", err)
+		os.Exit(1)
 	}
 	fmt.Printf("differential: seed %d, %d programs\n", seed, programs)
 	if err := check(seed, programs); err != nil {
