@@ -68,6 +68,38 @@ For `xss[i][j]`, `dite_slice` moves the test of `i` inside `Val.slice`. Then
 the `match` of the next operation sees a slice and reduces, and the proof
 does not carry the whole `match` into each branch.
 
+Three levels, as in `g[i][j][k]`, still exceed the heartbeat limit, even at
+1000000, because the link proof unfolds and splits every index again. The
+certificate leaves out such a function until link lemmas for one index each
+let the proof compose them (#406). The same holds when one index takes its
+position or its slice from another, through a local, a call, a branch, a
+loop or a write, as in `j := g[i]; k := g[j]; g[k]` on a `[]int`.
+
+Rules that followed values through the function missed one such form after
+another, so the rule (`deepIndex`) is an allowlist that reads only the
+syntax. A function that indexes has a theorem only if each slice that it
+indexes is a parameter, a local list literal of constants and parameters
+that hold no slice, or an index of one of them, none of them bound again,
+and each position is built from `int` parameters that keep their value,
+constants, counters of loops over constants or up to such a bound, and `len`
+of such a slice. In addition, no parameter, result, literal or loop of the
+function may have a type that takes three indexes, counting a string as one,
+such as `[][][]int` or `[][]string`. This leaves out indexes at a loop
+element of another slice, as in `xs[i]` for each `i` of `is`, and indexes of
+a local slice written through, as in `xs[i] = v`, whose certificates
+compiled before.
+
+A callee may index at an argument, so a call passes on the chain of indexes
+that its arguments carry. The rule for arguments needs no dataflow either:
+it holds only for a callee that may index, and each argument of one is a
+constant, a parameter or counter that keeps its value, `len` of an allowed
+slice, or arithmetic on them. A callee is free of indexes (`indexFree`) when
+the package defines it before the caller, and neither it nor a function
+that it calls indexes or slices. An imported or recursive callee and a
+method count as callees that index, so `methods.Distance`, which calls
+`p.Add(…)` on a local, loses its theorem too. Restoring these functions is
+#425.
+
 ## Loops
 
 A loop gets a lemma of its own, as in TypeScript's certificates. The

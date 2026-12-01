@@ -88,7 +88,9 @@ with a check outside one, is refused: gc tests the argument's check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
-([decision](../decisions/2026-12-04-go-slice-check-order.md)). Slices and
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). The rule applies inside the base and the bound of each slice, and
+to every value of `return a, b` and `a, b := …` (#394, #398). A slice whose base and bound both have
+checks is refused, since gc may test the bound first. Slices and
 checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
@@ -98,6 +100,7 @@ come first
 | Go | Lean | Refused |
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| Later: certificates for `g[i][j][k]` and chained indexes | The link proof of an index three levels deep exceeds the heartbeat limit, because it unfolds and splits each index again. It needs a link lemma for one index that the proof can compose ([#406](https://github.com/shihangw/tolean/issues/406)) | The certificate leaves the function out until then; the corpus package `index3` checks that, and `deepIndex` allows only indexes whose slice and position the syntax shows |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
@@ -107,7 +110,7 @@ come first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the indexes that `deepIndex` leaves out are such entries (#406). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
 
 ## Open questions
 
