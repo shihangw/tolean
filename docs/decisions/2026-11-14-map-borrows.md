@@ -183,16 +183,34 @@ already ensured, so no file of the corpus that was accepted before is refused
 now. A borrowing function still forwards only to borrowing functions of its
 own file.
 
-Step 8 remains open. Any other
-`return` inside a loop remains refused too, because the spec runs a
-borrowing body to normal completion only.
-Borrowing functions receive no per-file certificate yet. A wider
-result must preserve the final parameter bindings on every supported
-completion path; the statement proof must also relate newly declared
-source and output variables before a returned value can be copied out.
+## What Step 8 leaves out
+
+Step 8 is closed. Four narrowings remain, and each is refused at
+translation.
+
+A borrowing function may not forward its maps to an imported borrowing
+function. The forwarding check (`borrowCallsValid`) reads only the borrow list
+of the function's own file. Lifting this would need that check to read the
+imported list too. No program of the corpus or of the issues needs it.
+
+A `return` inside a loop is refused, except a `return;` in the final loop of
+a `void` function. The spec runs a borrowing body to normal completion
+only. A `return` in the middle of a loop would need the loop translation to
+carry an early exit together with the maps.
+
+A `switch` must stand at the top of the body. Each of its clauses must end
+with `break;`, except the last, or with `return;` in the final statement of
+a `void` function. The rewrite into an `if` chain is exact only for these
+shapes. A clause that falls through would need the rest of the `switch` to
+run as well.
+
+Borrowing functions receive no per-file certificate. A certificate states
+the result of a call for decoded inputs. For a borrowing function it would
+also have to state the final maps, which no certificate encoder covers yet.
+The functions are still covered by `program_sound` through their callers.
 
 Reject fixtures in `tests/typescript/corpus/translate/reject/mapBorrow*.ts`
-and `tests/typescript/corpus/translate/projects/reject/importedMapBorrow`
+and `tests/typescript/corpus/translate/projects/reject/importedBorrowForward`
 record this boundary. Each of them fails translation today. Several of the
 refusals still use a general message, such as the one for a `void` return
 type, because the translator accepts no borrow shape that they would match.
