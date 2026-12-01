@@ -688,21 +688,6 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"    simp [tolean.Go.Certify.setNames, {", ".intercalate stateHyps}]"
   | _ => throw "not a loop"
 
-/-- Whether `b` has a loop over a list literal, such as the range of
-`for i := 0; i < 2; i++`, inside a branch (`inBranch`). `simp` loops on the
-printed function of some of these (#416), so the certificate leaves them out. -/
-def branchLiteralLoop (inBranch : Bool) : IR.Body → Bool
-  | .ite _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
-    branchLiteralLoop true a || branchLiteralLoop true b
-  | .letState _ a b => branchLiteralLoop inBranch a || branchLiteralLoop inBranch b
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
-  | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => branchLiteralLoop inBranch rest
-  | .letCall _ _ _ _ _ _ _ body _ rest => branchLiteralLoop inBranch body || branchLiteralLoop inBranch rest
-  | .fold _ _ body items rest _ =>
-    (inBranch && match items with | .list .. => true | _ => false) ||
-      branchLiteralLoop inBranch body || branchLiteralLoop inBranch rest
-  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
-
 /-- Why the certificate leaves out the function `d`, or `none` when it has
 a theorem. `covered` holds the functions before it that have one, and `free`
 the ones that are free of indexes (`indexFree`). -/
@@ -718,8 +703,6 @@ def refusal (structs : Structs) (ns : String) (covered free : List String) :
     -- already exceeds the heartbeat limit (#406).
     else if deepIndex free params ret body then
       some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
-    else if branchLiteralLoop false body then
-      some "a loop with constant bounds inside a branch has no certificate yet (#416)"
     else none
   | _ => some "not a function"
 

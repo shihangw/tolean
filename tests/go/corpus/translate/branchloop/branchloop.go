@@ -1,6 +1,5 @@
-// Package branchloop has a loop with constant bounds inside a branch. Its
-// certificate fails (#416), so the certificate leaves Sum out, and the check
-// requires that there is no function to certify.
+// Package branchloop has a loop with constant bounds inside a branch, whose
+// certificate made simp loop (#416).
 package branchloop
 
 // Sum declares a in both branches, with different types.
