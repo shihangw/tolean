@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -19,6 +20,10 @@ var fingerprint struct {
 
 // Compile checks the translation before the certificate. Only certificate
 // rejection may match an expected failure. Successful checks cache both oleans.
+// leanError matches an error that Lean reports, such as `error:` or, with
+// its name, `error(lean.unknownIdentifier):`.
+var leanError = regexp.MustCompile(`: error(\([a-zA-Z.]+\))?:`)
+
 func Compile(root, module, cert, issue string) error {
 	fingerprint.Do(func() {
 		h := sha256.New()
@@ -80,7 +85,7 @@ func Compile(root, module, cert, issue string) error {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 &&
-				i == 1 && issue != "" && strings.Contains(string(out), "error:") {
+				i == 1 && issue != "" && leanError.Match(out) {
 				fmt.Printf("expected: Lean rejected %s (%s)\n", filepath.Base(cert), issue)
 				return nil
 			}
