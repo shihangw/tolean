@@ -57,6 +57,8 @@ Go guide documents it from then on.
 | `for _, x := range` over other slice expressions and arrays, with `return` | The same, with the shared return carrier | Range over a map, channel or function iterator |
 | Done: `for i := range s` over a local slice ([decision](../decisions/2026-11-30-go-range-slices.md)) | `Go.upTo 0 (Go.sliceLen s)` through the shared loop core | A body that changes `i` or `s`, `return` in the body, nested loops, and ranging over a string or anything but a local slice |
 | Done: `for i, x := range s` over a local slice ([decision](../decisions/2026-11-30-go-range-slices.md)) | The index loop over `Go.upTo 0 (Go.sliceLen s)` whose body starts with `x := s[i]` | A body that changes `i` or `s`, an empty body, `_` for either name, `return` in the body, nested loops, arrays, and ranging over anything but a local slice |
+| Later: a loop inside a loop | Needs the frame proof that an inner loop keeps the outer bound: `Eval.countedBodySafe` refuses a body with a loop, and lifting that needs `Proof/Bound.lean`, `Proof/Stmt.lean` and `Proof/LoopFrame.lean` to cover an inner loop | Refused until then |
+| Later: `x.f = e` in a loop body | `Eval.countedBodySafe` accepts only assignments to locals, so the proof that the bound keeps its value does not cover a field assignment | Refused until then. A body may assign the whole struct, `x = T{…}` |
 | Done: an `if` or `switch` with an init statement `v := e` that returns on some path and has statements after it, such as `if v := f(); v > 0 { return v }; return 0` | The `let` of the init statement in front of the `if` and the code after it, proved by the frame lemma of `Proof/Unused.lean`. See the [decision record](../decisions/2026-11-26-go-switch-as-if-chain.md). | Code after the statement that reads the init statement's name (an outer local of that name), a name that is a package variable, and an init statement other than `v := e`. A plain block or a switch without an init statement that returns must still end its statements. |
 
 Go supplies each loop head and its `HeadSim`, not a second fold proof.
@@ -98,7 +100,7 @@ tests slice bounds first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, and methods with a value receiver ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops, loops over structs and package state are open |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, and methods with a value receiver ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Package state is open; nested loops wait on the proved path (see Statements and loops) |
 
 ## Open questions
 
