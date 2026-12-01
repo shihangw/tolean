@@ -162,6 +162,29 @@ runs after the `switch`. A `switch` that does not fit stays as it is, and the
 borrow check refuses it with the usual message. The spec and the translator
 read the same rewritten body, so the proofs did not change.
 
+Two limits keep the `if` chain exact (issues #407 and #408). A trailing
+clause that does nothing goes only when its label is a literal, because JS
+evaluates a label when no case before it matched, and another label may
+change a map or throw. A `switch` whose clauses all do nothing goes only
+when its scrutinee is a literal too. And a `switch` whose clauses declare a
+local outside braces stays a `switch`, so the borrow check refuses it. The
+clauses share one scope, so such a local has a temporal dead zone across
+them, and two clauses may not declare the same name. Separate branches
+would lose both. A clause that is one block followed by `break;` keeps its
+declarations in the block, which the branch holds as it is.
+
+A `switch` on the tag of a union may end in a `default` that checks that
+the cases cover every member, as in `const unhandled: never = place;`
+(issue #392). The `if` chain could not hold it: after the cases before the
+last one, a single member is left, and the translator refuses a test of its
+tag. So `borrowSwitches` keeps such a `switch` as a `switch`
+(`endsInNeverCheck`). The translator then reads it as for an ordinary
+function, as a `match` on the tag, and `checksNever` checks the `default`.
+In the last statement of a `void` function, a clause's `return;` becomes
+`break;`, because nothing follows. The borrow checks read the kept `switch`
+as an `if` on its scrutinee that holds all its clauses (`borrowView`). The
+spec runs the same body, so `program_sound` covers it without new proofs.
+
 A call of a borrowing function now finds the function through `resolve`,
 as an ordinary call does, and runs its body in the function's own file. That
 file's borrow list says which parameters the function borrows. For a function
