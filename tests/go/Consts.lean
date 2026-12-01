@@ -85,6 +85,13 @@ private def refused (consts body : String) : Bool :=
 #guard check "const A int64 = 1 << 62\nconst B = A >> 3 * 4" "var y int64 = B; return x + int(y)" 0 2305843009213693952
 #guard check "const A = 1 << 62\nconst B int = A * 4 / 8" "return x + B" 0 2305843009213693952
 #guard refused "const A int64 = 1 << 63" "var y int64 = A; return x + int(y)"
+-- The untyped operand of a mixed operation becomes the typed operand's type,
+-- so it must fit that type too, also in a comparison.
+#guard refused "type Day int\nconst A Day = 1\nconst C = A / (1 << 70)" "return x + int(C)"
+#guard refused "type Day int\nconst A Day = 1\nconst C = A % (1 << 70)" "return x + int(C)"
+#guard refused "type Day int\nconst A Day = 1\nconst C = A < 1 << 70" "if C { return 1 }; return x"
+#guard refused "const A int64 = 1\nconst C = A == 1 << 63" "if C { return 1 }; return x"
+#guard check "const A int64 = 1\nconst C = A == 1 << 62" "if C { return 1 }; return x" 5 5
 #guard check "const (\n  A, B = iota, -iota\n  C, D\n)" "return x * C + D" 10 9
 -- A constant from other constants and operators, exact before it is used.
 #guard check "const A = 2\nconst B = A" "return x + B" 1 3

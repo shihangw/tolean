@@ -940,7 +940,13 @@ def constExpr (names : List String) (types : List (String × String))
         let t : Option (Option String) := match tx, ty with
           | some p, some q => if p == q then some (some p) else none
           | p, q => some (p <|> q)
-        match t, constBinary op x y with
+        -- Go converts an untyped operand to the type of the typed one, and
+        -- that conversion must fit, also before a comparison.
+        let converts := match tx, ty with
+          | some p, none => constFits names types p y
+          | none, some q => constFits names types q x
+          | _, _ => true
+        match t, (if converts then constBinary op x y else none) with
         | some t, some v =>
           if ["==", "!=", "<", "<=", ">", ">="].contains op then some (v, none)
           else typed v t

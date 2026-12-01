@@ -44,7 +44,9 @@ read only literal constants.
   so constants of `type D int` and `type W int` do not mix, and an alias
   and its target are refused the same way, conservatively. Every typed
   result, also an intermediate one, must fit its type: `A * 4 / 8` for
-  `A Day = 1 << 62` leaves the subset, as `go build` refuses it. A
+  `A Day = 1 << 62` leaves the subset, as `go build` refuses it. The
+  untyped operand of a mixed operation is converted to the typed one's type
+  and must fit it too, so `A < 1 << 70` leaves the subset. A
   constant or variable with a type takes only an untyped value or one of
   that type, and it must fit.
 - **Testing.**
