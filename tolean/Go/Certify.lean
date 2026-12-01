@@ -194,6 +194,52 @@ def bodyVars : IR.Body → List String × List String
     let (r2, b2) := bodyVars rest
     (exprVars value ++ r1 ++ exprVarsList args ++ r2, ns ++ b1 ++ b2)
 
+mutual
+
+/-- How deep the indexes `xs[i]` of `e` nest: `2` for `g[i][j]`. -/
+def indexDepth : IR.Expr → Nat
+  | .ext .sliceAt (a :: rest) => max (indexDepth a + 1) (indexDepthList rest)
+  | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => 0
+  | .push _ a | .update _ _ a => indexDepth a
+  | .matchNull _ a b _ => max (indexDepth a) (indexDepth b)
+  | .call _ args | .tuple args | .ext _ args | .list args _ => indexDepthList args
+  | .struct fields _ _ => indexDepthFields fields
+  | .structUpdate base fields => max (indexDepth base) (indexDepthFields fields)
+  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
+  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => indexDepth a
+  | .ite a b c => max (indexDepth a) (max (indexDepth b) (indexDepth c))
+  | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
+    max (indexDepth a) (indexDepth b)
+  | .listMethod _ items _ _ body _ => max (indexDepth items) (indexDepth body)
+  | .listFold items init _ _ _ body _ =>
+    max (indexDepth items) (max (indexDepth init) (indexDepth body))
+
+def indexDepthList : List IR.Expr → Nat
+  | [] => 0
+  | e :: es => max (indexDepth e) (indexDepthList es)
+
+def indexDepthFields : List (String × IR.Expr) → Nat
+  | [] => 0
+  | (_, e) :: fs => max (indexDepth e) (indexDepthFields fs)
+
+end
+
+/-- `indexDepth` of the deepest index in `b`. -/
+def bodyIndexDepth : IR.Body → Nat
+  | .value e | .throw e | .exit e _ => indexDepth e
+  | .state _ | .yield .. | .done .. => 0
+  | .let _ e rest | .letLifted _ e rest | .letTuple _ e rest => max (indexDepth e) (bodyIndexDepth rest)
+  | .ite c a b => max (indexDepth c) (max (bodyIndexDepth a) (bodyIndexDepth b))
+  | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
+    max (bodyIndexDepth a) (bodyIndexDepth b)
+  | .fold _ _ body items rest _ =>
+    max (indexDepth items) (max (bodyIndexDepth body) (bodyIndexDepth rest))
+  | .bind _ _ args rest | .letArray _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+    max (indexDepthList args) (bodyIndexDepth rest)
+  | .letCall _ _ _ value _ _ _ body args rest =>
+    max (max (indexDepth value) (indexDepthList args)) (max (bodyIndexDepth body) (bodyIndexDepth rest))
+
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
 def decoder (structs : Structs) : IR.Ty → Option String
@@ -429,6 +475,10 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
       some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
+    -- The link proof unfolds and splits each index, and `g[i][j][k]`
+    -- already exceeds the heartbeat limit (#406).
+    else if bodyIndexDepth body > 2 then
+      some "an index of an index of an index, such as g[i][j][k], has no certificate yet"
     else none
   | _ => some "not a function"
 

@@ -68,6 +68,11 @@ For `xss[i][j]`, `dite_slice` moves the test of `i` inside `Val.slice`. Then
 the `match` of the next operation sees a slice and reduces, and the proof
 does not carry the whole `match` into each branch.
 
+Three levels, as in `g[i][j][k]`, still exceed the heartbeat limit, even at
+1000000, because the link proof unfolds and splits every index again. The
+certificate leaves out a function with such an index (`bodyIndexDepth`)
+until link lemmas for one index each let the proof compose them (#406).
+
 ## Loops
 
 A loop gets a lemma of its own, as in TypeScript's certificates. The

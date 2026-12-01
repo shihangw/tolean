@@ -13,6 +13,7 @@
 //     certificate and keep the parser trusted. A package with no function that a certificate
 //     covers must be refused for that reason. When the directory has a file
 //     `certified`, every function of the proved path must have a theorem.
+//     A file `uncovered` names functions that must have none yet.
 //   - corpus/projects/*/: a project with a `tolean.json` whose Go unit sets
 //     `"certify": true`. `tolean translate --check` finds the committed Lean,
 //     certificate and manifest current. Lean must accept each certificate in
@@ -207,6 +208,15 @@ func checkCertificate(dir, ns string, opts, sources []string) error {
 	}
 	if required && strings.TrimSpace(stderr) != "" {
 		return fmt.Errorf("a function has no theorem: %s", strings.TrimSpace(stderr))
+	}
+	// A file `uncovered` names the functions that must have no theorem yet,
+	// one to a line, so that a refusal cannot turn into a broken theorem.
+	if names, err := os.ReadFile(filepath.Join(dir, "uncovered")); err == nil {
+		for _, name := range strings.Fields(string(names)) {
+			if !strings.Contains(stderr, name+": no theorem") {
+				return fmt.Errorf("%s has a theorem, but uncovered lists it", name)
+			}
+		}
 	}
 	if err := checkCertManifest(module + ".chain.json"); err != nil {
 		return err

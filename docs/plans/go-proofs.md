@@ -93,6 +93,7 @@ tests slice bounds first
 | Go | Lean | Refused |
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| Later: certificates for `g[i][j][k]` | The link proof of an index three levels deep exceeds the heartbeat limit, because it unfolds and splits each index again. It needs a link lemma for one index that the proof can compose ([#406](https://github.com/shihangw/tolean/issues/406)) | The certificate leaves the function out until then; the corpus package `index3` checks that |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
