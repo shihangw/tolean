@@ -899,13 +899,24 @@ def slicesFirst (c : IR.Expr) : Bool :=
     (decide (ds.take ss.length = ss) &&
       (ds.drop ss.length).all (!isSliceFromCheck ·))
 
+/-- The base of `xs[a:]` and its bound do not both have a check other than
+the bound of an inner slice. gc may test such a check of the bound before
+one of the base: with `x = 0` and `ss` empty, `len(ss[:][3][1/x:])` panics
+with a division by zero, where the interpreter tests `[3]` first. -/
+def baseBoundApart : List IR.Expr → Bool
+  | base :: bounds =>
+    (divisors base).all isSliceFromCheck ||
+      (divisors (.tuple bounds)).all isSliceFromCheck
+  | [] => true
+
 /-- `slicesFirst` holds inside each `xs[a:]` of `c` too: gc evaluates the
 base and the bound of a slice as it evaluates a statement, so an inner slice
 in them comes before their other checks. With `x = 0`,
 `len(xs[1/x + xs[2:][0]:])` panics with `slice bounds out of range`, not with
 a division by zero (#394). -/
 def slicesNested : IR.Expr → Bool
-  | .ext .sliceFrom args => slicesFirst (.tuple args) && slicesNestedList args
+  | .ext .sliceFrom args =>
+    slicesFirst (.tuple args) && baseBoundApart args && slicesNestedList args
   | .ext _ args => slicesNestedList args
   | .call _ args => slicesNestedList args
   | .division _ a b => slicesNested a && slicesNested b

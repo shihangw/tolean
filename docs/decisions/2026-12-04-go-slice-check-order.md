@@ -85,3 +85,25 @@ applies the same rule as one value.
 The regressions are in `tests/go/EvalOrder.lean`. Four more cases in
 `tests/go/differential` run under `go run`: each checks Go's panic message
 and checks that the proved path refuses the function.
+
+## Follow-up: the base and the bound of a slice (#424 review)
+
+Putting inner slices first does not order the other checks of a slice's
+base against those of its bound. With `x = 0` and `ss` empty,
+`len(ss[:][3][1/x:])` panics with `integer divide by zero` on go1.26: gc
+tests the division in the bound before the index `[3]` in the base. The
+interpreter tests the base first and reports `index out of range [3]`. The
+same thing happens with an index in the bound (`ss[s[3]][1/x:]`,
+`ss[1/x][s[3]:]`) and with a high bound (`ss[:][3][0:1/x]`). It also
+happens inside `return a, b`, `a, b := …`, `a, b = …` and call arguments.
+
+`Pure.baseBoundApart` now refuses a slice whose base and bounds both have a
+check other than an inner slice's bound. A check in only one of them keeps
+the slice. We refuse every such slice rather than model gc's order.
+gc's choice depends on how it lowers the operands, and the specification
+leaves it open.
+
+Among the review's 707 Go-vs-interpreter cases, 12 accepted slices disagreed
+with Go before this change. After it, all 12 are refused and none disagree.
+`tests/go/EvalOrder.lean` holds the refusals. Seven cases in
+`tests/go/differential` cover each statement form under `go run`.

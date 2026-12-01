@@ -286,7 +286,9 @@ such as `s[3] + t[2:][0]`
 ([decision](../decisions/2026-12-04-go-slice-check-order.md)). The same
 rule applies inside the base and the bound of each slice, so
 `len(xs[1/x + xs[2:][0]:])` is refused, and across all the values of
-`return a, b` and `a, b := …`. The corpus package `divide` shows the output.
+`return a, b` and `a, b := …`. A slice whose base and bound both have checks,
+such as `ss[:][3][1/x:]`, is refused too, because gc may test the bound
+first. The corpus package `divide` shows the output.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but

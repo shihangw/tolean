@@ -87,7 +87,8 @@ with a check outside one, is refused: gc tests the argument's check first
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
 ([decision](../decisions/2026-12-04-go-slice-check-order.md)). The rule applies inside the base and the bound of each slice, and
-to every value of `return a, b` and `a, b := …` (#394, #398). Slices and
+to every value of `return a, b` and `a, b := …` (#394, #398). A slice whose base and bound both have
+checks is refused, since gc may test the bound first. Slices and
 checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).

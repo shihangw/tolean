@@ -1922,6 +1922,42 @@ var regressionCases = []regression{
 		source: "func F() bool {\n\tx := 0\n\ts := []int{}\n\tt := []int{1}\n\ta, b := s[3]+t[2:][0], x\n\treturn a == b\n}\n",
 		want:   "slice bounds out of range [2:1]",
 	},
+	{
+		// gc may test the bound of xs[a:] before an index in its base (#424).
+		name:   "division in a bound after an index in the base",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn len(ss[:][3][1/x:]) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "division in a high bound after an index in the base",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn len(ss[:][3][0:1/x]) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in return a, b",
+		source: "func G(x int) (int, int) {\n\tss := [][]int{}\n\treturn len(ss[:][3][1/x:]), x\n}\n\nfunc F() bool {\n\ta, b := G(0)\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a, b := …",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\ta, b := len(ss[:][3][1/x:]), x\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a, b = …",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\ta, b := 0, 0\n\ta, b = len(ss[:][3][1/x:]), x\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a call argument",
+		source: "func G(a int, b int) int {\n\treturn a + b\n}\n\nfunc F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn G(len(ss[:][3][1/x:]), x) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in the argument of a call that panics",
+		source: "func P(a int, b int) int {\n\treturn a / b\n}\n\nfunc F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn P(len(ss[:][3][1/x:]), x) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
 }
 
 // regressions runs each regression in Go and checks that the proved path
