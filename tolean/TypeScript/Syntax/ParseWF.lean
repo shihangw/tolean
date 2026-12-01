@@ -2329,7 +2329,7 @@ theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.
     GivesE T .assign (Parse.parseAssign (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
-  simp only [Parse.parseAssign] at h
+  simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok] at h
   rw [Parse.bind_eq (Parse.startsArrow_eq s)] at h
   cases harr : Parse.arrowStart (s.rest.map (·.kind)) with
   | true =>
@@ -3909,7 +3909,7 @@ theorem exprs_give (T : Edition) : ∀ f : Nat,
       | (simp only [Parse.parseNew] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseArrow] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseExpression] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
-      | (simp only [Parse.parseAssign] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
+      | (simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseConditional] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseBinary] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parseUnary] at h; exact absurd h (outOfFuel_ne_ok _ _ _))

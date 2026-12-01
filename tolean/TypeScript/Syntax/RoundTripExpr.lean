@@ -3292,6 +3292,15 @@ theorem Parse.startsArrow_eq (s : ParseState) :
   have : Parse.startsArrow s = .ok (Parse.arrowStart ((s.rest.take 4).map (·.kind))) s := rfl
   rw [this, List.map_take, arrowStart_take]
 
+/-- Arrow-default diagnostics change only errors, never successful parses. -/
+theorem Parse.diagnoseArrowDefault_ok {p : ParseM α} {s s' : ParseState} {a : α} :
+    Parse.diagnoseArrowDefault p s = .ok a s' ↔ p s = .ok a s' := by
+  unfold Parse.diagnoseArrowDefault
+  cases hp : p s with
+  | ok b s₁ => rfl
+  | error e s₁ =>
+    cases Parse.defaultArrowToken s.rest <;> simp
+
 /-- `( params )`, which `parseArrowParams` reads. -/
 theorem parseArrowParams_reads {T : Edition} (ps : List Param)
     (hps : ∀ p ∈ ps, p.wf = true ∧ (!p.optional) = true)
@@ -3433,7 +3442,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
   · obtain ⟨sp, p, ps, b, rfl⟩ := harr
     obtain ⟨e', s₁, hp, hee, hL⟩ := hR sp p ps b rfl s ts rest hT hs hl ht hn hr hends ha
     refine ⟨e', s₁, ?_, hee, hL⟩
-    simp only [Parse.parseAssign]
+    simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok]
     have hopt : ∀ q ∈ ps, q.optional = false := fun q hq => by
       simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
       simpa using (he.1.1.2 q hq).2
@@ -3481,7 +3490,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hT₁ : s₁.target = T := hL₁.target_eq.trans hT
     refine ⟨.assign ⟨x.span.start, s₃.lastStop⟩ op t' v', s₃, ?_, by simp [Expr.erase, het, hev],
       leaves_trans hL₁ (leaves_trans hLk hL₃)⟩
-    simp only [Parse.parseAssign]
+    simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok]
     rw [Parse.bind_eq hsa]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [Parse.pure_bind]
@@ -3506,7 +3515,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hu : u.kind ≠ .punct "=>" := hends.2.1 u rfl
     have hpa := hends.2.2 s₁ hL₁.rest_eq
     refine ⟨e', s₁, ?_, hee, hL₁⟩
-    simp only [Parse.parseAssign]
+    simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok]
     rw [Parse.bind_eq hsa]
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [Parse.pure_bind]

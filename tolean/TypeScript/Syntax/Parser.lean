@@ -632,6 +632,37 @@ def arrowStart : List TokenKind → Bool
 def startsArrow : ParseM Bool := do
   return arrowStart (((← get).rest.take 4).map (·.kind))
 
+/-- After an untyped default, find the matching `)` and require `=>` next.
+Nested parentheses belong to the default expression. -/
+def defaultArrowTail (depth : Nat) : List Token → Bool
+  | [] => false
+  | t :: rest =>
+    if t.isPunct "(" then defaultArrowTail (depth + 1) rest
+    else if t.isPunct ")" then
+      if depth == 0 then (rest.head?.map (·.isPunct "=>")).getD false
+      else defaultArrowTail (depth - 1) rest
+    else if t.isEof then false
+    else defaultArrowTail depth rest
+
+/-- Recognize `(name = …) =>` without mistaking `(name = …)` for an arrow.
+The four-token `arrowStart` deliberately does not recognize this form. -/
+def defaultArrowToken : List Token → Option Token
+  | lp :: name :: eq :: rest =>
+    if lp.isPunct "(" && (name.kind matches .ident _) && eq.isPunct "=" &&
+        defaultArrowTail 0 rest then some eq else none
+  | _ => none
+
+/-- Keep successful parses unchanged. On failure, give the parameter-default
+diagnostic for an untyped arrow head that the short lookahead did not find. -/
+def diagnoseArrowDefault (p : ParseM α) : ParseM α := fun s =>
+  match p s with
+  | .ok a s' => .ok a s'
+  | .error e s' =>
+    match defaultArrowToken s.rest with
+    | some t => .error { span := t.span, message :=
+        "default parameter values are not supported; remove the default and pass the value explicitly at each call" } s'
+    | none => .error e s'
+
 /-- The parameters of an arrow function: a list in parentheses, or one name. -/
 def parseArrowParams : ParseM (List Param) := do
   let t ← peek
@@ -653,7 +684,7 @@ def parseExpression (fuel : Nat) : ParseM Expr := do
   if t.isPunct "," then failAt t "the comma operator is not supported"
   return expr
 
-def parseAssign (fuel : Nat) : ParseM Expr := do
+def parseAssign (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
   let fuel + 1 := fuel | outOfFuel
   if ← startsArrow then return ← parseArrow fuel
   let start := (← peek).span.start
