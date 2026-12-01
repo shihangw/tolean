@@ -106,4 +106,34 @@ def Target (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
         else
           (pure (Go.sliceAt a (0 : Int) (0 : Int)))
 
+def Source  : List (List (List Int)) :=
+  ([] : List (List (List Int)))
+
+def Called (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  let g := (Source)
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
+      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    else
+      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k) ≠ "" then
+        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k))
+      else
+        (pure (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)))
+
+def Chain (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+  else
+    let j := (Go.sliceAt g i (0 : Int))
+    if (Go.sliceFault g j) ≠ "" then
+      throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+    else
+      let k := (Go.sliceAt g j (0 : Int))
+      if (Go.sliceFault g k) ≠ "" then
+        throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+      else
+        (pure (Go.sliceAt g k (0 : Int)))
+
 end Index3

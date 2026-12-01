@@ -269,10 +269,92 @@ def isIndex : IR.Expr → Bool
   | .ext .sliceSet _ => true
   | _ => false
 
+/-- The maximum of `ns`, or `0`. -/
+def maxOf (ns : List Nat) : Nat := ns.foldl max 0
+
+mutual
+
+/-- How many indexes `e` takes in a chain, where an index of an index, as in
+`g[i][j]` or `xs[ys[i]]`, adds one to the chain of its arguments. A local
+counts the chain of its value (`env`), so that `j := g[i]; g[j]` is two. -/
+def readDepth (env : List (String × Nat)) (e : IR.Expr) : Nat :=
+  match e with
+  | .var n => (env.lookup n).getD 0
+  | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => 0
+  | .push _ a | .update _ _ a => readDepth env a
+  | .matchNull _ a b _ => max (readDepth env a) (readDepth env b)
+  | .ext k args =>
+    let d := readDepthList env args
+    -- The tests of an index give no element to index again, and `xs[i] = v`
+    -- gives the slice `xs` back.
+    match k, args with
+    | .sliceAt, _ | .byteAt, _ => d + 1
+    | .sliceSet, xs :: _ => readDepth env xs
+    | _, _ => d
+  | .call _ args | .tuple args | .list args _ => readDepthList env args
+  | .struct fields _ _ => readDepthFields env fields
+  | .structUpdate base fields => max (readDepth env base) (readDepthFields env fields)
+  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
+  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => readDepth env a
+  | .ite a b c => max (readDepth env a) (max (readDepth env b) (readDepth env c))
+  | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
+    max (readDepth env a) (readDepth env b)
+  | .listMethod _ items _ _ body _ => max (readDepth env items) (readDepth env body)
+  | .listFold items init _ _ _ body _ =>
+    max (readDepth env items) (max (readDepth env init) (readDepth env body))
+
+def readDepthList (env : List (String × Nat)) : List IR.Expr → Nat
+  | [] => 0
+  | e :: es => max (readDepth env e) (readDepthList env es)
+
+def readDepthFields (env : List (String × Nat)) : List (String × IR.Expr) → Nat
+  | [] => 0
+  | (_, e) :: fs => max (readDepth env e) (readDepthFields env fs)
+
+end
+
+/-- The longest chain of indexes in `b` (`readDepth`). The result of a call
+counts as one index, because the callee may return an element. -/
+def bodyReadDepth (env : List (String × Nat)) : IR.Body → Nat
+  | .value e | .throw e | .exit e _ => readDepth env e
+  | .state _ | .yield .. | .done .. => 0
+  | .let n e rest | .letLifted n e rest =>
+    let d := readDepth env e
+    max d (bodyReadDepth ((n, d) :: env) rest)
+  | .letTuple ns e rest =>
+    let d := readDepth env e
+    max d (bodyReadDepth (ns.map (·, d) ++ env) rest)
+  | .letArray n _ args rest =>
+    let d := readDepthList env args
+    max d (bodyReadDepth ((n, d) :: env) rest)
+  | .ite c a b => max (readDepth env c) (max (bodyReadDepth env a) (bodyReadDepth env b))
+  | .letState _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
+    max (bodyReadDepth env a) (bodyReadDepth env b)
+  | .handle a bind b =>
+    max (bodyReadDepth env a) (bodyReadDepth ((bind.toList.map (·, 1)) ++ env) b)
+  | .fold _ x body items rest _ =>
+    let d := readDepth env items
+    -- The element of a list literal, such as the range of a counted loop,
+    -- is one of its items rather than an index.
+    let e := match items with | .list .. => d | _ => d + 1
+    max d (max (bodyReadDepth ((x, e) :: env) body) (bodyReadDepth env rest))
+  | .bind n _ args rest =>
+    let d := readDepthList env args
+    max d (bodyReadDepth ((n, d + 1) :: env) rest)
+  | .letBorrow _ r ns _ _ args rest =>
+    let d := readDepthList env args
+    max d (bodyReadDepth ((r.toList ++ ns).map (·, d + 1) ++ env) rest)
+  | .letCall ns _ _ value _ _ _ body args rest =>
+    let d := max (readDepth env value) (readDepthList env args)
+    max d (max (bodyReadDepth env body) (bodyReadDepth (ns.map (·, d + 1) ++ env) rest))
+
 /-- Whether the function with `params`, result `ret` and `body` may index
 three levels deep, as in `g[i][j][k]`, or indexes with an index, as in
 `xs[ys[i]]`. The link proof unfolds and splits each index again, and such
-functions exceed the heartbeat limit (#406). The rule goes by types, so that
+functions exceed the heartbeat limit (#406), and so do three indexes in a
+chain through locals or calls, as in `j := g[i]; k := g[j]; g[k]`
+(`bodyReadDepth`). The rule also goes by types, so that
 a local such as `a := g[i]` or a loop element cannot hide a level: in a
 function that indexes at all, any parameter, result, literal or loop whose
 type takes three indexes counts. -/
@@ -286,9 +368,10 @@ def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) :
       | .except _ t => indexLevels t ≥ 3
       | .tuple ts => ts.any (indexLevels · ≥ 3)
       | _ => false) ||
-    es.any fun e => isIndex e && match e with
+    (es.any fun e => isIndex e && match e with
       | .ext _ (_ :: i :: _) => (subExprs i).any isIndex
-      | _ => false
+      | _ => false) ||
+    bodyReadDepth [] body ≥ 3
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/

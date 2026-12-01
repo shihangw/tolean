@@ -1,6 +1,6 @@
 // Package index3 indexes slices of slices. Two levels of index have a
 // certificate. Three levels, and an index inside an index, do not yet
-// (#406), however a local, a loop element or a call hides a level, and the
+// (#406), however a local, a loop element or a call carries a level, and the
 // certificate leaves those functions out.
 package index3
 
@@ -39,4 +39,20 @@ func Target(g [][]int, i, j int) int {
 	a := []int{0, 0}
 	a[g[i][j]] = 1
 	return a[0]
+}
+
+// Source returns a slice of slices of slices.
+func Source() [][][]int { return [][][]int{} }
+
+// Called indexes three levels into the result of a call.
+func Called(i, j, k int) int {
+	g := Source()
+	return g[i][j][k]
+}
+
+// Chain indexes three times in a row through locals.
+func Chain(g []int, i int) int {
+	j := g[i]
+	k := g[j]
+	return g[k]
 }

@@ -79,6 +79,13 @@ result, list literal or loop has a type that takes three indexes, counting a
 string as one, such as `[][][]int` or `[][]string`. It also leaves out an index inside an index,
 such as `xs[ys[i]]`, which splits just as often.
 
+Three indexes in a chain exceed the limit too when locals or calls carry
+the chain, as in `j := g[i]; k := g[j]; g[k]` on a `[]int`, or
+`g := Source(); g[i][j][k]`. `bodyReadDepth` follows the chain through each
+local: a local holds the chain of its value, the result of a call or the
+element of a loop over a slice adds one, and `xs[i] = v` gives back the
+chain of `xs`. The certificate leaves out a chain of three.
+
 ## Loops
 
 A loop gets a lemma of its own, as in TypeScript's certificates. The
