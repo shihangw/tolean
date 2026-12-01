@@ -11,9 +11,13 @@ type Pair struct {
 // Count is a named type over int.
 type Count int
 
-// Tally has a field of a named type.
+// Total is a named type over a named type over int.
+type Total Count
+
+// Tally has fields of named types.
 type Tally struct {
 	N Count
+	T Total
 }
 
 // Same compares two struct parameters.

@@ -14,8 +14,11 @@ deriving Inhabited, DecidableEq
 
 abbrev Count := Int
 
+abbrev Total := Count
+
 structure Tally where
   N : Count := 0
+  T : Total := 0
 deriving Inhabited, DecidableEq
 
 def Same (a : Pair) (b : Pair) : Bool :=
