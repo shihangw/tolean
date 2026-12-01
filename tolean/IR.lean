@@ -971,6 +971,9 @@ class PrintTy (T : Type) where
   than a generated Lean structure. The fields are already printed terms. -/
   structLiteral : Names → DeclRef → String → List (String × String) → Option String :=
     fun _ _ _ _ => none
+  /-- The update of the struct `base` with the printed fields `sets`, both
+  printed terms; `base` is already an argument. -/
+  structUpdate : String → String → String := fun base sets => s!"\{ {base} with {sets} }"
 
 /-- How a language prints the operations it adds, given its arguments as
 printed code. -/
@@ -1368,7 +1371,7 @@ def Expr.print (names : Names) : Expr T E → String
     if fields.isEmpty then base.print names
     else
       let sets := ", ".intercalate (Expr.printFields names fields)
-      s!"\{ {argument (base.print names)} with {sets} }"
+      PrintTy.structUpdate (T := T) (argument (base.print names)) sets
   | .bool b => if b then "true" else "false"
   | .string s => PrintTy.stringLit (T := T) names s
   | .var name => identName name

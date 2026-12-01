@@ -3,7 +3,7 @@
  [{"sha256": "86918eb8a839b2c19ebf345f7c3bffe91ec0cebeea171433b4d1f8629fc32c6e",
    "path": "corpus/translate/structs/structs.go"}],
  "output":
- {"sha256": "d869dafb1ac89907d11820c4380d7c884f773fd9c462594cb5e50399235682cd",
+ {"sha256": "1fd54bdb8673ec036a632bc087b422559f3f1ac9f4dc2d7a831fccf579175e56",
   "path": "corpus/translate/structs/Structs.lean"},
  "nodes":
  [{"status": "tested",
