@@ -70,8 +70,14 @@ does not carry the whole `match` into each branch.
 
 Three levels, as in `g[i][j][k]`, still exceed the heartbeat limit, even at
 1000000, because the link proof unfolds and splits every index again. The
-certificate leaves out a function with such an index (`bodyIndexDepth`)
-until link lemmas for one index each let the proof compose them (#406).
+certificate leaves out such a function until link lemmas for one index each
+let the proof compose them (#406). The rule (`deepIndex`) goes by types
+rather than by the indexes that it sees in a row, because a local such as
+`a := g[i]`, a loop element or `len(g[i][j])` hides levels from a count. It
+leaves out a function that indexes at all and in which any parameter,
+result, list literal or loop has a type that takes three indexes, counting a
+string as one, such as `[][][]int` or `[][]string`. It also leaves out an index inside an index,
+such as `xs[ys[i]]`, which splits just as often.
 
 ## Loops
 

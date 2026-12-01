@@ -196,49 +196,99 @@ def bodyVars : IR.Body → List String × List String
 
 mutual
 
-/-- How deep the indexes `xs[i]` of `e` nest: `2` for `g[i][j]`. -/
-def indexDepth : IR.Expr → Nat
-  | .ext .sliceAt (a :: rest) => max (indexDepth a + 1) (indexDepthList rest)
-  | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => 0
-  | .push _ a | .update _ _ a => indexDepth a
-  | .matchNull _ a b _ => max (indexDepth a) (indexDepth b)
-  | .call _ args | .tuple args | .ext _ args | .list args _ => indexDepthList args
-  | .struct fields _ _ => indexDepthFields fields
-  | .structUpdate base fields => max (indexDepth base) (indexDepthFields fields)
+/-- `e` and each expression inside it. -/
+def subExprs (e : IR.Expr) : List IR.Expr :=
+  e :: match e with
+  | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
+  | .push _ a | .update _ _ a => subExprs a
+  | .matchNull _ a b _ => subExprs a ++ subExprs b
+  | .call _ args | .tuple args | .ext _ args | .list args _ => subExprsList args
+  | .struct fields _ _ => subExprsFields fields
+  | .structUpdate base fields => subExprs base ++ subExprsFields fields
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
-  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => indexDepth a
-  | .ite a b c => max (indexDepth a) (max (indexDepth b) (indexDepth c))
+  | .decide a | .inject _ _ a | .proj a _ _ | .ascribe a _ => subExprs a
+  | .ite a b c => subExprs a ++ subExprs b ++ subExprs c
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
-    max (indexDepth a) (indexDepth b)
-  | .listMethod _ items _ _ body _ => max (indexDepth items) (indexDepth body)
-  | .listFold items init _ _ _ body _ =>
-    max (indexDepth items) (max (indexDepth init) (indexDepth body))
+    subExprs a ++ subExprs b
+  | .listMethod _ items _ _ body _ => subExprs items ++ subExprs body
+  | .listFold items init _ _ _ body _ => subExprs items ++ subExprs init ++ subExprs body
 
-def indexDepthList : List IR.Expr → Nat
-  | [] => 0
-  | e :: es => max (indexDepth e) (indexDepthList es)
+def subExprsList : List IR.Expr → List IR.Expr
+  | [] => []
+  | e :: es => subExprs e ++ subExprsList es
 
-def indexDepthFields : List (String × IR.Expr) → Nat
-  | [] => 0
-  | (_, e) :: fs => max (indexDepth e) (indexDepthFields fs)
+def subExprsFields : List (String × IR.Expr) → List IR.Expr
+  | [] => []
+  | (_, e) :: fs => subExprs e ++ subExprsFields fs
 
 end
 
-/-- `indexDepth` of the deepest index in `b`. -/
-def bodyIndexDepth : IR.Body → Nat
-  | .value e | .throw e | .exit e _ => indexDepth e
-  | .state _ | .yield .. | .done .. => 0
-  | .let _ e rest | .letLifted _ e rest | .letTuple _ e rest => max (indexDepth e) (bodyIndexDepth rest)
-  | .ite c a b => max (indexDepth c) (max (bodyIndexDepth a) (bodyIndexDepth b))
+/-- The expressions of `b`, with each expression inside them, and the types
+that it names: of list literals, arrays and loops. -/
+def bodyParts : IR.Body → List IR.Expr × List IR.Ty
+  | .value e | .throw e | .exit e _ => (subExprs e, [])
+  | .state _ | .yield .. | .done .. => ([], [])
+  | .let _ e rest | .letLifted _ e rest | .letTuple _ e rest =>
+    let (es, ts) := bodyParts rest
+    (subExprs e ++ es, ts)
+  | .ite c a b =>
+    let (ea, ta) := bodyParts a
+    let (eb, tb) := bodyParts b
+    (subExprs c ++ ea ++ eb, ta ++ tb)
   | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
-    max (bodyIndexDepth a) (bodyIndexDepth b)
-  | .fold _ _ body items rest _ =>
-    max (indexDepth items) (max (bodyIndexDepth body) (bodyIndexDepth rest))
-  | .bind _ _ args rest | .letArray _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
-    max (indexDepthList args) (bodyIndexDepth rest)
+    let (ea, ta) := bodyParts a
+    let (eb, tb) := bodyParts b
+    (ea ++ eb, ta ++ tb)
+  | .fold _ _ body items rest info =>
+    let (e1, t1) := bodyParts body
+    let (e2, t2) := bodyParts rest
+    (subExprs items ++ e1 ++ e2, info.elem :: info.stateTypes ++ info.scope.map (·.2) ++ t1 ++ t2)
+  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+    let (es, ts) := bodyParts rest
+    (subExprsList args ++ es, ts)
+  | .letArray _ t args rest =>
+    let (es, ts) := bodyParts rest
+    (subExprsList args ++ es, .list t :: ts)
   | .letCall _ _ _ value _ _ _ body args rest =>
-    max (max (indexDepth value) (indexDepthList args)) (max (bodyIndexDepth body) (bodyIndexDepth rest))
+    let (e1, t1) := bodyParts body
+    let (e2, t2) := bodyParts rest
+    (subExprs value ++ subExprsList args ++ e1 ++ e2, t1 ++ t2)
+
+/-- How many indexes a value of type `t` takes in a row: one for a slice
+and one for a string, so `2` for `[]string` and `3` for `[][][]int`. -/
+def indexLevels : IR.Ty → Nat
+  | .list t => indexLevels t + 1
+  | .string => 1
+  | _ => 0
+
+/-- Whether `e` is an index, or a test or update of one: `xs[i]` of a slice
+or a string. -/
+def isIndex : IR.Expr → Bool
+  | .ext .sliceAt _ | .ext .byteAt _ | .ext .sliceFault _ | .ext .indexFault _
+  | .ext .sliceSet _ => true
+  | _ => false
+
+/-- Whether the function with `params`, result `ret` and `body` may index
+three levels deep, as in `g[i][j][k]`, or indexes with an index, as in
+`xs[ys[i]]`. The link proof unfolds and splits each index again, and such
+functions exceed the heartbeat limit (#406). The rule goes by types, so that
+a local such as `a := g[i]` or a loop element cannot hide a level: in a
+function that indexes at all, any parameter, result, literal or loop whose
+type takes three indexes counts. -/
+def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
+  let (es, ts) := bodyParts body
+  let tys := ret :: params.map (·.2) ++ ts ++ es.filterMap fun
+    | .list _ t => some (.list t)
+    | _ => none
+  -- A function that indexes nothing keeps its theorem, whatever its types.
+  es.any isIndex && tys.any (fun t => indexLevels t ≥ 3 || match t with
+      | .except _ t => indexLevels t ≥ 3
+      | .tuple ts => ts.any (indexLevels · ≥ 3)
+      | _ => false) ||
+    es.any fun e => isIndex e && match e with
+      | .ext _ (_ :: i :: _) => (subExprs i).any isIndex
+      | _ => false
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
@@ -477,8 +527,8 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
       some "it calls a function that has no certificate"
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
-    else if bodyIndexDepth body > 2 then
-      some "an index of an index of an index, such as g[i][j][k], has no certificate yet"
+    else if deepIndex params ret body then
+      some "indexes three levels deep, such as g[i][j][k], also of a [][]string, or an index inside an index, have no certificate yet (#406)"
     else none
   | _ => some "not a function"
 
