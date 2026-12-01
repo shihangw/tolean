@@ -96,6 +96,8 @@ def everySection : Group :=
   ⟨"Every section of the subset", [``Proof.program_sound, ``Proof.translate_sound,
     ``Proof.program_sound_call, ``Proof.translate_sound_call,
     ``Proof.programTranslation_rel, ``Proof.mem_ownExports, ``Proof.mem_reexportedFunctions,
+    ``Proof.mem_ownExports_borrow, ``Proof.mem_reexportedFunctions_borrow, ``Proof.mem_withExports_borrow,
+    ``Proof.importBorrows_eq, ``Proof.flatMap_congr', ``Proof.filterMap_congr',
     ``Proof.mem_reexportedEnums, ``Proof.apply_recordGet, ``Proof.apply_recordGetFlatten,
     ``Proof.expr_sound, ``Proof.stmts_sound,
     ``Proof.decls_sound, ``Proof.decls_sound_call]⟩
@@ -396,6 +398,8 @@ def sections : List Section := [
     [``Proof.eval_dateCall, ``Proof.translateDateCall_ok, ``Proof.out_dateMethod]⟩,
   ⟨"sec-date.prototype.toisostring", "21.4.4.36", "Date.prototype.toISOString ( )",
     [``Proof.rangeISO_out, ``Proof.iso_rangeSim, ``Proof.translateRangeISO_ok]⟩,
+  ⟨"sec-date.prototype.tojson", "21.4.4.37", "Date.prototype.toJSON ( key )",
+    [``Proof.jsonCall_code]⟩,
   -- §22 Text Processing {#sec-text-processing}
   ⟨"sec-string.prototype.at", "22.1.3.1", "String.prototype.at", []⟩,
   ⟨"sec-string.prototype.endswith", "22.1.3.7", "String.prototype.endsWith",

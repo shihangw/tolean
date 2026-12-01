@@ -157,7 +157,21 @@ of the caller's file nothing changes. But the proofs no longer assume that a
 borrowing function lives in the caller's file, which is the first step
 towards imported borrows.
 
-Step 8 remains open. Imported borrowing functions remain refused. Any other
+A file may now import a borrowing function. The spec's borrow list for a
+file, `borrowsOf`, now holds the file's own borrowing functions and then its
+imported ones (`importedBorrows`). An import finds its function through
+`resolveExport`, and the declaring file's own list (`borrowAt`) says what it
+borrows. A name that the file exports as a string enum borrows nothing. The
+translator builds the same list from the interfaces, and `importBorrows_eq`
+proves the two equal. That proof rests on a new invariant, `FaithfulB`: each
+function of an interface borrows what its file's list says, and its name is
+not an exported string enum. Two checks give the proof these facts per file:
+`exportsFaithful` and `importsKnown`. Each states a fact that the translator
+already ensured, so no file of the corpus that was accepted before is refused
+now. A borrowing function still forwards only to borrowing functions of its
+own file.
+
+Step 8 remains open. Any other
 `return` inside a loop remains refused too, because the spec runs a
 borrowing body to normal completion only.
 Borrowing functions receive no per-file certificate yet. A wider

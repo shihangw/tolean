@@ -67,6 +67,13 @@ Time String Format, with a sign and six digits for a year outside 0 to
 the ends of the time range, around the four-digit years, and on random
 times.
 
+`JSON.stringify` of a date needs no `RangeError`, because
+Date.prototype.toJSON writes `null` for an invalid date instead of
+calling `toISOString`. The output passes the date to the opaque
+`JSString.json`, as it does for the other types whose Lean value fixes
+the text. A `JSDate` holds only its time value, and that value fixes the
+text, so the translator accepts a date there.
+
 Padding with a length that is not a literal still stays refused.
 
 - `padStart` and `padEnd` with a dynamic length throw only when the result

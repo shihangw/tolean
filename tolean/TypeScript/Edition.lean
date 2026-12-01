@@ -243,6 +243,10 @@ inductive Feature where
   Date Time String Format with expanded years (ES2015 §20.3.1.16, ES2024
   §21.4.1.32). -/
   | dateToISOString
+  /-- `JSON.stringify` of a `Date`, which writes `null` for an invalid date
+  and the text of `toISOString` otherwise: Date.prototype.toJSON (ES2015
+  §20.3.4.37, ES2024 §21.4.4.37). -/
+  | dateToJSON
   /-- `??`: `CoalesceExpression`. -/
   | nullishCoalescing
   /-- `x?.f`: `OptionalExpression`. -/
@@ -298,6 +302,7 @@ def Feature.since : Feature → Edition
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
   | .dateToISOString => .es2015
+  | .dateToJSON => .es2015
   | .localReturnState | .localSiblingCalls | .localReturnValue | .localGuardReturn => .es2015
   | .mapBorrow => .es2015
   | .exponent | .arrayIncludes | .trimWhiteSpace => .es2016
@@ -320,7 +325,7 @@ def Feature.describe : Feature → String
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions without flags"
   | .regexpReplace => "regular expression replacement without substitutions"
-  | .mapBorrow => "a call that changes exclusively owned Map arguments, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
+  | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
   | .bigint => "bigint"
@@ -330,6 +335,7 @@ def Feature.describe : Feature → String
   | .caughtError => "e.name and instanceof RangeError on a caught error"
   | .bigintOfNumber => "BigInt(x) on a number"
   | .dateToISOString => "Date.prototype.toISOString"
+  | .dateToJSON => "JSON.stringify of a Date"
   | .nullishCoalescing => "'??'"
   | .optionalChaining => "'?.'"
   | .logicalAssignment => "'&&=', '||=' and '??='"

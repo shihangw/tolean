@@ -345,7 +345,9 @@ The proved path accepts a method with a value receiver on a struct type,
 `x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
 name that several types declare and calls of methods that can panic stay
 refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
-the reasons, and the corpus package `methods` shows the output.
+the reasons, and the corpus package `methods` shows the output. A
+certificate covers methods as it covers functions: the theorem for `T.M`
+runs the interpreter on the method with the receiver as the first argument.
 
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
@@ -497,7 +499,7 @@ rewrites the loop with it. A loop that a `break` can end is printed with
 for example on an index or a division, runs in `Except String`, and its
 lemma states that a panic in the body is the panic of the loop. The
 certificate covers a counted loop and a `range` over a slice when the body
-calls no function and holds no other loop. The locals and the elements must
+holds no other loop, and calls only functions that have a theorem. The locals and the elements must
 be `int`, `bool`, `string`, or slices of these.
 
 `go run ./check` translates every package of `tests/go/corpus/translate`
