@@ -1558,7 +1558,8 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     -- `Eval.withResults` declares them. A function that uses state takes it
     -- in front of its parameters, and one that assigns it returns it.
     let (ps, result, body) ← funcShape ctx sp name params results bsp body
-    unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
+    -- Several parameters may be `_`: the interpreter binds none of them.
+    unless ((ps.map (·.1)).filter (· != "_")).Nodup do reject sp "two parameters have one name"
     unless ps.all (fun (n, _) => n == "_" || bindOK n) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
     let b ← translateTop ctx env result false body

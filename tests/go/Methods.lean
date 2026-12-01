@@ -66,6 +66,8 @@ private def scale : String := "func (p P) Scale(k int) P {\n p.X = p.X * k\n p.Y
   ["P.Sum", "Q.Sum"] "p := P{x, 1}; return p.Sum()"
 -- A receiver without a name, as for parameters: it binds `_`.
 #guard check "func (P) Zero() int {\n return 0\n}\n" ["P.Zero"] "p := P{x, 1}; return p.Zero()" 5 0
+-- A receiver and a parameter without a name both bind `_`.
+#guard check "func (P) Seven(int) int {\n return 7\n}\n" ["P.Seven"] "p := P{x, 1}; return p.Seven(x)" 5 7
 -- A method that can panic.
 #guard refused "func (p P) Div() int {\n return p.X / p.Y\n}\n" ["P.Div"] "p := P{x, 0}; return p.Div()"
 -- A method that the translator has not seen first.

@@ -1326,7 +1326,7 @@ def foldBinders (names : Names) (state : List String) (element : String) (info :
       if state.isEmpty then s!"(_ : {slotTy})"
       else s!"({stepTuple (some "_") state} : {slotTy} × {foldState names info})"
     | Option.none => s!"({tuple state} : {foldState names info})"
-  let elementBinder := s!"({element} : {info.elem.print names})"
+  let elementBinder := s!"({identName element} : {info.elem.print names})"
   if info.breaks then s!"{elementBinder} {stateBinder}" else s!"{stateBinder} {elementBinder}"
 
 mutual
@@ -1336,7 +1336,7 @@ def Expr.print (names : Names) : Expr T E → String
   | .none => leanName names "none"
   | .ascribe e t => s!"({e.print names} : {t.print names})"
   | .listMethod method items param elem body _ =>
-    let fn := s!"(fun ({param} : {elem.print names}) => {body.print names})"
+    let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
     match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
