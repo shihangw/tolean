@@ -1027,6 +1027,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- of a callee is available when the caller's theorem is written.
   let mut functionConditions : List (String × (List (String × IR.Ty) × List String)) := []
   let mut recordConditionalFunctions : List String := []
+  -- The Record read keys of each function, with those of the functions it
+  -- calls. A caller's proof unfolds its callees, so it needs the safe-prefix
+  -- lemmas for their reads too.
+  let mut functionReadKeys : List (String × List IR.Expr) := []
   for d in m.decls do
     let .function _ _ name typeParams params _ syntaxBody := d | continue
     unless fns.contains name do continue
@@ -1184,7 +1188,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         -- callbacks of `map` and `filter` below.
         let record := cbBody.anyOp dynamicRecordOp
         let recordSimpSet := simpSet ++ if record then
-          ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
+          ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
+            safeKeyLemmas (recordReadKeys cbBody)
           else ""
         loopLemmas := loopLemmas.push (r.cert lemmaName)
         thms := thms.push <|
@@ -1921,16 +1926,20 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       else ""
     let binders := binders ++ successBinder
     let allRefs := outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs
+    let readKeys := recordBodyReadKeys outBody ++
+      functionReadKeys.flatMap fun (callee, keys) => if outBody.calls ⟨"", callee⟩ then keys else []
+    functionReadKeys := (name, readKeys) :: functionReadKeys
     -- A trusted Record is an object without a prototype in the spec, so its
     -- reads need no premise. The theorem names the assumption instead.
     let hasTrusted := allRefs.contains IR.trustedDictionaryRef
-    let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef
+    let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef ||
+      readKeys.any (fun key => (safeRecordKey key).isSome)
     let recordSimpSet := if dynamicLookup then
       ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
       ", tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord"
     let hasUntrusted := dynamicLookup || allRefs.contains IR.dictionaryRef
-    let safeKeys := safeKeyLemmas (recordBodyReadKeys outBody)
+    let safeKeys := safeKeyLemmas readKeys
     let safeOnly := !dynamicLookup && !safeKeys.isEmpty
     let simpSet := simpSet ++ if hasTrusted && !hasUntrusted then
       -- Only trusted Records: each read is the record's own lookup, so the
@@ -1992,7 +2001,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         (if hasTrusted then
           "\n  all_goals (try (obtain ⟨_, _⟩ := Option.ne_none_iff_exists'.mp ‹_ ≠ none›; simp_all [encUndef]))"
           else "") ++
-        "\n  all_goals (try first | assumption | rfl | contradiction)"
+        "\n  all_goals (try first | assumption | rfl | contradiction)" ++
+        -- A safe-prefix read passed to a call leaves a match on the read's
+        -- value: split on the record lookup.
+        (if safeOnly then
+          s!"\n  all_goals (try (repeat' (split_record <;> simp_all [{simpSet}, tolean.TypeScript.Eval.encUndef])))"
+          else "")
         else "") ++
       (if literalMaps.isEmpty then "" else
         s!"\n  all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n" ++
