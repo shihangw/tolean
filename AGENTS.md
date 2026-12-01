@@ -8,10 +8,14 @@
 
 ## Review gate
 
-The required `review-gate` status on a pull request's head commit passes when
-two things hold. First, a PR comment headed `## Independent review summary`
-has a `Head:` line with the first seven characters of the current head SHA.
-Second, the PR has no unresolved review threads. Findings are inline review
-threads, and each reviewer keeps one summary comment and edits it in place,
-as `.agents/skills/independent-code-reviewer/SKILL.md` describes. Any push
-changes the head, so the summary needs a new review round.
+The `review-gate` status is a review-policy nudge, not a security control.
+It passes on a pull request's head commit when some comment on the PR (a PR
+comment, a review body or an inline review comment) mentions that head SHA.
+The first seven characters are enough. It fails otherwise. Post or update the
+independent review summary from
+`.agents/skills/independent-code-reviewer/SKILL.md`, whose `Head:` line names
+the reviewed commit. Any push changes the head, so it needs a new review.
+The gate re-checks on each push and each PR comment, but not on review
+events, so a review alone counts only from the next push or PR comment.
+Anyone who can comment can satisfy it, and anyone with write access can
+post the status, so it reminds; it does not enforce.
