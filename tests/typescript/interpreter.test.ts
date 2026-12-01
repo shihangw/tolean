@@ -3879,6 +3879,111 @@ test('a switch in a map borrow agrees with Node, in one file and across files', 
   }
 });
 
+test('a switch with an exhaustive never default in a map borrow agrees with Node', async () => {
+  // The program of issue #392, whose clauses end in return, and a variant
+  // whose clauses end in break and whose default is not the last statement's.
+  const read = (name: string) =>
+    readFileSync(new URL(`./corpus/translate/accept/${name}.ts`, import.meta.url), 'utf8');
+  const ids = ['a', 'b', 'c'];
+  const cases = [
+    {
+      source: read('mapBorrowSwitchNever') +
+        'export function total(places: ReadonlyArray<Place>, id: string): bigint {\n' +
+        '  return applyAll(places).get(id) ?? 0n;\n' +
+        '}\n',
+      inputs: fc.sample(fc.tuple(fc.array(fc.oneof(
+        fc.constantFrom(...ids).map(id => ({ kind: 'shelf' as const, id })),
+        fc.constant({ kind: 'outside' as const }),
+      ), { maxLength: 6 }), fc.constantFrom(...ids)), { seed, numRuns: 30 }),
+    },
+    {
+      source: read('mapBorrowSwitchNeverBreak') +
+        'export function total(events: ReadonlyArray<Event>, key: string): bigint {\n' +
+        '  return run(events).get(key) ?? -1n;\n' +
+        '}\n',
+      inputs: fc.sample(fc.tuple(fc.array(fc.oneof(
+        fc.record({ kind: fc.constant('add' as const), key: fc.constantFrom(...ids), n: fc.bigInt({ min: -5n, max: 5n }) }),
+        fc.record({ kind: fc.constant('remove' as const), key: fc.constantFrom(...ids) }),
+      ), { maxLength: 6 }), fc.constantFrom(...ids)), { seed, numRuns: 30 }),
+    },
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({
+      programs: cases.map(c => ({
+        source: c.source,
+        calls: c.inputs.map(([xs, k]) => ({ function: 'total', args: [encode(xs), encode(k)] })),
+      })),
+    }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [n, c] of cases.entries()) {
+    const result = results[n];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) return;
+    expect(result.accepted).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-borrow-never-'));
+    const js = ts.transpileModule(c.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText;
+    writeFileSync(join(dir, 'main.mjs'), js);
+    const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as {
+      total: (xs: unknown, k: string) => bigint;
+    };
+    for (const [i, [xs, k]] of c.inputs.entries()) {
+      expect(result.results[i]).toEqual({ value: encode(mod.total(xs, k)) });
+    }
+  }
+});
+
+test('a map borrow switch keeps case-label evaluation and the clauses\' shared scope', async () => {
+  // Issues #407 and #408. A final clause that does nothing may not hide a
+  // label with an effect or one that throws, and two clauses may not each
+  // declare the same const outside braces, which Node refuses as a
+  // SyntaxError. Inside braces the declarations are fine, and the result
+  // agrees with Node.
+  const read = (path: string) =>
+    readFileSync(new URL(`./corpus/translate/${path}.ts`, import.meta.url), 'utf8');
+  const refused = ['mapBorrowSwitchLabelEffect', 'mapBorrowSwitchLabelThrows', 'mapBorrowSwitchSharedConst']
+    .map(n => read(`reject/${n}`));
+  const braced = read('accept/mapBorrowSwitchBracedConst');
+  const keys = ['x', 'y', 'z'];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({
+      programs: [
+        ...refused.map(source => ({ source, calls: [] })),
+        { source: braced, calls: keys.map(k => ({ function: 'f', args: [encode(k)] })) },
+      ],
+    }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, source] of refused.entries()) {
+    const result = results[i];
+    // The shared-scope program does not parse for Node either.
+    if (i === 2) {
+      expect(() => new Function(ts.transpileModule(source, {
+        compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.CommonJS },
+      }).outputText)).toThrow(SyntaxError);
+    }
+    expect(result?.parsed && result.accepted).toBe(false);
+  }
+  const result = results[refused.length];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-borrow-scope-'));
+  writeFileSync(join(dir, 'main.mjs'), ts.transpileModule(braced, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as { f: (k: string) => bigint };
+  for (const [i, k] of keys.entries()) {
+    expect(result.results[i]).toEqual({ value: encode(mod.f(k)) });
+  }
+});
+
 test('map borrows with control flow agree with Node', async () => {
   const cases = [
     {
