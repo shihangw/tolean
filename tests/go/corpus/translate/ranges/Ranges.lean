@@ -58,24 +58,20 @@ def Weighted (a : Int) : (Except String Int) :=
       total (Go.upTo (0 : Int) (Go.sliceLen ws))) >>= fun total =>
   (pure total)
 
-def Tail (a : Int) (k : Int) : (Except String Int) :=
-  let xs := ([a, (2 : Int), (3 : Int), (4 : Int)] : List Int)
+def Indexed (a : Int) : (Except String Int) :=
+  let ps := ([a, (4 : Int), (Go.wrap64 (a + (1 : Int)))] : List Int)
   let total := (0 : Int)
-  if (Go.sliceFromFault xs k) ≠ "" then
-    throw (Go.after (Go.sliceFrom xs k) (Go.sliceFromFault xs k))
-  else
-    let total :=
-      List.foldl
-        (fun (total : Int) (x : Int) =>
-          let total := (Go.wrap64 (total + x))
-          total)
-        total (Go.sliceFrom xs k)
-    let total :=
-      List.foldl
-        (fun (total : Int) (w : String) =>
-          let total := (Go.wrap64 (total + (Go.byteLen w)))
-          total)
-        total (["go", "lean"] : List String)
-    (pure total)
+  (forIn (Go.upTo (0 : Int) (Go.sliceLen ps)) total
+      (fun (i : Int) (total : Int) =>
+        if (Go.sliceFault ps i) ≠ "" then
+          throw (Go.after (Go.sliceAt ps i (0 : Int)) (Go.sliceFault ps i))
+        else
+          let p := (Go.sliceAt ps i (0 : Int))
+          if decide (p = (4 : Int)) then
+            pure (ForInStep.yield total)
+          else
+            let total := (Go.wrap64 (total + (Go.wrap64 ((Go.wrap64 (i + (1 : Int))) * p))))
+            pure (ForInStep.yield total))) >>= fun total =>
+  (pure total)
 
 end Ranges

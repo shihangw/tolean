@@ -424,6 +424,21 @@ theorem LRel.finish {d : Nat} {o o' : Option (Core.Loop.Outcome Env (Except Val 
     | (subst h; rename_i r; cases r <;> simp [ORel])
     | (simp [ORel])
 
+/-- `exec` of `st :: rest` from related scopes, from the statement and the
+rest. -/
+theorem exec_cons_ins {d : Nat} {a b : Env} (st : Stmt) (rest : List Stmt)
+    (h1 : ORel x d (execStmt p fuel a st) (execStmt p fuel b st))
+    (h2 : ∀ {d' : Nat} {a' b' : Env}, Ins x d' a' b' →
+      ORel x d' (exec p fuel a' rest) (exec p fuel b' rest)) :
+    ORel x d (exec p fuel a (st :: rest)) (exec p fuel b (st :: rest)) := by
+  rw [exec.eq_def, exec.eq_def]
+  simp only
+  refine ORel.bind x h1 fun u u' hu => ?_
+  cases u <;> cases u' <;> simp only [ORel] at hu ⊢
+  all_goals first
+    | exact hu
+    | exact h2 hu
+
 mutual
 
 theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) :
@@ -651,6 +666,30 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
           (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (xv, v)⟩)
           (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
       · trivial
+    · next rsp isp iv xsp xv ssp sv bsp b0 body _ =>
+      have hse : x ∉ Expr.idents (.ident ssp sv) := fun hm => hx (by
+        simp only [Expr.idents, List.mem_singleton] at hm; simp [Stmt.idents, Expr.idents, hm])
+      have ha : x ∉ Stmt.idents
+          (.assign bsp ":=" [.ident xsp xv] [.index rsp (.ident ssp sv) (.ident isp iv)]) :=
+        fun hm => hx (by
+          simp only [Stmt.idents, exprsIdents, Expr.idents, List.mem_append,
+            List.mem_cons, List.append_nil, List.not_mem_nil, or_false] at hm
+          rcases hm with h | h | h <;> simp [Stmt.idents, optExprIdents, Expr.idents, h])
+      have hb : x ∉ stmtsIdents (b0 :: body) := fun hm => hx (by simp [Stmt.idents, hm])
+      simp only [pairRunner_eq]
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      rw [eval_same p fuel x hS hs _ hse]
+      refine withValue_rel x _ fun v => ?_
+      split
+      · exact LRel.finish x (execLoop_ins x _ _
+          (fun value outer => some ((iv, value) :: outer))
+          (fun value outer => some ((iv, value) :: outer))
+          (fun v _ _ h' => .inr ⟨_, _, rfl, rfl, Ins.cons x h' (iv, v)⟩)
+          (fun _ _ h' => exec_cons_ins (x := x) (p := p) (fuel := fuel) _ _ (execStmt_ins h' hs _ ha)
+            fun h'' => exec_ins h'' hs _ hb) _ a b h)
+      · trivial
     · next _ _ _ xv ssp sv bsp body =>
       have hse : x ∉ Expr.idents (.ident ssp sv) := fun hm => hx (by
         simp only [Expr.idents, List.mem_singleton] at hm; simp [Stmt.idents, Expr.idents, hm])
@@ -673,6 +712,12 @@ decreasing_by
   all_goals first
     | decreasing_tactic
     | (apply Prod.Lex.left; subst hs0; simp; first | omega | exact stmt_sizeOf_pos _)
+    | (apply Prod.Lex.left; subst hs0
+       simp only [Stmt.assign.sizeOf_spec, Stmt.range.sizeOf_spec, Stmt.block.sizeOf_spec,
+         Expr.ident.sizeOf_spec, Expr.index.sizeOf_spec, List.cons.sizeOf_spec,
+         List.nil.sizeOf_spec, Option.some.sizeOf_spec]
+       have := stmt_sizeOf_pos ‹Stmt›
+       omega)
     | (apply Prod.Lex.right; omega)
 
 theorem execClauses_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) (v : Val) :
@@ -849,6 +894,28 @@ theorem LShape.finish {ρ : Env} {o : Option (Core.Loop.Outcome Env (Except Val 
     | ret r => cases r <;> trivial
     | _ => trivial
 
+/-- `exec` of `st :: rest` keeps the shape of its scope, from the statement
+and the rest. -/
+theorem exec_cons_shape (ρ : Env) (st : Stmt) (rest : List Stmt)
+    (h1 : OShape ρ (execStmt p fuel ρ st))
+    (h2 : ∀ e, OShape e (exec p fuel e rest)) : OShape ρ (exec p fuel ρ (st :: rest)) := by
+  rw [exec.eq_def]
+  simp only
+  refine bind_shape fun u hu => ?_
+  rw [hu] at h1
+  cases u <;> simp only [OShape] at h1 ⊢
+  all_goals first
+    | trivial
+    | exact h1
+    | skip
+  next e1 =>
+  have h2 := h2 e1
+  cases hr : exec p fuel e1 rest with
+  | none => trivial
+  | some w =>
+    rw [hr] at h2
+    cases w <;> simp only [OShape] at h2 ⊢ <;> first | trivial | exact h1.trans h2
+
 mutual
 
 theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) := by
@@ -1022,6 +1089,19 @@ theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) 
           (fun v e e' he => by cases he; exact (Shape.refl e).cons _)
           (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
       · trivial
+    · next rsp isp iv xsp xv ssp sv bsp b0 body _ =>
+      simp only [pairRunner_eq]
+      simp only [bind, Option.bind]
+      split
+      · trivial
+      refine withValue_shape _ fun v => ?_
+      split
+      · exact LShape.finish (execLoop_shape _
+          (fun value outer => some ((iv, value) :: outer))
+          (fun v e e' he => by cases he; exact (Shape.refl e).cons _)
+          (fun e => exec_cons_shape (p := p) (fuel := fuel) e _ _ (execStmt_shape e _) fun e1 => exec_shape e1 _)
+          _ ρ ρ (.refl ρ))
+      · trivial
     · next _ _ _ xv ssp sv bsp body =>
       simp only [bind, Option.bind]
       split
@@ -1039,6 +1119,12 @@ decreasing_by
   all_goals first
     | decreasing_tactic
     | (apply Prod.Lex.left; subst hs0; simp; first | omega | exact stmt_sizeOf_pos _)
+    | (apply Prod.Lex.left; subst hs0
+       simp only [Stmt.assign.sizeOf_spec, Stmt.range.sizeOf_spec, Stmt.block.sizeOf_spec,
+         Expr.ident.sizeOf_spec, Expr.index.sizeOf_spec, List.cons.sizeOf_spec,
+         List.nil.sizeOf_spec, Option.some.sizeOf_spec]
+       have := stmt_sizeOf_pos ‹Stmt›
+       omega)
     | (apply Prod.Lex.right; omega)
 
 theorem execClauses_shape (ρ : Env) (v : Val) :

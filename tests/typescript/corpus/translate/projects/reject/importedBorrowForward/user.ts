@@ -1,7 +1,9 @@
 import { put } from "./lib.ts";
-
+function fwd(m: Map<string, bigint>, k: string): void {
+  put(m, k);
+}
 export function f(k: string): bigint {
   const m = new Map<string, bigint>();
-  put(m, k);
+  fwd(m, k);
   return m.get(k) ?? 0n;
 }

@@ -2627,7 +2627,10 @@ def StringMethod.feature : IR.StringMethod → Option Feature
 
 /-- `JSON.stringify` gives a string on a value of type `t`, and the Lean value
 fixes the text: a string, a number, a boolean, `null`, a member of a literal
-union, or an array, a tuple or a nullable value of such values. Two JS values
+union, a `Date`, or an array, a tuple or a nullable value of such values. A
+date writes `null` when it is invalid and the text of `toISOString`
+otherwise (Date.prototype.toJSON, ECMA-262 §21.4.4.37), so its time value
+fixes the text. Two JS values
 that Tolean gives the same Lean value must give the same text, or a theorem
 about the output could be false in JS. An object breaks that: a caller may
 pass `{ y: 1, x: 2 }` for an interface that declares `x` first, or an object
@@ -2643,7 +2646,7 @@ def Ty.jsonSafe : Nat → Ty → Bool
   | 0, _ => false
   | fuel + 1, t =>
     match t with
-    | .number | .boolean | .string | .null | .enum _ => true
+    | .number | .boolean | .string | .null | .enum _ | .date => true
     | .nullable v | .array v => Ty.jsonSafe fuel v
     | .tuple ts => !(ts.getLast?.any (· matches .tuple _)) && ts.all (Ty.jsonSafe fuel)
     | _ => false
@@ -2651,11 +2654,23 @@ def Ty.jsonSafe : Nat → Ty → Bool
 /-- How deep `JSON.stringify` may look into the type of its argument. -/
 def jsonDepth : Nat := 64
 
+/-- A value of type `t` may hold a `Date`, which `JSON.stringify` writes
+through Date.prototype.toJSON. `fuel` bounds the depth of the type. -/
+def Ty.jsonDate : Nat → Ty → Bool
+  | 0, _ => false
+  | fuel + 1, t =>
+    match t with
+    | .date => true
+    | .nullable v | .array v => Ty.jsonDate fuel v
+    | .tuple ts => ts.any (Ty.jsonDate fuel)
+    | _ => false
+
 /-- The code for `JSON.stringify(x)`, where `a` is the code of `x`, at `span`. -/
 def jsonCall (span : Span) (a : Code) : TM Code := do
   unless Ty.jsonSafe jsonDepth a.type do
-    reject span ("JSON.stringify needs a string, a number, a boolean or null, or an array, a tuple or a " ++
+    reject span ("JSON.stringify needs a string, a number, a boolean, null or a Date, or an array, a tuple or a " ++
       "nullable value of them; an object's text depends on the order of its keys, which a caller chooses")
+  if Ty.jsonDate jsonDepth a.type then requireFeature span .dateToJSON
   return ⟨.ext .jsonStringify [.ascribe a.value a.type.lean], false, .string⟩
 
 /-- The method changes case, which the model has only on ASCII strings. -/
@@ -3913,12 +3928,31 @@ def translateRangeBigInt (env : Env) (s : Span) (x : Expr) : TM (IR.Expr × IR.E
   requireFeature s .bigintOfNumber
   return (.ext .bigintOfNumber [a.value], .ext .bigintOfNumberFails [a.value])
 
+/-- `d.toISOString()` on a date, as the whole value of a declaration or a
+`return`: the code of the text, and of the test that `d` is invalid, on
+which JS throws a `RangeError` (Date.prototype.toISOString, ECMA-262
+§21.4.4.36). -/
+def translateRangeISO (env : Env) (s : Span) (recv : Expr) : TM (IR.Expr × IR.Expr) := do
+  unless (← get).throws do reject s "a local function may not throw; move the toISOString call out of it"
+  if recv.namesGlobal then reject s "toISOString needs a date"
+  let d ← translateExpr (← fuelLimit) env none recv
+  unless d.type == .date do reject s "toISOString needs a date"
+  requireFeature s .dateToISOString
+  return (.ext .dateISOString [d.value], .ext .dateInvalid [d.value])
+
+/-- The type of the value of an operation that `translateRange` takes: the
+text of `d.toISOString()` is a string, and the others give a bigint. -/
+def rangeType : Expr → Ty
+  | .call _ (.member _ _ "toISOString") [] => .string
+  | _ => .bigint
+
 /-- An operation that can throw a built-in `RangeError`, as the whole value
 of a declaration or a `return` (`Eval.Expr.mayRangeError`): the code of
 its value, and of the test on which it throws. -/
 def translateRange (env : Env) : Expr → TM (IR.Expr × IR.Expr)
   | .binary s .exp l r => translateRangePow env s l r
   | .call s (.ident _ "BigInt") [x] => translateRangeBigInt env s x
+  | .call s (.member _ recv "toISOString") [] => translateRangeISO env s recv
   | e => reject e.span "unsupported operation"
 
 /-- The output of a `RangeError` of `a ** b`: it evaluates the power, so that
@@ -4463,7 +4497,6 @@ def borrowTargetTypes (env : Env) (s : Span) (args : List Expr) : List Nat → T
 def translateBorrowCall (env : Env) (s : Span) (fn : FnInfo) (is : List Nat) (args : List Expr) :
     TM (List String × IR.Expr) := do
   if env.has fn.name then reject s "a local hides the borrowing function"
-  unless fn.file == (← get).file do reject s "an imported map borrow is not supported yet"
   unless args.length == fn.params.length do reject s "a map borrow needs every argument"
   let targets ← borrowTargetTypes env s args is
   unless decide (targets.map (·.1)).Nodup do
@@ -4590,7 +4623,7 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
         -- these can throw a `RangeError`.
         if Eval.Expr.mayRangeError v then
           let (pow, test) ← translateRange env v
-          unless (← get).returnType == .bigint do
+          unless (← get).returnType == rangeType v do
             reject s "the value does not have the function's return type"
           return .ite test (rangeThrow (← get) pow) (tail.returnBody (IR.Expr.pure pow))
         modify fun c => { c with returning := true }
@@ -4756,8 +4789,8 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
     if Eval.Expr.mayRangeError init then
       let (pow, test) ← translateRange env init
       let declared ← translateAnnotation d.type
-      unless declared.all (· == .bigint) do reject s "the value must have the declared type"
-      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») .bigint
+      unless declared.all (· == rangeType init) do reject s "the value must have the declared type"
+      let env' ← declare env s d.name (if d.kind == .const then .const else .«let») (rangeType init)
       return .ite test (rangeThrow (← get) pow) (.let d.name pow (← translateStatements fuel env' tail rest))
     -- `const xs: Array<T> = [...]` (or `T[]`) is an owned array, which the
     -- function may push to. Any other array literal is a value.
@@ -5693,7 +5726,6 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
         reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
       let fn ← orReject (iface.functions.find? (·.name == n.name)) n.span
         s!"'{source}' exports no function named '{n.name}'"
-      if fn.borrow.isSome then reject n.span "an imported map borrow is not supported yet"
       modify fun c => { c with functions := c.functions ++ [{ fn.rename n.binding with exported := false }] }
 
 /-- Why the export list `names` is wrong in `c`, if it is. Each name must be
@@ -6047,6 +6079,69 @@ def duplicateExport? (m : Module) : Option (ImportName × String) :=
       some (n, s!"'{n.binding}' is exported twice: a declaration of this file exports it too")
     else none
 
+/-- What an import of `n` from `source` in `file` names, as the interfaces
+`ifaces` offer it: `.inl` of a string enum, `.inr` of a function, or none when
+the file or the name is unknown, which `translateImport` refuses. -/
+def importTarget (ifaces : List (String × Interface)) (file source : String) (n : ImportName) :
+    Option (Unit ⊕ FnInfo) := do
+  let target ← Eval.resolvePath file source
+  let i ← ifaces.lookup target
+  if (i.stringEnum? n.name).isSome then some (.inl ()) else (i.functions.find? (·.name == n.name)).map .inr
+
+/-- The borrowing functions that `m` imports, under the names it binds, as
+`Eval.importedBorrows` finds them, read from the interfaces `ifaces`. -/
+def importBorrows (ifaces : List (String × Interface)) (file : String) (m : Module) :
+    List (String × List Nat) :=
+  m.decls.flatMap fun
+    | .import _ names source => (names.filter (!·.typeOnly)).filterMap fun n =>
+      match importTarget ifaces file source n with
+      | some (.inr g) => g.borrow.map (n.binding, ·)
+      | _ => none
+    | _ => []
+
+/-- Every name that `m` imports without `type` is a string enum or a function
+of the file it names. `translateImport` refuses any other import, so this
+check refuses nothing more; it states the fact where the borrow list needs it. -/
+def importsKnown (ifaces : List (String × Interface)) (file : String) (m : Module) : Bool :=
+  m.decls.all fun
+    | .import _ names source => (names.filter (!·.typeOnly)).all fun n =>
+      (importTarget ifaces file source n).isSome
+    | _ => true
+
+/-- What the file exports: its own exported functions, interfaces and type
+aliases. The interfaces include the private ones that an exported declaration
+names, so that a file that imports it can read and build their fields. They
+keep `exported := false`, so that no file can import them by name. -/
+def reexportListed (m : Module) : List (List ImportName × String) :=
+  m.decls.filterMap fun
+    | .exports _ names (some source) => some (names, source)
+    | _ => none
+
+/-- The names that `m` re-exports as values: `export { a } from "./x.ts"`,
+or `b` for `export { a as b } from "./x.ts"`. -/
+def reexportValueNames (m : Module) : List String :=
+  (reexportListed m).flatMap fun (names, _) => (names.filter (!·.typeOnly)).map (·.binding)
+
+/-- The names that `m` may export a function of its own as: the functions
+with `export` before them, and the names of its export lists without `from`. -/
+def ownExportNames (m : Module) : List String :=
+  m.decls.flatMap fun
+    | .function _ true n _ _ _ _ => [n]
+    | .exports _ names none => (names.filter (!·.typeOnly)).map (·.binding)
+    | _ => []
+
+/-- Facts that the interface of `m` passes on to the files that import from
+it. Each function of the file borrows what `Eval.moduleBorrows` says. A name
+that the file exports a function of its own as is not an exported string enum
+and is not re-exported, and a re-exported name is not an exported string
+enum. `duplicateExport?` and distinct bound names already imply the last two;
+the check states them where the proof needs them. -/
+def exportsFaithful (c : Ctx) (m : Module) : Bool :=
+  (c.functions.all fun f => f.file != c.file || f.borrow == (Eval.moduleBorrows m).lookup f.name) &&
+  ((ownExportNames m).all fun n => (Eval.exportedFunction m n).isNone ||
+    ((Eval.enumsOf m true).lookup n).isNone && (Eval.reexportSource c.file m n).isNone) &&
+  ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone)
+
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
 prints the result after it. -/
@@ -6054,7 +6149,9 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let reserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
     | .ident name => some name
     | _ => none
-  modify fun c => { c with borrows := Eval.moduleBorrows m, inlineReserved := reserved, inlinePrefixes := [] }
+  modify fun c => { c with
+    borrows := Eval.moduleBorrows m ++ importBorrows c.interfaces c.file m,
+    inlineReserved := reserved, inlinePrefixes := [] }
   if let some (n, message) := duplicateExport? m then reject n.span message
   m.decls.forM fun decl => do
     if decl matches .errorClass _ _ _ _ then prepareInline decl else pure ()
@@ -6063,7 +6160,13 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let classes := (← get).errorClasses
   let decls ← m.decls.mapM
     (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
-  return errorShapes ++ types ++ insertInlineDecls decls (← get).inlinePrefixes
+  let c ← get
+  -- `translateImport` has refused each import that this check would.
+  unless importsKnown c.interfaces c.file m do
+    reject default "an import names a file or a name that no translated file offers"
+  unless exportsFaithful c m do
+    reject default "an exported function borrows other parameters than its file's borrow list says"
+  return errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
 
 mutual
 
@@ -6137,15 +6240,6 @@ def Ctx.withExports (c : Ctx) (listed : List ImportName) : Ctx :=
       if e.named.isNone && mark e.file e.name tys then { e with exported := true } else e
     unions := c.unions.map fun u => if mark u.file u.name tys then { u with exported := true } else u }
 
-/-- What the file exports: its own exported functions, interfaces and type
-aliases. The interfaces include the private ones that an exported declaration
-names, so that a file that imports it can read and build their fields. They
-keep `exported := false`, so that no file can import them by name. -/
-def reexportListed (m : Module) : List (List ImportName × String) :=
-  m.decls.filterMap fun
-    | .exports _ names (some source) => some (names, source)
-    | _ => none
-
 /-- Type re-exports retain the defining file's type identity. They do not
 bind names in the re-exporting file. -/
 def Ctx.reexportInterfaces (c : Ctx) (listed : List (List ImportName × String)) :
@@ -6155,18 +6249,6 @@ def Ctx.reexportInterfaces (c : Ctx) (listed : List (List ImportName × String))
     let iface ← c.interfaces.lookup file
     return (names, iface)
 
-/-- The names that `m` re-exports as values: `export { a } from "./x.ts"`,
-or `b` for `export { a as b } from "./x.ts"`. -/
-def reexportValueNames (m : Module) : List String :=
-  (reexportListed m).flatMap fun (names, _) => (names.filter (!·.typeOnly)).map (·.binding)
-
-/-- The names that `m` may export a function of its own as: the functions
-with `export` before them, and the names of its export lists without `from`. -/
-def ownExportNames (m : Module) : List String :=
-  m.decls.flatMap fun
-    | .function _ true n _ _ _ _ => [n]
-    | .exports _ names none => (names.filter (!·.typeOnly)).map (·.binding)
-    | _ => []
 
 /-- The file's own functions that it exports, each under the name that it
 exports it as, which `Eval.exportedFunction` finds. A function exported as

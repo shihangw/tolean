@@ -193,7 +193,7 @@ write the certificate.
 |---|---|---|
 | `**` on `bigint` (§6.1.6.2.3) whose exponent is not a literal | `a ^ b.toNat`, after a check that `b` is not negative. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. Done for the whole value of a declaration or a `return`. | `>>>` on a `bigint`, because it throws; `**` with a non-literal exponent inside a larger expression |
 | `BigInt(n)` (§21.2.1.1) | `(JSNumber.toBigInt? n).getD 0`, after a check that `n` is an integer. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. The call must be the whole value of a declaration or a `return`. | |
-| `d.toISOString()` | The Date Time String Format of `JSDate`. It throws a `RangeError` for an invalid date, so this needs a built-in error whose message the program cannot read. | Local-time getters, setters, and `Date.now()` |
+| `d.toISOString()` (§21.4.4.36) | `JSDate.toISOString d`, after a check that `d` is valid. JS throws a `RangeError` otherwise, which the output throws as `JSError.rangeError`. The call must be the whole value of a declaration or a `return`. | Local-time getters, setters, `Date.now()`, and `JSON.stringify` of a date |
 
 `JSError.rangeError` models a built-in `RangeError`, whose message the
 program cannot read ([decision](../decisions/2026-11-29-built-in-range-errors.md)).
@@ -306,11 +306,13 @@ leaves a gap.
     measures, mutual recursion and `while` loops also remain refused because
     the translator has no checked termination obligation for them. See the
     [decision record](../decisions/2026-11-17-recursion-certificates.md).
-12. **P1.** `toISOString` and non-literal padding lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
+12. **P1.** Non-literal padding lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
     adds a `RangeError` whose message the program cannot read, and bigint
     `**` with a non-literal exponent now uses it as the whole value of a
-    declaration or a `return`, and so does `BigInt(n)` on a number. `toISOString` needs the Date
-    Time String Format of `JSDate`. A dynamic padding length throws only past
+    declaration or a `return`, and so do `BigInt(n)` on a number and
+    `d.toISOString()`. `JSON.stringify` of a date, or of an array, a tuple
+    or a nullable value of dates, writes that text, or `null` for an invalid
+    date. It never throws, so it is accepted anywhere. A dynamic padding length throws only past
     an engine's string limit, which differs between engines.
 13. **P2.** Readonly ordinary classes elaborate to interfaces, object
     constructors and free method functions before interpretation and

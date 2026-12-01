@@ -1872,6 +1872,34 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     | .ret (.ok value) => some (.ret value)
     | .ret (.error value) => some (.panic value)
     | _ => none
+  -- `for i, x := range s` over a local slice (Go specification, "For
+  -- statements with range clause"). The range expression is evaluated once,
+  -- and each iteration binds a new `i` to the next index and a new `x` to
+  -- the element at it. The body cannot change `i` or `s`, so `s[i]` is
+  -- that element, and each iteration runs `x := s[i]` and then the body.
+  | .range rsp (some ":=") (some (.ident isp i)) (some (.ident xsp x)) (.ident ssp s)
+      (.block bsp (b :: body)) => do
+    if i == "_" || x == "_" || i == s || x == s || i == x ||
+        !countedBodySafe [i, s] (.block bsp (b :: body)) then none
+    withValue (eval p fuel env (.ident ssp s)) fun v => do
+    let .slice vs := v | none
+    let out ← tolean.Core.Loop.execLoop
+      (fun inner => ((do
+        match ← execStmt p fuel inner
+            (.assign bsp ":=" [.ident xsp x] [.index rsp (.ident ssp s) (.ident isp i)]) with
+        | .ret v => some (.ret v)
+        | .panic x => some (.panic x)
+        | .brk env' => some (.brk env')
+        | .cont env' => some (.cont env')
+        | .normal env' => exec p fuel env' (b :: body)) : Option Outcome).map Outcome.toLoop)
+      (fun value outer => some ((i, value) :: outer))
+      (fun outer inner => some (inner.drop (inner.length - outer.length))) env
+      ((upTo 0 (sliceLen vs)).map .int)
+    match out with
+    | .normal inner => some (.normal inner)
+    | .ret (.ok value) => some (.ret value)
+    | .ret (.error value) => some (.panic value)
+    | _ => none
   -- `for i := range s` over a local slice (Go specification, "For
   -- statements with range clause"). The range expression is evaluated once,
   -- and each iteration binds a new `i` to the next index, from 0 up to below
@@ -1892,6 +1920,16 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     | _ => none
   | _ => none
 termination_by s => (fuel, sizeOf s, 0)
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (apply Prod.Lex.right
+       apply Prod.Lex.left
+       simp only [Stmt.assign.sizeOf_spec, Stmt.range.sizeOf_spec, Stmt.block.sizeOf_spec,
+         Expr.ident.sizeOf_spec, Expr.index.sizeOf_spec, List.cons.sizeOf_spec, List.nil.sizeOf_spec,
+         Option.some.sizeOf_spec]
+       have : 0 < sizeOf ‹List Stmt› := by cases ‹List Stmt› <;> simp <;> omega
+       omega)
 
 /-- The clauses of an expression switch whose switch expression has the
 value `v` (Go specification, "Expression switches"). The case expressions are
@@ -1936,6 +1974,20 @@ def exec (p : Program) (fuel : Nat) (env : Env) : List Stmt → Option Outcome
 termination_by ss => (fuel, sizeOf ss, 0)
 
 end
+
+/-- The body of an iteration of `for i, x := range s`, `x := s[i]` and then
+the loop body, is `exec` of the statements. -/
+theorem pairRunner_eq (p : Program) (fuel : Nat) (a b : Stmt) (body : List Stmt) :
+    (fun inner => ((do
+        match ← execStmt p fuel inner a with
+        | .ret v => some (.ret v)
+        | .panic x => some (.panic x)
+        | .brk env' => some (.brk env')
+        | .cont env' => some (.cont env')
+        | .normal env' => exec p fuel env' (b :: body)) : Option Outcome).map Outcome.toLoop) =
+      fun inner => (exec p fuel inner (a :: b :: body)).map Outcome.toLoop := by
+  funext inner
+  rw [exec]
 
 /-- Call the function `name` of `p` with `args`, as a call expression
 would: `.ok` of the value it returns, or `.error` of the value it panics

@@ -43,14 +43,14 @@ func Weighted(a int) int {
 	return total
 }
 
-func Tail(a int, k int) int {
-	xs := []int{a, 2, 3, 4}
+func Indexed(a int) int {
+	ps := []int{a, 4, a + 1}
 	total := 0
-	for _, x := range xs[k:] {
-		total += x
-	}
-	for _, w := range []string{"go", "lean"} {
-		total += len(w)
+	for i, p := range ps {
+		if p == 4 {
+			continue
+		}
+		total += (i + 1) * p
 	}
 	return total
 }

@@ -39,10 +39,29 @@ counted loops. The proof gets the premise of `LoopLaw` from the value of
 `s`, as for the element form, so no new loop lemma is needed. A range over a
 string stays refused, because its indices step over runes.
 
+## The index and element form
+
+A later change adds `for i, x := range s` over a local slice. Go binds a
+new `i` and a new `x` in each iteration, and `x` is a copy of `s[i]`.
+Since the body changes neither `i` nor `s`, `s[i]` is that element when the
+iteration starts. The interpreter therefore runs the index loop, and each
+iteration runs `x := s[i]` and then the body. The translator translates the
+same statements, so the proof reuses `LoopLaw` without a new loop lemma:
+the body of the loop is the list `x := s[i]` followed by the body, and
+`stmtChanges` of the range statement counts `x`, as the short declaration
+does. `Eval.pairRunner_eq` rewrites the interpreter's runner into `exec`
+of that list, and `Unused` proves its rules for the two parts separately,
+because the list is not smaller than the range statement.
+
+The cost is a bounds test on `s[i]` in the output, which never fails, and
+which makes the function return `Except`. Writing the pair with a fold over
+`List.zipIdx` would avoid the test, but it needs a loop lemma with two
+binders, which this change does not add.
+
 ## Refused
 
-- `for i, x := range s`. The index and the element need two bindings,
-  which the shared fold does not have yet.
+- `for i, x := range s` with `_` for `i` or `x` (`for _, x` has its own
+  form), with one name twice or the name of the slice, or with an empty body.
 - Ranging over anything but a local slice: literals, calls, fields,
   strings (whose range gives runes), arrays, maps, channels, integers and
   function iterators.

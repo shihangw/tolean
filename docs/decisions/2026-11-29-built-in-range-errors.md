@@ -60,11 +60,22 @@ fractions, `NaN`, the infinities and integral doubles up to `1.5e300`.
 
 ## What is left out
 
-`d.toISOString()` and padding with a length that is not a literal can use
-the same model, but each needs its own work, so they stay refused for now.
+`d.toISOString()` uses the model too. `JSDate.toISOString` writes the Date
+Time String Format, with a sign and six digits for a year outside 0 to
+9999. The output tests `JSDate.isInvalid` first and throws the
+`RangeError` then. `interpreter.test.ts` compares the text with Node at
+the ends of the time range, around the four-digit years, and on random
+times.
 
-- `d.toISOString()` needs the Date Time String Format as a function of
-  `JSDate`, including six-digit years.
+`JSON.stringify` of a date needs no `RangeError`, because
+Date.prototype.toJSON writes `null` for an invalid date instead of
+calling `toISOString`. The output passes the date to the opaque
+`JSString.json`, as it does for the other types whose Lean value fixes
+the text. A `JSDate` holds only its time value, and that value fixes the
+text, so the translator accepts a date there.
+
+Padding with a length that is not a literal still stays refused.
+
 - `padStart` and `padEnd` with a dynamic length throw only when the result
   exceeds the engine's string limit. That limit differs between engines, so
   the condition is not one test that the output can write.

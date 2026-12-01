@@ -408,6 +408,91 @@ test('a handler reads e.name and tests instanceof RangeError on a caught error a
   for (const v of ['RangeError', 'Error', 'range RangeError', 'true', 'false']) expect(seen).toContain(v);
 });
 
+test('d.toISOString() gives the text that Node gives, and throws a RangeError on an invalid date', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/dateToISOString.ts', import.meta.url), 'utf8');
+  // Years 0 and 9999 have four digits, and the years past them a sign and
+  // six digits. The ends of the time range and the times just past them check
+  // the invalid dates, as does NaN.
+  const times: Array<number> = [
+    0, -1, 1, 1.9, -1.5, 1709622489010, -62167219200000, -62167219200001, 253402300799999, 253402300800000,
+    -8.64e15, 8.64e15, -8.64e15 - 1, 8.64e15 + 1, NaN, Infinity, -Infinity, 951782400000, 4107542400000,
+  ];
+  for (let i = 0; i < 40; i++) times.push(Math.round((Math.random() * 2 - 1) * 8.64e15));
+  const calls = times.flatMap(t => [{ function: 'iso', args: [t] }, { function: 'isoYear', args: [t] }]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('dateToISOString.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-iso-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let ranges = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const expected = result.results[i];
+    const label = `${call.function}(${call.args[0]})`;
+    if (expected === undefined || expected === null) throw new Error(`no modeled result for ${label}`);
+    try {
+      const value = fn(...call.args);
+      expect(expected, label).toEqual({ value: encode(value) });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      ranges++;
+      expect(expected, label).toEqual({ throws: { error: ['RangeError', []] } });
+    }
+  }
+  expect(ranges).toBeGreaterThan(0);
+});
+
+test('JSON.stringify of a date gives the text that Node gives', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/dateJSON.ts', import.meta.url), 'utf8');
+  // Valid dates near the year boundaries of toISOString, and invalid ones,
+  // which JSON.stringify writes as null.
+  const times: Array<number> = [
+    0, -1, 1709622489010, -62167219200001, 253402300800000, 8.64e15, -8.64e15 - 1, 8.64e15 + 1, NaN, Infinity,
+  ];
+  for (let i = 0; i < 20; i++) times.push(Math.round((Math.random() * 2 - 1) * 8.64e15));
+  const calls = times.flatMap((t, i) => [
+    { function: 'json', args: [t] },
+    { function: 'jsonPair', args: [t, times[(i + 1) % times.length] ?? 0] },
+  ]);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (result === undefined || !result.parsed) throw new Error('dateJSON.ts did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-date-json-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...xs: Array<unknown>) => unknown>;
+  let nulls = 0;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const value = fn(...call.args);
+    if (typeof value === 'string' && value.includes('null')) nulls++;
+    expect(result.results[i], `${call.function}(${call.args.join(', ')})`).toEqual({ value: encode(value) });
+  }
+  expect(nulls).toBeGreaterThan(0);
+});
+
 test('assignments to for-of const bindings have no interpreter value', async () => {
   const cases = [
     {
@@ -685,6 +770,37 @@ test('renamed imports and exports agree with Node', async () => {
     expect(result.results[3 * i]).toEqual({ value: encode(mod.six(n)) });
     expect(result.results[3 * i + 1]).toEqual({ value: encode(mod.eight(n)) });
     expect(result.results[3 * i + 2]).toEqual({ value: encode(mod.isRed(red ? 'red' : 'blue')) });
+  }
+});
+
+test('imported map borrows agree with Node', async () => {
+  const project = new URL('./corpus/translate/projects/accept/importedMapBorrow/', import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  // `user.ts` runs as the program's `main.ts`. It calls the borrowing
+  // functions of lib.ts directly, under a new name, and through the
+  // re-export of relay.ts.
+  const files = ['lib.ts', 'relay.ts'].map(path => ({ path, source: read(path) }));
+  const source = read('user.ts');
+  const inputs = fc.sample(fc.string({ maxLength: 4 }), { seed, numRuns: 50 });
+  const calls = inputs.map(k => ({ function: 'f', args: [encode(k)] }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-imported-borrows-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as { f: (k: string) => bigint };
+  for (const [i, k] of inputs.entries()) {
+    expect(result.results[i]).toEqual({ value: encode(mod.f(k)) });
   }
 });
 

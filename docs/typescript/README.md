@@ -829,6 +829,7 @@ interface fields, not new array type syntax.
 | `Date` | `JSDate` (`tolean/TypeScript/Spec/Date.lean`): the time value, as an `Option Int` of milliseconds since the start of 1970 in UTC, where `none` is an invalid date. The subset has no setters, so a date never changes, and a value stands for it. Tolean refuses `===` on dates, because JS compares them as objects. |
 | `new Date(t)` on a number | `JSDate.ofNumber t`: TimeClip of `t`, its integer part, or an invalid date when `t` is not finite or is more than 8.64 × 10^15 from zero |
 | `d.getTime()`, `d.valueOf()`, and the UTC getters `d.getUTCFullYear()`, `getUTCMonth`, `getUTCDate`, `getUTCDay`, `getUTCHours`, `getUTCMinutes`, `getUTCSeconds` and `getUTCMilliseconds` | `JSDate.getTime (N := N) d` and `JSDate.getUTCFullYear (N := N) d` and the others, which follow the calendar of ECMA-262 §21.4.1 on integers. Each is `NaN` for an invalid date. |
+| `const x = d.toISOString()` and `return d.toISOString()`, where `d` is a `Date` | `if JSDate.isInvalid d then throw JSError.rangeError else …`, with `JSDate.toISOString d` as the value. The text is the Date Time String Format in UTC, such as `2024-03-05T07:08:09.010Z`. A year from 0 to 9999 has four digits, and any other year has a sign and six digits, such as `-000001` or `+010000`. JS throws a `RangeError` for an invalid date, and the engine chooses its message, so `JSError.rangeError` carries none. The function returns `Except`. A call inside a larger expression or in a local function is refused. It is in ES2015. |
 | `Date.UTC(year, month, …)` with two to seven numbers | `JSDate.utc (N := N) [year, month, …]`: MakeDay, MakeTime and MakeDate, with the arithmetic of numbers where ECMA-262 uses it, so a large argument rounds as it does in JS. A year from 0 to 99 is a year of the 1900s. |
 | `Date.parse(s)` where `s` is a Date Time String Format literal | `JSDate.parseFormat` recognizes and parses its UTF-16 code units at translation time. The output is `JSDate.number` of the resulting time value, or `none` for NaN. Date-only forms use UTC and may omit the month and day. Date-time forms need a full date and an explicit `Z` or numeric offset. Expanded years, `24:00:00`, and out-of-range fields are covered. This needs ES2016 or later. Other strings and non-literal arguments stay refused. |
 | `Math.min(a, b, …)`, `Math.max(a, b, …)` on numbers | `JSNumber.minimum (N := N) [a, b, …]` and `JSNumber.maximum`. They fold `Math.min` of two numbers over the list, from `Infinity`, as ECMA-262 does, so `Math.min()` is `Infinity`. Tolean refuses a spread argument. |
@@ -950,7 +951,7 @@ interface fields, not new array type syntax.
 | `for (const c of s)`, `[...s]` and `const [c] = s` on a string | A loop over `JSString.codePoints s`, the code points of `s`, each as a string (§22.1.5). A surrogate pair is one string of two code units, so `[..."😀"]` has one element. A lone surrogate is a string of its own code unit, not U+FFFD. `codePoints_units` states that the code points hold the code units of `s`, in order. |
 | `s.indexOf(p)`, where `p` is a string | `JSNumber.ofSafeInt (N := N) (JSString.indexOf s p)`: the first index of `p` in code units, or -1. The empty string is at index 0. |
 | `s.toUpperCase()` and `s.toLowerCase()`, where Tolean can show that `s` is ASCII: a literal of ASCII text, or `+`, `trim`, `slice` or a case change of such strings | `JSString.toUpperAscii s` and `JSString.toLowerAscii s`, which change only `a` to `z` or `A` to `Z`. On other strings the result follows the Unicode version of the engine, which changes between Node releases, so Tolean refuses them. |
-| `JSON.stringify(x)`, where `x` is a string, a number, a boolean, `null` or a member of a literal union, or an array, a tuple or a nullable value of them | `JSString.json x`, a function that `Spec/String.lean` declares but does not define. A proof cannot depend on the text, only on equal values giving equal texts, so every theorem also holds for the real `JSON.stringify`. Tolean refuses an object, because its text follows the order of its keys, which a caller chooses, so two objects with the same Lean value can give different texts. For the same reason it refuses a tuple that ends with a tuple, because Lean writes `[A, [B, C]]` and `[A, B, C]` both as `A × B × C`. The output writes the type of the argument, so `JSON.stringify(null)` is `JSString.json (none : Option Empty)`. A bigint would make it throw, and `undefined` would give `undefined`. A certificate does not cover a file that calls it. |
+| `JSON.stringify(x)`, where `x` is a string, a number, a boolean, `null`, a member of a literal union or a `Date`, or an array, a tuple or a nullable value of them | `JSString.json x`, a function that `Spec/String.lean` declares but does not define. A proof cannot depend on the text, only on equal values giving equal texts, so every theorem also holds for the real `JSON.stringify`. Tolean refuses an object, because its text follows the order of its keys, which a caller chooses, so two objects with the same Lean value can give different texts. For the same reason it refuses a tuple that ends with a tuple, because Lean writes `[A, [B, C]]` and `[A, B, C]` both as `A × B × C`. The output writes the type of the argument, so `JSON.stringify(null)` is `JSString.json (none : Option Empty)`. A date writes `null` when it is invalid and the text of `toISOString` otherwise (Date.prototype.toJSON), so its time value fixes the text. `JSON.stringify` of a type that holds a date is in ES2015. A bigint would make it throw, and `undefined` would give `undefined`. A certificate does not cover a file that calls it. |
 | `a < b`, `a <= b`, `a > b` and `a >= b` on strings | `JSString.lt a b` and `JSString.le a b`, with the operands swapped for `>` and `>=`. JS compares strings by their UTF-16 code units (IsLessThan, ECMA-262 §7.2.13), not by their code points, so `"😀" < "\uFFFF"` is `true`. `JSString.lt_iff` states that `lt` is Lean's order on the lists of code units. |
 | `a / k`, `a % k` on `bigint`, where `k` is a nonzero literal | `Int.tdiv a k`, `Int.tmod a k` (both truncate toward zero, as JS does) |
 | `a ** k` on `bigint`, where `k` is a bigint literal | `a ^ (k : Nat)`. A literal is never negative, so this form never throws. |
@@ -1174,11 +1175,10 @@ Tolean rejects these, among others:
 - `new Date()`, `Date.now()`, and a date from a string or from its local
   parts, such as `new Date(2024, 0, 1)`, because they read the clock, parse,
   or read the time zone of the host. The getters of local time, such as
-  `getFullYear`, and the setters stay refused too. `toISOString` stays
-  refused because it throws a `RangeError` for an invalid date. The
-  [built-in RangeError model](../decisions/2026-11-29-built-in-range-errors.md)
-  can carry that error, but the output still needs the Date Time String
-  Format as a function of `JSDate`.
+  `getFullYear`, and the setters stay refused too. `d.toISOString()` is
+  accepted only as the whole value of a declaration or a `return`, because
+  it throws a `RangeError` for an invalid date. `JSON.stringify` of a date
+  is accepted, because it never throws: an invalid date becomes `null`.
   `tests/typescript/date.test.ts` checks the getters, `Date.UTC` and
   recognized `Date.parse` literals against Node on random arguments. One kind of
   argument differs: V8 gives `NaN` when the year passes ±1,000,000, even when
@@ -1464,7 +1464,8 @@ trusted](#what-is-proved-and-what-is-trusted).
 ### Map borrows
 
 A function may change Maps that its caller owns. The function must be
-declared earlier in the same file and contain only `set`, `delete`,
+declared earlier in the same file, or be imported from another file of the
+project, and contain only `set`, `delete`,
 forwarding calls and `const` declarations, followed by a final `return` when
 it returns a value. Their expressions may read values but call no other
 function. They may read a map with `get` and `has`, read fields such as
@@ -1506,6 +1507,14 @@ The callee may forward its borrowed map to an earlier borrowing function in
 the same file. It must pass that map exactly once. For example,
 `function forward(m: Map<bigint, bigint>, x: bigint): void { change(m, x); }`
 passes the final map from `change` back through `forward` to its caller.
+A function forwards only to borrowing functions of its own file, so it may
+not forward its map to an imported one.
+
+A file may import a borrowing function, also under another name or through
+a re-export, and call it as it calls its own. The file that declares the
+function decides which parameters it borrows, and the importing file reads
+that from the declaring file's interface. In Lean the call names the
+declaring file's definition, such as `_root_.Lib.put m k`.
 Each call rebinds the map, so updates before and after the forwarded call
 remain visible.
 
@@ -1772,6 +1781,8 @@ tolean translate --target ES2022 input.ts Output.lean My.Namespace
   | bigint `**` with an exponent that is not a literal, which throws a `RangeError` (`BigInt::exponentiate`, NativeError `RangeError`) | ES2020 |
   | `e.name` and `e instanceof RangeError` on a catch binding (`Error.prototype.name`, `NativeError.prototype.name`, `InstanceofOperator`) | ES2015 |
   | `BigInt(n)` on a number (the BigInt constructor, NumberToBigInt) | ES2020 |
+  | `d.toISOString()` (Date.prototype.toISOString, the Date Time String Format) | ES2015 |
+  | `JSON.stringify` of a `Date` (Date.prototype.toJSON) | ES2015 |
   | `??` | ES2020 |
   | `?.` | ES2020 |
   | `&&=`, `\|\|=`, `??=` | ES2021 |

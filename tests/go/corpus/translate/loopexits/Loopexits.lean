@@ -75,4 +75,24 @@ def Shares (n : Int) (d : Int) : (Except String (Int × Int)) :=
             pure (ForInStep.yield (s, c)))) >>= fun (s, c) =>
   (pure (s, c))
 
+def Sum (xs : List Int) : Int :=
+  let total := (0 : Int)
+  let total :=
+    List.foldl
+      (fun (total : Int) (x : Int) =>
+        let total := (Go.wrap64 (total + x))
+        total)
+      total xs
+  total
+
+def SumRows (rows : List (List Int)) : Int :=
+  let total := (0 : Int)
+  let total :=
+    List.foldl
+      (fun (total : Int) (r : List Int) =>
+        let total := (Go.wrap64 (total + (Sum r)))
+        total)
+      total rows
+  total
+
 end Loopexits

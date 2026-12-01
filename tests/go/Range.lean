@@ -4,9 +4,11 @@ import tolean.Go.Proof.Package
 /-! Range loops `for _, x := range s` over a local slice: the translation and
 the interpreter agree, with `break`, `continue`, a switch and a panic in the
 body, `for i := range s` over the indices of a local slice, and
-`for _, x := range e` over another slice expression, such as a literal or
-`s[a:]`, which panics before the loop when its checks fail. The translator refuses the index and element form, a body that changes the element or what the
-range expression reads, and nested loops. -/
+`for i, x := range s`, handled as the index loop whose body starts with
+`x := s[i]`, and `for _, x := range e` over another slice expression, such
+as a literal or `s[a:]`, which panics before the loop when its checks fail.
+The translator refuses a body that changes the element or what the range
+expression reads, and nested loops. -/
 open tolean.Go
 
 private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
@@ -92,8 +94,22 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "t := 0; for _, x := range []int{x} { t += x }; return t")
 #guard refused (fn "for _, v := range []int{1} { return v }; return x")
 
--- The index and element form, other iterables, and bodies that change the element or the slice.
-#guard refused (fn "s := []int{1}; t := 0; for i, v := range s { t += i + v }; return t")
+-- The index and the element of a local slice.
+#guard check "s := []int{1, 2, x}; t := 0; for i, v := range s { t += i * v }; return t" 5 12
+#guard check "s := []int{}; t := x; for i, v := range s { t += i + v }; return t" 4 4
+#guard check "s := []int{3, 4, 5}; t := 0; for i, v := range s { v += i; t = t * 10 + v }; return t" 0 357
+#guard check "s := []int{1, 2, 3, 4}; t := 0; for i, v := range s { if v == x { break }; t += i }; return t" 3 1
+#guard check "s := []int{1, 2, 3, 4}; t := 0; for i, v := range s { if i % 2 == 0 { continue }; t += v }; return t" 0 6
+#guard panics "s := []int{1, 0}; for i, v := range s { x = x / v + i }; return x" 7
+  "runtime error: integer divide by zero"
+#guard refused (fn "s := []int{1}; for i, v := range s { i++; x += v }; return x")
+#guard refused (fn "s := []int{1}; for i, v := range s { s = append(s, v + i) }; return len(s)")
+#guard refused (fn "s := []int{1}; for i, i := range s { x += i }; return x")
+#guard refused (fn "s := []int{1}; for i, v := range s { }; return x")
+
+#guard check "t := 0; for _, v := range []int{1, 2} { t += v }; return t" 0 3
+
+-- Other iterables, and bodies that change the element or the slice.
 #guard refused (fn "s := []int{1}; for _, v := range s { v++; x += v }; return x")
 #guard refused (fn "s := []int{1}; for _, v := range s { s = append(s, v) }; return len(s)")
 #guard refused (fn "s := []int{1}; for _, v := range s { for i := 0; i < v; i++ { x++ } }; return x")

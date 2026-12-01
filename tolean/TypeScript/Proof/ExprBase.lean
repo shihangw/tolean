@@ -1023,7 +1023,7 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
       | some b =>
         simp only [hl, hr, Option.bind_eq_bind, Option.bind_some] at h ⊢
         exact powTop_of_binary h
-  · simp [h]
+  all_goals simp [h]
 
 /-- Bigint `**` at the top of a declaration or a `return` gives what
 `powTop` gives on the values of its operands. -/
@@ -1880,11 +1880,14 @@ theorem jsonCall_code {span : Span} {a c : Code} {ctx ctx' : Ctx} (h : jsonCall 
     c.code = .ext .jsonStringify [.ascribe a.value a.type.lean] := by
   unfold jsonCall at h
   split at h
-  all_goals first
-    | (simp only [bind_ok, pure_ok] at h
-       obtain ⟨_, _, -, rfl, -⟩ := h
-       rfl)
-    | simp at h
+  · simp at h
+    split at h
+    · obtain ⟨_, _, -, rfl⟩ := EStateM.map_ok.mp h
+      rfl
+    · obtain ⟨rfl, -⟩ := EStateM.pure_ok.mp h
+      rfl
+  · obtain ⟨_, _, hr, -⟩ := EStateM.bind_ok.mp h
+    simp at hr
 
 /-- A string that becomes the constructor of a literal union has the same
 value: the evaluator gives a constructor its string. -/
