@@ -34,3 +34,27 @@ func NameOr(name string) string {
 	}
 	return name
 }
+
+// Level counts up from Low with iota; the specs without values repeat it.
+type Level int
+
+const (
+	Low Level = iota
+	Mid
+	High
+)
+
+// KB and Page are constant expressions of other constants.
+const KB = 1 << 10
+
+const Page = 4 * KB
+
+func Severity(n int) Level {
+	if n >= Page {
+		return High
+	}
+	if n >= KB {
+		return Mid
+	}
+	return Low
+}
