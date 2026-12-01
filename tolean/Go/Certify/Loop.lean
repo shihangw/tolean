@@ -50,6 +50,17 @@ def decAt {α : Type} [Inhabited α] (d : Val → α) (ρ : Env) (n : String) : 
 @[simp] theorem decSlice_slice {α : Type} (d : Val → α) (vs : List Val) :
     decSlice d (.slice vs) = vs.map d := rfl
 
+/-- Each element of a list that `enc` encodes decodes back with `dec`.
+A loop lemma needs this of the list it ranges over. It eliminates the
+membership in the mapped list before `simp` rewrites it, because `simp`
+turns membership in a list of `Bool`s into a disjunction over `false` and
+`true` that it cannot close. -/
+@[simp↓] theorem forall_mem_map_dec {α : Type} (enc : α → Val) (dec : Val → α) (xs : List α)
+    (h : ∀ a, dec (enc a) = a) : (∀ v ∈ xs.map enc, enc (dec v) = v) = True := by
+  refine eq_true fun v hv => ?_
+  obtain ⟨a, -, rfl⟩ := List.mem_map.mp hv
+  rw [h]
+
 theorem set_comm {n m : String} (h : n ≠ m) (a b : Val) :
     ∀ ρ : Env, (ρ.set n a).set m b = (ρ.set m b).set n a
   | [] => rfl

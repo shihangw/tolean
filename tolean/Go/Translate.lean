@@ -1032,13 +1032,18 @@ def transType (td : TypeDef) : TM String := do
   match td.type with
   | .structType _ fields =>
     let mut lines := [s!"structure {leanName td.name} where"]
-    -- A structure of `Int`, `Bool` and `String` fields also derives
+    -- A structure of `Int`, `Bool` and `String` fields, directly or through
+    -- named types over them, also derives
     -- `DecidableEq`, so that the output can compare two of them with `=`.
     let mut basic := true
     for (fname, ty) in fieldNames fields do
       let t ← resolveType ty
       let lt ← leanType t
-      unless lt == "Int" || lt == "Bool" || lt == "String" do basic := false
+      -- A named type over a basic type, such as `type N int`, is an
+      -- `abbrev` of it, so it counts as its underlying type.
+      match ← underlying t with
+      | .int | .bool | .string => pure ()
+      | _ => basic := false
       lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
     return "\n".intercalate lines ++
       (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
