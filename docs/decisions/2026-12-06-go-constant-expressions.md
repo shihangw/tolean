@@ -25,7 +25,9 @@ read only literal constants.
   translator read the same value.
 - **The output.** The string translation writes `def X : T := v` with the
   computed value, since a spec that repeats the one before has no
-  expression of its own.
+  expression of its own. It writes every constant the interpreter reads,
+  so an unused untyped one outside `int64`, such as `1 << 70`, becomes a
+  `def` of type `Int` with its exact value that nothing uses.
 - **Variables.** An unexported `var` that nothing changes may start at a
   constant expression. Without a type, an integer variable takes the type of
   its expression, which can be a typed constant's such as `int64`; the

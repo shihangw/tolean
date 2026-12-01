@@ -95,6 +95,9 @@ private def refused (consts body : String) : Bool :=
 -- An untyped constant that does not fit int64 is fine while nothing uses it,
 -- as in Go.
 #guard check "const Big = 1 << 63\nconst A = 2" "return x + A" 1 3
+#guard check "const Big = 1 << 70\nconst A = 2" "return x + A" 1 3
+-- The string translation still writes `def Big : Int` with its exact value,
+-- which no function reads: the golden of the `constexpr` corpus package.
 -- A package that declares `iota` itself.
 #guard refused "var iota = 3\nconst A = iota" "return x + A"
 -- An exported package-level `var` stays on the string path.
