@@ -509,7 +509,7 @@ A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
 a slice of one, also
 when it can panic, and a function with several such results. The certificate
-defines an encoder for each struct, such as `encPoint`, which gives the
+defines an encoder for each struct, such as `enc.Point`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
 the interpreter returns them. The reasons for the other functions are a
