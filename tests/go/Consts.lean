@@ -25,6 +25,16 @@ private def check (consts body : String) (input expected : Int) : Bool :=
       same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ [.int input]) &&
       same (Eval.runIn (Eval.program decls) "F" [.int input])
 
+/-- The name of the type of the constant `name`, if it has one. -/
+private def constType (consts name : String) : Option String :=
+  match parseDecls consts "return x" with
+  | .error _ => some "parse error"
+  | .ok decls =>
+    match (Eval.program decls).consts.find? (·.1 == name) with
+    | some (_, some (.ident _ t), _) => some t
+    | some (_, _, _) => none
+    | none => some "missing"
+
 private def refused (consts body : String) : Bool :=
   match parseDecls consts body with
   | .error _ => false
@@ -54,12 +64,14 @@ private def refused (consts body : String) : Bool :=
 #guard check "const (\n  _ = iota\n  KB = 1 << (10 * iota)\n  MB\n)" "return x + MB" 0 1048576
 #guard check "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "return x + int(Mon)" 0 2
 -- Mon keeps the type Day, whether it repeats Sun's spec or is built from Sun
--- without a type of its own, so it is no int: `x + Mon` is refused, as
--- `go build` refuses it.
-#guard refused "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "return x + Mon"
+-- without a type of its own, as in Go. A comparison of typed constants is an
+-- untyped boolean.
+#guard constType "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "Mon" == some "Day"
 #guard check "type Day int\nconst Sun Day = 1\nconst Mon = Sun + 1" "return x + int(Mon)" 0 2
-#guard refused "type Day int\nconst Sun Day = 1\nconst Mon = Sun + 1" "return x + Mon"
-#guard refused "type Day int\nconst Sun Day = 1\nconst Mon = 1 + Sun" "return x + Mon"
+#guard constType "type Day int\nconst Sun Day = 1\nconst Mon = Sun + 1" "Mon" == some "Day"
+#guard constType "type Day int\nconst Sun Day = 1\nconst Mon = 1 + Sun << 1" "Mon" == some "Day"
+#guard constType "type Day int\nconst Sun Day = 1\nconst Late = Sun > 0" "Late" == none
+#guard constType "const A = 1\nconst B = A + 1" "B" == none
 #guard check "const (\n  A, B = iota, -iota\n  C, D\n)" "return x * C + D" 10 9
 -- A constant from other constants and operators, exact before it is used.
 #guard check "const A = 2\nconst B = A" "return x + B" 1 3

@@ -34,6 +34,20 @@ read only literal constants.
   runes, `&`, `|`, `^`, `&^`, `len` and conversions in constants, shifts
   by more than 512, and variables whose value is no constant expression,
   which depend on the order of package initialization.
-- **Testing.** `tests/go/Consts.lean` checks both sides, and the
-  differential generator writes constants with `iota`, the constant before
-  and operators, which `go run` checks.
+- **Types.** A constant without a type of its own takes the type of its
+  expression (`Eval.constType`): `Mon = Sun + 1` for a `Sun` of type
+  `Day` is a `Day`, as a spec that repeats a typed one is. A comparison
+  is an untyped boolean.
+- **Testing.**
+  - `tests/go/Consts.lean` checks the translation against the interpreter
+    and the refusals, and pins the types above.
+  - The certified corpus package `tests/go/corpus/translate/constexpr`
+    has `iota`, a repeated typed spec, `1 << 70 >> 68`, `/` and `%`
+    of a negative constant, and string and bool constants built from
+    others. `go run ./check` requires Lean to accept its certificate, in CI.
+  - The differential generator writes constants with `iota`, the
+    constant before and operators, which `go run` checks. It leaves them out
+    under `TOLEAN_CERTIFY_ONLY=1`, so the fixed certificate sample (seed
+    20261130) keeps the programs of the rows in
+    `tests/certificates/expected-failures.tsv`. Its certificates therefore
+    do not cover these forms; the `constexpr` package does.
