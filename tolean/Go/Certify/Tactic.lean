@@ -75,6 +75,69 @@ elab "go_split" : tactic => withMainContext do
   let stx ← Term.exprToSyntax (e.getArg! 1)
   evalTactic (← `(tactic| by_cases hc : $stx))
 
+/-- The evaluator binds the result of an `if` before it matches it: `simp`
+binds each branch instead, so that the match sees the branch's value (#410). -/
+theorem ite_bind_option {α β : Type} (c : Prop) [Decidable c] (a b : Option α)
+    (f : α → Option β) : (if c then a else b).bind f = if c then a.bind f else b.bind f := by
+  split <;> rfl
+
+open Lean Meta in
+/-- `wrap64` of an integer literal is a literal, so that a condition on
+constants alone decides itself instead of splitting the proof (#410). -/
+dsimproc reduceWrap64 (tolean.Go.wrap64 _) := fun e => do
+  let some n ← getIntValue? e.appArg! | return .continue
+  return .done (toExpr (tolean.Go.wrap64 n))
+
+open Lean Elab Tactic in
+/-- Turn each hypothesis or condition `x = e`, where `x` occurs in `e`, into
+`e = x`. A split on a condition such as `p = 666 - p` gives one, and
+`simp_all` would rewrite `x` inside `e` forever (#410). -/
+elab "go_orient" : tactic => withMainContext do
+  let mut g ← getMainGoal
+  for h in ← getLocalHyps do
+    let t ← instantiateMVars (← Meta.inferType h)
+    if let some (_, a, b) := t.eq? then
+      if a != b && (b.find? (· == a)).isSome then
+        let proof ← Meta.mkEqSymm h
+        let (_, g') ← (← g.assert (← h.fvarId!.getUserName) (← Meta.mkEq b a) proof).intro1P
+        g ← g'.clear h.fvarId!
+  replaceMainGoal [g]
+  -- The condition of an `if` in the goal too: `simp` assumes it in the
+  -- branch where it holds.
+  let found ← IO.mkRef (#[] : Array (Lean.Expr × Lean.Expr))
+  (← instantiateMVars (← getMainTarget)).forEach fun t => do
+    if let some (_, a, b) := t.eq? then
+      if !t.hasLooseBVars && a != b && (b.find? (· == a)).isSome then
+        found.modify (·.push (a, b))
+  for (a, b) in ← found.get do
+    let sa ← Term.exprToSyntax a
+    let sb ← Term.exprToSyntax b
+    evalTactic (← `(tactic| try simp only [@eq_comm _ $sa $sb]))
+
+open Lean Elab Tactic in
+/-- Split on each `Bool` variable and each condition `decide c` in the goal,
+at most four of them. Two branches of the printed function can leave a goal
+that `simp_all` cannot decide on the whole but can in each case (#410). -/
+elab "go_bools" : tactic => withMainContext do
+  let target ← instantiateMVars (← getMainTarget)
+  let found ← IO.mkRef (#[] : Array Lean.Expr)
+  target.forEach fun e => do
+    if e.isAppOfArity ``Decidable.decide 2 && !e.hasLooseBVars then
+      found.modify fun a => if a.contains (e.getArg! 0) then a else a.push (e.getArg! 0)
+  let conds ← found.get
+  let mut vars : Array Lean.Expr := #[]
+  for h in ← getLocalHyps do
+    if (← instantiateMVars (← Meta.inferType h)).isConstOf ``Bool && target.containsFVar h.fvarId! then
+      vars := vars.push h
+  if conds.size + vars.size == 0 || conds.size + vars.size > 4 then
+    throwError "go_bools: no or too many cases"
+  for v in vars do
+    let stx ← Term.exprToSyntax v
+    evalTactic (← `(tactic| all_goals cases $stx:term))
+  for c in conds do
+    let stx ← Term.exprToSyntax c
+    evalTactic (← `(tactic| all_goals by_cases $stx))
+
 open Lean Elab Tactic in
 /-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
 equations in it. A split on a match of two values gives such a hypothesis. -/
@@ -95,7 +158,7 @@ macro_rules
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, $defs,*])
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*])
 
 /-- The proof of a link theorem, with the equations of `Body.exec` in
 `defs`. -/
@@ -113,22 +176,24 @@ macro_rules
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, $defs,*]
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*]
       -- A split on a match of a struct names its fields `fs`, with an
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
       -- the fields are substituted. A split on a match of a list of values
       -- gives a conjunction of such equations, which `go_and` splits first.
-      all_goals repeat' ((first | split | go_split) <;> try go_simp [$defs,*] <;>
+      all_goals repeat' ((first | split | go_split) <;> try go_orient <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
       -- Two branches can decide the same order with opposite results. A
       -- fold can be left with two step functions that differ in instances
       -- only, which `rfl` unfolds.
-      -- A comparison of two structs compares their fields.
+      -- A comparison of two structs compares their fields. A goal over
+      -- booleans can need a split on each of them.
       all_goals first
         | omega
         | rfl
         | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
-            tolean.Go.Eval.eqBasic]))
+            tolean.Go.Eval.eqBasic]
+        | (go_bools <;> simp_all)))
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR
 and on the printed definitions named in `defs`, then split each branch. -/
