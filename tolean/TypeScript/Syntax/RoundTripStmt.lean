@@ -835,12 +835,12 @@ theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r
     (ha : Parse.parseAssign b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
   cases b with
   | zero =>
-    simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok, Parse.outOfFuel] at ha
+    simp only [Parse.parseAssign, Parse.outOfFuel] at ha
     rw [Parse.bind_ok] at ha
     obtain ⟨_, _, _, ha⟩ := ha
     exact Parse.failAt_ne_ok _ _ _ _ _ ha
   | succ b =>
-  simp only [Parse.parseAssign, Parse.diagnoseArrowDefault_ok] at ha
+  simp only [Parse.parseAssign] at ha
   rw [Parse.bind_eq (startsArrow_self s), if_pos hst, Parse.bind_ok] at ha
   obtain ⟨e', s', ha, -⟩ := ha
   exact localArrowRest_arrow ha hr

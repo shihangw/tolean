@@ -632,14 +632,36 @@ def arrowStart : List TokenKind → Bool
 def startsArrow : ParseM Bool := do
   return arrowStart (((← get).rest.take 4).map (·.kind))
 
-/-- After an untyped default, find the matching `)` and require `=>` next.
+/-- Skip a balanced return annotation up to the arrow. Delimiters inside an
+object, tuple, generic type or parenthesized type do not end the annotation. -/
+def defaultArrowReturn (closers : List String) : List Token → Bool
+  | [] => false
+  | t :: rest =>
+    if t.isPunct "=>" && closers.isEmpty then true
+    else if t.isEof || t.isPunct ";" && closers.isEmpty then false
+    else if t.isPunct "(" then defaultArrowReturn (")" :: closers) rest
+    else if t.isPunct "[" then defaultArrowReturn ("]" :: closers) rest
+    else if t.isPunct "{" then defaultArrowReturn ("}" :: closers) rest
+    else if t.isPunct "<" then defaultArrowReturn (">" :: closers) rest
+    else if t.isPunct ")" || t.isPunct "]" || t.isPunct "}" || t.isPunct ">" then
+      match closers with
+      | close :: more => if t.isPunct close then defaultArrowReturn more rest else false
+      | [] => false
+    else defaultArrowReturn closers rest
+
+/-- After an untyped default, find the matching `)` and require `=>` next,
+possibly after a return annotation.
 Nested parentheses belong to the default expression. -/
 def defaultArrowTail (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
     if t.isPunct "(" then defaultArrowTail (depth + 1) rest
     else if t.isPunct ")" then
-      if depth == 0 then (rest.head?.map (·.isPunct "=>")).getD false
+      if depth == 0 then
+        match rest with
+        | next :: more =>
+          next.isPunct "=>" || next.isPunct ":" && defaultArrowReturn [] more
+        | [] => false
       else defaultArrowTail (depth - 1) rest
     else if t.isEof then false
     else defaultArrowTail depth rest
@@ -652,13 +674,29 @@ def defaultArrowToken : List Token → Option Token
         defaultArrowTail 0 rest then some eq else none
   | _ => none
 
+/-- Find an untyped arrow default before the original error. A later arrow
+must not replace the diagnostic for an earlier, unrelated error. -/
+def defaultArrowBefore (stop : Pos) : List Token → Option Token
+  | [] => none
+  | t :: rest =>
+    if t.span.start.line > stop.line ||
+        t.span.start.line == stop.line && t.span.start.col > stop.col then none
+    else
+      match defaultArrowToken (t :: rest) with
+      | some eq =>
+        if eq.span.start.line < stop.line ||
+            eq.span.start.line == stop.line && eq.span.start.col ≤ stop.col then some eq else none
+      | none => defaultArrowBefore stop rest
+
 /-- Keep successful parses unchanged. On failure, give the parameter-default
-diagnostic for an untyped arrow head that the short lookahead did not find. -/
+diagnostic for an untyped arrow head that the short lookahead did not find.
+Check the whole module because a parenthesized assignment can parse before
+a return annotation, and only the enclosing declaration then fails. -/
 def diagnoseArrowDefault (p : ParseM α) : ParseM α := fun s =>
   match p s with
   | .ok a s' => .ok a s'
   | .error e s' =>
-    match defaultArrowToken s.rest with
+    match defaultArrowBefore e.span.start s.rest with
     | some t => .error { span := t.span, message :=
         "default parameter values are not supported; remove the default and pass the value explicitly at each call" } s'
     | none => .error e s'
@@ -684,7 +722,7 @@ def parseExpression (fuel : Nat) : ParseM Expr := do
   if t.isPunct "," then failAt t "the comma operator is not supported"
   return expr
 
-def parseAssign (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
+def parseAssign (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   if ← startsArrow then return ← parseArrow fuel
   let start := (← peek).span.start
@@ -1795,7 +1833,7 @@ end Parse
 `target`. The last token is `eof`. -/
 def parseTokens (tokens : List Token) (target : Edition := .default) : Except ParseError Module :=
   let eof := tokens.getLastD { kind := .eof, span := ⟨⟨1, 1⟩, ⟨1, 1⟩⟩, newlineBefore := false }
-  match Parse.parseModule.run { rest := tokens, left := tokens.length, eof, target } with
+  match (Parse.diagnoseArrowDefault Parse.parseModule).run { rest := tokens, left := tokens.length, eof, target } with
   | .ok m _ => .ok m
   | .error e _ => .error e
 
