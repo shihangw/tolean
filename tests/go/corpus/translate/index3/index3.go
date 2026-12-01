@@ -124,3 +124,12 @@ func Copied(g []int, i, j, k int) int {
 	b := []int{a[j]}
 	return b[k]
 }
+
+// AtArg indexes at the argument of a helper that indexes.
+func AtArg(g []int, i int) int { return Two(g, g[i]) }
+
+// At2At reads g[i][k].
+func At2At(g [][]int, i, k int) int { return g[i][k] }
+
+// AtArg2 indexes, through a helper, at an element of a slice of slices.
+func AtArg2(g [][]int, i, j, k int) int { return At2At(g, g[i][j], k) }

@@ -106,7 +106,7 @@ come first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). Every function of the translated corpus has a theorem. Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the indexes that `deepIndex` leaves out are such entries (#406). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
 
 ## Open questions
 

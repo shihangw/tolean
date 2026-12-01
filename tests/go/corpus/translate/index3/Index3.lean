@@ -266,4 +266,30 @@ def Copied (g : List Int) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
       else
         (pure (Go.sliceAt b k (0 : Int)))
 
+def AtArg (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (g, (Go.sliceAt g i (0 : Int))) (Go.sliceFault g i))
+  else
+    (Two g ((Go.sliceAt g i (0 : Int)))) >>= fun result =>
+    (pure result)
+
+def At2At (g : List (List Int)) (i : Int) (k : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) k) ≠ "" then
+      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) k))
+    else
+      (pure (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)))
+
+def AtArg2 (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) (Go.sliceFault g i))
+  else
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j) ≠ "" then
+      throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j))
+    else
+      (At2At g ((Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))) k) >>= fun result =>
+      (pure result)
+
 end Index3

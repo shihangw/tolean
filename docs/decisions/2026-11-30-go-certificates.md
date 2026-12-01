@@ -82,9 +82,10 @@ indexes is a parameter, a local list literal of constants and parameters
 that hold no slice, or an index of one of them, none of them bound again,
 and each position is built from `int` parameters
 that keep their value, constants, counters of loops over constants or up to
-such a bound, and `len` of such a slice. In addition, no parameter, result,
-literal or loop of the function may have a type that takes three indexes,
-counting a string as one, such as `[][][]int` or `[][]string`. This leaves
+such a bound, and `len` of such a slice. No call may take an argument that
+indexes, because the callee may index at it, as in `H(g, g[i])`. In
+addition, no parameter, result, literal or loop of the function may have a
+type that takes three indexes, counting a string as one, such as `[][][]int` or `[][]string`. This leaves
 out indexes at a loop element of another slice, as in `xs[i]` for each `i`
 of `is`, and indexes of a local slice written through, as in `xs[i] = v`,
 whose certificates compiled before. They come back with the link lemmas.

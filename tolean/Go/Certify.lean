@@ -322,6 +322,17 @@ def allowedPosition (slice position : String → Bool) : IR.Expr → Bool
 
 end
 
+/-- The arguments of the calls that `b` binds. -/
+def callArgs : IR.Body → List IR.Expr
+  | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => []
+  | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest =>
+    callArgs rest
+  | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
+  | .handle a _ b => callArgs a ++ callArgs b
+  | .fold _ _ body _ rest _ => callArgs body ++ callArgs rest
+  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => args ++ callArgs rest
+  | .letCall _ _ _ _ _ _ _ body args rest => args ++ callArgs body ++ callArgs rest
+
 /-- Whether the function with `params`, result `ret` and `body` may index
 in a way that the link proof cannot afford (#406). The proof unfolds and
 splits each index again, and when an index takes its position or its slice
@@ -335,7 +346,8 @@ over a list literal of constants or up to such a bound, and `len` of such a
 slice, and the slice is a parameter, a local list literal of constants and
 parameters that hold no slice, or an index of one of them, where neither is
 bound again. A loop element, the result of a call and a slice written through are
-not such slices. Types still bound the depth: in a function that indexes,
+not such slices, and no call may take an argument that indexes, since the
+callee may index at it. Types still bound the depth: in a function that indexes,
 no parameter, result, literal or loop may have a type that takes three
 indexes, counting a string as one. -/
 def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
@@ -381,7 +393,11 @@ def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) :
       | .except _ t => indexLevels t ≥ 3
       | .tuple ts => ts.any (indexLevels · ≥ 3)
       | _ => false) ||
-    !(es.all allowed))
+    !(es.all allowed) ||
+    -- A callee may index at an argument, so an argument that indexes
+    -- chains the two indexes as a local would.
+    (callArgs body ++ es.flatMap (fun | .call _ args => args | _ => [])).any
+      fun a => (subExprs a).any isIndex)
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
@@ -621,7 +637,7 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
     else if deepIndex params ret body then
-      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len have a certificate yet, up to two levels (#406)"
+      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels and with no index in a call argument, have a certificate yet (#406)"
     else none
   | _ => some "not a function"
 
