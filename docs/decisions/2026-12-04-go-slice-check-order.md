@@ -62,3 +62,48 @@ a check, and it never appears in an argument of `append`.
 Modelling gc's hoisting in the interpreter would tie the semantics to one
 compiler, in an area that the specification leaves open.
 `tests/go/EvalOrder.lean` holds the regression.
+
+## Follow-up: nested slices and several values (#394, #398)
+
+The rule above only looked at the outermost slices of a statement. It took
+all the checks of an outermost slice as one ordered group, without looking
+inside its base and bound. In `len(xs[1/x + xs[2:][0]:])` with `x = 0`, and
+in `len(u[s[3] + t[2:][0]:])`, gc evaluates the inner `xs[2:]` first and
+panics with `slice bounds out of range [2:1]`. The interpreter and the
+output tested the division or the index first.
+
+`Pure.slicesNested` now applies `slicesFirst` again to the base and the bound
+of every slice, at every depth, and `orderKnown` requires it. Any slice whose
+base or bound has a check before an inner slice is refused.
+
+The rule was also skipped for several values. `return a, b` and
+`a, b := …` with several expressions translated their values with
+`translateArgs`, which never calls `orderKnown`. So
+`return s[3] + t[2:][0], x` was kept. Both now use `translateTopArgs`, which
+applies the same rule as one value.
+
+The regressions are in `tests/go/EvalOrder.lean`. Four more cases in
+`tests/go/differential` run under `go run`: each checks Go's panic message
+and checks that the proved path refuses the function.
+
+## Follow-up: the base and the bound of a slice (#424 review)
+
+Putting inner slices first does not order the other checks of a slice's
+base against those of its bound. With `x = 0` and `ss` empty,
+`len(ss[:][3][1/x:])` panics with `integer divide by zero` on go1.26: gc
+tests the division in the bound before the index `[3]` in the base. The
+interpreter tests the base first and reports `index out of range [3]`. The
+same thing happens with an index in the bound (`ss[s[3]][1/x:]`,
+`ss[1/x][s[3]:]`) and with a high bound (`ss[:][3][0:1/x]`). It also
+happens inside `return a, b`, `a, b := …`, `a, b = …` and call arguments.
+
+`Pure.baseBoundApart` now refuses a slice whose base and bounds both have a
+check other than an inner slice's bound. A check in only one of them keeps
+the slice. We refuse every such slice rather than model gc's order.
+gc's choice depends on how it lowers the operands, and the specification
+leaves it open.
+
+Among the review's 707 Go-vs-interpreter cases, 12 accepted slices disagreed
+with Go before this change. After it, all 12 are refused and none disagree.
+`tests/go/EvalOrder.lean` holds the refusals. Seven cases in
+`tests/go/differential` cover each statement form under `go run`.

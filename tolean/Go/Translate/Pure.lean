@@ -438,6 +438,12 @@ def isIndexCheck : IR.Expr → Bool
   | .ext .sliceFromFault _ => true
   | _ => false
 
+/-- `c` is the counter list `Go.upTo a b`, which a loop reads as integers
+rather than as a slice. The translation of an expression never gives one. -/
+def isUpTo : IR.Expr → Bool
+  | .ext .upTo _ => true
+  | _ => false
+
 /-- The test that the check `k` fails, and the message of the panic. -/
 def failTest (k : IR.Expr) : IR.Expr :=
   if isIndexCheck k then .ne k (.string "") else .eq k (.int 0)
@@ -902,10 +908,54 @@ def slicesFirst (c : IR.Expr) : Bool :=
     (decide (ds.take ss.length = ss) &&
       (ds.drop ss.length).all (!isSliceFromCheck ·))
 
+/-- The base of `xs[a:]` and its bound do not both have a check other than
+the bound of an inner slice. gc may test such a check of the bound before
+one of the base: with `x = 0` and `ss` empty, `len(ss[:][3][1/x:])` panics
+with a division by zero, where the interpreter tests `[3]` first. -/
+def baseBoundApart : List IR.Expr → Bool
+  | base :: bounds =>
+    (divisors base).all isSliceFromCheck ||
+      (divisors (.tuple bounds)).all isSliceFromCheck
+  | [] => true
+
+/-- `slicesFirst` holds inside each `xs[a:]` of `c` too: gc evaluates the
+base and the bound of a slice as it evaluates a statement, so an inner slice
+in them comes before their other checks. With `x = 0`,
+`len(xs[1/x + xs[2:][0]:])` panics with `slice bounds out of range`, not with
+a division by zero (#394). -/
+def slicesNested : IR.Expr → Bool
+  | .ext .sliceFrom args =>
+    slicesFirst (.tuple args) && baseBoundApart args && slicesNestedList args
+  | .ext _ args => slicesNestedList args
+  | .call _ args => slicesNestedList args
+  | .division _ a b => slicesNested a && slicesNested b
+  | .intOp _ a b => slicesNested a && slicesNested b
+  | .order _ a b => slicesNested a && slicesNested b
+  | .eq a b => slicesNested a && slicesNested b
+  | .ne a b => slicesNested a && slicesNested b
+  | .and a b => slicesNested a && slicesNested b
+  | .or a b => slicesNested a && slicesNested b
+  | .not a => slicesNested a
+  | .neg a => slicesNested a
+  | .decide a => slicesNested a
+  | .field a _ _ => slicesNested a
+  | .tuple es => slicesNestedList es
+  | .list items _ => slicesNestedList items
+  | .struct fields _ _ => slicesNestedFields fields
+  | .structUpdate base fields => slicesNested base && slicesNestedFields fields
+  | _ => true
+where
+  slicesNestedList : List IR.Expr → Bool
+    | [] => true
+    | e :: es => slicesNested e && slicesNestedList es
+  slicesNestedFields : List (String × IR.Expr) → Bool
+    | [] => true
+    | (_, e) :: es => slicesNested e && slicesNestedFields es
+
 /-- gc tests the checks of `c` in the order of the interpreter, or `c` has
 no index check, so any order gives the same panic. -/
 def orderKnown (c : IR.Expr) : Bool :=
-  slicesFirst c &&
+  slicesFirst c && slicesNested c &&
   (!(divisors c).any isIndexCheck ||
     match orderScope c with
     | some (h, p) => !(h && p)
@@ -954,7 +1004,7 @@ def translateValues (ctx : Ctx) (env : Env) (sp : Span) : List Expr → TM (IR.E
     let (c, t) ← translateStmtExpr ctx env e
     pure (c, t.parts)
   | es => do
-    let codes ← translateArgs ctx env exprFuel es
+    let codes ← translateTopArgs ctx env sp es
     unless checkedOnce (codes.map (·.1)) do
       reject sp "at most one value may divide or index"
     pure (IR.Expr.tuple (codes.map (·.1)), codes.map (·.2))
@@ -1285,7 +1335,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .ret sp (e₁ :: e₂ :: es) => do
       let .ret result monadic := tail | reject sp "only a branch that always returns may return"
       unless rest.isEmpty do reject sp "the code after return is unreachable"
-      let codes ← translateArgs ctx env exprFuel (e₁ :: e₂ :: es)
+      let codes ← translateTopArgs ctx env sp (e₁ :: e₂ :: es)
       unless argsFit codes result.parts do reject sp "the values do not fit the results"
       unless checkedOnce (codes.map (·.1)) do reject sp "at most one value may divide or index"
       let c := IR.Expr.tuple (codes.map (·.1))
@@ -1425,6 +1475,27 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let next ← translateStmts ctx env tail fuel rest
       return tolean.Core.Loop.lowerLoop sp (changed.map fun l => (l.name, l.type.lean))
         i .int loopBody (.ext .upTo [.int 0, .ext .sliceLen [.var s]]) next jumps none
+    -- `for _, x := range e` over another expression of a slice, such as a
+    -- call, a literal or `xs[:]`: a loop over the elements of its value,
+    -- which the output computes once, after the tests of its checks, such
+    -- as the bound of `xs[a:]`: the source panics there before the loop.
+    | .range sp (some ":=") (some (.ident _ "_")) (some (.ident _ x)) e (.block bsp ss) => do
+      if x == "_" || (Eval.Expr.idents e).contains x then
+        reject sp "the element of a range loop needs its own name"
+      unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
+        reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
+      let (c, te) ← translateStmtExpr ctx env e
+      let .slice t := te | reject sp "the subset ranges only over a slice"
+      if isUpTo c then reject sp "the range expression must be a slice"
+      let inner ← declare env sp x t
+      let changed := (env.filter fun l => (changesList ss).contains l.name)
+      let jumps := exitsList true ss
+      let loopTail := if jumps then .loop (changed.map (·.name)) true
+        else .state (changed.map (·.name))
+      let body ← translateStmts ctx inner loopTail fuel ss
+      let next ← translateStmts ctx env tail fuel rest
+      return guarded c (tolean.Core.Loop.lowerLoop sp
+        (changed.map fun l => (l.name, l.type.lean)) x t.lean body c next jumps none)
     -- `for i := range s` over a local slice `s`: a loop over its indices,
     -- `Go.upTo 0 (Go.sliceLen s)`.
     | .range sp (some ":=") (some (.ident _ i)) none (.ident _ s) (.block bsp ss) => do

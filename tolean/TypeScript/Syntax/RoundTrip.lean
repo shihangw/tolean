@@ -2266,4 +2266,19 @@ theorem types_reads : ∀ f : Nat,
       | array sp e => simp [TypeExpr.primaryWF] at hwf
       | union sp ms => simp [TypeExpr.primaryWF] at hwf
 
+/-- Arrow-default diagnostics change only errors, never successful parses. -/
+theorem Parse.diagnoseArrowDefault_ok {p : ParseM α} {head : Option (List Token)}
+    {s s' : ParseState} {a : α} :
+    Parse.diagnoseArrowDefault p head s = .ok a s' ↔ p s = .ok a s' := by
+  unfold Parse.diagnoseArrowDefault
+  split
+  · rfl
+  · cases hp : p s with
+    | ok b s₁ => rfl
+    | error e s₁ =>
+      simp only
+      split
+      · simp
+      · cases Parse.defaultArrowToken (head.getD s.rest) <;> simp
+
 end tolean.TypeScript.Syntax

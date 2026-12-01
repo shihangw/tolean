@@ -139,6 +139,28 @@ elab "go_bools" : tactic => withMainContext do
     evalTactic (← `(tactic| all_goals by_cases $stx))
 
 open Lean Elab Tactic in
+/-- Replace a loop's `List.foldlM` in the goal by its result, then split on
+that result. The evaluator's side and the printed side run the same fold,
+with instances that can differ in form only, and a split on each side by
+itself leaves the two results unrelated (#405). -/
+elab "go_fold" : tactic => withMainContext do
+  let target ← instantiateMVars (← getMainTarget)
+  let found ← IO.mkRef (#[] : Array Lean.Expr)
+  target.forEach fun e => do
+    if e.isAppOfArity ``List.foldlM 7 && !e.hasLooseBVars then found.modify (·.push e)
+  let folds ← found.get
+  let some e := folds[0]?
+    | throwError "go_fold: no List.foldlM in the goal"
+  -- The other folds that equal `e` by unfolding become `e`.
+  let mut same : Array Lean.Expr := #[]
+  for f in folds do
+    if f != e && (← Meta.withNewMCtxDepth (Meta.isDefEq f e)) then same := same.push f
+  let target := target.replace fun t => if same.contains t then some e else none
+  replaceMainGoal [← (← getMainGoal).replaceTargetDefEq target]
+  let stx ← Term.exprToSyntax e
+  evalTactic (← `(tactic| (generalize $stx = r; cases r)))
+
+open Lean Elab Tactic in
 /-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
 equations in it. A split on a match of two values gives such a hypothesis. -/
 elab "go_and" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
@@ -181,7 +203,7 @@ macro_rules
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
       -- the fields are substituted. A split on a match of a list of values
       -- gives a conjunction of such equations, which `go_and` splits first.
-      all_goals repeat' ((first | split | go_split) <;> try go_orient <;> try go_simp [$defs,*] <;>
+      all_goals repeat' ((first | go_fold | split | go_split) <;> try go_orient <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
       -- Two branches can decide the same order with opposite results. A
       -- fold can be left with two step functions that differ in instances

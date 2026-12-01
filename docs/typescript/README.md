@@ -147,6 +147,9 @@ reading. There are three such cases:
 - `(a)`, then a line break, then `=>`. `tsc` reads an arrow function, but
   ECMA-262 allows no line break before `=>`, so JavaScript refuses the code.
 
+The parser refuses default parameter values. Remove the default and pass the
+value explicitly at each call.
+
 Except as a local function in a `const`, the parser refuses an arrow function
 with a return type and one whose body is in braces. It also refuses one with
 an optional parameter: `(a?: T) => a` starts like the conditional `(a ? …`.

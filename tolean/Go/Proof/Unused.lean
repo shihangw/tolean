@@ -660,9 +660,8 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
             (fun _ _ h' => exec_ins h' hs body hb) _ a b h)
         · trivial
       · trivial
-    · next _ _ _ xv ssp sv bsp body =>
-      have hse : x ∉ Expr.idents (.ident ssp sv) := fun hm => hx (by
-        simp only [Expr.idents, List.mem_singleton] at hm; simp [Stmt.idents, Expr.idents, hm])
+    · next _ _ _ xv se bsp body =>
+      have hse : x ∉ Expr.idents se := fun hm => hx (by simp [Stmt.idents, hm])
       have hb : x ∉ stmtsIdents body := fun hm => hx (by simp [Stmt.idents, hm])
       simp only [bind, Option.bind]
       split
@@ -1088,7 +1087,7 @@ theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) 
             (fun e => exec_shape e body) _ ρ ρ (.refl ρ))
         · trivial
       · trivial
-    · next _ _ _ xv ssp sv bsp body =>
+    · next _ _ _ xv se bsp body =>
       simp only [bind, Option.bind]
       split
       · trivial

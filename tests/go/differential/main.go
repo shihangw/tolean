@@ -27,7 +27,7 @@
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
-// for _, e := range s and for i := range s over a slice local, with a break
+// for _, e := range s, s[k:] and s[:] and for i := range s over a slice local, with a break
 // or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
@@ -241,6 +241,32 @@ func (g *gen) constants(p int) {
 		if c.t.isInt() && g.chance(0.4) {
 			c.untyped = true
 			decl = c.name + " = " + value
+		}
+		// A constant expression: iota, or the constant before it of the
+		// same type, under operators. Go evaluates it exactly.
+		// The fixed certificate sample leaves them out, so that its programs
+		// and its expected failures stay those of the generator before them.
+		if j > 0 && os.Getenv("TOLEAN_CERTIFY_ONLY") != "1" && g.chance(0.5) {
+			prev := g.consts[j-1]
+			same := prev.t == c.t && prev.untyped == c.untyped
+			var expr string
+			switch {
+			case c.t.isInt() && same && g.chance(0.5):
+				expr = fmt.Sprintf("(%s%%97 - iota) << %d", prev.name, g.pick(3))
+			case c.t.isInt():
+				expr = fmt.Sprintf("iota*%d - (%s)/3", 1+g.pick(5), value)
+			case c.t == tString && same:
+				expr = prev.name + " + \"x\""
+			case c.t == tBool && same:
+				expr = "!" + prev.name + " || iota > 2"
+			}
+			if expr != "" {
+				if c.untyped {
+					decl = c.name + " = " + expr
+				} else {
+					decl = c.name + " " + c.t.String() + " = " + expr
+				}
+			}
 		}
 		if grouped {
 			g.line("%s", decl)
@@ -1680,9 +1706,10 @@ func (g *gen) loop() {
 }
 
 // rangeLoop writes `for _, e := range s`, `for e := range s` over the
-// indices, or `for i, e := range s`, over the slice local s. The body
-// changes neither i, e nor s, and tests e to break or continue, which also
-// uses e.
+// indices, or `for i, e := range s`, over the slice local s, or
+// `for _, e := range s[k:]` or `s[:]`, whose constant low bound panics out
+// of range before the loop. The body changes neither i, e nor s, and tests
+// e to break or continue, which also uses e.
 func (g *gen) rangeLoop(s *local) {
 	s.used = true
 	elem := &local{name: g.fresh(), t: s.elem, used: true}
@@ -1691,12 +1718,19 @@ func (g *gen) rangeLoop(s *local) {
 	case r < 4:
 		elem.t = tInt
 		g.line("for %s := range %s {", elem.name, s.name)
-	case r < 7:
+	case r < 6:
 		index = &local{name: g.fresh(), t: tInt, used: true}
 		// The translation reads `s[i]` with a bounds check, so the function
 		// returns `Except`.
 		g.panics = true
 		g.line("for %s, %s := range %s {", index.name, elem.name, s.name)
+	case r < 8:
+		g.panics = true
+		low := strconv.Itoa(g.pick(4))
+		if g.chance(0.2) {
+			low = ""
+		}
+		g.line("for _, %s := range %s[%s:] {", elem.name, s.name, low)
 	default:
 		g.line("for _, %s := range %s {", elem.name, s.name)
 	}
@@ -1898,6 +1932,65 @@ var regressionCases = []regression{
 		},
 		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
 		want:   "true",
+	},
+	{
+		// gc evaluates the inner slice in the bound of another slice before
+		// the division (#394).
+		name:   "division before a nested slice",
+		source: "func F() bool {\n\tx := 0\n\txs := []int{1}\n\treturn len(xs[1/x+xs[2:][0]:]) > 0\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		name:   "index before a nested slice",
+		source: "func F() bool {\n\ts := []int{}\n\tt := []int{1}\n\tu := []int{}\n\treturn len(u[s[3]+t[2:][0]:]) > 0\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		// return a, b and a, b := … follow the rule of one value (#398).
+		name:   "index before a slice in return a, b",
+		source: "func G(x int) (int, int) {\n\ts := []int{}\n\tt := []int{1}\n\treturn s[3] + t[2:][0], x\n}\n\nfunc F() bool {\n\ta, b := G(0)\n\treturn a == b\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		name:   "index before a slice in a, b := …",
+		source: "func F() bool {\n\tx := 0\n\ts := []int{}\n\tt := []int{1}\n\ta, b := s[3]+t[2:][0], x\n\treturn a == b\n}\n",
+		want:   "slice bounds out of range [2:1]",
+	},
+	{
+		// gc may test the bound of xs[a:] before an index in its base (#424).
+		name:   "division in a bound after an index in the base",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn len(ss[:][3][1/x:]) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "division in a high bound after an index in the base",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn len(ss[:][3][0:1/x]) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in return a, b",
+		source: "func G(x int) (int, int) {\n\tss := [][]int{}\n\treturn len(ss[:][3][1/x:]), x\n}\n\nfunc F() bool {\n\ta, b := G(0)\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a, b := …",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\ta, b := len(ss[:][3][1/x:]), x\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a, b = …",
+		source: "func F() bool {\n\tx := 0\n\tss := [][]int{}\n\ta, b := 0, 0\n\ta, b = len(ss[:][3][1/x:]), x\n\treturn a == b\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in a call argument",
+		source: "func G(a int, b int) int {\n\treturn a + b\n}\n\nfunc F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn G(len(ss[:][3][1/x:]), x) > 0\n}\n",
+		want:   "integer divide by zero",
+	},
+	{
+		name:   "base and bound in the argument of a call that panics",
+		source: "func P(a int, b int) int {\n\treturn a / b\n}\n\nfunc F() bool {\n\tx := 0\n\tss := [][]int{}\n\treturn P(len(ss[:][3][1/x:]), x) > 0\n}\n",
+		want:   "integer divide by zero",
 	},
 }
 

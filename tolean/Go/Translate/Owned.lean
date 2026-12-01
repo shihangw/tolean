@@ -16,8 +16,8 @@ A local `x` is *owned* when the function has the statement
 - an assignment `x = e` or `x := e`, or a declaration `var x []T` or
   `var x []T = e`, where `e` is a slice literal, a call of `make`, or
   `append(x, …)`. Each of these gives `x` a new array, or keeps its own;
-- `len(x)`, the base of an index `x[i]` or `x[a:][i]`, and the slice of `range x`, which
-  only read it;
+- `len(x)`, the base of an index `x[i]` or `x[a:][i]`, and the slice of
+  `range x` or `range x[a:]`, which only read it;
 - `return x`, which hands the array to the caller and ends the function.
 
 `x` must not be a parameter, whose array the caller holds. A function passes
@@ -118,6 +118,10 @@ def Stmt.uses : Stmt → List Use
   | .forStmt _ i c p b => optStmtUses i ++ optExprUses c ++ optStmtUses p ++ Stmt.uses b
   -- `range x` only reads the elements of `x` that it has before the loop.
   | .range _ _ k v (.ident _ _) b => optTargetUses k ++ optTargetUses v ++ Stmt.uses b
+  -- So does `range x[a:]`: the slice `x[a:]` is gone after the loop, and the
+  -- body cannot change `x`.
+  | .range _ _ k v (.sliceExpr _ (.ident _ _) l none) b =>
+    optTargetUses k ++ optTargetUses v ++ optExprUses l ++ Stmt.uses b
   | .range _ _ k v x b =>
     optTargetUses k ++ optTargetUses v ++ Expr.uses x ++ Stmt.uses b
   | .switchStmt _ i t _ cs => optStmtUses i ++ optExprUses t ++ clausesUses cs

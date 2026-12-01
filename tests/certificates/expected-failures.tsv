@@ -1,3 +1,2 @@
 # Source path or differential seed and index, then the issue that tracks Lean's rejection.
-tests/certificates/issue-405.go #405
 go-differential:20261130:4 #423
