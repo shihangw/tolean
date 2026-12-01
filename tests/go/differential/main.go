@@ -67,6 +67,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tolean/tests/go/internal/certcheck"
 )
 
 const tolean = "../../.lake/build/bin/tolean"
@@ -1779,6 +1781,158 @@ func run(dir, name string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// regression is a program whose Go behavior once disagreed with the proved
+// translation. Go must print want for F(), and the proved path must refuse F.
+type regression struct {
+	name   string
+	source string
+	// files are more files of the module, by path, such as a package of
+	// its own named errors.
+	files map[string]string
+	// others are more files of package main, each with its own imports,
+	// which the proved path reads with gen.go.
+	others []string
+	want   string
+}
+
+var regressionCases = []regression{
+	{
+		// Go evaluates the argument of errors.New before the other index
+		// of the comparison, so it panics at index 2.
+		name: "errors.New argument order",
+		source: "import \"errors\"\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
+			"\treturn (xs[1] == 0) == (errors.New(ss[2]) == nil)\n}\n",
+		want: "index out of range [2] with length 0",
+	},
+	{
+		name: "fmt.Errorf argument order",
+		source: "import (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
+			"\treturn (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)\n}\n",
+		want: "index out of range [2] with length 0",
+	},
+	{
+		// A package of the module named errors whose New returns nil.
+		name:   "errors from another path",
+		source: "import \"example.com/reg/errors\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"errors/errors.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		want: "true",
+	},
+	{
+		name:   "fmt from another path",
+		source: "import \"example.com/reg/fmt\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"fmt/fmt.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		want: "true",
+	},
+	{
+		// A package whose path ends in custom but whose package clause
+		// says errors: the import binds the name errors.
+		name:   "errors named by its package clause",
+		source: "import \"example.com/reg/custom\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"custom/custom.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		others: []string{"import \"errors\"\n\nfunc G() error {\n\treturn errors.New(\"g\")\n}\n"},
+		want:   "true",
+	},
+	{
+		name:   "fmt named by its package clause",
+		source: "import \"example.com/reg/custom\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"custom/custom.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
+		want:   "true",
+	},
+	{
+		// Another file imports the standard errors; F's file imports its
+		// own package named errors.
+		name:   "errors from another path in a second file",
+		source: "import \"example.com/reg/errors\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"errors/errors.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		others: []string{"import \"errors\"\n\nfunc G() error {\n\treturn errors.New(\"g\")\n}\n"},
+		want:   "true",
+	},
+	{
+		name:   "fmt from another path in a second file",
+		source: "import \"example.com/reg/fmt\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"fmt/fmt.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
+		want:   "true",
+	},
+}
+
+// regressions runs each regression in Go and checks that the proved path
+// refuses it.
+func regressions() error {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		return err
+	}
+	for _, r := range regressionCases {
+		dir, err := os.MkdirTemp("", "tolean-regression-")
+		if err != nil {
+			return err
+		}
+		files := map[string]string{
+			"go.mod":  "module example.com/reg\n\ngo 1.22\n",
+			"gen.go":  "package main\n\n" + r.source,
+			"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif F() {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
+		}
+		for path, text := range r.files {
+			files[path] = text
+		}
+		parses := "Syntax.parse source"
+		defs := "def source : String := " + leanString("package main\n\n"+r.source) + "\n"
+		for i, text := range r.others {
+			files[fmt.Sprintf("other%d.go", i)] = "package main\n\n" + text
+			defs += fmt.Sprintf("def other%d : String := %s\n", i, leanString("package main\n\n"+text))
+			parses += fmt.Sprintf(", Syntax.parse other%d", i)
+		}
+		for path, text := range files {
+			full := filepath.Join(dir, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+				return err
+			}
+		}
+		out, err := run(dir, "go", "run", ".")
+		if err != nil {
+			return fmt.Errorf("%s: %v", r.name, err)
+		}
+		if !strings.Contains(out, r.want) {
+			return fmt.Errorf("%s: go printed %q, want %q", r.name, out, r.want)
+		}
+		// The proved path must refuse F: the interpreter and the IR would
+		// disagree with what Go printed.
+		check := "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n\n" +
+			defs + "\n" +
+			"#eval show IO Unit from do\n" +
+			"  let .ok files := [" + parses + "].mapM id | throw (IO.userError \"parse\")\n" +
+			"  unless (Pure.translateFuncs (files.flatMap (·.decls)) [\"F\"]).isEmpty do\n" +
+			"    throw (IO.userError \"the proved path translates F\")\n"
+		checkPath := filepath.Join(dir, "Check.lean")
+		if err := os.WriteFile(checkPath, []byte(check), 0o644); err != nil {
+			return err
+		}
+		if _, err := run(root, "lake", "env", "lean", checkPath); err != nil {
+			return fmt.Errorf("%s: Go prints %q: %v", r.name, out, err)
+		}
+		os.RemoveAll(dir)
+	}
+	fmt.Printf("differential: %d regressions\n", len(regressionCases))
+	return nil
+}
+
 func main() {
 	seed := time.Now().UnixNano() % 1_000_000_000
 	if s := os.Getenv("TOLEAN_SEED"); s != "" {
@@ -1787,6 +1941,10 @@ func main() {
 	programs := 100
 	if s := os.Getenv("TOLEAN_PROGRAMS"); s != "" {
 		programs, _ = strconv.Atoi(s)
+	}
+	if err := regressions(); err != nil {
+		fmt.Printf("FAIL regressions: %v\n", err)
+		os.Exit(1)
 	}
 	fmt.Printf("differential: seed %d, %d programs\n", seed, programs)
 	if err := check(seed, programs); err != nil {
@@ -1829,6 +1987,7 @@ func check(seed int64, programs int) (err error) {
 	var order []string
 	var calls []call
 	for p := range programs {
+		start, first := g.out.Len(), len(order)
 		g.callable = nil
 		g.constants(p)
 		g.structType(p)
@@ -1859,6 +2018,36 @@ func check(seed int64, programs int) (err error) {
 				calls = append(calls, c)
 			}
 		}
+		if os.Getenv("TOLEAN_CERTIFY_ONLY") == "1" {
+			sample := filepath.Join(dir, fmt.Sprintf("sample%d", p))
+			if err := os.MkdirAll(sample, 0o755); err != nil {
+				return err
+			}
+			source := "package main\n" + namedTypes + "\n" + g.out.String()[start:]
+			if err := os.WriteFile(filepath.Join(sample, "gen.go"), []byte(source), 0o644); err != nil {
+				return err
+			}
+			args := []string{"translate-go", "--certify"}
+			for _, name := range order[first:] {
+				args = append(args, "--root", name)
+			}
+			module := filepath.Join(sample, "Diff.lean")
+			args = append(args, module, "Diff", "gen.go")
+			if _, err := run(sample, toleanPath, args...); err != nil {
+				return err
+			}
+			issue, err := differentialIssue(root, seed, p)
+			if err != nil {
+				return err
+			}
+			if err := certcheck.Compile(root, module, filepath.Join(sample, "DiffCert.lean"), issue); err != nil {
+				return fmt.Errorf("program %d: %w", p, err)
+			}
+		}
+	}
+	if os.Getenv("TOLEAN_CERTIFY_ONLY") == "1" {
+		fmt.Printf("differential: checked every claimed-covered function in %d programs (expected failures listed above)\n", programs)
+		return nil
 	}
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {
@@ -2039,4 +2228,19 @@ func check(seed int64, programs int) (err error) {
 	}
 	fmt.Printf("differential: %d functions and %d calls agree with go run\n", len(order), len(calls))
 	return nil
+}
+
+func differentialIssue(root string, seed int64, program int) (string, error) {
+	text, err := os.ReadFile(filepath.Join(root, "tests/certificates/expected-failures.tsv"))
+	if err != nil {
+		return "", err
+	}
+	key := fmt.Sprintf("go-differential:%d:%d", seed, program)
+	for _, line := range strings.Split(string(text), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == key {
+			return fields[1], nil
+		}
+	}
+	return "", nil
 }
