@@ -697,6 +697,26 @@ def importsOf : Decl → List String
     | _ => []
   | _ => []
 
+/-- The name and complete path of each import of one declaration: its
+alias when it has one, else the last part of its path. -/
+def importBindings : Decl → List (String × String)
+  | .gen (.mk _ _ specs) => specs.flatMap fun
+    | .import _ raw alias => [(alias.getD (importName raw), importPath raw)]
+    | _ => []
+  | _ => []
+
+/-- The paths that the package imports under their own names, keeping a
+path only when no import of any file binds the same name to another path.
+The declarations of a package come from all its files, and each file has
+its own imports: `a.go` may import `errors` while `b.go` imports
+`example.com/errors`, so a call `errors.New` in `b.go` is not the
+standard library's. Since the declarations do not record their file, a name
+that two imports bind to different paths gives no package meaning at all. -/
+def packageImports (decls : List Decl) : List String :=
+  let bindings := decls.flatMap importBindings
+  (decls.flatMap importsOf).filter fun path =>
+    bindings.all fun (n, q) => n != importName path || q == path
+
 /-- `x` names a package whose functions the subset calls, `errors` or `fmt`.
 A method call on `x` is then a call of the package. -/
 def pkgName : Expr → Bool
@@ -1401,7 +1421,7 @@ def program (decls : List Decl) : Program :=
   { funcs := fs.filterMap (funcOf (vars.map (·.1)) stateful writers arities)
     arities := arities
     methods := methodTable decls
-    imports := decls.flatMap importsOf
+    imports := packageImports decls
     names := names
     types := decls.flatMap (declTypes names)
     consts := decls.flatMap (declConsts names) ++

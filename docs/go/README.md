@@ -345,7 +345,9 @@ The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 verb, when the file imports the package by its exact standard library path,
 `"errors"` or `"fmt"`. A package of another path whose name is `errors` or
 `fmt`, such as `example.com/errors`, may define `New` otherwise, so its calls
-stay refused. The arguments of `errors.New` and `fmt.Errorf` count as call
+stay refused, and so do these calls in every file of the package when any
+file binds the name `errors` or `fmt` to another path, since the
+declarations of a package do not record their file. The arguments of `errors.New` and `fmt.Errorf` count as call
 arguments for the order of checks: Go evaluates them first, so an expression
 that mixes a check inside them with one outside is refused, as for other
 calls. An error compares only with `nil`,

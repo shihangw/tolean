@@ -1787,7 +1787,10 @@ type regression struct {
 	// files are more files of the module, by path, such as a package of
 	// its own named errors.
 	files map[string]string
-	want  string
+	// others are more files of package main, each with its own imports,
+	// which the proved path reads with gen.go.
+	others []string
+	want   string
 }
 
 var regressionCases = []regression{
@@ -1822,6 +1825,26 @@ var regressionCases = []regression{
 		},
 		want: "true",
 	},
+	{
+		// Another file imports the standard errors; F's file imports its
+		// own package named errors.
+		name:   "errors from another path in a second file",
+		source: "import \"example.com/reg/errors\"\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n",
+		files: map[string]string{
+			"errors/errors.go": "package errors\n\nfunc New(s string) error { return nil }\n",
+		},
+		others: []string{"import \"errors\"\n\nfunc G() error {\n\treturn errors.New(\"g\")\n}\n"},
+		want:   "true",
+	},
+	{
+		name:   "fmt from another path in a second file",
+		source: "import \"example.com/reg/fmt\"\n\nfunc F() bool {\n\treturn fmt.Errorf(\"%w\", nil) == nil\n}\n",
+		files: map[string]string{
+			"fmt/fmt.go": "package fmt\n\nfunc Errorf(f string, a ...any) error { return nil }\n",
+		},
+		others: []string{"import \"fmt\"\n\nfunc G() error {\n\treturn fmt.Errorf(\"%w\", nil)\n}\n"},
+		want:   "true",
+	},
 }
 
 // regressions runs each regression in Go and checks that the proved path
@@ -1844,6 +1867,13 @@ func regressions() error {
 		for path, text := range r.files {
 			files[path] = text
 		}
+		parses := "Syntax.parse source"
+		defs := "def source : String := " + leanString("package main\n\n"+r.source) + "\n"
+		for i, text := range r.others {
+			files[fmt.Sprintf("other%d.go", i)] = "package main\n\n" + text
+			defs += fmt.Sprintf("def other%d : String := %s\n", i, leanString("package main\n\n"+text))
+			parses += fmt.Sprintf(", Syntax.parse other%d", i)
+		}
 		for path, text := range files {
 			full := filepath.Join(dir, path)
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -1863,10 +1893,10 @@ func regressions() error {
 		// The proved path must refuse F: the interpreter and the IR would
 		// disagree with what Go printed.
 		check := "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n\n" +
-			"def source : String := " + leanString("package main\n\n"+r.source) + "\n\n" +
+			defs + "\n" +
 			"#eval show IO Unit from do\n" +
-			"  let .ok file := Syntax.parse source | throw (IO.userError \"parse\")\n" +
-			"  unless (Pure.translateFuncs file.decls [\"F\"]).isEmpty do\n" +
+			"  let .ok files := [" + parses + "].mapM id | throw (IO.userError \"parse\")\n" +
+			"  unless (Pure.translateFuncs (files.flatMap (·.decls)) [\"F\"]).isEmpty do\n" +
 			"    throw (IO.userError \"the proved path translates F\")\n"
 		checkPath := filepath.Join(dir, "Check.lean")
 		if err := os.WriteFile(checkPath, []byte(check), 0o644); err != nil {

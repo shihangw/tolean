@@ -127,3 +127,17 @@ private def parseOther (src : String) : Except String (List Syntax.Decl) := do
 -- the expression, so mixing the two orders is refused, as for other calls.
 #guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (errors.New(ss[2]) == nil)")
 #guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)")
+
+-- Two files of one package: the standard import of one does not give
+-- meaning to a package of another path with the same name in the other.
+private def parseTwo (other : String) (src : String) : Except String (List Syntax.Decl) := do
+  match Syntax.parse ("package k\n\nimport \"errors\"\nimport \"fmt\"\nfunc G() error { return fmt.Errorf(\"%w\", errors.New(\"g\")) }\n"),
+      Syntax.parse ("package k\n\nimport " ++ other ++ "\n" ++ src) with
+  | .ok a, .ok b => return a.decls ++ b.decls
+  | _, _ => throw "the errors test did not parse"
+#guard refusedIn (parseTwo "\"example.com/errors\"") (boolFn "return errors.New(\"x\") == nil")
+#guard refusedIn (parseTwo "\"example.com/fmt\"") (boolFn "return fmt.Errorf(\"%w\", nil) == nil")
+-- An alias that binds the name to another path in a second file.
+#guard refusedIn (parseTwo "errors \"example.com/e\"") (boolFn "return errors.New(\"x\") == nil")
+-- The same standard path in both files keeps the meaning.
+#guard !refusedIn (parseTwo "\"errors\"") (boolFn "return errors.New(\"x\") == nil")
