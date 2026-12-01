@@ -31,7 +31,21 @@ theorem paramList_names {ctx : Ctx} :
     simp only [paramList, Option.some.injEq] at h
     subst h
     simp [Eval.paramNames]
-  | .mk sp [] te tag :: rest, ps, h => by simp [paramList] at h
+  | .mk sp [] te tag :: rest, ps, h => by
+    simp only [paramList] at h
+    cases ht : resolveType ctx te with
+    | none => simp [ht] at h
+    | some t =>
+      cases hr : paramList ctx rest with
+      | none => simp [ht, hr] at h
+      | some ps' =>
+        simp only [ht, hr, Option.bind_eq_bind, Option.bind_some] at h
+        change some _ = some ps at h
+        simp only [Option.some.injEq] at h
+        subst h
+        have := paramList_names hr
+        simp only [Eval.paramNames] at this ⊢
+        simp [this]
   | .mk sp (n :: names) te tag :: rest, ps, h => by
     simp only [paramList] at h
     cases ht : resolveType ctx te with
@@ -136,7 +150,7 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
     tm_simp at h
     obtain ⟨hok, ⟨ps, result, ss⟩, hsh, -, -, b, hb, h⟩ := h
     have hn : (name == "init" || name == "_") = false := by
-      cases hi : name == "init" <;> cases hu : name == "_" <;> simp_all [nameOK, takenNames]
+      cases hi : name == "init" <;> cases hu : name == "_" <;> simp_all [nameOK, takenNames, bindOK, quotedOK, tolean.IR.leanReserved]
     obtain ⟨bsp', hf⟩ := funcShape_ok hsh hn
     rcases h with ⟨-, h⟩ | ⟨-, -, b', hb', h⟩
     · simp only [Prod.mk.injEq] at h
