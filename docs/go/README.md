@@ -97,6 +97,12 @@ and `--`, test with `if`, `else` and `switch`, and return. The translator writes
 function through `tolean/Go/Translate/Pure.lean`, which proves that
 translation, and it writes everything else as before.
 
+A parameter without a name, as in `func Ignore(int) int`, still takes an
+argument. The output names it `_`, as the interpreter binds it. A function,
+parameter or local whose name Lean reads as a keyword, such as `partial`, is
+written quoted, as `«partial»`. A field with such a name keeps the function
+on the string translation. The corpus package `fallback` shows both.
+
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
 group. The constant's value must be an integer or string literal, an integer
@@ -547,6 +553,11 @@ from `tests/go` after `lake build`:
 ```sh
 go run ./differential
 ```
+
+A failing seed is a bug in the generator, the translator or the printer;
+[this record](../decisions/2026-12-05-go-differential-seeds.md) shows
+one of each. Rebuild `tolean` before a run, because a stale binary gives
+false failures.
 
 `TOLEAN_SEED` repeats a run, `TOLEAN_PROGRAMS` sets the number of random
 programs, and `TOLEAN_KEEP=1` keeps the generated files.

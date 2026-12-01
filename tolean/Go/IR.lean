@@ -104,6 +104,10 @@ instance : tolean.IR.PrintTy TyExt where
   -- unlike the shared IR's map, so it will need a model of its own.
   map names := leanName names "Std.HashMap"
   set names := leanName names "Std.HashSet"
+  -- Lean may elaborate `{ x with … }` after a later use of the result needs
+  -- its type, as in `decide (x ≠ x)` (seed 110 of the differential test), so
+  -- the update names the type of its base.
+  structUpdate base sets := s!"(\{ {base} with {sets} } : type_of% {base})"
 
 /-- Whether the parenthesis that opens `cs` closes only at its end. It skips
 string literals, whose parentheses do not count. -/

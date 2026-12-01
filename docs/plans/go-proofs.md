@@ -86,17 +86,21 @@ with a check outside one, is refused: gc tests the argument's check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
-([decision](../decisions/2026-12-04-go-slice-check-order.md)).
+([decision](../decisions/2026-12-04-go-slice-check-order.md)). Slices and
+checks that all sit inside the arguments of calls are kept when the slices
+come first
+([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
 ### Methods and effects
 
 | Go | Lean | Refused |
 |---|---|---|
-| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
-| Later: certificates for `g[i][j][k]` | The link proof of an index three levels deep exceeds the heartbeat limit, because it unfolds and splits each index again. It needs a link lemma for one index that the proof can compose ([#406](https://github.com/shihangw/tolean/issues/406)) | The certificate leaves the function out until then; the corpus package `index3` checks that |
+| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| Later: certificates for `g[i][j][k]` and chained indexes | The link proof of an index three levels deep exceeds the heartbeat limit, because it unfolds and splits each index again. It needs a link lemma for one index that the proof can compose ([#406](https://github.com/shihangw/tolean/issues/406)) | The certificate leaves the function out until then; the corpus package `index3` checks that, and `deepIndex` allows only indexes whose slice and position the syntax shows |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
+| Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
 
 ### Checks
 
