@@ -135,12 +135,17 @@ So no certificate needs a lemma for it yet.
   they are what the source says. TypeScript's certificates check the parser
   too, because its parser is total. Making the Go parser total would close
   this link, and it is a separate change.
-- **Nested loops and loops over structs.** A loop that holds another loop
-  has no lemma yet, and neither does a loop
-  with a struct local. A `return` in a loop will need a lemma
-  once the proved path accepts it.
+- **Nested loops.** The proved path refuses a loop that holds another loop,
+  so no certificate meets one. A `return` in a loop will need a lemma once
+  the proved path accepts it.
 - **Package state.** A function that takes the package's variables needs its
   own theorem shape.
+
+A loop over a struct local or struct elements reads the struct back from the
+environment with a decoder that the certificate defines, such as `decPoint`,
+next to the encoder. The simp lemma `decPoint (encPoint v) = v` lets the
+proofs use it as they use `decInt`. The link theorem unfolds the decoder,
+because the loop starts from a struct value that the function built.
 
 A method needs no shape of its own. The proved path gives the method `M` on
 `T` the name `T.M` with the receiver as its first parameter, in the
