@@ -739,7 +739,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let ir := (Pure.translateFuncs decls order).map (·.1)
   let prog := Eval.program decls
   let ctx : Pure.Ctx := { program := prog, known := [] }
+  -- Only the structs that the translation defines: those the roots reach (#423).
+  let reached := Translate.closure pkg cfg.roots
   let structs : Structs := prog.structs.filterMap fun (name, _) =>
+    if !reached.contains name || cfg.eraseTypes.contains name then none else
     (Pure.structTys ctx name).map fun tys => (name, tys.map fun (f, t) => (f, t.lean))
   let encoders := structs.map (fun (n, _) => s!"enc.{tolean.IR.identName n}") ++
     structs.filterMap fun (n, fs) => (structEq transNs n fs).map fun _ => s!"eq.{tolean.IR.identName n}"
