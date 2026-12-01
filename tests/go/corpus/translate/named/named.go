@@ -22,3 +22,17 @@ func Closed(o Open) bool {
 	var shut Open
 	return o == shut
 }
+
+// Reading is a Celsius under another name.
+type Reading Celsius
+
+func Warmer(r Reading) Reading {
+	return r + Reading(1)
+}
+
+// City is a string type; a conversion of a string keeps it.
+type City string
+
+func Home(s string) City {
+	return City(s)
+}
