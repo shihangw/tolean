@@ -366,3 +366,9 @@ end tolean.TypeScript
 -- field uses OrdinaryGet (ES2024 §10.1.8.1). A named union of anonymous shapes
 -- uses the existing strict tag tests and SwitchStatement (ES2024 §14.12).
 -- Every supported target has these operations.
+
+-- A case clause with no statements, as in `case 'a': case 'b': return 1;`,
+-- shares the body of the next clause, because CaseBlockEvaluation (ES2015
+-- §13.12.9, ES2024 §14.12.4) runs on from a matched clause until a clause
+-- completes abruptly. An empty clause completes normally, so it adds no
+-- edition gate. Every supported target has this rule.
