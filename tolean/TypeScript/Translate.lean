@@ -5384,8 +5384,8 @@ def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeEx
     | some (ss, _) =>
       match ss.find? (fun s => !s.borrowTop ps false) with
       | some s => some (s.span, pre ++ "a map borrow may hold only set, delete and throw statements, \
-          calls that pass its maps on, const declarations, if statements, for…of loops over a \
-          variable and early returns, and its expressions may only read values, with get, has, \
+          calls that pass its maps on, const declarations, if statements, switch statements whose \
+          clauses end in break or return, for…of loops over a variable and early returns, and its expressions may only read values, with get, has, \
           fields and operators, and call no other function")
       | none =>
         match ps.find? (fun p => !ss.any fun s => (s.borrowTargets ps).contains p) with

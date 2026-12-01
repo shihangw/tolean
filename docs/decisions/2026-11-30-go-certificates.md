@@ -138,14 +138,22 @@ So no certificate needs a lemma for it yet.
 - **Nested loops.** The proved path refuses a loop that holds another loop,
   so no certificate meets one. A `return` in a loop will need a lemma once
   the proved path accepts it.
-- **Package state.** A function that takes the package's variables needs its
-  own theorem shape.
 
 A loop over a struct local or struct elements reads the struct back from the
 environment with a decoder that the certificate defines, such as `decPoint`,
 next to the encoder. The simp lemma `decPoint (encPoint v) = v` lets the
 proofs use it as they use `decInt`. The link theorem unfolds the decoder,
 because the loop starts from a struct value that the function built.
+
+A function that uses package state needs no shape of its own either. The
+interpreter and the printed Lean both pass the package's variables as
+parameters before the others, and return their new values after the
+results, so the theorem has the form of one for a function. The kernel has
+to run the translator on such a package for `translated`, and it could not
+while `Stmt.declares`, `Stmt.callsOK`, `Stmt.thread` and `Stmt.withState`
+used well-founded recursion. They now recurse structurally, in `mutual`
+blocks with helpers for lists of statements and clauses, as `Stmt.idents`
+does, and compute the same values.
 
 A method needs no shape of its own. The proved path gives the method `M` on
 `T` the name `T.M` with the receiver as its first parameter, in the
