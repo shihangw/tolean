@@ -113,8 +113,11 @@ is about the functions of `ir`, not every list of functions, and it holds
 when the fuel covers the deepest chain of calls. The lemma takes `fs` with
 the hypothesis `fs = functions ir`, so that `simp` can still rewrite with
 it after it has unfolded `ir` in the link theorem. The proof unfolds the
-callee and its own callees, as a link theorem does. A callee with a loop is
-not supported yet.
+callee and its own callees, as a link theorem does. A callee with a loop
+runs through that loop's lemma, as in a link theorem. The locals of the outer
+loop are first made variables with `generalize`: `decAt` has to unfold for
+the callee's locals, and a hypothesis `ρ.lookup n = some (enc (decAt dec ρ
+n))` would then rewrite its own right-hand side without end.
 
 A loop can also read a local that the function bound before it, such as a
 slice literal. The loop does not record the types of these locals, so the
@@ -132,8 +135,8 @@ So no certificate needs a lemma for it yet.
   they are what the source says. TypeScript's certificates check the parser
   too, because its parser is total. Making the Go parser total would close
   this link, and it is a separate change.
-- **Nested loops and loops over structs.** A loop that holds another loop or
-  calls a function with a loop has no lemma yet, and neither does a loop
+- **Nested loops and loops over structs.** A loop that holds another loop
+  has no lemma yet, and neither does a loop
   with a struct local. A `return` in a loop will need a lemma
   once the proved path accepts it.
 - **Package state.** A function that takes the package's variables needs its

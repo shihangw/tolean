@@ -509,11 +509,7 @@ theorem translateBorrowCall_sim (hc : CallsAgree (N := N) m.program fs fuel)
   · simp at h
   rename_i hn
   have hname : env.has fn.name = false := by simpa using hn
-  simp only [pure_bind, bind_ok, get_ok] at h
-  obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
-  split at h
-  rotate_left
-  · simp at h
+  simp only [pure_bind] at h
   split at h
   rotate_left
   · simp at h

@@ -773,6 +773,37 @@ test('renamed imports and exports agree with Node', async () => {
   }
 });
 
+test('imported map borrows agree with Node', async () => {
+  const project = new URL('./corpus/translate/projects/accept/importedMapBorrow/', import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  // `user.ts` runs as the program's `main.ts`. It calls the borrowing
+  // functions of lib.ts directly, under a new name, and through the
+  // re-export of relay.ts.
+  const files = ['lib.ts', 'relay.ts'].map(path => ({ path, source: read(path) }));
+  const source = read('user.ts');
+  const inputs = fc.sample(fc.string({ maxLength: 4 }), { seed, numRuns: 50 });
+  const calls = inputs.map(k => ({ function: 'f', args: [encode(k)] }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-imported-borrows-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as { f: (k: string) => bigint };
+  for (const [i, k] of inputs.entries()) {
+    expect(result.results[i]).toEqual({ value: encode(mod.f(k)) });
+  }
+});
+
 test('structural recursion agrees with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/structuralRecursion.ts', import.meta.url), 'utf8');
   const node = { value: 2n, next: { value: 5n, next: { value: 8n, next: null } } };

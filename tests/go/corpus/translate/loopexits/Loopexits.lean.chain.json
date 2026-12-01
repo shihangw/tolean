@@ -1,9 +1,9 @@
 {"tolean": "0.3.1",
  "sources":
- [{"sha256": "a33a17f3d8cbf56253d072941cdbb8196c08a84fa19370152032a3d4384edbc1",
+ [{"sha256": "2e31f52ffaccbc0879add38bed5d25cc14ac9fd761499a9f9b853af17a6908fa",
    "path": "corpus/translate/loopexits/loopexits.go"}],
  "output":
- {"sha256": "afc2ff2a9f97574afbdc27ea1f355481677c47945544b46fd0490b49a1ad95e1",
+ {"sha256": "3a31fd5b7e4ba962779650fcf7eb129b8f69d868d7af0b9942dc576aac42eaad",
   "path": "corpus/translate/loopexits/Loopexits.lean"},
  "nodes":
  [{"status": "tested",
