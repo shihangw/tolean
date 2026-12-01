@@ -81,14 +81,17 @@ def recordBodyReadKeys : IR.Body → List IR.Expr
     recordBodyReadKeys body ++ recordReadKeysList args ++ recordBodyReadKeys rest
   | .letLifted _ _ rest => recordBodyReadKeys rest
 
-/-- The certificate lemma instances for the safe keys of a body. -/
-def safeKeyLemmas (keys : List IR.Expr) : String :=
+/-- The certificate lemma instances for the safe keys of a body.
+`safeProof p` names a theorem that `p` is a safe prefix. The certificate
+proves each prefix once: deciding it in every `simp` call that takes these
+lemmas is slow enough to exhaust a proof's heartbeats. -/
+def safeKeyLemmas (safeProof : String → String) (keys : List IR.Expr) : String :=
   let prefixes := (keys.filterMap safeRecordKey).eraseDups
   (if prefixes.isEmpty then "" else ", tolean.TypeScript.JSString.append_assoc") ++
   String.join (prefixes.flatMap fun p =>
     let lit := (repr p).pretty
-    [s!", (tolean.TypeScript.Eval.getKey_encRecord_join_of_prefix {lit} (by decide))",
-     s!", (tolean.TypeScript.Eval.getKey_encRecord_of_prefix {lit} (by decide))"])
+    [s!", (tolean.TypeScript.Eval.getKey_encRecord_join_of_prefix {lit} {safeProof p})",
+     s!", (tolean.TypeScript.Eval.getKey_encRecord_of_prefix {lit} {safeProof p})"])
 
 /-- The guards that locals hold: `const has = Object.hasOwn(r, k)` binds
 `has` to the evidence for `(r, k)`. -/

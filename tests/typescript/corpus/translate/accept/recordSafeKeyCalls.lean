@@ -19,10 +19,26 @@ def viaCall {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) 
   (get (N := N) r id)
 
 def viaTwoCalls {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (id : JSString) : N :=
-  (viaCall (N := N) r id)
+  (JSNumber.add ((viaCall (N := N) r id)) ((get (N := N) r ((id ++ JSString.ofString "x")))))
 
 def sum {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (ids : List JSString) : N :=
   (List.foldl (fun (acc : N) (id : JSString) => (JSNumber.add acc ((Option.getD ((_root_.tolean.TypeScript.JSRecord.get? r ((JSString.ofString "item:" ++ id)))) ((JSNumber.ofSafeInt (N := N) (0 : Int))))))) ((JSNumber.ofSafeInt (N := N) (0 : Int))) ids)
+
+def sumViaCall {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (ids : List JSString) : N :=
+  (List.foldl (fun (acc : N) (id : JSString) => (JSNumber.add acc ((get (N := N) r id)))) ((JSNumber.ofSafeInt (N := N) (0 : Int))) ids)
+
+def mapViaCall {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (ids : List JSString) : List N :=
+  (List.map (fun (id : JSString) => (get (N := N) r id)) ids)
+
+def loopViaCall {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (ids : List JSString) : N :=
+  let total := (JSNumber.ofSafeInt (N := N) (0 : Int))
+  let total :=
+    List.foldl
+      (fun (total : N) (id : JSString) =>
+        let total := (JSNumber.add total ((get (N := N) r id)))
+        total)
+      total ids
+  total
 
 def inArray {N : Type} [JSNumber N] (r : (_root_.tolean.TypeScript.JSRecord N)) (id : JSString) : List N :=
   ([(Option.getD ((_root_.tolean.TypeScript.JSRecord.get? r ((JSString.ofString "item:" ++ id)))) ((JSNumber.ofSafeInt (N := N) (0 : Int))))] : List N)

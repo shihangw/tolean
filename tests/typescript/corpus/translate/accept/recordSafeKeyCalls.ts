@@ -17,11 +17,27 @@ export function viaCall(r: Counts, id: string): number {
 }
 
 export function viaTwoCalls(r: Counts, id: string): number {
-  return viaCall(r, id);
+  return viaCall(r, id) + get(r, id + "x");
 }
 
 export function sum(r: Counts, ids: string[]): number {
   return ids.reduce((acc, id) => acc + (r[`item:${id}`] ?? 0), 0);
+}
+
+export function sumViaCall(r: Counts, ids: string[]): number {
+  return ids.reduce((acc, id) => acc + get(r, id), 0);
+}
+
+export function mapViaCall(r: Counts, ids: string[]): number[] {
+  return ids.map((id) => get(r, id));
+}
+
+export function loopViaCall(r: Counts, ids: string[]): number {
+  let total = 0;
+  for (const id of ids) {
+    total += get(r, id);
+  }
+  return total;
 }
 
 export function inArray(r: Counts, id: string): number[] {
