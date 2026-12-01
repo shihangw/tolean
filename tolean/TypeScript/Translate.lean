@@ -5399,7 +5399,7 @@ def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeEx
           clauses end in break or return, for…of loops over a variable and early returns, and its expressions may only read values, with get, has, \
           fields and operators, and call no other function")
       | none =>
-        match ps.find? (fun p => !ss.any fun s => (s.borrowTargets ps).contains p) with
+        match ps.find? (fun p => !ss.any fun s => (s.borrowView.borrowTargets ps).contains p) with
         | some p => some (ret.span, pre ++ s!"the map parameter '{p}' is never changed")
         | none => none
 

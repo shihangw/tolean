@@ -1477,7 +1477,11 @@ function. They may read a map with `get` and `has`, read fields such as
 kind of a union, as in `if (p.kind === 'shelf')`, or a `switch` may do so.
 Each clause of the `switch` must end with `break;`, except the last, and a
 clause of a final `switch` in a `void` function may end with `return;`. A
-`default` clause must come last. A `void` function that does
+`default` clause must come last. A clause that declares a local must put
+it inside braces, as in `case 'a': { const v = 1n; m.set(k, v); } break;`. A last `default` that assigns the tested
+local to `never`, as in `const unhandled: never = place;`, checks that the
+cases cover every member of the union, as it does in an ordinary function.
+It never runs, and the output leaves it out. A `void` function that does
 not qualify fails translation at the statement that stops it, with the list
 of what a borrowing body may hold. The function reaches the end
 of its body, optionally through a terminal bare `return;`. The interpreter
