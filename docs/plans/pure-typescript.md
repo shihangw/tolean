@@ -293,7 +293,8 @@ leaves a gap.
      loop of a `void` function.
    - A `switch` must stand at the top of the body, and its clauses must end
      with `break` or a final `return;`.
-   - Borrowing functions get no per-file certificate.
+   - `tolean certify` refuses a whole file that declares a borrowing
+     function.
 10. **P1.** Sorting: number-key certificates inside `findLast`, `reduce` and
     an indexed `map`, for changing loop state and body locals,
     remaining computed list shapes, and direct sorts or conditioned helpers

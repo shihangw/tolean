@@ -196,7 +196,8 @@ imported list too. No program of the corpus or of the issues needs it.
 A `return` inside a loop is refused, except a `return;` in the final loop of
 a `void` function. The spec runs a borrowing body to normal completion
 only. A `return` in the middle of a loop would need the loop translation to
-carry an early exit together with the maps.
+carry an early exit together with the maps. The reject fixture
+`mapBorrowLoopEarlyReturn.ts` records this.
 
 A `switch` must stand at the top of the body. Each of its clauses must end
 with `break;`, except the last, or with `return;` in the final statement of
@@ -204,10 +205,11 @@ a `void` function. The rewrite into an `if` chain is exact only for these
 shapes. A clause that falls through would need the rest of the `switch` to
 run as well.
 
-Borrowing functions receive no per-file certificate. A certificate states
-the result of a call for decoded inputs. For a borrowing function it would
-also have to state the final maps, which no certificate encoder covers yet.
-The functions are still covered by `program_sound` through their callers.
+`tolean certify` refuses a file that declares a borrowing function. It
+checks the file on its own, and when the file's borrow list (`borrowsOf`)
+is not empty it stops with "a map borrow has no certificate yet". So the
+file's other functions get no certificate either. `program_sound` still
+covers these files.
 
 Reject fixtures in `tests/typescript/corpus/translate/reject/mapBorrow*.ts`
 and `tests/typescript/corpus/translate/projects/reject/importedBorrowForward`
