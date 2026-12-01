@@ -23,7 +23,7 @@ Both jobs feed the required `check` status. We add no required context.
 ## Known failures
 
 The fixtures in `tests/certificates` reproduce issues #395, #396, #399,
-#402, #403 and #405. Issue #402 describes its input rather than quoting
+#402, #403, #405, #406 and #409. Issue #402 describes its input rather than quoting
 the file, so its fixture reconstructs the Boolean slice and OR loop.
 `tests/certificates/expected-failures.tsv` names each source and its issue.
 The fixed differential sample exposed another link-proof failure, which
@@ -38,7 +38,7 @@ to remove the entry. Unlisted certificate failures always fail.
 
 The existing checks already compile the TypeScript translation corpus
 and Go translation certificates. The added work checks parser fixtures,
-six issue repros and the fixed differential samples. A local cold check
+eight issue repros and the fixed differential samples. A local cold check
 of the TypeScript additions took about two minutes. The Go sample took
 about a minute and a half, and the entire Go corpus check took three
 minutes and seventeen seconds. Even if we count all of that existing Go
