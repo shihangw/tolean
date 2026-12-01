@@ -934,10 +934,27 @@ where
     | "||", .bool a, .bool b => some (.bool (a || b))
     | _, _, _ => none
 
+/-- The type of a constant expression without a type of its own (Go
+specification, "Constant expressions"): an operation on a typed constant and
+an untyped one has the typed one's type, and a shift has the type of its left
+operand. A comparison is an untyped boolean, and an expression of untyped
+constants only has no type here either. `env` holds the earlier constants. -/
+def constType (env : List (String × Option Expr × Val)) : Expr → Option Expr
+  | .paren _ e => constType env e
+  | .ident _ name => (env.lookup name).bind (·.1)
+  | .unary _ _ a => constType env a
+  | .binary _ op a b =>
+    if ["==", "!=", "<", "<=", ">", ">="].contains op then none
+    else if op == "<<" || op == ">>" then constType env a
+    else constType env a <|> constType env b
+  | _ => none
+
 /-- The constants of one `const` declaration, after the constants `env` of
 the declarations before it (Go specification, "Constant declarations" and
 "Iota"). The `i`th spec has `iota` = `i`. A spec without a type and values
-repeats the type and values of the last one that has values. A spec gives a
+repeats the type and values of the last one that has values. A constant
+without a type takes the type of its expression, `constType`, so `B = A + 1`
+for a constant `A` of type `T` is a `T`. A spec gives a
 constant for each name whose value `constExpr` reads, and the names and
 values must be as many. A constant that uses a later one leaves the subset. -/
 def specConsts (names : List String) :
@@ -953,7 +970,7 @@ def specConsts (names : List String) :
         let vs := if xs.length == es.length then
           (xs.zip es).filterMap fun (x, e) =>
             if x == "_" then none
-            else (fun v => (x, te, v)) <$>
+            else (fun v => (x, te <|> constType env e, v)) <$>
               constExpr names (env.map fun (n, _, v) => (n, v)) (some i) e
           else []
         specConsts names (env ++ vs) (i + 1) cur rest

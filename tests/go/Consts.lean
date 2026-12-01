@@ -53,6 +53,13 @@ private def refused (consts body : String) : Bool :=
 #guard check "const (\n  A = iota\n  B\n  C\n)" "return x + C" 1 3
 #guard check "const (\n  _ = iota\n  KB = 1 << (10 * iota)\n  MB\n)" "return x + MB" 0 1048576
 #guard check "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "return x + int(Mon)" 0 2
+-- Mon keeps the type Day, whether it repeats Sun's spec or is built from Sun
+-- without a type of its own, so it is no int: `x + Mon` is refused, as
+-- `go build` refuses it.
+#guard refused "type Day int\nconst (\n  Sun Day = iota + 1\n  Mon\n)" "return x + Mon"
+#guard check "type Day int\nconst Sun Day = 1\nconst Mon = Sun + 1" "return x + int(Mon)" 0 2
+#guard refused "type Day int\nconst Sun Day = 1\nconst Mon = Sun + 1" "return x + Mon"
+#guard refused "type Day int\nconst Sun Day = 1\nconst Mon = 1 + Sun" "return x + Mon"
 #guard check "const (\n  A, B = iota, -iota\n  C, D\n)" "return x * C + D" 10 9
 -- A constant from other constants and operators, exact before it is used.
 #guard check "const A = 2\nconst B = A" "return x + B" 1 3
@@ -65,9 +72,17 @@ private def refused (consts body : String) : Bool :=
 #guard refused "const B = A + 1\nconst A = 2" "return x + B"
 #guard refused "const A = 0\nconst B = 1 / A" "return x + B"
 #guard refused "const A = 1 >> -1" "return x + A"
+-- `>>` rounds down, as Go's arithmetic shift does, so -7 >> 1 is -4.
+#guard check "const A = -7 >> 1" "return x + A" 0 (-4)
+-- A shift count above 512 is refused, even when a later shift would bring the
+-- value back into int64.
+#guard refused "const A = 1 << 600 >> 598" "return x + A"
 #guard refused "const A = 3.5\nconst B = A * 2" "return x + B"
 #guard refused "const Big = 9223372036854775808" "return x + Big"
 #guard refused "const Big = 1 << 63" "return x + Big"
+-- An untyped constant that does not fit int64 is fine while nothing uses it,
+-- as in Go.
+#guard check "const Big = 1 << 63\nconst A = 2" "return x + A" 1 3
 -- A package that declares `iota` itself.
 #guard refused "var iota = 3\nconst A = iota" "return x + A"
 -- An exported package-level `var` stays on the string path.
