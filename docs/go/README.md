@@ -500,7 +500,7 @@ for example on an index or a division, runs in `Except String`, and its
 lemma states that a panic in the body is the panic of the loop. The
 certificate covers a counted loop and a `range` over a slice when the body
 holds no other loop, and calls only functions that have a theorem. The locals and the elements must
-be `int`, `bool`, `string`, or slices of these.
+be `int`, `bool`, `string`, structs, or slices of these.
 
 `go run ./check` translates every package of `tests/go/corpus/translate`
 with `--certify`, and Lean must accept each certificate. A package with a
