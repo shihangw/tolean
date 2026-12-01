@@ -150,6 +150,18 @@ loops. `borrowSplit` turns such a `return;` into `break;`
 function in both cases. The spec and the translator read the same rewritten
 body, so the proofs did not change.
 
+A borrowing body may hold a `switch` at its top level (issue #334).
+`borrowSplit` writes it as an `if` chain (`borrowSwitches`): each clause
+becomes `if (d === label)`, and a `default` clause becomes the final `else`.
+JavaScript evaluates the scrutinee once, but the chain evaluates it for each
+test. That is the same here, because a borrowing body's tests only read
+values. Each clause must end with `break;`, so no clause falls through, and
+no other `break` may end the `switch` early. In the last statement of a
+`void` function a clause may end with `return;` instead, because nothing
+runs after the `switch`. A `switch` that does not fit stays as it is, and the
+borrow check refuses it with the usual message. The spec and the translator
+read the same rewritten body, so the proofs did not change.
+
 A call of a borrowing function now finds the function through `resolve`,
 as an ordinary call does, and runs its body in the function's own file. That
 file's borrow list says which parameters the function borrows. For a function
