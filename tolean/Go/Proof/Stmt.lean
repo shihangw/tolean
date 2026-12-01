@@ -1826,6 +1826,26 @@ theorem countedItems_items {ρ : Eval.Env} {lo hi : IR.Expr} {values : List Val}
     · exact hext h
   · exact hext h
 
+/-- The items of an expression that is not a counter list are the elements
+of its value. -/
+theorem items_eval {ρ : Eval.Env} {c : IR.Expr} {values : List Val} (hu : isUpTo c = false)
+    (h : IR.Expr.items fs fuel ρ c = some values) :
+    IR.Expr.eval fs fuel ρ c = some (.slice values) := by
+  unfold IR.Expr.items at h
+  split at h
+  · next items _ =>
+    cases he : IR.Expr.evalList fs fuel ρ items with
+    | none => simp [he] at h
+    | some vs => simp only [he, Option.some.injEq] at h; subst h; simp [IR.Expr.eval, he]
+  · simp [isUpTo] at hu
+  · next name =>
+    cases hq : ρ.lookup name with
+    | none => simp [hq, bind] at h
+    | some w => cases w <;> simp [hq, bind, pure] at h; subst h; simp [IR.Expr.eval, hq]
+  · cases hq : IR.Expr.eval fs fuel ρ c with
+    | none => simp [hq, bind] at h
+    | some w => cases w <;> simp [hq, bind, pure] at h; subst h; rfl
+
 /-- The interpreter's loop over the values `values`, binding each to
 `index` before the body `loopSS` runs. -/
 def sourceLoop (p : Eval.Program) (fuel : Nat) (index : String) (loopSS : List Stmt)
@@ -1842,21 +1862,21 @@ the rest, so `stmts_sound_aux` takes it as a premise. -/
 def LoopLaw : Prop :=
   ∀ (env : Pure.Env) (tail loopTail : Tail) (jumps : Bool) (sp : Span) (st : Stmt)
     (loopSS rest : List Stmt) (index : String) (ty : Ty) (items : IR.Expr)
-    (loopBody next : IR.Body),
+    (loopBody next : IR.Body) (ρs ρo : Eval.Env),
     stmtChanges st = changesList loopSS →
     env.has index = false →
-    (∀ ρs ρo values, Agree ρs ρo → Scoped env ρs →
-      IR.Expr.items fs fuel ρo items = some values →
+    Agree ρs ρo → Scoped env ρs →
+    (∀ values, IR.Expr.items fs fuel ρo items = some values →
       Eval.execStmt p fuel ρs st = sourceLoop p fuel index loopSS ρs values) →
     (∀ b k, loopTail.Allows b k →
       (b = false ∧ (k = .next ∨ k = .cont)) ∨ (b = true ∧ k = .brk)) →
     StmtSim p fs fuel (env ++ [⟨index, ty⟩]) loopTail loopSS loopBody →
     StmtSim p fs fuel env tail rest next →
-    StmtSim p fs fuel env tail (st :: rest)
+    SimAt p fs fuel env tail (st :: rest)
       (tolean.Core.Loop.lowerLoop sp
         ((env.filter fun l => (changesList loopSS).contains l.name).map
           fun l => (l.name, l.type.lean))
-        index ty.lean loopBody items next jumps none)
+        index ty.lean loopBody items next jumps none) ρs ρo
 
 /-- The interpreter's counted loop, once its bounds have values. -/
 theorem execStmt_counted {s : Eval.Env} {sp bsp : Span}
@@ -2651,8 +2671,8 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 hbody, next, hnext, rfl⟩ := h
               obtain ⟨freshIndex, rfl⟩ := declare_ok declared
               simp only [Bool.and_eq_true, List.isEmpty_iff] at hdiv
-              refine hl env tail _ _ sp _ loopSS rest index .int _
-                loopBody next rfl freshIndex (fun ρs ρo values ha hs hv => ?_)
+              refine fun ρs ρo ha hs => hl env tail _ _ sp _ loopSS rest index .int _
+                loopBody next ρs ρo rfl freshIndex ha hs (fun values hv => ?_)
                 (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                 (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
               obtain ⟨a, b, ha', hb', rfl⟩ := countedItems_items fs fuel hv
@@ -2681,8 +2701,8 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 tm_simp at h
                 obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
                 obtain ⟨freshIndex, rfl⟩ := declare_ok declared
-                refine hl env tail _ _ sp _ loopSS rest x t _ loopBody next rfl freshIndex
-                  (fun ρs ρo values ha hs hv => ?_)
+                refine fun ρs ρo ha hs => hl env tail _ _ sp _ loopSS rest x t _ loopBody next ρs ρo rfl freshIndex ha hs
+                  (fun values hv => ?_)
                   (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                   (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
                 have hv' : ρo.lookup s = some (.slice values) := by
@@ -2694,6 +2714,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                     rw [hv]
                 have hsrc : ρs.lookup s = some (.slice values) := by rw [ha s]; exact hv'
                 rw [Eval.execStmt]
+                simp only [Eval.Expr.idents, List.contains_cons, List.contains_nil, Bool.or_false]
                 simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
                   Eval.eval, Eval.evalIdent, hsrc, Eval.withValue, sourceLoop]
                 simp only [bind, pure, Option.bind_some]
@@ -2716,9 +2737,9 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 tm_simp at h
                 obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
                 obtain ⟨freshIndex, rfl⟩ := declare_ok declared
-                refine hl env tail _ _ sp _ _ rest x .int _ loopBody next
-                  (by simp [stmtChanges, changesList]) freshIndex
-                  (fun ρs ρo values ha hs hv => ?_)
+                refine fun ρs ρo ha hs => hl env tail _ _ sp _ _ rest x .int _ loopBody next ρs ρo
+                  (by simp [stmtChanges, changesList]) freshIndex ha hs
+                  (fun values hv => ?_)
                   (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                   (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
                 obtain ⟨vs, hv', rfl⟩ : ∃ vs, ρo.lookup s = some (.slice vs) ∧
@@ -2738,6 +2759,51 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 congr 1
                 all_goals exact hne
               | _ => simp [hls, ht, reject, throw, throwThe, MonadExceptOf.throw] at h
+          -- a range loop over another expression of a slice
+          · next sp sp1 sp2 x e bsp loopSS _ =>
+            by_cases hx : (x == "_" || (Eval.Expr.idents e).contains x) = true
+            · simp only [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] at hx
+              simp [hx, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            have hx' : ¬ (x = "_" ∨ x ∈ Eval.Expr.idents e) := by
+              simpa [Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem] using hx
+            try simp only [hx', ↓reduceIte] at h
+            tm_simp at h
+            try simp only [Bool.not_eq_true] at hx
+            obtain ⟨-, safe, ⟨c, te⟩, hce, h⟩ := h
+            cases te with
+            | slice t =>
+              simp only at h
+              by_cases hup : isUpTo c = true
+              · simp [hup, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+              simp only [hup, Bool.false_eq_true, ↓reduceIte] at h
+              tm_simp at h
+              obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
+              obtain ⟨freshIndex, rfl⟩ := declare_ok declared
+              have hst : ∀ ρs w, Eval.eval p fuel ρs e = some (.ok w) →
+                  Eval.execStmt p fuel ρs (.range sp (some ":=") (some (.ident sp1 "_"))
+                    (some (.ident sp2 x)) e (.block bsp loopSS)) =
+                  (match w with
+                    | .slice vs => sourceLoop p fuel x loopSS ρs vs
+                    | _ => none) := by
+                intro ρs w hw
+                rw [Eval.execStmt]
+                simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+                  hw, Eval.withValue, sourceLoop]
+                cases w <;> rfl
+              refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
+                (fun ρs ρo ha hs hn => hl env tail _ _ sp _ loopSS rest x t _ loopBody next ρs ρo
+                  rfl freshIndex ha hs (fun values hv => ?_)
+                  (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
+                  (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext))
+              · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv
+                refine ⟨ds, hds, fun y hm => ?_⟩
+                rw [Eval.execStmt]
+                simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
+                  hz y hm, Eval.withValue]
+                rfl
+              · have hv' := items_eval fs fuel (by simpa using hup) hv
+                rw [hst ρs _ (expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv' hn)]
+            | _ => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
           -- a range loop over the indices of a local slice
           · next _ sp _ x _ s bsp loopSS =>
             by_cases hx : (x == "_" || x == s) = true
@@ -2755,8 +2821,8 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 tm_simp at h
                 obtain ⟨inner, declared, loopBody, hbody, next, hnext, rfl⟩ := h
                 obtain ⟨freshIndex, rfl⟩ := declare_ok declared
-                refine hl env tail _ _ sp _ loopSS rest x .int _ loopBody next rfl freshIndex
-                  (fun ρs ρo values ha hs hv => ?_)
+                refine fun ρs ρo ha hs => hl env tail _ _ sp _ loopSS rest x .int _ loopBody next ρs ρo rfl freshIndex ha hs
+                  (fun values hv => ?_)
                   (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                   (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext)
                 obtain ⟨vs, hv', rfl⟩ : ∃ vs, ρo.lookup s = some (.slice vs) ∧

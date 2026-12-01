@@ -581,6 +581,9 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     let withCalls := !callRefs.isEmpty
     let fs := "fs"
     if stateNames.isEmpty then throw "a loop that changes no local has no certificate yet"
+    match items with
+    | .var _ | .ext .upTo _ | .list .. => pure ()
+    | _ => throw "a range loop over a slice expression other than a local has no certificate yet"
     let typed := stateNames.zip info.stateTypes ++ info.scope ++ calls.locals ++ params
     let (reads, binds) := bodyVars body
     let captured := reads.eraseDups.filter fun n =>

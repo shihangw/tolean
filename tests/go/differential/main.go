@@ -27,7 +27,7 @@
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
-// for _, e := range s and for i := range s over a slice local, with a break
+// for _, e := range s, s[k:] and s[:] and for i := range s over a slice local, with a break
 // or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
@@ -1706,9 +1706,10 @@ func (g *gen) loop() {
 }
 
 // rangeLoop writes `for _, e := range s`, `for e := range s` over the
-// indices, or `for i, e := range s`, over the slice local s. The body
-// changes neither i, e nor s, and tests e to break or continue, which also
-// uses e.
+// indices, or `for i, e := range s`, over the slice local s, or
+// `for _, e := range s[k:]` or `s[:]`, whose constant low bound panics out
+// of range before the loop. The body changes neither i, e nor s, and tests
+// e to break or continue, which also uses e.
 func (g *gen) rangeLoop(s *local) {
 	s.used = true
 	elem := &local{name: g.fresh(), t: s.elem, used: true}
@@ -1717,12 +1718,19 @@ func (g *gen) rangeLoop(s *local) {
 	case r < 4:
 		elem.t = tInt
 		g.line("for %s := range %s {", elem.name, s.name)
-	case r < 7:
+	case r < 6:
 		index = &local{name: g.fresh(), t: tInt, used: true}
 		// The translation reads `s[i]` with a bounds check, so the function
 		// returns `Except`.
 		g.panics = true
 		g.line("for %s, %s := range %s {", index.name, elem.name, s.name)
+	case r < 8:
+		g.panics = true
+		low := strconv.Itoa(g.pick(4))
+		if g.chance(0.2) {
+			low = ""
+		}
+		g.line("for _, %s := range %s[%s:] {", elem.name, s.name, low)
 	default:
 		g.line("for _, %s := range %s {", elem.name, s.name)
 	}
