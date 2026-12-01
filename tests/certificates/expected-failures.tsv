@@ -5,7 +5,6 @@ tests/certificates/issue-399.go #399
 tests/certificates/issue-402.go #402
 tests/certificates/issue-403.go #403
 tests/certificates/issue-405.go #405
-tests/certificates/issue-406.go #406
 tests/certificates/issue-409.go #409
 go-differential:20261130:1 #410
 go-differential:20261130:2 #410
