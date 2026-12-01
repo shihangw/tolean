@@ -167,17 +167,14 @@ explains these restrictions and the future work.
 |---|---|---|
 | A map borrow with an imported callee | A function that returns the changed maps, with its ordinary result when there is one. The caller binds the changed maps again. | A call where the caller keeps another name for the same map |
 
-The translator now accepts changed Map parameters in a function whose body
-contains set, delete and forwarding calls with atomic arguments. Set,
-delete and `throw` may also stand inside `if` statements and `for…of`
-loops. A void function may return early from an `if` at the top of its
-body, or end with a bare return. Any other function
-ends with one `return e;`, and a `const` or `let` binds the value of its
-call. The body may also call a function that throws, and the throw passes
-on to the caller. The call copies the maps in and back out, and `program_sound`
-covers that call rule. The [TypeScript guide](../typescript/README.md#map-borrows)
-describes this case. The remaining cases need a wider call result, including
-the final parameter bindings when the callee returns or throws.
+The translator accepts changed Map parameters in a function whose body
+holds `set`, `delete`, forwarding calls, `const` declarations and `throw`.
+These may also stand inside `if` statements, `switch` statements and
+`for…of` loops. A function may return early, and a function that is not
+`void` ends with `return e;`. The call copies the maps in and back out, and
+`program_sound` covers that call rule. The
+[TypeScript guide](../typescript/README.md#map-borrows) describes these
+cases. Step 8 is closed, and its narrowings are listed with the step below.
 
 The initial value of a `reduce` can read a map or a set that `new Map(items)`
 or `new Set(items)` makes from a list it cannot see, such as a parameter:
@@ -284,10 +281,20 @@ the P2 steps. Steps with the same priority keep the order of their numbers.
 The steps keep the numbers that pull requests refer to, so a finished step
 leaves a gap.
 
-8. **P0.** Widen map borrows to imported callees, forwarding calls inside
-   branches and loops, and early returns of a value. Several changed maps,
-   a final returned value, throws, branches, `for…of` loops and early
-   returns of a `void` function are done.
+8. **P0.** Map borrows (closed). A borrowing function may change several
+   maps and return a value. Its body may hold branches, `switch` statements,
+   `for…of` loops, throws and early returns, also of a value. It may forward
+   its maps from inside branches and loops. A file may import a borrowing
+   function, also renamed or through a re-export. Four narrowings remain,
+   and the [decision record](../decisions/2026-11-14-map-borrows.md#what-step-8-leaves-out)
+   gives the reasons:
+   - A borrowing function may not forward its maps to an imported one.
+   - A `return` inside a loop is refused, except a `return;` in the final
+     loop of a `void` function.
+   - A `switch` must stand at the top of the body, and its clauses must end
+     with `break` or a final `return;`.
+   - `tolean certify` refuses a whole file that declares a borrowing
+     function.
 10. **P1.** Sorting: number-key certificates inside `findLast`, `reduce` and
     an indexed `map`, for changing loop state and body locals,
     remaining computed list shapes, and direct sorts or conditioned helpers
@@ -621,8 +628,8 @@ decision record then states the choice and any limits that remain.
   A single map now passes back on normal completion, including a terminal
   bare return and forwarding through another checked call. The remaining
   tuple result must carry several maps or an ordinary result as well.
-  `ReadonlyMap` stays plain. Step 8 remains open because early returns
-  and returned values still need to preserve the final parameter bindings.
+  `ReadonlyMap` stays plain. Step 8 is closed; early returns and returned
+  values preserve the final parameter bindings too.
 
 - Should a comparator that is not one of the two shapes be accepted when the
   project supplies a proof that it is consistent?
