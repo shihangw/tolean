@@ -1021,12 +1021,29 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   let mut loopLemmas : Array String := #[]
   let mut conditionalLemmas : List String := []
   let mut thms : Array String := #[]
+  -- Each safe key prefix that a Record read uses, proved safe once.
+  let safePrefixes := (decls.flatMap fun d => match d with
+    | .function _ _ _ body => (recordBodyReadKeys body).filterMap safeRecordKey
+    | _ => []).eraseDups
+  let safeProofName := fun (i : Nat) => s!"safe_key_prefix_{i}"
+  for (p, i) in safePrefixes.zipIdx do
+    if r.idents.contains (safeProofName i) then
+      throw s!"{file}: reserved certificate theorem name {safeProofName i}"
+    thms := thms.push <|
+      s!"theorem {safeProofName i} : {r.full "tolean.TypeScript.Eval.safeKeyPrefix"} {(repr p).pretty} = true := by decide"
+  let safeProof := fun (p : String) =>
+    r.cert (safeProofName ((safePrefixes.idxOf? p).getD safePrefixes.length))
+  let safeKeyLemmas := safeKeyLemmas safeProof
   let mut proofModules : List String := []
   let mut provedSortObligations : List String := []
   -- The translator requires a callee before its caller, so the condition
   -- of a callee is available when the caller's theorem is written.
   let mut functionConditions : List (String × (List (String × IR.Ty) × List String)) := []
   let mut recordConditionalFunctions : List String := []
+  -- The Record read keys of each function, with those of the functions it
+  -- calls. A caller's proof unfolds its callees, so it needs the safe-prefix
+  -- lemmas for their reads too.
+  let mut functionReadKeys : List (String × List IR.Expr) := []
   for d in m.decls do
     let .function _ _ name typeParams params _ syntaxBody := d | continue
     unless fns.contains name do continue
@@ -1034,6 +1051,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         | .function n .. => n == name
         | _ => false
       | throw s!"{file}: no translation of {name}"
+    -- The Record read keys of the functions that `calls` names. Each entry
+    -- of `functionReadKeys` is already transitive and free of duplicates.
+    let calleeReadKeys := fun (calls : tolean.DeclRef → Bool) =>
+      functionReadKeys.flatMap fun (callee, keys) => if calls ⟨"", callee⟩ then keys else []
     if (outRet matches .except ..) && !(loopsOf outBody).isEmpty then
       throw s!"{file}: certificates for loops in functions that can throw need an exception-aware loop invariant"
     let r := r.withCodecs typeParams
@@ -1182,9 +1203,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         let vars := ("a", info.result) :: ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
         -- A guarded Record read in the callback: the same lemmas as for the
         -- callbacks of `map` and `filter` below.
-        let record := cbBody.anyOp dynamicRecordOp
+        let cbCalleeKeys := calleeReadKeys (cbBody.calls ·)
+        let record := cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty
         let recordSimpSet := simpSet ++ if record then
-          ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD"
+          ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
+            safeKeyLemmas (recordReadKeys cbBody ++ cbCalleeKeys).eraseDups
           else ""
         loopLemmas := loopLemmas.push (r.cert lemmaName)
         thms := thms.push <|
@@ -1481,9 +1504,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           "  all_goals first | assumption | rfl | (intros; rfl)\n"
         continue
       let vars := ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
-      let simpSet := simpSet ++ if cbBody.anyOp dynamicRecordOp then
+      let cbCalleeKeys := calleeReadKeys (cbBody.calls ·)
+      let simpSet := simpSet ++ if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then
         ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
-          safeKeyLemmas (recordReadKeys cbBody)
+          safeKeyLemmas (recordReadKeys cbBody ++ cbCalleeKeys).eraseDups
         else ""
       let trustedBody := fileTrusted
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
@@ -1498,9 +1522,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
         s!"  intro {intros}\n" ++ substHfs ++ unpack ++
-        (if cbBody.anyOp dynamicRecordOp then "  try clear hI\n" else "") ++
+        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then "  try clear hI\n" else "") ++
         s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
-        (if cbBody.anyOp dynamicRecordOp then
+        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then
           s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
         (if trustedBody then "\n" ++ trustedFinish "  " simpSet else "")
     let mut index := 0
@@ -1731,9 +1755,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         else none
       let simpSet := ", ".intercalate (hfsName ++ stepNames ++ closureLemmas ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
         loopLemmas.toList ++ instantiatedLoops ++ defs)
-      let simpSet := simpSet ++ if body.anyOp dynamicRecordOp then
+      let bodyCalleeKeys := calleeReadKeys (body.calls ·)
+      let simpSet := simpSet ++ if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then
         ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
-          safeKeyLemmas (recordBodyReadKeys body)
+          safeKeyLemmas (recordBodyReadKeys body ++ bodyCalleeKeys).eraseDups
         else ""
       let trustedBody := fileTrusted
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
@@ -1770,11 +1795,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         substHfs ++
         s!"    {bindHyps}\n    try simp only []\n" ++
         generalize "ρ" coded ++ destruct ++
-        (if body.anyOp dynamicRecordOp then "    try clear hI\n" else "") ++
+        (if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then "    try clear hI\n" else "") ++
         (if restricted then "    have hs := hkeys x hx\n" else "") ++
         childSteps ++
         s!"    {if instantiatedLoops.isEmpty then casesOn decls loopVars else "all_goals "}link_tac [{simpSet}, {", ".intercalate hypNames}{if restricted then ", hs" else ""}]\n" ++
-        (if body.anyOp dynamicRecordOp then
+        (if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then
           s!"    all_goals (try (split_record <;> simp_all [{simpSet}]))\n" else "") ++
         (if trustedBody then trustedFinish "    " simpSet ++ "\n" else "") ++
         childRewrites ++
@@ -1921,16 +1946,21 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       else ""
     let binders := binders ++ successBinder
     let allRefs := outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs
+    -- Without duplicates: a key shared down a call graph would otherwise
+    -- be counted once per path to it.
+    let readKeys := (recordBodyReadKeys outBody ++ calleeReadKeys (outBody.calls ·)).eraseDups
+    functionReadKeys := (name, readKeys) :: functionReadKeys
     -- A trusted Record is an object without a prototype in the spec, so its
     -- reads need no premise. The theorem names the assumption instead.
     let hasTrusted := allRefs.contains IR.trustedDictionaryRef
-    let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef
+    let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef ||
+      readKeys.any (fun key => (safeRecordKey key).isSome)
     let recordSimpSet := if dynamicLookup then
       ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
       ", tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord"
     let hasUntrusted := dynamicLookup || allRefs.contains IR.dictionaryRef
-    let safeKeys := safeKeyLemmas (recordBodyReadKeys outBody)
+    let safeKeys := safeKeyLemmas readKeys
     let safeOnly := !dynamicLookup && !safeKeys.isEmpty
     let simpSet := simpSet ++ if hasTrusted && !hasUntrusted then
       -- Only trusted Records: each read is the record's own lookup, so the
@@ -1992,7 +2022,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         (if hasTrusted then
           "\n  all_goals (try (obtain ⟨_, _⟩ := Option.ne_none_iff_exists'.mp ‹_ ≠ none›; simp_all [encUndef]))"
           else "") ++
-        "\n  all_goals (try first | assumption | rfl | contradiction)"
+        "\n  all_goals (try first | assumption | rfl | contradiction)" ++
+        -- A safe-prefix read passed to a call leaves a match on the read's
+        -- value: split on the record lookup.
+        (if safeOnly then
+          s!"\n  all_goals (try (repeat' (split_record <;> simp_all [{simpSet}, tolean.TypeScript.Eval.encUndef])))"
+          else "")
         else "") ++
       (if literalMaps.isEmpty then "" else
         s!"\n  all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n" ++
