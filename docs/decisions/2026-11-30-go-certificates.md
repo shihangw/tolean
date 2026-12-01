@@ -42,10 +42,10 @@ The functions are picked automatically, so a user names none.
 
 A theorem states its parameters and result as the interpreter's values, so
 each printed type needs an encoder to `Eval.Val`. A struct's encoder is a
-definition in the certificate: `encPoint p` is `.strct` of each field of `p`,
+definition in the certificate: `enc.Point p` is `.strct` of each field of `p`,
 in the order that the type declares them, as the interpreter builds a
 struct. A slice maps the encoder of its elements, so `[]Point` is
-`.slice (ps.map encPoint)`. A function with several results prints a tuple
+`.slice (ps.map enc.Point)`. A function with several results prints a tuple
 `A × B × C`, and the interpreter returns `pair a (pair b c)`, so the
 encoder of `t` is `Val.pair (encA t.1) (Val.pair (encB t.2.1) (encC t.2.2))`.
 A slice of slices nests the encoder, so `[][]int` is
@@ -140,10 +140,15 @@ So no certificate needs a lemma for it yet.
   the proved path accepts it.
 
 A loop over a struct local or struct elements reads the struct back from the
-environment with a decoder that the certificate defines, such as `decPoint`,
-next to the encoder. The simp lemma `decPoint (encPoint v) = v` lets the
+environment with a decoder that the certificate defines, such as `dec.Point`,
+next to the encoder. The simp lemma `dec.Point (enc.Point v) = v` lets the
 proofs use it as they use `decInt`. The link theorem unfolds the decoder,
 because the loop starts from a struct value that the function built.
+
+The encoders and decoders of structs live in the namespaces `enc` and `dec`
+of the certificate, and it names the library's decoders and loop helpers in
+full, such as `tolean.Go.Certify.decStr`. A struct named `Str` would
+otherwise define a `decStr` that hides the library's.
 
 A function that uses package state needs no shape of its own either. The
 interpreter and the printed Lean both pass the package's variables as
