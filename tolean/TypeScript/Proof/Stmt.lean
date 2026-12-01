@@ -1272,6 +1272,41 @@ theorem execFrom_ret {v : Except (Val N) (Val N)} {ρ : Eval.Env N} {t : Option 
   rw [Eval.execFrom, execCase_ret m fuel (exec_clauseStatements m fuel h)]
   rfl
 
+omit [JSNumber N] in
+/-- The body that a group of clauses shares is one of their bodies, so it
+changes only locals that the clauses change. -/
+theorem stmtsChanges_clauseGroup (fns : List (String × List String)) :
+    ∀ (body : List Stmt) (more : List (Option Expr × List Stmt)),
+      ∀ n ∈ stmtsChanges fns (clauseGroup body more).1, n ∈ stmtsChanges fns (body ++ more.flatMap (·.2))
+  | [], [], n, h => by simpa [clauseGroup] using h
+  | [], (t, ss) :: more, n, h => by
+    simp only [clauseGroup] at h
+    have := stmtsChanges_clauseGroup fns ss more n h
+    simpa [List.flatMap_cons] using this
+  | s :: rest, more, n, h => by
+    simp only [clauseGroup] at h
+    rw [stmtsChanges_append, List.mem_append]; exact .inl h
+
+/-- The label of the clause that runs does not matter. -/
+theorem execFrom_label {ρ : Eval.Env N} {t t' : Option Expr} {body : List Stmt}
+    {more : List (Option Expr × List Stmt)} :
+    Eval.execFrom m fuel ρ ((t, body) :: more) = Eval.execFrom m fuel ρ ((t', body) :: more) := by
+  simp only [Eval.execFrom]
+
+/-- A clause with no statements runs into the next one, so a group of
+labels runs the body that they share, and then the clauses after it. -/
+theorem execFrom_group {ρ : Eval.Env N} {t : Option Expr} : ∀ (body : List Stmt)
+    (more : List (Option Expr × List Stmt)),
+    Eval.execFrom m fuel ρ ((t, body) :: more) =
+      Eval.execFrom m fuel ρ ((t, (clauseGroup body more).1) :: (clauseGroup body more).2)
+  | [], [] => rfl
+  | [], (t', ss) :: more => by
+    simp only [clauseGroup]
+    rw [← execFrom_group ss more, execFrom_label m fuel (t' := t'), Eval.execFrom, Eval.execCase]
+    simp only [Option.bind_eq_bind, Option.bind_some]
+    exact execFrom_label m fuel
+  | _ :: _, _ => by simp only [clauseGroup]
+
 /-- A `case` whose test is a string: the clause runs for that tag, and the
 later clauses decide for every other. -/
 theorem execSwitch_case {ρ : Eval.Env N} {test : Expr} {body : List Stmt}
@@ -1390,7 +1425,7 @@ theorem clauses_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr
     {more : List (Option Expr × List Stmt)} {rest : List Stmt} {tsp : Span} {tag : String} {b : IR.Body}
     (hT : ∀ x, envT.has x = env.has x) (hTf : globals envT = globals env)
     (hst : test.stripParens = .string tsp tag)
-    (hb : StmtSim (N := N) m fs fuel envT .ret (clauseStatements body) b) :
+    (hb : StmtSim (N := N) m fs fuel envT .ret (clauseStatements (clauseGroup body more).1) b) :
     ClauseSim (N := N) m fs fuel env sw (some tag) ((some test, body) :: more) rest b := by
   intro ρs ρo ha hs
   have hsT : Scoped m envT ρs := ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
@@ -1398,7 +1433,7 @@ theorem clauses_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr
   · intro h; cases h
   · intro fields k _ _ hknown
     left
-    rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl)]
+    rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl), execFrom_group m fuel]
     exact execFrom_ret m fuel ((hb ρs ρo ha hsT).1 v hv)
 
 /-- A case with members left after it: a `match` on its tag. -/
@@ -1408,7 +1443,7 @@ theorem clauses_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known 
     (hT : ∀ x, envT.has x = env.has x) (hTf : globals envT = globals env)
     (hO : ∀ x, envO.has x = env.has x) (hOf : globals envO = globals env)
     (hst : test.stripParens = .string tsp tag)
-    (hwt : StmtSim (N := N) m fs fuel envT .ret (clauseStatements body) wt)
+    (hwt : StmtSim (N := N) m fs fuel envT .ret (clauseStatements (clauseGroup body more).1) wt)
     (hwo : ClauseSim (N := N) m fs fuel envO sw other more rest wo) :
     ClauseSim (N := N) m fs fuel env sw known ((some test, body) :: more) rest
       (.matchTag sw.name sw.ref sw.field tag other wt wo) := by
@@ -1428,7 +1463,7 @@ theorem clauses_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known 
     cases hk2
     rcases hbr with ⟨rfl, h⟩ | ⟨hne, hother, h⟩
     · left
-      rw [execSwitch_case m fuel hst, if_pos rfl]
+      rw [execSwitch_case m fuel hst, if_pos rfl, execFrom_group m fuel]
       exact execFrom_ret m fuel ((hwt ρs ρo ha hsT).1 v h)
     · rw [execSwitch_case m fuel hst, if_neg hne]
       exact ((hwo ρs ρo ha hsO).2 v h).2 fields k hl' hk hother
@@ -1730,8 +1765,9 @@ theorem state_default_sim {env : Translate.Env} {sw : SwitchOn} {known : Option 
 theorem state_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr} {body : List Stmt}
     {more : List (Option Expr × List Stmt)} {tsp : Span} {tag : String} {b : IR.Body} {names : List String}
     (hT : ∀ x, envT.has x = env.has x) (hTf : globals envT = globals env)
-    (hst : test.stripParens = .string tsp tag) (hlast : more = [] ∨ clauseEnds body = true)
-    (hb : StmtSim (N := N) m fs fuel envT (.state names) (dropBreak body) b) :
+    (hst : test.stripParens = .string tsp tag)
+    (hlast : (clauseGroup body more).2 = [] ∨ clauseEnds (clauseGroup body more).1 = true)
+    (hb : StmtSim (N := N) m fs fuel envT (.state names) (dropBreak (clauseGroup body more).1) b) :
     StateClauseSim (N := N) m fs fuel env sw (some tag) ((some test, body) :: more) b := by
   simp only [StmtSim, fnChanges_congr hTf] at hb
   have hsT : ∀ ρs : Eval.Env N, Scoped m env ρs → Scoped m envT ρs := fun ρs hs =>
@@ -1739,16 +1775,17 @@ theorem state_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr} 
   refine ⟨fun ρs ρo v ha hs hv => ?_, ?_⟩
   · have hex := (hb ρs ρo ha (hsT ρs hs)).1 v hv
     exact ⟨fun h => (by cases h), fun fields k _ _ hknown => by
-      rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl)]; exact execFrom_ret_drop m fuel hex⟩
+      rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl), execFrom_group m fuel]
+      exact execFrom_ret_drop m fuel hex⟩
   intro ρs ρo inner ha hs hv
   have hsT := hsT ρs hs
   obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hb ρs ρo ha hsT).2 false inner hv
   refine ⟨fun h => (by cases h), fun fields k _ _ hknown =>
     ⟨new, out, mod, ?_, hag, fun p hp => by rw [← hT]; exact hnew p hp, hfr.mono fun n hn => ?_⟩⟩
-  · rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl)]
+  · rw [execSwitch_case m fuel hst, if_pos (hknown tag rfl), execFrom_group m fuel]
     exact execFrom_normal m fuel hex hlast
-  · simp only [List.flatMap_cons, stmtsChanges_append, List.mem_append]
-    exact .inl ((stmtsChanges_dropBreak _ body ▸ hn))
+  · simp only [List.flatMap_cons]
+    exact stmtsChanges_clauseGroup _ _ _ n (stmtsChanges_dropBreak _ _ ▸ hn)
 
 /-- A case with members left after it: a `match` on its tag. -/
 theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known other : Option String}
@@ -1756,8 +1793,9 @@ theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known ot
     {wt wo : IR.Body} {names : List String}
     (hT : ∀ x, envT.has x = env.has x) (hTf : globals envT = globals env)
     (hO : ∀ x, envO.has x = env.has x) (hOf : globals envO = globals env)
-    (hst : test.stripParens = .string tsp tag) (hlast : more = [] ∨ clauseEnds body = true)
-    (hwt : StmtSim (N := N) m fs fuel envT (.state names) (dropBreak body) wt)
+    (hst : test.stripParens = .string tsp tag)
+    (hlast : (clauseGroup body more).2 = [] ∨ clauseEnds (clauseGroup body more).1 = true)
+    (hwt : StmtSim (N := N) m fs fuel envT (.state names) (dropBreak (clauseGroup body more).1) wt)
     (hwo : StateClauseSim (N := N) m fs fuel envO sw other more wo) :
     StateClauseSim (N := N) m fs fuel env sw known ((some test, body) :: more)
       (.matchTag sw.name sw.ref sw.field tag other wt wo) := by
@@ -1777,7 +1815,7 @@ theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known ot
     rw [hk] at hk2
     cases hk2
     rcases hbr with ⟨rfl, h⟩ | ⟨hne, hother, h⟩
-    · rw [execSwitch_case m fuel hst, if_pos rfl]
+    · rw [execSwitch_case m fuel hst, if_pos rfl, execFrom_group m fuel]
       exact execFrom_ret_drop m fuel ((hwt ρs ρo ha (hsT ρs hs)).1 v h)
     · rw [execSwitch_case m fuel hst, if_neg hne]
       exact (hwo.1 ρs ρo v ha (hsO ρs hs) h).2 fields k hl' hk hother
@@ -1794,9 +1832,10 @@ theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known ot
   rcases hbr with ⟨rfl, h⟩ | ⟨hne, hother, h⟩
   · obtain ⟨-, new, out, mod, hex, hag, -, hnew, hfr, hkp⟩ := (hwt ρs ρo ha hsT).2 false inner h
     refine ⟨new, out, mod, ?_, hag, fun p hp => by rw [← hT]; exact hnew p hp, hfr.mono fun n hn => ?_⟩
-    · rw [execSwitch_case m fuel hst, if_pos rfl]; exact execFrom_normal m fuel hex hlast
-    · simp only [List.flatMap_cons, stmtsChanges_append, List.mem_append]
-      exact .inl ((stmtsChanges_dropBreak _ body ▸ hn))
+    · rw [execSwitch_case m fuel hst, if_pos rfl, execFrom_group m fuel]
+      exact execFrom_normal m fuel hex hlast
+    · simp only [List.flatMap_cons]
+      exact stmtsChanges_clauseGroup _ _ _ n (stmtsChanges_dropBreak _ _ ▸ hn)
   · obtain ⟨-, hmain⟩ := hwo.2 ρs ρo inner ha hsO h
     obtain ⟨new, out, mod, hex, hag, hnew, hfr⟩ := hmain fields k hl' hk hother
     refine ⟨new, out, mod, ?_, hag, fun p hp => by rw [← hO]; exact hnew p hp, hfr.mono fun n hn => ?_⟩
@@ -1886,7 +1925,8 @@ theorem translateStateClauses_sound {F : Nat}
         simp only [bind_ok] at h
         obtain ⟨wt, s₁, hwt, h⟩ := h
         have hA := ihA _ _ _ _ _ _ _ _ hwt
-        have hlast : more = [] ∨ clauseEnds cb = true := hA.1.imp (by simpa using ·) id
+        have hlast : (clauseGroup cb more).2 = [] ∨ clauseEnds (clauseGroup cb more).1 = true :=
+          hA.1.imp (by simpa using ·) id
         simp only [ite_state] at h
         split at h
         · split at h

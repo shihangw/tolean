@@ -863,11 +863,15 @@ structure Names where
 /-- What the output writes after `match` and before the value. -/
 def Names.matchBinder (names : Names) : String := if names.matchHyp then "_h' : " else ""
 
+/-- A source identifier that Lean would otherwise read as a keyword. -/
+def identName (name : String) : String :=
+  if leanReserved.contains name then s!"«{name}»" else name
+
 /-- How the output writes the declaration `r`, and the name under which it
 binds the type parameter when it is generic over it. -/
 def Names.ref (names : Names) (r : DeclRef) : String × Option String :=
   if r.file == names.file then
-    (names.namespacePrefix ++ r.name, if names.generic then some names.typeParam else none)
+    (names.namespacePrefix ++ identName r.name, if names.generic then some names.typeParam else none)
   else match names.imported.lookup r.file with
     -- From the root, so that a local name or the current namespace cannot
     -- capture it.
@@ -910,10 +914,6 @@ def wrapped (constructor argument : String) : String :=
 /-- `code`, or `pure code` in the `Except` monad. -/
 def inMonad (names : Names) (monadic : Bool) (code : String) : String :=
   if monadic then wrapped (leanName names "pure") code else code
-
-/-- A source identifier that Lean would otherwise read as a keyword. -/
-def identName (name : String) : String :=
-  if leanReserved.contains name then s!"«{name}»" else name
 
 def tuple (names : List String) : String :=
   let names := names.map identName
@@ -1326,7 +1326,7 @@ def foldBinders (names : Names) (state : List String) (element : String) (info :
       if state.isEmpty then s!"(_ : {slotTy})"
       else s!"({stepTuple (some "_") state} : {slotTy} × {foldState names info})"
     | Option.none => s!"({tuple state} : {foldState names info})"
-  let elementBinder := s!"({element} : {info.elem.print names})"
+  let elementBinder := s!"({identName element} : {info.elem.print names})"
   if info.breaks then s!"{elementBinder} {stateBinder}" else s!"{stateBinder} {elementBinder}"
 
 mutual
@@ -1336,7 +1336,7 @@ def Expr.print (names : Names) : Expr T E → String
   | .none => leanName names "none"
   | .ascribe e t => s!"({e.print names} : {t.print names})"
   | .listMethod method items param elem body _ =>
-    let fn := s!"(fun ({param} : {elem.print names}) => {body.print names})"
+    let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
     match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
@@ -1680,7 +1680,7 @@ def printFunction (names : Names) (name : String) (params : List (String × Ty T
   -- A map borrow that can throw ends in `pure` of its state.
   let monadic := body.returnedState.isSome && (match ret with | .except .. => true | _ => false)
   "\n".intercalate
-    (s!"def {name}{generic} {" ".intercalate leanParams} : {ret.print names} :=" ::
+    (s!"def {identName name}{generic} {" ".intercalate leanParams} : {ret.print names} :=" ::
       indent (body.lines names monadic) ++ termination)
 
 def Decl.print (names : Names) : Decl T E → String
