@@ -869,6 +869,7 @@ interface fields, not new array type syntax.
 | `switch (s.kind)` with a `case 'circle':` for each member, or a `default:` last, where every clause returns | The same `match`, with one arm for each case. The `default`, or the code after the `switch` when it has no `default`, becomes the arm for the members that no case names. |
 | The same `switch`, where every clause changes locals and ends in `break`, or throws | `let (x, y) := match s with …`, as for an `if` that changes locals. The last clause may leave out its `break`. Without a `default`, the arm for the members that no case names keeps the locals as they are. In a loop body, the `match` is the step of the `List.foldl`. |
 | The same `switch`, where the cases cover every member and a last `default: { const x: never = s; … }` checks it | The same `match`, without the `default`. TypeScript accepts the check only where no member is left, so the clause never runs. The statements after the check are not translated. In a `switch` whose clauses end in `break`, the last case needs its `break`, because without it the case would run into the `default`. |
+| The same `switch` with grouped labels, as in `case 'circle': case 'square': return true;` | One arm for each label, each with the body that the labels share. A case with no statements runs into the next clause, so it is not fallthrough. |
 | `type T = string \| bigint`, a union of two or more of `string`, `number`, `bigint` and `boolean` | `inductive T` with a constructor for each member, which holds a value of its type, such as `T.string (value : JSString)`. The constructor is named after what `typeof` gives for the value. A value of a member where a `T` is expected becomes that member's constructor. |
 | `if (typeof x === 'string')`, with `===` or `!==` and the string on either side, where `x` is a local of such a union | `match x with \| T.string x => … \| …`, which narrows `x` as a test of a tag does |
 | `type R = Record<K, V>` or `Readonly<Record<K, V>>`, where `K` is a literal union of strings | `structure R` with one field of type `V` for each string of `K`, in the order of `K`. A value has a property for each string, so an object literal must set every key, in that order, as for an interface. `r.a` and `r['a']` read a field. |
@@ -1337,10 +1338,12 @@ Tolean rejects these, among others:
   further test of the same value must come first in the other branch, as in
   a chain of `if (s.kind === 'a') return …`, so that Lean sees one `match`
   that covers every member.
-- A `switch` that does not test the tag of a tagged union, and fallthrough:
-  each clause must end in `return`, or each in `break` or `throw`. A clause
-  that ends in `break` may not return, and may not break or continue before
-  its end.
+- A `switch` that does not test the tag of a tagged union, and fallthrough
+  from a clause with statements into the next: each clause must end in
+  `return`, or each in `break` or `throw`. A clause that ends in `break`
+  may not return, and may not break or continue before its end.
+  A case with no statements is not fallthrough, because it only groups its
+  label with the next clause, so Tolean accepts it.
   Tolean also refuses a `default` that is not the last clause, and one that
   no member can reach unless it assigns the local to `never`. It refuses a
   `default` that assigns the local to `never` while a member is left, a
