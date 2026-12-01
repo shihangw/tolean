@@ -1151,6 +1151,22 @@ def Stmt.switchChain (sp : Span) (d : Expr) (returnOk : Bool) :
     let body ← Stmt.switchClauseBody returnOk true ss
     some (if body.isEmpty then none else some (.block sp body))
   | (none, _) :: _ :: _ => none
+  -- A case with no statements runs into the next clause, so it runs that
+  -- clause's body: `case a: case b: s` becomes
+  -- `if (d === a) { s } else if (d === b) { s }`. A test `d === a || d === b`
+  -- would say the same, but the translator narrows a tagged union only on a
+  -- test of one tag.
+  -- Before a `default`, the label adds nothing, because the `default` takes
+  -- every value that no later case takes. A label can go only when it is a
+  -- literal, as below.
+  | (some lab, []) :: next@((some _, _) :: _) => do
+    match ← Stmt.switchChain sp d returnOk next with
+    | none => if lab.isSwitchLiteral then some none else none
+    | some (.ifStmt sp' c t e) =>
+      some (some (.ifStmt sp (.binary sp .strictEq d lab) t (some (.ifStmt sp' c t e))))
+    | some _ => none
+  | (some lab, []) :: next@((none, _) :: _) =>
+    if lab.isSwitchLiteral then Stmt.switchChain sp d returnOk next else none
   | (some lab, ss) :: rest => do
     let body ← Stmt.switchClauseBody returnOk rest.isEmpty ss
     let e ← Stmt.switchChain sp d returnOk rest
