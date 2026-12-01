@@ -402,9 +402,9 @@ open tolean in
 /-- The loop over `i` in `Sum` runs as the printed `List.foldl`. -/
 theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
     (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
-    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "s" = some (Val.int (decAt decInt ρ "s")))
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "s" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")))
     (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"]) = some vs →
-      ∀ v ∈ vs, Val.int (decInt v) = v) :
+      ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
     tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["s"] "i"
       (tolean.IR.Body.let
           "s"
@@ -414,30 +414,30 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
           (tolean.IR.Body.state ["s"]))
       (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"]) rest info) =
       (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.upTo) [tolean.IR.Expr.int 0, tolean.IR.Expr.var "n"])).bind fun vs =>
-        tolean.Go.IR.Body.exec fs fuel (setNames ρ ["s"] ((fun (t : Int) => [Val.int t])
+        tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["s"] ((fun (t : Int) => [Val.int t])
           (vs.foldl (fun s v => (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
         let s := (Go.wrap64 (s + i))
-        s : Int)) ρ s (decInt v)) (decAt decInt ρ "s")))) rest := by
-  refine exec_fold _ _ ["s"] "i" _ _ rest info Val.int decInt (fun (t : Int) => [Val.int t]) (fun ρ => decAt decInt ρ "s")
+        s : Int)) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")))) rest := by
+  refine exec_fold _ _ ["s"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : Int) => [Val.int t]) (fun ρ => tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")
     (fun (_ : tolean.Go.Eval.Env) => fun (s : Int) (i : Int) => (
         let s := (Go.wrap64 (s + i))
         s : Int))
-    (fun ρ => ρ.lookup "s" = some (Val.int (decAt decInt ρ "s"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+    (fun ρ => ρ.lookup "s" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
   · intro ρ hI n hn
     have h0 := hI
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     have h0 := hI
-    go_link [setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0]
+    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0]
   · intro ρ hI
     have h0 := hI
-    simp [setNames, set_of_lookup h0]
+    simp [tolean.Go.Certify.setNames, set_of_lookup h0]
 
 theorem Sum_link (x0 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Sum"⟩ [Val.int x0] =
       some (.ok (Val.int (_root_.Calc.Sum x0))) := by
-  go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, decAt, setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Sum` returns what the interpreter returns for the same call. -/
 theorem Sum_cert (x0 : Int) :

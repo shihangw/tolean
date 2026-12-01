@@ -78,5 +78,5 @@
   ["semantics", "certificate:Sum"],
   ["certificate:Sum", "translator"]],
  "certificate":
- {"sha256": "d2007ac84456683b62aa0ad56417ae60875965cb49e877cff19800e1357ff328",
+ {"sha256": "8152c9d67814ad2025b145b3988aeef7f24ccec362808289359dd95a405845a9",
   "path": "src/CalcCert.lean"}}
