@@ -1095,41 +1095,40 @@ def specsIdents : List Spec → List String
 
 end
 
+mutual
+
 /-- The names that a statement declares: the left of `:=`, of a `range`
 with `:=` and of a type switch's guard, and the names of `var` and `const`
 specs. -/
 def Stmt.declares : Stmt → List String
-  | .block _ ss => ss.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .block _ ss => stmtsDeclares ss
   | .assign _ ":=" lhs _ => exprsIdents lhs
   | .decl _ (.mk _ _ specs) => specs.flatMap fun
     | .value _ ns _ _ => ns
     | _ => []
-  | .ifStmt _ i _ b e =>
-    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares b ++
-      (match e with | some e => Stmt.declares e | none => [])
-  | .forStmt _ i _ p b =>
-    (match i with | some i => Stmt.declares i | none => []) ++
-      (match p with | some p => Stmt.declares p | none => []) ++ Stmt.declares b
+  | .ifStmt _ i _ b e => optStmtDeclares i ++ Stmt.declares b ++ optStmtDeclares e
+  | .forStmt _ i _ p b => optStmtDeclares i ++ optStmtDeclares p ++ Stmt.declares b
   | .range _ op k v _ b =>
     (if op == some ":=" then optExprIdents k ++ optExprIdents v else []) ++ Stmt.declares b
-  | .switchStmt _ i _ _ cs =>
-    (match i with | some i => Stmt.declares i | none => []) ++
-      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
-  | .typeSwitch _ i g _ cs =>
-    (match i with | some i => Stmt.declares i | none => []) ++ Stmt.declares g ++
-      cs.attach.flatMap fun ⟨.mk _ _ body, _⟩ => body.attach.flatMap fun ⟨s, _⟩ => Stmt.declares s
+  | .switchStmt _ i _ _ cs => optStmtDeclares i ++ clausesDeclares cs
+  | .typeSwitch _ i g _ cs => optStmtDeclares i ++ Stmt.declares g ++ clausesDeclares cs
   | _ => []
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.declares` of each statement, in order. -/
+def stmtsDeclares : List Stmt → List String
+  | [] => []
+  | s :: ss => Stmt.declares s ++ stmtsDeclares ss
+
+def optStmtDeclares : Option Stmt → List String
+  | none => []
+  | some s => Stmt.declares s
+
+/-- `Stmt.declares` of each statement of each clause. -/
+def clausesDeclares : List CaseClause → List String
+  | [] => []
+  | .mk _ _ body :: cs => stmtsDeclares body ++ clausesDeclares cs
+
+end
 
 /-- The names of the parameters or results of a function, with `_` for one
 without a name. -/
@@ -1195,6 +1194,8 @@ def writerCall? (writers : List String) : Expr → Option String
 def noWriter (writers : List String) (names : List String) : Bool :=
   !names.any writers.contains
 
+mutual
+
 /-- Each call of a function of `writers` in the statement stands alone: as a
 statement `g(…)`, after `=` or `:=`, or after `return`, with no such call in
 its arguments, and only in a block, a branch of an `if`, the body of a loop or
@@ -1202,7 +1203,7 @@ a clause of a switch. A call inside an expression would change the state at
 a point that Go leaves unspecified ("Order of evaluation"), so it is outside
 the model. -/
 def Stmt.callsOK (writers : List String) : Stmt → Bool
-  | .block _ ss => ss.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+  | .block _ ss => stmtsCallsOK writers ss
   | .expr _ (.call _ (.ident _ _) args false) => noWriter writers (exprsIdents args)
   | .assign _ op lhs [.call _ (.ident _ g) args false] =>
     (op == "=" || op == ":=" || !writers.contains g) &&
@@ -1210,28 +1211,33 @@ def Stmt.callsOK (writers : List String) : Stmt → Bool
   | .ret _ [.call _ (.ident _ _) args false] => noWriter writers (exprsIdents args)
   | .ifStmt _ i c b e =>
     noWriter writers (optStmtIdents i ++ Expr.idents c) && Stmt.callsOK writers b &&
-      (match e with | some e => Stmt.callsOK writers e | none => true)
+      optCallsOK writers e
   | .forStmt _ i c p b =>
     noWriter writers (optStmtIdents i ++ optExprIdents c ++ optStmtIdents p) && Stmt.callsOK writers b
   | .range _ _ k v x b =>
     noWriter writers (optExprIdents k ++ optExprIdents v ++ Expr.idents x) && Stmt.callsOK writers b
   | .switchStmt _ i t _ cs =>
-    noWriter writers (optStmtIdents i ++ optExprIdents t) &&
-      cs.attach.all fun ⟨.mk _ es body, _⟩ =>
-        noWriter writers (match es with | some es => exprsIdents es | none => []) &&
-          body.attach.all fun ⟨s, _⟩ => Stmt.callsOK writers s
+    noWriter writers (optStmtIdents i ++ optExprIdents t) && clausesCallsOK writers cs
   | s => noWriter writers (Stmt.idents s)
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.callsOK` of each statement. -/
+def stmtsCallsOK (writers : List String) : List Stmt → Bool
+  | [] => true
+  | s :: ss => Stmt.callsOK writers s && stmtsCallsOK writers ss
+
+def optCallsOK (writers : List String) : Option Stmt → Bool
+  | none => true
+  | some s => Stmt.callsOK writers s
+
+/-- Each clause calls no writer in its expressions, and its statements pass
+`Stmt.callsOK`. -/
+def clausesCallsOK (writers : List String) : List CaseClause → Bool
+  | [] => true
+  | .mk _ es body :: cs =>
+    (noWriter writers (match es with | some es => exprsIdents es | none => []) &&
+      stmtsCallsOK writers body) && clausesCallsOK writers cs
+
+end
 
 /-- The name under which a call of a function that assigns state at `sp`
 gives the new value of `x`. Go names have no `'`, so no Go code reads it. -/
@@ -1247,6 +1253,8 @@ def Stmt.threadOne (sp : Span) : List Stmt → Stmt
   | [s] => s
   | ss => .block sp ss
 
+mutual
+
 /-- The statement with each call `g(…)` of a function that assigns state
 taking the new state (Go specification, "Calls"). `vars` are the variables of
 state, `arity` gives the number of results of each function, and `k` is the
@@ -1259,7 +1267,7 @@ number of results of the function that the statement stands in.
   then `return r₁', …, rₖ'`. -/
 def Stmt.thread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
     Stmt → List Stmt
-  | .block sp ss => [.block sp (ss.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s)]
+  | .block sp ss => [.block sp (stmtsThread vars writers arity k ss)]
   | .expr sp e =>
     match writerCall? writers e with
     | some g =>
@@ -1283,58 +1291,66 @@ def Stmt.thread (vars writers : List String) (arity : List (String × Nat)) (k :
     | none => [.ret sp [e]]
   | .ifStmt sp i c b e =>
     [.ifStmt sp i c (Stmt.threadOne sp (Stmt.thread vars writers arity k b))
-      (match e with
-        | some e => some (Stmt.threadOne sp (Stmt.thread vars writers arity k e))
-        | none => none)]
+      (optThread vars writers arity k sp e)]
   | .forStmt sp i c p b => [.forStmt sp i c p (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
   | .range sp op key v x b =>
     [.range sp op key v x (Stmt.threadOne sp (Stmt.thread vars writers arity k b))]
-  | .switchStmt sp i t bsp cs =>
-    [.switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.flatMap fun ⟨s, _⟩ => Stmt.thread vars writers arity k s))]
+  | .switchStmt sp i t bsp cs => [.switchStmt sp i t bsp (clausesThread vars writers arity k cs)]
   | s => [s]
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.thread` of each statement, in order. -/
+def stmtsThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
+    List Stmt → List Stmt
+  | [] => []
+  | s :: ss => Stmt.thread vars writers arity k s ++ stmtsThread vars writers arity k ss
+
+def optThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) (sp : Span) :
+    Option Stmt → Option Stmt
+  | none => none
+  | some e => some (Stmt.threadOne sp (Stmt.thread vars writers arity k e))
+
+/-- `stmtsThread` of the statements of each clause. -/
+def clausesThread (vars writers : List String) (arity : List (String × Nat)) (k : Nat) :
+    List CaseClause → List CaseClause
+  | [] => []
+  | .mk csp es body :: cs => .mk csp es (stmtsThread vars writers arity k body) ::
+      clausesThread vars writers arity k cs
+
+end
+
+mutual
 
 /-- `return es` in a function that assigns state: the values, then the final
 value of each variable of `vars`. A bare `return` of a function with named
 results stays as it is, outside the model. -/
 def Stmt.withState (vars : List String) (named : Bool) : Stmt → Stmt
-  | .block sp ss => .block sp (ss.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s)
+  | .block sp ss => .block sp (stmtsWithState vars named ss)
   | .ret sp es =>
     if named && es.isEmpty then .ret sp es else .ret sp (es ++ vars.map (.ident sp))
   | .ifStmt sp i c b e =>
-    .ifStmt sp i c (Stmt.withState vars named b)
-      (match e with | some e => some (Stmt.withState vars named e) | none => none)
+    .ifStmt sp i c (Stmt.withState vars named b) (optWithState vars named e)
   | .forStmt sp i c p b => .forStmt sp i c p (Stmt.withState vars named b)
   | .range sp op k v x b => .range sp op k v x (Stmt.withState vars named b)
-  | .switchStmt sp i t bsp cs =>
-    .switchStmt sp i t bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
-  | .typeSwitch sp i g bsp cs =>
-    .typeSwitch sp i g bsp (cs.attach.map fun ⟨.mk csp es body, _⟩ =>
-      .mk csp es (body.attach.map fun ⟨s, _⟩ => Stmt.withState vars named s))
+  | .switchStmt sp i t bsp cs => .switchStmt sp i t bsp (clausesWithState vars named cs)
+  | .typeSwitch sp i g bsp cs => .typeSwitch sp i g bsp (clausesWithState vars named cs)
   | s => s
-decreasing_by
-  all_goals first
-    | (simp_wf; omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ cs›
-       have h2 := List.sizeOf_lt_of_mem ‹_ ∈ body›
-       simp at h1 h2 ⊢
-       omega)
-    | (simp_wf
-       have h1 := List.sizeOf_lt_of_mem ‹_ ∈ ss›
-       omega)
+
+/-- `Stmt.withState` of each statement. -/
+def stmtsWithState (vars : List String) (named : Bool) : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => Stmt.withState vars named s :: stmtsWithState vars named ss
+
+def optWithState (vars : List String) (named : Bool) : Option Stmt → Option Stmt
+  | none => none
+  | some e => some (Stmt.withState vars named e)
+
+/-- `stmtsWithState` of the statements of each clause. -/
+def clausesWithState (vars : List String) (named : Bool) : List CaseClause → List CaseClause
+  | [] => []
+  | .mk csp es body :: cs => .mk csp es (stmtsWithState vars named body) ::
+      clausesWithState vars named cs
+
+end
 
 /-- The body that a function of the program runs. A function that assigns
 state returns the state after its results, and one without results returns

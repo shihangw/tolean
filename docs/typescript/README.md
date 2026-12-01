@@ -1471,7 +1471,10 @@ it returns a value. Their expressions may read values but call no other
 function. They may read a map with `get` and `has`, read fields such as
 `p.id` or `m.size`, and use operators and `?:`. So the usual update
 `m.set(k, (m.get(k) ?? 0n) + delta)` is accepted. A branch may test the
-kind of a union, as in `if (p.kind === 'shelf')`. A `void` function that does
+kind of a union, as in `if (p.kind === 'shelf')`, or a `switch` may do so.
+Each clause of the `switch` must end with `break;`, except the last, and a
+clause of a final `switch` in a `void` function may end with `return;`. A
+`default` clause must come last. A `void` function that does
 not qualify fails translation at the statement that stops it, with the list
 of what a borrowing body may hold. The function reaches the end
 of its body, optionally through a terminal bare `return;`. The interpreter

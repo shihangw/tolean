@@ -3826,6 +3826,59 @@ test('a throw out of a map borrow ends the owner with the same error', async () 
 
 // Map borrows with throw statements, branches, loops and early returns
 // give what Node gives, and the parts that stay refused stay refused.
+test('a switch in a map borrow agrees with Node, in one file and across files', async () => {
+  // The program of issue #334, verbatim, and the same program split so that
+  // the file of applyAll imports apply. `total` reads one entry of the map
+  // that applyAll returns.
+  const one = new URL('./corpus/translate/accept/mapBorrowSwitch.ts', import.meta.url);
+  const project = new URL('./corpus/translate/projects/accept/mapBorrowSwitch/', import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  const total =
+    'export function total(moves: ReadonlyArray<Move>, id: string): bigint {\n' +
+    '  const stock = applyAll(moves);\n' +
+    '  return stock.get(id) ?? 0n;\n' +
+    '}\n';
+  const programs = [
+    { files: [], source: readFileSync(one, 'utf8') + total },
+    {
+      files: ['types.ts', 'post.ts', 'stock.ts'].map(path => ({ path, source: read(path) })),
+      source: 'import type { Move } from "./types.ts";\nimport { applyAll } from "./stock.ts";\n' + total,
+    },
+  ];
+  const ids = ['a', 'b', 'c'];
+  const place = fc.oneof(
+    fc.constantFrom(...ids).map(id => ({ kind: 'shelf' as const, id })),
+    fc.constant({ kind: 'outside' as const }),
+  );
+  const move = fc.record({ from: place, to: place, count: fc.bigInt({ min: -9n, max: 9n }) });
+  const inputs = fc.sample(fc.tuple(fc.array(move, { maxLength: 5 }), fc.constantFrom(...ids)), { seed, numRuns: 40 });
+  const calls = inputs.map(([moves, id]) => ({ function: 'total', args: [encode(moves), encode(id)] }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: programs.map(p => ({ ...p, calls })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [n, program] of programs.entries()) {
+    const result = results[n];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) return;
+    expect(result.accepted).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-borrow-switch-'));
+    for (const { path, source: text } of [...program.files, { path: 'main.ts', source: program.source }]) {
+      const js = ts.transpileModule(text, {
+        compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+      }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+      writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+    }
+    const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as {
+      total: (moves: unknown, id: string) => bigint;
+    };
+    for (const [i, [moves, id]] of inputs.entries()) {
+      expect(result.results[i]).toEqual({ value: encode(mod.total(moves, id)) });
+    }
+  }
+});
+
 test('map borrows with control flow agree with Node', async () => {
   const cases = [
     {

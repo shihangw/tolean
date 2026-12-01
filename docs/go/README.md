@@ -493,8 +493,10 @@ defines an encoder for each struct, such as `encPoint`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
 the interpreter returns them. The reasons for the other functions are a
-loop that the certificate cannot prove yet, a method, or a package-level
-variable that changes. The
+loop that the certificate cannot prove yet. A function that uses
+package-level variables takes them as parameters and returns their new
+values after its results, in the interpreter and in the printed Lean, so
+its theorem has the form of any other. The
 manifest marks the theorems as proved, and the translator as proved only
 when every function of the output has one. It keeps the parser tested,
 because the certificate does not check the parse.
@@ -510,7 +512,7 @@ for example on an index or a division, runs in `Except String`, and its
 lemma states that a panic in the body is the panic of the loop. The
 certificate covers a counted loop and a `range` over a slice when the body
 holds no other loop, and calls only functions that have a theorem. The locals and the elements must
-be `int`, `bool`, `string`, or slices of these.
+be `int`, `bool`, `string`, structs, or slices of these.
 
 `go run ./check` translates every package of `tests/go/corpus/translate`
 with `--certify`, and Lean must accept each certificate. A package with a
