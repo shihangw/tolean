@@ -126,8 +126,28 @@ inductive GoError where
   | wrapped (inner : Option GoError)
 deriving Repr, Inhabited
 
+/-- Equality of the ways two errors were made. -/
+def GoError.decEq : (a b : GoError) → Decidable (a = b)
+  | .sentinel a, .sentinel b =>
+    if h : a = b then isTrue (by rw [h]) else isFalse (by simp [h])
+  | .wrapped none, .wrapped none => isTrue rfl
+  | .wrapped (some a), .wrapped (some b) =>
+    match GoError.decEq a b with
+    | isTrue h => isTrue (by rw [h])
+    | isFalse h => isFalse (by simp [h])
+  | .wrapped none, .wrapped (some _) | .wrapped (some _), .wrapped none
+  | .sentinel _, .wrapped _ | .wrapped _, .sentinel _ => isFalse (by simp)
+
+instance : DecidableEq GoError := GoError.decEq
+
 /-- Go's `error`; `none` is `nil`. -/
 abbrev error := Option GoError
+
+/-- `errors.New(text)`: a new error, which is not `nil`. -/
+def errorsNew (text : String) : error := some (.sentinel text)
+
+/-- `e == nil` for an error `e`. -/
+def isNil (e : error) : Bool := e.isNone
 
 /-- `fmt.Errorf` whose format starts with `%w` and whose first argument is
 `inner`. -/

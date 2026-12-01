@@ -81,12 +81,21 @@ theorem eval_same {a b : Env} (h : Same x a b) (hs : NoState p x) :
       · exact callFunc_same h hs g args hx.2
   | .call _ (.selector _ o m) args false, hx => by
     simp only [Expr.idents, List.mem_append, not_or] at hx
-    simp only [eval]
+    have hpc : pkgCall p a o m args = pkgCall p b o m args := by
+      cases o with
+      | ident _ n =>
+        simp only [Expr.idents, List.mem_singleton] at hx
+        simp only [pkgCall, h n (Ne.symm hx.1)]
+      | _ => rfl
+    rw [eval, eval, hpc, evalList_same h hs args hx.2]
     split
-    · split
-      · rfl
-      · exact callFunc_same h hs _ (o :: args) (by simp [exprsIdents, hx.1, hx.2])
     · rfl
+    · rfl
+    · split
+      · split
+        · rfl
+        · exact callFunc_same h hs _ (o :: args) (by simp [exprsIdents, hx.1, hx.2])
+      · rfl
   | .composite _ none _, _ => by simp [eval]
   | .composite _ (some (.lit ..)) _, _ => by simp [eval]
   | .composite _ (some (.composite ..)) _, _ => by simp [eval]

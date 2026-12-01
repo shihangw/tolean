@@ -57,6 +57,8 @@ inductive Ty where
   | strct (name : String)
   /-- A slice of elements of a type, which the subset never changes. -/
   | slice (elem : Ty)
+  /-- Go's `error`, as `Go.error`. -/
+  | error
 deriving DecidableEq, Repr, Inhabited
 
 /-- The types of the results that a type holds: the elements of a `pair`, or
@@ -80,6 +82,7 @@ def Ty.lean : Ty → IR.Ty
   | .strct name => .struct ⟨"", name⟩
   | .pair a b => .tuple (a.lean :: Ty.leanRest b)
   | .slice a => .list a.lean
+  | .error => .ext .error
 
 /-- The elements of `A × B × C` after the first. -/
 def Ty.leanRest : Ty → List IR.Ty
@@ -89,6 +92,7 @@ def Ty.leanRest : Ty → List IR.Ty
   | .int | .int64 | .untyped | .byte => [.int]
   | .strct name => [.struct ⟨"", name⟩]
   | .slice a => [.list a.lean]
+  | .error => [.ext .error]
 
 end
 
@@ -96,13 +100,13 @@ end
 at 8 bits, which the subset leaves out. -/
 def Ty.isInt : Ty → Bool
   | .int | .int64 | .untyped => true
-  | .bool | .string | .byte | .pair .. | .strct _ | .slice _ => false
+  | .bool | .string | .byte | .pair .. | .strct _ | .slice _ | .error => false
 
 /-- The integer types, which an integer constant can take and which the
 orders compare. -/
 def Ty.isNum : Ty → Bool
   | .int | .int64 | .untyped | .byte => true
-  | .bool | .string | .pair .. | .strct _ | .slice _ => false
+  | .bool | .string | .pair .. | .strct _ | .slice _ | .error => false
 
 /-- The type that two operands share: the same type, or an untyped constant
 and an integer type. Two untyped constants share none, because the subset
@@ -182,7 +186,17 @@ def takenNames : List String :=
   leanKeywords ++ tolean.IR.leanReserved ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
 
+/-- Lean keywords that the printer quotes as `«name»` (`IR.identName`), so a
+Go name may be one. -/
+def quotedOK (name : String) : Bool :=
+  tolean.IR.leanReserved.contains name && !["_root_", "Type", "Prop", "Sort"].contains name
+
 def nameOK (name : String) : Bool := !takenNames.contains name
+
+/-- A name that a function, a parameter or a local may have: one that
+`nameOK` accepts, or a keyword that the printer quotes. A field keeps to
+`nameOK`, because the printer writes field names as they are. -/
+def bindOK (name : String) : Bool := nameOK name || quotedOK name
 
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty
@@ -210,7 +224,8 @@ def basicTypeOf (ctx : Ctx) : Expr → Option Ty
 package, what `basicTypeOf` gives, or a slice of such elements. -/
 def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
-  | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | .ident _ name =>
+    if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
   | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
@@ -218,7 +233,12 @@ def elemTypeOf (ctx : Ctx) (te : Expr) : Option Ty :=
 what `basicTypeOf` gives. -/
 def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
   match te with
-  | .ident _ name => if (ctx.program.structs.lookup name).isSome then some (.strct name) else basicTypeOf ctx te
+  | .ident _ name =>
+    if (ctx.program.structs.lookup name).isSome then some (.strct name)
+    -- `error`, unless the package declares the name.
+    else if name == "error" && (ctx.program.types.lookup name).isNone &&
+        !ctx.program.names.contains name then some .error
+    else basicTypeOf ctx te
   -- `[]T`: the subset takes slices of predeclared types.
   | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
@@ -249,6 +269,8 @@ def zeroCode : Ty → IR.Expr
   | .pair .. => .none
   -- A slice is `nil`, which has no elements.
   | .slice t => .list [] t.lean
+  -- An error is `nil`.
+  | .error => .ext .errNil []
 
 /-- The zero value of an element of a slice, as code: a struct with the zero
 value of each field, or `zeroCode`. The output gives it for an index out of
@@ -264,6 +286,12 @@ def elemZero (ctx : Ctx) : Ty → IR.Expr
 
 mutual
 
+/-- The code that makes an error the way `e` was made. -/
+def errCode : tolean.Go.error → IR.Expr
+  | none => .ext .errNil []
+  | some (.sentinel s) => .ext .errorsNew [.string s]
+  | some (.wrapped i) => .ext .errorf [errCode i]
+
 /-- The code of a value: a literal. The translator writes it for constants,
 which are never structs, and for the items of a counted loop. -/
 def valueCode : Eval.Val → IR.Expr
@@ -275,6 +303,8 @@ def valueCode : Eval.Val → IR.Expr
   -- No constant and no item of a counted loop is a slice, so the translator
   -- writes no slice this way, and the element type `Int` is never printed.
   | .slice vs => .list (valueCodeList vs) .int
+  -- No constant and no item of a counted loop is an error either.
+  | .err e => errCode e
 
 def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
   | [] => []
@@ -306,7 +336,7 @@ def constType (ctx : Ctx) (type : Option Expr) (v : Eval.Val) : Option Ty :=
     | none, .int _ => some .untyped
     | none, .bool _ => some .bool
     | none, .str _ => some .string
-    | none, .pair .. | none, .strct _ | none, .slice _ => none
+    | none, .pair .. | none, .strct _ | none, .slice _ | none, .err _ => none
     | some te, _ => resolveType ctx te
   match t?, v with
   | some t, .int n => if t.isInt && -2 ^ 63 ≤ n && n < 2 ^ 63 then some t else none
@@ -462,6 +492,13 @@ def divide (sp : Span) (op : tolean.IR.Division) (a : IR.Expr) (ta : Ty) (b : IR
       | .tmod => pure (.division .tmod a b, t)
   | none => reject sp "the operands do not have one integer type"
 
+/-- In a comparison of two errors, the operand other than `nil`, when one
+of them is `nil`. -/
+def nilOther : IR.Expr → IR.Expr → Option IR.Expr
+  | .ext .errNil [], b => some b
+  | a, .ext .errNil [] => some a
+  | _, _ => none
+
 /-- A binary operator on translated operands. -/
 def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr) (tb : Ty) :
     TM (IR.Expr × Ty) :=
@@ -485,11 +522,19 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
   | .eq =>
     match ta.unify tb with
     | some (.slice _) => reject sp "the subset does not compare slices"
+    | some .error =>
+      match nilOther a b with
+      | some x => pure (.ext .isNil [x], .bool)
+      | none => reject sp "the subset compares an error only with nil"
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
     match ta.unify tb with
     | some (.slice _) => reject sp "the subset does not compare slices"
+    | some .error =>
+      match nilOther a b with
+      | some x => pure (.not (.ext .isNil [x]), .bool)
+      | none => reject sp "the subset compares an error only with nil"
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
 
@@ -555,6 +600,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         | none =>
         match Eval.predeclared ctx.program name with
         | some (.bool b) => pure (.bool b, .bool)
+        | some (.err none) => pure (.ext .errNil [], .error)
         | _ => reject sp s!"unknown name '{name}'"
     | .lit sp .int raw =>
       match Eval.intLit? raw with
@@ -642,6 +688,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
             | some .int => if t.isNum then pure (c, .int) else reject sp "the subset converts only integers to an integer type"
             | some .int64 => if t.isNum then pure (c, .int64) else reject sp "the subset converts only integers to an integer type"
             | some .bool => if t = .bool then pure (c, .bool) else reject sp "the subset converts only a bool to a bool type"
+            | some .string =>
+              if t = .string then pure (.ext .asString [c], .string)
+              else reject sp "the subset converts only a string to a string type"
             | _ => reject sp s!"the subset leaves out conversions to '{f}'"
           | .append | .make => reject sp s!"the subset leaves out this call of '{f}'"
         | _ => reject sp s!"'{f}' takes one argument"
@@ -652,21 +701,41 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         let codes ← translateArgs ctx env fuel (Eval.stateArgs ctx.program f args)
         unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
         pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
+    -- `errors.New(s)`.
+    | .call sp (.selector _ (.ident _ "errors") "New") [a] false =>
+      if env.has "errors" || !ctx.program.imports.contains "errors" then
+        reject sp "errors.New needs the package errors"
+      else do
+        let (c, t) ← translateExpr ctx env fuel a
+        match t with
+        | .string => pure (.ext .errorsNew [c], .error)
+        | _ => reject sp "errors.New needs a string"
+    -- `fmt.Errorf("%w…", e)`: an error that wraps `e`.
+    | .call sp (.selector _ (.ident _ "fmt") "Errorf") [f, a] false =>
+      if env.has "fmt" || !ctx.program.imports.contains "fmt" || !Eval.errorfFormat f then
+        reject sp "the subset takes fmt.Errorf only from the package fmt, with a literal format that starts with %w and has no other verb"
+      else do
+        let (c, t) ← translateExpr ctx env fuel a
+        match t with
+        | .error => pure (.ext .errorf [c], .error)
+        | _ => reject sp "%w needs an error"
     -- `x.M(a, …)`: the method `M` of the struct type of `x`, as a call of
     -- its function `T.M` with `x` first.
-    | .call sp (.selector _ x m) args false => do
-      let codes ← translateArgs ctx env fuel (x :: args)
-      let some (_, .strct t) := codes.head? | reject sp "the subset calls methods only on structs"
-      let f := Eval.methodName t m
-      unless ctx.program.methods.lookup m == some f do
-        reject sp s!"'{m}' is not the only method of that name, on '{t}'"
-      let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure method translated before this function"
-      if sig.panics then
-        reject sp s!"'{f}' can panic, and the subset leaves out calls of methods that can panic"
-      if ctx.program.stateful.contains f || ctx.program.writers.contains f then
-        reject sp s!"'{f}' uses a package-level variable that changes, and the subset leaves out calls of such methods"
-      unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
-      pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
+    | .call sp (.selector _ x m) args false =>
+      if Eval.pkgName x then reject sp "the subset calls only errors.New and fmt.Errorf of a package"
+      else do
+        let codes ← translateArgs ctx env fuel (x :: args)
+        let some (_, .strct t) := codes.head? | reject sp "the subset calls methods only on structs"
+        let f := Eval.methodName t m
+        unless ctx.program.methods.lookup m == some f do
+          reject sp s!"'{m}' is not the only method of that name, on '{t}'"
+        let some sig := ctx.known.find? (·.name == f) | reject sp s!"'{f}' is not a pure method translated before this function"
+        if sig.panics then
+          reject sp s!"'{f}' can panic, and the subset leaves out calls of methods that can panic"
+        if ctx.program.stateful.contains f || ctx.program.writers.contains f then
+          reject sp s!"'{f}' uses a package-level variable that changes, and the subset leaves out calls of such methods"
+        unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
+        pure (.call ⟨"", f⟩ (codes.map (·.1)), sig.result)
     -- `x.f`: a field of a struct.
     | .selector sp x f => do
       let (c, t) ← translateExpr ctx env fuel x
@@ -758,6 +827,8 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .byteLen args => orderHoist (orderList args)
   | .ext .sliceLen args => orderHoist (orderList args)
   | .ext .sliceAppend args => orderHoist (orderList args)
+  | .ext .errorsNew args => orderHoist (orderList args)
+  | .ext .errorf args => orderHoist (orderList args)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
@@ -1109,7 +1180,7 @@ def changedNames (ss : List Stmt) (env : Env) : List String :=
 already, so a lookup never depends on the order of the scope. -/
 def declare (env : Env) (sp : Span) (name : String) (type : Ty) : TM Env :=
   if env.has name then reject sp s!"'{name}' is declared already; the subset does not shadow"
-  else if !nameOK name then reject sp s!"the name '{name}' is reserved"
+  else if !bindOK name then reject sp s!"the name '{name}' is reserved"
   else pure (env ++ [⟨name, type⟩])
 
 /-- Declare the names that `a, b := …` gives values of the types `ts`. `_`
@@ -1495,11 +1566,13 @@ def translateTop (ctx : Ctx) (env : Env) (result : Ty) (monadic : Bool) (ss : Li
   translateStmts ctx env (.ret result monadic) stmtFuel ss
 
 /-- The parameters and their types. A parameter without a name, as in
-`func f(int) int`, still takes an argument, so this part refuses it and the
-older string translation writes the function. -/
+`func f(int) int`, still takes an argument. It gets the name `_`, as the
+interpreter binds it (`Eval.paramNames`), which no Go code can read. -/
 def paramList (ctx : Ctx) : List Field → Option (List (String × Ty))
   | [] => some []
-  | .mk _ [] _ _ :: _ => none
+  | .mk _ [] te _ :: rest => do
+    let t ← resolveType ctx te
+    return ("_", t) :: (← paramList ctx rest)
   | .mk _ names te _ :: rest => do
     let t ← resolveType ctx te
     return names.map (·, t) ++ (← paramList ctx rest)
@@ -1564,13 +1637,14 @@ def funcShape (ctx : Ctx) (sp : Span) (name : String) (params : List Field)
 /-- A pure function: its declaration in the output, and its signature. -/
 def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
   | .func sp none name params results (.block bsp body) => do
-    unless nameOK name do reject sp s!"the name '{name}' is reserved"
+    unless bindOK name do reject sp s!"the name '{name}' is reserved"
     -- Named results are locals that start at their zero values, as
     -- `Eval.withResults` declares them. A function that uses state takes it
     -- in front of its parameters, and one that assigns it returns it.
     let (ps, result, body) ← funcShape ctx sp name params results bsp body
-    unless (ps.map (·.1)).Nodup do reject sp "two parameters have one name"
-    unless ps.all (nameOK ·.1) do reject sp "a parameter has a reserved name"
+    -- Several parameters may be `_`: the interpreter binds none of them.
+    unless ((ps.map (·.1)).filter (· != "_")).Nodup do reject sp "two parameters have one name"
+    unless ps.all (fun (n, _) => n == "_" || bindOK n) do reject sp "a parameter has a reserved name"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
     let b ← translateTop ctx env result false body
     if !b.throws then

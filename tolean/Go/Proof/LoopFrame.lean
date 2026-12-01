@@ -314,6 +314,11 @@ theorem eval_valueCode (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
     simp [valueCode, IR.Expr.eval, eval_valueCodeFields fs fuel env fields]
   | .slice vs => by
     simp [valueCode, IR.Expr.eval, eval_valueCodeList fs fuel env vs]
+  | .err e => by
+    simp only [valueCode]
+    induction e using errCode.induct <;>
+      simp_all [errCode, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, tolean.Go.errorsNew,
+        tolean.Go.errorf]
 
 theorem eval_valueCodeList (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
     ∀ vs : List Eval.Val, IR.Expr.evalList fs fuel env (valueCodeList vs) = some vs

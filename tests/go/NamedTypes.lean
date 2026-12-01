@@ -47,10 +47,22 @@ private def celsius := "type Celsius int\n"
   (.bool true)
 -- An alias names the same type.
 #guard check ("type Count = int64\nfunc F(x int) Count { return Count(x) * 2 }") [.int 4] (.int 8)
--- A conversion to a string type, which can turn an integer into a code point.
-#guard refused ("type Name string\nfunc F(s string) Name { return Name(s) }")
--- A type over another type of the package, or over a composite type.
-#guard refused (celsius ++ "type Temp Celsius\nfunc F(t Temp) Temp { return t }")
+-- A conversion of a string to a string type keeps it.
+#guard check ("type Name string\nfunc F(s string) Name { return Name(s) }") [.str "ab"] (.str "ab")
+#guard check ("type Name string\nfunc F(s string) int { n := Name(s + \"c\"); return len(n) }")
+  [.str "ab"] (.int 3)
+-- A conversion of an integer to a string type, which makes a code point.
+#guard refused ("type Name string\nfunc F(x int) Name { return Name(x) }")
+-- A type over another type of the package, in either order.
+#guard check (celsius ++ "type Temp Celsius\nfunc F(t Temp) Temp { return t + 1 }") [.int 4] (.int 5)
+#guard check ("type Temp Celsius\n" ++ celsius ++ "func F(x int) Temp { var t Temp; return t + Temp(Celsius(x)) }")
+  [.int 4] (.int 4)
+#guard check ("type Name string\ntype Label Name\nfunc F(s string) Label { return Label(Name(s)) }")
+  [.str "x"] (.str "x")
+#guard check (celsius ++ "type Temp = Celsius\nfunc F(t Temp) Celsius { return t * 2 }") [.int 3] (.int 6)
+-- A cycle, or a type over a struct type or a composite type.
+#guard refused ("type A B\ntype B A\nfunc F(a A) A { return a }")
+#guard refused ("type P struct { X int }\ntype Q P\nfunc F(x int) int { var q Q; return x }")
 #guard refused ("type Pair [2]int\nfunc F(x int) int { var p Pair; return x }")
 -- A conversion takes one argument.
 #guard refused (celsius ++ "func F(x int) Celsius { return Celsius(x, x) }")

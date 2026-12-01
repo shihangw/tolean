@@ -1083,17 +1083,168 @@ def Stmt.borrowLoopReturns (ss : List Stmt) : List Stmt :=
   | some (.forOfStmt sp k x it body) => ss.dropLast ++ [.forOfStmt sp k x it body.returnsToBreaks]
   | _ => ss
 
+/-- A clause of a `switch` declares a local at its top, outside braces. The
+clauses share one scope (ECMA-262 §14.12.2, §14.12.4): such a local is in
+its temporal dead zone from the start of the case block, and two clauses
+may not declare the same name. A name that ends in `'` is one that the
+hoisting of a call that can throw made (`Eval.Stmt.hoisted`). JS has no such
+name, and only the statement after it, in the same clause, reads it, so it
+does not count. -/
+def clausesDeclare (clauses : List (Option Expr × List Stmt)) : Bool :=
+  clauses.any fun (_, body) => body.any fun
+    | .varDecl _ d => !d.name.endsWith "'"
+    | .destructure .. | .objectDestructure .. => true
+    | _ => false
+
+mutual
+/-- Whether `s` holds a `break` outside nested loops. In a `switch` clause
+such a `break` ends the `switch`. -/
+def Stmt.breaksOut : Stmt → Bool
+  | .breakStmt _ => true
+  | .ifStmt _ _ t e => t.breaksOut || (match e with
+    | some e => e.breaksOut
+    | none => false)
+  | .block _ ss => Stmt.breaksOutList ss
+  | _ => false
+
+def Stmt.breaksOutList : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.breaksOut || Stmt.breaksOutList ss
+end
+
+/-- The statements of a `switch` clause without its final `break;`, or its
+final `return;` when `returnOk`. When what is left is one block, the
+statements are those of the block. Only the last clause may lack both,
+because
+any other would fall through to the next. No other `break` may end the
+`switch` early. -/
+def Stmt.switchClauseBody (returnOk last : Bool) (ss : List Stmt) : Option (List Stmt) := do
+  let body ← match ss.getLast? with
+    | some (.breakStmt _) => some ss.dropLast
+    | some (.returnStmt _ none) => if returnOk then some ss.dropLast else none
+    | _ => if last then some ss else none
+  -- `case 'a': { … } break;`: the block's statements, whose declarations
+  -- stay inside the branch that the clause becomes, as they stay in the
+  -- block.
+  let body := match body with
+    | [.block _ inner] => inner
+    | body => body
+  if Stmt.breaksOutList body then none else some body
+
+/-- A literal label of a `case`: a string, number, bigint, boolean or
+`null`. -/
+def Expr.isSwitchLiteral : Expr → Bool
+  | .string .. | .number .. | .bigint .. | .bool .. | .null _ => true
+  | _ => false
+
+/-- The clauses of `switch (d)` as `if (d === a) { … } else if …`, with a
+`default` clause, which must come last, as the final `else`, or none when
+no clause does anything. JS evaluates
+`d` once and then each label in order until one is strictly equal to it
+(ECMA-262 §14.12.4). When `d` and the labels only read values, as a
+borrowing function's tests do, evaluating `d` again for each test gives the
+same value, so the chain runs the same clause. -/
+def Stmt.switchChain (sp : Span) (d : Expr) (returnOk : Bool) :
+    List (Option Expr × List Stmt) → Option (Option Stmt)
+  | [] => some none
+  | [(none, ss)] => do
+    let body ← Stmt.switchClauseBody returnOk true ss
+    some (if body.isEmpty then none else some (.block sp body))
+  | (none, _) :: _ :: _ => none
+  -- A case with no statements runs into the next clause, so it runs that
+  -- clause's body: `case a: case b: s` becomes
+  -- `if (d === a) { s } else if (d === b) { s }`. A test `d === a || d === b`
+  -- would say the same, but the translator narrows a tagged union only on a
+  -- test of one tag.
+  -- Before a `default`, the label adds nothing, because the `default` takes
+  -- every value that no later case takes. A label can go only when it is a
+  -- literal, as below.
+  | (some lab, []) :: next@((some _, _) :: _) => do
+    match ← Stmt.switchChain sp d returnOk next with
+    | none => if lab.isSwitchLiteral then some none else none
+    | some (.ifStmt sp' c t e) =>
+      some (some (.ifStmt sp (.binary sp .strictEq d lab) t (some (.ifStmt sp' c t e))))
+    | some _ => none
+  | (some lab, []) :: next@((none, _) :: _) =>
+    if lab.isSwitchLiteral then Stmt.switchChain sp d returnOk next else none
+  | (some lab, ss) :: rest => do
+    let body ← Stmt.switchClauseBody returnOk rest.isEmpty ss
+    let e ← Stmt.switchChain sp d returnOk rest
+    -- Trailing clauses that do nothing can go when their label is a
+    -- literal: no later clause depends on them, and evaluating a literal
+    -- has no effect and cannot throw. Another label stays, because JS
+    -- evaluates it when no earlier case matched.
+    if body.isEmpty && e.isNone && lab.isSwitchLiteral then some none
+    else some (some (.ifStmt sp (.binary sp .strictEq d lab) (.block sp body) e))
+
+/-- The clauses of a `switch` end in a `default` that checks that the cases
+cover every member of a union: its first statement, also inside one block,
+is `const x: never = …;`. The translator checks the rest (`checksNever`). -/
+def Stmt.endsInNeverCheck (cs : List (Option Expr × List Stmt)) : Bool :=
+  match cs.getLast? with
+  | some (none, body) =>
+    let body := match body with
+      | [.block _ ss] => ss
+      | ss => ss
+    match body with
+    | .varDecl _ { kind := .const, type := some (.keyword _ "never"), .. } :: _ => true
+    | _ => false
+  | _ => false
+
+/-- A clause of a `switch` with its final `return;` turned into `break;`.
+The two do the same when nothing follows the `switch` in a `void`
+function. -/
+def Stmt.clauseReturnToBreak (ss : List Stmt) : List Stmt :=
+  match ss.getLast? with
+  | some (.returnStmt sp none) => ss.dropLast ++ [.breakStmt sp]
+  | _ => ss
+
+/-- The statements of a borrowing function with each top-level `switch`
+written as an `if` chain (`switchChain`). A `switch` whose `default` checks
+exhaustiveness (`endsInNeverCheck`) stays a `switch`, which the translator
+reads as a `match` on the tag of a union, so the `default` never runs. In
+the last statement of a `void` function its clauses' `return;` becomes
+`break;`. A clause of the last statement of
+a `void` function may end with `return;`, which ends the function as the end
+of the chain does. A `switch` that does not fit stays, and the borrow check
+refuses it. -/
+def Stmt.borrowSwitches (void : Bool) : List Stmt → List Stmt
+  | [] => []
+  | s :: rest =>
+    let s' := match s with
+      | .switchStmt sp d cs =>
+        -- The clauses share one scope, so a declaration outside braces
+        -- has a temporal dead zone across them and may clash with one of
+        -- another clause. Separate branches would lose both, so such a
+        -- `switch` stays, and the borrow check refuses it.
+        if clausesDeclare cs then s
+        else if Stmt.endsInNeverCheck cs then
+          if void && rest.isEmpty then
+            .switchStmt sp d (cs.map fun (t, ss) => (t, Stmt.clauseReturnToBreak ss))
+          else s
+        else
+        match Stmt.switchChain sp d (void && rest.isEmpty) cs with
+        | some (some c) => c
+        -- No clause does anything. JS still evaluates `d`, so only a
+        -- literal `d` may go.
+        | some none => if d.isSwitchLiteral then .block sp [] else s
+        | none => s
+      | _ => s
+    s' :: Stmt.borrowSwitches void rest
+
 /-- The updates of a borrowing function's body and the value it returns.
 A `void` function may end with a bare `return`, which the updates leave out.
 A function of another return type must end with `return e`, and `e` is the
 value. A `return;` in the final loop of a `void` function becomes
-`break;` (`borrowLoopReturns`). -/
+`break;` (`borrowLoopReturns`), and a `switch` becomes an `if` chain
+(`borrowSwitches`). -/
 def Stmt.borrowSplit (ret : Option TypeExpr) : Stmt → Option (List Stmt × Option Expr)
   | .block _ ss =>
     match ret, ss.getLast? with
-    | some (.keyword _ "void"), some (.returnStmt _ none) => some (Stmt.borrowLoopReturns ss.dropLast, none)
-    | some (.keyword _ "void"), _ => some (Stmt.borrowLoopReturns ss, none)
-    | some _, some (.returnStmt _ (some e)) => some (ss.dropLast, some e)
+    | some (.keyword _ "void"), some (.returnStmt _ none) =>
+      some (Stmt.borrowLoopReturns (Stmt.borrowSwitches true ss.dropLast), none)
+    | some (.keyword _ "void"), _ => some (Stmt.borrowLoopReturns (Stmt.borrowSwitches true ss), none)
+    | some _, some (.returnStmt _ (some e)) => some (Stmt.borrowSwitches false ss.dropLast, some e)
     | _, _ => none
   | _ => none
 
@@ -1148,10 +1299,22 @@ def mapParamIndices (params : List Param) : List Nat :=
 def paramNamesAt (params : List Param) (indices : List Nat) : List String :=
   indices.filterMap fun i => (params[i]?).map (·.name)
 
+/-- What the borrow checks read of a statement at the top of a borrowing
+body. A `switch` that ends in a check of exhaustiveness, which
+`borrowSwitches` keeps, reads as an `if` on its scrutinee that holds the
+statements of every clause, so the checks apply to each clause and to the
+scrutinee. Any other `switch` that is left did not fit the `if` chain, and
+the checks refuse it. -/
+def Stmt.borrowView : Stmt → Stmt
+  | .switchStmt sp d cs =>
+    if Stmt.endsInNeverCheck cs then .ifStmt sp d (.block sp (cs.flatMap (·.2))) none
+    else .switchStmt sp d cs
+  | s => s
+
 /-- A statement that may stand at the top of the body of a borrowing
 function. `returns` says whether the function returns a value. -/
 def Stmt.borrowTop (ps : List String) (returns : Bool) (s : Stmt) : Bool :=
-  s.borrowUpdate ps || (!returns && s.borrowEarlyReturn ps) || (returns && s.borrowEarlyValue ps)
+  s.borrowView.borrowUpdate ps || (!returns && s.borrowEarlyReturn ps) || (returns && s.borrowEarlyValue ps)
 
 /-- The candidate map parameters for copy-out, in parameter order. Every
 mutable `Map` parameter must be changed by some statement, and every
@@ -1162,7 +1325,7 @@ def borrowCandidate? (params : List Param) (ret : Option TypeExpr) (body : Stmt)
   let is := mapParamIndices params
   let ps := paramNamesAt params is
   if is.isEmpty || params.any (·.optional) || ss.isEmpty || !(ss.all (·.borrowTop ps value.isSome)) ||
-      !(ps.all fun p => ss.any fun s => (s.borrowTargets ps).contains p) ||
+      !(ps.all fun p => ss.any fun s => (s.borrowView.borrowTargets ps).contains p) ||
       !(value.all fun e => e.borrowValue && ps.all (fun p => !e.leaks p)) ||
       (value.isSome && (let r := borrowResultName (params.map (·.name)) body
         params.any (·.name == r) || body.mentions r)) then none
@@ -1211,7 +1374,7 @@ def borrowParam? (borrows : List (String × List Nat)) (params : List Param)
   let is ← borrowCandidate? params ret body
   let ps := paramNamesAt params is
   let (ss, _) ← body.borrowSplit ret
-  if ss.all (·.borrowCallsValid borrows (params.map (·.name)) ps) then some is else none
+  if ss.all (·.borrowView.borrowCallsValid borrows (params.map (·.name)) ps) then some is else none
 
 /-- The borrowed variables of a call: the identifier at each borrowed index,
 with its span. -/
@@ -1318,19 +1481,6 @@ def Stmt.constAssignedIn (s : Stmt) (rest : List Stmt) : Bool :=
 
 @[simp] theorem Stmt.constAssignedIn_nil (s : Stmt) : s.constAssignedIn [] = false := by
   cases s <;> simp [Stmt.constAssignedIn, Stmt.assignsList]
-
-/-- A clause of a `switch` declares a local at its top, outside braces. The
-clauses share one scope (ECMA-262 §14.12.2, §14.12.4): such a local is in
-its temporal dead zone from the start of the case block, and two clauses
-may not declare the same name. A name that ends in `'` is one that the
-hoisting of a call that can throw made (`Eval.Stmt.hoisted`). JS has no such
-name, and only the statement after it, in the same clause, reads it, so it
-does not count. -/
-def clausesDeclare (clauses : List (Option Expr × List Stmt)) : Bool :=
-  clauses.any fun (_, body) => body.any fun
-    | .varDecl _ d => !d.name.endsWith "'"
-    | .destructure .. | .objectDestructure .. => true
-    | _ => false
 
 /-- A property of an interface. -/
 structure Field where

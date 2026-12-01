@@ -19,8 +19,10 @@ translator writes for every function it accepts.
 -/
 namespace tolean.Go.IR
 
-/-- The types that Go adds to the IR: none yet. -/
+/-- The types that Go adds to the IR. -/
 inductive TyExt where
+  /-- `Go.error`, Go's `error`, which is `Option GoError`. -/
+  | error
 deriving BEq, Repr, DecidableEq
 
 /-- The operations that Go adds to the IR, each with the number of arguments
@@ -42,6 +44,14 @@ inductive ExprExt where
   | indexFault
   /-- `(Go.sliceLen xs)`: `len(xs)` of a slice. -/
   | sliceLen
+  /-- `(none : Go.error)`: the error `nil`. -/
+  | errNil
+  /-- `(Go.errorsNew s)`: `errors.New(s)`. -/
+  | errorsNew
+  /-- `(Go.errorf e)`: `fmt.Errorf` with a leading `%w` of `e`. -/
+  | errorf
+  /-- `(Go.isNil e)`: `e == nil` on an error. -/
+  | isNil
   /-- `(Go.sliceAt xs i z)`: `xs[i]` of a slice, or `z`, the zero value of the
   element type, out of range. -/
   | sliceAt
@@ -60,6 +70,9 @@ inductive ExprExt where
   /-- `(Go.upTo a b)`: the values of a counter from `a` up to below `b`. Only
   a loop's list of items uses it. -/
   | upTo
+  /-- `a` itself, on a string: a conversion to a type of the package over
+  `string`. -/
+  | asString
   /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
   | sliceFrom
   /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
@@ -87,8 +100,8 @@ def leanName (names : tolean.IR.Names) (name : String) : String :=
   tolean.IR.leanNameIn leanNames names name
 
 instance : tolean.IR.PrintTy TyExt where
-  print _ t := nomatch t
-  namesParam _ t := nomatch t
+  print names | .error => leanName names "Go.error"
+  namesParam _ _ := false
   binders _ := ""
   -- The Go translator writes no map or set type yet. A Go map has no order,
   -- unlike the shared IR's map, so it will need a model of its own.
@@ -142,6 +155,10 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .strGt, [a, b] => s!"({leanName names "Go.strGt"} {arg a} {arg b})"
   | .strGe, [a, b] => s!"({leanName names "Go.strGe"} {arg a} {arg b})"
   | .indexFault, [a, b] => s!"({leanName names "Go.indexFault"} {arg a} {arg b})"
+  | .errNil, [] => s!"(none : {leanName names "Go.error"})"
+  | .errorsNew, [a] => s!"({leanName names "Go.errorsNew"} {arg a})"
+  | .errorf, [a] => s!"({leanName names "Go.errorf"} {arg a})"
+  | .isNil, [a] => s!"({leanName names "Go.isNil"} {arg a})"
   | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
   | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
   | .sliceFault, [a, b] => s!"({leanName names "Go.sliceFault"} {arg a} {arg b})"
@@ -151,6 +168,7 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
   | .upTo, [a, b] => s!"({leanName names "Go.upTo"} {arg a} {arg b})"
+  | .asString, [a] => a
   | .args, [a] => a
   | .args, args@(_ :: _) => "(" ++ ", ".intercalate args ++ ")"
   | _, _ => ""

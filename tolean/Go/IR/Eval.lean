@@ -51,12 +51,17 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .strGt, [.str a, .str b] => some (.bool (tolean.Go.strGt a b))
   | .strGe, [.str a, .str b] => some (.bool (tolean.Go.strGe a b))
   | .indexFault, [.str s, .int i] => some (.str (tolean.Go.indexFault s i))
+  | .errNil, [] => some (.err none)
+  | .errorsNew, [.str s] => some (.err (tolean.Go.errorsNew s))
+  | .errorf, [.err e] => some (.err (tolean.Go.errorf e))
+  | .isNil, [.err e] => some (.bool (tolean.Go.isNil e))
   | .sliceLen, [.slice vs] => some (.int (tolean.Go.sliceLen vs))
   | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)
   | .sliceFault, [.slice vs, .int i] => some (.str (tolean.Go.sliceFault vs i))
   | .sliceSet, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
   | .sliceAppend, [.slice a, .slice b] => some (.slice (a ++ b))
   | .after, [_, m] => some m
+  | .asString, [.str s] => some (.str s)
   | .sliceFrom, [.slice vs, .int a] => some (.slice (tolean.Go.sliceFrom vs a))
   | .sliceFromFault, [.slice vs, .int a] => some (.str (tolean.Go.sliceFromFault vs a))
   -- The output binds the tuple to `_` and never reads it, so its value is

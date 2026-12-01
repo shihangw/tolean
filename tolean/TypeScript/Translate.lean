@@ -1459,6 +1459,15 @@ def endsInThrow : List Stmt → Bool
 /-- The clause does not run into the next: it ends in `break` or in `throw`. -/
 def clauseEnds (body : List Stmt) : Bool := endsInBreak body || endsInThrow body
 
+/-- The body that runs for a clause whose statements are `body`, followed
+by the clauses `more`, and the clauses after that body. A clause with no
+statements, as in `case 'a': case 'b': return 1;`, runs straight into the
+next one (CaseBlockEvaluation, ECMA-262 §14.12.4), so its labels share the
+next clause's body. -/
+def clauseGroup : List Stmt → List (Option Expr × List Stmt) → List Stmt × List (Option Expr × List Stmt)
+  | [], (_, ss) :: more => clauseGroup ss more
+  | ss, more => (ss, more)
+
 /-- The statements of a clause without the `break` it ends in. -/
 def dropBreak : List Stmt → List Stmt
   | [] => []
@@ -4911,9 +4920,10 @@ def translateSwitch (fuel : Nat) (env : Env) (s : Span) (disc : Expr)
   unless 2 ≤ sw.tags.length do reject s "a switch needs at least two members of its union left to test"
   match clauses with
   | (some _, _) :: _ =>
-    if tail.isRet && clauses.all (fun c => alwaysReturns (clauseStatements c.2)) then
+    -- A clause with no statements shares the body of the next one.
+    if tail.isRet && clauses.all (fun c => c.2.isEmpty || alwaysReturns (clauseStatements c.2)) then
       translateClauses fuel env s sw sw.tags none clauses rest
-    else if clauses.dropLast.any (fun c => !(alwaysReturns (clauseStatements c.2) || clauseEnds c.2)) then
+    else if clauses.dropLast.any (fun c => !(c.2.isEmpty || alwaysReturns (clauseStatements c.2) || clauseEnds c.2)) then
       reject s fallthroughReason
     else
       -- The clauses end in `break` and change locals, as the branches of an
@@ -4953,10 +4963,10 @@ def translateClauses (fuel : Nat) (env : Env) (s : Span) (sw : SwitchOn) (tags :
       | some member =>
         if !tags.contains tag then
           reject test.span s!"an earlier case of the switch already takes '{tag}'"
-        else if !alwaysReturns (clauseStatements body) then reject test.span fallthroughReason
+        else if !alwaysReturns (clauseStatements (clauseGroup body more).1) then reject test.span fallthroughReason
         else
           let whenTag ←
-            translateStatements fuel (env.narrow sw.name member) .ret (clauseStatements body)
+            translateStatements fuel (env.narrow sw.name member) .ret (clauseStatements (clauseGroup body more).1)
           let others := tags.filter (· != tag)
           if others.isEmpty then
             if known != some tag then
@@ -5002,7 +5012,8 @@ def translateStateClauses (fuel : Nat) (env : Env) (s : Span) (sw : SwitchOn) (t
           reject test.span s!"an earlier case of the switch already takes '{tag}'"
         else
           let whenTag ←
-            translateStateClause fuel (env.narrow sw.name member) test.span names more.isEmpty body
+            translateStateClause fuel (env.narrow sw.name member) test.span names (clauseGroup body more).2.isEmpty
+              (clauseGroup body more).1
           let others := tags.filter (· != tag)
           if others.isEmpty then
             if known != some tag then
@@ -5384,11 +5395,11 @@ def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeEx
     | some (ss, _) =>
       match ss.find? (fun s => !s.borrowTop ps false) with
       | some s => some (s.span, pre ++ "a map borrow may hold only set, delete and throw statements, \
-          calls that pass its maps on, const declarations, if statements, for…of loops over a \
-          variable and early returns, and its expressions may only read values, with get, has, \
+          calls that pass its maps on, const declarations, if statements, switch statements whose \
+          clauses end in break or return, for…of loops over a variable and early returns, and its expressions may only read values, with get, has, \
           fields and operators, and call no other function")
       | none =>
-        match ps.find? (fun p => !ss.any fun s => (s.borrowTargets ps).contains p) with
+        match ps.find? (fun p => !ss.any fun s => (s.borrowView.borrowTargets ps).contains p) with
         | some p => some (ret.span, pre ++ s!"the map parameter '{p}' is never changed")
         | none => none
 
