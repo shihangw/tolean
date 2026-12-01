@@ -758,20 +758,19 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	}
 	l := ls[g.pick(len(ls))]
 	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
-	// range. gc tests that bound before the other checks of the expression, so
-	// it comes first in the statement, with a constant or a computed bound that
-	// has no check.
+	// range. gc tests that bound, with the checks of the bound, before the
+	// other checks of the expression, so it comes first in the statement. A
+	// computed bound is always written: it may have marked a local as used.
 	base := l.name
 	if !g.noSlice && g.checks == g.lineChecks && g.chance(0.3) {
-		a := strconv.Itoa(g.pick(4))
-		if g.chance(0.5) {
-			checks := g.checks
-			if e, ok := g.nonConst(tInt, depth-1); ok && g.checks == checks {
-				a = e
+		a := ""
+		if !g.chance(0.2) {
+			a = strconv.Itoa(g.pick(4))
+			if g.chance(0.5) {
+				if e, ok := g.nonConst(tInt, depth-1); ok {
+					a = e
+				}
 			}
-		}
-		if g.chance(0.2) {
-			a = ""
 		}
 		base = fmt.Sprintf("%s[%s:]", l.name, a)
 		g.checks++
@@ -792,25 +791,46 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	return fmt.Sprintf("%s[%s]", base, i), true
 }
 
+// usedSet returns whether each local in scope counts as used, for
+// restoreUsed to undo an expression that is dropped.
+func (g *gen) usedSet() []bool {
+	used := make([]bool, len(g.locals))
+	for j, l := range g.locals {
+		used[j] = l.used
+	}
+	return used
+}
+
+func (g *gen) restoreUsed(used []bool) {
+	for j, u := range used {
+		g.locals[j].used = u
+	}
+}
+
 // index returns int(s[i]) or int64(s[i]). Go refuses a constant index that
 // is negative, and a constant index out of the range of a constant string, so
 // a constant index is a small literal and the string is not constant then.
 func (g *gen) index(t ty, depth int) (string, bool) {
 	// A failed attempt reads no local, because only a constant fails, so no
-	// local counts as used when the index is dropped.
+	// local counts as used when the index is dropped. The string is written
+	// first, as it is printed, so that g.checks counts its checks before those
+// of the index.
 	var s, i string
 	if g.chance(0.5) {
-// The index is generated before the string but printed after it.
-// A slice bound here could follow an earlier check in the string.
+		used := g.usedSet()
+		checks, panics := g.checks, g.panics
+		s, _ = g.expr(tString, depth)
+// Keep slice bounds out of the index, which follows the string's checks.
 saved := g.noSlice
 g.noSlice = true
 		e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth)
 g.noSlice = saved
 		if !ok {
+			g.restoreUsed(used)
+			g.checks, g.panics = checks, panics
 			return "", false
 		}
 		i = e
-		s, _ = g.expr(tString, depth)
 	} else {
 		e, ok := g.nonConst(tString, depth)
 		if !ok {

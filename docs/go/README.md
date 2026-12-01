@@ -554,5 +554,10 @@ from `tests/go` after `lake build`:
 go run ./differential
 ```
 
+A failing seed is a bug in the generator, the translator or the printer;
+[this record](../decisions/2026-12-05-go-differential-seeds.md) shows
+one of each. Rebuild `tolean` before a run, because a stale binary gives
+false failures.
+
 `TOLEAN_SEED` repeats a run, `TOLEAN_PROGRAMS` sets the number of random
 programs, and `TOLEAN_KEEP=1` keeps the generated files.

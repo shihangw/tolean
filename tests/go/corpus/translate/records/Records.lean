@@ -17,7 +17,7 @@ def Make (name : String) (price : Int) : Item :=
   ({ Name := name, Price := price, Sold := false } : Item)
 
 def Sell (it : Item) : Item :=
-  let it := { it with Sold := true }
+  let it := ({ it with Sold := true } : type_of% it)
   it
 
 def Total (a : Item) (b : Item) : Int :=
