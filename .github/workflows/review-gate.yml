@@ -1,64 +1,110 @@
-# Requires a review of the PR's current head commit with no blocking
-# findings. The review must be pinned to the head commit and name it in a
-# "Reviewed-head: <sha>" line, so any push needs a new review. AGENTS.md
-# describes the format.
+# Posts the commit status `review-gate` on a PR's head commit. It passes when
+# (a) a PR comment headed "## Independent review summary" names the current
+# head in its "Head:" line, and (b) the PR has no unresolved review threads.
+# The format comes from .agents/skills/independent-code-reviewer/SKILL.md.
 #
-# A pull_request_review run has GITHUB_SHA set to the PR's merge commit,
-# but GitHub attaches its check run to the PR's head commit, the same
-# commit the pull_request runs report on. The script reads the head from
-# the event payload, not from GITHUB_SHA.
+# An issue_comment run belongs to the default branch, not the PR, so the job's
+# own check would not land on the PR head. Every trigger therefore reports
+# through the commit status on the head SHA, and that status is the required
+# check. The job itself succeeds unless it cannot compute or post the status.
 name: review-gate
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    branches: [main]
   pull_request_review:
-    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+  issue_comment:
+    types: [created, edited]
 
 permissions:
   contents: read
   pull-requests: read
+  statuses: write
 
 concurrency:
-  group: review-gate-${{ github.event.pull_request.number }}
+  group: review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
-  review-gate:
-    name: review-gate
-    if: github.event.pull_request.base.ref == 'main'
+  status:
+    name: post review-gate status
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/github-script@v7
         with:
           script: |
-            const head = context.payload.pull_request.head.sha;
-            const reviews = await github.paginate(github.rest.pulls.listReviews, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-              per_page: 100,
-            });
-            const pinned = reviews
-              .filter((r) => r.commit_id === head && r.state !== 'DISMISSED' &&
-                (r.body || '').includes('Reviewed-head: ' + head))
-              .sort((a, b) => new Date(a.submitted_at) - new Date(b.submitted_at));
-            const fix = 'Post a PR review on commit ' + head + ' whose body has the lines ' +
-              '"Reviewed-head: ' + head + '" and "Verdict: no blocking findings".';
-            if (pinned.length === 0) {
-              core.setFailed('No review for head ' + head + '. ' + fix);
+            // The event payload may hold a stale head, so read the PR afresh.
+            const number = context.payload.pull_request
+              ? context.payload.pull_request.number
+              : context.payload.issue.number;
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (pr.base.ref !== 'main') {
+              core.info('PR #' + number + ' targets ' + pr.base.ref + ', not main. Nothing to check.');
               return;
             }
-            const latest = pinned[pinned.length - 1];
-            const lines = (latest.body || '').split(/\r?\n/).map((l) => l.trim().toLowerCase());
-            const clean = lines.includes('verdict: no blocking findings');
-            const blocking = lines.includes('verdict: blocking findings');
-            if (blocking) {
-              core.setFailed('The latest review of head ' + head + ' (' + latest.html_url + ') has blocking findings. ' +
-                'Fix them, push, and get a new review. ' + fix);
-            } else if (!clean) {
-              core.setFailed('The latest review of head ' + head + ' (' + latest.html_url + ') has no verdict line. ' + fix);
-            } else {
-              core.info('Review ' + latest.html_url + ' of head ' + head + ' has no blocking findings.');
+            const head = pr.head.sha;
+            const short = head.slice(0, 7);
+            const problems = [];
+
+            // (a) An independent review summary of the current head.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: number, per_page: 100,
+            });
+            const summaries = comments.filter((c) =>
+              (c.body || '').trimStart().startsWith('## Independent review summary'));
+            const heads = summaries.map((c) => {
+              const m = (c.body || '').match(/^Head:\s*`?([0-9a-f]{7,40})`?\s*$/im);
+              return m ? m[1].slice(0, 7) : null;
+            });
+            if (summaries.length === 0) {
+              problems.push('No "## Independent review summary" comment on the PR. ' +
+                'A reviewer must post one, following .agents/skills/independent-code-reviewer/SKILL.md.');
+            } else if (!heads.includes(short)) {
+              problems.push('No "## Independent review summary" comment has Head: `' + short +
+                '` (found: ' + heads.map((h) => h || 'no Head line').join(', ') + '). ' +
+                'The head changed since the last review; a reviewer must review ' + short +
+                ' and edit the summary in place.');
             }
+
+            // (b) No unresolved review threads.
+            const query = `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $cursor) {
+                    nodes { isResolved comments(first: 1) { nodes { url } } }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }`;
+            const unresolved = [];
+            let cursor = null;
+            for (;;) {
+              const result = await github.graphql(query, { owner, repo, number, cursor });
+              const threads = result.repository.pullRequest.reviewThreads;
+              for (const t of threads.nodes) {
+                if (!t.isResolved) unresolved.push(t.comments.nodes[0] ? t.comments.nodes[0].url : '(no comment)');
+              }
+              if (!threads.pageInfo.hasNextPage) break;
+              cursor = threads.pageInfo.endCursor;
+            }
+            if (unresolved.length > 0) {
+              problems.push(unresolved.length + ' unresolved review thread(s): ' + unresolved.join(' ') +
+                '. Fix each finding and have the reviewer resolve its thread.');
+            }
+
+            const pass = problems.length === 0;
+            const description = pass
+              ? 'Review summary is for ' + short + ' and no threads are unresolved'
+              : (summaries.length === 0 || !heads.includes(short) ? 'No review summary for ' + short : 'Unresolved review threads') +
+                (problems.length > 1 ? ' (and more)' : '');
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: head, state: pass ? 'success' : 'failure',
+              context: 'review-gate', description: description.slice(0, 140),
+              target_url: context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + context.runId,
+            });
+            if (pass) core.info('review-gate passes for ' + head + '.');
+            else core.notice('review-gate fails for ' + head + ':\n- ' + problems.join('\n- '));

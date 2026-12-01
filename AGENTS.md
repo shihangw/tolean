@@ -8,15 +8,10 @@
 
 ## Review gate
 
-The `review-gate` check passes only when a pull request has a review of its
-current head commit with no blocking findings. Post the review on the head
-commit, and put these lines in its body:
-
-```
-Reviewed-head: <full head commit SHA>
-Verdict: no blocking findings
-```
-
-If the review finds problems, write `Verdict: blocking findings` instead.
-The check reads the latest such review of the head and ignores dismissed
-ones. Any push changes the head, so it needs a new review.
+The required `review-gate` status on a pull request's head commit passes when
+two things hold. First, a PR comment headed `## Independent review summary`
+has a `Head:` line with the first seven characters of the current head SHA.
+Second, the PR has no unresolved review threads. Findings are inline review
+threads, and each reviewer keeps one summary comment and edits it in place,
+as `.agents/skills/independent-code-reviewer/SKILL.md` describes. Any push
+changes the head, so the summary needs a new review round.
