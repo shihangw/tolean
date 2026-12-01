@@ -323,16 +323,31 @@ def allowedPosition (slice position : String → Bool) : IR.Expr → Bool
 
 end
 
-/-- The arguments of the calls that `b` binds. -/
-def callArgs : IR.Body → List IR.Expr
+/-- The calls that `b` binds, with their callees and arguments. -/
+def callArgs : IR.Body → List (String × List IR.Expr)
   | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => []
   | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest =>
     callArgs rest
   | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
   | .handle a _ b => callArgs a ++ callArgs b
   | .fold _ _ body _ rest _ => callArgs body ++ callArgs rest
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => args ++ callArgs rest
-  | .letCall _ _ _ _ _ _ _ body args rest => args ++ callArgs body ++ callArgs rest
+  | .bind _ r args rest | .letBorrow _ _ _ r _ args rest => (r.name, args) :: callArgs rest
+  | .letCall _ r _ _ _ _ _ body args rest => (r.name, args) :: callArgs body ++ callArgs rest
+
+/-- Whether `e` indexes or slices: `xs[i]`, `s[i]`, `xs[i:]`, their tests,
+or `xs[i] = v`. -/
+def slicing : IR.Expr → Bool
+  | .ext .sliceFrom _ | .ext .sliceFromFault _ => true
+  | e => isIndex e
+
+/-- Whether the function `name` with `body` is free of indexes, given the
+functions before it that are (`free`). It must neither index nor slice,
+and call only such functions of the package: an imported or a recursive
+callee, which is not among them, counts as one that indexes, and so does a
+method (`T.M`). -/
+def indexFree (free : List String) (name : String) (body : IR.Body) : Bool :=
+  !name.contains '.' && !((bodyParts body).1.any slicing) &&
+    body.refs.all fun r => free.contains r.name
 
 /-- Whether the function with `params`, result `ret` and `body` may index
 in a way that the link proof cannot afford (#406). The proof unfolds and
@@ -347,13 +362,13 @@ over a list literal of constants or up to such a bound, and `len` of such a
 slice, and the slice is a parameter, a local list literal of constants and
 parameters that hold no slice, or an index of one of them, where neither is
 bound again. A loop element, the result of a call and a slice written through are
-not such slices. Each argument of a call, also in a function that does not
-index, is a constant, a parameter or counter that keeps its value, `len` of
+not such slices. Each argument of a call of a function that may index, also
+in a function that does not index itself, is a constant, a parameter or counter that keeps its value, `len` of
 such a slice, or arithmetic and division on them, since the callee may
 index at it. Types still bound the depth: in a function that indexes,
 no parameter, result, literal or loop may have a type that takes three
 indexes, counting a string as one. -/
-def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
+def deepIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
   let (es, ts) := bodyParts body
   let tys := ret :: params.map (·.2) ++ ts ++ es.filterMap fun
     | .list _ t => some (.list t)
@@ -393,14 +408,15 @@ def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) :
     | _ => true
   -- A callee may index at an argument, so an argument that carries an index,
   -- directly or through a local, chains the two indexes. Whether or not the
-  -- function indexes itself, each argument is a constant, a parameter or a
-  -- counter that keeps its value, `len` of an allowed slice, or arithmetic on
-  -- them.
+  -- function indexes itself, each argument of a callee that may index
+  -- (`indexFree`) is a constant, a parameter or a counter that keeps its
+  -- value, `len` of an allowed slice, or arithmetic on them.
   let argName (n : String) := (params.any (·.1 == n) && once n == 0) || position n
   let argument : IR.Expr → Bool
     | .bool _ | .string _ => true
     | a => allowedPosition slice argName a
-  !((callArgs body ++ es.flatMap (fun | .call _ args => args | _ => [])).all argument) ||
+  (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
+    (fun (callee, args) => !free.contains callee && !args.all argument) ||
   -- A function that indexes nothing keeps its theorem, whatever its types.
   es.any isIndex && (tys.any (fun t => indexLevels t ≥ 3 || match t with
       | .except _ t => indexLevels t ≥ 3
@@ -634,8 +650,9 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
   | _ => throw "not a loop"
 
 /-- Why the certificate leaves out the function `d`, or `none` when it has
-a theorem. `covered` holds the functions before it that have one. -/
-def refusal (structs : Structs) (ns : String) (covered : List String) :
+a theorem. `covered` holds the functions before it that have one, and `free`
+the ones that are free of indexes (`indexFree`). -/
+def refusal (structs : Structs) (ns : String) (covered free : List String) :
     IR.Decl → Option String
   | .function _ params ret body =>
     if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
@@ -645,7 +662,7 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
       some "it calls a function that has no certificate"
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
-    else if deepIndex params ret body then
+    else if deepIndex free params ret body then
       some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
     else none
   | _ => some "not a function"
@@ -692,6 +709,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     (structDecoder structs transNs n fs).map fun _ => tolean.IR.identName s!"dec{n}"
   let mut covered : List String := []
   let mut skipped : List (String × String) := []
+  -- The functions so far that neither index nor call one that may.
+  let mut free : List String := []
   let mut theorems : Array String := #[]
   -- The loop lemmas so far: a theorem uses those of its callees too.
   let mut loopNames : List String := []
@@ -699,8 +718,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut depths : List (String × Nat) := []
   let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
-    let .function name params ret _ := d | continue
-    if let some reason := refusal structs transNs covered d then
+    let .function name params ret body := d | continue
+    if indexFree free name body then
+      free := name :: free
+    if let some reason := refusal structs transNs covered free d then
       skipped := skipped ++ [(name, reason)]
       continue
     let .function _ _ _ body := d | continue

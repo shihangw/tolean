@@ -80,18 +80,25 @@ another, so the rule (`deepIndex`) is an allowlist that reads only the
 syntax. A function that indexes has a theorem only if each slice that it
 indexes is a parameter, a local list literal of constants and parameters
 that hold no slice, or an index of one of them, none of them bound again,
-and each position is built from `int` parameters
-that keep their value, constants, counters of loops over constants or up to
-such a bound, and `len` of such a slice. No call may take an argument that
-indexes, because the callee may index at it, as in `H(g, g[i])`. In
-addition, no parameter, result, literal or loop of the function may have a
-type that takes three indexes, counting a string as one, such as `[][][]int` or `[][]string`. This leaves
-out indexes at a loop element of another slice, as in `xs[i]` for each `i`
-of `is`, and indexes of a local slice written through, as in `xs[i] = v`,
-whose certificates compiled before. The rule for arguments also leaves out
-calls with a local, a loop element, a package variable, a call or a literal
-as an argument, such as `Quo(mean, 2)` after `mean := Quo(total, count)`.
-Restoring these functions is #425.
+and each position is built from `int` parameters that keep their value,
+constants, counters of loops over constants or up to such a bound, and `len`
+of such a slice. In addition, no parameter, result, literal or loop of the
+function may have a type that takes three indexes, counting a string as one,
+such as `[][][]int` or `[][]string`. This leaves out indexes at a loop
+element of another slice, as in `xs[i]` for each `i` of `is`, and indexes of
+a local slice written through, as in `xs[i] = v`, whose certificates
+compiled before.
+
+A callee may index at an argument, so a call passes on the chain of indexes
+that its arguments carry. The rule for arguments needs no dataflow either:
+it holds only for a callee that may index, and each argument of one is a
+constant, a parameter or counter that keeps its value, `len` of an allowed
+slice, or arithmetic on them. A callee is free of indexes (`indexFree`) when
+the package defines it before the caller, and neither it nor a function
+that it calls indexes or slices. An imported or recursive callee and a
+method count as callees that index, so `methods.Distance`, which calls
+`p.Add(…)` on a local, loses its theorem too. Restoring these functions is
+#425.
 
 ## Loops
 
