@@ -167,7 +167,9 @@ theorem caseTest_eval {ρ : Eval.Env} {tag : Option Expr} {v : Val} (ht : TagVal
     · simp only [Res.andThen_ok]
       cases v <;> cases w <;>
         simp [Eval.operate, Eval.binary, Eval.eqVal, boolOf, Res.lift]
-      cases Eval.eqFields _ _ <;> rfl
+      all_goals first
+        | (cases Eval.eqFields _ _ <;> rfl)
+        | (rename_i a b; cases a <;> cases b <;> simp [Res.andThen])
 
 theorem matchAny_nil (ρ : Eval.Env) (v : Val) : Eval.matchAny p fuel ρ v [] = some (.ok false) := by
   rw [Eval.matchAny]
@@ -209,6 +211,7 @@ theorem or_bool (sp : Span) (l r : Expr) (ρ : Eval.Env) :
     | pair _ _ => rfl
     | strct _ => rfl
     | slice _ => rfl
+    | err _ => rfl
 
 theorem caseCond_none {sp : Span} {tag : Option Expr} {es : List Expr} (h : caseCond sp tag es = none) :
     es = [] := by
@@ -267,6 +270,7 @@ theorem execStmt_if_eq (sp : Span) (c : Expr) (t : Stmt) (els : Option Stmt) (ρ
     | pair _ _ => rfl
     | strct _ => rfl
     | slice _ => rfl
+    | err _ => rfl
 
 theorem execClauses_case (sp : Span) (es : List Expr) (body : List Stmt) (rest : List CaseClause)
     (dflt : Option (List Stmt)) (ρ : Eval.Env) (v : Val) :
