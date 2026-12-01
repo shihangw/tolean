@@ -1157,14 +1157,16 @@ def Stmt.switchChain (sp : Span) (d : Expr) (returnOk : Bool) :
   -- would say the same, but the translator narrows a tagged union only on a
   -- test of one tag.
   -- Before a `default`, the label adds nothing, because the `default` takes
-  -- every value that no later case takes.
+  -- every value that no later case takes. A label can go only when it is a
+  -- literal, as below.
   | (some lab, []) :: next@((some _, _) :: _) => do
     match ← Stmt.switchChain sp d returnOk next with
-    | none => some none
+    | none => if lab.isSwitchLiteral then some none else none
     | some (.ifStmt sp' c t e) =>
       some (some (.ifStmt sp (.binary sp .strictEq d lab) t (some (.ifStmt sp' c t e))))
     | some _ => none
-  | (some _, []) :: next@((none, _) :: _) => Stmt.switchChain sp d returnOk next
+  | (some lab, []) :: next@((none, _) :: _) =>
+    if lab.isSwitchLiteral then Stmt.switchChain sp d returnOk next else none
   | (some lab, ss) :: rest => do
     let body ← Stmt.switchClauseBody returnOk rest.isEmpty ss
     let e ← Stmt.switchChain sp d returnOk rest
