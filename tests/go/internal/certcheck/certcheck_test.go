@@ -76,3 +76,15 @@ exit "$status"
 		t.Fatal("a changed certificate reused the old success")
 	}
 }
+
+func TestLeanError(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Repro.lean:1:0: error: test rejection":                       true,
+		"Cert.lean:15:16: error(lean.unknownIdentifier): Unknown `S`": true,
+		"Cert.lean:1:0: warning: declaration uses `sorry`":            false,
+	} {
+		if got := leanError.MatchString(text); got != want {
+			t.Errorf("leanError on %q: %v, want %v", text, got, want)
+		}
+	}
+}
