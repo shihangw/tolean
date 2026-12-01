@@ -548,7 +548,7 @@ theorem outcome_map {α β : Type} (d : List Val) (a : α) (f : α → β) :
 /-- `s[i]` gives the byte at `i`, unless the test of the index fails. -/
 theorem index_outcome (s : String) (i : Int) :
     Eval.indexString (.str s) (.int i) = some (outcome [.str (indexFault s i)] (.int (byteAt s i))) := by
-  have hlen : byteLen s = ((Eval.strBytes s).length : Int) := rfl
+  have hlen : byteLen s = ((Eval.strBytes s).length : Int) := by rw [byteLen_eq]; rfl
   unfold Eval.indexString outcome indexFault
   by_cases hb : 0 ≤ i ∧ i.toNat < (Eval.strBytes s).length
   · have hb' : 0 ≤ i ∧ i < byteLen s := by rw [hlen]; omega
@@ -557,6 +557,7 @@ theorem index_outcome (s : String) (i : Int) :
     simp [byteAt, bytes, Eval.strBytes, List.getElem?_eq_getElem h2]
   · have hb' : ¬ (0 ≤ i ∧ i < byteLen s) := by rw [hlen]; omega
     simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, indexMessage_ne]
+    rw [hlen]
     rfl
 
 /-- `xs[i]` on a slice gives the element at `i`, unless the test of the index
@@ -1803,7 +1804,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
                   checkVals_append hint checkVals_nil, ?_⟩
                 rw [hev, he]
-                exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil, sliceLen]; try rfl)
+                exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil, sliceLen, byteLen_eq]; try rfl)
               | _ => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
             | toInt | toInt64 =>
               by_cases htc : tc.isNum = true

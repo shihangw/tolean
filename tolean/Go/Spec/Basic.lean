@@ -30,8 +30,13 @@ as Go's `len`, indexing and orders do. -/
 /-- The bytes of a string: its UTF-8 encoding. -/
 def bytes (s : String) : List UInt8 := s.toUTF8.toList
 
-/-- `len(s)`: the number of bytes of `s`. -/
-def byteLen (s : String) : Int := (bytes s).length
+/-- `len(s)`: the number of bytes of `s`. It is irreducible: otherwise a
+unification can encode a literal string while `simp` rewrites around it,
+which exhausts the recursion depth (#416). -/
+@[irreducible] def byteLen (s : String) : Int := (bytes s).length
+
+theorem byteLen_eq (s : String) : byteLen s = (bytes s).length := by
+  unfold byteLen; rfl
 
 /-- `s[i]`: the byte at index `i`, as an integer. An index out of range gives
 `0`, and the translation tests the index first (`indexFault`). -/
