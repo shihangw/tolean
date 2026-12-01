@@ -91,6 +91,8 @@ tests slice bounds first
 | Go | Lean | Refused |
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, receivers without a name, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
+| Later: certificates for functions that use package state | The proved path accepts them, but the certificate's `translated` theorem fails. The kernel cannot run `translateFuncs` on such a package, because the spec functions that thread state (`Stmt.declares`, `Stmt.callsOK`, `Stmt.thread` and `Stmt.withState` in `Spec/Eval.lean`) use well-founded recursion. They need structural recursion first | The certificate leaves these functions out |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
 
