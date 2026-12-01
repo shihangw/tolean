@@ -7,13 +7,36 @@ namespace Fallback
 
 open tolean
 
-def Ignore (_ : Int) : Int := Id.run do
-  return 7
+def Ignore (_ : Int) : Int :=
+  (7 : Int)
 
-def «partial» (x : Int) : Int := Id.run do
-  return x
+def IgnoreBoth (_ : Int) (_ : Bool) : Int :=
+  (8 : Int)
 
-def Caller  : Int := Id.run do
-  return (Go.wrap64 ((Ignore 42) + («partial» 1)))
+def «partial» (x : Int) : Int :=
+  x
+
+def Sum (xs : List Int) : Int :=
+  let t := (0 : Int)
+  let t :=
+    List.foldl
+      (fun (t : Int) («partial» : Int) =>
+        let t := (Go.wrap64 (t + «partial»))
+        t)
+      t xs
+  t
+
+def Count (n : Int) : Int :=
+  let t := (0 : Int)
+  let t :=
+    List.foldl
+      (fun (t : Int) («at» : Int) =>
+        let t := (Go.wrap64 (t + «at»))
+        t)
+      t (Go.upTo (0 : Int) n)
+  t
+
+def Caller  : Int :=
+  (Go.wrap64 ((Go.wrap64 ((Go.wrap64 ((Go.wrap64 ((Ignore ((42 : Int))) + (IgnoreBoth ((1 : Int)) true))) + («partial» ((1 : Int))))) + (Sum (([(1 : Int), (2 : Int)] : List Int))))) + (Count ((3 : Int)))))
 
 end Fallback

@@ -28,8 +28,11 @@ methods with a value receiver on a struct type, and calls of them.
 
 ## Refused
 
+A receiver without a name was refused here at first, as parameters without a
+name were. Both are accepted now: the interpreter binds the name `_`, and so
+does the output.
+
 - Pointer receivers: the subset has no pointers or aliasing yet.
-- Receivers without a name, as for parameters without a name.
 - Methods on types other than structs, such as `type C int`. The translator
   gives such a value its underlying type, so it cannot tell which method a
   call names.

@@ -97,6 +97,12 @@ and `--`, test with `if`, `else` and `switch`, and return. The translator writes
 function through `tolean/Go/Translate/Pure.lean`, which proves that
 translation, and it writes everything else as before.
 
+A parameter without a name, as in `func Ignore(int) int`, still takes an
+argument. The output names it `_`, as the interpreter binds it. A function,
+parameter or local whose name Lean reads as a keyword, such as `partial`, is
+written quoted, as `«partial»`. A field with such a name keeps the function
+on the string translation. The corpus package `fallback` shows both.
+
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
 group. The constant's value must be an integer or string literal, an integer
