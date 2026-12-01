@@ -7,6 +7,10 @@ namespace Index3
 
 open tolean
 
+structure Box where
+  I : Int := 0
+deriving Inhabited, DecidableEq
+
 def At2 (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
   if (Go.sliceFault g i) ≠ "" then
     throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (Go.sliceFault g i))
@@ -291,5 +295,59 @@ def AtArg2 (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String 
     else
       (At2At g ((Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))) k) >>= fun result =>
       (pure result)
+
+def ViaLocal (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+  else
+    let j := (Go.sliceAt g i (0 : Int))
+    (Two g j) >>= fun result =>
+    (pure result)
+
+def Read (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+  else
+    (pure (Go.sliceAt g i (0 : Int)))
+
+def Read2 (g : List Int) (i : Int) : (Except String (Int × Bool)) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after ((Go.sliceAt g i (0 : Int)), true) (Go.sliceFault g i))
+  else
+    (pure ((Go.sliceAt g i (0 : Int)), true))
+
+def ViaRead (g : List Int) (i : Int) : (Except String Int) :=
+  (Read g i) >>= fun j =>
+  (Two g j) >>= fun result =>
+  (pure result)
+
+def ViaRead2 (g : List Int) (i : Int) : (Except String Int) :=
+  (Read2 g i) >>= fun j =>
+  let (j, _) := j
+  (Two g j) >>= fun result =>
+  (pure result)
+
+def LenArg (g : List Int) (rows : List (List Int)) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault rows i) ≠ "" then
+    throw (Go.after (Go.sliceLen (Go.sliceAt rows i ([] : List Int))) (Go.sliceFault rows i))
+  else
+    let n := (Go.sliceLen (Go.sliceAt rows i ([] : List Int)))
+    (Two g n) >>= fun result =>
+    (pure result)
+
+def FieldArg (g : List Int) (i : Int) : (Except String Int) :=
+  if (Go.sliceFault g i) ≠ "" then
+    throw (Go.after ({ I := (Go.sliceAt g i (0 : Int)) } : Box) (Go.sliceFault g i))
+  else
+    let s := ({ I := (Go.sliceAt g i (0 : Int)) } : Box)
+    (Two g s.I) >>= fun result =>
+    (pure result)
+
+def SliceArg (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+  if (Go.sliceFromFault g i) ≠ "" then
+    throw (Go.after ((Go.sliceFrom g i), j, k) (Go.sliceFromFault g i))
+  else
+    (At2At ((Go.sliceFrom g i)) j k) >>= fun result =>
+    (pure result)
 
 end Index3

@@ -133,3 +133,47 @@ func At2At(g [][]int, i, k int) int { return g[i][k] }
 
 // AtArg2 indexes, through a helper, at an element of a slice of slices.
 func AtArg2(g [][]int, i, j, k int) int { return At2At(g, g[i][j], k) }
+
+// ViaLocal passes an element of g to a helper that indexes, through a local.
+func ViaLocal(g []int, i int) int {
+	j := g[i]
+	return Two(g, j)
+}
+
+// Read reads g[i].
+func Read(g []int, i int) int { return g[i] }
+
+// Read2 reads g[i], with a second result.
+func Read2(g []int, i int) (int, bool) { return g[i], true }
+
+// ViaRead passes the result of a helper that indexes to another.
+func ViaRead(g []int, i int) int {
+	j := Read(g, i)
+	return Two(g, j)
+}
+
+// ViaRead2 does the same through the first of two results.
+func ViaRead2(g []int, i int) int {
+	j, _ := Read2(g, i)
+	return Two(g, j)
+}
+
+// LenArg passes the length of a row to a helper that indexes.
+func LenArg(g []int, rows [][]int, i int) int {
+	n := len(rows[i])
+	return Two(g, n)
+}
+
+// Box holds an int.
+type Box struct {
+	I int
+}
+
+// FieldArg passes a field that holds an element of g.
+func FieldArg(g []int, i int) int {
+	s := Box{I: g[i]}
+	return Two(g, s.I)
+}
+
+// SliceArg passes a slice of g to a helper that indexes it.
+func SliceArg(g [][]int, i, j, k int) int { return At2At(g[i:], j, k) }

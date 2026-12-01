@@ -316,7 +316,8 @@ def allowedPosition (slice position : String → Bool) : IR.Expr → Bool
   | .int _ => true
   | .var n => position n
   | .ext .wrap64 [a] | .neg a => allowedPosition slice position a
-  | .intOp _ a b => allowedPosition slice position a && allowedPosition slice position b
+  | .intOp _ a b | .division _ a b =>
+    allowedPosition slice position a && allowedPosition slice position b
   | .ext .sliceLen [xs] | .ext .byteLen [xs] => allowedSlice slice position xs
   | _ => false
 
@@ -346,8 +347,10 @@ over a list literal of constants or up to such a bound, and `len` of such a
 slice, and the slice is a parameter, a local list literal of constants and
 parameters that hold no slice, or an index of one of them, where neither is
 bound again. A loop element, the result of a call and a slice written through are
-not such slices, and no call may take an argument that indexes, since the
-callee may index at it. Types still bound the depth: in a function that indexes,
+not such slices. Each argument of a call, also in a function that does not
+index, is a constant, a parameter or counter that keeps its value, `len` of
+such a slice, or arithmetic and division on them, since the callee may
+index at it. Types still bound the depth: in a function that indexes,
 no parameter, result, literal or loop may have a type that takes three
 indexes, counting a string as one. -/
 def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
@@ -388,16 +391,22 @@ def deepIndex (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) :
     | .ext .byteAt (xs :: i :: _) | .ext .indexFault (xs :: i :: _)
     | .ext .sliceSet (xs :: i :: _) => base xs && pos i
     | _ => true
+  -- A callee may index at an argument, so an argument that carries an index,
+  -- directly or through a local, chains the two indexes. Whether or not the
+  -- function indexes itself, each argument is a constant, a parameter or a
+  -- counter that keeps its value, `len` of an allowed slice, or arithmetic on
+  -- them.
+  let argName (n : String) := (params.any (·.1 == n) && once n == 0) || position n
+  let argument : IR.Expr → Bool
+    | .bool _ | .string _ => true
+    | a => allowedPosition slice argName a
+  !((callArgs body ++ es.flatMap (fun | .call _ args => args | _ => [])).all argument) ||
   -- A function that indexes nothing keeps its theorem, whatever its types.
   es.any isIndex && (tys.any (fun t => indexLevels t ≥ 3 || match t with
       | .except _ t => indexLevels t ≥ 3
       | .tuple ts => ts.any (indexLevels · ≥ 3)
       | _ => false) ||
-    !(es.all allowed) ||
-    -- A callee may index at an argument, so an argument that indexes
-    -- chains the two indexes as a local would.
-    (callArgs body ++ es.flatMap (fun | .call _ args => args | _ => [])).any
-      fun a => (subExprs a).any isIndex)
+    !(es.all allowed))
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
@@ -637,7 +646,7 @@ def refusal (structs : Structs) (ns : String) (covered : List String) :
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
     else if deepIndex params ret body then
-      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels and with no index in a call argument, have a certificate yet (#406)"
+      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
     else none
   | _ => some "not a function"
 
