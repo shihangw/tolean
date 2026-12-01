@@ -1348,7 +1348,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
         reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
-      let (c, te) ← translateExpr ctx env exprFuel e
+      let (c, te) ← translateStmtExpr ctx env e
       let .slice t := te | reject sp "the subset ranges only over a slice"
       if isUpTo c then reject sp "the range expression must be a slice"
       let inner ← declare env sp x t

@@ -2743,14 +2743,14 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   rfl freshIndex ha hs (fun values hv => ?_)
                   (fun b k hk => by split at hk <;> cases b <;> simp_all [Tail.Allows])
                   (ihs _ _ _ _ hbody) (ihs _ _ _ _ hnext))
-              · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc hce ha hs hv
+              · obtain ⟨ds, hds, hz⟩ := expr_zero p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv
                 refine ⟨ds, hds, fun y hm => ?_⟩
                 rw [Eval.execStmt]
                 simp only [hx, safe, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte,
                   hz y hm, Eval.withValue]
                 rfl
               · have hv' := items_eval fs fuel (by simpa using hup) hv
-                rw [hst ρs _ (expr_ok p fs fuel hp hc hce ha hs hv' hn)]
+                rw [hst ρs _ (expr_ok p fs fuel hp hc (translateStmtExpr_ok hce) ha hs hv' hn)]
             | _ => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
           -- a range loop over the indices of a local slice
           · next _ sp _ x _ s bsp loopSS =>

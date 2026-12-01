@@ -99,3 +99,5 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := []int{1}; for _, v := range s { for i := 0; i < v; i++ { x++ } }; return x")
 #guard refused (fn "s := \"ab\"; t := 0; for _, c := range s { t += int(c) }; return t")
 #guard refused (fn "s := []int{1}; for _, v := range s { return v }; return x")
+-- `range xs[a:]` only reads `xs`, so `xs` keeps its own array for `append`.
+#guard check "s := make([]int, 0); s = append(s, x, 2); t := 0; for _, v := range s[1:] { t += v }; return t" 5 2
