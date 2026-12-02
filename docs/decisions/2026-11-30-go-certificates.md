@@ -120,9 +120,9 @@ list, such as `lookup_set_ne`.
 The link theorem then uses the lemma as a rewrite rule. This works only if
 `simp` reaches the loop with a concrete environment, so it must not unfold
 the loop first. `go_loop_link` therefore unfolds every equation of
-`Body.exec` except the loop's. A certificate with loops and a list literal of
-more than 32 items also raises `maxRecDepth`, because a loop over a long
-literal list, such as `0` to `255`, makes the IR deep (#438).
+`Body.exec` except the loop's. A certificate with loops also raises
+`maxRecDepth`, because a loop over a long literal list, such as `0` to `255`,
+makes the IR deep.
 
 A loop that can end early or panic uses the same plan with a different
 printed form. A `break` makes the output print `forIn`, whose step gives

@@ -2072,6 +2072,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- The proofs pass the same lemmas everywhere, so some go unused.",
     "set_option linter.unusedSimpArgs false",
     "set_option linter.unusedVariables false",
+    "-- Records and wide tuples unfold deeper than the default allows (#438).",
+    "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),

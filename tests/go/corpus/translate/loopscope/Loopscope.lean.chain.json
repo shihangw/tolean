@@ -68,5 +68,5 @@
   ["semantics", "certificate:Sum"],
   ["certificate:Sum", "translator"]],
  "certificate":
- {"sha256": "3dfec3670e4a4f8d81f5dd75be6e8d9eb715fc2f90996ac86b5544f272a87679",
+ {"sha256": "30d1dccb7869c039dfaa45ac097b566d4234a97b8c510aa7aff9a2045047a990",
   "path": "corpus/translate/loopscope/LoopscopeCert.lean"}}

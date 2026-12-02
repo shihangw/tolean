@@ -7,6 +7,8 @@ namespace LoopscopeCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
+set_option maxRecDepth 20000
+
 /-- The value of a `Point` in the interpreter. -/
 def enc.Point (v : _root_.Loopscope.Point) : Val :=
   .strct [("X", Val.int v.X)]

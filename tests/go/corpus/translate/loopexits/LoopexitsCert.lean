@@ -7,6 +7,8 @@ namespace LoopexitsCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
+set_option maxRecDepth 20000
+
 -- The proved path also translates these functions, which have no theorem here:
 -- Pick: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
 -- PickUntil: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
