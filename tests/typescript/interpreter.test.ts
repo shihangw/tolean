@@ -4450,3 +4450,38 @@ test('the interpreter compares number keys of a map or a set with SameValueZero'
     expect(value === undefined ? 'no value' : canonical(value), source).toBe(canonical(encode(mod.f(true))));
   }
 });
+
+test('callbacks with tuple patterns agree with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8');
+  const pair = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }));
+  const triple = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }), fc.boolean());
+  const pairs = fc.sample(fc.array(pair, { maxLength: 4 }), { seed, numRuns: 20 });
+  const triples = fc.sample(fc.array(triple, { maxLength: 4 }), { seed, numRuns: 20 });
+  const calls = [
+    ...pairs.map(xs => ({ function: 'labels', args: [xs] as Array<unknown> })),
+    ...pairs.map(xs => ({ function: 'large', args: [xs, 0n] })),
+    ...pairs.map(xs => ({ function: 'valueOf', args: [xs, 'a'] })),
+    ...triples.map(xs => ({ function: 'anyNamed', args: [xs, 'b'] })),
+    ...pairs.map(xs => ({ function: 'allPositive', args: [xs] })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ files: [], source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-tuple-callbacks-'));
+  const js = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  writeFileSync(join(dir, 'main.mjs'), js);
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as Record<string, (...x: Array<unknown>) => unknown>;
+  for (const [i, c] of calls.entries()) {
+    expect(result.results[i], c.function).toEqual({ value: encode(mod[c.function]!(...c.args)) });
+  }
+});
