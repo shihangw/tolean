@@ -5,8 +5,9 @@
 Step 27 of the [TypeScript plan](../plans/pure-typescript.md) asks for flat
 array patterns in callback parameters, such as
 `entries.map(([k, v]) => v)` ([#427](https://github.com/shihangw/tolean/issues/427)).
-The parser already read them, and the interpreter already bound their names.
-This record says how the translator handles them.
+The parser did not read them before this change. It now reads an array
+pattern as a callback parameter (`Param.pattern`), the interpreter and the
+spec bind its names (`callbackEnv`), and the translator handles it as below.
 
 ## The decision
 

@@ -74,7 +74,10 @@ def containsClassTypeFuel (ctx : Context) : Nat → TypeExpr → Bool
     | .predicate _ _ target => containsClassTypeFuel ctx fuel target
     | _ => false
 
-def paramsEnv (params : List Param) : Types := params.map fun p => (p.name, p.type)
+def paramsEnv (params : List Param) : Types :=
+  params.flatMap fun p => match p.pattern with
+    | none => [(p.name, p.type)]
+    | some _ => p.boundNames.map (·, none)
 
 def infer (ctx : Context) (env : Types) : Nat → Expr → Option TypeExpr
   | 0, _ => none

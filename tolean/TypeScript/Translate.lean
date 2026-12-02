@@ -2244,6 +2244,22 @@ def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
     if a.pattern.isNone then some (a, p, body, init) else none
   | _ => none
 
+/-- Why a parameter that must be a name, such as the index of `map` or the
+accumulator of `reduce`, is refused when it is an array pattern. -/
+def namedParamReason : String := "this parameter must be a name, not an array pattern"
+
+/-- The index parameter of a callback of `map`, when it is an array pattern,
+which `indexedCallbackOf` refuses. -/
+def patternIndexOf : IR.ListMethod → List Expr → Option Param
+  | .map, [.arrow _ _ [_, q] _] => if q.pattern.isSome then some q else none
+  | _, _ => none
+
+/-- The accumulator of a call of `reduce`, when it is an array pattern, which
+`reducerOf` refuses. -/
+def patternAccumulatorOf : List Expr → Option Param
+  | [.arrow _ _ [a, _] _, _] => if a.pattern.isSome then some a else none
+  | _ => none
+
 /-- `e` is the name of a global object whose calls the interpreter reads by
 their own rules, before the methods of a value: `Number`, `Math`, `Object`,
 `Date` or `JSON`, as in `Number.isNaN(x)` and `JSON.stringify(x)`. -/
@@ -2814,7 +2830,7 @@ def checkParamType (p : Param) (elem : Ty) : TM Unit := do
 /-- A parameter that the translation binds by its name: not an array
 pattern. -/
 def checkNamedParam (p : Param) : TM Unit := do
-  if p.pattern.isSome then reject p.span "this parameter must be a name, not an array pattern"
+  if p.pattern.isSome then reject p.span namedParamReason
 
 /-- The first parameter of the callback of `reduce`, if it has a type, has the
 type of the initial value. -/
@@ -3460,8 +3476,9 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
     return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
-  let (p, body) ← orReject (callbackOf args) s
-    ("an array method here takes one arrow function with one parameter, such as " ++
+  let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
+    (if (patternIndexOf method args).isSome then namedParamReason else
+      "an array method here takes one arrow function with one parameter, such as " ++
       "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
       "and no callback may take the array yet")
   -- `Number.map` is a property of the global `Number`, not of an array.
@@ -3548,8 +3565,9 @@ ignores. -/
 def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  let (a, p, body, init) ← orReject (reducerOf args) s
-    ("'reduce' takes an arrow function with two parameters and an initial value, " ++
+  let (a, p, body, init) ← orReject (reducerOf args) ((patternAccumulatorOf args).elim s (·.span))
+    (if (patternAccumulatorOf args).isSome then namedParamReason else
+      "'reduce' takes an arrow function with two parameters and an initial value, " ++
       "such as xs.reduce((sum, x) => sum + x, 0n)")
   if recv.namesGlobal then reject recv.span "only an array has this method"
   let xs ← translateExpr fuel env none recv
