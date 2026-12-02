@@ -113,7 +113,7 @@ theorem declareTopLevel_ok {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
     · simp only [pure_ok] at h
       refine ⟨h.2.symm, fun f hf heq => hn ?_⟩
       simp only [Ctx.taken, Bool.or_eq_true, List.any_eq_true, beq_iff_eq]
-      exact Or.inl (Or.inl (Or.inr ⟨f, hf, heq⟩))
+      exact Or.inl (Or.inl (Or.inl (Or.inr ⟨f, hf, heq⟩)))
 
 /-- A name that the file declares at its top is one that it has not declared. -/
 theorem declareTopLevel_fresh {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
@@ -124,7 +124,7 @@ theorem declareTopLevel_fresh {sp : Span} {name : String} {s s' : Ctx} {u : Unit
   · simp at h
   · rename_i hn
     simp only [Bool.or_eq_true, not_or] at hn
-    exact Bool.eq_false_iff.mpr hn.1
+    exact Bool.eq_false_iff.mpr hn.1.1
 
 /-- A name that the file declares at its top is not an error class's. -/
 theorem declareTopLevel_classes {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
@@ -136,6 +136,37 @@ theorem declareTopLevel_classes {sp : Span} {name : String} {s s' : Ctx} {u : Un
   · rename_i hn
     simp only [Bool.or_eq_true, not_or, List.any_eq_true, beq_iff_eq, not_exists, not_and] at hn
     exact hn.2
+
+/-- Declaring an imported name keeps the state, and the name was not declared
+before. A constant that the first pass added under that name does not count. -/
+theorem declareImported_ok {iface : Interface} {n : ImportName} {s s' : Ctx} {u : Unit}
+    (h : declareImported iface n s = .ok u s') :
+    s' = s ∧ s.taken n.binding = false ∧ ∀ f ∈ s.functions, f.name ≠ n.binding := by
+  unfold declareImported at h
+  simp only [bind_ok, get_ok] at h
+  obtain ⟨c, s₁, ⟨rfl, rfl⟩, h⟩ := h
+  simp only [ite_state] at h
+  split at h <;> split at h <;>
+    first
+    | exact ⟨(declareTopLevel_ok h).1, declareTopLevel_fresh h, (declareTopLevel_ok h).2⟩
+    | (obtain ⟨rfl, s₂, hx⟩ := isolated_ok h
+       simp only [bind_ok, modify_ok] at hx
+       obtain ⟨_, _, rfl, hx⟩ := hx
+       have h1 := declareTopLevel_fresh hx
+       have h2 := (declareTopLevel_ok hx).2
+       exact ⟨rfl, h1, h2⟩)
+
+/-- Importing a constant adds at most the constant, and records its name. -/
+theorem importConstant_ok {n : ImportName} {k₀ : ConstantInfo} {s s' : Ctx} {u : Unit}
+    (h : importConstant n k₀ s = .ok u s') :
+    ∃ ks, s' =
+      { s with constants := s.constants ++ ks, importedConstants := s.importedConstants ++ [n.binding] } := by
+  unfold importConstant at h
+  rw [modify_ok] at h
+  subst h
+  split
+  · exact ⟨[], by simp⟩
+  · exact ⟨_, rfl⟩
 
 /-- A name that the file declares at its top is not a global's. -/
 theorem declareTopLevel_global {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
@@ -283,6 +314,7 @@ theorem checkTypeParams_ok {sp : Span} {named : String → Bool} :
     · simp at h
     · simp only [pure_bind, bind_ok, get_ok] at h
       obtain ⟨c, s₂, ⟨rfl, rfl⟩, h⟩ := h
+      obtain ⟨c', s₂', ⟨rfl, rfl⟩, h⟩ := h
       simp only [ite_state] at h
       split at h
       · simp at h
@@ -387,8 +419,8 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     {classes : List ClassInfo} {sp : Span} {ex : Bool} {name : String} {tps : List String}
     {params : List Param} {ret : Option TypeExpr} {body : Stmt} {s s' : Ctx} {o : IR.Decl}
     (h : translateFunction thr cls guards classes sp ex name tps params ret body s = .ok o s') :
-    (s'.structs, s'.aliases, s'.enums, s'.unions, s'.enumValues, s'.borrows) =
-      (s.structs, s.aliases, s.enums, s.unions, s.enumValues, s.borrows) ∧ s.taken name = false ∧
+    (s'.structs, s'.aliases, s'.enums, s'.unions, s'.enumValues, s'.borrows, s'.importedConstants) =
+      (s.structs, s.aliases, s.enums, s.unions, s.enumValues, s.borrows, s.importedConstants) ∧ s.taken name = false ∧
     s'.file = s.file ∧ s'.interfaces = s.interfaces ∧
       (∀ g ∈ s.functions, g.name ≠ name) ∧
       ∃ f, s'.functions = s.functions ++ [f] ∧ (f.file = s.file ∧ f.declName = none) ∧ f.name = name ∧ f.exported = ex ∧
@@ -581,9 +613,10 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
   | cons n ns ih =>
     simp only [List.forM, bind_ok] at hloop
     obtain ⟨u₁, s₄, hstep, hloop⟩ := hloop
-    simp only [ite_state] at hstep
+    unfold importName at hstep
+    simp only [bind_ok] at hstep
     obtain ⟨u₂, s₅, htop, hstep⟩ := hstep
-    obtain ⟨rfl, hfresh⟩ := declareTopLevel_ok htop
+    obtain ⟨rfl, -, hfresh⟩ := declareImported_ok htop
     try simp only [ite_state] at hstep
     split at hstep
     · simp at hstep
@@ -617,6 +650,16 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
         obtain ⟨hf, hi, more, hfns, hvia, hex, hnd⟩ := ih _ hloop
         exact ⟨hf, hi, more, hfns, fun f hf' => import_via_cons (hvia f hf'), hex, hnd⟩
     · rename_i htype
+      cases hc : iface.constants.find? (·.name == n.name) with
+      | some k =>
+        -- A constant: the functions do not change.
+        simp only [hc, bind_ok, pure_ok] at hstep
+        obtain ⟨_, s₆, hk, -, rfl⟩ := hstep
+        obtain ⟨ks, rfl⟩ := importConstant_ok hk
+        obtain ⟨hf, hi, more, hfns, hvia, hex, hnd⟩ := ih _ hloop
+        exact ⟨hf, hi, more, hfns, fun f hf' => import_via_cons (hvia f hf'), hex, hnd⟩
+      | none =>
+      simp only [hc] at hstep
       try simp only [ite_state] at hstep
       split at hstep
       · simp at hstep
@@ -797,13 +840,14 @@ theorem translateInterface_ok {sp : Span} {ex : Bool} {name : String} {tps : Lis
 theorem taken_of_lists {s s' : Ctx} {a : List StructInfo} {b : List AliasInfo} {c : List EnumInfo}
     {d : List UnionInfo} {e : List FnInfo}
     (h1 : s'.structs = s.structs ++ a) (h2 : s'.aliases = s.aliases ++ b) (h3 : s'.enums = s.enums ++ c)
-    (h4 : s'.unions = s.unions ++ d) (h5 : s'.functions = s.functions ++ e) (x : String) :
+    (h4 : s'.unions = s.unions ++ d) (h5 : s'.functions = s.functions ++ e)
+    (h6 : s'.importedConstants = s.importedConstants) (x : String) :
     s'.taken x = (s.taken x || a.any (·.name == x) || b.any (·.name == x) || c.any (·.name == x) ||
       d.any (·.name == x) || e.any (·.name == x)) := by
-  simp only [Ctx.taken, h1, h2, h3, h4, h5, List.any_append]
+  simp only [Ctx.taken, h1, h2, h3, h4, h5, h6, List.any_append]
   cases s.structs.any (·.name == x) <;> cases s.aliases.any (·.name == x) <;>
     cases s.enums.any (·.name == x) <;> cases s.unions.any (·.name == x) <;>
-    cases s.functions.any (·.name == x) <;> simp
+    cases s.functions.any (·.name == x) <;> cases s.importedConstants.contains x <;> simp
 
 /-- The string enum that an interface exports under a name. -/
 theorem stringEnum_some {iface : Interface} {name : String} {info : EnumInfo}
@@ -948,7 +992,7 @@ theorem translateInterface_names {P : Eval.Program} {sp : Span} {ex : Bool} {nam
     DeclNames P (.interface sp ex name tps fields) s s' := by
   obtain ⟨hfresh, i, hi, rfl⟩ := translateInterface_shape h
   have ht := taken_of_lists (s := s) (s' := { s with typeParams := [], structs := s.structs ++ [i] }) (b := []) (c := [])
-    (d := []) (e := []) rfl (by simp) (by simp) (by simp) (by simp)
+    (d := []) (e := []) rfl (by simp) (by simp) (by simp) (by simp) rfl
   refine ⟨rfl, fun x hx => by simp [ht, hx], fun x hx => ?_, by simp [boundNames], fun x hx => ?_,
     ⟨[], by simp, by simp⟩, ⟨[], by simp, by simp⟩⟩
   · simp only [boundNames, List.mem_singleton] at hx; subst hx; simp [ht, hi]
@@ -962,9 +1006,9 @@ theorem translateFunction_names {P : Eval.Program} {thr : String → Bool}
     DeclNames P (.function sp ex name tps params ret body) s s' := by
   obtain ⟨hl, hfresh, hf, -, -, f, hfns, -, hname, -⟩ := translateFunction_ok h
   simp only [Prod.mk.injEq] at hl
-  obtain ⟨h1, h2, h3, h4, h5, -⟩ := hl
+  obtain ⟨h1, h2, h3, h4, h5, -, h7⟩ := hl
   have ht := taken_of_lists (a := []) (b := []) (c := []) (d := []) (by simp [h1]) (by simp [h2])
-    (by simp [h3]) (by simp [h4]) hfns
+    (by simp [h3]) (by simp [h4]) hfns h7
   refine ⟨hf, fun x hx => by simp [ht, hx], fun x hx => ?_, by simp [boundNames], fun x hx => ?_,
     ⟨[], by simp [h5], by simp⟩, ⟨[], by simp [h3], by simp⟩⟩
   · simp only [boundNames, List.mem_singleton] at hx; subst hx; simp [ht, hname]
@@ -999,7 +1043,7 @@ theorem translateStringEnum_names {P : Eval.Program} {sp : Span} {ex : Bool} {na
     DeclNames P (.enum sp ex name members) s s' := by
   obtain ⟨hfresh, -, i, v, hin, hie, hinamed, hvn, hvm, rfl⟩ := translateStringEnum_shape h
   have ht := taken_of_lists (s := s) (s' := { s with enums := s.enums ++ [i], enumValues := s.enumValues ++ [v] })
-    (a := []) (b := []) (d := []) (e := []) (by simp) (by simp) rfl (by simp) (by simp)
+    (a := []) (b := []) (d := []) (e := []) (by simp) (by simp) rfl (by simp) (by simp) rfl
   refine ⟨rfl, fun x hx => by simp [ht, hx], fun x hx => ?_, by simp [boundNames], fun x hx => ?_,
     ⟨[v], rfl, fun e he => ?_⟩, ⟨[i], rfl, fun i' hi' hex ps hn => ?_⟩⟩
   · simp only [boundNames, List.mem_singleton] at hx; subst hx; simp [ht, hin]
@@ -1018,9 +1062,10 @@ theorem taken_grow {s s' : Ctx} {name : String} {a : List StructInfo} {b : List 
     (h1 : s'.structs = s.structs ++ a) (h2 : s'.aliases = s.aliases ++ b) (h3 : s'.enums = s.enums ++ c)
     (h4 : s'.unions = s.unions ++ d) (h5 : s'.functions = s.functions ++ e)
     (hname : (a.any (·.name == name) || b.any (·.name == name) || c.any (·.name == name) ||
-      d.any (·.name == name) || e.any (·.name == name)) = true) :
+      d.any (·.name == name) || e.any (·.name == name)) = true)
+    (h6 : s'.importedConstants = s.importedConstants := by first | rfl | simp) :
     (∀ x, s.taken x = true → s'.taken x = true) ∧ s'.taken name = true := by
-  have ht := taken_of_lists h1 h2 h3 h4 h5
+  have ht := taken_of_lists h1 h2 h3 h4 h5 h6
   refine ⟨fun x hx => by simp [ht, hx], ?_⟩
   rw [ht]
   simp only [Bool.or_assoc] at hname ⊢
@@ -1035,9 +1080,10 @@ theorem DeclNames.one {P : Eval.Program} {d : Decl} {s s' : Ctx} {name : String}
     (h4 : s'.unions = s.unions ++ dd) (h5 : s'.functions = s.functions ++ e) (h6 : s'.enumValues = s.enumValues)
     (hnamed : ∀ i ∈ c, i.named = none)
     (hname : (a.any (·.name == name) || b.any (·.name == name) || c.any (·.name == name) ||
-      dd.any (·.name == name) || e.any (·.name == name)) = true) :
+      dd.any (·.name == name) || e.any (·.name == name)) = true)
+    (h7 : s'.importedConstants = s.importedConstants := by first | rfl | simp) :
     DeclNames P d s s' := by
-  have ht := taken_of_lists h1 h2 h3 h4 h5
+  have ht := taken_of_lists h1 h2 h3 h4 h5 h7
   refine ⟨hfile, fun x hx => by simp [ht, hx], fun x hx => ?_, by simp [hb], fun x hx => ?_,
     ⟨[], by simp [h6], by simp⟩, ⟨c, h3, fun i hi _ ps hn => by rw [hnamed i hi] at hn; cases hn⟩⟩
   · rw [hb, List.mem_singleton] at hx
@@ -1239,10 +1285,10 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
   | cons n ns ih =>
     simp only [List.forM, bind_ok] at hloop
     obtain ⟨u₁, s₄, hstep, hloop⟩ := hloop
-    simp only [ite_state] at hstep
+    unfold importName at hstep
+    simp only [bind_ok] at hstep
     obtain ⟨u₂, s₅, htop, hstep⟩ := hstep
-    have hfresh := declareTopLevel_fresh htop
-    obtain ⟨rfl, -⟩ := declareTopLevel_ok htop
+    obtain ⟨rfl, hfresh, -⟩ := declareImported_ok htop
     try simp only [ite_state] at hstep
     split at hstep
     · simp at hstep
@@ -1294,6 +1340,22 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
         · exact (taken_grow (name := n.binding) (b := []) (c := []) (d := []) (e := []) rfl (by simp) (by simp) (by simp) (by simp) (by simp [hn, hb])).1
         · exact (taken_grow (name := n.binding) (b := []) (c := []) (d := []) (e := []) rfl (by simp) (by simp) (by simp) (by simp) (by simp [hn, hb])).2
     · rename_i htype
+      cases hc : iface.constants.find? (·.name == n.name) with
+      | some k =>
+        -- A constant: it records its name, and adds no enum value.
+        simp only [hc, bind_ok, pure_ok] at hstep
+        obtain ⟨_, s₆, hk, -, rfl⟩ := hstep
+        obtain ⟨ks, rfl⟩ := importConstant_ok hk
+        have hrest := ih _ (by exact hfe) (by exact htarget) (by exact hiface) hloop
+        refine importNames_cons hfresh ?_ ?_ (by rfl) ⟨[], by simp, by simp⟩ ⟨[], by simp, by simp⟩ hrest
+        · intro x hx
+          simp only [Ctx.taken, List.contains_append, Bool.or_eq_true] at hx ⊢
+          rcases hx with hx | hx
+          · exact .inl hx
+          · exact .inr (.inl hx)
+        · simp [Ctx.taken]
+      | none =>
+      simp only [hc] at hstep
       try simp only [ite_state] at hstep
       split at hstep
       · simp at hstep
@@ -1382,6 +1444,23 @@ theorem functions_insertInlineDecls (decls : List (Option IR.Decl)) (prefixes : 
       | none => rfl
       | some decl => cases decl <;> rfl
 
+/-- The first pass over the constants keeps the state, except for the list of
+constants. -/
+theorem prepareConstants_ok {m : Module} {classes : List ClassInfo} {s s' : Ctx} {u : Unit}
+    (h : prepareConstants m classes s = .ok u s') : ∃ ks, s' = { s with constants := ks } := by
+  unfold prepareConstants at h
+  simp only [bind_ok, get_ok] at h
+  obtain ⟨start, s₁, ⟨rfl, rfl⟩, h⟩ := h
+  simp only [ite_state] at h
+  split at h <;>
+    first
+    | (simp only [pure_ok] at h
+       obtain ⟨-, rfl⟩ := h
+       exact ⟨s₁.constants, rfl⟩)
+    | (simp only [pure_bind, bind_ok, modify_ok, get_ok, set_ok] at h
+       obtain ⟨_, _, rfl, _, _, -, _, _, ⟨rfl, rfl⟩, rfl⟩ := h
+       exact ⟨_, rfl⟩)
+
 def inlineStart (m : Module) (s : Ctx) : Ctx :=
   { s with
     borrows := Eval.moduleBorrows m ++ importBorrows s.interfaces s.file m
@@ -1395,11 +1474,11 @@ its functions. Each runtime declaration still translates from the original
 source tree. -/
 theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
     (h : translateDecls m s = .ok ds s') :
-    importsKnown s'.interfaces s'.file m = true ∧ exportsFaithful s' m = true ∧ ∃ shapes pre s₁ os,
+    importsKnown s'.interfaces s'.file m = true ∧ exportsFaithful s' m = true ∧ ∃ shapes pre s₁ ks os,
       translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
       m.decls.mapM
         (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
-        s₁ = .ok os s' ∧
+        { s₁ with constants := ks } = .ok os s' ∧
       IR.functions ds = IR.functions (pre ++ os.filterMap id) := by
   simp only [translateDecls, bind_ok, modify_ok] at h
   obtain ⟨_, _, rfl, h⟩ := h
@@ -1408,7 +1487,8 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
   | none =>
     simp only [hd, pure_bind, bind_ok, get_ok] at h
     obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
-      _, _, ⟨rfl, rfl⟩, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
+      _, _, ⟨rfl, rfl⟩, _, s₃, hprep, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
+    obtain ⟨ks, rfl⟩ := prepareConstants_ok hprep
     split at h
     rotate_left
     · rw [bind_ok] at h
@@ -1429,7 +1509,7 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
     simp only [pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
-    refine ⟨by simpa using hk, by simpa using hx, shapes, pre, _, os, ?_, hos, ?_⟩
+    refine ⟨by simpa using hk, by simpa using hx, shapes, pre, _, ks, os, ?_, hos, ?_⟩
     · simpa only [hshapes, inlineStart] using hpre
     · simp only [hshapes, IR.functions, List.filterMap_append]
       have htypes := functions_inlineStructs shapes
@@ -1705,6 +1785,57 @@ theorem mem_withExports_enums {c : Ctx} {L : List ImportName} {e : EnumInfo}
     split at hn <;> simp [hnone] at hn
   · simp [hm, hf]
 
+/-- A module constant adds at most itself to the constants, and writes one
+constant of the output. -/
+theorem translateConstant_ok {sp : Span} {ex : Bool} {d : VarDecl} {s s' : Ctx} {o : IR.Decl}
+    (h : translateConstant sp ex d s = .ok o s') :
+    (∃ ks, s' = { s with constants := s.constants ++ ks }) ∧ ∃ n t v, o = .const n t v := by
+  unfold translateConstant at h
+  try simp only [ite_state] at h
+  split at h <;> try (rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
+  simp only [pure_bind, bind_ok, orReject_ok] at h
+  obtain ⟨init, s₂, ⟨-, rfl⟩, h⟩ := h
+  try simp only [ite_state] at h
+  split at h <;> try (rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
+  simp only [pure_bind, bind_ok, get_ok] at h
+  obtain ⟨c, s₄, ⟨rfl, rfl⟩, h⟩ := h
+  split at h <;>
+  · simp only [bind_ok] at h
+    obtain ⟨_, s₅, h₅, name, s₆, hname, ⟨type, code⟩, s₇, hty, h⟩ := h
+    first
+    | obtain ⟨rfl, -⟩ := declareTopLevel_ok h₅
+    | obtain ⟨rfl, -⟩ := isolated_ok h₅
+    obtain ⟨rfl, rfl⟩ := checkName_ok hname
+    obtain ⟨rfl, -⟩ := isolated_ok hty
+    try simp only [ite_state] at h
+    try split at h
+    all_goals first
+      | (simp only [bind_ok, modify_ok, pure_ok] at h
+         obtain ⟨_, _, rfl, rfl, rfl⟩ := h
+         exact ⟨⟨_, rfl⟩, _, _, _, rfl⟩)
+      | (simp only [pure_bind, pure_ok] at h
+         obtain ⟨rfl, rfl⟩ := h
+         exact ⟨⟨[], by simp⟩, _, _, _, rfl⟩)
+
+/-- A top-level `const` or statement: it adds at most constants, and its
+output is a constant. -/
+theorem translateDecl_var {thr : String → Bool} {cls : String → Option (Option ErrorCtor)}
+    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : Option IR.Decl}
+    (hd : (∃ sp v, d = .exportedVar sp v) ∨ ∃ st, d = .stmt st)
+    (h : translateDecl thr cls guards classes d s = .ok o s') :
+    (∃ ks, s' = { s with constants := s.constants ++ ks }) ∧ ∃ n t v, o = some (.const n t v) := by
+  rcases hd with ⟨sp, v, rfl⟩ | ⟨st, rfl⟩
+  · simp only [translateDecl, map_ok] at h
+    obtain ⟨o', h₁, rfl⟩ := h
+    obtain ⟨hk, n, t, v, rfl⟩ := translateConstant_ok h₁
+    exact ⟨hk, n, t, v, rfl⟩
+  · cases st
+    all_goals try (simp [translateDecl] at h; done)
+    simp only [translateDecl, map_ok] at h
+    obtain ⟨o', h₁, rfl⟩ := h
+    obtain ⟨hk, n, t, v, rfl⟩ := translateConstant_ok h₁
+    exact ⟨hk, n, t, v, rfl⟩
+
 /-- What one declaration does to the state: it keeps the file and the
 interfaces, adds its functions at the end, and keeps their names distinct. A
 function that it adds as exported is one that it declares as exported. -/
@@ -1765,13 +1896,17 @@ theorem translateDecl_ok {thr : String → Bool} {cls : String → Option (Optio
   | exports sp names source =>
     obtain ⟨rfl, rfl⟩ := translateExports_ok h
     exact ⟨rfl, rfl, [], by simp, id, by simp, by simp⟩
-  | exportedVar sp decl => simp [translateDecl] at h
+  | exportedVar sp decl =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h
+    exact ⟨rfl, rfl, [], by simp, id, by simp, by simp⟩
   | errorClass _ _ _ _ =>
     simp only [translateDecl, bind_ok, modify_ok, pure_ok] at h
     obtain ⟨_, _, rfl, rfl, rfl⟩ := h
     exact ⟨rfl, rfl, [], by simp, id, by simp, by simp⟩
   | classDecl d => simp [translateDecl] at h
-  | stmt st => simp [translateDecl] at h
+  | stmt st =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h
+    exact ⟨rfl, rfl, [], by simp, id, by simp, by simp⟩
 
 theorem translateDecl_borrows {thr : String → Bool}
     {cls : String → Option (Option ErrorCtor)}
@@ -1795,7 +1930,7 @@ theorem translateDecl_borrows {thr : String → Bool}
     simp only [translateDecl, map_ok] at h
     obtain ⟨_, h, -⟩ := h
     have he := (translateFunction_ok h).1
-    exact congrArg (fun x => x.2.2.2.2.2) he
+    exact congrArg (fun x => x.2.2.2.2.2.1) he
   | enum sp ex name members =>
     simp only [translateDecl, map_ok] at h
     obtain ⟨_, h, -⟩ := h
@@ -1809,8 +1944,12 @@ theorem translateDecl_borrows {thr : String → Bool}
     obtain ⟨_, _, rfl, rfl, rfl⟩ := h
     rfl
   | classDecl d => simp [translateDecl] at h
-  | exportedVar sp decl => simp [translateDecl] at h
-  | stmt st => simp [translateDecl] at h
+  | exportedVar sp decl =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h
+    rfl
+  | stmt st =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h
+    rfl
 
 /-- What one declaration does to the names and the string enums of the file. -/
 theorem translateDecl_names {P : Eval.Program} {thr : String → Bool}
@@ -1842,14 +1981,20 @@ theorem translateDecl_names {P : Eval.Program} {thr : String → Bool}
     simp only [translateDecl, map_ok] at h
     obtain ⟨o', h₁, rfl⟩ := h
     exact translateFunction_names h₁
-  | exportedVar sp decl => simp [translateDecl] at h
+  | exportedVar sp decl =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h
+    exact ⟨rfl, fun _ h => h, by simp [boundNames], by simp [boundNames], by simp [boundNames],
+      ⟨[], by simp, by simp⟩, ⟨[], by simp, by simp⟩⟩
   | errorClass _ _ _ _ =>
     simp only [translateDecl, bind_ok, modify_ok, pure_ok] at h
     obtain ⟨_, _, rfl, rfl, rfl⟩ := h
     exact ⟨rfl, fun _ h => h, by simp [boundNames], by simp [boundNames], by simp [boundNames],
       ⟨[], by simp, by simp⟩, ⟨[], by simp, by simp⟩⟩
   | classDecl d => simp [translateDecl] at h
-  | stmt st => simp [translateDecl] at h
+  | stmt st =>
+    obtain ⟨⟨ks, rfl⟩, -⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h
+    exact ⟨rfl, fun _ h => h, by simp [boundNames], by simp [boundNames], by simp [boundNames],
+      ⟨[], by simp, by simp⟩, ⟨[], by simp, by simp⟩⟩
 
 /-- `R` holds for each pair of elements in the same place. -/
 def Forall₂ {α β : Type} (R : α → β → Prop) : List α → List β → Prop
@@ -1867,6 +2012,7 @@ def FnRelIn (F : List FnInfo) (E : List EnumValue) (C : List ClassInfo) (B : Lis
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
       (∀ g ∈ env.functions, g ∈ F) ∧ (∀ e ∈ env.enums, e ∈ E) ∧ (∀ k ∈ env.classes, k ∈ C) ∧
+      Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
         ((tail = .ret ∧ Stmt.ownsChangesBorrow B src.2.1 src.2.2 = true ∧ out.2.2.returnedState = none) ∨
           ∃ indices ps, tail = .state ps ∧ B.lookup src.1 = some indices ∧
@@ -1956,10 +2102,10 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, henv, henvE, henvC,
-          -, -, hmode⟩ := translateFunction_ok h₁
+          henvK, htdz, hmode⟩ := translateFunction_ok h₁
         simp only [Eval.functionsIn, IR.functions, List.filterMap_cons] at hrel ⊢
         refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, fun g hg => ?_, fun e he => ?_,
-          fun k hk => by rwa [henvC] at hk, hmode⟩⟩, ?_⟩
+          fun k hk => by rwa [henvC] at hk, by rw [henvK]; exact htdz, hmode⟩⟩, ?_⟩
         · rw [henv] at hg
           exact hsub g (by rw [hfns]; exact hg)
         · rw [henvE] at he
@@ -1988,13 +2134,17 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, rfl, -⟩ := translateStringEnum_shape h₁
         simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
-      | exportedVar sp decl => simp [translateDecl] at h₁
+      | exportedVar sp decl =>
+        obtain ⟨-, n, t, v, rfl⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h₁
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
       | errorClass _ _ _ _ =>
         simp only [translateDecl, bind_ok, modify_ok, pure_ok] at h₁
         obtain ⟨_, _, rfl, rfl, rfl⟩ := h₁
         simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
       | classDecl d => simp [translateDecl] at h₁
-      | stmt st => simp [translateDecl] at h₁
+      | stmt st =>
+        obtain ⟨-, n, t, v, rfl⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h₁
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
 
 theorem findSome_eq {α β : Type} {f : α → Option β} {x : β} :
     ∀ {l : List α}, (∃ a ∈ l, (f a).isSome) → (∀ a ∈ l, ∀ y, f a = some y → y = x) →
@@ -2273,6 +2423,7 @@ def FnRelP (p : Eval.Program) (src : DeclRef × List String × Stmt)
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
       Resolves ⟨p, src.1.file⟩ env ∧
+      Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
         ((tail = .ret ∧
             Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, src.1.file⟩) src.2.1 src.2.2 = true ∧
@@ -2364,7 +2515,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params vs after hl hp hstate hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨henv, hmode⟩ | ⟨x, is, qs, -, hx, -, -, -, hreturned, -⟩
       rotate_left
@@ -2409,7 +2560,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params vs t hl hp hstate hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨henv, ⟨rfl, hown, hnone⟩ | ⟨is, qs, rfl, hsig, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, -, hx, -, -, -, hreturned, -⟩
@@ -2425,7 +2576,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params r vs after hl hp hstate hr hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨-, ⟨rfl, -, hrs⟩ | ⟨is, qs, rfl, -, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, henv, -, rfl, hsig, hparams, hreturned, hresult, hown⟩
@@ -2480,7 +2631,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params r vs t hl hp hstate hr hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨-, ⟨rfl, -, hrs⟩ | ⟨is, qs, rfl, -, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, henv, -, rfl, hsig, hparams, hreturned, hresult, hown⟩
@@ -2524,14 +2675,14 @@ theorem calls_agree_ordinary
           | ret w =>
             simp [hb] at h
             subst h
-            obtain ⟨bS, hlS, -, -, -, tail, F, env, ctx, ctx', htr, hres, hmode⟩ := lookup_rel hrel hl
+            obtain ⟨bS, hlS, -, -, -, tail, F, env, ctx, ctx', htr, hres, htdz, hmode⟩ := lookup_rel hrel hl
             have hlen' : ps.length = vs.length := by simpa using hlen
             have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
             rcases hmode with ⟨henv, ⟨rfl, hown, -⟩ | ⟨i, n, rfl, hsig, hp, hstate⟩⟩ |
                 ⟨x, i, n, -, -, -, -, -, hstate, -⟩
             · have hex := (hsim _ _ (fun _ => rfl) (scoped_params henv hres (ProgramConstants.values hpc _ _) hlen')).1 w hb
               have hst := block_ret ⟨p, key.file⟩ fuel bS hex
-              simp [callS, hlS, hlen', hst, hown]
+              simp [callS, hlS, hlen', hst, hown, ConstantNames.moduleTDZ hres.2.2.2.2 htdz]
             · simp [hstate] at hnostate
             · simp [hstate] at hnostate
 end
@@ -2696,7 +2847,8 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     simp only [Prod.mk.injEq] at hfns
     obtain ⟨hfns, hen0, hev0, hcls0⟩ := hfns
     -- The file's error classes, then its own translation.
-    obtain ⟨hknownI, hfaithX, shapes, pre, s₁, os, hpre, hos, hfuncs⟩ := translateDecls_ok htr
+    obtain ⟨hknownI, hfaithX, shapes, pre, s₁, ks, os, hpre, hos, hfuncs⟩ := translateDecls_ok htr
+    generalize hs₃ : ({ s₁ with constants := ks } : Ctx) = s₃ at hos
     have hsI : start.interfaces = ifaces := hifaces
     have hsF : start.file = file := hfile
     obtain ⟨hf₁, hi₁, hfn₁, hen₁, hev₁, hb₁, hpre0, hcls, hnoClasses⟩ := translateErrorTypes_ok hpre
@@ -2705,8 +2857,13 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     have hen0 : s₁.enums = [] := hen₁.trans hen0
     have hev0 : s₁.enumValues = [] := hev₁.trans hev0
     have hifaces : s₁.interfaces = ifaces := hi₁.trans hifaces
+    have hfile : s₃.file = file := by rw [← hs₃]; exact hfile
+    have hfns : s₃.functions = [] := by rw [← hs₃]; exact hfns
+    have hen0 : s₃.enums = [] := by rw [← hs₃]; exact hen0
+    have hev0 : s₃.enumValues = [] := by rw [← hs₃]; exact hev0
+    have hifaces : s₃.interfaces = ifaces := by rw [← hs₃]; exact hifaces
     obtain ⟨hf, hi, ⟨more, hfns', hex, horig⟩, -, hnames, hrelm⟩ :=
-      decls_ok P (Eval.hoistThrows m) (Eval.errorClassOf m) s₁.errorClasses m.decls s₁ finish os
+      decls_ok P (Eval.hoistThrows m) (Eval.errorClassOf m) s₁.errorClasses m.decls s₃ finish os
         (by rw [hifaces]; exact hEnums) hos
     rw [hfns, List.nil_append] at hfns'
     have hresC : ∀ c ∈ s₁.errorClasses, ClassAgrees ⟨P, file⟩ c := by
@@ -2872,13 +3029,17 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       rw [hfuncs, functions_append, hpre0, List.nil_append]
       refine hrel.append (Forall₂.map ?_ hrelm)
       intro x y hxy
-      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, hmode⟩ := hxy
+      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, htdz, hmode⟩ := hxy
       refine ⟨by simp [hn], hps, hnd, tail, Fu, env, c, c', ht,
         ⟨fun g hg => hres g (hsub g hg), fun e he => hresE e (hsubE e he),
           fun k hk => hresC k (hsubC k hk), fun name hg => by
             have hn := hnoClasses hcls0 name hg
-            simp [Eval.errorClassIn, hPm, hn]⟩, ?_⟩
-      · have hbs : Eval.borrowsOf ⟨P, file⟩ = s₁.borrows := by
+            simp [Eval.errorClassIn, hPm, hn], ?_⟩, htdz, ?_⟩
+      · -- The constants that the function body reads resolve as the interpreter resolves them.
+        exact constantNames_of_translation
+      · have hbs : Eval.borrowsOf ⟨P, file⟩ = s₃.borrows := by
+          rw [← hs₃]
+          show _ = s₁.borrows
           rw [hb₁]
           simp only [Eval.borrowsOf, hPm, inlineStart, hsI, hsF,
             importBorrows_eq hknownI hfaith hfaithB hfaithE (by omega)]

@@ -767,6 +767,10 @@ structure Ctx where
   constants : List ConstantInfo := []
   /-- The first pass gathers constants before any function body translates. -/
   preparingConstants : Bool := false
+  /-- The names that imports of constants bind in this pass. `constants` holds
+  every constant of the file already, so these keep a second import of a name
+  from passing. -/
+  importedConstants : List String := []
   sortObligations : List SortObligation := []
   /-- All source borrow signatures, including declarations later in the file.
   The interpreter uses the same list for its ownership guard. -/
@@ -5109,15 +5113,16 @@ def isolated {A : Type} (x : TM A) : TM A := do
   set c
   return r
 
-/-- The file has declared or imported `name`. -/
+/-- The file has declared or imported `name` as a type or a function, or this
+pass has imported it as a constant. `declareTopLevel` checks `constants` too. -/
 def Ctx.taken (ctx : Ctx) (name : String) : Bool :=
   ctx.structs.any (·.name == name) || ctx.aliases.any (·.name == name) ||
     ctx.enums.any (·.name == name) || ctx.unions.any (·.name == name) ||
-    ctx.functions.any (·.name == name) || ctx.constants.any (·.name == name)
+    ctx.functions.any (·.name == name) || ctx.importedConstants.contains name
 
 def declareTopLevel (s : Span) (name : String) : TM Unit := do
   let ctx ← get
-  if ctx.taken name || ctx.errorClasses.any (·.name == name) then
+  if ctx.taken name || ctx.constants.any (·.name == name) || ctx.errorClasses.any (·.name == name) then
     reject s s!"'{name}' is declared twice"
   -- A declaration of the module hides the global of the same name, and the
   -- subset reads these names as the globals.
@@ -5153,7 +5158,7 @@ def checkTypeParams (s : Span) (named : String → Bool) (seen : List String) : 
   | v :: vs => do
     let _ ← checkName s v
     if seen.contains v then reject s s!"the type parameter '{v}' is declared twice"
-    if (← get).taken v then
+    if (← get).taken v || (← get).constants.any (·.name == v) then
       reject s s!"the type parameter '{v}' would hide the type or function {v} in Lean; choose another name"
     unless named v do
       reject s s!"no parameter's type names the type parameter '{v}', so a call could not fix it"
@@ -5717,10 +5722,71 @@ def Interface.stringEnum? (iface : Interface) (name : String) : Option (EnumInfo
   let pairs ← info.named
   return (info, pairs)
 
+/-- Declare the name that `n` binds. A constant of `iface` is in `constants`
+already outside the first pass, so that entry does not count here. -/
+def declareImported (iface : Interface) (n : ImportName) : TM Unit := do
+  let ctx ← get
+  let constant := if n.typeOnly then none else iface.constants.find? (·.name == n.name)
+  if !ctx.preparingConstants && constant.isSome then
+    isolated do
+      modify fun c => { c with constants := c.constants.filter fun k =>
+        !(k.name == n.binding && constant.any (·.ref == k.ref)) }
+      declareTopLevel n.span n.binding
+  else
+    declareTopLevel n.span n.binding
+
+/-- Import the constant `constant` as the name that `n` binds. The first pass
+adds it; outside it, `constants` holds it already. -/
+def importConstant (n : ImportName) (constant : ConstantInfo) : TM Unit :=
+  modify fun c => { c with
+    constants :=
+      if c.constants.any (fun k => k.name == n.binding && k.ref == constant.ref) then c.constants
+      else c.constants ++ [{ constant.rename n.binding with exported := false }]
+    importedConstants := c.importedConstants ++ [n.binding] }
+
+/-- One name of an import from `source`, whose interface is `iface`. -/
+def importName (source : String) (iface : Interface) (n : ImportName) : TM Unit := do
+  declareImported iface n
+  if n.typeOnly && n.alias.isSome then
+    reject n.span "renaming a type with 'as' is not supported; import it under its own name"
+  if n.typeOnly then
+    match iface.aliases.find? (·.name == n.name),
+        iface.enums.find? fun e => e.name == n.name && e.exported with
+    | some info, _ =>
+      modify fun c => { c with aliases := c.aliases ++ [{ info with exported := false }] }
+    | none, some info =>
+      modify fun c => { c with enums := c.enums ++ [{ info with exported := false }] }
+    | none, none =>
+    match iface.unions.find? fun u => u.name == n.name && u.exported with
+    | some info =>
+      modify fun c => { c with unions := c.unions ++ [{ info with exported := false }] }
+    | none =>
+      let info ← orReject (iface.structs.find? fun i => i.name == n.name && i.exported) n.span
+        s!"'{source}' exports no interface or type named '{n.name}'"
+      modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
+  else
+    if let some constant := iface.constants.find? (·.name == n.name) then
+      importConstant n constant
+      return
+    if iface.structs.any fun i => i.name == n.name && i.exported then
+      reject n.span s!"'{n.name}' is an interface; import it with 'type {n.name}'"
+    match iface.stringEnum? n.name with
+    -- A string enum is a value too: its object, whose members code reads.
+    | some (info, pairs) =>
+      modify fun c => { c with
+        enums := c.enums ++ [{ info.rename n.binding with exported := false }],
+        enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := pairs }] }
+    | none =>
+    if iface.aliases.any (·.name == n.name) || (iface.enums.any fun e => e.name == n.name && e.exported) ||
+        iface.unions.any fun u => u.name == n.name && u.exported then
+      reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
+    let fn ← orReject (iface.functions.find? (·.name == n.name)) n.span
+      s!"'{source}' exports no function named '{n.name}'"
+    modify fun c => { c with functions := c.functions ++ [{ fn.rename n.binding with exported := false }] }
+
 /-- `import { a, type B } from "./x.ts"`. Each name becomes a function, a
 string enum or a type of the file, as the file it names exports it. That file
 must be translated first. -/
-
 def translateImport (s : Span) (names : List ImportName) (source : String) : TM Unit := do
   let ctx ← get
   let target ← orReject (Eval.resolvePath ctx.file source) s
@@ -5731,53 +5797,7 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
   if ctx.target.year < iface.target.year then
     reject s (s!"'{source}' is translated for {iface.target.name}, which is newer than this " ++
       s!"file's {ctx.target.name}")
-  names.forM fun n => do
-    let constant := if n.typeOnly then none else iface.constants.find? (·.name == n.name)
-    if !ctx.preparingConstants && constant.isSome then
-      isolated do
-        modify fun c => { c with constants := c.constants.filter fun k =>
-          !(k.name == n.binding && constant.any (·.ref == k.ref)) }
-        declareTopLevel n.span n.binding
-    else
-      declareTopLevel n.span n.binding
-    if n.typeOnly && n.alias.isSome then
-      reject n.span "renaming a type with 'as' is not supported; import it under its own name"
-    if n.typeOnly then
-      match iface.aliases.find? (·.name == n.name),
-          iface.enums.find? fun e => e.name == n.name && e.exported with
-      | some info, _ =>
-        modify fun c => { c with aliases := c.aliases ++ [{ info with exported := false }] }
-      | none, some info =>
-        modify fun c => { c with enums := c.enums ++ [{ info with exported := false }] }
-      | none, none =>
-      match iface.unions.find? fun u => u.name == n.name && u.exported with
-      | some info =>
-        modify fun c => { c with unions := c.unions ++ [{ info with exported := false }] }
-      | none =>
-        let info ← orReject (iface.structs.find? fun i => i.name == n.name && i.exported) n.span
-          s!"'{source}' exports no interface or type named '{n.name}'"
-        modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
-    else
-      if let some constant := iface.constants.find? (·.name == n.name) then
-        unless (← get).constants.any (fun k => k.name == n.binding && k.ref == constant.ref) do
-          modify fun c => { c with
-            constants := c.constants ++ [{ constant.rename n.binding with exported := false }] }
-        return
-      if iface.structs.any fun i => i.name == n.name && i.exported then
-        reject n.span s!"'{n.name}' is an interface; import it with 'type {n.name}'"
-      match iface.stringEnum? n.name with
-      -- A string enum is a value too: its object, whose members code reads.
-      | some (info, pairs) =>
-        modify fun c => { c with
-          enums := c.enums ++ [{ info.rename n.binding with exported := false }],
-          enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := pairs }] }
-      | none =>
-      if iface.aliases.any (·.name == n.name) || (iface.enums.any fun e => e.name == n.name && e.exported) ||
-          iface.unions.any fun u => u.name == n.name && u.exported then
-        reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
-      let fn ← orReject (iface.functions.find? (·.name == n.name)) n.span
-        s!"'{source}' exports no function named '{n.name}'"
-      modify fun c => { c with functions := c.functions ++ [{ fn.rename n.binding with exported := false }] }
+  names.forM (importName source iface)
 
 /-- Why the export list `names` is wrong in `c`, if it is. Each name must be
 a function, or with `type` an interface or a type, that the file declares
@@ -6058,17 +6078,20 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
+/-- The initializers that a module constant may have: a primitive literal, or a
+negated number or bigint literal. -/
+def literalInit : Expr → Bool
+  | .number .. | .bigint .. | .string .. | .bool .. | .null _
+  | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
+  | _ => false
+
 /-- Translate the primitive literal slice of immutable module declarations.
 The first pass records their types; the second writes their named values. -/
 def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
   unless d.kind == .const do
     reject s "top-level let and var are not supported; a module binding must be const"
   let init ← orReject d.init s "a top-level const must have an initializer"
-  let literal := match init with
-    | .number .. | .bigint .. | .string .. | .bool .. | .null _
-    | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
-    | _ => false
-  unless literal do
+  unless literalInit init do
     reject init.span "a top-level const initializer must be a primitive literal or a negated number or bigint literal"
   let ctx ← get
   if ctx.preparingConstants then
@@ -6078,13 +6101,16 @@ def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl :=
       modify fun c => { c with constants := [] }
       declareTopLevel s d.name
   let name ← checkName s d.name
-  let declared ← translateAnnotation d.type
-  let code ← translateExpr (← fuelLimit) {} declared init
-  let type ← match declared with
-    | some type =>
-      if code.type.assignableTo type then pure type
-      else reject s "the constant value does not have the declared type"
-    | none => pure code.type
+  -- The value is a literal, so its translation leaves nothing in the state.
+  let (type, code) ← isolated do
+    let declared ← translateAnnotation d.type
+    let code ← translateExpr (← fuelLimit) {} declared init
+    let type ← match declared with
+      | some type =>
+        if code.type.assignableTo type then pure type
+        else reject s "the constant value does not have the declared type"
+      | none => pure code.type
+    return (type, code)
   if ctx.preparingConstants then
     modify fun c => { c with
       constants := c.constants ++ [{ file := c.file, name, type, exported }] }
