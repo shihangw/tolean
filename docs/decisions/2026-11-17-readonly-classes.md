@@ -1,6 +1,11 @@
 # Elaborate readonly classes before evaluation
 
-**Status:** implemented, validation in progress · **Date:** 2026-11-17
+**Status:** narrowed · **Date:** 2026-11-17
+
+[#271](https://github.com/shihangw/tolean/pull/271) implemented the ordinary
+class slice below. [#287](https://github.com/shihangw/tolean/pull/287) added
+object destructuring of readonly fields without giving the bound names a
+class type.
 
 Ordinary classes use static dispatch in the accepted slice. Tolean elaborates
 them before both interpretation and IR translation. It does not add a runtime
@@ -93,3 +98,9 @@ reflection, dynamic dispatch or arbitrary JavaScript interoperation.
 Ordinary field declarations require ES2022. `Edition.lean` records the class,
 field-initialization and construction operations. Earlier targets refuse the
 ordinary-class parser rather than silently downlevel the original source.
+
+Step 13 is narrowed to this implemented elaboration and its stated trust
+boundary. A semantic-preservation proof and the refused class forms are
+outside this plan's step. A new step would need semantics for the additional
+class behavior and a proof that elaboration preserves it. The structural
+certificate theorem alone does not settle that question.

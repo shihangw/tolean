@@ -1,5 +1,14 @@
 # Keep recursion out of certificates for now
 
+**Status:** narrowed
+
+Step 11 keeps the self-referential interfaces from
+[#92](https://github.com/shihangw/tolean/pull/92) and the structural recursion
+from [#96](https://github.com/shihangw/tolean/pull/96).
+[#259](https://github.com/shihangw/tolean/pull/259) recorded the certificate
+boundary and added explicit refusal tests and Node comparisons. It did not
+implement recursive certificates.
+
 The translator may emit recursive Lean definitions when Lean proves that each
 recursive call decreases structurally. It may also emit finite recursive
 structures. The
@@ -27,3 +36,8 @@ mutual recursion, or a `while` loop as a substitute: the translator has no
 checked measure obligation for those forms. These limits affect certificates
 and translation separately. They do not weaken `program_sound` or allow a
 partial definition.
+
+These remaining forms are outside this plan's narrowed step 11. A new step
+would need the recursive codec proofs, fuel monotonicity or checked
+termination obligations described above. Keeping them refused is the scope
+decision, not unfinished certificate work promised by this step.

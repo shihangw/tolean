@@ -1,6 +1,14 @@
 # Project proofs use a fixed axiom policy
 
-Tolean should accept project proofs of obligations whose statements it
+**Status:** narrowed
+
+[#265](https://github.com/shihangw/tolean/pull/265) added project manifest
+obligations. [#266](https://github.com/shihangw/tolean/pull/266) connected
+additional bigint comparator statements to certificates.
+[#284](https://github.com/shihangw/tolean/pull/284) added regression tests for
+forbidden transitive axioms.
+
+Tolean accepts project proofs of obligations whose statements it
 generates. The project supplies a theorem in a separate Lean module, not a
 replacement statement or a tactic string. The checker requires the theorem's
 type to be exactly the named statement. It accepts only `propext`,
@@ -14,7 +22,7 @@ module and checks the theorem with the fixed policy. Existing claims retain
 their explicit axiom lists because claims describe project trust choices.
 An obligation instead promises a proof within Tolean's policy.
 
-The next slice generates statements for additional comparators on bigint
+The comparator slice generates statements for additional comparators on bigint
 elements. Each statement binds the number model and the lexical scope, then
 requires `Eval.Consistent` for the translated comparator. This means that the
 comparator must be consistent on every finite input list. Its name contains
@@ -38,7 +46,14 @@ generated requirement.
 Additional comparator shapes on other element types remain refused in this
 slice. Obligations that capture generic types also remain refused. These
 restrictions do not change the existing support for known key comparisons.
-The mechanism does not yet serve `@decreases`, which remains refused here.
+The mechanism does not serve `@decreases`, which remains refused here.
+
+Step 18 is narrowed to these implemented slices. Other element types need a
+corresponding certificate path for the new comparator forms. Generic captures
+need type-parameter binders in generated statements. `@decreases` needs
+generated termination obligations and a checked connection to recursive
+calls, not just a manifest entry. These extensions are outside this plan's
+step 18 and would need a new step.
 
 Literal nonzero comparators remain refused because their consistency
 obligation cannot hold, even on a singleton array. A consistent comparator
