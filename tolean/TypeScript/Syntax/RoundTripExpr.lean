@@ -3375,6 +3375,15 @@ theorem Property.parenBalancedAll : ∀ ps : List Property, ∀ x ∈ ps.map Pro
 
 end
 
+/-- Once the matching parenthesis and its next token have been seen, the
+pattern probe does not inspect any later token. -/
+theorem patternArrowTail_matching {inside : List TokenKind} (h : ParenBalanced inside)
+    (after : List TokenKind) :
+    Parse.patternArrowTail 0 (inside ++ .punct ")" :: after) =
+      (after.head? == some (.punct "=>")) := by
+  rw [h]
+  simp [Parse.patternArrowTail]
+
 /-- An arrow function starts the tokens of `e`, at the end of the chain of
 left operands, callees and objects that the tokens of `e` start with. -/
 def Expr.leftArrow : Expr → Bool
@@ -3442,8 +3451,8 @@ theorem Expr.arrowStart_false : ∀ e : Expr, e.leftArrow = false → ∀ after 
           simp [Parse.namedArrowStart, hc.1.1, hc.1.2, hc.2]
       · have hid' : ∀ n, k ≠ .ident n := fun n h => hid ⟨n, h⟩
         cases k <;> simp_all [Parse.namedArrowStart]
-    · rw [List.append_assoc, Expr.parenBalanced i]
-      simp [Parse.patternArrowTail, ha]
+    · rw [List.append_assoc, List.singleton_append, patternArrowTail_matching (Expr.parenBalanced i)]
+      simp [ha]
   | .member _ o nm, h, after, _ => by
     rw [Expr.tokens_member, List.append_assoc]
     exact arrowStart_append (Expr.arrowStart_false o (by simpa [Expr.leftArrow] using h)) (by simp)
@@ -3575,19 +3584,6 @@ theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr
   | ⟨_, n, o, some t, _⟩ :: q :: qs, h =>
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.namedArrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
-
-theorem namedArrowStart_take : ∀ ks : List TokenKind, Parse.namedArrowStart (ks.take 4) = Parse.namedArrowStart ks
-  | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] => rfl
-  | a :: b :: c :: d :: e :: ks => by simp [Parse.namedArrowStart]
-
-/-- Once the matching parenthesis and its next token have been seen, the
-pattern probe does not inspect any later token. -/
-theorem patternArrowTail_matching {inside : List TokenKind} (h : ParenBalanced inside)
-    (next : TokenKind) (after : List TokenKind) :
-    Parse.patternArrowTail 0 (inside ++ .punct ")" :: next :: after) =
-      (next == .punct "=>") := by
-  rw [h]
-  simp [Parse.patternArrowTail]
 
 theorem Parse.startsArrow_eq (s : ParseState) :
     Parse.startsArrow s = .ok (Parse.arrowStart (s.rest.map (·.kind))) s := by

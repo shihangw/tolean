@@ -474,6 +474,16 @@ leaves a gap.
     need the generated statements and certificate proofs for each extension,
     not just another manifest entry.
 
+27. **P1.** Flat array patterns in callback parameters, such as
+    `([key, value]) => value`, with names and holes, as in local array
+    destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
+
+    Remaining work includes pattern-parameter arrows with a return
+    annotation, such as `([key]): number => key.length`. Distinguishing
+    their return-type colon from a colon following an ordinary parenthesized
+    expression needs a context-specific probe. The balanced pattern probe
+    recognizes only an immediate `=>` after the matching `)`.
+
 Step 8 matters most for proofs, because a fold over events keeps much of its
 state in maps.
 
