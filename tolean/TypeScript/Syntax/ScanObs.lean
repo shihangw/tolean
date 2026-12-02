@@ -131,10 +131,13 @@ theorem startsExpression_next {k : TokenKind} (hk : k ≠ .keyword "import") (a 
   unfold Parse.typeArgumentFollowStartsExpression
   split <;> simp_all
 
-theorem followObs_insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
-    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+/-- After a `>`, a token `x` that already makes the follow-token test answer
+`true` may be replaced by any tokens without making it answer `true` less. -/
+theorem followObs_replace {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false)
+    (y : TokenKind × Bool) (ys : List (TokenKind × Bool)) :
     ∀ (bs after : List (TokenKind × Bool)), followObs (bs ++ x :: after) = false →
-      followObs (bs ++ (.punct ";", false) :: (x.1, false) :: after) = false
+      followObs (bs ++ y :: ys) = false
   | [], after, h => by rw [List.nil_append, hx after] at h; exact absurd h (by simp)
   | [(k, nl)], after, h => by
     by_cases hk : k = .keyword "import"
@@ -165,7 +168,7 @@ theorem closeObs_insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x ::
     split <;> simp_all
   | (k, nl) :: bs, d, after, h => by
     have ih := fun d' => closeObs_insertSemi hx himp bs d' after
-    have hf := followObs_insertSemi hx himp bs after
+    have hf := followObs_replace hx himp (.punct ";", false) ((x.1, false) :: after) bs after
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
 
@@ -176,5 +179,28 @@ theorem ObsLE.insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r)
     ObsLE [x] [(.punct ";", false), (x.1, false)] := by
   intro before after h
   simpa using closeObs_insertSemi hx himp before 0 after (by simpa using h)
+
+/-- A `,` between fields, printed as `;`, keeps the scan passing. -/
+theorem closeObs_comma (nl : Bool) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat) (after : List (TokenKind × Bool)),
+      closeObs d (before ++ (.punct ",", nl) :: after) = false →
+      closeObs d (before ++ (.punct ";", false) :: after) = false
+  | [], d, after, h => by
+    have e : ∀ rest, closeObs d ((.punct ";", false) :: rest) = (if d == 0 then false else closeObs d rest) := by
+      intro rest; simp [closeObs]
+    rw [List.nil_append, e]
+    simp only [List.nil_append, closeObs] at h
+    split <;> simp_all
+  | (k, nl') :: bs, d, after, h => by
+    have ih := fun d' => closeObs_comma nl bs d' after
+    have hf := followObs_replace (x := (.punct ",", nl))
+      (fun r => by simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression])
+      (by simp [Parse.typeArgumentFollowStartsExpression]) (.punct ";", false) after bs after
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+theorem ObsLE.comma (nl : Bool) : ObsLE [(.punct ",", nl)] [(.punct ";", false)] := by
+  intro before after h
+  simpa using closeObs_comma nl before 0 after (by simpa using h)
 
 end tolean.TypeScript.Syntax
