@@ -2811,7 +2811,7 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
             importBorrows_eq hknownI hfaith hfaithB hfaithE (by omega)]
         simpa [hbs] using hmode
 
-variable {N : Type} [JSNumber N] [IR.Constants N]
+variable {N : Type} [JSNumber N]
 
 /-- The translator is sound for a program. When it translates every file of a
 program, a call of a function of the output returns or throws a value only
