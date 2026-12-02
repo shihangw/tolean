@@ -45,6 +45,12 @@ theorem ConstantNames.bound {m : Eval.Scope} {env : Translate.Env}
     (Eval.resolveConstant m name).isSome = env.constants.any (·.name == name) := by
   rw [h.lookup, Option.isSome_map, List.isSome_find?]
 
+theorem ConstantNames.moduleTDZ {m : Eval.Scope} {env : Translate.Env} {body : Stmt}
+    (h : ConstantNames m env)
+    (hsafe : Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) body = false) :
+    Eval.moduleTDZ (fun name => (Eval.resolveConstant m name).isSome) body = false := by
+  simpa only [h.bound] using hsafe
+
 section State
 
 variable {α : Type}
@@ -391,6 +397,9 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
         ∃ tail F env c c', translateStatements F env tail
           (blockStatements (Eval.preparedBody thr cls guards params ret body)) c = .ok out c' ∧
           env.functions = s.functions ++ [f] ∧ env.enums = s.enumValues ∧ env.classes = classes ∧
+          env.constants = s.constants ∧
+          Eval.moduleTDZ (fun name => s.constants.any (·.name == name))
+            (Eval.preparedBody thr cls guards params ret body) = false ∧
           (((∀ x, env.has x = decide (x ∈ params.map (·.name))) ∧
             ((tail = .ret ∧
               Stmt.ownsChangesBorrow s.borrows (params.map (·.name))
@@ -414,6 +423,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     · rw [bind_ok] at h
       obtain ⟨_, _, h, -⟩ := h
       exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i htdz
     simp only [pure_bind] at h
     simp only [bind_ok] at h
     obtain ⟨name', s₁, hname, u, s₂, htop, u₁, s₂', hcheck, u₂, s₂'', hscope, c, s₃, hget, ⟨env, lp, ts⟩, s₄,
@@ -494,7 +504,8 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
       rw [hx]; simp
     rcases hloc' with ⟨rfl, rfl⟩ | ⟨v, x, rfl, hx, hfx, rfl⟩
     · refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [hg.1], hg.2.1, hg.2.2.1, .inl ⟨fun x => hpx x, ?_⟩⟩
+        by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, by simpa using htdz,
+        .inl ⟨fun x => hpx x, ?_⟩⟩
       · simpa using hps.2.2
       · rcases hmode with ⟨hnone, hrs⟩ | ⟨i, n, hi, hn, hsig, hstate, -⟩
         · rw [hnone] at hp
@@ -506,7 +517,8 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     · rcases hmode with hnone | ⟨i, n, hi, hn, hsig, hstate, hownf⟩
       · simp [hnone.1] at hbvb
       refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, .inr ⟨x, i, n, fun y => ?_, ?_, by simp [hn], hsig, ?_, by simpa using hstate, hx, hownf⟩⟩
+        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, by simpa using htdz,
+        .inr ⟨x, i, n, fun y => ?_, ?_, by simp [hn], hsig, ?_, by simpa using hstate, hx, hownf⟩⟩
       · simpa using hps.2.2
       · show ((({ env with locals := borrowLocals env.locals param } : Env).add
             { name := x, binding := .«let», type := v }).has y) = _
@@ -1908,7 +1920,7 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, henv, henvE, henvC,
-          hmode⟩ := translateFunction_ok h₁
+          -, -, hmode⟩ := translateFunction_ok h₁
         simp only [Eval.functionsIn, IR.functions, List.filterMap_cons] at hrel ⊢
         refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, fun g hg => ?_, fun e he => ?_,
           fun k hk => by rwa [henvC] at hk, hmode⟩⟩, ?_⟩
