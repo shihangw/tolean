@@ -4273,6 +4273,7 @@ theorem callLocal_guarded (env : Eval.Env N)
       contradiction
   simp [Eval.callLocal, hargs, hchanges, hshape, hrun]
 
+omit [IR.Constants N] in
 theorem callLocal_return_state (env : Eval.Env N)
     (params : List String) (sp : Span) (ss : List Stmt)
     (vs : List (Val N)) (bound after : Eval.Env N) (r : Except (Val N) (Val N))
