@@ -54,6 +54,16 @@ theorem dite_slice {c : Prop} [Decidable c] (a : c → List Eval.Val) (b : List 
       .slice (if h : c then a h else b) := by
   split <;> rfl
 
+/-- An element of a slice of slices, as the interpreter reads it: the
+element of the printed list, encoded. The zero value of an element out of
+range is the empty slice on both sides. With this lemma, each index of
+`xs[i][j]` rewrites the one before it, instead of splitting the proof on
+whether the index is in range, so a chain of indexes costs one rewrite per
+index (#406, #425). -/
+theorem getD_map_slice_map {α : Type _} (o : Option (List α)) (g : α → Eval.Val) :
+    (o.map fun x => Eval.Val.slice (x.map g)).getD (.slice []) = .slice ((o.getD []).map g) := by
+  cases o <;> rfl
+
 open Lean Elab Tactic Meta in
 /-- Split the goal on the condition of an `if` in the goal or a hypothesis
 that does not depend on a bound variable. `split` takes only an `if` that the goal matches on at the
@@ -162,8 +172,33 @@ elab "go_fold" : tactic => withMainContext do
 
 open Lean Elab Tactic in
 /-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
-equations in it. A split on a match of two values gives such a hypothesis. -/
-elab "go_and" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
+equations in it. A split on a match of two values gives such a hypothesis.
+It fails when no hypothesis is an equation of a variable or a conjunction
+with an equation. -/
+elab "go_and" : tactic => liftMetaTactic fun g => g.withContext do
+  -- Only a conjunction with an equation: one of bounds, such as the test
+  -- of an index, gives `subst_vars` nothing, and the `simp_all` after it
+  -- costs as much as the whole proof again (#406).
+  let mut found := false
+  for h in ← getLocalHyps do
+    let t ← instantiateMVars (← Meta.inferType h)
+    if (t.isAppOfArity ``And 2 && (t.find? (·.isEq)).isSome) ||
+        (t.isEq && ((t.getArg! 1).isFVar || (t.getArg! 2).isFVar)) then
+      found := true
+  if !found then throwError "go_and: no equation to substitute"
+  return [← g.casesAnd]
+
+open Lean Elab Tactic in
+/-- Split on an element `xs[i]?` of a list in the goal: whether the index is
+in range. The interpreter encodes the element before it takes the zero value
+of an index out of range, and the printed function after, so the two agree
+in each case only. -/
+elab "go_opt" : tactic => withMainContext do
+  let target ← instantiateMVars (← getMainTarget)
+  let some e := target.find? fun e => e.isAppOfArity ``GetElem?.getElem? 7 && !e.hasLooseBVars
+    | throwError "go_opt: no element of a list in the goal"
+  let stx ← Term.exprToSyntax e
+  evalTactic (← `(tactic| (generalize $stx = o; cases o)))
 
 /-- `simp_all` with the evaluator of the IR, the lemmas about slices, and
 the printed definitions named in `defs`. -/
@@ -176,7 +211,8 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, tolean.Go.sliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
@@ -194,7 +230,8 @@ macro_rules
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.after, encExcept, tolean.Go.sliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
@@ -215,6 +252,7 @@ macro_rules
         | rfl
         | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
             tolean.Go.Eval.eqBasic]
+        | ((repeat' (go_opt <;> try go_simp [$defs,*])); done)
         | (go_bools <;> simp_all)))
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR
