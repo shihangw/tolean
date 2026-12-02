@@ -1960,7 +1960,9 @@ theorem stmt_try {T : Edition} {fn loop : Bool} (f : Nat) (sp : Span) (b h : Stm
 
 theorem afterOK_closer {e : Expr} (h : e.afterOK [(.punct ")", false)] = true) (b : Bool)
     (x : List (TokenKind × Bool)) : e.afterOK ((.punct ")", b) :: x) = true := by
-  rw [Expr.afterOK_congr e (a := (.punct ")", b) :: x) (b := [(.punct ")", false)]) ⟨rfl, by simp [closesKinds]⟩]
+  rw [Expr.afterOK_congr e (a := (.punct ")", b) :: x) (b := [(.punct ")", false)])
+    ⟨rfl, by simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression],
+      by simp [closesKinds]⟩]
   exact h
 
 /-- `afterOK_closer` on the tokens after an expression. -/

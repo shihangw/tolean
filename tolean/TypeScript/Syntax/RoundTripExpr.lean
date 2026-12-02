@@ -4252,22 +4252,49 @@ theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.
 end
 
 
+/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
+def followObs : List (TokenKind × Bool) → Bool
+  | [] => true
+  | (k, nl) :: rest =>
+    match k with
+    | .punct "(" => true
+    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
+    | _ => nl || Parse.typeArgumentFollowBinary k ||
+        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
+
+/-- `followObs` reads the tail of a list only through its first kind. -/
+theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Bool)}
+    (h : (a.map Prod.fst).head? = (b.map Prod.fst).head?) :
+    followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
+  simp only [followObs]; rw [h]
+
 /-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
-they start with the same token, and the scan for a `>` finds the same at
-depth 0. -/
+they start with the same token kind, TypeScript's follow-token test gives
+the same answer on them, and the scan for a `>` finds the same at depth 0. -/
 def AfterEquiv (a b : List (TokenKind × Bool)) : Prop :=
-  (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ closesKinds 0 (a.map Prod.fst) = closesKinds 0 (b.map Prod.fst)
+  (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ followObs a = followObs b ∧
+    closesKinds 0 (a.map Prod.fst) = closesKinds 0 (b.map Prod.fst)
 
 theorem AfterEquiv.prepend {x : List TokenKind} {a b : List (TokenKind × Bool)} (hx : Neutral x) (hne : x ≠ [])
     (h : AfterEquiv a b) : AfterEquiv (sameLine x ++ a) (sameLine x ++ b) := by
-  refine ⟨?_, by simpa using hx.congr h.2⟩
-  cases x with
-  | nil => exact absurd rfl hne
-  | cons k x => simp
+  refine ⟨?_, ?_, by simpa using hx.congr h.2.2⟩
+  · cases x with
+    | nil => exact absurd rfl hne
+    | cons k x => simp
+  · cases x with
+    | nil => exact absurd rfl hne
+    | cons k x =>
+      simp only [sameLine_cons, List.cons_append]
+      apply followObs_cons
+      cases x with
+      | nil => simpa using h.1
+      | cons k' x => simp
 
 theorem AfterEquiv.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List (TokenKind × Bool)) :
     AfterEquiv ((.punct c, false) :: a) ((.punct c, false) :: b) :=
-  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closesKinds]⟩
+  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [followObs, Parse.typeArgumentFollowBinary,
+      Parse.typeArgumentFollowStartsExpression],
+    by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closesKinds]⟩
 
 theorem neutral_args (args : List Expr) : Neutral (enclose "(" ")" (Expr.wordsOf args)).flatten := by
   have h := Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp) (Neutral.join (Expr.neutralAll args))
@@ -4282,7 +4309,7 @@ theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, Af
   | .binary _ op l r, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := binOp_head op
     simp only [Expr.afterOK]
-    rw [(Expr.neutral r).congr h.2, Expr.afterOK_congr r h,
+    rw [(Expr.neutral r).congr h.2.2, Expr.afterOK_congr r h,
       Expr.afterOK_congr l (AfterEquiv.prepend (Neutral.append (neutral_binOp op) (Expr.neutral r))
         (by simp [hk]) h)]
   | .paren _ i, a, b, h => by
@@ -4380,7 +4407,9 @@ end
 /-- What `afterOK` checks before a `;` does not depend on what follows the `;`. -/
 theorem afterOK_semicolon {e : Expr} (h : e.afterOK [(.punct ";", false)] = true) (b : Bool)
     (x : List (TokenKind × Bool)) : e.afterOK ((.punct ";", b) :: x) = true := by
-  rw [Expr.afterOK_congr e (a := (.punct ";", b) :: x) (b := [(.punct ";", false)]) ⟨rfl, by simp [closesKinds]⟩]
+  rw [Expr.afterOK_congr e (a := (.punct ";", b) :: x) (b := [(.punct ";", false)])
+    ⟨rfl, by simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression],
+      by simp [closesKinds]⟩]
   exact h
 
 /-- `afterOK_semicolon` on the tokens after an expression. -/
