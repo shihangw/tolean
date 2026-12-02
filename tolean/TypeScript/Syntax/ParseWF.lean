@@ -1,6 +1,6 @@
 import tolean.TypeScript.Syntax.RoundTripDecl
 import tolean.TypeScript.Syntax.RoundTripLex
-import tolean.TypeScript.Syntax.Scan
+import tolean.TypeScript.Syntax.ScanObs
 
 /-!
 Every tree that the parser gives is well formed: it satisfies the `wf`
@@ -1162,6 +1162,118 @@ theorem PastSkel.tok {s : ParseState} {x : Token} {r : List Token} (hs : s.rest 
 theorem PastSkel.of_eq {s s' : ParseState} {a b : List TokenKind} (h : PastSkel s s' a) (e : a = b) :
     PastSkel s s' b := e ▸ h
 
+/-! ### What the close scan sees of a type -/
+
+/-- `s'` is `s` after tokens printed as `print`: wherever the close scan
+passes on the source, it passes on the printed tokens followed by the rest
+of the source. -/
+def PastObs (s s' : ParseState) (print : List TokenKind) : Prop :=
+  ObsLE (s.rest.map Token.seen) (sameLine print ++ s'.rest.map Token.seen)
+
+theorem PastObs.refl (s : ParseState) : PastObs s s [] := ObsLE.refl _
+
+theorem PastObs.trans {s₁ s₂ s₃ : ParseState} {a b : List TokenKind} (h₁ : PastObs s₁ s₂ a)
+    (h₂ : PastObs s₂ s₃ b) : PastObs s₁ s₃ (a ++ b) :=
+  ObsLE.trans h₁ (ObsLE.trans ((ObsLE.refl (sameLine a)).append h₂) (.of_eq (by simp [List.append_assoc])))
+
+theorem PastObs.of_rest {s s' : ParseState} {src : List Token} (h : s.rest = src ++ s'.rest) :
+    PastObs s s' (src.map (·.kind)) := by
+  have e := (obsLE_sameLine src).append (ObsLE.refl (s'.rest.map Token.seen))
+  simpa [PastObs, h] using e
+
+theorem PastObs.tok {s : ParseState} {x : Token} {r : List Token} (hs : s.rest = x :: r) :
+    PastObs s (past s x r) [x.kind] :=
+  PastObs.of_rest (src := [x]) (by simpa using hs)
+
+theorem PastObs.of_eq {s s' : ParseState} {a b : List TokenKind} (h : PastObs s s' a) (e : a = b) :
+    PastObs s s' b := e ▸ h
+
+/-- A leading `|` of a union, which the printer drops. -/
+theorem PastObs.dropBar {s s' : ParseState} {x : Token} {r : List Token} {k : List TokenKind}
+    (hs : s.rest = x :: r) (hx : x.kind = .punct "|") (hr : r ≠ []) (h : PastObs (past s x r) s' k) :
+    PastObs s s' k := by
+  obtain ⟨y, r', rfl⟩ := List.exists_cons_of_ne_nil hr
+  have e : x.seen = (.punct "|", x.newlineBefore) := by simp [Token.seen, hx]
+  have hd := (ObsLE.dropBar x.newlineBefore y.seen).append (ObsLE.refl (r'.map Token.seen))
+  simp only [List.cons_append, List.nil_append] at hd
+  simp only [PastObs, hs, List.map_cons, e] at h ⊢
+  exact hd.trans h
+
+/-- A token that ends an object type's field list or starts a field on a new line. -/
+def FieldEnd (w : Token) : Prop :=
+  w.kind = .punct "}" ∨ (w.newlineBefore = true ∧ ∃ n, w.kind = .ident n ∨ w.kind = .keyword n)
+
+/-- A field's `;` that the source omits before `w`. -/
+theorem PastObs.semi {s s' : ParseState} {P : List TokenKind} {w : Token} {r : List Token}
+    (h : PastObs s s' P) (hs : s'.rest = w :: r) (hw : FieldEnd w) :
+    PastObs s s' (P ++ [.punct ";"]) := by
+  have hx : ∀ r', followObs (w.seen :: r') = true := by
+    intro r'
+    rcases hw with hk | ⟨hn, n, hk | hk⟩ <;>
+      simp [Token.seen, followObs, Parse.typeArgumentFollowBinary,
+        Parse.typeArgumentFollowStartsExpression, *]
+  have himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some w.seen.1) = false := by
+    rcases hw with hk | ⟨hn, n, hk | hk⟩ <;>
+      simp [Token.seen, hk, Parse.typeArgumentFollowStartsExpression]
+  have e := (ObsLE.refl (sameLine P)).append
+    ((ObsLE.insertSemiBefore hx himp).append (ObsLE.refl (r.map Token.seen)))
+  simp only [PastObs, hs, List.map_cons] at h ⊢
+  simpa using h.trans e
+
+/-- A name the lexer gave prints as the token it was read from. -/
+theorem propertyName_of_ok {T : Edition} {k : TokenKind} {n : String}
+    (hk : k = .ident n ∨ k = .keyword n) (h : TokenKind.ok T k = true) : propertyName n = [k] := by
+  rcases hk with rfl | rfl
+  · simp only [TokenKind.ok, Bool.and_eq_true, Bool.not_eq_true'] at h
+    have h2 : n ∉ Lex.reservedWords := by simpa using h.2
+    simp [propertyName, h2, identWord]
+  · simp only [TokenKind.ok] at h
+    have h2 : n ∈ Lex.reservedWords := by simpa using h
+    simp [propertyName, h2, keywordWord]
+
+theorem joined_snoc (sep : String) : ∀ (xs : List (List TokenKind)) (y : List TokenKind), xs ≠ [] →
+    joined sep (xs ++ [y]) = joined sep xs ++ .punct sep :: y
+  | [x], y, _ => by simp [joined]
+  | x :: x' :: xs, y, _ => by
+    have := joined_snoc sep (x' :: xs) y (by simp)
+    simp only [List.cons_append, joined] at this ⊢
+    rw [this]; simp
+
+/-- The printed arguments read so far, with a `,` when another follows. -/
+def argsPrint (ts : List TypeExpr) (more : Bool) : List TokenKind :=
+  if ts = [] then [] else joined "," (ts.map TypeExpr.tokens) ++ if more then [.punct ","] else []
+
+theorem argsPrint_snoc (ts : List TypeExpr) (m : TypeExpr) (b : Bool) :
+    argsPrint ts true ++ (m.tokens ++ if b then [.punct ","] else []) = argsPrint (ts ++ [m]) b := by
+  by_cases h : ts = []
+  · subst h; simp [argsPrint, joined]
+  · have h' : ts.map TypeExpr.tokens ≠ [] := by simpa using h
+    simp [argsPrint, h, List.map_append, joined_snoc _ _ _ h']
+
+theorem argsPrint_false (ts : List TypeExpr) : argsPrint ts false = joined "," (ts.map TypeExpr.tokens) := by
+  unfold argsPrint; split <;> simp_all [joined]
+
+/-- The members of a union after the first, each printed after a `|`. -/
+def barsOf (ts : List TypeExpr) : List TokenKind := (ts.map fun i => .punct "|" :: i.tokens).flatten
+
+/-- `iterate`, when its invariant also sees whether the loop goes on. -/
+theorem iterate_again {σ : Type} {step : σ → ParseM (σ × Bool)} {I : σ → Bool → ParseState → Prop}
+    (hstep : ∀ a s a' b s', I a true s → step a s = .ok (a', b) s' → I a' b s') :
+    ∀ (n : Nat) (a : σ) (s : ParseState) (r : σ) (s' : ParseState), I a true s →
+      Parse.iterate n a step s = .ok r s' → I r false s'
+  | 0, a, s, r, s', _, h => by
+    simp only [Parse.iterate] at h; exact absurd h (outOfFuel_ne_ok _ _ _)
+  | n + 1, a, s, r, s', hI, h => by
+    rw [Parse.iterate_succ, Parse.bind_ok] at h
+    obtain ⟨⟨a', b⟩, s₁, h₁, h⟩ := h
+    have hI' := hstep a s a' b s₁ hI h₁
+    cases b with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact hI'
+    | true => exact iterate_again hstep n a' s₁ r s' hI' (by simpa using h)
+
 /-- The skeletons of `ts`, one after another. -/
 def skelsOf (ts : List TypeExpr) : List TokenKind := (ts.map fun t => skel t.tokens).flatten
 
@@ -1210,9 +1322,10 @@ theorem skelsOf_push (a : Array TypeExpr) (m : TypeExpr) :
   simp [skelsOf]
 
 /-- What `p` gives when it reads a type: a state that is still ready, past the
-skeleton of the type's printed tokens. -/
+skeleton of the type's printed tokens, and past source tokens on which the
+close scan passes no more often than on the printed type. -/
 def SkelT (p : ParseM TypeExpr) : Prop :=
-  ∀ s t s', Ready s → p s = .ok t s' → Ready s' ∧ PastSkel s s' (skel t.tokens)
+  ∀ s t s', Ready s → p s = .ok t s' → Ready s' ∧ PastSkel s s' (skel t.tokens) ∧ PastObs s s' t.tokens
 
 theorem seq_advance_summary {β : Type} {floor : Nat} {c : Prop} [Decidable c]
     {K : PUnit → ParseM β} {s s' : ParseState} {value : β} {x : Token} {rest : List Token}
@@ -1220,44 +1333,82 @@ theorem seq_advance_summary {β : Type} {floor : Nat} {c : Prop} [Decidable c]
     (hc : c → x.kind ≠ .eof ∧ ScanSummary floor false [x.kind])
     (h : (if c then discard Parse.advance >>= K else pure PUnit.unit >>= K) s = .ok value s') :
     ∃ s₁ fragment, Ready s₁ ∧ s.rest = fragment ++ s₁.rest ∧
-      ScanSummary floor false (fragment.map (·.kind)) ∧ K () s₁ = .ok value s' := by
+      ScanSummary floor false (fragment.map (·.kind)) ∧ K () s₁ = .ok value s' ∧
+      fragment.map (·.kind) = if c then [x.kind] else [] := by
   by_cases hcond : c
   · obtain ⟨hne, hscan⟩ := hc hcond
     rw [if_pos hcond, Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne))] at h
-    exact ⟨past s x rest, [x], hR.past hs (hR.more hs hne), by simpa using hs, hscan, h⟩
+    exact ⟨past s x rest, [x], hR.past hs (hR.more hs hne), by simpa using hs, hscan, h, by simp [hcond]⟩
   · rw [if_neg hcond, Parse.pure_bind] at h
-    exact ⟨s, [], hR, rfl, ScanSummary.nil floor, h⟩
+    exact ⟨s, [], hR, rfl, ScanSummary.nil floor, h, by simp [hcond]⟩
+
+theorem head_of_ite {c : Prop} [Decidable c] {a k : TokenKind} {l : List TokenKind}
+    (h : a :: l = if c then [k] else []) : a = k := by
+  split at h <;> simp_all
+
+theorem ite_kind {c : Prop} [Decidable c] {k k' : TokenKind} (h : c → k = k') :
+    (if c then [k] else []) = (if c then [k'] else []) := by
+  split <;> simp_all
+
+/-- A `,` after a field, which the printer writes as `;`. -/
+theorem PastObs.comma {s : ParseState} {w : Token} {r : List Token} (hs : s.rest = w :: r)
+    (hw : w.kind = .punct ",") : PastObs s (past s w r) [.punct ";"] := by
+  have e := (ObsLE.comma w.newlineBefore).append (ObsLE.refl (r.map Token.seen))
+  have hb : (TokenKind.punct "," != TokenKind.punct "(") = true := by decide
+  simpa [PastObs, hs, Token.seen, hw, hb] using e
 
 /-- An object field has the same probe summary as its printed field at
-positive depth, even when its source separator is a comma or is omitted. -/
+positive depth, even when its source separator is a comma or is omitted.
+It starts with a name, and the close scan passes on its printed tokens
+wherever it passes on the source; when the source omits the separator,
+that holds for the printed tokens without their `;`. -/
 theorem fieldWith_summary {p : ParseM TypeExpr} (hp : SkelT p)
     {s s' : ParseState} {field : Field} (hR : Ready s)
     (h : Parse.parseFieldWith (fun _ => p) s = .ok field s') :
     Ready s' ∧ ∃ source hit, s.rest = source ++ s'.rest ∧
       ScanSummary 1 hit (source.map (·.kind)) ∧
-      ScanSummary 1 hit (TypeField.field field.span field.readonly field.name field.optional field.type).tokens := by
+      ScanSummary 1 hit (TypeField.field field.span field.readonly field.name field.optional field.type).tokens ∧
+      (∃ x r, s.rest = x :: r ∧ ∃ n, x.kind = .ident n ∨ x.kind = .keyword n) ∧
+      ∃ P, (TypeField.field field.span field.readonly field.name field.optional field.type).tokens =
+          P ++ [.punct ";"] ∧
+        (PastObs s s' (P ++ [.punct ";"]) ∨
+          (PastObs s s' P ∧ ∃ w r, s'.rest = w :: r ∧ (w.isPunct "}" || w.newlineBefore) = true)) := by
   obtain ⟨x, rest, hs⟩ := hR.cons
   simp only [Parse.parseFieldWith] at h
   rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq (Parse.peekAt_rest s 1)] at h
-  obtain ⟨s₁, roTokens, hR₁, hroRest, hroScan, h⟩ :=
+  obtain ⟨s₁, roTokens, hR₁, hroRest, hroScan, h, hroK⟩ :=
     seq_advance_summary (floor := 0) hR hs (fun hc => by
       have hx : x.kind = .ident "readonly" := by
         simp only [Bool.and_eq_true] at hc
         simpa only [Token.isIdent, beq_iff_eq] using hc.1.1
       exact ⟨by rw [hx]; simp, by simpa only [hx] using ScanSummary.ident "readonly"⟩) h
+  have hroK' := hroK.trans (ite_kind (k' := .ident "readonly") (fun hc => by
+    simp only [Bool.and_eq_true] at hc
+    simpa only [Token.isIdent, beq_iff_eq] using hc.1.1))
   rw [Parse.bind_ok] at h
   obtain ⟨name, s₂, hname, h⟩ := h
   obtain ⟨nm, r₂, hnk, hs₂, rfl, hR₂⟩ := readPropertyName_inv hR₁ hname
+  have hfirst : ∃ x r, s.rest = x :: r ∧ ∃ n, x.kind = .ident n ∨ x.kind = .keyword n := by
+    cases roTokens with
+    | nil => exact ⟨nm, r₂, by rw [hroRest, hs₂]; rfl, name, hnk⟩
+    | cons t ts =>
+      exact ⟨t, ts ++ s₁.rest, by rw [hroRest]; rfl, "readonly", .inl (head_of_ite hroK')⟩
+  have hnmOK : propertyName name = [nm.kind] := by
+    rcases hR₁.2.2.2 nm (by rw [hs₂]; simp) with he | hok
+    · rcases hnk with hk | hk <;> rw [hk] at he <;> cases he
+    · exact propertyName_of_ok hnk hok
   have hnameScan : ScanSummary 0 false [nm.kind] := by
     rcases hnk with hident | hkeyword
     · simpa only [hident] using ScanSummary.ident name
     · simpa only [hkeyword] using ScanSummary.keyword name
   obtain ⟨y, r₃, hs₃⟩ := hR₂.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
-  obtain ⟨s₃, optTokens, hR₃, hoptRest, hoptScan, h⟩ :=
+  obtain ⟨s₃, optTokens, hR₃, hoptRest, hoptScan, h, hoptK⟩ :=
     seq_advance_summary (floor := 0) hR₂ hs₃ (fun hc => by
       have hy : y.kind = .punct "?" := by simpa only [Token.isPunct, beq_iff_eq] using hc
       exact ⟨by rw [hy]; simp, by simpa only [hy] using ScanSummary.question⟩) h
+  have hoptK' := hoptK.trans (ite_kind (k' := .punct "?") (fun hc => by
+    simpa only [Token.isPunct, beq_iff_eq] using hc))
   obtain ⟨z, r₄, hs₄⟩ := hR₃.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₄)] at h
   obtain ⟨_, h⟩ := fail_inv h
@@ -1267,8 +1418,11 @@ theorem fieldWith_summary {p : ParseM TypeExpr} (hp : SkelT p)
   rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₄ hzne)),
     Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
   obtain ⟨type, s₅, htype, h⟩ := h
-  obtain ⟨hR₅, sourceType, htypeRest, htypeEq⟩ :=
+  obtain ⟨hR₅, ⟨sourceType, htypeRest, htypeEq⟩, htypeObs⟩ :=
     hp _ _ _ (hR₃.past hs₄ (hR₃.more hs₄ hzne)) htype
+  have hprefixObs := ((((PastObs.of_rest hroRest).trans (PastObs.tok hs₂)).trans
+    (PastObs.of_rest hoptRest)).trans (PastObs.tok hs₄)).trans htypeObs
+  rw [hroK', hoptK', hz, ← hnmOK] at hprefixObs
   obtain ⟨hit, hprintType⟩ := type.scanSafe
   have hsourceType := hprintType.of_scanEq htypeEq.of_skeletons
   have hprefixScan : ScanSummary 1 hit
@@ -1291,28 +1445,39 @@ theorem fieldWith_summary {p : ParseM TypeExpr} (hp : SkelT p)
       rcases hwkind with hw | hw
       · simpa only [hw] using ScanSummary.semicolon
       · simpa only [hw] using ScanSummary.comma.weaken (show 0 ≤ 1 by decide)
+    have hwObs : PastObs s₅ (past s₅ w r₆) [.punct ";"] := by
+      rcases hwkind with hw | hw
+      · exact (PastObs.tok hs₆).of_eq (by rw [hw])
+      · exact PastObs.comma hs₆ hw
     rw [if_pos hsep, Parse.bind_eq (Parse.discard_eq (advance_past hR₅ hs₆ hwne)),
       Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
     simp only [Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     refine ⟨hR₅.past hs₆ (hR₅.more hs₆ hwne),
-      (roTokens ++ [nm] ++ optTokens ++ [z] ++ sourceType) ++ [w], hit, ?_, ?_, ?_⟩
+      (roTokens ++ [nm] ++ optTokens ++ [z] ++ sourceType) ++ [w], hit, ?_, ?_, ?_, hfirst, _,
+        by rw [TypeField.tokens_field], .inl (hprefixObs.trans hwObs)⟩
     · rw [hprefixRest, hs₆]
       simp
     · simpa only [List.map_append, List.map_cons, List.map_nil, Bool.or_false] using hprefixScan.append hwscan
     · exact hprintType.field _ _ _ _
   · rw [if_neg hsep] at h
-    obtain ⟨_, h⟩ := fail_err (unexpected_refuses _ _) h
+    obtain ⟨hend, h⟩ := fail_err (unexpected_refuses _ _) h
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
     simp only [Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
-    exact ⟨hR₅, _, hit, hprefixRest, hprefixScan, hprintType.field _ _ _ _⟩
+    exact ⟨hR₅, _, hit, hprefixRest, hprefixScan, hprintType.field _ _ _ _, hfirst, _,
+      by rw [TypeField.tokens_field], .inr ⟨hprefixObs, w, r₆, hs₆, by
+        revert hend; cases w.isPunct "}" <;> cases w.newlineBefore <;> simp⟩⟩
 
 theorem objectField_summary {p : ParseM TypeExpr} (hp : SkelT p)
     {s s' : ParseState} {field : TypeField} (hR : Ready s)
     (h : Parse.objectTypeField (fun _ => p) s = .ok field s') :
     Ready s' ∧ ∃ source hit, s.rest = source ++ s'.rest ∧
-      ScanSummary 1 hit (source.map (·.kind)) ∧ ScanSummary 1 hit field.tokens := by
+      ScanSummary 1 hit (source.map (·.kind)) ∧ ScanSummary 1 hit field.tokens ∧
+      (∃ x r, s.rest = x :: r ∧ ∃ n, x.kind = .ident n ∨ x.kind = .keyword n) ∧
+      ∃ P, field.tokens = P ++ [.punct ";"] ∧
+        (PastObs s s' (P ++ [.punct ";"]) ∨
+          (PastObs s s' P ∧ ∃ w r, s'.rest = w :: r ∧ (w.isPunct "}" || w.newlineBefore) = true)) := by
   obtain ⟨x, rest, hs⟩ := hR.cons
   simp only [Parse.objectTypeField] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -1320,21 +1485,39 @@ theorem objectField_summary {p : ParseM TypeExpr} (hp : SkelT p)
   obtain ⟨_, h⟩ := fail_inv h
   rw [Parse.bind_ok] at h
   obtain ⟨field, st, hfield, h⟩ := h
-  obtain ⟨hR', source, hit, hrest, hsource, hprinted⟩ := fieldWith_summary hp hR hfield
+  obtain ⟨hR', source, hit, hrest, hsource, hprinted, hfirst, hobs⟩ := fieldWith_summary hp hR hfield
   simp only [Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
-  exact ⟨hR', source, hit, hrest, hsource, hprinted⟩
+  exact ⟨hR', source, hit, hrest, hsource, hprinted, hfirst, hobs⟩
+
+/-- The close scan passes on the printed fields wherever it passes on the
+source, or would once the `;` that the source omits before the next token is
+printed. -/
+def FieldsObs (initial : ParseState) (printed : List TokenKind) (state : ParseState) : Prop :=
+  PastObs initial state printed ∨ ∃ P, printed = P ++ [.punct ";"] ∧ PastObs initial state P ∧
+    ∃ w r, state.rest = w :: r ∧ (w.isPunct "}" || w.newlineBefore) = true
+
+theorem FieldsObs.close {initial state : ParseState} {printed : List TokenKind} {w : Token}
+    {r : List Token} (h : FieldsObs initial printed state) (hs : state.rest = w :: r)
+    (hw : (w.isPunct "}" || w.newlineBefore) = true → FieldEnd w) : PastObs initial state printed := by
+  rcases h with h | ⟨P, rfl, hP, w', r', hs', hend⟩
+  · exact h
+  · rw [hs] at hs'
+    injection hs' with e1 e2
+    subst e1
+    exact hP.semi hs (hw hend)
 
 def FieldsScan (initial : ParseState) (fields : Array TypeField) (state : ParseState) : Prop :=
   Ready state ∧ ∃ source hit, initial.rest = source ++ state.rest ∧
-    ScanSummary 1 hit (source.map (·.kind)) ∧ ScanSummary 1 hit (TypeField.tokensOf fields.toList)
+    ScanSummary 1 hit (source.map (·.kind)) ∧ ScanSummary 1 hit (TypeField.tokensOf fields.toList) ∧
+    FieldsObs initial (TypeField.tokensOf fields.toList) state
 
 theorem objectStep_summary {p : ParseM TypeExpr} (hp : SkelT p)
     {initial s s' : ParseState} {fields fields' : Array TypeField} {more : Bool}
     (hI : FieldsScan initial fields s)
     (h : Parse.blockStep (Parse.objectTypeField (fun _ => p)) fields s = .ok (fields', more) s') :
     FieldsScan initial fields' s' := by
-  obtain ⟨hR, source, hit, hrest, hsource, hprinted⟩ := hI
+  obtain ⟨hR, source, hit, hrest, hsource, hprinted, hobs⟩ := hI
   obtain ⟨x, rest, hs⟩ := hR.cons
   simp only [Parse.blockStep] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -1342,25 +1525,39 @@ theorem objectStep_summary {p : ParseM TypeExpr} (hp : SkelT p)
   · rw [if_pos hclose] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    exact ⟨hR, source, hit, hrest, hsource, hprinted⟩
+    exact ⟨hR, source, hit, hrest, hsource, hprinted, hobs⟩
   · rw [if_neg hclose] at h
     obtain ⟨_, h⟩ := fail_err (unexpected_refuses _ _) h
     rw [Parse.bind_ok] at h
     obtain ⟨field, state, hfield, h⟩ := h
-    obtain ⟨hR', fieldSource, fieldHit, hfieldRest, hfieldSource, hfieldPrinted⟩ :=
-      objectField_summary hp hR hfield
+    obtain ⟨hR', fieldSource, fieldHit, hfieldRest, hfieldSource, hfieldPrinted, ⟨x', r', hs', n, hn⟩, P, hP,
+      hfobs⟩ := objectField_summary hp hR hfield
+    have hdone : PastObs initial s (TypeField.tokensOf fields.toList) := hobs.close hs (fun hend => by
+      rw [hs] at hs'
+      injection hs' with e1 e2
+      subst e1
+      have hnl : x.newlineBefore = true := by
+        rcases hn with hk | hk <;> simpa [Token.isPunct, hk] using hend
+      exact .inr ⟨hnl, n, hn⟩)
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    refine ⟨hR', source ++ fieldSource, hit || fieldHit, ?_, ?_, ?_⟩
+    have e : TypeField.tokensOf (fields.push field).toList = TypeField.tokensOf fields.toList ++ field.tokens := by
+      simp [TypeField.tokensOf]
+    refine ⟨hR', source ++ fieldSource, hit || fieldHit, ?_, ?_, ?_, ?_⟩
     · rw [hrest, hfieldRest, List.append_assoc]
     · simpa only [List.map_append] using hsource.append hfieldSource
     · simpa only [Array.toList_push, TypeField.tokensOf, List.map_append, List.map_cons, List.map_nil,
         List.flatten_append, List.flatten_cons, List.flatten_nil, List.append_nil] using
         hprinted.append hfieldPrinted
+    · rw [e, hP]
+      rcases hfobs with hf | ⟨hf, w, r, hw, hend⟩
+      · exact .inl (hdone.trans hf)
+      · exact .inr ⟨_, by simp, hdone.trans hf, w, r, hw, hend⟩
 
 theorem arrayStep_skel {start : Pos} {a a' : TypeExpr} {b : Bool} {s s' : ParseState}
     (hR : Ready s) (h : Parse.arrayStep start a s = .ok (a', b) s') :
-    Ready s' ∧ ∃ k, PastSkel s s' k ∧ skel a'.tokens = skel a.tokens ++ k := by
+    Ready s' ∧ (∃ k, PastSkel s s' k ∧ skel a'.tokens = skel a.tokens ++ k) ∧
+      ∃ k, PastObs s s' k ∧ a'.tokens = a.tokens ++ k := by
   have hR' := (arrayStep_inv (T := s.target) hR h).2.2.1
   refine ⟨hR', ?_⟩
   obtain ⟨x, r, hs⟩ := hR.cons
@@ -1370,7 +1567,7 @@ theorem arrayStep_skel {start : Pos} {a a' : TypeExpr} {b : Bool} {s s' : ParseS
   · rw [if_pos hc] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    exact ⟨[], PastSkel.refl _, by simp⟩
+    exact ⟨⟨[], PastSkel.refl _, by simp⟩, [], PastObs.refl _, by simp⟩
   · rw [if_neg hc] at h
     have hx : x.kind = .punct "[" := by simp [Token.isPunct] at hc; exact hc.1
     have hr := hR.more hs (by rw [hx]; simp)
@@ -1384,9 +1581,11 @@ theorem arrayStep_skel {start : Pos} {a a' : TypeExpr} {b : Bool} {s s' : ParseS
         Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
       simp only [Parse.pure_ok, Prod.mk.injEq] at h
       obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-      refine ⟨_, (PastSkel.tok hs).trans (PastSkel.tok (s := past s x (y :: r')) rfl), ?_⟩
-      rw [TypeExpr.tokens_array, skel_append, hx, hyk]
-      rfl
+      refine ⟨⟨_, (PastSkel.tok hs).trans (PastSkel.tok (s := past s x (y :: r')) rfl), ?_⟩,
+        _, (PastObs.tok hs).trans (PastObs.tok (s := past s x (y :: r')) rfl), ?_⟩
+      · rw [TypeExpr.tokens_array, skel_append, hx, hyk]
+        rfl
+      · simp [TypeExpr.tokens_array, hx, hyk]
     · simp only [hy, Bool.false_eq_true, ↓reduceIte] at h
       rw [Parse.bind_eq (Parse.peekAt_eq (k := 1) (t := y) (by simp [hs]))] at h
       cases hyk : y.kind <;> simp only [hyk] at h
@@ -1405,13 +1604,16 @@ theorem arrayStep_skel {start : Pos} {a a' : TypeExpr} {b : Bool} {s s' : ParseS
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
         simp only [Parse.pure_ok, Prod.mk.injEq] at h
         obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-        refine ⟨_, ((PastSkel.tok hs).trans
-          (PastSkel.tok (s := past s x (y :: r')) rfl)).trans (PastSkel.tok hs₂), ?_⟩
-        simp [TypeExpr.tokens, TypeExpr.words, punctWord, hx, hyk, hrb, skel, skelKind]
+        refine ⟨⟨_, ((PastSkel.tok hs).trans
+          (PastSkel.tok (s := past s x (y :: r')) rfl)).trans (PastSkel.tok hs₂), ?_⟩,
+          _, ((PastObs.tok hs).trans (PastObs.tok (s := past s x (y :: r')) rfl)).trans (PastObs.tok hs₂), ?_⟩
+        · simp [TypeExpr.tokens, TypeExpr.words, punctWord, hx, hyk, hrb, skel, skelKind]
+        · simp [TypeExpr.tokens, TypeExpr.words, punctWord, hx, hyk, hrb]
 
 theorem unionStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array TypeExpr} {b : Bool}
     {s s' : ParseState} (hR : Ready s) (h : Parse.unionStep p a s = .ok (a', b) s') :
-    Ready s' ∧ (a' = a ∨ ∃ m, a' = a.push m) ∧ ∃ k, PastSkel s s' k ∧ skelsOf a'.toList = skelsOf a.toList ++ k := by
+    Ready s' ∧ (a' = a ∨ ∃ m, a' = a.push m) ∧ (∃ k, PastSkel s s' k ∧ skelsOf a'.toList = skelsOf a.toList ++ k) ∧
+      ((a' = a ∧ PastObs s s' []) ∨ ∃ m, a' = a.push m ∧ PastObs s s' (.punct "|" :: m.tokens)) := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unionStep] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -1421,23 +1623,25 @@ theorem unionStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array TypeEx
     rw [if_neg (by simp [hx]), Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne)),
       Parse.bind_ok] at h
     obtain ⟨m, s₁, hm, h⟩ := h
-    obtain ⟨hR₁, hP⟩ := hp _ _ _ (hR.past hs (hR.more hs hne)) hm
+    obtain ⟨hR₁, hP, hO⟩ := hp _ _ _ (hR.past hs (hR.more hs hne)) hm
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    refine ⟨hR₁, .inr ⟨m, rfl⟩, _, (PastSkel.tok hs).trans hP, ?_⟩
+    refine ⟨hR₁, .inr ⟨m, rfl⟩, ⟨_, (PastSkel.tok hs).trans hP, ?_⟩,
+      .inr ⟨m, rfl, ((PastObs.tok hs).trans hO).of_eq (by rw [hk]; rfl)⟩⟩
     rw [skelsOf_push, hk, skel_nonSkel rfl]; rfl
   · rw [if_pos (by simp [hx])] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    exact ⟨hR, .inl rfl, [], PastSkel.refl _, by simp⟩
+    exact ⟨hR, .inl rfl, ⟨[], PastSkel.refl _, by simp⟩, .inl ⟨rfl, PastObs.refl _⟩⟩
 
 theorem typeArgStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array TypeExpr} {b : Bool}
     {s s' : ParseState} (hR : Ready s) (h : Parse.typeArgStep p a s = .ok (a', b) s') :
-    Ready s' ∧ (∃ m, a' = a.push m) ∧ ∃ k, PastSkel s s' k ∧ skelsOf a'.toList = skelsOf a.toList ++ k := by
+    Ready s' ∧ (∃ m, a' = a.push m) ∧ (∃ k, PastSkel s s' k ∧ skelsOf a'.toList = skelsOf a.toList ++ k) ∧
+      ∃ m, a' = a.push m ∧ PastObs s s' (m.tokens ++ if b then [.punct ","] else []) := by
   simp only [Parse.typeArgStep] at h
   rw [Parse.bind_ok] at h
   obtain ⟨m, s₁, hm, h⟩ := h
-  obtain ⟨hR₁, hP⟩ := hp _ _ _ hR hm
+  obtain ⟨hR₁, hP, hO⟩ := hp _ _ _ hR hm
   obtain ⟨x, r, hs⟩ := hR₁.cons
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   by_cases hx : x.isPunct "," = true
@@ -1445,14 +1649,15 @@ theorem typeArgStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array Type
     have hne : x.kind ≠ .eof := by rw [hk]; simp
     rw [if_neg (by simp [hx]), Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (advance_past hR₁ hs hne))] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
-    obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    refine ⟨hR₁.past hs (hR₁.more hs hne), ⟨m, rfl⟩, _, hP.trans (PastSkel.tok hs), ?_⟩
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    refine ⟨hR₁.past hs (hR₁.more hs hne), ⟨m, rfl⟩, ⟨_, hP.trans (PastSkel.tok hs), ?_⟩,
+      m, rfl, (hO.trans (PastObs.tok hs)).of_eq (by simp [hk])⟩
     rw [skelsOf_push, hk]
     simp [skel, skelKind]
   · rw [if_pos (by simp [hx])] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
-    obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    exact ⟨hR₁, ⟨m, rfl⟩, _, hP, by rw [skelsOf_push]⟩
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact ⟨hR₁, ⟨m, rfl⟩, ⟨_, hP, by rw [skelsOf_push]⟩, m, rfl, hO.of_eq (by simp)⟩
 
 theorem keywordType_skel (name : String) : skel (TypeExpr.keyword sp name).tokens = [] := by
   simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord, skel, skelKind]
@@ -1472,28 +1677,30 @@ theorem types_skel : ∀ f : Nat,
       rw [Parse.bind_eq (Parse.peek_eq hs)] at h
       -- The loop over the members after the first.
       have hloop : ∀ (first : TypeExpr) (s₀ s₁ : ParseState) (n : Nat) (members : Array TypeExpr) (s₂ : ParseState),
-          Ready s₁ → PastSkel s₀ s₁ (skel first.tokens) →
+          Ready s₁ → PastSkel s₀ s₁ (skel first.tokens) → PastObs s₀ s₁ first.tokens →
           Parse.iterate n #[first] (Parse.unionStep (Parse.parseArrayType f)) s₁ = .ok members s₂ →
-          Ready s₂ ∧ PastSkel s₀ s₂ (skelsOf members.toList) ∧ ∃ rest, members.toList = first :: rest :=
-        fun first s₀ s₁ n members s₂ hR₁ hP₁ hm => (iterate_inv
-          (I := fun a st => Ready st ∧ PastSkel s₀ st (skelsOf a.toList) ∧ ∃ rest, a.toList = first :: rest)
+          Ready s₂ ∧ PastSkel s₀ s₂ (skelsOf members.toList) ∧
+            ∃ rest, members.toList = first :: rest ∧ PastObs s₀ s₂ (first.tokens ++ barsOf rest) :=
+        fun first s₀ s₁ n members s₂ hR₁ hP₁ hO₁ hm => (iterate_inv
+          (I := fun a st => Ready st ∧ PastSkel s₀ st (skelsOf a.toList) ∧
+            ∃ rest, a.toList = first :: rest ∧ PastObs s₀ st (first.tokens ++ barsOf rest))
           (fun a st a' b st' hI hst => by
-            obtain ⟨h1, h2, k, h3, h4⟩ := unionStep_skel ihA hI.1 hst
+            obtain ⟨h1, _, ⟨k, h3, h4⟩, h5⟩ := unionStep_skel ihA hI.1 hst
             refine ⟨h1, (hI.2.1.trans h3).of_eq h4.symm, ?_⟩
-            obtain ⟨rest, hrest⟩ := hI.2.2
-            rcases h2 with rfl | ⟨m, rfl⟩
-            · exact ⟨rest, hrest⟩
-            · exact ⟨rest ++ [m], by simp [hrest]⟩) _ _ _ _ _
-          ⟨hR₁, hP₁.of_eq (by simp [skelsOf]), [], rfl⟩ hm).1
+            obtain ⟨rest, hrest, hO⟩ := hI.2.2
+            rcases h5 with ⟨rfl, hO'⟩ | ⟨m, rfl, hO'⟩
+            · exact ⟨rest, hrest, (hO.trans hO').of_eq (by simp)⟩
+            · exact ⟨rest ++ [m], by simp [hrest], (hO.trans hO').of_eq (by simp [barsOf])⟩) _ _ _ _ _
+          ⟨hR₁, hP₁.of_eq (by simp [skelsOf]), [], rfl, hO₁.of_eq (by simp [barsOf])⟩ hm).1
       by_cases hl : x.isPunct "|" = true
       · have hk : x.kind = .punct "|" := by simpa [Token.isPunct] using hl
         have hne : x.kind ≠ .eof := by rw [hk]; simp
         rw [if_pos hl, Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne)), Parse.bind_ok] at h
         obtain ⟨first, s₁, hf, h⟩ := h
-        obtain ⟨hR₁, hP₁⟩ := ihA _ _ _ (hR.past hs (hR.more hs hne)) hf
+        obtain ⟨hR₁, hP₁, hO₁⟩ := ihA _ _ _ (hR.past hs (hR.more hs hne)) hf
         rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
         obtain ⟨members, s₂, hm, h⟩ := h
-        obtain ⟨hR₂, hP₂, _⟩ := hloop first _ s₁ _ members s₂ hR₁ hP₁ hm
+        obtain ⟨hR₂, hP₂, rest, hrest, hO₂⟩ := hloop first _ s₁ _ members s₂ hR₁ hP₁ hO₁ hm
         obtain ⟨y, r₂, hs₂⟩ := hR₂.cons
         rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
         by_cases hamp : y.isPunct "&" = true
@@ -1502,13 +1709,17 @@ theorem types_skel : ∀ f : Nat,
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
         simp only [Parse.pure_ok] at h
         obtain ⟨rfl, rfl⟩ := h
-        exact ⟨hR₂, ((PastSkel.tok hs).trans hP₂).of_eq (by rw [skel_union, hk, skel_nonSkel rfl]; rfl)⟩
+        refine ⟨hR₂, ((PastSkel.tok hs).trans hP₂).of_eq (by rw [skel_union, hk, skel_nonSkel rfl]; rfl), ?_⟩
+        rw [hrest]
+        cases rest with
+        | nil => exact ((PastObs.tok hs).trans hO₂).of_eq (by rw [tokens_union_one, hk]; simp [barsOf])
+        | cons m₂ ms => exact (PastObs.dropBar hs hk (hR.more hs hne) hO₂).of_eq (by rw [tokens_union]; rfl)
       · rw [if_neg hl, Parse.pure_bind, Parse.bind_ok] at h
         obtain ⟨first, s₁, hf, h⟩ := h
-        obtain ⟨hR₁, hP₁⟩ := ihA _ _ _ hR hf
+        obtain ⟨hR₁, hP₁, hO₁⟩ := ihA _ _ _ hR hf
         rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
         obtain ⟨members, s₂, hm, h⟩ := h
-        obtain ⟨hR₂, hP₂, rest, hrest⟩ := hloop first _ s₁ _ members s₂ hR₁ hP₁ hm
+        obtain ⟨hR₂, hP₂, rest, hrest, hO₂⟩ := hloop first _ s₁ _ members s₂ hR₁ hP₁ hO₁ hm
         obtain ⟨y, r₂, hs₂⟩ := hR₂.cons
         rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
         by_cases hamp : y.isPunct "&" = true
@@ -1519,7 +1730,11 @@ theorem types_skel : ∀ f : Nat,
           rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
           simp only [Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₂, hP₂.of_eq (by rw [skel_union])⟩
+          refine ⟨hR₂, hP₂.of_eq (by rw [skel_union]), ?_⟩
+          rw [hrest]
+          cases rest with
+          | nil => simp [← Array.length_toList, hrest] at hbig
+          | cons m₂ ms => exact hO₂.of_eq (by rw [tokens_union]; rfl)
         · simp only [hbig, decide_false, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind, Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
           have hnil : rest = [] := by
@@ -1528,7 +1743,7 @@ theorem types_skel : ∀ f : Nat,
             | nil => rfl
             | cons _ _ => simp at this; omega
           subst hnil
-          exact ⟨hR₂, hP₂.of_eq (by rw [hrest]; simp [skelsOf])⟩
+          exact ⟨hR₂, hP₂.of_eq (by rw [hrest]; simp [skelsOf]), hO₂.of_eq (by simp [barsOf])⟩
     · intro s t s' hR h
       simp only [Parse.parseArrayType] at h
       obtain ⟨x, r, hs⟩ := hR.cons
@@ -1540,7 +1755,7 @@ theorem types_skel : ∀ f : Nat,
         have hne : x.kind ≠ .eof := by rw [hx]; simp
         rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne)), Parse.bind_ok] at h
         obtain ⟨inner, s₁, hi, h⟩ := h
-        obtain ⟨hR₁, hP₁⟩ := ihA _ _ _ (hR.past hs (hR.more hs hne)) hi
+        obtain ⟨hR₁, hP₁, hO₁⟩ := ihA _ _ _ (hR.past hs (hR.more hs hne)) hi
         cases inner with
         | tuple sp ro elems =>
           cases ro
@@ -1548,7 +1763,8 @@ theorem types_skel : ∀ f : Nat,
             rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
             simp only [Parse.pure_ok] at h
             obtain ⟨rfl, rfl⟩ := h
-            refine ⟨hR₁, ((PastSkel.tok hs).trans hP₁).of_eq ?_⟩
+            refine ⟨hR₁, ((PastSkel.tok hs).trans hP₁).of_eq ?_,
+              ((PastObs.tok hs).trans hO₁).of_eq (by rw [tokens_readonly, hx]; rfl)⟩
             rw [tokens_readonly, hx]
             simp [skel, skelKind]
             rfl
@@ -1556,11 +1772,12 @@ theorem types_skel : ∀ f : Nat,
         | _ => simp only at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
       rw [if_neg hro, Parse.pure_bind, Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
       obtain ⟨p, s₁, hp, h⟩ := h
-      obtain ⟨hR₁, hP₁⟩ := ihP _ _ _ hR hp
-      exact (iterate_inv (I := fun a st => Ready st ∧ PastSkel s st (skel a.tokens))
+      obtain ⟨hR₁, hP₁, hO₁⟩ := ihP _ _ _ hR hp
+      exact (iterate_inv (I := fun a st => Ready st ∧ PastSkel s st (skel a.tokens) ∧ PastObs s st a.tokens)
         (fun a st a' b st' hI hst => by
-          obtain ⟨h1, k, h2, h3⟩ := arrayStep_skel hI.1 hst
-          exact ⟨h1, (hI.2.trans h2).of_eq h3.symm⟩) _ p s₁ t s' ⟨hR₁, hP₁⟩ h).1
+          obtain ⟨h1, ⟨k, h2, h3⟩, k', h4, h5⟩ := arrayStep_skel hI.1 hst
+          exact ⟨h1, (hI.2.1.trans h2).of_eq h3.symm, (hI.2.2.trans h4).of_eq h5.symm⟩) _ p s₁ t s'
+        ⟨hR₁, hP₁, hO₁⟩ h).1
     · intro s t s' hR h
       obtain ⟨x, r, hs⟩ := hR.cons
       simp only [Parse.parsePrimaryType] at h
@@ -1572,6 +1789,7 @@ theorem types_skel : ∀ f : Nat,
       | ident name =>
         obtain ⟨rfl, hR₁⟩ := hpast (by simp)
         have hP₁ : PastSkel s (past s t0 r) [] := (PastSkel.tok hs).of_eq (by rw [hk]; rfl)
+        have hO₁ : PastObs s (past s t0 r) [.ident name] := (PastObs.tok hs).of_eq (by rw [hk])
         simp only at h
         obtain ⟨n, r', hr⟩ := hR₁.cons
         rw [Parse.bind_eq (Parse.peek_eq hr)] at h
@@ -1581,7 +1799,9 @@ theorem types_skel : ∀ f : Nat,
         by_cases hkw : Parse.keywordTypes.contains name = true
         · simp only [hkw, ↓reduceIte, Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (keywordType_skel name).symm⟩
+          have hv : name ≠ "void" := by rintro rfl; simp [Parse.keywordTypes] at hkw
+          exact ⟨hR₁, hP₁.of_eq (keywordType_skel name).symm,
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, identWord, hv])⟩
         simp only [hkw, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind] at h
         by_cases hop : Parse.typeOperatorWords.contains name = true
         · rw [if_pos hop] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
@@ -1592,7 +1812,8 @@ theorem types_skel : ∀ f : Nat,
         by_cases hlt : (!n.isPunct "<" || n.newlineBefore) = true
         · simp only [hlt, ↓reduceIte, Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, identWord, skel, skelKind])⟩
+          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, identWord, skel, skelKind]),
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, identWord])⟩
         rw [if_neg hlt, Parse.pure_bind] at h
         have hn : n.kind = .punct "<" := by simp [Token.isPunct] at hlt; exact hlt.1
         have hne : n.kind ≠ .eof := by rw [hn]; simp
@@ -1602,10 +1823,18 @@ theorem types_skel : ∀ f : Nat,
         have hR₂ := hR₁.past hr (hR₁.more hr hne)
         have hP₂ : PastSkel s (past (past s t0 r) n r') [] :=
           (hP₁.trans (PastSkel.tok hr)).of_eq (by rw [hn]; rfl)
+        have hO₂ : PastObs s (past (past s t0 r) n r') [.ident name, .punct "<"] :=
+          (hO₁.trans (PastObs.tok hr)).of_eq (by rw [hn]; rfl)
+        have hO₃ := iterate_again (σ := Array TypeExpr)
+          (I := fun a b st => Ready st ∧ PastObs s st ([.ident name, .punct "<"] ++ argsPrint a.toList b))
+          (fun a st a' b st' hI hst => by
+            obtain ⟨h1, -, -, m, rfl, h4⟩ := typeArgStep_skel ihT hI.1 hst
+            exact ⟨h1, (hI.2.trans h4).of_eq (by rw [List.append_assoc, argsPrint_snoc, Array.toList_push])⟩)
+          _ #[] _ args s₂ ⟨hR₂, hO₂.of_eq (by simp [argsPrint])⟩ hargs
         obtain ⟨⟨hR₃, hP₃⟩, a₁, s₃', hI₁, hlast⟩ := iterate_inv (σ := Array TypeExpr)
           (I := fun a st => Ready st ∧ PastSkel s st (skelsOf a.toList))
           (fun a st a' b st' hI hst => by
-            obtain ⟨h1, _, k, h2, h3⟩ := typeArgStep_skel ihT hI.1 hst
+            obtain ⟨h1, _, ⟨k, h2, h3⟩, -⟩ := typeArgStep_skel ihT hI.1 hst
             exact ⟨h1, (hI.2.trans h2).of_eq h3.symm⟩) _ #[] _ args s₂ ⟨hR₂, hP₂.of_eq (by simp [skelsOf])⟩ hargs
         have hne' : args.toList ≠ [] := by
           obtain ⟨_, ⟨m, rfl⟩, _⟩ := typeArgStep_skel ihT hI₁.1 hlast
@@ -1616,28 +1845,37 @@ theorem types_skel : ∀ f : Nat,
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
         simp only [Parse.pure_ok] at h
         obtain ⟨rfl, rfl⟩ := h
-        exact ⟨hR₄, (hP₃.trans (PastSkel.tok hs₄)).of_eq (by rw [skel_ref _ _ _ hne', hck]; rfl)⟩
+        exact ⟨hR₄, (hP₃.trans (PastSkel.tok hs₄)).of_eq (by rw [skel_ref _ _ _ hne', hck]; rfl),
+          (hO₃.2.trans (PastObs.tok hs₄)).of_eq (by rw [tokens_ref _ _ _ hne', hck, argsPrint_false]; simp)⟩
       | keyword w =>
         obtain ⟨rfl, hR₁⟩ := hpast (by simp)
         have hP₁ : PastSkel s (past s t0 r) [] := (PastSkel.tok hs).of_eq (by rw [hk]; rfl)
+        have hO₁ : PastObs s (past s t0 r) [.keyword w] := (PastObs.tok hs).of_eq (by rw [hk])
         by_cases h1 : w = "void"
         · subst h1; simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (keywordType_skel _).symm⟩
+          exact ⟨hR₁, hP₁.of_eq (keywordType_skel _).symm,
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, keywordWord])⟩
         by_cases h2 : w = "null"
         · subst h2; simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, keywordWord, skel, skelKind])⟩
+          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, keywordWord, skel, skelKind]),
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, keywordWord])⟩
         by_cases h3 : w = "true"
         · subst h3; simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord, skel, skelKind])⟩
+          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord, skel, skelKind]),
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord])⟩
         by_cases h4 : w = "false"
         · subst h4; simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord, skel, skelKind])⟩
+          exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord, skel, skelKind]),
+            hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord])⟩
         simp [h1, h2, h3, h4] at h
       | string v | number v | bigint v =>
         obtain ⟨rfl, hR₁⟩ := hpast (by simp)
         have hP₁ : PastSkel s (past s t0 r) [] := (PastSkel.tok hs).of_eq (by rw [hk]; rfl)
+        have hO₁ := PastObs.tok hs
+        rw [hk] at hO₁
         simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-        exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, skel, skelKind])⟩
+        exact ⟨hR₁, hP₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words, skel, skelKind]),
+          hO₁.of_eq (by simp [TypeExpr.tokens, TypeExpr.words, LitType.words])⟩
       | punct p =>
         obtain ⟨rfl, hR₁⟩ := hpast (by simp)
         by_cases hp : p = "("
@@ -1645,7 +1883,7 @@ theorem types_skel : ∀ f : Nat,
           simp only at h
           rw [Parse.bind_ok] at h
           obtain ⟨inner, s₂, hi, h⟩ := h
-          obtain ⟨hR₂, hP₂⟩ := ihT _ _ _ hR₁ hi
+          obtain ⟨hR₂, hP₂, hO₂⟩ := ihT _ _ _ hR₁ hi
           rw [Parse.bind_ok] at h
           obtain ⟨c, s₃, hc, h⟩ := h
           obtain ⟨hck, r₃, hs₃, rfl, hR₃⟩ := expectPunct_inv hR₂ hc
@@ -1653,17 +1891,25 @@ theorem types_skel : ∀ f : Nat,
           simp only [Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
           exact ⟨hR₃, (((PastSkel.tok hs).trans hP₂).trans (PastSkel.tok hs₃)).of_eq (by
-            rw [TypeExpr.tokens_paren, hk, hck]; simp [skel, skelKind])⟩
+            rw [TypeExpr.tokens_paren, hk, hck]; simp [skel, skelKind]),
+            (((PastObs.tok hs).trans hO₂).trans (PastObs.tok hs₃)).of_eq (by
+              rw [TypeExpr.tokens_paren, hk, hck]; simp)⟩
         by_cases hb : p = "["
         · subst hb
           simp only at h
           rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
           obtain ⟨elems, s₂, helems, h⟩ := h
           have hP₁ : PastSkel s (past s t0 r) [.punct "["] := (PastSkel.tok hs).of_eq (by rw [hk]; rfl)
+          have hO₃ := iterate_again (σ := Array TypeExpr)
+            (I := fun a b st => Ready st ∧ PastObs s st ([.punct "["] ++ argsPrint a.toList b))
+            (fun a st a' b st' hI hst => by
+              obtain ⟨h1, -, -, m, rfl, h4⟩ := typeArgStep_skel ihT hI.1 hst
+              exact ⟨h1, (hI.2.trans h4).of_eq (by rw [List.append_assoc, argsPrint_snoc, Array.toList_push])⟩)
+            _ #[] _ elems s₂ ⟨hR₁, (PastObs.tok hs).of_eq (by rw [hk]; simp [argsPrint])⟩ helems
           obtain ⟨⟨hR₃, hP₃⟩, -⟩ := iterate_inv (σ := Array TypeExpr)
             (I := fun a st => Ready st ∧ PastSkel s st (.punct "[" :: skelsOf a.toList))
             (fun a st a' b st' hI hst => by
-              obtain ⟨h1, _, k, h2, h3⟩ := typeArgStep_skel ihT hI.1 hst
+              obtain ⟨h1, _, ⟨k, h2, h3⟩, -⟩ := typeArgStep_skel ihT hI.1 hst
               exact ⟨h1, (hI.2.trans h2).of_eq (by rw [h3]; simp)⟩) _ #[] _ elems s₂
             ⟨hR₁, hP₁.of_eq (by simp [skelsOf])⟩ helems
           rw [Parse.bind_ok] at h
@@ -1672,20 +1918,23 @@ theorem types_skel : ∀ f : Nat,
           rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
           simp only [Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
-          exact ⟨hR₄, (hP₃.trans (PastSkel.tok hs₄)).of_eq (by rw [skel_tuple, hck]; simp [skel, skelKind])⟩
+          exact ⟨hR₄, (hP₃.trans (PastSkel.tok hs₄)).of_eq (by rw [skel_tuple, hck]; simp [skel, skelKind]),
+            (hO₃.2.trans (PastObs.tok hs₄)).of_eq (by rw [tokens_tuple, hck, argsPrint_false]; simp)⟩
         · by_cases ho : p = "{"
           · subst ho
             simp only [Parse.parseObjectType] at h
             rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
             obtain ⟨fields, s₂, hfields, h⟩ := h
-            obtain ⟨⟨hR₂, source, hit, hsourceRest, hsourceScan, hprintedScan⟩, -⟩ :=
+            obtain ⟨⟨hR₂, source, hit, hsourceRest, hsourceScan, hprintedScan, hfobs⟩, -⟩ :=
               iterate_inv (I := FieldsScan (past s t0 r))
                 (fun _ _ _ _ _ hI hstep => objectStep_summary ihT hI hstep)
                 _ #[] _ fields s₂
-                ⟨hR₁, [], false, rfl, ScanSummary.nil 1, ScanSummary.nil 1⟩ hfields
+                ⟨hR₁, [], false, rfl, ScanSummary.nil 1, ScanSummary.nil 1,
+                  .inl ((PastObs.refl _).of_eq (by simp [TypeField.tokensOf]))⟩ hfields
             rw [Parse.bind_ok] at h
             obtain ⟨close, s₃, hclose, h⟩ := h
             obtain ⟨hcloseKind, after, hs₂, rfl, hR₃⟩ := expectPunct_inv hR₂ hclose
+            have hfin := hfobs.close hs₂ (fun _ => .inl hcloseKind)
             rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
             simp only [Parse.pure_ok] at h
             obtain ⟨rfl, rfl⟩ := h
@@ -1697,7 +1946,9 @@ theorem types_skel : ∀ f : Nat,
                 (TypeExpr.object ⟨t0.span.start, close.span.stop⟩ fields.toList).tokens := by
               rw [tokens_object]
               exact hprintedScan.enclose (.inr (.inr rfl)) (.inr (.inr rfl))
-            refine ⟨hR₃, t0 :: source ++ [close], ?_, ?_⟩
+            refine ⟨hR₃, ⟨t0 :: source ++ [close], ?_, ?_⟩,
+              (((PastObs.tok hs).trans hfin).trans (PastObs.tok hs₂)).of_eq (by
+                rw [tokens_object, hk, hcloseKind]; simp)⟩
             · change r = source ++ s₂.rest at hsourceRest
               rw [hs, hsourceRest, hs₂]
               simp
@@ -2030,14 +2281,6 @@ def GivesItem {α : Type} (T : Edition) (wf : α → Bool) (tokens : α → List
   ∀ s x s', Ready s → s.target = T → p s = .ok x s' →
     Ready s' ∧ Kept s s' ∧ (∃ src, s.rest = src ++ s'.rest ∧ ScanEq (skel (src.map (·.kind))) (skel (tokens x))) ∧
       wf x = true ∧ ∀ after, Follows (s'.rest.map Token.seen) after → afterOK after x = true
-
-theorem joined_snoc (sep : String) : ∀ (xs : List (List TokenKind)) (y : List TokenKind), xs ≠ [] →
-    joined sep (xs ++ [y]) = joined sep xs ++ .punct sep :: y
-  | [x], y, _ => by simp [joined]
-  | x :: x' :: xs, y, _ => by
-    have := joined_snoc sep (x' :: xs) y (by simp)
-    simp only [List.cons_append, joined] at this ⊢
-    rw [this]; simp
 
 theorem ListAfter.snoc {α : Type} {afterOK : List (TokenKind × Bool) → α → Bool} {tokens : α → List TokenKind}
     {C : List (TokenKind × Bool)} : ∀ (items : List α) (x : α),
@@ -2661,7 +2904,7 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       rw [if_neg has, Parse.pure_bind, Parse.bind_ok] at h
       obtain ⟨ty, s₂, hty, h⟩ := h
       obtain ⟨htw, hR₂, hK₂⟩ := (types_give T B).1 _ _ _ hR₁ (by rw [(Kept.past _ _ _).target_eq, hTs]) hty
-      obtain ⟨-, tsrc, ht1, ht2⟩ := (types_skel B).1 _ _ _ hR₁ hty
+      obtain ⟨-, ⟨tsrc, ht1, ht2⟩, -⟩ := (types_skel B).1 _ _ _ hR₁ hty
       rw [Parse.bind_ok] at h
       obtain ⟨_, s₃, hra, h⟩ := h
       obtain ⟨rfl, hok⟩ := refuseAfterType_inv hR₂ hra
@@ -3242,7 +3485,7 @@ theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parse
   rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h; obtain ⟨ty, s₂, hty, h⟩ := h
   have hT₁ : (past s t r).target = T := hT
   obtain ⟨gT1, hR₂, hK₂⟩ := (types_give T _).2.2 _ _ _ hR₁ hT₁ hty
-  obtain ⟨-, hS₂⟩ := (types_skel _).2.2 _ _ _ hR₁ hty
+  obtain ⟨-, hS₂, -⟩ := (types_skel _).2.2 _ _ _ hR₁ hty
   cases ty with
   | ref sp c targs =>
     simp only at h
@@ -3760,7 +4003,7 @@ theorem parseParam_skel {ok : Bool} {s s' : ParseState} {p : Param} (hR : Ready 
     rw [if_pos hc, Parse.bind_eq (Parse.discard_eq (advance_past hR₁ hs₂ hne)), Parse.bind_eq (Parse.budget_eq _),
       Parse.bind_ok] at h
     obtain ⟨ty, s₂, hty, h⟩ := h
-    obtain ⟨hR₂, hP₂⟩ := (types_skel _).1 _ _ _ (hR₁.past hs₂ (hR₁.more hs₂ hne)) hty
+    obtain ⟨hR₂, hP₂, -⟩ := (types_skel _).1 _ _ _ (hR₁.past hs₂ (hR₁.more hs₂ hne)) hty
     rw [Parse.pure_bind] at h
     obtain ⟨z, r₃, hs₃⟩ := hR₂.cons
     rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h

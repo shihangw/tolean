@@ -203,4 +203,55 @@ theorem ObsLE.comma (nl : Bool) : ObsLE [(.punct ",", nl)] [(.punct ";", false)]
   intro before after h
   simpa using closeObs_comma nl before 0 after (by simpa using h)
 
+
+/-- A field's `;` that the source omits, printed before the token `x` that
+the source has instead. -/
+theorem closeObs_insertSemiBefore {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat) (after : List (TokenKind × Bool)),
+      closeObs d (before ++ x :: after) = false →
+      closeObs d (before ++ (.punct ";", false) :: x :: after) = false
+  | [], d, after, h => by
+    have e : ∀ rest, closeObs d ((.punct ";", false) :: rest) = (if d == 0 then false else closeObs d rest) := by
+      intro rest; simp [closeObs]
+    rw [List.nil_append, e]
+    split <;> simp_all
+  | (k, nl) :: bs, d, after, h => by
+    have ih := fun d' => closeObs_insertSemiBefore hx himp bs d' after
+    have hf := followObs_replace hx himp (.punct ";", false) (x :: after) bs after
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+theorem ObsLE.insertSemiBefore {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+    ObsLE [x] [(.punct ";", false), x] := by
+  intro before after h
+  simpa using closeObs_insertSemiBefore hx himp before 0 after (by simpa using h)
+
+/-- A token that the scan passes over and that makes the follow-token test
+answer `true`, such as a leading `|`, may be dropped before another token. -/
+theorem closeObs_drop {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false)
+    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat) (after : List (TokenKind × Bool)),
+      closeObs d (before ++ x :: y :: after) = false → closeObs d (before ++ y :: after) = false
+  | [], d, after, h => by rw [List.nil_append, hskip] at h; exact h
+  | (k, nl) :: bs, d, after, h => by
+    have ih := fun d' => closeObs_drop hx himp hskip y bs d' after
+    have hf := followObs_replace hx himp y after bs (y :: after)
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+theorem ObsLE.drop {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false)
+    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool) :
+    ObsLE [x, y] [y] := by
+  intro before after h
+  simpa using closeObs_drop hx himp hskip y before 0 after (by simpa using h)
+
+/-- A leading `|` of a union, which the printer drops. -/
+theorem ObsLE.dropBar (nl : Bool) (y : TokenKind × Bool) : ObsLE [(.punct "|", nl), y] [y] :=
+  ObsLE.drop (fun r => by simp [followObs, Parse.typeArgumentFollowBinary])
+    (by simp [Parse.typeArgumentFollowStartsExpression]) (fun d r => by simp [closeObs]) y
+
 end tolean.TypeScript.Syntax
