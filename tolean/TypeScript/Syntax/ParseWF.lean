@@ -4850,12 +4850,22 @@ theorem EndStop.follow {s : ParseState} (h : EndStop s) {x : Token} {r : List To
   · simp only [followObs]; split <;> simp_all
   all_goals simp (config := { decide := true }) [followObs, Parse.typeArgumentFollowStartsExpression]
 
+/-- The next token is on a new line, or ends a statement, a group or a
+`case` head. -/
+def NextEnds (s : ParseState) : Prop :=
+  ∀ x r, s.rest = x :: r → x.newlineBefore = true ∨ x.kind = .punct ";" ∨ x.kind = .punct ")" ∨
+    x.kind = .punct "]" ∨ x.kind = .punct "}" ∨ x.kind = .punct ":" ∨ x.kind = .eof
+
+theorem NextEnds.of_punct {s : ParseState} {x : Token} {r : List Token} {p : String} (hs : s.rest = x :: r)
+    (hk : x.kind = .punct p) (hp : p = ";" ∨ p = ")" ∨ p = ":") : NextEnds s := by
+  intro y q hy
+  rw [hs] at hy; obtain ⟨rfl, rfl⟩ := List.cons.inj hy
+  rcases hp with rfl | rfl | rfl <;> simp [hk]
+
 /-- `endStatement` reads on only before `;`, `}`, the end of the file, or a
 token on a new line. -/
-theorem endStatement_next {s s' : ParseState} {x : Token} {r : List Token} (hs : s.rest = x :: r)
-    (h : Parse.endStatement s = .ok () s') :
-    x.newlineBefore = true ∨ x.kind = .punct ";" ∨ x.kind = .punct ")" ∨ x.kind = .punct "]" ∨
-      x.kind = .punct "}" ∨ x.kind = .punct ":" ∨ x.kind = .eof := by
+theorem endStatement_next {s s' : ParseState} (h : Parse.endStatement s = .ok () s') : NextEnds s := by
+  intro x r hs
   simp only [Parse.endStatement] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   by_cases h1 : x.isPunct ";" = true
@@ -4872,6 +4882,32 @@ theorem endStatement_next {s s' : ParseState} {x : Token} {r : List Token} (hs :
       · exact .inr (.inr (.inr (.inr (.inr (.inr hc)))))
       · exact .inl hc
     · exact absurd h (Parse.unexpected_ne_ok _ _ _ _ _)
+
+/-- A `;` or `)` printed after an expression with `EndStop`, where the next
+source token ends the statement or the group. -/
+theorem followsAt_next {s : ParseState} {e : Expr} {c : String} (hc : c = ";" ∨ c = ")") (hR : Ready s)
+    (hst : EndStop s) (hn : NextEnds s) :
+    FollowsAt e.tokens.getLast? (s.rest.map Token.seen) [(.punct c, false)] := by
+  obtain ⟨x, r, hs⟩ := hR.cons
+  have hf := hst.follow hs (hn x r hs)
+  obtain ⟨xs, l, hl⟩ := (List.eq_nil_or_concat e.tokens).resolve_left (Expr.tokens_ne_nil e)
+  have hl' : e.tokens.getLast? = some l := by rw [hl]; simp
+  rw [hl']
+  rw [hs] at hf ⊢
+  simp only [List.map_cons] at hf ⊢
+  exact followsAt_end hc (fun _ => hf)
+
+/-- `followsAt_next` for a `:`. -/
+theorem followsAt_nextColon {s : ParseState} {e : Expr} (hR : Ready s) (hst : EndStop s) (hn : NextEnds s) :
+    FollowsAt e.tokens.getLast? (s.rest.map Token.seen) [(.punct ":", false)] := by
+  obtain ⟨x, r, hs⟩ := hR.cons
+  have hf := hst.follow hs (hn x r hs)
+  obtain ⟨xs, l, hl⟩ := (List.eq_nil_or_concat e.tokens).resolve_left (Expr.tokens_ne_nil e)
+  have hl' : e.tokens.getLast? = some l := by rw [hl]; simp
+  rw [hl']
+  rw [hs] at hf ⊢
+  simp only [List.map_cons] at hf ⊢
+  exact followsAt_colon (fun _ => hf)
 
 /-! ### Statements -/
 
@@ -5079,17 +5115,18 @@ theorem varDecl_tail {β : Type} {st s' : ParseState} {c : Prop} [Decidable c] {
       else (pure PUnit.unit >>= fun _ =>
         if c then Parse.failAt (A := PUnit) kw "a 'const' needs a value" >>= fun _ => pure d
         else pure PUnit.unit >>= fun _ => pure d)) st = .ok d' s') :
-    ¬c ∧ d' = d ∧ Ready s' ∧ Kept st s' := by
+    ¬c ∧ d' = d ∧ s' = st ∧ Ready s' ∧ Kept st s' := by
   obtain ⟨t, r, hs⟩ := hR.cons
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   obtain ⟨_, h⟩ := fail_inv h
   obtain ⟨hc, h⟩ := fail_inv h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-  exact ⟨hc, rfl, hR, Kept.refl _⟩
+  exact ⟨hc, rfl, rfl, hR, Kept.refl _⟩
 
 theorem parseDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
-    (h : Parse.parseDeclaration s = .ok d s') : Ready s' ∧ Kept s s' ∧ d.wf T = true ∧ WordsOK T d.words := by
+    (h : Parse.parseDeclaration s = .ok d s') :
+    Ready s' ∧ Kept s s' ∧ (NextEnds s' → d.wf T = true) ∧ WordsOK T d.words := by
   simp only [Parse.parseDeclaration] at h
   rw [Parse.bind_eq (advance_past hR hs hx)] at h
   have hR₁ := hR.past hs (hR.more hs hx)
@@ -5125,19 +5162,23 @@ theorem parseDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x 
       rw [if_pos heq, Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₄ hwne)), Parse.bind_eq (Parse.budget_eq _),
         Parse.bind_ok] at h
       obtain ⟨v, s₅, hv, h⟩ := h
-      have gv := (exprs_give T _).2.1 _ _ _ hR₄ (by rw [show (past s₃ w r₄).target = s₃.target from rfl,
-        hK₃'.target_eq, hT]) hv
+      have hT₄ : (past s₃ w r₄).target = T := by
+        rw [show (past s₃ w r₄).target = s₃.target from rfl, hK₃'.target_eq, hT]
+      have gv := (exprs_give T _).2.1 _ _ _ hR₄ hT₄ hv
+      have gvs := (exprs_stop T _).2.1 _ _ _ hR₄ hT₄ hv
       rw [Parse.pure_bind] at h
-      obtain ⟨_, rfl, hR', hK'⟩ := varDecl_tail gv.ready h
+      obtain ⟨_, rfl, rfl, hR', hK'⟩ := varDecl_tail gv.ready h
       refine ⟨hR', hK₃'.trans ((Kept.past _ _ _).trans (gv.kept.trans hK')), ?_,
         VarDecl.wordsOK _ hnok (fun t ht => by simp at ht; subst ht; exact htok)
           (fun e he => by simp at he; subst he; exact gv.ok)⟩
+      intro hn
       simp only [VarDecl.wf, Bool.and_eq_true]
-      exact ⟨⟨hname, htw⟩, gv.wf, gv.after _ (follows_end (.inl rfl))⟩
+      exact ⟨⟨hname, htw⟩, gv.wf, gv.afterAt _ (followsAt_next (.inl rfl) gv.ready gvs hn)⟩
     · rw [if_neg heq, Parse.pure_bind] at h
-      obtain ⟨hc, rfl, hR', hK'⟩ := varDecl_tail hR₃ h
+      obtain ⟨hc, rfl, -, hR', hK'⟩ := varDecl_tail hR₃ h
       refine ⟨hR', hK₃'.trans hK', ?_,
         VarDecl.wordsOK _ hnok (fun t ht => by simp at ht; subst ht; exact htok) (fun e he => by simp at he)⟩
+      intro _
       simp only [VarDecl.wf, Bool.and_eq_true]
       refine ⟨⟨hname, htw⟩, ?_⟩
       revert hc; cases x.isKeyword "const" <;> decide
@@ -5152,16 +5193,19 @@ theorem parseDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x 
         Parse.bind_ok] at h
       obtain ⟨v, s₅, hv, h⟩ := h
       have gv := (exprs_give T _).2.1 _ _ _ hR₄ hT₂ hv
+      have gvs := (exprs_stop T _).2.1 _ _ _ hR₄ hT₂ hv
       rw [Parse.pure_bind] at h
-      obtain ⟨_, rfl, hR', hK'⟩ := varDecl_tail gv.ready h
+      obtain ⟨_, rfl, rfl, hR', hK'⟩ := varDecl_tail gv.ready h
       refine ⟨hR', hK₂.trans ((Kept.past _ _ _).trans (gv.kept.trans hK')), ?_,
         VarDecl.wordsOK _ hnok (fun t ht => by simp at ht) (fun e he => by simp at he; subst he; exact gv.ok)⟩
+      intro hn
       simp only [VarDecl.wf, Bool.and_eq_true]
-      exact ⟨⟨hname, trivial⟩, gv.wf, gv.after _ (follows_end (.inl rfl))⟩
+      exact ⟨⟨hname, trivial⟩, gv.wf, gv.afterAt _ (followsAt_next (.inl rfl) gv.ready gvs hn)⟩
     · rw [if_neg heq, Parse.pure_bind] at h
-      obtain ⟨hc, rfl, hR', hK'⟩ := varDecl_tail hR₂ h
+      obtain ⟨hc, rfl, -, hR', hK'⟩ := varDecl_tail hR₂ h
       refine ⟨hR', hK₂.trans hK', ?_,
         VarDecl.wordsOK _ hnok (fun t ht => by simp at ht) (fun e he => by simp at he)⟩
+      intro _
       simp only [VarDecl.wf, Bool.and_eq_true]
       refine ⟨⟨hname, trivial⟩, ?_⟩
       revert hc; cases x.isKeyword "const" <;> decide
@@ -5177,7 +5221,7 @@ theorem parseVarDecl_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : To
   rw [Parse.diagnoseArrowDefault_ok] at he
   obtain ⟨hR₂, hK₂⟩ := endStatement_inv hR₁ he
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-  exact ⟨hR₂, hK₁.trans hK₂, hw, hok⟩
+  exact ⟨hR₂, hK₁.trans hK₂, hw (endStatement_next he), hok⟩
 
 /-! ### Array destructuring -/
 
@@ -5388,6 +5432,7 @@ theorem parseDestructure_gives {T : Edition} {s s' : ParseState} {st : Stmt} {st
   obtain ⟨v, s₈, hv, h⟩ := h
   have hKb : Kept s (past s₆ w r₆) := hKa.trans (hK₆.trans (Kept.past _ _ _))
   have gv := (exprs_give T _).2.1 _ _ _ hR₇ (hKb.target_eq.trans hT) hv
+  have gvs := (exprs_stop T _).2.1 _ _ _ hR₇ (hKb.target_eq.trans hT) hv
   obtain ⟨z, r₈, hs₈⟩ := gv.ready.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₈)] at h
   obtain ⟨_, h⟩ := fail_inv h
@@ -5397,7 +5442,7 @@ theorem parseDestructure_gives {T : Edition} {s s' : ParseState} {st : Stmt} {st
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   refine ⟨hR₉, hKb.trans (gv.kept.trans hK₉), ?_, rfl, StmtOK.one (fun _ => rfl) ?_⟩
   · simp only [Stmt.wf, Bool.and_eq_true]
-    exact ⟨⟨⟨hpw, htw⟩, gv.wf⟩, gv.after _ (follows_end (.inl rfl))⟩
+    exact ⟨⟨⟨hpw, htw⟩, gv.wf⟩, gv.afterAt _ (followsAt_next (.inl rfl) gv.ready gvs (endStatement_next hend'))⟩
   · have hk := VarKind.word_ok T (if x.isKeyword "const" = true then VarKind.const else .«let»)
     have h1 := typeAnnotation_ok htok
     have h2 := gv.ok
@@ -5433,6 +5478,7 @@ theorem parseObjectDestructure_gives {T : Edition} {s s' : ParseState} {st : Stm
   obtain ⟨v, s₈, hv, h⟩ := h
   have hKb : Kept s (past s₆ w r₆) := hKa.trans (hK₆.trans (Kept.past _ _ _))
   have gv := (exprs_give T _).2.1 _ _ _ hR₇ (hKb.target_eq.trans hT) hv
+  have gvs := (exprs_stop T _).2.1 _ _ _ hR₇ (hKb.target_eq.trans hT) hv
   obtain ⟨z, r₈, hs₈⟩ := gv.ready.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₈)] at h
   obtain ⟨_, h⟩ := fail_inv h
@@ -5442,7 +5488,7 @@ theorem parseObjectDestructure_gives {T : Edition} {s s' : ParseState} {st : Stm
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   refine ⟨hR₉, hKb.trans (gv.kept.trans hK₉), ?_, rfl, StmtOK.one (fun _ => rfl) ?_⟩
   · simp only [Stmt.wf, Bool.and_eq_true]
-    exact ⟨⟨⟨⟨hp, gp.wf⟩, htw⟩, gv.wf⟩, gv.after _ (follows_end (.inl rfl))⟩
+    exact ⟨⟨⟨⟨hp, gp.wf⟩, htw⟩, gv.wf⟩, gv.afterAt _ (followsAt_next (.inl rfl) gv.ready gvs (endStatement_next hend'))⟩
   · have hk := VarKind.word_ok T (if x.isKeyword "const" = true then VarKind.const else .«let»)
     have h1 := typeAnnotation_ok htok
     have h2 := gv.ok
@@ -5559,12 +5605,13 @@ theorem parseExpressionStatement_inv {T : Edition} {f : Nat} {s s' : ParseState}
   rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
   obtain ⟨e, s₁, he, h⟩ := h
   have ge := (exprs_give T _).1 _ _ _ hR hT he
+  have ges := (exprs_stop T _).1 _ _ _ hR hT he
   rw [Parse.bind_ok] at h; obtain ⟨_, s₂, hend, h⟩ := h
   obtain ⟨hR₂, hK₂⟩ := endStatement_inv ge.ready hend
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   obtain ⟨src, h1, _, h3⟩ := ge.tokens
-  refine ⟨hR₂, ge.kept.trans hK₂, _, e, rfl, ge.wf, ge.after _ (follows_end (.inl rfl)), ?_, ge.ok⟩
+  refine ⟨hR₂, ge.kept.trans hK₂, _, e, rfl, ge.wf, ge.afterAt _ (followsAt_next (.inl rfl) ge.ready ges (endStatement_next hend)), ?_, ge.ok⟩
   rw [← h3]
   cases src with
   | nil => obtain ⟨k, hk, _⟩ := Expr.first e; rw [← h3] at hk; simp at hk
@@ -5610,8 +5657,9 @@ theorem parseForOfPattern_inv {T : Edition} {parseBody : ParseM Stmt} (hB : Give
     Parse.bind_ok] at h
   obtain ⟨it, s₅, hit, h⟩ := h
   have git := (exprs_give T _).2.1 _ _ _ hR₅ hT₅ hit
+  have gits := (exprs_stop T _).2.1 _ _ _ hR₅ hT₅ hit
   rw [Parse.bind_ok] at h; obtain ⟨rp, s₆, hrp', h⟩ := h
-  obtain ⟨_, r₇, _, rfl, hR₆⟩ := expectPunct_inv git.ready hrp'
+  obtain ⟨hrpk, r₇, hs₇, rfl, hR₆⟩ := expectPunct_inv git.ready hrp'
   rw [Parse.bind_ok] at h; obtain ⟨body, s₇, hbody, h⟩ := h
   have hK : Kept s (past s₅ rp r₇) := hK₁.trans ((Kept.past _ _ _).trans (git.kept.trans (Kept.past _ _ _)))
   obtain ⟨hR₇, hK₇, hbw, hbo, hbd, hbok⟩ := withLoop_inv hB hR₆ (hK.target_eq.trans hT) hbody
@@ -5620,7 +5668,7 @@ theorem parseForOfPattern_inv {T : Edition} {parseBody : ParseM Stmt} (hB : Give
   refine ⟨hR₇, hK.trans hK₇, ?_, by simpa [Stmt.openIf] using hbo, by simp [Stmt.isDecl],
     StmtOK.forOfPattern git.ok hpok hbok⟩
   simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true', Expr.wfParen]
-  refine ⟨⟨⟨hpw, git.wf, git.after _ (follows_end (.inr rfl))⟩, hbd⟩, ?_⟩
+  refine ⟨⟨⟨hpw, git.wf, git.afterAt _ (followsAt_next (.inr rfl) git.ready gits (.of_punct hs₇ hrpk (.inr (.inl rfl))))⟩, hbd⟩, ?_⟩
   rw [← hK.inFunction_eq]; exact hbw
 
 theorem parseForOf_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch f)) {s s' : ParseState} {st : Stmt}
@@ -5666,8 +5714,9 @@ theorem parseForOf_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch
     Parse.bind_ok] at h
   obtain ⟨it, s₅, hit, h⟩ := h
   have git := (exprs_give T _).2.1 _ _ _ hR₅ hT hit
+  have gits := (exprs_stop T _).2.1 _ _ _ hR₅ hT hit
   rw [Parse.bind_ok] at h; obtain ⟨rp, s₆, hrp, h⟩ := h
-  obtain ⟨_, r₇, _, rfl, hR₆⟩ := expectPunct_inv git.ready hrp
+  obtain ⟨hrpk, r₇, hs₇, rfl, hR₆⟩ := expectPunct_inv git.ready hrp
   rw [Parse.bind_ok] at h; obtain ⟨body, s₇, hbody, h⟩ := h
   have hT₆ : (past s₅ rp r₇).target = T := by
     rw [show (past s₅ rp r₇).target = s₅.target from rfl, git.kept.target_eq]; exact hT
@@ -5680,13 +5729,13 @@ theorem parseForOf_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch
   refine ⟨hR₇, hK.trans hK₇, ?_, by simpa [Stmt.openIf] using hbo, by simp [Stmt.isDecl],
     StmtOK.forOf git.ok hnok hbok⟩
   simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true', Expr.wfParen]
-  refine ⟨⟨⟨by simpa [exprName] using hnr, git.wf, git.after _ (follows_end (.inr rfl))⟩, hbd⟩, ?_⟩
+  refine ⟨⟨⟨by simpa [exprName] using hnr, git.wf, git.afterAt _ (followsAt_next (.inr rfl) git.ready gits (.of_punct hs₇ hrpk (.inr (.inl rfl))))⟩, hbd⟩, ?_⟩
   rw [← hK.inFunction_eq]; exact hbw
 
 /-- The declaration at the start of a counted `for`. -/
 theorem parseForDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} (hR : Ready s) (hT : s.target = T)
     (h : Parse.parseForDeclaration s = .ok d s') :
-    Ready s' ∧ Kept s s' ∧ d.wf T = true ∧ d.inFree = true ∧ WordsOK T d.words := by
+    Ready s' ∧ Kept s s' ∧ (NextEnds s' → d.wf T = true) ∧ d.inFree = true ∧ WordsOK T d.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseForDeclaration] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -5703,37 +5752,38 @@ theorem parseForDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} 
 /-- The first part of a counted `for`: nothing, or a declaration. -/
 theorem forInit_inv {T : Edition} {s s' : ParseState} {i : Option VarDecl} (hR : Ready s) (hT : s.target = T)
     (h : Parse.unlessPunct ";" Parse.parseForDeclaration s = .ok i s') :
-    Ready s' ∧ Kept s s' ∧ VarDecl.forWF T i = true ∧ ∀ d, i = some d → WordsOK T d.words := by
+    Ready s' ∧ Kept s s' ∧ (NextEnds s' → VarDecl.forWF T i = true) ∧ ∀ d, i = some d → WordsOK T d.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unlessPunct] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   split at h
   · simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨hR, Kept.refl _, rfl, by simp⟩
+    exact ⟨hR, Kept.refl _, fun _ => rfl, by simp⟩
   · rw [Parse.pure_bind, Parse.bind_ok] at h; obtain ⟨d, s₁, hd, h⟩ := h
     obtain ⟨hR₁, hK₁, hw, hi, hok⟩ := parseForDeclaration_inv hR hT hd
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-    refine ⟨hR₁, hK₁, ?_, fun d' hd' => by cases hd'; exact hok⟩
-    simp only [VarDecl.forWF, Bool.and_eq_true]; exact ⟨hw, hi⟩
+    refine ⟨hR₁, hK₁, fun hn => ?_, fun d' hd' => by cases hd'; exact hok⟩
+    simp only [VarDecl.forWF, Bool.and_eq_true]; exact ⟨hw hn, hi⟩
 
 /-- The test or the update of a counted `for`, or nothing, before the `;` or
 `)` that `stop` names. -/
 theorem forPart_inv {T : Edition} {stop : String} (hstop : stop = ";" ∨ stop = ")") {s s' : ParseState}
     {o : Option Expr} (hR : Ready s) (hT : s.target = T)
     (h : Parse.unlessPunct stop (do Parse.parseExpression (← Parse.budget)) s = .ok o s') :
-    Ready s' ∧ Kept s s' ∧ Expr.optWF T stop o = true ∧ ∀ e, o = some e → WordsOK T e.words := by
+    Ready s' ∧ Kept s s' ∧ (NextEnds s' → Expr.optWF T stop o = true) ∧ ∀ e, o = some e → WordsOK T e.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unlessPunct] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
   split at h
   · simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-    exact ⟨hR, Kept.refl _, rfl, by simp⟩
+    exact ⟨hR, Kept.refl _, fun _ => rfl, by simp⟩
   · rw [Parse.pure_bind, Parse.bind_ok] at h; obtain ⟨e, s₁, he, h⟩ := h
     rw [Parse.bind_eq (Parse.budget_eq _)] at he
     have ge := (exprs_give T _).1 _ _ _ hR hT he
+    have ges := (exprs_stop T _).1 _ _ _ hR hT he
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-    refine ⟨ge.ready, ge.kept, ?_, fun e' he' => by cases he'; exact ge.ok⟩
-    simp only [Expr.optWF, Bool.and_eq_true]; exact ⟨ge.wf, ge.after _ (follows_end hstop)⟩
+    refine ⟨ge.ready, ge.kept, fun hn => ?_, fun e' he' => by cases he'; exact ge.ok⟩
+    simp only [Expr.optWF, Bool.and_eq_true]; exact ⟨ge.wf, ge.afterAt _ (followsAt_next hstop ge.ready ges hn)⟩
 
 theorem parseFor_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch f)) {s s' : ParseState} {st : Stmt}
     {x : Token} {r : List Token} (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
@@ -5748,17 +5798,17 @@ theorem parseFor_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch f
   rw [Parse.bind_ok] at h; obtain ⟨init, s₃, hinit, h⟩ := h
   obtain ⟨hR₃, hK₃, hiw, hiok⟩ := forInit_inv hR₂ hT hinit
   rw [Parse.bind_ok] at h; obtain ⟨sm, s₄, hsm, h⟩ := h
-  obtain ⟨_, r₄, _, rfl, hR₄⟩ := expectPunct_inv hR₃ hsm
+  obtain ⟨hsmk, r₄, hs₄, rfl, hR₄⟩ := expectPunct_inv hR₃ hsm
   have hK₄ : Kept s (past s₃ sm r₄) := (Kept.past _ _ _).trans ((Kept.past _ _ _).trans (hK₃.trans (Kept.past _ _ _)))
   rw [Parse.bind_ok] at h; obtain ⟨test, s₅, htest, h⟩ := h
   obtain ⟨hR₅, hK₅, htw, htok⟩ := forPart_inv (.inl rfl) hR₄ (hK₄.target_eq.trans hT) htest
   rw [Parse.bind_ok] at h; obtain ⟨sm₂, s₆, hsm₂, h⟩ := h
-  obtain ⟨_, r₆, _, rfl, hR₆⟩ := expectPunct_inv hR₅ hsm₂
+  obtain ⟨hsmk₂, r₆, hs₆', rfl, hR₆⟩ := expectPunct_inv hR₅ hsm₂
   have hK₆ : Kept s (past s₅ sm₂ r₆) := hK₄.trans (hK₅.trans (Kept.past _ _ _))
   rw [Parse.bind_ok] at h; obtain ⟨update, s₇, hupdate, h⟩ := h
   obtain ⟨hR₇, hK₇, huw, huok⟩ := forPart_inv (.inr rfl) hR₆ (hK₆.target_eq.trans hT) hupdate
   rw [Parse.bind_ok] at h; obtain ⟨rp, s₈, hrp, h⟩ := h
-  obtain ⟨_, r₈, _, rfl, hR₈⟩ := expectPunct_inv hR₇ hrp
+  obtain ⟨hrpk, r₈, hs₈', rfl, hR₈⟩ := expectPunct_inv hR₇ hrp
   have hK₈ : Kept s (past s₇ rp r₈) := hK₆.trans (hK₇.trans (Kept.past _ _ _))
   rw [Parse.bind_ok] at h; obtain ⟨body, s₉, hbody, h⟩ := h
   obtain ⟨hR₉, hK₉, hbw, hbo, hbd, hbok⟩ := withLoop_inv hB hR₈ (hK₈.target_eq.trans hT) hbody
@@ -5767,7 +5817,8 @@ theorem parseFor_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch f
   refine ⟨hR₉, hK₈.trans hK₉, ?_, by simpa [Stmt.openIf] using hbo, by simp [Stmt.isDecl],
     StmtOK.counted hiok htok huok hbok⟩
   simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true']
-  refine ⟨⟨⟨⟨hiw, htw⟩, huw⟩, hbd⟩, ?_⟩
+  refine ⟨⟨⟨⟨hiw (.of_punct hs₄ hsmk (.inl rfl)), htw (.of_punct hs₆' hsmk₂ (.inl rfl))⟩,
+    huw (.of_punct hs₈' hrpk (.inr (.inl rfl)))⟩, hbd⟩, ?_⟩
   rw [← hK₈.inFunction_eq]; exact hbw
 
 /-- `( test )`, after `if` or `while`. -/
@@ -5780,10 +5831,11 @@ theorem parenTest_inv {β : Type} {T : Edition} {s s' : ParseState} {K : Expr �
   obtain ⟨_, r₁, _, rfl, hR₁⟩ := expectPunct_inv hR hlp
   rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h; obtain ⟨test, s₂, ht, h⟩ := h
   have gt := (exprs_give T _).1 _ _ _ hR₁ hT ht
+  have gts := (exprs_stop T _).1 _ _ _ hR₁ hT ht
   rw [Parse.bind_ok] at h; obtain ⟨rp, s₃, hrp, h⟩ := h
-  obtain ⟨_, r₃, _, rfl, hR₃⟩ := expectPunct_inv gt.ready hrp
+  obtain ⟨hrpk, r₃, hs₃, rfl, hR₃⟩ := expectPunct_inv gt.ready hrp
   exact ⟨test, _, hR₃, (Kept.past _ _ _).trans (gt.kept.trans (Kept.past _ _ _)),
-    by simp only [Expr.wfParen, Bool.and_eq_true]; exact ⟨gt.wf, gt.after _ (follows_end (.inr rfl))⟩, gt.ok, h⟩
+    by simp only [Expr.wfParen, Bool.and_eq_true]; exact ⟨gt.wf, gt.afterAt _ (followsAt_next (.inr rfl) gt.ready gts (.of_punct hs₃ hrpk (.inr (.inl rfl))))⟩, gt.ok, h⟩
 
 /-- A statement that is not a declaration, read by `parseExpressionStatement`, is well formed. -/
 theorem exprStmt_gives {T : Edition} {n : Nat} {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
@@ -5906,8 +5958,14 @@ theorem parseClause_gives {T : Edition} {f : Nat} (hS : GivesS T (Parse.parseSta
     rw [if_pos hcase, Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
     obtain ⟨e, s₂, he, h⟩ := h
     have ge := (exprs_give T _).1 _ _ _ hR₁ hT he
+    have ges := (exprs_stop T _).1 _ _ _ hR₁ hT he
     obtain ⟨hfree, h⟩ := pass_inv h
     rw [Parse.pure_bind] at h
+    have hcn : NextEnds s₂ := by
+      have h' := h
+      rw [Parse.bind_ok] at h'; obtain ⟨colon, _, hc, -⟩ := h'
+      obtain ⟨hk, r', hs', -⟩ := expectPunct_inv ge.ready hc
+      exact .of_punct hs' hk (.inr (.inr rfl))
     obtain ⟨hR', hK', rfl, hall⟩ := clauseTail_inv hS ge.ready (ge.kept.target_eq.trans hT) h
     have hK₂ : Kept s s₂ := hK₁.trans ge.kept
     have hcw : Word.ok T (keywordWord "case") = true := by
@@ -5915,7 +5973,7 @@ theorem parseClause_gives {T : Edition} {f : Nat} (hS : GivesS T (Parse.parseSta
       simpa [keywordWord, hkw] using this
     have hok := ge.ok
     refine ⟨hR', hK₂.trans hK', ?_, fun y hy => ?_, ?_, fun y hy => (hall y hy).2⟩
-    · simp only [Expr.caseWF, Bool.and_eq_true]; exact ⟨⟨ge.wf, hfree⟩, ge.after _ follows_colon⟩
+    · simp only [Expr.caseWF, Bool.and_eq_true]; exact ⟨⟨ge.wf, hfree⟩, ge.afterAt _ (followsAt_nextColon ge.ready ges hcn)⟩
     · rw [← hK₂.inFunction_eq, ← hK₂.loopDepth_eq]; exact (hall y hy).1
     · simp only [clauseHead]; words_ok
   · rw [if_neg hcase] at h
@@ -6401,6 +6459,7 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
       · rw [if_pos hv, Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
         obtain ⟨e, s₂, he, h⟩ := h
         have ge := (exprs_give T _).1 _ _ _ hR₁ hT he
+        have ges := (exprs_stop T _).1 _ _ _ hR₁ hT he
         rw [Parse.pure_bind, Parse.bind_ok] at h; obtain ⟨_, s₃, hend, h⟩ := h
         obtain ⟨hR₃, hK₃⟩ := endStatement_inv ge.ready hend
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
@@ -6408,7 +6467,7 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
         refine ⟨hR₃, (Kept.past _ _ _).trans (ge.kept.trans hK₃), ?_, by simp [Stmt.openIf], by simp [Stmt.isDecl],
           StmtOK.retSome ge.ok⟩
         simp only [Stmt.wf, Bool.and_eq_true]
-        exact ⟨⟨hfn, ge.wf⟩, ge.after _ (follows_end (.inl rfl))⟩
+        exact ⟨⟨hfn, ge.wf⟩, ge.afterAt _ (followsAt_next (.inl rfl) ge.ready ges (endStatement_next hend))⟩
       · rw [if_neg hv, Parse.pure_bind, Parse.bind_ok] at h; obtain ⟨_, s₃, hend, h⟩ := h
         obtain ⟨hR₃, hK₃⟩ := endStatement_inv hR₁ hend
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
@@ -6491,6 +6550,7 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
       rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
       obtain ⟨e, s₂, he, h⟩ := h
       have ge := (exprs_give T _).1 _ _ _ hR₁ hT he
+      have ges := (exprs_stop T _).1 _ _ _ hR₁ hT he
       rw [Parse.bind_ok] at h; obtain ⟨_, s₃, hend, h⟩ := h
       obtain ⟨hR₃, hK₃⟩ := endStatement_inv ge.ready hend
       rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
@@ -6498,7 +6558,7 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
       refine ⟨hR₃, (Kept.past _ _ _).trans (ge.kept.trans hK₃), ?_, by simp [Stmt.openIf], by simp [Stmt.isDecl],
         StmtOK.throw ge.ok⟩
       simp only [Stmt.wf, Bool.and_eq_true]
-      exact ⟨ge.wf, ge.after _ (follows_end (.inl rfl))⟩
+      exact ⟨ge.wf, ge.afterAt _ (followsAt_next (.inl rfl) ge.ready ges (endStatement_next hend))⟩
     by_cases he : w = "true" ∨ w = "false" ∨ w = "null" ∨ w = "typeof" ∨ w = "void" ∨ w = "new" ∨ w = "this"
     · rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp only at h <;>
         exact exprStmt_gives hR hT hs (by rw [hk]; simp [startsExprStmt]) h
