@@ -853,7 +853,7 @@ Initializers run in an empty local environment and see only prior constants. -/
 def initializeConstants (initializers : List (DeclRef × Expr)) : Option (Constants N) :=
   initializers.foldlM (fun table (ref, value) =>
       letI : Constants N := table
-      (Expr.eval [] 0 [] value).map fun v => ⟨(ref, v) :: table.values⟩) ⟨[]⟩
+      (Expr.eval [] 0 [] value).map fun v => ⟨table.values ++ [(ref, v)]⟩) ⟨[]⟩
 
 /-- Build a program's constant table independently of its callable list. -/
 def constantsOf (program : List (String × List Decl)) : Option (Constants N) :=

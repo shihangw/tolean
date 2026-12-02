@@ -20,10 +20,10 @@ structure ConstantNames (m : Eval.Scope) (env : Translate.Env) : Prop where
 
 variable {N : Type} [JSNumber N] [IR.Constants N]
 
-/-- The global IR table gives each visible constant its source value. Extra
-entries from other files do not bind any local name. -/
+/-- The global IR table gives each visible constant that the scope resolves
+its source value. Extra entries from other files do not bind any local name. -/
 def ConstantValues (m : Eval.Scope) (env : Translate.Env) : Prop :=
-  ∀ c ∈ env.constants,
+  ∀ c ∈ env.constants, Eval.resolveConstant m c.name = some c.ref →
     Eval.constantValue (N := N) m c.ref = IR.Constants.values.lookup c.ref
 
 theorem ConstantNames.congr {m : Eval.Scope} {env env' : Translate.Env}
@@ -52,6 +52,7 @@ theorem constant_read {m : Eval.Scope} {env : Translate.Env} {name : String}
     rw [hn.lookup name, hf]
     rfl
   have hm : constant ∈ env.constants := List.mem_of_find?_eq_some hf
-  simp [Eval.eval, hl, hr, IR.Expr.eval, hv constant hm]
+  have hname : constant.name = name := by simpa using List.find?_some hf
+  simp [Eval.eval, hl, hr, IR.Expr.eval, hv constant hm (hname ▸ hr)]
 
 end tolean.TypeScript.Proof

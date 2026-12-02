@@ -6266,6 +6266,41 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
     ((Eval.enumsOf m true).lookup n).isNone && (Eval.reexportSource c.file m n).isNone) &&
   ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone)
 
+/-- The expression under its type ascriptions. -/
+def stripAscribe : IR.Expr → IR.Expr
+  | .ascribe x _ => stripAscribe x
+  | x => x
+
+/-- The output expression is one that `translateConstant` writes for the
+primitive literal `e`, under a type ascription when the declared type asks
+for one. The check is syntactic, so it holds for every number model. -/
+def literalAgrees (e : Expr) (x : IR.Expr) : Bool :=
+  match e, stripAscribe x with
+    | .number _ text, .number v => Eval.numberLiteral text == some v
+    | .unary _ .neg (.number _ text), .numberNeg (.number v) => Eval.numberLiteral text == some v
+    | .bigint _ text, .int v => Eval.bigintLiteral text == some v
+    | .unary _ .neg (.bigint _ text), .neg (.int v) => Eval.bigintLiteral text == some v
+    | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
+    | .bool _ b, .bool b' => b == b'
+    | .null _, .none => true
+    | _, _ => false
+
+/-- The value of the first output constant named `name`. -/
+def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
+  ds.findSome? fun
+    | .const n _ x => if n == name then some x else none
+    | _ => none
+
+/-- Each module binding of the file has an output constant of its name, and
+the first such constant holds the value of the binding's literal. -/
+def constantsFaithful (m : Module) (ds : List IR.Decl) : Bool :=
+  m.decls.all fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) =>
+      match Eval.constantOf m d.name, constValue? ds d.name with
+      | some c, some x => c.init.any (literalAgrees · x)
+      | _, _ => false
+    | _ => true
+
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
 prints the result after it. -/
@@ -6291,7 +6326,10 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
     reject default "an import names a file or a name that no translated file offers"
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
-  return errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
+  let out := errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
+  unless constantsFaithful m out do
+    reject default "a module constant has no output value that matches its literal"
+  return out
 
 mutual
 
