@@ -218,8 +218,16 @@ func checkManifest(dir, ns string, opts, sources []string) error {
 	uncovered := missing == nil
 	manifest := filepath.Join(dir, ns+".lean.chain.json")
 	cert := filepath.Join(dir, ns+"Cert.lean")
+if !certified {
+if _, err := os.Stat(cert); err == nil {
+return fmt.Errorf("%s is committed, but the package is not marked certified", cert)
+}
+}
 	want, err := os.ReadFile(manifest)
 	if err != nil {
+if !os.IsNotExist(err) {
+return fmt.Errorf("read %s: %w", manifest, err)
+}
 		if certified {
 			return fmt.Errorf("missing %s", manifest)
 		}
@@ -254,8 +262,6 @@ func checkManifest(dir, ns string, opts, sources []string) error {
 		if err := checkCertManifest(manifest); err != nil {
 			return err
 		}
-	} else if _, err := os.Stat(cert); err == nil {
-		return fmt.Errorf("%s is committed, but the package is not marked certified", cert)
 	}
 
 	// Translate a copy of the package at the same relative path, because the
