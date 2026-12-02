@@ -2607,13 +2607,69 @@ structure GaveE (T : Edition) (level : Level) (s : ParseState) (e : Expr) (s' : 
   after : ∀ after, Follows (s'.rest.map Token.seen) after → e.afterOK after = true
   ok : WordsOK T e.words
   obs : PastObs s s' e.tokens
+  /-- `after` with the close scan's follow fact at `e`'s last token. While the
+  callers move to it, `after` stays beside it. -/
+  afterAt : ∀ after, FollowsAt e.tokens.getLast? (s'.rest.map Token.seen) after → e.afterOK after = true
+
+/-- `FollowsAt` for the tokens `p'` printed between a node and the tokens
+after it, read from `src` in the source. -/
+theorem FollowsAt.past {last : Option TokenKind} {after : List (TokenKind × Bool)} {s₁ s' : ParseState}
+    {src : List Token} {p' : List TokenKind} (h : FollowsAt last (s'.rest.map Token.seen) after)
+    (hst : s₁.rest = src ++ s'.rest) (hs : ScanEq (skel (src.map (·.kind))) (skel p'))
+    (hh : p'.head? ≠ some (.punct "{")) (ho : PastObs s₁ s' p')
+    (hl : last = none ∨ (p'.getLast? = last ∧ EndsOK p')) (last' : Option TokenKind) :
+    FollowsAt last' (s₁.rest.map Token.seen) (sameLine p' ++ after) := by
+  rw [hst, List.map_append]
+  exact h.prefix_scan hs hh (by simpa [PastObs, hst] using ho) hl last'
+
+/-- The last token of `b ++ e.tokens` is the last token of `e`. -/
+theorem getLast_expr (b : List TokenKind) (e : Expr) : (b ++ e.tokens).getLast? = e.tokens.getLast? := by
+  obtain ⟨xs, x, h⟩ := (List.eq_nil_or_concat e.tokens).resolve_left (Expr.tokens_ne_nil e)
+  rw [h]; simp
+
+/-- The tokens `a ++ e.tokens` at the end of a node's tokens `b ++ (a ++ e.tokens)`
+end where the node does, and end in `import` only after `.` or `?.`. -/
+theorem lastOK_expr (b a : List TokenKind) (e : Expr) :
+    (b ++ (a ++ e.tokens)).getLast? = none ∨
+      ((a ++ e.tokens).getLast? = (b ++ (a ++ e.tokens)).getLast? ∧ EndsOK (a ++ e.tokens)) := by
+  right
+  exact ⟨by rw [← List.append_assoc b, getLast_expr, getLast_expr], (Expr.endsOK e).append _ (Expr.tokens_ne_nil e)⟩
+
+/-- `lastOK_expr` for tokens `p'` that end in `e`'s tokens. -/
+theorem lastOK_of {p' : List TokenKind} (e : Expr) (a : List TokenKind) (h : p' = a ++ e.tokens) :
+    e.tokens.getLast? = none ∨ (p'.getLast? = e.tokens.getLast? ∧ EndsOK p') :=
+  h ▸ .inr ⟨getLast_expr a e, (Expr.endsOK e).append _ (Expr.tokens_ne_nil e)⟩
+
+theorem EndsOK.of_append {pre p : List TokenKind} (h : EndsOK (pre ++ p))
+    (hp : p.head? ≠ some (.keyword "import")) : EndsOK p := by
+  intro q hq
+  have h' := h (pre ++ q) (by rw [hq, List.append_assoc])
+  cases q with
+  | nil => subst hq; simp at hp
+  | cons k q => simpa [List.getLast?_append, List.getLast?_cons] using h'
+
+/-- The tokens `p'` at the end of a node `w`, which do not start with `import`,
+end where `w` does and end in `import` only after `.` or `?.`. -/
+theorem lastOK_node (w : Expr) (pre p' : List TokenKind) (h : w.tokens = pre ++ p') (hp : p' ≠ [])
+    (hi : p'.head? ≠ some (.keyword "import")) :
+    w.tokens.getLast? = none ∨ (p'.getLast? = w.tokens.getLast? ∧ EndsOK p') := by
+  right
+  refine ⟨?_, EndsOK.of_append (h ▸ Expr.endsOK w) hi⟩
+  obtain ⟨xs, x, rfl⟩ := (List.eq_nil_or_concat p').resolve_left hp
+  rw [h]; simp
+
+/-- A node whose tokens end in `e`'s ends where `e` does. -/
+theorem FollowsAt.of_tail {l : List TokenKind} {rest after : List (TokenKind × Bool)} (e : Expr)
+    (a : List TokenKind) (h : FollowsAt l.getLast? rest after) (hl : l = a ++ e.tokens) :
+    FollowsAt e.tokens.getLast? rest after := by
+  rw [hl, getLast_expr] at h; exact h
 
 def GivesE (T : Edition) (level : Level) (p : ParseM Expr) : Prop :=
   ∀ s e s', Ready s → s.target = T → p s = .ok e s' → GaveE T level s e s'
 
 theorem GaveE.lift {T : Edition} {l l' : Level} {s s' : ParseState} {e : Expr} (h : GaveE T l s e s')
     (hw : e.wfAt T l = true → e.wfAt T l' = true) : GaveE T l' s e s' :=
-  ⟨h.ready, h.kept, h.tokens, hw h.wf, h.after, h.ok, h.obs⟩
+  ⟨h.ready, h.kept, h.tokens, hw h.wf, h.after, h.ok, h.obs, h.afterAt⟩
 
 /-- The first token of `src ++ x`, when `src` has the first token of `ks`. -/
 theorem head_append2 {src x : List Token} {ks y : List TokenKind} (hks : ks ≠ [])
@@ -2676,7 +2732,7 @@ theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseA
   refine ⟨gv.ready, gl.kept.trans (hK₂.trans gv.kept), ⟨lsrc ++ a ++ vsrc, ?_, ?_, ?_⟩, ?_, ?_,
     by simpa [Expr.words] using gl.ok.append (WordsOK.cons (assignOp_ok T op) gv.ok),
     ((gl.obs.trans ((PastObs.of_rest (by rw [ha, hs₂])).of_eq hk)).trans gv.obs).of_eq
-      (by simp [Expr.tokens_assign])⟩
+      (by simp [Expr.tokens_assign]), ?_⟩
   · rw [hl1, hst]; simp
   · rw [Expr.tokens_assign, List.append_assoc]
     simp only [List.map_append, skel_append, hk, List.append_assoc]
@@ -2691,6 +2747,14 @@ theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseA
       (by simp only [List.map_append, skel_append, hk]; scan_congr)
       (head_append_ne (symbol_assignOp_head op) (List.ne_nil_of_length_pos (length_symbol_assignOp op)))
     simpa [hst, List.append_assoc] using this
+  · intro after hf
+    rw [Expr.tokens_assign, List.append_assoc] at hf
+    simp only [Expr.afterOK, Bool.and_eq_true]
+    refine ⟨gl.afterAt _ ?_, gv.afterAt _ (hf.of_tail value (lhs.tokens ++ symbol op.symbol) (by simp))⟩
+    exact hf.past (src := a ++ vsrc) (by rw [hst, List.append_assoc])
+      (by simp only [List.map_append, skel_append, hk]; scan_congr)
+      (head_append_ne (symbol_assignOp_head op) (List.ne_nil_of_length_pos (length_symbol_assignOp op)))
+      (((PastObs.of_rest (by rw [ha, hs₂])).of_eq hk).trans gv.obs) (lastOK_expr _ _ _) _
 
 theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
     (hC : GivesE T .cond (Parse.parseConditional f)) (hW : GivesE T .assign (Parse.parseArrow f)) :
@@ -2801,7 +2865,7 @@ theorem parseConditional_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (P
       by simpa [Expr.words, punctWord, List.append_assoc] using gt.ok.append (WordsOK.cons (ok_punct (p := "?") (by decide))
         (ga.ok.append (WordsOK.cons (ok_punct (p := ":") (by decide)) gb.ok))),
       ((((gt.obs.trans (PastObs.tok hs₁)).trans ga.obs).trans (PastObs.tok hs₃)).trans gb.obs).of_eq
-        (by simp [Expr.tokens_cond, hqk, hck])⟩
+        (by simp [Expr.tokens_cond, hqk, hck]), ?_⟩
     · rw [ht1, hs₁, hr₁]; simp
     · rw [Expr.tokens_cond, List.append_assoc]
       simp (config := { decide := true }) only [List.map_append, List.map_cons, skel_append, skel_cons,
@@ -2828,6 +2892,19 @@ theorem parseConditional_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (P
       refine ⟨⟨gt.after _ ?_, ga.after _ ?_⟩, gb.after _ hfb⟩
       · rw [hs₁, hr₁]; simpa [List.append_assoc] using hft
       · rw [hs₃, show r₃ = bsrc ++ s₄.rest from hb1]; simpa [List.append_assoc] using hfa
+    · intro after hf
+      have hfb := hf.of_tail b (test.tokens ++ .punct "?" :: a.tokens ++ [.punct ":"]) (by simp [Expr.tokens_cond])
+      simp only [Expr.afterOK, Bool.and_eq_true]
+      refine ⟨⟨gt.afterAt _ ?_, ga.afterAt _ ?_⟩, gb.afterAt _ hfb⟩
+      · exact hfb.past (src := q :: asrc ++ c :: bsrc) (by rw [hs₁, hr₁]; simp)
+          (by simp (config := { decide := true }) only [List.map_append, List.map_cons, skel_append, skel_cons,
+            hqk, hck, ↓reduceIte]; scan_congr) (by simp)
+          (((((PastObs.tok hs₁).trans ga.obs).trans (PastObs.tok hs₃)).trans gb.obs).of_eq (by simp [hqk, hck]))
+          (lastOK_of b (.punct "?" :: a.tokens ++ [.punct ":"]) (by simp)) _
+      · exact hfb.past (src := c :: bsrc) (by rw [hs₃, show r₃ = bsrc ++ s₄.rest from hb1]; rfl)
+          (by simp (config := { decide := true }) only [List.map_cons, skel_cons, hck, ↓reduceIte]; scan_congr)
+          (by simp) (((PastObs.tok hs₃).trans gb.obs).of_eq (by simp [hck]))
+          (lastOK_of b [.punct ":"] rfl) _
   · rw [if_pos (by simp [hq])] at h
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
     exact gt.lift wfAt_cond_of_bin
@@ -3003,7 +3080,7 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       simp only [Parse.pure_ok, Prod.mk.injEq] at h; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
       have hr : r = c :: r₂ := hs₁
       refine ⟨⟨⟨hR₂, g.kept.trans ((Kept.past _ _ _).trans (Kept.past _ _ _)), ⟨src ++ [x, c], ?_, ?_, ?_⟩,
-        ?_, ?_, ?_, ?_⟩, fun _ _ _ _ he => by simp at he, fun _ => hok⟩, fun hb => by simp at hb⟩
+        ?_, ?_, ?_, ?_, ?_⟩, fun _ _ _ _ he => by simp at he, fun _ => hok⟩, fun hb => by simp at hb⟩
       · show s₀.rest = (src ++ [x, c]) ++ r₂
         rw [hg1, hs, hr]; simp
       · rw [Expr.tokens_asConst]
@@ -3023,6 +3100,13 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
           (WordsOK.word (by simpa [keywordWord, hck] using hcok)))
       · exact ((g.obs.trans (PastObs.tok hs)).trans (PastObs.tok hs₁)).of_eq
           (by simp [Expr.tokens_asConst, hxa, hck])
+      · intro after hf
+        simp only [Expr.afterOK]
+        apply g.afterAt
+        exact hf.past (src := [x, c]) (by rw [hs, hr]; rfl)
+          (ScanEq.of_eq (by simp [hxa, hck, skel, skelKind])) (by simp)
+          (((PastObs.tok hs).trans (PastObs.tok hs₁)).of_eq (by simp [hxa, hck]))
+          (lastOK_node _ acc.tokens _ (Expr.tokens_asConst acc) (by simp) (by simp)) _
     · have hxs : x.kind = .ident "satisfies" := by
         rcases hxk with h' | h'
         · simp [Token.isIdent, h'] at has
@@ -3038,7 +3122,7 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       simp only [Parse.pure_ok, Prod.mk.injEq] at h; obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
       have hr : r = tsrc ++ s₃.rest := ht1
       refine ⟨⟨⟨hR₂, g.kept.trans ((Kept.past _ _ _).trans hK₂), ⟨src ++ x :: tsrc, ?_, ?_, ?_⟩,
-        ?_, ?_, ?_, ?_⟩, fun _ _ _ _ he => by simp at he, fun _ => hok⟩, fun hb => by simp at hb⟩
+        ?_, ?_, ?_, ?_, ?_⟩, fun _ _ _ _ he => by simp at he, fun _ => hok⟩, fun hb => by simp at hb⟩
       · rw [hg1, hs, hr]; simp
       · rw [Expr.tokens_satisfies]
         simp only [List.map_append, skel_append, List.map_cons, skel_cons, hxs, skelKind]
@@ -3055,6 +3139,13 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       · simp only [Expr.words]
         exact g.ok.append (WordsOK.cons (by simpa [identWord, hxs] using hxok) (both_right htw))
       · exact ((g.obs.trans (PastObs.tok hs)).trans htobs).of_eq (by simp [Expr.tokens_satisfies, hxs])
+      · intro after hf
+        simp only [Expr.afterOK]
+        apply g.afterAt
+        exact hf.past (src := x :: tsrc) (by rw [hs, hr]; rfl)
+          (by simpa [hxs, skel_cons, skelKind] using ht2) (by simp)
+          (((PastObs.tok hs).trans htobs).of_eq (by simp [hxs]))
+          (lastOK_node _ acc.tokens _ (Expr.tokens_satisfies acc ty) (by simp) (by simp)) _
 
 theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
     (hB : ∀ m', GivesBin T m' (Parse.parseBinary f m'))
@@ -3135,7 +3226,7 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
     refine ⟨⟨⟨gr.ready, g.kept.trans (hK₅.trans gr.kept), ⟨src ++ a ++ rsrc, ?_, ?_, ?_⟩, ?_, ?_,
       by simpa [Expr.words] using g.ok.append (WordsOK.cons (binOp_ok T op) gr.ok),
       ((g.obs.trans ((PastObs.of_rest (by rw [ha, hs₅])).of_eq hk)).trans gr.obs).of_eq
-        (by simp [Expr.tokens_binary])⟩, ?_,
+        (by simp [Expr.tokens_binary]), ?_⟩, ?_,
       fun hte => (hB _ _ _ _ hR₅ (hK₅.target_eq.trans hTs) hrhs).2.2 (by simpa [Expr.endsInType] using hte)⟩,
       fun hb => by simp at hb⟩
     · rw [hg1, hst]; simp
@@ -3170,6 +3261,33 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
           (by simp only [List.map_append, skel_append, hk]; scan_congr)
           (head_append_ne (symbol_binOp_head op) (List.ne_nil_of_length_pos (length_symbol_binOp op)))
         simpa [hst, List.append_assoc] using this
+    · intro after hf
+      simp only [Expr.afterOK, Bool.and_eq_true]
+      refine ⟨⟨?_, g.afterAt _ ?_⟩, gr.afterAt _ (hf.of_tail rhs (acc.tokens ++ symbol op.symbol) (by simp [Expr.tokens_binary]))⟩
+      · split
+        · rename_i c
+          have hsc := hlt c
+          have hlen : a.length = 1 := by
+            have := congrArg List.length hk
+            rw [List.length_map] at this
+            rw [this]
+            simp only [Bool.or_eq_true, beq_iff_eq] at c
+            rcases c with rfl | rfl <;> simp (config := { decide := true }) [symbol, BinOp.symbol, punctWord]
+          have hdrop : s₁.rest.drop 1 = rsrc ++ s₆.rest := by
+            rw [hst, List.append_assoc, ← hlen, List.drop_left]
+          rw [hdrop, List.map_append] at hsc
+          have h3 : closesKinds 0 (rhs.tokens ++ s₆.rest.map (·.kind)) = false := by
+            rw [← hsc]
+            exact (hr2.of_skeletons.at_depth 0 _).symm
+          simp [hf.1.1 _ (by simpa using h3)]
+        · rfl
+      · exact hf.past (src := a ++ rsrc) (by rw [hst, List.append_assoc])
+          (by simp only [List.map_append, skel_append, hk]; scan_congr)
+          (head_append_ne (symbol_binOp_head op) (List.ne_nil_of_length_pos (length_symbol_binOp op)))
+          (((PastObs.of_rest (by rw [ha, hs₅])).of_eq hk).trans gr.obs)
+          (lastOK_node _ acc.tokens _ (by rw [Expr.tokens_binary, List.append_assoc])
+            (by simp [Expr.tokens_ne_nil]) (by
+              cases op <;> simp (config := { decide := true }) [symbol, BinOp.symbol, punctWord, keywordWord])) _
     · intro sp' op' l' r' he
       simp only [Expr.binary.injEq] at he
       obtain ⟨_, rfl, _, _⟩ := he
@@ -3216,7 +3334,7 @@ theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.pa
     obtain ⟨asrc, ha1, ha2, _⟩ := ga.tokens
     refine ⟨ga.ready, (Kept.past _ _ _).trans ga.kept, ⟨x :: asrc, ?_, ?_, ?_⟩, ?_, ?_,
       by simpa [Expr.words, ← hk] using WordsOK.cons (hT ▸ hR.tok (by simp [hs]) hne) ga.ok,
-      ((PastObs.tok hs).trans ga.obs).of_eq (by rw [Expr.tokens_unary, ← hk] <;> rfl)⟩
+      ((PastObs.tok hs).trans ga.obs).of_eq (by rw [Expr.tokens_unary, ← hk] <;> rfl), ?_⟩
     · rw [hs]; exact congrArg (x :: ·) ha1
     · rw [Expr.tokens_unary, ← hk]
       simp only [List.map_cons, List.singleton_append, skel_cons]
@@ -3224,6 +3342,8 @@ theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.pa
     · rw [Expr.tokens_unary, ← hk]; simp
     · simpa [Expr.wfAt] using ga.wf
     · intro after hf; simpa [Expr.afterOK] using ga.after after hf
+    · intro after hf
+      simpa [Expr.afterOK] using ga.afterAt after (hf.of_tail arg (symbol op.symbol) (Expr.tokens_unary op arg))
   | none =>
     simp only [hu] at h
     cases hp : Parse.updateOp? x with
@@ -3241,7 +3361,7 @@ theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.pa
         obtain ⟨asrc, ha1, ha2, _⟩ := ga.tokens
         refine ⟨ga.ready, (Kept.past _ _ _).trans ga.kept, ⟨x :: asrc, ?_, ?_, ?_⟩, ?_, ?_,
           by simpa [Expr.words, punctWord, ← hk] using WordsOK.cons (hT ▸ hR.tok (by simp [hs]) hne) ga.ok,
-          ((PastObs.tok hs).trans ga.obs).of_eq (by simp [Expr.tokens_prefix, hk])⟩
+          ((PastObs.tok hs).trans ga.obs).of_eq (by simp [Expr.tokens_prefix, hk]), ?_⟩
         · rw [hs]; exact congrArg (x :: ·) ha1
         · rw [Expr.tokens_prefix]
           simp only [List.map_cons, skel_cons, hk]
@@ -3249,6 +3369,8 @@ theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.pa
         · rw [Expr.tokens_prefix]; simp [hk]
         · simp only [Expr.wfAt, Bool.and_eq_true]; exact ⟨ga.wf, hsimple⟩
         · intro after hf; simpa [Expr.afterOK] using ga.after after hf
+        · intro after hf
+          simpa [Expr.afterOK] using ga.afterAt after (hf.of_tail arg [.punct op.symbol] (Expr.tokens_prefix op arg))
       · rw [if_neg hsimple] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
     | none =>
       simp only [hp] at h
@@ -3286,7 +3408,7 @@ theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.pa
         ⟨asrc ++ [y], ?_, ?_, ?_⟩, ?_, ?_, by
           simpa [Expr.words, punctWord, ← hk] using
             ga.ok.append (WordsOK.word ((ga.kept.target_eq.trans hT) ▸ ga.ready.tok (by simp [hs₁]) hne)),
-          (ga.obs.trans (PastObs.tok hs₁)).of_eq (by simp [Expr.tokens_postfix, hk])⟩
+          (ga.obs.trans (PastObs.tok hs₁)).of_eq (by simp [Expr.tokens_postfix, hk]), ?_⟩
       · rw [ha1, hs₁]; simp
       · rw [Expr.tokens_postfix]
         simp only [List.map_append, List.map_cons, List.map_nil, skel_append, hk]
@@ -3299,6 +3421,13 @@ theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.pa
         have := hf.prefix (p := [y]) (p' := [.punct op.symbol]) (by simp only [List.map_cons, List.map_nil]; rw [hk])
           (by cases op <;> simp [UpdateOp.symbol])
         simpa [hs₁] using this
+      · intro after hf
+        simp only [Expr.afterOK]
+        apply ga.afterAt
+        exact hf.past (src := [y]) (by rw [hs₁]; rfl)
+          (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hk])) (by cases op <;> simp [UpdateOp.symbol])
+          ((PastObs.tok hs₁).of_eq (by simp [hk]))
+          (lastOK_node _ arg.tokens _ (Expr.tokens_postfix op arg) (by simp) (by cases op <;> simp [UpdateOp.symbol])) _
     · rw [if_neg hsimple] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
 
 /-! ### Lists of expressions and properties -/
@@ -3433,9 +3562,10 @@ theorem parseArrayLiteral_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (
   refine ⟨hR₂, (Kept.past _ _ _).trans hK₂, ⟨src, h1, by rw [Expr.tokens_array]; exact h2, by rw [h3, Expr.tokens_array]; rfl⟩,
     ?_, fun after hf => ?_, by
       simpa [Expr.words] using wordsOK_enclose (T := T) (o := "[") (c := "]") (by decide) (by decide)
-        (Expr.wordsOK_of (fun e he => both_right (hwf e he))), hobs.of_eq (by rw [Expr.tokens_array])⟩
+        (Expr.wordsOK_of (fun e he => both_right (hwf e he))), hobs.of_eq (by rw [Expr.tokens_array]), fun after hf => ?_⟩
   · simpa [Expr.wfAt] using Expr.allWF_iff.mpr (fun x hx => both_left (hwf x hx))
   · simpa [Expr.afterOK] using Expr.afterOKList_of _ (hafter after hf)
+  · simpa [Expr.afterOK] using Expr.afterOKList_of _ (hafter after hf.1)
 
 theorem skel_propertyName (n : String) : skel (propertyName n) = [] := by
   unfold propertyName; split <;> simp [keywordWord, identWord, skel, skelKind]
@@ -3593,9 +3723,10 @@ theorem parseObjectLiteral_gives {T : Edition} {f : Nat}
   refine ⟨hR₂, (Kept.past _ _ _).trans hK₂, ⟨src, h1, by rw [Expr.tokens_object]; exact h2, by rw [h3, Expr.tokens_object]; rfl⟩,
     ?_, fun after hf => ?_, by
       simpa [Expr.words] using wordsOK_enclose (T := T) (o := "{") (c := "}") (by decide) (by decide)
-        (Property.wordsOK_of (fun e he => both_right (hwf e he))), hobs.of_eq (by rw [Expr.tokens_object])⟩
+        (Property.wordsOK_of (fun e he => both_right (hwf e he))), hobs.of_eq (by rw [Expr.tokens_object]), fun after hf => ?_⟩
   · simpa [Expr.wfAt] using Property.allWF_iff.mpr (fun x hx => both_left (hwf x hx))
   · simpa [Expr.afterOK] using Property.afterOKList_of _ (hafter after hf)
+  · simpa [Expr.afterOK] using Property.afterOKList_of _ (hafter after hf.1)
 
 /-! ### Primary expressions and left-hand sides -/
 
@@ -3605,7 +3736,7 @@ theorem leaf_gives {T : Edition} {s : ParseState} {x : Token} {r : List Token} {
     (hw : e.wfAt T .primary = true) (ha : ∀ after, e.afterOK after = true) (hwd : WordsOK T e.words) :
     GaveE T .primary s e (past s x r) :=
   ⟨hR₁, Kept.past _ _ _, ⟨[x], by simpa using hs, by rw [htok]; rfl, by rw [htok]; rfl⟩, hw, fun after _ => ha after,
-    hwd, (PastObs.tok hs).of_eq htok.symm⟩
+    hwd, (PastObs.tok hs).of_eq htok.symm, fun after _ => ha after⟩
 
 /-- What `parseNew` gives when it reads from a `new`. -/
 def GivesNew (T : Edition) (p : ParseM Expr) : Prop :=
@@ -3650,7 +3781,7 @@ theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parse
       rw [← typeArgWords_ref sp c targs]; rfl
     refine ⟨gA.ready, (Kept.past _ _ _).trans (hK₂.trans gA.kept), ⟨t :: (srcT ++ srcA), ?_, ?_, ?_⟩, ?_, ?_, ?_,
       (((PastObs.tok hs).trans hOT).trans gA.obs).of_eq
-        (by rw [Expr.tokens, hw]; simp [hx, keywordWord, TypeExpr.tokens])⟩
+        (by rw [Expr.tokens, hw]; simp [hx, keywordWord, TypeExpr.tokens]), ?_⟩
     · rw [hs]; simp [show r = srcT ++ s₂.rest from hT1, hA1]
     · rw [Expr.tokens_new (sp := ⟨t.span.start, s₃.lastStop⟩) c targs args, tokens_ref_span _ sp]
       simp only [tokens_args] at hA2
@@ -3662,6 +3793,7 @@ theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parse
       simp [Expr.wfAt, hwT.1, hwT.2, gA.wf]
     · intro after hf; simpa [Expr.afterOK] using gA.after after hf
     · rw [hw]; exact WordsOK.cons (ok_keyword (by decide)) (hoT.append gA.ok)
+    · intro after hf; simpa [Expr.afterOK] using gA.after after hf.1
   | _ => simp only at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
 
 theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse.parseExpression f))
@@ -3743,7 +3875,7 @@ theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse
         ?_, ?_, (by
           simpa [Expr.words, punctWord] using WordsOK.cons (ok_punct (T := T) (p := "(") (by decide))
             (gi.ok.append (WordsOK.word (ok_punct (p := ")") (by decide))))),
-        (((PastObs.tok hs).trans gi.obs).trans (PastObs.tok hs₂)).of_eq (by simp [Expr.tokens_paren, hk, hrk])⟩
+        (((PastObs.tok hs).trans gi.obs).trans (PastObs.tok hs₂)).of_eq (by simp [Expr.tokens_paren, hk, hrk]), ?_⟩
       · rw [hs, show r = isrc ++ s₁.rest from hi1, hs₂]; simp
       · rw [Expr.tokens_paren]
         simp only [List.map_append, List.map_cons, List.map_nil, List.cons_append, skel_cons, skel_append,
@@ -3756,6 +3888,13 @@ theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse
         refine ⟨hf.2, gi.after _ ?_⟩
         have := hf.prefix (p := [rp]) (p' := [.punct ")"]) (by simp only [List.map_cons, List.map_nil]; rw [hrk]) (by simp)
         simpa [hs₂] using this
+      · intro after hf
+        simp only [Expr.afterOK, Bool.and_eq_true, notFirst, bne_iff_ne, ne_eq]
+        refine ⟨hf.1.2, gi.afterAt _ ?_⟩
+        exact hf.past (src := [rp]) (by rw [hs₂]; rfl)
+          (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hrk])) (by simp)
+          ((PastObs.tok hs₂).of_eq (by simp [hrk]))
+          (lastOK_node _ _ _ (Expr.tokens_paren inner) (by simp) (by simp)) _
     by_cases h2 : p = "["
     · subst h2; simp only at h; exact hArr _ _ _ hR hT h
     by_cases h3 : p = "{"
@@ -3810,7 +3949,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       by simpa [Expr.words, punctWord] using g.ok.append (WordsOK.cons (ok_punct (p := ".") (by decide))
         (WordsOK.word (propertyName_ok hnk hnmok))),
       ((g.obs.trans (PastObs.tok hs)).trans (PastObs.tok (show (past st x r).rest = nm :: r₂ from hs₂))).of_eq
-        (by simp [Expr.tokens_member, hxk, propertyName_of_ok hnk hnmok])⟩
+        (by simp [Expr.tokens_member, hxk, propertyName_of_ok hnk hnmok]), ?_⟩
     · rw [hg1, hs, show r = nm :: r₂ from hs₂]; simp
     · rw [Expr.tokens_member]
       simp only [List.map_append, skel_append]
@@ -3824,6 +3963,14 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       have := hf.prefix (p := [x, nm]) (p' := .punct "." :: propertyName name)
         (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2]) (by simp)
       simpa [hs, show r = nm :: r₂ from hs₂] using this
+    · intro after hf
+      simp only [Expr.afterOK]
+      apply g.afterAt
+      exact hf.past (src := [x, nm]) (by rw [hs, show r = nm :: r₂ from hs₂]; rfl)
+        (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2])) (by simp)
+        (((PastObs.tok hs).trans (PastObs.tok (show (past st x r).rest = nm :: r₂ from hs₂))).of_eq
+          (by simp [hxk, propertyName_of_ok hnk hnmok]))
+        (lastOK_node _ acc.tokens _ (Expr.tokens_member acc name) (by simp) (by simp)) _
   rw [if_neg hdot] at h
   by_cases hlb : x.isPunct "[" = true
   · rw [if_pos hlb] at h
@@ -3844,7 +3991,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
         simpa [Expr.words, punctWord] using g.ok.append (WordsOK.cons (ok_punct (p := "[") (by decide))
           (gi.ok.append (WordsOK.word (ok_punct (p := "]") (by decide))))),
       (((g.obs.trans (PastObs.tok hs)).trans gi.obs).trans (PastObs.tok hs₂)).of_eq
-        (by simp [Expr.tokens_index, hxk, hrk])⟩
+        (by simp [Expr.tokens_index, hxk, hrk]), ?_⟩
     · rw [hg1, hs, hr]; simp
     · rw [Expr.tokens_index, List.append_assoc]
       simp only [List.map_append, List.map_cons, List.map_nil, List.cons_append, skel_append, skel_cons,
@@ -3861,6 +4008,17 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       have := hfi.prefix_scan (p := (x :: isrc)) (p' := .punct "[" :: idx.tokens)
         (by simp only [List.map_cons, skel_cons, hxk]; scan_congr) (by simp)
       simpa [hs, hr, List.append_assoc] using this
+    · intro after hf
+      simp only [Expr.afterOK, Bool.and_eq_true]
+      have hfi := hf.past (src := [rb]) (by rw [hs₂]; rfl)
+        (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hrk])) (by simp)
+        ((PastObs.tok hs₂).of_eq (by simp [hrk]))
+        (lastOK_node _ _ _ (Expr.tokens_index acc idx) (by simp) (by simp)) idx.tokens.getLast?
+      refine ⟨g.afterAt _ ?_, gi.afterAt _ hfi⟩
+      have := hfi.past (src := x :: isrc) (by rw [hs]; exact congrArg (x :: ·) hi1)
+        (by simp only [List.map_cons, skel_cons, hxk]; scan_congr) (by simp)
+        (((PastObs.tok hs).trans gi.obs).of_eq (by simp [hxk])) (lastOK_of idx [.punct "["] rfl) acc.tokens.getLast?
+      simpa [List.append_assoc] using this
   rw [if_neg hlb] at h
   by_cases hlp : x.isPunct "(" = true
   · rw [if_pos hlp, Parse.bind_ok] at h
@@ -3873,7 +4031,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
     obtain ⟨asrc, ha1, ha2⟩ := ga.tokens
     refine ⟨ga.ready, g.kept.trans ga.kept, ⟨src ++ asrc, ?_, ?_, ?_⟩, ?_, ?_,
       by simpa [Expr.words, List.append_assoc] using g.ok.append ((wordsOK_callBreak acc).append ga.ok),
-      (g.obs.trans ga.obs).of_eq (by rw [Expr.tokens_call, List.append_assoc, ← tokens_args])⟩
+      (g.obs.trans ga.obs).of_eq (by rw [Expr.tokens_call, List.append_assoc, ← tokens_args]), ?_⟩
     · rw [hg1, ha1]; simp
     · rw [Expr.tokens_call, List.append_assoc, ← tokens_args]
       simp only [List.map_append, skel_append]
@@ -3886,6 +4044,12 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       have := hf.prefix_scan (p := asrc) (p' := (enclose "(" ")" (Expr.wordsOf args)).flatten) ha2
         (by rw [tokens_args]; simp)
       simpa [ha1] using this
+    · intro after hf
+      simp only [Expr.afterOK, Bool.and_eq_true]
+      refine ⟨g.afterAt _ ?_, ga.after _ hf.1⟩
+      exact hf.past (src := asrc) ha1 ha2 (by rw [tokens_args]; simp) ga.obs
+        (lastOK_node _ acc.tokens _ (by rw [Expr.tokens_call, tokens_args]; simp) (by rw [tokens_args]; simp)
+          (by rw [tokens_args]; simp)) _
   rw [if_neg hlp] at h
   by_cases hq : x.isPunct "?." = true
   · rw [if_pos hq, Parse.bind_ok] at h
@@ -3926,7 +4090,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
               (WordsOK.cons (ok_punct (p := "[") (by decide))
                 (gi.ok.append (WordsOK.word (ok_punct (p := "]") (by decide)))))),
           ((((g.obs.trans (PastObs.tok hs)).trans (PastObs.tok hslb)).trans gi.obs).trans
-            (PastObs.tok hs₂)).of_eq (by simp [Expr.tokens_optIndex, hxk, hlbk, hrk])⟩
+            (PastObs.tok hs₂)).of_eq (by simp [Expr.tokens_optIndex, hxk, hlbk, hrk]), ?_⟩
       · rw [hg1, hs, hr]; simp
       · rw [Expr.tokens_optIndex, List.append_assoc]
         simp only [List.map_append, List.map_cons, List.map_nil, List.cons_append,
@@ -3946,6 +4110,18 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
           (p' := .punct "?." :: .punct "[" :: idx.tokens)
           (by simp only [List.map_cons, skel_cons, hxk, hlbk]; scan_congr) (by simp)
         simpa [hs, hr, List.append_assoc] using this
+      · intro after hf
+        simp only [Expr.afterOK, Bool.and_eq_true]
+        have hfi := hf.past (src := [rb]) (by rw [hs₂]; rfl)
+          (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hrk])) (by simp)
+          ((PastObs.tok hs₂).of_eq (by simp [hrk]))
+          (lastOK_node _ _ _ (Expr.tokens_optIndex acc idx) (by simp) (by simp)) idx.tokens.getLast?
+        refine ⟨g.afterAt _ ?_, gi.afterAt _ hfi⟩
+        have := hfi.past (src := x :: lb :: isrc) (by rw [hs, hr, ← hr₁, show r₁ = isrc ++ s₁.rest from hi1]; rfl)
+          (by simp only [List.map_cons, skel_cons, hxk, hlbk]; scan_congr) (by simp)
+          ((((PastObs.tok hs).trans (PastObs.tok hslb)).trans gi.obs).of_eq (by simp [hxk, hlbk]))
+          (lastOK_of idx [.punct "?.", .punct "["] rfl) acc.tokens.getLast?
+        simpa [List.append_assoc] using this
     rw [if_neg hbr, Parse.pure_bind, Parse.bind_ok] at h
     obtain ⟨_, s₁, hsm, h⟩ := h
     obtain rfl := refuseSplitMember_inv hsm
@@ -3967,7 +4143,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       by simpa [Expr.words, punctWord] using g.ok.append (WordsOK.cons (ok_punct (p := "?.") (by decide))
         (WordsOK.word (propertyName_ok hnk hnmok))),
       ((g.obs.trans (PastObs.tok hs)).trans (PastObs.tok (show (past st x r).rest = nm :: r₂ from hs₂))).of_eq
-        (by simp [Expr.tokens_optMember, hxk, propertyName_of_ok hnk hnmok])⟩
+        (by simp [Expr.tokens_optMember, hxk, propertyName_of_ok hnk hnmok]), ?_⟩
     · rw [hg1, hs, show r = nm :: r₂ from hs₂]; simp
     · rw [Expr.tokens_optMember]
       simp only [List.map_append, skel_append]
@@ -3981,6 +4157,14 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
       have := hf.prefix (p := [x, nm]) (p' := .punct "?." :: propertyName name)
         (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2]) (by simp)
       simpa [hs, show r = nm :: r₂ from hs₂] using this
+    · intro after hf
+      simp only [Expr.afterOK]
+      apply g.afterAt
+      exact hf.past (src := [x, nm]) (by rw [hs, show r = nm :: r₂ from hs₂]; rfl)
+        (ScanEq.of_eq (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2])) (by simp)
+        (((PastObs.tok hs).trans (PastObs.tok (show (past st x r).rest = nm :: r₂ from hs₂))).of_eq
+          (by simp [hxk, propertyName_of_ok hnk hnmok]))
+        (lastOK_node _ acc.tokens _ (Expr.tokens_optMember acc name) (by simp) (by simp)) _
   rw [if_neg hq] at h
   by_cases hb : (x.isPunct "!" && !x.newlineBefore) = true
   · rw [if_pos hb] at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
@@ -4290,7 +4474,9 @@ theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.p
       simp [notFirst, hk, ← hb3, hu]
   refine ⟨gb.ready, hK₁.trans ((Kept.past _ _ _).trans gb.kept), ⟨psrc ++ ar :: bsrc, by rw [hst]; simp, ?_, ?_⟩,
     ?_, fun after hf => by simpa [Expr.afterOK] using gb.after after hf, ?_,
-    ((hpobs.trans (PastObs.tok hs₁')).trans gb.obs).of_eq (by simp [Expr.tokens_arrow, hark])⟩
+    ((hpobs.trans (PastObs.tok hs₁')).trans gb.obs).of_eq (by simp [Expr.tokens_arrow, hark]),
+    fun after hf => by
+      simpa [Expr.afterOK] using gb.afterAt after (hf.of_tail body ((arrowParams (first.isPunct "(") ps).flatten ++ [.punct "=>"]) (by rw [Expr.tokens_arrow]; simp))⟩
   · rw [Expr.tokens_arrow]
     simp only [List.map_append, List.map_cons, skel_append, hark, skel_nonSkel (k := .punct "=>") rfl]
     scan_congr
