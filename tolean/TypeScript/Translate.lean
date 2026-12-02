@@ -5504,7 +5504,47 @@ def borrowResultLocal (s : Span) (env : Env) (value : Option Ty) (body : Stmt) :
 def borrowLocals (locals : List Local) (params : Option (List String)) : List Local :=
   locals.map fun l => if (params.map (·.contains l.name)).getD false then { l with binding := .map } else l
 
-def translateFunction (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
+/-- The file and the name that an import of `m`, the module of `file`, binds
+as `name` names: the first value import of that binding, as
+`Eval.resolveConstant` finds it. -/
+def importOf (file : String) (m : Module) (name : String) : Option (String × String) :=
+  m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (Eval.resolvePath file source).map (·, n.name)
+    | _ => none
+
+/-- The declaration that a read of the module constant `name` of `m` names,
+as the interfaces `ifaces` offer the constants of other files: its own
+constant, or else the constant of the file that it imports `name` from. -/
+def moduleConstantRef (ifaces : List (String × Interface)) (file : String) (m : Module)
+    (name : String) : Option DeclRef :=
+  if (Eval.constantOf m name).isSome then some ⟨file, name⟩
+  else (importOf file m name).bind fun (target, other) =>
+    (ifaces.lookup target).bind fun i => (i.constants.find? (·.name == other)).map ConstantInfo.ref
+
+/-- The names that a module constant of `m` can have: its own `const`
+declarations and the names that its imports bind. -/
+def constantCandidates (m : Module) : List String :=
+  m.decls.flatMap fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) => [d.name]
+    | .import _ names _ => names.map (·.binding)
+    | _ => []
+
+/-- The constants `constants` of a function's scope are exactly the module
+constants of `m`, each with the declaration that it names, and none of them
+hides a global or a string enum of `enums`. The file that an import of a
+constant names is a translated file. Each valid program passes; the check
+states the fact where the proof of `program_sound` needs it. -/
+def constantsAgree (ifaces : List (String × Interface)) (file : String) (m : Module)
+    (constants : List ConstantInfo) (enums : List EnumValue) : Bool :=
+  (constants.map (·.name) ++ constantCandidates m).all fun name =>
+    moduleConstantRef ifaces file m name == (constants.find? (·.name == name)).map ConstantInfo.ref &&
+    (importOf file m name).all (fun (t, _) => (ifaces.lookup t).isSome) &&
+    ((constants.find? (·.name == name)).isNone ||
+      !isGlobalName name && !enums.any (·.name == name))
+
+def translateFunction (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (params : List Param) (returnType : Option TypeExpr) (body : Stmt) : TM IR.Decl := do
@@ -5520,6 +5560,9 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
   let constants := (← get).constants
   if Eval.moduleTDZ (fun name => constants.any (·.name == name)) body then
     reject s "a local binding hides a module constant before the local is initialized"
+  let ctx ← get
+  unless constantsAgree ctx.interfaces ctx.file m ctx.constants ctx.enumValues do
+    reject s "a module constant does not name the declaration that the program binds it to"
   let name ← checkName s name
   declareTopLevel s name
   checkTypeParams s (fun v => params.any fun p => (p.type.map (typeNames v)).getD false) [] typeParams
@@ -6118,7 +6161,7 @@ def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl :=
 
 /-- One declaration: an output declaration, or none for an import, an
 export list or an error class. -/
-def translateDecl (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
+def translateDecl (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) : Decl → TM (Option IR.Decl)
   | .import s names source => do translateImport s names source; return none
@@ -6129,7 +6172,7 @@ def translateDecl (thr : String → Bool) (cls : String → Option (Option Error
   | .interface s exported name typeParams fields => some <$> translateInterface s exported name typeParams fields
   | .typeAlias s exported name typeParams type => some <$> translateAlias s exported name typeParams type
   | .function s exported name typeParams params ret body =>
-    some <$> translateFunction thr cls guards classes s exported name typeParams params ret body
+    some <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
   | .enum s exported name members => some <$> translateStringEnum s exported name members
   | .exportedVar s d => some <$> translateConstant s true d
   | .stmt (.varDecl s d) => some <$> translateConstant s false d
@@ -6144,12 +6187,12 @@ def translateDecl (thr : String → Bool) (cls : String → Option (Option Error
 
 /-- The new structures precede the declaration that first needs them. Type
 preparation does not change the declaration that the semantic proof reads. -/
-def translateDeclWithInline (thr : String → Bool) (cls : String → Option (Option
+def translateDeclWithInline (m : Module) (thr : String → Bool) (cls : String → Option (Option
     ErrorCtor)) (guards : List (String × Eval.GuardTest)) (classes : List ClassInfo)
     (decl : Decl) : TM (Option IR.Decl) := do
   let before := (← get).inlineStructs.length
   prepareInline decl
-  let result ← translateDecl thr cls guards classes decl
+  let result ← translateDecl m thr cls guards classes decl
   modify fun c => { c with inlinePrefixes := c.inlinePrefixes ++ [c.inlineStructs.drop before] }
   return result
 
@@ -6174,7 +6217,7 @@ def prepareConstants (m : Module) (classes : List ClassInfo) : TM Unit := do
     match decl with
     | .function .. | .exports .. | .errorClass .. => pure ()
     | _ =>
-      let _ ← translateDecl (Eval.hoistThrows m) (Eval.errorClassOf m)
+      let _ ← translateDecl m (Eval.hoistThrows m) (Eval.errorClassOf m)
         (Eval.guardTests m) classes decl
       pure ()
   let constants := (← get).constants
@@ -6310,6 +6353,34 @@ def constantExportsFaithful (c : Ctx) (m : Module) : Bool :=
     (Eval.reexportSource c.file m k.name).all fun (t, o) =>
       (c.interfaces.lookup t).any fun i => i.constants.any (·.name == o)
 
+/-- The names that `m` can export a value as: its exported constants and the
+bindings of its export lists, with or without `from`. -/
+def exportCandidates (m : Module) : List String :=
+  m.decls.flatMap fun
+    | .exportedVar _ d => [d.name]
+    | .exports _ names _ => names.map (·.binding)
+    | _ => []
+
+/-- The declaration of the constant that `m` exports as `name`, as
+`Eval.resolveExportConstant` finds it, read from the interfaces of the files
+that `m` re-exports from. -/
+def exportedConstantRef (c : Ctx) (m : Module) (name : String) : Option DeclRef :=
+  match Eval.exportedConstant m name with
+  | some own => some ⟨c.file, own⟩
+  | none => (Eval.reexportSource c.file m name).bind fun (t, o) =>
+    (c.interfaces.lookup t).bind fun i => (i.constants.find? (·.name == o)).map ConstantInfo.ref
+
+/-- The constants that the interface of `m` offers are exactly the ones that
+`m` exports, each with the declaration that it names, and a re-export of a
+name names a translated file. Each valid program passes; the check states the
+fact where the proof needs it. -/
+def constantExportsResolve (c : Ctx) (m : Module) : Bool :=
+  let offered := c.ownConstantExports m ++ c.reexportedConstants m
+  (offered.map (·.name) ++ exportCandidates m).all fun name =>
+    exportedConstantRef c m name == (offered.find? (·.name == name)).map ConstantInfo.ref &&
+    ((Eval.exportedConstant m name).isSome ||
+      (Eval.reexportSource c.file m name).all fun (t, _) => (c.interfaces.lookup t).isSome)
+
 /-- Facts that the interface of `m` passes on to the files that import from
 it. Each function of the file borrows what `Eval.moduleBorrows` says. A name
 that the file exports a function of its own as is not an exported string enum
@@ -6321,7 +6392,7 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
   ((ownExportNames m).all fun n => (Eval.exportedFunction m n).isNone ||
     ((Eval.enumsOf m true).lookup n).isNone && (Eval.reexportSource c.file m n).isNone) &&
   ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone) &&
-  constantExportsFaithful c m
+  (constantExportsFaithful c m && constantExportsResolve c m)
 
 /-- The expression under its type ascriptions. -/
 def stripAscribe : IR.Expr → IR.Expr
@@ -6376,7 +6447,7 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let classes := (← get).errorClasses
   prepareConstants m classes
   let decls ← m.decls.mapM
-    (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
+    (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
   let c ← get
   -- `translateImport` has refused each import that this check would.
   unless importsKnown c.interfaces c.file m do
