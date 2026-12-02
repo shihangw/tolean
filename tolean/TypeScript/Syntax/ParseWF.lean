@@ -152,6 +152,45 @@ theorem Follows.prefix_scan {rest after : List (TokenKind × Bool)} {p : List To
   | nil => simpa using h.2
   | cons k _ => simpa using hh
 
+/-- `Follows`, and the close scan after `after` passes wherever it passes
+after `rest`, for scans whose tokens before end in `last` (`ObsFollowsAt`). -/
+def FollowsAt (last : Option TokenKind) (rest after : List (TokenKind × Bool)) : Prop :=
+  Follows rest after ∧ ObsFollowsAt last rest after
+
+theorem FollowsAt.follows {last : Option TokenKind} {rest after : List (TokenKind × Bool)}
+    (h : FollowsAt last rest after) : Follows rest after := h.1
+
+/-- Printed tokens `p'` before both lists, whose source `p` passes the close
+scan wherever `p'` does, keep `FollowsAt`, for any last token before them. -/
+theorem FollowsAt.prefix {last : Option TokenKind} {rest after : List (TokenKind × Bool)} {p : List Token}
+    {p' : List TokenKind} (h : FollowsAt last rest after) (hs : skel (p.map (·.kind)) = skel p')
+    (hh : p'.head? ≠ some (.punct "{"))
+    (hab : ObsLE (p.map Token.seen ++ rest) (sameLine p' ++ rest))
+    (hl : last = none ∨ (p'.getLast? = last ∧ EndsOK p')) (last' : Option TokenKind) :
+    FollowsAt last' (p.map Token.seen ++ rest) (sameLine p' ++ after) :=
+  ⟨h.1.prefix hs hh, h.2.prefix hab (by simpa only [sameLine_fst] using hl) last'⟩
+
+theorem FollowsAt.prefix_scan {last : Option TokenKind} {rest after : List (TokenKind × Bool)}
+    {p : List Token} {p' : List TokenKind} (h : FollowsAt last rest after)
+    (hs : ScanEq (skel (p.map (·.kind))) (skel p')) (hh : p'.head? ≠ some (.punct "{"))
+    (hab : ObsLE (p.map Token.seen ++ rest) (sameLine p' ++ rest))
+    (hl : last = none ∨ (p'.getLast? = last ∧ EndsOK p')) (last' : Option TokenKind) :
+    FollowsAt last' (p.map Token.seen ++ rest) (sameLine p' ++ after) :=
+  ⟨h.1.prefix_scan hs hh, h.2.prefix hab (by simpa only [sameLine_fst] using hl) last'⟩
+
+/-- The printed end `;` or `)` of a statement or a group after a node whose
+printed tokens end in `last`, where a `>` there passes the follow test. -/
+theorem followsAt_end {last : TokenKind} {x : TokenKind × Bool} {r : List (TokenKind × Bool)} {c : String}
+    (hc : c = ";" ∨ c = ")") (hgt : last = .punct ">" → followObs (x :: r) = true) :
+    FollowsAt (some last) (x :: r) [(.punct c, false)] :=
+  ⟨follows_end hc, ObsFollowsAt.end_ hgt (fun d => by rcases hc with rfl | rfl <;> cases d <;> simp [closeObs])⟩
+
+/-- A `:` after a node whose printed tokens end in `last`. -/
+theorem followsAt_colon {last : TokenKind} {x : TokenKind × Bool} {r : List (TokenKind × Bool)}
+    (hgt : last = .punct ">" → followObs (x :: r) = true) :
+    FollowsAt (some last) (x :: r) [(.punct ":", false)] :=
+  ⟨follows_colon, ObsFollowsAt.end_ hgt (fun d => by cases d <;> simp [closeObs])⟩
+
 /-! ### States -/
 
 /-- The state holds its tokens and their count, the last token is `eof`, the
