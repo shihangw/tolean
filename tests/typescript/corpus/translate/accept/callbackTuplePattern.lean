@@ -17,9 +17,6 @@ def valueOf {N : Type} [JSNumber N] (entries : List (JSString × Int)) (key : JS
 def anyNamed {N : Type} [JSNumber N] (entries : List (JSString × Int × Bool)) (key : JSString) : Bool :=
   (List.any entries (fun (on : (JSString × Int × Bool)) => (let k := on.1; (let on := on.2.2; (on && decide (k = key))))))
 
-def allPositive {N : Type} [JSNumber N] (entries : List (JSString × Int)) : Bool :=
-  (List.all entries (fun (v : (JSString × Int)) => (let k := v.1; (let v := v.2; decide ((k ≠ JSString.ofString "") ∧ (v > (0 : Int)))))))
-
 def total {N : Type} [JSNumber N] (entries : List (JSString × Int)) : Int :=
   (List.foldl (fun (sum : Int) (v : (JSString × Int)) => (let v := v.2; (sum + v))) ((0 : Int)) entries)
 

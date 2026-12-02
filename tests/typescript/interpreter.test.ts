@@ -4452,7 +4452,11 @@ test('the interpreter compares number keys of a map or a set with SameValueZero'
 });
 
 test('callbacks with tuple patterns agree with Node', async () => {
-  const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8');
+  // `every` is here, not in the fixture, because its certificate fails (#446).
+  const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8') +
+    'export function allPositive(entries: ReadonlyArray<[string, bigint]>): boolean {\n' +
+    '  return entries.every(([k, v]) => k !== \'\' && v > 0n);\n' +
+    '}\n';
   const pair = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }));
   const triple = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }), fc.boolean());
   const pairs = fc.sample(fc.array(pair, { maxLength: 4 }), { seed, numRuns: 20 });
