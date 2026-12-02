@@ -5202,10 +5202,10 @@ theorem localArrowHeadTry_gives {T : Edition} {s s' : ParseState} {name : String
   obtain ⟨hR₄, hK₄⟩ := discard_advance_ready hR₂ hadv
   obtain ⟨y, r₄, hs₄⟩ := hR₄.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₄)] at h
-  have hsa : Parse.startsArrow s₄ = .ok (Parse.arrowStart ((s₄.rest.take 4).map (·.kind))) s₄ := by
+  have hsa : Parse.startsArrow s₄ = .ok (Parse.arrowStart (s₄.rest.map (·.kind))) s₄ := by
     simp [Parse.startsArrow, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind, pure, EStateM.pure]
   rw [Parse.bind_eq hsa] at h
-  by_cases hst : (y.isPunct "(" && Parse.arrowStart ((s₄.rest.take 4).map (·.kind))) = true
+  by_cases hst : (y.isPunct "(" && Parse.arrowStart (s₄.rest.map (·.kind))) = true
   rotate_left
   · rw [if_neg hst] at h; simp at h
   rw [if_pos hst, Parse.pure_bind, Parse.bind_ok] at h

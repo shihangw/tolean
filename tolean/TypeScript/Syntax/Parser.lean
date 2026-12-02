@@ -608,7 +608,7 @@ def parseParam (optionalOK : Bool) (isField : Bool := false) : ParseM Param := d
 `(a:` or `(a) =>`. No other expression starts with one of them, because the
 subset has no comma operator, and a name in an expression is never followed by
 `:` or `=>`. -/
-def arrowStart : List TokenKind → Bool
+def namedArrowStart : List TokenKind → Bool
   | a :: b :: rest =>
     (a matches .ident _) && b == .punct "=>" ||
       a == .punct "(" && (b == .punct ")" || (b matches .ident _) && match rest with
@@ -617,9 +617,31 @@ def arrowStart : List TokenKind → Bool
         | [] => false)
   | _ => false
 
+/-- Look past a pattern parameter list. Only an immediate arrow is enough:
+return annotations need a probe with the surrounding expression context. -/
+def patternArrowTail (depth : Nat) : List TokenKind → Bool
+  | [] => false
+  | .punct "(" :: rest | .punct "[" :: rest | .punct "{" :: rest =>
+    patternArrowTail (depth + 1) rest
+  | .punct ")" :: rest | .punct "]" :: rest | .punct "}" :: rest =>
+    if depth == 0 then rest.head? == some (.punct "=>")
+    else patternArrowTail (depth - 1) rest
+  | .eof :: _ => false
+  | _ :: rest => patternArrowTail depth rest
+
+/-- Named parameters keep their short probe. A leading pattern needs its
+matching closing parenthesis before it can be distinguished from an array
+or object expression in parentheses. -/
+def arrowStart (ks : List TokenKind) : Bool :=
+  namedArrowStart ks || match ks with
+    | .punct "(" :: rest =>
+      (rest.head? == some (.punct "[") || rest.head? == some (.punct "{")) &&
+        patternArrowTail 0 rest
+    | _ => false
+
 /-- An arrow function starts at the next token. -/
 def startsArrow : ParseM Bool := do
-  return arrowStart (((← get).rest.take 4).map (·.kind))
+  return arrowStart ((← get).rest.map (·.kind))
 
 /-- Skip a balanced return annotation up to the arrow. Delimiters inside an
 object, tuple, generic type or parenthesized type do not end the annotation. -/

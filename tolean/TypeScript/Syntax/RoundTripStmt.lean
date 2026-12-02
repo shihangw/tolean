@@ -826,13 +826,13 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
 
 
 theorem startsArrow_self (s : ParseState) :
-    Parse.startsArrow s = .ok (Parse.arrowStart ((s.rest.take 4).map (·.kind))) s := by
+    Parse.startsArrow s = .ok (Parse.arrowStart (s.rest.map (·.kind))) s := by
   simp [Parse.startsArrow, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind, pure, EStateM.pure]
 
 /-- Where an arrow function starts, `parseAssign` reads it with `parseArrow`,
 so `localArrowRest` finds no `{` there either. -/
 theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
-    (hst : Parse.arrowStart ((s.rest.take 4).map (·.kind)) = true)
+    (hst : Parse.arrowStart (s.rest.map (·.kind)) = true)
     (ha : Parse.parseAssign b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
   cases b with
   | zero =>
@@ -871,7 +871,7 @@ theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : Str
   rw [if_pos he, Parse.pure_bind, Parse.bind_ok] at hh
   obtain ⟨_, s₅, hadv₂, hh⟩ := hh
   rw [Parse.bind_eq (peek_self s₅), Parse.bind_eq (startsArrow_self s₅)] at hh
-  by_cases hst : ((s₅.rest[0]?.getD s₅.eof).isPunct "(" && Parse.arrowStart ((s₅.rest.take 4).map (·.kind))) = true
+  by_cases hst : ((s₅.rest[0]?.getD s₅.eof).isPunct "(" && Parse.arrowStart (s₅.rest.map (·.kind))) = true
   rotate_left
   · rw [if_neg hst] at hh; simp at hh
   rw [if_pos hst, Parse.pure_bind, Parse.bind_ok] at hh
