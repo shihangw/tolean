@@ -132,6 +132,37 @@ test.each([
   }
 });
 
+test.each([
+  'f(a < b, c > d);',
+  'f(a < b, c > +d);',
+  'f(a < b, c > -d);',
+])('the parser reads the comparisons that TypeScript reads: %s', (source) => {
+  expect(expressionsWithTypeArguments(parse(source))).toHaveLength(0);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  try {
+    const path = join(dir, 'comparisons.ts');
+    writeFileSync(path, `export function check(f, a, b, c, d) { return ${source} }`);
+    const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+    expect(parsed.status, parsed.stderr).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the parser still refuses a comparison whose closing > is followed by a line break', () => {
+  const source = 'f(a < b, c >\nd);';
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  try {
+    const path = join(dir, 'newline.ts');
+    writeFileSync(path, `export function check() { return ${source} }`);
+    const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+    expect(parsed.status, parsed.stderr).toBe(1);
+    expect(parsed.stderr).toContain("tsc may read this '<' as the start of type arguments");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Node evaluates the comparison-argument example without erasing either comparison', async () => {
   const source = `
     function f(left: boolean, right: boolean): boolean { return left && right; }

@@ -133,17 +133,14 @@ reading. There are three such cases:
   It does not stop at `-`, `&`, `|`, `.`, `!` or `?`, which can occur in
   types. Nor does it stop at `>>`, `>=`, `<<` or `<=`, because TypeScript
   rescans `>` when it closes type arguments.
-  It keeps refusing tokens that it cannot rule out this
-  way. The refusal of `f(a < b, c > d)` is a known gap tracked by
-  [#208](https://github.com/shihangw/tolean/issues/208), not an intended
-  restriction. TypeScript 6.0.3 reads two comparisons there, so the parser
-  should accept it without extra parentheses. A conservative follow-token
-  scan can rule out type arguments without parsing the full type grammar:
-  every possible closing `>` must have a follow token that TypeScript rejects.
-  That scan exists but is not yet connected to the parser guard.
-  Its round-trip proof needs a stronger relation between source tokens and
-  printed tokens. The [plan](../plans/pure-typescript.md#unfinished-parser-work)
-  tracks that work.
+  The parser also accepts `f(a < b, c > d)`. After each `>` that could close
+  type arguments, it applies TypeScript 6.0.3's follow-token test. That test
+  rejects `d`, because `d` can start an expression on the same line. If every
+  such `>` fails the test, `tsc` cannot read type arguments, so the parser
+  reads comparisons. It still refuses `f(a < b, c > (d))`, because `(` can
+  follow type arguments, and a `>` followed by a line break. It also refuses
+  `c >= d` after a `<`, because the lexer gives `>=` as `>` and `=`, and the
+  scan does not tell this apart from a closing `>`.
 - `(a)` followed by `{`. `tsc` reads an arrow function that is missing its
   `=>`, but JavaScript reads `(a); {`.
 - `(a)`, then a line break, then `=>`. `tsc` reads an arrow function, but
