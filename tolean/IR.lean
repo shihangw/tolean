@@ -1354,7 +1354,7 @@ def Expr.print (names : Names) : Expr T E → String
   | .const ref =>
     let (name, generic) := names.ref ref
     match generic with
-    | some number => s!"({name} (N := {number}))"
+    | some binder => s!"({name} ({binder} := {names.typeParam}))"
     | Option.none => name
   | .int n => s!"({n} : {leanName names "Int"})"
   | .none => leanName names "none"

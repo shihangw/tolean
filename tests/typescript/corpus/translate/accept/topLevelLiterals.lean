@@ -5,59 +5,65 @@ import tolean.TypeScript.Spec.String
 open tolean.TypeScript
 namespace Test
 
-def MAX_ITEMS {N : Type} [JSNumber N] : N :=
-  (JSNumber.ofSafeInt (N := N) (10 : Int))
+def MAX_ITEMS {N1 : Type} [JSNumber N1] : N1 :=
+  (JSNumber.ofSafeInt (N := N1) (10 : Int))
 
-def MIN_ITEMS {N : Type} [JSNumber N] : N :=
-  (JSNumber.neg ((JSNumber.ofSafeInt (N := N) (10 : Int))))
+def MIN_ITEMS {N1 : Type} [JSNumber N1] : N1 :=
+  (JSNumber.neg ((JSNumber.ofSafeInt (N := N1) (10 : Int))))
 
-def BIG {N : Type} [JSNumber N] : Int :=
+def BIG {N1 : Type} [JSNumber N1] : Int :=
   (-(123456789012345678901234567890 : Int))
 
-def LABEL {N : Type} [JSNumber N] : JSString :=
+def LABEL {N1 : Type} [JSNumber N1] : JSString :=
   JSString.ofString "limit😀"
 
-def FLAG {N : Type} [JSNumber N] : Bool :=
+def FLAG {N1 : Type} [JSNumber N1] : Bool :=
   true
 
-def NOTHING {N : Type} [JSNumber N] : (Option Empty) :=
+def NOTHING {N1 : Type} [JSNumber N1] : (Option Empty) :=
   none
 
-def NEGATIVE_ZERO {N : Type} [JSNumber N] : N :=
-  (JSNumber.neg ((JSNumber.ofSafeInt (N := N) (0 : Int))))
+def NEGATIVE_ZERO {N1 : Type} [JSNumber N1] : N1 :=
+  (JSNumber.neg ((JSNumber.ofSafeInt (N := N1) (0 : Int))))
 
-def LATER {N : Type} [JSNumber N] : Int :=
+def N {N1 : Type} [JSNumber N1] : N1 :=
+  (JSNumber.ofSafeInt (N := N1) (2 : Int))
+
+def LATER {N1 : Type} [JSNumber N1] : Int :=
   (99 : Int)
 
-def clamp {N : Type} [JSNumber N] (n : N) : N :=
-  (if (JSNumber.lt ((MAX_ITEMS (N := N))) n) then (MAX_ITEMS (N := N)) else n)
+def clamp {N1 : Type} [JSNumber N1] (n : N1) : N1 :=
+  (if (JSNumber.lt ((MAX_ITEMS (N1 := N1))) n) then (MAX_ITEMS (N1 := N1)) else n)
 
-def minimum {N : Type} [JSNumber N]  : N :=
-  (MIN_ITEMS (N := N))
+def minimum {N1 : Type} [JSNumber N1]  : N1 :=
+  (MIN_ITEMS (N1 := N1))
 
-def big {N : Type} [JSNumber N]  : Int :=
-  (BIG (N := N))
+def big {N1 : Type} [JSNumber N1]  : Int :=
+  (BIG (N1 := N1))
 
-def label {N : Type} [JSNumber N]  : JSString :=
-  (LABEL (N := N))
+def label {N1 : Type} [JSNumber N1]  : JSString :=
+  (LABEL (N1 := N1))
 
-def flag {N : Type} [JSNumber N]  : Bool :=
-  (FLAG (N := N))
+def flag {N1 : Type} [JSNumber N1]  : Bool :=
+  (FLAG (N1 := N1))
 
-def nothing {N : Type} [JSNumber N]  : (Option Empty) :=
-  (NOTHING (N := N))
+def nothing {N1 : Type} [JSNumber N1]  : (Option Empty) :=
+  (NOTHING (N1 := N1))
 
-def negativeZero {N : Type} [JSNumber N]  : N :=
-  (NEGATIVE_ZERO (N := N))
+def negativeZero {N1 : Type} [JSNumber N1]  : N1 :=
+  (NEGATIVE_ZERO (N1 := N1))
 
-def parameterShadow {N : Type} [JSNumber N] (MAX_ITEMS : N) : N :=
+def numberModelShadow {N1 : Type} [JSNumber N1]  : N1 :=
+  (N (N1 := N1))
+
+def parameterShadow {N1 : Type} [JSNumber N1] (MAX_ITEMS : N1) : N1 :=
   MAX_ITEMS
 
-def localShadow {N : Type} [JSNumber N]  : N :=
-  let MAX_ITEMS := (JSNumber.ofSafeInt (N := N) (3 : Int))
+def localShadow {N1 : Type} [JSNumber N1]  : N1 :=
+  let MAX_ITEMS := (JSNumber.ofSafeInt (N := N1) (3 : Int))
   MAX_ITEMS
 
-def later {N : Type} [JSNumber N]  : Int :=
-  (LATER (N := N))
+def later {N1 : Type} [JSNumber N1]  : Int :=
+  (LATER (N1 := N1))
 
 end Test

@@ -216,7 +216,7 @@ test('top-level literal constants and local shadows agree with Node', async () =
       { function: 'clamp', args: [n] },
       { function: 'parameterShadow', args: [n] },
     ]),
-    ...['minimum', 'big', 'label', 'flag', 'nothing', 'negativeZero', 'localShadow', 'later']
+    ...['minimum', 'big', 'label', 'flag', 'nothing', 'negativeZero', 'numberModelShadow', 'localShadow', 'later']
       .map(name => ({ function: name, args: [] as Array<unknown> })),
   ];
   const run = spawnSync(tolean, ['interpret'], {
