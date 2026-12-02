@@ -1921,7 +1921,248 @@ theorem narrowFallback_ok {A : Type} {x y : TM A} {s s' : Ctx} {a : A}
       exact .inr hy
     · contradiction
 
-set_option maxHeartbeats 800000 in
+/-- A caught error's `instanceof RangeError` test preserves its result. -/
+theorem translateInstanceof_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env sp l r ctx c ctx'}
+    (h : translateBinary (F + 1) env sp .instanceof l r ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.binary sp .instanceof l r) c.code := by
+  unfold translateBinary at h
+  simp only [show (BinOp.instanceof == BinOp.instanceof) = true from rfl, ↓reduceIte] at h
+  split at h
+  · simp only [ite_state] at h
+    split at h
+    · simp at h
+    rename_i hR
+    simp only [bind_ok] at h
+    obtain ⟨_, s₀, h0, a, s₁, ha, h⟩ := h
+    cases h0
+    split at h
+    rotate_left
+    · simp at h
+    simp only [bind_ok] at h
+    obtain ⟨_, s₂, h2, h⟩ := h
+    cases h2
+    cases h
+    intro ρs ρo v hag hs hv
+    have hRn : ρs.lookup "RangeError" = none := hs.none (by simpa using hR)
+    simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv
+    cases hx : IR.Expr.eval fs fuel ρo a.code with
+    | none => simp [hx] at hv
+    | some x =>
+      have hsrc := ihE _ _ _ _ _ _ ha ρs ρo x hag hs hx
+      cases x <;> simp [hx, IR.ExprExt.apply] at hv
+      subst hv
+      simp [Eval.eval, hRn, hsrc]
+  · simp at h
+
+/-- A coalescing expression evaluates its right side only for an absent value. -/
+theorem translateCoalesce_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env sp l r ctx c ctx'}
+    (h : translateBinary (F + 1) env sp .coalesce l r ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.binary sp .coalesce l r) c.code := by
+  simp only [translateBinary, show (BinOp.coalesce == BinOp.instanceof) = false from rfl,
+    show (BinOp.coalesce == BinOp.coalesce) = true from rfl,
+    Bool.false_eq_true, ↓reduceIte, pure_bind] at h
+  simp only [bind_ok] at h
+  obtain ⟨a, s₁, ha, h⟩ := h
+  cases hty : a.type with
+  | nullable value | optional value =>
+    simp only [hty, bind_ok] at h
+    obtain ⟨b, s₂, hb, h⟩ := h
+    have hcode : ∃ nb, c.code = .coalesce a.coalesceValue b.value nb := by
+      repeat' split at h
+      all_goals simp at h
+      all_goals first | exact ⟨_, (congrArg Code.code h.1).symm⟩ | simp_all
+    obtain ⟨nb, hcode⟩ := hcode
+    intro ρs ρo v hag hs hv
+    rw [hcode] at hv
+    obtain ⟨w, hw, hcase⟩ := out_coalesce fs fuel hv
+    have hcv : IR.Expr.eval fs fuel ρo a.coalesceValue = IR.Expr.eval fs fuel ρo a.value := by
+      unfold Code.coalesceValue
+      split <;> simp [IR.Expr.eval]
+    rw [hcv] at hw
+    rw [eval_value] at hw
+    rw [Eval.eval, ihE _ _ _ _ _ _ ha ρs ρo w hag hs hw]
+    rcases hcase with ⟨hnu, hbv⟩ | ⟨hn, hu, hvw⟩
+    · rw [eval_value] at hbv
+      rcases hnu with rfl | rfl <;> exact ihE _ _ _ _ _ _ hb ρs ρo v hag hs hbv
+    · rw [hvw]
+      cases w <;> simp_all [isNullVal]
+  | _ => simp [hty] at h
+
+/-- Comparing an optional value with the unshadowed global `undefined`
+preserves strict equality or inequality. -/
+theorem translateUndefinedComparison_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env sp op l r ctx c ctx'}
+    (hside : l.isUndefinedName = true ∨ r.isUndefinedName = true)
+    (hnu : env.has "undefined" = false) (hop : op = .strictEq ∨ op = .strictNe)
+    (h : translateBinary (F + 1) env sp op l r ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
+  have hinst : (op == .instanceof) = false := by rcases hop with rfl | rfl <;> rfl
+  have hco : (op == .coalesce) = false := by rcases hop with rfl | rfl <;> rfl
+  have hund :
+      ((l.isUndefinedName || r.isUndefinedName) && !env.has "undefined" &&
+        (op == .strictEq || op == .strictNe)) = true := by
+    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true']
+    exact ⟨⟨hside, hnu⟩, by rcases hop with rfl | rfl <;> decide⟩
+  simp only [translateBinary, hinst, hco, hund, Bool.false_eq_true, ↓reduceIte, pure_bind] at h
+  simp only [bind_ok] at h
+  obtain ⟨o, s₁, ho, h⟩ := h
+  cases hty : o.type <;> simp [hty] at h
+  obtain ⟨rfl, -⟩ := h
+  intro ρs ρo v hag hs hv
+  have hstrict : op.strict = true := by rcases hop with rfl | rfl <;> rfl
+  rw [eval_binary m fuel sp op l r ρs hstrict]
+  have hlook : ρs.lookup "undefined" = none := hs.none hnu
+  obtain ⟨w, hw, rfl⟩ : ∃ w, IR.Expr.eval fs fuel ρo o.code = some w ∧
+      v = .bool (if op = .strictEq then (w matches .undefined) else !(w matches .undefined)) := by
+    have he : (BinOp.strictEq == BinOp.strictEq) = true := rfl
+    have hn : (BinOp.strictNe == BinOp.strictEq) = false := rfl
+    cases hx : IR.Expr.eval fs fuel ρo o.code with
+    | none =>
+      rcases hop with rfl | rfl <;> simp [he, hn, IR.Expr.eval, IR.Expr.evalList, hx] at hv
+    | some w =>
+      refine ⟨w, rfl, ?_⟩
+      rcases hop with rfl | rfl <;>
+        simp [he, hn, IR.Expr.eval, IR.Expr.evalList, hx, IR.ExprExt.apply] at hv <;>
+          (subst hv; cases w <;> rfl)
+  have hw' := ihE _ _ _ _ _ _ ho ρs ρo w hag hs hw
+  have hu := strictEq_undefined (N := N) w
+  by_cases hl : l.isUndefinedName = true
+  · obtain ⟨sl, rfl⟩ := isUndefinedName_eq hl
+    simp only [hl, ↓reduceIte] at hw'
+    rcases hop with rfl | rfl <;>
+      simp [eval_undefined m fuel sl hlook, hw', Eval.binary, hu.2] <;> rfl
+  · have hr : r.isUndefinedName = true := by simpa [hl] using hside
+    obtain ⟨sr, rfl⟩ := isUndefinedName_eq hr
+    simp only [hl, Bool.false_eq_true, ↓reduceIte] at hw'
+    rcases hop with rfl | rfl <;>
+      simp [eval_undefined m fuel sr hlook, hw', Eval.binary, hu.1] <;> rfl
+
+/-- Either representation of a null test gives the selected boolean. -/
+theorem out_nullTest {ρ : Eval.Env N} {e : IR.Expr} {w v : Val N}
+    (loose isEq : Bool) (hx : IR.Expr.eval fs fuel ρ e = some w)
+    (hv :
+      IR.Expr.eval fs fuel ρ (if isEq then .isNone e else .isSome e) = some v ∨
+      IR.Expr.eval fs fuel ρ
+        (let test := IR.Expr.ext (if loose then .isNullish else .isNull) [e]
+         if isEq then test else .not test) = some v) :
+    v = .bool (if isEq then nullTestVal (if loose then .nullish else .strictNull) w
+      else !nullTestVal (if loose then .nullish else .strictNull) w) := by
+  cases loose <;> cases isEq <;> rcases hv with hv | hv <;> cases w <;>
+    simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, nullTestVal]
+
+/-- A null comparison preserves the selected strict or nullish test. -/
+theorem translateNullComparison_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env sp op l r ctx c ctx'} {isEq : Bool}
+    (hop : nullOp? op = some isEq) (hside : l.isNull = true ∨ r.isNull = true)
+    (hund : ¬((l.isUndefinedName || r.isUndefinedName) && !env.has "undefined" &&
+      (op == .strictEq || op == .strictNe)) = true)
+    (h : translateBinary (F + 1) env sp op l r ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
+  have hinst : (op == .instanceof) = false := by
+    cases op <;> simp [nullOp?] at hop <;> rfl
+  have hco : (op == .coalesce) = false := by
+    cases op <;> simp [nullOp?] at hop <;> rfl
+  have hnull : ((nullOp? op).isSome && (l.isNull || r.isNull)) = true := by
+    simp [hop, Bool.or_eq_true, hside]
+  simp only [translateBinary, hinst, hco, hund, hnull, Bool.false_eq_true,
+    ↓reduceIte, pure_bind] at h
+  generalize hother : (if l.isNull = true then r else l) = other at h
+  split at h
+  · simp at h
+  · simp only [bind_ok] at h
+    obtain ⟨o, s₁, ho, h⟩ := h
+    cases hty : o.type <;> simp [hty] at h
+    all_goals
+      try
+        rename_i t
+        have _hopt : o.type = .optional t := hty
+        cases t <;> simp at h
+      obtain ⟨rfl, -⟩ := h
+      subst hother
+      intro ρs ρo v hag hs hv
+      have key := fun w hw => ihE _ _ _ _ _ _ ho ρs ρo w hag hs hw
+      rw [eval_binary m fuel sp op l r ρs (nullOp_strict hop)]
+      cases hx : IR.Expr.eval fs fuel ρo o.code with
+      | none =>
+        cases op <;> simp [nullOp?] at hop
+        all_goals
+          first
+          | exact False.elim (by simpa using hop)
+          | cases isEq <;> simp [nullOp?, IR.Expr.eval, IR.Expr.evalList, hx] at hv
+      | some w =>
+        have hw' := key w hx
+        let kind : IR.MatchNullKind :=
+          if op == .looseEq || op == .looseNe then .nullish else .strictNull
+        have hbool : v = .bool (if isEq then nullTestVal kind w else !nullTestVal kind w) := by
+          rw [hop] at hv
+          apply out_nullTest fs fuel (op == .looseEq || op == .looseNe) isEq hx
+          first
+          | exact .inl (by simpa only [Option.some.injEq] using hv)
+          | exact .inr (by simpa only [Option.some.injEq, Bool.or_eq_true] using hv)
+        have hclass : kind = .nullable ∨
+            (kind = .nullish ∧ (op == BinOp.looseEq || op == BinOp.looseNe) = true) ∨
+            (kind = .strictNull ∧ (op == BinOp.looseEq || op == BinOp.looseNe) = false) := by
+          cases hEq : (op == BinOp.looseEq || op == BinOp.looseNe) <;> simp [kind, hEq]
+        have hvalid : kind = .nullable → w ≠ .undefined := by
+          intro hk
+          dsimp [kind] at hk
+          split at hk <;> cases hk
+        have ⟨hright, hleft⟩ := nullTestVal_binary w hop hclass hvalid
+        by_cases hl : l.isNull = true
+        · obtain ⟨sl, rfl⟩ := isNull_eq_true hl
+          simp [Expr.isNull] at hw'
+          simp [Eval.eval, hw', hleft, hbool]
+        · have hr : r.isNull = true := by simpa [hl] using hside
+          obtain ⟨sr, rfl⟩ := isNull_eq_true hr
+          simp [hl] at hw'
+          simp [Eval.eval, hw', hright, hbool]
+
+/-- A boolean match reads its narrowed right operand in the same environment. -/
+theorem translateBooleanMatch_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env sp op l r ctx c ctx' name isNullTest value kind}
+    (hn : optionTestOf env l = some (name, isNullTest, value, kind))
+    (hcond : ((op == .or && isNullTest) || (op == .and && !isNullTest)) = true)
+    (h : translateBooleanMatch (fun env => translateExpr F env none r)
+      env name value kind op r.span ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
+  unfold translateBooleanMatch at h
+  simp only [bind_ok, ite_state] at h
+  obtain ⟨ws, s₁, hws, h⟩ := h
+  split at h
+  · simp at h
+    obtain ⟨rfl, -⟩ := h
+    intro ρs ρo v hag hs hv
+    obtain ⟨w, hw, hl⟩ := optionTestOf_eval m fuel hn hs
+    have hso : ρo.lookup name = some w := by rw [← hag]; exact hw
+    have hvalid : kind = .nullable → w ≠ .undefined := by
+      intro hk hu
+      subst kind
+      subst w
+      simp [IR.Expr.eval, hso] at hv
+    have hl := hl hvalid
+    have hs' : Scoped m (env.narrow name value) ρs :=
+      ⟨fun x => by rw [narrow_has]; exact hs.1 x, hs.2⟩
+    have hr := fun u hu => ihE _ _ _ _ _ _ hws ρs ρo u hag hs' hu
+    have hcases : (op = .or ∧ isNullTest = true) ∨ (op = .and ∧ isNullTest = false) := by
+      revert hcond; cases op <;> cases isNullTest <;> simp +decide
+    rcases hcases with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rw [Eval.eval, hl] <;>
+      cases kind <;> cases w <;>
+        simp +decide [IR.Expr.eval, hso, nullTestVal, Val.truthy, eval_value] at hv ⊢
+    all_goals first | exact hr v hv | (subst hv; rfl) | (subst hv; simp +decide)
+  · simp at h
+
 /-- `translateBinary` is sound, when `translateExpr` is with one unit of fuel less. -/
 theorem translateBinary_sound {F : Nat}
     (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
@@ -1929,37 +2170,12 @@ theorem translateBinary_sound {F : Nat}
     ∀ env sp op l r ctx c ctx', translateBinary (F + 1) env sp op l r ctx = .ok c ctx' →
       Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
   intro env sp op l r ctx c ctx' h
+  have hwhole := h
   unfold translateBinary at h
   by_cases hinst : op = .instanceof
   · -- `e instanceof RangeError`, on a caught error.
     subst hinst
-    simp only [show (BinOp.instanceof == BinOp.instanceof) = true from rfl, ↓reduceIte] at h
-    split at h
-    · simp only [ite_state] at h
-      split at h
-      · simp at h
-      rename_i hR
-      simp only [bind_ok] at h
-      obtain ⟨_, s₀, h0, a, s₁, ha, h⟩ := h
-      cases h0
-      split at h
-      rotate_left
-      · simp at h
-      simp only [bind_ok] at h
-      obtain ⟨_, s₂, h2, h⟩ := h
-      cases h2
-      cases h
-      intro ρs ρo v hag hs hv
-      have hRn : ρs.lookup "RangeError" = none := hs.none (by simpa using hR)
-      simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv
-      cases hx : IR.Expr.eval fs fuel ρo a.code with
-      | none => simp [hx] at hv
-      | some x =>
-        have hsrc := ihE _ _ _ _ _ _ ha ρs ρo x hag hs hx
-        cases x <;> simp [hx, IR.ExprExt.apply] at hv
-        subst hv
-        simp [Eval.eval, hRn, hsrc]
-    · simp at h
+    exact translateInstanceof_sound m fs fuel ihE hwhole
   have hinst' : (op == .instanceof) = false := by
     cases op <;> first | exact absurd rfl hinst | rfl
   simp only [hinst', Bool.false_eq_true, ↓reduceIte, pure_bind, ite_state] at h
@@ -1978,32 +2194,7 @@ theorem translateBinary_sound {F : Nat}
   · -- `a ?? b`: the value of `a`, unless it is `null`.
     rename_i hco
     obtain rfl : op = .coalesce := by cases op <;> first | rfl | exact absurd hco (by decide)
-    simp only [bind_ok] at h
-    obtain ⟨a, s₁, ha, h⟩ := h
-    cases hty : a.type with
-    | nullable value | optional value =>
-      simp only [hty, bind_ok] at h
-      obtain ⟨b, s₂, hb, h⟩ := h
-      have hcode : ∃ nb, c.code = .coalesce a.coalesceValue b.value nb := by
-        repeat' split at h
-        all_goals simp at h
-        all_goals first | exact ⟨_, (congrArg Code.code h.1).symm⟩ | simp_all
-      obtain ⟨nb, hcode⟩ := hcode
-      intro ρs ρo v hag hs hv
-      rw [hcode] at hv
-      obtain ⟨w, hw, hcase⟩ := out_coalesce fs fuel hv
-      have hcv : IR.Expr.eval fs fuel ρo a.coalesceValue = IR.Expr.eval fs fuel ρo a.value := by
-        unfold Code.coalesceValue
-        split <;> simp [IR.Expr.eval]
-      rw [hcv] at hw
-      rw [eval_value] at hw
-      rw [Eval.eval, ihE _ _ _ _ _ _ ha ρs ρo w hag hs hw]
-      rcases hcase with ⟨hnu, hbv⟩ | ⟨hn, hu, hvw⟩
-      · rw [eval_value] at hbv
-        rcases hnu with rfl | rfl <;> exact ihE _ _ _ _ _ _ hb ρs ρo v hag hs hbv
-      · rw [hvw]
-        cases w <;> simp_all [isNullVal]
-    | _ => simp [hty] at h
+    exact translateCoalesce_sound m fs fuel ihE hwhole
   split at h
   · -- `x === undefined` and `x !== undefined`, on an optional value.
     rename_i hund
@@ -2011,111 +2202,17 @@ theorem translateBinary_sound {F : Nat}
     obtain ⟨⟨hside, hnu⟩, hop⟩ := hund
     replace hop : op = .strictEq ∨ op = .strictNe := by
       revert hop; cases op <;> simp +decide
-    simp only [bind_ok] at h
-    obtain ⟨o, s₁, ho, h⟩ := h
-    cases hty : o.type <;> simp [hty] at h
-    obtain ⟨rfl, -⟩ := h
-    intro ρs ρo v hag hs hv
-    have hstrict : op.strict = true := by rcases hop with rfl | rfl <;> rfl
-    rw [eval_binary m fuel sp op l r ρs hstrict]
-    have hlook : ρs.lookup "undefined" = none := hs.none hnu
-    obtain ⟨w, hw, rfl⟩ : ∃ w, IR.Expr.eval fs fuel ρo o.code = some w ∧
-        v = .bool (if op = .strictEq then (w matches .undefined) else !(w matches .undefined)) := by
-      have he : (BinOp.strictEq == BinOp.strictEq) = true := rfl
-      have hn : (BinOp.strictNe == BinOp.strictEq) = false := rfl
-      cases hx : IR.Expr.eval fs fuel ρo o.code with
-      | none =>
-        rcases hop with rfl | rfl <;> simp [he, hn, IR.Expr.eval, IR.Expr.evalList, hx] at hv
-      | some w =>
-        refine ⟨w, rfl, ?_⟩
-        rcases hop with rfl | rfl <;>
-          simp [he, hn, IR.Expr.eval, IR.Expr.evalList, hx, IR.ExprExt.apply] at hv <;> (subst hv; cases w <;> rfl)
-    have hw' := ihE _ _ _ _ _ _ ho ρs ρo w hag hs hw
-    have hu := strictEq_undefined (N := N) w
-    by_cases hl : l.isUndefinedName = true
-    · obtain ⟨sl, rfl⟩ := isUndefinedName_eq hl
-      simp only [hl, ↓reduceIte] at hw'
-      rcases hop with rfl | rfl <;> simp [eval_undefined m fuel sl hlook, hw', Eval.binary, hu.2]
-    · have hr : r.isUndefinedName = true := by simpa [hl] using hside
-      obtain ⟨sr, rfl⟩ := isUndefinedName_eq hr
-      simp only [hl, Bool.false_eq_true, ↓reduceIte] at hw'
-      rcases hop with rfl | rfl <;> simp [eval_undefined m fuel sr hlook, hw', Eval.binary, hu.1]
+    exact translateUndefinedComparison_sound m fs fuel ihE hside hnu hop hwhole
+  rename_i hund
   split at h
   · -- `x === null` and `x !== null`, or `==` and `!=`.
     rename_i hnull
     obtain ⟨isEq, hop⟩ := Option.isSome_iff_exists.mp ((Bool.and_eq_true _ _).mp hnull).1
     have hside : l.isNull = true ∨ r.isNull = true := by
       simpa using ((Bool.and_eq_true _ _).mp hnull).2
-    generalize hother : (if l.isNull = true then r else l) = other at h
-    split at h
-    · simp at h
-    · simp only [bind_ok] at h
-      obtain ⟨o, s₁, ho, h⟩ := h
-      cases hty : o.type <;> simp [hty] at h
-      all_goals
-        try
-          rename_i t
-          have _hopt : o.type = .optional t := hty
-          cases t <;> simp at h
-        obtain ⟨rfl, -⟩ := h
-        subst hother
-        intro ρs ρo v hag hs hv
-        have key := fun w hw => ihE _ _ _ _ _ _ ho ρs ρo w hag hs hw
-        rw [eval_binary m fuel sp op l r ρs (nullOp_strict hop)]
-        cases hx : IR.Expr.eval fs fuel ρo o.code with
-        | none =>
-          cases op <;> simp [nullOp?] at hop
-          all_goals
-            first
-            | exact False.elim (by simpa using hop)
-            | cases isEq <;> simp [nullOp?, IR.Expr.eval, IR.Expr.evalList, hx] at hv
-        | some w =>
-          have hw' := key w hx
-          let kind : IR.MatchNullKind :=
-            if op == .looseEq || op == .looseNe then .nullish else .strictNull
-          have hbool : v = .bool (if isEq then nullTestVal kind w else !nullTestVal kind w) := by
-            rw [hop] at hv
-            cases op <;> simp [nullOp?] at hop
-            all_goals
-              first
-              | exact False.elim (by simpa using hop)
-              | cases isEq <;> cases w <;>
-                  simp +decide [hop, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply,
-                    hx, nullTestVal, kind] at hv ⊢ <;>
-                    first | contradiction | exact hv.symm
-          have hright : Eval.binary op w .null =
-              some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) := by
-            by_cases hu : w = .undefined
-            · subst w
-              cases op <;> simp [nullOp?] at hop
-              all_goals
-                cases hop
-                simp +decide [Eval.binary, Eval.strictEq, Eval.looseEq, kind, nullTestVal]
-            · have hb := (nullOp_binary hop w hu).1
-              rw [hb]
-              by_cases hl : (op == .looseEq || op == .looseNe) = true <;>
-                cases w <;> simp [kind, hl, nullTestVal, isNullVal] <;> contradiction
-          have hleft : Eval.binary op .null w =
-              some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) := by
-            by_cases hu : w = .undefined
-            · subst w
-              cases op <;> simp [nullOp?] at hop
-              all_goals
-                cases hop
-                simp +decide [Eval.binary, Eval.strictEq, Eval.looseEq, kind, nullTestVal]
-            · have hb := (nullOp_binary hop w hu).2
-              rw [hb]
-              by_cases hl : (op == .looseEq || op == .looseNe) = true <;>
-                cases w <;> simp [kind, hl, nullTestVal, isNullVal] <;> contradiction
-          by_cases hl : l.isNull = true
-          · obtain ⟨sl, rfl⟩ := isNull_eq_true hl
-            simp [Expr.isNull] at hw'
-            simp [Eval.eval, hw', hleft, hbool]
-          · have hr : r.isNull = true := by simpa [hl] using hside
-            obtain ⟨sr, rfl⟩ := isNull_eq_true hr
-            simp [hl] at hw'
-            simp [Eval.eval, hw', hright, hbool]
-  · cases hn : optionTestOf env l with
+    exact translateNullComparison_sound m fs fuel ihE hop hside hund hwhole
+  · clear hwhole
+    cases hn : optionTestOf env l with
     | none =>
       simp only [hn] at h
       exact general h
@@ -2128,31 +2225,7 @@ theorem translateBinary_sound {F : Nat}
         have narrowSound (h : translateBooleanMatch (fun env => translateExpr F env none r)
             env name value kind op r.span ctx = .ok c ctx') :
             Sim (N := N) m fs fuel env (.binary sp op l r) c.code := by
-          unfold translateBooleanMatch at h
-          simp only [bind_ok, ite_state] at h
-          obtain ⟨ws, s₁, hws, h⟩ := h
-          split at h
-          · simp at h
-            obtain ⟨rfl, -⟩ := h
-            intro ρs ρo v hag hs hv
-            obtain ⟨w, hw, hl⟩ := optionTestOf_eval m fuel hn hs
-            have hso : ρo.lookup name = some w := by rw [← hag]; exact hw
-            have hvalid : kind = .nullable → w ≠ .undefined := by
-              intro hk hu
-              subst kind
-              subst w
-              simp [IR.Expr.eval, hso] at hv
-            have hl := hl hvalid
-            have hs' : Scoped m (env.narrow name value) ρs :=
-              ⟨fun x => by rw [narrow_has]; exact hs.1 x, hs.2⟩
-            have hr := fun u hu => ihE _ _ _ _ _ _ hws ρs ρo u hag hs' hu
-            have hcases : (op = .or ∧ isNullTest = true) ∨ (op = .and ∧ isNullTest = false) := by
-              revert hcond; cases op <;> cases isNullTest <;> simp +decide
-            rcases hcases with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rw [Eval.eval, hl] <;>
-              cases kind <;> cases w <;>
-                simp +decide [IR.Expr.eval, hso, nullTestVal, Val.truthy, eval_value] at hv ⊢
-            all_goals first | exact hr v hv | (subst hv; rfl) | (subst hv; simp +decide)
-          · simp at h
+          exact translateBooleanMatch_sound m fs fuel ihE hn hcond h
         simp only [bind_pure] at h
         split at h
         · exact narrowSound h
