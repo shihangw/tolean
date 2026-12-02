@@ -137,8 +137,10 @@ reading. There are three such cases:
   way. The refusal of `f(a < b, c > d)` is a known gap tracked by
   [#208](https://github.com/shihangw/tolean/issues/208), not an intended
   restriction. TypeScript 6.0.3 reads two comparisons there, so the parser
-  should accept it without extra parentheses. The remaining work is a
-  speculative type-list parse followed by TypeScript's follow-token test.
+  should accept it without extra parentheses. A conservative follow-token
+  scan can rule out type arguments without parsing the full type grammar:
+  every possible closing `>` must have a follow token that TypeScript rejects.
+  That scan exists but is not yet connected to the parser guard.
   Its round-trip proof needs a stronger relation between source tokens and
   printed tokens. The [plan](../plans/pure-typescript.md#unfinished-parser-work)
   tracks that work.

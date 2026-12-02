@@ -271,15 +271,18 @@ reasoned about in surrounding token contexts and across printed suffixes.
 The current parser still scans token kinds and still refuses
 `f(a < b, c > d)`.
 
-The remaining task is to parse a possible comma-separated type list
-speculatively, then apply TypeScript 6.0.3's follow-token test. In
+TypeScript requires both a successful speculative type-list parse and an
+allowed follow token. Tolean can therefore rule out type arguments without
+parsing types if every possible closing `>` fails the follow-token test. In
 `f(a < b, c > d)`, `b, c` can parse as types, but the following `d` can start
 an expression, so TypeScript reads two comparisons. In
 `f(a < b, c > (d))`, the parenthesis can instead follow type arguments, so
 TypeScript reads a call with type arguments; `f < A, B > (x)` is the same
-kind of ambiguity. The future check must use the token adjacency and
-line-break information that its rules inspect, and the round-trip proof must
-show that printing preserves the probe's decision. Until that work is done,
+kind of ambiguity. A conservative candidate scan must continue after a
+failed candidate and across commas, because commas can separate types. It
+must include each `>` that TypeScript could rescan as a closing delimiter.
+The round-trip proof must show that printing preserves the follow-token
+decision. Until that work is done,
 the parser should keep refusing the type-argument cases and any form whose
 reading it cannot establish. Extending the operator stop set alone does not
 complete #208.
@@ -292,14 +295,20 @@ Tolean's subset. The interpreter tests in that file keep genuine
 type-argument calls refused. These are reference controls, not evidence
 that Tolean now accepts the comparison-argument example.
 
-The parser implementation and its round-trip integration remain unfinished.
-The subset's `parseType` cannot serve as the speculative recognizer, because
-it refuses types such as intersections that TypeScript accepts in an
-expression's type arguments. Treating that refusal as evidence for a
-comparison would accept the wrong reading. The existing `AfterEquiv`
+`Syntax/TypeArgumentFollow.lean` now implements this conservative candidate
+scan as a pure function over tokens. It checks TypeScript 6.0.3's follow-token
+rule, including line breaks and the lookahead after `import`. The scan
+includes every split `>` in a shift and deliberately keeps extra candidates
+when adjacency might let TypeScript rescan an operator. Kernel-checked
+lemmas show that observations preserve the scan and that the new scan permits
+everything that the old scan permits. Concrete checks cover later candidates,
+commas, line breaks and slash tokens.
+
+The parser guard has not switched to that function. Its round-trip
+integration remains unfinished. The existing `AfterEquiv`
 relation compares only the first token kind and `closesKinds`; the existing
 `Follows` proofs use a bracket-and-operator skeleton. Neither establishes
-that a speculative type parse and its follow-token check survive printing.
+that the new follow-token check survives printing.
 The observation-based relations from #242 still need to carry that proof
 through the expression and parser-output lemmas. No round-trip theorem has
 been weakened to bypass this work.
@@ -403,7 +412,7 @@ leaves a gap.
 28. **P2.** Type-argument lookalikes
     ([#208](https://github.com/shihangw/tolean/issues/208)): accept plain
     comparisons such as `f(a < b, c > d)` without accepting genuine type
-    arguments. Complete the speculative type-list parse and TypeScript
+    arguments. Rule out every possible closing delimiter with TypeScript's
     follow-token test, then prove that printing preserves the decision,
     including adjacency and line breaks. The
     [unfinished parser work](#unfinished-parser-work) and
@@ -499,9 +508,9 @@ that the earlier pull request already contains it.
   [#242](https://github.com/shihangw/tolean/pull/242) supplies observations
   and prefix proofs for a later probe, but does not implement that probe.
   Retain #217's bracket-depth rule and pinned-TypeScript controls. The
-  remaining work is the speculative type-list parse, TypeScript's
-  follow-token test, and a round-trip proof that preserves the identifiers,
-  contextual tokens, adjacency and line breaks those checks use.
+  remaining work is to integrate the conservative follow-token scan with the
+  parser guard and prove that printing preserves its decision. Keep the
+  identifiers, contextual tokens and line breaks that the check reads.
 
 ## Open questions
 
