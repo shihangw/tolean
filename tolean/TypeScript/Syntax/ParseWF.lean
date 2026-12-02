@@ -104,9 +104,9 @@ macro_rules
 /-- `after`, the printed tokens after a node, ends the scan for a `>` wherever
 `rest`, the tokens after the node in the source, ends it. And `after` does
 not start with `{`. -/
-def Follows (rest after : List TokenKind) : Prop :=
-  ProbeFollows (closesKinds 0) rest after ∧
-    after.head? ≠ some (.punct "{")
+def Follows (rest after : List (TokenKind × Bool)) : Prop :=
+  ProbeFollows (closesKinds 0) (rest.map Prod.fst) (after.map Prod.fst) ∧
+    (after.map Prod.fst).head? ≠ some (.punct "{")
 
 /-- The scan of `a ++ [c]`, where `c` is `;` or `)`, finds a `>` only in `a`. -/
 theorem closesKinds_end : ∀ (d : Nat) (a rest : List TokenKind) (c : String), (c = ";" ∨ c = ")") →
@@ -118,9 +118,9 @@ theorem closesKinds_end : ∀ (d : Nat) (a rest : List TokenKind) (c : String), 
     simp only [List.cons_append, closesKinds] at h ⊢
     split at h <;> simp_all
 
-theorem follows_end {rest : List TokenKind} {c : String} (hc : c = ";" ∨ c = ")") :
-    Follows rest [.punct c] :=
-  ⟨fun a h => closesKinds_end 0 a rest c hc h, by rcases hc with rfl | rfl <;> simp⟩
+theorem follows_end {rest : List (TokenKind × Bool)} {c : String} (hc : c = ";" ∨ c = ")") :
+    Follows rest [(.punct c, false)] :=
+  ⟨fun a h => by simpa using closesKinds_end 0 a _ c hc h, by rcases hc with rfl | rfl <;> simp⟩
 
 /-- The scan of `a ++ [:]` finds a `>` only in `a`. -/
 theorem closesKinds_colon : ∀ (d : Nat) (a rest : List TokenKind),
@@ -132,21 +132,22 @@ theorem closesKinds_colon : ∀ (d : Nat) (a rest : List TokenKind),
     split at h <;> simp_all
 
 /-- A `:` follows an expression as the end of a statement does. -/
-theorem follows_colon {rest : List TokenKind} : Follows rest [.punct ":"] :=
-  ⟨fun a h => closesKinds_colon 0 a rest h, by simp⟩
+theorem follows_colon {rest : List (TokenKind × Bool)} : Follows rest [(.punct ":", false)] :=
+  ⟨fun a h => by simpa using closesKinds_colon 0 a _ h, by simp⟩
 
 /-- Tokens with the same skeleton before both lists keep `Follows`. -/
-theorem Follows.prefix {rest after p p' : List TokenKind} (h : Follows rest after) (hs : skel p = skel p')
-    (hh : p'.head? ≠ some (.punct "{")) : Follows (p ++ rest) (p' ++ after) := by
-  refine ⟨h.1.prefix (skel_prefix_equiv hs), ?_⟩
+theorem Follows.prefix {rest after : List (TokenKind × Bool)} {p : List Token} {p' : List TokenKind}
+    (h : Follows rest after) (hs : skel (p.map (·.kind)) = skel p')
+    (hh : p'.head? ≠ some (.punct "{")) : Follows (p.map Token.seen ++ rest) (sameLine p' ++ after) := by
+  refine ⟨by simpa only [List.map_append, seen_fst, sameLine_fst] using h.1.prefix (skel_prefix_equiv hs), ?_⟩
   cases p' with
   | nil => simpa using h.2
   | cons k _ => simpa using hh
 
-theorem Follows.prefix_scan {rest after p p' : List TokenKind} (h : Follows rest after)
-    (hs : ScanEq (skel p) (skel p')) (hh : p'.head? ≠ some (.punct "{")) :
-    Follows (p ++ rest) (p' ++ after) := by
-  refine ⟨h.1.prefix hs.of_skeletons.probeEquiv, ?_⟩
+theorem Follows.prefix_scan {rest after : List (TokenKind × Bool)} {p : List Token} {p' : List TokenKind}
+    (h : Follows rest after) (hs : ScanEq (skel (p.map (·.kind))) (skel p')) (hh : p'.head? ≠ some (.punct "{")) :
+    Follows (p.map Token.seen ++ rest) (sameLine p' ++ after) := by
+  refine ⟨by simpa only [List.map_append, seen_fst, sameLine_fst] using h.1.prefix hs.of_skeletons.probeEquiv, ?_⟩
   cases p' with
   | nil => simpa using h.2
   | cons k _ => simpa using hh
@@ -2025,10 +2026,10 @@ theorem refuseSplitMember_inv {s s' : ParseState} (h : Parse.refuseSplitMember s
 
 /-- Facts that a parser of list items gives for each item it reads. -/
 def GivesItem {α : Type} (T : Edition) (wf : α → Bool) (tokens : α → List TokenKind)
-    (afterOK : List TokenKind → α → Bool) (p : ParseM α) : Prop :=
+    (afterOK : List (TokenKind × Bool) → α → Bool) (p : ParseM α) : Prop :=
   ∀ s x s', Ready s → s.target = T → p s = .ok x s' →
     Ready s' ∧ Kept s s' ∧ (∃ src, s.rest = src ++ s'.rest ∧ ScanEq (skel (src.map (·.kind))) (skel (tokens x))) ∧
-      wf x = true ∧ ∀ after, Follows (s'.rest.map (·.kind)) after → afterOK after x = true
+      wf x = true ∧ ∀ after, Follows (s'.rest.map Token.seen) after → afterOK after x = true
 
 theorem joined_snoc (sep : String) : ∀ (xs : List (List TokenKind)) (y : List TokenKind), xs ≠ [] →
     joined sep (xs ++ [y]) = joined sep xs ++ .punct sep :: y
@@ -2038,9 +2039,9 @@ theorem joined_snoc (sep : String) : ∀ (xs : List (List TokenKind)) (y : List 
     simp only [List.cons_append, joined] at this ⊢
     rw [this]; simp
 
-theorem ListAfter.snoc {α : Type} {afterOK : List TokenKind → α → Bool} {tokens : α → List TokenKind}
-    {C : List TokenKind} : ∀ (items : List α) (x : α),
-      ListAfter afterOK tokens (.punct "," :: tokens x ++ C) items → afterOK C x = true →
+theorem ListAfter.snoc {α : Type} {afterOK : List (TokenKind × Bool) → α → Bool} {tokens : α → List TokenKind}
+    {C : List (TokenKind × Bool)} : ∀ (items : List α) (x : α),
+      ListAfter afterOK tokens (sameLine (.punct "," :: tokens x) ++ C) items → afterOK C x = true →
       ListAfter afterOK tokens C (items ++ [x])
   | [], x, _, hx => by simpa [ListAfter] using hx
   | [a], x, ha, hx => by
@@ -2059,7 +2060,7 @@ theorem ListAfter.snoc {α : Type} {afterOK : List TokenKind → α → Bool} {t
     rw [hj]
     simpa using ha1
 
-theorem Expr.afterOKList_of {close : List TokenKind} :
+theorem Expr.afterOKList_of {close : List (TokenKind × Bool)} :
     ∀ es : List Expr, ListAfter (fun after e => e.afterOK after) Expr.tokens close es →
       Expr.afterOKList close es = true
   | [], _ => by simp [Expr.afterOKList]
@@ -2069,7 +2070,7 @@ theorem Expr.afterOKList_of {close : List TokenKind} :
     simp only [Expr.afterOKList, Bool.and_eq_true]
     exact ⟨h.1, Expr.afterOKList_of (f :: rest) h.2⟩
 
-theorem Property.afterOKList_of {close : List TokenKind} :
+theorem Property.afterOKList_of {close : List (TokenKind × Bool)} :
     ∀ ps : List Property, ListAfter (fun after q => q.afterOK after) Property.tokens close ps →
       Property.afterOKList close ps = true
   | [], _ => by simp [Property.afterOKList]
@@ -2088,15 +2089,15 @@ theorem skel_joined_snoc (xs : List (List TokenKind)) (y : List TokenKind) :
     simp [skel, skelKind]
 
 /-- The loop over a list, after the items `items`, at `st`, from `s₀`. -/
-def ListSoFar {α : Type} (wf : α → Bool) (tokens : α → List TokenKind) (afterOK : List TokenKind → α → Bool)
+def ListSoFar {α : Type} (wf : α → Bool) (tokens : α → List TokenKind) (afterOK : List (TokenKind × Bool) → α → Bool)
     (s₀ : ParseState) (items : Array α) (st : ParseState) : Prop :=
   Ready st ∧ Kept s₀ st ∧
     (∃ src, s₀.rest = src ++ st.rest ∧ ScanEq (skel (src.map (·.kind))) (skel (joined "," (items.toList.map tokens)))) ∧
     (∀ x ∈ items.toList, wf x = true) ∧
-    ∀ C, Follows (st.rest.map (·.kind)) C → ListAfter afterOK tokens C items.toList
+    ∀ C, Follows (st.rest.map Token.seen) C → ListAfter afterOK tokens C items.toList
 
 theorem listStep_inv {α : Type} {T : Edition} {wf : α → Bool} {tokens : α → List TokenKind}
-    {afterOK : List TokenKind → α → Bool} {close : String} {refuse : Token → ParseM Unit} {p : ParseM α}
+    {afterOK : List (TokenKind × Bool) → α → Bool} {close : String} {refuse : Token → ParseM Unit} {p : ParseM α}
     (hp : GivesItem T wf tokens afterOK p) (hrefuse : ∀ t s s', refuse t s = .ok () s' → s' = s)
     {s₀ : ParseState} {items items' : Array α} {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
     (hI : ListSoFar wf tokens afterOK s₀ items st) (h : Parse.listStep close refuse p items st = .ok (items', b) st') :
@@ -2137,10 +2138,10 @@ theorem listStep_inv {α : Type} {T : Edition} {wf : α → Bool} {tokens : α �
         simp only [List.map_append, List.map_cons, List.map_nil]
         rw [skel_joined_snoc]
         simpa only [skel_append, hcs, List.append_nil] using hskel.append hyskel
-      · have h2 : Follows (s₂.rest.map (·.kind)) C := by
+      · have h2 : Follows (s₂.rest.map Token.seen) C := by
           rw [hc3, List.map_append]
           exact hC.prefix (p' := []) (by simpa using hcs) (by simp)
-        have h1 : Follows (s₁.rest.map (·.kind)) (.punct "," :: tokens y ++ C) := by
+        have h1 : Follows (s₁.rest.map Token.seen) (sameLine (.punct "," :: tokens y) ++ C) := by
           rw [hysrc, List.map_append]
           exact h2.prefix_scan (p' := .punct "," :: tokens y)
             (by simpa [skel, skelKind] using hyskel) (by simp)
@@ -2241,7 +2242,7 @@ structure GaveE (T : Edition) (level : Level) (s : ParseState) (e : Expr) (s' : 
   tokens : ∃ src, s.rest = src ++ s'.rest ∧ ScanEq (skel (src.map (·.kind))) (skel e.tokens) ∧
     (src.map (·.kind)).head? = e.tokens.head?
   wf : e.wfAt T level = true
-  after : ∀ after, Follows (s'.rest.map (·.kind)) after → e.afterOK after = true
+  after : ∀ after, Follows (s'.rest.map Token.seen) after → e.afterOK after = true
   ok : WordsOK T e.words
 
 def GivesE (T : Edition) (level : Level) (p : ParseM Expr) : Prop :=
@@ -2321,7 +2322,7 @@ theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseA
   · intro after hf
     simp only [Expr.afterOK, Bool.and_eq_true]
     refine ⟨gl.after _ ?_, gv.after _ hf⟩
-    have := hf.prefix_scan (p := (a ++ vsrc).map (·.kind)) (p' := symbol op.symbol ++ value.tokens)
+    have := hf.prefix_scan (p := (a ++ vsrc)) (p' := symbol op.symbol ++ value.tokens)
       (by simp only [List.map_append, skel_append, hk]; scan_congr)
       (head_append_ne (symbol_assignOp_head op) (List.ne_nil_of_length_pos (length_symbol_assignOp op)))
     simpa [hst, List.append_assoc] using this
@@ -2448,13 +2449,13 @@ theorem parseConditional_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (P
     · intro after hf
       simp only [Expr.afterOK, Bool.and_eq_true]
       have hfb := hf
-      have hfa : Follows ((c :: bsrc ++ s₄.rest).map (·.kind)) (.punct ":" :: b.tokens ++ after) := by
-        have := hf.prefix_scan (p := (c :: bsrc).map (·.kind)) (p' := .punct ":" :: b.tokens)
+      have hfa : Follows ((c :: bsrc ++ s₄.rest).map Token.seen) (sameLine (.punct ":" :: b.tokens) ++ after) := by
+        have := hf.prefix_scan (p := (c :: bsrc)) (p' := .punct ":" :: b.tokens)
           (by simp (config := { decide := true }) only [List.map_cons, skel_cons, hck, ↓reduceIte]; scan_congr) (by simp)
         simpa [List.append_assoc] using this
-      have hft : Follows ((q :: (asrc ++ c :: bsrc ++ s₄.rest)).map (·.kind))
-          (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens ++ after) := by
-        have := hfa.prefix_scan (p := (q :: asrc).map (·.kind)) (p' := .punct "?" :: a.tokens)
+      have hft : Follows ((q :: (asrc ++ c :: bsrc ++ s₄.rest)).map Token.seen)
+          (sameLine (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens) ++ after) := by
+        have := hfa.prefix_scan (p := (q :: asrc)) (p' := .punct "?" :: a.tokens)
           (by simp (config := { decide := true }) only [List.map_cons, skel_cons, hqk, ↓reduceIte]; scan_congr) (by simp)
         simpa [List.append_assoc] using this
       refine ⟨⟨gt.after _ ?_, ga.after _ ?_⟩, gb.after _ hfb⟩
@@ -2647,7 +2648,7 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       · intro after hf
         simp only [Expr.afterOK]
         apply g.after
-        have := hf.prefix (p := [x.kind, c.kind]) (p' := [.ident "as", .keyword "const"])
+        have := hf.prefix (p := [x, c]) (p' := [.ident "as", .keyword "const"])
           (by simp [hxa, hck, skel, skelKind]) (by simp)
         rw [hs, hr]; simpa using this
       · simp only [Expr.words]
@@ -2679,7 +2680,7 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
       · intro after hf
         simp only [Expr.afterOK]
         apply g.after
-        have := hf.prefix_scan (p := (x :: tsrc).map (·.kind)) (p' := .ident "satisfies" :: ty.tokens)
+        have := hf.prefix_scan (p := (x :: tsrc)) (p' := .ident "satisfies" :: ty.tokens)
           (by simpa [hxs, skel_cons, skelKind] using ht2) (by simp)
         rw [hs, hr]; simpa using this
       · simp only [Expr.words]
@@ -2791,9 +2792,9 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
           have h3 : closesKinds 0 (rhs.tokens ++ s₆.rest.map (·.kind)) = false := by
             rw [← hsc]
             exact (hr2.of_skeletons.at_depth 0 _).symm
-          simp [hf.1 _ h3]
+          simp [hf.1 _ (by simpa using h3)]
         · rfl
-      · have := hf.prefix_scan (p := (a ++ rsrc).map (·.kind)) (p' := symbol op.symbol ++ rhs.tokens)
+      · have := hf.prefix_scan (p := (a ++ rsrc)) (p' := symbol op.symbol ++ rhs.tokens)
           (by simp only [List.map_append, skel_append, hk]; scan_congr)
           (head_append_ne (symbol_binOp_head op) (List.ne_nil_of_length_pos (length_symbol_binOp op)))
         simpa [hst, List.append_assoc] using this
@@ -2920,7 +2921,7 @@ theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.pa
       · intro after hf
         simp only [Expr.afterOK]
         apply ga.after
-        have := hf.prefix (p := [y.kind]) (p' := [.punct op.symbol]) (by rw [hk])
+        have := hf.prefix (p := [y]) (p' := [.punct op.symbol]) (by simp only [List.map_cons, List.map_nil]; rw [hk])
           (by cases op <;> simp [UpdateOp.symbol])
         simpa [hs₁] using this
     · rw [if_neg hsimple] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
@@ -2929,7 +2930,7 @@ theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.pa
 
 /-- The loop over a list gives a list whose items are well formed. -/
 theorem list_inv {α : Type} {T : Edition} {wf : α → Bool} {tokens : α → List TokenKind}
-    {afterOK : List TokenKind → α → Bool} {close : String} {refuse : Token → ParseM Unit} {p : ParseM α}
+    {afterOK : List (TokenKind × Bool) → α → Bool} {close : String} {refuse : Token → ParseM Unit} {p : ParseM α}
     (hp : GivesItem T wf tokens afterOK p) (hrefuse : ∀ t s s', refuse t s = .ok () s' → s' = s)
     {s₁ : ParseState} {n : Nat} {items : Array α} {st : ParseState} (hR : Ready s₁) (hT : s₁.target = T)
     (h : Parse.iterate n #[] (Parse.listStep close refuse p) s₁ = .ok items st) :
@@ -2988,7 +2989,7 @@ structure GaveArgs (T : Edition) (s : ParseState) (args : List Expr) (s' : Parse
   tokens : ∃ src, s.rest = src ++ s'.rest ∧
     ScanEq (skel (src.map (·.kind))) (skel (enclose "(" ")" (Expr.wordsOf args)).flatten)
   wf : Expr.allWF T args = true
-  after : ∀ after, Follows (s'.rest.map (·.kind)) after → Expr.afterOKList (.punct ")" :: after) args = true
+  after : ∀ after, Follows (s'.rest.map Token.seen) after → Expr.afterOKList ((.punct ")", false) :: after) args = true
   ok : WordsOK T (enclose "(" ")" (Expr.wordsOf args))
 
 def GivesArgs (T : Edition) (p : ParseM (List Expr)) : Prop :=
@@ -2996,7 +2997,7 @@ def GivesArgs (T : Edition) (p : ParseM (List Expr)) : Prop :=
 
 /-- A bracketed list: its open token, its items and its close token. -/
 theorem bracketed {α : Type} {wf : α → Bool} {tokens : α → List TokenKind}
-    {afterOK : List TokenKind → α → Bool} {o c : String} {s₁ st s' : ParseState} {items : Array α}
+    {afterOK : List (TokenKind × Bool) → α → Bool} {o c : String} {s₁ st s' : ParseState} {items : Array α}
     {lp rp : Token} {r : List Token} (hs : s₁.rest = lp :: r) (hlp : lp.kind = .punct o)
     (hc : c = ")" ∨ c = "]" ∨ c = "}")
     (hL : ListSoFar wf tokens afterOK (past s₁ lp r) items st)
@@ -3006,7 +3007,7 @@ theorem bracketed {α : Type} {wf : α → Bool} {tokens : α → List TokenKind
         ScanEq (skel (src.map (·.kind))) (skel (.punct o :: joined "," (items.toList.map tokens) ++ [.punct c])) ∧
         (src.map (·.kind)).head? = some (.punct o)) ∧
       (∀ x ∈ items.toList, wf x = true) ∧
-      ∀ after, Follows (s'.rest.map (·.kind)) after → ListAfter afterOK tokens (.punct c :: after) items.toList := by
+      ∀ after, Follows (s'.rest.map Token.seen) after → ListAfter afterOK tokens ((.punct c, false) :: after) items.toList := by
   obtain ⟨hR, hK, ⟨src, h1, h2⟩, hwf, hafter⟩ := hL
   obtain ⟨hrk, r₂, hs₂, rfl, hR₂⟩ := expectPunct_inv hR hrp
   refine ⟨hR₂, hK.trans (Kept.past _ _ _), ⟨lp :: src ++ [rp], ?_, ?_, by simp [hlp]⟩, hwf,
@@ -3015,7 +3016,7 @@ theorem bracketed {α : Type} {wf : α → Bool} {tokens : α → List TokenKind
   · simp only [List.map_append, List.map_cons, List.map_nil, skel_append, skel_cons, hlp, hrk,
       List.cons_append]
     scan_congr
-  · have := hf.prefix (p := [rp.kind]) (p' := [.punct c]) (by rw [hrk]) (by rcases hc with rfl | rfl | rfl <;> simp)
+  · have := hf.prefix (p := [rp]) (p' := [.punct c]) (by simp only [List.map_cons, List.map_nil]; rw [hrk]) (by rcases hc with rfl | rfl | rfl <;> simp)
     simpa [hs₂] using this
 
 theorem parseArguments_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
@@ -3066,7 +3067,7 @@ theorem keyValue_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.pars
       Parse.spanFrom start >>= fun sp => pure (Property.keyValue sp key value)) (past s t r) = .ok q s') :
     Ready s' ∧ Kept s s' ∧ (∃ src, s.rest = src ++ s'.rest ∧ ScanEq (skel (src.map (·.kind))) (skel q.tokens)) ∧
       (Property.wf T q && q.words.all (Word.ok T)) = true ∧
-      ∀ after, Follows (s'.rest.map (·.kind)) after → q.afterOK after = true := by
+      ∀ after, Follows (s'.rest.map Token.seen) after → q.afterOK after = true := by
   have hne : c.kind ≠ .eof := by rw [hc]; simp
   have hs' : (past s t r).rest = c :: r₁ := hs₁
   rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₁ hs' hne)), Parse.bind_ok] at h
@@ -3361,7 +3362,7 @@ theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse
       · intro after hf
         simp only [Expr.afterOK, Bool.and_eq_true, notFirst, bne_iff_ne, ne_eq]
         refine ⟨hf.2, gi.after _ ?_⟩
-        have := hf.prefix (p := [rp.kind]) (p' := [.punct ")"]) (by rw [hrk]) (by simp)
+        have := hf.prefix (p := [rp]) (p' := [.punct ")"]) (by simp only [List.map_cons, List.map_nil]; rw [hrk]) (by simp)
         simpa [hs₂] using this
     by_cases h2 : p = "["
     · subst h2; simp only at h; exact hArr _ _ _ hR hT h
@@ -3426,8 +3427,8 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
     · intro after hf
       simp only [Expr.afterOK]
       apply g.after
-      have := hf.prefix (p := [x.kind, nm.kind]) (p' := .punct "." :: propertyName name)
-        (by rw [hx1, hx2]) (by simp)
+      have := hf.prefix (p := [x, nm]) (p' := .punct "." :: propertyName name)
+        (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2]) (by simp)
       simpa [hs, show r = nm :: r₂ from hs₂] using this
   rw [if_neg hdot] at h
   by_cases hlb : x.isPunct "[" = true
@@ -3457,11 +3458,11 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
     · simp only [Expr.wfAt, Bool.and_eq_true]; exact ⟨g.wf, gi.wf⟩
     · intro after hf
       simp only [Expr.afterOK, Bool.and_eq_true]
-      have hfi : Follows ((rb :: r₂).map (·.kind)) (.punct "]" :: after) := by
-        have := hf.prefix (p := [rb.kind]) (p' := [.punct "]"]) (by rw [hrk]) (by simp)
+      have hfi : Follows ((rb :: r₂).map Token.seen) ((.punct "]", false) :: after) := by
+        have := hf.prefix (p := [rb]) (p' := [.punct "]"]) (by simp only [List.map_cons, List.map_nil]; rw [hrk]) (by simp)
         simpa using this
       refine ⟨g.after _ ?_, gi.after _ (by rw [hs₂]; exact hfi)⟩
-      have := hfi.prefix_scan (p := (x :: isrc).map (·.kind)) (p' := .punct "[" :: idx.tokens)
+      have := hfi.prefix_scan (p := (x :: isrc)) (p' := .punct "[" :: idx.tokens)
         (by simp only [List.map_cons, skel_cons, hxk]; scan_congr) (by simp)
       simpa [hs, hr, List.append_assoc] using this
   rw [if_neg hlb] at h
@@ -3485,7 +3486,7 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
     · intro after hf
       simp only [Expr.afterOK, Bool.and_eq_true]
       refine ⟨g.after _ ?_, ga.after _ hf⟩
-      have := hf.prefix_scan (p := asrc.map (·.kind)) (p' := (enclose "(" ")" (Expr.wordsOf args)).flatten) ha2
+      have := hf.prefix_scan (p := asrc) (p' := (enclose "(" ")" (Expr.wordsOf args)).flatten) ha2
         (by rw [tokens_args]; simp)
       simpa [ha1] using this
   rw [if_neg hlp] at h
@@ -3538,11 +3539,11 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
         exact ⟨hTs ▸ hsup, g.wf, gi.wf⟩
       · intro after hf
         simp only [Expr.afterOK, Bool.and_eq_true]
-        have hfi : Follows ((rb :: r₂).map (·.kind)) (.punct "]" :: after) := by
-          have := hf.prefix (p := [rb.kind]) (p' := [.punct "]"]) (by rw [hrk]) (by simp)
+        have hfi : Follows ((rb :: r₂).map Token.seen) ((.punct "]", false) :: after) := by
+          have := hf.prefix (p := [rb]) (p' := [.punct "]"]) (by simp only [List.map_cons, List.map_nil]; rw [hrk]) (by simp)
           simpa using this
         refine ⟨g.after _ ?_, gi.after _ (by rw [hs₂]; exact hfi)⟩
-        have := hfi.prefix_scan (p := (x :: lb :: isrc).map (·.kind))
+        have := hfi.prefix_scan (p := (x :: lb :: isrc))
           (p' := .punct "?." :: .punct "[" :: idx.tokens)
           (by simp only [List.map_cons, skel_cons, hxk, hlbk]; scan_congr) (by simp)
         simpa [hs, hr, List.append_assoc] using this
@@ -3576,8 +3577,8 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
     · intro after hf
       simp only [Expr.afterOK]
       apply g.after
-      have := hf.prefix (p := [x.kind, nm.kind]) (p' := .punct "?." :: propertyName name)
-        (by rw [hx1, hx2]) (by simp)
+      have := hf.prefix (p := [x, nm]) (p' := .punct "?." :: propertyName name)
+        (by simp only [List.map_cons, List.map_nil]; rw [hx1, hx2]) (by simp)
       simpa [hs, show r = nm :: r₂ from hs₂] using this
   rw [if_neg hq] at h
   by_cases hb : (x.isPunct "!" && !x.newlineBefore) = true
@@ -4615,7 +4616,7 @@ theorem parseExpressionStatement_inv {T : Edition} {f : Nat} {s s' : ParseState}
     {r : List Token} (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
     (h : Parse.parseExpressionStatement (f + 1) s = .ok st s') :
     Ready s' ∧ Kept s s' ∧ ∃ sp e, st = .exprStmt sp e ∧ e.wfAt T .assign = true ∧
-      e.afterOK [.punct ";"] = true ∧ e.tokens.head? = some x.kind ∧ WordsOK T e.words := by
+      e.afterOK [(.punct ";", false)] = true ∧ e.tokens.head? = some x.kind ∧ WordsOK T e.words := by
   simp only [Parse.parseExpressionStatement] at h
   rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
   obtain ⟨e, s₁, he, h⟩ := h
