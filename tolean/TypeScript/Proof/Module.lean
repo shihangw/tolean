@@ -38,6 +38,13 @@ open tolean.TypeScript.Eval (Val Outcome)
 
 /-! ### What a declaration does to the state -/
 
+/-- The translator's lexical-range check sees the same module bindings as
+the interpreter's name resolution. -/
+theorem ConstantNames.bound {m : Eval.Scope} {env : Translate.Env}
+    (h : ConstantNames m env) (name : String) :
+    (Eval.resolveConstant m name).isSome = env.constants.any (·.name == name) := by
+  rw [h.lookup, Option.isSome_map, List.isSome_find?]
+
 section State
 
 variable {α : Type}
@@ -100,7 +107,7 @@ theorem declareTopLevel_ok {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
     · simp only [pure_ok] at h
       refine ⟨h.2.symm, fun f hf heq => hn ?_⟩
       simp only [Ctx.taken, Bool.or_eq_true, List.any_eq_true, beq_iff_eq]
-      exact Or.inl (Or.inr ⟨f, hf, heq⟩)
+      exact Or.inl (Or.inl (Or.inr ⟨f, hf, heq⟩))
 
 /-- A name that the file declares at its top is one that it has not declared. -/
 theorem declareTopLevel_fresh {sp : Span} {name : String} {s s' : Ctx} {u : Unit}
@@ -400,6 +407,14 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
   cases ret with
   | none => simp at h
   | some returnType =>
+    simp only [bind_ok, get_ok] at h
+    obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+    simp only [ite_state] at h
+    split at h
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    simp only [pure_bind] at h
     simp only [bind_ok] at h
     obtain ⟨name', s₁, hname, u, s₂, htop, u₁, s₂', hcheck, u₂, s₂'', hscope, c, s₃, hget, ⟨env, lp, ts⟩, s₄,
       hfold, h⟩ := h
@@ -419,7 +434,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
         split at hg
         · simp at hg
         · rename_i hfresh
-          simp only [pure_bind, bind_ok, pure_ok] at hg
+          simp only [bind_ok, pure_ok] at hg
           obtain ⟨ty, s₃, -, rfl, -⟩ := hg
           refine ⟨by simpa using hfresh, fun x => ?_⟩
           rw [has_add]
@@ -434,7 +449,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
         obtain ⟨rfl, -⟩ := checkLocalName_ok hpn
         split at hg
         · simp at hg
-        · simp only [pure_bind, bind_ok, pure_ok] at hg
+        · simp only [bind_ok, pure_ok] at hg
           obtain ⟨ty, s₃, -, rfl, -⟩ := hg
           refine ⟨fun x => ?_, rfl, _, rfl⟩
           rw [has_add]
@@ -459,7 +474,6 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     -- parameter only refuses.
     split at h
     · rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _)
-    simp only [pure_bind] at h
     -- So does the check that the function changes only collections it owns.
     split at h
     · rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _)
