@@ -243,6 +243,32 @@ def sameLine (ks : List TokenKind) : List (TokenKind × Bool) := ks.map (·, fal
 @[simp] theorem sameLine_cons (k : TokenKind) (ks : List TokenKind) :
     sameLine (k :: ks) = (k, false) :: sameLine ks := rfl
 
+/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
+def followObs : List (TokenKind × Bool) → Bool
+  | [] => true
+  | (k, nl) :: rest =>
+    match k with
+    | .punct "(" => true
+    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
+    | _ => nl || Parse.typeArgumentFollowBinary k ||
+        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
+
+/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
+def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else closeObs (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else closeObs depth rest
+    | .punct ">" => followObs rest || closeObs depth rest
+    | _ => closeObs depth rest
+
 @[simp] theorem sameLine_append (a b : List TokenKind) : sameLine (a ++ b) = sameLine a ++ sameLine b :=
   List.map_append
 
@@ -274,6 +300,37 @@ theorem seen_sameLine {ts : List Token} (h : ∀ y ∈ ts, NoBreak y) :
     by_cases hk : t.kind = .punct "("
     · simp [Token.seen, hk]
     · simp [Token.seen, ht hk]
+
+/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
+theorem followObs_seen (ts : List Token) :
+    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
+  cases ts with
+  | nil => rfl
+  | cons t r =>
+    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
+    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
+    by_cases hk : t.kind = .punct "("
+    · simp [hk]
+    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
+      simp only [hb, Bool.and_true]
+      generalize t.kind = k
+      split <;> simp_all
+
+/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
+theorem closeObs_seen (depth : Nat) (ts : List Token) :
+    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t r ih =>
+    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
+    split <;> simp_all [followObs_seen]
+
+/-- The binary step's guard on printed tokens: tokens with no line break
+before them, then the tokens after them, as `closeObs` sees them. -/
+theorem possibleTypeArgumentClose_printed {d : Nat} {ts : List Token} {ks : List TokenKind}
+    (hk : ts.map (·.kind) = ks) (hn : ∀ y ∈ ts, NoBreak y) (rest : List Token) :
+    Parse.possibleTypeArgumentClose d (ts ++ rest) = closeObs d (sameLine ks ++ rest.map Token.seen) := by
+  rw [← closeObs_seen, List.map_append, seen_sameLine hn, hk]
 
 def Param.wf (p : Param) : Bool := exprName p.name && (match p.type with | some t => t.wf | none => true)
 
@@ -375,7 +432,7 @@ def Expr.afterOK (after : List (TokenKind × Bool)) : Expr → Bool
   | .regexp .. => true
   | .this _ => true
   | .binary _ op l r =>
-    (if op == .lt || op == .shl then !closesKinds 0 (r.tokens ++ after.map Prod.fst) else true) &&
+    (if op == .lt || op == .shl then !closeObs 0 (sameLine r.tokens ++ after) else true) &&
       l.afterOK (sameLine (symbol op.symbol ++ r.tokens) ++ after) && r.afterOK after
   | .paren _ inner => notFirst (.punct "{") (after.map Prod.fst) && inner.afterOK ((.punct ")", false) :: after)
   | .member _ obj name => obj.afterOK (sameLine (.punct "." :: propertyName name) ++ after)
@@ -2700,7 +2757,7 @@ theorem binStep_go {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Po
     (hs : s.rest = a ++ b) (ha : a.map (·.kind) = symbol op.symbol) (hc : Chained a)
     (hb : ∃ u r, b = u :: r ∧ startsExpr u.kind = true) (hm : m ≤ op.precedence)
     (hexp : op = .exp → ∀ sp o x, acc ≠ .unary sp o x)
-    (hlt : op = .lt ∨ op = .shl → Parse.closesTypeArguments 0 b = false)
+    (hlt : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 b = false)
     (hT : op.allowedIn s.target = true)
     (hskip : Parse.skip a.length s = .ok () s₁)
     (hp : pr (rhsPrec op) s₁ = .ok rhs s₂)
@@ -2813,15 +2870,14 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       hra
     have hexp : op = .exp → ∀ sp o x, l' ≠ .unary sp o x := fun h =>
       notUnary_of_erase hel (leftOK_exp (h ▸ hlo))
-    have hlt' : op = .lt ∨ op = .shl → Parse.closesTypeArguments 0 (u :: (b' ++ rest)) = false := by
+    have hlt' : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 (u :: (b' ++ rest)) = false := by
       intro h
       have hc' : (op == .lt || op == .shl) = true := by rcases h with rfl | rfl <;> rfl
       rw [hc'] at hclose
       simp only [if_true, Bool.not_eq_true'] at hclose
-      rw [closesTypeArguments_kinds]
-      rw [show (u :: (b' ++ rest)).map (·.kind) = r.tokens ++ rest.map (·.kind) by
-        rw [← List.cons_append, List.map_append, hb.kinds]; rfl]
-      simpa using hclose
+      rw [← List.cons_append, possibleTypeArgumentClose_printed hb.kinds
+        (fun y hy => hn y (by simp at hy ⊢; simp [hy])) rest]
+      simpa [Expr.tokens] using hclose
     have hT' : op.allowedIn s₁.target = true := by rw [hL.target_eq, hT]; exact hA
     have hmix' : ((op == .coalesce && (l'.isLogical || r'.isLogical)) ||
         ((op == .and || op == .or) && (l'.isCoalesce || r'.isCoalesce))) = false := by
@@ -3903,18 +3959,6 @@ def scanKinds (depth : Nat) : List TokenKind → TypeArgScan
     | .punct ">" => .done true
     | _ => scanKinds depth rest
 
-def TypeArgScan.found : TypeArgScan → Bool
-  | .more _ => false
-  | .done b => b
-
-theorem closesKinds_scan (d : Nat) (ks : List TokenKind) :
-    closesKinds d ks = (scanKinds d ks).found := by
-  induction ks generalizing d with
-  | nil => rfl
-  | cons k ks ih =>
-    by_cases hd : d = 0 <;> simp only [closesKinds, scanKinds, hd]
-    all_goals split <;> simp_all [TypeArgScan.found]
-
 theorem scanKinds_append (d : Nat) (a b : List TokenKind) :
     scanKinds d (a ++ b) =
       match scanKinds d a with
@@ -3927,61 +3971,11 @@ theorem scanKinds_append (d : Nat) (a b : List TokenKind) :
     split <;> simp_all
     all_goals split <;> simp_all
 
-/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
-def followObs : List (TokenKind × Bool) → Bool
-  | [] => true
-  | (k, nl) :: rest =>
-    match k with
-    | .punct "(" => true
-    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
-    | _ => nl || Parse.typeArgumentFollowBinary k ||
-        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
-
 /-- `followObs` reads the tail of a list only through its first kind. -/
 theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Bool)}
     (h : (a.map Prod.fst).head? = (b.map Prod.fst).head?) :
     followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
   simp only [followObs]; rw [h]
-
-/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
-theorem followObs_seen (ts : List Token) :
-    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
-  cases ts with
-  | nil => rfl
-  | cons t r =>
-    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
-    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
-    by_cases hk : t.kind = .punct "("
-    · simp [hk]
-    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
-      simp only [hb, Bool.and_true]
-      generalize t.kind = k
-      split <;> simp_all
-
-/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
-def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
-  | [] => false
-  | (k, _) :: rest =>
-    match k with
-    | .eof => false
-    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
-    | .punct ")" | .punct "]" | .punct "}" =>
-      if depth == 0 then false else closeObs (depth - 1) rest
-    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
-    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
-    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
-      if depth == 0 then false else closeObs depth rest
-    | .punct ">" => followObs rest || closeObs depth rest
-    | _ => closeObs depth rest
-
-/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
-theorem closeObs_seen (depth : Nat) (ts : List Token) :
-    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
-  induction ts generalizing depth with
-  | nil => rfl
-  | cons t r ih =>
-    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
-    split <;> simp_all [followObs_seen]
 
 /-- Every `>` is a candidate for `closeObs`, and `possibleTypeArgumentClose`
 returns true only where `closesTypeArguments` does. -/
@@ -4088,18 +4082,6 @@ theorem Neutral.append {a b : List TokenKind} (ha : Neutral a) (hb : Neutral b) 
     simp only [hs] at h
     subst n
     exact hb.1 d
-
-theorem Neutral.congr {ks a b : List TokenKind} (h : Neutral ks) {d : Nat}
-    (hab : closesKinds d a = closesKinds d b) :
-    closesKinds d (ks ++ a) = closesKinds d (ks ++ b) := by
-  rw [closesKinds_scan, closesKinds_scan, scanKinds_append, scanKinds_append]
-  have hn := h.1 d
-  cases hs : scanKinds d ks with
-  | done v => rfl
-  | more n =>
-    simp only [hs] at hn
-    subst n
-    exact (closesKinds_scan d a).symm.trans (hab.trans (closesKinds_scan d b))
 
 /-- A token other than a bracket, a `;` and the end of the file. -/
 theorem Neutral.one {k : TokenKind} (h1 : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]",
@@ -4398,34 +4380,7 @@ end
 
 /-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
 they start with the same token kind, TypeScript's follow-token test gives
-the same answer on them, and the scan for a `>` finds the same at depth 0. -/
-def AfterEquiv (a b : List (TokenKind × Bool)) : Prop :=
-  (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ followObs a = followObs b ∧
-    closesKinds 0 (a.map Prod.fst) = closesKinds 0 (b.map Prod.fst)
-
-theorem AfterEquiv.prepend {x : List TokenKind} {a b : List (TokenKind × Bool)} (hx : Neutral x) (hne : x ≠ [])
-    (h : AfterEquiv a b) : AfterEquiv (sameLine x ++ a) (sameLine x ++ b) := by
-  refine ⟨?_, ?_, by simpa using hx.congr h.2.2⟩
-  · cases x with
-    | nil => exact absurd rfl hne
-    | cons k x => simp
-  · cases x with
-    | nil => exact absurd rfl hne
-    | cons k x =>
-      simp only [sameLine_cons, List.cons_append]
-      apply followObs_cons
-      cases x with
-      | nil => simpa using h.1
-      | cons k' x => simp
-
-theorem AfterEquiv.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List (TokenKind × Bool)) :
-    AfterEquiv ((.punct c, false) :: a) ((.punct c, false) :: b) :=
-  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [followObs, Parse.typeArgumentFollowBinary,
-      Parse.typeArgumentFollowStartsExpression],
-    by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closesKinds]⟩
-
-/-- `AfterEquiv` for the follow-token scan: the same first kind, the same
-follow-token test, and the same `closeObs` at depth 0. -/
+the same answer on them, and `closeObs` gives the same answer at depth 0. -/
 def AfterEquivObs (a b : List (TokenKind × Bool)) : Prop :=
   (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ followObs a = followObs b ∧
     closeObs 0 a = closeObs 0 b
@@ -4443,115 +4398,108 @@ theorem AfterEquivObs.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : Li
       Parse.typeArgumentFollowStartsExpression],
     by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closeObs]⟩
 
-/-- The binary step's guard on printed tokens: tokens with no line break
-before them, then the tokens after them, as `closeObs` sees them. -/
-theorem possibleTypeArgumentClose_printed {d : Nat} {ts : List Token} {ks : List TokenKind}
-    (hk : ts.map (·.kind) = ks) (hn : ∀ y ∈ ts, NoBreak y) (rest : List Token) :
-    Parse.possibleTypeArgumentClose d (ts ++ rest) = closeObs d (sameLine ks ++ rest.map Token.seen) := by
-  rw [← closeObs_seen, List.map_append, seen_sameLine hn, hk]
-
 theorem neutral_args (args : List Expr) : Neutral (enclose "(" ")" (Expr.wordsOf args)).flatten := by
   have h := Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp) (Neutral.join (Expr.neutralAll args))
   simpa [enclose, punctWord, separated_flatten, Expr.wordsOf_eq, List.map_map, Function.comp_def] using h
 
 mutual
 
-/-- `afterOK` depends on what follows only through what `AfterEquiv` compares. -/
-theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, AfterEquiv a b → e.afterOK a = e.afterOK b
+/-- `afterOK` depends on what follows only through what `AfterEquivObs` compares. -/
+theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, AfterEquivObs a b → e.afterOK a = e.afterOK b
   | .this _, a, b, h => by simp [Expr.afterOK]
   | .arrow _ _ _ body, a, b, h => by simp only [Expr.afterOK, Expr.afterOK_congr body h]
   | .binary _ op l r, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := binOp_head op
     simp only [Expr.afterOK]
-    rw [(Expr.neutral r).congr h.2.2, Expr.afterOK_congr r h,
-      Expr.afterOK_congr l (AfterEquiv.prepend (Neutral.append (neutral_binOp op) (Expr.neutral r))
+    rw [(Expr.neutral r).obs 0 a b h.1 h.2.1 h.2.2, Expr.afterOK_congr r h,
+      Expr.afterOK_congr l (AfterEquivObs.prepend (Neutral.append (neutral_binOp op) (Expr.neutral r))
         (by simp [hk]) h)]
   | .paren _ i, a, b, h => by
-    simp only [Expr.afterOK, notFirst, h.1, Expr.afterOK_congr i (AfterEquiv.closer (c := ")") (by simp) a b)]
+    simp only [Expr.afterOK, notFirst, h.1, Expr.afterOK_congr i (AfterEquivObs.closer (c := ")") (by simp) a b)]
   | .member _ o n, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr o (AfterEquiv.prepend (x := .punct "." :: propertyName n)
+    exact Expr.afterOK_congr o (AfterEquivObs.prepend (x := .punct "." :: propertyName n)
       (Neutral.cons (by simp) (neutral_propertyName n)) (by simp) h)
   | .optMember _ o n, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr o (AfterEquiv.prepend (x := .punct "?." :: propertyName n)
+    exact Expr.afterOK_congr o (AfterEquivObs.prepend (x := .punct "?." :: propertyName n)
       (Neutral.cons (by simp) (neutral_propertyName n)) (by simp) h)
   | .index _ o i, a, b, h => by
     simp only [Expr.afterOK]
     have hx := Neutral.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.neutral i)
-    have ho := Expr.afterOK_congr o (AfterEquiv.prepend hx (by simp) h)
-    rw [ho, Expr.afterOK_congr i (AfterEquiv.closer (c := "]") (by simp) a b)]
+    have ho := Expr.afterOK_congr o (AfterEquivObs.prepend hx (by simp) h)
+    rw [ho, Expr.afterOK_congr i (AfterEquivObs.closer (c := "]") (by simp) a b)]
   | .optIndex _ o i, a, b, h => by
     simp only [Expr.afterOK]
     have hx := Neutral.cons (k := .punct "?.") (by simp)
       (Neutral.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.neutral i))
-    have ho := Expr.afterOK_congr o (AfterEquiv.prepend hx (by simp) h)
-    rw [ho, Expr.afterOK_congr i (AfterEquiv.closer (c := "]") (by simp) a b)]
+    have ho := Expr.afterOK_congr o (AfterEquivObs.prepend hx (by simp) h)
+    rw [ho, Expr.afterOK_congr i (AfterEquivObs.closer (c := "]") (by simp) a b)]
   | .call _ c as, a, b, h => by
     simp only [Expr.afterOK]
-    rw [Expr.afterOK_congr c (AfterEquiv.prepend (neutral_args as) (by simp [enclose, punctWord]) h),
-      Expr.afterOKList_congr as (AfterEquiv.closer (c := ")") (by simp) a b)]
+    rw [Expr.afterOK_congr c (AfterEquivObs.prepend (neutral_args as) (by simp [enclose, punctWord]) h),
+      Expr.afterOKList_congr as (AfterEquivObs.closer (c := ")") (by simp) a b)]
   | .unary _ _ x, a, b, h | .prefix _ _ x, a, b, h => by
     simp only [Expr.afterOK]; exact Expr.afterOK_congr x h
   | .postfix _ op x, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr x (AfterEquiv.prepend (x := [.punct op.symbol]) (neutral_updateOp op) (by simp) h)
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (x := [.punct op.symbol]) (neutral_updateOp op) (by simp) h)
   | .asConst _ x, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr x (AfterEquiv.prepend (x := [.ident "as", .keyword "const"]) (Neutral.all (by simp))
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (x := [.ident "as", .keyword "const"]) (Neutral.all (by simp))
       (by simp) h)
   | .satisfies _ x t, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr x (AfterEquiv.prepend (Neutral.cons (by simp) (TypeExpr.neutral t)) (by simp) h)
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (Neutral.cons (by simp) (TypeExpr.neutral t)) (by simp) h)
   | .spread _ x, a, b, h => by simp only [Expr.afterOK]; exact Expr.afterOK_congr x h
   | .cond _ t x y, a, b, h => by
     simp only [Expr.afterOK]
-    have hy := AfterEquiv.prepend (x := .punct ":" :: y.tokens) (Neutral.cons (by simp) (Expr.neutral y))
+    have hy := AfterEquivObs.prepend (x := .punct ":" :: y.tokens) (Neutral.cons (by simp) (Expr.neutral y))
       (by simp) h
-    have hx := AfterEquiv.prepend (x := .punct "?" :: x.tokens ++ .punct ":" :: y.tokens)
+    have hx := AfterEquivObs.prepend (x := .punct "?" :: x.tokens ++ .punct ":" :: y.tokens)
       (Neutral.cons (by simp) (Neutral.append (Expr.neutral x) (Neutral.cons (by simp) (Expr.neutral y))))
       (by simp) h
     rw [Expr.afterOK_congr t hx, Expr.afterOK_congr x hy, Expr.afterOK_congr y h]
   | .assign _ op t v, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := assignOp_head op
     simp only [Expr.afterOK]
-    rw [Expr.afterOK_congr v h, Expr.afterOK_congr t (AfterEquiv.prepend
+    rw [Expr.afterOK_congr v h, Expr.afterOK_congr t (AfterEquivObs.prepend
       (Neutral.append (neutral_assignOp op) (Expr.neutral v)) (by simp [hk]) h)]
   | .array _ es, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOKList_congr es (AfterEquiv.closer (c := "]") (by simp) a b)
+    exact Expr.afterOKList_congr es (AfterEquivObs.closer (c := "]") (by simp) a b)
   | .object _ ps, a, b, h => by
     simp only [Expr.afterOK]
-    exact Property.afterOKList_congr ps (AfterEquiv.closer (c := "}") (by simp) a b)
+    exact Property.afterOKList_congr ps (AfterEquivObs.closer (c := "}") (by simp) a b)
   | .new _ _ _ as, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOKList_congr as (AfterEquiv.closer (c := ")") (by simp) a b)
+    exact Expr.afterOKList_congr as (AfterEquivObs.closer (c := ")") (by simp) a b)
   | .regexp .., _, _, _ | .ident .., _, _, _ | .number .., _, _, _ | .bigint .., _, _, _ | .string .., _, _, _
   | .bool .., _, _, _ | .null _, _, _, _ => rfl
 
-theorem Expr.afterOKList_congr : ∀ (es : List Expr) {c c' : List (TokenKind × Bool)}, AfterEquiv c c' →
+theorem Expr.afterOKList_congr : ∀ (es : List Expr) {c c' : List (TokenKind × Bool)}, AfterEquivObs c c' →
     Expr.afterOKList c es = Expr.afterOKList c' es
   | [], _, _, _ => rfl
   | [e], _, _, h => by simp only [Expr.afterOKList]; exact Expr.afterOK_congr e h
   | e :: f :: es, _, _, h => by
     simp only [Expr.afterOKList]
-    rw [Expr.afterOK_congr e (AfterEquiv.prepend (x := .punct "," :: joined "," ((f :: es).map Expr.tokens))
+    rw [Expr.afterOK_congr e (AfterEquivObs.prepend (x := .punct "," :: joined "," ((f :: es).map Expr.tokens))
       (Neutral.cons (by simp) (Neutral.join (Expr.neutralAll (f :: es)))) (by simp) h),
       Expr.afterOKList_congr (f :: es) h]
 
-theorem Property.afterOK_congr : ∀ (q : Property) {a b : List (TokenKind × Bool)}, AfterEquiv a b →
+theorem Property.afterOK_congr : ∀ (q : Property) {a b : List (TokenKind × Bool)}, AfterEquivObs a b →
     q.afterOK a = q.afterOK b
   | .shorthand .., _, _, _ => rfl
   | .keyValue _ _ v, _, _, h | .spread _ v, _, _, h => by
     simp only [Property.afterOK]; exact Expr.afterOK_congr v h
 
-theorem Property.afterOKList_congr : ∀ (ps : List Property) {c c' : List (TokenKind × Bool)}, AfterEquiv c c' →
+theorem Property.afterOKList_congr : ∀ (ps : List Property) {c c' : List (TokenKind × Bool)}, AfterEquivObs c c' →
     Property.afterOKList c ps = Property.afterOKList c' ps
   | [], _, _, _ => rfl
   | [q], _, _, h => by simp only [Property.afterOKList]; exact Property.afterOK_congr q h
   | q :: r :: ps, _, _, h => by
     simp only [Property.afterOKList]
-    rw [Property.afterOK_congr q (AfterEquiv.prepend
+    rw [Property.afterOK_congr q (AfterEquivObs.prepend
       (x := .punct "," :: joined "," ((r :: ps).map Property.tokens))
       (Neutral.cons (by simp) (Neutral.join (Property.neutralAll (r :: ps)))) (by simp) h),
       Property.afterOKList_congr (r :: ps) h]
@@ -4563,7 +4511,7 @@ theorem afterOK_semicolon {e : Expr} (h : e.afterOK [(.punct ";", false)] = true
     (x : List (TokenKind × Bool)) : e.afterOK ((.punct ";", b) :: x) = true := by
   rw [Expr.afterOK_congr e (a := (.punct ";", b) :: x) (b := [(.punct ";", false)])
     ⟨rfl, by simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression],
-      by simp [closesKinds]⟩]
+      by simp [closeObs]⟩]
   exact h
 
 /-- `afterOK_semicolon` on the tokens after an expression. -/

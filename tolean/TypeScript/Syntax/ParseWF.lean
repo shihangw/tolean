@@ -2297,33 +2297,18 @@ theorem get_bind {α : Type} {f : ParseState → ParseM α} {s : ParseState} :
     ((get : ParseM ParseState) >>= f) s = f s s := by
   simp [get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind]
 
-/-- The scan found no possible closing `>` before a delimiter or a token
-that rules out a type argument list. -/
-theorem refuseTypeArgumentLookalike_inv {s s' : ParseState} {lt : Token}
-    (h : Parse.refuseTypeArgumentLookalike lt s = .ok () s') :
-    s' = s ∧ closesKinds 0 ((s.rest.drop 1).map (·.kind)) = false := by
-  simp only [Parse.refuseTypeArgumentLookalike] at h
-  rw [get_bind] at h
-  by_cases hc : Parse.closesTypeArguments 0 (s.rest.drop 1) = true
-  · rw [if_pos hc] at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
-  · rw [if_neg hc] at h
-    simp only [Parse.pure_ok] at h
-    exact ⟨h.2.symm, by rw [← closesTypeArguments_kinds]; simpa using hc⟩
-
-/-- `refuseTypeArgumentLookalike_inv` in the form the follow-token guard
-gives: no possible closing `>` passes TypeScript's follow-token test. -/
+/-- The guard found no possible closing `>` whose next token passes
+TypeScript's follow-token test. -/
 theorem refuseTypeArgumentLookalike_inv' {s s' : ParseState} {lt : Token}
     (h : Parse.refuseTypeArgumentLookalike lt s = .ok () s') :
     s' = s ∧ closeObs 0 ((s.rest.drop 1).map Token.seen) = false := by
-  obtain ⟨hs, hc⟩ := refuseTypeArgumentLookalike_inv h
-  refine ⟨hs, ?_⟩
-  cases ho : closeObs 0 ((s.rest.drop 1).map Token.seen) with
-  | false => rfl
-  | true =>
-    have hk := closesKinds_of_closeObs ho
-    have he : (Prod.fst ∘ Token.seen) = (fun x : Token => x.kind) := rfl
-    rw [List.map_map, he, hc] at hk
-    exact absurd hk Bool.false_ne_true
+  simp only [Parse.refuseTypeArgumentLookalike] at h
+  rw [get_bind] at h
+  by_cases hc : Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = true
+  · rw [if_pos hc] at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
+  · rw [if_neg hc] at h
+    simp only [Parse.pure_ok] at h
+    exact ⟨h.2.symm, by rw [closeObs_seen]; simpa using hc⟩
 
 theorem requireFeature_inv {s s' : ParseState} {t : Token} {f : Feature}
     (h : Parse.requireFeature t f s = .ok () s') : s' = s ∧ s.target.supports f = true := by
@@ -3210,7 +3195,7 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
     obtain ⟨s₂, hlt1, hlt2, h⟩ := seq_inv h
     have e2 : s₂ = s₁ := by
       by_cases c : (op == BinOp.lt || op == BinOp.shl) = true
-      · exact (refuseTypeArgumentLookalike_inv (hlt1 c)).1
+      · exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).1
       · exact hlt2 c
     obtain ⟨s₃, hx1, hx2, h⟩ := seq_inv h
     have e3 : s₃ = s₂ := by
@@ -3234,8 +3219,8 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
         · subst c; exact .inr (hT₃ ▸ (requireFeature_inv (hc1 (by simp))).2)
         · exact .inl c
     have hlt : (op == BinOp.lt || op == BinOp.shl) = true →
-        closesKinds 0 ((s₁.rest.drop 1).map (·.kind)) = false := fun c => by
-      exact (refuseTypeArgumentLookalike_inv (hlt1 c)).2
+        closeObs 0 ((s₁.rest.drop 1).map Token.seen) = false := fun c => by
+      exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).2
     rw [e4, e3, e2] at h
     rw [Parse.bind_ok] at h
     obtain ⟨_, s₅, hsk, h⟩ := h
@@ -3280,10 +3265,13 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
           have hdrop : s₁.rest.drop 1 = rsrc ++ s₆.rest := by
             rw [hst, List.append_assoc, ← hlen, List.drop_left]
           rw [hdrop, List.map_append] at hsc
-          have h3 : closesKinds 0 (rhs.tokens ++ s₆.rest.map (·.kind)) = false := by
-            rw [← hsc]
-            exact (hr2.of_skeletons.at_depth 0 _).symm
-          simp [hf.1.1 _ (by simpa using h3)]
+          have hfo := (hf.of_tail rhs (acc.tokens ++ symbol op.symbol) (by simp [Expr.tokens_binary])).2.prefix
+            (a := rsrc.map Token.seen) (b := sameLine rhs.tokens)
+            (by simpa [PastObs, hr1] using gr.obs)
+            (by simpa only [sameLine_fst] using lastOK_of (p' := rhs.tokens) rhs [] (by simp)) none
+          have h3 := hfo [] (.inl rfl) (by simpa using hsc)
+          simp only [List.nil_append] at h3
+          simp [h3]
         · rfl
       · exact hf.past (src := a ++ rsrc) (by rw [hst, List.append_assoc])
           (by simp only [List.map_append, skel_append, hk]; scan_congr)
