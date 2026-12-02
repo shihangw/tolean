@@ -2417,6 +2417,25 @@ theorem agree_bindings {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) (bindings : E
     exact ih (agree_cons ha binding.1 binding.2)
 
 omit [JSNumber N] in
+theorem agree_bindings_shadow {ρs ρo : Eval.Env N} (ha : Agree ρs ρo)
+    (bindings : Eval.Env N) (root : String) (argument : Val N)
+    (hroot : root ∈ bindings.map Prod.fst) :
+    Agree (bindings.reverse ++ ρs) (bindings.reverse ++ (root, argument) :: ρo) := by
+  intro name
+  rw [List.lookup_append, List.lookup_append]
+  cases hlookup : bindings.reverse.lookup name with
+  | some value => simp
+  | none =>
+    have hne : name ≠ root := by
+      intro heq
+      subst name
+      obtain ⟨entry, hentry, hname⟩ := List.mem_map.mp hroot
+      have h := List.lookup_eq_none_iff.mp hlookup entry (by simpa using hentry)
+      simp [hname] at h
+    have hneq : (name == root) = false := by simpa using hne
+    simp [List.lookup, hneq, ha name]
+
+omit [JSNumber N] in
 theorem scoped_cons {env : Translate.Env} {ρs : Eval.Env N} (hs : Scoped m env ρs) (x : String)
     (b : Binding) (t : Ty) (w : Val N) :
     Scoped m (env.add { name := x, binding := b, type := t }) ((x, w) :: ρs) :=
@@ -2475,6 +2494,25 @@ theorem patternBodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N}
   have hbody := hsim _ _ v hag hscope hv
   simp [Eval.callbackEnv_of_bindings hb, hbody]
 
+/-- A callback may use its last pattern name for the tuple argument. Its
+last projection let shadows that argument before the body runs. -/
+theorem patternBodySim_root_of {env : Translate.Env} {ρs ρo : Eval.Env N}
+    {p : Param} {root : String} {binding : Binding} {typeOf : String → Ty}
+    {body : Expr} {code : IR.Expr}
+    (hsim : Sim (N := N) m fs fuel
+      (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs) (hroot : root ∈ p.boundNames) :
+    ∀ argument bindings v, Eval.callbackBindings p argument = some bindings →
+      IR.Expr.eval fs fuel (bindings.reverse ++ (root, argument) :: ρo) code = some v →
+        (do let inner ← Eval.callbackEnv ρs p argument; Eval.eval m fuel inner body) = some v := by
+  intro argument bindings v hb hv
+  have hnames := Eval.callbackBindings_names hb
+  have hag := agree_bindings_shadow ha bindings root argument (by rwa [hnames])
+  have hscope := scoped_bindings hs bindings binding typeOf
+  rw [hnames] at hscope
+  have hbody := hsim _ _ v hag hscope hv
+  simp [Eval.callbackEnv_of_bindings hb, hbody]
+
 /-- Tuple projections consume holes without binding them, and give each
 name the value that IteratorBindingInitialization supplies. -/
 theorem callbackTuplePlaces_sim {root : IR.Expr} {size : Nat} {ρo : Eval.Env N} {items : List (Val N)}
@@ -2529,6 +2567,30 @@ theorem tuplePatternBodySim_of {env : Translate.Env} {ρs ρo ρread : Eval.Env 
       some (((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values) := by
     simpa [Eval.callbackBindings, hp, Eval.iterValues, Eval.patternBindings, hr] using congrArg some hplaces
   exact patternBodySim_of m fs fuel hsim ha hs _ _ _ hb hbody
+
+/-- The tuple-argument binding may remain below the projection lets because
+the last pattern name shadows it in the body. -/
+theorem tuplePatternBodySim_root_of {env : Translate.Env} {ρs ρo ρread : Eval.Env N}
+    {p : Param} {pattern : ArrayPattern} {root : IR.Expr} {argName : String}
+    {types : List Ty} {size : Nat} {items values : List (Val N)}
+    {body : Expr} {code : IR.Expr} {v : Val N} {binding : Binding} {typeOf : String → Ty}
+    (hp : p.pattern = some pattern) (hr : pattern.rest = none)
+    (hlen : pattern.elems.length ≤ types.length) (hname : argName ∈ p.boundNames)
+    (hroot : IR.Expr.eval fs fuel ρread root = some (.list items))
+    (hreads : IR.Expr.evalList fs fuel ρread
+      ((tuplePlaces root size pattern.elems types 0).map (·.2.2)) = some values)
+    (hsim : Sim (N := N) m fs fuel
+      (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs)
+    (hbody : IR.Expr.eval fs fuel
+      ((((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values).reverse ++
+        (argName, .list items) :: ρo) code = some v) :
+    (do let inner ← Eval.callbackEnv ρs p (.list items); Eval.eval m fuel inner body) = some v := by
+  have hplaces := callbackTuplePlaces_sim fs fuel hroot pattern.elems types 0 values hlen hreads
+  have hb : Eval.callbackBindings p (.list items) =
+      some (((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values) := by
+    simpa [Eval.callbackBindings, hp, Eval.iterValues, Eval.patternBindings, hr] using congrArg some hplaces
+  exact patternBodySim_root_of m fs fuel hsim ha hs hname _ _ _ hb hbody
 
 theorem bodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x : String} {b : Binding} {t : Ty}
     {body : Expr} {code : IR.Expr} (hsim : Sim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)

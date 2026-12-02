@@ -347,6 +347,7 @@ def sections : List Section := [
     ``Eval.callbackBindings_names, ``Eval.callbackEnv_of_bindings,
     ``Proof.agree_bindings, ``Proof.scoped_bindings, ``Proof.callbackEnv_agree,
     ``Proof.patternBodySim_of, ``Proof.callbackTuplePlaces_sim, ``Proof.tuplePatternBodySim_of,
+    ``Proof.agree_bindings_shadow, ``Proof.patternBodySim_root_of, ``Proof.tuplePatternBodySim_root_of,
     ``Proof.bodySimIdx_of, ``Proof.indexedCallbackOf_some, ``Proof.listMethod?_map,
     ``Proof.listMethod?_ne_mapIdx, ``Proof.listMethod?_ne_sortWith]⟩,
   -- §16 ECMAScript Language: Scripts and Modules {#sec-ecmascript-language-scripts-and-modules}
