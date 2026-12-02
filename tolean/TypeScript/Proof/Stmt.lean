@@ -708,6 +708,7 @@ theorem if_jump {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ new m
   · obtain ⟨e', h1, h2, -⟩ := block_jump m fuel t hk hex hf
     rcases hk with rfl | rfl <;> simp [h1, h2]
 
+omit [IR.Constants N] in
 /-- A branch ends its `if` as `Ends` says, without the bindings it declares. -/
 theorem if_ends {tail : Tail} {brk : Bool} {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt}
     {ρ new mod : Eval.Env N} {w : Val N} {c : List String} (hw : Eval.eval m fuel ρ test = some w)
@@ -3412,7 +3413,7 @@ theorem mem_of_lookup {β : Type} {k : String} {v : β} :
       simp only [List.lookup_cons, this] at h
       exact List.mem_cons_of_mem _ (mem_of_lookup h)
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_writeBack (ρ after : Eval.Env N) (ps : List String) (body : Stmt) (n : String) :
     (Eval.writeBack ρ after ps body).lookup n =
       if (body.mentions n && !ps.contains n) = true ∧ (after.lookup n).isSome ∧ (ρ.lookup n).isSome then
@@ -4208,6 +4209,7 @@ theorem execGuarded_noReturn (ss : List Stmt) (ρ : Eval.Env N)
       | some w =>
         cases w.truthy <;> simp [hshape, ih]
 
+omit [IR.Constants N] in
 /-- The static dispatch has the original call contract, including failed
 executions. This equality is a proof, not a second interpreter pass. -/
 theorem callLocal_block (ps : List String) (sp : Span) (ss : List Stmt) (vs : List (Val N)) (ρ : Eval.Env N)
@@ -4251,6 +4253,7 @@ theorem callLocal_block (ps : List String) (sp : Span) (ss : List Stmt) (vs : Li
             cases o <;> simp [hr, Eval.execStmt, hx]
             exact False.elim (hn _ hs hx)
 
+omit [IR.Constants N] in
 /-- A call of a state-writing local function whose body, guards included,
 returns a value with the environment `after`. -/
 theorem callLocal_guarded (env : Eval.Env N)
