@@ -189,16 +189,22 @@ elab "go_and" : tactic => liftMetaTactic fun g => g.withContext do
   return [← g.casesAnd]
 
 open Lean Elab Tactic in
-/-- Split on an element `xs[i]?` of a list in the goal: whether the index is
+/-- Split on an element `xs[i]?` of a list in the goal or a hypothesis: whether the index is
 in range. The interpreter encodes the element before it takes the zero value
 of an index out of range, and the printed function after, so the two agree
 in each case only. -/
 elab "go_opt" : tactic => withMainContext do
   let target ← instantiateMVars (← getMainTarget)
-  let some e := target.find? fun e => e.isAppOfArity ``GetElem?.getElem? 7 && !e.hasLooseBVars
-    | throwError "go_opt: no element of a list in the goal"
+  let hyps ← (← getLocalHyps).toList.mapM fun h => do instantiateMVars (← Meta.inferType h)
+  -- The equation that an earlier split leaves, `xs[i]? = some x`, is no new
+  -- case.
+  let isElem (e : Lean.Expr) := e.isAppOfArity ``GetElem?.getElem? 7
+  let hyps := hyps.filter fun t => !(t.isEq && isElem (t.getArg! 1))
+  let some e := (target :: hyps).findSome? fun t =>
+      t.find? fun e => isElem e && !e.hasLooseBVars
+    | throwError "go_opt: no element of a list in the goal or its hypotheses"
   let stx ← Term.exprToSyntax e
-  evalTactic (← `(tactic| (generalize $stx = o; cases o)))
+  evalTactic (← `(tactic| cases _ : $stx))
 
 /-- `simp_all` with the evaluator of the IR, the lemmas about slices, and
 the printed definitions named in `defs`. -/
@@ -240,7 +246,7 @@ macro_rules
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
       -- the fields are substituted. A split on a match of a list of values
       -- gives a conjunction of such equations, which `go_and` splits first.
-      all_goals repeat' ((first | go_fold | split | go_split) <;> try go_orient <;> try go_simp [$defs,*] <;>
+      all_goals repeat' ((first | go_fold | split | go_split | go_opt) <;> try go_orient <;> try go_simp [$defs,*] <;>
         try (go_and; subst_vars; go_simp [$defs,*]))
       -- Two branches can decide the same order with opposite results. A
       -- fold can be left with two step functions that differ in instances

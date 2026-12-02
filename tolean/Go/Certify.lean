@@ -279,13 +279,6 @@ def bodyParts : IR.Body → List IR.Expr × List IR.Ty
     let (e2, t2) := bodyParts rest
     (subExprs value ++ subExprsList args ++ e1 ++ e2, t1 ++ t2)
 
-/-- How many indexes a value of type `t` takes in a row: one for a slice
-and one for a string, so `2` for `[]string` and `3` for `[][][]int`. -/
-def indexLevels : IR.Ty → Nat
-  | .list t => indexLevels t + 1
-  | .string => 1
-  | _ => 0
-
 /-- Whether `e` is an index, or a test or update of one: `xs[i]` of a slice
 or a string. -/
 def isIndex : IR.Expr → Bool
@@ -386,19 +379,21 @@ over a list literal of constants or up to such a bound, and `len` of such a
 slice, and the slice is a parameter, a local list literal of constants and
 parameters that hold no slice, or an index of one of them, where neither is
 bound again. A loop element, the result of a call and a slice written through are
-not such slices. Each argument of a call of a function that may index, also
+not such slices, but a local that indexes such a slice once is, and so is the
+element of a loop over an `int` slice parameter. Each argument of a call of a function that may index, also
 in a function that does not index itself, is a constant, a parameter or counter that keeps its value, `len` of
 such a slice, or arithmetic and division on them, since the callee may
-index at it. Types still bound the depth: in a function that indexes,
-no parameter, result, literal or loop may have a type that takes three
-indexes, counting a string as one. -/
-def deepIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
-  let (es, ts) := bodyParts body
-  let tys := ret :: params.map (·.2) ++ ts ++ es.filterMap fun
-    | .list _ t => some (.list t)
-    | _ => none
+index at it. The depth of a type does not count: each index rewrites to an
+encoded list, so three levels cost no more than two (#406). -/
+def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.Ty) (body : IR.Body) : Bool :=
+  let (es, _) := bodyParts body
   let bound := binders body
-  let once (n : String) := (bound.filter (·.1 == n)).length
+  -- A write `xs[i] = v` binds `xs` again to `sliceSet xs i v`. The link
+  -- proof rewrites it like an index, so it does not count as a binding.
+  let write (n : String) : String × Option IR.Expr → Bool
+    | (m, some (.ext .sliceSet (.var x :: _))) => m == n && x == n
+    | _ => false
+  let once (n : String) := (bound.filter fun b => b.1 == n && !write n b).length
   let param (n : String) :=
     params.any (fun (m, t) => m == n && t == .int) && once n == 0
   -- A parameter that keeps its value and holds no slice: an item of a list
@@ -407,10 +402,18 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.T
     params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
   -- A parameter, or a local with a single binding, the `let` of a list literal
   -- whose items index nothing.
-  let slice (n : String) :=
+  let literal (n : String) :=
     (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
       | (m, some (.list items _)) => m == n && !(params.any (·.1 == n)) &&
         items.all (literalItem item)
+      | _ => false)
+  -- Also a local with a single binding to an index of such a slice, or the
+  -- element of a loop over one. The link proof rewrites each index of a
+  -- slice of slices to an encoded list, so the depth costs nothing (#406).
+  -- A slice that an index at another index gives stays out.
+  let slice (n : String) :=
+    literal n || (once n == 1 && !(params.any (·.1 == n)) && bound.any fun
+      | (m, some e) => m == n && allowedSlice literal param e
       | _ => false)
   -- An `int` parameter that keeps its value, or the counter of a loop over
   -- a list literal that nothing binds again.
@@ -422,6 +425,10 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.T
           | .int _ => true
           | _ => false
         | (m, some (.ext .upTo [a, b])) => m == n && bounds a && bounds b
+        -- The element of a loop over an `int` slice parameter: the proof
+        -- reads it from the loop lemma, not from an index (#425).
+        | (m, some (.var xs)) => m == n && once xs == 0 &&
+          params.any (fun (p, t) => p == xs && t == .list .int)
         | _ => false)
   let base := allowedSlice slice position
   let pos := allowedPosition slice position
@@ -441,12 +448,7 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.T
     | a => allowedPosition slice argName a
   (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
     (fun (callee, args) => !free.contains callee && !args.all argument) ||
-  -- A function that indexes nothing keeps its theorem, whatever its types.
-  es.any isIndex && (tys.any (fun t => indexLevels t ≥ 3 || match t with
-      | .except _ t => indexLevels t ≥ 3
-      | .tuple ts => ts.any (indexLevels · ≥ 3)
-      | _ => false) ||
-    !(es.all allowed))
+  es.any isIndex && !(es.all allowed)
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/
@@ -702,7 +704,7 @@ def refusal (structs : Structs) (ns : String) (covered free : List String) :
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
     -- already exceeds the heartbeat limit (#406).
     else if deepIndex free params ret body then
-      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
+      some "only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
     else none
   | _ => some "not a function"
 
