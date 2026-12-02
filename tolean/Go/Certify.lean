@@ -438,14 +438,52 @@ def indexRoot (binding : String → Option IR.Expr) : Nat → IR.Expr → Option
     | none => some n
   | _, _ => none
 
-/-- How many levels of index the function with `body` reads, counting the
-byte of a string as one, and those of the functions it calls: `depths`
-holds them for the functions before it. -/
-def bodyIndexDepth (depths : List (String × Nat)) (body : IR.Body) : Nat :=
+/-- The type of the items of a slice of type `t`, after all its levels. -/
+def itemTy : IR.Ty → IR.Ty
+  | .list t => itemTy t
+  | t => t
+
+/-- The type of the items that the index `e` reads in the end, when its root
+(see `indexRoot`) is a parameter of a slice type in `params`, a local bound
+to one, such as the element of a loop over one, or a local list literal
+(#425). -/
+def indexItems (params : List (String × IR.Ty)) (binding : String → Option IR.Expr)
+    (fuel : Nat) (e : IR.Expr) : Option IR.Ty :=
+  let param (n : String) := (params.lookup n).bind fun
+    | t@(.list _) => some (itemTy t)
+    | _ => none
+  if !isIndex e then none else match indexRoot binding fuel e with
+    | some n => (param n).orElse fun _ => match binding n with
+      | some (.var m) => param m
+      | some (.list _ t) => some (itemTy t)
+      | _ => none
+    | none => none
+
+/-- Whether the index `e` reads a slice of structs in the end (`indexItems`). -/
+def structIndex (params : List (String × IR.Ty)) (binding : String → Option IR.Expr)
+    (fuel : Nat) (e : IR.Expr) : Bool :=
+  indexItems params binding fuel e matches some (.struct _)
+
+/-- Whether the index `e` reads a slice of bools in the end (`indexItems`). -/
+def boolIndex (params : List (String × IR.Ty)) (binding : String → Option IR.Expr)
+    (fuel : Nat) (e : IR.Expr) : Bool :=
+  indexItems params binding fuel e == some .bool
+
+/-- How many levels of index the function with `params` and `body` reads,
+counting the byte of a string as one, an index of structs or bools as one
+more (`structIndex`, `boolIndex`), and those of the functions it calls: `depths` holds them
+for the functions before it. -/
+def bodyIndexDepth (depths : List (String × Nat)) (params : List (String × IR.Ty))
+    (body : IR.Body) : Nat :=
   let es := (bodyParts body).1
   let bound := binders body
   let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
-  let own := es.foldl (fun m e => if isIndex e then max m (indexDepth binding (bound.length + 8) e) else m) 0
+  let fuel := bound.length + 8
+  let own := es.foldl (fun m e =>
+    if isIndex e then
+      let extra := structIndex params binding fuel e || boolIndex params binding fuel e
+      max m (indexDepth binding fuel e + if extra then 1 else 0)
+    else m) 0
   let calls := (callArgs body).map (·.1) ++ es.filterMap (fun | .call r _ => some r.name | _ => none)
   calls.foldl (fun m c => max m ((depths.lookup c).getD 0)) own
 
@@ -463,7 +501,8 @@ each of these holds:
   parameter or counter that keeps its value, `len` of an allowed slice, or
   arithmetic and division on them, since the callee may index at it.
 - A call in a loop body is of a function that reads at most two levels of
-  index, its callees' included (`bodyIndexDepth`).
+  index, its callees' included, where an index of structs or bools counts
+  one more (`bodyIndexDepth`).
 - Each index reads an allowed slice at an allowed position. The position is
   built from `int` parameters, constants, the counters of loops over a list
   literal of constants or up to such a bound, and `len` of such a slice.
@@ -474,7 +513,12 @@ each of these holds:
   that the function also reads is.
 - An index that ends in a byte of a string reads at most three levels.
 - An index in a loop body reads at most three levels.
-- Outside a loop, an index of a local list literal reads one level.
+- Outside a loop, an index of a local list literal reads one level, and
+  not of a literal of bools.
+- An index of a slice of structs or bools reads at most two levels outside
+  a loop body and one inside (`structIndex`, `boolIndex`). An index of
+  structs reads one level as the argument of a call, such as the receiver
+  of a method.
 
 Levels count the byte of a string and follow locals. tests/go/enumerate
 certifies each combination of these shapes and checks that Lean accepts
@@ -575,10 +619,24 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
     | .var n => record n || field (.var n)
     | a => field a
   let reads (e : IR.Expr) := isIndex e && !(e matches .ext .sliceSet _)
+  -- A read whose items are structs, directly or through a local.
+  let structIdx (e : IR.Expr) := match e with
+    | .var n => match binding n with
+      | some v => reads v && structIndex params binding (bound.length + 8) v
+      | none => false
+    | e => reads e && structIndex params binding (bound.length + 8) e
+  -- A read of a slice of bools, on which the proof splits.
+  let boolIdx (e : IR.Expr) := reads e && boolIndex params binding (bound.length + 8) e
   -- The local list literal that a read reads in the end, if any.
   let literalRoot (e : IR.Expr) := match indexRoot binding (bound.length + 8) e with
     | some n => !(params.any (·.1 == n)) && bound.any fun
       | (m, some (.list _ _)) => m == n
+      | _ => false
+    | none => false
+  -- Whether that literal holds bools.
+  let boolLiteral (e : IR.Expr) := match indexRoot binding (bound.length + 8) e with
+    | some n => bound.any fun
+      | (m, some (.list _ t)) => m == n && t == .bool
       | _ => false
     | none => false
   -- The allowlist. Each check names the shape that it refuses, and every
@@ -600,10 +658,27 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
     some "only up to three levels of index that end in a byte of a string have a certificate yet (#425)"
   else if (loopParts body).any (fun e => reads e && depth e > 3) then
     some "only up to three levels of index in a loop body have a certificate yet (#425)"
+  -- An index of a slice of structs or bools costs more than one of ints:
+  -- the proof unfolds a struct again for each field, and splits on a bool
+  -- for each branch. Lean accepts two levels outside a loop and one in a
+  -- loop body, and a struct of one level as the receiver of a method or
+  -- the argument of a call, but rejects one more of each (`Pt3`, `Pt2Loop`,
+  -- `Pt2Meth`, `Bool3` and `Bool2Loop` in issue-425.go).
+  else if (outerParts body).any (fun e => (structIdx e || boolIdx e) && depth e > 2) then
+    some "only up to two levels of index of a slice of structs or bools have a certificate yet (#425)"
+  else if (loopParts body).any (fun e => (structIdx e || boolIdx e) && depth e > 1) then
+    some "only one level of index of a slice of structs or bools in a loop body has a certificate yet (#425)"
+  else if (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
+      (fun (_, args) => args.any fun a => structIdx a && depth a > 1) then
+    some "only one level of index of a slice of structs as the receiver of a method or the argument of a call has a certificate yet (#425)"
   -- Outside a loop, two levels of a local list literal exceed the cases
   -- that `go_bools` splits (`Lit2` in issue-425.go).
   else if (outerParts body).any (fun e => reads e && literalRoot e && depth e > 1) then
     some "only one level of index of a local list literal outside a loop has a certificate yet (#425)"
+  -- Nor does it split a branch on a bool that such an index reads
+  -- (`LitBool` in issue-425.go).
+  else if (outerParts body).any (fun e => reads e && literalRoot e && boolLiteral e) then
+    some "only an index of a local list literal of ints or strings outside a loop has a certificate yet (#425)"
   else none
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
@@ -922,7 +997,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let .function name params ret body := d | continue
     if indexFree free (structs.map (·.1)) name body then
       free := name :: free
-    indexDepths := indexDepths ++ [(name, bodyIndexDepth indexDepths body)]
+    indexDepths := indexDepths ++ [(name, bodyIndexDepth indexDepths params body)]
     if let some reason := refusal structs transNs covered free indexDepths d then
       skipped := skipped ++ [(name, reason)]
       continue

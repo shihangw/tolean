@@ -59,13 +59,45 @@ that had certificates before (#425).
   list literal may be indexed one level deep. A write to a slice of strings
   counts like a write to a slice of slices when the function also reads
   it.
+- **Structs and bools.** An index of a slice of structs costs more than an
+  index of ints, because the proof unfolds the struct again for each field
+  it reads. A branch on an index of a slice of bools splits on the bool, so
+  it costs more too. Lean accepts two levels of either outside a loop and
+  one level in a loop body, but rejects one more level in both places. A
+  method on an index of structs rejects two levels even outside a loop, so
+  the allowlist admits one level as the receiver of a method or the
+  argument of a call. A helper that reads an index of structs or bools
+  counts one more level when a loop calls it. Outside a loop, Lean rejects
+  a branch on an index of a local list literal of bools, as it rejects two
+  levels of a local list literal.
 - **Enumeration.** tests/go/enumerate writes one package for each
-  combination of one to five levels, an `int` or string leaf, a parameter
-  or local literal, a local alias, a helper call, no loop, a counted loop or
-  a range loop, and zero to two writes. It certifies each one and compiles
-  every certificate that covers a function. Of the 420 cases, 67 get
-  theorems that Lean accepts, 251 are refused, 102 do not translate, and
-  none fail.
+  combination of these choices:
+  - one to five levels;
+  - an `int`, string, bool or struct leaf, or a struct that holds a struct;
+  - for a struct leaf, a field read, a copy to a local that is then read, a
+    method that indexes nothing and one that indexes;
+  - a parameter or a local literal, an alias of the parameter, and a local
+    alias of the first level;
+  - a helper call;
+  - no loop, a counted loop or a range loop;
+  - zero to two writes.
+
+  It trims the grid where a choice cannot apply. For example, a struct
+  leaf comes only from a parameter, because the subset refuses a list
+  literal of structs. Nine fixed shapes add range over a string, over a
+  slice of strings and over a row of one, a struct field that holds a
+  slice, a method of such a struct, range over a slice of structs and over
+  its rows, and nested loops. It certifies each case and compiles every
+  certificate that covers a function. Of the 1,173 cases, 140 get theorems
+  that Lean accepts, 555 are refused, 478 do not translate, and none fail.
+  Most cases that do not translate are subset limits: a slice of a struct
+  that holds a struct, a call of a method that indexes on an index, range
+  over a string, a slice field and nested loops. Before the struct and
+  bool rules, the partial runs found admitted cases that Lean rejected.
+  They included `g[i][j][k][l].X`, `g[i][j][k].Sum()` and its counted loop
+  from the review, and also `g[i][j].Sum()`, `g[i][j][k].X`, `g[i][j].X` in
+  a counted loop, a branch on `g[i][j][k]` of bools, and a branch on
+  `g[i][j]` of bools in a counted loop.
 - **Regressions.** tests/certificates/issue-406.go has three and four
   levels and a write. tests/certificates/issue-425.go tries each relaxed
   rule and one step past it: five and eight levels, a local of a local, an
@@ -74,7 +106,11 @@ that had certificates before (#425).
   an index, a string byte and a loop at three and four levels, and a read
   of a slice of slices after a write. The enumerator added a three-level
   helper called in a loop, a two-level one in a range loop, a string byte
-  after a write, and a two-level local literal in and out of a loop. A doc
+  after a write, and a two-level local literal in and out of a loop. It
+  also added a field of two and three levels of structs, two levels in a
+  loop, a method on one and two levels, a branch on two and three levels of
+  bools, two levels of bools in a loop, and a branch on a local literal of
+  bools. A doc
   comment line that starts with `Refused:` marks a function that must get
   no theorem. Every other function in tests/certificates must get one, and
   Lean must accept it, whether or not the file marks any.
@@ -92,7 +128,11 @@ Chained indexes, such as `g[g[i]]` or an index at the result of a helper,
 two writes of one slice, a read of a slice of slices or strings after a
 write, four levels of index in a loop body or before a string byte, a call
 in a loop of a function that reads three levels, and two levels of a local
-list literal outside a loop still exceed the limit. The loop rule is
+list literal outside a loop still exceed the limit. So do three levels of
+structs or bools, two in a loop body, a method on two levels of structs,
+and a branch on a local literal of bools outside a loop. A
+compositional lemma that reads a struct field after an index, like the one
+for an index of ints, would lift the struct limits. The loop rule is
 conservative: a helper that reads two levels and a string byte compiles in
 a loop, but counts as three and is refused. Reusing the callee's link
 lemma in the loop step would lift that limit. The plan keeps them as a

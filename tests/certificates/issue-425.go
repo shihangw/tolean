@@ -210,3 +210,85 @@ func Lit2Loop(j int) int {
 	}
 	return s
 }
+
+// Sum adds the fields of a point.
+func (p Point) Sum() int { return p.X + p.Y }
+
+// Pt2 reads a field of two levels of index of a slice of structs.
+func Pt2(g [][]Point, i, j int) int {
+	return g[i][j].X
+}
+
+// Pt3 reads a field of three levels of index of a slice of structs.
+//
+// Refused: the proof unfolds the struct again at each level and exceeds
+// the heartbeat limit.
+func Pt3(g [][][]Point, i, j, k int) int {
+	return g[i][j][k].X
+}
+
+// Pt2Loop reads a field of two levels of a slice of structs in a loop.
+//
+// Refused: in a loop body, one level of a slice of structs is the limit.
+func Pt2Loop(g [][]Point, j int) int {
+	s := 0
+	for i := 0; i < 2; i++ {
+		s += g[i][j].X
+	}
+	return s
+}
+
+// Pt1Meth calls a method on one level of index of a slice of structs.
+func Pt1Meth(g []Point, i int) int {
+	return g[i].Sum()
+}
+
+// Pt2Meth calls a method on two levels of index of a slice of structs.
+//
+// Refused: as the receiver of a method, one level is the limit.
+func Pt2Meth(g [][]Point, i, j int) int {
+	return g[i][j].Sum()
+}
+
+// Bool2 branches on two levels of index of a slice of bools.
+func Bool2(g [][]bool, i, j int) int {
+	if g[i][j] {
+		return 1
+	}
+	return 0
+}
+
+// Bool3 branches on three levels of index of a slice of bools.
+//
+// Refused: the proof splits on the bool at each level and exceeds the
+// heartbeat limit.
+func Bool3(g [][][]bool, i, j, k int) int {
+	if g[i][j][k] {
+		return 1
+	}
+	return 0
+}
+
+// Bool2Loop branches on two levels of a slice of bools in a loop.
+//
+// Refused: in a loop body, one level of a slice of bools is the limit.
+func Bool2Loop(g [][]bool, j int) int {
+	s := 0
+	for i := 0; i < 2; i++ {
+		if g[i][j] {
+			s++
+		}
+	}
+	return s
+}
+
+// LitBool branches on an index of a local list literal of bools.
+//
+// Refused: go_bools takes no branch on such a read outside a loop.
+func LitBool(i int) int {
+	g := []bool{true, false}
+	if g[i] {
+		return 1
+	}
+	return 0
+}
