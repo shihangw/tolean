@@ -50,11 +50,27 @@ def functions (decls : List Decl) : List (String × List String × Body) :=
     | .function name params _ body => some (name, params.map (·.1), body)
     | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. | .const .. => none
 
-/-- The functions of the output of a program, under the file of each: the
-output of each file, with that file's path. -/
-def functionsOf (program : List (String × List Decl)) : List (DeclRef × List String × Body) :=
-  program.flatMap fun (file, decls) =>
-    (functions decls).map fun (name, params, body) => (⟨file, name⟩, params, body)
+/-- The callable functions and their immutable module initializers. Constants
+stay outside the callable list, but a program call retains their declarations
+so it can initialize the global table before executing a body. -/
+structure FunctionTable where
+  functions : List (DeclRef × List String × Body)
+  initializers : List (DeclRef × Expr) := []
+
+instance : Coe FunctionTable (List (DeclRef × List String × Body)) :=
+  ⟨FunctionTable.functions⟩
+
+instance : Coe (List (DeclRef × List String × Body)) FunctionTable :=
+  ⟨fun fs => ⟨fs, []⟩⟩
+
+/-- Keep each file's functions and constant initializers under that file's
+path. Coercion to a function list never includes a constant. -/
+def functionsOf (program : List (String × List Decl)) : FunctionTable :=
+  ⟨program.flatMap fun (file, decls) =>
+    (functions decls).map fun (name, params, body) => (⟨file, name⟩, params, body),
+   program.flatMap fun (file, decls) => decls.filterMap fun
+    | .const name _ value => some (⟨file, name⟩, value)
+    | _ => none⟩
 
 /-- `=` on the values that the output compares: integers, booleans and
 strings. -/
@@ -834,16 +850,19 @@ end
 /-- Initialize immutable declarations in program order. A constant is not a
 function, so `functionsOf` does not expose it as a callable declaration.
 Initializers run in an empty local environment and see only prior constants. -/
-def constantsOf (program : List (String × List Decl)) : Option (Constants N) :=
-  (program.flatMap fun (file, decls) => decls.filterMap fun
-    | .const name _ value => some (⟨file, name⟩, value)
-    | _ => none).foldlM (fun table (ref, value) =>
+def initializeConstants (initializers : List (DeclRef × Expr)) : Option (Constants N) :=
+  initializers.foldlM (fun table (ref, value) =>
       letI : Constants N := table
       (Expr.eval [] 0 [] value).map fun v => ⟨(ref, v) :: table.values⟩) ⟨[]⟩
 
+/-- Build a program's constant table independently of its callable list. -/
+def constantsOf (program : List (String × List Decl)) : Option (Constants N) :=
+  initializeConstants (functionsOf program).initializers
+
 /-- Call the function `key` of the output with `args`: `.ok` of the value it
-returns, or `.error` of the error it throws. -/
-def callIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
+returns, or `.error` of the error it throws. Internal calls retain the table
+that their enclosing program call initialized. -/
+def callFunctionsIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
     (fuel : Nat := 64) : Option (Except (Val N) (Val N)) := do
   let (params, body) ← fs.lookup key
   if params.length != args.length then none
@@ -853,18 +872,24 @@ def callIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : 
   | Outcome.ret r => some r
   | Outcome.normal _ | Outcome.brk _ | Outcome.cont _ => none
 
+/-- Initialize a program's immutable table, then call one of its functions.
+The public entry point does not accept an arbitrary ambient constant table. -/
+def callIn (fs : FunctionTable) (key : DeclRef) (args : List (Val N))
+    (fuel : Nat := 64) : Option (Except (Val N) (Val N)) :=
+  (initializeConstants fs.initializers).bind fun table =>
+    letI : Constants N := table
+    callFunctionsIn fs.functions key args fuel
+
 /-- The value that the call of the function `key` of the output returns, or
 none when it throws. -/
-def runIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
+def runIn (fs : FunctionTable) (key : DeclRef) (args : List (Val N))
     (fuel : Nat := 64) : Option (Val N) :=
   (callIn fs key args fuel).bind Except.toOption
 
 /-- Call a program after its immutable module declarations have initialized. -/
 def callProgramIn (program : List (String × List Decl)) (key : DeclRef)
     (args : List (Val N)) (fuel : Nat := 64) : Option (Except (Val N) (Val N)) :=
-  (constantsOf program).bind fun table =>
-    letI : Constants N := table
-    callIn (functionsOf program) key args fuel
+  callIn (functionsOf program) key args fuel
 
 /-- The returned value of a program call, after constant initialization. -/
 def runProgramIn (program : List (String × List Decl)) (key : DeclRef)
