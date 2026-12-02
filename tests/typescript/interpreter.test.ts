@@ -299,6 +299,50 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   }
 });
 
+test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
+  const source = `
+const VALUE = 7n;
+export function self(): bigint {
+  const VALUE = VALUE;
+  return VALUE;
+}
+export function later(): bigint {
+  const result = VALUE;
+  const VALUE = 2n;
+  return result;
+}
+export function iterable(): bigint {
+  for (const VALUE of [VALUE]) { }
+  return VALUE;
+}
+export function assignment(): bigint {
+  VALUE = 9n;
+  return VALUE;
+}
+`;
+  const names = ['self', 'later', 'iterable', 'assignment'];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: names.map(name => ({ function: name, args: [] })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('module constant shadow cases did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual(names.map(() => null));
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-shadows-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, () => unknown>;
+  for (const name of names) {
+    expect(mod[name]).toThrow(name === 'assignment' ? TypeError : ReferenceError);
+  }
+});
+
 test('read-only try bodies and ignored catches agree with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/tryCatch.ts', import.meta.url), 'utf8');
   const calls: Array<{ function: string; args: Array<unknown> }> = [];

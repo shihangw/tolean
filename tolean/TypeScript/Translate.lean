@@ -4622,6 +4622,9 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       let ctx ← get
       throw s!"{ctx.file}: a branch of '{ctx.currentFunction}' that must end in continue or break can end without one"
   | stmt :: rest =>
+    if Eval.shadowsModuleConstant
+        (fun name => env.constants.any (·.name == name)) stmt rest then
+      reject stmt.span "a local binding hides a module constant before the local is initialized"
     match stmt with
     | .returnStmt s value =>
       let ([], some v, true) := (rest, value, tail.canReturn)

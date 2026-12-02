@@ -1678,6 +1678,41 @@ def constantValue (s : Scope) (ref : DeclRef) : Option (Val N) := do
   let d ← constantOf m ref.name
   constantLiteral (← d.init)
 
+/-- The lexical bindings of this statement's surrounding block. A loop's
+binding belongs to the loop instead, not the surrounding block. -/
+def blockBindings : Stmt → List String
+  | .varDecl _ d => [d.name]
+  | .destructure _ _ pattern _ _ => pattern.names
+  | .objectDestructure _ _ pattern _ _ => pattern.objectBindingNames
+  | .funDecl _ name _ _ _ _ => [name]
+  | _ => []
+
+/-- Reads before this statement initializes its own bindings. Nested blocks
+use a conservative mention check; declining a result is safe at this
+interpreter boundary, and the translator applies the same check. -/
+def readsBeforeBinding (name : String) : Stmt → Bool
+  | .varDecl _ d => d.init.any (·.mayHold (· == name))
+  | .destructure _ _ _ _ init | .objectDestructure _ _ _ _ init =>
+    init.mayHold (· == name)
+  | .forOfStmt _ _ binding iterable body =>
+    iterable.mayHold (· == name) || (binding != name && body.mentions name)
+  | .forOfPattern _ _ pattern iterable body =>
+    iterable.mayHold (· == name) ||
+      (!pattern.names.contains name && body.mentions name)
+  | st => st.mentions name
+
+/-- Do not read a module constant through a local's temporal dead zone.
+The environment contains initialized locals only, so this check prevents a
+missing local from falling back to the module binding (ECMA-262 §9.1.1.1.6).
+An iterator expression is inside its loop binding's temporal dead zone too. -/
+def shadowsModuleConstant (isConstant : String → Bool) (st : Stmt) (rest : List Stmt) : Bool :=
+  let loopBindings := match st with
+    | .forOfStmt _ _ name _ _ => [name]
+    | .forOfPattern _ _ pattern _ _ => pattern.names
+    | _ => []
+  (loopBindings ++ blockBindings st ++ rest.flatMap blockBindings).any fun name =>
+    isConstant name && readsBeforeBinding name st
+
 /-- The string enums that `m` declares, or only the exported ones when
 `exportedOnly`: each with its name, and the name and the string of each
 member. -/
@@ -2658,6 +2693,7 @@ def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N
         | .ret (.error t) => return .ret (.error t)
         | _ => none
   | .exprStmt _ (.assign _ .assign (.ident _ name) value) => do
+    let _ ← env.lookup name
     return .normal (env.set name (← eval m fuel env value))
   -- `x ??= e` (`LogicalAssignment`, ECMA-262 §13.15.2): `e` runs, and its
   -- value goes to `x`, only when `x` is `null` or `undefined`.
@@ -2834,6 +2870,7 @@ termination_by left => (fuel, sizeOf body, left + 1)
 def exec (m : Scope) (fuel : Nat) (env : Env N) : List Stmt → Option (Outcome N)
   | [] => some (.normal env)
   | s :: rest => do
+    if shadowsModuleConstant (fun name => (resolveConstant m name).isSome) s rest then none
     -- An assignment to a `const` throws; the model gives no value then.
     if s.constAssignedIn rest then none
     match ← execStmt m fuel env s with
