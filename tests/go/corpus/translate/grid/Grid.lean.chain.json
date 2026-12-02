@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "sources":
  [{"sha256": "42593e5078d7ae6755e060ceacb8caf1552fbb400458d8579187801158f04113",
    "path": "corpus/translate/grid/grid.go"}],

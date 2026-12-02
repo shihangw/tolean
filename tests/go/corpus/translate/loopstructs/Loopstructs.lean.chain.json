@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "sources":
  [{"sha256": "0f052e01a1fbd73b0cbc50adaefd97e7d7054a57eb27b6ea7afc47cbc99c0f6c",
    "path": "corpus/translate/loopstructs/loopstructs.go"}],

@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "sources":
  [{"sha256": "9b6d18b44b7fab878ea10a74a7e64d1357d1fbd45d09a5a22e3e020bfd258483",
    "path": "corpus/translate/branchloop/branchloop.go"}],
