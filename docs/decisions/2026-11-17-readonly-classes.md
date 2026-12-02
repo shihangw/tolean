@@ -96,6 +96,13 @@ Elaboration erases class identity, so it cannot model constructor identity,
 Extracted methods and bare `this`, including a return of it or an argument
 that passes it out, stay refused because the pass does not model those
 receiver observations.
+Returning `this` from a readonly `self()` method and then reading its fields
+does not hide a state change. Checking a privately constructed instance's
+constructor against its known class is deterministic too. Step 24 schedules
+these safe receiver returns and constructor checks, which need receiver
+identity and class-instance provenance in the model. They are not ownership
+violations. An escaping receiver that is then changed can hide updates from
+an alias, so it remains outside the ownership rule.
 An arrow may read a field through lexical `this`; a nested ordinary function
 cannot borrow the enclosing method's receiver.
 It also refuses class-typed source parameters and explicit container
@@ -119,6 +126,6 @@ ordinary-class parser rather than silently downlevel the original source.
 Step 13 is narrowed to this implemented elaboration and its stated trust
 boundary. Step 24 of the [plan](../plans/pure-typescript.md#steps) now
 schedules additional class behavior and a semantic-preservation proof.
-Identity and prototype observations that violate the plan's ownership rule
-remain outside that work. The structural certificate theorem alone does not
-settle the semantic question.
+Reflection, prototype changes and changes to an escaped receiver that violate
+the plan's ownership rule remain outside that work. The structural certificate
+theorem alone does not settle the semantic question.

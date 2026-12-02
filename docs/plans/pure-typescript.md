@@ -226,22 +226,20 @@ be exact:
   (§10.1.11.1), so the order differs from the order of the literal. These
   are accepted on objects whose keys the type fixes and none of which looks
   like an integer.
-- Reflection, prototype operations, constructor identity beyond
-  `instanceof`, and escaping `this`, because they expose object identity or
-  state that the ownership translation does not track (rule 2).
+- Reflection, prototype changes, and an escaping `this` that is then changed,
+  because they expose state changes that the ownership translation does not
+  track (rule 2).
 - Ordinary class fields before ES2022, because the target edition does not
   define their field-initialization semantics (rule 1).
 - `e.message` of a built-in `RangeError`, because the engine chooses its
   text (rule 1).
-- Constant nonzero comparators, direct `NaN` results and infinite comparator
-  results, because they violate the current ordered-result and
-  zero-self-comparison requirements and can leave sort order
-  implementation-defined (rule 1).
+- Inconsistent comparators, such as a constant nonzero result, because their
+  sort order is implementation-defined (rule 1).
 - Unguarded plain `Record<string, V>` reads that can reach inherited members,
   and `trusted` on non-Record forms, because prototype observations have no
   counterpart in the own-key model or its proof (rules 1 and 3).
-- RegExp `u` and `v` flags with Unicode property escapes, because their
-  character sets depend on the engine's Unicode version (rule 1).
+- Unicode property escapes under RegExp `u` or `v` whose character sets vary
+  with the engine's Unicode version (rule 1).
 
 ## Unfinished parser work
 
@@ -357,15 +355,19 @@ leaves a gap.
     statements. Support class-typed parameters and container annotations,
     locals and results without a direct `new`, dispatch through unions of class types,
     method extraction with modeled receivers, and `instanceof` against a
-    source class. These forms need construction and dispatch semantics,
-    analysis that establishes class-instance provenance, and a
+    source class. Add constructor checks against a known class and safe
+    receiver returns, such as `self()` returning `this` followed by field
+    reads. These forms need construction and dispatch semantics, analysis
+    that establishes class-instance provenance and receiver identity, and a
     semantic-preservation proof of elaboration. Mutable fields must obey the
     ownership rule. See the [class decision](../decisions/2026-11-17-readonly-classes.md#refusals).
 25. **P2.** Full proof obligations: generate comparator obligations for
     non-bigint element types and generic captures. Add the corresponding
     certificate paths and bind captured type parameters in the generated
     statements, while keeping the exact theorem-type check and fixed axiom
-    policy. See the [obligation decision](../decisions/2026-11-17-project-proof-obligations.md#what-step-18-leaves-refused).
+    policy. Model `CompareArrayElements` normalization of `NaN` to `+0` and
+    support consistent infinite comparator results, with matching evaluator
+    rules and certificate proofs. See the [obligation decision](../decisions/2026-11-17-project-proof-obligations.md#what-step-18-leaves-refused).
 26. **P1.** Top-level module `const`
     ([#426](https://github.com/shihangw/tolean/issues/426)): accept private
     and exported constants, including readonly arrays of interface values.
@@ -390,7 +392,9 @@ leaves a gap.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
     flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
-    replacement. Model match results and captures, track `lastIndex` for
+    replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
+    and `\p{Any}`, with the required `u` or `v` matching semantics.
+    Model match results and captures, track `lastIndex` for
     global and sticky matching, and extend the matcher for each flag and
     replacement rule. The interpreter, IR evaluator and translation proof
     must cover these results and state changes, and certificates need their
