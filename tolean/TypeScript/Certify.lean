@@ -736,6 +736,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- The certificate's program is the file "", so the tree names the file's
   -- own declarations under "".
   let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
+  if decls.any (· matches .const ..) then
+    throw s!"{file}: top-level constants need a certificate link for the module constant table"
   let parsed ← (Syntax.parse source target).mapError (·.render file)
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
   -- assumption, which every theorem that uses it names.

@@ -207,31 +207,9 @@ function shown(x: unknown): string {
 }
 
 test('top-level literal constants and local shadows agree with Node', async () => {
-  const source = `
-const MAX_ITEMS = 10;
-export const MIN_ITEMS: number = -10;
-const BIG: bigint = -123456789012345678901234567890n;
-const LABEL: string = "limit\\uD83D\\uDE00";
-const FLAG: boolean = true;
-const NOTHING: null = null;
-const NEGATIVE_ZERO = -0;
-export function clamp(n: number): number {
-  return n > MAX_ITEMS ? MAX_ITEMS : n;
-}
-export function minimum(): number { return MIN_ITEMS; }
-export function big(): bigint { return BIG; }
-export function label(): string { return LABEL; }
-export function flag(): boolean { return FLAG; }
-export function nothing(): null { return NOTHING; }
-export function negativeZero(): number { return NEGATIVE_ZERO; }
-export function parameterShadow(MAX_ITEMS: number): number { return MAX_ITEMS; }
-export function localShadow(): number {
-  const MAX_ITEMS = 3;
-  return MAX_ITEMS;
-}
-export function later(): bigint { return LATER; }
-const LATER = 99n;
-`;
+  const source = readFileSync(new URL(
+    './corpus/translate/accept/topLevelLiterals.ts', import.meta.url,
+  ), 'utf8');
   const inputs = fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 50 });
   const calls = [
     ...inputs.flatMap(n => [
@@ -250,6 +228,7 @@ const LATER = 99n;
   const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
   expect(result?.parsed).toBe(true);
   if (!result?.parsed) throw new Error('literal constants did not parse');
+  expect(result.accepted).toBe(true);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constants-'));
   const path = join(dir, 'main.mjs');
   writeFileSync(path, ts.transpileModule(source, {
@@ -277,6 +256,7 @@ export { renamed as forwarded, TEXT, exposed } from "./barrel.ts";
 ` },
   ];
   const source = `
+export function beforeImport(): bigint { return VALUE; }
 import { VALUE } from "./origin.ts";
 import { forwarded as RENAMED, TEXT, exposed } from "./relay.ts";
 export function direct(): bigint { return VALUE; }
@@ -286,7 +266,7 @@ export function localExport(): bigint { return exposed; }
 export function shadow(VALUE: bigint): bigint { return VALUE; }
 `;
   const calls = [
-    ...['direct', 'renamed', 'text', 'localExport'].map(name => ({
+    ...['beforeImport', 'direct', 'renamed', 'text', 'localExport'].map(name => ({
       function: name, args: [] as Array<unknown>,
     })),
     ...fc.sample(fc.bigInt(), { seed, numRuns: 20 }).map(value => ({
@@ -304,6 +284,7 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
   expect(result?.parsed).toBe(true);
   if (!result?.parsed) throw new Error('constant imports did not parse');
+  expect(result.accepted).toBe(true);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constant-imports-'));
   for (const file of [...files, { path: 'main.ts', source }]) {
     const js = ts.transpileModule(file.source, {

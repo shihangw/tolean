@@ -531,6 +531,21 @@ def FnInfo.rename (f : FnInfo) (name : String) : FnInfo :=
 
 @[simp] theorem FnInfo.ref_rename (f : FnInfo) (name : String) : (f.rename name).ref = f.ref := rfl
 
+/-- An immutable module binding. Imports keep its defining declaration even
+when the local binding or an intermediate re-export uses another name. -/
+structure ConstantInfo where
+  file : String
+  name : String
+  type : Ty
+  exported : Bool := false
+  declName : Option String := none
+
+def ConstantInfo.ref (c : ConstantInfo) : DeclRef :=
+  ⟨c.file, c.declName.getD c.name⟩
+
+def ConstantInfo.rename (c : ConstantInfo) (name : String) : ConstantInfo :=
+  { c with name, declName := some c.ref.name }
+
 /-- An error class of the file, `class C extends Error`: the parameters of
 its constructor, each with its type and whether `readonly` makes it a field,
 in order. A class without a constructor has no parameters; `new C(m)` then
@@ -595,6 +610,7 @@ structure LocalFn where
 that a call may name. -/
 structure Env where
   locals : List Local := []
+  constants : List ConstantInfo := []
   functions : List FnInfo := []
   /-- The tagged unions whose tags a test may read. -/
   unions : List UnionInfo := []
@@ -728,6 +744,7 @@ def bodySortObligations : IR.Body → List SortObligation
 
 /-- What a file offers its importers, and the obligations its output states. -/
 structure Interface where
+  constants : List ConstantInfo := []
   functions : List FnInfo := []
   structs : List StructInfo := []
   aliases : List AliasInfo := []
@@ -747,6 +764,9 @@ structure Interface where
 
 structure Ctx where
   file : String
+  constants : List ConstantInfo := []
+  /-- The first pass gathers constants before any function body translates. -/
+  preparingConstants : Bool := false
   sortObligations : List SortObligation := []
   /-- All source borrow signatures, including declarations later in the file.
   The interpreter uses the same list for its ownership guard. -/
@@ -1285,6 +1305,7 @@ def translateType (t : TypeExpr) : TM Ty := do
   | .keyword _ "boolean" => return .boolean
   | .keyword _ "string" => return .string
   | .keyword _ "number" => return .number
+  | .null _ => return .null
   | .union _ [a, b] =>
     -- `T | null`: exactly two members, one of them `null`.
     match a, b with
@@ -3005,6 +3026,8 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
   | .ident s name =>
     match env.lookup name with
     | none =>
+      if let some constant := env.constants.find? (·.name == name) then
+        return ⟨.const constant.ref, false, constant.type⟩
       -- `undefined` where an optional value is expected, such as the
       -- argument of an optional parameter. A field of an object literal
       -- expects the type of the value that it holds, so it refuses
@@ -5090,7 +5113,7 @@ def isolated {A : Type} (x : TM A) : TM A := do
 def Ctx.taken (ctx : Ctx) (name : String) : Bool :=
   ctx.structs.any (·.name == name) || ctx.aliases.any (·.name == name) ||
     ctx.enums.any (·.name == name) || ctx.unions.any (·.name == name) ||
-    ctx.functions.any (·.name == name)
+    ctx.functions.any (·.name == name) || ctx.constants.any (·.name == name)
 
 def declareTopLevel (s : Span) (name : String) : TM Unit := do
   let ctx ← get
@@ -5496,7 +5519,8 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
   -- The scope of the body, and the parameters in Lean and as types.
   let ctx ← get
   let start : Env :=
-    { functions := ctx.functions, unions := ctx.knownUnions, enums := ctx.enumValues, classes }
+    { functions := ctx.functions, constants := ctx.constants,
+      unions := ctx.knownUnions, enums := ctx.enumValues, classes }
   let (env, leanParams, types) ← isolated <| params.foldlM
     (init := (start, ([] : List (String × IR.Ty)), ([] : List Ty)))
     fun (env, leanParams, types) p => do
@@ -5705,7 +5729,14 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
     reject s (s!"'{source}' is translated for {iface.target.name}, which is newer than this " ++
       s!"file's {ctx.target.name}")
   names.forM fun n => do
-    declareTopLevel n.span n.binding
+    let constant := if n.typeOnly then none else iface.constants.find? (·.name == n.name)
+    if !ctx.preparingConstants && constant.isSome then
+      isolated do
+        modify fun c => { c with constants := c.constants.filter fun k =>
+          !(k.name == n.binding && constant.any (·.ref == k.ref)) }
+        declareTopLevel n.span n.binding
+    else
+      declareTopLevel n.span n.binding
     if n.typeOnly && n.alias.isSome then
       reject n.span "renaming a type with 'as' is not supported; import it under its own name"
     if n.typeOnly then
@@ -5724,6 +5755,11 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
           s!"'{source}' exports no interface or type named '{n.name}'"
         modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
     else
+      if let some constant := iface.constants.find? (·.name == n.name) then
+        unless (← get).constants.any (fun k => k.name == n.binding && k.ref == constant.ref) do
+          modify fun c => { c with
+            constants := c.constants ++ [{ constant.rename n.binding with exported := false }] }
+        return
       if iface.structs.any fun i => i.name == n.name && i.exported then
         reject n.span s!"'{n.name}' is an interface; import it with 'type {n.name}'"
       match iface.stringEnum? n.name with
@@ -5747,6 +5783,12 @@ name with `type`, so a function may not have it, and a type must. A string
 enum is also a value, so only `export enum` exports it. -/
 def exportsError? (c : Ctx) (names : List ImportName) : Option (Span × String) :=
   names.findSome? fun n =>
+    if let some constant := c.constants.find? fun k => k.file == c.file && k.name == n.name then
+      if n.typeOnly then some (n.span, s!"'{n.name}' is a constant; export it without 'type'")
+      else if n.binding == n.name && constant.exported then
+        some (n.span, s!"'{n.name}' is exported already")
+      else none
+    else
     -- `export { f as g }` exports the function `f` as `g` too, even when `f`
     -- is exported already.
     if n.binding != n.name then
@@ -5870,7 +5912,8 @@ def reexportsError? (c : Ctx) (s : Span) (names : List ImportName) (source : Str
         if n.typeOnly && n.alias.isSome then
           some (n.span, "renaming a type with 'as' is not supported; re-export it under its own name")
         else if !n.typeOnly then
-          if iface.functions.any (·.name == n.name) || (iface.stringEnum? n.name).isSome then none
+          if iface.constants.any (·.name == n.name) ||
+              iface.functions.any (·.name == n.name) || (iface.stringEnum? n.name).isSome then none
           else if (iface.aliases.any (·.name == n.name)) ||
               (iface.structs.any fun i => i.name == n.name && i.exported) ||
               (iface.enums.any fun e => e.name == n.name && e.exported) ||
@@ -6012,6 +6055,38 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
+/-- Translate the primitive literal slice of immutable module declarations.
+The first pass records their types; the second writes their named values. -/
+def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
+  unless d.kind == .const do
+    reject s "top-level let and var are not supported; a module binding must be const"
+  let init ← orReject d.init s "a top-level const must have an initializer"
+  let literal := match init with
+    | .number .. | .bigint .. | .string .. | .bool .. | .null _
+    | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
+    | _ => false
+  unless literal do
+    reject init.span "a top-level const initializer must be a primitive literal or a negated number or bigint literal"
+  let ctx ← get
+  if ctx.preparingConstants then
+    declareTopLevel s d.name
+  else
+    isolated do
+      modify fun c => { c with constants := [] }
+      declareTopLevel s d.name
+  let name ← checkName s d.name
+  let declared ← translateAnnotation d.type
+  let code ← translateExpr (← fuelLimit) {} declared init
+  let type ← match declared with
+    | some type =>
+      if code.type.assignableTo type then pure type
+      else reject s "the constant value does not have the declared type"
+    | none => pure code.type
+  if ctx.preparingConstants then
+    modify fun c => { c with
+      constants := c.constants ++ [{ file := c.file, name, type, exported }] }
+  return .const name type.lean (withType code.value type code.type)
+
 /-- One declaration: an output declaration, or none for an import, an
 export list or an error class. -/
 def translateDecl (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
@@ -6027,12 +6102,16 @@ def translateDecl (thr : String → Bool) (cls : String → Option (Option Error
   | .function s exported name typeParams params ret body =>
     some <$> translateFunction thr cls guards classes s exported name typeParams params ret body
   | .enum s exported name members => some <$> translateStringEnum s exported name members
+  | .exportedVar s d => some <$> translateConstant s true d
+  | .stmt (.varDecl s d) => some <$> translateConstant s false d
+  | .stmt (.destructure s _ _ _ _) | .stmt (.objectDestructure s _ _ _ _) =>
+    reject s "top-level destructuring is not supported"
   -- `translateErrorTypes` has checked the class and written its constructor
   -- of `Thrown`. From here on, a `throw` may make an error of it.
   | .errorClass _ _ name _ => do
     modify fun c => { c with declaredClasses := c.declaredClasses ++ [name] }
     return none
-  | d => reject d.span "only imports, interfaces, types, enums and functions may appear at top level"
+  | d => reject d.span "top-level statements other than declarations are not supported"
 
 /-- The new structures precede the declaration that first needs them. Type
 preparation does not change the declaration that the semantic proof reads. -/
@@ -6044,6 +6123,33 @@ def translateDeclWithInline (thr : String → Bool) (cls : String → Option (Op
   let result ← translateDecl thr cls guards classes decl
   modify fun c => { c with inlinePrefixes := c.inlinePrefixes ++ [c.inlineStructs.drop before] }
   return result
+
+/-- Gather immutable module bindings before function bodies translate. Types
+and imports resolve in source order, but function bodies may read a constant
+declared later in the file. The pass does not publish its temporary types or
+imports into the real declaration traversal. -/
+def prepareConstants (m : Module) (classes : List ClassInfo) : TM Unit := do
+  let start ← get
+  let hasOwn := m.decls.any fun
+      | .exportedVar .. | .stmt (.varDecl ..) => true
+      | _ => false
+  let hasImported := m.decls.any fun
+    | .import _ names source =>
+      ((Eval.resolvePath start.file source).bind fun file =>
+        start.interfaces.lookup file).any fun iface =>
+          names.any fun n => !n.typeOnly && iface.constants.any (·.name == n.name)
+    | _ => false
+  unless hasOwn || hasImported do return
+  modify fun c => { c with preparingConstants := true }
+  m.decls.forM fun decl => do
+    match decl with
+    | .function .. | .exports .. | .errorClass .. => pure ()
+    | _ =>
+      let _ ← translateDecl (Eval.hoistThrows m) (Eval.errorClassOf m)
+        (Eval.guardTests m) classes decl
+      pure ()
+  let constants := (← get).constants
+  set { start with constants }
 
 def StructInfo.inlineDecl (info : StructInfo) : IR.Decl :=
   .struct info.name info.typeParams (info.fields.map fun (name, type) => (name, type.lean))
@@ -6068,6 +6174,7 @@ def Decl.exportedName? : Decl → Option String
   | .function _ true name _ _ _ _ | .interface _ true name _ _ | .typeAlias _ true name _ _
   | .enum _ true name _ | .errorClass _ true name _ => some name
   | .classDecl d => if d.exported then some d.name else none
+  | .exportedVar _ d => some d.name
   | _ => none
 
 /-- A name that two export lists of `m` name, or one list twice, with the
@@ -6098,7 +6205,9 @@ def importTarget (ifaces : List (String × Interface)) (file source : String) (n
     Option (Unit ⊕ FnInfo) := do
   let target ← Eval.resolvePath file source
   let i ← ifaces.lookup target
-  if (i.stringEnum? n.name).isSome then some (.inl ()) else (i.functions.find? (·.name == n.name)).map .inr
+  if (i.stringEnum? n.name).isSome || i.constants.any (·.name == n.name) then
+    some (.inl ())
+  else (i.functions.find? (·.name == n.name)).map .inr
 
 /-- The borrowing functions that `m` imports, under the names it binds, as
 `Eval.importedBorrows` finds them, read from the interfaces `ifaces`. -/
@@ -6170,6 +6279,7 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let errorShapes := (← get).inlineStructs.map StructInfo.inlineDecl
   let types ← translateErrorTypes m
   let classes := (← get).errorClasses
+  prepareConstants m classes
   let decls ← m.decls.mapM
     (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
   let c ← get
@@ -6208,6 +6318,7 @@ def Ctx.reachable (c : Ctx) : List DeclRef :=
   let own := (c.structs ++ c.inlineStructs).filter (·.file == c.file)
   let ownUnions := c.unions.filter (·.file == c.file)
   let roots := (c.aliases.filter fun a => a.exported && a.file == c.file).flatMap (·.type.declRefs) ++
+    (c.constants.filter (·.file == c.file)).flatMap (·.type.declRefs) ++
     (own.filter (·.exported)).map (·.ref) ++
     (c.enums.filter fun e => e.exported && e.file == c.file).map (·.ref) ++
     (ownUnions.filter (·.exported)).map (·.ref) ++
@@ -6294,9 +6405,30 @@ def Ctx.reexportedEnums (c : Ctx) (m : Module) : List EnumInfo :=
       let iface ← c.interfaces.lookup target
       (iface.stringEnum? other).map fun (e, _) => e.rename name
 
+/-- Constants exported directly or through a local export list keep the
+identity of their defining declaration. -/
+def Ctx.ownConstantExports (c : Ctx) (m : Module) : List ConstantInfo :=
+  let direct := m.decls.filterMap fun
+    | .exportedVar _ d => some d.name
+    | _ => none
+  (direct ++ (exportListed m).filterMap fun n =>
+      if n.typeOnly then none else some n.binding).filterMap fun name => do
+    let own ← Eval.exportedConstant m name
+    let value ← c.constants.find? fun k => k.file == c.file && k.name == own
+    return { value.rename name with exported := true }
+
+def Ctx.reexportedConstants (c : Ctx) (m : Module) : List ConstantInfo :=
+  (reexportValueNames m).filterMap fun name =>
+    if (Eval.exportedConstant m name).isSome then none else do
+      let (target, other) ← Eval.reexportSource c.file m name
+      let iface ← c.interfaces.lookup target
+      let value ← iface.constants.find? (·.name == other)
+      return { value.rename name with exported := true }
+
 def Ctx.interface (c : Ctx) (usesNumber : Bool) (numberVar : String)
     (listed : List (List ImportName × String) := []) (m : Module := ⟨[]⟩) : Interface :=
-  { functions := c.ownExports m ++ c.reexportedFunctions m,
+  { constants := c.ownConstantExports m ++ c.reexportedConstants m,
+    functions := c.ownExports m ++ c.reexportedFunctions m,
     structs := c.reachableStructs ++ (c.reexportInterfaces listed).flatMap fun (names, iface) =>
       iface.structs.filter fun i => i.exported && names.any fun n => n.typeOnly && n.name == i.name,
     aliases := (c.aliases.filter fun a => a.exported && a.file == c.file) ++
@@ -6593,7 +6725,12 @@ def translateWith (file source ns : String) (target : Edition := .default)
     ([s!"-- Generated by tolean {version} for {target.name} from {file}. Do not edit."] ++
       (notes.map (s!"-- tolean: " ++ ·)) ++
       header ++
-      [s!"namespace {ns}", "", "\n\n".intercalate (decls.map (·.print names) ++ obligations), "", s!"end {ns}", ""])
+      [s!"namespace {ns}", "", "\n\n".intercalate
+        ((if decls.any (· matches .const ..) then
+            decls.filter (fun d => !(d matches .function ..)) ++
+              decls.filter (· matches .function ..)
+          else decls).map (·.print names) ++ obligations),
+        "", s!"end {ns}", ""])
   let chain := (importedFiles file m).flatMap fun f => f :: ((deps.lookup f).map (·.imports)).getD []
   return { lean := text, interface := iface, imports := chain.eraseDups, notes }
 
