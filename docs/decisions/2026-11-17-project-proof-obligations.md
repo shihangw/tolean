@@ -43,6 +43,8 @@ either the supplied theorem or the certificate's consistency theorem, under
 the same fixed axiom policy. A missing manifest entry cannot remove a
 generated requirement.
 
+## What step 18 leaves refused
+
 Additional comparator shapes on other element types remain refused in this
 slice. Obligations that capture generic types also remain refused. These
 restrictions do not change the existing support for known key comparisons.
@@ -53,7 +55,8 @@ corresponding certificate path for the new comparator forms. Generic captures
 need type-parameter binders in generated statements. `@decreases` needs
 generated termination obligations and a checked connection to recursive
 calls, not just a manifest entry. These extensions are outside this plan's
-step 18 and would need a new step.
+step 18. Steps 23 and 25 of the [plan](../plans/pure-typescript.md#steps)
+now schedule termination obligations and the broader comparator path.
 
 Literal nonzero comparators remain refused because their consistency
 obligation cannot hold, even on a singleton array. A consistent comparator

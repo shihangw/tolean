@@ -83,15 +83,24 @@ establish semantic preservation for every accepted program.
 
 ## Refusals
 
-The pass refuses inheritance, mutable or optional fields, field initializers,
-accessors, static members, generic classes, arbitrary constructor statements,
-duplicate assignments, extracted methods, computed class properties,
-`instanceof`, constructor identity and constructor-property reads. It refuses
-bare `this`, including a return of it or an argument that passes it out.
+The pass handles one concrete class with direct field reads and static
+dispatch. Inheritance, accessors, static members and generic classes stay
+refused because they need additional dispatch and construction rules.
+The constructor must assign each required readonly field exactly once in an
+order the pass preserves, so mutable or optional fields, field initializers,
+arbitrary constructor statements and duplicate assignments stay refused.
+Computed class properties also stay refused.
+
+Elaboration erases class identity, so it cannot model constructor identity,
+`instanceof`, reflection, prototype operations or constructor-property reads.
+Extracted methods and bare `this`, including a return of it or an argument
+that passes it out, stay refused because the pass does not model those
+receiver observations.
 An arrow may read a field through lexical `this`; a nested ordinary function
 cannot borrow the enclosing method's receiver.
 It also refuses class-typed source parameters and explicit container
 annotations that contain class types at binding, field or result boundaries.
+Structural annotations alone cannot establish class-instance provenance.
 Explicitly class-typed locals must use a direct constructor expression.
 These checks do not forbid inferred local aliases or arrays.
 Object destructuring may read a class instance's readonly fields,
@@ -108,7 +117,8 @@ field-initialization and construction operations. Earlier targets refuse the
 ordinary-class parser rather than silently downlevel the original source.
 
 Step 13 is narrowed to this implemented elaboration and its stated trust
-boundary. A semantic-preservation proof and the refused class forms are
-outside this plan's step. A new step would need semantics for the additional
-class behavior and a proof that elaboration preserves it. The structural
-certificate theorem alone does not settle that question.
+boundary. Step 24 of the [plan](../plans/pure-typescript.md#steps) now
+schedules additional class behavior and a semantic-preservation proof.
+Identity and prototype observations that violate the plan's ownership rule
+remain outside that work. The structural certificate theorem alone does not
+settle the semantic question.

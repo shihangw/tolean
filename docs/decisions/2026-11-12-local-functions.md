@@ -105,9 +105,11 @@ the IR. The proof also relates the state that the call writes back.
 
 ## Left for later
 
-A compound final return expression, a final return of a new local variable,
-implicit transitive captures, and longer sibling call chains remain in
-step 14. An earlier return in a state-writing local stays refused.
+Step 14 later added compound final return expressions, final returns of new
+locals and longer sibling call chains. The
+[decision](2026-11-30-local-function-state.md) records these changes. Step 21 of the
+[plan](../plans/pure-typescript.md#steps) now schedules implicit transitive
+captures and general earlier returns in state-writing locals.
 
 ## Calls of earlier siblings
 
