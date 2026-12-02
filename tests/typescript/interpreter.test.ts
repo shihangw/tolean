@@ -206,6 +206,118 @@ function shown(x: unknown): string {
   }
 }
 
+test('top-level literal constants and local shadows agree with Node', async () => {
+  const source = `
+const MAX_ITEMS = 10;
+export const MIN_ITEMS: number = -10;
+const BIG: bigint = -123456789012345678901234567890n;
+const LABEL: string = "limit\\uD83D\\uDE00";
+const FLAG: boolean = true;
+const NOTHING: null = null;
+const NEGATIVE_ZERO = -0;
+export function clamp(n: number): number {
+  return n > MAX_ITEMS ? MAX_ITEMS : n;
+}
+export function minimum(): number { return MIN_ITEMS; }
+export function big(): bigint { return BIG; }
+export function label(): string { return LABEL; }
+export function flag(): boolean { return FLAG; }
+export function nothing(): null { return NOTHING; }
+export function negativeZero(): number { return NEGATIVE_ZERO; }
+export function parameterShadow(MAX_ITEMS: number): number { return MAX_ITEMS; }
+export function localShadow(): number {
+  const MAX_ITEMS = 3;
+  return MAX_ITEMS;
+}
+export function later(): bigint { return LATER; }
+const LATER = 99n;
+`;
+  const inputs = fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 50 });
+  const calls = [
+    ...inputs.flatMap(n => [
+      { function: 'clamp', args: [n] },
+      { function: 'parameterShadow', args: [n] },
+    ]),
+    ...['minimum', 'big', 'label', 'flag', 'nothing', 'negativeZero', 'localShadow', 'later']
+      .map(name => ({ function: name, args: [] as Array<unknown> })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('literal constants did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constants-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
+test('top-level literal constants resolve through imports and re-exports as Node does', async () => {
+  const files = [
+    { path: 'origin.ts', source: `
+const PRIVATE = 17n;
+export const VALUE: bigint = 23n;
+export const TEXT = "constant";
+export { PRIVATE as exposed };
+` },
+    { path: 'barrel.ts', source: `
+export { VALUE as renamed, TEXT, exposed } from "./origin.ts";
+` },
+    { path: 'relay.ts', source: `
+export { renamed as forwarded, TEXT, exposed } from "./barrel.ts";
+` },
+  ];
+  const source = `
+import { VALUE } from "./origin.ts";
+import { forwarded as RENAMED, TEXT, exposed } from "./relay.ts";
+export function direct(): bigint { return VALUE; }
+export function renamed(): bigint { return RENAMED; }
+export function text(): string { return TEXT; }
+export function localExport(): bigint { return exposed; }
+export function shadow(VALUE: bigint): bigint { return VALUE; }
+`;
+  const calls = [
+    ...['direct', 'renamed', 'text', 'localExport'].map(name => ({
+      function: name, args: [] as Array<unknown>,
+    })),
+    ...fc.sample(fc.bigInt(), { seed, numRuns: 20 }).map(value => ({
+      function: 'shadow', args: [value],
+    })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, files, calls: calls.map(call => ({
+        function: call.function, args: call.args.map(encode),
+      })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('constant imports did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constant-imports-'));
+  for (const file of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(file.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, file.path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as
+    Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
 test('read-only try bodies and ignored catches agree with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/tryCatch.ts', import.meta.url), 'utf8');
   const calls: Array<{ function: string; args: Array<unknown> }> = [];

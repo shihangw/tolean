@@ -1613,6 +1613,71 @@ def resolve (s : Scope) (name : String) : Option DeclRef := do
     | _ => none
   resolveExport s.program s.program.length target other
 
+/-- A module's own lexical constant declaration. Its initializer is checked
+separately, so an unsupported initializer cannot expose an imported binding
+with the same name (ECMA-262 §16.2.1.6, InitializeEnvironment). -/
+def constantOf (m : Module) (name : String) : Option VarDecl :=
+  m.decls.findSome? fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) =>
+      if d.kind == .const && d.name == name then some d else none
+    | _ => none
+
+/-- The local name exported as `name`, either directly or by a local export
+list. A re-export is resolved by `resolveExportConstant`. -/
+def exportedConstant (m : Module) (name : String) : Option String :=
+  if m.decls.any (fun
+    | .exportedVar _ d => d.kind == .const && d.name == name
+    | _ => false) then some name
+  else m.decls.findSome? fun
+    | .exports _ names none => names.findSome? fun n =>
+      if !n.typeOnly && n.binding == name && (constantOf m n.name).isSome then
+        some n.name
+      else none
+    | _ => none
+
+/-- Resolve an exported constant through named re-exports, with the same
+cycle bound as function exports (ECMA-262 §16.2.1.6.3, ResolveExport). -/
+def resolveExportConstant (p : Program) : Nat → String → String → Option DeclRef
+  | 0, _, _ => none
+  | fuel + 1, file, name => do
+    let m ← p.lookup file
+    if let some own := exportedConstant m name then return ⟨file, own⟩
+    let (target, other) ← reexportSource file m name
+    resolveExportConstant p fuel target other
+
+/-- Resolve a constant locally first, then through a value import. A
+re-export without an import does not bind a name in its own module. -/
+def resolveConstant (s : Scope) (name : String) : Option DeclRef := do
+  let m ← s.program.lookup s.file
+  if (constantOf m name).isSome then return ⟨s.file, name⟩
+  let (target, other) ← m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (resolvePath s.file source).map (·, n.name)
+    | _ => none
+  resolveExportConstant s.program s.program.length target other
+
+/-- The primitive literal initializer slice. Negation uses the number model,
+not integer negation followed by conversion, so `-0` keeps its sign
+(ECMA-262 §13.5.5). Unsupported initializers have no value here. -/
+def constantLiteral : Expr → Option (Val N)
+  | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
+  | .bigint _ text => (bigintLiteral text).map .int
+  | .string _ text => some (.str (JSString.ofString text))
+  | .bool _ value => some (.bool value)
+  | .null _ => some .null
+  | .unary _ .neg (.number _ text) =>
+    (numberLiteral text).map (.num ∘ JSNumber.neg ∘ JSNumber.ofSafeInt)
+  | .unary _ .neg (.bigint _ text) => (bigintLiteral text).map (.int ∘ Neg.neg)
+  | _ => none
+
+/-- Read a resolved module constant, independently of a function's locals.
+The program already retains every module's declarations. -/
+def constantValue (s : Scope) (ref : DeclRef) : Option (Val N) := do
+  let m ← s.program.lookup ref.file
+  let d ← constantOf m ref.name
+  constantLiteral (← d.init)
+
 /-- The string enums that `m` declares, or only the exported ones when
 `exportedOnly`: each with its name, and the name and the string of each
 member. -/
@@ -1802,10 +1867,13 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match env.lookup name with
     | some v => some v
     | none =>
-      if name == "NaN" then some (.num JSNumber.nan)
-      else if name == "Infinity" then some (.num JSNumber.posInf)
-      else if name == "undefined" then some .undefined
-      else (resolveEnum m name).map enumObject
+      match resolveConstant m name with
+      | some ref => constantValue m ref
+      | none =>
+        if name == "NaN" then some (.num JSNumber.nan)
+        else if name == "Infinity" then some (.num JSNumber.posInf)
+        else if name == "undefined" then some .undefined
+        else (resolveEnum m name).map enumObject
   | .bigint _ text => (bigintLiteral text).map .int
   | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
   | .bool _ b => some (.bool b)
