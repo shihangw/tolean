@@ -76,3 +76,41 @@ private def twoFiles : Except String String :=
     ⟨["F"], [], []⟩ "K"
 
 #guard writes twoFiles "Go.errorf ErrX"
+
+/-! Every escape that Go permits in an interpreted string spells the same
+path: octal, `\x`, `\u` and `\U`. These translated before the import check
+and still do. -/
+#guard writes (translateWith "\"\\145rrors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"\\x65rrors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"\\u0065rrors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"\\U00000065rrors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"\\146mt\"" wrapped) "(Go.errorf ErrX)"
+#guard writes (translateWith "\"\\u0066mt\"" wrapped) "(Go.errorf ErrX)"
+#guard writes (translateWith "\"\\U00000066mt\"" wrapped) "(Go.errorf ErrX)"
+#guard writes (translateWith "f \"\\146mt\"" (wrapped.replace "fmt." "f.")) "(Go.errorf ErrX)"
+
+/-- `a.go` imports the standard `errors`; `b.go` imports another package under
+the name `errors` with the path `imp`, and compares its `New` with nil. -/
+private def otherErrors (imp : String) : Except String String :=
+  Translate.translate [
+    ("a.go", "package k\n\nimport \"errors\"\n\nvar ErrX = errors.New(\"x\")\n"),
+    ("b.go", "package k\n\nimport errors " ++ imp ++ "\n\nfunc F() bool {\n\treturn errors.New(\"x\") == nil\n}\n")]
+    ⟨["F"], [], []⟩ "K"
+
+-- `"\141"` is the path `a`, not the standard library.
+#guard refused (otherErrors "\"\\141\"")
+-- A path that does not decode to UTF-8 refuses the package; it is never
+-- read as a missing import.
+#guard refused (otherErrors "\"\\xff\"")
+#guard refused (otherErrors "\"\\400\"")
+#guard refused (otherErrors "\"\\ud800\"")
+/-- The proved path's import list for the two files of `otherErrors`. -/
+private def provedImports (imp : String) : Option (List String) :=
+  match Syntax.parse "package k\n\nimport \"errors\"\n",
+      Syntax.parse ("package k\n\nimport errors " ++ imp ++ "\n") with
+  | .ok a, .ok b => some (Eval.packageImports (a.decls ++ b.decls))
+  | _, _ => none
+
+#guard provedImports "\"\\141\"" == some []
+#guard provedImports "\"\\xff\"" == some []
+#guard provedImports "\"errors\"" == some ["errors"]

@@ -686,6 +686,64 @@ character for the same reason as in `importName`. -/
 def importPath (raw : String) : String :=
   String.ofList (raw.toList.filter (· != '"'))
 
+/-- The UTF-8 bytes of one character. -/
+def utf8Bytes (c : Char) : List Nat :=
+  (String.singleton c).toUTF8.toList.map (·.toNat)
+
+/-- The bytes of an interpreted import path after its escapes (Go
+specification, "Rune literals" and "String literals"): the simple escapes of
+`unescape`, `\x` with two hex digits and `\` with three octal digits for one
+byte, and `\u` and `\U` with four and eight hex digits for a character in
+UTF-8. An escape that Go refuses gives none. -/
+def importBytes : List Char → Option (List Nat)
+  | [] => some []
+  | '\\' :: 'x' :: a :: b :: rest => do
+    let n ← digitsIn 16 [a, b]
+    return n :: (← importBytes rest)
+  | '\\' :: 'u' :: a :: b :: c :: d :: rest => do
+    let n ← digitsIn 16 [a, b, c, d]
+    if n.isValidChar then return utf8Bytes (Char.ofNat n) ++ (← importBytes rest)
+    else none
+  | '\\' :: 'U' :: a :: b :: c :: d :: e :: f :: g :: k :: rest => do
+    let n ← digitsIn 16 [a, b, c, d, e, f, g, k]
+    if n.isValidChar then return utf8Bytes (Char.ofNat n) ++ (← importBytes rest)
+    else none
+  | '\\' :: a :: b :: c :: rest => do
+    if digitValue a < 8 then
+      let n ← digitsIn 8 [a, b, c]
+      if n < 256 then return n :: (← importBytes rest) else none
+    else
+      let e ← unescape ['\\', a]
+      return (e.flatMap utf8Bytes) ++ (← importBytes (b :: c :: rest))
+  | '\\' :: a :: rest => do
+    let e ← unescape ['\\', a]
+    return (e.flatMap utf8Bytes) ++ (← importBytes rest)
+  | '\\' :: [] => none
+  | c :: rest => do return utf8Bytes c ++ (← importBytes rest)
+termination_by l => l.length
+
+/-- The path of an import: the value of its literal, raw or interpreted, or
+none when the literal does not decode to UTF-8 text. -/
+def importLit? (raw : String) : Option String :=
+  match raw.toList with
+  | '"' :: rest => do
+    let bytes ← importBytes rest.dropLast
+    String.fromUTF8? (ByteArray.mk (bytes.map (·.toUInt8)).toArray)
+  | _ => stringLit? raw
+
+/-- The path of an import, decoded, or its text without quotes when it does
+not decode. `importFails` then refuses the package, so the second form
+never gives a meaning. -/
+def importPathOf (raw : String) : String :=
+  (importLit? raw).getD (importPath raw)
+
+/-- Whether some import of the declaration does not decode. -/
+def importFails : Decl → Bool
+  | .gen (.mk _ _ specs) => specs.any fun
+    | .import _ raw _ => (importLit? raw).isNone
+    | _ => false
+  | _ => false
+
 /-- The complete paths of the packages that one declaration imports under
 their own names. The subset gives standard library meaning to `errors.New`
 and `fmt.Errorf` only when the path is exactly `errors` or `fmt`: a package
@@ -693,39 +751,19 @@ and `fmt.Errorf` only when the path is exactly `errors` or `fmt`: a package
 otherwise. -/
 def importsOf : Decl → List String
   | .gen (.mk _ _ specs) => specs.flatMap fun
-    | .import _ raw none => [importPath raw]
+    | .import _ raw none => [importPathOf raw]
     | _ => []
   | _ => []
 
-/-- The characters of an interpreted import path after its escapes. Besides
-the escapes of `unescape`, a `\x` escape of an ASCII character is decoded:
-an import path is text, so `"\x66mt"` is `fmt`. A `\x` above ASCII, and the
-octal, `\u` and `\U` escapes, give none, and the import binds nothing. -/
-def importUnescape : List Char → Option (List Char)
-  | [] => some []
-  | '\\' :: 'x' :: h :: l :: rest => do
-    let n ← digitsIn 16 [h, l]
-    if n < 128 then return Char.ofNat n :: (← importUnescape rest) else none
-  | '\\' :: c :: rest => do
-    return (← unescape ['\\', c]) ++ (← importUnescape rest)
-  | '\\' :: [] => none
-  | c :: rest => do return c :: (← importUnescape rest)
-
-/-- The path of an import: the value of its literal, raw or interpreted. -/
-def importLit? (raw : String) : Option String :=
-  match raw.toList with
-  | '"' :: rest => String.ofList <$> importUnescape rest.dropLast
-  | _ => stringLit? raw
-
 /-- The name and complete path of each import of one declaration: its
 alias when it has one, else the last part of its path. The path is the
-value of its literal (`importLit?`), so `` `fmt` `` and `"\x66mt"` are both
-`fmt`; a literal that does not decode binds nothing. -/
+value of its literal (`importLit?`), so `` `fmt` ``, `"\x66mt"`, `"\146mt"`
+and `"\u0066mt"` are all `fmt`. -/
 def importBindings : Decl → List (String × String)
   | .gen (.mk _ _ specs) => specs.flatMap fun
-    | .import _ raw alias => match importLit? raw with
-      | some p => [(alias.getD ((p.splitOn "/").getLast?.getD p), p)]
-      | none => []
+    | .import _ raw alias =>
+      let p := importPathOf raw
+      [(alias.getD ((p.splitOn "/").getLast?.getD p), p)]
     | _ => []
   | _ => []
 
@@ -750,7 +788,7 @@ bind to different paths gives no package meaning at all. -/
 def packageImports (decls : List Decl) : List String :=
   let bindings := decls.flatMap importBindings
   let unknown := (decls.flatMap importsOf).any (!knownStdPaths.contains ·)
-  if unknown then []
+  if unknown || decls.any importFails then []
   else (decls.flatMap importsOf).filter fun path =>
     bindings.all fun (n, q) => n != importName path || q == path
 

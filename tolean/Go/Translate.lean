@@ -156,6 +156,8 @@ def typeNameOf : Expr → Option String
 def readPkg (files : List (String × File)) : Except String Pkg := do
   let mut pkg : Pkg := { name := (files.head?.map (·.2.package)).getD "" }
   for (path, f) in files do
+    if f.decls.any Eval.importFails then
+      throw s!"{path}: an import path does not decode to UTF-8 text"
     pkg := { pkg with imports := pkg.imports ++ [(path, f.decls.flatMap Eval.importBindings)] }
     for d in f.decls do
       match d with
