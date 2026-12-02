@@ -2229,7 +2229,7 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
 /-- The element parameter, the index parameter and the body of the one
 argument of `map`, when it is an arrow function with two parameters. -/
 def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => if p.pattern.isNone && q.pattern.isNone then some (p, q, body) else none
+  | .map, [.arrow _ _ [p, q] body] => if q.pattern.isNone then some (p, q, body) else none
   | _, _ => none
 
 /-- The receiver of a call of `reduce`. -/
@@ -2241,7 +2241,7 @@ def reduceOf : Expr → Option Expr
 an arrow function with two parameters, then a value. -/
 def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
   | [.arrow _ _ [a, p] body, init] =>
-    if a.pattern.isNone && p.pattern.isNone then some (a, p, body, init) else none
+    if a.pattern.isNone then some (a, p, body, init) else none
   | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
@@ -2785,6 +2785,25 @@ of its code, in order, around `body`. -/
 def letsIn : List (String × Ty × IR.Expr) → IR.Expr → IR.Expr
   | [], body => body
   | (n, _, e) :: reads, body => .letIn n e (letsIn reads body)
+
+/-- Declare the element parameter `p` of a callback whose elements have the
+type `elem`. The result is the scope of the body, the name of the output's
+parameter, and the reads that bind the names of a pattern. A pattern
+`([a, b]) => e` on an array of tuples becomes `fun b => let a := b.1; let b :=
+b.2.1; e`: the function's parameter is the last name, which the last `let`
+shadows, so it hides no name of the scope that the body reads. -/
+def declareCallbackParam (env : Env) (p : Param) (elem : Ty) :
+    TM (Env × String × List (String × Ty × IR.Expr)) :=
+  match p.pattern with
+  | none => do pure (← declare env p.span p.name .param elem, p.name, [])
+  | some pattern => do
+    let tys ← orReject elem.tupleElems? p.span
+      "an array pattern parameter needs an array of tuples, such as [bigint, string][]"
+    if pattern.rest.isSome then reject p.span "a rest element on a tuple is not supported"
+    unless pattern.elems.length ≤ tys.length do reject p.span s!"the tuple has only {tys.length} elements"
+    let root ← orReject (pattern.elems.filterMap id).getLast? p.span "the pattern must name an element"
+    let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
+    pure (← declarePlaces p.span .param env reads, root, reads)
 
 /-- A callback's parameter may have a type written out: the element type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
@@ -3434,13 +3453,13 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
     checkParamType p elem
     checkIndexType q
     let withIndex ← declare env q.span q.name .param .number
-    let inner ← declare withIndex p.span p.name .param elem
+    let (inner, x, reads) ← declareCallbackParam withIndex p elem
     let b ← translateExpr fuel inner (callbackExpected .map expected) body
     let type ← callbackResult s body.span .map elem b.type
     let info : IR.CallbackInfo IR.TyExt :=
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value p.name elem.lean b.value info, false, type⟩
+    return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
   let (p, body) ← orReject (callbackOf args) s
     ("an array method here takes one arrow function with one parameter, such as " ++
       "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
@@ -3450,20 +3469,7 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let xs ← translateExpr fuel env none recv
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
-  -- A pattern `([a, b]) => e` on an array of tuples becomes
-  -- `fun b => let a := b.1; let b := b.2.1; e`: the function's parameter is
-  -- the last name, which the last `let` shadows, so it hides no name of the
-  -- scope that the body reads.
-  let (inner, x, reads) ← match p.pattern with
-    | none => do pure (← declare env p.span p.name .param elem, p.name, [])
-    | some pattern => do
-      let tys ← orReject elem.tupleElems? p.span
-        "an array pattern parameter needs an array of tuples, such as [bigint, string][]"
-      if pattern.rest.isSome then reject p.span "a rest element on a tuple is not supported"
-      unless pattern.elems.length ≤ tys.length do reject p.span s!"the tuple has only {tys.length} elements"
-      let root ← orReject (pattern.elems.filterMap id).getLast? p.span "the pattern must name an element"
-      let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
-      pure (← declarePlaces p.span .param env reads, root, reads)
+  let (inner, x, reads) ← declareCallbackParam env p elem
   let b ← translateExpr fuel inner (callbackExpected method expected) body
   let type ← callbackResult s body.span method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
@@ -3555,14 +3561,14 @@ def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (
   checkAccType a accType
   checkParamType p elem
   let withAcc ← declare env a.span a.name .param accType
-  let inner ← declare withAcc p.span p.name .param elem
+  let (inner, x, reads) ← declareCallbackParam withAcc p elem
   let b ← translateExpr fuel inner (some accType) body
   unless b.type == accType do
     reject body.span "the callback of 'reduce' must give a value of the type of the initial value"
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := accType.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value a.name p.name elem.lean b.value info, false, accType⟩
+  return ⟨.listFold xs.value i.value a.name x elem.lean (letsIn reads b.value) info, false, accType⟩
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/

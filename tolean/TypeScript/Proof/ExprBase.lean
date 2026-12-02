@@ -2886,15 +2886,60 @@ theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x i : String} {body :
         obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ u hw)
         simp [Eval.evalMapIdx, hi, he, evalMapIdx_sim hb xs (start + 1) us hr]
 
+/-- The element parameter of a callback, a name or a tuple pattern: its
+names are new in the scope, and the output's parameter with the reads binds
+what the interpreter binds from the argument. -/
+theorem declareCallbackParam_sound {env inner : Translate.Env} {p : Param} {elem : Ty} {ctx ctx' : Ctx}
+    {x : String} {reads : List (String × Ty × IR.Expr)} {body : Expr} {code : IR.Expr}
+    (h : declareCallbackParam env p elem ctx = .ok (inner, x, reads) ctx')
+    (hsim : Sim (N := N) m fs fuel inner body code) :
+    (∀ n ∈ p.boundNames, env.has n = false) ∧
+      ∀ ρs ρo : Eval.Env N, Agree ρs ρo → Scoped m env ρs →
+        CallbackSim m fs fuel ρs ρo p x body (letsIn reads code) := by
+  cases hpp : p.pattern with
+  | none =>
+    simp only [declareCallbackParam, hpp, bind_ok, pure_ok] at h
+    obtain ⟨e, s₁, hd, he, -⟩ := h
+    simp only [Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl, rfl⟩ := he
+    obtain ⟨hn, rfl, -⟩ := declare_ok hd
+    refine ⟨by simp [Param.boundNames, hpp, hn], fun ρs ρo ha hs => ?_⟩
+    simpa [letsIn] using callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hsim ha hs)
+  | some pattern =>
+    simp only [declareCallbackParam, hpp, bind_ok, orReject_ok, ite_state] at h
+    obtain ⟨tys, s₅, ⟨htys, rfl⟩, h⟩ := h
+    split at h
+    · simp only [bind_ok] at h
+      obtain ⟨_, _, hrj, -⟩ := h
+      exact absurd hrj (reject_ne_ok _ _ _ _ _)
+    rename_i hrest
+    have hr : pattern.rest = none := by simpa using hrest
+    split at h
+    · rename_i hlen
+      simp only [bind_ok, orReject_ok, pure_ok] at h
+      obtain ⟨_, _, ⟨-, rfl⟩, _, _, ⟨-, rfl⟩, root, s₆, ⟨hroot, rfl⟩, e, s₇, hdecl, he, -⟩ := h
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl, rfl⟩ := he
+      refine ⟨?_, fun ρs ρo ha hs => callbackSim_tuplePattern m fs fuel hpp hr hlen
+        (by rw [tuplePlaces_names _ _ _ hlen]; exact hroot) hdecl hsim ha hs⟩
+      obtain ⟨hf, -, -⟩ := declarePlaces_foldl hdecl
+      intro n hn
+      apply hf
+      rw [tuplePlaces_names _ _ _ hlen]
+      simpa [Param.boundNames, hpp, ArrayPattern.names, hr] using hn
+    · simp only [bind_ok, pure_ok] at h
+      obtain ⟨_, _, ⟨-, rfl⟩, _, _, hrj, -⟩ := h
+      exact absurd hrj (reject_ne_ok _ _ _ _ _)
+
 omit [JSNumber N] in
 theorem indexedCallbackOf_some {method : IR.ListMethod} {args : List Expr} {p q : Param} {body : Expr}
     (h : indexedCallbackOf method args = some (p, q, body)) :
-    method = .map ∧ p.pattern = none ∧ q.pattern = none ∧ ∃ sa par, args = [.arrow sa par [p, q] body] := by
+    method = .map ∧ q.pattern = none ∧ ∃ sa par, args = [.arrow sa par [p, q] body] := by
   unfold indexedCallbackOf at h
   split at h
   · split at h
-    · cases h; rename_i hpq; simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hpq
-      exact ⟨rfl, hpq.1, hpq.2, _, _, rfl⟩
+    · cases h; rename_i hq; simp only [Option.isNone_iff_eq_none] at hq
+      exact ⟨rfl, hq, _, _, rfl⟩
     · cases h
   · cases h
 
@@ -2939,7 +2984,7 @@ theorem translateArrayMethod_sound {F : Nat}
   cases hidx : indexedCallbackOf method args with
   | some t =>
     obtain ⟨p, q, body⟩ := t
-    obtain ⟨rfl, hpp, hqp, sa, par, rfl⟩ := indexedCallbackOf_some hidx
+    obtain ⟨rfl, hqp, sa, par, rfl⟩ := indexedCallbackOf_some hidx
     have hn : name = "map" := listMethod?_map hname
     subst hn
     simp only [translateArrayMethod, hidx, ite_state] at h
@@ -2947,27 +2992,33 @@ theorem translateArrayMethod_sound {F : Nat}
     · simp at h
     rename_i hr
     simp only [pure_bind, bind_ok, orReject_ok] at h
-    obtain ⟨xs, s₂, hxs, elem, s₃, ⟨helem, rfl⟩, -, s₄, -, -, s₅, -, withIndex, s₆, hd1, inner, s₇, hd2,
-      b, s₈, hb, type, s₉, -, h⟩ := h
+    obtain ⟨xs, s₂, hxs, elem, s₃, ⟨helem, rfl⟩, -, s₄, -, -, s₅, -, withIndex, s₆, hd1, ⟨inner, x, reads⟩, s₇,
+      hd2, b, s₈, hb, type, s₉, -, h⟩ := h
     simp only [pure_ok] at h
     obtain ⟨rfl, -⟩ := h
     obtain ⟨-, rfl, -⟩ := declare_ok hd1
-    obtain ⟨hpn, rfl, -⟩ := declare_ok hd2
-    have hpq : p.name ≠ q.name := by
-      intro he; rw [has_add] at hpn; simp [he] at hpn
+    have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
+      ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
+    obtain ⟨hnew, hcb⟩ := declareCallbackParam_sound m fs fuel hd2 hbody
+    -- The names of the element are new where the index is declared, so the
+    -- index is not one of them.
+    have hpq : p.boundNames.contains q.name = false := by
+      cases hc : p.boundNames.contains q.name
+      · rfl
+      · have := hnew q.name (by simpa using hc)
+        rw [has_add] at this; simp at this
     intro ρs ρo v ha hs hv
     obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
     rw [eval_value] at hitems
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
-    have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
-      ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-    rw [eval_mapIdx m fuel _ _ _ _ _ _ _ _ (by simpa using hr) hqp
-      (by simp [Param.boundNames, hpp]; exact fun h => hpq h.symm), hrecv]
+    rw [eval_mapIdx m fuel _ _ _ _ _ _ _ _ (by simpa using hr) hqp hpq, hrecv]
     simp only [outMethodVal] at hval
     simp only [Option.bind_some, methodVal]
-    cases hr2 : IR.Expr.evalMapIdx fs fuel ρo p.name q.name b.value 0 items <;> simp [hr2] at hval
-    simp [evalMapIdx_sim m fs fuel (callbackSimIdx_named m fs fuel hpp (bodySimIdx_of m fs fuel hbody ha hs))
-      items 0 _ hr2, hval]
+    have hidx' : CallbackSimIdx m fs fuel ρs ρo p x q.name body (letsIn reads b.value) := fun w k v hv =>
+      hcb ((q.name, .num k) :: ρs) ((q.name, .num k) :: ρo) (agree_cons ha _ _)
+        (scoped_cons m hs q.name .param .number (.num k)) w v hv
+    cases hr2 : IR.Expr.evalMapIdx fs fuel ρo x q.name (letsIn reads b.value) 0 items <;> simp [hr2] at hval
+    simp [evalMapIdx_sim m fs fuel hidx' items 0 _ hr2, hval]
   | none =>
     simp only [translateArrayMethod, hidx, pure_bind, bind_ok, orReject_ok] at h
     obtain ⟨⟨p, body⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
@@ -2978,39 +3029,12 @@ theorem translateArrayMethod_sound {F : Nat}
     rename_i hr
     simp only [bind_ok, orReject_ok] at h
     obtain ⟨xs, s₂, hxs, elem, s₃, ⟨helem, rfl⟩, -, s₄, -, h⟩ := h
-    have key : ∃ x code' info, c.code = .listMethod method xs.value x elem.lean code' info ∧
-        ∀ (ρs ρo : Eval.Env N), Agree ρs ρo → Scoped m env ρs → CallbackSim m fs fuel ρs ρo p x body code' := by
-      cases hpp : p.pattern with
-      | none =>
-        simp only [hpp, bind_ok, pure_ok] at h
-        obtain ⟨inner, s₅, hd, b, s₆, hb, type, s₇, -, rfl, -⟩ := h
-        obtain ⟨-, rfl, -⟩ := declare_ok hd
-        refine ⟨_, _, _, rfl, fun ρs ρo ha hs => ?_⟩
-        have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
-          ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-        simpa [letsIn] using callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hbody ha hs)
-      | some pattern =>
-        simp only [hpp, bind_ok, orReject_ok, ite_state] at h
-        obtain ⟨tys, s₅, ⟨htys, rfl⟩, h⟩ := h
-        split at h
-        · simp only [bind_ok] at h
-          obtain ⟨_, _, hrj, -⟩ := h
-          exact absurd hrj (reject_ne_ok _ _ _ _ _)
-        rename_i hrest
-        split at h
-        · rename_i hlen
-          simp only [bind_ok, orReject_ok, pure_ok] at h
-          obtain ⟨root, s₆, ⟨hroot, rfl⟩, inner, s₇, hdecl, b, s₈, hb, type, s₉, -, rfl, -⟩ := h
-          refine ⟨_, _, _, rfl, fun ρs ρo ha hs => ?_⟩
-          have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
-            ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-          exact callbackSim_tuplePattern m fs fuel hpp (by simpa using hrest) hlen
-            (by rw [tuplePlaces_names _ _ _ hlen]; exact hroot) hdecl hbody ha hs
-        · simp only [bind_ok] at h
-          obtain ⟨_, _, hrj, -⟩ := h
-          exact absurd hrj (reject_ne_ok _ _ _ _ _)
-    obtain ⟨x, code', info, hc, hcb⟩ := key
-    rw [hc]
+    obtain ⟨⟨inner, x, reads⟩, s₅, hd, b, s₆, hb, type, s₇, -, h⟩ := h
+    simp only [pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
+      ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
+    obtain ⟨-, hcb⟩ := declareCallbackParam_sound m fs fuel hd hbody
     intro ρs ρo v ha hs hv
     obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
     rw [eval_value] at hitems
@@ -3067,12 +3091,12 @@ theorem evalReduce_sim {ρs ρo : Eval.Env N} {a : String} {p : Param} {x : Stri
 omit [JSNumber N] in
 theorem reducerOf_some {args : List Expr} {a p : Param} {body init : Expr}
     (h : reducerOf args = some (a, p, body, init)) :
-    a.pattern = none ∧ p.pattern = none ∧ ∃ sa par, args = [.arrow sa par [a, p] body, init] := by
+    a.pattern = none ∧ ∃ sa par, args = [.arrow sa par [a, p] body, init] := by
   unfold reducerOf at h
   split at h
   · split at h
-    · cases h; rename_i hap; simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hap
-      exact ⟨hap.1, hap.2, _, _, rfl⟩
+    · cases h; rename_i ha; simp only [Option.isNone_iff_eq_none] at ha
+      exact ⟨ha, _, _, rfl⟩
     · cases h
   · cases h
 
@@ -3111,7 +3135,7 @@ theorem translateReduce_sound {F : Nat}
     Sim (N := N) m fs fuel env (.call s (.member sp recv "reduce") args) c.code := by
   simp only [translateReduce, bind_ok, orReject_ok] at h
   obtain ⟨⟨a, p, body, init⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
-  obtain ⟨hpa, hpp, sa, par, rfl⟩ := reducerOf_some hcb
+  obtain ⟨hpa, sa, par, rfl⟩ := reducerOf_some hcb
   simp only [ite_state] at h
   split at h
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
@@ -3122,16 +3146,21 @@ theorem translateReduce_sound {F : Nat}
   split at h
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
   simp only [bind_ok] at h
-  obtain ⟨-, s₅, -, -, s₆, -, withAcc, s₇, hdA, inner, s₈, hdP, b, s₉, hb, h⟩ := h
+  obtain ⟨-, s₅, -, -, s₆, -, withAcc, s₇, hdA, ⟨inner, x, reads⟩, s₈, hdP, b, s₉, hb, h⟩ := h
   simp only [ite_state] at h
   split at h
   · simp only [pure_ok] at h
     obtain ⟨rfl, -⟩ := h
     obtain ⟨-, rfl, -⟩ := declare_ok hdA
-    obtain ⟨hnp, rfl, -⟩ := declare_ok hdP
+    have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
+      ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
+    obtain ⟨hnew, hcb⟩ := declareCallbackParam_sound m fs fuel hdP hbody
     -- The two parameters have different names, as the spec needs.
-    have hap : a.name ≠ p.name := by
-      intro he; rw [has_add] at hnp; simp [he] at hnp
+    have hap : p.boundNames.contains a.name = false := by
+      cases hc : p.boundNames.contains a.name
+      · rfl
+      · have := hnew a.name (by simpa using hc)
+        rw [has_add] at this; simp at this
     intro ρs ρo v ha hs hv
     simp only [IR.Expr.eval] at hv
     cases hx : IR.Expr.eval fs fuel ρo xs.value with
@@ -3146,13 +3175,10 @@ theorem translateReduce_sound {F : Nat}
           rw [eval_value] at hx hinit
           have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hx
           have hini := ihE _ _ _ _ _ _ hi ρs ρo _ ha hs hinit
-          have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
-            ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-          rw [eval_reduce m fuel _ _ _ _ _ _ _ _ _ hpa (by simp [Param.boundNames, hpp]; exact hap)
-            (by simpa using hnn), hrecv]
+          rw [eval_reduce m fuel _ _ _ _ _ _ _ _ _ hpa hap (by simpa using hnn), hrecv]
           simp only [Option.bind_some, hini]
-          exact evalReduce_sim m fs fuel (callbackSim2_named m fs fuel hpp (bodySim2_of m fs fuel hbody ha hs))
-            items u v hv
+          exact evalReduce_sim m fs fuel (fun u w v hv => hcb ((a.name, u) :: ρs) ((a.name, u) :: ρo)
+            (agree_cons ha _ _) (scoped_cons m hs a.name .param _ u) w v hv) items u v hv
       | _ => simp [hx] at hv
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
 

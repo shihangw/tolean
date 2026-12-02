@@ -1,4 +1,4 @@
-// A callback of `map`, `filter`, `find`, `some` or `every` may take an array
+// A callback of `map`, `filter`, `find`, `some`, `every` or `reduce` may take an array
 // pattern on an array of tuples. Each named element becomes a `let` of a
 // projection of the parameter.
 export function labels(entries: ReadonlyArray<[string, bigint]>): ReadonlyArray<bigint> {
@@ -19,4 +19,12 @@ export function anyNamed(entries: ReadonlyArray<[string, bigint, boolean]>, key:
 
 export function allPositive(entries: ReadonlyArray<[string, bigint]>): boolean {
   return entries.every(([k, v]) => k !== '' && v > 0n);
+}
+
+export function total(entries: ReadonlyArray<[string, bigint]>): bigint {
+  return entries.reduce((sum, [, v]) => sum + v, 0n);
+}
+
+export function positions(entries: ReadonlyArray<[string, bigint]>, key: string): ReadonlyArray<number> {
+  return entries.map(([k], i) => (k === key ? i : -1));
 }

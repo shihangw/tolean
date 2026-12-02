@@ -4463,6 +4463,8 @@ test('callbacks with tuple patterns agree with Node', async () => {
     ...pairs.map(xs => ({ function: 'valueOf', args: [xs, 'a'] })),
     ...triples.map(xs => ({ function: 'anyNamed', args: [xs, 'b'] })),
     ...pairs.map(xs => ({ function: 'allPositive', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'total', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'positions', args: [xs, 'b'] })),
   ];
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ files: [], source, calls: calls.map(c => ({

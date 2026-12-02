@@ -20,4 +20,10 @@ def anyNamed {N : Type} [JSNumber N] (entries : List (JSString × Int × Bool)) 
 def allPositive {N : Type} [JSNumber N] (entries : List (JSString × Int)) : Bool :=
   (List.all entries (fun (v : (JSString × Int)) => (let k := v.1; (let v := v.2; decide ((k ≠ JSString.ofString "") ∧ (v > (0 : Int)))))))
 
+def total {N : Type} [JSNumber N] (entries : List (JSString × Int)) : Int :=
+  (List.foldl (fun (sum : Int) (v : (JSString × Int)) => (let v := v.2; (sum + v))) ((0 : Int)) entries)
+
+def positions {N : Type} [JSNumber N] (entries : List (JSString × Int)) (key : JSString) : List N :=
+  (List.mapIdx (fun (i : Nat) (k : (JSString × Int)) => let i := (JSNumber.ofSafeInt (N := N) (i : Int)); (let k := k.1; (if k = key then i else (JSNumber.neg ((JSNumber.ofSafeInt (N := N) (1 : Int))))))) entries)
+
 end Test
