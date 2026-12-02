@@ -109,10 +109,12 @@ theorem TypeExpr.beqOpt_iff : (o p : Option TypeExpr) → TypeExpr.beqOpt o p = 
   | some x, p => by
     cases p <;> simp [and_assoc, TypeExpr.beqOpt, TypeExpr.beq_iff x]
 
-def Param.beq (a b : Param) : Bool := decide (a.span = b.span) && decide (a.name = b.name) && decide (a.optional = b.optional) && TypeExpr.beqOpt a.type b.type
+def Param.beq (a b : Param) : Bool :=
+  decide (a.span = b.span) && decide (a.name = b.name) && decide (a.optional = b.optional) &&
+    TypeExpr.beqOpt a.type b.type && decide (a.pattern = b.pattern)
 
 theorem Param.beq_iff (a b : Param) : Param.beq a b = true ↔ a = b := by
-  obtain ⟨span, name, optional, type⟩ := a
+  obtain ⟨span, name, optional, type, pattern⟩ := a
   cases b
   simp [and_assoc, Param.beq, TypeExpr.beqOpt_iff type]
 

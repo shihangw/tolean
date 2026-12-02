@@ -118,6 +118,17 @@ inductive TypeField where
 
 end
 
+/-- The names of an array destructuring, `[a, , b, ...rest]`: one entry for
+each place, none for a hole, and the name that takes the rest. -/
+structure ArrayPattern where
+  elems : List (Option String)
+  rest : Option String
+deriving DecidableEq
+
+/-- The names that the pattern declares, in order. -/
+def ArrayPattern.names (p : ArrayPattern) : List String :=
+  p.elems.filterMap id ++ p.rest.toList
+
 /-- A parameter of a function or an arrow function. An optional parameter,
 `x?: T`, is `undefined` when a call leaves it out. -/
 structure Param where
@@ -125,6 +136,9 @@ structure Param where
   name : String
   optional : Bool := false
   type : Option TypeExpr
+  /-- An array binding in a callback parameter. The name is unused for a
+  pattern; the pattern retains the source bindings and holes. -/
+  pattern : Option ArrayPattern := none
 
 /-- A parameter of the constructor of an error class. With `readonly` before
 it, TypeScript declares a field of the class with the parameter's name and
@@ -258,17 +272,6 @@ structure VarDecl where
   name : String
   type : Option TypeExpr
   init : Option Expr
-
-/-- The names of an array destructuring, `[a, , b, ...rest]`: one entry for
-each place, none for a hole, and the name that takes the rest. -/
-structure ArrayPattern where
-  elems : List (Option String)
-  rest : Option String
-deriving DecidableEq
-
-/-- The names that the pattern declares, in order. -/
-def ArrayPattern.names (p : ArrayPattern) : List String :=
-  p.elems.filterMap id ++ p.rest.toList
 
 /-- A flat object binding reuses the spelling of an object literal. Only
 identifier keys and identifier binding targets belong to this pattern. -/
