@@ -1984,6 +1984,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- `simp_all` states a `find` that found nothing as a fact about every
       -- element, so the goal's `List.find?` needs that fact turned back.
       " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"
+      -- A `find` that found an element gives the witness of an `∃`.
+      ++ " | find_witness"
     let functionLoopLemmas := loopLemmas.toList.drop functionLoopLemmasStart
     let functionPostLoopLemmas := functionLoopLemmas
     let stagedSimpSet := ", ".intercalate
@@ -2001,7 +2003,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"\n  all_goals (try rw [{lemma}])\n  all_goals (try simp_all [{simpSet}])")
     let loopRewrites := if functionLoopLemmas.isEmpty then "" else
       loopRewrites ++
-      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))"
+      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))" ++
+      -- A `find` that found an element gives the witness of an `∃`.
+      "\n  all_goals find_witness"
     thms := thms.push <|
       (if hasTrusted then
         s!"/-- This link {", ".intercalate (trustedNames.map Translate.trustNote)}. -/\n"

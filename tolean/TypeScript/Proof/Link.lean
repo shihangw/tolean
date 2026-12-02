@@ -1174,6 +1174,26 @@ macro_rules
       -- loop lemma's step and the printed definition can, agree by `rfl`.
       all_goals (try rfl)))
 
+/-- Close a goal `∃ x, x ∈ items ∧ q x` that `every` or `some` leaves, from a
+hypothesis `items.find? p = some v` and `p v` that implies `q v`. On an array of
+tuples, `simp` has split the `∃` into one variable for each component, so the
+witness is given as the components of `v`, for tuples of up to four.
+
+When every element passes, the goal is the callback for one element, and
+`simp` may have stated an `||` in it as `¬a ∨ b` but the hypothesis as
+`a → b`. The second case rewrites the goal to match and applies the
+hypothesis. -/
+macro "find_witness" : tactic => `(tactic| first
+  | (rename_i v h
+     have hm := List.mem_of_find?_eq_some h
+     have hp := List.find?_some h
+     first
+       | exact ⟨v, hm, by revert hp; simp_all [Classical.or_iff_not_imp_left]⟩
+       | exact ⟨v.1, v.2, hm, by revert hp; simp_all [Classical.or_iff_not_imp_left]⟩
+       | exact ⟨v.1, v.2.1, v.2.2, hm, by revert hp; simp_all [Classical.or_iff_not_imp_left]⟩
+       | exact ⟨v.1, v.2.1, v.2.2.1, v.2.2.2, hm, by revert hp; simp_all [Classical.or_iff_not_imp_left]⟩)
+  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not]; intros; solve_by_elim))
+
 open Lean Meta Elab Tactic in
 /-- For two hypotheses `h₁ : a = b` and `h₂ : a' = b'`, where `a` and `a'`
 apply the same function and agree by unfolding, add `b = b'`. A loop lemma's
