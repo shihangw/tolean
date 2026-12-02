@@ -1796,9 +1796,10 @@ test('the interpreter reads comparisons separated by expression operators as Nod
 });
 
 // TypeScript 6.0.3 reads `g(a < b, c > d)` as two comparisons, because `d`
-// cannot follow type arguments. Tolean reads it the same way.
+// cannot follow type arguments. It reads `c >= d` as one token, which cannot
+// close them. Tolean reads both the same way.
 test('the interpreter reads comparison arguments as Node does', async () => {
-  const sources = [' > d', ' > -d'].map((rest) => [
+  const sources = [' > d', ' > -d', ' >= d'].map((rest) => [
     'function g(l: boolean, r: boolean): boolean { return l && !r; }',
     `export function f(a: number, b: number, c: number, d: number): boolean { return g(a < b, c${rest}); }`,
   ].join('\n'));

@@ -37,8 +37,13 @@ def typeArgumentFollowStartsExpression (kind : TokenKind) (next : Option TokenKi
   | .eof => false
 
 /-- TypeScript 6.0.3's `canFollowTypeArgumentsInExpression`, on the tokens
-that Tolean's lexer emits. The four exclusions take precedence over a line
-break. Raw template tokens are absent here: `Lex.tagsTemplate` rejects both
+that Tolean's lexer emits. The five exclusions take precedence over a line
+break. Tolean's lexer splits `>=` into `>` and `=`, but TypeScript's
+`reScanGreaterToken` reads them as one token, which cannot close type
+arguments, so an `=` fails the test. Tolean does not check that the `=`
+touches the `>`. When a space separates them, `tsc` does read type
+arguments, but Tolean's parser then rejects the `=` anyway, because no
+expression that Tolean reads before `= x` ends in a `>` that `tsc` could close. Raw template tokens are absent here: `Lex.tagsTemplate` rejects both
 template forms after `>` before it lowers them to strings and concatenation.
 A missing follow token is unknown, so it does not establish a comparison. -/
 def canFollowTypeArgumentsInExpression : List Token → Bool
@@ -46,7 +51,7 @@ def canFollowTypeArgumentsInExpression : List Token → Bool
   | t :: rest =>
     match t.kind with
     | .punct "(" => true
-    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
+    | .punct "<" | .punct ">" | .punct "=" | .punct "+" | .punct "-" => false
     | _ => t.newlineBefore || typeArgumentFollowBinary t.kind ||
         !typeArgumentFollowStartsExpression t.kind (rest.head?.map (·.kind))
 
@@ -58,9 +63,9 @@ separate type arguments. The same top-level operators as the old scan rule
 out a type list; inside brackets they may belong to a computed property.
 
 The lexer splits `>>` and `>>>` into individual `>` tokens, so the scan tests
-each possible closing point rather than only the first. It deliberately
-does not use adjacency to discard a candidate: `>=` may therefore remain
-refused, but rescanning cannot introduce a closing point that was missed.
+each possible closing point rather than only the first. A `>` before
+another `>` or an `=` fails the follow-token test, as in `>>` and `>=`,
+so only the last `>` of `>>` or `>>>` can pass.
 After a candidate fails the follow-token test, later candidates still count.
 Thus `b > c, d > (e)` cannot pass just because the first `>` is followed by
 an identifier. -/

@@ -137,10 +137,13 @@ reading. There are three such cases:
   type arguments, it applies TypeScript 6.0.3's follow-token test. That test
   rejects `d`, because `d` can start an expression on the same line. If every
   such `>` fails the test, `tsc` cannot read type arguments, so the parser
-  reads comparisons. It still refuses `f(a < b, c > (d))`, because `(` can
-  follow type arguments, and a `>` followed by a line break. It also refuses
-  `c >= d` after a `<`, because the lexer gives `>=` as `>` and `=`, and the
-  scan does not tell this apart from a closing `>`.
+  reads comparisons. A `>` followed by `=` or another `>` fails the test
+  too, because TypeScript reads `>=`, `>>` and `>>=` as one token, which
+  cannot close type arguments. So `f(a < b, c >= d)` and `f(a < b, c >> d)`
+  are comparisons. The parser still refuses `f(a < b, c > (d))`, because `(`
+  can follow type arguments. It also refuses a `>` followed by a line break,
+  because `tsc` reads `f(a < b, c >` and `d` on the next line as type
+  arguments followed by `d`, and reports a missing comma.
 - `(a)` followed by `{`. `tsc` reads an arrow function that is missing its
   `=>`, but JavaScript reads `(a); {`.
 - `(a)`, then a line break, then `=>`. `tsc` reads an arrow function, but

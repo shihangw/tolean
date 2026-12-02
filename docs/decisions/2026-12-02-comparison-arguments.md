@@ -21,11 +21,23 @@ after it passes the follow-token test. The guard does not parse types, so it
 stays conservative. It refuses whenever some `>` could close a type list,
 even if the tokens before it are not a type.
 
-Two cases stay refused, and both need parentheses:
+TypeScript rescans the closing `>`, and `>=`, `>>`, `>>=`, `>>>` and
+`>>>=` cannot close type arguments. Tolean's lexer gives `>=` as `>` then
+`=`, so the guard counts an `=` after a `>` as failing the follow-token
+test. A `>` after a `>` already fails it. Thus `f(a < b, c >= d)` and
+`f(a < b, c >> d)` read as comparisons, as in `tsc`.
 
-- A line break after the `>`, because the follow-token test passes there.
-- `c >= d` after a `<`. The lexer gives `>=` as `>` then `=`, and `=` passes
-  the test.
+The guard does not check that the `=` touches the `>`. The proofs see token
+kinds and line breaks but not positions, and the printer's spacing between
+words is not part of what they state. With a space, `tsc` reads
+`f(a < b, c > = d)` as type arguments followed by `= d`. Tolean's parser
+refuses that code at the `=`, because no expression starts with `=`, so
+the guard does not need to.
+
+A line break after the `>` stays refused, and this matches `tsc`. The
+follow-token test passes on a line break, so `tsc` reads
+`f(a < b, c >` and `d` on the next line as type arguments and reports a
+missing comma.
 
 ## The proof
 
@@ -36,4 +48,6 @@ after each `>` and its line break. `afterOK` now states the guard as
 `closeObs` on the printed tokens. The parser-output proof gets it from the
 source through `ObsLE`: the printer puts no line break inside an expression,
 and dropping a line break can only make the follow-token test fail. No
-theorem was weakened.
+theorem was weakened. For the `=` rule, `EndStop` now also states that no `=`
+follows an expression, because the parser would have read it as an
+assignment.

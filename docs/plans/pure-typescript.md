@@ -251,10 +251,20 @@ such `>` fails the test, `tsc` cannot read type arguments, so the parser
 reads comparisons. Otherwise it refuses the code, as in `f < A, B > (x)` and
 `f(a < b, c > (d))`.
 
-The guard stays conservative in two ways. A line break after the `>` passes
-the follow-token test, so `c >` followed by `d` on the next line is refused.
-The lexer gives `>=` as `>` and `=`, and `=` passes the test, so
-`f(a < b, c >= d)` is refused too. Both need parentheses.
+TypeScript rescans a `>` before it closes type arguments, so `>=`, `>>`,
+`>>=`, `>>>` and `>>>=` cannot close them. Tolean's lexer splits these
+into single `>` and `=` tokens, so the guard treats a `=` after a `>` as
+failing the follow-token test. A `>` after a `>` already fails it. So
+`f(a < b, c >= d)` and `f(a < b, c >> d)` are comparisons. The guard does
+not check that the `=` touches the `>`, because the proofs see only token
+kinds and line breaks. When a space separates them, `tsc` reads type
+arguments in `f(a < b, c > = d)`, but the parser refuses the code anyway,
+because no expression starts with `=`.
+
+A line break after the `>` passes the follow-token test, and `tsc` does
+read type arguments there: it reads `f(a < b, c >` and `d` on the next line
+as `f(a<b, c>` followed by `d`, and reports a missing comma. So the guard
+refuses that code, and the refusal matches `tsc`.
 
 The round-trip proof covers the new guard. `afterOK` checks `closeObs`, the
 guard on token kinds and newline flags, on the printed tokens. The printer

@@ -4494,7 +4494,8 @@ theorem exprs_give (T : Edition) : ∀ f : Nat,
 /-- No `<`, `>`, `+` or `-` comes next. -/
 def EndStop (s : ParseState) : Prop :=
   ∀ x r, s.rest = x :: r →
-    x.kind ≠ .punct "<" ∧ x.kind ≠ .punct ">" ∧ x.kind ≠ .punct "+" ∧ x.kind ≠ .punct "-"
+    x.kind ≠ .punct "<" ∧ x.kind ≠ .punct ">" ∧ x.kind ≠ .punct "+" ∧ x.kind ≠ .punct "-" ∧
+      x.kind ≠ .punct "="
 
 /-- `EndStop`, when no assignment operator comes next. -/
 def AStop (s : ParseState) : Prop := Parse.peekAssignOp s = .ok none s → EndStop s
@@ -4509,7 +4510,12 @@ theorem StopsBin.aStop {s : ParseState} (h : StopsBin 0 s) : AStop s := by
   intro ha x r hs
   have hp : ∀ op, Parse.peekBinaryOp s = .ok (some (op, 1)) s → False := fun op e =>
     absurd (h.1 _ _ e op 1 rfl) (Nat.not_lt_zero _)
-  refine ⟨fun hk => hp .lt ?_, fun hk => ?_, fun hk => hp .add ?_, fun hk => hp .sub ?_⟩
+  have heq : x.kind ≠ .punct "=" := by
+    intro hk
+    have e : Parse.peekAssignOp s = .ok (some (.assign, 1)) s := by
+      simp only [Parse.peekAssignOp]; rw [Parse.bind_eq (Parse.peek_eq hs)]; simp only [hk]; rfl
+    rw [e] at ha; cases ha
+  refine ⟨fun hk => hp .lt ?_, fun hk => ?_, fun hk => hp .add ?_, fun hk => hp .sub ?_, heq⟩
   rotate_left
   all_goals try (simp only [Parse.peekBinaryOp]; rw [Parse.bind_eq (Parse.peek_eq hs)]; simp only [hk]; rfl)
   generalize hg : greaterOf (s.rest[0]?.getD s.eof) (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof)
@@ -4689,8 +4695,8 @@ theorem parseAssign_stop {T : Edition} {f : Nat} (hC : GivesE T .cond (Parse.par
            exact assign_tail_stop hS gl.ready hT₁ hop' h)
     · rw [if_neg hsimple] at h; exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
 
-/-- After `parseAssign` and `parseExpression`, no `<`, `>`, `+` or `-` comes
-next: a binary operator would have been read, and `>>=` or `>>>=` would have
+/-- After `parseAssign` and `parseExpression`, no `<`, `>`, `+`, `-` or `=` comes
+next: a binary operator would have been read, and `=`, `>>=` or `>>>=` would have
 been read as an assignment, or refused. -/
 theorem exprs_stop (T : Edition) : ∀ f : Nat,
     StopA T (Parse.parseExpression f) ∧ StopA T (Parse.parseAssign f) ∧
@@ -4715,7 +4721,7 @@ theorem EndStop.follow {s : ParseState} (h : EndStop s) {x : Token} {r : List To
     (hx : x.newlineBefore = true ∨ x.kind = .punct ";" ∨ x.kind = .punct ")" ∨ x.kind = .punct "]" ∨
       x.kind = .punct "}" ∨ x.kind = .punct ":" ∨ x.kind = .eof) :
     followObs (s.rest.map Token.seen) = true := by
-  obtain ⟨h1, h2, h3, h4⟩ := h x r hs
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h x r hs
   rw [hs]
   simp only [List.map_cons, Token.seen]
   generalize x.kind = k at *

@@ -191,7 +191,11 @@ private def typeArgumentCloseFor (source : String) : Option Bool := do
 #guard typeArgumentCloseFor "b > c, d > (e)" == some true
 #guard typeArgumentCloseFor "b, c >> d" == some false
 #guard typeArgumentCloseFor "b, c >>> d" == some false
-#guard typeArgumentCloseFor "b, c >= d" == some true
+#guard typeArgumentCloseFor "b, c >= d" == some false
+#guard typeArgumentCloseFor "b, c >>= d" == some false
+#guard typeArgumentCloseFor "b, c >>>= d" == some false
+-- tsc reads type arguments here, but the parser then rejects the `=`.
+#guard typeArgumentCloseFor "b, c > = d" == some false
 #guard typeArgumentCloseFor "b) > (d)" == some false
 #guard typeArgumentCloseFor "b; c > (d)" == some false
 #guard typeArgumentCloseFor "b && c > (d)" == some false

@@ -99,6 +99,9 @@ test.each([
 test.each([
   'f(a < b, c >> d);',
   'f(a < b, c >= d);',
+  'f(a < b, c >>= d);',
+  'f(a < b, c >>> d);',
+  'f<T>= d;',
   'f(a < b, c > +d);',
   'f(a < b, c > -d);',
 ])('TypeScript does not consume a comparison as type arguments: %s', (source) => {
@@ -136,6 +139,9 @@ test.each([
   'f(a < b, c > d);',
   'f(a < b, c > +d);',
   'f(a < b, c > -d);',
+  'f(a < b, c >= d);',
+  'f(a < b, c >> d);',
+  'f(a < b, c >>> d);',
 ])('the parser reads the comparisons that TypeScript reads: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(0);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
@@ -149,8 +155,33 @@ test.each([
   }
 });
 
+// TypeScript reads `>` then `=` with a space between them as the end of
+// type arguments, so `f<b, c>` would be assigned `d`. Tolean's parser
+// refuses it because no expression starts with `=`.
+test.each([
+  'f(a < b, c > = d);',
+  'f<T> = d;',
+])('the parser refuses a > and = that TypeScript reads as closing type arguments: %s', (source) => {
+  expect(expressionsWithTypeArguments(parse(source))).toHaveLength(1);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  try {
+    const path = join(dir, 'spaced.ts');
+    writeFileSync(path, `export function check(f, a, b, c, d) { return ${source} }`);
+    const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+    expect(parsed.status, parsed.stderr).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// TypeScript accepts a line break before the token after a closing `>`, so
+// it reads `f<b, c>` followed by `d` and reports a missing comma.
 test('the parser still refuses a comparison whose closing > is followed by a line break', () => {
   const source = 'f(a < b, c >\nd);';
+  const tree = ts.createSourceFile('newline.ts', source, ts.ScriptTarget.ES2024, true, ts.ScriptKind.TS);
+  expect(expressionsWithTypeArguments(tree)).toHaveLength(1);
+  const diagnostics = (tree as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics;
+  expect(diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual(["',' expected."]);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
   try {
     const path = join(dir, 'newline.ts');

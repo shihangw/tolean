@@ -86,8 +86,7 @@ test('expression operators stop the type-argument probe in all five shapes', () 
     }
     for (const expr of ['a < -1 > (d)', 'a < b | c > (d)', 'a < b<c >> (d)',
       'a < b & c > (d)', 'a < b.c > (d)', 'a < b > (d)',
-      'a < b! > (d)', 'a < b ? c : d > (d)',
-      'a < b >= d']) {
+      'a < b! > (d)', 'a < b ? c : d > (d)']) {
       const path = join(dir, 'excluded.ts');
       writeFileSync(path, `export function f(a, b, c, d) { return ${expr}; }`);
       const run = spawnSync(tolean, ['parse', path], { encoding: 'utf8' });
@@ -96,7 +95,8 @@ test('expression operators stop the type-argument probe in all five shapes', () 
     }
     // The scan does not stop at `<<` or `<=`, but the token after the
     // closing `>` cannot follow type arguments, so both readings agree.
-    for (const expr of ['a < b << c > d', 'a < b <= c > d']) {
+    // TypeScript reads `>=` as one token, which cannot close type arguments.
+    for (const expr of ['a < b << c > d', 'a < b <= c > d', 'a < b >= d']) {
       const path = join(dir, 'follow.ts');
       const source = `export function f(a, b, c, d) { return ${expr}; }`;
       writeFileSync(path, source);

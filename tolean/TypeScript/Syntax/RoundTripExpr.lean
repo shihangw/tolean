@@ -249,7 +249,7 @@ def followObs : List (TokenKind × Bool) → Bool
   | (k, nl) :: rest =>
     match k with
     | .punct "(" => true
-    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
+    | .punct "<" | .punct ">" | .punct "=" | .punct "+" | .punct "-" => false
     | _ => nl || Parse.typeArgumentFollowBinary k ||
         !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
 
