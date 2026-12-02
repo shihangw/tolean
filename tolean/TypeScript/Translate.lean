@@ -2212,7 +2212,7 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
 /-- The parameter and the body of the one argument of an array method: an
 arrow function with one parameter. -/
 def callbackOf : List Expr → Option (Param × Expr)
-  | [.arrow _ _ [p] body] => some (p, body)
+  | [.arrow _ _ [p] body] => if p.pattern.isNone then some (p, body) else none
   | _ => none
 
 /-- The type of the field `key` that a property after a spread sets, where
@@ -2229,7 +2229,7 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
 /-- The element parameter, the index parameter and the body of the one
 argument of `map`, when it is an arrow function with two parameters. -/
 def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => some (p, q, body)
+  | .map, [.arrow _ _ [p, q] body] => if p.pattern.isNone && q.pattern.isNone then some (p, q, body) else none
   | _, _ => none
 
 /-- The receiver of a call of `reduce`. -/
@@ -2240,7 +2240,8 @@ def reduceOf : Expr → Option Expr
 /-- The two parameters, the body and the initial value of a call of `reduce`:
 an arrow function with two parameters, then a value. -/
 def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
-  | [.arrow _ _ [a, p] body, init] => some (a, p, body, init)
+  | [.arrow _ _ [a, p] body, init] =>
+    if a.pattern.isNone && p.pattern.isNone then some (a, p, body, init) else none
   | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
@@ -2769,6 +2770,11 @@ def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
     unless (← translateType t) == elem do
       reject p.span "the parameter must have the element type of the array"
+
+/-- A parameter that the translation binds by its name: not an array
+pattern. -/
+def checkNamedParam (p : Param) : TM Unit := do
+  if p.pattern.isSome then reject p.span "this parameter must be a name, not an array pattern"
 
 /-- The first parameter of the callback of `reduce`, if it has a type, has the
 type of the initial value. -/
@@ -3585,6 +3591,8 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
   let [.arrow _ _ [p, q] body] := args
     | reject s (s!"'{method}' takes a comparator here, an arrow function with two parameters, such as " ++
         s!"xs.{method}((a, b) => (a.k < b.k) ? -1 : (a.k > b.k) ? 1 : 0)")
+  checkNamedParam p
+  checkNamedParam q
   if method == "sort" && !recv.isArrayLiteral then
     reject s ("'sort' changes the array that it sorts, so it may sort only a new array, " ++
       "such as [...xs].sort(cmp); use xs.toSorted(cmp)")

@@ -2178,38 +2178,38 @@ theorem translateBinary_sound {F : Nat}
 /-! ### Array methods with a callback -/
 
 /-- The value of an array method with a callback, from the value of the array. -/
-def methodVal (method : IR.ListMethod) (ρ : Eval.Env N) (name : String) (body : Expr)
+def methodVal (method : IR.ListMethod) (ρ : Eval.Env N) (p : Param) (body : Expr)
     (items : List (Val N)) : Option (Val N) :=
   match method with
-  | .map => do return .list (← Eval.evalMap m fuel ρ name body items)
-  | .filter => do return .list (← Eval.evalFilter m fuel ρ name body items)
-  | .any => do return .bool (← Eval.evalFind m fuel ρ name body true items).isSome
-  | .all => do return .bool (← Eval.evalFind m fuel ρ name body false items).isNone
-  | .find => do return (← Eval.evalFind m fuel ρ name body true items).getD .undefined
-  | .mapIdx index => do return .list (← Eval.evalMapIdx m fuel ρ name index body 0 items)
+  | .map => do return .list (← Eval.evalMap m fuel ρ p body items)
+  | .filter => do return .list (← Eval.evalFilter m fuel ρ p body items)
+  | .any => do return .bool (← Eval.evalFind m fuel ρ p body true items).isSome
+  | .all => do return .bool (← Eval.evalFind m fuel ρ p body false items).isNone
+  | .find => do return (← Eval.evalFind m fuel ρ p body true items).getD .undefined
+  | .mapIdx index => do return .list (← Eval.evalMapIdx m fuel ρ p index body 0 items)
   | .findIndex => do
-    return .num (JSNumber.ofSafeInt (((← Eval.evalFindIdx m fuel ρ name body 0 items).map Int.ofNat).getD (-1)))
-  | .findLast => do return (← Eval.evalFind m fuel ρ name body true items.reverse).getD .undefined
-  | .sortWith other => do return .list (← Eval.sortValues (Eval.evalCompare m fuel ρ name other body) items)
+    return .num (JSNumber.ofSafeInt (((← Eval.evalFindIdx m fuel ρ p body 0 items).map Int.ofNat).getD (-1)))
+  | .findLast => do return (← Eval.evalFind m fuel ρ p body true items.reverse).getD .undefined
+  | .sortWith other => do return .list (← Eval.sortValues (Eval.evalCompare m fuel ρ p.name other body) items)
 
 theorem eval_arrayMethod (sp sp' sa : Span) (par : Bool) (recv : Expr) (name : String) (p : Param)
     (body : Expr) (method : IR.ListMethod) (hm : listMethod? name = some method)
     (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv name) [.arrow sa par [p] body]) =
       (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel method ρ p.name body items
+        | .list items => methodVal m fuel method ρ p body items
         | _ => none := by
   have key : ∀ items : List (Val N),
-      (if name = "map" then (Eval.evalMap m fuel ρ p.name body items).bind (fun r => some (Val.list r))
-      else if name = "filter" then (Eval.evalFilter m fuel ρ p.name body items).bind (fun r => some (Val.list r))
-      else if name = "some" then (Eval.evalFind m fuel ρ p.name body true items).bind (fun r => some (Val.bool r.isSome))
-      else if name = "every" then (Eval.evalFind m fuel ρ p.name body false items).bind (fun r => some (Val.bool r.isNone))
-      else if name = "find" then (Eval.evalFind m fuel ρ p.name body true items).bind (fun r => some (r.getD .undefined))
-      else if name = "findIndex" then (Eval.evalFindIdx m fuel ρ p.name body 0 items).bind
+      (if name = "map" then (Eval.evalMap m fuel ρ p body items).bind (fun r => some (Val.list r))
+      else if name = "filter" then (Eval.evalFilter m fuel ρ p body items).bind (fun r => some (Val.list r))
+      else if name = "some" then (Eval.evalFind m fuel ρ p body true items).bind (fun r => some (Val.bool r.isSome))
+      else if name = "every" then (Eval.evalFind m fuel ρ p body false items).bind (fun r => some (Val.bool r.isNone))
+      else if name = "find" then (Eval.evalFind m fuel ρ p body true items).bind (fun r => some (r.getD .undefined))
+      else if name = "findIndex" then (Eval.evalFindIdx m fuel ρ p body 0 items).bind
         (fun r => some (Val.num (JSNumber.ofSafeInt ((r.map Int.ofNat).getD (-1)))))
       else if name = "findLast" then
-        (Eval.evalFind m fuel ρ p.name body true items.reverse).bind (fun r => some (r.getD .undefined))
-      else none) = methodVal m fuel method ρ p.name body items := by
+        (Eval.evalFind m fuel ρ p body true items.reverse).bind (fun r => some (r.getD .undefined))
+      else none) = methodVal m fuel method ρ p body items := by
     intro items
     unfold listMethod? at hm
     by_cases h1 : name = "map" <;> simp [h1] at hm ⊢
@@ -2248,10 +2248,11 @@ theorem eval_arrayMethod (sp sp' sa : Span) (par : Bool) (recv : Expr) (name : S
 
 /-- `xs.map((x, i) => e)`, from the value of the array. -/
 theorem eval_mapIdx (sp sp' sa : Span) (par : Bool) (recv : Expr) (p q : Param) (body : Expr)
-    (hr : recv.namesGlobal = false) (hpq : p.name ≠ q.name) (ρ : Eval.Env N) :
+    (hr : recv.namesGlobal = false) (hq : q.pattern = none) (hpq : p.boundNames.contains q.name = false)
+    (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv "map") [.arrow sa par [p, q] body]) =
       (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel (.mapIdx q.name) ρ p.name body items
+        | .list items => methodVal m fuel (.mapIdx q.name) ρ p body items
         | _ => none := by
   have hr' : ∀ s, recv ≠ .ident s "Number" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
@@ -2265,7 +2266,7 @@ theorem eval_mapIdx (sp sp' sa : Span) (par : Bool) (recv : Expr) (p q : Param) 
     intro s h; subst h; simp [Expr.namesGlobal] at hr
   generalize hR : Eval.eval m fuel ρ recv = r
   rw [Eval.eval]
-  · simp only [beq_iff_eq, hpq, ↓reduceIte, hR]
+  · simp only [hq, hpq, Option.isSome_none, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hR]
     cases r with
     | none => rfl
     | some v => cases v <;> simp [methodVal]
@@ -2308,9 +2309,36 @@ def BodySim (ρs ρo : Eval.Env N) (x : String) (body : Expr) (code : IR.Expr) :
   ∀ w v, IR.Expr.eval fs fuel ((x, w) :: ρo) code = some v →
     Eval.eval m fuel ((x, w) :: ρs) body = some v
 
-theorem evalMap_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySim m fs fuel ρs ρo x body code) :
-    ∀ xs vs, IR.Expr.evalMap fs fuel ρo x code xs = some vs → Eval.evalMap m fuel ρs x body xs = some vs
+/-- The body of a callback whose parameter is `p` in the source and `x` in
+the output means what the interpreter gives it, for every argument: the
+interpreter binds the names of `p` from the argument, and the output binds
+`x` to it. -/
+def CallbackSim (ρs ρo : Eval.Env N) (p : Param) (x : String) (body : Expr) (code : IR.Expr) : Prop :=
+  ∀ w v, IR.Expr.eval fs fuel ((x, w) :: ρo) code = some v →
+    (Eval.callbackEnv ρs p w).bind (fun inner => Eval.eval m fuel inner body) = some v
+
+omit [JSNumber N] in
+theorem callbackEnv_named {p : Param} (hp : p.pattern = none) (ρ : Eval.Env N) (w : Val N) :
+    Eval.callbackEnv ρ p w = some ((p.name, w) :: ρ) := by
+  simp [Eval.callbackEnv, Eval.callbackBindings, hp]
+
+/-- A named parameter binds its argument as the output does. -/
+theorem callbackSim_named {ρs ρo : Eval.Env N} {p : Param} {body : Expr} {code : IR.Expr}
+    (hp : p.pattern = none) (hb : BodySim m fs fuel ρs ρo p.name body code) :
+    CallbackSim m fs fuel ρs ρo p p.name body code := by
+  intro w v hv
+  simp [callbackEnv_named hp, hb w v hv]
+
+omit [JSNumber N] in
+theorem bind_callback {o : Option (Eval.Env N)} {f : Eval.Env N → Option (Val N)} {v : Val N}
+    (h : o.bind f = some v) : ∃ inner, o = some inner ∧ f inner = some v := by
+  cases o with
+  | none => cases h
+  | some inner => exact ⟨inner, rfl, h⟩
+
+theorem evalMap_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim m fs fuel ρs ρo p x body code) :
+    ∀ xs vs, IR.Expr.evalMap fs fuel ρo x code xs = some vs → Eval.evalMap m fuel ρs p body xs = some vs
   | [], vs, h => by simp [IR.Expr.evalMap] at h; subst h; simp [Eval.evalMap]
   | w :: xs, vs, h => by
     simp only [IR.Expr.evalMap] at h
@@ -2322,12 +2350,13 @@ theorem evalMap_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR
       | some us =>
         simp [hw, hr] at h
         subst h
-        simp [Eval.evalMap, hb w u hw, evalMap_sim hb xs us hr]
+        obtain ⟨inner, hi, he⟩ := bind_callback (hb w u hw)
+        simp [Eval.evalMap, hi, he, evalMap_sim hb xs us hr]
 
-theorem evalFilter_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySim m fs fuel ρs ρo x body code) :
+theorem evalFilter_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs vs, IR.Expr.evalFilter fs fuel ρo x code xs = some vs →
-      Eval.evalFilter m fuel ρs x body xs = some vs
+      Eval.evalFilter m fuel ρs p body xs = some vs
   | [], vs, h => by simp [IR.Expr.evalFilter] at h; subst h; simp [Eval.evalFilter]
   | w :: xs, vs, h => by
     simp only [IR.Expr.evalFilter] at h
@@ -2341,12 +2370,13 @@ theorem evalFilter_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code :
       | some us =>
         simp [hr] at h
         subst h
-        simp [Eval.evalFilter, hb w _ hw, evalFilter_sim hb xs us hr, Val.truthy]
+        obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
+        simp [Eval.evalFilter, hi, he, evalFilter_sim hb xs us hr, Val.truthy]
 
-theorem evalFind_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR.Expr} {want : Bool}
-    (hb : BodySim m fs fuel ρs ρo x body code) :
+theorem evalFind_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
+    {want : Bool} (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs r, IR.Expr.evalFind fs fuel ρo x code want xs = some r →
-      Eval.evalFind m fuel ρs x body want xs = some r
+      Eval.evalFind m fuel ρs p body want xs = some r
   | [], r, h => by simp [IR.Expr.evalFind] at h; subst h; simp [Eval.evalFind]
   | w :: xs, r, h => by
     simp only [IR.Expr.evalFind] at h
@@ -2355,15 +2385,16 @@ theorem evalFind_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : I
     | some u =>
       cases u <;> simp [hw] at h
       rename_i b
-      simp only [Eval.evalFind, hb w _ hw, Option.bind_eq_bind, Option.bind_some, Val.truthy]
+      obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
+      simp only [Eval.evalFind, hi, he, Option.bind_eq_bind, Option.bind_some, Val.truthy]
       by_cases hbw : b = want
       · simp [hbw] at h ⊢; exact h
       · simp [hbw] at h ⊢; exact evalFind_sim hb xs r h
 
-theorem evalFindIdx_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySim m fs fuel ρs ρo x body code) :
+theorem evalFindIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs start r, IR.Expr.evalFindIdx fs fuel ρo x code start xs = some r →
-      Eval.evalFindIdx m fuel ρs x body start xs = some r
+      Eval.evalFindIdx m fuel ρs p body start xs = some r
   | [], _, r, h => by simp [IR.Expr.evalFindIdx] at h; subst h; simp [Eval.evalFindIdx]
   | w :: xs, start, r, h => by
     simp only [IR.Expr.evalFindIdx] at h
@@ -2372,16 +2403,17 @@ theorem evalFindIdx_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code 
     | some u =>
       cases u <;> simp [hw] at h
       rename_i b
-      simp only [Eval.evalFindIdx, hb w _ hw, Option.bind_eq_bind, Option.bind_some, Val.truthy]
+      obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
+      simp only [Eval.evalFindIdx, hi, he, Option.bind_eq_bind, Option.bind_some, Val.truthy]
       cases b
       · simp at h ⊢; exact evalFindIdx_sim hb xs (start + 1) r h
       · simp at h ⊢; exact h
 
-theorem methodVal_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySim m fs fuel ρs ρo x body code) (method : IR.ListMethod) (hm : ∀ i, method ≠ .mapIdx i)
+theorem methodVal_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim m fs fuel ρs ρo p x body code) (method : IR.ListMethod) (hm : ∀ i, method ≠ .mapIdx i)
     (hso : ∀ o, method ≠ .sortWith o) (xs : List (Val N)) (v : Val N)
     (h : outMethodVal fs fuel method ρo x code xs = some v) :
-    methodVal m fuel method ρs x body xs = some v := by
+    methodVal m fuel method ρs p body xs = some v := by
   cases method <;> simp only [outMethodVal, methodVal] at h ⊢
   · cases hr : IR.Expr.evalMap fs fuel ρo x code xs <;> simp [hr] at h
     simp [evalMap_sim m fs fuel hb xs _ hr, h]
@@ -2617,10 +2649,22 @@ theorem bodySimIdx_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x i : String
   exact hsim _ _ v (agree_cons (agree_cons ha i _) x w)
     (scoped_cons m (scoped_cons m hs i .param .number _) x .param elem w) hv
 
-theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {x i : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySimIdx m fs fuel ρs ρo x i body code) :
+/-- The body of a callback of `map` that reads the index, when its element
+parameter is `p` in the source and `x` in the output. -/
+def CallbackSimIdx (ρs ρo : Eval.Env N) (p : Param) (x i : String) (body : Expr) (code : IR.Expr) : Prop :=
+  ∀ w k v, IR.Expr.eval fs fuel ((x, w) :: (i, .num k) :: ρo) code = some v →
+    (Eval.callbackEnv ((i, .num k) :: ρs) p w).bind (fun inner => Eval.eval m fuel inner body) = some v
+
+theorem callbackSimIdx_named {ρs ρo : Eval.Env N} {p : Param} {i : String} {body : Expr} {code : IR.Expr}
+    (hp : p.pattern = none) (hb : BodySimIdx m fs fuel ρs ρo p.name i body code) :
+    CallbackSimIdx m fs fuel ρs ρo p p.name i body code := by
+  intro w k v hv
+  simp [callbackEnv_named hp, hb w k v hv]
+
+theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x i : String} {body : Expr} {code : IR.Expr}
+    (hb : CallbackSimIdx m fs fuel ρs ρo p x i body code) :
     ∀ xs start vs, IR.Expr.evalMapIdx fs fuel ρo x i code start xs = some vs →
-      Eval.evalMapIdx m fuel ρs x i body start xs = some vs
+      Eval.evalMapIdx m fuel ρs p i body start xs = some vs
   | [], _, vs, h => by simp [IR.Expr.evalMapIdx] at h; subst h; simp [Eval.evalMapIdx]
   | w :: xs, start, vs, h => by
     simp only [IR.Expr.evalMapIdx] at h
@@ -2632,15 +2676,19 @@ theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {x i : String} {body : Expr} {code
       | some us =>
         simp [hw, hr] at h
         subst h
-        simp [Eval.evalMapIdx, hb w _ u hw, evalMapIdx_sim hb xs (start + 1) us hr]
+        obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ u hw)
+        simp [Eval.evalMapIdx, hi, he, evalMapIdx_sim hb xs (start + 1) us hr]
 
 omit [JSNumber N] in
 theorem indexedCallbackOf_some {method : IR.ListMethod} {args : List Expr} {p q : Param} {body : Expr}
     (h : indexedCallbackOf method args = some (p, q, body)) :
-    method = .map ∧ ∃ sa par, args = [.arrow sa par [p, q] body] := by
+    method = .map ∧ p.pattern = none ∧ q.pattern = none ∧ ∃ sa par, args = [.arrow sa par [p, q] body] := by
   unfold indexedCallbackOf at h
   split at h
-  · cases h; exact ⟨rfl, _, _, rfl⟩
+  · split at h
+    · cases h; rename_i hpq; simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hpq
+      exact ⟨rfl, hpq.1, hpq.2, _, _, rfl⟩
+    · cases h
   · cases h
 
 omit [JSNumber N] in
@@ -2667,10 +2715,12 @@ theorem listMethod?_map {name : String} (h : listMethod? name = some .map) : nam
 
 omit [JSNumber N] in
 theorem callbackOf_some {args : List Expr} {p : Param} {body : Expr}
-    (h : callbackOf args = some (p, body)) : ∃ sa par, args = [.arrow sa par [p] body] := by
+    (h : callbackOf args = some (p, body)) : p.pattern = none ∧ ∃ sa par, args = [.arrow sa par [p] body] := by
   unfold callbackOf at h
   split at h
-  · cases h; exact ⟨_, _, rfl⟩
+  · split at h
+    · cases h; rename_i hp; exact ⟨Option.isNone_iff_eq_none.mp hp, _, _, rfl⟩
+    · cases h
   · cases h
 
 theorem translateArrayMethod_sound {F : Nat}
@@ -2684,7 +2734,7 @@ theorem translateArrayMethod_sound {F : Nat}
   cases hidx : indexedCallbackOf method args with
   | some t =>
     obtain ⟨p, q, body⟩ := t
-    obtain ⟨rfl, sa, par, rfl⟩ := indexedCallbackOf_some hidx
+    obtain ⟨rfl, hpp, hqp, sa, par, rfl⟩ := indexedCallbackOf_some hidx
     have hn : name = "map" := listMethod?_map hname
     subst hn
     simp only [translateArrayMethod, hidx, ite_state] at h
@@ -2706,15 +2756,17 @@ theorem translateArrayMethod_sound {F : Nat}
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
     have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
       ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-    rw [eval_mapIdx m fuel _ _ _ _ _ _ _ _ (by simpa using hr) hpq, hrecv]
+    rw [eval_mapIdx m fuel _ _ _ _ _ _ _ _ (by simpa using hr) hqp
+      (by simp [Param.boundNames, hpp]; exact fun h => hpq h.symm), hrecv]
     simp only [outMethodVal] at hval
     simp only [Option.bind_some, methodVal]
     cases hr2 : IR.Expr.evalMapIdx fs fuel ρo p.name q.name b.value 0 items <;> simp [hr2] at hval
-    simp [evalMapIdx_sim m fs fuel (bodySimIdx_of m fs fuel hbody ha hs) items 0 _ hr2, hval]
+    simp [evalMapIdx_sim m fs fuel (callbackSimIdx_named m fs fuel hpp (bodySimIdx_of m fs fuel hbody ha hs))
+      items 0 _ hr2, hval]
   | none =>
     simp only [translateArrayMethod, hidx, pure_bind, bind_ok, orReject_ok] at h
     obtain ⟨⟨p, body⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
-    obtain ⟨sa, par, rfl⟩ := callbackOf_some hcb
+    obtain ⟨hpp, sa, par, rfl⟩ := callbackOf_some hcb
     simp only [ite_state] at h
     split at h
     · simp at h
@@ -2731,7 +2783,7 @@ theorem translateArrayMethod_sound {F : Nat}
     have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
       ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
     rw [eval_arrayMethod m fuel _ _ _ _ _ _ _ _ _ hname (by simpa using hr), hrecv]
-    exact methodVal_sim m fs fuel (bodySim_of m fs fuel hbody ha hs) method (listMethod?_ne_mapIdx hname)
+    exact methodVal_sim m fs fuel (callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hbody ha hs)) method (listMethod?_ne_mapIdx hname)
       (listMethod?_ne_sortWith hname)
       items v hval
 
@@ -2752,10 +2804,23 @@ theorem bodySim2_of {env : Translate.Env} {ρs ρo : Eval.Env N} {a x : String} 
   exact hsim _ _ v (agree_cons (agree_cons ha a _) x w)
     (scoped_cons m (scoped_cons m hs a .param ta _) x .param tx w) hv
 
-theorem evalReduce_sim {ρs ρo : Eval.Env N} {a x : String} {body : Expr} {code : IR.Expr}
-    (hb : BodySim2 m fs fuel ρs ρo a x body code) :
+/-- The body of the callback of `reduce`, when its element parameter is `p`
+in the source and `x` in the output. -/
+def CallbackSim2 (ρs ρo : Eval.Env N) (a : String) (p : Param) (x : String) (body : Expr) (code : IR.Expr) :
+    Prop :=
+  ∀ u w v, IR.Expr.eval fs fuel ((x, w) :: (a, u) :: ρo) code = some v →
+    (Eval.callbackEnv ((a, u) :: ρs) p w).bind (fun inner => Eval.eval m fuel inner body) = some v
+
+theorem callbackSim2_named {ρs ρo : Eval.Env N} {a : String} {p : Param} {body : Expr} {code : IR.Expr}
+    (hp : p.pattern = none) (hb : BodySim2 m fs fuel ρs ρo a p.name body code) :
+    CallbackSim2 m fs fuel ρs ρo a p p.name body code := by
+  intro u w v hv
+  simp [callbackEnv_named hp, hb u w v hv]
+
+theorem evalReduce_sim {ρs ρo : Eval.Env N} {a : String} {p : Param} {x : String} {body : Expr}
+    {code : IR.Expr} (hb : CallbackSim2 m fs fuel ρs ρo a p x body code) :
     ∀ xs u r, IR.Expr.evalReduce fs fuel ρo a x code u xs = some r →
-      Eval.evalReduce m fuel ρs a x body u xs = some r
+      Eval.evalReduce m fuel ρs a p body u xs = some r
   | [], u, r, h => by simp [IR.Expr.evalReduce] at h; subst h; simp [Eval.evalReduce]
   | w :: xs, u, r, h => by
     simp only [IR.Expr.evalReduce] at h
@@ -2763,25 +2828,31 @@ theorem evalReduce_sim {ρs ρo : Eval.Env N} {a x : String} {body : Expr} {code
     | none => simp [hw] at h
     | some u' =>
       simp only [hw, Option.bind_eq_bind, Option.bind_some] at h
-      simp only [Eval.evalReduce, hb u w u' hw, Option.bind_eq_bind, Option.bind_some]
+      obtain ⟨inner, hi, he⟩ := bind_callback (hb u w u' hw)
+      simp only [Eval.evalReduce, hi, he, Option.bind_eq_bind, Option.bind_some]
       exact evalReduce_sim hb xs u' r h
 
 omit [JSNumber N] in
 theorem reducerOf_some {args : List Expr} {a p : Param} {body init : Expr}
-    (h : reducerOf args = some (a, p, body, init)) : ∃ sa par, args = [.arrow sa par [a, p] body, init] := by
+    (h : reducerOf args = some (a, p, body, init)) :
+    a.pattern = none ∧ p.pattern = none ∧ ∃ sa par, args = [.arrow sa par [a, p] body, init] := by
   unfold reducerOf at h
   split at h
-  · cases h; exact ⟨_, _, rfl⟩
+  · split at h
+    · cases h; rename_i hap; simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hap
+      exact ⟨hap.1, hap.2, _, _, rfl⟩
+    · cases h
   · cases h
 
 /-- `xs.reduce((a, x) => e, init)`: the interpreter evaluates the array, then
 the initial value, then the callback on each element. -/
 theorem eval_reduce (sp sp' sa : Span) (par : Bool) (recv : Expr) (a p : Param) (body init : Expr)
-    (hap : a.name ≠ p.name) (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
+    (hpa : a.pattern = none) (hap : p.boundNames.contains a.name = false) (hr : recv.namesGlobal = false)
+    (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv "reduce") [.arrow sa par [a, p] body, init]) =
       (Eval.eval m fuel ρ recv).bind fun
         | .list items => (Eval.eval m fuel ρ init).bind fun v =>
-            Eval.evalReduce m fuel ρ a.name p.name body v items
+            Eval.evalReduce m fuel ρ a.name p body v items
         | _ => none := by
   have hrM : ∀ s, recv ≠ .ident s "Math" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
@@ -2792,7 +2863,7 @@ theorem eval_reduce (sp sp' sa : Span) (par : Bool) (recv : Expr) (a p : Param) 
   have hj : ∀ s, recv ≠ .ident s "JSON" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
   rw [Eval.eval]
-  · simp only [beq_iff_eq, hap, if_false]
+  · simp only [hpa, hap, Option.isSome_none, Bool.false_or, Bool.false_eq_true, if_false]
     generalize Eval.eval m fuel ρ recv = r
     cases r with
     | none => rfl
@@ -2808,7 +2879,7 @@ theorem translateReduce_sound {F : Nat}
     Sim (N := N) m fs fuel env (.call s (.member sp recv "reduce") args) c.code := by
   simp only [translateReduce, bind_ok, orReject_ok] at h
   obtain ⟨⟨a, p, body, init⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
-  obtain ⟨sa, par, rfl⟩ := reducerOf_some hcb
+  obtain ⟨hpa, hpp, sa, par, rfl⟩ := reducerOf_some hcb
   simp only [ite_state] at h
   split at h
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
@@ -2845,9 +2916,11 @@ theorem translateReduce_sound {F : Nat}
           have hini := ihE _ _ _ _ _ _ hi ρs ρo _ ha hs hinit
           have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
             ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
-          rw [eval_reduce m fuel _ _ _ _ _ _ _ _ _ hap (by simpa using hnn), hrecv]
+          rw [eval_reduce m fuel _ _ _ _ _ _ _ _ _ hpa (by simp [Param.boundNames, hpp]; exact hap)
+            (by simpa using hnn), hrecv]
           simp only [Option.bind_some, hini]
-          exact evalReduce_sim m fs fuel (bodySim2_of m fs fuel hbody ha hs) items u v hv
+          exact evalReduce_sim m fs fuel (callbackSim2_named m fs fuel hpp (bodySim2_of m fs fuel hbody ha hs))
+            items u v hv
       | _ => simp [hx] at hv
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
 
@@ -2935,10 +3008,11 @@ theorem sortValues_sim {α : Type} {c₁ c₂ : α → α → Option Ordering} {
 the array. -/
 theorem eval_sort (sp sp' sa : Span) (par : Bool) (recv : Expr) (method : String) (p q : Param)
     (body : Expr) (hm : method = "toSorted" ∨ (method = "sort" ∧ recv.isArrayLiteral = true))
-    (hr : recv.namesGlobal = false) (hpq : p.name ≠ q.name) (ρ : Eval.Env N) :
+    (hr : recv.namesGlobal = false) (hp : p.pattern = none) (hq : q.pattern = none) (hpq : p.name ≠ q.name)
+    (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv method) [.arrow sa par [p, q] body]) =
       (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel (.sortWith q.name) ρ p.name body items
+        | .list items => methodVal m fuel (.sortWith q.name) ρ p body items
         | _ => none := by
   have hr' : ∀ s, recv ≠ .ident s "Number" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
@@ -2954,7 +3028,8 @@ theorem eval_sort (sp sp' sa : Span) (par : Bool) (recv : Expr) (method : String
   all_goals
     generalize hR : Eval.eval m fuel ρ recv = r
     rw [Eval.eval]
-    · simp only [beq_iff_eq, hpq, ↓reduceIte, hR]
+    · have hc : p.boundNames.contains q.name = false := by simp [Param.boundNames, hp, Ne.symm hpq]
+      simp only [hq, hp, hc, Option.isSome_none, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hR]
       cases r with
       | none => simp
       | some v => cases v <;> simp_all [methodVal]
@@ -2967,6 +3042,14 @@ theorem sortOf_some {callee recv : Expr} {method : String} (h : sortOf callee = 
   split at h <;> simp at h
   all_goals obtain ⟨rfl, rfl⟩ := h
   all_goals exact ⟨_, rfl, by simp⟩
+
+omit [JSNumber N] in
+theorem checkNamedParam_ok {p : Param} {s s' : Ctx} {u : Unit} (h : checkNamedParam p s = .ok u s') :
+    p.pattern = none := by
+  unfold checkNamedParam at h
+  cases hp : p.pattern with
+  | none => rfl
+  | some _ => simp [hp] at h
 
 theorem translateSort_sound {F : Nat}
     (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
@@ -2981,6 +3064,10 @@ theorem translateSort_sound {F : Nat}
   rotate_left
   · simp at h
   rename_i sa par p q body
+  obtain ⟨u₀, s₀, hcp, h⟩ := bind_ok.mp h
+  obtain ⟨u₁, s₀', hcq, h⟩ := bind_ok.mp h
+  have hpp := checkNamedParam_ok hcp
+  have hqp := checkNamedParam_ok hcq
   simp only [ite_state] at h
   split at h
   · simp at h
@@ -3018,7 +3105,7 @@ theorem translateSort_sound {F : Nat}
   have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
     ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
   have hb2 := bodySim2_of m fs fuel hbody ha hs
-  rw [eval_sort m fuel _ _ _ _ _ _ _ _ _ hm (by simpa using hr) hpq, hrecv]
+  rw [eval_sort m fuel _ _ _ _ _ _ _ _ _ hm (by simpa using hr) hpp hqp hpq, hrecv]
   simp only [outMethodVal] at hval
   simp only [Option.bind_some, methodVal]
   cases hys : Eval.sortValues (IR.Expr.evalCompare fs fuel ρo p.name q.name b.value) items with

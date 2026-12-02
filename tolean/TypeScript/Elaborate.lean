@@ -195,8 +195,6 @@ def expr (ctx : Context) (env : Types) : Nat → Expr → Result Expr
     | .arrow s parens ps body =>
       if ps.any (fun p => hasClassType ctx p.type) then
         refuse s "source functions may not accept class-typed parameters because callers could pass plain objects"
-      if ps.any (fun p => p.pattern.isSome) then
-        refuse s "array patterns in callback parameters are not supported yet; name the parameter and index it"
       pure (.arrow s parens ps (← expr ctx (paramsEnv ps ++ env) f body))
     | .asConst s e => pure (.asConst s (← expr ctx env f e))
     | .satisfies s e t => pure (.satisfies s (← expr ctx env f e) t)
