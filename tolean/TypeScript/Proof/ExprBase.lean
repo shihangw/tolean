@@ -1220,8 +1220,25 @@ def nullTestVal : IR.MatchNullKind → Val N → Bool
   | _, .null => true
   | _, _ => false
 
+/-- Comparing a value with `null` in either operand order tests the selected
+null mode. Restrict the operator before splitting the value. -/
+theorem nullTestVal_binary {op : BinOp} {isEq : Bool} {kind : IR.MatchNullKind}
+    (w : Val N) (hop : nullOp? op = some isEq)
+    (hclass : kind = .nullable ∨
+      (kind = .nullish ∧ (op == BinOp.looseEq || op == BinOp.looseNe) = true) ∨
+      (kind = .strictNull ∧ (op == BinOp.looseEq || op == BinOp.looseNe) = false))
+    (hvalid : kind = .nullable → w ≠ .undefined) :
+    Eval.binary op w .null =
+        some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) ∧
+      Eval.binary op .null w =
+        some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) := by
+  cases op <;> simp only [nullOp?, Option.some.injEq] at hop <;> try contradiction
+  all_goals cases hop
+  all_goals rcases hclass with hk | ⟨hk, hl⟩ | ⟨hk, hl⟩
+  all_goals subst kind
+  all_goals cases w <;> simp_all +decide [Eval.binary, Eval.strictEq, Eval.looseEq, nullTestVal]
+
 /- A test that `nullTestOf` finds gives whether the local matches the mode. -/
-set_option maxHeartbeats 800000 in
 theorem nullTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {isNullTest : Bool}
     {value : Ty} {kind : IR.MatchNullKind}
     (h : nullTestOf env l = some (name, isNullTest, value, kind)) {ρ : Eval.Env N}
@@ -1265,22 +1282,7 @@ theorem nullTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {isNull
             subst hother
             have hresult : Eval.binary op w .null =
                 some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) := by
-              rcases hclass with hm | ⟨hm, hloose⟩ | ⟨hm, hstrict⟩
-              · have hkind : kind = .nullable := hmode.symm.trans hm
-                cases w with
-                | undefined => exact False.elim (hvalid hkind rfl)
-                | _ =>
-                  cases op <;> simp [nullOp?] at hop <;>
-                    cases isEq <;>
-                      simp_all +decide [Eval.binary, Eval.strictEq, Eval.looseEq, nullTestVal]
-              · have hkind : kind = .nullish := hmode.symm.trans hm
-                cases w <;> cases op <;> simp [nullOp?] at hop <;>
-                  cases isEq <;>
-                    simp_all +decide [Eval.binary, Eval.strictEq, Eval.looseEq, nullTestVal]
-              · have hkind : kind = .strictNull := hmode.symm.trans hm
-                cases w <;> cases op <;> simp [nullOp?] at hop <;>
-                  cases isEq <;>
-                    simp_all +decide [Eval.binary, Eval.strictEq, nullTestVal]
+              exact (nullTestVal_binary w hop (hmode ▸ hclass) hvalid).1
             simpa [Eval.eval, hid] using hresult
           · split at hother
             · rename_i _ ha
@@ -1289,22 +1291,7 @@ theorem nullTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {isNull
               subst hother
               have hresult : Eval.binary op .null w =
                   some (.bool (if isEq then nullTestVal kind w else !nullTestVal kind w)) := by
-                rcases hclass with hm | ⟨hm, hloose⟩ | ⟨hm, hstrict⟩
-                · have hkind : kind = .nullable := hmode.symm.trans hm
-                  cases w with
-                  | undefined => exact False.elim (hvalid hkind rfl)
-                  | _ =>
-                    cases op <;> simp [nullOp?] at hop <;>
-                      cases isEq <;>
-                        simp_all +decide [Eval.binary, Eval.strictEq, Eval.looseEq, nullTestVal]
-                · have hkind : kind = .nullish := hmode.symm.trans hm
-                  cases w <;> cases op <;> simp [nullOp?] at hop <;>
-                    cases isEq <;>
-                      simp_all +decide [Eval.binary, Eval.strictEq, Eval.looseEq, nullTestVal]
-                · have hkind : kind = .strictNull := hmode.symm.trans hm
-                  cases w <;> cases op <;> simp [nullOp?] at hop <;>
-                    cases isEq <;>
-                      simp_all +decide [Eval.binary, Eval.strictEq, nullTestVal]
+                exact (nullTestVal_binary w hop (hmode ▸ hclass) hvalid).2
               simpa [Eval.eval, hid] using hresult
             · simp at hother
         split at h

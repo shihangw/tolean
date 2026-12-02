@@ -256,7 +256,7 @@ def sections : List Section := [
     [``Proof.operator_sound, ``Proof.eval_binary, ``Proof.out_eq, ``Proof.out_ne,
     ``Proof.out_numberOp, ``Proof.out_numberNe, ``Proof.apply_numberOp, ``Proof.apply_numberNe,
     ``Proof.out_isNone, ``Proof.out_isSome,
-    ``Proof.isNull_eq_true, ``Proof.nullTestOf_eval, ``Proof.undefinedTestOf_eval,
+    ``Proof.isNull_eq_true, ``Proof.nullTestVal_binary, ``Proof.nullTestOf_eval, ``Proof.undefinedTestOf_eval,
     ``Proof.noneTestOf_eval, ``Proof.optionTestOf_eval, ``Proof.narrowFallback_ok, ``Proof.nullOp_strict,
     ``Proof.nullOp_binary, ``Proof.applyOperator_sound, ``Proof.enumOperand_code,
     ``Proof.isUndefinedName_eq, ``Proof.eval_undefined, ``Proof.strictEq_undefined,
