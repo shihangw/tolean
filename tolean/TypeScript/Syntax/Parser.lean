@@ -1,6 +1,7 @@
 import tolean.TypeScript.Syntax.Ast
 import tolean.TypeScript.Syntax.Lexer
 import tolean.TypeScript.Syntax.Equality
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 
 /-!
 The TypeScript parser: recursive descent, with precedence climbing for binary
@@ -381,12 +382,11 @@ def closesTypeArguments (depth : Nat) : List Token → Bool
 JavaScript reads two comparisons, and type stripping keeps `tsc`'s reading.
 Tolean does not translate type arguments in expressions. It refuses a `<`
 or `<<` that a later `>` could close, unless a top-level expression operator
-first rules out a list of types. Thus `a < b && c > d` parses, independently
-of what follows `>`. The check stays conservative: `f(a < b, c > d)` still
-needs parentheses, although TypeScript 6.0.3's follow-token check rules out
-type arguments there. -/
+first rules out a list of types, or unless the token after each such `>` fails
+TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
+cannot follow type arguments. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do
-  if closesTypeArguments 0 ((← get).rest.drop 1) then
+  if possibleTypeArgumentClose 0 ((← get).rest.drop 1) then
     failAt lt ("tsc may read this '<' as the start of type arguments; " ++
       "add parentheses around the comparison")
 

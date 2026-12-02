@@ -241,48 +241,35 @@ be exact:
 - Unicode property escapes under RegExp `u` or `v` whose character sets vary
   with the engine's Unicode version (rule 1).
 
-## Unfinished parser work
+## Type-argument lookalikes
 
-[#208](https://github.com/shihangw/tolean/issues/208) remains open, but merged
-[#217](https://github.com/shihangw/tolean/pull/217) accepts its original
-example, `a < b && c > d`. A CLI translation of a typed
-`between` function containing that exact return expression succeeds. The
-issue still needs a broader fix: a typed function calling
-`f(a < b, c > d)` is refused, although TypeScript 6.0.3 reads two comparisons
-there. This is a known gap, not a permanent restriction, so the case is not
-in the rejection corpus.
+The parser reads `f(a < b, c > d)` as two comparisons, as TypeScript 6.0.3
+does ([#208](https://github.com/shihangw/tolean/issues/208)). Before a `<` or
+`<<`, the guard looks for every `>` that could close type arguments. It
+applies TypeScript's follow-token test to the token after each one. When every
+such `>` fails the test, `tsc` cannot read type arguments, so the parser
+reads comparisons. Otherwise it refuses the code, as in `f < A, B > (x)` and
+`f(a < b, c > (d))`.
 
-The parser accepts comparisons when a top-level `&&`, `||`, `??`, `===`,
-`!==`, `==`, `!=`, `+`, `*`, `/`, `%` or `**` rules out a type list before a
-closing `>`. The scan keeps going inside brackets, because a type literal can
-contain a computed property name. It also keeps going at `-`, `&`, `|`, `.`,
-`!` and `?`, because types can contain them. The conservative treatment of
-`>>`, `>=`, `<<` and `<=` remains unchanged because TypeScript rescans `>`
-while it closes type arguments. The unrelated merged
-[#230](https://github.com/shihangw/tolean/pull/230) fixes WebAssembly list
-termination and does not change this parser rule.
+TypeScript rescans a `>` before it closes type arguments, so `>=`, `>>`,
+`>>=`, `>>>` and `>>>=` cannot close them. Tolean's lexer splits these
+into single `>` and `=` tokens, so the guard treats a `=` after a `>` as
+failing the follow-token test. A `>` after a `>` already fails it. So
+`f(a < b, c >= d)` and `f(a < b, c >> d)` are comparisons. The guard does
+not check that the `=` touches the `>`, because the proofs see only token
+kinds and line breaks. When a space separates them, `tsc` reads type
+arguments in `f(a < b, c > = d)`, but the parser refuses the code anyway,
+because no expression starts with `=`.
 
-Merged [PR #242](https://github.com/shihangw/tolean/pull/242) prepares the
-proof interface for a later ambiguity check; it does not change which source
-expressions the parser accepts. Its token observations retain token kinds
-(including identifier text), preceding line breaks and adjacency across
-fragment boundaries. Its prefix and suffix relations let a future probe be
-reasoned about in surrounding token contexts and across printed suffixes.
-The current parser still scans token kinds and still refuses
-`f(a < b, c > d)`.
+A line break after the `>` passes the follow-token test, and `tsc` does
+read type arguments there: it reads `f(a < b, c >` and `d` on the next line
+as `f(a<b, c>` followed by `d`, and reports a missing comma. So the guard
+refuses that code, and the refusal matches `tsc`.
 
-The remaining task is to parse a possible comma-separated type list
-speculatively, then apply TypeScript 6.0.3's follow-token test. In
-`f(a < b, c > d)`, `b, c` can parse as types, but the following `d` can start
-an expression, so TypeScript reads two comparisons. In
-`f(a < b, c > (d))`, the parenthesis can instead follow type arguments, so
-TypeScript reads a call with type arguments; `f < A, B > (x)` is the same
-kind of ambiguity. The future check must use the token adjacency and
-line-break information that its rules inspect, and the round-trip proof must
-show that printing preserves the probe's decision. Until that work is done,
-the parser should keep refusing the type-argument cases and any form whose
-reading it cannot establish. Extending the operator stop set alone does not
-complete #208.
+The round-trip proof covers the new guard. `afterOK` checks `closeObs`, the
+guard on token kinds and newline flags, on the printed tokens. The printer
+puts no line breaks inside an expression, so the printed tokens pass the
+guard wherever the source tokens pass it (`ObsLE`).
 
 ## Steps
 
@@ -380,15 +367,6 @@ leaves a gap.
     Parse and bind the pattern without changing callback evaluation or
     ownership, extend the interpreter and translation proof, and replace the
     misleading arrow-parentheses error for unsupported patterns.
-28. **P2.** Type-argument lookalikes
-    ([#208](https://github.com/shihangw/tolean/issues/208)): accept plain
-    comparisons such as `f(a < b, c > d)` without accepting genuine type
-    arguments. Complete the speculative type-list parse and TypeScript
-    follow-token test, then prove that printing preserves the decision,
-    including adjacency and line breaks. The
-    [unfinished parser work](#unfinished-parser-work) and
-    [structural ambiguity refactor](#refactors-from-review) retain the
-    detailed proof requirements.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
     flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
@@ -471,17 +449,6 @@ that the earlier pull request already contains it.
   function paths. Extract one proof-emission step that takes the required
   encoders. Keep the nested literal-append and loop certificate cases so
   the shared step preserves their normalization order.
-
-- **Complete the structural type-argument ambiguity check.**
-  Step 28 schedules this work.
-  The merged [#217](https://github.com/shihangw/tolean/pull/217) validates
-  the bounded operator stop set, not a complete ambiguity algorithm. Merged
-  [#242](https://github.com/shihangw/tolean/pull/242) supplies observations
-  and prefix proofs for a later probe, but does not implement that probe.
-  Retain #217's bracket-depth rule and pinned-TypeScript controls. The
-  remaining work is the speculative type-list parse, TypeScript's
-  follow-token test, and a round-trip proof that preserves the identifiers,
-  contextual tokens, adjacency and line breaks those checks use.
 
 ## Open questions
 
