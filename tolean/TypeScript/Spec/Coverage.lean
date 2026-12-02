@@ -351,7 +351,9 @@ def sections : List Section := [
     ``Proof.callbackSim_named, ``Proof.callbackSimIdx_named, ``Proof.callbackSim2_named,
     ``Proof.agree_bindings_shadow, ``Proof.patternBodySim_root_of, ``Proof.tuplePatternBodySim_root_of,
     ``Proof.bodySimIdx_of, ``Proof.indexedCallbackOf_some, ``Proof.listMethod?_map,
-    ``Proof.listMethod?_ne_mapIdx, ``Proof.listMethod?_ne_sortWith]⟩,
+    ``Proof.listMethod?_ne_mapIdx, ``Proof.listMethod?_ne_sortWith,
+    ``Proof.lookup_append_of_ne, ``Proof.eval_proj_append, ``Proof.eval_letsIn, ``Proof.declarePlaces_foldl,
+    ``Proof.foldl_reads_names, ``Proof.find_reads_of_nodup, ``Proof.callbackSim_tuplePattern]⟩,
   -- §16 ECMAScript Language: Scripts and Modules {#sec-ecmascript-language-scripts-and-modules}
   ⟨"sec-source-text-module-record-initialize-environment", "16.2.1.6.4", "InitializeEnvironment",
     [``Proof.module_resolves, ``Proof.declareTopLevel_ok, ``Proof.declareTopLevel_classes,

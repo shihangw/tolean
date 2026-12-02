@@ -2624,6 +2624,213 @@ theorem tuplePatternBodySim_root_of {env : Translate.Env} {ρs ρo ρread : Eval
     simpa [Eval.callbackBindings, hp, Eval.iterValues, Eval.patternBindings, hr] using congrArg some hplaces
   exact patternBodySim_root_of m fs fuel hsim ha hs hname _ _ _ hb hbody
 
+omit [JSNumber N] in
+theorem tuplePlaces_names {v : IR.Expr} {size : Nat} :
+    ∀ (xs : List (Option String)) (tys : List Ty) (i : Nat), xs.length ≤ tys.length →
+      (tuplePlaces v size xs tys i).map (·.1) = xs.filterMap id
+  | [], _, _, _ => by simp [tuplePlaces]
+  | _ :: _, [], _, hl => by simp at hl
+  | none :: xs, _ :: ts, i, hl => by
+    simp only [tuplePlaces, Option.map_none, Option.toList_none, List.nil_append]
+    simpa using tuplePlaces_names (v := v) (size := size) xs ts (i + 1) (by simpa using hl)
+  | some n :: xs, _ :: ts, i, hl => by
+    simp [tuplePlaces, tuplePlaces_names (v := v) (size := size) xs ts (i + 1) (by simpa using hl)]
+
+
+omit [JSNumber N] in
+theorem lookup_append_of_ne {root : String} {w : Val N} {ρo : Eval.Env N} :
+    ∀ pre : Eval.Env N, (∀ x ∈ pre.map (·.1), x ≠ root) →
+      (pre ++ (root, w) :: ρo).lookup root = some w
+  | [], _ => by simp
+  | (x, u) :: pre, h => by
+    have hx : x ≠ root := h x (by simp)
+    have ih := lookup_append_of_ne (w := w) (ρo := ρo) pre (fun y hy => h y (by simp [hy]))
+    have : (root == x) = false := beq_eq_false_iff_ne.mpr (Ne.symm hx)
+    rw [List.cons_append, List.lookup_cons, this]
+    exact ih
+
+/-- The projections of the reads of a pattern on the name `root` see only
+`root`, so the lets before them do not change them. -/
+theorem eval_proj_append {root : String} {w : Val N} {ρo pre : Eval.Env N} {i size : Nat}
+    (h : ∀ x ∈ pre.map (·.1), x ≠ root) :
+    IR.Expr.eval fs fuel (pre ++ (root, w) :: ρo) (.proj (.var root) i size) =
+      IR.Expr.eval fs fuel ((root, w) :: ρo) (.proj (.var root) i size) := by
+  simp only [IR.Expr.eval, lookup_append_of_ne pre h]
+  simp [List.lookup]
+
+/-- The lets of a pattern on the argument `root` evaluate the reads in the
+scope of `root`, then the body with each name bound to its value. Every name
+but the last is not `root`, so each read still sees the argument. -/
+theorem eval_letsIn {root : String} {w : Val N} {ρo : Eval.Env N} {code : IR.Expr} {v : Val N} :
+    ∀ (reads : List (String × Ty × IR.Expr)) (pre : Eval.Env N),
+      (∀ r ∈ reads, ∃ i size, r.2.2 = .proj (.var root) i size) →
+      (∀ x ∈ pre.map (·.1), x ≠ root) →
+      (∀ x ∈ (reads.map (·.1)).dropLast, x ≠ root) →
+      IR.Expr.eval fs fuel (pre ++ (root, w) :: ρo) (letsIn reads code) = some v →
+      ∃ values, IR.Expr.evalList fs fuel ((root, w) :: ρo) (reads.map (·.2.2)) = some values ∧
+        IR.Expr.eval fs fuel (((reads.map (·.1)).zip values).reverse ++ pre ++ (root, w) :: ρo) code =
+          some v
+  | [], pre, _, _, _, h => ⟨[], by simp [IR.Expr.evalList], by simpa [letsIn] using h⟩
+  | (n, t, e) :: rs, pre, hr, hpre, hd, h => by
+    obtain ⟨i, size, he⟩ := hr (n, t, e) (by simp)
+    simp only at he
+    simp only [letsIn, IR.Expr.eval] at h
+    cases hx : IR.Expr.eval fs fuel (pre ++ (root, w) :: ρo) e with
+    | none => simp [hx] at h
+    | some x =>
+      simp only [hx, Option.bind_eq_bind, Option.bind_some] at h
+      have hx' : IR.Expr.eval fs fuel ((root, w) :: ρo) e = some x := by
+        subst he; rw [← eval_proj_append fs fuel hpre]; exact hx
+      cases rs with
+      | nil =>
+        refine ⟨[x], ?_, ?_⟩
+        · simp [IR.Expr.evalList, hx']
+        · simpa [letsIn] using h
+      | cons r rs =>
+        have hn : n ≠ root := hd n (by simp)
+        obtain ⟨values, hl, hb⟩ := eval_letsIn (r :: rs) ((n, x) :: pre)
+          (fun r' hr' => hr r' (by simp [hr']))
+          (by intro y hy; simp only [List.map_cons, List.mem_cons] at hy
+              rcases hy with rfl | hy
+              · exact hn
+              · exact hpre y hy)
+          (fun y hy => hd y (by
+            simp only [List.map_cons, List.dropLast_cons_cons] at hy ⊢
+            exact List.mem_cons_of_mem _ hy))
+          h
+        refine ⟨x :: values, ?_, ?_⟩
+        · generalize r :: rs = rs' at hl
+          simp only [List.map_cons, IR.Expr.evalList, hx', hl]
+          simp
+        · simpa using hb
+
+omit [JSNumber N] in
+/-- Declaring the names of a pattern adds each in order: the names are new,
+and no two are the same. -/
+theorem declarePlaces_foldl {s : Span} {b : Binding} {quoted : Bool} :
+    ∀ {env env' : Translate.Env} {reads : List (String × Ty × IR.Expr)} {ctx ctx' : Ctx},
+      declarePlaces s b env reads quoted ctx = .ok env' ctx' →
+      (∀ n ∈ reads.map (·.1), env.has n = false) ∧ (reads.map (·.1)).Nodup ∧
+        env' = reads.foldl (fun e r => e.add { name := r.1, binding := b, type := r.2.1 }) env
+  | env, env', [], ctx, ctx', h => by
+    simp only [declarePlaces, pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    simp
+  | env, env', (n, t, e) :: reads, ctx, ctx', h => by
+    simp only [declarePlaces, bind_ok] at h
+    obtain ⟨env₁, s₁, hd, h⟩ := h
+    obtain ⟨hn, rfl, -⟩ := declare_ok hd
+    obtain ⟨hf, hnd, rfl⟩ := declarePlaces_foldl h
+    refine ⟨?_, ?_, rfl⟩
+    · intro x hx
+      simp only [List.map_cons, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact hn
+      · have := hf x hx
+        rw [has_add] at this
+        simp only [Bool.or_eq_false_iff] at this
+        exact this.1
+    · refine List.nodup_cons.mpr ⟨fun hm => ?_, hnd⟩
+      have := hf n hm
+      rw [has_add] at this
+      simp at this
+
+omit [JSNumber N] in
+theorem foldl_reads_names {b : Binding} {typeOf : String → Ty} :
+    ∀ (reads : List (String × Ty × IR.Expr)) (env : Translate.Env), (∀ r ∈ reads, typeOf r.1 = r.2.1) →
+      reads.foldl (fun e r => e.add { name := r.1, binding := b, type := r.2.1 }) env =
+        (reads.map (·.1)).foldl (fun e n => e.add { name := n, binding := b, type := typeOf n }) env
+  | [], _, _ => rfl
+  | r :: reads, env, h => by
+    simp only [List.foldl_cons, List.map_cons]
+    rw [h r (by simp)]
+    exact foldl_reads_names reads _ (fun r' hr' => h r' (by simp [hr']))
+
+omit [JSNumber N] in
+theorem find_reads_of_nodup :
+    ∀ (reads : List (String × Ty × IR.Expr)), (reads.map (·.1)).Nodup →
+      ∀ r ∈ reads, reads.find? (·.1 == r.1) = some r
+  | [], _, _, hr => by simp at hr
+  | r' :: reads, hnd, r, hr => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    simp only [List.mem_cons] at hr
+    rcases hr with rfl | hr
+    · simp
+    · have hne : (r'.1 == r.1) = false :=
+        beq_eq_false_iff_ne.mpr fun he => hnd.1 (he ▸ List.mem_map_of_mem hr)
+      simp [List.find?, hne, find_reads_of_nodup reads hnd.2 r hr]
+
+/-- The callback `([a, b]) => body` on a tuple, as `fun x => let a := x.1;
+let b := x.2; body`, where `x` is the last name of the pattern: the lets bind
+what the interpreter binds from the argument. -/
+theorem callbackSim_tuplePattern {env inner : Translate.Env} {ρs ρo : Eval.Env N}
+    {p : Param} {pattern : ArrayPattern} {tys : List Ty} {root : String} {s : Span} {quoted : Bool}
+    {ctx ctx' : Ctx} {body : Expr} {code : IR.Expr}
+    (hp : p.pattern = some pattern) (hr : pattern.rest = none) (hlen : pattern.elems.length ≤ tys.length)
+    (hlast : ((tuplePlaces (.var root) tys.length pattern.elems tys 0).map (·.1)).getLast? = some root)
+    (hdecl : declarePlaces s .param env (tuplePlaces (.var root) tys.length pattern.elems tys 0) quoted ctx =
+      .ok inner ctx')
+    (hsim : Sim (N := N) m fs fuel inner body code) (ha : Agree ρs ρo) (hs : Scoped m env ρs) :
+    CallbackSim m fs fuel ρs ρo p root body
+      (letsIn (tuplePlaces (.var root) tys.length pattern.elems tys 0) code) := by
+  intro w v hv
+  have hproj : ∀ (xs : List (Option String)) (ts : List Ty) (i : Nat),
+      ∀ r ∈ tuplePlaces (.var root) tys.length xs ts i, ∃ j size, r.2.2 = .proj (.var root) j size := by
+    intro xs ts i
+    induction xs generalizing ts i with
+    | nil => simp [tuplePlaces]
+    | cons x xs ih =>
+      cases ts with
+      | nil => simp [tuplePlaces]
+      | cons t ts =>
+        intro r hr
+        simp only [tuplePlaces, List.mem_append] at hr
+        rcases hr with hr | hr
+        · cases x <;> simp at hr
+          subst hr; exact ⟨_, _, rfl⟩
+        · exact ih ts (i + 1) r hr
+  have hp0 := hproj pattern.elems tys 0
+  have hnames0 := tuplePlaces_names (v := .var root) (size := tys.length) pattern.elems tys 0 hlen
+  generalize hreads : tuplePlaces (.var root) tys.length pattern.elems tys 0 = reads at hlast hdecl hp0 hnames0 hv ⊢
+  have hdrop : ∀ x ∈ (reads.map (·.1)).dropLast, x ≠ root := by
+    obtain ⟨-, hnd, -⟩ := declarePlaces_foldl hdecl
+    intro x hx he
+    subst he
+    have hne : reads.map (·.1) ≠ [] := by intro h0; simp [h0] at hlast
+    have hsplit := List.dropLast_concat_getLast hne
+    rw [List.getLast?_eq_some_getLast hne] at hlast
+    simp only [Option.some.injEq] at hlast
+    rw [hlast] at hsplit
+    rw [← hsplit] at hnd
+    exact (List.nodup_append.mp hnd).2.2 _ hx _ (by simp) rfl
+  obtain ⟨values, hl, hb⟩ := eval_letsIn fs fuel reads [] hp0 (by simp) hdrop (by simpa using hv)
+  -- The first read is a projection of the argument, so the argument is a list.
+  obtain ⟨items, rfl⟩ : ∃ items, w = .list items := by
+    cases hr0 : reads with
+    | nil => simp [hr0] at hlast
+    | cons r rs =>
+      obtain ⟨j, size, hj⟩ := hp0 r (by rw [hr0]; simp)
+      rw [hr0] at hl
+      simp only [List.map_cons, IR.Expr.evalList, hj, IR.Expr.eval] at hl
+      cases w <;> simp [List.lookup] at hl
+      exact ⟨_, rfl⟩
+  obtain ⟨-, hnd, rfl⟩ := declarePlaces_foldl hdecl
+  have hnames : reads.map (·.1) = p.boundNames := by
+    rw [hnames0]
+    simp [Param.boundNames, hp, ArrayPattern.names, hr]
+  let typeOf : String → Ty := fun n => ((reads.find? (·.1 == n)).map (·.2.1)).getD .number
+  have hsim' : Sim (N := N) m fs fuel
+      (p.boundNames.foldl (fun e n => e.add { name := n, binding := .param, type := typeOf n }) env) body code := by
+    rw [← hnames, ← foldl_reads_names reads env (fun r hr => by simp [typeOf, find_reads_of_nodup reads hnd r hr])]
+    exact hsim
+  have hroot : root ∈ p.boundNames := by
+    rw [← hnames]; exact List.mem_of_getLast? hlast
+  subst hreads
+  have := tuplePatternBodySim_root_of m fs fuel (ρread := (root, .list items) :: ρo) (root := .var root)
+    (argName := root) (size := tys.length) (items := items) hp hr hlen hroot (by simp [IR.Expr.eval, List.lookup]) hl hsim' ha hs
+    (by simpa using hb)
+  simpa using this
+
 theorem bodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x : String} {b : Binding} {t : Ty}
     {body : Expr} {code : IR.Expr} (hsim : Sim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)
     (ha : Agree ρs ρo) (hs : Scoped m env ρs) : BodySim m fs fuel ρs ρo x body code := by

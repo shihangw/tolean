@@ -2765,6 +2765,27 @@ def arrayCall (s : Span) (method : String) (elem : Ty) (xs : Code) (args : List 
     return ⟨.ext op [xs.value, x.value], op == .includes, .boolean⟩
   reject s s!"the array method '{method}' is not supported here"
 
+/-- The places of a pattern on a tuple `v` of `size` elements, from the
+element `i` on: each name with the type of its element and the code that
+reads it. -/
+def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
+    List (String × Ty × IR.Expr)
+  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
+  | _, _, _ => []
+
+/-- Declare each name of a pattern, in order. -/
+def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
+    (quoted : Bool := false) : TM Env :=
+  match reads with
+  | [] => pure env
+  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
+
+/-- `let a := e₁; let b := e₂; body`: each name of `reads` bound to the value
+of its code, in order, around `body`. -/
+def letsIn : List (String × Ty × IR.Expr) → IR.Expr → IR.Expr
+  | [], body => body
+  | (n, _, e) :: reads, body => .letIn n e (letsIn reads body)
+
 /-- A callback's parameter may have a type written out: the element type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
@@ -4017,14 +4038,6 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
     | none => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
   | _ => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
 
-/-- The places of a pattern on a tuple `v` of `size` elements, from the
-element `i` on: each name with the type of its element and the code that
-reads it. -/
-def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
-    List (String × Ty × IR.Expr)
-  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
-  | _, _, _ => []
-
 /-- The places of a pattern on the list `li` of the values that iterating
 gives, from the position `i` on: each name, as the optional value at its
 position, which is `undefined` past the end, as `xs[i]` is. -/
@@ -4079,13 +4092,6 @@ def destructureBody (p : ArrayPattern) (t : Ty) (value : IR.Expr) (reads : List 
   | [(n, _, e)] => some (.let n e rest)
   | _ => some (.letTuple (reads.map (·.1))
       (if exactTuple p t then value else .tuple (reads.map (·.2.2))) rest)
-
-/-- Declare each name of a pattern, in order. -/
-def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
-    (quoted : Bool := false) : TM Env :=
-  match reads with
-  | [] => pure env
-  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
 
 /-- `const [a, b] = e`, then the statements after it, which `k` translates in
 the scope with the names. The output reads `e` once: a tuple with as many
