@@ -1,6 +1,6 @@
 # Go index link lemmas
 
-**Status:** accepted · **Date:** 2026-12-07
+**Status:** accepted · **Date:** 2026-12-02
 
 Follows [Go certificates](2026-11-30-go-certificates.md) and the allowlist of
 #418, which left out indexes three levels deep and, with them, six functions
@@ -15,6 +15,20 @@ that had certificates before (#425).
   `getD_map_slice_map` move the encoder out, so an element of a slice of
   slices stays an encoded slice. Only the tests of the indexes split, once
   each. `g[i][j][k]` of a parameter compiles in about 20 seconds.
+- **Any depth.** Rewriting alone still timed out at four levels, because
+  each split ran `simp_all` over the whole chain. `go_gen` now names each
+  element `xs[i]?.getD d` of a list variable, innermost first, so both sides
+  read the same variable and an index of any depth leaves one test per
+  level. `go_ite` cases on each test `i < 0 ∨ n ≤ i`, outermost first, and
+  `simp only` decides it on both sides, after `imp_le_iff` writes the
+  interpreter's test the same way. `simp_all` runs once on each leaf; at
+  each level it would cost twice the level below. Four, five, eight and
+  twelve levels compile in under ten seconds, and the step leaves the goal
+  as it was unless it closes it.
+- **A read after one write.** A read after a write of a list literal
+  rewrites with `List.getElem_set` and `List.getElem_cons` and splits on
+  the positions. After two writes of the same slice the proof exceeds the
+  heartbeat limit, so the allowlist counts each write as a binding then.
 - **Finish on an element.** When the interpreter encodes an element before
   it takes the zero value, and the printed function after, `go_opt` splits
   on `xs[i]?`, in the goal or a hypothesis, and each case closes by simp.
@@ -27,15 +41,23 @@ that had certificates before (#425).
   indexes nothing, and a struct literal of plain fields as an argument are
   allowed. An index at a value that another index or a call gives stays out
   and keeps its entry in `uncovered`.
+- **Regressions.** tests/certificates/issue-406.go has three and four
+  levels and a write. tests/certificates/issue-425.go tries each relaxed
+  rule and one step past it: five and eight levels, a local of a local, an
+  index at a loop element and at an index of it, one and two writes, a write
+  in a loop, a method with a struct literal, and a struct literal that holds
+  an index. A function that the allowlist admits must have a theorem that
+  Lean accepts.
 
 ## Why
 
 Issue #406 asks for compositional link lemmas, and #425 for the functions
 that the allowlist dropped. Rewriting makes the cost of an index linear in
-the depth, which settles both without raising `maxHeartbeats`.
+the depth, and naming each element makes the tests linear too, which
+settles both without raising `maxHeartbeats`.
 
 ## What is left
 
 Chained indexes, such as `g[g[i]]` or an index at the result of a helper,
-still split once per index and exceed the limit. The plan keeps them as a
+and two writes of one slice, still exceed the limit. The plan keeps them as a
 Later row; `index3/uncovered` names the twenty functions.
