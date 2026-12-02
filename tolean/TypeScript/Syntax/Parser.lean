@@ -834,6 +834,20 @@ def parseArrowParams : ParseM (List Param) := do
   let _ ← expectPunct ")"
   return params.toList
 
+/-- The parameters of an arrow function in an expression: as
+`parseArrowParams` reads them, but each item in parentheses may be a flat
+array binding. A local function with a body in braces keeps
+`parseArrowParams`, so its parameters stay names. -/
+def parseCallbackParams : ParseM (List Param) := do
+  let t ← peek
+  if !t.isPunct "(" then
+    let name ← readName
+    return [{ span := t.span, name, type := none }]
+  discard advance
+  let params ← iterate (← budget) #[] (listStep ")" (fun _ => pure ()) parseCallbackParam)
+  let _ ← expectPunct ")"
+  return params.toList
+
 mutual
 
 /-- An expression where a `,` would be the comma operator. -/
@@ -869,7 +883,7 @@ expression: a body in braces is refused. -/
 def parseArrow (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let first ← peek
-  let params ← parseArrowParams
+  let params ← parseCallbackParams
   let t ← peek
   if t.isPunct ":" then failAt t "return types of arrow functions are not supported"
   if !t.isPunct "=>" then

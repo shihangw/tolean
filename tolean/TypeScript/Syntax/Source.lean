@@ -180,7 +180,7 @@ def CtorParam.words (p : CtorParam) : List Word :=
 parentheses around it, or the list in parentheses. -/
 def arrowParams : Bool → List Param → List Word
   | false, [p] => [identWord p.name]
-  | _, params => enclose "(" ")" (params.map Param.words)
+  | _, params => enclose "(" ")" (params.map Param.bindingWords)
 
 def PropKey.words : PropKey → List Word
   | .ident name => [propertyName name]
