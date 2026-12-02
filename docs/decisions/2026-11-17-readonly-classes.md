@@ -25,18 +25,24 @@ parameter properties precede declared fields, as TypeScript emits them.
 Generated names use a reserved prefix that the source cannot bind.
 
 Dispatch requires the receiver's declared or inferred type to be exactly the
-class. A union, `any`, an unresolved alias, or an unknown type cannot select a
-method. The pass tracks parameter annotations, local annotations, constructor
+class. A union, `any`, an unresolved type alias, or an unknown type cannot
+select a method. The pass tracks parameter annotations, local annotations, constructor
 results, annotated function and method results, and class field types. It
 does not claim to implement TypeScript's full type inference.
 
-The pass preserves class-instance provenance before it erases methods. A
-class-typed local or result must use a direct `new C` expression. A plain
-object, a function result, or a spread copy cannot acquire class provenance
-from its annotation. A type alias to a class keeps that identity when the pass
-checks calls and spreads. Source functions, methods, and constructors cannot
-accept class-typed parameters, because callers could supply an object with
-matching fields but no class prototype.
+The pass checks class-instance provenance at explicitly annotated bindings
+and result boundaries before it erases methods. An explicitly class-typed
+local or result must use a direct `new C` expression. A plain object, a
+function result, or a spread copy cannot acquire class provenance from its
+annotation. Inferred locals differ: after `const c = new C(1n);`, the alias
+`const d = c;` keeps the inferred class identity and permits `d.get()`.
+An inferred local array such as `const xs = [new C(1n)];` also permits
+`xs.length`.
+
+A type alias to a class keeps that identity when the pass checks calls and
+spreads. Source functions, methods, and constructors cannot accept class-typed
+parameters, because callers could supply an object with matching fields but
+no class prototype.
 
 An inferred receiver with a known non-class type keeps its normal operation.
 For example, `Map.get` remains valid when an unrelated class also declares a
@@ -84,9 +90,11 @@ duplicate assignments, extracted methods, computed class properties,
 bare `this`, including a return of it or an argument that passes it out.
 An arrow may read a field through lexical `this`; a nested ordinary function
 cannot borrow the enclosing method's receiver.
-It also refuses class-typed source parameters, nested class values in
-containers, and class-typed locals that do not use a direct constructor
-expression. Object destructuring may read a class instance's readonly fields,
+It also refuses class-typed source parameters and explicit container
+annotations that contain class types at binding, field or result boundaries.
+Explicitly class-typed locals must use a direct constructor expression.
+These checks do not forbid inferred local aliases or arrays.
+Object destructuring may read a class instance's readonly fields,
 but each destructured name has no class type. The existing type checks still
 refuse uses that require a class method, including calls through a destructured
 name.

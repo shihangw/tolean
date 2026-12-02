@@ -355,11 +355,16 @@ leaves a gap.
     - Mutable or optional fields, field initializers and arbitrary constructor
       statements. The constructor must assign each required readonly field
       exactly once, in an order the pass preserves.
-    - Class-typed source parameters, class values nested in containers, and
-      class-typed locals or results without a direct `new C` expression.
-      Structural annotations alone cannot establish class-instance provenance.
-    - Dispatch through unions, unknown types or unresolved aliases, and method
-      calls through destructured names. None supplies the exact class type
+    - Class-typed source parameters and explicit container annotations that
+      contain class types at binding, field or result boundaries. Structural
+      annotations alone cannot establish class-instance provenance.
+    - Explicitly class-typed locals or results without a direct `new C`
+      expression. The pass checks construction at these annotated boundaries.
+      It does accept inferred aliases such as `const d = c;` after
+      `const c = new C(1n);`, including `d.get()`. An inferred local array such
+      as `const xs = [new C(1n)];` also permits `xs.length`.
+    - Dispatch through unions, unknown types or unresolved type aliases, and
+      method calls through destructured names. None supplies the exact class type
       that static dispatch needs.
     - Ordinary fields before ES2022. The parser does not silently downlevel
       the source's field-initialization semantics.
