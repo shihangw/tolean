@@ -1649,9 +1649,12 @@ theorem concat_sound {sp s : Span} {l r : Expr} {a b c : Code} {ctx ctx' : Ctx}
   rw [eval_binary m fuel sp _ l r ρs rfl, hl _ hx, hr _ hy]
   exact concatParts?_binary hp hsx hsy
 
--- The value type has many constructors, and `cases` on a value makes a goal
--- for each, so this proof takes more than the default heartbeats.
-set_option maxHeartbeats 400000 in
+/-- Equality on the scalar values admitted by the IR is strict equality in
+the interpreter. Split the values once, outside the operator proof. -/
+theorem eqVal_strictEq {x y : Val N} {t : Bool} (h : IR.eqVal x y = some t) :
+    Eval.strictEq x y = some t := by
+  cases x <;> cases y <;> simp_all [IR.eqVal, Eval.strictEq]
+
 /-- The operator step means what the interpreter's rule for the operator
 means, when each operand's code means what the operand means. -/
 theorem applyOperator_sound {sp s : Span} {op : BinOp} {l r : Expr} {a b c : Code} {ctx ctx' : Ctx}
@@ -1725,11 +1728,11 @@ theorem applyOperator_sound {sp s : Span} {op : BinOp} {l r : Expr} {a b c : Cod
     | (obtain ⟨x, y, t, hx, hy, ht, rfl⟩ := out_eq fs fuel hv
        rw [eval_value] at hx hy
        rw [hl _ hx, hr _ hy]
-       cases x <;> cases y <;> simp_all [IR.eqVal, Eval.binary, Eval.strictEq])
+       simp [Eval.binary, eqVal_strictEq ht])
     | (obtain ⟨x, y, t, hx, hy, ht, rfl⟩ := out_ne fs fuel hv
        rw [eval_value] at hx hy
        rw [hl _ hx, hr _ hy]
-       cases x <;> cases y <;> simp_all [IR.eqVal, Eval.binary, Eval.strictEq])
+       simp [Eval.binary, eqVal_strictEq ht])
 
 /-! ### Methods of a string -/
 
