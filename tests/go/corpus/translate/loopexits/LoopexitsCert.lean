@@ -9,10 +9,6 @@ open tolean.Go.Eval (Val)
 
 set_option maxRecDepth 20000
 
--- The proved path also translates these functions, which have no theorem here:
--- Pick: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- PickUntil: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
-
 /-- The declarations of the package, as the parser read them. -/
 def decls : List tolean.Go.Syntax.Decl :=
   [tolean.Go.Syntax.Decl.func
@@ -912,6 +908,85 @@ theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir
   decide +kernel
 
 open tolean in
+/-- The loop over `i` in `Pick` runs as the printed `List.foldlM`. -/
+theorem Pick_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
+    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "total" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) ∧ ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")))
+    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "is") = some vs →
+      ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
+    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["total"] "i"
+      (tolean.IR.Body.ite
+          (tolean.IR.Expr.ne
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
+            (tolean.IR.Expr.string ""))
+          (tolean.IR.Body.throw
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.after)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.wrap64)
+                 [tolean.IR.Expr.intOp
+                    (tolean.IR.IntOp.add)
+                    (tolean.IR.Expr.var "total")
+                    (tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.sliceAt)
+                      [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])],
+               tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceFault)
+                 [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+          (tolean.IR.Body.let
+            "total"
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.wrap64)
+              [tolean.IR.Expr.intOp
+                 (tolean.IR.IntOp.add)
+                 (tolean.IR.Expr.var "total")
+                 (tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceAt)
+                   [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])])
+            (tolean.IR.Body.state ["total"])))
+      (tolean.IR.Expr.var "is") rest info) =
+      (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "is")).bind fun vs =>
+        afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["total"] ((fun (t : Int) => [Val.int t]) t)) rest)
+          (vs.foldlM (fun s v => (fun (ρ : tolean.Go.Eval.Env) => (fun (xs : (List Int)) => fun (total : Int) (i : Int) => (
+        if (Go.sliceFault xs i) ≠ "" then
+          throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+        else
+          let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
+          pure total : Except String (Int))) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) := by
+  refine exec_foldM _ _ ["total"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : Int) => [Val.int t]) (fun ρ => tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")
+    (fun (ρ : tolean.Go.Eval.Env) => (fun (xs : (List Int)) => fun (total : Int) (i : Int) => (
+        if (Go.sliceFault xs i) ≠ "" then
+          throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+        else
+          let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
+          pure total : Except String (Int))) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs"))
+    (fun ρ => ρ.lookup "total" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) ∧ ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+  · intro ρ hI n hn
+    obtain ⟨h0, h1⟩ := hI
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl <;> simp [h0]
+  · intro ρ s x hI
+    obtain ⟨h0, h1⟩ := hI
+    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+  · intro ρ hI
+    obtain ⟨h0, h1⟩ := hI
+    simp [tolean.Go.Certify.setNames, set_of_lookup h0]
+
+theorem Pick_link (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Pick"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+      some (encExcept Val.int (_root_.Loopexits.Pick x0 x1)) := by
+  go_loop_link [ir, _root_.Loopexits.Pick, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+
+/-- `Pick` returns what the interpreter returns for the same call. -/
+theorem Pick_cert (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pick" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+      some (encExcept Val.int (_root_.Loopexits.Pick x0 x1)) :=
+  tolean.Go.Proof.translate_sound decls order "Pick" _ _ _
+    (by rw [translated]; exact Pick_link x0 x1)
+
+open tolean in
 /-- The loop over `x` in `Quotients` runs as the printed `List.foldlM`. -/
 theorem Quotients_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
     (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
@@ -982,7 +1057,7 @@ theorem Quotients_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.I
 theorem Quotients_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Quotients"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Loopexits.Quotients x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Quotients, Quotients_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, Pick_loop1, Quotients_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Quotients` returns what the interpreter returns for the same call. -/
 theorem Quotients_cert (x0 : (List Int)) (x1 : Int) :
@@ -1035,7 +1110,7 @@ theorem FirstBig_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR
 theorem FirstBig_link (x0 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "FirstBig"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.FirstBig x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, Quotients_loop1, FirstBig_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, Pick_loop1, Quotients_loop1, FirstBig_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `FirstBig` returns what the interpreter returns for the same call. -/
 theorem FirstBig_cert (x0 : (List Int)) :
@@ -1043,6 +1118,95 @@ theorem FirstBig_cert (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loopexits.FirstBig x0))) :=
   tolean.Go.Proof.translate_sound decls order "FirstBig" _ _ _
     (by rw [translated]; exact FirstBig_link x0)
+
+open tolean in
+/-- The loop over `i` in `PickUntil` runs as the printed `forIn`. -/
+theorem PickUntil_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
+    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "total" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) ∧ ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")))
+    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "is") = some vs →
+      ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
+    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["total"] "i"
+      (tolean.IR.Body.ite
+          (tolean.IR.Expr.decide
+            (tolean.IR.Expr.order (tolean.IR.Order.lt) (tolean.IR.Expr.var "i") (tolean.IR.Expr.int 0)))
+          (tolean.IR.Body.done ["total"] false)
+          (tolean.IR.Body.ite
+            (tolean.IR.Expr.ne
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.sliceFault)
+                [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
+              (tolean.IR.Expr.string ""))
+            (tolean.IR.Body.throw
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.after)
+                [tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.wrap64)
+                   [tolean.IR.Expr.intOp
+                      (tolean.IR.IntOp.add)
+                      (tolean.IR.Expr.var "total")
+                      (tolean.IR.Expr.ext
+                        (tolean.Go.IR.ExprExt.sliceAt)
+                        [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])],
+                 tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceFault)
+                   [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+            (tolean.IR.Body.let
+              "total"
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.wrap64)
+                [tolean.IR.Expr.intOp
+                   (tolean.IR.IntOp.add)
+                   (tolean.IR.Expr.var "total")
+                   (tolean.IR.Expr.ext
+                     (tolean.Go.IR.ExprExt.sliceAt)
+                     [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])])
+              (tolean.IR.Body.yield ["total"] false))))
+      (tolean.IR.Expr.var "is") rest info) =
+      (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "is")).bind fun vs =>
+        afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["total"] ((fun (t : Int) => [Val.int t]) t)) rest)
+          (forIn vs (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total") (fun v s => (fun (ρ : tolean.Go.Eval.Env) => (fun (xs : (List Int)) => fun (i : Int) (total : Int) => (
+        if decide (i < (0 : Int)) then
+          pure (ForInStep.done total)
+        else
+          if (Go.sliceFault xs i) ≠ "" then
+            throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+          else
+            let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
+            pure (ForInStep.yield total) : Except String (ForInStep (Int)))) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) ρ (tolean.Go.Certify.decInt v) s)) := by
+  refine exec_forInM _ _ ["total"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : Int) => [Val.int t]) (fun ρ => tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")
+    (fun (ρ : tolean.Go.Eval.Env) => (fun (xs : (List Int)) => fun (i : Int) (total : Int) => (
+        if decide (i < (0 : Int)) then
+          pure (ForInStep.done total)
+        else
+          if (Go.sliceFault xs i) ≠ "" then
+            throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+          else
+            let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
+            pure (ForInStep.yield total) : Except String (ForInStep (Int)))) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs"))
+    (fun ρ => ρ.lookup "total" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) ∧ ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+  · intro ρ hI n hn
+    obtain ⟨h0, h1⟩ := hI
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl <;> simp [h0]
+  · intro ρ s x hI
+    obtain ⟨h0, h1⟩ := hI
+    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+  · intro ρ hI
+    obtain ⟨h0, h1⟩ := hI
+    simp [tolean.Go.Certify.setNames, set_of_lookup h0]
+
+theorem PickUntil_link (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "PickUntil"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+      some (encExcept Val.int (_root_.Loopexits.PickUntil x0 x1)) := by
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+
+/-- `PickUntil` returns what the interpreter returns for the same call. -/
+theorem PickUntil_cert (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "PickUntil" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+      some (encExcept Val.int (_root_.Loopexits.PickUntil x0 x1)) :=
+  tolean.Go.Proof.translate_sound decls order "PickUntil" _ _ _
+    (by rw [translated]; exact PickUntil_link x0 x1)
 
 open tolean in
 /-- The loop over `i` in `Shares` runs as the printed `forIn`. -/
@@ -1136,7 +1300,7 @@ theorem Shares_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.B
 theorem Shares_link (x0 : Int) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Shares"⟩ [Val.int x0, Val.int x1] =
       some (encExcept (fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loopexits.Shares x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, Quotients_loop1, FirstBig_loop1, Shares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Shares` returns what the interpreter returns for the same call. -/
 theorem Shares_cert (x0 : Int) (x1 : Int) :
@@ -1187,7 +1351,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
 theorem Sum_link (x0 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Sum"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.Sum x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Sum` returns what the interpreter returns for the same call. -/
 theorem Sum_cert (x0 : (List Int)) :
@@ -1234,7 +1398,7 @@ theorem SumRows_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.
   · intro ρ s x hI
     have h0 := hI
     generalize tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total" = c0 at *
-    go_loop_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+    go_loop_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
   · intro ρ hI
     have h0 := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -1242,7 +1406,7 @@ theorem SumRows_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.
 theorem SumRows_link (x0 : (List (List Int))) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "SumRows"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0] =
       some (.ok (Val.int (_root_.Loopexits.SumRows x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, _root_.Loopexits.SumRows, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, SumRows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, _root_.Loopexits.SumRows, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, SumRows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `SumRows` returns what the interpreter returns for the same call. -/
 theorem SumRows_cert (x0 : (List (List Int))) :

@@ -7,9 +7,6 @@ namespace MethodsCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
--- The proved path also translates these functions, which have no theorem here:
--- Distance: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
-
 /-- The value of a `Point` in the interpreter. -/
 def enc.Point (v : _root_.Methods.Point) : Val :=
   .strct [("X", Val.int v.X), ("Y", Val.int v.Y)]
@@ -433,5 +430,17 @@ theorem Point.Add_cert (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
       some (.ok (enc.Point (_root_.Methods.Point.Add x0 x1))) :=
   tolean.Go.Proof.translate_sound decls order "Point.Add" _ _ _
     (by rw [translated]; exact Point.Add_link x0 x1)
+
+theorem Distance_link (x0 : Int) (x1 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Distance"⟩ [Val.int x0, Val.int x1] =
+      some (.ok (Val.int (_root_.Methods.Distance x0 x1))) := by
+  go_link [ir, _root_.Methods.Point.Manhattan, _root_.Methods.Point.Add, _root_.Methods.Distance, enc.Point, eq.Point]
+
+/-- `Distance` returns what the interpreter returns for the same call. -/
+theorem Distance_cert (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Distance" [Val.int x0, Val.int x1] =
+      some (.ok (Val.int (_root_.Methods.Distance x0 x1))) :=
+  tolean.Go.Proof.translate_sound decls order "Distance" _ _ _
+    (by rw [translated]; exact Distance_link x0 x1)
 
 end MethodsCert
