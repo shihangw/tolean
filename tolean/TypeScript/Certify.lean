@@ -2072,8 +2072,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- each. That can pass Lean's default budget.",
     "set_option maxHeartbeats 400000",
     "-- A sort obligation can contain a deeply nested comparator expression.",
-    (if hasClasses then "set_option maxRecDepth 100000"
-      else "set_option maxRecDepth 10000"),
+    "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),
