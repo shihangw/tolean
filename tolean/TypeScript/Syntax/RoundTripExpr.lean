@@ -1,4 +1,5 @@
 import tolean.TypeScript.Syntax.RoundTrip
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 
 /-!
 The parser's round trip for expressions, on tokens: the parser reads the
@@ -56,6 +57,69 @@ theorem closesTypeArguments_observations (depth : Nat) (ts : List Token) :
 theorem closesTypeArguments_kinds (depth : Nat) (ts : List Token) :
     Parse.closesTypeArguments depth ts = closesKinds depth (ts.map (·.kind)) := by
   rw [closesTypeArguments_observations, observations_kinds]
+
+/-- The follow-token test needs token kinds and line breaks, but no absolute
+source positions. Its `import` case also observes the next token kind. -/
+theorem canFollowTypeArguments_fields {a b : List Token}
+    (h : a.map (fun t => (t.kind, t.newlineBefore)) = b.map (fun t => (t.kind, t.newlineBefore))) :
+    Parse.canFollowTypeArgumentsInExpression a = Parse.canFollowTypeArgumentsInExpression b := by
+  cases a with
+  | nil => cases b <;> simp_all [Parse.canFollowTypeArgumentsInExpression]
+  | cons x a =>
+    cases b with
+    | nil => simp_all
+    | cons y b =>
+      simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+      obtain ⟨⟨hk, hn⟩, ht⟩ := h
+      have hnext : a.head?.map (·.kind) = b.head?.map (·.kind) := by
+        cases a <;> cases b <;> simp_all
+      simp only [Parse.canFollowTypeArgumentsInExpression]
+      rw [hk, hn, hnext]
+
+/-- Candidate scanning preserves equality of the token fields it reads. -/
+theorem possibleTypeArgumentClose_fields {a b : List Token}
+    (h : a.map (fun t => (t.kind, t.newlineBefore)) = b.map (fun t => (t.kind, t.newlineBefore)))
+    (depth : Nat) :
+    Parse.possibleTypeArgumentClose depth a = Parse.possibleTypeArgumentClose depth b := by
+  induction a generalizing b depth with
+  | nil => cases b <;> simp_all [Parse.possibleTypeArgumentClose]
+  | cons x a ih =>
+    cases b with
+    | nil => simp_all
+    | cons y b =>
+      simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+      obtain ⟨⟨hk, _⟩, ht⟩ := h
+      have hrec : ∀ n, Parse.possibleTypeArgumentClose n a = Parse.possibleTypeArgumentClose n b :=
+        fun n => ih ht n
+      simp only [Parse.possibleTypeArgumentClose]
+      rw [hk]
+      split <;> simp only [hrec, canFollowTypeArguments_fields ht]
+
+/-- The new scan cannot reject anything the old scan already permits. -/
+theorem possibleTypeArgumentClose_of_closes_false (depth : Nat) (ts : List Token)
+    (h : Parse.closesTypeArguments depth ts = false) :
+    Parse.possibleTypeArgumentClose depth ts = false := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [Parse.closesTypeArguments, Parse.possibleTypeArgumentClose] at h ⊢
+    split at h <;> split <;> simp_all
+
+/-- The observations from the structural ambiguity interface retain every
+field that the follow-token scan needs. -/
+theorem possibleTypeArgumentClose_observations {a b : List Token}
+    (h : observations a = observations b) (depth : Nat) :
+    Parse.possibleTypeArgumentClose depth a = Parse.possibleTypeArgumentClose depth b := by
+  apply possibleTypeArgumentClose_fields (depth := depth)
+  have fields : ∀ ts : List Token,
+      (observations ts).map (fun t => (t.kind, t.newlineBefore)) =
+        ts.map (fun t => (t.kind, t.newlineBefore)) := by
+    intro ts
+    induction ts with
+    | nil => rfl
+    | cons t ts ih =>
+      simp only [observations, List.map_cons, Token.observe, ih]
+  rw [← fields a, ← fields b, h]
 
 /-- The tokens of a word touch. A `lineBreak` has no tokens, and no tokens
 touch trivially. -/

@@ -1,4 +1,5 @@
 import tolean.TypeScript.Syntax.Layout
+import tolean.TypeScript.Syntax.RoundTripExpr
 import tolean.TypeScript.Syntax.TypeArgumentFollow
 import tolean.TypeScript.Proof.Expr
 import tolean.Project
@@ -205,3 +206,26 @@ private def typeArgumentCloseFor (source : String) : Option Bool := do
 #guard typeArgumentCloseFor "b, c > as T" == some true
 #guard typeArgumentCloseFor "b, c > satisfies T" == some true
 #guard typeArgumentCloseFor "b[{ [foo > (bar)]: x }] > d" == some true
+
+section
+open tolean.TypeScript.Syntax
+
+private def followTokenAt (row col : Nat) (kind : TokenKind) : Token :=
+  ⟨kind, ⟨⟨row, col⟩, ⟨row, col + 1⟩⟩, false⟩
+
+-- Moving a fragment to another line does not change its internal line breaks.
+example :
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 1 1 (.ident "b"), followTokenAt 1 2 (.punct ">"), followTokenAt 1 3 (.ident "c")] =
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 2 1 (.ident "b"), followTokenAt 2 2 (.punct ">"), followTokenAt 2 3 (.ident "c")] := by
+  apply possibleTypeArgumentClose_observations
+  rfl
+
+-- The refinement theorem preserves an operator that already ruled out types.
+example :
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 1 1 (.ident "b"), followTokenAt 1 2 (.punct "&&")] = false := by
+  apply possibleTypeArgumentClose_of_closes_false
+  rfl
+end

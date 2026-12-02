@@ -579,6 +579,8 @@ def extras : List Group := [
     ``Syntax.observations_kinds, ``Syntax.ProbePrefixEquiv.of_eq,
     ``Syntax.ProbePrefixEquiv.append, ``Syntax.ProbeFollows.prefix,
     ``Syntax.closesTypeArguments_observations,
+    ``Syntax.canFollowTypeArguments_fields, ``Syntax.possibleTypeArgumentClose_fields,
+    ``Syntax.possibleTypeArgumentClose_of_closes_false, ``Syntax.possibleTypeArgumentClose_observations,
     ``Syntax.closesTypeArguments_kinds, ``Syntax.Touching.kinds, ``Syntax.parsePrimary_simple,
     ``Syntax.parsePrimary_ident, ``Syntax.peekBinaryOp_separator, ``Syntax.peekAssignOp_separator,
     ``Syntax.endsAssign_separator, ``Syntax.Touching.append_split, ``Syntax.Touching.cons_one,
