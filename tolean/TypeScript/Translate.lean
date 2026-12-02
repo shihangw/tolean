@@ -5506,6 +5506,9 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (params : List Param) (returnType : Option TypeExpr) (body : Stmt) : TM IR.Decl := do
+  let constants := (← get).constants
+  if Eval.moduleTDZ (fun name => constants.any (·.name == name)) body then
+    reject s "a local binding hides a module constant before the local is initialized"
   let some returnType := returnType
     | reject s "functions must be named, typed and synchronous"
   -- Each call that can throw moves out of its statement into a `const` of

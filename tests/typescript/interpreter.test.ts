@@ -337,6 +337,16 @@ export function later(): bigint {
   const VALUE = 2n;
   return result;
 }
+export function nestedSelf(): bigint {
+  { const VALUE = VALUE; return VALUE; }
+}
+export function nestedLater(): bigint {
+  { const result = VALUE; const VALUE = 2n; return result; }
+}
+export function helperSelf(): bigint {
+  function inner(): bigint { const VALUE = VALUE; return VALUE; }
+  return inner();
+}
 export function iterable(): bigint {
   for (const VALUE of [VALUE]) { }
   return VALUE;
@@ -346,7 +356,7 @@ export function assignment(): bigint {
   return VALUE;
 }
 `;
-  const names = ['self', 'later', 'iterable', 'assignment'];
+  const names = ['self', 'later', 'nestedSelf', 'nestedLater', 'helperSelf', 'iterable', 'assignment'];
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{
       source, calls: names.map(name => ({ function: name, args: [] })),

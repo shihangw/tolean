@@ -1713,6 +1713,39 @@ def shadowsModuleConstant (isConstant : String → Bool) (st : Stmt) (rest : Lis
   (loopBindings ++ blockBindings st ++ rest.flatMap blockBindings).any fun name =>
     isConstant name && readsBeforeBinding name st
 
+mutual
+
+/-- A function body must not read an outer module binding through a local's
+temporal dead zone. The interpreter declines these bodies, as it does other
+uninitialized local reads. It checks each block with all its declarations in
+scope, before running its statements (ECMA-262 §9.1.1.1.6 and §14.2.3). -/
+def moduleTDZ (isConstant : String → Bool) : Stmt → Bool
+  | .block _ ss => moduleTDZList isConstant ss
+  | .ifStmt _ _ yes no =>
+    moduleTDZ isConstant yes || (match no with
+      | some no => moduleTDZ isConstant no
+      | none => false)
+  | st@(.forOfStmt _ _ _ _ body) | st@(.forOfPattern _ _ _ _ body)
+  | st@(.forStmt _ _ _ _ body) | st@(.whileStmt _ _ body) =>
+    shadowsModuleConstant isConstant st [] || moduleTDZ isConstant body
+  | .tryCatch _ body _ handler =>
+    moduleTDZ isConstant body || moduleTDZ isConstant handler
+  | .switchStmt _ _ clauses => moduleTDZClauses isConstant clauses
+  | .funDecl _ _ _ _ _ body => moduleTDZ isConstant body
+  | st => shadowsModuleConstant isConstant st []
+
+def moduleTDZList (isConstant : String → Bool) : List Stmt → Bool
+  | [] => false
+  | st :: rest =>
+    shadowsModuleConstant isConstant st rest ||
+      moduleTDZ isConstant st || moduleTDZList isConstant rest
+
+def moduleTDZClauses (isConstant : String → Bool) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (_, ss) :: rest => moduleTDZList isConstant ss || moduleTDZClauses isConstant rest
+
+end
+
 /-- The string enums that `m` declares, or only the exported ones when
 `exportedOnly`: each with its name, and the name and the string of each
 member. -/
@@ -2286,6 +2319,7 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
     | none =>
     let key ← resolve m name
     let (params, body) ← (functionsOf m.program).lookup key
+    if moduleTDZ (fun name => (resolveConstant { m with file := key.file } name).isSome) body then none
     -- The model holds a collection as a value, which is exact only when
     -- nothing else holds the object while the function changes it.
     if !Stmt.ownsChangesBorrow (borrowsOf { m with file := key.file }) params body then none
@@ -2307,6 +2341,7 @@ other earlier return in a body that changes captured variables still gives
 no result. -/
 def callLocal (m : Scope) (fuel : Nat) (env : Env N) (params : List String) (body : Stmt)
     (vs : List (Val N)) : Option (Except (Val N) (Val N) × Env N) := do
+  if moduleTDZ (fun name => (resolveConstant m name).isSome) body then none
   -- A function declaration has a block for its body.
   let .block sp ss := body | none
   let inner := (← bindArgs params vs) ++ captures env params body
@@ -2870,7 +2905,6 @@ termination_by left => (fuel, sizeOf body, left + 1)
 def exec (m : Scope) (fuel : Nat) (env : Env N) : List Stmt → Option (Outcome N)
   | [] => some (.normal env)
   | s :: rest => do
-    if shadowsModuleConstant (fun name => (resolveConstant m name).isSome) s rest then none
     -- An assignment to a `const` throws; the model gives no value then.
     if s.constAssignedIn rest then none
     match ← execStmt m fuel env s with
@@ -2889,6 +2923,7 @@ value that it throws. -/
 def callIn (p : Program) (key : DeclRef) (args : List (Val N)) (fuel : Nat := 64) :
     Option (Except (Val N) (Val N)) := do
   let (params, body) ← (functionsOf p).lookup key
+  if moduleTDZ (fun name => (resolveConstant ⟨p, key.file⟩ name).isSome) body then none
   -- As in `evalCall`: the function changes only collections that it owns.
   if !Stmt.ownsChangesBorrow (borrowsOf ⟨p, key.file⟩) params body then none
   match ← execStmt ⟨p, key.file⟩ fuel (← bindArgs params args) body with
