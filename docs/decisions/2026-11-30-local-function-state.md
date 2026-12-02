@@ -2,7 +2,7 @@
 
 **Status:** accepted · **Date:** 2026-11-30
 
-Step 14 of the [plan](../plans/pure-typescript.md) asks for four things:
+Step 14 of the [plan](../plans/pure-typescript.md) asked for four things:
 general final return expressions in local functions that change captured
 variables, implicit transitive captures, longer chains of sibling calls, and
 value-returning callers that change state only through their siblings. The
@@ -222,6 +222,9 @@ Step 14 closes with the guard slice. No small, well-defined slice remains:
 - A guard with an `else` scopes the rest of the body in a block, so it is
   not the same as a leading guard. Its only gain over writing the guard
   without `else` is syntax.
+- A guard branch with statements before its `return` needs the environment
+  after those statements. Like a guard after another statement, it needs
+  the general return with an environment rather than the leading guard case.
 - A guard in a body that ends with `return total;` goes through the
   `stateReturn` path, which has its own model and proofs. It would need the
   guard machinery a second time for a form that `return total + 0n;` already
@@ -231,5 +234,6 @@ Step 14 closes with the guard slice. No small, well-defined slice remains:
 
 These stay refused with their messages, as do callers whose only change
 comes from a value-returning sibling and implicit transitive captures, for
-the reasons above. A later step can give `.ret` an environment and accept
-all earlier returns at once.
+the reasons above. Step 21 of the [plan](../plans/pure-typescript.md#steps)
+now schedules an environment on `.ret`, general earlier returns and the
+remaining capture and call analysis.

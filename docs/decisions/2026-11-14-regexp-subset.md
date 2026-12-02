@@ -27,6 +27,14 @@ For example, `/^.$/` must not match an astral character represented by two
 code units. The `u` flag is future work, because it changes both how patterns
 are read and how the matcher advances through a string.
 
+Unicode property escapes need a distinction between fixed and version-varying
+sets. `\p{ASCII}` always denotes U+0000 through U+007F, and `\p{Any}` denotes
+every Unicode code point. Step 29 of the
+[plan](../plans/pure-typescript.md#steps) schedules these fixed-set escapes
+and the required `u` or `v` matching semantics. Only properties whose sets
+vary with the engine's Unicode version remain outside the deterministic
+subset for that reason.
+
 Without `s`, a dot excludes LF, CR, U+2028 and U+2029. Without `m`, the
 anchors test the beginning and end of the input. The matcher must not borrow
 another engine's rule that permits `$` before a final line break.
