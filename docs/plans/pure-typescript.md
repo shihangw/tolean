@@ -284,6 +284,26 @@ the parser should keep refusing the type-argument cases and any form whose
 reading it cannot establish. Extending the operator stop set alone does not
 complete #208.
 
+`tests/typescript/typeArgumentParsing.test.ts` pins the reference behavior
+before that parser change. It checks the two comparison arguments against
+TypeScript's syntax tree and executes the typed example with Node. It also
+checks follow tokens, line breaks, nested type arguments and types outside
+Tolean's subset. The interpreter tests in that file keep genuine
+type-argument calls refused. These are reference controls, not evidence
+that Tolean now accepts the comparison-argument example.
+
+The parser implementation and its round-trip integration remain unfinished.
+The subset's `parseType` cannot serve as the speculative recognizer, because
+it refuses types such as intersections that TypeScript accepts in an
+expression's type arguments. Treating that refusal as evidence for a
+comparison would accept the wrong reading. The existing `AfterEquiv`
+relation compares only the first token kind and `closesKinds`; the existing
+`Follows` proofs use a bracket-and-operator skeleton. Neither establishes
+that a speculative type parse and its follow-token check survive printing.
+The observation-based relations from #242 still need to carry that proof
+through the expression and parser-output lemmas. No round-trip theorem has
+been weakened to bypass this work.
+
 ## Steps
 
 Each step ends with all checks green, with both translators in agreement, and

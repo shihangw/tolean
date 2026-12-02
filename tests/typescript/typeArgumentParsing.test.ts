@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import ts from 'typescript';
@@ -53,6 +56,8 @@ test.each([
   ['\n+ x', false],
   [' - x', false],
   ['\n- x', false],
+  [' <C>x', false],
+  ['\n<C>x', false],
   [' << x', true],
   [' <= x', true],
   [' * x', true],
@@ -80,10 +85,13 @@ test.each([
   'f < A<B> > (x);',
   'f<A<B>>(x);',
   'f < A & B, C > (x);',
+  'f < -1, B > (x);',
+  'f < typeof A, B > (x);',
   'f < (x: A) => B, C > (x);',
   'f < A extends B ? C : D, E > (x);',
   'f < { [K in keyof A]: A[K] }, B > (x);',
   'f < { [Symbol.iterator](): A }, B > (x);',
+  'f < { [a + b]: C }, D > (x);',
 ])('the speculative type-list parse must recognize TypeScript types outside the subset: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(1);
 });
@@ -100,17 +108,28 @@ test.each([
 test.each([
   'f(a < b, c > (d));',
   'f < A, B > (x);',
-])('the interpreter still refuses a call that TypeScript reads with type arguments: %s', (source) => {
+])('the parser and interpreter still refuse a call that TypeScript reads with type arguments: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(1);
+  const program = `export function check() { return ${source} }`;
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({
-      programs: [{ source: `export function check() { return ${source} }`, calls: [] }],
+      programs: [{ source: program, calls: [] }],
     }),
     encoding: 'utf8',
   });
   expect(run.status, run.stderr).toBe(0);
   const result = JSON.parse(run.stdout).programs[0] as { parsed: boolean };
   expect(result.parsed).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-type-argument-control-'));
+  try {
+    const path = join(dir, 'control.ts');
+    writeFileSync(path, program);
+    const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+    expect(parsed.status, parsed.stderr).toBe(1);
+    expect(parsed.stderr).toContain("tsc may read this '<' as the start of type arguments");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Node evaluates the comparison-argument example without erasing either comparison', async () => {
