@@ -1,4 +1,5 @@
 import tolean.TypeScript.Syntax.Layout
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 import tolean.TypeScript.Proof.Expr
 import tolean.Project
 
@@ -177,3 +178,30 @@ end tolean.TypeScript.Coverage
     tolean.TypeScript.Syntax.observations before boundary == expected &&
     tolean.TypeScript.Syntax.observations before != expected
   | _ => false
+
+-- Every possible closing `>` must fail the follow-token test, not just the
+-- first. A failed lex does not count as a comparison.
+private def typeArgumentCloseFor (source : String) : Option Bool := do
+  let tokens ← (tolean.TypeScript.Syntax.lex source).toOption
+  return tolean.TypeScript.Syntax.Parse.possibleTypeArgumentClose 0 tokens.toList
+
+#guard typeArgumentCloseFor "b, c > d" == some false
+#guard typeArgumentCloseFor "b, c > (d)" == some true
+#guard typeArgumentCloseFor "b > c, d > (e)" == some true
+#guard typeArgumentCloseFor "b, c >> d" == some false
+#guard typeArgumentCloseFor "b, c >>> d" == some false
+#guard typeArgumentCloseFor "b, c >= d" == some true
+#guard typeArgumentCloseFor "b) > (d)" == some false
+#guard typeArgumentCloseFor "b; c > (d)" == some false
+#guard typeArgumentCloseFor "b && c > (d)" == some false
+#guard typeArgumentCloseFor "b, c >\nd" == some true
+#guard typeArgumentCloseFor "b, c > +d" == some false
+#guard typeArgumentCloseFor "b, c > -d" == some false
+#guard typeArgumentCloseFor "b, c >\n+d" == some false
+#guard typeArgumentCloseFor "b, c > /(?:x)/" == some true
+#guard typeArgumentCloseFor "b, c > import('m')" == some false
+#guard typeArgumentCloseFor "b, c > import.meta" == some false
+#guard typeArgumentCloseFor "b, c > import x" == some true
+#guard typeArgumentCloseFor "b, c > as T" == some true
+#guard typeArgumentCloseFor "b, c > satisfies T" == some true
+#guard typeArgumentCloseFor "b[{ [foo > (bar)]: x }] > d" == some true
