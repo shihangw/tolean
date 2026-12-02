@@ -833,7 +833,7 @@ def extras : List Group := [
     ``Syntax.wfAt_lhs_of_primary, ``Syntax.wfAt_postfix_of_lhs, ``Syntax.wfAt_unary_of_postfix,
     ``Syntax.wfAt_bin_of_unary, ``Syntax.wfAt_bin_mono, ``Syntax.wfAt_cond_of_bin, ``Syntax.wfAt_assign_of_cond,
     ``Syntax.wordsOK_enclose, ``Syntax.wordsOK_callBreak, ``Syntax.Expr.wordsOK_of, ``Syntax.Property.wordsOK_of,
-    ``Syntax.propertyName_ok, ``Syntax.GaveE.lift, ``Syntax.head_append2,
+    ``Syntax.propertyName_ok, ``Syntax.Expr.endsOK, ``Syntax.GaveE.lift, ``Syntax.head_append2,
 
 
     ``Syntax.head_append_ne, ``Syntax.parseExpression_gives,
@@ -864,6 +864,8 @@ def extras : List Group := [
     ``Syntax.closeObs_flagLE, ``Syntax.FlagLE.refl, ``Syntax.FlagLE.append, ``Syntax.ObsLE.of_flagLE,
     ``Syntax.flagLE_sameLine, ``Syntax.obsLE_sameLine, ``Syntax.followObs_end, ``Syntax.closeObs_end,
     ``Syntax.ObsFollowsAt.of_none, ``Syntax.ObsFollowsAt.prefix, ``Syntax.ObsFollowsAt.end_,
+    ``Syntax.EndsOK.of_getLast, ``Syntax.EndsOK.append, ``Syntax.EndsOK.of_word, ``Syntax.joined_getLast_ne,
+    ``Syntax.TypeExpr.getLast_ne_import, ``Syntax.EndsOK.noGtImport, ``Syntax.NoGtImport.tail,
     ``Syntax.startsExpression_next, ``Syntax.followObs_replace, ``Syntax.closeObs_insertSemi,
     ``Syntax.ObsLE.insertSemi, ``Syntax.closeObs_comma, ``Syntax.ObsLE.comma,
     ``Syntax.closeObs_insertSemiBefore, ``Syntax.ObsLE.insertSemiBefore, ``Syntax.closeObs_drop,

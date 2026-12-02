@@ -254,19 +254,132 @@ theorem ObsLE.dropBar (nl : Bool) (y : TokenKind × Bool) : ObsLE [(.punct "|", 
   ObsLE.drop (fun r => by simp [followObs, Parse.typeArgumentFollowBinary])
     (by simp [Parse.typeArgumentFollowStartsExpression]) (fun d r => by simp [closeObs]) y
 
-/-- After a `>` at the end of `bs`, a token other than `import` sees only its
-own kind, so the source token `x` can be swapped for the printed end `c`. -/
-theorem followObs_end {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+/-- `import` ends `l` only after a `.` or a `?.`, as in `a.import`. The
+parser's follow-token test reads one token past `import`, so the end lemmas
+below need that no `>` comes right before a final `import`. -/
+def EndsOK (l : List TokenKind) : Prop :=
+  ∀ p, l = p ++ [.keyword "import"] → p.getLast? = some (.punct ".") ∨ p.getLast? = some (.punct "?.")
+
+theorem EndsOK.of_getLast {l : List TokenKind} (h : l.getLast? ≠ some (.keyword "import")) : EndsOK l := by
+  intro p hp; rw [hp] at h; simp at h
+
+theorem EndsOK.append (a : List TokenKind) {s : List TokenKind} (h : EndsOK s) (hs : s ≠ []) :
+    EndsOK (a ++ s) := by
+  intro p hp
+  obtain ⟨s', rfl⟩ : ∃ s', s = s' ++ [.keyword "import"] := by
+    obtain ⟨s', x, rfl⟩ := List.eq_nil_or_concat s |>.resolve_left hs
+    have := congrArg List.getLast? hp
+    simp at this; exact ⟨s', by rw [this, List.concat_eq_append]⟩
+  have hp' : p = a ++ s' := by
+    have := congrArg List.dropLast hp; simpa using this.symm
+  subst hp'
+  rcases h s' rfl with h | h
+  · left; cases s' with
+    | nil => simp at h
+    | cons _ _ => rw [List.getLast?_append]; simp_all
+  · right; cases s' with
+    | nil => simp at h
+    | cons _ _ => rw [List.getLast?_append]; simp_all
+
+/-- A member name after `.` or `?.`, which may be the keyword `import`. -/
+theorem EndsOK.of_word {a : List TokenKind} {d : String} (hd : d = "." ∨ d = "?.") (n : String) :
+    EndsOK (a ++ .punct d :: propertyName n) := by
+  intro p hp
+  have hp' : (a ++ [.punct d]) ++ propertyName n = p ++ [.keyword "import"] := by simpa using hp
+  unfold propertyName at hp'
+  split at hp' <;> simp only [keywordWord, identWord] at hp'
+  · have h1 := congrArg List.dropLast hp'
+    rw [List.dropLast_concat, List.dropLast_concat] at h1
+    rw [← h1]; rcases hd with rfl | rfl <;> simp
+  · have := congrArg List.getLast? hp'; simp at this
+
+theorem joined_getLast_ne {sep : String} {k : TokenKind} (hk : TokenKind.punct sep ≠ k) :
+    ∀ (xs : List (List TokenKind)), (∀ x ∈ xs, x.getLast? ≠ some k) → (joined sep xs).getLast? ≠ some k
+  | [], _ => by simp [joined]
+  | [x], h => by simpa [joined] using h x (by simp)
+  | x :: y :: ys, h => by
+    have ih := joined_getLast_ne hk (y :: ys) (fun z hz => h z (by simp [hz]))
+    simp only [joined, List.getLast?_append, List.getLast?_cons]
+    cases hj : (joined sep (y :: ys)).getLast? with
+    | none => simpa using hk
+    | some j => rw [hj] at ih; simpa using ih
+
+/-- No printed type ends in `import`. -/
+theorem TypeExpr.getLast_ne_import : ∀ t : TypeExpr, t.tokens.getLast? ≠ some (.keyword "import")
+  | .predicate _ p target => by
+    have := TypeExpr.getLast_ne_import target
+    simp only [TypeExpr.tokens, TypeExpr.words, List.flatten_cons, identWord] at this ⊢
+    simp only [List.cons_append, List.nil_append, List.getLast?_cons]
+    cases h : target.words.flatten.getLast? <;> simp_all
+  | .keyword _ n => by
+    simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord] <;> grind
+  | .null _ => by simp [TypeExpr.tokens, TypeExpr.words, keywordWord]
+  | .literal _ l => by
+    cases l <;> simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord] <;> split <;> simp
+  | .ref _ n [] => by simp [TypeExpr.tokens, TypeExpr.words, identWord]
+  | .ref _ n (a :: as) => by
+    simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .array _ e => by simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .indexed _ r k => by
+    simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .paren _ i => by simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .tuple _ ro es => by
+    simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .object _ fs => by
+    simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .union _ [] => by simp [TypeExpr.tokens, TypeExpr.words, separated, TypeExpr.wordsOf]
+  | .union _ [m] => by
+    have := TypeExpr.getLast_ne_import m
+    simp only [TypeExpr.tokens, TypeExpr.words, List.flatten_cons, punctWord] at this ⊢
+    simp only [List.cons_append, List.nil_append, List.getLast?_cons]
+    cases h : m.words.flatten.getLast? <;> simp_all
+  | .union _ (m :: m' :: ms) => by
+    have hw : ∀ l : List TypeExpr, TypeExpr.wordsOf l = l.map TypeExpr.words := by
+      intro l; induction l with
+      | nil => rfl
+      | cons _ _ ih => simp [TypeExpr.wordsOf, ih]
+    simp only [TypeExpr.tokens, TypeExpr.words, separated_flatten, hw, List.map_map]
+    refine joined_getLast_ne (by simp) _ ?_
+    intro x hx
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
+    exact TypeExpr.getLast_ne_import u
+termination_by t => sizeOf t
+decreasing_by
+  all_goals simp_wf
+  all_goals first
+    | omega
+    | (have := List.sizeOf_lt_of_mem hu; simp at this ⊢; omega)
+
+/-- No `>` comes right before a final `import`. Unlike `EndsOK`, it holds
+for every suffix of a list that has it. -/
+def NoGtImport (l : List TokenKind) : Prop :=
+  ∀ p, l ≠ p ++ [.punct ">", .keyword "import"]
+
+theorem EndsOK.noGtImport {l : List TokenKind} (h : EndsOK l) : NoGtImport l := by
+  intro p hp
+  rcases h (p ++ [.punct ">"]) (by simpa using hp) with h | h <;> simp at h
+
+theorem NoGtImport.tail {k : TokenKind} {l : List TokenKind} (h : NoGtImport (k :: l)) : NoGtImport l :=
+  fun p hp => h (k :: p) (by rw [hp]; rfl)
+
+/-- After a `>` at the end of `bs`, a token sees only its own kind, unless it
+is an `import` right after the `>`; so the source token `x` can be swapped
+for the printed end `c`. -/
+theorem followObs_end {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :
-    ∀ (bs : List (TokenKind × Bool)), (bs.map Prod.fst).getLast? = some last ∨ bs = [] →
+    ∀ (bs : List (TokenKind × Bool)),
+      ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] →
       last = .punct ">" ∨ bs ≠ [] → followObs (bs ++ x :: r) = false → followObs (bs ++ [c]) = false
   | [], _, hb, h => by
     rcases hb with hb | hb
     · rw [List.nil_append, hgt hb] at h; exact absurd h (by simp)
     · exact absurd rfl hb
   | [(k, nl)], hl, _, h => by
+    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
     have hk : k = last := by simpa using hl
     subst hk
+    have himp : k ≠ .keyword "import" := by
+      rintro rfl; exact hni [] rfl
     simp only [List.cons_append, List.nil_append, followObs, List.map_cons, List.head?_cons] at h ⊢
     rw [startsExpression_next himp _ (some x.1)]
     exact h
@@ -276,32 +389,42 @@ theorem followObs_end {last : TokenKind} (himp : last ≠ .keyword "import") {x 
 
 /-- The source's scan passes with `x` after a node whose printed tokens end
 in `last`, so it passes with the printed end `c` there. -/
-theorem closeObs_end {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+theorem closeObs_end {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
     (hc : ∀ d, closeObs d [c] = false) :
-    ∀ (before : List (TokenKind × Bool)) (d : Nat), (before.map Prod.fst).getLast? = some last ∨ before = [] →
+    ∀ (before : List (TokenKind × Bool)) (d : Nat),
+      ((before.map Prod.fst).getLast? = some last ∧ NoGtImport (before.map Prod.fst)) ∨ before = [] →
       closeObs d (before ++ x :: r) = false → closeObs d (before ++ [c]) = false
   | [], d, _, _ => by simpa using hc d
   | (k, nl) :: bs, d, hl, h => by
-    have hl' : (bs.map Prod.fst).getLast? = some last ∨ bs = [] := by
+    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
+    have hl' : ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (bs.map Prod.fst)) ∨ bs = [] := by
       cases bs with
       | nil => exact .inr rfl
-      | cons b bs => left; simpa [List.getLast?_cons_cons] using hl
+      | cons b bs => left; exact ⟨by simpa [List.getLast?_cons_cons] using hl, NoGtImport.tail hni⟩
     have hgk : k = .punct ">" → last = .punct ">" ∨ bs ≠ [] := by
       intro hk
       cases bs with
       | nil => left; simp at hl; rcases hl with hl | hl <;> simp_all
       | cons _ _ => exact .inr (by simp)
-    have ih := fun d' => closeObs_end himp hgt hc bs d' hl'
-    have hf := fun hk => followObs_end (c := c) himp hgt bs hl' (hgk hk)
+    have hgb : k = .punct ">" →
+        ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] := by
+      intro hk
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs =>
+        left; refine ⟨by simpa [List.getLast?_cons_cons] using hl, ?_⟩
+        subst hk; simpa using hni
+    have ih := fun d' => closeObs_end hgt hc bs d' hl'
+    have hf := fun hk => followObs_end (c := c) hgt bs (hgb hk) (hgk hk)
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
 
 /-- `ObsFollows` for the scans whose tokens before `rest` end in `last`, the
-last printed token of the node that `rest` follows; `none` asks it for every
-scan. -/
+last printed token of the node that `rest` follows, and end in `import` only
+after a `.` or `?.`; `none` asks it for every scan. -/
 def ObsFollowsAt (last : Option TokenKind) (rest after : List (TokenKind × Bool)) : Prop :=
-  ∀ before, (last = none ∨ (before.map Prod.fst).getLast? = last) →
+  ∀ before, (last = none ∨ ((before.map Prod.fst).getLast? = last ∧ EndsOK (before.map Prod.fst))) →
     closeObs 0 (before ++ rest) = false → closeObs 0 (before ++ after) = false
 
 theorem ObsFollowsAt.of_none {last : Option TokenKind} {rest after : List (TokenKind × Bool)}
@@ -309,31 +432,33 @@ theorem ObsFollowsAt.of_none {last : Option TokenKind} {rest after : List (Token
   fun before _ => h before (.inl rfl)
 
 /-- Tokens printed before `after` that pass wherever their source passes, with
-`rest` after both, keep
-`ObsFollowsAt`, for any last token before them. -/
+`rest` after both, keep `ObsFollowsAt`, for any last token before them. -/
 theorem ObsFollowsAt.prefix {last : Option TokenKind} {a b rest after : List (TokenKind × Bool)}
-    (h : ObsFollowsAt last rest after) (hab : ObsLE (a ++ rest) (b ++ rest)) (hl : last = none ∨ (b.map Prod.fst).getLast? = last)
+    (h : ObsFollowsAt last rest after) (hab : ObsLE (a ++ rest) (b ++ rest))
+    (hl : last = none ∨ ((b.map Prod.fst).getLast? = last ∧ EndsOK (b.map Prod.fst)))
     (last' : Option TokenKind) : ObsFollowsAt last' (a ++ rest) (b ++ after) := by
   intro before _ hb
   have h' := hab before [] (by simpa only [List.append_assoc, List.append_nil] using hb)
   simp only [List.append_nil] at h'
-  have hl' : last = none ∨ ((before ++ b).map Prod.fst).getLast? = last := by
-    rcases hl with hl | hl
+  have hl' : last = none ∨ (((before ++ b).map Prod.fst).getLast? = last ∧
+      EndsOK ((before ++ b).map Prod.fst)) := by
+    rcases hl with hl | ⟨hl, he⟩
     · exact .inl hl
     · cases hb' : b.map Prod.fst with
       | nil => rw [hb'] at hl; exact .inl (by simpa using hl.symm)
       | cons k ks =>
-        right; rw [List.map_append, hb', List.getLast?_append]; rw [hb'] at hl; simpa using hl
+        right; rw [List.map_append, hb', List.getLast?_append]; rw [hb'] at hl he
+        exact ⟨by simpa using hl, he.append _ (by simp)⟩
   simpa only [List.append_assoc] using h (before ++ b) hl' (by simpa only [List.append_assoc] using h')
 
 /-- The printed end `c` of a statement or a group, such as `;` or `)`,
 after a node whose printed tokens end in `last`, where the source has `x`. -/
-theorem ObsFollowsAt.end_ {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+theorem ObsFollowsAt.end_ {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
     (hc : ∀ d, closeObs d [c] = false) : ObsFollowsAt (some last) (x :: r) [c] := by
   intro before hl hb
-  rcases hl with hl | hl
+  rcases hl with hl | ⟨hl, he⟩
   · exact absurd hl (by simp)
-  · exact closeObs_end himp hgt hc before 0 (.inl hl) hb
+  · exact closeObs_end hgt hc before 0 (.inl ⟨hl, he.noGtImport⟩) hb
 
 end tolean.TypeScript.Syntax

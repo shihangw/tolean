@@ -2513,6 +2513,47 @@ theorem Property.wordsOK_of {T : Edition} {ps : List Property} (h : ∀ q ∈ ps
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
   exact h q hq
 
+/-- `import` ends the printed tokens of an expression only as a member name,
+after `.` or `?.`. -/
+theorem Expr.endsOK : ∀ e : Expr, EndsOK e.tokens
+  | .ident _ n => .of_getLast (by simp [Expr.tokens, Expr.words, identWord])
+  | .number .. | .bigint .. | .string .. | .regexp .. =>
+    .of_getLast (by simp [Expr.tokens, Expr.words])
+  | .bool _ b => .of_getLast (by cases b <;> simp [Expr.tokens, Expr.words, keywordWord])
+  | .null _ | .this _ => .of_getLast (by simp [Expr.tokens, Expr.words, keywordWord])
+  | .array _ es => by refine .of_getLast ?_; simp [Expr.tokens_array, List.getLast?_append, List.getLast?_cons]
+  | .object _ ps => by refine .of_getLast ?_; simp [Expr.tokens_object, List.getLast?_append, List.getLast?_cons]
+  | .paren _ i => by refine .of_getLast ?_; simp [Expr.tokens_paren, List.getLast?_append, List.getLast?_cons]
+  | .call _ c as => by refine .of_getLast ?_; simp [Expr.tokens_call, List.getLast?_append, List.getLast?_cons]
+  | .new _ c ts as => by refine .of_getLast ?_; simp [Expr.tokens_new, List.getLast?_append, List.getLast?_cons]
+  | .index _ o i => by refine .of_getLast ?_; simp [Expr.tokens_index, List.getLast?_append, List.getLast?_cons]
+  | .optIndex _ o i => by refine .of_getLast ?_; simp [Expr.tokens_optIndex, List.getLast?_append, List.getLast?_cons]
+  | .postfix _ op a => by refine .of_getLast ?_; simp [Expr.tokens_postfix, List.getLast?_append, List.getLast?_cons]
+  | .member _ o n => by rw [Expr.tokens_member]; exact .of_word (.inl rfl) n
+  | .optMember _ o n => by rw [Expr.tokens_optMember]; exact .of_word (.inr rfl) n
+  | .asConst _ l => by
+    rw [Expr.tokens_asConst]; exact .of_getLast (by simp)
+  | .satisfies _ l t => by
+    rw [Expr.tokens_satisfies]; refine .of_getLast ?_
+    have := TypeExpr.getLast_ne_import t
+    simp only [List.getLast?_append, List.getLast?_cons]
+    cases h : t.tokens.getLast? <;> simp_all
+  | .unary _ op a => by rw [Expr.tokens_unary]; exact (Expr.endsOK a).append _ (Expr.tokens_ne_nil a)
+  | .prefix _ op a => by
+    rw [Expr.tokens_prefix, ← List.singleton_append]; exact (Expr.endsOK a).append _ (Expr.tokens_ne_nil a)
+  | .binary _ op l r => by rw [Expr.tokens_binary]; exact (Expr.endsOK r).append _ (Expr.tokens_ne_nil r)
+  | .assign _ op l r => by rw [Expr.tokens_assign]; exact (Expr.endsOK r).append _ (Expr.tokens_ne_nil r)
+  | .cond _ t a b => by
+    rw [Expr.tokens_cond, ← List.singleton_append (x := TokenKind.punct ":"), ← List.append_assoc]
+    exact (Expr.endsOK b).append _ (Expr.tokens_ne_nil b)
+  | .arrow _ ps params b => by
+    rw [Expr.tokens_arrow, ← List.singleton_append, ← List.append_assoc]
+    exact (Expr.endsOK b).append _ (Expr.tokens_ne_nil b)
+  | .spread _ a => by
+    simp only [Expr.tokens, Expr.words, punctWord, List.flatten_cons]
+    rw [← List.singleton_append]
+    exact (Expr.endsOK a).append _ (Expr.tokens_ne_nil a)
+
 /-- What the parser gave when it read `e` from `s` to `s'` at `level`: the
 state is still ready; the tokens it read have the skeleton and the first
 token of `e`'s printed tokens; `e` is well formed at `level`; and the
