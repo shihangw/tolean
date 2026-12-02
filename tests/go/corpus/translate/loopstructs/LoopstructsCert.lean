@@ -7,8 +7,6 @@ namespace LoopstructsCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
-set_option maxRecDepth 20000
-
 /-- The value of a `Acc` in the interpreter. -/
 def enc.Acc (v : _root_.Loopstructs.Acc) : Val :=
   .strct [("Sum", Val.int v.Sum), ("Count", Val.int v.Count)]

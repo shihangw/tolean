@@ -48,5 +48,5 @@
   ["semantics", "certificate:Any"],
   ["certificate:Any", "translator"]],
  "certificate":
- {"sha256": "52b3aa82be893dba042b119f3bfe8f0f1569313f589dcc83bc6038881d855714",
+ {"sha256": "90303ef8647b197e10c15650ecdbd418a15c18d57fb2500e0f45491c9f87a097",
   "path": "corpus/translate/boolrange/BoolrangeCert.lean"}}

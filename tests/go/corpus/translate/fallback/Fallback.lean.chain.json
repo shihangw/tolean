@@ -98,5 +98,5 @@
   ["semantics", "certificate:Caller"],
   ["certificate:Caller", "translator"]],
  "certificate":
- {"sha256": "192ce01f0ab4313aa09ed8b9c0bf953ecc80c589105d75bf8d6e30342b2b4901",
+ {"sha256": "6d3e19651af30f06e5f64a7bd9d92f8588620ea16460d408e1efd18afaaf4dfa",
   "path": "corpus/translate/fallback/FallbackCert.lean"}}

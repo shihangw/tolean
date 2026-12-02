@@ -110,5 +110,5 @@
   ["semantics", "certificate:Rest"],
   ["certificate:Rest", "translator"]],
  "certificate":
- {"sha256": "7067ef2e1631d92c02c1f7a96099126095502a017b5bf7fbfae98cc254d613eb",
+ {"sha256": "b75481c31889db55978b20165fc4f121a333ff73538487e337712cc9a0c94b43",
   "path": "corpus/translate/slices/SlicesCert.lean"}}

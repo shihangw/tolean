@@ -7,8 +7,6 @@ namespace FallbackCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
-set_option maxRecDepth 20000
-
 /-- The declarations of the package, as the parser read them. -/
 def decls : List tolean.Go.Syntax.Decl :=
   [tolean.Go.Syntax.Decl.func

@@ -483,6 +483,27 @@ that the earlier pull request already contains it.
   follow-token test, and a round-trip proof that preserves the identifiers,
   contextual tokens, adjacency and line breaks those checks use.
 
+## Proof budgets
+
+Two raised budgets remain ([#438](https://github.com/shihangw/tolean/issues/438)).
+Every other TypeScript proof and certificate now checks at Lean's defaults.
+
+The mutual block of the evaluator in `Spec/Eval.lean` sets `maxHeartbeats`
+to 800000, down from 2000000. It fails at 500000 and passes at 700000. Lean
+counts the whole block as one command, and most of the cost is the
+well-founded recursion setup for `eval`, whose `match` has many overlapping
+`.call` patterns. To bring it to the default, move the `.call` cases into a
+nested `match` on the callee, so that the matcher stays small. That change
+touches every proof that unfolds `eval`.
+
+The certificate generator writes `set_option maxHeartbeats 400000` on a loop
+lemma whose loop calls a local function. The step proof of such a loop in
+`localFunctionStateValue.ts` needs between 250000 and 300000 heartbeats.
+Neither leaving the closure out of the simp set nor naming fewer functions
+brought it under the default. A next step is to state the step obligation
+with the local function's result bound once, so that `link_tac` does not
+unfold it in each of the three state components.
+
 ## Open questions
 
 An open question ends with a recommendation until a step decides it. A

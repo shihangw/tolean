@@ -108,5 +108,5 @@
   ["semantics", "certificate:Total"],
   ["certificate:Total", "translator"]],
  "certificate":
- {"sha256": "cc52540882d174f2e1185c9b62aa3ca2cd8b5da93bc58e1fb921ea8f9f55f617",
+ {"sha256": "9bee30a2f38f6532063680b7f85c1a0602b3af444dff3a8c23a88cbfa02bfbfb",
   "path": "corpus/translate/fees/FeesCert.lean"}}

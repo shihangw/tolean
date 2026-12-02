@@ -1513,16 +1513,16 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       thms := thms.push <|
-        -- A read of a trusted Record in a callback unfolds the evaluator
-        -- deeper than the file's default budget.
-        (if trustedBody then "set_option maxRecDepth 200000 in\n" else "") ++
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
         s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
         s!"  intro {intros}\n" ++ substHfs ++ unpack ++
-        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then "  try clear hI\n" else "") ++
+        -- A trusted Record read keeps `hI`, which states the read in terms of
+        -- itself, and `simp_all` would rewrite with it until it runs out of
+        -- recursion depth. The generalized copy is enough.
+        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty || trustedBody then "  try clear hI\n" else "") ++
         s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
         (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then
           s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
@@ -1783,6 +1783,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       if restricted then conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
       thms := thms.push <|
+        -- A loop that calls a local function keeps the function in its
+        -- invariant. The step proof for one such loop in the corpus
+        -- (localFunctionStateValue) needs between 250000 and 300000
+        -- heartbeats, more than the default (#438).
+        (if closures.isEmpty then "" else "set_option maxHeartbeats 400000 in\n") ++
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (items : {itemsTy}) (ρ : Env {nv}) (hI : {inv "ρ"}) :\n" ++
         s!"    tolean.TypeScript.IR.Body.runFold fs {fuel} {list (stateNames.map str)} {str element}\n" ++
@@ -2067,12 +2072,6 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- The proofs pass the same lemmas everywhere, so some go unused.",
     "set_option linter.unusedSimpArgs false",
     "set_option linter.unusedVariables false",
-    "-- A link theorem for a function with a nullable record parameter splits",
-    "-- the record into every shape, and `link_tac` unfolds the evaluator in",
-    "-- each. That can pass Lean's default budget.",
-    "set_option maxHeartbeats 400000",
-    "-- A sort obligation can contain a deeply nested comparator expression.",
-    "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),

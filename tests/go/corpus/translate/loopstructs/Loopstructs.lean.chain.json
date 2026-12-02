@@ -68,5 +68,5 @@
   ["semantics", "certificate:Furthest"],
   ["certificate:Furthest", "translator"]],
  "certificate":
- {"sha256": "5cb13510e0c1129db08d09845c10007f646084f19bb848586fed3f16d2df63bf",
+ {"sha256": "0a38a6eceb3d43005df91ee4cdd983ae0822a5cc7ce2915ef8b399033ee07ad3",
   "path": "corpus/translate/loopstructs/LoopstructsCert.lean"}}

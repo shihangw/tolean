@@ -62,5 +62,5 @@
   ["semantics", "certificate:inc"],
   ["certificate:inc", "translator"]],
  "certificate":
- {"sha256": "2f2337b76354cc6151d98ee27463afd78273345a75e22cee83d40dc811db02ad",
+ {"sha256": "8024637f5a06713ae57db0b0c048ca404c5c069c9a49f26d28212511ea51fd30",
   "path": "src/my-lib/UtilCert.lean"}}

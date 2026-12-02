@@ -68,5 +68,5 @@
   ["semantics", "certificate:Steps"],
   ["certificate:Steps", "translator"]],
  "certificate":
- {"sha256": "63a12524cb52bb97fb3af2559462abbe746f1853926bf641ede3dc4eba6cf9c5",
+ {"sha256": "a8685f601a3438027333223aae33780ffd360ad260d9ca521186e8fa5ae34e2c",
   "path": "corpus/translate/while/WhileCert.lean"}}
