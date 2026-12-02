@@ -474,12 +474,22 @@ leaves a gap.
     need the generated statements and certificate proofs for each extension,
     not just another manifest entry.
 
-27. **P1.** Flat array patterns in callback parameters, such as
+27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
+    The parts that landed: the element parameter of `map`, with or without
+    the index, `filter`, `find`, `some`, `every` and `reduce` may be such a
+    pattern on an array of tuples. The output binds each name with a `let`
+    of a projection, and `program_sound` covers the form. The
+    [decision record](../decisions/2026-12-02-callback-tuple-patterns.md)
+    explains the choice. The certificate of `every` on an array of tuples
+    fails with or without a pattern
+    ([#446](https://github.com/shihangw/tolean/issues/446)).
 
-    Remaining work includes pattern-parameter arrows with a return
-    annotation, such as `([key]): number => key.length`. Distinguishing
+    Still refused: a pattern on an array whose elements are not tuples, a
+    rest element, a pattern for the accumulator of `reduce`, the index of
+    `map` or a comparator of `sort`, and pattern-parameter arrows with a
+    return annotation, such as `([key]): number => key.length`. Distinguishing
     their return-type colon from a colon following an ordinary parenthesized
     expression needs a context-specific probe. The balanced pattern probe
     recognizes only an immediate `=>` after the matching `)`.

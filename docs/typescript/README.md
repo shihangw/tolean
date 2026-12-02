@@ -156,6 +156,19 @@ an optional parameter: `(a?: T) => a` starts like the conditional `(a ? …`.
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
 
+The element parameter of a callback may be an array pattern when the array
+holds tuples, as in `entries.map(([k, v]) => v)`. This works for `map`, with
+or without the index, and for `filter`, `find`, `some`, `every` and `reduce`.
+Each place of the pattern is a name or a hole, as in local destructuring. The
+output names its parameter after the last name of the pattern and binds each
+name with a `let` of a projection, such as `fun v => let k := v.1; let v :=
+v.2; v`. The translator refuses a pattern on an array whose elements are not
+tuples, a rest element, a pattern longer than the tuple, and a pattern for
+the accumulator of `reduce` or the index of `map`. The parser refuses an arrow
+whose pattern parameter has a return type, such as `([k]): number => 1`. The
+certificate of `every` on an array of tuples fails, with or without a pattern
+([#446](https://github.com/shihangw/tolean/issues/446)).
+
 The parser reads `new` only before a name and its arguments in parentheses,
 such as `new Map<string, bigint>()`. It refuses `new a.b()`, `new.target`
 and `new C` without arguments. It also refuses type arguments that start on

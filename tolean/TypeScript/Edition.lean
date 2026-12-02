@@ -52,6 +52,14 @@ Structural recursion adds no runtime operation. Its calls use `EvaluateCall`
 other TypeScript type declarations. Every supported edition specifies the
 runtime operation.
 
+An array pattern as the parameter of a callback, such as
+`entries.map(([k, v]) => v)`, binds its names when the callback runs, through
+FunctionDeclarationInstantiation (ES2015 §9.2.12, ES2024 §10.2.11) and
+IteratorBindingInitialization of an ArrayBindingPattern (ES2015 §13.3.3.6,
+ES2024 §8.6.3). The callbacks of `map`, `filter`, `find`, `some`, `every` and
+`reduce` accept it on an array of tuples. ES2015 specifies both operations,
+so the form adds no edition gate.
+
 Flat object binding patterns use BindingInitialization and
 KeyedBindingInitialization (ES2015 §13.3.3.5 and §13.3.3.7; ES2024 §14.3.3.3
 and §14.3.3.4). They evaluate the source once and read the named properties
