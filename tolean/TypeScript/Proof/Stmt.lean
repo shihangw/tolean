@@ -170,7 +170,7 @@ end Monad
 
 /-! ### The statement -/
 
-variable [JSNumber N]
+variable [JSNumber N] [IR.Constants N]
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
 omit [JSNumber N] in

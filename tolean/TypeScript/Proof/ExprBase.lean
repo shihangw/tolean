@@ -1,6 +1,7 @@
 import tolean.Core.EStateM
 import tolean.TypeScript.Translate
 import tolean.TypeScript.IR.Eval
+import tolean.TypeScript.Proof.Constants
 import tolean.TypeScript.Spec.Lemmas.Eval
 
 /-!
@@ -22,7 +23,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript tolean.TypeScript.Syntax tolean.TypeScript.Translate
 open tolean.TypeScript.Eval (Val Outcome)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 /-! ### The translator's monad -/
 
@@ -142,25 +143,29 @@ def ClassAgrees (m : Eval.Scope) (c : ClassInfo) : Prop :=
 /-- Each function that a call may name is the one the interpreter calls: in
 the file of `m`, a call of `f.name` runs `f`. Each string enum whose members
 code may read is the one the interpreter reads: in the file of `m`, the name
-`e.name` is the enum with the members `e.members`. And each error class that
-a `throw` may make an error of is the one the interpreter makes. -/
+`e.name` is the enum with the members `e.members`. Each error class that
+a `throw` may make an error of is the one the interpreter makes. The
+constant names agree independently of the initialized local bindings. -/
 def Resolves (m : Eval.Scope) (env : Translate.Env) : Prop :=
   (∀ f ∈ env.functions, Eval.resolve m f.name = some f.ref) ∧
     (∀ e ∈ env.enums, Eval.resolveEnum m e.name = some e.members) ∧
     (∀ c ∈ env.classes, ClassAgrees m c) ∧
-    (∀ name, isGlobalName name = true → Eval.errorClassIn m name = none)
+    (∀ name, isGlobalName name = true → Eval.errorClassIn m name = none) ∧
+    ConstantNames m env
 
-/-- The functions, the string enums, the error classes and the local functions
-that code may name. A branch or a loop body keeps them, and changes only the
-locals. -/
-def globals (env : Translate.Env) : List FnInfo × List EnumValue × List ClassInfo × List LocalFn :=
-  (env.functions, env.enums, env.classes, env.localFns)
+/-- The functions, string enums, error classes, local functions and module
+constants that code may name. A branch or a loop body keeps them, and changes
+only the locals. -/
+def globals (env : Translate.Env) :
+    List FnInfo × List EnumValue × List ClassInfo × List LocalFn × List ConstantInfo :=
+  (env.functions, env.enums, env.classes, env.localFns, env.constants)
 
 theorem Resolves.congr {m : Eval.Scope} {env env' : Translate.Env} (h : Resolves m env)
     (hg : globals env' = globals env) : Resolves m env' := by
   simp only [globals, Prod.mk.injEq] at hg
   exact ⟨fun f hf => h.1 f (hg.1 ▸ hf), fun e he => h.2.1 e (hg.2.1 ▸ he),
-    fun c hc => h.2.2.1 c (hg.2.2.1 ▸ hc), h.2.2.2⟩
+    fun c hc => h.2.2.1 c (hg.2.2.1 ▸ hc), h.2.2.2.1,
+    h.2.2.2.2.congr hg.2.2.2.2 hg.2.1⟩
 
 /-- A scope with the same globals has the same local functions, which change
 the same locals. -/
@@ -169,18 +174,26 @@ theorem fnChanges_congr {env env' : Translate.Env} (hg : globals env' = globals 
   simp only [globals, Prod.mk.injEq] at hg
   simp [Env.fnChanges, hg.2.2]
 
-/-- The interpreter's environment binds exactly the names that the translator
-has in scope, so a name out of scope, such as `NaN`, is the global. And the
-functions that the translator knows are the ones that the interpreter calls. -/
+/-- The interpreter's local environment binds exactly the translator's local
+names. The module bindings resolve identically, and each visible constant's
+source value agrees with its entry in the IR's immutable table. -/
 def Scoped (m : Eval.Scope) (env : Translate.Env) (ρ : Eval.Env N) : Prop :=
-  (∀ n, (ρ.lookup n).isSome = env.has n) ∧ Resolves m env
+  (∀ n, (ρ.lookup n).isSome = env.has n) ∧ Resolves m env ∧
+    ConstantValues (N := N) m env
 
-omit [JSNumber N] in
+theorem Scoped.congr {m : Eval.Scope} {env env' : Translate.Env} {ρ : Eval.Env N}
+    (h : Scoped m env ρ) (hg : globals env' = globals env)
+    (hl : ∀ name, env'.has name = env.has name) : Scoped m env' ρ := by
+  have hc : env'.constants = env.constants := by
+    simp only [globals, Prod.mk.injEq] at hg
+    exact hg.2.2.2.2
+  exact ⟨fun name => by rw [hl]; exact h.1 name,
+    Resolves.congr h.2.1 hg, ConstantValues.congr h.2.2 hc⟩
+
 theorem Scoped.none {m : Eval.Scope} {env : Translate.Env} {ρ : Eval.Env N} (h : Scoped m env ρ)
     {n : String} (hn : env.has n = false) : ρ.lookup n = none := by
   have := h.1 n; rw [hn] at this; simpa using this
 
-omit [JSNumber N] in
 theorem Scoped.some {m : Eval.Scope} {env : Translate.Env} {ρ : Eval.Env N} (h : Scoped m env ρ)
     {n : String} (hn : env.has n = true) : (ρ.lookup n).isSome := by
   rw [h.1 n]; exact hn
@@ -316,7 +329,7 @@ def negVal : Val N → Option (Val N)
   | .num n => some (.num (JSNumber.neg n))
   | _ => none
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- A member's string, as the field of the enum's object. -/
 theorem lookup_map_str {members : List (String × String)} {k v : String} (h : members.lookup k = some v) :
     (members.map fun (p : String × String) => (p.1, (Val.str p.2 : Val N))).lookup k = some (.str v) := by
@@ -330,6 +343,7 @@ theorem lookup_map_str {members : List (String × String)} {k v : String} (h : m
       simp only [List.lookup, hk', List.map_cons] at h ⊢
       exact ih h
 
+omit [IR.Constants N] in
 /-- The interpreter negates the value of the operand, unless the operand is
 the global `Infinity`, which it reads as `negInf`. -/
 theorem eval_neg (sp : Span) (arg : Expr) (ρ : Eval.Env N) (v : Val N)
@@ -462,6 +476,7 @@ theorem out_division {op : IR.Division} {a b : IR.Expr}
     | none => cases w <;> simp_all
     | some u => cases w <;> cases u <;> simp_all
 
+omit [IR.Constants N] in
 /-- `ExprExt.apply` on an operation of the number model, without the other
 operations, so that a proof need not unfold them all. -/
 theorem apply_numberOp (op : IR.NumberOp) (w u : Val N) :
@@ -471,6 +486,7 @@ theorem apply_numberOp (op : IR.NumberOp) (w u : Val N) :
       | _, _ => none := by
   cases w <;> cases u <;> rfl
 
+omit [IR.Constants N] in
 theorem apply_numberNe (w u : Val N) :
     IR.ExprExt.apply .numberNe [w, u] =
       match w, u with
@@ -494,6 +510,7 @@ theorem out_numberOp {op : IR.NumberOp} {a b : IR.Expr}
       cases w <;> cases u <;> simp at h
       exact ⟨_, _, rfl, rfl, h.symm⟩
 
+omit [IR.Constants N] in
 /-- `ExprExt.apply` on an order of strings, without the other operations. -/
 theorem apply_stringOrder (le : Bool) (w u : Val N) :
     IR.ExprExt.apply (.stringOrder le) [w, u] =
@@ -632,6 +649,7 @@ theorem out_coalesce {a b : IR.Expr} {nullable : Bool}
     refine ⟨w, rfl, ?_⟩
     cases w <;> simp [hx] at h <;> first | (subst h; simp [isNullVal]) | simp [isNullVal, h]
 
+omit [IR.Constants N] in
 /-- `ExprExt.apply` on an operation of `JSBigInt` on two bigints, without the
 other operations. -/
 theorem apply_bigintOp (op : IR.BigintOp) (w u : Val N) :
@@ -768,12 +786,14 @@ theorem nullableConditionalReceiver_eval (e : Expr) (code : IR.Expr) (type : Ty)
       simp [nullableConditionalReceiver, Ty.isNullable, hstrip] <;>
         first | rfl | simp only [IR.Expr.eval]
 
+omit [IR.Constants N] in
 /-- An element that is not a spread holds its own value in an array literal. -/
 theorem evalElems_cons {ρ : Eval.Env N} {e : Expr} {es : List Expr} (he : e.spreadArg? = none) :
     Eval.evalElems m fuel ρ (e :: es) =
       (do return (← Eval.eval m fuel ρ e) :: (← Eval.evalElems m fuel ρ es)) := by
   cases e <;> simp_all [Expr.spreadArg?, Eval.evalElems]
 
+omit [IR.Constants N] in
 /-- A spread is not a value on its own. -/
 theorem eval_spreadElem {ρ : Eval.Env N} {sp : Span} {e : Expr} :
     Eval.eval m fuel ρ (.spread sp e) = none := by
@@ -903,6 +923,7 @@ theorem evalList_append_undefined (ρ : Eval.Env N) (missing : List IR.Expr)
       cases hvs : IR.Expr.evalList fs fuel ρ vals <;>
       simp [IR.Expr.evalList, hv, hvs, evalList_append_undefined ρ missing hm vals]
 
+omit [IR.Constants N] in
 /-- A call that gives a value when it passes `undefined` for its last
 parameters gives the same value when it leaves them out. -/
 theorem callS_append_undefined {p : Eval.Program} {fuel : Nat} {key : DeclRef} {vs : List (Val N)} {k : Nat}
@@ -960,7 +981,7 @@ theorem zip_sim_value {env : Translate.Env} {g : Expr × Ty → TM Code}
           have h2 := ih ts _ _ _ (by simpa using hlen) hos ρs ρo ws ha hs hxs
           simp [Eval.evalList, h1, h2]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- A result that `Except.toOption` takes a value from is that value. -/
 @[simp] theorem bind_toOption {o : Option (Except (Val N) (Val N))} {v : Val N} :
     o.bind Except.toOption = some v ↔ o = some (.ok v) := by
@@ -968,6 +989,7 @@ omit [JSNumber N] in
   | none => simp
   | some r => cases r <;> simp [Except.toOption]
 
+omit [IR.Constants N] in
 theorem evalCall_eq (name : String) (args : List Expr) (ρ : Eval.Env N) (hn : name ≠ "Number")
     (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.evalCall m fuel ρ name args =
@@ -986,6 +1008,7 @@ theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.
         callS m.program fuel key vs).bind Except.toOption := by
   rw [Eval.eval, ← evalCall_eq _ _ _ _ _ hn hb hl]; rfl
 
+omit [IR.Constants N] in
 /-- Where bigint `**` gives a value, the exponent is not negative, so
 `powTop` gives the same value. -/
 theorem powTop_of_binary {a b w : Val N} (h : Eval.binary .exp a b = some w) :
@@ -1025,6 +1048,7 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
         exact powTop_of_binary h
   all_goals simp [h]
 
+omit [IR.Constants N] in
 /-- Bigint `**` at the top of a declaration or a `return` gives what
 `powTop` gives on the values of its operands. -/
 theorem evalTop_pow (sp : Span) (l r : Expr) (ρ : Eval.Env N) :
@@ -1032,6 +1056,7 @@ theorem evalTop_pow (sp : Span) (l r : Expr) (ρ : Eval.Env N) :
       (do Eval.powTop (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) := by
   rw [Eval.evalTop]
 
+omit [IR.Constants N] in
 /-- A call at the top of a declaration or a `return` gives what the call
 returns or throws. -/
 theorem evalTop_call (cs sp : Span) (name : String) (args : List Expr) (ρ : Eval.Env N) :
@@ -1046,6 +1071,7 @@ theorem eval_pureIf {p : Prop} [Decidable p] (e : IR.Expr) (ρ : Eval.Env N) :
     cases IR.Expr.eval fs fuel ρ e <;> rfl
   · rfl
 
+omit [IR.Constants N] in
 theorem eval_call_toOption (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.ident sp' name) args) =
       (Eval.evalCall m fuel ρ name args).bind Except.toOption := by
@@ -1070,6 +1096,7 @@ def _root_.tolean.TypeScript.Syntax.BinOp.strict : BinOp → Bool
   | .and | .or | .coalesce | .instanceof => false
   | _ => true
 
+omit [IR.Constants N] in
 theorem eval_binary (sp : Span) (op : BinOp) (l r : Expr) (ρ : Eval.Env N) (hop : op.strict = true) :
     Eval.eval m fuel ρ (.binary sp op l r) =
       (do Eval.binary op (← Eval.eval m fuel ρ l) (← Eval.eval m fuel ρ r)) := by
@@ -1080,6 +1107,7 @@ theorem eval_binary (sp : Span) (op : BinOp) (l r : Expr) (ρ : Eval.Env N) (hop
 theorem nullOp_strict {op : BinOp} {b : Bool} (h : nullOp? op = some b) : op.strict = true := by
   cases op <;> simp [nullOp?] at h <;> rfl
 
+omit [IR.Constants N] in
 /-- With `null` on one side, an operator that `nullOp?` names gives whether
 the other value is `null`, or the negation. -/
 theorem nullOp_binary {op : BinOp} {b : Bool} (h : nullOp? op = some b) (w : Val N) (hw : w ≠ .undefined) :
@@ -1095,11 +1123,13 @@ theorem isUndefinedName_eq {e : Expr} (h : e.isUndefinedName = true) : ∃ s, e 
   · exact ⟨_, rfl⟩
   · simp at h
 
+omit [IR.Constants N] in
 /-- The global `undefined`, when no variable hides it. -/
 theorem eval_undefined {ρ : Eval.Env N} (s : Span) (h : ρ.lookup "undefined" = none) :
     Eval.eval m fuel ρ (.ident s "undefined") = some .undefined := by
   simp [Eval.eval, h]
 
+omit [IR.Constants N] in
 /-- `===` with `undefined` tells whether the value is `undefined`. -/
 theorem strictEq_undefined (w : Val N) :
     Eval.strictEq w .undefined = some (w matches .undefined) ∧
@@ -1109,13 +1139,14 @@ theorem strictEq_undefined (w : Val N) :
 theorem isNull_eq_true {e : Expr} (h : e.isNull = true) : ∃ s, e = .null s := by
   cases e <;> simp [Expr.isNull] at h ⊢
 
+omit [IR.Constants N] in
 theorem eval_stripParens (e : Expr) (ρ : Eval.Env N) :
     Eval.eval m fuel ρ e.stripParens = Eval.eval m fuel ρ e := by
   induction e using Expr.stripParens.induct with
   | case1 sp inner ih => simp only [Expr.stripParens, ih]; simp only [Eval.eval]
   | case2 e he => cases e <;> simp_all [Expr.stripParens]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- A read of one more property at the end of a path. -/
 theorem getPath_append (f : String) : ∀ (fields : List (String × Val N)) (fs : List String), fs ≠ [] →
     Eval.getPath fields (fs ++ [f]) =
@@ -1140,6 +1171,7 @@ theorem getPath_append (f : String) : ∀ (fields : List (String × Val N)) (fs 
         simp [this]
       | _ => simp
 
+omit [IR.Constants N] in
 /-- An optional chain that reads `path` from `base`: a `?.` that meets `null`
 or `undefined` skips the rest, and otherwise the chain reads the path. -/
 theorem evalChain_optChain {ρ : Eval.Env N} : ∀ {e base : Expr} {path : List String},
@@ -1177,6 +1209,7 @@ theorem evalChain_optChain {ρ : Eval.Env N} : ∀ {e base : Expr} {path : List 
   | .binary .., _, _, h, _, _ | .cond .., _, _, h, _, _ | .assign .., _, _, h, _, _
   | .arrow .., _, _, h, _, _ => by simp [Expr.optChain?] at h
 
+omit [IR.Constants N] in
 /-- A property read after an optional chain reads the chain's path, or gives
 `undefined` where the `?.` meets `null` or `undefined`. -/
 theorem eval_member_chain {ρ : Eval.Env N} {sp : Span} {obj base : Expr} {name : String} {path : List String}
@@ -1349,7 +1382,8 @@ theorem undefinedTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {i
   rename_i hu
   have hund : ρ.lookup "undefined" = none := hs.none (by simpa using hu)
   have hund' : ∀ s, Eval.eval m fuel ρ (.ident s "undefined") = some .undefined := by
-    intro s; simp [Eval.eval, hund]
+    intro s
+    simp [Eval.eval, hund, hs.2.1.2.2.2.2.globals "undefined" rfl]
   rw [← eval_stripParens]
   generalize l.stripParens = e at h ⊢
   cases e with
@@ -2158,7 +2192,7 @@ theorem translateBinary_sound {F : Nat}
               simp [IR.Expr.eval, hso] at hv
             have hl := hl hvalid
             have hs' : Scoped m (env.narrow name value) ρs :=
-              ⟨fun x => by rw [narrow_has]; exact hs.1 x, hs.2⟩
+              Scoped.congr hs rfl (fun _ => narrow_has)
             have hr := fun u hu => ihE _ _ _ _ _ _ hws ρs ρo u hag hs' hu
             have hcases : (op = .or ∧ isNullTest = true) ∨ (op = .and ∧ isNullTest = false) := by
               revert hcond; cases op <;> cases isNullTest <;> simp +decide
@@ -2407,7 +2441,6 @@ theorem agree_cons {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) (x : String) (w :
   · rfl
   · exact ha n
 
-omit [JSNumber N] in
 theorem scoped_cons {env : Translate.Env} {ρs : Eval.Env N} (hs : Scoped m env ρs) (x : String)
     (b : Binding) (t : Ty) (w : Val N) :
     Scoped m (env.add { name := x, binding := b, type := t }) ((x, w) :: ρs) :=
@@ -2418,7 +2451,7 @@ theorem scoped_cons {env : Translate.Env} {ρs : Eval.Env N} (hs : Scoped m env 
     · subst hn; simp
     · have h1 : (n == x) = false := by simpa using hn
       have h2 : (x == n) = false := by simpa using Ne.symm hn
-      simp [h1, h2], hs.2⟩
+      simp [h1, h2], hs.2.1.congr rfl, hs.2.2⟩
 
 theorem bodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x : String} {b : Binding} {t : Ty}
     {body : Expr} {code : IR.Expr} (hsim : Sim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)

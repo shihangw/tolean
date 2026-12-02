@@ -6,7 +6,7 @@ namespace tolean.TypeScript.Proof.LoopCore
 open tolean.Core.Loop
 open tolean.TypeScript
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 def outcome : Eval.Outcome N → Outcome (Eval.Env N) (Except (Eval.Val N) (Eval.Val N))
   | .normal env => .normal env

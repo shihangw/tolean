@@ -144,7 +144,7 @@ def sections : List Section := [
   ⟨"sec-literals-numeric-literals", "12.9.3", "Numeric Literals", []⟩,
   -- §13 ECMAScript Language: Expressions {#sec-ecmascript-language-expressions}
   ⟨"sec-identifiers", "13.1", "Identifiers",
-    [``Proof.Scoped.none, ``Proof.Scoped.some]⟩,
+    [``Proof.Scoped.none, ``Proof.Scoped.some, ``Proof.Scoped.congr, ``Proof.constant_read]⟩,
   ⟨"sec-primary-expression-literals", "13.2.3", "Literals", []⟩,
   ⟨"sec-array-initializer", "13.2.4", "Array Initializer",
     [``Proof.mapM_sim, ``Proof.evalElems_cons, ``Proof.eval_spreadElem, ``Proof.evalElems_of_evalList]⟩,
@@ -347,7 +347,8 @@ def sections : List Section := [
     ``Proof.listMethod?_ne_mapIdx, ``Proof.listMethod?_ne_sortWith]⟩,
   -- §16 ECMAScript Language: Scripts and Modules {#sec-ecmascript-language-scripts-and-modules}
   ⟨"sec-source-text-module-record-initialize-environment", "16.2.1.6.4", "InitializeEnvironment",
-    [``Proof.module_resolves, ``Proof.declareTopLevel_ok, ``Proof.declareTopLevel_classes,
+    [``Proof.ConstantNames.congr, ``Proof.ConstantValues.congr,
+    ``Proof.module_resolves, ``Proof.declareTopLevel_ok, ``Proof.declareTopLevel_classes,
     ``Proof.declareTopLevel_global, ``Proof.translateDecl_ok,
     ``Proof.decls_ok, ``Proof.translateDecl_borrows, ``Proof.translateExports_ok, ``Proof.translateDecls_ok, ``Proof.functions_append,
     ``Proof.prepareInline_ok, ``Proof.prepareInlineErrors_ok,

@@ -25,7 +25,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript tolean.TypeScript.Syntax tolean.TypeScript.Translate
 open tolean.TypeScript.Eval (Val)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 omit [JSNumber N] in
 /-- Reading a name distributes over the choice of an environment. A local

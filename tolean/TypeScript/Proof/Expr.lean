@@ -10,7 +10,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript tolean.TypeScript.Syntax tolean.TypeScript.Translate
 open tolean.TypeScript.Eval (Val Outcome)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
@@ -1569,30 +1569,40 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
         | none =>
           simp only [hl] at h
           have hnone : ρs.lookup name = none := hs.none (by simp [Translate.Env.has, hl])
-          split at h
-          · -- `undefined`, where an optional value is expected.
-            rename_i hu
-            have hu' : name = "undefined" := by simpa using hu
-            subst hu'
+          cases hconstant : env.constants.find? (·.name == name) with
+          | some constant =>
+            simp only [hconstant, pure_ok] at h
+            obtain ⟨rfl, -⟩ := h
+            exact (constant_read hs.2.1.2.2.2.2 hs.2.2 hconstant hnone fs fuel sp).trans hv'
+          | none =>
+            simp only [hconstant] at h
+            have hmodule : Eval.resolveConstant m name = none := by
+              rw [hs.2.1.2.2.2.2.lookup name, hconstant]
+              rfl
             split at h
-            · simp only [pure_ok] at h
+            · -- `undefined`, where an optional value is expected.
+              rename_i hu
+              have hu' : name = "undefined" := by simpa using hu
+              subst hu'
+              split at h
+              · simp only [pure_ok] at h
+                obtain ⟨rfl, -⟩ := h
+                simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
+                subst hv'
+                simp [Eval.eval, hnone, hmodule]
+              · simp at h
+            cases hk : numberConstant? name with
+            | none => simp [hk] at h
+            | some k =>
+              simp [hk] at h
               obtain ⟨rfl, -⟩ := h
               simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
               subst hv'
-              simp [Eval.eval, hnone]
-            · simp at h
-          cases hk : numberConstant? name with
-          | none => simp [hk] at h
-          | some k =>
-            simp [hk] at h
-            obtain ⟨rfl, -⟩ := h
-            simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
-            subst hv'
-            unfold numberConstant? at hk
-            split at hk
-            · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-            · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-            · cases hk
+              unfold numberConstant? at hk
+              split at hk
+              · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+              · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+              · cases hk
         | some l =>
           simp only [hl] at h
           -- A local function may only be called.

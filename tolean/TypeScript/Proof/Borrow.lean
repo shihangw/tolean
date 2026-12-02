@@ -4,7 +4,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript.Syntax
 open tolean.TypeScript.Eval (Val Outcome)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 /-! ### Copying borrowed maps back -/
 
