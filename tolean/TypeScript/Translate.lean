@@ -2210,9 +2210,9 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
   | _ => none
 
 /-- The parameter and the body of the one argument of an array method: an
-arrow function with one parameter. -/
+arrow function with one parameter, a name or an array pattern. -/
 def callbackOf : List Expr → Option (Param × Expr)
-  | [.arrow _ _ [p] body] => if p.pattern.isNone then some (p, body) else none
+  | [.arrow _ _ [p] body] => some (p, body)
   | _ => none
 
 /-- The type of the field `key` that a property after a spread sets, where
@@ -3450,13 +3450,26 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let xs ← translateExpr fuel env none recv
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
-  let inner ← declare env p.span p.name .param elem
+  -- A pattern `([a, b]) => e` on an array of tuples becomes
+  -- `fun b => let a := b.1; let b := b.2.1; e`: the function's parameter is
+  -- the last name, which the last `let` shadows, so it hides no name of the
+  -- scope that the body reads.
+  let (inner, x, reads) ← match p.pattern with
+    | none => do pure (← declare env p.span p.name .param elem, p.name, [])
+    | some pattern => do
+      let tys ← orReject elem.tupleElems? p.span
+        "an array pattern parameter needs an array of tuples, such as [bigint, string][]"
+      if pattern.rest.isSome then reject p.span "a rest element on a tuple is not supported"
+      unless pattern.elems.length ≤ tys.length do reject p.span s!"the tuple has only {tys.length} elements"
+      let root ← orReject (pattern.elems.filterMap id).getLast? p.span "the pattern must name an element"
+      let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
+      pure (← declarePlaces p.span .param env reads, root, reads)
   let b ← translateExpr fuel inner (callbackExpected method expected) body
   let type ← callbackResult s body.span method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value p.name elem.lean b.value info, false, type⟩
+  return ⟨.listMethod method xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/

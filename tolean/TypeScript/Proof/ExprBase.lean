@@ -2922,12 +2922,10 @@ theorem listMethod?_map {name : String} (h : listMethod? name = some .map) : nam
 
 omit [JSNumber N] in
 theorem callbackOf_some {args : List Expr} {p : Param} {body : Expr}
-    (h : callbackOf args = some (p, body)) : p.pattern = none ∧ ∃ sa par, args = [.arrow sa par [p] body] := by
+    (h : callbackOf args = some (p, body)) : ∃ sa par, args = [.arrow sa par [p] body] := by
   unfold callbackOf at h
   split at h
-  · split at h
-    · cases h; rename_i hp; exact ⟨Option.isNone_iff_eq_none.mp hp, _, _, rfl⟩
-    · cases h
+  · cases h; exact ⟨_, _, rfl⟩
   · cases h
 
 theorem translateArrayMethod_sound {F : Nat}
@@ -2973,26 +2971,53 @@ theorem translateArrayMethod_sound {F : Nat}
   | none =>
     simp only [translateArrayMethod, hidx, pure_bind, bind_ok, orReject_ok] at h
     obtain ⟨⟨p, body⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
-    obtain ⟨hpp, sa, par, rfl⟩ := callbackOf_some hcb
+    obtain ⟨sa, par, rfl⟩ := callbackOf_some hcb
     simp only [ite_state] at h
     split at h
     · simp at h
     rename_i hr
     simp only [bind_ok, orReject_ok] at h
-    obtain ⟨xs, s₂, hxs, elem, s₃, ⟨helem, rfl⟩, -, s₄, -, inner, s₅, hdecl, b, s₆, hb, type, s₇, -, h⟩ := h
-    simp only [pure_ok] at h
-    obtain ⟨rfl, -⟩ := h
-    obtain ⟨-, rfl, -⟩ := declare_ok hdecl
+    obtain ⟨xs, s₂, hxs, elem, s₃, ⟨helem, rfl⟩, -, s₄, -, h⟩ := h
+    have key : ∃ x code' info, c.code = .listMethod method xs.value x elem.lean code' info ∧
+        ∀ (ρs ρo : Eval.Env N), Agree ρs ρo → Scoped m env ρs → CallbackSim m fs fuel ρs ρo p x body code' := by
+      cases hpp : p.pattern with
+      | none =>
+        simp only [hpp, bind_ok, pure_ok] at h
+        obtain ⟨inner, s₅, hd, b, s₆, hb, type, s₇, -, rfl, -⟩ := h
+        obtain ⟨-, rfl, -⟩ := declare_ok hd
+        refine ⟨_, _, _, rfl, fun ρs ρo ha hs => ?_⟩
+        have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
+          ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
+        simpa [letsIn] using callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hbody ha hs)
+      | some pattern =>
+        simp only [hpp, bind_ok, orReject_ok, ite_state] at h
+        obtain ⟨tys, s₅, ⟨htys, rfl⟩, h⟩ := h
+        split at h
+        · simp only [bind_ok] at h
+          obtain ⟨_, _, hrj, -⟩ := h
+          exact absurd hrj (reject_ne_ok _ _ _ _ _)
+        rename_i hrest
+        split at h
+        · rename_i hlen
+          simp only [bind_ok, orReject_ok, pure_ok] at h
+          obtain ⟨root, s₆, ⟨hroot, rfl⟩, inner, s₇, hdecl, b, s₈, hb, type, s₉, -, rfl, -⟩ := h
+          refine ⟨_, _, _, rfl, fun ρs ρo ha hs => ?_⟩
+          have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
+            ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
+          exact callbackSim_tuplePattern m fs fuel hpp (by simpa using hrest) hlen
+            (by rw [tuplePlaces_names _ _ _ hlen]; exact hroot) hdecl hbody ha hs
+        · simp only [bind_ok] at h
+          obtain ⟨_, _, hrj, -⟩ := h
+          exact absurd hrj (reject_ne_ok _ _ _ _ _)
+    obtain ⟨x, code', info, hc, hcb⟩ := key
+    rw [hc]
     intro ρs ρo v ha hs hv
     obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
     rw [eval_value] at hitems
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
-    have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>
-      ihE _ _ _ _ _ _ hb ρs ρo w ha hs (by rwa [eval_value] at hw)
     rw [eval_arrayMethod m fuel _ _ _ _ _ _ _ _ _ hname (by simpa using hr), hrecv]
-    exact methodVal_sim m fs fuel (callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hbody ha hs)) method (listMethod?_ne_mapIdx hname)
-      (listMethod?_ne_sortWith hname)
-      items v hval
+    exact methodVal_sim m fs fuel (hcb ρs ρo ha hs) method (listMethod?_ne_mapIdx hname)
+      (listMethod?_ne_sortWith hname) items v hval
 
 /-! ### `reduce` -/
 
