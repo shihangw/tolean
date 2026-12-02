@@ -254,4 +254,86 @@ theorem ObsLE.dropBar (nl : Bool) (y : TokenKind × Bool) : ObsLE [(.punct "|", 
   ObsLE.drop (fun r => by simp [followObs, Parse.typeArgumentFollowBinary])
     (by simp [Parse.typeArgumentFollowStartsExpression]) (fun d r => by simp [closeObs]) y
 
+/-- After a `>` at the end of `bs`, a token other than `import` sees only its
+own kind, so the source token `x` can be swapped for the printed end `c`. -/
+theorem followObs_end {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :
+    ∀ (bs : List (TokenKind × Bool)), (bs.map Prod.fst).getLast? = some last ∨ bs = [] →
+      last = .punct ">" ∨ bs ≠ [] → followObs (bs ++ x :: r) = false → followObs (bs ++ [c]) = false
+  | [], _, hb, h => by
+    rcases hb with hb | hb
+    · rw [List.nil_append, hgt hb] at h; exact absurd h (by simp)
+    · exact absurd rfl hb
+  | [(k, nl)], hl, _, h => by
+    have hk : k = last := by simpa using hl
+    subst hk
+    simp only [List.cons_append, List.nil_append, followObs, List.map_cons, List.head?_cons] at h ⊢
+    rw [startsExpression_next himp _ (some x.1)]
+    exact h
+  | (k, nl) :: c' :: bs, _, _, h => by
+    rw [List.cons_append, followObs_cons (b := (c' :: bs) ++ x :: r) (by simp)]
+    exact h
+
+/-- The source's scan passes with `x` after a node whose printed tokens end
+in `last`, so it passes with the printed end `c` there. -/
+theorem closeObs_end {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
+    (hc : ∀ d, closeObs d [c] = false) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat), (before.map Prod.fst).getLast? = some last ∨ before = [] →
+      closeObs d (before ++ x :: r) = false → closeObs d (before ++ [c]) = false
+  | [], d, _, _ => by simpa using hc d
+  | (k, nl) :: bs, d, hl, h => by
+    have hl' : (bs.map Prod.fst).getLast? = some last ∨ bs = [] := by
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs => left; simpa [List.getLast?_cons_cons] using hl
+    have hgk : k = .punct ">" → last = .punct ">" ∨ bs ≠ [] := by
+      intro hk
+      cases bs with
+      | nil => left; simp at hl; rcases hl with hl | hl <;> simp_all
+      | cons _ _ => exact .inr (by simp)
+    have ih := fun d' => closeObs_end himp hgt hc bs d' hl'
+    have hf := fun hk => followObs_end (c := c) himp hgt bs hl' (hgk hk)
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+/-- `ObsFollows` for the scans whose tokens before `rest` end in `last`, the
+last printed token of the node that `rest` follows; `none` asks it for every
+scan. -/
+def ObsFollowsAt (last : Option TokenKind) (rest after : List (TokenKind × Bool)) : Prop :=
+  ∀ before, (last = none ∨ (before.map Prod.fst).getLast? = last) →
+    closeObs 0 (before ++ rest) = false → closeObs 0 (before ++ after) = false
+
+theorem ObsFollowsAt.of_none {last : Option TokenKind} {rest after : List (TokenKind × Bool)}
+    (h : ObsFollowsAt none rest after) : ObsFollowsAt last rest after :=
+  fun before _ => h before (.inl rfl)
+
+/-- Tokens printed before `after` that pass wherever their source passes, with
+`rest` after both, keep
+`ObsFollowsAt`, for any last token before them. -/
+theorem ObsFollowsAt.prefix {last : Option TokenKind} {a b rest after : List (TokenKind × Bool)}
+    (h : ObsFollowsAt last rest after) (hab : ObsLE (a ++ rest) (b ++ rest)) (hl : last = none ∨ (b.map Prod.fst).getLast? = last)
+    (last' : Option TokenKind) : ObsFollowsAt last' (a ++ rest) (b ++ after) := by
+  intro before _ hb
+  have h' := hab before [] (by simpa only [List.append_assoc, List.append_nil] using hb)
+  simp only [List.append_nil] at h'
+  have hl' : last = none ∨ ((before ++ b).map Prod.fst).getLast? = last := by
+    rcases hl with hl | hl
+    · exact .inl hl
+    · cases hb' : b.map Prod.fst with
+      | nil => rw [hb'] at hl; exact .inl (by simpa using hl.symm)
+      | cons k ks =>
+        right; rw [List.map_append, hb', List.getLast?_append]; rw [hb'] at hl; simpa using hl
+  simpa only [List.append_assoc] using h (before ++ b) hl' (by simpa only [List.append_assoc] using h')
+
+/-- The printed end `c` of a statement or a group, such as `;` or `)`,
+after a node whose printed tokens end in `last`, where the source has `x`. -/
+theorem ObsFollowsAt.end_ {last : TokenKind} (himp : last ≠ .keyword "import") {x c : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
+    (hc : ∀ d, closeObs d [c] = false) : ObsFollowsAt (some last) (x :: r) [c] := by
+  intro before hl hb
+  rcases hl with hl | hl
+  · exact absurd hl (by simp)
+  · exact closeObs_end himp hgt hc before 0 (.inl hl) hb
+
 end tolean.TypeScript.Syntax
