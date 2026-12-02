@@ -1323,7 +1323,6 @@ def isUndefVal : Val N → Bool
 /- What a test that `undefinedTestOf` finds evaluates to: whether the local
 is `undefined`, or the negation. `===` with `undefined` is defined for every
 value, so this holds whatever the local holds. -/
-set_option maxHeartbeats 800000 in
 theorem undefinedTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {isEq : Bool}
     {value : Ty} {kind : IR.MatchNullKind}
     (h : undefinedTestOf env l = some (name, isEq, value, kind)) {ρ : Eval.Env N}
