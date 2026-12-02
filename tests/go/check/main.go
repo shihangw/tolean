@@ -218,16 +218,16 @@ func checkManifest(dir, ns string, opts, sources []string) error {
 	uncovered := missing == nil
 	manifest := filepath.Join(dir, ns+".lean.chain.json")
 	cert := filepath.Join(dir, ns+"Cert.lean")
-if !certified {
-if _, err := os.Stat(cert); err == nil {
-return fmt.Errorf("%s is committed, but the package is not marked certified", cert)
-}
-}
+	if !certified {
+		if _, err := os.Stat(cert); err == nil {
+			return fmt.Errorf("%s is committed, but the package is not marked certified", cert)
+		}
+	}
 	want, err := os.ReadFile(manifest)
 	if err != nil {
-if !os.IsNotExist(err) {
-return fmt.Errorf("read %s: %w", manifest, err)
-}
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("read %s: %w", manifest, err)
+		}
 		if certified {
 			return fmt.Errorf("missing %s", manifest)
 		}
@@ -388,11 +388,15 @@ func checkParseCertificate(source string) error {
 }
 
 func checkSourceCertificate(source, issue string, required bool) error {
-	file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), source, nil, parser.ParseComments)
 	if err != nil {
 		return err
 	}
 	args := []string{"translate-go"}
+	// A function whose doc comment has a line that starts with "Refused:"
+	// must get no theorem. Once a file marks one, each other function must
+	// get one, so a change in the rules cannot drop a case silently.
+	refused := map[string]bool{}
 	for _, decl := range file.Decls {
 		if f, ok := decl.(*ast.FuncDecl); ok {
 			name := f.Name.Name
@@ -406,6 +410,12 @@ func checkSourceCertificate(source, issue string, required bool) error {
 				}
 			}
 			args = append(args, "--root", name)
+			refused[name] = false
+			if f.Doc != nil {
+				for _, line := range strings.Split(f.Doc.Text(), "\n") {
+					refused[name] = refused[name] || strings.HasPrefix(line, "Refused:")
+				}
+			}
 		}
 	}
 	work, err := os.MkdirTemp("", "tolean-source-cert-")
@@ -432,6 +442,9 @@ func checkSourceCertificate(source, issue string, required bool) error {
 		return fmt.Errorf("%s must generate a certificate, not refuse it: %w\n%s", source, err, stderr)
 	}
 	if err := checkCertManifest(module + ".chain.json"); err != nil {
+		return err
+	}
+	if err := checkRefusals(source, module+".chain.json", refused); err != nil {
 		return err
 	}
 	root, err := filepath.Abs("../..")
@@ -477,6 +490,50 @@ func checkIssueCertificates() error {
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%s", strings.Join(failures, "\n"))
+	}
+	return nil
+}
+
+// checkRefusals requires the manifest at `path` to have a theorem for each
+// function in `refused` that is false and none for each that is true, once
+// some function is true.
+func checkRefusals(source, path string, refused map[string]bool) error {
+	marked := false
+	for _, r := range refused {
+		marked = marked || r
+	}
+	if !marked {
+		return nil
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var m struct {
+		Nodes []struct {
+			ID string `json:"id"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(text, &m); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
+	certified := map[string]bool{}
+	for _, n := range m.Nodes {
+		if name, ok := strings.CutPrefix(n.ID, "certificate:"); ok {
+			certified[name] = true
+		}
+	}
+	var wrong []string
+	for name, r := range refused {
+		if r && certified[name] {
+			wrong = append(wrong, name+" is marked Refused but has a theorem")
+		} else if !r && !certified[name] {
+			wrong = append(wrong, name+" has no theorem and is not marked Refused")
+		}
+	}
+	if len(wrong) > 0 {
+		slices.Sort(wrong)
+		return fmt.Errorf("%s: %s", source, strings.Join(wrong, "; "))
 	}
 	return nil
 }

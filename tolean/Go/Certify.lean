@@ -377,6 +377,28 @@ def indexFree (free types : List String) (_name : String) (body : IR.Body) : Boo
   !((bodyParts body).1.any slicing) &&
     body.refs.all fun r => free.contains r.name || types.contains r.name
 
+/-- How many levels of index `e` reads: `g[i][j]` reads two, and so does
+`int(s[j])` when the local `s` is `g[i]`. `binding` gives the value of a
+local; `fuel` bounds the locals it follows. -/
+def indexDepth (binding : String → Option IR.Expr) : Nat → IR.Expr → Nat
+  | fuel + 1, .ext .sliceAt (xs :: _) | fuel + 1, .ext .byteAt (xs :: _)
+  | fuel + 1, .ext .sliceFault (xs :: _) | fuel + 1, .ext .indexFault (xs :: _) =>
+    indexDepth binding fuel xs + 1
+  | fuel + 1, .var n => match binding n with
+    | some e => indexDepth binding fuel e
+    | none => 0
+  | _, _ => 0
+
+/-- The parts of the bodies of the loops in `b`, nested loops included. -/
+def loopParts : IR.Body → List IR.Expr
+  | .ite _ a b | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
+    loopParts a ++ loopParts b
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => loopParts rest
+  | .letCall _ _ _ _ _ _ _ body _ rest => loopParts body ++ loopParts rest
+  | .fold _ _ body _ rest _ => (bodyParts body).1 ++ loopParts rest
+  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
+
 /-- Whether the function with `params`, result `ret` and `body` may index
 in a way that the link proof cannot afford (#406). The proof unfolds and
 splits each index again, and when an index takes its position or its slice
@@ -409,9 +431,18 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
     | _ => false
   -- A loop binds its state again, which only writes change.
   let states := loopStates body
+  -- A read after a write to a slice of slices splits on the write at each
+  -- level and exceeds the limit too (`Nested` in issue-425.go), so the
+  -- exception holds only for a slice whose items are no slices, or one that
+  -- nothing reads by index.
+  let nested (n : String) :=
+    es.any (fun | .ext .sliceAt (.var m :: _) => m == n | _ => false) &&
+    (params.any (fun (m, t) => m == n && (t matches .list (.list _))) || bound.any fun
+      | (m, some (.list _ t)) => m == n && (t matches .list _)
+      | _ => false)
   let once (n : String) :=
     let writes := (bound.filter (write n)).length
-    (bound.filter fun b => b.1 == n && (writes > 1 || !write n b)).length -
+    (bound.filter fun b => b.1 == n && (writes > 1 || nested n || !write n b)).length -
       (states.filter (· == n)).length
   let param (n : String) :=
     params.any (fun (m, t) => m == n && t == .int) && once n == 0
@@ -456,6 +487,9 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
     | .ext .byteAt (xs :: i :: _) | .ext .indexFault (xs :: i :: _)
     | .ext .sliceSet (xs :: i :: _) => base xs && pos i
     | _ => true
+  let binding (n : String) : Option IR.Expr :=
+    (bound.find? (·.1 == n)).bind (·.2)
+  let depth := indexDepth binding (bound.length + 8)
   -- A callee may index at an argument, so an argument that carries an index,
   -- directly or through a local, chains the two indexes. Whether or not the
   -- function indexes itself, each argument of a callee that may index
@@ -477,7 +511,11 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
     | a => field a
   (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
     (fun (callee, args) => !free.contains callee && !args.all argument) ||
-  es.any isIndex && !(es.all allowed)
+  es.any isIndex && (!(es.all allowed) ||
+    -- Four levels that end in a byte of a string, or four levels in a loop
+    -- body, exceed the limit (`Bytes4` and `Loop4` in issue-425.go).
+    es.any (fun | e@(.ext .byteAt _) => depth e > 3 | _ => false) ||
+    (loopParts body).any (depth · > 3))
 
 /-- The decoder of a type that a loop lemma reads back from the environment:
 a function from `Eval.Val` to the Lean value. -/

@@ -25,10 +25,18 @@ that had certificates before (#425).
   each level it would cost twice the level below. Four, five, eight and
   twelve levels compile in under ten seconds, and the step leaves the goal
   as it was unless it closes it.
+- **Limits of depth.** Two shapes still exceed the heartbeat limit at four
+  levels: a byte of a string, as in `int(g[i][j][k][l])`, and any index in
+  a loop body, where the loop step proves the chain again. The allowlist
+  refuses an index four or more levels deep in either place, counting the
+  levels that a local adds. Three levels still have certificates.
 - **A read after one write.** A read after a write of a list literal
   rewrites with `List.getElem_set` and `List.getElem_cons` and splits on
   the positions. After two writes of the same slice the proof exceeds the
   heartbeat limit, so the allowlist counts each write as a binding then.
+  A read by index of a slice of slices after one write splits on the write
+  at each level and also exceeds it, so a write to such a slice counts as a
+  binding when the function also reads the slice by index.
 - **Finish on an element.** When the interpreter encodes an element before
   it takes the zero value, and the printed function after, `go_opt` splits
   on `xs[i]?`, in the goal or a hypothesis, and each case closes by simp.
@@ -45,9 +53,11 @@ that had certificates before (#425).
   levels and a write. tests/certificates/issue-425.go tries each relaxed
   rule and one step past it: five and eight levels, a local of a local, an
   index at a loop element and at an index of it, one and two writes, a write
-  in a loop, a method with a struct literal, and a struct literal that holds
-  an index. A function that the allowlist admits must have a theorem that
-  Lean accepts.
+  in a loop, a method with a struct literal, a struct literal that holds
+  an index, a string byte and a loop at three and four levels, and a read
+  of a slice of slices after a write. A doc comment line that starts with
+  `Refused:` marks a function that must get no theorem. In a file with such
+  a mark, every other function must get one, and Lean must accept it.
 
 ## Why
 
@@ -59,5 +69,7 @@ settles both without raising `maxHeartbeats`.
 ## What is left
 
 Chained indexes, such as `g[g[i]]` or an index at the result of a helper,
-and two writes of one slice, still exceed the limit. The plan keeps them as a
+two writes of one slice, a read of a slice of slices after a write, and
+four levels of index in a loop body or before a string byte, still exceed
+the limit. The plan keeps them as a
 Later row; `index3/uncovered` names the twenty functions.
