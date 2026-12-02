@@ -49,15 +49,35 @@ that had certificates before (#425).
   indexes nothing, and a struct literal of plain fields as an argument are
   allowed. An index at a value that another index or a call gives stays out
   and keeps its entry in `uncovered`.
+- **Shapes, not exceptions.** Two rounds of review each found a shape that
+  the rule let through and Lean then rejected. So `deepIndex` now lists the
+  shapes it admits and refuses everything else with a reason that names the
+  limit. Index levels count the byte of a string and follow locals and
+  calls: `bodyIndexDepth` gives each function the deepest index it reads,
+  its callees' included. A loop body may call a function that reads at most
+  two levels, and may itself read at most three. Outside a loop, a local
+  list literal may be indexed one level deep. A write to a slice of strings
+  counts like a write to a slice of slices when the function also reads
+  it.
+- **Enumeration.** tests/go/enumerate writes one package for each
+  combination of one to five levels, an `int` or string leaf, a parameter
+  or local literal, a local alias, a helper call, no loop, a counted loop or
+  a range loop, and zero to two writes. It certifies each one and compiles
+  every certificate that covers a function. Of the 420 cases, 67 get
+  theorems that Lean accepts, 251 are refused, 102 do not translate, and
+  none fail.
 - **Regressions.** tests/certificates/issue-406.go has three and four
   levels and a write. tests/certificates/issue-425.go tries each relaxed
   rule and one step past it: five and eight levels, a local of a local, an
   index at a loop element and at an index of it, one and two writes, a write
   in a loop, a method with a struct literal, a struct literal that holds
   an index, a string byte and a loop at three and four levels, and a read
-  of a slice of slices after a write. A doc comment line that starts with
-  `Refused:` marks a function that must get no theorem. In a file with such
-  a mark, every other function must get one, and Lean must accept it.
+  of a slice of slices after a write. The enumerator added a three-level
+  helper called in a loop, a two-level one in a range loop, a string byte
+  after a write, and a two-level local literal in and out of a loop. A doc
+  comment line that starts with `Refused:` marks a function that must get
+  no theorem. Every other function in tests/certificates must get one, and
+  Lean must accept it, whether or not the file marks any.
 
 ## Why
 
@@ -69,7 +89,11 @@ settles both without raising `maxHeartbeats`.
 ## What is left
 
 Chained indexes, such as `g[g[i]]` or an index at the result of a helper,
-two writes of one slice, a read of a slice of slices after a write, and
-four levels of index in a loop body or before a string byte, still exceed
-the limit. The plan keeps them as a
+two writes of one slice, a read of a slice of slices or strings after a
+write, four levels of index in a loop body or before a string byte, a call
+in a loop of a function that reads three levels, and two levels of a local
+list literal outside a loop still exceed the limit. The loop rule is
+conservative: a helper that reads two levels and a string byte compiles in
+a loop, but counts as three and is refused. Reusing the callee's link
+lemma in the loop step would lift that limit. The plan keeps them as a
 Later row; `index3/uncovered` names the twenty functions.

@@ -394,8 +394,9 @@ func checkSourceCertificate(source, issue string, required bool) error {
 	}
 	args := []string{"translate-go"}
 	// A function whose doc comment has a line that starts with "Refused:"
-	// must get no theorem. Once a file marks one, each other function must
-	// get one, so a change in the rules cannot drop a case silently.
+	// must get no theorem, and each other function must get one, so a change
+	// in the rules cannot drop a case silently. A parse fixture is held to
+	// this only once it marks a function.
 	refused := map[string]bool{}
 	for _, decl := range file.Decls {
 		if f, ok := decl.(*ast.FuncDecl); ok {
@@ -444,7 +445,7 @@ func checkSourceCertificate(source, issue string, required bool) error {
 	if err := checkCertManifest(module + ".chain.json"); err != nil {
 		return err
 	}
-	if err := checkRefusals(source, module+".chain.json", refused); err != nil {
+	if err := checkRefusals(source, module+".chain.json", refused, required); err != nil {
 		return err
 	}
 	root, err := filepath.Abs("../..")
@@ -495,10 +496,12 @@ func checkIssueCertificates() error {
 }
 
 // checkRefusals requires the manifest at `path` to have a theorem for each
-// function in `refused` that is false and none for each that is true, once
-// some function is true.
-func checkRefusals(source, path string, refused map[string]bool) error {
-	marked := false
+// function in `refused` that is false and none for each that is true. A
+// required regression under tests/certificates is always checked, so
+// removing every mark cannot turn the check off. A parse fixture is checked
+// once some function is marked.
+func checkRefusals(source, path string, refused map[string]bool, required bool) error {
+	marked := required
 	for _, r := range refused {
 		marked = marked || r
 	}

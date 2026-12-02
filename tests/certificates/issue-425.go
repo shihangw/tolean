@@ -151,3 +151,62 @@ func Nested3(a, b, i, j, k, l int) int {
 	xs[i] = [][]int{[]int{b}}
 	return xs[j][k][l]
 }
+
+// The cases below come from tests/go/enumerate.
+
+// Deep3 reads three levels of index.
+func Deep3(g [][][]int, i, j, k int) int { return g[i][j][k] }
+
+// Deep3Loop calls Deep3 in a counted loop.
+//
+// Refused: the loop step unfolds the link of Deep3, and three levels of
+// index in a loop body exceed the heartbeat limit.
+func Deep3Loop(g [][][]int, j, k int) int {
+	s := 0
+	for i := 0; i < 2; i++ {
+		x := Deep3(g, i, j, k)
+		s += x
+	}
+	return s
+}
+
+// Deep2 reads two levels of index.
+func Deep2(g [][]int, i, j int) int { return g[i][j] }
+
+// Deep2Range calls Deep2 in a range loop.
+func Deep2Range(g [][]int, xs []int, j int) int {
+	s := 0
+	for _, i := range xs {
+		x := Deep2(g, i, j)
+		s += x
+	}
+	return s
+}
+
+// StrWrite reads a byte of a string after a write to the slice of strings.
+//
+// Refused: the read splits on the write at each level, as in Nested.
+func StrWrite(i, j, k int) int {
+	xs := []string{"a", "b"}
+	xs[i] = "abc"
+	return int(xs[j][k])
+}
+
+// Lit2 reads two levels of a local list literal.
+//
+// Refused: outside a loop, the proof splits on more bounds than go_bools
+// takes.
+func Lit2(i, j int) int {
+	g := [][]int{[]int{1, 1}, []int{1, 1}}
+	return g[i][j]
+}
+
+// Lit2Loop reads two levels of a local list literal in a loop.
+func Lit2Loop(j int) int {
+	g := [][]int{[]int{1, 1}, []int{1, 1}}
+	s := 0
+	for i := 0; i < 2; i++ {
+		s += g[i][j]
+	}
+	return s
+}
