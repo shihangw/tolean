@@ -690,7 +690,7 @@ def exprSortObligations : IR.Expr → List SortObligation
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ | .proj a _ _ => exprSortObligations a
   | .ite a b c => exprSortObligations a ++ exprSortObligations b ++ exprSortObligations c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprSortObligations a ++ exprSortObligations b
   | .call _ args | .list args _ | .ext _ args | .tuple args => exprListSortObligations args
