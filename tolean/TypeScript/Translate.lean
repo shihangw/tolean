@@ -6280,6 +6280,36 @@ def ownExportNames (m : Module) : List String :=
     | .exports _ names none => (names.filter (!·.typeOnly)).map (·.binding)
     | _ => []
 
+/-- Constants exported directly or through a local export list keep the
+identity of their defining declaration. -/
+def Ctx.ownConstantExports (c : Ctx) (m : Module) : List ConstantInfo :=
+  let direct := m.decls.filterMap fun
+    | .exportedVar _ d => some d.name
+    | _ => none
+  (direct ++ (exportListed m).filterMap fun n =>
+      if n.typeOnly then none else some n.binding).filterMap fun name => do
+    let own ← Eval.exportedConstant m name
+    let value ← c.constants.find? fun k => k.file == c.file && k.name == own
+    return { value.rename name with exported := true }
+
+def Ctx.reexportedConstants (c : Ctx) (m : Module) : List ConstantInfo :=
+  (reexportValueNames m).filterMap fun name =>
+    if (Eval.exportedConstant m name).isSome then none else do
+      let (target, other) ← Eval.reexportSource c.file m name
+      let iface ← c.interfaces.lookup target
+      let value ← iface.constants.find? (·.name == other)
+      return { value.rename name with exported := true }
+
+/-- Each constant that the interface of `m` offers is not also a function
+that `m` exports, and a re-export of its name names a constant of the
+interface it comes from. Distinct bound names and `duplicateExport?` already
+imply this; the check states it where the borrow proof needs it. -/
+def constantExportsFaithful (c : Ctx) (m : Module) : Bool :=
+  (c.ownConstantExports m ++ c.reexportedConstants m).all fun k =>
+    (Eval.exportedFunction m k.name).isNone &&
+    (Eval.reexportSource c.file m k.name).all fun (t, o) =>
+      (c.interfaces.lookup t).any fun i => i.constants.any (·.name == o)
+
 /-- Facts that the interface of `m` passes on to the files that import from
 it. Each function of the file borrows what `Eval.moduleBorrows` says. A name
 that the file exports a function of its own as is not an exported string enum
@@ -6290,7 +6320,8 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
   (c.functions.all fun f => f.file != c.file || f.borrow == (Eval.moduleBorrows m).lookup f.name) &&
   ((ownExportNames m).all fun n => (Eval.exportedFunction m n).isNone ||
     ((Eval.enumsOf m true).lookup n).isNone && (Eval.reexportSource c.file m n).isNone) &&
-  ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone)
+  ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone) &&
+  constantExportsFaithful c m
 
 /-- The expression under its type ascriptions. -/
 def stripAscribe : IR.Expr → IR.Expr
@@ -6471,26 +6502,6 @@ def Ctx.reexportedEnums (c : Ctx) (m : Module) : List EnumInfo :=
       let (target, other) ← Eval.reexportSource c.file m name
       let iface ← c.interfaces.lookup target
       (iface.stringEnum? other).map fun (e, _) => e.rename name
-
-/-- Constants exported directly or through a local export list keep the
-identity of their defining declaration. -/
-def Ctx.ownConstantExports (c : Ctx) (m : Module) : List ConstantInfo :=
-  let direct := m.decls.filterMap fun
-    | .exportedVar _ d => some d.name
-    | _ => none
-  (direct ++ (exportListed m).filterMap fun n =>
-      if n.typeOnly then none else some n.binding).filterMap fun name => do
-    let own ← Eval.exportedConstant m name
-    let value ← c.constants.find? fun k => k.file == c.file && k.name == own
-    return { value.rename name with exported := true }
-
-def Ctx.reexportedConstants (c : Ctx) (m : Module) : List ConstantInfo :=
-  (reexportValueNames m).filterMap fun name =>
-    if (Eval.exportedConstant m name).isSome then none else do
-      let (target, other) ← Eval.reexportSource c.file m name
-      let iface ← c.interfaces.lookup target
-      let value ← iface.constants.find? (·.name == other)
-      return { value.rename name with exported := true }
 
 def Ctx.interface (c : Ctx) (usesNumber : Bool) (numberVar : String)
     (listed : List (List ImportName × String) := []) (m : Module := ⟨[]⟩) : Interface :=
