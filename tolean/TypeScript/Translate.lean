@@ -677,6 +677,7 @@ mutual
 /-- Read requirements from the translated tree, because isolated declaration
 translation restores its temporary state. -/
 def exprSortObligations : IR.Expr → List SortObligation
+  | .const _ => []
   | .listMethod method items param elem body info =>
     exprSortObligations items ++ exprSortObligations body ++
       (match method with

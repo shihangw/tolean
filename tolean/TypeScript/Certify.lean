@@ -381,6 +381,7 @@ partial def comparesNumbers : IR.Expr → Bool
 
 /-- The callbacks in `e`, inner ones first, in the order of the source. -/
 partial def exprCallbacks : IR.Expr → List Callback
+  | .const _ => []
   | .listMethod method items param elem body info =>
     exprCallbacks items ++ exprCallbacks body ++ [(.list method, param, elem, body, info, items)]
   | .listFold items init acc param elem body info =>
@@ -400,6 +401,7 @@ partial def exprCallbacks : IR.Expr → List Callback
 
 /-- The names that `e` reads. -/
 partial def exprNames : IR.Expr → List String
+  | .const _ => []
   | .var n => [n]
   | .listMethod _ items _ _ body _ => exprNames items ++ exprNames body
   | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
@@ -474,6 +476,7 @@ mutual
 /-- Free names of list inputs and their callbacks. Each callback removes
 its own binders after visiting nested callbacks. -/
 def sortInputNames : IR.Expr → List String
+  | .const _ => []
   | .listMethod method items param _ cb _ =>
     let bound := param :: (match method with | .mapIdx index => [index] | _ => [])
     sortInputNames items ++ (sortInputNames cb).filter (fun n => !bound.contains n)
@@ -546,6 +549,7 @@ mutual
 /-- Calls outside callback bodies. A source-call count below checks that no
 call which needs a condition was hidden in a callback or another scope. -/
 def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
+  | .const _ => []
   | .call ref args => (if ref.name == callee then [([], args)] else []) ++ conditionCallsList callee args
   | .listMethod _ items _ _ _ _ => conditionCalls callee items
   | .listFold items init _ _ _ _ _ => conditionCalls callee items ++ conditionCalls callee init

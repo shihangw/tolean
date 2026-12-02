@@ -26,7 +26,15 @@ namespace tolean.TypeScript.IR
 
 open tolean.TypeScript.Eval (Val Env Outcome)
 
-variable {N : Type} [JSNumber N]
+/-- The immutable module values visible throughout one evaluation. Recursive
+calls share this table, but local bindings remain in `Env`. -/
+class Constants (N : Type) where
+  values : List (DeclRef × Val N)
+
+/-- Code without module constants keeps the existing evaluator interface. -/
+instance (priority := low) emptyConstants : Constants N := ⟨[]⟩
+
+variable {N : Type} [JSNumber N] [Constants N]
 
 /-- The value in the interpreter of an error that a translated function
 throws: the object of `new Error(m)`, or the `RangeError` of a built-in
@@ -40,7 +48,7 @@ body. -/
 def functions (decls : List Decl) : List (String × List String × Body) :=
   decls.filterMap fun
     | .function name params _ body => some (name, params.map (·.1), body)
-    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. => none
+    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. | .const .. => none
 
 /-- The functions of the output of a program, under the file of each: the
 output of each file, with that file's path. -/
@@ -443,6 +451,7 @@ mutual
 /-- The value of `e`. `fuel` bounds the depth of nested calls. -/
 def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     Expr → Option (Val N)
+  | .const ref => Constants.values.lookup ref
   | .int n => some (.int n)
   | .none => some .null
   | .ascribe e _ => Expr.eval fs fuel ρ e
@@ -822,6 +831,16 @@ termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 end
 
+/-- Initialize immutable declarations in program order. A constant is not a
+function, so `functionsOf` does not expose it as a callable declaration.
+Initializers run in an empty local environment and see only prior constants. -/
+def constantsOf (program : List (String × List Decl)) : Option (Constants N) :=
+  (program.flatMap fun (file, decls) => decls.filterMap fun
+    | .const name _ value => some (⟨file, name⟩, value)
+    | _ => none).foldlM (fun table (ref, value) =>
+      letI : Constants N := table
+      (Expr.eval [] 0 [] value).map fun v => ⟨(ref, v) :: table.values⟩) ⟨[]⟩
+
 /-- Call the function `key` of the output with `args`: `.ok` of the value it
 returns, or `.error` of the error it throws. -/
 def callIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
@@ -839,5 +858,17 @@ none when it throws. -/
 def runIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
     (fuel : Nat := 64) : Option (Val N) :=
   (callIn fs key args fuel).bind Except.toOption
+
+/-- Call a program after its immutable module declarations have initialized. -/
+def callProgramIn (program : List (String × List Decl)) (key : DeclRef)
+    (args : List (Val N)) (fuel : Nat := 64) : Option (Except (Val N) (Val N)) :=
+  (constantsOf program).bind fun table =>
+    letI : Constants N := table
+    callIn (functionsOf program) key args fuel
+
+/-- The returned value of a program call, after constant initialization. -/
+def runProgramIn (program : List (String × List Decl)) (key : DeclRef)
+    (args : List (Val N)) (fuel : Nat := 64) : Option (Val N) :=
+  (callProgramIn program key args fuel).bind Except.toOption
 
 end tolean.TypeScript.IR
