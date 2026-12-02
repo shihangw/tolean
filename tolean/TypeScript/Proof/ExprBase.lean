@@ -1648,6 +1648,7 @@ theorem bigintLiteralNat_eval (e : Expr) {k : Nat} (h : bigintLiteralNat? e = so
       simp [Eval.eval, hb, Int.toNat_of_nonneg this]
   | case3 e h1 h2 => simp [bigintLiteralNat?] at h
 
+omit [IR.Constants N] in
 /-- `a ** k` on bigints, with a literal `k`: the interpreter raises the value
 of `a` to the power `k`, which is not negative. -/
 theorem binary_exp_literal {l r : Expr} {ρ : Eval.Env N} {k : Nat} {x : Int}
@@ -3103,6 +3104,7 @@ theorem evalInt_lit {ρ : Eval.Env N} {e : Expr} {k : Int} (h : Eval.intLiteral?
     Eval.evalInt m fuel ρ e = some k := by
   unfold Eval.evalInt; simp [h]
 
+omit [IR.Constants N] in
 /-- `xs.slice(start, end)` with integer literals: the interpreter evaluates
 the array, and `sliceList` gives the elements. -/
 theorem eval_slice (sp sp' : Span) (recv : Expr) (args : List Expr) {bounds : List Int} {start : Int}
