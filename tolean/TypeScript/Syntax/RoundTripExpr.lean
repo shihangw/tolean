@@ -3927,32 +3927,173 @@ theorem scanKinds_append (d : Nat) (a b : List TokenKind) :
     split <;> simp_all
     all_goals split <;> simp_all
 
-/-- A scan that passes through `ks` leaves the bracket depth unchanged.
-It may instead stop at `>` or at a token that rules out type arguments. -/
-def Neutral (ks : List TokenKind) : Prop :=
-  ∀ d, match scanKinds d ks with
-    | .more n => n = d
-    | .done _ => True
+/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
+def followObs : List (TokenKind × Bool) → Bool
+  | [] => true
+  | (k, nl) :: rest =>
+    match k with
+    | .punct "(" => true
+    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
+    | _ => nl || Parse.typeArgumentFollowBinary k ||
+        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
 
-theorem Neutral.nil : Neutral [] := fun _ => rfl
+/-- `followObs` reads the tail of a list only through its first kind. -/
+theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Bool)}
+    (h : (a.map Prod.fst).head? = (b.map Prod.fst).head?) :
+    followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
+  simp only [followObs]; rw [h]
+
+/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
+theorem followObs_seen (ts : List Token) :
+    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
+  cases ts with
+  | nil => rfl
+  | cons t r =>
+    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
+    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
+    by_cases hk : t.kind = .punct "("
+    · simp [hk]
+    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
+      simp only [hb, Bool.and_true]
+      generalize t.kind = k
+      split <;> simp_all
+
+/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
+def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else closeObs (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else closeObs depth rest
+    | .punct ">" => followObs rest || closeObs depth rest
+    | _ => closeObs depth rest
+
+/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
+theorem closeObs_seen (depth : Nat) (ts : List Token) :
+    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t r ih =>
+    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
+    split <;> simp_all [followObs_seen]
+
+/-- Every `>` is a candidate for `closeObs`, and `possibleTypeArgumentClose`
+returns true only where `closesTypeArguments` does. -/
+theorem closesKinds_of_closeObs : ∀ {d : Nat} {xs : List (TokenKind × Bool)},
+    closeObs d xs = true → closesKinds d (xs.map Prod.fst) = true
+  | _, [], h => by simp [closeObs] at h
+  | d, (k, nl) :: xs, h => by
+    have ih : ∀ {d'}, closeObs d' xs = true → closesKinds d' (xs.map Prod.fst) = true :=
+      fun h => closesKinds_of_closeObs h
+    simp only [closeObs] at h
+    simp only [List.map_cons, closesKinds]
+    split <;> simp_all
+
+/-- `closeObs` ignores the newline flag of a `(`, wherever it is. -/
+theorem closeObs_paren (d : Nat) (pre a : List (TokenKind × Bool)) (nl : Bool) :
+    closeObs d (pre ++ (.punct "(", nl) :: a) = closeObs d (pre ++ (.punct "(", false) :: a) := by
+  have hf : ∀ (pre : List (TokenKind × Bool)),
+      followObs (pre ++ (.punct "(", nl) :: a) = followObs (pre ++ (.punct "(", false) :: a) := by
+    intro pre
+    match pre with
+    | [] => simp [followObs]
+    | [(k, f)] => exact followObs_cons rfl
+    | (k, f) :: _ :: _ => exact followObs_cons rfl
+  induction pre generalizing d with
+  | nil => simp [closeObs]
+  | cons p pre ih =>
+    obtain ⟨k, f⟩ := p
+    simp only [List.cons_append, closeObs]
+    split <;> simp_all
+
+/-- `followObs` after a prefix depends on what follows only through the
+first kind and its own answer. -/
+theorem followObs_append {x a b : List (TokenKind × Bool)}
+    (hh : (a.map Prod.fst).head? = (b.map Prod.fst).head?) (hf : followObs a = followObs b) :
+    followObs (x ++ a) = followObs (x ++ b) := by
+  match x with
+  | [] => exact hf
+  | [(k, nl)] => exact followObs_cons hh
+  | (k, nl) :: _ :: _ => exact followObs_cons (by simp)
+
+/-- `closeObs` passes through `x` and comes back to the depth where it
+started, unless it stops first. So what follows matters only through what
+`AfterEquivObs` compares, at any depth. -/
+def NeutralObs (x : List (TokenKind × Bool)) : Prop :=
+  ∀ d (a b : List (TokenKind × Bool)), (a.map Prod.fst).head? = (b.map Prod.fst).head? →
+    followObs a = followObs b → closeObs d a = closeObs d b → closeObs d (x ++ a) = closeObs d (x ++ b)
+
+theorem NeutralObs.nil : NeutralObs [] := fun _ _ _ _ _ h => h
+
+theorem NeutralObs.append {x y : List (TokenKind × Bool)} (hx : NeutralObs x) (hy : NeutralObs y) :
+    NeutralObs (x ++ y) := by
+  intro d a b hh hf hc
+  rw [List.append_assoc, List.append_assoc]
+  apply hx d
+  · cases y with
+    | nil => simpa using hh
+    | cons p y => simp
+  · exact followObs_append hh hf
+  · exact hy d a b hh hf hc
+
+/-- A token other than a bracket and the end of the file, with any newline flag. -/
+theorem NeutralObs.one {k : TokenKind} (nl : Bool) (h1 : k ∉ [.punct "(", .punct "[", .punct "{",
+    .punct ")", .punct "]", .punct "}", .eof]) : NeutralObs [(k, nl)] := by
+  intro d a b _ hf hc
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h1
+  simp only [List.cons_append, List.nil_append, closeObs]
+  split <;> simp_all
+
+/-- A group in brackets, with any newline flags. -/
+theorem NeutralObs.enclosed {o c : String} (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"])
+    (nlo nlc : Bool) {x : List (TokenKind × Bool)} (h : NeutralObs x) :
+    NeutralObs ((.punct o, nlo) :: (x ++ [(.punct c, nlc)])) := by
+  intro d a b _ _ hcl
+  have hopen : ∀ t, closeObs d ((.punct o, nlo) :: t) = closeObs (d + 1) t := by
+    simp at ho; rcases ho with rfl | rfl | rfl <;> intro t <;> simp [closeObs]
+  simp only [List.cons_append, hopen, List.append_assoc]
+  apply h (d + 1)
+  · rfl
+  · simp at hc; rcases hc with rfl | rfl | rfl <;>
+      simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression]
+  · simp at hc; rcases hc with rfl | rfl | rfl <;> simpa [closeObs] using hcl
+
+/-- A scan that passes through `ks` leaves the bracket depth unchanged.
+It may instead stop at `>` or at a token that rules out type arguments.
+The same holds for `closeObs` on the tokens printed on one line. -/
+def Neutral (ks : List TokenKind) : Prop :=
+  (∀ d, match scanKinds d ks with
+    | .more n => n = d
+    | .done _ => True) ∧ NeutralObs (sameLine ks)
+
+/-- Printed tokens that `Neutral` covers are neutral for `closeObs` too. -/
+theorem Neutral.obs {ks : List TokenKind} (h : Neutral ks) : NeutralObs (sameLine ks) := h.2
+
+theorem Neutral.nil : Neutral [] := ⟨fun _ => rfl, NeutralObs.nil⟩
 
 theorem Neutral.append {a b : List TokenKind} (ha : Neutral a) (hb : Neutral b) :
     Neutral (a ++ b) := by
-  intro d
+  refine ⟨fun d => ?_, by rw [sameLine_append]; exact ha.2.append hb.2⟩
   rw [scanKinds_append]
-  have h := ha d
+  have h := ha.1 d
   cases hs : scanKinds d a with
   | done v => trivial
   | more n =>
     simp only [hs] at h
     subst n
-    exact hb d
+    exact hb.1 d
 
 theorem Neutral.congr {ks a b : List TokenKind} (h : Neutral ks) {d : Nat}
     (hab : closesKinds d a = closesKinds d b) :
     closesKinds d (ks ++ a) = closesKinds d (ks ++ b) := by
   rw [closesKinds_scan, closesKinds_scan, scanKinds_append, scanKinds_append]
-  have hn := h d
+  have hn := h.1 d
   cases hs : scanKinds d ks with
   | done v => rfl
   | more n =>
@@ -3963,7 +4104,9 @@ theorem Neutral.congr {ks a b : List TokenKind} (h : Neutral ks) {d : Nat}
 /-- A token other than a bracket, a `;` and the end of the file. -/
 theorem Neutral.one {k : TokenKind} (h1 : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]",
     .punct "}", .punct ";", .eof]) : Neutral [k] := by
-  intro d
+  refine ⟨fun d => ?_, NeutralObs.one false (by
+    simp at h1 ⊢
+    exact ⟨h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.1, h1.2.2.2.2.2.2.2⟩)⟩
   simp at h1
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h1
   by_cases hs : k ∈ [.punct "&&", .punct "||", .punct "??",
@@ -3981,20 +4124,20 @@ theorem Neutral.one {k : TokenKind} (h1 : k ∉ [.punct "(", .punct "[", .punct 
   | eof => exact absurd rfl h8
   | _ => rfl
 
-theorem Neutral.semicolon : Neutral [.punct ";"] := by
-  intro d
-  cases d <;> simp [scanKinds]
+theorem Neutral.semicolon : Neutral [.punct ";"] :=
+  ⟨fun d => by cases d <;> simp [scanKinds], NeutralObs.one false (by simp)⟩
 
 /-- A group in brackets. -/
 theorem Neutral.enclosed {o c : String} (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"])
     {ks : List TokenKind} (h : Neutral ks) : Neutral (.punct o :: (ks ++ [.punct c])) := by
-  intro d
+  refine ⟨fun d => ?_, by
+    rw [sameLine_cons, sameLine_append]; exact NeutralObs.enclosed ho hc false false h.2⟩
   have hopen : scanKinds d (.punct o :: (ks ++ [.punct c])) =
       scanKinds (d + 1) (ks ++ [.punct c]) := by
     simp at ho
     rcases ho with rfl | rfl | rfl <;> simp [scanKinds]
   rw [hopen, scanKinds_append]
-  have hn := h (d + 1)
+  have hn := h.1 (d + 1)
   cases hs : scanKinds (d + 1) ks with
   | done v => trivial
   | more n =>
@@ -4252,61 +4395,6 @@ theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.
 end
 
 
-/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
-def followObs : List (TokenKind × Bool) → Bool
-  | [] => true
-  | (k, nl) :: rest =>
-    match k with
-    | .punct "(" => true
-    | .punct "<" | .punct ">" | .punct "+" | .punct "-" => false
-    | _ => nl || Parse.typeArgumentFollowBinary k ||
-        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
-
-/-- `followObs` reads the tail of a list only through its first kind. -/
-theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Bool)}
-    (h : (a.map Prod.fst).head? = (b.map Prod.fst).head?) :
-    followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
-  simp only [followObs]; rw [h]
-
-/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
-theorem followObs_seen (ts : List Token) :
-    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
-  cases ts with
-  | nil => rfl
-  | cons t r =>
-    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
-    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
-    by_cases hk : t.kind = .punct "("
-    · simp [hk]
-    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
-      simp only [hb, Bool.and_true]
-      generalize t.kind = k
-      split <;> simp_all
-
-/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
-def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
-  | [] => false
-  | (k, _) :: rest =>
-    match k with
-    | .eof => false
-    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
-    | .punct ")" | .punct "]" | .punct "}" =>
-      if depth == 0 then false else closeObs (depth - 1) rest
-    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
-    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
-    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
-      if depth == 0 then false else closeObs depth rest
-    | .punct ">" => followObs rest || closeObs depth rest
-    | _ => closeObs depth rest
-
-/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
-theorem closeObs_seen (depth : Nat) (ts : List Token) :
-    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
-  induction ts generalizing depth with
-  | nil => rfl
-  | cons t r ih =>
-    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
-    split <;> simp_all [followObs_seen]
 
 /-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
 they start with the same token kind, TypeScript's follow-token test gives
@@ -4335,6 +4423,32 @@ theorem AfterEquiv.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List 
   ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [followObs, Parse.typeArgumentFollowBinary,
       Parse.typeArgumentFollowStartsExpression],
     by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closesKinds]⟩
+
+/-- `AfterEquiv` for the follow-token scan: the same first kind, the same
+follow-token test, and the same `closeObs` at depth 0. -/
+def AfterEquivObs (a b : List (TokenKind × Bool)) : Prop :=
+  (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ followObs a = followObs b ∧
+    closeObs 0 a = closeObs 0 b
+
+theorem AfterEquivObs.prepend {x : List TokenKind} {a b : List (TokenKind × Bool)} (hx : Neutral x)
+    (hne : x ≠ []) (h : AfterEquivObs a b) : AfterEquivObs (sameLine x ++ a) (sameLine x ++ b) := by
+  refine ⟨?_, followObs_append h.1 h.2.1, hx.obs 0 a b h.1 h.2.1 h.2.2⟩
+  cases x with
+  | nil => exact absurd rfl hne
+  | cons k x => simp
+
+theorem AfterEquivObs.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List (TokenKind × Bool)) :
+    AfterEquivObs ((.punct c, false) :: a) ((.punct c, false) :: b) :=
+  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [followObs, Parse.typeArgumentFollowBinary,
+      Parse.typeArgumentFollowStartsExpression],
+    by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closeObs]⟩
+
+/-- The binary step's guard on printed tokens: tokens with no line break
+before them, then the tokens after them, as `closeObs` sees them. -/
+theorem possibleTypeArgumentClose_printed {d : Nat} {ts : List Token} {ks : List TokenKind}
+    (hk : ts.map (·.kind) = ks) (hn : ∀ y ∈ ts, NoBreak y) (rest : List Token) :
+    Parse.possibleTypeArgumentClose d (ts ++ rest) = closeObs d (sameLine ks ++ rest.map Token.seen) := by
+  rw [← closeObs_seen, List.map_append, seen_sameLine hn, hk]
 
 theorem neutral_args (args : List Expr) : Neutral (enclose "(" ")" (Expr.wordsOf args)).flatten := by
   have h := Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp) (Neutral.join (Expr.neutralAll args))

@@ -2310,6 +2310,21 @@ theorem refuseTypeArgumentLookalike_inv {s s' : ParseState} {lt : Token}
     simp only [Parse.pure_ok] at h
     exact ⟨h.2.symm, by rw [← closesTypeArguments_kinds]; simpa using hc⟩
 
+/-- `refuseTypeArgumentLookalike_inv` in the form the follow-token guard
+gives: no possible closing `>` passes TypeScript's follow-token test. -/
+theorem refuseTypeArgumentLookalike_inv' {s s' : ParseState} {lt : Token}
+    (h : Parse.refuseTypeArgumentLookalike lt s = .ok () s') :
+    s' = s ∧ closeObs 0 ((s.rest.drop 1).map Token.seen) = false := by
+  obtain ⟨hs, hc⟩ := refuseTypeArgumentLookalike_inv h
+  refine ⟨hs, ?_⟩
+  cases ho : closeObs 0 ((s.rest.drop 1).map Token.seen) with
+  | false => rfl
+  | true =>
+    have hk := closesKinds_of_closeObs ho
+    have he : (Prod.fst ∘ Token.seen) = (fun x : Token => x.kind) := rfl
+    rw [List.map_map, he, hc] at hk
+    exact absurd hk Bool.false_ne_true
+
 theorem requireFeature_inv {s s' : ParseState} {t : Token} {f : Feature}
     (h : Parse.requireFeature t f s = .ok () s') : s' = s ∧ s.target.supports f = true := by
   simp only [Parse.requireFeature] at h
