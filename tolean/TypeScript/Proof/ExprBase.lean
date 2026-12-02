@@ -194,6 +194,14 @@ theorem Scoped.none {m : Eval.Scope} {env : Translate.Env} {ρ : Eval.Env N} (h 
     {n : String} (hn : env.has n = false) : ρ.lookup n = none := by
   have := h.1 n; rw [hn] at this; simpa using this
 
+/-- The translator reserves a global name, and the local environment does
+not hide it. Neither stage of the evaluator's binding resolution finds it. -/
+theorem Scoped.unbound_global {m : Eval.Scope} {env : Translate.Env} {ρ : Eval.Env N}
+    (h : Scoped m env ρ) {name : String} (hg : isGlobalName name = true)
+    (hl : env.has name = false) :
+    ρ.lookup name = Option.none ∧ Eval.resolveConstant m name = Option.none :=
+  ⟨h.none hl, h.2.1.2.2.2.2.globals name hg⟩
+
 theorem Scoped.some {m : Eval.Scope} {env : Translate.Env} {ρ : Eval.Env N} (h : Scoped m env ρ)
     {n : String} (hn : env.has n = true) : (ρ.lookup n).isSome := by
   rw [h.1 n]; exact hn
@@ -799,6 +807,7 @@ theorem eval_spreadElem {ρ : Eval.Env N} {sp : Span} {e : Expr} :
     Eval.eval m fuel ρ (.spread sp e) = none := by
   rw [Eval.eval] <;> simp
 
+omit [IR.Constants N] in
 /-- When each element of an array literal has a value, none is a spread, and
 the literal holds those values. -/
 theorem evalElems_of_evalList {ρ : Eval.Env N} :
@@ -1001,6 +1010,7 @@ theorem evalCall_eq (name : String) (args : List Expr) (ρ : Eval.Env N) (hn : n
   cases Eval.evalList m fuel ρ args <;> cases fuel <;> cases Eval.resolve m name <;>
     simp only [hn', hb', hl, Bool.false_and, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
+omit [IR.Constants N] in
 theorem eval_call (sp sp' : Span) (name : String) (args : List Expr) (ρ : Eval.Env N)
     (hn : name ≠ "Number") (hb : name ≠ "BigInt") (hl : ρ.lookup name = none) :
     Eval.eval m fuel ρ (.call sp (.ident sp' name) args) =
@@ -1025,6 +1035,7 @@ theorem powTop_of_binary {a b w : Val N} (h : Eval.binary .exp a b = some w) :
       rw [h]
   · rw [h]; rfl
 
+omit [IR.Constants N] in
 /-- An expression that gives a value gives it at the top of a declaration or
 a `return` too. -/
 theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fuel ρ e = some w) :
@@ -1124,10 +1135,11 @@ theorem isUndefinedName_eq {e : Expr} (h : e.isUndefinedName = true) : ∃ s, e 
   · simp at h
 
 omit [IR.Constants N] in
-/-- The global `undefined`, when no variable hides it. -/
-theorem eval_undefined {ρ : Eval.Env N} (s : Span) (h : ρ.lookup "undefined" = none) :
+/-- Neither a local nor a module constant hides the global `undefined`. -/
+theorem eval_undefined {ρ : Eval.Env N} (s : Span)
+    (h : ρ.lookup "undefined" = none ∧ Eval.resolveConstant m "undefined" = none) :
     Eval.eval m fuel ρ (.ident s "undefined") = some .undefined := by
-  simp [Eval.eval, h]
+  simp [Eval.eval, h.1, h.2]
 
 omit [IR.Constants N] in
 /-- `===` with `undefined` tells whether the value is `undefined`. -/
@@ -1380,10 +1392,10 @@ theorem undefinedTestOf_eval {env : Translate.Env} {l : Expr} {name : String} {i
   split at h
   · simp at h
   rename_i hu
-  have hund : ρ.lookup "undefined" = none := hs.none (by simpa using hu)
+  have hund := hs.unbound_global (name := "undefined") rfl (by simpa using hu)
   have hund' : ∀ s, Eval.eval m fuel ρ (.ident s "undefined") = some .undefined := by
     intro s
-    simp [Eval.eval, hund, hs.2.1.2.2.2.2.globals "undefined" rfl]
+    exact eval_undefined m fuel s hund
   rw [← eval_stripParens]
   generalize l.stripParens = e at h ⊢
   cases e with
@@ -1480,6 +1492,7 @@ theorem optionTestOf_eval {env : Translate.Env} {l : Expr} {name : String}
     cases eq <;> simp [Val.truthy]
   · exact noneTestOf_eval m fuel h hs
 
+omit [IR.Constants N] in
 /-- The two sides that `tagSide` reads: a read of the tag of the local `n`,
 as `n.kind` or `typeof n`, and the string `t`, in either order. The read
 gives the tag that the IR's evaluator reads. -/
@@ -1582,6 +1595,7 @@ theorem eval_into_value (unions : List UnionInfo) (c : Code) (expected : Option 
   repeat' split
   all_goals simp [IR.Expr.eval, eval_value]
 
+omit [IR.Constants N] in
 /-- A nonzero bigint literal has the same nonzero value in every environment. -/
 theorem nonzero_literal (e : Expr) (h : isNonzeroBigintLiteral e = true) :
     ∃ y : Int, y ≠ 0 ∧ ∀ ρ : Eval.Env N, Eval.eval m fuel ρ e = some (.int y) := by
@@ -1613,6 +1627,7 @@ theorem bigintLiteral_nonneg {text : String} {n : Int} (h : Eval.bigintLiteral t
   obtain ⟨k, -, rfl⟩ := h
   exact Int.ofNat_le.mpr (Nat.zero_le k)
 
+omit [IR.Constants N] in
 /-- A bigint literal that `bigintLiteralNat?` reads, in any parentheses,
 evaluates to its value. -/
 theorem bigintLiteralNat_eval (e : Expr) {k : Nat} (h : bigintLiteralNat? e = some k) :
@@ -1656,6 +1671,7 @@ theorem binary_exp_literal {l r : Expr} {ρ : Eval.Env N} {k : Nat} {x : Int}
     · rintro rfl
       exact ⟨s', s', ⟨rfl, rfl⟩, by simp [ht]⟩
 
+omit [IR.Constants N] in
 /-- The parts that `concatParts?` picks convert the operands as the
 interpreter's rule for `+` does. -/
 theorem concatParts?_binary {s t : Ty} {left right : IR.StringPart}
@@ -1781,6 +1797,7 @@ theorem applyOperator_sound {sp s : Span} {op : BinOp} {l r : Expr} {a b c : Cod
 
 /-! ### Methods of a string -/
 
+omit [IR.Constants N] in
 /-- A method of a string that takes no callback: the interpreter evaluates
 the receiver, then the arguments, and `stringMethod` gives the value from them
 and from the integer literals that they are. `at` and `slice` reach the rules
@@ -1862,6 +1879,7 @@ theorem eval_stringCall (sp sp' : Span) (recv : Expr) (method : String) (args : 
     | (intros; subst_vars; exact absurd rfl hat)
     | (intros; subst_vars; exact absurd rfl hsl)
 
+omit [IR.Constants N] in
 /-- The method that `stringMethod?` picks gives the value that the
 interpreter's `stringMethod` gives. -/
 theorem stringMethod_of {method : String} {sm : IR.StringMethod} (hm : stringMethod? method = some sm)
@@ -2066,7 +2084,7 @@ theorem translateBinary_sound {F : Nat}
     intro ρs ρo v hag hs hv
     have hstrict : op.strict = true := by rcases hop with rfl | rfl <;> rfl
     rw [eval_binary m fuel sp op l r ρs hstrict]
-    have hlook : ρs.lookup "undefined" = none := hs.none hnu
+    have hlook := hs.unbound_global (name := "undefined") rfl hnu
     obtain ⟨w, hw, rfl⟩ : ∃ w, IR.Expr.eval fs fuel ρo o.code = some w ∧
         v = .bool (if op = .strictEq then (w matches .undefined) else !(w matches .undefined)) := by
       have he : (BinOp.strictEq == BinOp.strictEq) = true := rfl
@@ -2192,7 +2210,7 @@ theorem translateBinary_sound {F : Nat}
               simp [IR.Expr.eval, hso] at hv
             have hl := hl hvalid
             have hs' : Scoped m (env.narrow name value) ρs :=
-              Scoped.congr hs rfl (fun _ => narrow_has)
+              Scoped.congr hs rfl (fun x => narrow_has env name value x)
             have hr := fun u hu => ihE _ _ _ _ _ _ hws ρs ρo u hag hs' hu
             have hcases : (op = .or ∧ isNullTest = true) ∨ (op = .and ∧ isNullTest = false) := by
               revert hcond; cases op <;> cases isNullTest <;> simp +decide
@@ -2226,6 +2244,7 @@ def methodVal (method : IR.ListMethod) (ρ : Eval.Env N) (name : String) (body :
   | .findLast => do return (← Eval.evalFind m fuel ρ name body true items.reverse).getD .undefined
   | .sortWith other => do return .list (← Eval.sortValues (Eval.evalCompare m fuel ρ name other body) items)
 
+omit [IR.Constants N] in
 theorem eval_arrayMethod (sp sp' sa : Span) (par : Bool) (recv : Expr) (name : String) (p : Param)
     (body : Expr) (method : IR.ListMethod) (hm : listMethod? name = some method)
     (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
@@ -2280,6 +2299,7 @@ theorem eval_arrayMethod (sp sp' sa : Span) (par : Bool) (recv : Expr) (name : S
       all_goals first | rfl | (rw [← key]; simp)
   all_goals first | exact hr' | exact hrM | exact hrO | exact hrD | (intro _ h _; exact hrD _ h) | (intro s h; intros; exact absurd h (hrO s)) | (intro s h; intros; exact absurd h (hj s))
 
+omit [IR.Constants N] in
 /-- `xs.map((x, i) => e)`, from the value of the array. -/
 theorem eval_mapIdx (sp sp' sa : Span) (par : Bool) (recv : Expr) (p q : Param) (body : Expr)
     (hr : recv.namesGlobal = false) (hpq : p.name ≠ q.name) (ρ : Eval.Env N) :
@@ -2435,6 +2455,7 @@ theorem methodVal_sim {ρs ρo : Eval.Env N} {x : String} {body : Expr} {code : 
     | exact absurd rfl (hso _)
 
 omit [JSNumber N] in
+omit [IR.Constants N] in
 theorem agree_cons {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) (x : String) (w : Val N) :
     Agree ((x, w) :: ρs) ((x, w) :: ρo) := fun n => by
   simp only [List.lookup]; split
@@ -2630,6 +2651,7 @@ theorem reducerOf_some {args : List Expr} {a p : Param} {body init : Expr}
   · cases h; exact ⟨_, _, rfl⟩
   · cases h
 
+omit [IR.Constants N] in
 /-- `xs.reduce((a, x) => e, init)`: the interpreter evaluates the array, then
 the initial value, then the callback on each element. -/
 theorem eval_reduce (sp sp' sa : Span) (par : Bool) (recv : Expr) (a p : Param) (body init : Expr)
@@ -2787,6 +2809,7 @@ theorem sortValues_sim {α : Type} {c₁ c₂ : α → α → Option Ordering} {
     rw [hm]
   · cases h
 
+omit [IR.Constants N] in
 /-- `xs.toSorted((a, b) => e)` and `[...xs].sort((a, b) => e)`, from the value of
 the array. -/
 theorem eval_sort (sp sp' sa : Span) (par : Bool) (recv : Expr) (method : String) (p q : Param)
@@ -2908,6 +2931,7 @@ theorem indexNumber_ok {sp : Span} {xs i c : Code} {elem : Ty} {ctx ctx' : Ctx}
   · simp only [pure_bind, pure_ok] at h; rw [← h.1]
   · simp at h
 
+omit [IR.Constants N] in
 /-- `xs[i]` on an array: a number literal is the integer it names, and any
 other number is its integer when it is a safe integer. -/
 theorem eval_index_list {ρ : Eval.Env N} {sp : Span} {obj key : Expr} {items : List (Val N)}
@@ -2930,6 +2954,7 @@ theorem eval_index_list {ρ : Eval.Env N} {sp : Span} {obj key : Expr} {items : 
     | none => simp
     | some w => cases w <;> simp
 
+omit [IR.Constants N] in
 /-- `xs.length` on an array. -/
 theorem eval_length {ρ : Eval.Env N} {sp : Span} {obj : Expr} {items : List (Val N)}
     (hsp : obj.optSpine = false) (h : Eval.eval m fuel ρ obj = some (.list items)) :
@@ -3009,6 +3034,7 @@ theorem translateArrayIndex_sound {F : Nat}
 
 /-! ### Array methods without a callback -/
 
+omit [IR.Constants N] in
 /-- A method of an array that takes no callback: the interpreter evaluates the
 array, then the arguments, and `arrayMethod` gives the value. -/
 theorem eval_arrayCall (sp sp' : Span) (recv : Expr) (method : String) (args : List Expr)
@@ -3071,6 +3097,7 @@ theorem sliceArgs_eq {args : List Expr} {bounds : List Int} {start : Int} {stop 
     cases hr : rest.mapM Eval.intLiteral? <;> simp [hr] at hk
     subst hk; simp [sliceBounds] at hb
 
+omit [IR.Constants N] in
 /-- A literal argument is the integer it names. -/
 theorem evalInt_lit {ρ : Eval.Env N} {e : Expr} {k : Int} (h : Eval.intLiteral? e = some k) :
     Eval.evalInt m fuel ρ e = some k := by
@@ -3104,6 +3131,7 @@ theorem eval_slice (sp sp' : Span) (recv : Expr) (args : List Expr) {bounds : Li
   all_goals rcases hcases with ⟨h, -⟩ | ⟨a, h, ha, -⟩ | ⟨a, b, e, h, ha, -⟩ <;> simp_all [Eval.intLiteral?]
 
 
+omit [IR.Constants N] in
 /-- `ExprExt.apply` on `slice` with integer literals, without the other
 operations, so that a proof need not unfold them all. -/
 theorem apply_slice (a : Int) (b : Option Int) (w : Val N) :
@@ -3113,6 +3141,7 @@ theorem apply_slice (a : Int) (b : Option Int) (w : Val N) :
       | _ => none := by
   cases w <;> rfl
 
+omit [IR.Constants N] in
 theorem apply_toIndexInt (u : Val N) :
     IR.ExprExt.apply .toIndexInt [u] =
       match u with
@@ -3120,6 +3149,7 @@ theorem apply_toIndexInt (u : Val N) :
       | _ => none := by
   cases u <;> rfl
 
+omit [IR.Constants N] in
 theorem apply_atNumber (w u : Val N) :
     IR.ExprExt.apply .atNumber [w, u] =
       match w, u with
@@ -3127,6 +3157,7 @@ theorem apply_atNumber (w u : Val N) :
       | _, _ => none := by
   cases w <;> cases u <;> rfl
 
+omit [IR.Constants N] in
 theorem apply_sliceInt_one (w : Val N) (a : Int) :
     IR.ExprExt.apply .sliceInt [w, .int a] =
       match w with
@@ -3134,6 +3165,7 @@ theorem apply_sliceInt_one (w : Val N) (a : Int) :
       | _ => none := by
   cases w <;> rfl
 
+omit [IR.Constants N] in
 theorem apply_sliceInt_two (w : Val N) (a b : Int) :
     IR.ExprExt.apply .sliceInt [w, .int a, .int b] =
       match w with
@@ -3146,6 +3178,7 @@ omit [JSNumber N] in
 theorem sliceList_eq_sliceInt {α : Type} (xs : List α) (a : Int) (b : Option Int) :
     Eval.sliceList xs a b = JSNumber.sliceInt xs a b := rfl
 
+omit [IR.Constants N] in
 /-- `xs.slice(a)` with any argument that is not an arrow function: the
 interpreter evaluates the array, then the integer of `a`, and `sliceList`
 gives the elements. -/
@@ -3167,6 +3200,7 @@ theorem eval_slice_one (sp sp' : Span) (recv a : Expr) (ha : a.isArrow = false)
       case list items => cases Eval.evalInt m fuel ρ a <;> rfl
   all_goals intros; simp_all [Expr.namesGlobal, Expr.isArrow]
 
+omit [IR.Constants N] in
 /-- `xs.slice(a, b)` with any arguments: the interpreter evaluates the array,
 then the integers of `a` and `b`, and `sliceList` gives the elements. -/
 theorem eval_slice_two (sp sp' : Span) (recv a b : Expr) (hr : recv.namesGlobal = false)
@@ -3234,6 +3268,7 @@ theorem sliceBound_sim {env : Translate.Env} {tr : Expr → TM Code} {arg : Expr
         simp [hk, harg]
       | _ => simp [apply_toIndexInt] at hw
 
+omit [IR.Constants N] in
 /-- `xs.at(i)` with an argument that is not an integer literal: the
 interpreter evaluates the array, then the argument, and `atVal` gives the
 element at the integer of the number. -/
@@ -3261,6 +3296,7 @@ theorem eval_atNumber (sp sp' : Span) (recv arg : Expr) (hk : Eval.intLiteral? a
       case str t => simp only [hk]
   all_goals intros; simp_all [Expr.namesGlobal, Expr.isArrow]
 
+omit [IR.Constants N] in
 /-- `xs.at(k)` with an integer literal: the interpreter evaluates the array,
 and `atVal` gives the element. -/
 theorem eval_at (sp sp' : Span) (recv arg : Expr) (k : Int) (hk : Eval.intLiteral? arg = some k)
@@ -3351,6 +3387,7 @@ theorem out_regexpTest {a b : IR.Expr} {ρ : Eval.Env N} {v : Val N}
       | regexp r => cases vb <;> simp_all [IR.ExprExt.apply]
       | _ => simp [IR.ExprExt.apply] at h
 
+omit [IR.Constants N] in
 theorem eval_regexpCall (sp sp' : Span) (recv arg : Expr)
     (hr : recv.namesGlobal = false) (ρ : Eval.Env N) {r : JSRegExp.Regex} {s : JSString}
     (hrecv : Eval.eval m fuel ρ recv = some (.regexp r))
@@ -3385,6 +3422,7 @@ theorem out_dateUtc {args : List IR.Expr} {ρ : Eval.Env N} {v : Val N}
       simp [hx, hn, IR.ExprExt.apply] at h
       exact ⟨vs, xs, rfl, hn, h.symm⟩
 
+omit [IR.Constants N] in
 /-- The interpreter's rule for `Date.UTC(args)`, where no variable hides
 `Date`: the time value of the date that the numbers give. -/
 theorem eval_dateUtc (sp sp' sp'' : Span) (args : List Expr) (ρ : Eval.Env N)
@@ -3441,6 +3479,7 @@ theorem translateDateParse_sound {env : Translate.Env}
     simp [Eval.eval, hs.none hD, Eval.dateParseArgs, ht']
   · simp at h
 
+omit [IR.Constants N] in
 /-- A method of a date that takes no arguments: the interpreter evaluates the
 receiver, and `dateMethod` gives the value. -/
 theorem eval_dateCall (sp sp' : Span) (recv : Expr) (method : String)
@@ -3704,6 +3743,7 @@ theorem translateArrayCall_sound {F : Nat}
 
 /-! ### Object spread -/
 
+omit [IR.Constants N] in
 /-- `{ ...e, props }`: the interpreter evaluates `e`, then the properties after
 it, and sets each of them in the object of `e`. -/
 theorem eval_spread (s sp : Span) (e : Expr) (ps : List Property) (ρ : Eval.Env N) :

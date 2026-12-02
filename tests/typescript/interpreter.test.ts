@@ -299,6 +299,32 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   }
 });
 
+test('a module binding named undefined still resolves as Node does', async () => {
+  const source = `
+const undefined = 1n;
+export function value(): bigint { return undefined; }
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'value', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the module binding named undefined did not parse');
+  // The translator reserves this name, but the interpreter still observes it.
+  expect(result.accepted).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-undefined-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
+  expect(mod.value()).toBe(1n);
+  expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
 test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
   const source = `
 const VALUE = 7n;

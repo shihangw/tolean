@@ -144,7 +144,8 @@ def sections : List Section := [
   ⟨"sec-literals-numeric-literals", "12.9.3", "Numeric Literals", []⟩,
   -- §13 ECMAScript Language: Expressions {#sec-ecmascript-language-expressions}
   ⟨"sec-identifiers", "13.1", "Identifiers",
-    [``Proof.Scoped.none, ``Proof.Scoped.some, ``Proof.Scoped.congr, ``Proof.constant_read]⟩,
+    [``Proof.Scoped.none, ``Proof.Scoped.some, ``Proof.Scoped.congr,
+    ``Proof.Scoped.unbound_global, ``Proof.constant_read]⟩,
   ⟨"sec-primary-expression-literals", "13.2.3", "Literals", []⟩,
   ⟨"sec-array-initializer", "13.2.4", "Array Initializer",
     [``Proof.mapM_sim, ``Proof.evalElems_cons, ``Proof.eval_spreadElem, ``Proof.evalElems_of_evalList]⟩,
