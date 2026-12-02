@@ -124,6 +124,7 @@ def sections : List Section := [
   ⟨"sec-runtime-semantics-iteratorbindinginitialization", "8.6.3",
     "Runtime Semantics: IteratorBindingInitialization",
     [``Proof.listPlaces_sim, ``Proof.listPlaces_items, ``Proof.tuplePlaces_sim, ``Proof.tuplePlaces_items,
+    ``Eval.placeBindings_names, ``Eval.patternBindings_names,
     ``Proof.tuplePlaces_length, ``Proof.tuplePlaces_all, ``Proof.sliceList_drop]⟩,
   -- §9 Executable Code and Execution Contexts {#sec-executable-code-and-execution-contexts}
   ⟨"sec-declarative-environment-records", "9.1.1.1", "Declarative Environment Records",
@@ -343,6 +344,9 @@ def sections : List Section := [
   ⟨"sec-arrow-function-definitions", "15.3", "Arrow Function Definitions",
     [``Proof.callbackOf_some, ``Proof.bodySim_of, ``Proof.eval_arrayMethod, ``Proof.out_listMethod,
     ``Proof.methodVal_sim, ``Proof.translateArrayMethod_sound, ``Proof.agree_cons, ``Proof.scoped_cons,
+    ``Eval.callbackBindings_names, ``Eval.callbackEnv_of_bindings,
+    ``Proof.agree_bindings, ``Proof.scoped_bindings, ``Proof.callbackEnv_agree,
+    ``Proof.patternBodySim_of, ``Proof.callbackTuplePlaces_sim, ``Proof.tuplePatternBodySim_of,
     ``Proof.bodySimIdx_of, ``Proof.indexedCallbackOf_some, ``Proof.listMethod?_map,
     ``Proof.listMethod?_ne_mapIdx, ``Proof.listMethod?_ne_sortWith]⟩,
   -- §16 ECMAScript Language: Scripts and Modules {#sec-ecmascript-language-scripts-and-modules}

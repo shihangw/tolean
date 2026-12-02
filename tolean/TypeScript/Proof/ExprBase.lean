@@ -2408,6 +2408,15 @@ theorem agree_cons {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) (x : String) (w :
   · exact ha n
 
 omit [JSNumber N] in
+theorem agree_bindings {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) (bindings : Eval.Env N) :
+    Agree (bindings.reverse ++ ρs) (bindings.reverse ++ ρo) := by
+  induction bindings generalizing ρs ρo with
+  | nil => exact ha
+  | cons binding bindings ih =>
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
+    exact ih (agree_cons ha binding.1 binding.2)
+
+omit [JSNumber N] in
 theorem scoped_cons {env : Translate.Env} {ρs : Eval.Env N} (hs : Scoped m env ρs) (x : String)
     (b : Binding) (t : Ty) (w : Val N) :
     Scoped m (env.add { name := x, binding := b, type := t }) ((x, w) :: ρs) :=
@@ -2420,10 +2429,116 @@ theorem scoped_cons {env : Translate.Env} {ρs : Eval.Env N} (hs : Scoped m env 
       have h2 : (x == n) = false := by simpa using Ne.symm hn
       simp [h1, h2], hs.2⟩
 
+omit [JSNumber N] in
+theorem scoped_bindings {m : Eval.Scope} {env : Translate.Env} {ρs : Eval.Env N}
+    (hs : Scoped m env ρs) (bindings : Eval.Env N) (binding : Binding) (typeOf : String → Ty) :
+    Scoped m
+      (bindings.map Prod.fst |>.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env)
+      (bindings.reverse ++ ρs) := by
+  induction bindings generalizing env ρs with
+  | nil => exact hs
+  | cons entry bindings ih =>
+    simp only [List.map_cons, List.foldl_cons, List.reverse_cons, List.append_assoc, List.singleton_append]
+    exact ih (scoped_cons m hs entry.1 binding (typeOf entry.1) entry.2)
+
+omit [JSNumber N] in
+theorem callbackEnv_agree {ρs ρo : Eval.Env N} (ha : Agree ρs ρo)
+    {p : Param} {argument : Val N} {source : Eval.Env N}
+    (hsource : Eval.callbackEnv ρs p argument = some source) :
+    ∃ output, Eval.callbackEnv ρo p argument = some output ∧ Agree source output := by
+  cases hb : Eval.callbackBindings p argument with
+  | none => simp [Eval.callbackEnv, hb] at hsource
+  | some bindings =>
+    rw [Eval.callbackEnv_of_bindings hb] at hsource
+    cases hsource
+    exact ⟨_, Eval.callbackEnv_of_bindings hb ρo, agree_bindings ha bindings⟩
+
+/-- The output body runs after its projection lets have initialized the
+same names as the callback parameter. -/
+def PatternBodySim (ρs ρo : Eval.Env N) (p : Param) (body : Expr) (code : IR.Expr) : Prop :=
+  ∀ argument bindings v, Eval.callbackBindings p argument = some bindings →
+    IR.Expr.eval fs fuel (bindings.reverse ++ ρo) code = some v →
+      (do let inner ← Eval.callbackEnv ρs p argument; Eval.eval m fuel inner body) = some v
+
+theorem patternBodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N}
+    {p : Param} {binding : Binding} {typeOf : String → Ty} {body : Expr} {code : IR.Expr}
+    (hsim : Sim (N := N) m fs fuel
+      (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs) :
+    PatternBodySim m fs fuel ρs ρo p body code := by
+  intro argument bindings v hb hv
+  obtain ⟨output, houtput, hag⟩ := callbackEnv_agree ha (Eval.callbackEnv_of_bindings hb ρs)
+  rw [Eval.callbackEnv_of_bindings hb ρo] at houtput
+  cases houtput
+  have hscope := scoped_bindings hs bindings binding typeOf
+  rw [Eval.callbackBindings_names hb] at hscope
+  have hbody := hsim _ _ v hag hscope hv
+  simp [Eval.callbackEnv_of_bindings hb, hbody]
+
+/-- Tuple projections consume holes without binding them, and give each
+name the value that IteratorBindingInitialization supplies. -/
+theorem callbackTuplePlaces_sim {root : IR.Expr} {size : Nat} {ρo : Eval.Env N} {items : List (Val N)}
+    (hroot : IR.Expr.eval fs fuel ρo root = some (.list items)) :
+    ∀ (places : List (Option String)) (types : List Ty) (i : Nat) (values : List (Val N)),
+      places.length ≤ types.length →
+      IR.Expr.evalList fs fuel ρo ((tuplePlaces root size places types i).map (·.2.2)) = some values →
+      Eval.placeBindings places (items.drop i) = ((tuplePlaces root size places types i).map (·.1)).zip values
+  | [], _, i, values, _, h => by simp [tuplePlaces, Eval.placeBindings]
+  | _ :: _, [], _, _, hl, _ => by simp at hl
+  | none :: places, t :: types, i, values, hl, h => by
+    simp only [tuplePlaces, Option.map_none, Option.toList_none, List.nil_append] at h ⊢
+    simp only [Eval.placeBindings, Option.map_none, Option.toList_none, List.nil_append, List.tail_drop]
+    exact callbackTuplePlaces_sim (size := size) hroot places types (i + 1) values (by simpa using hl) h
+  | some name :: places, t :: types, i, values, hl, h => by
+    simp only [tuplePlaces, Option.map_some, Option.toList_some, List.singleton_append, List.map_cons,
+      IR.Expr.evalList] at h ⊢
+    cases hw : IR.Expr.eval fs fuel ρo (.proj root i size) with
+    | none => simp [hw] at h
+    | some w =>
+      cases hvalues : IR.Expr.evalList fs fuel ρo ((tuplePlaces root size places types (i + 1)).map (·.2.2)) with
+      | none => simp [hw, hvalues] at h
+      | some remaining =>
+        simp only [hw, hvalues, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.some.injEq] at h
+        subst h
+        have ih := callbackTuplePlaces_sim (size := size) hroot places types (i + 1) remaining
+          (by simpa using hl) hvalues
+        simp only [IR.Expr.eval, hroot, Option.bind_eq_bind, Option.bind_some] at hw
+        simp only [Eval.placeBindings, Option.map_some, Option.toList_some, List.singleton_append,
+          List.tail_drop, ih, List.zip_cons_cons]
+        simp [List.headD_eq_head?_getD, List.head?_drop, hw]
+
+/-- Tuple projections initialize the same names and values as the source
+pattern. The body is checked in the environment after the projection lets. -/
+theorem tuplePatternBodySim_of {env : Translate.Env} {ρs ρo ρread : Eval.Env N}
+    {p : Param} {pattern : ArrayPattern} {root : IR.Expr} {types : List Ty} {size : Nat}
+    {items values : List (Val N)} {body : Expr} {code : IR.Expr} {v : Val N}
+    {binding : Binding} {typeOf : String → Ty}
+    (hp : p.pattern = some pattern) (hr : pattern.rest = none)
+    (hlen : pattern.elems.length ≤ types.length)
+    (hroot : IR.Expr.eval fs fuel ρread root = some (.list items))
+    (hreads : IR.Expr.evalList fs fuel ρread
+      ((tuplePlaces root size pattern.elems types 0).map (·.2.2)) = some values)
+    (hsim : Sim (N := N) m fs fuel
+      (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs)
+    (hbody : IR.Expr.eval fs fuel
+      ((((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values).reverse ++ ρo) code = some v) :
+    (do let inner ← Eval.callbackEnv ρs p (.list items); Eval.eval m fuel inner body) = some v := by
+  have hplaces := callbackTuplePlaces_sim fs fuel hroot pattern.elems types 0 values hlen hreads
+  have hb : Eval.callbackBindings p (.list items) =
+      some (((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values) := by
+    simpa [Eval.callbackBindings, hp, Eval.iterValues, Eval.patternBindings, hr] using congrArg some hplaces
+  exact patternBodySim_of m fs fuel hsim ha hs _ _ _ hb hbody
+
 theorem bodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x : String} {b : Binding} {t : Ty}
     {body : Expr} {code : IR.Expr} (hsim : Sim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)
-    (ha : Agree ρs ρo) (hs : Scoped m env ρs) : BodySim m fs fuel ρs ρo x body code :=
-  fun w v hv => hsim _ _ v (agree_cons ha x w) (scoped_cons m hs x b t w) hv
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs) : BodySim m fs fuel ρs ρo x body code := by
+  let p : Param := { span := noSpan, name := x, type := none }
+  have hpattern := patternBodySim_of m fs fuel (p := p) (binding := b)
+    (typeOf := fun _ => t) hsim ha hs
+  intro w v hv
+  have h := hpattern w [(x, w)] v rfl (by simpa using hv)
+  simpa [Eval.callbackEnv, Eval.callbackBindings, p] using h
 
 /-- The body of a callback of `map` that reads the index means what the
 interpreter gives it, for every value of the element `x` and the index `i`. -/

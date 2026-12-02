@@ -833,15 +833,18 @@ rest takes a new array of the values that the places leave. -/
 def patternBindings (p : ArrayPattern) (vs : List (Val N)) : List (String × Val N) :=
   placeBindings p.elems vs ++ (p.rest.map (·, .list (vs.drop p.elems.length))).toList
 
+/-- The bindings that a callback parameter initializes from its argument. -/
+def callbackBindings (p : Param) (argument : Val N) : Option (Env N) := do
+  match p.pattern with
+  | none => return [(p.name, argument)]
+  | some pattern => return patternBindings pattern (← iterValues argument)
+
 /-- Initialize a callback parameter from its argument. Array bindings use
 IteratorBindingInitialization (ECMA-262 §8.6.3), just as a local array
 declaration does. Each place consumes one iterator value, including holes;
 an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
 def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
-  match p.pattern with
-  | none => return (p.name, argument) :: env
-  | some pattern =>
-    return (patternBindings pattern (← iterValues argument)).reverse ++ env
+  return (← callbackBindings p argument).reverse ++ env
 
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
