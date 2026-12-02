@@ -17,6 +17,7 @@ import tolean.TypeScript.Syntax.RoundTripLex
 import tolean.TypeScript.Syntax.ParseWF
 import tolean.TypeScript.Syntax.RoundTripText
 import tolean.TypeScript.Syntax.Scan
+import tolean.TypeScript.Syntax.ScanObs
 import tolean.TypeScript.Spec.Error
 import tolean.TypeScript.Spec.RegExp
 import tolean.TypeScript.Spec.Lemmas.Number
@@ -854,6 +855,10 @@ def extras : List Group := [
     ``Syntax.ScanEq.refl, ``Syntax.ScanEq.of_eq, ``Syntax.ScanEq.probeEquiv, ``Syntax.ScanEq.of_probeEquiv,
     ``Syntax.ScanEq.trans, ``Syntax.ScanEq.symm, ``Syntax.ScanEq.append, ``Syntax.ScanEq.cons,
     ``Syntax.closesKinds_openPrefix, ``Syntax.ScanEq.at_depth,
+    ``Syntax.ObsLE.refl, ``Syntax.ObsLE.of_eq, ``Syntax.ObsLE.trans, ``Syntax.ObsLE.append, ``Syntax.ObsLE.cons,
+    ``Syntax.ObsFollows.prefix, ``Syntax.ObsFollows.of_obsLE, ``Syntax.FlagLE.fst, ``Syntax.followObs_flagLE,
+    ``Syntax.closeObs_flagLE, ``Syntax.FlagLE.refl, ``Syntax.FlagLE.append, ``Syntax.ObsLE.of_flagLE,
+    ``Syntax.flagLE_sameLine, ``Syntax.obsLE_sameLine,
     ``Syntax.ScanSummary.nil, ``Syntax.ScanSummary.weaken, ``Syntax.ScanSummary.of_scanEq,
     ``Syntax.ScanSummary.append, ``Syntax.ScanSummary.ident, ``Syntax.ScanSummary.keyword,
     ``Syntax.ScanSummary.comma, ``Syntax.ScanSummary.colon, ``Syntax.ScanSummary.question,
