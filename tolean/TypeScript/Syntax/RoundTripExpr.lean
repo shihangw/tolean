@@ -166,12 +166,13 @@ def Property.tokens (p : Property) : List TokenKind := p.words.flatten
 /-- The first of `after` is not `k`. -/
 def notFirst (k : TokenKind) (after : List TokenKind) : Bool := after.head? != some k
 
-def Param.wf (p : Param) : Bool := exprName p.name && (match p.type with | some t => t.wf | none => true)
+def Param.wf (p : Param) : Bool :=
+  p.pattern.isNone && exprName p.name && (match p.type with | some t => t.wf | none => true)
 
 /-- One parameter without a type, which an arrow function may have without
 parentheses. -/
 def bareParam : List Param → Bool
-  | [⟨_, _, _, none⟩] => true
+  | [⟨_, _, _, none, none⟩] => true
   | _ => false
 
 theorem arrowParams_cases (parens : Bool) (ps : List Param) :
@@ -1252,9 +1253,11 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
     (hopt : p.optional = true → ok = true) :
     ReadsW T Param.erase Param.words (fun _ _ => true) (Parse.parseParam ok) p (EndsItem ")") := by
   intro s ts rest _ hs hl ht hn hr hE _
-  obtain ⟨sp, name, optional, type⟩ := p
+  obtain ⟨sp, name, optional, type, pattern⟩ := p
   simp only [Param.wf, Bool.and_eq_true] at hp
-  obtain ⟨hname, hty⟩ := hp
+  obtain ⟨⟨hpattern, hname⟩, hty⟩ := hp
+  have hpattern : pattern = none := Option.isNone_iff_eq_none.mp hpattern
+  subst pattern
   have hname' : name ∉ Parse.refusedNames := by simpa [exprName] using hname
   obtain ⟨u, r, rfl, hu⟩ := hE
   have hu1 : u.kind ≠ .punct "?" := by rcases hu with h | h <;> rw [h] <;> exact punct_ne (by decide)
@@ -1298,7 +1301,7 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
   | none =>
     simp [Touching, typeAnnotation] at htt; subst htt
     simp only [List.nil_append] at hs₁ hL₁
-    refine ⟨⟨⟨nm.span.start, s₁.lastStop⟩, name, optional, none⟩, s₁, ?_, rfl, hL₁⟩
+    refine ⟨⟨⟨nm.span.start, s₁.lastStop⟩, name, optional, none, none⟩, s₁, ?_, rfl, hL₁⟩
     simp only [Parse.parseParam]
     rw [Parse.bind_eq (Parse.peek_eq hs')]
     rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hn1] at h),
@@ -1316,7 +1319,7 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
     obtain ⟨t', s₃, hpt, het, hL₃⟩ := parseType_budget t (by simpa using hty) s₂ ts₂ (u :: r) rfl hl₂ h₂.kinds
       (fun y hy => hn y (by simpa using hsub y (by simp [hy]))) (by simp) (followsType_item hu)
     have hs₃ : s₃.rest = u :: r := hL₃.rest_eq
-    refine ⟨⟨⟨nm.span.start, s₃.lastStop⟩, name, optional, some t'⟩, s₃, ?_, by simp [Param.erase, het],
+    refine ⟨⟨⟨nm.span.start, s₃.lastStop⟩, name, optional, some t', none⟩, s₃, ?_, by simp [Param.erase, het],
       leaves_trans hL₁ (leaves_trans (leaves_advance (s := s₁) (by simpa using hs₁) hl₁) hL₃)⟩
     simp only [Parse.parseParam]
     rw [Parse.bind_eq (Parse.peek_eq hs')]
@@ -3272,16 +3275,16 @@ theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr
   rw [hp, enclose_params_flatten]
   match ps, hopt with
   | [], _ => simp [Parse.arrowStart, joined]
-  | [⟨_, n, o, none⟩], h =>
+  | [⟨_, n, o, none, _⟩], h =>
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord]
-  | [⟨_, n, o, some t⟩], h =>
+  | [⟨_, n, o, some t, _⟩], h =>
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
-  | ⟨_, n, o, none⟩ :: q :: qs, h =>
+  | ⟨_, n, o, none, _⟩ :: q :: qs, h =>
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord]
-  | ⟨_, n, o, some t⟩ :: q :: qs, h =>
+  | ⟨_, n, o, some t, _⟩ :: q :: qs, h =>
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
 
@@ -3367,12 +3370,18 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
   obtain ⟨ar, bts, rfl, har, hbt⟩ := Touching.cons_one (by simpa [punctWord] using hmore)
   rcases arrowParams_cases parens ps with ⟨p, rfl, rfl, hp⟩ | hp
   · -- One name, without parentheses.
-    obtain ⟨psp, n, o, ty⟩ := p
+    obtain ⟨psp, n, o, ty, pattern⟩ := p
+    have hpattern : pattern.isNone = true := by
+      have hw := (hps ⟨psp, n, o, ty, pattern⟩ (by simp)).1
+      simp only [Param.wf, Bool.and_eq_true] at hw
+      exact hw.1.1
+    have hpattern : pattern = none := Option.isNone_iff_eq_none.mp hpattern
+    subst pattern
     cases ty with
     | some _ => simp [bareParam] at hshape
     | none =>
-    obtain rfl : o = false := by simpa using (hps ⟨psp, n, o, none⟩ (by simp)).2
-    have hn' : n ∉ Parse.refusedNames := by simpa [Param.wf, exprName] using (hps ⟨psp, n, false, none⟩ (by simp)).1
+    obtain rfl : o = false := by simpa using (hps ⟨psp, n, o, none, none⟩ (by simp)).2
+    have hn' : n ∉ Parse.refusedNames := by simpa [Param.wf, exprName] using (hps ⟨psp, n, false, none, none⟩ (by simp)).1
     rw [hp] at hpts
     obtain ⟨nm, ts₁, rfl, hnm, h₁⟩ := Touching.cons_one (by simpa [identWord] using hpts)
     simp [Touching] at h₁; subst h₁
@@ -3381,7 +3390,7 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
     let s₁ := past s nm (ar :: (bts ++ rest))
     have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
     have hnp : nm.isPunct "(" = false := by simp [Token.isPunct, hnm]
-    have hpa : Parse.parseArrowParams s = .ok [⟨nm.span, n, false, none⟩] s₁ := by
+    have hpa : Parse.parseArrowParams s = .ok [⟨nm.span, n, false, none, none⟩] s₁ := by
       simp only [Parse.parseArrowParams]
       rw [Parse.bind_eq (Parse.peek_eq hs')]
       simp only [hnp, Bool.not_false, ↓reduceIte]
@@ -3398,9 +3407,10 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
       | false =>
         simp only [Bool.false_or] at hshape
         match ps, hshape, hp with
-        | [⟨_, _, _, none⟩], _, hp => simp [arrowParams, enclose, identWord, punctWord] at hp
+        | [⟨_, _, _, none, none⟩], _, hp => simp [arrowParams, enclose, identWord, punctWord] at hp
+        | [⟨_, _, _, none, some _⟩], h, _ => simp [bareParam] at h
         | [], h, _ => simp [bareParam] at h
-        | [⟨_, _, _, some _⟩], h, _ => simp [bareParam] at h
+        | [⟨_, _, _, some _, _⟩], h, _ => simp [bareParam] at h
         | _ :: _ :: _, h, _ => simp [bareParam] at h
     subst hparens
     rw [hp] at hpts
