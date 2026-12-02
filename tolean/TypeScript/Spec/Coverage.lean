@@ -859,6 +859,8 @@ def extras : List Group := [
     ``Syntax.ObsFollows.prefix, ``Syntax.ObsFollows.of_obsLE, ``Syntax.FlagLE.fst, ``Syntax.followObs_flagLE,
     ``Syntax.closeObs_flagLE, ``Syntax.FlagLE.refl, ``Syntax.FlagLE.append, ``Syntax.ObsLE.of_flagLE,
     ``Syntax.flagLE_sameLine, ``Syntax.obsLE_sameLine,
+    ``Syntax.startsExpression_next, ``Syntax.followObs_insertSemi, ``Syntax.closeObs_insertSemi,
+    ``Syntax.ObsLE.insertSemi,
     ``Syntax.ScanSummary.nil, ``Syntax.ScanSummary.weaken, ``Syntax.ScanSummary.of_scanEq,
     ``Syntax.ScanSummary.append, ``Syntax.ScanSummary.ident, ``Syntax.ScanSummary.keyword,
     ``Syntax.ScanSummary.comma, ``Syntax.ScanSummary.colon, ``Syntax.ScanSummary.question,

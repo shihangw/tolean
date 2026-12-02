@@ -120,4 +120,61 @@ theorem obsLE_sameLine (src : List Token) : ObsLE (src.map Token.seen) (sameLine
   have h := ObsLE.of_flagLE (flagLE_sameLine (src.map Token.seen))
   simpa using h
 
+/-! ### A `;` printed where the source has none
+
+The printer ends every field of an object type with `;`. The source may
+omit it before a `}` or a line break, where TypeScript's follow-token test
+already answers `true`, so the inserted `;` cannot make the scan pass less. -/
+
+theorem startsExpression_next {k : TokenKind} (hk : k ≠ .keyword "import") (a b : Option TokenKind) :
+    Parse.typeArgumentFollowStartsExpression k a = Parse.typeArgumentFollowStartsExpression k b := by
+  unfold Parse.typeArgumentFollowStartsExpression
+  split <;> simp_all
+
+theorem followObs_insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+    ∀ (bs after : List (TokenKind × Bool)), followObs (bs ++ x :: after) = false →
+      followObs (bs ++ (.punct ";", false) :: (x.1, false) :: after) = false
+  | [], after, h => by rw [List.nil_append, hx after] at h; exact absurd h (by simp)
+  | [(k, nl)], after, h => by
+    by_cases hk : k = .keyword "import"
+    · subst hk
+      simp_all [followObs, Parse.typeArgumentFollowStartsExpression, Parse.typeArgumentFollowBinary]
+    · simp only [List.cons_append, List.nil_append, followObs, List.map_cons, List.head?_cons] at h ⊢
+      rw [startsExpression_next hk _ (some x.1)]
+      exact h
+  | (k, nl) :: c :: bs, after, h => by
+    rw [List.cons_append, followObs_cons (b := (c :: bs) ++ x :: after) (by simp)]
+    exact h
+
+theorem closeObs_insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat) (after : List (TokenKind × Bool)),
+      closeObs d (before ++ x :: after) = false →
+      closeObs d (before ++ (.punct ";", false) :: (x.1, false) :: after) = false
+  | [], d, after, h => by
+    have hle : FlagLE (x :: after) ((x.1, false) :: after) :=
+      FlagLE.cons ⟨rfl, by simp⟩ (FlagLE.refl after)
+    have hx' : closeObs d ((x.1, false) :: after) = false := by
+      cases hc : closeObs d ((x.1, false) :: after)
+      · rfl
+      · rw [List.nil_append, closeObs_flagLE hle d hc] at h; exact h
+    have e : ∀ rest, closeObs d ((.punct ";", false) :: rest) = (if d == 0 then false else closeObs d rest) := by
+      intro rest; simp [closeObs]
+    rw [List.nil_append, e]
+    split <;> simp_all
+  | (k, nl) :: bs, d, after, h => by
+    have ih := fun d' => closeObs_insertSemi hx himp bs d' after
+    have hf := followObs_insertSemi hx himp bs after
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+/-- A field printed with `;` passes wherever its source passes without one,
+when the next token is on a new line or closes the type. -/
+theorem ObsLE.insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
+    (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
+    ObsLE [x] [(.punct ";", false), (x.1, false)] := by
+  intro before after h
+  simpa using closeObs_insertSemi hx himp before 0 after (by simpa using h)
+
 end tolean.TypeScript.Syntax
