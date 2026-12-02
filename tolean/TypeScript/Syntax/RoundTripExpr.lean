@@ -3585,9 +3585,36 @@ theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr
     obtain rfl : o = false := h _ List.mem_cons_self
     simp [Parse.namedArrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
 
+theorem namedArrowStart_take : ∀ ks : List TokenKind, Parse.namedArrowStart (ks.take 4) = Parse.namedArrowStart ks
+  | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] => rfl
+  | a :: b :: c :: d :: e :: ks => by simp [Parse.namedArrowStart]
+
+theorem patternArrowTailTokens_map (d : Nat) (ts : List Token) :
+    Parse.patternArrowTailTokens d ts = Parse.patternArrowTail d (ts.map (·.kind)) := by
+  induction ts generalizing d with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [Parse.patternArrowTailTokens, List.map_cons]
+    conv => rhs; unfold Parse.patternArrowTail
+    split <;> simp_all [List.head?_map]
+
 theorem Parse.startsArrow_eq (s : ParseState) :
     Parse.startsArrow s = .ok (Parse.arrowStart (s.rest.map (·.kind))) s := by
-  rfl
+  have hshort : Parse.namedArrowStart ((s.rest.take 4).map (·.kind)) =
+      Parse.namedArrowStart (s.rest.map (·.kind)) := by
+    rw [List.map_take, namedArrowStart_take]
+  simp only [Parse.startsArrow, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind,
+    pure, EStateM.pure]
+  rw [hshort]
+  cases hs : s.rest with
+  | nil => rfl
+  | cons t ts =>
+    cases hk : t.kind <;> simp [Parse.arrowStart, hk, patternArrowTailTokens_map]
+    split <;> simp_all [beq_iff_eq, TokenKind.punct.injEq]
+    rename_i ks rest hmatch
+    have hhead := congrArg List.head? hmatch.2
+    simp only [List.head?_map] at hhead
+    rw [hhead]
 
 /-- `( params )`, which `parseArrowParams` reads. -/
 theorem parseArrowParams_reads {T : Edition} (ps : List Param)

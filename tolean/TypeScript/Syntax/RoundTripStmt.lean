@@ -827,7 +827,7 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
 
 theorem startsArrow_self (s : ParseState) :
     Parse.startsArrow s = .ok (Parse.arrowStart (s.rest.map (·.kind))) s := by
-  simp [Parse.startsArrow, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind, pure, EStateM.pure]
+  exact Parse.startsArrow_eq s
 
 /-- Where an arrow function starts, `parseAssign` reads it with `parseArrow`,
 so `localArrowRest` finds no `{` there either. -/
