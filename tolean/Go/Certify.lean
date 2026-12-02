@@ -302,6 +302,16 @@ def binders : IR.Body → List (String × Option IR.Expr)
   | .letBorrow _ r ns _ _ _ rest => (r.toList ++ ns).map (·, none) ++ binders rest
   | .letCall ns _ _ _ _ _ _ body _ rest => ns.map (·, none) ++ binders body ++ binders rest
 
+/-- The state of each loop in `b`, once for each loop. -/
+def loopStates : IR.Body → List String
+  | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => []
+  | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
+  | .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => loopStates rest
+  | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
+  | .handle a _ b => loopStates a ++ loopStates b
+  | .fold ns _ body _ rest _ => ns ++ loopStates body ++ loopStates rest
+  | .letCall _ _ _ _ _ _ _ body _ rest => loopStates body ++ loopStates rest
+
 /-- Whether `e` may be an item of a list literal that `deepIndex` lets the
 proof index: built from constants, other literals, and names that `param`
 allows, without an index, a call or another local. -/
@@ -360,10 +370,11 @@ def slicing : IR.Expr → Bool
 /-- Whether the function `name` with `body` is free of indexes, given the
 functions before it that are (`free`). It must neither index nor slice,
 and call only such functions of the package: an imported or a recursive
-callee, which is not among them, counts as one that indexes, and so does a
-method (`T.M`). A struct that it builds (`types`) is no callee. -/
-def indexFree (free types : List String) (name : String) (body : IR.Body) : Bool :=
-  !name.contains '.' && !((bodyParts body).1.any slicing) &&
+callee, which is not among them, counts as one that indexes. A method
+(`T.M`) counts like a function (#425). A struct that it builds (`types`) is
+no callee. -/
+def indexFree (free types : List String) (_name : String) (body : IR.Body) : Bool :=
+  !((bodyParts body).1.any slicing) &&
     body.refs.all fun r => free.contains r.name || types.contains r.name
 
 /-- Whether the function with `params`, result `ret` and `body` may index
@@ -393,7 +404,10 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
   let write (n : String) : String × Option IR.Expr → Bool
     | (m, some (.ext .sliceSet (.var x :: _))) => m == n && x == n
     | _ => false
-  let once (n : String) := (bound.filter fun b => b.1 == n && !write n b).length
+  -- A loop binds its state again, which only writes change.
+  let states := loopStates body
+  let once (n : String) :=
+    (bound.filter fun b => b.1 == n && !write n b).length - (states.filter (· == n)).length
   let param (n : String) :=
     params.any (fun (m, t) => m == n && t == .int) && once n == 0
   -- A parameter that keeps its value and holds no slice: an item of a list
@@ -443,9 +457,19 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
   -- (`indexFree`) is a constant, a parameter or a counter that keeps its
   -- value, `len` of an allowed slice, or arithmetic on them.
   let argName (n : String) := (params.any (·.1 == n) && once n == 0) || position n
-  let argument : IR.Expr → Bool
+  let field : IR.Expr → Bool
     | .bool _ | .string _ => true
     | a => allowedPosition slice argName a
+  -- A struct literal of such fields carries no index, also through a local
+  -- with a single binding (#425).
+  let record (n : String) :=
+    once n == 1 && !(params.any (·.1 == n)) && bound.any fun
+      | (m, some (.struct fs _ _)) => m == n && fs.all (field ·.2)
+      | _ => false
+  let argument : IR.Expr → Bool
+    | .struct fs _ _ => fs.all (field ·.2)
+    | .var n => record n || field (.var n)
+    | a => field a
   (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
     (fun (callee, args) => !free.contains callee && !args.all argument) ||
   es.any isIndex && !(es.all allowed)
