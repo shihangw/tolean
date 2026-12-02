@@ -79,6 +79,8 @@ structure Pkg where
   types : List TypeDef := []
   funcs : List FuncDef := []
   values : List ValueDef := []
+  /-- Each file's imports: the name an import binds, and its full path. -/
+  imports : List (String × List (String × String)) := []
 
 structure Local where
   go : String
@@ -154,6 +156,9 @@ def typeNameOf : Expr → Option String
 def readPkg (files : List (String × File)) : Except String Pkg := do
   let mut pkg : Pkg := { name := (files.head?.map (·.2.package)).getD "" }
   for (path, f) in files do
+    if f.decls.any Eval.importFails then
+      throw s!"{path}: an import path does not decode to UTF-8 text"
+    pkg := { pkg with imports := pkg.imports ++ [(path, f.decls.flatMap Eval.importBindings)] }
     for d in f.decls do
       match d with
       | .func span recv name params results body =>
@@ -181,6 +186,12 @@ def readPkg (files : List (String × File)) : Except String Pkg := do
                 file := path, name := n, keyword := kw, type := ty, value := values[i]?, span }] }
           | .import .. => pure ()
   return pkg
+
+/-- Whether the name `q` in `file` is an import of the package at `path`.
+A package such as `example.com/errors` also binds `errors`, so the name
+alone does not tell the standard library apart. -/
+def Pkg.importsAs (pkg : Pkg) (file q path : String) : Bool :=
+  (((pkg.imports.lookup file).getD []).lookup q) == some path
 
 /-! ## Walking the syntax tree -/
 
@@ -456,6 +467,22 @@ def stringValue (span : Span) (raw : String) : TM String := do
 def arithOps : List String := ["+", "-", "*"]
 def compareOps : List String := ["==", "!=", "<", "<=", ">", ">="]
 
+/-- Whether `q` names the import of the standard library package `path`
+in the current file, and no local hides it. -/
+def stdImport (q path : String) : TM Bool := do
+  if (← lookupLocal q).isSome then return false
+  let st ← get
+  return st.pkg.importsAs st.file q path
+
+/-- `errors.New` or `fmt.Errorf` when the callee is that function of the
+standard library. -/
+def stdCallee : Expr → TM (Option String)
+  | .selector _ (.ident _ q) "New" => do
+    return if ← stdImport q "errors" then some "errors.New" else none
+  | .selector _ (.ident _ q) "Errorf" => do
+    return if ← stdImport q "fmt" then some "fmt.Errorf" else none
+  | _ => return none
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -476,8 +503,18 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
         let ty ← match v.type with
           | some t => resolveType t
           | none => match v.value with
-            | some (.call _ (.selector _ (.ident _ "errors") "New") _ _) => pure .error
-            | some val => do let (_, t) ← transExpr val; pure t
+            | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
+              if pkg.importsAs v.file q "errors" then pure .error
+              else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
+            | some val => do
+              -- The initializer belongs to the package scope of its own
+              -- file, not to the caller: no local of the caller hides an
+              -- import, and the file's imports are the ones that count.
+              let saved ← get
+              modify fun st => { st with file := v.file, scopes := [[]] }
+              let (_, t) ← transExpr val
+              modify fun st => { st with file := saved.file, scopes := saved.scopes }
+              pure t
             | none => fail s s!"'{n}' has no type"
         return (leanName n, ty)
       fail s s!"unknown name '{n}'"
@@ -557,20 +594,20 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
-  match callee with
-  | .ident _ "len" =>
+  match ← stdCallee callee, callee with
+  | _, .ident _ "len" =>
     let (x, _) ← transExpr args.head!
     return (s!"(Int.ofNat ({x}).length)", .int)
-  | .ident _ "append" =>
+  | _, .ident _ "append" =>
     let (xs, t) ← transExpr args.head!
     let items ← args.tail.mapM fun a => do return (← transExpr a).1
     return (s!"({xs} ++ [{", ".intercalate items}])", t)
-  | .ident _ "make" =>
+  | _, .ident _ "make" =>
     let ty ← resolveType args.head!
     match args[1]? with
     | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
     | _ => fail s "only make([]T, 0, …) is supported"
-  | .selector _ (.ident _ "fmt") "Errorf" =>
+  | some "fmt.Errorf", _ =>
     match args with
     | .lit fs .string raw :: inner :: _ =>
       if (← stringValue fs raw).startsWith "%w" then
@@ -578,11 +615,11 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"(Go.errorf {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
-  | .selector _ (.ident _ "errors") "New" =>
+  | some "errors.New", _ =>
     match args with
     | [.lit ls .string raw] => return (s!"(some (.sentinel {(← stringValue ls raw).quote}))", .error)
     | _ => fail s "errors.New takes a string literal"
-  | .ident _ name =>
+  | _, .ident _ name =>
     let pkg := (← get).pkg
     if let some td := pkg.types.find? (·.name == name) then
       -- A conversion to a named type with the same Lean type.
@@ -600,7 +637,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"(← {leanName name}{argStrs})", resultTy results)
       return (s!"({leanName name}{argStrs})", resultTy results)
     | none => fail s s!"unknown function '{name}'"
-  | .selector _ obj method =>
+  | _, .selector _ obj method =>
     let (x, t) ← transExpr obj
     match ← underlying t with
     | .named tn =>
@@ -613,7 +650,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"({x}.{leanName method}{argStrs})", resultTy results)
       | none => fail s s!"unknown method '{method}'"
     | _ => fail s "this call is not supported"
-  | _ => fail s "this call is not supported"
+  | _, _ => fail s "this call is not supported"
 
 /-- The arguments of a call to `f`, without those of erased types. -/
 partial def transArgs (f : FuncDef) (args : List Expr) : TM String := do
@@ -1063,7 +1100,7 @@ def transType (td : TypeDef) : TM String := do
 
 def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none) :
     TM String := do
-  modify fun s => { s with file := v.file }
+  modify fun s => { s with file := v.file, scopes := [[]] }
   -- A constant whose value the interpreter computes, such as one with
   -- `iota`, one that repeats the spec before it, or one from other
   -- constants: its value, with the type of its spec.
