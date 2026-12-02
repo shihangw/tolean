@@ -15,3 +15,6 @@ func Mark(i, x int) []int {
 	g[i] = x
 	return g
 }
+
+// At4 reads four levels of index.
+func At4(g [][][][]int, i, j, k, l int) int { return g[i][j][k][l] }

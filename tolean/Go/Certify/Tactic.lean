@@ -54,6 +54,10 @@ theorem dite_slice {c : Prop} [Decidable c] (a : c → List Eval.Val) (b : List 
       .slice (if h : c then a h else b) := by
   split <;> rfl
 
+/-- The test of an index in the interpreter, as the printed function writes
+it. -/
+theorem imp_le_iff (a n : Int) : (0 ≤ a → n ≤ a) ↔ (a < 0 ∨ n ≤ a) := by omega
+
 /-- An element of a slice of slices, as the interpreter reads it: the
 element of the printed list, encoded. The zero value of an element out of
 range is the empty slice on both sides. With this lemma, each index of
@@ -189,6 +193,31 @@ elab "go_and" : tactic => liftMetaTactic fun g => g.withContext do
   return [← g.casesAnd]
 
 open Lean Elab Tactic in
+/-- A case on the outermost test of an index in the goal, `i < 0 ∨ n ≤ i`. -/
+elab "go_ite" : tactic => withMainContext do
+  let target ← instantiateMVars (← getMainTarget)
+  let some e := target.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
+      (e.getArg! 1).isAppOfArity ``Or 2 && ((e.getArg! 1).getArg! 0).isAppOfArity ``LT.lt 4
+    | throwError "go_ite: no test of an index in the goal"
+  let stx ← Term.exprToSyntax (e.getArg! 1)
+  evalTactic (← `(tactic| by_cases h : $stx))
+
+open Lean Elab Tactic in
+/-- Name an element `xs[i]?.getD d` of a list variable `xs` in the goal.
+After the rewrites, both sides read the same element, the printed function
+directly and the interpreter under the encoder, so the proof needs nothing
+about it. Repeated, it turns an index of any depth into one level at a
+time, and a later split sees a variable in place of the chain (#406). -/
+elab "go_gen" : tactic => withMainContext do
+  let target ← instantiateMVars (← getMainTarget)
+  let some e := target.find? fun e =>
+      e.isAppOfArity ``Option.getD 3 && !e.hasLooseBVars &&
+        (e.getArg! 1).isAppOfArity ``GetElem?.getElem? 7 && ((e.getArg! 1).getArg! 5).isFVar
+    | throwError "go_gen: no element of a list variable in the goal"
+  let stx ← Term.exprToSyntax e
+  evalTactic (← `(tactic| generalize $stx = y))
+
+open Lean Elab Tactic in
 /-- Split on an element `xs[i]?` of a list in the goal or a hypothesis: whether the index is
 in range. The interpreter encodes the element before it takes the zero value
 of an index out of range, and the printed function after, so the two agree
@@ -242,6 +271,18 @@ macro_rules
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*]
+      -- Name each element of a list variable, so that an index of any depth
+      -- leaves one test per level. The interpreter tests `0 ≤ i → n ≤ i`,
+      -- the printed function `i < 0 ∨ n ≤ i`. Once the two agree, a case
+      -- on each test, outermost first, decides it on both sides by `simp
+      -- only`. A `simp_all` at each level would cost twice the one below
+      -- it, so it runs once on each leaf (#406).
+      -- The goal is left as it was unless this closes it, and it starts only
+      -- when the goal reads an element of a list variable.
+      all_goals try
+        (go_gen; (repeat go_gen); (try simp only [imp_le_iff])
+         (repeat' (go_ite <;> (try simp only [*, ↓reduceIte, not_false_eq_true])))
+         (all_goals simp_all); done)
       -- A split on a match of a struct names its fields `fs`, with an
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
       -- the fields are substituted. A split on a match of a list of values
@@ -259,6 +300,10 @@ macro_rules
         | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
             tolean.Go.Eval.eqBasic]
         | ((repeat' (go_opt <;> try go_simp [$defs,*])); done)
+        -- A read after a write of a list literal: the same index reads the
+        -- value written, another one the item of the literal.
+        | ((subst_vars; simp only [List.getElem_set, List.getElem_cons]
+            repeat' (split <;> (try simp_all) <;> (try omega))); done)
         | (go_bools <;> simp_all)))
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR

@@ -400,14 +400,19 @@ def deepIndex (free : List String) (params : List (String × IR.Ty)) (_ret : IR.
   let (es, _) := bodyParts body
   let bound := binders body
   -- A write `xs[i] = v` binds `xs` again to `sliceSet xs i v`. The link
-  -- proof rewrites it like an index, so it does not count as a binding.
+  -- proof reads an index after a single write, so one write does not count
+  -- as a binding. After two, a read splits on both writes and exceeds the
+  -- heartbeat limit (`WriteTwice` in tests/certificates/issue-425.go), so
+  -- each write counts then.
   let write (n : String) : String × Option IR.Expr → Bool
     | (m, some (.ext .sliceSet (.var x :: _))) => m == n && x == n
     | _ => false
   -- A loop binds its state again, which only writes change.
   let states := loopStates body
   let once (n : String) :=
-    (bound.filter fun b => b.1 == n && !write n b).length - (states.filter (· == n)).length
+    let writes := (bound.filter (write n)).length
+    (bound.filter fun b => b.1 == n && (writes > 1 || !write n b)).length -
+      (states.filter (· == n)).length
   let param (n : String) :=
     params.any (fun (m, t) => m == n && t == .int) && once n == 0
   -- A parameter that keeps its value and holds no slice: an item of a list
