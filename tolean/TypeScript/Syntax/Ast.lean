@@ -140,6 +140,12 @@ structure Param where
   pattern; the pattern retains the source bindings and holes. -/
   pattern : Option ArrayPattern := none
 
+/-- All names bound by a parameter. Holes do not bind a name. -/
+def Param.boundNames (p : Param) : List String :=
+  match p.pattern with
+  | none => [p.name]
+  | some pattern => pattern.names
+
 /-- A parameter of the constructor of an error class. With `readonly` before
 it, TypeScript declares a field of the class with the parameter's name and
 type, which the constructor sets to the argument. -/

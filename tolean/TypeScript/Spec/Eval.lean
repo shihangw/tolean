@@ -833,6 +833,16 @@ rest takes a new array of the values that the places leave. -/
 def patternBindings (p : ArrayPattern) (vs : List (Val N)) : List (String × Val N) :=
   placeBindings p.elems vs ++ (p.rest.map (·, .list (vs.drop p.elems.length))).toList
 
+/-- Initialize a callback parameter from its argument. Array bindings use
+IteratorBindingInitialization (ECMA-262 §8.6.3), just as a local array
+declaration does. Each place consumes one iterator value, including holes;
+an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
+def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
+  match p.pattern with
+  | none => return (p.name, argument) :: env
+  | some pattern =>
+    return (patternBindings pattern (← iterValues argument)).reverse ++ env
+
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
   | .number _ text => some text
@@ -995,7 +1005,8 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .binary s op a b => .binary s op (Expr.subst σ a) (Expr.subst σ b)
   | .cond s t a b => .cond s (Expr.subst σ t) (Expr.subst σ a) (Expr.subst σ b)
   | .assign s op t v => .assign s op (Expr.subst σ t) (Expr.subst σ v)
-  | .arrow s p ps body => .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.map (·.name)).contains n) body)
+  | .arrow s p ps body =>
+    .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.flatMap Param.boundNames).contains n) body)
   | .asConst s e => .asConst s (Expr.subst σ e)
   | .satisfies s e t => .satisfies s (Expr.subst σ e) t
   | .new s c ts args => .new s c ts (Expr.substList σ args)
