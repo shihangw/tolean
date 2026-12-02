@@ -301,18 +301,30 @@ leaves a gap.
     under enclosing nullable narrowing. Calls inside nullable matches, and
     in `some`, `every`, `find` and `findIndex`, are covered. See the
     [decision record](../decisions/2026-11-27-sort-search-callbacks.md).
-11. **P2.** Recursion: the translator accepts self-referential interfaces and
-    single-function structural recursion when Lean accepts their declarations
-    and proves the function terminates. Certificates for recursive interfaces
-    and functions remain refused. A recursive interface needs a reusable
-    nested encoder and decoder round-trip proof; a recursive function needs
-    existential fuel and a proof that additional fuel preserves successful
-    interpreter results. Recursive tagged
-    unions remain refused because the translator does not emit their member
-    interfaces and union as one mutual type block. User-supplied `@decreases`
-    measures, mutual recursion and `while` loops also remain refused because
-    the translator has no checked termination obligation for them. See the
-    [decision record](../decisions/2026-11-17-recursion-certificates.md).
+11. **P2.** Recursion (narrowed). The parts that landed:
+    - Self-referential interfaces in [#92](https://github.com/shihangw/tolean/pull/92).
+      Lean must accept the generated recursive structure.
+    - Single-function structural recursion in
+      [#96](https://github.com/shihangw/tolean/pull/96). Lean proves termination,
+      and `program_sound` covers the translation.
+    - Explicit certificate refusals, Node comparisons and the
+      [certificate boundary decision](../decisions/2026-11-17-recursion-certificates.md)
+      in [#259](https://github.com/shihangw/tolean/pull/259). This did not add
+      recursive certificates.
+
+    What step 11 leaves refused:
+    - Certificates for recursive interfaces. Their nested encoders and
+      decoders need a reusable round-trip proof.
+    - Certificates for recursive functions. Per-call fuel bounds need
+      existential fuel and a proof that more interpreter fuel preserves a
+      successful result.
+    - Recursive tagged unions. The translator does not emit the member
+      interfaces and their union as one mutual type block.
+    - User-supplied `@decreases` measures, mutual recursion and `while` loops.
+      The translator has no checked termination obligation for these forms.
+
+    These extensions are outside this plan's narrowed step 11. A new step
+    would need the recursive codecs, fuel proofs or termination checks above.
 12. **P1.** Non-literal padding lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
     adds a `RangeError` whose message the program cannot read, and bigint
     `**` with a non-literal exponent now uses it as the whole value of a
@@ -321,15 +333,48 @@ leaves a gap.
     or a nullable value of dates, writes that text, or `null` for an invalid
     date. It never throws, so it is accepted anywhere. A dynamic padding length throws only past
     an engine's string limit, which differs between engines.
-13. **P2.** Readonly ordinary classes elaborate to interfaces, object
-    constructors and free method functions before interpretation and
-    translation. Dispatch requires exactly one statically known class type.
-    The parser round trip is proved, and Node comparisons test elaboration.
-    A proof that elaboration preserves the original JavaScript semantics
-    remains open. Constructor identity, `instanceof`, escaping `this`,
-    inheritance, accessors and mutable fields remain refused.
-    The [decision record](../decisions/2026-11-17-readonly-classes.md) distinguishes
-    these proof boundaries. The existing `extends Error` subset is separate.
+13. **P2.** Readonly ordinary classes (narrowed). The parts that landed:
+    - Elaboration to interfaces, object constructors and free method functions
+      in [#271](https://github.com/shihangw/tolean/pull/271). Dispatch requires
+      exactly one statically known class type. The parser round trip is
+      proved, and Node comparisons test elaboration.
+    - Kernel checks of the structural elaboration result in certificates,
+      also in #271. The translator link for a class-bearing file stays tested,
+      because this does not prove preservation of the original class semantics.
+    - Readonly field destructuring in
+      [#287](https://github.com/shihangw/tolean/pull/287). Destructured names
+      have no class type, so they cannot select class methods.
+
+    What step 13 leaves refused:
+    - Constructor identity, `instanceof`, reflection, prototype operations,
+      extracted methods and escaping `this`. Elaboration erases class identity
+      and does not model these observations.
+    - Inheritance, accessors, static members and generic classes. The pass
+      handles one concrete class with direct field reads and static dispatch,
+      not these additional dispatch and construction rules.
+    - Mutable or optional fields, field initializers and arbitrary constructor
+      statements. The constructor must assign each required readonly field
+      exactly once, in an order the pass preserves.
+    - Class-typed source parameters and explicit container annotations that
+      contain class types at binding, field or result boundaries. Structural
+      annotations alone cannot establish class-instance provenance.
+    - Explicitly class-typed locals or results without a direct `new C`
+      expression. The pass checks construction at these annotated boundaries.
+      It does accept inferred aliases such as `const d = c;` after
+      `const c = new C(1n);`, including `d.get()`. An inferred local array such
+      as `const xs = [new C(1n)];` also permits `xs.length`.
+    - Dispatch through unions, unknown types or unresolved type aliases, and
+      method calls through destructured names. None supplies the exact class type
+      that static dispatch needs.
+    - Ordinary fields before ES2022. The parser does not silently downlevel
+      the source's field-initialization semantics.
+
+    These extensions and a semantic-preservation proof are outside this
+    plan's narrowed step 13. A new step would need the missing class semantics
+    and a proof that elaboration preserves them. The
+    [decision record](../decisions/2026-11-17-readonly-classes.md) distinguishes
+    the structural proof from that semantic boundary. The existing
+    `extends Error` subset is separate.
 14. **P1.** Local functions (closed): general final return expressions in
     functions that change captured variables, longer sibling call chains,
     value-returning callers with indirect state changes, and earlier returns.
@@ -360,34 +405,74 @@ leaves a gap.
       must carry it, or a new `Tail` must keep it. Either changes every
       statement case of `stmts_sound`. A later step may take this on; it is
       not a small slice.
-17. **P2.** `try` and `catch`: accept `try { … } catch (e) { … }` where the
-    catch tests `e` with `instanceof` or ignores it. Keep `finally`, rethrowing
-    a changed value and throwing anything but an error refused. See the
-    [`try` and `catch` open question](#open-questions).
-    The [initial scope](../decisions/2026-11-17-try-catch.md) refuses try
-    bodies that change outer state and built-in operations whose errors
-    are not modeled. Mutable try bodies need environments on thrown
-    completions. The first slice handles terminal try statements whose
-    handlers ignore the binding. Protected bodies allow local initializers,
-    branches and explicit built-in Error throws over simple expressions.
-    All calls, other potentially throwing operations and nested protected
-    try statements remain refused until their effects are analyzed.
-    Caught-value tests and rethrows need a typed caught value. These parts
-    of step 17 remain open.
-18. **P2.** Proof obligations: Tolean states `Consistent cmp` for a comparator
-    outside the two known shapes and accepts a project-supplied proof beside
-    the output. The build checks the proof for `sorry` and axioms. The same
-    mechanism later serves `@decreases`. See the
-    [proof-obligation open question](#open-questions).
-    The first slice adds project manifest obligations with exact theorem
-    types and a fixed axiom policy. Its chain tests cover obligations'
-    fixed axiom policy, not claim-specific axiom allowlists.
-    The next slice generates consistency
-    statements for additional bigint comparators and passes project proofs
-    through the sort link theorem. Generated output determines the required
-    obligations. Other element types, captures of generic types and
-    `@decreases` obligations remain refused. See the
-    [decision](../decisions/2026-11-17-project-proof-obligations.md).
+17. **P2.** `try` and `catch` (narrowed). The parts that landed:
+    - Terminal try statements with handlers that ignore the binding in
+      [#273](https://github.com/shihangw/tolean/pull/273). Protected bodies
+      allow initialized locals, branches, returns and explicit built-in Error
+      throws over simple expressions. The parser round trip and translation
+      proofs cover this slice.
+    - Later work on built-in errors in
+      [#323](https://github.com/shihangw/tolean/pull/323) and
+      [#337](https://github.com/shihangw/tolean/pull/337). A protected declaration
+      or return may evaluate bigint `**`. A handler in a file without error
+      classes may read `e.name` or test `e instanceof RangeError`.
+
+    What step 17 leaves refused:
+    - Try statements followed by more code. The lowering handles terminal
+      returning branches, not joins with a continuation.
+    - Changes to outer variables in a protected body. A thrown completion
+      does not retain the environment that the handler would need.
+    - All protected calls, including pure calls, and operations outside the
+      checked expression set, including property access and nested try
+      statements. The syntactic check does not establish both their state
+      effects and whether every possible exception has a modeled value.
+    - General uses of the caught value, tests against other error classes,
+      handlers that read the binding in files with error classes, and rethrows.
+      The binding supports the two built-in-error observations above, not a
+      shared target type for arbitrary source errors. `e.message` also stays
+      refused because an engine chooses a built-in RangeError's message.
+    - Throws of non-error values. The evaluator and translation model thrown
+      errors, not arbitrary JavaScript values.
+    - `finally`. It needs rules for preserving or overriding each prior
+      completion, not just selecting a catch handler.
+    - Certificates for loops in functions with an `Except` result and for
+      error-class unions. The former need exception-aware loop invariants;
+      the latter need an encoder for the union.
+
+    The [decision record](../decisions/2026-11-17-try-catch.md) settles this
+    narrowed scope. The remaining forms are outside this plan's step 17.
+    A new step would need the environment, effect analysis or error
+    representation work above.
+18. **P2.** Proof obligations (narrowed). The parts that landed:
+    - Project manifest obligations with exact theorem types and a fixed axiom
+      policy in [#265](https://github.com/shihangw/tolean/pull/265).
+      [#284](https://github.com/shihangw/tolean/pull/284) tests forbidden
+      transitive axioms as well as `sorryAx`.
+    - Generated consistency statements for additional bigint comparators in
+      [#266](https://github.com/shihangw/tolean/pull/266). Certificates pass
+      project proofs through the sort link theorem. Generated output, not the
+      supplied proof list, determines which obligations the checker requires.
+      Literal-zero comparators can use an automatic proof.
+
+    What step 18 leaves refused:
+    - New comparator obligations for other element types. The additional
+      comparator path is restricted to bigint elements; other types need a
+      corresponding certificate path. Existing known key comparisons are
+      unchanged.
+    - Obligations that capture generic types. Generated statements do not
+      bind the type parameters those captures would need.
+    - `@decreases` obligations. A manifest proof checker does not supply the
+      missing termination statements and their connection to recursive calls.
+    - Constant nonzero comparators, direct `NaN` results and infinite results.
+      They cannot meet the current ordered-result and zero-self-comparison
+      requirements. Node's normalization of a `NaN` comparator result is
+      outside the evaluator's claim.
+
+    The [decision record](../decisions/2026-11-17-project-proof-obligations.md)
+    settles this narrowed scope. Other comparator types, generic captures and
+    termination obligations are outside this plan's step 18. A new step would
+    need the generated statements and certificate proofs for each extension,
+    not just another manifest entry.
 
 Step 8 matters most for proofs, because a fold over events keeps much of its
 state in maps.
@@ -612,16 +697,16 @@ decision record then states the choice and any limits that remain.
 - Should `try` and `catch` come in a later step? The survey had none, but much
   other pure code catches its own errors.
 
-  Decision: start with the [restricted catch scope](../decisions/2026-11-17-try-catch.md).
-  `Except` alone does not preserve locals changed before a throw, so the
-  first version refuses those changes. It takes `try { … } catch (e) { … }` where
-  the catch tests `e` with `instanceof` or ignores it, and refuses `finally`,
-  a rethrow of a changed value, and a `throw` of anything but an error. The
-  locals that the `try` body assigns become its result tuple, as a loop
-  body's do and a local function's do
-  ([decision](../decisions/2026-11-12-local-functions.md)), but this threading
-  covers normal completion only. Thrown completions need to carry the
-  environment first.
+  Decision: step 17 is narrowed to the implemented
+  [restricted catch scope](../decisions/2026-11-17-try-catch.md). Terminal try
+  statements accept handlers that ignore the binding. Later built-in-error
+  work also permits `e.name` and `e instanceof RangeError` in files without
+  error classes. It does not add arbitrary caught-value tests or rethrows.
+  The protected body cannot change outer state, because thrown completions
+  do not retain the environment. Other protected calls and operations need
+  exception analysis, and `finally` needs rules for overriding completions.
+  Those extensions are outside this plan's step 17 and require a new step,
+  not more slices of the current one.
 
 - The map-borrow question is settled by the
   [decision to pass changed maps back](../decisions/2026-11-14-map-borrows.md).
@@ -634,21 +719,20 @@ decision record then states the choice and any limits that remain.
 - Should a comparator that is not one of the two shapes be accepted when the
   project supplies a proof that it is consistent?
 
-  Decision: yes, with a fixed axiom policy and statements from Tolean.
-  Tolean now generates these statements for `bigint` comparators that do not
-  capture generic types. Other element types remain refused. The
-  [project proof checks](../decisions/2026-11-17-project-proof-obligations.md)
-  require the exact theorem type.
-  Tolean states the obligation, `Consistent cmp`, as a theorem in the output.
-  Its tactic proves the two known shapes. When the tactic fails, the project
-  may supply the proof in a file beside the output, which the manifest
-  records and the build checks for `sorry` and for axioms. The same
-  mechanism could later cover a `@decreases` measure and keys that must not
-  be `NaN`. Support for other comparator element types and captures of generic
-  types also remains open. Counted-loop bounds already become certificate
-  hypotheses, as described above. The statement always comes from Tolean and the
-  project supplies only the proof, so a wrong proof fails the build and a
-  wrong statement cannot get in. The obligation may restrict itself to the
-  inputs, because a comparator on `number` keys is consistent only without
-  `NaN`.
+  Decision: step 18 is narrowed to manifest checks and the implemented
+  bigint comparator obligations. Tolean generates the statement as a
+  proposition in the output. The project supplies only a proof with that
+  exact type, under the
+  [fixed axiom policy](../decisions/2026-11-17-project-proof-obligations.md).
+  Generated output determines the required obligations, so omitting a manifest
+  entry cannot remove one. Literal-zero comparators can use an automatic proof;
+  other new shapes need a project proof.
+
+  Other comparator element types, generic captures and `@decreases`
+  obligations are outside this plan's step 18. They require a new step
+  because the current path does not generate and certify those statements.
+  Known number-key comparisons keep their existing input hypotheses about
+  `NaN`; this step does not add project obligations for those hypotheses.
+  Counted-loop bounds likewise remain certificate hypotheses, not a second
+  use of the project-obligation mechanism.
 
