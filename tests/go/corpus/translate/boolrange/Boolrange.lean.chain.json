@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "sources":
  [{"sha256": "c8635b64ef0bd1713f642a754ba5fa59fb6ba9b85dd2c6ce07d1577d66e97753",
    "path": "corpus/translate/boolrange/boolrange.go"}],

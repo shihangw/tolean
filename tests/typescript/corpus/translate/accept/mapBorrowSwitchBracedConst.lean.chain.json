@@ -1,10 +1,10 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "target": "ES2024",
  "sources":
  [{"sha256": "a329116010f9d8184b95fda7e1aec414326e07dafbdb588ff1bcf48dedac9b73",
    "path": "corpus/translate/accept/mapBorrowSwitchBracedConst.ts"}],
  "output":
- {"sha256": "217f4a554e772e78c88c8e9bf1482999a1a2efca6ff97fb4f24fe407479950d6",
+ {"sha256": "f17d446cec73bfe338703a33ea5b01629cd0bedcfc5bcd86a9e3c2b3b52caaf7",
   "path": "corpus/translate/accept/mapBorrowSwitchBracedConst.lean"},
  "nodes":
  [{"status": "tested",

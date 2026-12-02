@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "target": "ES2024",
  "sources":
  [{"sha256": "73719d5f14b877b290d2086da76527424d113e69d58d6acd3173660d4bf3569c",
@@ -6,7 +6,7 @@
   {"sha256": "12ff7619ef16c296f40f32dc0f0571a0b25f99c92302627d3a63b6d3d3c304b3",
    "path": "lib.ts"}],
  "output":
- {"sha256": "6227cb80538eaa92a61bc9f70cf2c59b1ee152420e4ff714495c439ba12f161f",
+ {"sha256": "f08e81e90005823b754ea52b5e6c5a9d34290e8790f32edbf79ad213182d82ef",
   "path": "Relay.lean"},
  "nodes":
  [{"status": "tested",

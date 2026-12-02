@@ -1,4 +1,4 @@
-{"tolean": "0.3.1",
+{"tolean": "0.3.2",
  "target": "ES2024",
  "sources":
  [{"sha256": "b3fcce750248e6840ad1b16eef030a9299a40b692e51369c9cc87191972e43dd",
@@ -10,7 +10,7 @@
   {"sha256": "a432ea2ba24b308543df3aefda5bd157a7e76d5f75dba1b9701d1297a4243f87",
    "path": "tsconfig.json"}],
  "output":
- {"sha256": "232fe689061f9083506a6f8908c4e9007a3d4c916731fbb95f5a8e36571a7794",
+ {"sha256": "a9dd3766a4e3b8d380da7516c67180e843dfd0fc577b3afcdc344d5c9975f2dc",
   "path": "Main.lean"},
  "nodes":
  [{"status": "tested",
