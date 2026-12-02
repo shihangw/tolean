@@ -4268,6 +4268,46 @@ theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Boo
     followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
   simp only [followObs]; rw [h]
 
+/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
+theorem followObs_seen (ts : List Token) :
+    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
+  cases ts with
+  | nil => rfl
+  | cons t r =>
+    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
+    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
+    by_cases hk : t.kind = .punct "("
+    · simp [hk]
+    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
+      simp only [hb, Bool.and_true]
+      generalize t.kind = k
+      split <;> simp_all
+
+/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
+def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else closeObs (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else closeObs depth rest
+    | .punct ">" => followObs rest || closeObs depth rest
+    | _ => closeObs depth rest
+
+/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
+theorem closeObs_seen (depth : Nat) (ts : List Token) :
+    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t r ih =>
+    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
+    split <;> simp_all [followObs_seen]
+
 /-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
 they start with the same token kind, TypeScript's follow-token test gives
 the same answer on them, and the scan for a `>` finds the same at depth 0. -/
