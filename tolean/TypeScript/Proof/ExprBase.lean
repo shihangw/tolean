@@ -1917,9 +1917,6 @@ theorem operator_sound {sp s : Span} {op : BinOp} {l r : Expr} {a b c : Code} {c
     (fun w hw => hl w (by rwa [enumOperand_code] at hw))
     (fun w hw => hr w (by rwa [enumOperand_code] at hw)) hv
 
--- The value type has many constructors, and `cases` on a value makes a goal
--- for each, so this proof takes more than the default heartbeats.
-set_option maxHeartbeats 400000 in
 omit [JSNumber N] in
 /-- A successful narrowing fallback is a result of one of its two paths. -/
 theorem narrowFallback_ok {A : Type} {x y : TM A} {s s' : Ctx} {a : A}
