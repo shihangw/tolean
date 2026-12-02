@@ -47,3 +47,32 @@ private def refused (r : Except String String) : Bool :=
 #guard writes (translateWith "\"fmt\"" wrapped) "(Go.errorf ErrX)"
 #guard refused (translateWith "\"example.com/x/fmt\"" wrapped)
 #guard refused (translateWith "fmt \"example.com/f\"" wrapped)
+
+/-! The import path is the value of its literal: a raw literal and one with
+an escape name the same package as the plain spelling. -/
+#guard writes (translateWith "`errors`" sentinel) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "\"\\x65rrors\"" sentinel) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "e `errors`" (sentinel.replace "errors." "e.")) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "e \"\\x65rrors\"" (sentinel.replace "errors." "e.")) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "`fmt`" wrapped) "(Go.errorf ErrX)"
+#guard writes (translateWith "\"\\x66mt\"" wrapped) "(Go.errorf ErrX)"
+#guard writes (translateWith "f `fmt`" (wrapped.replace "fmt." "f.")) "(Go.errorf ErrX)"
+#guard writes (translateWith "f \"\\x66mt\"" (wrapped.replace "fmt." "f.")) "(Go.errorf ErrX)"
+#guard refused (translateWith "`example.com/errors`" sentinel)
+-- A `\x` escape above ASCII does not decode, and the import binds nothing.
+#guard refused (translateWith "\"\\xe9rrors\"" sentinel)
+
+/-! A package initializer is read in the package scope of its own file. A
+parameter of the caller does not hide the import it uses. -/
+#guard writes (translateWith "\"errors\""
+  "var ErrX = errors.New(\"x\")\n\nfunc F(errors int) error {\n\treturn ErrX\n}\n") "(some (.sentinel \"x\"))"
+
+/-- Two files: `a.go` imports `errors` and `fmt` and declares the values;
+`b.go` imports nothing and uses them. -/
+private def twoFiles : Except String String :=
+  Translate.translate [
+    ("a.go", "package k\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar ErrX = errors.New(\"x\")\n\nvar ErrY = fmt.Errorf(\"%w\", ErrX)\n"),
+    ("b.go", "package k\n\nfunc F(b bool) error {\n\tif b {\n\t\treturn ErrY\n\t}\n\treturn ErrX\n}\n")]
+    ⟨["F"], [], []⟩ "K"
+
+#guard writes twoFiles "Go.errorf ErrX"

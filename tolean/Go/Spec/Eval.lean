@@ -697,11 +697,35 @@ def importsOf : Decl → List String
     | _ => []
   | _ => []
 
+/-- The characters of an interpreted import path after its escapes. Besides
+the escapes of `unescape`, a `\x` escape of an ASCII character is decoded:
+an import path is text, so `"\x66mt"` is `fmt`. A `\x` above ASCII, and the
+octal, `\u` and `\U` escapes, give none, and the import binds nothing. -/
+def importUnescape : List Char → Option (List Char)
+  | [] => some []
+  | '\\' :: 'x' :: h :: l :: rest => do
+    let n ← digitsIn 16 [h, l]
+    if n < 128 then return Char.ofNat n :: (← importUnescape rest) else none
+  | '\\' :: c :: rest => do
+    return (← unescape ['\\', c]) ++ (← importUnescape rest)
+  | '\\' :: [] => none
+  | c :: rest => do return c :: (← importUnescape rest)
+
+/-- The path of an import: the value of its literal, raw or interpreted. -/
+def importLit? (raw : String) : Option String :=
+  match raw.toList with
+  | '"' :: rest => String.ofList <$> importUnescape rest.dropLast
+  | _ => stringLit? raw
+
 /-- The name and complete path of each import of one declaration: its
-alias when it has one, else the last part of its path. -/
+alias when it has one, else the last part of its path. The path is the
+value of its literal (`importLit?`), so `` `fmt` `` and `"\x66mt"` are both
+`fmt`; a literal that does not decode binds nothing. -/
 def importBindings : Decl → List (String × String)
   | .gen (.mk _ _ specs) => specs.flatMap fun
-    | .import _ raw alias => [(alias.getD (importName raw), importPath raw)]
+    | .import _ raw alias => match importLit? raw with
+      | some p => [(alias.getD ((p.splitOn "/").getLast?.getD p), p)]
+      | none => []
     | _ => []
   | _ => []
 

@@ -504,7 +504,15 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
             | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
               if pkg.importsAs v.file q "errors" then pure .error
               else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
-            | some val => do let (_, t) ← transExpr val; pure t
+            | some val => do
+              -- The initializer belongs to the package scope of its own
+              -- file, not to the caller: no local of the caller hides an
+              -- import, and the file's imports are the ones that count.
+              let saved ← get
+              modify fun st => { st with file := v.file, scopes := [[]] }
+              let (_, t) ← transExpr val
+              modify fun st => { st with file := saved.file, scopes := saved.scopes }
+              pure t
             | none => fail s s!"'{n}' has no type"
         return (leanName n, ty)
       fail s s!"unknown name '{n}'"
@@ -1090,7 +1098,7 @@ def transType (td : TypeDef) : TM String := do
 
 def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none) :
     TM String := do
-  modify fun s => { s with file := v.file }
+  modify fun s => { s with file := v.file, scopes := [[]] }
   -- A constant whose value the interpreter computes, such as one with
   -- `iota`, one that repeats the spec before it, or one from other
   -- constants: its value, with the type of its spec.
