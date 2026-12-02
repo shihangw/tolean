@@ -2341,7 +2341,6 @@ other earlier return in a body that changes captured variables still gives
 no result. -/
 def callLocal (m : Scope) (fuel : Nat) (env : Env N) (params : List String) (body : Stmt)
     (vs : List (Val N)) : Option (Except (Val N) (Val N) × Env N) := do
-  if moduleTDZ (fun name => (resolveConstant m name).isSome) body then none
   -- A function declaration has a block for its body.
   let .block sp ss := body | none
   let inner := (← bindArgs params vs) ++ captures env params body

@@ -173,6 +173,15 @@ end Monad
 variable [JSNumber N] [IR.Constants N]
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
+/-- A branch keeps both name resolution and the values of module bindings. -/
+theorem Scoped.globals_congr {m : Eval.Scope} {env env' : Translate.Env} {ρ : Eval.Env N}
+    (h : Scoped m env ρ) (hg : globals env' = globals env) :
+    Resolves m env' ∧ ConstantValues (N := N) m env' := by
+  have hc : env'.constants = env.constants := by
+    simp only [globals, Prod.mk.injEq] at hg
+    exact hg.2.2.2.2
+  exact ⟨h.2.1.congr hg, h.2.2.congr hc⟩
+
 theorem scoped_frame {m : Eval.Scope} {env : Translate.Env} {ρ ρ' : Eval.Env N} {c : List String}
     (hs : Scoped m env ρ) (hf : Frame c ρ' ρ) : Scoped m env ρ' :=
   ⟨fun n => (hf.isSome n).trans (hs.1 n), hs.2⟩
@@ -500,7 +509,7 @@ def Keeps : Tail → Bool → Eval.Env N → Eval.Env N → Prop
   | .state names, false, e, ρ => ∀ n ∈ names, ∀ v, e.lookup n = some v → ρ.lookup n = some v
   | _, _, _, _ => True
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Keeps.of_agree {tail : Tail} {brk : Bool} {e ρ : Eval.Env N} (h : Agree e ρ) : Keeps tail brk e ρ := by
   cases tail <;> cases brk <;> simp only [Keeps] <;> intros <;> simp_all [Agree]
 
@@ -524,21 +533,21 @@ def StmtSim (env : Translate.Env) (tail : Tail) (ss : List Stmt) (body : IR.Body
         (∀ p ∈ out, env.has p.1 = false) ∧ Frame (stmtsChanges env.fnChanges ss) mod ρs ∧
         Keeps tail brk (new ++ mod) ρo')
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Ends.congr {tail : Tail} {brk : Bool} {r r' : Option (Outcome N)} {e : Eval.Env N} (h : r = r') :
     Ends tail brk r e → Ends tail brk r' e := fun he => h ▸ he
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Ends.brk {tail : Tail} {r : Option (Outcome N)} {e : Eval.Env N} (h : Ends tail true r e) :
     r = some (.brk e) := by
   cases tail <;> first | exact h | exact h.elim
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Ends.of_brk {tail : Tail} (h : tail.isRet = false) (e : Eval.Env N) :
     Ends tail true (some (.brk e)) e := by
   cases tail <;> simp_all [Tail.isRet, Ends]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem endOf_normal {brk : Bool} {ρ ρ' : Eval.Env N} (h : some (Outcome.normal ρ) = some (endOf brk ρ')) :
     brk = false ∧ ρ' = ρ := by
   cases brk <;> simp_all [endOf]
@@ -550,6 +559,7 @@ theorem exec_stepEnd (names : List String) (b r : Bool) (ρ : Eval.Env N) :
 
 /-! ### The interpreter on statements -/
 
+omit [IR.Constants N] in
 theorem exec_single (t : Stmt) (ρ : Eval.Env N) : Eval.exec m fuel ρ [t] = Eval.execStmt m fuel ρ t := by
   simp only [Eval.exec, Stmt.constAssignedIn_nil, Bool.false_eq_true, ↓reduceIte, pure_bind]
   cases h : Eval.execStmt m fuel ρ t with
@@ -561,6 +571,7 @@ theorem blockStatements_eq (t : Stmt) :
     blockStatements t = [t] ∨ ∃ sp body, t = .block sp body ∧ blockStatements t = body := by
   cases t <;> simp [blockStatements]
 
+omit [IR.Constants N] in
 theorem execStmt_block (sp : Span) (body : List Stmt) (ρ : Eval.Env N) :
     Eval.execStmt m fuel ρ (.block sp body) = (do
       match ← Eval.exec m fuel ρ body with
@@ -570,6 +581,7 @@ theorem execStmt_block (sp : Span) (body : List Stmt) (ρ : Eval.Env N) :
       | .cont ρ' => some (.cont (ρ'.drop (ρ'.length - ρ.length)))) := by
   rw [Eval.execStmt]; rfl
 
+omit [IR.Constants N] in
 theorem block_ret (t : Stmt) {ρ : Eval.Env N} {v : Except (Val N) (Val N)}
     (h : Eval.exec m fuel ρ (blockStatements t) = some (.ret v)) :
     Eval.execStmt m fuel ρ t = some (.ret v) := by
@@ -579,6 +591,7 @@ theorem block_ret (t : Stmt) {ρ : Eval.Env N} {v : Except (Val N) (Val N)}
     rw [execStmt_block, h]
     rfl
 
+omit [IR.Constants N] in
 theorem block_normal (t : Stmt) {ρ new mod : Eval.Env N} {c : List String}
     (h : Eval.exec m fuel ρ (blockStatements t) = some (.normal (new ++ mod))) (hf : Frame c mod ρ) :
     ∃ e, Eval.execStmt m fuel ρ t = some (.normal e) ∧ e.drop (e.length - ρ.length) = mod ∧
@@ -593,6 +606,7 @@ theorem block_normal (t : Stmt) {ρ new mod : Eval.Env N} {c : List String}
     have : (new ++ mod).length - ρ.length = new.length := by simp [hlen]
     refine ⟨mod, by rw [execStmt_block, h]; simp [hlen], by simp [hlen], by simp [hlen]⟩
 
+omit [IR.Constants N] in
 theorem execStmt_if (sp : Span) (test : Expr) (t : Stmt) (e : Option Stmt) (ρ : Eval.Env N) :
     Eval.execStmt m fuel ρ (.ifStmt sp test t e) = (do
       let out ← if (← Eval.eval m fuel ρ test).truthy then Eval.execStmt m fuel ρ t
@@ -610,6 +624,7 @@ theorem execStmt_if (sp : Span) (test : Expr) (t : Stmt) (e : Option Stmt) (ρ :
 def branchStatements (w : Val N) (t : Stmt) (e : Option Stmt) : List Stmt :=
   if w.truthy then blockStatements t else (e.map blockStatements).getD []
 
+omit [IR.Constants N] in
 theorem if_ret {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ : Eval.Env N} {w : Val N}
     {v : Except (Val N) (Val N)}
     (hw : Eval.eval m fuel ρ test = some w)
@@ -624,6 +639,7 @@ theorem if_ret {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ : Eval
     | some f => simp [block_ret m fuel f hex]
   · simp [block_ret m fuel t hex]
 
+omit [IR.Constants N] in
 theorem if_normal {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ new mod : Eval.Env N}
     {w : Val N} {c : List String} (hw : Eval.eval m fuel ρ test = some w)
     (hex : Eval.exec m fuel ρ (branchStatements w t e) = some (.normal (new ++ mod)))
@@ -653,6 +669,7 @@ theorem if_normal {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ new
   · obtain ⟨e', h1, h2, -⟩ := block_normal m fuel t hex hf
     simp [h1, h2]
 
+omit [IR.Constants N] in
 /-- A block that ends in a `continue` or a `break` ends in it, without the
 bindings it declares. -/
 theorem block_jump (t : Stmt) {ρ new mod : Eval.Env N} {c : List String} {k : Eval.Env N → Outcome N}
@@ -671,6 +688,7 @@ theorem block_jump (t : Stmt) {ρ new mod : Eval.Env N} {c : List String} {k : E
     · rw [h1] at h
       refine ⟨mod, by rw [execStmt_block, h]; simp [hlen], by simp [hlen], by simp [hlen]⟩
 
+omit [IR.Constants N] in
 /-- A branch that ends in a `continue` or a `break` ends its `if` in it. -/
 theorem if_jump {sp : Span} {test : Expr} {t : Stmt} {e : Option Stmt} {ρ new mod : Eval.Env N}
     {w : Val N} {c : List String} {k : Eval.Env N → Outcome N} (hk : k = .cont ∨ k = .brk)
@@ -758,7 +776,7 @@ theorem decl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : Exp
     · subst hx; simp
     · have h1 : (x == name) = false := by simpa using hx
       have h2 : (name == x) = false := by simpa using Ne.symm hx
-      simp [h1, h2], hs.2⟩
+      simp [h1, h2], hs.globals_congr rfl⟩
   have hstep : ∀ w, Eval.eval m fuel ρs init = some w →
       Eval.exec m fuel ρs (.varDecl s { kind, name, type, init := some init } :: rest) =
         Eval.exec m fuel ((name, w) :: ρs) rest := by
@@ -793,7 +811,7 @@ theorem decl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : Exp
     · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
     · rwa [List.append_assoc]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_append_fresh {n : String} :
     ∀ {new : Eval.Env N} (mod : Eval.Env N), (∀ p ∈ new, p.1 ≠ n) → (new ++ mod).lookup n = mod.lookup n
   | [], _, _ => rfl
@@ -802,7 +820,6 @@ theorem lookup_append_fresh {n : String} :
     simp only [List.cons_append, List.lookup, hk]
     exact lookup_append_fresh mod fun p hp => h p (List.mem_cons_of_mem _ hp)
 
-omit [JSNumber N] in
 /-- An end whose interpreter side has no new bindings keeps every name: each
 name that it has is one of `env`, which the output's new bindings miss. -/
 theorem Keeps.of_frame {m : Eval.Scope} {env : Translate.Env} {tail : Tail} {brk : Bool}
@@ -825,7 +842,7 @@ def BranchSim (env : Translate.Env) (test : Expr) (br whenTrue whenFalse : IR.Bo
     ∃ w, Eval.eval m fuel ρs test = some w ∧
       IR.Body.exec fs fuel ρo (if w.truthy then whenTrue else whenFalse) = some o
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- The first branch of an `if` that `earlyTail` picks ends the statements:
 in a `return`, or in a `continue` where they are a loop body. -/
 theorem earlyTail_ends {tail thenTail : Tail} {ss : List Stmt} (h : earlyTail tail ss = some thenTail) :
@@ -864,8 +881,8 @@ theorem if_early_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
   simp only [StmtSim, fnChanges_congr hTf] at hwt
   simp only [StmtSim, fnChanges_congr hFf] at hwf
   intro ρs ρo ha hs
-  have hsT : Scoped m envT ρs := ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
-  have hsF : Scoped m envF ρs := ⟨fun x => (hs.1 x).trans (hF x).symm, hs.2.congr hFf⟩
+  have hsT : Scoped m envT ρs := Scoped.congr hs hTf hT
+  have hsF : Scoped m envF ρs := Scoped.congr hs hFf hF
   constructor
   · intro v hv
     obtain ⟨w, hw, hb⟩ := hbr ρs ρo _ ha hs hv
@@ -940,8 +957,8 @@ theorem if_state_sim {env envT envF : Translate.Env} {sp : Span} {test : Expr} {
   simp only [StmtSim, fnChanges_congr hTf] at hwt
   simp only [StmtSim, fnChanges_congr hFf] at hwf
   intro ρs ρo ha hs
-  have hsT : Scoped m envT ρs := ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
-  have hsF : Scoped m envF ρs := ⟨fun x => (hs.1 x).trans (hF x).symm, hs.2.congr hFf⟩
+  have hsT : Scoped m envT ρs := Scoped.congr hs hTf hT
+  have hsF : Scoped m envF ρs := Scoped.congr hs hFf hF
   -- The `if` throws, or it ends in `mod`, which agrees with the output's
   -- state after the `letState`.
   have key : ∀ o, IR.Body.exec fs fuel ρo (.letState names br rb) = some o →
@@ -1118,7 +1135,7 @@ theorem loop_sim {env bodyEnv : Translate.Env} {x : String} {elemType : Ty} {nam
         · subst hn; simp
         · have h1 : (n == x) = false := by simpa using hn
           have h2 : (x == n) = false := by simpa using Ne.symm hn
-          simp [h1, h2], hs.2⟩
+          simp [h1, h2], hs.globals_congr rfl⟩
     simp only [IR.Body.runFold] at h
     cases hb : IR.Body.exec fs fuel ((x, v) :: ρo) bodyOut with
     | none => simp [hb] at h
@@ -1231,6 +1248,7 @@ theorem constAssignedIn_dropBreak (s : Stmt) (l : List Stmt) :
   cases s <;> simp [Stmt.constAssignedIn, assignsList_dropBreak]
 
 
+omit [IR.Constants N] in
 /-- A clause that returns, with no `break` before its `return`, returns from
 the case block. -/
 theorem execCase_ret {v : Except (Val N) (Val N)} : ∀ {ss : List Stmt} {ρ : Eval.Env N},
@@ -1257,6 +1275,7 @@ theorem execCase_ret {v : Except (Val N) (Val N)} : ∀ {ss : List Stmt} {ρ : E
         simp only [hs, Option.bind_eq_bind, Option.bind_some, pure_bind] at h ⊢
         exact execCase_ret h
 
+omit [IR.Constants N] in
 theorem exec_clauseStatements {v : Except (Val N) (Val N)} {ρ : Eval.Env N} {body : List Stmt}
     (h : Eval.exec m fuel ρ (clauseStatements body) = some (.ret v)) : Eval.exec m fuel ρ body = some (.ret v) := by
   unfold clauseStatements at h
@@ -1265,6 +1284,7 @@ theorem exec_clauseStatements {v : Except (Val N) (Val N)} {ρ : Eval.Env N} {bo
     rw [exec_single, execStmt_block, h]; rfl
   · exact h
 
+omit [IR.Constants N] in
 /-- A clause that returns, from the clause the test selected. -/
 theorem execFrom_ret {v : Except (Val N) (Val N)} {ρ : Eval.Env N} {t : Option Expr} {body : List Stmt}
     {more : List (Option Expr × List Stmt)} (h : Eval.exec m fuel ρ (clauseStatements body) = some (.ret v)) :
@@ -1287,12 +1307,14 @@ theorem stmtsChanges_clauseGroup (fns : List (String × List String)) :
     simp only [clauseGroup] at h
     rw [stmtsChanges_append, List.mem_append]; exact .inl h
 
+omit [IR.Constants N] in
 /-- The label of the clause that runs does not matter. -/
 theorem execFrom_label {ρ : Eval.Env N} {t t' : Option Expr} {body : List Stmt}
     {more : List (Option Expr × List Stmt)} :
     Eval.execFrom m fuel ρ ((t, body) :: more) = Eval.execFrom m fuel ρ ((t', body) :: more) := by
   simp only [Eval.execFrom]
 
+omit [IR.Constants N] in
 /-- A clause with no statements runs into the next one, so a group of
 labels runs the body that they share, and then the clauses after it. -/
 theorem execFrom_group {ρ : Eval.Env N} {t : Option Expr} : ∀ (body : List Stmt)
@@ -1307,6 +1329,7 @@ theorem execFrom_group {ρ : Eval.Env N} {t : Option Expr} : ∀ (body : List St
     exact execFrom_label m fuel
   | _ :: _, _ => by simp only [clauseGroup]
 
+omit [IR.Constants N] in
 /-- A `case` whose test is a string: the clause runs for that tag, and the
 later clauses decide for every other. -/
 theorem execSwitch_case {ρ : Eval.Env N} {test : Expr} {body : List Stmt}
@@ -1352,6 +1375,7 @@ theorem matchTag_exec {n f tag : String} {r : DeclRef} {other : Option String} {
           exact this.symm
         · simp at h
 
+omit [IR.Constants N] in
 /-- `switch (x.kind)` evaluates the tag of `x`. -/
 theorem switchOf_eval {env : Translate.Env} {disc : Expr} {sw : SwitchOn} (h : switchOf env disc = some sw)
     {ρ : Eval.Env N} {fields : List (String × Val N)} {k : JSString}
@@ -1428,7 +1452,7 @@ theorem clauses_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr
     (hb : StmtSim (N := N) m fs fuel envT .ret (clauseStatements (clauseGroup body more).1) b) :
     ClauseSim (N := N) m fs fuel env sw (some tag) ((some test, body) :: more) rest b := by
   intro ρs ρo ha hs
-  have hsT : Scoped m envT ρs := ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
+  have hsT : Scoped m envT ρs := Scoped.congr hs hTf hT
   refine ⟨fun brk ρo' hv => absurd ((hb ρs ρo ha hsT).2 brk ρo' hv).1 (by simp [Tail.isRet]), fun v hv => ⟨?_, ?_⟩⟩
   · intro h; cases h
   · intro fields k _ _ hknown
@@ -1448,8 +1472,8 @@ theorem clauses_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known 
     ClauseSim (N := N) m fs fuel env sw known ((some test, body) :: more) rest
       (.matchTag sw.name sw.ref sw.field tag other wt wo) := by
   intro ρs ρo ha hs
-  have hsT : Scoped m envT ρs := ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
-  have hsO : Scoped m envO ρs := ⟨fun x => (hs.1 x).trans (hO x).symm, hs.2.congr hOf⟩
+  have hsT : Scoped m envT ρs := Scoped.congr hs hTf hT
+  have hsO : Scoped m envO ρs := Scoped.congr hs hOf hO
   refine ⟨fun brk ρo' hv => ?_, fun v hv => ?_⟩
   · obtain ⟨_, _, _, _, ⟨_, h⟩ | ⟨_, _, h⟩⟩ := matchTag_exec fs fuel hv
     · exact absurd ((hwt ρs ρo ha hsT).2 brk ρo' h).1 (by simp [Tail.isRet])
@@ -1485,6 +1509,7 @@ theorem switch_sim {env : Translate.Env} {sp : Span} {disc : Expr} {sw : SwitchO
 
 /-! ### `switch` clauses that end in `break` -/
 
+omit [IR.Constants N] in
 /-- A clause whose statements before its `break` end normally ends normally,
 and says whether a `break` ended it. -/
 theorem execCase_drop {e : Eval.Env N} : ∀ {body : List Stmt} {ρ : Eval.Env N},
@@ -1538,6 +1563,7 @@ theorem dropBreak_endsInThrow : ∀ {body : List Stmt}, endsInThrow body = true 
     simp only [endsInThrow] at h
     simp [dropBreak, dropBreak_endsInThrow h]
 
+omit [IR.Constants N] in
 /-- Statements that end in `throw` do not end normally. -/
 theorem exec_endsInThrow {ρ e : Eval.Env N} : ∀ {body : List Stmt}, endsInThrow body = true →
     Eval.exec m fuel ρ body ≠ some (.normal e)
@@ -1563,6 +1589,7 @@ theorem exec_endsInThrow {ρ e : Eval.Env N} : ∀ {body : List Stmt}, endsInThr
         exact exec_endsInThrow h hx
       | ret _ | brk _ | cont _ => simp [ho] at hx
 
+omit [IR.Constants N] in
 /-- The selected clause ends normally, and the `switch` with it: by its `break`,
 or because no clause comes after it. A clause that ends in `throw` does not
 end normally. -/
@@ -1579,6 +1606,7 @@ theorem execFrom_normal {e ρ : Eval.Env N} {t : Option Expr} {body : List Stmt}
       exact absurd h (exec_endsInThrow m fuel h')
   · rfl
 
+omit [IR.Constants N] in
 /-- A clause that returns or throws before its `break`. -/
 theorem execCase_ret_drop {v : Except (Val N) (Val N)} : ∀ {body : List Stmt} {ρ : Eval.Env N},
     Eval.exec m fuel ρ (dropBreak body) = some (.ret v) → Eval.execCase m fuel ρ body = some (.ret v, false)
@@ -1610,6 +1638,7 @@ theorem execCase_ret_drop {v : Except (Val N) (Val N)} : ∀ {body : List Stmt} 
         simp only [hs, Option.bind_eq_bind, Option.bind_some, pure_bind] at h ⊢
         exact execCase_ret_drop h
 
+omit [IR.Constants N] in
 /-- The selected clause returns or throws, and the `switch` with it. -/
 theorem execFrom_ret_drop {v : Except (Val N) (Val N)} {ρ : Eval.Env N} {t : Option Expr} {body : List Stmt}
     {more : List (Option Expr × List Stmt)} (h : Eval.exec m fuel ρ (dropBreak body) = some (.ret v)) :
@@ -1771,7 +1800,7 @@ theorem state_last_sim {env envT : Translate.Env} {sw : SwitchOn} {test : Expr} 
     StateClauseSim (N := N) m fs fuel env sw (some tag) ((some test, body) :: more) b := by
   simp only [StmtSim, fnChanges_congr hTf] at hb
   have hsT : ∀ ρs : Eval.Env N, Scoped m env ρs → Scoped m envT ρs := fun ρs hs =>
-    ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
+    Scoped.congr hs hTf hT
   refine ⟨fun ρs ρo v ha hs hv => ?_, ?_⟩
   · have hex := (hb ρs ρo ha (hsT ρs hs)).1 v hv
     exact ⟨fun h => (by cases h), fun fields k _ _ hknown => by
@@ -1802,9 +1831,9 @@ theorem state_case_sim {env envT envO : Translate.Env} {sw : SwitchOn} {known ot
   simp only [StmtSim, fnChanges_congr hTf] at hwt
   simp only [StateClauseSim, fnChanges_congr hOf] at hwo
   have hsT : ∀ ρs : Eval.Env N, Scoped m env ρs → Scoped m envT ρs := fun ρs hs =>
-    ⟨fun x => (hs.1 x).trans (hT x).symm, hs.2.congr hTf⟩
+    Scoped.congr hs hTf hT
   have hsO : ∀ ρs : Eval.Env N, Scoped m env ρs → Scoped m envO ρs := fun ρs hs =>
-    ⟨fun x => (hs.1 x).trans (hO x).symm, hs.2.congr hOf⟩
+    Scoped.congr hs hOf hO
   refine ⟨fun ρs ρo v ha hs hv => ?_, ?_⟩
   · -- The selected clause throws.
     obtain ⟨fields, k, hl, hk, hbr⟩ := matchTag_exec fs fuel hv
@@ -2364,7 +2393,7 @@ theorem bind_sim {env env' : Translate.Env} {s cs sp : Span} {d : VarDecl} {name
     · subst hy; simp
     · have h1 : (y == x) = false := by simpa using hy
       have h2 : (x == y) = false := by simpa using Ne.symm hy
-      simp [h1, h2], hs.2⟩
+      simp [h1, h2], hs.globals_congr rfl⟩
   -- The call throws, which ends the statements, or binds its value.
   have hstepErr : ∀ t, Eval.evalCall m fuel ρs name args = some (.error t) →
       Eval.exec m fuel ρs (.varDecl s { kind, name := x, type, init := some (.call cs (.ident sp name) args) } :: rest) =
@@ -2494,6 +2523,7 @@ theorem rangePow_out {a bc : IR.Expr} {k : IR.Body} {c : Ctx} {ρo : Eval.Env N}
       simp only [tolean.IR.Order.apply, hneg, decide_false] at h
       exact ⟨hneg, h⟩
 
+omit [IR.Constants N] in
 /-- On two bigints, `powTop` throws the `RangeError` when the exponent is
 negative, and gives the power otherwise. -/
 theorem powTop_int (x y : Int) :
@@ -2532,7 +2562,7 @@ theorem topDecl_sim {env env' : Translate.Env} {s : Span} {d : VarDecl} {init : 
     · subst hy; simp
     · have h1 : (y == x) = false := by simpa using hy
       have h2 : (x == y) = false := by simpa using Ne.symm hy
-      simp [h1, h2], hs.2⟩
+      simp [h1, h2], hs.globals_congr rfl⟩
   have hstepErr : ∀ t, Eval.evalTop m fuel ρs init = some (.error t) →
       Eval.exec m fuel ρs (.varDecl s { kind, name := x, type, init := some init } :: rest) =
         some (.ret (.error t)) := by
@@ -2849,7 +2879,7 @@ theorem throw_sim {env : Translate.Env} {s sn : Span} {msg : Expr} {code : IR.Ex
     obtain ⟨t, ho, hm⟩ := hout _ hv
     cases ho
     rw [exec_single]
-    have hclassnone := hs.2.2.2.2 "Error" (by decide)
+    have hclassnone := hs.2.1.2.2.2.1 "Error" (by decide)
     simp [Eval.execStmt, Eval.eval, Eval.hasHoistedMark, hclassnone, hs.none herr,
       hsim ρs ρo _ ha hs hm]
   · intro brk ρo' hv
@@ -2963,7 +2993,7 @@ theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg
     StmtSim (N := N) m fs fuel env tail [.throwStmt s (.new sn c [.keyword tsp "'"] (msg :: atoms))]
       (.throw (.ext (.errorCase thrown c info.errorMarks) (info.errorArgs code codes))) := by
   intro ρs ρo ha hs
-  obtain ⟨ctor, hctor, hps, hRuntimeName, hglob, hsafe⟩ := hs.2.2.2.1 info hinfo
+  obtain ⟨ctor, hctor, hps, hRuntimeName, hglob, hsafe⟩ := hs.2.1.2.2.1 info hinfo
   rw [hname] at hctor hglob
   have hE : c ≠ "Error" := by rintro rfl; simp [isGlobalName] at hglob
   have hM : c ≠ "Map" := by rintro rfl; simp [isGlobalName] at hglob
@@ -3089,7 +3119,7 @@ theorem translateThrow_sound (hc : CallsAgree (N := N) m.program fs fuel) {env :
   · next _ _ c _ _ _ _ =>
     cases hfind : env.classes.find? (·.name == c) <;> simp [hfind] at h
   · simp at h
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_isSome_zip {x : String} :
     ∀ {names : List String} {ws : List (Val N)}, ws.length = names.length →
       ((names.zip ws).lookup x).isSome = names.contains x
@@ -3103,7 +3133,7 @@ theorem lookup_isSome_zip {x : String} :
       simp only [h1, Bool.false_or]
       exact lookup_isSome_zip (by simpa using h)
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_isSome_append {x : String} (a b : Eval.Env N) :
     ((a ++ b).lookup x).isSome = ((a.lookup x).isSome || (b.lookup x).isSome) := by
   induction a with
@@ -3113,7 +3143,7 @@ theorem lookup_isSome_append {x : String} (a b : Eval.Env N) :
     simp only [List.cons_append, List.lookup]
     split <;> simp_all
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_isSome_reverse {x : String} (a : Eval.Env N) :
     (a.reverse.lookup x).isSome = (a.lookup x).isSome := by
   induction a with
@@ -3286,7 +3316,7 @@ theorem translateLocalArgs_sim (hc : CallsAgree (N := N) m.program fs fuel) {env
 
 /-! ### Local functions: the spec's call -/
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_captures (ρ : Eval.Env N) (ps : List String) (body : Stmt) (n : String) :
     (Eval.captures ρ ps body).lookup n =
       if (body.mentions n && !ps.contains n) = true then ρ.lookup n else none := by
@@ -3307,7 +3337,7 @@ theorem lookup_captures (ρ : Eval.Env N) (ps : List String) (body : Stmt) (n : 
       · have : (n == k) = false := by simpa using hn
         simp [this]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Env.set_none {ρ : Eval.Env N} {n : String} {v : Val N} (h : ρ.lookup n = none) : ρ.set n v = ρ := by
   induction ρ with
   | nil => rfl
@@ -3318,7 +3348,7 @@ theorem Env.set_none {ρ : Eval.Env N} {n : String} {v : Val N} (h : ρ.lookup n
     · have h2 : (n == k) = false := by simpa using Ne.symm hk
       simp [Eval.Env.set_cons, hk, ih (by simpa [List.lookup, h2] using h)]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_set (ρ : Eval.Env N) (k n : String) (v : Val N) :
     (ρ.set k v).lookup n = if n = k ∧ (ρ.lookup k).isSome then some v else ρ.lookup n := by
   by_cases hn : n = k
@@ -3334,7 +3364,7 @@ abbrev writeStep (after : Eval.Env N) (e : Eval.Env N) (p : String × Val N) : E
   | some v => e.set p.1 v
   | none => e
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_foldl_writeStep (after : Eval.Env N) (n : String) :
     ∀ (L e : Eval.Env N), (L.foldl (writeStep after) e).lookup n =
       if n ∈ L.map (·.1) ∧ (after.lookup n).isSome ∧ (e.lookup n).isSome then after.lookup n else e.lookup n
@@ -3408,7 +3438,7 @@ theorem lookup_writeBack (ρ after : Eval.Env N) (ps : List String) (body : Stmt
   by_cases h1 : (body.mentions n && !ps.contains n) = true <;> by_cases h2 : (after.lookup n).isSome = true <;>
     by_cases h3 : (ρ.lookup n).isSome = true <;> simp [h2, h3]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem frame_foldl_writeStep {c : List String} {ρ after : Eval.Env N} {P : String → Prop}
     (h : ∀ n, n ∉ c → P n → ∀ v, after.lookup n = some v → (ρ.lookup n).isSome = true → ρ.lookup n = some v) :
     ∀ (L e : Eval.Env N), (∀ p ∈ L, P p.1 ∧ (ρ.lookup p.1).isSome = true) → Frame c e ρ →
@@ -3428,7 +3458,7 @@ theorem frame_foldl_writeStep {c : List String} {ρ after : Eval.Env N} {P : Str
         exact he
     · exact he
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem frame_writeBack {c : List String} {ρ after : Eval.Env N} {ps : List String} {body : Stmt}
     (h : ∀ n, n ∉ c → (body.mentions n && !ps.contains n) = true → ∀ v, after.lookup n = some v →
       (ρ.lookup n).isSome = true → ρ.lookup n = some v) :
@@ -3440,7 +3470,7 @@ theorem frame_writeBack {c : List String} {ρ after : Eval.Env N} {ps : List Str
   unfold Eval.captures at hp
   exact ⟨(List.mem_filter.mp hp).2, lookup_isSome_of_mem (List.mem_filter.mp hp).1⟩
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_of_all {L : Eval.Env N} {ρ : Eval.Env N} (h : ∀ p ∈ L, ρ.lookup p.1 = some p.2) (n : String) :
     L.lookup n = if (L.lookup n).isSome then ρ.lookup n else none := by
   cases hl : L.lookup n with
@@ -3570,7 +3600,7 @@ theorem localBody_env {env : Translate.Env} {fn : LocalFn} {ρs ρo : Eval.Env N
     | false =>
       have hnp : n ∉ fn.params.map (·.name) := by simpa using hp
       rw [hrest n hnp, lookup_isSome_reverse, lookup_isSome_zip hcl]
-  · exact hs.2
+  · exact hs.globals_congr rfl
 
 /-- What the output's lifted call does. -/
 theorem exec_letCall {names : List String} {ref : DeclRef} {g : String} {value : IR.Expr}
@@ -3823,11 +3853,12 @@ theorem valueFree_exec : ∀ (b : IR.Body) (fuel : Nat) (ρ : Eval.Env N) (w : V
         | ret r => simp only [hf, Option.bind_some, Option.some.injEq] at hx; cases hx; exact hrun _ _ hf
         | brk _ | cont _ => simp [hf] at hx
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem bindArgs_eq {ps : List String} {vs : List (Val N)} (h : vs.length = ps.length) :
     Eval.bindArgs ps vs = some (ps.zip vs).reverse := by
   simp [Eval.bindArgs, h]
 
+omit [IR.Constants N] in
 theorem execStmt_localCall (sp cs sp' : Span) (g : String) (args : List Expr) (ρ : Eval.Env N) (k : Nat)
     (known : (ρ.lookup g).isSome = true) :
     Eval.execStmt m (k + 1) ρ (.exprStmt sp (.call cs (.ident sp' g) args)) = (do
@@ -3861,6 +3892,7 @@ theorem constAssigned_append_return_ident (s : Stmt) (result : String)
       funext fun n => assignsList_append_return_ident n result sp ep ss
     rw [h]
 
+omit [IR.Constants N] in
 /-- A normally terminating prefix leaves the environment for its final
 return. No fresh result binding is needed. -/
 theorem returnState_prefix_ident (result : String) (sp ep : Span)
@@ -3896,6 +3928,7 @@ theorem returnState_prefix_ident (result : String) (sp ep : Span)
               Option.bind_eq_bind, Option.bind_some] using hr
           all_goals simp
 
+omit [IR.Constants N] in
 /-- Keeping the environment does not change the returned value. -/
 theorem returnState_exec (ss : List Stmt) (env after : Eval.Env N)
     (r : Except (Val N) (Val N))
@@ -3939,6 +3972,7 @@ theorem returnState_exec (ss : List Stmt) (env after : Eval.Env N)
           have hr := ih inner h
           simpa [Eval.exec, hc, he] using hr
 
+omit [IR.Constants N] in
 theorem returnState_noReturn (ss : List Stmt) (env : Eval.Env N)
     (hshape : Eval.endsValueReturn ss = false) :
     Eval.execReturnState m fuel env ss = none := by
@@ -3961,6 +3995,7 @@ theorem returnState_noReturn (ss : List Stmt) (env : Eval.Env N)
         | some o =>
           cases o <;> simp [ih _ hshape]
 
+omit [IR.Constants N] in
 theorem exec_finalReturn_not_normal (ss : List Stmt) (env after : Eval.Env N)
     (hshape : Eval.endsValueReturn ss = true) :
     Eval.exec m fuel env ss ≠ some (.normal after) := by
@@ -4008,6 +4043,7 @@ theorem guardReturn?_some {s : Stmt} {test r : Expr} (h : guardReturn? s = some 
     exact ⟨_, _, .inr ⟨_, rfl⟩⟩
   · contradiction
 
+omit [IR.Constants N] in
 /-- The statement that a guard runs where its test holds gives a return. -/
 theorem execStmt_return_ret (rp : Span) (r : Expr) (ρ : Eval.Env N) (o : Outcome N)
     (h : Eval.execStmt m fuel ρ (.returnStmt rp (some r)) = some o) : ∃ v, o = .ret v := by
@@ -4018,6 +4054,7 @@ theorem execStmt_return_ret (rp : Span) (r : Expr) (ρ : Eval.Env N) (o : Outcom
   · cases hst : Eval.evalTopState m fuel ρ r <;> simp [hst] at h
     exact ⟨_, h.symm⟩
 
+omit [IR.Constants N] in
 /-- A guard at the head of the statements: where its test holds, its return
 ends them, and otherwise the rest runs. As a statement, it gives what its
 return gives where the test holds, and leaves the environment otherwise. -/
@@ -4055,6 +4092,7 @@ theorem guard_run {s : Stmt} {test r : Expr} (h : guardReturn? s = some (test, r
       obtain ⟨v, rfl⟩ := execStmt_return_ret m fuel rp r ρ o ho
       simp
 
+omit [IR.Constants N] in
 theorem execGuarded_noGuard {s : Stmt} (h : guardReturn? s = none) (ρ : Eval.Env N) (rest : List Stmt) :
     Eval.execGuarded m fuel ρ (s :: rest) = Eval.execReturnState m fuel ρ (s :: rest) := by
   rw [Eval.execGuarded.eq_def]
@@ -4063,6 +4101,7 @@ theorem execGuarded_noGuard {s : Stmt} (h : guardReturn? s = none) (ρ : Eval.En
   · simp_all [guardReturn?]
   · rfl
 
+omit [IR.Constants N] in
 /-- A statement that is not the last one and not a guard's return runs as a
 step of `execReturnState`. -/
 theorem execReturnState_cons (s t : Stmt) (rest : List Stmt) (ρ : Eval.Env N) :
@@ -4074,6 +4113,7 @@ theorem execReturnState_cons (s t : Stmt) (rest : List Stmt) (ρ : Eval.Env N) :
   · rfl
   · simp
 
+omit [IR.Constants N] in
 theorem execGuarded_of_returnState (ss : List Stmt) (ρ : Eval.Env N)
     (x : Except (Val N) (Val N) × Eval.Env N)
     (h : Eval.execReturnState m fuel ρ ss = some x) :
@@ -4115,6 +4155,7 @@ theorem execGuarded_of_returnState (ss : List Stmt) (ρ : Eval.Env N)
               obtain ⟨v, rfl⟩ := execStmt_return_ret m fuel rp' r ρ o ho
               simp [ho] at h
 
+omit [IR.Constants N] in
 /-- Keeping the environment at a guard's return does not change the
 returned value either. -/
 theorem execGuarded_exec (ss : List Stmt) (ρ A : Eval.Env N) (r : Except (Val N) (Val N))
@@ -4146,6 +4187,7 @@ theorem execGuarded_exec (ss : List Stmt) (ρ A : Eval.Env N) (r : Except (Val N
             rfl
           · contradiction
 
+omit [IR.Constants N] in
 theorem execGuarded_noReturn (ss : List Stmt) (ρ : Eval.Env N)
     (hshape : Eval.endsValueReturn ss = false) :
     Eval.execGuarded m fuel ρ ss = none := by
@@ -4477,7 +4519,7 @@ theorem localCall_void {env : Translate.Env} {fn : LocalFn} {k : Nat} {b : IR.Bo
     rw [List.lookup_append, hnotp n hnp, Option.none_or, lookup_captures, if_pos (by rw [hm, hnp]; rfl)] at hmod
     rw [← hmod, hv]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem bindState_isSome {inner : Eval.Env N} :
     ∀ {names : List String} {outer ρ : Eval.Env N}, IR.bindState names inner outer = some ρ →
       ∀ n ∈ names, (inner.lookup n).isSome = true
@@ -4569,7 +4611,7 @@ theorem rebind_or_ret_sim {env : Translate.Env} {st : Stmt} {rest : List Stmt} {
       simpa [stmtsChanges] using hfr₂.trans hfr
     · cases brk <;> simp [endOf] at hw
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- Changing the variables of `binds` changes only those names. -/
 theorem Frame.setAll {c : List String} :
     ∀ (binds env : Eval.Env N), (∀ p ∈ binds, p.1 ∈ c) → Frame c (env.setAll binds) env
@@ -4607,7 +4649,7 @@ theorem borrowCallStmt_sim {thr : Bool} {env : Translate.Env} {sp cs ns : Span} 
     hstate, hrun, hcase⟩ := exec_letBorrow ho
   have hmapsS : Eval.holdMaps ρs (ts.map (·.2)) = true := by
     rw [holdMaps_congr ha]; exact hmaps
-  have hres := hs.2.1 fn hfind
+  have hres := hs.2.1.1 fn hfind
   rcases hcase with ⟨after, inner, ρo₂, rfl, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
   rotate_left
   · exact Or.inr ⟨.error t, rfl, borrow_call_error_from_agreement m fs k hc ρs sp cs ns fn.name indices args
@@ -4666,7 +4708,6 @@ theorem localCallStmt_sim {env : Translate.Env} {sp cs sp' : Span} {args : List 
   rw [execStmt_localCall m _ _ _ _ _ _ _ (by simp [hgs]), hargs ρs ρo vs ha hs hvo]
   simp [hgs, hcall]
 
-omit [JSNumber N] in
 /-- A local that a local function captures is one of the locals that it took
 where it was declared, when no later declaration hides its name. -/
 theorem captured_of_captures {env : Translate.Env} {fn : LocalFn} {ρs : Eval.Env N} {m : Eval.Scope}
@@ -4762,7 +4803,7 @@ theorem decl_sim_gen {env env' : Translate.Env} {s : Span} {d : VarDecl} {init :
     · subst hx; simp
     · have h1 : (x == name) = false := by simpa using hx
       have h2 : (name == x) = false := by simpa using Ne.symm hx
-      simp [h1, h2], hs.2⟩
+      simp [h1, h2], hs.globals_congr rfl⟩
   have hstep : ∀ w, Eval.eval m fuel ρs init = some w →
       Eval.exec m fuel ρs (.varDecl s { kind, name, type, init := some init } :: rest) =
         Eval.exec m fuel ((name, w) :: ρs) rest := by
@@ -4797,7 +4838,7 @@ theorem decl_sim_gen {env env' : Translate.Env} {s : Span} {d : VarDecl} {init :
     · exact h₂.mono fun n hn => by simp only [Env.fnChanges_add] at hn; simp [stmtsChanges, hn]
     · rwa [List.append_assoc]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem bindState_fresh {x : String} {w : Val N} {ρ : Eval.Env N} (h : ρ.lookup x = none) :
     IR.bindState [x] [(x, w)] ρ = some ((x, w) :: ρ) := by
   simp [IR.bindState, h]
@@ -4898,6 +4939,7 @@ theorem funDecl_sim {env env' : Translate.Env} {s : Span} {name : String} {tps :
     (hfresh : env.has name = false)
     (hhas : ∀ x, env'.has x = (env.has x || x == name)) (hfun : env'.functions = env.functions)
     (henum : env'.enums = env.enums) (hcls : env'.classes = env.classes)
+    (hconstants : env'.constants = env.constants)
     (hrest : StmtSim (N := N) m fs fuel env' .ret rest rb) :
     StmtSim (N := N) m fs fuel env .ret (.funDecl s name tps params rt body :: rest)
       (.letLifted name (IR.Expr.closure (params.map (·.name)) body) rb) := by
@@ -4915,10 +4957,11 @@ theorem funDecl_sim {env env' : Translate.Env} {s : Span} {name : String} {tps :
       · subst hx; simp
       · have h1 : (x == name) = false := by simpa using hx
         simp [h1]
-    · exact ⟨(fun f hf => by rw [hfun] at hf; exact hs.2.1 f hf),
-        (fun e he => by rw [henum] at he; exact hs.2.2.1 e he),
-        (fun c hc => by rw [hcls] at hc; exact hs.2.2.2.1 c hc),
-        hs.2.2.2.2⟩
+    · exact ⟨⟨(fun f hf => by rw [hfun] at hf; exact hs.2.1.1 f hf),
+        (fun e he => by rw [henum] at he; exact hs.2.1.2.1 e he),
+        (fun c hc => by rw [hcls] at hc; exact hs.2.1.2.2.1 c hc),
+        hs.2.1.2.2.2.1, hs.2.1.2.2.2.2.congr hconstants henum⟩,
+        hs.2.2.congr hconstants⟩
   have hexec : ∀ o, IR.Body.exec fs fuel ρo (.letLifted name (IR.Expr.closure (params.map (·.name)) body) rb) =
       some o → IR.Body.exec fs fuel ((name, w) :: ρo) rb = some o := by
     intro o ho
@@ -5088,7 +5131,6 @@ theorem translateLocalStateCall_ok {env : Translate.Env} {s : Span} {fn : LocalF
       exact ⟨hw, hn.1, hn.2, rfl, ⟨_, _, hx⟩, outs', _, _, ho, rfl⟩
     · simp at h
 
-omit [JSNumber N] in
 theorem changesCaptured_of_local {env : Translate.Env} {fn : LocalFn}
     {ρ : Eval.Env N} (hs : Scoped m env ρ)
     (h1 : (fn.captured.all fun l => fn.body.mentions l.name && (env.lookup l.name).any (·.type == l.type) &&
@@ -5309,7 +5351,7 @@ theorem borrowDeclStmt_sim {thr : Bool} {env : Translate.Env} {s cs ns : Span} {
     hstate, hr, hrun, hcase⟩ := exec_letBorrowValue ho
   have hmapsS : Eval.holdMaps ρs (ts.map (·.2)) = true := by
     rw [holdMaps_congr ha]; exact hmaps
-  have hres := hs.2.1 fn hfind
+  have hres := hs.2.1.1 fn hfind
   have hnum' : (fn.name == "Number") = false := by simpa using hnum
   have hbig' : (fn.name == "BigInt") = false := by simpa using hbig
   rcases hcase with ⟨after, w, inner, ρo₂, rfl, hw, hinner, hbs, hrb⟩ | ⟨t, rfl, rfl⟩
@@ -5578,6 +5620,7 @@ theorem constAssigned_valueStatements (s : Stmt) (x : String) (sp sd : Span) (ty
   · rw [assignsList_valueStatements _ x sp sd ty e]
   all_goals rw [h]
 
+omit [IR.Constants N] in
 /-- The statements with the final `return e` made a declaration of `x` end
 with `x` bound to what the final return gives, in front of the environment
 in which it runs. -/
@@ -5633,7 +5676,7 @@ theorem returnState_of_decl (sp sd : Span) (x : String) (ty : Option TypeExpr) (
               Option.bind_eq_bind, Option.bind_some] using hr
           all_goals simp
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem writeBack_cons_fresh {ρ A : Eval.Env N} {x : String} {v : Val N} {ps : List String} {body : Stmt}
     (hx : body.mentions x = false) :
     Eval.writeBack ρ ((x, v) :: A) ps body = Eval.writeBack ρ A ps body := by
@@ -5674,7 +5717,7 @@ theorem lookup_zip_vars {ρ : Eval.Env N} {names : List String} {cvs : List (Val
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp hs
   rw [hv, hall _ (mem_of_lookup hv)]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem bindState_snoc {ns : List String} {x : String} {inner outer ρ : Eval.Env N}
     (h : IR.bindState (ns ++ [x]) inner outer = some ρ) (hxo : outer.lookup x = none) (hxn : x ∉ ns) :
     ∃ ρ' v, IR.bindState ns inner outer = some ρ' ∧ inner.lookup x = some v ∧ ρ = (x, v) :: ρ' := by
@@ -6114,8 +6157,9 @@ theorem translateFunDecl_sound {F : Nat}
   obtain ⟨fn, c₁, hhead, b, c₂, hb, env', c₃, hdecl, rb, c₄, hrb, rfl, -⟩ := h
   obtain rfl := translateLocalHead_tail hhead
   obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
-  refine funDecl_sim m fs fuel hfresh (fun x => ?_) ?_ ?_ ?_ (ihS _ _ _ _ _ _ hrb)
+  refine funDecl_sim m fs fuel hfresh (fun x => ?_) ?_ ?_ ?_ ?_ (ihS _ _ _ _ _ _ hrb)
   rotate_left
+  · rfl
   · rfl
   · rfl
   · rfl
@@ -6381,7 +6425,7 @@ theorem sliceList_drop {α : Type} (items : List α) (n : Nat) :
   · rw [Nat.min_eq_left h]
   · rw [Nat.min_eq_right (by omega), List.drop_length, List.drop_eq_nil_of_le (by omega)]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem Agree.append {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) :
     ∀ bs : Eval.Env N, Agree (bs ++ ρs) (bs ++ ρo)
   | [] => ha
@@ -6414,7 +6458,7 @@ theorem binds_sim {env env' : Translate.Env} {stmt : Stmt} {rest : List Stmt} {t
     ⟨fun x => by
       rw [lookup_isSome_append, lookup_isSome_reverse, lookup_isSome_zip hl, hhas x,
         hs.1 x, Bool.or_comm],
-     Resolves.congr hs.2 hglob⟩
+     hs.globals_congr hglob⟩
   have hkeys : ∀ ws : List (Val N), ∀ q ∈ (names.zip ws).reverse, env.has q.1 = false := by
     intro ws q hq
     rw [List.mem_reverse] at hq
@@ -6864,7 +6908,7 @@ theorem objectReads_names {read : String → TM Code} :
     obtain ⟨r, c₁, ⟨field, c₂, hf, rfl, rfl⟩, rs, c₃, hrs, rfl, rfl⟩ := h
     simpa using congrArg (name :: ·) (ih _ _ _ hrs)
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem objectBindings_zip (fields : List (String × Val N)) :
     ∀ (ps : List (String × String)) (ws : List (Val N)),
       ((ps.map Prod.fst).mapM (Eval.getProp fields)) = some ws →
@@ -7002,7 +7046,7 @@ theorem patternReads_names {s : Span} {p : ArrayPattern} {c : Code}
     obtain ⟨rfl, -⟩ := h
     cases p.rest <;> simp [listPlaces_names]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_append_or {n : String} : ∀ (a b : Eval.Env N), (a ++ b).lookup n = (a.lookup n).or (b.lookup n)
   | [], b => by simp
   | (k, v) :: a, b => by
@@ -7011,7 +7055,7 @@ theorem lookup_append_or {n : String} : ∀ (a b : Eval.Env N), (a ++ b).lookup 
     · have h' : (n == k) = false := by simpa using h
       simp [List.lookup, h', lookup_append_or a b]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- The names of a pattern hide the loop element's own binding, which is one
 of them. -/
 theorem Agree.shadow {ρs ρo : Eval.Env N} (ha : Agree ρs ρo) {names : List String} {ws : List (Val N)}
@@ -7093,7 +7137,7 @@ theorem loopPattern_sim {env bodyEnv : Translate.Env} {x : String} {p : ArrayPat
         ⟨fun n => by
           rw [lookup_isSome_append, lookup_isSome_reverse, lookup_isSome_zip hl', hhas n, hs.1 n,
             Bool.or_comm],
-         Resolves.congr hs.2 hglob⟩
+         hs.globals_congr hglob⟩
       have hkeys : ∀ q ∈ ((reads.map (·.1)).zip ws).reverse, env.has q.1 = false := by
         intro q hq
         rw [List.mem_reverse] at hq

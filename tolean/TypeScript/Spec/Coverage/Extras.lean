@@ -82,9 +82,10 @@ theorem translateImport_edition {sp : Span} {names : List ImportName} {source : 
   simp only [bind_ok, get_ok, orReject_ok] at h
   obtain ⟨c, s₁, ⟨rfl, rfl⟩, target, s₂, ⟨htarget, rfl⟩, iface, s₃, ⟨hiface, rfl⟩, h⟩ := h
   simp only [ite_state] at h
-  split at h
-  · simp at h
-  · rename_i hyear
+  by_cases hyear : s.target.year < iface.target.year
+  · rw [if_pos hyear] at h
+    simp [reject] at h
+  ·
     intro t i ht hi
     rw [htarget] at ht
     cases ht

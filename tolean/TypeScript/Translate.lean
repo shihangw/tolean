@@ -4622,9 +4622,6 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       let ctx ← get
       throw s!"{ctx.file}: a branch of '{ctx.currentFunction}' that must end in continue or break can end without one"
   | stmt :: rest =>
-    if Eval.shadowsModuleConstant
-        (fun name => env.constants.any (·.name == name)) stmt rest then
-      reject stmt.span "a local binding hides a module constant before the local is initialized"
     match stmt with
     | .returnStmt s value =>
       let ([], some v, true) := (rest, value, tail.canReturn)
@@ -5506,9 +5503,6 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (params : List Param) (returnType : Option TypeExpr) (body : Stmt) : TM IR.Decl := do
-  let constants := (← get).constants
-  if Eval.moduleTDZ (fun name => constants.any (·.name == name)) body then
-    reject s "a local binding hides a module constant before the local is initialized"
   let some returnType := returnType
     | reject s "functions must be named, typed and synchronous"
   -- Each call that can throw moves out of its statement into a `const` of
@@ -5518,6 +5512,9 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
   -- declaration or a `return`, or in a place that JS may not evaluate.
   let sourceBody := body
   let body := Eval.preparedBody thr cls guards params (some returnType) body
+  let constants := (← get).constants
+  if Eval.moduleTDZ (fun name => constants.any (·.name == name)) body then
+    reject s "a local binding hides a module constant before the local is initialized"
   let name ← checkName s name
   declareTopLevel s name
   checkTypeParams s (fun v => params.any fun p => (p.type.map (typeNames v)).getD false) [] typeParams
