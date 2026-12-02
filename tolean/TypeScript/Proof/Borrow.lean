@@ -8,7 +8,7 @@ variable {N : Type} [JSNumber N] [IR.Constants N]
 
 /-! ### Copying borrowed maps back -/
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem lookup_set_isSome (ρ : Eval.Env N) (k n : String) (v : Val N) :
     ((ρ.set k v).lookup n).isSome = (ρ.lookup n).isSome := by
   by_cases hn : k = n
@@ -31,7 +31,7 @@ theorem lookup_set_isSome (ρ : Eval.Env N) (k n : String) (v : Val N) :
     | some w => rw [Eval.Env.lookup_set_same _ _ _ (by simp [hl])]; simp
   · rw [Eval.Env.lookup_set_ne _ _ _ _ hn]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- Changing distinct variables that the environment has gives each its
 new value, and leaves the others. -/
 theorem lookup_setAll {n : String} :
@@ -74,7 +74,7 @@ theorem mapM_congr_mem {α β : Type} {f f' : α → Option β} :
     simp only [List.mapM_cons]
     rw [H x (by simp), mapM_congr_mem (l := l) (fun y hy => H y (by simp [hy]))]
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem borrowedMaps_keys {after : Eval.Env N} {pairs : List (String × String)} {inner : Eval.Env N}
     (h : Eval.borrowedMaps after pairs = some inner) : inner.map (·.1) = pairs.map (·.1) := by
   refine mapM_some_map (fun x y hxy => ?_) h
@@ -86,7 +86,7 @@ theorem borrowedMaps_keys {after : Eval.Env N} {pairs : List (String × String)}
     cases v <;> simp [hq] at hxy
     subst hxy; rfl
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem borrowedMaps_congr {a b : Eval.Env N} {pairs : List (String × String)}
     (h : ∀ q ∈ pairs.map (·.2), a.lookup q = b.lookup q) :
     Eval.borrowedMaps a pairs = Eval.borrowedMaps b pairs := by
@@ -142,7 +142,7 @@ theorem mapM_getElem?_inj {ps : List String} (hnd : ps.Nodup) :
     have hij : i = j := (List.getElem?_inj (List.getElem?_eq_some_iff.mp hq).1 hnd).mp (hq.trans hq'.symm)
     rw [hij, mapM_getElem?_inj hnd hr hr']
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem holdMaps_isSome {ρ : Eval.Env N} {names : List String} (h : Eval.holdMaps ρ names = true)
     {n : String} (hn : n ∈ names) : (ρ.lookup n).isSome := by
   unfold Eval.holdMaps at h
@@ -151,7 +151,7 @@ theorem holdMaps_isSome {ρ : Eval.Env N} {names : List String} (h : Eval.holdMa
   | none => simp [hl] at this
   | some v => rfl
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem holdMaps_congr {ρs ρo : Eval.Env N} (ha : ∀ n, ρs.lookup n = ρo.lookup n) (names : List String) :
     Eval.holdMaps ρs names = Eval.holdMaps ρo names := by
   unfold Eval.holdMaps

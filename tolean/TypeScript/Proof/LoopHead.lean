@@ -48,6 +48,7 @@ def HeadSim (env : Translate.Env) (stmt : Stmt) (x : String) (b : Stmt) (items :
     IR.Expr.eval fs fuel ρo items = some (.list vs) →
     Eval.execStmt m fuel ρs stmt = Eval.execLoop m fuel ρs (fun v => some [(x, v)]) b vs
 
+omit [IR.Constants N] in
 /-- `countFrom` puts the values that it finds after those in `acc`. -/
 theorem countFrom_acc {b : N} :
     ∀ (left : Nat) (k : Int) (acc : List N),
@@ -60,6 +61,7 @@ theorem countFrom_acc {b : N} :
       simp [Option.map_map, Function.comp_def]
     · simp
 
+omit [IR.Constants N] in
 /-- The interpreter runs a counted loop's body as each value comes, and that
 is the same as running it over the list of the values that `countFrom` gives. -/
 theorem execCounted_eq {name : String} {body : Stmt} {b : N} :

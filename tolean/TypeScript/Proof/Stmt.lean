@@ -173,12 +173,11 @@ end Monad
 variable [JSNumber N] [IR.Constants N]
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
-omit [JSNumber N] in
 theorem scoped_frame {m : Eval.Scope} {env : Translate.Env} {ρ ρ' : Eval.Env N} {c : List String}
     (hs : Scoped m env ρ) (hf : Frame c ρ' ρ) : Scoped m env ρ' :=
   ⟨fun n => (hf.isSome n).trans (hs.1 n), hs.2⟩
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 theorem agree_set {ρs ρo : Eval.Env N} {n : String} {w : Val N} (ha : Agree ρs ρo)
     (hn : (ρs.lookup n).isSome) : Agree (ρs.set n w) ((n, w) :: ρo) := by
   intro x
@@ -216,7 +215,7 @@ theorem out_update {ρ : Eval.Env N} {op : IR.IntOp} {name : String} {a : IR.Exp
     | none => simp [hy] at h
     | some u => cases u <;> simp_all
 
-omit [JSNumber N] in
+omit [JSNumber N] [IR.Constants N] in
 /-- Setting a name to the value it has leaves the environment as it is. -/
 theorem env_set_self {n : String} {v : Val N} : ∀ {ρ : Eval.Env N}, ρ.lookup n = some v → ρ.set n v = ρ
   | [], h => by simp [List.lookup] at h
@@ -461,7 +460,8 @@ theorem update_sound (hc : CallsAgree (N := N) m.program fs fuel) {env : Transla
           all_goals obtain ⟨⟨rfl, rfl⟩, -⟩ := h
           all_goals refine ⟨hhas, by simp [exprChanges, AssignOp.isSimple], ?_⟩
           · rw [eval_withType, eval_value] at hw
-            simp [Eval.execStmt, hsim ρs ρo w ha hs hw]
+            obtain ⟨_, hbound⟩ := Option.isSome_iff_exists.mp (hs.some hhas)
+            simp [Eval.execStmt, hbound, hsim ρs ρo w ha hs hw]
           all_goals first
             | (obtain ⟨p, q, hp, hq, rfl⟩ := out_numberOp fs fuel hw
                simp only [IR.Expr.eval] at hp
