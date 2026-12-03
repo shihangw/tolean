@@ -1135,6 +1135,12 @@ theorem WordsEnd.enclosed {a : List Word} (o c : String) (items : List (List Wor
     WordsEnd (a ++ enclose o c items) := by
   simpa [enclose] using WordsEnd.punct (a := a ++ punctWord o :: separated "," items) c
 
+theorem joinWordLines_flatten : ∀ ls : List (List Word),
+    (joinWordLines ls).flatten = (ls.map List.flatten).flatten
+  | [] => rfl
+  | [_] => by simp [joinWordLines]
+  | _ :: _ :: _ => by simp [joinWordLines, lineBreak, joinWordLines_flatten]
+
 theorem joinWordLines_trailing : ∀ ls : List (List Word), ls ≠ [] →
     joinWordLines ls ++ [lineBreak] = ls.flatMap (· ++ [lineBreak])
   | [], h => absurd rfl h

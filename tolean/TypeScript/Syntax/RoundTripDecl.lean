@@ -49,101 +49,32 @@ theorem Stmt.tokensOf (ss : List Stmt) :
 
 theorem Stmt.tokens_eq (st : Stmt) : st.wordLines.flatten.flatten = st.tokens := rfl
 
+theorem Stmt.blockWords_tokens (st : Stmt) : st.blockWords.flatten = st.tokens := by
+  rw [st.blockWords_eq_join 0, joinWordLines_flatten, ← Stmt.tokens_eq]
+  simp [Stmt.wordLines, List.flatten_flatten]
+
 mutual
 
 /-- A statement nests no deeper than it has tokens. -/
 theorem Stmt.depth_lt : ∀ st : Stmt, st.depth < st.tokens.length
-  | .funDecl sp n tps ps rt b => by
-    have := Stmt.depth_lt b
-    rw [Stmt.tokens_length_cons (l := keywordWord "function" :: identWord n :: typeParamWords tps ++
-      enclose "(" ")" (ps.map Param.words) ++ typeAnnotation rt) (ls := b.wordLines)
-      (by simp [Stmt.wordLines, Stmt.lines]), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "function" :: identWord n :: typeParamWords tps ++
-      enclose "(" ")" (ps.map Param.words) ++ typeAnnotation rt).flatten.length := by simp [keywordWord]
-    omega
   | .ifStmt sp test t none => by
-    have := Stmt.depth_lt t
+    have := Expr.blockDepth_le_tokens test
+    have ht : t.depth < t.tokens.length := by
+      simpa only [Stmt.blockWords_tokens] using Stmt.depth_lt_blockWords t
     rw [Stmt.tokens_length_cons (Stmt.wordLines_if_none sp test t), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")"]).flatten.length := by
-      simp [keywordWord]
+    simp [Stmt.depth, Expr.tokens, keywordWord, punctWord] at *
     omega
   | .ifStmt sp test t (some e) => by
-    have := Stmt.depth_lt t; have := Stmt.depth_lt e
+    have := Expr.blockDepth_le_tokens test
+    have ht : t.depth < t.tokens.length := by
+      simpa only [Stmt.blockWords_tokens] using Stmt.depth_lt_blockWords t
+    have he : e.depth < e.tokens.length := by
+      simpa only [Stmt.blockWords_tokens] using Stmt.depth_lt_blockWords e
     rw [Stmt.tokens_length_cons (Stmt.wordLines_if_some sp test t e)]
     simp only [List.flatten_append, List.flatten_cons, List.length_append, Stmt.tokens_eq, Stmt.depth]
-    have : 1 ≤ (keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")"]).flatten.length := by
-      simp [keywordWord]
+    simp [Expr.tokens, keywordWord, punctWord] at *
     omega
-  | .forOfStmt sp k n it b => by
-    have := Stmt.depth_lt b
-    rw [Stmt.tokens_length_cons (l := keywordWord "for" :: punctWord "(" :: k.word :: identWord n :: identWord "of" ::
-      it.words ++ [punctWord ")"]) (ls := b.wordLines)
-      (by simp [Stmt.wordLines, Stmt.lines, Stmt.lines_words b 1]), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "for" :: punctWord "(" :: k.word :: identWord n :: identWord "of" ::
-      it.words ++ [punctWord ")"]).flatten.length := by simp [keywordWord]
-    omega
-  | .forOfPattern sp k p it b => by
-    have := Stmt.depth_lt b
-    rw [Stmt.tokens_length_cons (l := keywordWord "for" :: punctWord "(" :: k.word :: p.words ++ identWord "of" ::
-      it.words ++ [punctWord ")"]) (ls := b.wordLines)
-      (by simp [Stmt.wordLines, Stmt.lines, Stmt.lines_words b 1]), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "for" :: punctWord "(" :: k.word :: p.words ++ identWord "of" ::
-      it.words ++ [punctWord ")"]).flatten.length := by simp [keywordWord]
-    omega
-  | .forStmt sp i t u b => by
-    have := Stmt.depth_lt b
-    rw [Stmt.tokens_length_cons (l := keywordWord "for" :: punctWord "(" :: forInitWords i ++ optWords t ++
-      punctWord ";" :: optWords u ++ [punctWord ")"]) (ls := b.wordLines)
-      (by simp [Stmt.wordLines, Stmt.lines, Stmt.lines_words b 1]), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "for" :: punctWord "(" :: forInitWords i ++ optWords t ++
-      punctWord ";" :: optWords u ++ [punctWord ")"]).flatten.length := by simp [keywordWord]
-    omega
-  | .whileStmt sp test b => by
-    have := Stmt.depth_lt b
-    rw [Stmt.tokens_length_cons (l := keywordWord "while" :: punctWord "(" :: test.words ++ [punctWord ")"])
-      (ls := b.wordLines) (by simp [Stmt.wordLines, Stmt.lines, Stmt.lines_words b 1]), Stmt.tokens_eq]
-    simp only [Stmt.depth]
-    have : 1 ≤ (keywordWord "while" :: punctWord "(" :: test.words ++ [punctWord ")"]).flatten.length := by
-      simp [keywordWord]
-    omega
-  | .block sp body => by
-    have := Stmt.depthOf_le body
-    rw [Stmt.tokens_length_cons (l := [punctWord "{"]) (ls := (body.map Stmt.wordLines).flatten ++ [[punctWord "}"]])
-      (by simp [Stmt.wordLines, Stmt.lines, Stmt.linesOf_wordLines])]
-    simp only [Stmt.depth, List.flatten_append, List.length_append, Stmt.tokensOf, punctWord, List.flatten_cons,
-      List.flatten_nil, List.append_nil, List.length_cons, List.length_nil]
-    omega
-  | .varDecl _ d => by
-    simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, VarDecl.words, VarKind.word_eq]
-  | .destructure _ k p t e => by
-    simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, destructureWords, VarKind.word_eq]
-  | .objectDestructure _ k p t e => by
-    simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, objectDestructureWords, VarKind.word_eq]
-  | .exprStmt _ e => by simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, punctWord]
-  | .returnStmt _ v => by cases v <;> simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, keywordWord]
-  | .throwStmt _ e => by simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, keywordWord]
-  | .tryCatch _ b n h => by
-    have hb := Stmt.depth_lt b
-    have hh := Stmt.depth_lt h
-    simp only [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, List.map_cons, List.map_append,
-      List.flatten_cons, List.flatten_append, List.length_append, keywordWord, punctWord, identWord,
-      List.length_cons, List.length_nil] at *
-    omega
-  | .breakStmt _ | .continueStmt _ => by simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, keywordWord]
-  | .empty _ => by simp [Stmt.depth, Stmt.tokens, Stmt.wordLines, Stmt.lines, punctWord]
-  | .switchStmt sp d cs => by
-    have := Stmt.depthClauses_le cs
-    rw [Stmt.tokens_length_cons (l := keywordWord "switch" :: punctWord "(" :: d.words ++
-      [punctWord ")", punctWord "{"]) (ls := (cs.map clauseWordLines).flatten ++ [[punctWord "}"]])
-      (by simp [Stmt.wordLines, Stmt.lines, Stmt.clauseLines_wordLines])]
-    simp only [Stmt.depth, List.flatten_append, List.length_append, punctWord, List.flatten_cons,
-      List.flatten_nil, List.append_nil, List.length_cons, List.length_nil]
-    omega
+  | st => by simpa only [Stmt.blockWords_tokens] using Stmt.depth_lt_blockWords st
 
 theorem Stmt.depthOf_le : ∀ ss : List Stmt, Stmt.depthOf ss ≤ (ss.map Stmt.tokens).flatten.length
   | [] => by simp [Stmt.depthOf]
@@ -157,10 +88,11 @@ theorem Stmt.depthClauses_le : ∀ cs : List (Option Expr × List Stmt),
   | [] => by simp [Stmt.depthClauses]
   | (t, b) :: cs => by
     have h1 := Stmt.depthOf_le b; have := Stmt.depthClauses_le cs
+    have ht := Expr.blockDepthOpt_le_optWords t
     rw [← Stmt.tokensOf] at h1
     simp only [Stmt.depthClauses, List.map_cons, List.flatten_cons, clauseWordLines, List.flatten_append,
       List.length_append]
-    omega
+    cases t <;> simp [clauseHead, optWords, Expr.blockDepthOpt] at * <;> omega
 
 end
 
@@ -183,7 +115,8 @@ theorem parseStatement_budget {T : Edition} {fn loop : Bool} (st : Stmt) (hw : s
       ∃ st' s', Parse.parseStatement (10 * (s.left + 1)) s = .ok st' s' ∧ st'.erase = st.erase ∧
         Leaves s s' rest :=
   fun s ts rest hT hF hL hs hl ht hr he =>
-    stmts_read T _ fn loop st hw (by have := Stmt.need_le_budget hs hl ht; omega) s ts rest hT hF hL hs hl ht hr he
+    stmts_read_mono hw (Nat.le_refl st.need) (by have := Stmt.need_le_budget hs hl ht; omega)
+      s ts rest hT hF hL hs hl ht hr he
 
 /-- `parseBlock`, with the fuel that `budget` gives, reads every well-formed block. -/
 theorem parseBlock_budget {T : Edition} {fn loop : Bool} (sp : Span) (body : List Stmt)

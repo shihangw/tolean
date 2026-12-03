@@ -3334,4 +3334,210 @@ theorem stmts_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllStmts T g := by
 needs at most `f`, as that statement apart from spans. -/
 theorem stmts_read (T : Edition) (f : Nat) : AllStmts T f := stmts_read_le T f f (Nat.le_refl _)
 
+/-- Increasing the fuel above a printed statement's need preserves its
+round trip. This concerns printed well-formed trees, not arbitrary input. -/
+theorem stmts_read_mono {T : Edition} {small large : Nat} {fn loop : Bool} {st : Stmt}
+    (hw : st.wf T fn loop = true) (hn : st.need ≤ small) (hf : small ≤ large) :
+    ReadsS T fn loop (Parse.parseStatement large) st :=
+  stmts_read T large fn loop st hw (Nat.le_trans hn hf)
+
+/-! ### Depth bounds for budgeted readers -/
+
+mutual
+
+theorem Expr.blockDepth_le_tokens : ∀ e : Expr, e.blockDepth ≤ e.tokens.length
+  | .arrowBlock _ p ps b => by
+    have := Stmt.depth_lt_blockWords b
+    simp only [Expr.blockDepth, Expr.tokens_arrowBlock, List.length_append, List.length_cons]
+    omega
+  | .array _ es => by
+    have := Expr.blockDepthOf_le_tokens es
+    simp only [Expr.blockDepth, Expr.tokens_array, List.length_cons, List.length_append]
+    omega
+  | .object _ ps => by
+    have := Property.blockDepthOf_le_tokens ps
+    simp only [Expr.blockDepth, Expr.tokens_object, List.length_cons, List.length_append]
+    omega
+  | .new _ _ _ es => by
+    have := Expr.blockDepthOf_le_tokens es
+    simp only [Expr.blockDepth, Expr.tokens_new, List.length_cons, List.length_append]
+    omega
+  | .paren _ e => by
+    have := Expr.blockDepth_le_tokens e
+    simp only [Expr.blockDepth, Expr.tokens_paren, List.length_cons, List.length_append]
+    omega
+  | .member _ e n | .optMember _ e n => by
+    have := Expr.blockDepth_le_tokens e
+    simp [Expr.blockDepth, Expr.tokens, Expr.words] at *
+    omega
+  | .unary _ op e | .prefix _ op e | .postfix _ op e | .asConst _ e | .satisfies _ e _ | .spread _ e => by
+    have := Expr.blockDepth_le_tokens e
+    simp [Expr.blockDepth, Expr.tokens, Expr.words] at *
+    omega
+  | .arrow _ _ _ e => by
+    have := Expr.blockDepth_le_tokens e
+    simp only [Expr.blockDepth, Expr.tokens_arrow, List.length_append, List.length_cons]
+    omega
+  | .index _ o i | .optIndex _ o i | .call _ o i => by
+    first
+    | have ho := Expr.blockDepth_le_tokens o
+      have hi := Expr.blockDepth_le_tokens i
+      simp [Expr.blockDepth, Expr.tokens, Expr.words] at *
+      omega
+    | have ho := Expr.blockDepth_le_tokens o
+      have hi := Expr.blockDepthOf_le_tokens i
+      simp only [Expr.blockDepth, Expr.tokens_call, List.length_append, List.length_cons]
+      omega
+  | .binary _ op l r | .assign _ op l r => by
+    have := Expr.blockDepth_le_tokens l
+    have := Expr.blockDepth_le_tokens r
+    simp [Expr.blockDepth, Expr.tokens, Expr.words] at *
+    omega
+  | .cond _ t a b => by
+    have := Expr.blockDepth_le_tokens t
+    have := Expr.blockDepth_le_tokens a
+    have := Expr.blockDepth_le_tokens b
+    simp only [Expr.blockDepth, Expr.tokens_cond, List.length_append, List.length_cons]
+    omega
+  | .ident .. | .number .. | .bigint .. | .string .. | .regexp .. | .bool .. | .null _ | .this _ => by
+    simp [Expr.blockDepth]
+
+theorem Expr.blockDepthOf_le_tokens : ∀ es : List Expr,
+    Expr.blockDepthOf es ≤ (joined "," (es.map Expr.tokens)).length
+  | [] => by simp [Expr.blockDepthOf]
+  | [e] => by simpa [Expr.blockDepthOf, joined] using Expr.blockDepth_le_tokens e
+  | e :: f :: es => by
+    have := Expr.blockDepth_le_tokens e
+    have := Expr.blockDepthOf_le_tokens (f :: es)
+    simp only [Expr.blockDepthOf, List.map_cons, joined, List.length_append, List.length_cons] at *
+    omega
+
+theorem Property.blockDepth_le_tokens : ∀ p : Property, p.blockDepth ≤ p.tokens.length
+  | .shorthand .. => by simp [Property.blockDepth]
+  | .keyValue _ _ e | .spread _ e => by
+    have := Expr.blockDepth_le_tokens e
+    simp [Property.blockDepth, Property.tokens, Property.words, Expr.tokens] at *
+    omega
+
+theorem Property.blockDepthOf_le_tokens : ∀ ps : List Property,
+    Property.blockDepthOf ps ≤ (joined "," (ps.map Property.tokens)).length
+  | [] => by simp [Property.blockDepthOf]
+  | [p] => by simpa [Property.blockDepthOf, joined] using Property.blockDepth_le_tokens p
+  | p :: q :: ps => by
+    have := Property.blockDepth_le_tokens p
+    have := Property.blockDepthOf_le_tokens (q :: ps)
+    simp only [Property.blockDepthOf, List.map_cons, joined, List.length_append, List.length_cons] at *
+    omega
+
+theorem Expr.blockDepthOpt_le_optWords : ∀ o : Option Expr, Expr.blockDepthOpt o ≤ (optWords o).flatten.length
+  | none => by simp [Expr.blockDepthOpt]
+  | some e => Expr.blockDepth_le_tokens e
+
+theorem VarDecl.blockDepth_le_words : ∀ d : VarDecl, d.blockDepth ≤ d.words.flatten.length
+  | ⟨k, n, t, i⟩ => by
+    have := Expr.blockDepthOpt_le_optWords i
+    cases i <;> simp [VarDecl.blockDepth, Expr.blockDepthOpt, VarDecl.words, optWords] at *
+    omega
+
+theorem VarDecl.blockDepthOpt_le_forInitWords : ∀ o : Option VarDecl,
+    VarDecl.blockDepthOpt o ≤ (forInitWords o).flatten.length
+  | none => by simp [VarDecl.blockDepthOpt]
+  | some d => VarDecl.blockDepth_le_words d
+
+/-- Depth counts statements in nested block arrows too. These statements
+also contribute tokens, so they fit in a token-based parser budget. -/
+theorem Stmt.depth_lt_blockWords : ∀ s : Stmt, s.depth < s.blockWords.flatten.length
+  | .varDecl _ d => by
+    have := VarDecl.blockDepth_le_words d
+    cases d with
+    | mk k n t i =>
+      have := Expr.blockDepthOpt_le_optWords i
+      cases i <;> simp [Stmt.depth, Stmt.blockWords, VarDecl.blockDepth, Expr.blockDepthOpt, optWords,
+        identWord, punctWord] at * <;> omega
+  | .destructure _ _ _ _ e | .exprStmt _ e | .throwStmt _ e => by
+    have := Expr.blockDepth_le_tokens e
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, punctWord, keywordWord] at *
+    omega
+  | .objectDestructure _ _ p _ e => by
+    have := Expr.blockDepth_le_tokens p
+    have := Expr.blockDepth_le_tokens e
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, punctWord] at *
+    omega
+  | .returnStmt _ v => by
+    have := Expr.blockDepthOpt_le_optWords v
+    cases v <;> simp [Stmt.depth, Stmt.blockWords, Expr.blockDepthOpt, optWords, keywordWord, punctWord] at *
+    omega
+  | .ifStmt _ test t none => by
+    have := Expr.blockDepth_le_tokens test
+    have := Stmt.depth_lt_blockWords t
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, keywordWord, punctWord] at *
+    omega
+  | .ifStmt _ test t (some e) => by
+    have := Expr.blockDepth_le_tokens test
+    have := Stmt.depth_lt_blockWords t
+    have := Stmt.depth_lt_blockWords e
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, keywordWord, punctWord] at *
+    omega
+  | .forOfStmt _ _ _ it b | .forOfPattern _ _ _ it b | .whileStmt _ it b => by
+    have := Expr.blockDepth_le_tokens it
+    have := Stmt.depth_lt_blockWords b
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, keywordWord, punctWord] at *
+    omega
+  | .forStmt _ i t u b => by
+    have := VarDecl.blockDepthOpt_le_forInitWords i
+    have := Expr.blockDepthOpt_le_optWords t
+    have := Expr.blockDepthOpt_le_optWords u
+    have := Stmt.depth_lt_blockWords b
+    cases i with
+    | none =>
+      cases t <;> cases u <;>
+        simp [Stmt.depth, Stmt.blockWords, VarDecl.blockDepthOpt, Expr.blockDepthOpt,
+          forInitWords, optWords, keywordWord, punctWord] at * <;> omega
+    | some i =>
+      cases i
+      rename_i init
+      cases init <;> cases t <;> cases u <;>
+        simp [Stmt.depth, Stmt.blockWords, VarDecl.blockDepthOpt, VarDecl.blockDepth, Expr.blockDepthOpt,
+          forInitWords, VarDecl.words, optWords, keywordWord, punctWord] at * <;> omega
+  | .block _ b => by
+    have := Stmt.depthOf_le_blockWordsOf b
+    simp [Stmt.depth, Stmt.blockWords, punctWord] at *
+    omega
+  | .switchStmt _ e cs => by
+    have := Expr.blockDepth_le_tokens e
+    have := Stmt.depthClauses_le_clauseBlockWords cs
+    simp [Stmt.depth, Stmt.blockWords, Expr.tokens, keywordWord, punctWord] at *
+    omega
+  | .tryCatch _ b _ h => by
+    have := Stmt.depth_lt_blockWords b
+    have := Stmt.depth_lt_blockWords h
+    simp [Stmt.depth, Stmt.blockWords, keywordWord, punctWord, identWord] at *
+    omega
+  | .funDecl _ _ _ _ _ b => by
+    have := Stmt.depth_lt_blockWords b
+    simp [Stmt.depth, Stmt.blockWords, keywordWord, identWord] at *
+    omega
+  | .breakStmt _ | .continueStmt _ | .empty _ => by
+    simp [Stmt.depth, Stmt.blockWords, keywordWord, punctWord]
+
+theorem Stmt.depthOf_le_blockWordsOf : ∀ ss : List Stmt,
+    Stmt.depthOf ss ≤ (Stmt.blockWordsOf ss).flatten.length
+  | [] => by simp [Stmt.depthOf]
+  | s :: ss => by
+    have := Stmt.depth_lt_blockWords s
+    have := Stmt.depthOf_le_blockWordsOf ss
+    simp [Stmt.depthOf, Stmt.blockWordsOf] at *
+    omega
+
+theorem Stmt.depthClauses_le_clauseBlockWords : ∀ cs : List (Option Expr × List Stmt),
+    Stmt.depthClauses cs ≤ (Stmt.clauseBlockWords cs).flatten.length
+  | [] => by simp [Stmt.depthClauses]
+  | (t, b) :: cs => by
+    have := Expr.blockDepthOpt_le_optWords t
+    have := Stmt.depthOf_le_blockWordsOf b
+    have := Stmt.depthClauses_le_clauseBlockWords cs
+    cases t <;> simp [Stmt.depthClauses, Stmt.clauseBlockWords, Expr.blockDepthOpt, optWords] at * <;> omega
+
+end
+
 end tolean.TypeScript.Syntax
