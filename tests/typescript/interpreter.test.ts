@@ -3069,6 +3069,19 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
   for (const result of results) expect(result.accepted).not.toBe(true);
 });
 
+test('RegExp flags reach the translator, which still refuses each of them', () => {
+  const bodies = ['g', 'i', 'm', 's', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x']
+    .map(flags => `/(?:a)/${flags}.test(s)`);
+  const programs = bodies.map(body => ({
+    source: `export function f(s: string): boolean { return ${body}; }`,
+    calls: [],
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const result of results) expect(result.accepted).not.toBe(true);
+});
+
 test('Date.parse refuses local time and fallback formats', () => {
   const strings = [
     '2000-01-01T00:00', '2000-01-01T00:00:00.000', 'January 1, 2000',
