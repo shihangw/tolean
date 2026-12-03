@@ -300,7 +300,8 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
 });
 
 test('top-level constant expressions and readonly values agree with Node', async () => {
-  const fixtures = [
+  const keys = ['low', 'high', 'mid', 'a', 'e', ''];
+  const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [
     {
       file: 'topLevelNumberExpressions.ts',
       calls: [
@@ -322,9 +323,37 @@ test('top-level constant expressions and readonly values agree with Node', async
       file: 'topLevelReadonlyValues.ts',
       calls: ['defaultLimit', 'total', 'names'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
+    {
+      file: 'topLevelTables.ts',
+      calls: [
+        { function: 'total', args: [] },
+        ...keys.flatMap(key => [
+          { function: 'known', args: [key] as Array<unknown> },
+          { function: 'isVowel', args: [key] as Array<unknown> },
+        ]),
+      ],
+    },
+    {
+      file: 'topLevelDestructuring.ts',
+      calls: fc.sample(fc.integer({ min: -10, max: 10 }), { seed, numRuns: 20 })
+        .map(n => ({ function: 'clamp', args: [n] as Array<unknown> })),
+    },
+    {
+      // The certificate cannot yet link `Map.get` (as for a local map), so
+      // this one has no fixture file.
+      file: 'map get',
+      source: [
+        'const LIMITS: ReadonlyMap<string, number> = new Map([["low", 1], ["high", 9], ["low", 3]]);',
+        'const EMPTY: ReadonlySet<number> = new Set();',
+        'const [FOUR]: readonly [number, string] = [4, "four"];',
+        'export function limit(key: string): number { return (LIMITS.get(key) ?? 0) + EMPTY.size + FOUR; }',
+      ].join('\n'),
+      calls: keys.map(key => ({ function: 'limit', args: [key] as Array<unknown> })),
+    },
   ];
   for (const fixture of fixtures) {
-    const source = readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
+    const source = fixture.source ??
+      readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
     const run = spawnSync(tolean, ['interpret'], {
       input: JSON.stringify({ programs: [{ source, calls: fixture.calls.map(call => ({
         function: call.function, args: call.args.map(encode),
@@ -359,6 +388,15 @@ test('the translator refuses constant initializers that depend on time, order or
     'const XS = [1, 2];\nexport function read(): number { return XS.length; }',
     'const XS = [...[1]] as const;\nexport function read(): number { return XS.length; }',
     'interface T { name: string; }\nconst V: T = { name: "a" };\nexport function read(): string { return V.name; }',
+    'const M: Map<string, number> = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const M = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const PAIRS = [["a", 1]] as const;\nconst M: ReadonlyMap<string, number> = new Map(PAIRS);\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = new Set([...[1]]);\nexport function read(): number { return S.size; }',
+    'let [A] = [1] as const;\nexport function read(): number { return A; }',
+    'const [A, ...R]: readonly [number, number] = [1, 2];\nexport function read(): number { return A; }',
+    'const [A] = [1, 2] as const;\nexport function read(): number { return A; }',
+    'const { a } = { a: [1] };\nexport function read(): number { return a.length; }',
+    'const PAIR: readonly [number, string] = [4, "four"];\nconst { length } = PAIR;\nexport function read(): number { return length; }',
   ];
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: sources.map(source => ({

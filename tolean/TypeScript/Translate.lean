@@ -6349,7 +6349,7 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
     | .inl p =>
       if p.rest.isSome then reject s "a rest element is not supported in a top-level pattern"
       let tys ← orReject t.tupleElems? init.span
-        "a top-level array pattern must destructure a tuple, such as a readonly [number, string] or an array with 'as const'"
+        "a top-level array pattern must destructure a tuple, such as a constant of type readonly [number, string]"
       p.elems.zipIdx.filterMapM fun (place, j) => do
         let some name := place | return none
         let elem ← orReject tys[j]? s s!"the tuple has no element {j} for '{name}'"

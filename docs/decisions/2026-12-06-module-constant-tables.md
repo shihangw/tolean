@@ -1,0 +1,60 @@
+# Module constants: map and set tables and destructuring
+
+Date: 2026-12-06. Issue: [#426](https://github.com/shihangw/tolean/issues/426), third part.
+
+## Decision
+
+A module-level `const` may now be a readonly table. Its type must be
+`ReadonlyMap<K, V>` or `ReadonlySet<T>`, and its value `new Map()`,
+`new Set()`, or one of them applied to an array literal of entries. A
+function reads the table with `get`, `has`, `size` and `for...of`, through
+the same lowering as a local map or set. The interpreter builds the table
+as JS does: a later entry with the same key replaces the earlier value but
+keeps its place.
+
+A module-level `const` may also destructure a constant value. An array
+pattern needs a value of a tuple type, and an object pattern needs a value
+of an interface type. The translator writes one Lean definition per name:
+an array name reads its element of the tuple, and an object name reads its
+field. Each name is then an ordinary module constant, which functions read
+by name and other files may import.
+
+The interpreter's table of constants now takes all names of a declaration
+at once (`Eval.declValues`). An array pattern iterates the value and binds
+each name to the element in its place. An object pattern reads each key.
+The translator checks each output definition against the pattern
+(`bindingAgrees`), and `bindingAgrees_eval` proves that the checked output
+gives the interpreter's value. So `program_sound` still covers every
+accepted program.
+
+## What stays refused, and why
+
+- A map or set with a mutable type, or with no declared type. Any function
+  could change a shared table with `set`, `add` or `delete`, and the Lean
+  definition would not see the change.
+- A table built from anything other than an array literal, such as
+  `new Map(PAIRS)` or a spread. The proof would need to know that the
+  other value is a list of entries, which the constant check does not show.
+- A rest element in a top-level pattern. It builds a new array, which the
+  constant subset does not build yet.
+- An array pattern over a value without a tuple type, such as
+  `[1, 2] as const`, whose type is a readonly array. A name would then read
+  an element that may not exist.
+- An object pattern over a value that is not an interface, such as the
+  `length` of a tuple.
+- A destructuring `let` or `var` at the top level, as for any other
+  top-level `let` or `var`.
+
+## Changed auxiliary statements
+
+- `translateDecl` returns a list of declarations, because a pattern writes
+  one definition per name in source order. `IR.functions` of the output is
+  the same, now flattened instead of filtered.
+- `Eval.constantOf` only says whether a name is a constant of the module,
+  since its callers used no more.
+- `constantsFaithful` checks every name of a declaration, not only a
+  `const` name, through `bindingAgrees`.
+
+The certificate cannot yet link `Map.get` on a literal map, for a local map
+as much as for a module constant. So the fixture leaves out `get`, and the
+interpreter tests cover it against Node.

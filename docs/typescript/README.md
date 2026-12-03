@@ -782,9 +782,28 @@ const SIZES = [1, 2, 3] as const;
 const PAIR: readonly [number, string] = [10, 'x'];
 ```
 
-A readonly type here is `ReadonlyArray<T>`, a `readonly` tuple, or an
-interface of this file whose fields are all `readonly` and not optional,
-where each element or field type is readonly too.
+A readonly type here is `ReadonlyArray<T>`, a `readonly` tuple,
+`ReadonlyMap<K, V>`, `ReadonlySet<T>`, or an interface of this file whose
+fields are all `readonly` and not optional, where each element or field
+type is readonly too.
+
+A map or set constant is a table built from an array literal of its
+entries. A function may read it with `get`, `has`, `size` and `for...of`:
+
+```ts
+const LIMITS: ReadonlyMap<string, number> = new Map([["low", 1], ["high", 9]]);
+const VOWELS: ReadonlySet<string> = new Set(["a", "e"]);
+export function known(key: string): boolean { return LIMITS.has(key); }
+```
+
+A `const` may also destructure a constant value with an array or object
+pattern. An array pattern needs a tuple type, and an object pattern needs
+an interface. Each name becomes its own constant:
+
+```ts
+const [BASE, , SCALE]: readonly [number, string, number] = [2, "unused", 3];
+const { lo, hi: TOP } = RANGE;
+```
 
 Each constant becomes a Lean definition, such as `def MAX_ITEMS`, and a
 function reads it by name. Another file may import an exported constant or
@@ -796,7 +815,20 @@ The translator refuses these forms:
 
 - An initializer that calls a function or uses `new`, such as
   `Date.now()`, `new Date()` or `Math.random()`. Its value would depend
-  on when the module runs.
+  on when the module runs. `new Map` and `new Set` are the exception
+  described above.
+- A map or set constant with a mutable type, such as `Map<K, V>`, or with
+  no declared type. Any code could then call `set`, `add` or `delete` on it.
+- A map or set built from anything other than an array literal, such as
+  `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
+  the other value is a list of entries that no alias changes.
+- A destructuring `const` with a rest element, such as `const [a, ...r]`.
+  The rest would be a new array, which the subset does not build at the
+  top level yet.
+- An array pattern over a value without a tuple type, such as
+  `[1, 2] as const`. A name could then miss its element. An object pattern
+  over a value that is not an interface, such as `const { length } = PAIR`,
+  is refused for the same reason.
 - An initializer that reads a constant declared later in the file, the
   constant itself, or an imported name. The first two throw a
   ReferenceError in JS. Tolean refuses imported names because an import
@@ -807,7 +839,7 @@ The translator refuses these forms:
   or an interface with a field that is not `readonly`.
 - An object literal with `as const` and no declared type, because an
   object literal must build an interface that the file declares.
-- Top-level `let` and `var`, top-level destructuring, and top-level
+- Top-level `let` and `var`, including in a pattern, and top-level
   statements other than declarations.
 - An assignment to a module constant.
 - An import cycle between files.
