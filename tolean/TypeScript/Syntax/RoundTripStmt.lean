@@ -838,6 +838,227 @@ theorem parseCallbackParams_of_arrowParams {s s' : ParseState} {ps : List Param}
     simp only [hp, Bool.not_false, ↓reduceIte] at h ⊢
     exact h
 
+/-- A callback parameter without a pattern is a named parameter. -/
+theorem parseParam_of_callbackParam {s s' : ParseState} {p : Param}
+    (h : Parse.parseCallbackParam s = .ok p s') (hp : p.pattern = none) :
+    Parse.parseParam false false s = .ok p s' := by
+  simp only [Parse.parseCallbackParam] at h
+  rw [Parse.bind_eq (peek_self s)] at h
+  split at h
+  · exact (fail_bind_ne_ok h).elim
+  · rw [Parse.pure_bind] at h
+    split at h
+    · rw [Parse.bind_ok] at h
+      obtain ⟨q, sq, hq, h⟩ := h
+      simp only [Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact hq
+    · rw [Parse.pure_bind] at h
+      repeat first
+        | rw [Parse.bind_ok] at h
+          obtain ⟨_, _, _, h⟩ := h
+        | split at h
+        | exact (fail_bind_ne_ok h).elim
+        | rw [Parse.pure_bind] at h
+        | rw [Parse.pure_ok] at h
+          obtain ⟨rfl, _⟩ := h
+          cases hp
+
+theorem listStep_reflect {α : Type} {close : String} {refuse : Token → ParseM Unit}
+    {p q : ParseM α} {P : α → Prop}
+    (hpq : ∀ s a s', p s = .ok a s' → P a → q s = .ok a s')
+    {acc res : Array α} {s s' : ParseState} {again : Bool}
+    (h : Parse.listStep close refuse p acc s = .ok (res, again) s')
+    (hP : ∀ a ∈ res.toList, P a) :
+    (∀ a ∈ acc.toList, P a) ∧ Parse.listStep close refuse q acc s = .ok (res, again) s' := by
+  simp only [Parse.listStep] at h ⊢
+  rw [Parse.bind_ok] at h
+  obtain ⟨t, s₁, ht, h⟩ := h
+  rw [Parse.bind_eq ht]
+  by_cases hc : t.isPunct close = true
+  · rw [if_pos hc] at h ⊢
+    have he : res = acc := by
+      have hh := h
+      simp only [Parse.pure_ok, Prod.mk.injEq] at hh
+      exact hh.1.1.symm
+    exact ⟨by simpa [he] using hP, h⟩
+  · rw [if_neg hc, Parse.pure_bind] at h ⊢
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, s₂, h₂, h⟩ := h
+    rw [Parse.bind_eq h₂]
+    rw [Parse.bind_ok] at h
+    obtain ⟨head, s₃, h₃, h⟩ := h
+    rw [Parse.bind_eq h₃]
+    rw [Parse.bind_ok] at h
+    obtain ⟨a, s₄, ha, h⟩ := h
+    have he : res = acc.push a := by
+      have hh := h
+      rw [Parse.diagnoseArrowDefault_ok, Parse.bind_ok] at hh
+      obtain ⟨_, _, _, hh⟩ := hh
+      repeat first
+        | split at hh
+        | rw [Parse.bind_ok] at hh
+          obtain ⟨_, _, _, hh⟩ := hh
+        | simp only [Parse.pure_ok, Prod.mk.injEq] at hh
+          exact hh.1.1.symm
+    have hPa : P a := hP a (by simp [he])
+    refine ⟨fun x hx => hP x (by simp [he, hx]), ?_⟩
+    rw [Parse.bind_eq (hpq _ _ _ ha hPa)]
+    exact h
+
+theorem iterate_listStep_reflect {α : Type} {close : String} {refuse : Token → ParseM Unit}
+    {p q : ParseM α} {P : α → Prop}
+    (hpq : ∀ s a s', p s = .ok a s' → P a → q s = .ok a s') :
+    ∀ (fuel : Nat) (acc : Array α) (s s' : ParseState) (res : Array α),
+      Parse.iterate fuel acc (Parse.listStep close refuse p) s = .ok res s' →
+      (∀ a ∈ res.toList, P a) →
+      (∀ a ∈ acc.toList, P a) ∧
+        Parse.iterate fuel acc (Parse.listStep close refuse q) s = .ok res s'
+  | 0, _, _, _, _, h, _ => by
+    exact (Parse.failAt_ne_ok _ _ _ _ _ h).elim
+  | n + 1, acc, s, s', res, h, hP => by
+    rw [Parse.iterate_succ, Parse.bind_ok] at h
+    obtain ⟨⟨acc', again⟩, s₁, hs, h⟩ := h
+    cases again with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      obtain ⟨hacc, hq⟩ := listStep_reflect hpq hs hP
+      exact ⟨hacc, by rw [Parse.iterate_false hq]⟩
+    | true =>
+      obtain ⟨hacc', hq⟩ := iterate_listStep_reflect hpq n acc' s₁ s' res h hP
+      obtain ⟨hacc, hqs⟩ := listStep_reflect hpq hs hacc'
+      exact ⟨hacc, by rw [Parse.iterate_true hqs]; exact hq⟩
+
+/-- The two parameter readers agree whenever the callback reader gives only
+named parameters. This holds on source tokens, without a printer premise. -/
+theorem parseArrowParams_of_callbackParams {s s' : ParseState} {ps : List Param}
+    (h : Parse.parseCallbackParams s = .ok ps s')
+    (hp : ps.all (fun p => p.pattern.isNone) = true) :
+    Parse.parseArrowParams s = .ok ps s' := by
+  simp only [Parse.parseCallbackParams] at h
+  simp only [Parse.parseArrowParams]
+  rw [Parse.bind_eq (peek_self s)] at h ⊢
+  by_cases hc : (s.rest[0]?.getD s.eof).isPunct "(" = true
+  · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind] at h ⊢
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, s₁, hadv, h⟩ := h
+    rw [Parse.bind_eq hadv]
+    rw [Parse.bind_ok] at h
+    obtain ⟨f, s₂, hb, h⟩ := h
+    rw [Parse.bind_eq hb]
+    rw [Parse.bind_ok] at h
+    obtain ⟨items, s₃, hit, h⟩ := h
+    have hitems : ∀ p ∈ items.toList, p.pattern = none := by
+      have hh := h
+      rw [Parse.bind_ok] at hh
+      obtain ⟨_, _, _, hh⟩ := hh
+      simp only [Parse.pure_ok] at hh
+      obtain ⟨rfl, _⟩ := hh
+      intro p hp'
+      have := (List.all_eq_true.mp hp) p hp'
+      simpa using this
+    rw [Parse.bind_eq (iterate_listStep_reflect
+      (fun _ _ _ h hp => parseParam_of_callbackParam h hp) _ _ _ _ _ hit hitems).2]
+    exact h
+  · have hc' : (s.rest[0]?.getD s.eof).isPunct "(" = false := by simpa using hc
+    simp only [hc', Bool.not_false, ↓reduceIte] at h ⊢
+    exact h
+
+/-- A parsed block arrow classified as a local function makes the source
+probe succeed, even when its source spans several lines. -/
+theorem localArrowRest_of_arrow {fuel : Nat} {s s' : ParseState} {e : Expr}
+    (h : Parse.parseArrow blk fuel s = .ok e s') (he : e.isLocalArrow = true) :
+    (s.rest[0]?.getD s.eof).isPunct "(" = true ∧
+      ∃ ps st, Parse.localArrowRest s = .ok (some (ps, none)) st := by
+  cases fuel with
+  | zero => exact (Parse.failAt_ne_ok _ _ _ _ _ h).elim
+  | succ fuel =>
+    simp only [Parse.parseArrow] at h
+    rw [Parse.bind_eq (peek_self s), Parse.bind_ok] at h
+    obtain ⟨ps, s₁, hps, h⟩ := h
+    rw [Parse.bind_eq (peek_self s₁)] at h
+    by_cases hc : (s₁.rest[0]?.getD s₁.eof).isPunct ":" = true
+    · rw [if_pos hc] at h
+      exact (fail_bind_ne_ok h).elim
+    rw [if_neg hc, Parse.pure_bind] at h
+    by_cases ha : (!(s₁.rest[0]?.getD s₁.eof).isPunct "=>") = true
+    · rw [if_pos ha] at h
+      exact (fail_bind_ne_ok h).elim
+    rw [if_neg ha, Parse.pure_bind, Parse.bind_ok] at h
+    obtain ⟨ar, s₂, har, h⟩ := h
+    by_cases hn : ar.newlineBefore = true
+    · rw [if_pos hn] at h
+      exact (fail_bind_ne_ok h).elim
+    rw [if_neg hn, Parse.pure_bind, Parse.bind_eq (peek_self s₂)] at h
+    by_cases hb : (s₂.rest[0]?.getD s₂.eof).isPunct "{" = true
+    · rw [if_pos hb, Parse.bind_ok] at h
+      obtain ⟨body, s₃, hbody, h⟩ := h
+      rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp only [Expr.isLocalArrow, Bool.and_eq_true] at he
+      refine ⟨he.1, ps, s₂, ?_⟩
+      simp only [Parse.localArrowRest]
+      rw [Parse.bind_eq (parseArrowParams_of_callbackParams hps he.2),
+        Parse.bind_eq (peek_self s₁), if_neg hc, Parse.pure_bind,
+        Parse.bind_eq har, if_neg hn, Parse.pure_bind,
+        Parse.bind_eq (peek_self s₂), if_pos hb, Parse.pure_bind]
+      rfl
+    · rw [if_neg hb, Parse.pure_bind, Parse.bind_ok] at h
+      obtain ⟨body, s₃, hbody, h⟩ := h
+      rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [Expr.isLocalArrow] at he
+
+theorem localArrowRest_of_assign {fuel : Nat} {s s' : ParseState} {e : Expr}
+    (hC : ∀ f lhs st, Parse.parseConditional blk f s = .ok lhs st → lhs.isLocalArrow = false)
+    (h : Parse.parseAssign blk fuel s = .ok e s') (he : e.isLocalArrow = true) :
+    Parse.arrowStart (s.rest.map (·.kind)) = true ∧
+      (s.rest[0]?.getD s.eof).isPunct "(" = true ∧
+      ∃ ps st, Parse.localArrowRest s = .ok (some (ps, none)) st := by
+  cases fuel with
+  | zero => exact (Parse.failAt_ne_ok _ _ _ _ _ h).elim
+  | succ fuel =>
+    simp only [Parse.parseAssign] at h
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl),
+      Parse.bind_eq (Parse.startsArrow_eq s)] at h
+    by_cases hs : Parse.arrowStart (s.rest.map (·.kind)) = true
+    · rw [if_pos hs, Parse.bind_ok] at h
+      obtain ⟨a, st, ha, h⟩ := h
+      rw [Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨hs, localArrowRest_of_arrow ha he⟩
+    rw [if_neg hs, Parse.pure_bind, Parse.bind_eq (peek_self s), Parse.bind_ok] at h
+    obtain ⟨lhs, s₁, hlhs, h⟩ := h
+    have hnot := hC _ _ _ hlhs
+    rw [Parse.bind_eq (peek_self s₁)] at h
+    split at h
+    · rw [Parse.bind_ok] at h
+      obtain ⟨_, _, hf, _⟩ := h
+      rw [Parse.diagnoseArrowDefault_ok] at hf
+      exact (Parse.failAt_ne_ok _ _ _ _ _ hf).elim
+    rw [Parse.pure_bind, Parse.bind_ok] at h
+    obtain ⟨op, s₂, hop, h⟩ := h
+    cases op with
+    | none =>
+      rw [Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      simp [hnot] at he
+    | some ow =>
+      obtain ⟨op, width⟩ := ow
+      dsimp only at h
+      split at h
+      · rw [Parse.pure_bind] at h
+        cases op <;> dsimp only at h <;>
+          repeat first
+            | rw [Parse.bind_ok] at h
+              obtain ⟨_, _, _, h⟩ := h
+            | rw [Parse.pure_bind] at h
+            | rw [Parse.pure_ok] at h
+              obtain ⟨rfl, _⟩ := h
+              simp [Expr.isLocalArrow] at he
+      · exact (fail_bind_ne_ok h).elim
+
 /-- Whether an expression is an arrow function with a body in braces. -/
 def Expr.isArrowBlock : Expr → Bool
   | .arrowBlock .. => true
