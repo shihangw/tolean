@@ -381,8 +381,8 @@ narrow in the catch handler. The protected body still rejects calls.
 
 #### Regular expressions
 
-The translator accepts `test` on flagless regular expressions with a string
-argument. It also accepts the restricted first-match replacement below.
+The translator accepts `test` on regular expressions with a string
+argument. It also accepts the restricted replacement below.
 It still refuses `match` with a regex argument.
 The parser accepts flagless
 literals that start with a non-capturing group, such as `/(?:a|ab)/`.
@@ -393,10 +393,24 @@ Before a regex statement, end the preceding simple statement with a
 semicolon; do not rely on a line break to separate them.
 
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
-each at most once, and the round-trip proof covers them. The translator
-still refuses every flag, because the evaluator does not model any of them
-yet. The parser refuses `d`, `v`, any other letter and non-letter flags such
-as `$`. It also refuses repeated flags and flags written as escapes.
+each at most once, and the round-trip proof covers them. The parser refuses
+`d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
+repeated flags and flags written as escapes. The translator accepts four flags:
+
+- `m` lets `^` and `$` also match next to a line terminator.
+- `s` lets `.` match a line terminator. It needs the target ES2018 or later.
+- `i` compares characters without case, but only when every character and
+  class bound in the pattern is ASCII. So `/(?:\s)/i` and `/(?:é)/i` are
+  refused. Case-insensitive matching uses the Unicode case tables of the
+  engine, which change between Unicode versions. For an ASCII pattern the
+  result is the same on every version, because the spec never lets a
+  character from 128 up match an ASCII one.
+- `g` is accepted only on a literal that is the direct argument of `replace`
+  or `replaceAll`. With `g`, `test` reads and writes `lastIndex`, which the
+  model does not keep, so `g` on `test` or on a variable is refused.
+
+The translator refuses `u` and `y`. `u` changes the pattern grammar and
+makes matching work on code points, and `y` makes `lastIndex` observable.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
@@ -404,14 +418,19 @@ corpus tests also compare literal syntax with `tsc` and check source round
 trips. Translation corpus tests cover `test`, and interpreter tests compare
 its results with Node, including repeated calls and UTF-16 surrogate inputs.
 
-The model uses ordered backtracking without flags. It includes character
+The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.
 It proves termination with the remaining minimum and input length, rather
 than interpreting fuel exhaustion as failure to match. See the
 [decision record](../decisions/2026-11-14-regexp-subset.md) for the intended
 source subset and the restrictions on future `match` support.
 
-`s.replace(/(?:pattern)/, "replacement")` replaces the first match. The
+`s.replace(/(?:pattern)/, "replacement")` replaces the first match. With `g`,
+`s.replace(/(?:pattern)/g, "replacement")` and
+`s.replaceAll(/(?:pattern)/g, "replacement")` replace every match. After an
+empty match the search moves on by one code unit, as in JS. `replaceAll`
+needs the target ES2021, and it is refused without `g`, because JS throws a
+`TypeError` there. The
 pattern may contain captures. The replacement must be a string literal, and
 its dollar patterns follow GetSubstitution (§22.1.3.19.1). `$$` gives a
 dollar sign, `$&` the match, `` $` `` the text before it and `$'` the text
@@ -422,8 +441,8 @@ groups.
 The translator refuses `$0`, and `$n` or `$nn` past the last capture. ES2015
 to ES2022 leave those to the engine, and ES2023 gave them a fixed meaning, so
 the result would differ between editions. Dynamic replacements, replacement
-callbacks and regex aliases in this call are also refused. Flags, named
-groups and the other pattern restrictions above still apply. Empty matches
+callbacks and regex aliases in this call are also refused. The flag rules,
+named groups and the other pattern restrictions above still apply. Empty matches
 insert the replacement at the first matching position.
 
 #### Certificates
