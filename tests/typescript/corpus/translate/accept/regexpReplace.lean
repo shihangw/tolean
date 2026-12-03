@@ -6,6 +6,6 @@ open tolean.TypeScript
 namespace Test
 
 def replaceFirst (s : JSString) : JSString :=
-  (JSRegExp.Regex.replaceLiteral ((JSRegExp.Regex.mk (.seq .empty (.seq .empty (.unit 97))) 0)) s (JSString.ofString "x"))
+  (JSRegExp.Regex.replaceFirst ((JSRegExp.Regex.mk (.seq .empty (.seq .empty (.unit 97))) 0)) s (JSString.ofString "x"))
 
 end Test

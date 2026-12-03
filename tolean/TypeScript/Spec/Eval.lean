@@ -567,11 +567,11 @@ def stringAt (s : JSString) (k : Int) : Val N :=
   | some c => .str c
   | none => .undefined
 
-/-- Literal replacement strings have no GetSubstitution tokens. -/
+/-- `s.replace(r, replacement)` with a flagless regular expression. The
+translator admits only replacement literals whose GetSubstitution result is
+the same in every edition. -/
 def regexpReplace (s : JSString) : List (Val N) → Option (Val N)
-  | [.regexp r, .str replacement] =>
-    if replacement.units.contains 36 then none
-    else some (.str (r.replaceLiteral s replacement))
+  | [.regexp r, .str replacement] => some (.str (r.replaceFirst s replacement))
   | _ => none
 
 /-- A method of the string `s` that takes no callback, on the values of its

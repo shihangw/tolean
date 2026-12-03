@@ -111,13 +111,63 @@ def test (input : JSString) (p : Pattern) : Bool :=
 def Regex.test (r : Regex) (input : JSString) : Bool :=
   JSRegExp.test input r.pattern
 
-/-- The first replacement, without dollar substitutions or callbacks
-(ECMA-262 §22.2.6.11). Captures affect the search but not this replacement. -/
-def Regex.replaceLiteral (r : Regex) (input replacement : JSString) : JSString :=
+/-- The code units of capture `index`, counted from one, when GetSubstitution
+names an existing capture. A capture that did not participate gives the
+empty string. -/
+def captureUnits (input : List UInt16) (captures : List (Option (Nat × Nat)))
+    (index : Nat) : Option (List UInt16) :=
+  if 1 ≤ index ∧ index ≤ captures.length then
+    some (match captures[index - 1]? with
+      | some (some (a, b)) => (input.drop a).take (b - a)
+      | _ => [])
+  else none
+
+def isDigitUnit (u : UInt16) : Bool := 48 ≤ u && u ≤ 57
+
+/-- GetSubstitution (ES2024 §22.1.3.19.1) for a pattern without named groups,
+on UTF-16 code units. The match covers `position` to `matchEnd` of `input`.
+`$<` and every `$` that starts no reference stay literal. A two-digit
+reference whose index exceeds the capture count falls back to one digit. -/
+def getSubstitution (input : List UInt16) (position matchEnd : Nat)
+    (captures : List (Option (Nat × Nat))) : List UInt16 → List UInt16
+  | [] => []
+  | 36 :: 36 :: rest => 36 :: getSubstitution input position matchEnd captures rest
+  | 36 :: 96 :: rest => input.take position ++ getSubstitution input position matchEnd captures rest
+  | 36 :: 38 :: rest =>
+    (input.drop position).take (matchEnd - position) ++
+      getSubstitution input position matchEnd captures rest
+  | 36 :: 39 :: rest => input.drop matchEnd ++ getSubstitution input position matchEnd captures rest
+  | 36 :: d :: rest =>
+    if isDigitUnit d then
+      let one := (d - 48).toNat
+      let single := match captureUnits input captures one with
+        | some c => c ++ getSubstitution input position matchEnd captures rest
+        | none => 36 :: getSubstitution input position matchEnd captures (d :: rest)
+      match rest with
+      | e :: more =>
+        if isDigitUnit e then
+          let two := one * 10 + (e - 48).toNat
+          if two ≤ captures.length then
+            match captureUnits input captures two with
+            | some c => c ++ getSubstitution input position matchEnd captures more
+            | none => 36 :: d :: e :: getSubstitution input position matchEnd captures more
+          else single
+        else single
+      | [] => single
+    else 36 :: getSubstitution input position matchEnd captures (d :: rest)
+  | u :: rest => u :: getSubstitution input position matchEnd captures rest
+termination_by l => l.length
+
+/-- String.prototype.replace with a regular expression that has no `g`
+flag: RegExp.prototype[@@replace] (ES2024 §22.2.6.11) replaces the first
+match, and GetSubstitution (§22.1.3.19.1) expands the replacement. -/
+def Regex.replaceFirst (r : Regex) (input replacement : JSString) : JSString :=
   match search input r.pattern r.captureCount with
   | none => input
   | some (start, state) =>
-    ⟨input.units.take start ++ replacement.units ++ input.units.drop state.pos.val⟩
+    ⟨input.units.take start ++
+      getSubstitution input.units start state.pos.val state.captures replacement.units ++
+      input.units.drop state.pos.val⟩
 
 /-- The matcher invokes its continuation only at positions at or after the
 start. The continuation itself may return any state, so a claim about only
