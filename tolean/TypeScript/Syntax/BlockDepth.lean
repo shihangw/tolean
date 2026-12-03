@@ -76,6 +76,26 @@ def Stmt.depthClauses : List (Option Expr × List Stmt) → Nat
 
 end
 
+theorem Expr.blockDepth_le_blockDepthOf {x : Expr} :
+    ∀ {es : List Expr}, x ∈ es → x.blockDepth ≤ Expr.blockDepthOf es
+  | e :: es, h => by
+    simp only [List.mem_cons] at h
+    rcases h with rfl | h
+    · simp only [Expr.blockDepthOf]; omega
+    · have := Expr.blockDepth_le_blockDepthOf h
+      simp only [Expr.blockDepthOf]
+      omega
+
+theorem Property.blockDepth_le_blockDepthOf {q : Property} :
+    ∀ {ps : List Property}, q ∈ ps → q.blockDepth ≤ Property.blockDepthOf ps
+  | p :: ps, h => by
+    simp only [List.mem_cons] at h
+    rcases h with rfl | h
+    · simp only [Property.blockDepthOf]; omega
+    · have := Property.blockDepth_le_blockDepthOf h
+      simp only [Property.blockDepthOf]
+      omega
+
 mutual
 
 /-- This test visits every expression child and finds any block arrow. -/

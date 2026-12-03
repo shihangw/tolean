@@ -1520,10 +1520,11 @@ def Ends : Level → Expr → List Token → Prop
   | .lhs, _ => EndsLhs
   | .primary, _ => fun _ => True
 
-/-- The function for each level reads every expression that is well formed
-there, with fuel `f`. -/
-def AllRead (blk : ParseM Stmt) (T : Edition) (f : Nat) : Prop :=
+/-- The function for each level reads well-formed expressions with fuel `f`.
+The block-arrow bodies must fit within `depth`. -/
+def AllRead (blk : ParseM Stmt) (T : Edition) (f depth : Nat) : Prop :=
   ∀ (level : Level) (e : Expr), e.wfAt T level = true → need level e ≤ f →
+    e.blockDepth ≤ depth →
     ReadsE T (parseAt (blk := blk) f level) e (Ends level e)
 
 theorem ReadsW.weaken {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
@@ -1858,14 +1859,18 @@ theorem Expr.elemWF_eq {T : Edition} {x : Expr} (hne : ∀ sp v, x ≠ .spread s
     x.elemWF T = x.wfAt T .assign := by
   cases x <;> first | exact absurd rfl (hne _ _) | simp [Expr.elemWF]
 
-/-- An element, when `parseAssign` reads each well-formed expression no
-higher than it. -/
+/-- An element, when `parseAssign` reads each well-formed expression whose
+height and block depth are no greater than the element's. -/
 theorem parseElement_of {T : Edition} {g : Nat} {x : Expr} (hx : x.elemWF T = true)
-    (IH : ∀ v, v.wfAt T .assign = true → v.height ≤ x.height → ReadsE T (Parse.parseAssign blk g) v EndsAssign) :
-    ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign :=
-  parseElement_reads x hx
-    (fun sp v h => by subst h; exact IH v (by simpa [Expr.elemWF] using hx) (by simp [Expr.height]))
-    (fun hne => IH x (by rw [← Expr.elemWF_eq hne]; exact hx) (Nat.le_refl _))
+    (IH : ∀ v, v.wfAt T .assign = true → v.height ≤ x.height → v.blockDepth ≤ x.blockDepth →
+      ReadsE T (Parse.parseAssign blk g) v EndsAssign) :
+    ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign := by
+  apply parseElement_reads x hx
+  · intro sp v h
+    subst h
+    exact IH v (by simpa [Expr.elemWF] using hx) (by simp [Expr.height]) (Nat.le_refl _)
+  · intro hne
+    exact IH x (by rw [← Expr.elemWF_eq hne]; exact hx) (Nat.le_refl _) (Nat.le_refl _)
 
 /-! ### Fuel for a type -/
 
@@ -3267,17 +3272,18 @@ theorem propertyName_ne_paren {nm : Token} {name : String} (h : [nm.kind] = prop
 
 /-- The loop of `parseLeftHandSide` reads the members, indices and calls of a
 chain after its head, and goes on with what follows them. -/
-theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {start : Pos} {H : Nat}
-    (hE : ∀ x : Expr, x.height < H → x.wfAt T .assign = true → ReadsE T pi x EndsExpr)
-    (hA : ∀ args : List Expr, Expr.heightOf args < H → Expr.allWF T args = true → ArgsRead T pa args) :
-    ∀ (e : Expr), e.wfAt T .lhs = true → e.height ≤ H →
+theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {start : Pos} {H D : Nat}
+    (hE : ∀ x : Expr, x.height < H → x.blockDepth ≤ D → x.wfAt T .assign = true → ReadsE T pi x EndsExpr)
+    (hA : ∀ args : List Expr, Expr.heightOf args < H → Expr.blockDepthOf args ≤ D →
+      Expr.allWF T args = true → ArgsRead T pa args) :
+    ∀ (e : Expr), e.wfAt T .lhs = true → e.height ≤ H → e.blockDepth ≤ D →
       ∀ (n : Nat) (acc : Expr) (s : ParseState) (ts rest : List Token),
       acc.erase = (lhsHead e).erase → s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts (lhsSuffix e) → GtOK ts → (∀ y ∈ ts.head?, NoBreak y) → rest ≠ [] →
       e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.iterate (n + lhsSteps e) acc (Parse.leftHandSideStep pi pa start) s =
         Parse.iterate n e' (Parse.leftHandSideStep pi pa start) s' ∧ e'.erase = e.erase ∧ Leaves s s' rest := by
-  intro e he hH n acc s ts rest hacc hT hs hl ht hn hh hr ha
+  intro e he hH hD n acc s ts rest hacc hT hs hl ht hn hh hr ha
   cases e with
   | member sp o name =>
     simp only [Expr.wfAt] at he
@@ -3289,7 +3295,7 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       (by simp [propertyName_ne_nil])
     obtain ⟨nm, rfl, hnm⟩ := Touching.propertyName hm₁
     simp only [Expr.afterOK] at ha
-    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he hHo (n + 1) acc s ots (dot :: nm :: rest)
+    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he hHo hD (n + 1) acc s ots (dot :: nm :: rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot hn.left (head?_left hh) (by simp)
       (by rw [show (dot :: nm :: rest).map Token.seen = [dot, nm].map Token.seen ++ rest.map Token.seen from rfl,
           Expr.afterOK_seen o _ hn.right hmh]
@@ -3312,7 +3318,7 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       (by simp [propertyName_ne_nil])
     obtain ⟨nm, rfl, hnm⟩ := Touching.propertyName hm₁
     simp only [Expr.afterOK] at ha
-    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.2 hHo (n + 1) acc s ots (dot :: nm :: rest)
+    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.2 hHo hD (n + 1) acc s ots (dot :: nm :: rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot hn.left (head?_left hh) (by simp)
       (by rw [show (dot :: nm :: rest).map Token.seen = [dot, nm].map Token.seen ++ rest.map Token.seen from rfl,
           Expr.afterOK_seen o _ hn.right hmh]
@@ -3337,7 +3343,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       (by simpa [enclose, separated] using hmore) (by simp [Expr.wordsEnd])
     simp only [separated] at hits
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
-    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo (n + 1) acc s ots (lb :: (its ++ rb :: rest))
+    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo
+      (by simp only [Expr.blockDepth] at hD; omega) (n + 1) acc s ots (lb :: (its ++ rb :: rest))
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot hn.left (head?_left hh) (by simp)
       (by rw [show (lb :: (its ++ rb :: rest)).map Token.seen =
             (lb :: (its ++ [rb])).map Token.seen ++ rest.map Token.seen by simp,
@@ -3349,7 +3356,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     have hE' : EndsExpr (rb :: rest) :=
       ⟨endsAssign_separator hrb (by simp [separators]), fun t ht => by
         simp at ht; subst ht; rw [hrb]; exact punct_ne (by decide)⟩
-    obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi he.2 s₁' its (rb :: rest) (hL.target_eq.trans hT) rfl
+    obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi
+      (by simp only [Expr.blockDepth] at hD; omega) he.2 s₁' its (rb :: rest) (hL.target_eq.trans hT) rfl
       (by simp [s₁', hl₁, hs₁]) hits (GtOK.sub (a := ots ++ [lb]) (c := [rb]) (by simpa using hn)) (by simp) hE'
       (by rw [seen_closer (fun _ => hrbn) hrb]; exact ha.2)
     have hs₂ : s₂.rest = rb :: rest := hLi.rest_eq
@@ -3373,7 +3381,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       (by simpa [enclose, separated] using hm₁) (by simp [Expr.wordsEnd])
     simp only [separated] at hits
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
-    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.2.1 hHo (n + 1) acc s ots
+    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.2.1 hHo
+      (by simp only [Expr.blockDepth] at hD; omega) (n + 1) acc s ots
       (dot :: lb :: (its ++ rb :: rest))
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot
       hn.left (head?_left hh) (by simp)
@@ -3389,7 +3398,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     have hE' : EndsExpr (rb :: rest) :=
       ⟨endsAssign_separator hrb (by simp [separators]), fun t ht => by
         simp at ht; subst ht; rw [hrb]; exact punct_ne (by decide)⟩
-    obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi he.2.2 s₁' its (rb :: rest)
+    obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi
+      (by simp only [Expr.blockDepth] at hD; omega) he.2.2 s₁' its (rb :: rest)
       (hL.target_eq.trans hT) rfl (by simp [s₁', s₀, hl₁, hs₁]) hits
       (GtOK.sub (a := ots ++ [dot, lb]) (c := [rb]) (by simpa using hn)) (by simp) hE'
       (by rw [seen_closer (fun _ => hrbn) hrb]; exact ha.2)
@@ -3415,13 +3425,15 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     obtain ⟨lp, its, rp, rfl, hlp, _, _⟩ := Touching.enclosed (by simpa [enclose] using hats)
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
     obtain ⟨hao, hargs⟩ := ha
-    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo (n + 1) acc s ots (lp :: (its ++ [rp]) ++ rest)
+    obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo
+      (by simp only [Expr.blockDepth] at hD; omega) (n + 1) acc s ots (lp :: (its ++ [rp]) ++ rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot hn.left (head?_left hh) (by simp)
       (by rw [List.map_append, Expr.afterOK_seen o _ hn.right (fun y hy h => absurd (by simp at hy; subst hy; exact hlp) h),
           hats.kinds]; exact hao)
     have hs₁ : s₁.rest = lp :: (its ++ [rp] ++ rest) := by simpa using hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
-    obtain ⟨args', s₂, hpa, hea, hLa⟩ := hA args hHa he.2 s₁ (lp :: (its ++ [rp])) rest (hL.target_eq.trans hT)
+    obtain ⟨args', s₂, hpa, hea, hLa⟩ := hA args hHa
+      (by simp only [Expr.blockDepth] at hD; omega) he.2 s₁ (lp :: (its ++ [rp])) rest (hL.target_eq.trans hT)
       hL.rest_eq hl₁ hats hn.right hr hargs
     have hasync : ∀ sp', o' = .ident sp' "async" → lp.newlineBefore = true := by
       intro sp' ho'
@@ -3451,9 +3463,10 @@ theorem Touching.head {ts : List Token} {e : Expr} (h : Touching ts e.words) :
 /-- A chain of members, indices and calls. -/
 theorem parseLeftHandSide_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .lhs = true)
     (hP : ReadsE T (Parse.parsePrimary blk f) (lhsHead e) (fun _ => True))
-    (hE : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
+    (hE : ∀ x : Expr, x.height < e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .assign = true →
       ReadsE T (Parse.parseExpression blk f) x EndsExpr)
-    (hA : ∀ args : List Expr, Expr.heightOf args < e.height → Expr.allWF T args = true →
+    (hA : ∀ args : List Expr, Expr.heightOf args < e.height → Expr.blockDepthOf args ≤ e.blockDepth →
+      Expr.allWF T args = true →
       ArgsRead T (Parse.parseArguments blk f) args) :
     ReadsE T (Parse.parseLeftHandSide blk (f + 1)) e EndsLhs := by
   intro s ts rest hT hs hl ht hn hr hends ha
@@ -3474,7 +3487,8 @@ theorem parseLeftHandSide_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt 
   obtain ⟨k, hk⟩ : ∃ k, 10 * (s.left + 1) = (k + 1) + lhsSteps e :=
     ⟨10 * (s.left + 1) - 1 - lhsSteps e, by rw [hl, hs']; simp; omega⟩
   obtain ⟨e', s₂, hit, he', hL₂⟩ := lhs_loop (pi := Parse.parseExpression blk f) (pa := Parse.parseArguments blk f)
-    (start := x.span.start) (H := e.height) hE hA e he (Nat.le_refl _) (k + 1) h' s₁ sts (u :: r) heh
+    (start := x.span.start) (H := e.height) hE hA e he (Nat.le_refl _) (Nat.le_refl _)
+    (k + 1) h' s₁ sts (u :: r) heh
     (hL.target_eq.trans hT) hL.rest_eq hl₁ hst hn.right hsth (by simp) ha
   refine ⟨e', s₂, ?_, he', leaves_trans hL hL₂⟩
   simp only [Parse.parseLeftHandSide]
@@ -3569,7 +3583,7 @@ theorem unaryOp_symbol (op : UnaryOp) : ∃ k, symbol op.symbol = [k] ∧ ∀ t 
 
 /-- A postfix `++` or `--`, or what `parseLeftHandSide` reads. -/
 theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .postfix = true)
-    (hL : ∀ x : Expr, x.height ≤ e.height → x.wfAt T .lhs = true →
+    (hL : ∀ x : Expr, x.height ≤ e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .lhs = true →
       ReadsE T (Parse.parseLeftHandSide blk f) x EndsLhs) :
     ReadsE T (Parse.parsePostfix blk (f + 1)) e EndsPostfix := by
   intro s ts rest hT hs hl ht hn hr hends ha
@@ -3586,7 +3600,7 @@ theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .po
     have hno : o.newlineBefore = false := hof o rfl
     have hEnd : EndsLhs (o :: rest) := fun t ht => by
       simp at ht; subst ht; rw [hok]; cases op <;> simp [UpdateOp.symbol]
-    obtain ⟨arg', s₁, hpa, hea, hL₁⟩ := hL arg (by simp [Expr.height]) he.1 s ats (o :: rest) hT hs₀ hl hat
+    obtain ⟨arg', s₁, hpa, hea, hL₁⟩ := hL arg (by simp [Expr.height]) (Nat.le_refl _) he.1 s ats (o :: rest) hT hs₀ hl hat
       (GtOK.left (b := [o]) (hsplit ▸ hn)) (by simp) hEnd (by simpa [Expr.afterOK, Token.seen, hok, hno] using ha)
     have hs₁ : s₁.rest = o :: rest := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
@@ -3602,7 +3616,7 @@ theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .po
     rfl
   · have he' : e.wfAt T .lhs = true := by
       rw [← wfAt_postfix_eq (fun sp op arg h' => hp ⟨sp, op, arg, h'⟩)]; exact he
-    obtain ⟨arg', s₁, hpa, hea, hL₁⟩ := hL e (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr hends.1 ha
+    obtain ⟨arg', s₁, hpa, hea, hL₁⟩ := hL e (Nat.le_refl _) (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr hends.1 ha
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     have hs₁ : s₁.rest = u :: r := hL₁.rest_eq
     refine ⟨arg', s₁, ?_, hea, hL₁⟩
@@ -3620,9 +3634,9 @@ theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .po
 
 /-- A unary or prefix operator, or what `parsePostfix` reads. -/
 theorem parseUnary_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .unary = true)
-    (hU : ∀ x : Expr, x.height < e.height → x.wfAt T .unary = true →
+    (hU : ∀ x : Expr, x.height < e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .unary = true →
       ReadsE T (Parse.parseUnary blk f) x EndsPostfix)
-    (hL : ∀ x : Expr, x.height < e.height → x.wfAt T .lhs = true →
+    (hL : ∀ x : Expr, x.height < e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .lhs = true →
       ReadsE T (Parse.parseLeftHandSide blk f) x EndsLhs)
     (hP : e.wfAt T .postfix = true → ReadsE T (Parse.parsePostfix blk f) e EndsPostfix) :
     ReadsE T (Parse.parseUnary blk (f + 1)) e EndsPostfix := by
@@ -3634,7 +3648,7 @@ theorem parseUnary_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .unar
     obtain ⟨o, ats, rfl, hok, hat⟩ := Touching.cons_one (by simpa [Expr.words, hk] using ht)
     have hs' : s.rest = o :: (ats ++ rest) := by simpa using hs
     let s₁ : ParseState := { s with rest := ats ++ rest, left := s.left - 1, lastStop := o.span.stop }
-    obtain ⟨arg', s₂, hpa, hea, hL₂⟩ := hU arg (by simp [Expr.height]) he s₁ ats rest hT rfl
+    obtain ⟨arg', s₂, hpa, hea, hL₂⟩ := hU arg (by simp [Expr.height]) (Nat.le_refl _) he s₁ ats rest hT rfl
       (by simp [s₁, hl, hs']) hat hn.tail hr hends
       (by simpa [Expr.afterOK] using ha)
     refine ⟨.unary ⟨o.span.start, s₂.lastStop⟩ op arg', s₂, ?_, by simp [Expr.erase, hea],
@@ -3651,7 +3665,7 @@ theorem parseUnary_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .unar
     obtain ⟨o, ats, rfl, hok, hat⟩ := Touching.cons_one (by simpa [Expr.words, punctWord] using ht)
     have hs' : s.rest = o :: (ats ++ rest) := by simpa using hs
     let s₁ : ParseState := { s with rest := ats ++ rest, left := s.left - 1, lastStop := o.span.stop }
-    obtain ⟨arg', s₂, hpa, hea, hL₂⟩ := hL arg (by simp [Expr.height]) he.1 s₁ ats rest hT rfl
+    obtain ⟨arg', s₂, hpa, hea, hL₂⟩ := hL arg (by simp [Expr.height]) (Nat.le_refl _) he.1 s₁ ats rest hT rfl
       (by simp [s₁, hl, hs']) hat hn.tail hr hends.1
       (by simpa [Expr.afterOK] using ha)
     have hsim : arg'.isSimpleTarget = true := by rw [isSimpleTarget_of_erase hea]; exact he.2
@@ -4066,17 +4080,18 @@ theorem nextOp_left {op : BinOp} {l : Expr} (hl : leftOK op l = true) {a : List 
 
 /-- The loop of `parseBinary` reads the operators and right operands of a
 chain after its head, and goes on with what follows them. -/
-theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Pos} {m H K : Nat}
-    (hR : ∀ (x : Expr) (k : Nat), x.height < H → x.wfAt T (.bin k) = true → ReadsE T (pr k) x (Ends (.bin k) x))
+theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Pos} {m H K D : Nat}
+    (hR : ∀ (x : Expr) (k : Nat), x.height < H → x.blockDepth ≤ D → x.wfAt T (.bin k) = true →
+      ReadsE T (pr k) x (Ends (.bin k) x))
     (hTy : ∀ t : TypeExpr, t.wf = true → t.tokens.length ≤ K → Reads pt t FollowsType) :
-    ∀ (e : Expr), e.wfAt T (.bin m) = true → e.height ≤ H →
+    ∀ (e : Expr), e.wfAt T (.bin m) = true → e.height ≤ H → e.blockDepth ≤ D →
       ∀ (n : Nat) (acc : Expr) (s : ParseState) (ts rest : List Token),
       acc.erase = (binHead e).erase → s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts (binSuffix e) → GtOK ts → (∀ y ∈ ts.head?, NoBreak y) → rest ≠ [] → ts.length ≤ K →
       NextOp e rest → (e.endsInType = true → TypeOK rest) → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.iterate (n + binSteps e) acc (Parse.binaryStep pr pt start m) s =
         Parse.iterate n e' (Parse.binaryStep pr pt start m) s' ∧ e'.erase = e.erase ∧ Leaves s s' rest := by
-  intro e he hH n acc s ts rest hacc hT hs hl ht hn hh hr hK hnext hTR ha
+  intro e he hH hD n acc s ts rest hacc hT hs hl ht hn hh hr hK hnext hTR ha
   cases e with
   | binary sp op l r =>
     simp only [Expr.wfAt, Bool.and_eq_true, decide_eq_true_eq] at he
@@ -4091,7 +4106,8 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
     obtain ⟨u, b', rfl, hu⟩ := Touching.head hb
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
     obtain ⟨⟨hclose, hla⟩, hra⟩ := ha
-    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl (n + 1) acc s lts
+    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl
+      (by simp only [Expr.blockDepth] at hD; omega) (n + 1) acc s lts
       (a ++ u :: (b' ++ rest))
       (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt hn.left (head?_left hh)
       (by simp) (by simp at hK; omega) (nextOp_left hlo ha' (hc.chained ha') hu)
@@ -4103,7 +4119,8 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     obtain ⟨s₁', hsk, hLk⟩ := Parse.skip_ok a hs₁ (by simp) hl₁
     have hl₁' : s₁'.left = s₁'.rest.length := by rw [hLk.left_eq, hLk.rest_eq]
-    obtain ⟨r', s₂, hpr, her, hLr⟩ := hR r (rhsPrec op) hHr hrw s₁' (u :: b') rest
+    obtain ⟨r', s₂, hpr, her, hLr⟩ := hR r (rhsPrec op) hHr
+      (by simp only [Expr.blockDepth] at hD; omega) hrw s₁' (u :: b') rest
       (hLk.target_eq.trans (hL.target_eq.trans hT)) (by simpa using hLk.rest_eq) hl₁' hb
       (GtOK.right (a := lts ++ a) (by simpa using hn)) hr ⟨hnext, fun h => hTR (by simpa [Expr.endsInType] using h)⟩
       hra
@@ -4142,7 +4159,7 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     simp only [Expr.afterOK] at ha
     have hat := typeOK_cons (hTR rfl)
-    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl (n + 1) acc s lts
+    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl hD (n + 1) acc s lts
       (x :: c :: u :: r) (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt
       hn.left (head?_left hh) (by simp) (by simp at hK; omega) (nextOp_type hlo hx)
       (fun _ => noTypeOk_ident hx)
@@ -4170,7 +4187,7 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     simp only [Expr.afterOK] at ha
     have hat := typeOK_cons (hTR rfl)
-    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl (n + 1) acc s lts
+    obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl hD (n + 1) acc s lts
       (x :: (tts ++ u :: r)) (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt
       hn.left (head?_left hh) (by simp) (by simp at hK; omega) (nextOp_type hlo hx)
       (fun _ => noTypeOk_ident hx)
@@ -4202,7 +4219,8 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
 /-- A chain of binary operators. -/
 theorem parseBinary_reads {T : Edition} (f m : Nat) (e : Expr) (he : e.wfAt T (.bin m) = true)
     (hU : ReadsE T (Parse.parseUnary blk f) (binHead e) EndsPostfix)
-    (hR : ∀ (x : Expr) (k : Nat), x.height < e.height → x.wfAt T (.bin k) = true →
+    (hR : ∀ (x : Expr) (k : Nat), x.height < e.height → x.blockDepth ≤ e.blockDepth →
+      x.wfAt T (.bin k) = true →
       ReadsE T (Parse.parseBinary blk f k) x (Ends (.bin k) x)) :
     ReadsE T (Parse.parseBinary blk (f + 1) m) e (Ends (.bin m) e) := by
   intro s ts rest hT hs hl ht hn hr hends ha
@@ -4240,7 +4258,8 @@ theorem parseBinary_reads {T : Edition} (f m : Nat) (e : Expr) (he : e.wfAt T (.
     have h2 : sts.length ≤ s₁.left := by rw [hl₁, hL.rest_eq, List.length_append]; omega
     exact (types_reads _).1 t ht (by omega)
   obtain ⟨e', s₂, hit, he', hL₂⟩ := bin_loop (pr := Parse.parseBinary blk f) (start := x.span.start) (m := m)
-    (H := e.height) hR hTy e he (Nat.le_refl _) (k + 1) h' s₁ sts rest heh (hL.target_eq.trans hT) hL.rest_eq hl₁
+    (H := e.height) hR hTy e he (Nat.le_refl _) (Nat.le_refl _) (k + 1) h' s₁ sts rest heh
+    (hL.target_eq.trans hT) hL.rest_eq hl₁
     hst hn.right hsth hr (Nat.le_refl _) hnext hends.2 ha
   refine ⟨e', s₂, ?_, he', leaves_trans hL hL₂⟩
   simp only [Parse.parseBinary]
@@ -4263,9 +4282,9 @@ theorem ends_cond_eq {e : Expr} (h : ∀ sp t a b, e ≠ .cond sp t a b) : Ends 
 
 /-- A conditional expression, or what `parseBinary` reads. -/
 theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .cond = true)
-    (hB : ∀ x : Expr, x.height ≤ e.height → x.wfAt T (.bin 0) = true →
+    (hB : ∀ x : Expr, x.height ≤ e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T (.bin 0) = true →
       ReadsE T (Parse.parseBinary blk f 0) x (Ends (.bin 0) x))
-    (hA : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
+    (hA : ∀ x : Expr, x.height < e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .assign = true →
       ReadsE T (Parse.parseAssign blk f) x EndsAssign) :
     ReadsE T (Parse.parseConditional blk (f + 1)) e (Ends .cond e) := by
   intro s ts rest hT hs hl ht hn hr hends ha
@@ -4285,7 +4304,8 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
     obtain ⟨⟨hat', haa⟩, hab⟩ := ha
     have hs₀ : s.rest = tts ++ q :: (ats ++ c :: (bts ++ rest)) := by rw [hs, hsplit]; simp
     have hG : GtOK (tts ++ q :: (ats ++ c :: bts)) := hsplit ▸ hn
-    obtain ⟨t', s₁, hpt, het, hL₁⟩ := hB t (by simp [Expr.height]; omega) hwt s tts
+    obtain ⟨t', s₁, hpt, het, hL₁⟩ := hB t (by simp [Expr.height]; omega)
+      (by simp only [Expr.blockDepth]; omega) hwt s tts
       (q :: (ats ++ c :: (bts ++ rest))) hT hs₀ hl htt hG.left (by simp)
       ⟨endsBin_question hq, fun h => by simp [h] at hnt⟩
       (by dsimp only; rw [show q :: (ats ++ c :: (bts ++ rest)) = (q :: (ats ++ c :: bts)) ++ rest by simp, List.map_append,
@@ -4294,7 +4314,8 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
     have hs₁ : s₁.rest = q :: (ats ++ c :: (bts ++ rest)) := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
     let s₂ : ParseState := { s₁ with rest := ats ++ c :: (bts ++ rest), left := s₁.left - 1, lastStop := q.span.stop }
-    obtain ⟨a', s₃, hpa, hea, hL₃⟩ := hA a (by simp [Expr.height]; omega) hwa s₂ ats (c :: (bts ++ rest))
+    obtain ⟨a', s₃, hpa, hea, hL₃⟩ := hA a (by simp [Expr.height]; omega)
+      (by simp only [Expr.blockDepth]; omega) hwa s₂ ats (c :: (bts ++ rest))
       (hL₁.target_eq.trans hT) rfl (by simp [s₂, hl₁, hs₁]) hat
       (GtOK.sub (a := tts ++ [q]) (c := c :: bts) (by simpa using hG))
       (by simp) (endsAssign_separator hcolon (by simp [separators]))
@@ -4304,7 +4325,8 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
     have hs₃ : s₃.rest = c :: (bts ++ rest) := hL₃.rest_eq
     let s₄ : ParseState := { s₃ with rest := bts ++ rest, left := s₃.left - 1, lastStop := c.span.stop }
     have hl₃ : s₃.left = s₃.rest.length := by rw [hL₃.left_eq, hL₃.rest_eq]
-    obtain ⟨b', s₅, hpb, heb, hL₅⟩ := hA b (by simp [Expr.height]; omega) hwb s₄ bts rest
+    obtain ⟨b', s₅, hpb, heb, hL₅⟩ := hA b (by simp [Expr.height]; omega)
+      (by simp only [Expr.blockDepth]; omega) hwb s₄ bts rest
       (hL₃.target_eq.trans (hL₁.target_eq.trans hT)) rfl (by simp [s₄, hl₃, hs₃]) hbt
       (GtOK.right (a := tts ++ q :: ats ++ [c]) (by simpa using hG)) hr hends hab
     refine ⟨.cond ⟨x.span.start, s₅.lastStop⟩ t' a' b', s₅, ?_, by simp [Expr.erase, het, hea, heb],
@@ -4321,7 +4343,7 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
   · have hne : ∀ sp t a b, e ≠ .cond sp t a b := fun sp t a b h' => hc ⟨sp, t, a, b, h'⟩
     have he' : e.wfAt T (.bin 0) = true := by rw [← wfAt_cond_eq hne]; exact he
     rw [ends_cond_eq hne] at hends
-    obtain ⟨e', s₁, hp, hee, hL₁⟩ := hB e (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr
+    obtain ⟨e', s₁, hp, hee, hL₁⟩ := hB e (Nat.le_refl _) (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr
       ⟨hends.1, fun _ => typeOK_of_endsCond hends⟩ ha
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     have hu : u.kind ≠ .punct "?" := hends.2 u rfl
@@ -5513,9 +5535,9 @@ theorem isSimpleTarget_cond {sp : Span} {t a b : Expr} : (Expr.cond sp t a b).is
 
 /-- An assignment, or what `parseConditional` reads. -/
 theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .assign = true)
-    (hC : ∀ x : Expr, x.height ≤ e.height → x.wfAt T .cond = true →
+    (hC : ∀ x : Expr, x.height ≤ e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .cond = true →
       ReadsE T (Parse.parseConditional blk f) x (Ends .cond x))
-    (hA : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
+    (hA : ∀ x : Expr, x.height < e.height → x.blockDepth ≤ e.blockDepth → x.wfAt T .assign = true →
       ReadsE T (Parse.parseAssign blk f) x EndsAssign)
     (hR : ∀ sp p ps b, e = .arrow sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign)
     (hRB : ∀ sp p ps b, e = .arrowBlock sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign) :
@@ -5576,7 +5598,8 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hG : GtOK (tts ++ (a ++ u :: vts')) := hsplit ▸ hn
     have hnc : ∀ sp t' a' b', t ≠ .cond sp t' a' b' := by
       rintro sp t' a' b' rfl; simp [isSimpleTarget_cond] at hsim
-    obtain ⟨t', s₁, hpt, het, hL₁⟩ := hC t (by simp [Expr.height]; omega) hwt s tts (a ++ u :: (vts' ++ rest)) hT
+    obtain ⟨t', s₁, hpt, het, hL₁⟩ := hC t (by simp [Expr.height]; omega)
+      (by simp only [Expr.blockDepth]; omega) hwt s tts (a ++ u :: (vts' ++ rest)) hT
       hs₀ hl htt hG.left (by simp)
       (by rw [ends_cond_eq hnc]; exact endsCond_assignOp ha' (hc.chained ha') hu)
       (by dsimp only; rw [show a ++ u :: (vts' ++ rest) = (a ++ u :: vts') ++ rest by simp, List.map_append,
@@ -5589,7 +5612,8 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hs₁' : s₁.rest = o :: (a' ++ u :: (vts' ++ rest)) := by simp [hs₁]
     obtain ⟨s₂, hsk, hLk⟩ := Parse.skip_ok (o :: a') hs₁ (by simp) hl₁
     have hl₂ : s₂.left = s₂.rest.length := by rw [hLk.left_eq, hLk.rest_eq]
-    obtain ⟨v', s₃, hpv, hev, hL₃⟩ := hA v (by simp [Expr.height]; omega) hwv s₂ (u :: vts') rest
+    obtain ⟨v', s₃, hpv, hev, hL₃⟩ := hA v (by simp [Expr.height]; omega)
+      (by simp only [Expr.blockDepth]; omega) hwv s₂ (u :: vts') rest
       (hLk.target_eq.trans (hL₁.target_eq.trans hT)) (by simpa using hLk.rest_eq) hl₂ hvt
       (GtOK.right (a := tts ++ o :: a') (by simpa using hG)) hr hends hva
     have hsim' : t'.isSimpleTarget = true := by rw [isSimpleTarget_of_erase het]; exact hsim
@@ -5617,7 +5641,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
       by_cases hc : ∃ sp t a b, e = .cond sp t a b
       · obtain ⟨sp, t, a, b, rfl⟩ := hc; exact hends
       · rw [ends_cond_eq (fun sp t a b h' => hc ⟨sp, t, a, b, h'⟩)]; exact hends.1
-    obtain ⟨e', s₁, hp, hee, hL₁⟩ := hC e (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr hends' ha
+    obtain ⟨e', s₁, hp, hee, hL₁⟩ := hC e (Nat.le_refl _) (Nat.le_refl _) he' s (x :: ts') rest hT hs hl ht hn hr hends' ha
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     have hu : u.kind ≠ .punct "=>" := hends.2.1 u rfl
     have hpa := hends.2.2 s₁ hL₁.rest_eq
@@ -5633,6 +5657,22 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     rfl
 
 /-! ### Every expression -/
+
+theorem blockDepth_lhsHead (e : Expr) : (lhsHead e).blockDepth ≤ e.blockDepth := by
+  cases e <;> simp only [lhsHead, Expr.blockDepth]
+  all_goals first
+    | exact Nat.le_refl _
+    | exact blockDepth_lhsHead _
+    | exact Nat.le_trans (blockDepth_lhsHead _) (Nat.le_max_left _ _)
+termination_by e
+
+theorem blockDepth_binHead (e : Expr) : (binHead e).blockDepth ≤ e.blockDepth := by
+  cases e <;> simp only [binHead, Expr.blockDepth]
+  all_goals first
+    | exact Nat.le_refl _
+    | exact blockDepth_binHead _
+    | exact Nat.le_trans (blockDepth_binHead _) (Nat.le_max_left _ _)
+termination_by e
 
 theorem Expr.height_le_heightOf {x : Expr} : ∀ {es : List Expr}, x ∈ es → x.height ≤ Expr.heightOf es
   | e :: es, h => by
@@ -5717,8 +5757,9 @@ theorem parsePrimary_object {T : Edition} (f : Nat) (sp : Span) (ps : List Prope
 
 
 /-- Every primary expression, with the levels below it read with less fuel. -/
-theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g) (e : Expr)
-    (he : e.wfAt T .primary = true) (hn : need .primary e ≤ f + 1) :
+theorem primary_reads {T : Edition} {depth : Nat} (f : Nat)
+    (IH : ∀ g ≤ f, AllRead blk T g depth) (e : Expr)
+    (he : e.wfAt T .primary = true) (hn : need .primary e ≤ f + 1) (hd : e.blockDepth ≤ depth) :
     ReadsE T (Parse.parsePrimary blk (f + 1)) e (fun _ => True) := by
   cases e with
   | ident sp n =>
@@ -5754,15 +5795,16 @@ theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g
     simp only [need, Level.cost, Expr.height] at hn
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
     exact parsePrimary_paren (g + 1) sp inner (expression_reads g inner
-      (IH g (by omega) .assign inner he (by simp only [need, Level.cost]; omega)))
+      (IH g (by omega) .assign inner he (by simp only [need, Level.cost]; omega) hd))
   | array sp es =>
     simp only [Expr.wfAt] at he
     simp only [need, Level.cost, Expr.height] at hn
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
     exact parsePrimary_array (g + 1) sp es (parseArrayLiteral_reads g sp es fun x hx =>
-      parseElement_of (Expr.allWF_iff.mp he x hx) fun v hv hh =>
+      parseElement_of (Expr.allWF_iff.mp he x hx) fun v hv hh hbd =>
         IH g (by omega) .assign v hv
-          (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega))
+          (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega)
+          (by have := Expr.blockDepth_le_blockDepthOf hx; exact Nat.le_trans hbd (Nat.le_trans this hd)))
   | object sp ps =>
     simp only [Expr.wfAt] at he
     simp only [need, Level.cost, Expr.height] at hn
@@ -5775,86 +5817,105 @@ theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g
       have hh := Property.height_le_heightOf hq
       simp only [Property.wf, Bool.and_eq_true] at hw
       simp only [Property.height] at hh
-      exact IH h (by omega) .assign v (by first | exact hw | exact hw.2) (by simp only [need, Level.cost]; omega)
+      exact IH h (by omega) .assign v (by first | exact hw | exact hw.2)
+        (by simp only [need, Level.cost]; omega)
+        (by have := Property.blockDepth_le_blockDepthOf hq
+            simp only [Property.blockDepth] at this
+            exact Nat.le_trans this hd)
   | new sp c ts as =>
     simp only [Expr.wfAt, Bool.and_eq_true] at he
     simp only [need, Level.cost, Expr.height] at hn
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 + 1 := ⟨f - 2, by omega⟩
     exact parsePrimary_new (g + 1 + 1) sp c ts as (parseNew_reads g sp c ts as he.1.1 he.1.2 fun x hx =>
-      parseElement_of (Expr.allWF_iff.mp he.2 x hx) fun v hv hh =>
+      parseElement_of (Expr.allWF_iff.mp he.2 x hx) fun v hv hh hbd =>
         IH g (by omega) .assign v hv
-          (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega))
+          (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega)
+          (by have := Expr.blockDepth_le_blockDepthOf hx; exact Nat.le_trans hbd (Nat.le_trans this hd)))
   | _ => simp [Expr.wfAt] at he
 
-/-- `parseArrow`, with the block parser `blk`, reads every well-formed arrow
-function whose body is a block. The statement round trip discharges this for
-the block parser that `parseStatement` passes. -/
-def ArrowBlocksRead (blk : ParseM Stmt) (T : Edition) : Prop :=
+/-- `parseArrow`, with the block parser `blk`, reads well-formed block arrows
+whose bodies have depth less than `depth`. The statement round trip supplies
+this reader for the block parser that `parseStatement` passes. -/
+def ArrowBlocksRead (blk : ParseM Stmt) (T : Edition) (depth : Nat) : Prop :=
   ∀ (g : Nat) (sp : Span) (parens : Bool) (ps : List Param) (b : Stmt),
+    b.depth < depth →
     (Expr.arrowBlock sp parens ps b).wfAt T .assign = true →
       ReadsE T (Parse.parseArrow blk (g + 1)) (.arrowBlock sp parens ps b) EndsAssign
 
 /-- The step of the induction on fuel. -/
-theorem allRead_succ {T : Edition} (f : Nat) (hB : ArrowBlocksRead blk T) (IH : ∀ g ≤ f, AllRead blk T g) : AllRead blk T (f + 1) := by
-  intro level e he hn
+theorem allRead_succ {T : Edition} {depth : Nat} (f : Nat) (hB : ArrowBlocksRead blk T depth)
+    (IH : ∀ g ≤ f, AllRead blk T g depth) : AllRead blk T (f + 1) depth := by
+  intro level e he hn hd
   simp only [need] at hn
   cases level with
-  | primary => exact primary_reads f IH e he hn
+  | primary => exact primary_reads f IH e he hn hd
   | lhs =>
     simp only [Level.cost] at hn
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
     exact parseLeftHandSide_reads (g + 1) e he
       (IH (g + 1) (Nat.le_refl _) .primary (lhsHead e) (wf_lhsHead e he)
-        (by have := height_lhsHead e; simp only [need, Level.cost]; omega))
-      (fun x hx hw => expression_reads g x (IH g (by omega) .assign x hw (by simp only [need, Level.cost]; omega)))
-      (fun args ha hw => parseArguments_reads g args fun x hx =>
-        parseElement_of (Expr.allWF_iff.mp hw x hx) fun v hv hh =>
+        (by have := height_lhsHead e; simp only [need, Level.cost]; omega)
+        (Nat.le_trans (blockDepth_lhsHead e) hd))
+      (fun x hx hbd hw => expression_reads g x
+        (IH g (by omega) .assign x hw (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd)))
+      (fun args ha hbd hw => parseArguments_reads g args fun x hx =>
+        parseElement_of (Expr.allWF_iff.mp hw x hx) fun v hv hh hvd =>
           IH g (by omega) .assign v hv
-            (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega))
+            (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega)
+            (Nat.le_trans hvd (Nat.le_trans (Expr.blockDepth_le_blockDepthOf hx) (Nat.le_trans hbd hd))))
   | «postfix» =>
     simp only [Level.cost] at hn
-    exact parsePostfix_reads f e he fun x hx hw =>
-      IH f (Nat.le_refl _) .lhs x hw (by simp only [need, Level.cost]; omega)
+    exact parsePostfix_reads f e he fun x hx hbd hw =>
+      IH f (Nat.le_refl _) .lhs x hw (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd)
   | unary =>
     simp only [Level.cost] at hn
     exact parseUnary_reads f e he
-      (fun x hx hw => IH f (Nat.le_refl _) .unary x hw (by simp only [need, Level.cost]; omega))
-      (fun x hx hw => IH f (Nat.le_refl _) .lhs x hw (by simp only [need, Level.cost]; omega))
-      (fun hw => IH f (Nat.le_refl _) .postfix e hw (by simp only [need, Level.cost]; omega))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) .unary x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) .lhs x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
+      (fun hw => IH f (Nat.le_refl _) .postfix e hw (by simp only [need, Level.cost]; omega) hd)
   | bin m =>
     simp only [Level.cost] at hn
     exact parseBinary_reads f m e he
       (IH f (Nat.le_refl _) .unary (binHead e) (wf_binHead e he)
-        (by have := height_binHead e; simp only [need, Level.cost]; omega))
-      (fun x k hx hw => IH f (Nat.le_refl _) (.bin k) x hw (by simp only [need, Level.cost]; omega))
+        (by have := height_binHead e; simp only [need, Level.cost]; omega)
+        (Nat.le_trans (blockDepth_binHead e) hd))
+      (fun x k hx hbd hw => IH f (Nat.le_refl _) (.bin k) x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
   | cond =>
     simp only [Level.cost] at hn
     exact parseConditional_reads f e he
-      (fun x hx hw => IH f (Nat.le_refl _) (.bin 0) x hw (by simp only [need, Level.cost]; omega))
-      (fun x hx hw => IH f (Nat.le_refl _) .assign x hw (by simp only [need, Level.cost]; omega))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) (.bin 0) x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) .assign x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
   | assign =>
     simp only [Level.cost] at hn
     exact parseAssign_reads f e he
-      (fun x hx hw => IH f (Nat.le_refl _) .cond x hw (by simp only [need, Level.cost]; omega))
-      (fun x hx hw => IH f (Nat.le_refl _) .assign x hw (by simp only [need, Level.cost]; omega))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) .cond x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
+      (fun x hx hbd hw => IH f (Nat.le_refl _) .assign x hw
+        (by simp only [need, Level.cost]; omega) (Nat.le_trans hbd hd))
       (fun sp p ps b h => by
         subst h
         simp only [Expr.height] at hn
         obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
         simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
         exact parseArrow_reads g sp p ps b he.1.1.1 he.1.1.2 he.2
-          (IH g (by omega) .assign b he.1.2 (by simp only [need, Level.cost]; omega)))
+          (IH g (by omega) .assign b he.1.2 (by simp only [need, Level.cost]; omega) hd))
       (fun sp p ps b h => by
         subst h
         simp only [Expr.height] at hn
         obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
-        exact hB g sp p ps b he)
+        exact hB g sp p ps b (by simp only [Expr.blockDepth] at hd; omega) he)
 
-theorem exprs_read_le (T : Edition) (hB : ArrowBlocksRead blk T) : ∀ f, ∀ g ≤ f, AllRead blk T g := by
+theorem exprs_read_le (T : Edition) {depth : Nat} (hB : ArrowBlocksRead blk T depth) :
+    ∀ f, ∀ g ≤ f, AllRead blk T g depth := by
   intro f
   induction f with
   | zero =>
-    intro g hg level e _ hn
+    intro g hg level e _ hn _
     have : g = 0 := by omega
     subst this
     cases level <;> simp only [need, Level.cost] at hn <;> omega
@@ -5868,9 +5929,11 @@ theorem exprs_read_le (T : Edition) (hB : ArrowBlocksRead blk T) : ∀ f, ∀ g 
 
 /-- The parser's round trip for expressions, on tokens: with fuel `f`, the
 function for each level reads the printed tokens of every expression that is
-well formed there and needs at most `f`, as that expression apart from spans,
-whatever follows that ends the level. -/
-theorem exprs_read (T : Edition) (hB : ArrowBlocksRead blk T) (f : Nat) : AllRead blk T f :=
+well formed there, needs at most `f` and has block depth at most `depth`.
+It reads the expression apart from spans, whatever follows that ends the
+level. -/
+theorem exprs_read (T : Edition) {depth : Nat} (hB : ArrowBlocksRead blk T depth) (f : Nat) :
+    AllRead blk T f depth :=
   exprs_read_le T hB f f (Nat.le_refl _)
 
 /-! ### What follows an expression -/
@@ -6688,19 +6751,20 @@ theorem need_le_budget {e : Expr} {level : Level} {s : ParseState} {ts rest : Li
 /-- `parseAssign`, with the fuel that `budget` gives, reads every assignment
 expression. -/
 theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
-    (hB : ArrowBlocksRead blk T) :
+    {depth : Nat} (hB : ArrowBlocksRead blk T depth) (hd : e.blockDepth ≤ depth) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseAssign blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
-    exprs_read T hB (10 * (s.left + 1)) .assign e he (by have := need_le_budget (level := .assign) hs hl ht; omega)
+    exprs_read T hB (10 * (s.left + 1)) .assign e he
+      (by have := need_le_budget (level := .assign) hs hl ht; omega) hd
       s ts rest hT hs hl ht hn hr hE ha
 
 /-- `parseExpression`, with the fuel that `budget` gives, reads every
 assignment expression that no `,` follows. -/
 theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
-    (hB : ArrowBlocksRead blk T) :
+    {depth : Nat} (hB : ArrowBlocksRead blk T depth) (hd : e.blockDepth ≤ depth) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] → EndsExpr rest → e.afterOK (rest.map Token.seen) = true →
@@ -6710,7 +6774,7 @@ theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign =
   have hb := need_le_budget (level := .assign) hs hl ht
   obtain ⟨g, hg⟩ : ∃ g, 10 * (s.left + 1) = g + 1 := ⟨10 * s.left + 9, by omega⟩
   rw [hg]
-  exact expression_reads g e (exprs_read T hB g .assign e he (by omega)) s ts rest hT hs hl ht hn hr hE ha
+  exact expression_reads g e (exprs_read T hB g .assign e he (by omega) hd) s ts rest hT hs hl ht hn hr hE ha
 
 theorem Expr.isObjectPattern_erase (e : Expr) :
     e.erase.isObjectPattern = e.isObjectPattern := by
@@ -6752,7 +6816,7 @@ theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (aft
       cases ps <;> simp_all [Property.afterOKList, Property.afterOK, Expr.afterOK]
 
 theorem parseObjectPattern_budget {T : Edition} (e : Expr) (hp : e.isObjectPattern = true)
-    (he : e.wfAt T .primary = true) (hB : ArrowBlocksRead blk T) :
+    (he : e.wfAt T .primary = true) {depth : Nat} (hB : ArrowBlocksRead blk T depth) (hd : e.blockDepth ≤ depth) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] →
@@ -6760,7 +6824,7 @@ theorem parseObjectPattern_budget {T : Edition} (e : Expr) (hp : e.isObjectPatte
         e'.erase = e.erase ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr
   apply exprs_read T hB (10 * (s.left + 1)) .primary e he
-    (by have := need_le_budget (level := .primary) hs hl ht; omega)
+    (by have := need_le_budget (level := .primary) hs hl ht; omega) hd
     s ts rest hT hs hl ht hn hr
   · trivial
   · exact e.objectPattern_after hp _
