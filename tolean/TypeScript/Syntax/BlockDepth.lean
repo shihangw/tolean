@@ -96,6 +96,16 @@ theorem Property.blockDepth_le_blockDepthOf {q : Property} :
       simp only [Property.blockDepthOf]
       omega
 
+theorem Stmt.testDepth_le_depthClauses :
+    ∀ {cs : List (Option Expr × List Stmt)} {c : Option Expr × List Stmt}, c ∈ cs →
+      Expr.blockDepthOpt c.1 ≤ Stmt.depthClauses cs
+  | (t, b) :: cs, c, hc => by
+    simp only [List.mem_cons] at hc
+    rcases hc with rfl | hc
+    · simp only [Stmt.depthClauses]; omega
+    · have := Stmt.testDepth_le_depthClauses hc
+      simp only [Stmt.depthClauses]; omega
+
 mutual
 
 /-- This test visits every expression child and finds any block arrow. -/

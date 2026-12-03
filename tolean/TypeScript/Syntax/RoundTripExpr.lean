@@ -1527,6 +1527,11 @@ def AllRead (blk : ParseM Stmt) (T : Edition) (f depth : Nat) : Prop :=
     e.blockDepth ≤ depth →
     ReadsE T (parseAt (blk := blk) f level) e (Ends level e)
 
+theorem AllRead.mono_depth {T : Edition} {f small large : Nat}
+    (h : AllRead blk T f large) (hle : small ≤ large) : AllRead blk T f small := by
+  intro level e he hn hd
+  exact h level e he hn (Nat.le_trans hd hle)
+
 theorem ReadsW.weaken {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
     {afterOK : List (TokenKind × Bool) → α → Bool} {p : ParseM α} {x : α} {E E' : List Token → Prop}
     (h : ReadsW T erase words afterOK p x E) (hE : ∀ r, E' r → E r) : ReadsW T erase words afterOK p x E' :=
@@ -5842,6 +5847,11 @@ def ArrowBlocksRead (blk : ParseM Stmt) (T : Edition) (depth : Nat) : Prop :=
     (Expr.arrowBlock sp parens ps b).wfAt T .assign = true →
       ReadsE T (Parse.parseArrow blk (g + 1)) (.arrowBlock sp parens ps b) EndsAssign
 
+theorem ArrowBlocksRead.mono_depth {T : Edition} {small large : Nat}
+    (h : ArrowBlocksRead blk T large) (hle : small ≤ large) : ArrowBlocksRead blk T small := by
+  intro g sp parens ps b hd hw
+  exact h g sp parens ps b (Nat.lt_of_lt_of_le hd hle) hw
+
 /-- The step of the induction on fuel. -/
 theorem allRead_succ {T : Edition} {depth : Nat} (f : Nat) (hB : ArrowBlocksRead blk T depth)
     (IH : ∀ g ≤ f, AllRead blk T g depth) : AllRead blk T (f + 1) depth := by
@@ -6757,8 +6767,8 @@ theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = tru
       rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseAssign blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
-    exprs_read T hB (10 * (s.left + 1)) .assign e he
-      (by have := need_le_budget (level := .assign) hs hl ht; omega) hd
+    (exprs_read T hB (10 * (s.left + 1))).mono_depth hd .assign e he
+      (by have := need_le_budget (level := .assign) hs hl ht; omega) (Nat.le_refl _)
       s ts rest hT hs hl ht hn hr hE ha
 
 /-- `parseExpression`, with the fuel that `budget` gives, reads every
@@ -6774,7 +6784,9 @@ theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign =
   have hb := need_le_budget (level := .assign) hs hl ht
   obtain ⟨g, hg⟩ : ∃ g, 10 * (s.left + 1) = g + 1 := ⟨10 * s.left + 9, by omega⟩
   rw [hg]
-  exact expression_reads g e (exprs_read T hB g .assign e he (by omega) hd) s ts rest hT hs hl ht hn hr hE ha
+  exact expression_reads g e
+    (exprs_read T (hB.mono_depth hd) g .assign e he (by omega) (Nat.le_refl _))
+    s ts rest hT hs hl ht hn hr hE ha
 
 theorem Expr.isObjectPattern_erase (e : Expr) :
     e.erase.isObjectPattern = e.isObjectPattern := by
