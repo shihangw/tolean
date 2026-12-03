@@ -1931,6 +1931,7 @@ theorem leaves_inFunctionBody {s s' : ParseState} {r : List Token}
   inFunction_eq := rfl
   loopDepth_eq := rfl
   target_eq := h.target_eq
+  probes_eq := h.probes_eq
 
 theorem ReadsS.inFunctionBody {T : Edition} {p : ParseM Stmt} {b : Stmt}
     (hb : ReadsS T true false p b) (hblk : b.isBlock = true) :
@@ -2362,6 +2363,7 @@ theorem leaves_withLoop {s s' : ParseState} {r : List Token}
   inFunction_eq := h.inFunction_eq
   loopDepth_eq := by simp [h.loopDepth_eq]
   target_eq := h.target_eq
+  probes_eq := h.probes_eq
 
 /-- `while ( test )` and a body, which `parseBranch` reads in a loop. -/
 theorem stmt_while {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T (g + 1) depth) (sp : Span) (test : Expr) (body : Stmt)

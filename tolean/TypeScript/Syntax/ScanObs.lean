@@ -1,13 +1,16 @@
 import tolean.TypeScript.Syntax.Scan
 
 /-!
-The parser's guard before a `<` runs `Parse.possibleTypeArgumentClose`,
-which `closeObs` mirrors on token kinds and newline flags. Unlike the old
-scan, it reads the tokens after each `>`, so the printed tokens need not
-give the same answer as the source tokens. They only need to pass wherever
-the source passes (`ObsLE`). Printing drops newlines, and a newline after a
-`>` can only make the scan find a close, so printed tokens on one line pass
-wherever their source passes.
+`closeObs` is a sufficient condition for the parser's guard before a `<`
+to pass without recording a block arrow. It reads token kinds and newline
+flags. It is stricter than `Parse.possibleTypeArgumentClose`, because it
+also treats a reached block-arrow head as a hit. The runtime parser instead
+records that arrow and checks it only when it parses an expression arrow.
+
+The printed tokens need not give the same answer as the source tokens.
+They only need to pass wherever the source passes (`ObsLE`). Printing
+drops newlines, and a newline after a `>` can only make the scan find a
+close, so printed tokens on one line pass wherever their source passes.
 -/
 
 namespace tolean.TypeScript.Syntax

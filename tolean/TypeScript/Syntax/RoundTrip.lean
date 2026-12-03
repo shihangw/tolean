@@ -45,6 +45,36 @@ export EStateM (bind_ok bind_eq ite_state pure_ok get_ok modify_eq)
     (unexpected (A := α) t m) s ≠ .ok a s' := by
   simp [unexpected, failAt, throw, throwThe, MonadExceptOf.throw, EStateM.throw]
 
+/-- A successful less-than guard records the block arrows it reaches.
+It leaves the other state fields unchanged. -/
+theorem refuseTypeArgumentLookalike_ok_iff {s s' : ParseState} {lt : Token} :
+    refuseTypeArgumentLookalike lt s = .ok () s' ↔
+      possibleTypeArgumentClose 0 (s.rest.drop 1) = false ∧
+      s' = { s with blockArrowProbes :=
+        blockArrowProbePositions 0 (s.rest.drop 1) ++ s.blockArrowProbes } := by
+  by_cases hc : possibleTypeArgumentClose 0 s.rest.tail = true
+  · simp [refuseTypeArgumentLookalike, hc, failAt, get, getThe,
+      MonadStateOf.get, EStateM.get, bind, EStateM.bind, throw, throwThe,
+      MonadExceptOf.throw, EStateM.throw]
+  · have hf : possibleTypeArgumentClose 0 s.rest.tail = false := by simpa using hc
+    simp [refuseTypeArgumentLookalike, hf, get, getThe, MonadStateOf.get,
+      EStateM.get, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet,
+      bind, EStateM.bind, pure, EStateM.pure]
+    exact eq_comm
+
+/-- The deferred check succeeds exactly when the current token count is
+not pending. A successful check leaves the state unchanged. -/
+theorem refuseProbedBlockArrow_ok_iff {s s' : ParseState} {ar : Token} :
+    refuseProbedBlockArrow ar s = .ok () s' ↔
+      s' = s ∧ s.blockArrowProbes.contains s.left = false := by
+  by_cases hm : s.left ∈ s.blockArrowProbes
+  · simp [refuseProbedBlockArrow, hm, failAt, get, getThe,
+      MonadStateOf.get, EStateM.get, bind, EStateM.bind, throw, throwThe,
+      MonadExceptOf.throw, EStateM.throw]
+  · simp [refuseProbedBlockArrow, hm, get, getThe, MonadStateOf.get,
+      EStateM.get, bind, EStateM.bind, pure, EStateM.pure]
+    exact eq_comm
+
 /-- The state holds its tokens, and the count of them. -/
 def Good (s : ParseState) : Prop := s.rest ≠ [] ∧ s.left = s.rest.length
 
@@ -460,15 +490,17 @@ theorem Kept.trans {s₁ s₂ s₃ : ParseState} (h₁ : Kept s₁ s₂) (h₂ :
 
 theorem Kept.past (s : ParseState) (x : Token) (r : List Token) : Kept s (past s x r) := ⟨rfl, rfl, rfl, rfl⟩
 
-/-- What reading `rest` from `s` leaves in the state, apart from `lastStop`. -/
+/-- What reading printed tokens leaves in the state, apart from `lastStop`.
+A permitted printed less-than probe adds no pending block-arrow markers. -/
 structure Leaves (s s' : ParseState) (rest : List Token) : Prop extends Kept s s' where
   rest_eq : s'.rest = rest
   left_eq : s'.left = rest.length
+  probes_eq : s'.blockArrowProbes = s.blockArrowProbes
 
 /-- Reading nothing leaves the state as it was. -/
 theorem Leaves.refl {s : ParseState} {rest : List Token} (h : s.rest = rest) (hl : s.left = rest.length) :
     Leaves s s rest :=
-  { toKept := Kept.refl s, rest_eq := h, left_eq := hl }
+  { toKept := Kept.refl s, rest_eq := h, left_eq := hl, probes_eq := rfl }
 
 /-- Reading one token `x`, which `r` follows, leaves `r`. -/
 theorem leaves_advance {s : ParseState} {x : Token} {r : List Token} (h : s.rest = x :: r)
@@ -479,6 +511,7 @@ theorem leaves_advance {s : ParseState} {x : Token} {r : List Token} (h : s.rest
   inFunction_eq := rfl
   loopDepth_eq := rfl
   target_eq := rfl
+  probes_eq := rfl
 
 theorem noBreak_of {y : Token} {p : String} (hy : y.kind = .punct p) (hp : p ≠ "(") (h : NoBreak y) :
     y.newlineBefore = false :=
@@ -569,7 +602,8 @@ theorem Parse.expectPunct_ok {s : ParseState} {x : Token} {r : List Token} {p : 
 
 theorem leaves_trans {s₁ s₂ s₃ : ParseState} {r₂ r₃ : List Token} (h₁ : Leaves s₁ s₂ r₂)
     (h₂ : Leaves s₂ s₃ r₃) : Leaves s₁ s₃ r₃ :=
-  { toKept := h₁.toKept.trans h₂.toKept, rest_eq := h₂.rest_eq, left_eq := h₂.left_eq }
+  { toKept := h₁.toKept.trans h₂.toKept, rest_eq := h₂.rest_eq, left_eq := h₂.left_eq,
+    probes_eq := h₂.probes_eq.trans h₁.probes_eq }
 
 theorem pastTokens_leaves (s : ParseState) (ts rest : List Token)
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length) :
@@ -693,7 +727,8 @@ theorem iterate_brackets {step : TypeExpr → ParseM (TypeExpr × Bool)}
       simp only [bind, EStateM.bind, hstep]
       exact hit
     · rw [he]; simp [TypeExpr.erase, arrayOf, arrayOf_array]
-    · exact ⟨⟨hL.eof_eq, hL.inFunction_eq, hL.loopDepth_eq, hL.target_eq⟩, hL.rest_eq, hL.left_eq⟩
+    · exact ⟨⟨hL.eof_eq, hL.inFunction_eq, hL.loopDepth_eq, hL.target_eq⟩,
+        hL.rest_eq, hL.left_eq, hL.probes_eq⟩
 
 theorem brackets_succ (k : Nat) : brackets k ++ [.punct "[", .punct "]"] = brackets (k + 1) := by
   induction k with
@@ -908,7 +943,7 @@ theorem arrayStep_suffix (start : Pos) (key : Option String) (acc : TypeExpr)
     have hs' : s.rest = lb :: rb :: u :: r := by simpa using hs
     have hnl := noBreak_of hlb (by decide) (hn lb (by simp))
     refine ⟨⟨start, rb.span.stop⟩, past (past s lb (rb :: u :: r)) rb (u :: r), ?_,
-      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩⟩
+      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_, rfl⟩⟩
     · have h1 : s.rest[1]? = some rb := by simp [hs']
       simp [Parse.arrayStep, Parse.peek_eq hs', Parse.peekAt_eq h1, Token.isPunct, hlb, hrb, hnl,
         Parse.skip, Parse.advance_eq hs', Parse.advance_eq (s := past s lb (rb :: u :: r)) rfl,
@@ -924,7 +959,7 @@ theorem arrayStep_suffix (start : Pos) (key : Option String) (acc : TypeExpr)
       past (past (past s lb (kt :: rb :: u :: r)) kt (rb :: u :: r)) rb (u :: r),
       arrayStep_indexed start acc s lb kt rb u r key hs' hlb hkey hrb
         (noBreak_of hlb (by decide) (hn lb (by simp))),
-      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_⟩⟩
+      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_, rfl⟩⟩
     simp [hl, hs']
 
 /-- `parseArrayType` reads a type that `parsePrimaryType` reads, with `[ ]` after

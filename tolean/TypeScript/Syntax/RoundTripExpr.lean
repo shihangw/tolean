@@ -257,7 +257,9 @@ def followObs : List (TokenKind × Bool) → Bool
     | _ => nl || Parse.typeArgumentFollowBinary k ||
         !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
 
-/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
+/-- A sufficient condition for a printed less-than probe to pass without
+recording any block arrows. Unlike the runtime candidate scan, this also
+rejects a reached block-arrow head. -/
 def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
   | [] => false
   | (k, _) :: rest =>
@@ -321,14 +323,34 @@ theorem followObs_seen (ts : List Token) :
       generalize t.kind = k
       split <;> simp_all
 
-/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
-theorem closeObs_seen (depth : Nat) (ts : List Token) :
-    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
+/-- If the stricter observation permits a probe, the runtime candidate scan
+also permits it. The converse need not hold for a local arrow declaration. -/
+theorem closeObs_seen {depth : Nat} {ts : List Token}
+    (h : closeObs depth (ts.map Token.seen) = false) :
+    Parse.possibleTypeArgumentClose depth ts = false := by
   induction ts generalizing depth with
   | nil => rfl
   | cons t r ih =>
-    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
-    split <;> simp_all [followObs_seen, Function.comp_def, Token.seen]
+    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose] at h ⊢
+    split at h <;> simp_all [followObs_seen, Function.comp_def, Token.seen]
+
+/-- A permitted strict observation reaches no block arrow, so the runtime
+guard adds no pending markers. -/
+theorem blockArrowProbePositions_of_closeObs_false {depth : Nat} {ts : List Token}
+    (h : closeObs depth (ts.map Token.seen) = false) :
+    Parse.blockArrowProbePositions depth ts = [] := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t r ih =>
+    simp only [List.map_cons, Token.seen, closeObs, Parse.blockArrowProbePositions] at h ⊢
+    split at h <;> simp_all [Function.comp_def, Token.seen]
+    cases r with
+    | nil => rfl
+    | cons u r =>
+      simp only [List.head?_cons, Option.map_some, Parse.blockArrowProbeHead,
+        Bool.or_eq_false_iff] at h
+      simp only [List.head?_cons, Option.any_some, Token.isPunct]
+      exact h.1.1.1
 
 /-- The binary step's guard on printed tokens: tokens with no line break
 before them, then the tokens after them, as `closeObs` sees them. -/
@@ -512,9 +534,14 @@ theorem seen_sim : ∀ {s : Bool} {ts : List Token}, GtOK ts → (s = true → �
 mutual
 
 theorem possibleTypeArgumentClose_printed {d : Nat} {ts : List Token} {ks : List TokenKind}
-    (hk : ts.map (·.kind) = ks) (hn : GtOK ts) (rest : List Token) :
-    Parse.possibleTypeArgumentClose d (ts ++ rest) = closeObs d (sameLine ks ++ rest.map Token.seen) := by
-  rw [← closeObs_seen, List.map_append, ObsSim.close d (seen_sim (s := false) hn (by simp) _), hk]
+    (hk : ts.map (·.kind) = ks) (hn : GtOK ts) (rest : List Token)
+    (h : closeObs d (sameLine ks ++ rest.map Token.seen) = false) :
+    Parse.possibleTypeArgumentClose d (ts ++ rest) = false ∧
+      Parse.blockArrowProbePositions d (ts ++ rest) = [] := by
+  have hs : closeObs d ((ts ++ rest).map Token.seen) = false := by
+    rw [List.map_append, ObsSim.close d (seen_sim (s := false) hn (by simp) _), hk]
+    exact h
+  exact ⟨closeObs_seen hs, blockArrowProbePositions_of_closeObs_false hs⟩
 
 /-- `afterOK` cannot tell apart lists that `ObsSim` relates. -/
 theorem Expr.afterOK_sim : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, ObsSim true a b → e.afterOK a = e.afterOK b
@@ -4115,7 +4142,8 @@ theorem binStep_go {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Po
     (hs : s.rest = a ++ b) (ha : a.map (·.kind) = symbol op.symbol) (hc : Chained a)
     (hb : ∃ u r, b = u :: r ∧ startsExpr u.kind = true) (hm : m ≤ op.precedence)
     (hexp : op = .exp → ∀ sp o x, acc ≠ .unary sp o x)
-    (hlt : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 b = false)
+    (hlt : op = .lt ∨ op = .shl →
+      Parse.possibleTypeArgumentClose 0 b = false ∧ Parse.blockArrowProbePositions 0 b = [])
     (hT : op.allowedIn s.target = true)
     (hskip : Parse.skip a.length s = .ok () s₁)
     (hp : pr (rhsPrec op) s₁ = .ok rhs s₂)
@@ -4146,13 +4174,17 @@ theorem binStep_go {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Po
   case g2 =>
     intro h
     simp only [Bool.or_eq_true, BinOp.beq_eq, decide_eq_true_eq] at h
-    have hc' := hlt h
+    obtain ⟨hc', hpos⟩ := hlt h
     have ha' : a' = [] := by
       rcases h with rfl | rfl <;> simp [BinOp.symbol, symbol, Lex.reservedWords, punctWord] at ha <;>
         exact ha.2
     subst ha'
-    simp [Parse.refuseTypeArgumentLookalike, hs', hc', get, getThe, MonadStateOf.get, EStateM.get, bind,
-      EStateM.bind, pure, EStateM.pure]
+    apply Parse.refuseTypeArgumentLookalike_ok_iff.mpr
+    refine ⟨by simpa [hs'] using hc', ?_⟩
+    have hpos' : Parse.blockArrowProbePositions 0 (s.rest.drop 1) = [] := by
+      simpa [hs'] using hpos
+    rw [hpos']
+    simp
   case g3 =>
     intro h
     simp only [BinOp.beq_eq, decide_eq_true_eq] at h
@@ -4233,14 +4265,17 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       hra
     have hexp : op = .exp → ∀ sp o x, l' ≠ .unary sp o x := fun h =>
       notUnary_of_erase hel (leftOK_exp (h ▸ hlo))
-    have hlt' : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 (u :: (b' ++ rest)) = false := by
+    have hlt' : op = .lt ∨ op = .shl →
+        Parse.possibleTypeArgumentClose 0 (u :: (b' ++ rest)) = false ∧
+          Parse.blockArrowProbePositions 0 (u :: (b' ++ rest)) = [] := by
       intro h
       have hc' : (op == .lt || op == .shl) = true := by rcases h with rfl | rfl <;> rfl
       rw [hc'] at hclose
       simp only [if_true, Bool.not_eq_true'] at hclose
-      rw [← List.cons_append, possibleTypeArgumentClose_printed hb.kinds
-        (GtOK.right (a := lts ++ a) (by simpa using hn)) rest]
-      simpa [Expr.tokens] using hclose
+      rw [← List.cons_append]
+      exact possibleTypeArgumentClose_printed hb.kinds
+        (GtOK.right (a := lts ++ a) (by simpa using hn)) rest
+        (by simpa [Expr.tokens] using hclose)
     have hT' : op.allowedIn s₁.target = true := by rw [hL.target_eq, hT]; exact hA
     have hmix' : ((op == .coalesce && (l'.isLogical || r'.isLogical)) ||
         ((op == .and || op == .or) && (l'.isCoalesce || r'.isCoalesce))) = false := by
@@ -5595,13 +5630,16 @@ theorem Stmt.eraseInClauses_eq_eraseClauses : ∀ cs : List (Option Expr × List
 
 end
 
+/-- The block branch reads its body when no pending probe marks the brace
+after `=>`. The parameter reader must preserve that fact. -/
 theorem parseArrowBlock_ok {T : Edition} {g : Nat} {bsp : Span} {bs : List Stmt}
     {s s₁ : ParseState} {first ar : Token} {r bts rest : List Token} {ps' : List Param}
     (hs : s.rest = first :: r) (hpp : Parse.parseCallbackParams s = .ok ps' s₁)
     (hb : ReadsB T blk (.block bsp bs))
     (hT : s₁.target = T) (hs₁ : s₁.rest = ar :: (bts ++ rest)) (hl₁ : s₁.left = s₁.rest.length)
     (har : ar.kind = .punct "=>") (har' : ar.newlineBefore = false)
-    (hbt : Touching bts (Stmt.block bsp bs).blockWords) (hn : GtOK bts) (hr : rest ≠ []) :
+    (hbt : Touching bts (Stmt.block bsp bs).blockWords) (hn : GtOK bts) (hr : rest ≠ [])
+    (hprobes : s₁.blockArrowProbes.contains (s₁.left - 1) = false) :
     ∃ b' s₃, Parse.parseArrow blk (g + 1) s =
         .ok (.arrowBlock ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
       b'.erase = (Stmt.block bsp bs).erase ∧ Leaves s₁ s₃ rest := by
@@ -5620,7 +5658,8 @@ theorem parseArrowBlock_ok {T : Edition} {g : Nat} {bsp : Span} {bs : List Stmt}
   rw [Parse.ite_guard (fun h => by simp [har'] at h)]
   rw [Parse.bind_eq (Parse.peek_eq (s := s₂) (t := u) (r := bts' ++ rest) (by simp [s₂]))]
   rw [if_pos (by simp [Token.isPunct, hu])]
-  rw [Parse.bind_eq hpb, Parse.bind_eq (Parse.spanFrom_eq _ _)]
+  rw [Parse.bind_eq (Parse.refuseProbedBlockArrow_ok_iff.mpr ⟨rfl, hprobes⟩),
+    Parse.bind_eq hpb, Parse.bind_eq (Parse.spanFrom_eq _ _)]
   rfl
 
 /-- A block arrow uses the ordinary parameter reader and the statement

@@ -2318,18 +2318,15 @@ theorem get_bind {α : Type} {f : ParseState → ParseM α} {s : ParseState} :
     ((get : ParseM ParseState) >>= f) s = f s s := by
   simp [get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind]
 
-/-- The guard found no possible closing `>` whose next token passes
-TypeScript's follow-token test. -/
+/-- The guard found no candidate closing `>` and recorded the block arrows
+that its scan reached. It need not preserve the pending-marker field. -/
 theorem refuseTypeArgumentLookalike_inv' {s s' : ParseState} {lt : Token}
     (h : Parse.refuseTypeArgumentLookalike lt s = .ok () s') :
-    s' = s ∧ closeObs 0 ((s.rest.drop 1).map Token.seen) = false := by
-  simp only [Parse.refuseTypeArgumentLookalike] at h
-  rw [get_bind] at h
-  by_cases hc : Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = true
-  · rw [if_pos hc] at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
-  · rw [if_neg hc] at h
-    simp only [Parse.pure_ok] at h
-    exact ⟨h.2.symm, by rw [closeObs_seen]; simpa using hc⟩
+    s' = { s with blockArrowProbes :=
+      Parse.blockArrowProbePositions 0 (s.rest.drop 1) ++ s.blockArrowProbes } ∧
+      Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = false := by
+  obtain ⟨hc, hs⟩ := Parse.refuseTypeArgumentLookalike_ok_iff.mp h
+  exact ⟨hs, hc⟩
 
 theorem requireFeature_inv {s s' : ParseState} {t : Token} {f : Feature}
     (h : Parse.requireFeature t f s = .ok () s') : s' = s ∧ s.target.supports f = true := by
@@ -3240,10 +3237,17 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
     obtain ⟨hexp, h⟩ := fail_inv h
     have hleft := leftOK_of hls hv (fun he sp uop arg hacc => by subst hacc; simp [he] at hexp)
     obtain ⟨s₂, hlt1, hlt2, h⟩ := seq_inv h
-    have e2 : s₂ = s₁ := by
+    have e2 : s₂ = s₁ ∨ s₂ = { s₁ with blockArrowProbes :=
+        Parse.blockArrowProbePositions 0 (s₁.rest.drop 1) ++ s₁.blockArrowProbes } := by
       by_cases c : (op == BinOp.lt || op == BinOp.shl) = true
-      · exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).1
-      · exact hlt2 c
+      · exact .inr (refuseTypeArgumentLookalike_inv' (hlt1 c)).1
+      · exact .inl (hlt2 c)
+    have hK₂ : Kept s₁ s₂ := by
+      rcases e2 with rfl | rfl <;> exact ⟨rfl, rfl, rfl, rfl⟩
+    have hR₂ : Ready s₂ := by
+      rcases e2 with rfl | rfl <;> exact hR
+    have hrest₂ : s₂.rest = s₁.rest := by
+      rcases e2 with rfl | rfl <;> rfl
     obtain ⟨s₃, hx1, hx2, h⟩ := seq_inv h
     have e3 : s₃ = s₂ := by
       by_cases c : (op == BinOp.exp) = true
@@ -3254,7 +3258,7 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
       by_cases c : (op == BinOp.coalesce) = true
       · exact (requireFeature_inv (hc1 c)).1
       · exact hc2 c
-    have hT₂ : s₂.target = T := e2 ▸ hTs
+    have hT₂ : s₂.target = T := hK₂.target_eq.trans hTs
     have hT₃ : s₃.target = T := e3 ▸ hT₂
     have hallow : op.allowedIn T = true := by
       simp only [BinOp.allowedIn, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq]
@@ -3266,12 +3270,13 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
         · subst c; exact .inr (hT₃ ▸ (requireFeature_inv (hc1 (by simp))).2)
         · exact .inl c
     have hlt : (op == BinOp.lt || op == BinOp.shl) = true →
-        closeObs 0 ((s₁.rest.drop 1).map Token.seen) = false := fun c => by
+        Parse.possibleTypeArgumentClose 0 (s₁.rest.drop 1) = false := fun c => by
       exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).2
-    rw [e4, e3, e2] at h
+    rw [e4, e3] at h
     rw [Parse.bind_ok] at h
     obtain ⟨_, s₅, hsk, h⟩ := h
-    obtain ⟨hs₅, hR₅, hK₅⟩ := skip_inv hR ha hr hsk
+    obtain ⟨hs₅, hR₅, hK₅⟩ := skip_inv hR₂ (hrest₂.trans ha) hr hsk
+    have hK₅ := hK₂.trans hK₅
     rw [Parse.bind_ok] at h
     obtain ⟨rhs, s₆, hrhs, h⟩ := h
     obtain ⟨gr, hstop, -⟩ := hB _ _ _ _ hR₅ (hK₅.target_eq.trans hTs) hrhs
@@ -3311,7 +3316,7 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
             rcases c with rfl | rfl <;> simp (config := { decide := true }) [symbol, BinOp.symbol, punctWord]
           have hdrop : s₁.rest.drop 1 = rsrc ++ s₆.rest := by
             rw [hst, List.append_assoc, ← hlen, List.drop_left]
-          rw [hdrop, List.map_append] at hsc
+          rw [hdrop] at hsc
           have hfo := (hf.of_tail rhs (acc.tokens ++ symbol op.symbol) (by simp [Expr.tokens_binary])).2.prefix
             (a := rsrc.map Token.seen) (b := sameLine rhs.tokens)
             (by simpa [PastObs, hr1] using gr.obs)
