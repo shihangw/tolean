@@ -1671,26 +1671,81 @@ def resolveConstant (s : Scope) (name : String) : Option DeclRef := do
     | _ => none
   resolveExportConstant s.program s.program.length target other
 
-/-- The primitive literal initializer slice. Negation uses the number model,
-not integer negation followed by conversion, so `-0` keeps its sign
-(ECMA-262 §13.5.5). Unsupported initializers have no value here. -/
-def constantLiteral : Expr → Option (Val N)
+mutual
+
+/-- The value of a module constant's initializer. A module evaluates each
+lexical declaration once, in source order, with no locals (ECMA-262
+§16.2.1.6.4, InitializeEnvironment, and §14.3.1.2). `read` gives the value
+of each constant that the module declared before this one. Any other name
+has no value here: a later constant is still in its temporal dead zone,
+where JS throws a ReferenceError (§9.1.1.1.6). A call has no value either,
+so the value never depends on when the module runs. -/
+def constantExpr (read : String → Option (Val N)) : Expr → Option (Val N)
+  | .ident _ name => read name
   | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
   | .bigint _ text => (bigintLiteral text).map .int
   | .string _ text => some (.str (JSString.ofString text))
   | .bool _ value => some (.bool value)
   | .null _ => some .null
-  | .unary _ .neg (.number _ text) =>
-    (numberLiteral text).map (.num ∘ JSNumber.neg ∘ JSNumber.ofSafeInt)
-  | .unary _ .neg (.bigint _ text) => (bigintLiteral text).map (.int ∘ Neg.neg)
+  -- Type stripping removes `as const`.
+  | .paren _ e | .asConst _ e => constantExpr read e
+  -- Negation uses the number model, so `-0` keeps its sign (§13.5.5).
+  | .unary _ .neg arg => do
+    match ← constantExpr read arg with
+    | .int i => some (.int (-i))
+    | .num n => some (.num (JSNumber.neg n))
+    | _ => none
+  | .unary _ .not arg => do return .bool !(← constantExpr read arg).truthy
+  -- `&&` and `||` evaluate their right side only when they need it
+  -- (§13.13.1), and return an operand.
+  | .binary _ .and l r => do
+    let a ← constantExpr read l
+    if a.truthy then constantExpr read r else some a
+  | .binary _ .or l r => do
+    let a ← constantExpr read l
+    if a.truthy then some a else constantExpr read r
+  | .binary _ .coalesce _ _ | .binary _ .instanceof _ _ => none
+  | .binary _ op l r => do binary op (← constantExpr read l) (← constantExpr read r)
+  | .cond _ test t f => do
+    if (← constantExpr read test).truthy then constantExpr read t else constantExpr read f
+  -- An array literal without spreads (§13.2.4.1).
+  | .array _ elems => (constantElems read elems).map .list
+  -- An object literal of `key: value` and `{ a }` properties, without
+  -- `__proto__` (§13.2.5.5), as `evalProps` reads it.
+  | .object _ props => (constantProps read props).map .obj
   | _ => none
+
+def constantElems (read : String → Option (Val N)) : List Expr → Option (List (Val N))
+  | [] => some []
+  | .spread .. :: _ => none
+  | e :: es => do return (← constantExpr read e) :: (← constantElems read es)
+
+def constantProps (read : String → Option (Val N)) : List Property → Option (List (String × Val N))
+  | [] => some []
+  | .shorthand _ name :: ps => do return (name, ← read name) :: (← constantProps read ps)
+  | .keyValue _ (.ident key) v :: ps => do
+    if key == "__proto__" then none
+    return (key, ← constantExpr read v) :: (← constantProps read ps)
+  | _ :: _ => none
+
+end
+
+/-- The constants of a module in declaration order, each with its name and
+the value of its initializer when it has one. Each initializer reads the
+constants before it. -/
+def constantTable (decls : List Decl) : List (String × Option (Val N)) :=
+  decls.foldl (fun table d => match d with
+    | .exportedVar _ c | .stmt (.varDecl _ c) =>
+      if c.kind == .const then
+        table ++ [(c.name, c.init.bind (constantExpr fun n => (table.lookup n).join))]
+      else table
+    | _ => table) []
 
 /-- Read a resolved module constant, independently of a function's locals.
 The program already retains every module's declarations. -/
 def constantValue (s : Scope) (ref : DeclRef) : Option (Val N) := do
   let m ← s.program.lookup ref.file
-  let d ← constantOf m ref.name
-  constantLiteral (← d.init)
+  ((constantTable m.decls).lookup ref.name).join
 
 /-- The lexical bindings of this statement's surrounding block. A loop's
 binding belongs to the loop instead, not the surrounding block. -/
