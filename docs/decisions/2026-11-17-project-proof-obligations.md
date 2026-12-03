@@ -43,6 +43,8 @@ either the supplied theorem or the certificate's consistency theorem, under
 the same fixed axiom policy. A missing manifest entry cannot remove a
 generated requirement.
 
+## What step 18 leaves refused
+
 Additional comparator shapes on other element types remain refused in this
 slice. Obligations that capture generic types also remain refused. These
 restrictions do not change the existing support for known key comparisons.
@@ -53,7 +55,8 @@ corresponding certificate path for the new comparator forms. Generic captures
 need type-parameter binders in generated statements. `@decreases` needs
 generated termination obligations and a checked connection to recursive
 calls, not just a manifest entry. These extensions are outside this plan's
-step 18 and would need a new step.
+step 18. Steps 23 and 25 of the [plan](../plans/pure-typescript.md#steps)
+now schedule termination obligations and the broader comparator path.
 
 Literal nonzero comparators remain refused because their consistency
 obligation cannot hold, even on a singleton array. A consistent comparator
@@ -61,10 +64,17 @@ must compare each element with itself as equal. Interpreter seed 359337175
 exposed this case: main refused the program, but the comparator extension
 initially accepted it while the interpreter correctly gave no value.
 
-Direct `NaN` and infinite comparator results also remain refused.
-The current consistency obligation requires an ordered result and a zero
-self-comparison, so these constants cannot discharge it. CI seeds 326945034
-and 326945742 exposed the `NaN` case. Node normalizes a comparator's `NaN`
-result to zero, but the current evaluator deliberately makes no claim for
-that case. The translator now retains main's refusal instead of broadening
-the evaluator or weakening the Node comparison.
+Direct `NaN` and infinite comparator results are currently refused by the
+translator, but those results do not by themselves violate consistency.
+ECMA-262 `CompareArrayElements` normalizes a `NaN` comparator result to `+0`,
+so a constant `NaN` comparator treats every pair as equal. A comparator may
+also consistently return negative infinity, zero or positive infinity.
+A constant infinite result is still inconsistent because it does not
+compare an element with itself as equal.
+
+CI seeds 326945034 and 326945742 exposed the unmodeled `NaN` case.
+The current evaluator makes no claim for that case, so the translator keeps
+it refused today. Step 25 must model the normalization before checking
+consistency and ordering, and extend the evaluator and certificate proofs
+to cover consistent infinite results. These are implementation gaps, not
+permanent restrictions justified by implementation-defined sort order.

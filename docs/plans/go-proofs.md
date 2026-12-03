@@ -113,6 +113,16 @@ come first
 |---|---|
 | Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the indexes that `deepIndex` leaves out are such entries (#406). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
 
+### Certificate proof budgets
+
+The [Go loop certificate generator](../decisions/2026-11-30-go-certificates.md#loops)
+still writes `maxRecDepth 20000` ([#438](https://github.com/shihangw/tolean/issues/438)). Removing it makes
+the `counted` corpus fail at Lean's default recursion depth: the package IR
+and `Limit`'s 256-element literal fold are unfolded in the link proofs.
+Per-function lookup lemmas alone did not fix this. Give the literal data
+names and split the link proofs before removing the override. The
+translation and all existing certificate statements must stay unchanged.
+
 ## Open questions
 
 - The interpreter assumes that `int` is 64 bits wide, as it is on every

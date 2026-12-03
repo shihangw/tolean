@@ -20,10 +20,8 @@ def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except 
   | .error m => .error (.str m)
 
 /- `simp [ExprExt.apply]` needs the equations of its `match`, and Lean
-builds them on first use. Building them takes more than the default
-heartbeats, and a certificate would build them again in each proof, so this
-file builds them once and every certificate imports them. -/
-set_option maxHeartbeats 1000000 in
+builds them on first use. This file caches them once so that certificates
+import them instead of rebuilding them in each proof. -/
 run_meta do
   let _ ← Lean.Meta.Match.getEquationsFor ``tolean.Go.IR.ExprExt.apply.match_1
 

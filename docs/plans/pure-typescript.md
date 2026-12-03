@@ -174,7 +174,7 @@ These may also stand inside `if` statements, `switch` statements and
 `void` ends with `return e;`. The call copies the maps in and back out, and
 `program_sound` covers that call rule. The
 [TypeScript guide](../typescript/README.md#map-borrows) describes these
-cases. Step 8 is closed, and its narrowings are listed with the step below.
+cases. Steps 20 and 21 cover the remaining map-borrow forms.
 
 The initial value of a `reduce` can read a map or a set that `new Map(items)`
 or `new Set(items)` makes from a list it cannot see, such as a parameter:
@@ -226,49 +226,50 @@ be exact:
   (§10.1.11.1), so the order differs from the order of the literal. These
   are accepted on objects whose keys the type fixes and none of which looks
   like an integer.
+- Reflection, prototype changes, and an escaping `this` that is then changed,
+  because they expose state changes that the ownership translation does not
+  track (rule 2).
+- Ordinary class fields before ES2022, because the target edition does not
+  define their field-initialization semantics (rule 1).
+- `e.message` of a built-in `RangeError`, because the engine chooses its
+  text (rule 1).
+- Inconsistent comparators, such as a constant nonzero result, because their
+  sort order is implementation-defined (rule 1).
+- Unguarded plain `Record<string, V>` reads that can reach inherited members,
+  and `trusted` on non-Record forms, because prototype observations have no
+  counterpart in the own-key model or its proof (rules 1 and 3).
+- Unicode property escapes under RegExp `u` or `v` whose character sets vary
+  with the engine's Unicode version (rule 1).
 
-## Unfinished parser work
+## Type-argument lookalikes
 
-[#208](https://github.com/shihangw/tolean/issues/208) remains open, but merged
-[#217](https://github.com/shihangw/tolean/pull/217) accepts its original
-example, `a < b && c > d`. A CLI translation of a typed
-`between` function containing that exact return expression succeeds. The
-issue still needs a broader fix: a typed function calling
-`f(a < b, c > d)` is refused, although TypeScript 6.0.3 reads two comparisons
-there. This is a known gap, not a permanent restriction, so the case is not
-in the rejection corpus.
+The parser reads `f(a < b, c > d)` as two comparisons, as TypeScript 6.0.3
+does ([#208](https://github.com/shihangw/tolean/issues/208)). Before a `<` or
+`<<`, the guard looks for every `>` that could close type arguments. It
+applies TypeScript's follow-token test to the token after each one. When every
+such `>` fails the test, `tsc` cannot read type arguments, so the parser
+reads comparisons. Otherwise it refuses the code, as in `f < A, B > (x)` and
+`f(a < b, c > (d))`.
 
-The parser accepts comparisons when a top-level `&&`, `||`, `??`, `===`,
-`!==`, `==`, `!=`, `+`, `*`, `/`, `%` or `**` rules out a type list before a
-closing `>`. The scan keeps going inside brackets, because a type literal can
-contain a computed property name. It also keeps going at `-`, `&`, `|`, `.`,
-`!` and `?`, because types can contain them. The conservative treatment of
-`>>`, `>=`, `<<` and `<=` remains unchanged because TypeScript rescans `>`
-while it closes type arguments. The unrelated merged
-[#230](https://github.com/shihangw/tolean/pull/230) fixes WebAssembly list
-termination and does not change this parser rule.
+TypeScript rescans a `>` before it closes type arguments, so `>=`, `>>`,
+`>>=`, `>>>` and `>>>=` cannot close them. Tolean's lexer splits these
+into single `>` and `=` tokens, so the guard treats a `=` after a `>` as
+failing the follow-token test. A `>` after a `>` already fails it. So
+`f(a < b, c >= d)` and `f(a < b, c >> d)` are comparisons. The guard does
+not check that the `=` touches the `>`, because the proofs see only token
+kinds and line breaks. When a space separates them, `tsc` reads type
+arguments in `f(a < b, c > = d)`, but the parser refuses the code anyway,
+because no expression starts with `=`.
 
-Merged [PR #242](https://github.com/shihangw/tolean/pull/242) prepares the
-proof interface for a later ambiguity check; it does not change which source
-expressions the parser accepts. Its token observations retain token kinds
-(including identifier text), preceding line breaks and adjacency across
-fragment boundaries. Its prefix and suffix relations let a future probe be
-reasoned about in surrounding token contexts and across printed suffixes.
-The current parser still scans token kinds and still refuses
-`f(a < b, c > d)`.
+A line break after the `>` passes the follow-token test, and `tsc` does
+read type arguments there: it reads `f(a < b, c >` and `d` on the next line
+as `f(a<b, c>` followed by `d`, and reports a missing comma. So the guard
+refuses that code, and the refusal matches `tsc`.
 
-The remaining task is to parse a possible comma-separated type list
-speculatively, then apply TypeScript 6.0.3's follow-token test. In
-`f(a < b, c > d)`, `b, c` can parse as types, but the following `d` can start
-an expression, so TypeScript reads two comparisons. In
-`f(a < b, c > (d))`, the parenthesis can instead follow type arguments, so
-TypeScript reads a call with type arguments; `f < A, B > (x)` is the same
-kind of ambiguity. The future check must use the token adjacency and
-line-break information that its rules inspect, and the round-trip proof must
-show that printing preserves the probe's decision. Until that work is done,
-the parser should keep refusing the type-argument cases and any form whose
-reading it cannot establish. Extending the operator stop set alone does not
-complete #208.
+The round-trip proof covers the new guard. `afterOK` checks `closeObs`, the
+guard on token kinds and newline flags, on the printed tokens. The printer
+puts no line breaks inside an expression, so the printed tokens pass the
+guard wherever the source tokens pass it (`ObsLE`).
 
 ## Steps
 
@@ -281,50 +282,15 @@ the P2 steps. Steps with the same priority keep the order of their numbers.
 The steps keep the numbers that pull requests refer to, so a finished step
 leaves a gap.
 
-8. **P0.** Map borrows (closed). A borrowing function may change several
-   maps and return a value. Its body may hold branches, `switch` statements,
-   `for…of` loops, throws and early returns, also of a value. It may forward
-   its maps from inside branches and loops. A file may import a borrowing
-   function, also renamed or through a re-export. Four narrowings remain,
-   and the [decision record](../decisions/2026-11-14-map-borrows.md#what-step-8-leaves-out)
-   gives the reasons:
-   - A borrowing function may not forward its maps to an imported one.
-   - A `return` inside a loop is refused, except a `return;` in the final
-     loop of a `void` function.
-   - A `switch` must stand at the top of the body, and its clauses must end
-     with `break` or a final `return;`.
-   - `tolean certify` refuses a whole file that declares a borrowing
-     function.
 10. **P1.** Sorting: number-key certificates inside `findLast`, `reduce` and
     an indexed `map`, for changing loop state and body locals,
     remaining computed list shapes, and direct sorts or conditioned helpers
     under enclosing nullable narrowing. Calls inside nullable matches, and
     in `some`, `every`, `find` and `findIndex`, are covered. See the
     [decision record](../decisions/2026-11-27-sort-search-callbacks.md).
-11. **P2.** Recursion (narrowed). The parts that landed:
-    - Self-referential interfaces in [#92](https://github.com/shihangw/tolean/pull/92).
-      Lean must accept the generated recursive structure.
-    - Single-function structural recursion in
-      [#96](https://github.com/shihangw/tolean/pull/96). Lean proves termination,
-      and `program_sound` covers the translation.
-    - Explicit certificate refusals, Node comparisons and the
-      [certificate boundary decision](../decisions/2026-11-17-recursion-certificates.md)
-      in [#259](https://github.com/shihangw/tolean/pull/259). This did not add
-      recursive certificates.
 
-    What step 11 leaves refused:
-    - Certificates for recursive interfaces. Their nested encoders and
-      decoders need a reusable round-trip proof.
-    - Certificates for recursive functions. Per-call fuel bounds need
-      existential fuel and a proof that more interpreter fuel preserves a
-      successful result.
-    - Recursive tagged unions. The translator does not emit the member
-      interfaces and their union as one mutual type block.
-    - User-supplied `@decreases` measures, mutual recursion and `while` loops.
-      The translator has no checked termination obligation for these forms.
+<!-- Keep the next step's number when Markdown renders the list. -->
 
-    These extensions are outside this plan's narrowed step 11. A new step
-    would need the recursive codecs, fuel proofs or termination checks above.
 12. **P1.** Non-literal padding lengths. The [decision record](../decisions/2026-11-29-built-in-range-errors.md)
     adds a `RangeError` whose message the program cannot read, and bigint
     `**` with a non-literal exponent now uses it as the whole value of a
@@ -333,147 +299,68 @@ leaves a gap.
     or a nullable value of dates, writes that text, or `null` for an invalid
     date. It never throws, so it is accepted anywhere. A dynamic padding length throws only past
     an engine's string limit, which differs between engines.
-13. **P2.** Readonly ordinary classes (narrowed). The parts that landed:
-    - Elaboration to interfaces, object constructors and free method functions
-      in [#271](https://github.com/shihangw/tolean/pull/271). Dispatch requires
-      exactly one statically known class type. The parser round trip is
-      proved, and Node comparisons test elaboration.
-    - Kernel checks of the structural elaboration result in certificates,
-      also in #271. The translator link for a class-bearing file stays tested,
-      because this does not prove preservation of the original class semantics.
-    - Readonly field destructuring in
-      [#287](https://github.com/shihangw/tolean/pull/287). Destructured names
-      have no class type, so they cannot select class methods.
 
-    What step 13 leaves refused:
-    - Constructor identity, `instanceof`, reflection, prototype operations,
-      extracted methods and escaping `this`. Elaboration erases class identity
-      and does not model these observations.
-    - Inheritance, accessors, static members and generic classes. The pass
-      handles one concrete class with direct field reads and static dispatch,
-      not these additional dispatch and construction rules.
-    - Mutable or optional fields, field initializers and arbitrary constructor
-      statements. The constructor must assign each required readonly field
-      exactly once, in an order the pass preserves.
-    - Class-typed source parameters and explicit container annotations that
-      contain class types at binding, field or result boundaries. Structural
-      annotations alone cannot establish class-instance provenance.
-    - Explicitly class-typed locals or results without a direct `new C`
-      expression. The pass checks construction at these annotated boundaries.
-      It does accept inferred aliases such as `const d = c;` after
-      `const c = new C(1n);`, including `d.get()`. An inferred local array such
-      as `const xs = [new C(1n)];` also permits `xs.length`.
-    - Dispatch through unions, unknown types or unresolved type aliases, and
-      method calls through destructured names. None supplies the exact class type
-      that static dispatch needs.
-    - Ordinary fields before ES2022. The parser does not silently downlevel
-      the source's field-initialization semantics.
+<!-- Keep the next step's number when Markdown renders the list. -->
 
-    These extensions and a semantic-preservation proof are outside this
-    plan's narrowed step 13. A new step would need the missing class semantics
-    and a proof that elaboration preserves them. The
-    [decision record](../decisions/2026-11-17-readonly-classes.md) distinguishes
-    the structural proof from that semantic boundary. The existing
-    `extends Error` subset is separate.
-14. **P1.** Local functions (closed): general final return expressions in
-    functions that change captured variables, longer sibling call chains,
-    value-returning callers with indirect state changes, and earlier returns.
-    The slices, in the order they landed:
-    - A value-returning caller that changes captured state only by calling a
-      sibling as a statement. The interpreter counts such a call as a change.
-    - Any final return expression, also one that reads body locals or calls
-      functions. The lifted function returns the state tuple and then the
-      value; see the [decision](../decisions/2026-11-30-local-function-state.md).
-    - Longer sibling chains, where each caller names every variable and
-      sibling that its callee captures.
-    - Guard returns at the start of the body, `if (c) return e;` or
-      `if (c) { return e; }`, with the statements after them joining the
-      other branch.
-
-    Step 14 is closed. What it leaves refused, each with a message and a
-    reason in the decision record:
-    - A caller whose only change comes from a value-returning sibling call.
-      Counting it needs the closure's body outside a call, which the proofs
-      do not track.
-    - Implicit transitive captures. The caller must name what its callee
-      captures.
-    - Any other earlier `return` in a state-writing local: a guard after
-      another statement, a guard with an `else` or with statements before its
-      `return`, a guard in a body that returns a changed captured name such
-      as `return total;`, and a `return` inside a loop or a `switch`. These
-      need the environment at an arbitrary return, so `.ret` in `execStmt`
-      must carry it, or a new `Tail` must keep it. Either changes every
-      statement case of `stmts_sound`. A later step may take this on; it is
-      not a small slice.
-17. **P2.** `try` and `catch` (narrowed). The parts that landed:
-    - Terminal try statements with handlers that ignore the binding in
-      [#273](https://github.com/shihangw/tolean/pull/273). Protected bodies
-      allow initialized locals, branches, returns and explicit built-in Error
-      throws over simple expressions. The parser round trip and translation
-      proofs cover this slice.
-    - Later work on built-in errors in
-      [#323](https://github.com/shihangw/tolean/pull/323) and
-      [#337](https://github.com/shihangw/tolean/pull/337). A protected declaration
-      or return may evaluate bigint `**`. A handler in a file without error
-      classes may read `e.name` or test `e instanceof RangeError`.
-
-    What step 17 leaves refused:
-    - Try statements followed by more code. The lowering handles terminal
-      returning branches, not joins with a continuation.
-    - Changes to outer variables in a protected body. A thrown completion
-      does not retain the environment that the handler would need.
-    - All protected calls, including pure calls, and operations outside the
-      checked expression set, including property access and nested try
-      statements. The syntactic check does not establish both their state
-      effects and whether every possible exception has a modeled value.
-    - General uses of the caught value, tests against other error classes,
-      handlers that read the binding in files with error classes, and rethrows.
-      The binding supports the two built-in-error observations above, not a
-      shared target type for arbitrary source errors. `e.message` also stays
-      refused because an engine chooses a built-in RangeError's message.
-    - Throws of non-error values. The evaluator and translation model thrown
-      errors, not arbitrary JavaScript values.
-    - `finally`. It needs rules for preserving or overriding each prior
-      completion, not just selecting a catch handler.
-    - Certificates for loops in functions with an `Except` result and for
-      error-class unions. The former need exception-aware loop invariants;
-      the latter need an encoder for the union.
-
-    The [decision record](../decisions/2026-11-17-try-catch.md) settles this
-    narrowed scope. The remaining forms are outside this plan's step 17.
-    A new step would need the environment, effect analysis or error
-    representation work above.
-18. **P2.** Proof obligations (narrowed). The parts that landed:
-    - Project manifest obligations with exact theorem types and a fixed axiom
-      policy in [#265](https://github.com/shihangw/tolean/pull/265).
-      [#284](https://github.com/shihangw/tolean/pull/284) tests forbidden
-      transitive axioms as well as `sorryAx`.
-    - Generated consistency statements for additional bigint comparators in
-      [#266](https://github.com/shihangw/tolean/pull/266). Certificates pass
-      project proofs through the sort link theorem. Generated output, not the
-      supplied proof list, determines which obligations the checker requires.
-      Literal-zero comparators can use an automatic proof.
-
-    What step 18 leaves refused:
-    - New comparator obligations for other element types. The additional
-      comparator path is restricted to bigint elements; other types need a
-      corresponding certificate path. Existing known key comparisons are
-      unchanged.
-    - Obligations that capture generic types. Generated statements do not
-      bind the type parameters those captures would need.
-    - `@decreases` obligations. A manifest proof checker does not supply the
-      missing termination statements and their connection to recursive calls.
-    - Constant nonzero comparators, direct `NaN` results and infinite results.
-      They cannot meet the current ordered-result and zero-self-comparison
-      requirements. Node's normalization of a `NaN` comparator result is
-      outside the evaluator's claim.
-
-    The [decision record](../decisions/2026-11-17-project-proof-obligations.md)
-    settles this narrowed scope. Other comparator types, generic captures and
-    termination obligations are outside this plan's step 18. A new step would
-    need the generated statements and certificate proofs for each extension,
-    not just another manifest entry.
-
+20. **P1.** Map borrows, remaining forms: forwarding to an imported borrowing
+    function, a return inside a loop, a switch anywhere in the body and
+    clauses without a final break, and certificates for files that declare a
+    borrowing function. Extend forwarding checks to the imported borrow list,
+    preserve switch fallthrough, and prove the certificate call rule instead
+    of rejecting the whole file. Loop returns also need the state-carrying
+    completion in step 21. The [decision record](../decisions/2026-11-14-map-borrows.md#what-step-8-leaves-out)
+    records the current checks and proof boundary.
+21. **P1.** Earlier returns with changed state, shared by map borrows and
+    local functions: make `.ret` carry the environment and update
+    `stmts_sound` for that completion. Then support any earlier return in a
+    state-writing local function, callers whose only change comes from a
+    value-returning sibling call, and implicit transitive captures. The call
+    analysis must track the callee's closure and propagate its captures, not
+    require the caller to name them all. See the
+    [local-function decision](../decisions/2026-11-30-local-function-state.md#closing-step-14).
+22. **P1.** Full `try` and `catch`: support a try followed by code, changes
+    to outer variables in the protected body, protected calls with throw
+    analysis, general uses of the caught value and rethrow, tests against
+    user error classes, throws of non-Error values, and `finally`. Preserve
+    the environment on thrown completions, model every caught value, and
+    define how `finally` preserves or overrides an earlier completion.
+    Certificates for loops in `Except` functions need exception-aware
+    invariants, and error-class unions need encoders. See the
+    [catch decision](../decisions/2026-11-17-try-catch.md#what-step-17-leaves-refused).
+23. **P2.** Full recursion: add certificates for recursive interfaces and
+    functions, recursive tagged unions, mutual recursion, user-supplied
+    `@decreases` measures and `while` loops with checked termination
+    obligations, never `partial def`. Recursive codecs need round-trip
+    proofs, recursive calls need existential fuel and a fuel-monotonicity
+    proof, and mutually recursive types need one mutual block. Generate
+    `@decreases` manifest obligations and check their connection to each
+    recursive call or loop. See the
+    [recursion decision](../decisions/2026-11-17-recursion-certificates.md#what-step-11-leaves-refused)
+    and the [obligation decision](../decisions/2026-11-17-project-proof-obligations.md#what-step-18-leaves-refused).
+24. **P2.** Full classes: add inheritance, accessors, static members,
+    generic classes, optional fields, field initializers and constructor
+    statements. Support class-typed parameters and container annotations,
+    locals and results without a direct `new`, dispatch through unions of class types,
+    method extraction with modeled receivers, and `instanceof` against a
+    source class. Add constructor checks against a known class and safe
+    receiver returns, such as `self()` returning `this` followed by field
+    reads. These forms need construction and dispatch semantics, analysis
+    that establishes class-instance provenance and receiver identity, and a
+    semantic-preservation proof of elaboration. Mutable fields must obey the
+    ownership rule. See the [class decision](../decisions/2026-11-17-readonly-classes.md#refusals).
+25. **P2.** Full proof obligations: generate comparator obligations for
+    non-bigint element types and generic captures. Add the corresponding
+    certificate paths and bind captured type parameters in the generated
+    statements, while keeping the exact theorem-type check and fixed axiom
+    policy. Model `CompareArrayElements` normalization of `NaN` to `+0` and
+    support consistent infinite comparator results, with matching evaluator
+    rules and certificate proofs. See the [obligation decision](../decisions/2026-11-17-project-proof-obligations.md#what-step-18-leaves-refused).
+26. **P1.** Top-level module `const`
+    ([#426](https://github.com/shihangw/tolean/issues/426)): accept private
+    and exported constants, including readonly arrays of interface values.
+    Define module initialization order, preserve the ownership of shared
+    values, and extend the parser, interpreter and translation proof so that
+    callers can use the constants without inlining them.
 27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
@@ -493,9 +380,23 @@ leaves a gap.
     their return-type colon from a colon following an ordinary parenthesized
     expression needs a context-specific probe. The balanced pattern probe
     recognizes only an immediate `=>` after the matching `)`.
-
-Step 8 matters most for proofs, because a fold over events keeps much of its
-state in maps.
+29. **P2.** RegExp
+    ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
+    flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
+    replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
+    and `\p{Any}`, with the required `u` or `v` matching semantics.
+    Model match results and captures, track `lastIndex` for
+    global and sticky matching, and extend the matcher for each flag and
+    replacement rule. The interpreter, IR evaluator and translation proof
+    must cover these results and state changes, and certificates need their
+    encoders and decoders. See the [RegExp decision](../decisions/2026-11-14-regexp-subset.md).
+30. **P2.** String-keyed Record reads
+    ([#380](https://github.com/shihangw/tolean/issues/380)): carry an outer
+    own-key guard into callbacks and loops, and recognize safe-prefix keys
+    stored in a local or supplied as a literal key alone. Thread guard
+    evidence through the per-element and per-step proofs, and preserve the
+    proof that each key cannot name an inherited member. See the
+    [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 
 ## Refactors from review
 
@@ -561,16 +462,6 @@ that the earlier pull request already contains it.
   function paths. Extract one proof-emission step that takes the required
   encoders. Keep the nested literal-append and loop certificate cases so
   the shared step preserves their normalization order.
-
-- **Complete the structural type-argument ambiguity check.**
-  The merged [#217](https://github.com/shihangw/tolean/pull/217) validates
-  the bounded operator stop set, not a complete ambiguity algorithm. Merged
-  [#242](https://github.com/shihangw/tolean/pull/242) supplies observations
-  and prefix proofs for a later probe, but does not implement that probe.
-  Retain #217's bracket-depth rule and pinned-TypeScript controls. The
-  remaining work is the speculative type-list parse, TypeScript's
-  follow-token test, and a round-trip proof that preserves the identifiers,
-  contextual tokens, adjacency and line breaks those checks use.
 
 ## Open questions
 
@@ -725,8 +616,8 @@ decision record then states the choice and any limits that remain.
   The protected body cannot change outer state, because thrown completions
   do not retain the environment. Other protected calls and operations need
   exception analysis, and `finally` needs rules for overriding completions.
-  Those extensions are outside this plan's step 17 and require a new step,
-  not more slices of the current one.
+  Step 22 now schedules the environment, effect analysis and completion
+  rules beyond the finished step 17.
 
 - The map-borrow question is settled by the
   [decision to pass changed maps back](../decisions/2026-11-14-map-borrows.md).
@@ -748,9 +639,9 @@ decision record then states the choice and any limits that remain.
   entry cannot remove one. Literal-zero comparators can use an automatic proof;
   other new shapes need a project proof.
 
-  Other comparator element types, generic captures and `@decreases`
-  obligations are outside this plan's step 18. They require a new step
-  because the current path does not generate and certify those statements.
+  Step 25 now covers other comparator element types and generic captures.
+  Step 23 covers `@decreases` obligations. Each needs generated statements
+  and certificate proofs beyond the finished step 18.
   Known number-key comparisons keep their existing input hypotheses about
   `NaN`; this step does not add project obligations for those hypotheses.
   Counted-loop bounds likewise remain certificate hypotheses, not a second

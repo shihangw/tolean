@@ -435,6 +435,21 @@ def runChars (chars : List Char) (target : Edition) (m : Module) : Result Module
     | d => pure [d]
   pure ⟨decls⟩
 
+/-- The kernel checks a class-elaboration result with structural equality,
+as it checks the parser's result with `Syntax.parsesTo`. -/
+def elaboratesTo (chars : List Char) (target : Edition) (input output : Module) : Bool :=
+  match runChars chars target input with
+  | .ok result => Module.beq result output
+  | .error _ => false
+
+theorem runChars_eq_of_elaboratesTo {chars : List Char} {target : Edition}
+    {input output : Module} (h : elaboratesTo chars target input output = true) :
+    runChars chars target input = .ok output := by
+  unfold elaboratesTo at h
+  split at h
+  · next result hr => rw [hr, (Module.beq_iff result output).mp h]
+  · simp at h
+
 def run (source : String) (target : Edition) (m : Module) : Result Module :=
   runChars source.toList target m
 

@@ -1795,6 +1795,47 @@ test('the interpreter reads comparisons separated by expression operators as Nod
   }
 });
 
+// TypeScript 6.0.3 reads `g(a < b, c > d)` as two comparisons, because `d`
+// cannot follow type arguments. It reads `c >= d` as one token, which cannot
+// close them. Tolean reads both the same way.
+test('the interpreter reads comparison arguments as Node does', async () => {
+  const sources = [' > d', ' > -d', ' >= d'].map((rest) => [
+    'function g(l: boolean, r: boolean): boolean { return l && !r; }',
+    `export function f(a: number, b: number, c: number, d: number): boolean { return g(a < b, c${rest}); }`,
+  ].join('\n'));
+  const inputs = [[1, 2, 4, 3], [2, 1, 4, 3], [1, 2, 3, 4], [NaN, 2, 4, 3], [1, Infinity, -4, -3]];
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  const paths = sources.map((source, i) => {
+    const path = join(dir, `case${i}.ts`);
+    writeFileSync(path, source);
+    return path;
+  });
+  const program = ts.createProgram(paths, {
+    target: ts.ScriptTarget.ES2024, noEmit: true, strict: true, types: [], skipLibCheck: true,
+  });
+  expect(ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+  const input = {
+    programs: sources.map((source) => ({
+      source,
+      calls: inputs.map((args) => ({ function: 'f', args: args.map(encode) })),
+    })),
+  };
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify(input), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, source] of sources.entries()) {
+    const lean = results[i];
+    expect(lean?.parsed, source).toBe(true);
+    if (lean === undefined || !lean.parsed) continue;
+    const path = join(dir, `case${i}.mjs`);
+    writeFileSync(path, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText);
+    const mod = (await import(pathToFileURL(path).href)) as { f: (...args: Array<number>) => boolean };
+    for (const [j, args] of inputs.entries()) {
+      expect(lean.results[j]?.value, source).toBe(mod.f(...args));
+    }
+  }
+});
+
 // A parameter that a call leaves out is `undefined`, both for a call inside
 // the program and for the call that runs it, as in Node.
 test('the interpreter binds a parameter that a call leaves out to undefined', async () => {

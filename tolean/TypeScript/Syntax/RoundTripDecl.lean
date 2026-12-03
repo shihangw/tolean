@@ -2370,7 +2370,7 @@ theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Spa
     obtain ⟨m', s₁₃, hpm, hem, hL₁₃⟩ := parseExpression_budget message hwe s₁₂ mts (rpm :: semi :: (b₁''''' ++ cr :: rb :: rest))
       hT₁₂ (by simp [s₁₂]) hl₁₂ hmts (fun y hy => hnb₁ y (by
         simp only [List.tail_cons]; exact List.mem_cons_of_mem _ (List.mem_append_left _ (List.mem_of_mem_tail hy)))) (by simp)
-      (EndsExpr.closer hrpm) (by simpa [hrpm] using afterOK_closer hae _)
+      (EndsExpr.closer hrpm) (afterOK_closer_seen hae hrpm _)
     have hs₁₃ : s₁₃.rest = rpm :: semi :: (b₁''''' ++ cr :: rb :: rest) := hL₁₃.rest_eq
     let s₁₄ : ParseState := { s₁₃ with rest := semi :: (b₁''''' ++ cr :: rb :: rest), left := s₁₃.left - 1, lastStop := rpm.span.stop }
     let s₁₅ : ParseState := { s₁₄ with rest := b₁''''' ++ cr :: rb :: rest, left := s₁₄.left - 1, lastStop := semi.span.stop }
