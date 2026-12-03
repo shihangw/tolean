@@ -375,6 +375,11 @@ theorem Expr.eq_ident_of_tokens : ∀ (e : Expr) {n : String}, e.tokens = [.iden
     rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
     · simp [hp, identWord] at h
     · simp [hp, enclose, punctWord] at h
+  | .arrowBlock _ parens ps _, _, h => by
+    rw [Expr.tokens_arrowBlock] at h
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · simp [hp, identWord] at h
+    · simp [hp, enclose, punctWord] at h
 
 /-- The second token of `l ++ x :: b`, where `x` is `as` or `satisfies`, when
 `l` is no name that the parser refuses before them. -/
@@ -455,6 +460,11 @@ theorem Expr.second : ∀ (e : Expr) {n : String} {k : TokenKind} {r : List Toke
     rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
     · simp [hp, identWord] at h; rw [← h.2.1]; simp [NotIdent]
     · simp [hp, enclose, punctWord] at h
+  | .arrowBlock _ parens ps _, _, _, _, _, _, h => by
+    rw [Expr.tokens_arrowBlock] at h
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · simp [hp, identWord] at h; rw [← h.2.1]; simp [NotIdent]
+    · simp [hp, enclose, punctWord] at h
 
 
 /-- Every well-formed expression is `spineOK`. -/
@@ -512,7 +522,7 @@ theorem Expr.spineOK_wf {T : Edition} : ∀ (e : Expr) (level : Level), e.wfAt T
     simpa [Expr.spineOK] using Expr.spineOK_wf o .cond this
   | .regexp .., _, _ | .ident .., _, _ | .number .., _, _ | .bigint .., _, _ | .string .., _, _ | .bool .., _, _ | .null _, _, _
   | .array .., _, _ | .object .., _, _ | .paren .., _, _ | .unary .., _, _ | .prefix .., _, _
-  | .arrow .., _, _ | .new .., _, _ => by simp [Expr.spineOK]
+  | .arrow .., _, _ | .arrowBlock .., _, _ | .new .., _, _ => by simp [Expr.spineOK]
 
 /-! ### Fields of an interface -/
 
@@ -2400,7 +2410,7 @@ theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Spa
         Parse.bind_eq (Parse.expectPunct_ok (s := s₉) rfl (by simp) hcb),
         Parse.bind_eq (Parse.peek_eq (s := s₁₀) rfl), if_pos (show sk.isKeyword "super" = true by simp [Token.isKeyword, hsk]),
         Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (Parse.advance_eq (s := s₁₀) rfl)),
-        Parse.bind_eq (Parse.expectPunct_ok (s := s₁₁) rfl (by simp) hlpm), Parse.bind_eq (Parse.budget_eq _),
+        Parse.bind_eq (Parse.expectPunct_ok (s := s₁₁) rfl (by simp) hlpm), Parse.bind_eq (Parse.budget_eq _), Parse.bind_eq (Parse.budget_eq _),
         Parse.bind_eq hpm, Parse.bind_eq (Parse.expectPunct_ok hs₁₃ (by simp) hrpm),
         Parse.bind_eq (endStatement_semi (s := s₁₄) rfl (by simp) hsemi),
         Parse.bind_eq (Parse.budget_eq _)]
@@ -2593,7 +2603,7 @@ theorem parseDecl_exportedVar {T : Edition} (sp : Span) (d : VarDecl)
     rw [if_neg (show ¬ (kw.isKeyword "class" = true) by simp [Token.isKeyword, hkw])]
     rw [if_pos (show ex.isKeyword "export" = true by simp [Token.isKeyword, hex])]
     rw [if_pos (show (kw.isKeyword "const" || kw.isIdent "let") = true by simp [Token.isKeyword, Token.isIdent, hkw]),
-      Parse.pure_bind, Parse.bind_eq hp, Parse.bind_eq (Parse.spanFrom_eq _ _)]
+      Parse.pure_bind, Parse.bind_eq (Parse.budget_eq _), Parse.bind_eq hp, Parse.bind_eq (Parse.spanFrom_eq _ _)]
     rfl
 
 
