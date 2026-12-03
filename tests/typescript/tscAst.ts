@@ -1064,10 +1064,19 @@ class Printer {
       if (e.type !== undefined) {
         refuse(e, 'return type of an arrow function');
       }
+      const params = e.parameters.map((p) => this.param(p, false));
       if (ts.isBlock(e.body)) {
-        refuse(e, 'arrow function with a body in braces');
+        // ECMA-262 §15.3: a body in braces is a function body, where
+        // `return` may stand and no loop around the arrow is in reach.
+        const outer = { inFunction: this.inFunction, loopDepth: this.loopDepth };
+        this.inFunction = true;
+        this.loopDepth = 0;
+        const body = this.statement(e.body);
+        this.inFunction = outer.inFunction;
+        this.loopDepth = outer.loopDepth;
+        return this.node('arrow-block', e, [], [...params, body]);
       }
-      return this.node('arrow', e, [], [...e.parameters.map((p) => this.param(p, false)), this.expr(e.body)]);
+      return this.node('arrow', e, [], [...params, this.expr(e.body)]);
     }
     refuse(e, 'unsupported expression');
   }

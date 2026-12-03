@@ -1431,7 +1431,7 @@ def parseBranch (fuel : Nat) : ParseM Stmt := do
   parseStatement fuel
 
 def parseExpressionStatement (fuel : Nat) : ParseM Stmt := do
-  let _ + 1 := fuel | outOfFuel
+  let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
   let expr ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
   endStatement

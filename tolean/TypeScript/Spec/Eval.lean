@@ -1019,6 +1019,9 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .assign s op t v => .assign s op (Expr.subst σ t) (Expr.subst σ v)
   | .arrow s p ps body =>
     .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.flatMap Param.boundNames).contains n) body)
+  -- The spec gives no meaning to a body in braces (`eval` has no rule for
+  -- one), so it stays as written.
+  | .arrowBlock s p ps body => .arrowBlock s p ps body
   | .asConst s e => .asConst s (Expr.subst σ e)
   | .satisfies s e t => .satisfies s (Expr.subst σ e) t
   | .new s c ts args => .new s c ts (Expr.substList σ args)
@@ -1058,6 +1061,7 @@ def Expr.callNames : Expr → List String
   | .call _ c args => Expr.callNames c ++ Expr.callNamesList args
   | .cond _ a b c => Expr.callNames a ++ Expr.callNames b ++ Expr.callNames c
   | .arrow _ _ _ body => Expr.callNames body
+  | .arrowBlock _ _ _ body => Stmt.callNames body
   | .new _ _ _ args => Expr.callNamesList args
 
 def Expr.callNamesList : List Expr → List String
@@ -1069,9 +1073,6 @@ def Property.callNamesList : List Property → List String
   | .shorthand .. :: ps => Property.callNamesList ps
   | .keyValue _ _ v :: ps | .spread _ v :: ps => Expr.callNames v ++ Property.callNamesList ps
 
-end
-
-mutual
 
 /-- The names of the functions that `s` calls, anywhere in it. -/
 def Stmt.callNames : Stmt → List String
@@ -1083,8 +1084,9 @@ def Stmt.callNames : Stmt → List String
   | .ifStmt _ t a none => Expr.callNames t ++ Stmt.callNames a
   | .forOfStmt _ _ _ e body | .forOfPattern _ _ _ e body | .whileStmt _ e body => Expr.callNames e ++ Stmt.callNames body
   | .forStmt _ init test update body =>
-    (init.bind (·.init)).elim [] Expr.callNames ++ test.elim [] Expr.callNames ++
-      update.elim [] Expr.callNames ++ Stmt.callNames body
+    (match init with | some { init := some e, .. } => Expr.callNames e | _ => []) ++
+      (match test with | some e => Expr.callNames e | none => []) ++
+      (match update with | some e => Expr.callNames e | none => []) ++ Stmt.callNames body
   | .block _ ss => Stmt.callNamesList ss
   | .switchStmt _ d cs => Expr.callNames d ++ Stmt.callNamesClauses cs
   -- A local function runs where it is called, and its calls with it.
@@ -1096,7 +1098,8 @@ def Stmt.callNamesList : List Stmt → List String
 
 def Stmt.callNamesClauses : List (Option Expr × List Stmt) → List String
   | [] => []
-  | (t, ss) :: cs => t.elim [] Expr.callNames ++ Stmt.callNamesList ss ++ Stmt.callNamesClauses cs
+  | (t, ss) :: cs =>
+    (match t with | some e => Expr.callNames e | none => []) ++ Stmt.callNamesList ss ++ Stmt.callNamesClauses cs
 
 end
 
@@ -1201,7 +1204,7 @@ JS evaluates whenever it evaluates `e`. A call in a branch of `?:`, after
 `&&`, `||` or `??`, or in an arrow function may not run, so it stays where
 it is. -/
 def Expr.hoists (thr : String → Bool) : Expr → Bool
-  | .regexp .. | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .arrow .. => false
+  | .regexp .. | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .arrow .. | .arrowBlock .. => false
   | .array _ es => Expr.hoistsList thr es
   | .object _ ps => Property.hoistsList thr ps
   | .paren _ e | .member _ e _ | .optMember _ e _ | .unary _ _ e | .prefix _ _ e | .postfix _ _ e
