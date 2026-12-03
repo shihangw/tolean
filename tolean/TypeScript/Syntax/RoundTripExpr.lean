@@ -380,6 +380,100 @@ theorem arrowParams_cases (parens : Bool) (ps : List Param) :
 
 mutual
 
+/-- What the parser checks in the tokens after a node, when `after` follows
+`e`: no `>` closes what tsc could read as type arguments after a `<` or `<<`
+operator, and no `{` follows `(…)`. The parser also checks what follows a
+call of `async`, but only when no line break comes before its `(`, and the
+printer puts one there. -/
+def Expr.afterOK (after : List (TokenKind × Bool)) : Expr → Bool
+  | .regexp .. => true
+  | .this _ => true
+  | .binary _ op l r =>
+    (if op == .lt || op == .shl then !closeObs 0 (sameLine r.tokens ++ after) else true) &&
+      l.afterOK (sameLine (symbol op.symbol ++ r.tokens) ++ after) && r.afterOK after
+  | .paren _ inner => notFirst (.punct "{") (after.map Prod.fst) && inner.afterOK ((.punct ")", false) :: after)
+  | .member _ obj name => obj.afterOK (sameLine (.punct "." :: propertyName name) ++ after)
+  | .optMember _ obj name => obj.afterOK (sameLine (.punct "?." :: propertyName name) ++ after)
+  | .index _ obj idx =>
+    obj.afterOK (sameLine (.punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
+      idx.afterOK ((.punct "]", false) :: after)
+  | .optIndex _ obj idx =>
+    obj.afterOK (sameLine (.punct "?." :: .punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
+      idx.afterOK ((.punct "]", false) :: after)
+  | .call _ callee args =>
+    callee.afterOK (sameLine (enclose "(" ")" (Expr.wordsOf args)).flatten ++ after) &&
+      Expr.afterOKList ((.punct ")", false) :: after) args
+  | .unary _ _ arg | .prefix _ _ arg => arg.afterOK after
+  | .postfix _ op arg => arg.afterOK ((.punct op.symbol, false) :: after)
+  | .cond _ test a b =>
+    test.afterOK (sameLine (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens) ++ after) &&
+      a.afterOK (sameLine (.punct ":" :: b.tokens) ++ after) && b.afterOK after
+  | .assign _ op target value => target.afterOK (sameLine (symbol op.symbol ++ value.tokens) ++ after) &&
+      value.afterOK after
+  | .arrow _ _ _ body => body.afterOK after
+  | .arrowBlock .. => true
+  | .asConst _ e => e.afterOK ((.ident "as", false) :: (.keyword "const", false) :: after)
+  | .satisfies _ e t => e.afterOK (sameLine (.ident "satisfies" :: t.tokens) ++ after)
+  | .array _ elems => Expr.afterOKList ((.punct "]", false) :: after) elems
+  | .object _ props => Property.afterOKList ((.punct "}", false) :: after) props
+  | .new _ _ _ args => Expr.afterOKList ((.punct ")", false) :: after) args
+  | .spread _ e => e.afterOK after
+  | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ => true
+
+/-- `afterOK` for each of `items`, with a `,` between two of them, which
+`close` follows. -/
+def Expr.afterOKList (close : List (TokenKind × Bool)) : List Expr → Bool
+  | [] => true
+  | [e] => e.afterOK close
+  | e :: rest => e.afterOK (sameLine (.punct "," :: joined "," (rest.map Expr.tokens)) ++ close) &&
+      Expr.afterOKList close rest
+
+def Property.afterOK (after : List (TokenKind × Bool)) : Property → Bool
+  | .shorthand .. => true
+  | .keyValue _ _ value | .spread _ value => value.afterOK after
+
+def Property.afterOKList (close : List (TokenKind × Bool)) : List Property → Bool
+  | [] => true
+  | [p] => p.afterOK close
+  | p :: rest => p.afterOK (sameLine (.punct "," :: joined "," (rest.map Property.tokens)) ++ close) &&
+      Property.afterOKList close rest
+
+end
+
+/-! ### Well-formed expressions and statements -/
+
+theorem VarDecl.sizeOf_init {d : VarDecl} {e : Expr} (h : d.init = some e) : sizeOf e < sizeOf d := by
+  cases d; subst h; simp; omega
+
+/-- A first token that `parseStatement` hands to `parseExpressionStatement`:
+not a `{`, which starts a block, not `let`, which starts a declaration, and no
+keyword but those that start an expression. -/
+def startsExprStmt : Option TokenKind → Bool
+  | some (.punct "{") | some (.ident "let") => false
+  | some (.keyword w) =>
+    w == "true" || w == "false" || w == "null" || w == "typeof" || w == "void" || w == "new" || w == "this"
+  | _ => true
+
+/-- A statement that ends with an `if` without `else`. An `else` after it would
+join that `if`. -/
+def Stmt.openIf : Stmt → Bool
+  | .ifStmt _ _ _ none => true
+  | .ifStmt _ _ _ (some e) => e.openIf
+  | .whileStmt _ _ b | .forOfStmt _ _ _ _ b | .forOfPattern _ _ _ _ b | .forStmt _ _ _ _ b => b.openIf
+  | _ => false
+
+/-- A declaration, which JavaScript does not allow as the body of `if`, `for`
+or `while`. -/
+def Stmt.isDecl : Stmt → Bool
+  | .varDecl .. | .destructure .. | .objectDestructure .. | .funDecl .. => true
+  | _ => false
+
+def Stmt.isBlock : Stmt → Bool
+  | .block .. => true
+  | _ => false
+
+mutual
+
 /-- `e` is an expression that the parser's function for `level` reads, when the
 target edition is `T`, apart from what follows it. -/
 def Expr.wfAt (T : Edition) : Level → Expr → Bool
@@ -388,6 +482,10 @@ def Expr.wfAt (T : Edition) : Level → Expr → Bool
   | .assign, .arrow _ parens params body =>
     (parens || bareParam params) && params.all Param.arrowWf && body.wfAt T .assign &&
       notFirst (.punct "{") body.tokens
+  -- The body is the arrow's own function body, so it may return, and no loop
+  -- is around it.
+  | .assign, .arrowBlock _ parens params body =>
+    (parens || bareParam params) && params.all Param.arrowWf && body.isBlock && body.wf T true false
   | .assign, e => e.wfAt T .cond
   | .cond, .cond _ test a b =>
     test.wfAt T (.bin 0) && a.wfAt T .assign && b.wfAt T .assign && !test.endsInType
@@ -448,67 +546,87 @@ def Property.allWF (T : Edition) : List Property → Bool
   | p :: ps => p.wf T && Property.allWF T ps
 termination_by ps => (sizeOf ps, 7)
 
-end
+def VarDecl.wf (T : Edition) (d : VarDecl) : Bool :=
+  exprName d.name && (match d.type with | some t => t.wf | none => true) &&
+    (match _h : d.init with
+      | some e => e.wfAt T .assign && e.afterOK [(.punct ";", false)]
+      | none => d.kind == .«let»)
+termination_by (sizeOf d, 7)
+decreasing_by exact Prod.Lex.left _ _ (VarDecl.sizeOf_init _h)
 
-mutual
+/-- An expression in `( … )` after `if`, `while`, `for … of` or `switch`. -/
+def Expr.wfParen (T : Edition) (e : Expr) : Bool := e.wfAt T .assign && e.afterOK [(.punct ")", false)]
+termination_by (sizeOf e, 7)
 
-/-- What the parser checks in the tokens after a node, when `after` follows
-`e`: no `>` closes what tsc could read as type arguments after a `<` or `<<`
-operator, and no `{` follows `(…)`. The parser also checks what follows a
-call of `async`, but only when no line break comes before its `(`, and the
-printer puts one there. -/
-def Expr.afterOK (after : List (TokenKind × Bool)) : Expr → Bool
-  | .regexp .. => true
-  | .this _ => true
-  | .binary _ op l r =>
-    (if op == .lt || op == .shl then !closeObs 0 (sameLine r.tokens ++ after) else true) &&
-      l.afterOK (sameLine (symbol op.symbol ++ r.tokens) ++ after) && r.afterOK after
-  | .paren _ inner => notFirst (.punct "{") (after.map Prod.fst) && inner.afterOK ((.punct ")", false) :: after)
-  | .member _ obj name => obj.afterOK (sameLine (.punct "." :: propertyName name) ++ after)
-  | .optMember _ obj name => obj.afterOK (sameLine (.punct "?." :: propertyName name) ++ after)
-  | .index _ obj idx =>
-    obj.afterOK (sameLine (.punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
-      idx.afterOK ((.punct "]", false) :: after)
-  | .optIndex _ obj idx =>
-    obj.afterOK (sameLine (.punct "?." :: .punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
-      idx.afterOK ((.punct "]", false) :: after)
-  | .call _ callee args =>
-    callee.afterOK (sameLine (enclose "(" ")" (Expr.wordsOf args)).flatten ++ after) &&
-      Expr.afterOKList ((.punct ")", false) :: after) args
-  | .unary _ _ arg | .prefix _ _ arg => arg.afterOK after
-  | .postfix _ op arg => arg.afterOK ((.punct op.symbol, false) :: after)
-  | .cond _ test a b =>
-    test.afterOK (sameLine (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens) ++ after) &&
-      a.afterOK (sameLine (.punct ":" :: b.tokens) ++ after) && b.afterOK after
-  | .assign _ op target value => target.afterOK (sameLine (symbol op.symbol ++ value.tokens) ++ after) &&
-      value.afterOK after
-  | .arrow _ _ _ body => body.afterOK after
-  | .arrowBlock .. => true
-  | .asConst _ e => e.afterOK ((.ident "as", false) :: (.keyword "const", false) :: after)
-  | .satisfies _ e t => e.afterOK (sameLine (.ident "satisfies" :: t.tokens) ++ after)
-  | .array _ elems => Expr.afterOKList ((.punct "]", false) :: after) elems
-  | .object _ props => Property.afterOKList ((.punct "}", false) :: after) props
-  | .new _ _ _ args => Expr.afterOKList ((.punct ")", false) :: after) args
-  | .spread _ e => e.afterOK after
-  | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ => true
+/-- The declaration at the start of a counted `for`, or none. Its value has no
+`in` outside brackets, as the parser requires. -/
+def VarDecl.forWF (T : Edition) : Option VarDecl → Bool
+  | some d => d.wf T && d.inFree
+  | none => true
+termination_by d => (sizeOf d, 7)
 
-/-- `afterOK` for each of `items`, with a `,` between two of them, which
-`close` follows. -/
-def Expr.afterOKList (close : List (TokenKind × Bool)) : List Expr → Bool
+/-- The test of a counted `for`, which a `;` follows, or its update, which a
+`)` follows, or none. -/
+def Expr.optWF (T : Edition) (stop : String) : Option Expr → Bool
+  | some e => e.wfAt T .assign && e.afterOK [(.punct stop, false)]
+  | none => true
+termination_by e => (sizeOf e, 7)
+
+/-- The test of a `case` clause, which a `:` follows, or none for `default`.
+It has no `<` or `<<`, as the parser requires. -/
+def Expr.caseWF (T : Edition) : Option Expr → Bool
+  | some e => e.wfAt T .assign && e.lessFree && e.afterOK [(.punct ":", false)]
+  | none => true
+termination_by e => (sizeOf e, 7)
+
+/-- `st` is a statement that `parseStatement` reads when the target edition is
+`T`, in a function if `fn` holds and in a loop if `loop` holds. -/
+def Stmt.wf (T : Edition) (fn loop : Bool) : Stmt → Bool
+  | .varDecl _ d => d.wf T
+  | .destructure _ _ p type init =>
+    p.wf && (match type with | some t => t.wf | none => true) && init.wfAt T .assign && init.afterOK [(.punct ";", false)]
+  | .objectDestructure _ _ p type init =>
+    p.isObjectPattern && p.wfAt T .primary &&
+      (match type with | some t => t.wf | none => true) && init.wfAt T .assign && init.afterOK [(.punct ";", false)]
+  | .exprStmt _ e => e.wfAt T .assign && e.afterOK [(.punct ";", false)] && startsExprStmt e.tokens.head?
+  | .returnStmt _ none => fn
+  | .returnStmt _ (some e) => fn && e.wfAt T .assign && e.afterOK [(.punct ";", false)]
+  | .throwStmt _ e => e.wfAt T .assign && e.afterOK [(.punct ";", false)]
+  | .tryCatch _ b n h => b.isBlock && b.wf T fn loop && exprName n && h.isBlock && h.wf T fn loop
+  | .ifStmt _ test t none => test.wfParen T && !t.isDecl && t.wf T fn loop
+  | .ifStmt _ test t (some e) =>
+    test.wfParen T && !t.isDecl && t.wf T fn loop && !t.openIf && !e.isDecl && e.wf T fn loop
+  | .forOfStmt _ _ name it body => exprName name && it.wfParen T && !body.isDecl && body.wf T fn true
+  | .forOfPattern _ _ p it body => p.wf && it.wfParen T && !body.isDecl && body.wf T fn true
+  | .forStmt _ init test update body =>
+    VarDecl.forWF T init && Expr.optWF T ";" test && Expr.optWF T ")" update && !body.isDecl && body.wf T fn true
+  | .whileStmt _ test body => test.wfParen T && !body.isDecl && body.wf T fn true
+  | .block _ body => Stmt.allWF T fn loop body
+  | .breakStmt _ | .continueStmt _ => loop
+  | .empty _ => true
+  | .switchStmt _ disc cs =>
+    disc.wfParen T && decide (Parse.defaultCount cs ≤ 1) && Stmt.clausesWF T fn loop cs
+  -- The body is a function's own, so it may return, and no loop is around it.
+  | .funDecl _ name tps params rt body => fn && exprName name && tps.all typeName && params.all Param.wf &&
+      (match rt with | some t => t.returnWF | none => true) && body.isBlock && body.wf T true false
+termination_by st => (sizeOf st, 7)
+
+def Stmt.allWF (T : Edition) (fn loop : Bool) : List Stmt → Bool
   | [] => true
-  | [e] => e.afterOK close
-  | e :: rest => e.afterOK (sameLine (.punct "," :: joined "," (rest.map Expr.tokens)) ++ close) &&
-      Expr.afterOKList close rest
+  | s :: ss => s.wf T fn loop && Stmt.allWF T fn loop ss
+termination_by ss => (sizeOf ss, 8)
 
-def Property.afterOK (after : List (TokenKind × Bool)) : Property → Bool
-  | .shorthand .. => true
-  | .keyValue _ _ value | .spread _ value => value.afterOK after
-
-def Property.afterOKList (close : List (TokenKind × Bool)) : List Property → Bool
+def Stmt.clausesWF (T : Edition) (fn loop : Bool) : List (Option Expr × List Stmt) → Bool
   | [] => true
-  | [p] => p.afterOK close
-  | p :: rest => p.afterOK (sameLine (.punct "," :: joined "," (rest.map Property.tokens)) ++ close) &&
-      Property.afterOKList close rest
+  | (test, body) :: cs => Expr.caseWF T test && Stmt.allClauseWF T fn loop body && Stmt.clausesWF T fn loop cs
+termination_by cs => (sizeOf cs, 8)
+
+/-- The statements of a clause: each is a `break`, which `parseClause` reads
+itself, or a statement that `parseStatement` reads. -/
+def Stmt.allClauseWF (T : Edition) (fn loop : Bool) : List Stmt → Bool
+  | [] => true
+  | s :: ss => (s.isBreak || s.wf T fn loop) && Stmt.allClauseWF T fn loop ss
+termination_by ss => (sizeOf ss, 8)
 
 end
 
@@ -1223,7 +1341,9 @@ theorem Expr.head_wf {T : Edition} : ∀ (e : Expr) (level : Level), e.wfAt T le
   | .arrow _ parens ps _, _, _ => by
     rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp <;>
       simp [Expr.tokens, Expr.words, hp, identWord, enclose, punctWord]
-  | .arrowBlock .., level, h => by cases level <;> simp [Expr.wfAt] at h
+  | .arrowBlock _ parens ps _, _, _ => by
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp <;>
+      simp [Expr.tokens, Expr.words, hp, identWord, enclose, punctWord]
   | .unary _ op _, _, _ => by
     cases op <;> simp [Expr.tokens, Expr.words, UnaryOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord]
   | .prefix _ op _, _, _ => by cases op <;> simp [Expr.tokens, Expr.words, UpdateOp.symbol, punctWord]
@@ -3453,8 +3573,9 @@ theorem wfAt_cond_eq {T : Edition} {e : Expr} (h : ∀ sp t a b, e ≠ .cond sp 
   cases e <;> simp_all [Expr.wfAt]
 
 theorem wfAt_assign_eq {T : Edition} {e : Expr} (h : ∀ sp op t v, e ≠ .assign sp op t v)
-    (h' : ∀ sp p ps b, e ≠ .arrow sp p ps b) : e.wfAt T .assign = e.wfAt T .cond := by
-  cases e <;> first | exact absurd rfl (h' _ _ _ _) | simp_all [Expr.wfAt]
+    (h' : ∀ sp p ps b, e ≠ .arrow sp p ps b)
+    (h'' : ∀ sp p ps b, e ≠ .arrowBlock sp p ps b) : e.wfAt T .assign = e.wfAt T .cond := by
+  cases e <;> first | exact absurd rfl (h' _ _ _ _) | exact absurd rfl (h'' _ _ _ _) | simp_all [Expr.wfAt]
 
 theorem ends_cond_eq {e : Expr} (h : ∀ sp t a b, e ≠ .cond sp t a b) : Ends .cond e = EndsCond := by
   cases e <;> first | exact absurd rfl (h _ _ _ _) | rfl
@@ -3958,7 +4079,7 @@ theorem TokPred.join {P : List TokenKind → Prop} (hP : TokPred P) : ∀ {xs : 
       (TokPred.join hP fun z hz => h z (by simp at hz ⊢; rcases hz with h' | h' <;> simp [h'])))
 
 theorem TokPred.kind {P : List TokenKind → Prop} (hP : TokPred P) (k : VarKind) : P k.word := by
-  cases k <;> exact hP.one (by simp [VarKind.word, keywordWord, identWord])
+  cases k <;> exact hP.one (by simp)
 
 theorem TokPred.typeAnn {P : List TokenKind → Prop} (hP : TokPred P) :
     ∀ ty : Option TypeExpr, P (typeAnnotation ty).flatten
@@ -4020,7 +4141,7 @@ theorem TokPred.semi {P : List TokenKind → Prop} (hP : TokPred P) : P [.punct 
 theorem TokPred.opt {P : List TokenKind → Prop} (hP : TokPred P) :
     ∀ (o : Option Expr), OptP P o → P (match o with | some e => e.words | none => []).flatten
   | none, _ => hP.nil
-  | some e, h => h
+  | some _, h => h
 
 theorem TokPred.optEq {P : List TokenKind → Prop} (hP : TokPred P) :
     ∀ (o : Option Expr), OptP P o → P (match o with | some e => punctWord "=" :: e.words | none => []).flatten
@@ -4479,13 +4600,14 @@ theorem Expr.leftArrow_wf {T : Edition} : ∀ (e : Expr) (level : Level), e.wfAt
 /-- An expression at the level of assignments that is not an arrow function
 starts with none. -/
 theorem Expr.leftArrow_assign {T : Edition} {e : Expr} (he : e.wfAt T .assign = true)
-    (hna : ∀ sp p ps b, e ≠ .arrow sp p ps b) : e.leftArrow = false := by
+    (hna : ∀ sp p ps b, e ≠ .arrow sp p ps b)
+    (hnb : ∀ sp p ps b, e ≠ .arrowBlock sp p ps b) : e.leftArrow = false := by
   by_cases hasg : ∃ sp op t v, e = .assign sp op t v
   · obtain ⟨sp, op, t, v, rfl⟩ := hasg
     simp [Expr.wfAt] at he
     simpa [Expr.leftArrow] using Expr.leftArrow_wf t .cond he.1.1.1 (by simp)
   · have hne : ∀ sp op t v, e ≠ .assign sp op t v := fun sp op t v h' => hasg ⟨sp, op, t, v, h'⟩
-    exact Expr.leftArrow_wf e .cond (by rw [← wfAt_assign_eq hne hna]; exact he) (by simp)
+    exact Expr.leftArrow_wf e .cond (by rw [← wfAt_assign_eq hne hna hnb]; exact he) (by simp)
 
 /-- A list in parentheses that starts with a pattern takes the second probe of
 `arrowStart`, past its matching parenthesis. -/
@@ -4502,10 +4624,9 @@ theorem arrowStart_pattern {J after : List TokenKind} (hJ : ParenBalanced J)
     simp [Parse.arrowStart, h1]
 
 /-- `arrowStart` finds every arrow function that the printer writes. -/
-theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr) (after : List TokenKind)
+theorem arrowStart_params (parens : Bool) (ps : List Param) (bt after : List TokenKind)
     (hopt : ∀ p ∈ ps, p.optional = false) :
-    Parse.arrowStart ((Expr.arrow sp parens ps b).tokens ++ after) = true := by
-  rw [Expr.tokens_arrow]
+    Parse.arrowStart ((arrowParams parens ps).flatten ++ .punct "=>" :: bt ++ after) = true := by
   rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
   · simp [hp, identWord, Parse.arrowStart, Parse.namedArrowStart]
   rw [hp, enclose_params_flatten]
@@ -4534,7 +4655,17 @@ theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr
             (Param.bindingWords ⟨sp', n, o, ty, some pat⟩).flatten ++
               .punct "," :: joined "," ((q :: qs).map fun p => p.bindingWords.flatten) := rfl
         rw [e, List.head?_append, hfirst]; rfl
-    simpa [List.append_assoc] using arrowStart_pattern (after := b.tokens ++ after) hbal hhead
+    simpa [List.append_assoc] using arrowStart_pattern (after := bt ++ after) hbal hhead
+
+theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr) (after : List TokenKind)
+    (hopt : ∀ p ∈ ps, p.optional = false) :
+    Parse.arrowStart ((Expr.arrow sp parens ps b).tokens ++ after) = true := by
+  rw [Expr.tokens_arrow]; exact arrowStart_params parens ps _ after hopt
+
+theorem arrowStart_arrowBlock (sp : Span) (parens : Bool) (ps : List Param) (b : Stmt) (after : List TokenKind)
+    (hopt : ∀ p ∈ ps, p.optional = false) :
+    Parse.arrowStart ((Expr.arrowBlock sp parens ps b).tokens ++ after) = true := by
+  rw [Expr.tokens_arrowBlock]; exact arrowStart_params parens ps _ after hopt
 
 theorem namedArrowStart_take : ∀ ks : List TokenKind, Parse.namedArrowStart (ks.take 4) = Parse.namedArrowStart ks
   | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] => rfl
@@ -4704,7 +4835,8 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
       ReadsE T (Parse.parseConditional blk f) x (Ends .cond x))
     (hA : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
       ReadsE T (Parse.parseAssign blk f) x EndsAssign)
-    (hR : ∀ sp p ps b, e = .arrow sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign) :
+    (hR : ∀ sp p ps b, e = .arrow sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign)
+    (hRB : ∀ sp p ps b, e = .arrowBlock sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign) :
     ReadsE T (Parse.parseAssign blk (f + 1)) e EndsAssign := by
   intro s ts rest hT hs hl ht hn hr hends ha
   have hkinds : s.rest.map (·.kind) = e.tokens ++ rest.map (·.kind) := by
@@ -4724,9 +4856,25 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     simp only [↓reduceIte]
     rw [Parse.bind_eq hp]
     rfl
+  by_cases harb : ∃ sp p ps b, e = .arrowBlock sp p ps b
+  · obtain ⟨sp, p, ps, b, rfl⟩ := harb
+    obtain ⟨e', s₁, hp, hee, hL⟩ := hRB sp p ps b rfl s ts rest hT hs hl ht hn hr hends ha
+    refine ⟨e', s₁, ?_, hee, hL⟩
+    simp only [Parse.parseAssign]
+    rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
+    have hopt : ∀ q ∈ ps, q.optional = false := fun q hq => by
+      simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
+      have hw := he.1.1.2 q hq
+      simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at hw
+      exact hw.1
+    rw [Parse.bind_eq (Parse.startsArrow_eq s), hkinds, arrowStart_arrowBlock _ _ _ _ _ hopt]
+    simp only [↓reduceIte]
+    rw [Parse.bind_eq hp]
+    rfl
   have hna : ∀ sp p ps b, e ≠ .arrow sp p ps b := fun sp p ps b h' => harr ⟨sp, p, ps, b, h'⟩
+  have hnb : ∀ sp p ps b, e ≠ .arrowBlock sp p ps b := fun sp p ps b h' => harb ⟨sp, p, ps, b, h'⟩
   have hsa : Parse.startsArrow s = .ok false s := by
-    rw [Parse.startsArrow_eq, hkinds, Expr.arrowStart_false e (Expr.leftArrow_assign he hna)]
+    rw [Parse.startsArrow_eq, hkinds, Expr.arrowStart_false e (Expr.leftArrow_assign he hna hnb)]
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     simpa using hends.2.1 u rfl
   obtain ⟨x, ts', rfl, _⟩ := Touching.head ht
@@ -4781,7 +4929,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
         | rw [Parse.pure_bind]) <;>
       rw [Parse.bind_eq hsk, Parse.bind_eq hpv, Parse.bind_eq (Parse.spanFrom_eq _ _)] <;> rfl
   · have hne : ∀ sp op t v, e ≠ .assign sp op t v := fun sp op t v h' => hasg ⟨sp, op, t, v, h'⟩
-    have he' : e.wfAt T .cond = true := by rw [← wfAt_assign_eq hne hna]; exact he
+    have he' : e.wfAt T .cond = true := by rw [← wfAt_assign_eq hne hna hnb]; exact he
     have hends' : Ends .cond e rest := by
       by_cases hc : ∃ sp t a b, e = .cond sp t a b
       · obtain ⟨sp, t, a, b, rfl⟩ := hc; exact hends
@@ -4955,8 +5103,16 @@ theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g
           (by have := Expr.height_le_heightOf hx; simp only [need, Level.cost]; omega))
   | _ => simp [Expr.wfAt] at he
 
+/-- `parseArrow`, with the block parser `blk`, reads every well-formed arrow
+function whose body is a block. The statement round trip discharges this for
+the block parser that `parseStatement` passes. -/
+def ArrowBlocksRead (blk : ParseM Stmt) (T : Edition) : Prop :=
+  ∀ (g : Nat) (sp : Span) (parens : Bool) (ps : List Param) (b : Stmt),
+    (Expr.arrowBlock sp parens ps b).wfAt T .assign = true →
+      ReadsE T (Parse.parseArrow blk (g + 1)) (.arrowBlock sp parens ps b) EndsAssign
+
 /-- The step of the induction on fuel. -/
-theorem allRead_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g) : AllRead blk T (f + 1) := by
+theorem allRead_succ {T : Edition} (f : Nat) (hB : ArrowBlocksRead blk T) (IH : ∀ g ≤ f, AllRead blk T g) : AllRead blk T (f + 1) := by
   intro level e he hn
   simp only [need] at hn
   cases level with
@@ -5005,8 +5161,13 @@ theorem allRead_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g)
         simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
         exact parseArrow_reads g sp p ps b he.1.1.1 he.1.1.2 he.2
           (IH g (by omega) .assign b he.1.2 (by simp only [need, Level.cost]; omega)))
+      (fun sp p ps b h => by
+        subst h
+        simp only [Expr.height] at hn
+        obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
+        exact hB g sp p ps b he)
 
-theorem exprs_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllRead blk T g := by
+theorem exprs_read_le (T : Edition) (hB : ArrowBlocksRead blk T) : ∀ f, ∀ g ≤ f, AllRead blk T g := by
   intro f
   induction f with
   | zero =>
@@ -5020,13 +5181,14 @@ theorem exprs_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllRead blk T g := by
     · exact ih g h
     · have : g = f + 1 := by omega
       subst this
-      exact allRead_succ f ih
+      exact allRead_succ f hB ih
 
 /-- The parser's round trip for expressions, on tokens: with fuel `f`, the
 function for each level reads the printed tokens of every expression that is
 well formed there and needs at most `f`, as that expression apart from spans,
 whatever follows that ends the level. -/
-theorem exprs_read (T : Edition) (f : Nat) : AllRead blk T f := exprs_read_le T f f (Nat.le_refl _)
+theorem exprs_read (T : Edition) (hB : ArrowBlocksRead blk T) (f : Nat) : AllRead blk T f :=
+  exprs_read_le T hB f f (Nat.le_refl _)
 
 /-! ### What follows an expression -/
 
@@ -5842,18 +6004,20 @@ theorem need_le_budget {e : Expr} {level : Level} {s : ParseState} {ts rest : Li
 
 /-- `parseAssign`, with the fuel that `budget` gives, reads every assignment
 expression. -/
-theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true) :
+theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
+    (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseAssign blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
-    exprs_read T (10 * (s.left + 1)) .assign e he (by have := need_le_budget (level := .assign) hs hl ht; omega)
+    exprs_read T hB (10 * (s.left + 1)) .assign e he (by have := need_le_budget (level := .assign) hs hl ht; omega)
       s ts rest hT hs hl ht hn hr hE ha
 
 /-- `parseExpression`, with the fuel that `budget` gives, reads every
 assignment expression that no `,` follows. -/
-theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true) :
+theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
+    (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] → EndsExpr rest → e.afterOK (rest.map Token.seen) = true →
@@ -5863,7 +6027,7 @@ theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign =
   have hb := need_le_budget (level := .assign) hs hl ht
   obtain ⟨g, hg⟩ : ∃ g, 10 * (s.left + 1) = g + 1 := ⟨10 * s.left + 9, by omega⟩
   rw [hg]
-  exact expression_reads g e (exprs_read T g .assign e he (by omega)) s ts rest hT hs hl ht hn hr hE ha
+  exact expression_reads g e (exprs_read T hB g .assign e he (by omega)) s ts rest hT hs hl ht hn hr hE ha
 
 theorem Expr.isObjectPattern_erase (e : Expr) :
     e.erase.isObjectPattern = e.isObjectPattern := by
@@ -5905,14 +6069,14 @@ theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (aft
       cases ps <;> simp_all [Property.afterOKList, Property.afterOK, Expr.afterOK]
 
 theorem parseObjectPattern_budget {T : Edition} (e : Expr) (hp : e.isObjectPattern = true)
-    (he : e.wfAt T .primary = true) :
+    (he : e.wfAt T .primary = true) (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] →
       ∃ e' s', Parse.parsePrimary blk (10 * (s.left + 1)) s = .ok e' s' ∧
         e'.erase = e.erase ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr
-  apply exprs_read T (10 * (s.left + 1)) .primary e he
+  apply exprs_read T hB (10 * (s.left + 1)) .primary e he
     (by have := need_le_budget (level := .primary) hs hl ht; omega)
     s ts rest hT hs hl ht hn hr
   · trivial
