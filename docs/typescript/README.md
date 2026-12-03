@@ -158,13 +158,18 @@ with a return type. It also refuses one with an optional parameter:
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
 
-Block-bodied arrows are not supported where an enclosing `<` or `<<`
+Block-bodied arrow expressions are not supported where an enclosing `<` or `<<`
 type-argument probe can scan into the body, even through parentheses, array
 literals or object literals. This includes `x < (() => { return 1; })`.
 Move the arrow into a preceding `const` and compare the name instead.
 The restriction prevents the printer's statement layout from changing how
 the enclosing comparison parses. A top-level expression operator that
 ends the probe, such as `+` or `&&`, also ends this restriction.
+The check preserves local `const g = (...) => { ... }` declarations, which
+the parser already reads as local functions. This remains true when the
+probe crosses a statement boundary without an explicit semicolon. An
+expression arrow inside such a declaration is still refused if the probe
+reaches it.
 
 The element parameter of a callback may be an array pattern when the array
 holds tuples, as in `entries.map(([k, v]) => v)`. This works for `map`, with

@@ -74,11 +74,7 @@ another `>` or an `=` fails the follow-token test, as in `>>` and `>=`,
 so only the last `>` of `>>` or `>>>` can pass.
 After a candidate fails the follow-token test, later candidates still count.
 Thus `b > c, d > (e)` cannot pass just because the first `>` is followed by
-an identifier.
-
-The probe also refuses a block-bodied arrow before its stopping point.
-Printing the statements in that body can change the follow-token test for
-an internal `>`. Expression-bodied arrows do not need this restriction. -/
+an identifier. -/
 def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
@@ -92,26 +88,29 @@ def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else possibleTypeArgumentClose depth rest
     | .punct ">" => canFollowTypeArgumentsInExpression rest || possibleTypeArgumentClose depth rest
-    | .punct "=>" => blockArrowProbeHead (rest.head?.map (·.kind)) || possibleTypeArgumentClose depth rest
     | _ => possibleTypeArgumentClose depth rest
 
-/-- Find the block-arrow refusal separately so that the guard can explain
-it. The stopping points match `possibleTypeArgumentClose`, but a `>` does
-not stop this scan. -/
-def blockArrowInTypeArgumentProbe (depth : Nat) : List Token → Bool
-  | [] => false
+/-- Record arrow tokens whose block bodies an enclosing `<` probe reaches.
+Each position is the number of tokens after the arrow, so consuming earlier
+tokens does not change it. The parser checks these positions only when it
+constructs an expression arrow. A local `const` arrow declaration follows a
+different parser path, so it keeps main's behavior across an ASI boundary. -/
+def blockArrowProbePositions (depth : Nat) : List Token → List Nat
+  | [] => []
   | t :: rest =>
     match t.kind with
-    | .eof => false
-    | .punct "(" | .punct "[" | .punct "{" => blockArrowInTypeArgumentProbe (depth + 1) rest
+    | .eof => []
+    | .punct "(" | .punct "[" | .punct "{" => blockArrowProbePositions (depth + 1) rest
     | .punct ")" | .punct "]" | .punct "}" =>
-      if depth == 0 then false else blockArrowInTypeArgumentProbe (depth - 1) rest
+      if depth == 0 then [] else blockArrowProbePositions (depth - 1) rest
     | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
-      if depth == 0 then false else blockArrowInTypeArgumentProbe depth rest
+      if depth == 0 then [] else blockArrowProbePositions depth rest
     | .punct "=>" =>
-      (rest.head?.map (·.kind) == some (.punct "{")) || blockArrowInTypeArgumentProbe depth rest
-    | _ => blockArrowInTypeArgumentProbe depth rest
+      if rest.head?.any (·.isPunct "{") then
+        rest.length :: blockArrowProbePositions depth rest
+      else blockArrowProbePositions depth rest
+    | _ => blockArrowProbePositions depth rest
 
 end tolean.TypeScript.Syntax.Parse

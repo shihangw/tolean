@@ -49,6 +49,10 @@ structure ParseState where
   /-- Only failed parses set this flag, so enclosing diagnostic wrappers do
   not repeat a lookahead for the same error. -/
   arrowDefaultChecked : Bool := false
+  /-- A preceding `<` or `<<` probe reached these arrow tokens. Each entry is
+  `left` just after that arrow. Only the expression-arrow parser refuses
+  them. The local-declaration path does not consult this list. -/
+  blockArrowProbes : List Nat := []
 
 abbrev ParseM := EStateM ParseError ParseState
 
@@ -391,15 +395,25 @@ or `<<` that a later `>` outside balanced groups could close, unless a
 top-level expression operator first rules out a list of types, or unless
 the token after each such `>` fails
 TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
-cannot follow type arguments. A block-bodied arrow inside this scan is
-also refused, because printing its statements can change that follow test. -/
+cannot follow type arguments. The guard also records block arrows reached
+by this scan. The expression-arrow parser refuses those bodies, because
+printing their statements can change that follow test. The local-arrow
+declaration parser keeps its existing behavior. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do
   let rest := (← get).rest.drop 1
   if possibleTypeArgumentClose 0 rest then
-    failAt lt (if blockArrowInTypeArgumentProbe 0 rest then
-      "a block-bodied arrow function inside the right operand of < is not supported; move it into a const"
-    else "tsc may read this '<' as the start of type arguments; " ++
+    failAt lt ("tsc may read this '<' as the start of type arguments; " ++
       "add parentheses around the comparison")
+  let positions := blockArrowProbePositions 0 rest
+  modify fun s => { s with blockArrowProbes := positions ++ s.blockArrowProbes }
+
+/-- Refuse a block-bodied expression arrow reached by an earlier `<` probe.
+Call just after reading its `=>`. A local arrow declaration never calls
+this check. -/
+def refuseProbedBlockArrow (arrow : Token) : ParseM Unit := do
+  let state ← get
+  if state.blockArrowProbes.contains state.left then
+    failAt arrow "a block-bodied arrow function inside the right operand of < is not supported; move it into a const"
 
 /-- `tsc` reads `(a)` or `async(a)` followed by `{` as an arrow function that
 lacks its `=>`, even across a line break, and reports an error. JavaScript
@@ -904,6 +918,7 @@ def parseArrow (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   if arrow.newlineBefore then failAt arrow "tsc may read this '=>' after a line break as an arrow function, which ECMA-262 does not allow"
   let t ← peek
   if t.isPunct "{" then
+    refuseProbedBlockArrow arrow
     let body ← block
     return .arrowBlock (← spanFrom first.span.start) (first.isPunct "(") params body
   let body ← parseAssign block fuel
@@ -1283,8 +1298,8 @@ def parseLocalFunction (parseBody : ParseM Stmt) : ParseM Stmt := do
 
 /-- The rest of the head of a local arrow function, after `=`: the
 parameters, the return type and `=>`, when a `{` comes next. It reads what
-`parseArrow` reads up to the `{`, which `parseArrow` refuses, so the two
-never both succeed. -/
+`parseArrow` reads up to the `{`, but keeps the local declaration's named
+parameters and optional return type. -/
 def localArrowRest : ParseM (Option (List Param × Option TypeExpr)) := do
   let params ← parseArrowParams
   let mut returnType := none

@@ -1,8 +1,19 @@
 import { expect, test } from 'vitest';
+import ts from 'typescript';
 
 import { auditParserSnapshots, type ParserSnapshot } from './checkParserDifferential.ts';
 import { tscAst } from './tscAst.ts';
-import { parserShapes } from './parserDifferentialInputs.ts';
+import { callbackProbeRefusalCases, callbackRoundTripCases, parserShapes } from './parserDifferentialInputs.ts';
+
+test('callback probe controls are diagnostic-free TypeScript', () => {
+  for (const [name, source] of [...callbackProbeRefusalCases, ...callbackRoundTripCases]) {
+    const tree = ts.createSourceFile(`${name}.ts`, source, ts.ScriptTarget.ES2024, true, ts.ScriptKind.TS);
+    expect((tree as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics, name).toEqual([]);
+  }
+  for (const [name, source] of callbackRoundTripCases) {
+    expect(tscAst(`${name}.ts`, source, undefined, true).kind, name).toBe('tree');
+  }
+});
 
 test('the shape generator retains all comparison and generic-call controls', () => {
   const shapes = parserShapes();

@@ -95,11 +95,9 @@ theorem possibleTypeArgumentClose_fields {a b : List Token}
       obtain ⟨⟨hk, _⟩, ht⟩ := h
       have hrec : ∀ n, Parse.possibleTypeArgumentClose n a = Parse.possibleTypeArgumentClose n b :=
         fun n => ih ht n
-      have hnext : a.head?.map (·.kind) = b.head?.map (·.kind) := by
-        cases a <;> cases b <;> simp_all
       simp only [Parse.possibleTypeArgumentClose]
       rw [hk]
-      split <;> simp only [hrec, hnext, canFollowTypeArguments_fields ht]
+      split <;> simp only [hrec, canFollowTypeArguments_fields ht]
 
 /-- The new scan cannot reject anything the old scan already permits. -/
 theorem possibleTypeArgumentClose_of_closes_false (depth : Nat) (ts : List Token)
