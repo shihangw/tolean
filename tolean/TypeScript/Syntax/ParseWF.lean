@@ -5084,8 +5084,54 @@ theorem localArrowHeadTry_of_declaration {T : Edition}
           obtain ⟨rfl, _⟩ := h
           simp [VarDecl.isLocalArrow] at hc
 
-/-- What `parseArrow` gives, when `parseAssign` gives its body. -/
-theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
+/-- A block callback preserves its caller's flags, but checks its body in
+the function context that the callback establishes. Its source tokens also
+preserve the close scan and its observations. -/
+structure GaveBlock (T : Edition) (s : ParseState) (body : Stmt) (s' : ParseState) : Prop where
+  ready : Ready s'
+  kept : Kept s s'
+  block : body.isBlock = true
+  wf : body.wf T true false = true
+  ok : WordsOK T body.blockWords
+  tokens : PastSkel s s' (skel body.blockWords.flatten)
+  obs : PastObs s s' body.blockWords.flatten
+
+def GivesBlock (T : Edition) (p : ParseM Stmt) : Prop :=
+  ∀ s body s', Ready s → s.target = T → p s = .ok body s' → GaveBlock T s body s'
+
+/-- Source and printed fragments have the same continuation summary at
+depths at least `floor`. Statements need floor one because the printer may
+insert a semicolon that the source omitted. -/
+def PastSummary (floor : Nat) (s s' : ParseState) (print : List TokenKind) : Prop :=
+  ∃ src hit, s.rest = src ++ s'.rest ∧
+    ScanSummary floor hit (src.map (·.kind)) ∧ ScanSummary floor hit print
+
+theorem PastSummary.refl (floor : Nat) (s : ParseState) : PastSummary floor s s [] :=
+  ⟨[], false, rfl, ScanSummary.nil floor, ScanSummary.nil floor⟩
+
+theorem PastSummary.trans {floor : Nat} {s₁ s₂ s₃ : ParseState} {a b : List TokenKind}
+    (h₁ : PastSummary floor s₁ s₂ a) (h₂ : PastSummary floor s₂ s₃ b) :
+    PastSummary floor s₁ s₃ (a ++ b) := by
+  obtain ⟨x, hx, hstx, hsx, hpx⟩ := h₁
+  obtain ⟨y, hy, hsty, hsy, hpy⟩ := h₂
+  exact ⟨x ++ y, hx || hy, by rw [hstx, hsty, List.append_assoc],
+    by simpa only [List.map_append] using hsx.append hsy, hpx.append hpy⟩
+
+theorem PastSummary.pastSkel {s s' : ParseState} {print : List TokenKind}
+    (h : PastSummary 0 s s' print) : PastSkel s s' (skel print) := by
+  obtain ⟨src, hit, hst, hs, hp⟩ := h
+  exact ⟨src, hst, (scanEq_skel _).trans ((hs.scanEq hp).trans (scanEq_skel _).symm)⟩
+
+/-- The source facts that must accompany a statement output proof before
+the statement can serve as an expression's block body. -/
+def TracesS (floor : Nat) (T : Edition) (p : ParseM Stmt) : Prop :=
+  ∀ s body s', Ready s → s.target = T → p s = .ok body s' →
+    PastSummary floor s s' body.blockWords.flatten ∧ PastObs s s' body.blockWords.flatten
+
+/-- What `parseArrow` gives, when its expression and block callbacks
+preserve the source scan as well as well-formedness. -/
+theorem parseArrow_gives {T : Edition} {f : Nat}
+    (hBlk : GivesBlock T blk) (hA : GivesE T .assign (Parse.parseAssign blk f)) :
     GivesE T .assign (Parse.parseArrow blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨first, r, hs⟩ := hR.cons
@@ -5102,9 +5148,40 @@ theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.p
   obtain ⟨_, h⟩ := fail_inv h
   obtain ⟨u, r₃, hs₂⟩ := hR₂.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
-  obtain ⟨hnu, h⟩ := fail_inv h
-  rw [Parse.bind_ok] at h; obtain ⟨body, s₃, hb, h⟩ := h
   have hT₂ : (past s₁ ar r₂).target = T := hK₁.target_eq.trans hT
+  by_cases hbrace : u.isPunct "{" = true
+  · rw [if_pos hbrace, Parse.bind_ok] at h
+    obtain ⟨body, s₃, hb, h⟩ := h
+    have gb := hBlk _ _ _ hR₂ hT₂ hb
+    rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨bsrc, hb1, hb2⟩ := gb.tokens
+    have hst : s.rest = psrc ++ ar :: (bsrc ++ s₃.rest) := by rw [hp1, hs₁', ← hb1]
+    refine ⟨gb.ready, hK₁.trans ((Kept.past _ _ _).trans gb.kept),
+      ⟨psrc ++ ar :: bsrc, by rw [hst]; simp, ?_, ?_⟩,
+      ?_, ?_,
+      ((hpobs.trans (PastObs.tok hs₁')).trans gb.obs).of_eq
+        (by simp [Expr.tokens_arrowBlock, hark]),
+      fun _ _ => rfl⟩
+    · rw [Expr.tokens_arrowBlock]
+      simp only [List.map_append, List.map_cons, skel_append, hark, skel_nonSkel (k := .punct "=>") rfl]
+      scan_congr
+    · rw [Expr.tokens_arrowBlock]
+      have hne : (arrowParams (first.isPunct "(") ps).flatten ≠ [] := by intro h'; rw [h'] at hhead; simp at hhead
+      have hfirst : (psrc.map (·.kind) ++ (ar :: bsrc).map (·.kind)).head? = some first.kind := by
+        have := congrArg (fun l : List Token => (l.map (·.kind)).head?) hst
+        simp only [hs, List.map_cons, List.head?_cons, List.map_append] at this
+        rw [this]; simp
+      simp only [List.map_append] at hfirst ⊢
+      rw [hfirst]
+      cases hf : (arrowParams (first.isPunct "(") ps).flatten with
+      | nil => exact absurd hf hne
+      | cons k ks => rw [hf] at hhead; simpa using hhead.symm
+    · simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true]
+      exact ⟨⟨⟨hshape, hpw⟩, gb.block⟩, gb.wf⟩
+    · simpa [Expr.words] using hpok.append (WordsOK.cons (ok_punct (by decide)) gb.ok)
+  rw [if_neg hbrace, Parse.pure_bind] at h
+  rw [Parse.bind_ok] at h; obtain ⟨body, s₃, hb, h⟩ := h
   have gb := hA _ _ _ hR₂ hT₂ hb
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
@@ -5121,7 +5198,7 @@ theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.p
       have e := hs₂.symm.trans hb1
       simp only [List.cons_append, List.cons.injEq] at e
       have hu : b0.kind ≠ .punct "{" := by
-        rw [← e.1]; exact fun e' => hnu (by simp [Token.isPunct, e'])
+        rw [← e.1]; exact fun e' => hbrace (by simp [Token.isPunct, e'])
       simp [notFirst, hk, ← hb3, hu]
   refine ⟨gb.ready, hK₁.trans ((Kept.past _ _ _).trans gb.kept), ⟨psrc ++ ar :: bsrc, by rw [hst]; simp, ?_, ?_⟩,
     ?_, ?_,
@@ -5146,9 +5223,9 @@ theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.p
     exact ⟨⟨⟨hshape, hpw⟩, gb.wf⟩, hbrace⟩
   · simpa [Expr.words] using hpok.append (WordsOK.cons (ok_punct (by decide)) gb.ok)
 
-/-- Every function of the expression parser gives what `GaveE` states, at its
-level, for every amount of fuel. -/
-theorem exprs_give (T : Edition) : ∀ f : Nat,
+/-- The expression fuel induction uses the same block-output contract at
+every expression level. The block callback has its own statement fuel. -/
+theorem exprs_give_with_block (T : Edition) (hBlk : GivesBlock T blk) : ∀ f : Nat,
     GivesE T .assign (Parse.parseExpression blk f) ∧ GivesE T .assign (Parse.parseAssign blk f) ∧
     GivesE T .cond (Parse.parseConditional blk f) ∧ (∀ m, GivesBin T m (Parse.parseBinary blk f m)) ∧
     GivesE T .unary (Parse.parseUnary blk f) ∧ GivesE T .postfix (Parse.parsePostfix blk f) ∧
@@ -5176,12 +5253,27 @@ theorem exprs_give (T : Edition) : ∀ f : Nat,
       | (simp only [Parse.parseObjectLiteral] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
       | (simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok] at h; exact absurd h (outOfFuel_ne_ok _ _ _))
   | f + 1 => by
-    obtain ⟨hE, hA, hC, hB, hU, hP, hL, hArgs, hArr, hProp, hObj, hPrim, hW, hNew⟩ := exprs_give T f
+    obtain ⟨hE, hA, hC, hB, hU, hP, hL, hArgs, hArr, hProp, hObj, hPrim, hW, hNew⟩ :=
+      exprs_give_with_block T hBlk f
     exact ⟨parseExpression_gives hA, parseAssign_gives hA hC hW, parseConditional_gives hA (hB 0),
       fun m => parseBinary_gives hB hU, parseUnary_gives hU hL hP, parsePostfix_gives hL,
       parseLeftHandSide_gives hE hArgs hPrim, parseArguments_gives hA, parseArrayLiteral_gives hA,
       parseProperty_gives hA, parseObjectLiteral_gives hProp, parsePrimary_gives hE hArr hObj hNew,
-      parseArrow_gives hA, parseNew_gives hArgs⟩
+      parseArrow_gives hBlk hA, parseNew_gives hArgs⟩
+
+/-- Every function of the expression parser gives what `GaveE` states, at its
+level, for every amount of fuel. -/
+theorem exprs_give (T : Edition) : ∀ f : Nat,
+    GivesE T .assign (Parse.parseExpression blk f) ∧ GivesE T .assign (Parse.parseAssign blk f) ∧
+    GivesE T .cond (Parse.parseConditional blk f) ∧ (∀ m, GivesBin T m (Parse.parseBinary blk f m)) ∧
+    GivesE T .unary (Parse.parseUnary blk f) ∧ GivesE T .postfix (Parse.parsePostfix blk f) ∧
+    GivesE T .lhs (Parse.parseLeftHandSide blk f) ∧ GivesArgs T (Parse.parseArguments blk f) ∧
+    GivesE T .primary (Parse.parseArrayLiteral blk f) ∧
+    GivesItem T (fun q => Property.wf T q && q.words.all (Word.ok T)) Property.tokens (fun after q => q.afterOK after)
+      (Parse.parseProperty blk f) ∧
+    GivesE T .primary (Parse.parseObjectLiteral blk f) ∧ GivesE T .primary (Parse.parsePrimary blk f) ∧
+    GivesE T .assign (Parse.parseArrow blk f) ∧ GivesNew T (Parse.parseNew blk f) := by
+  exact exprs_give_with_block T
 
 /-! ### What comes after an expression -/
 
@@ -5551,6 +5643,23 @@ theorem ImportName.wordsOK {T : Edition} (n : ImportName) (hn : Word.ok T (ident
 
 /-- Every line that `st` prints, at every depth, has words that lex back. -/
 def StmtOK (T : Edition) (st : Stmt) : Prop := ∀ d, ∀ l ∈ st.lines d, WordsOK T l.2
+
+theorem WordsOK.joinWordLines {T : Edition} : ∀ lines : List (List Word),
+    (∀ ws ∈ lines, WordsOK T ws) → WordsOK T (joinWordLines lines)
+  | [], _ => WordsOK.nil
+  | [ws], h => h ws (by simp)
+  | ws :: next :: more, h => by
+    exact (h ws (by simp)).append
+      (WordsOK.cons (by simp [lineBreak, Word.ok])
+        (WordsOK.joinWordLines (next :: more) (fun xs hx => h xs (by simp [hx]))))
+
+theorem StmtOK.blockWords {T : Edition} {st : Stmt} (h : StmtOK T st) :
+    WordsOK T st.blockWords := by
+  rw [st.blockWords_eq_join 0]
+  apply WordsOK.joinWordLines
+  intro ws hw
+  obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hw
+  exact h 0 l hl
 
 theorem StmtOK.one {T : Edition} {st : Stmt} {ws : List Word} (h : ∀ d, st.lines d = [(d, ws)])
     (hw : WordsOK T ws) : StmtOK T st := by
@@ -5930,6 +6039,82 @@ def GivesS (T : Edition) (p : ParseM Stmt) : Prop :=
       (st.isDecl = true → ∀ x ∈ s.rest.head?,
         x.kind = .keyword "const" ∨ x.kind = .ident "let" ∨ x.kind = .keyword "function") ∧
       StmtOK T st
+
+theorem Stmt.blockWordsOf_append (a b : List Stmt) :
+    Stmt.blockWordsOf (a ++ b) = Stmt.blockWordsOf a ++ Stmt.blockWordsOf b := by
+  induction a with
+  | nil => rfl
+  | cons s ss ih => simp [Stmt.blockWordsOf, ih, List.append_assoc]
+
+theorem blockStep_traces {T : Edition} {p : ParseM Stmt}
+    (hp : GivesS T p) (ht : TracesS 1 T p) {s₀ : ParseState} {items items' : Array Stmt}
+    {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
+    (hI : Ready st ∧ Kept s₀ st ∧
+      PastSummary 1 s₀ st (Stmt.blockWordsOf items.toList).flatten ∧
+      PastObs s₀ st (Stmt.blockWordsOf items.toList).flatten)
+    (h : Parse.blockStep p items st = .ok (items', b) st') :
+    Ready st' ∧ Kept s₀ st' ∧
+      PastSummary 1 s₀ st' (Stmt.blockWordsOf items'.toList).flatten ∧
+      PastObs s₀ st' (Stmt.blockWordsOf items'.toList).flatten := by
+  obtain ⟨hR, hK, hsk, hob⟩ := hI
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.blockStep] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+  by_cases hc : x.isPunct "}" = true
+  · rw [if_pos hc] at h
+    simp only [Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, _⟩, rfl⟩ := h
+    exact ⟨hR, hK, hsk, hob⟩
+  rw [if_neg hc, Parse.pure_bind] at h
+  by_cases he : x.isEof = true
+  · rw [if_pos he] at h
+    exact absurd h (unexpected_bind_ne_ok _ _ _ _ _ _)
+  rw [if_neg he, Parse.pure_bind, Parse.bind_ok] at h
+  obtain ⟨y, s₁, hy, h⟩ := h
+  obtain ⟨hR₁, hK₁, -⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hy
+  obtain ⟨hysk, hyob⟩ := ht _ _ _ hR (hK.target_eq.trans hT) hy
+  simp only [Parse.pure_ok, Prod.mk.injEq] at h
+  obtain ⟨⟨rfl, _⟩, rfl⟩ := h
+  refine ⟨hR₁, hK.trans hK₁, ?_, ?_⟩
+  · simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak] using hsk.trans hysk
+  · simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak] using hob.trans hyob
+
+theorem parseBlock_traces {T : Edition} {f : Nat}
+    (hS : GivesS T (Parse.parseStatement f)) (hTrace : TracesS 1 T (Parse.parseStatement f)) :
+    TracesS 0 T (Parse.parseBlock (f + 1)) := by
+  intro s st s' hR hT h
+  simp only [Parse.parseBlock] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨lb, s₁, hl, h⟩ := h
+  obtain ⟨hlk, r, hs, rfl, hR₁⟩ := expectPunct_inv hR hl
+  rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨items, s₂, hit, h⟩ := h
+  obtain ⟨hR₂, _, hsk, hob⟩ := (iterate_inv
+    (I := fun a st => Ready st ∧ Kept (past s lb r) st ∧
+      PastSummary 1 (past s lb r) st (Stmt.blockWordsOf a.toList).flatten ∧
+      PastObs (past s lb r) st (Stmt.blockWordsOf a.toList).flatten)
+    (fun _ _ _ _ _ hI hst => blockStep_traces (s₀ := past s lb r) hS hTrace
+      (show (past s lb r).target = T from hT) hI hst)
+    _ #[] _ items s₂
+    ⟨hR₁, Kept.refl _, PastSummary.refl 1 _, PastObs.refl _⟩ hit).1
+  rw [Parse.bind_ok] at h
+  obtain ⟨rb, s₃, hrb, h⟩ := h
+  obtain ⟨hrk, r₃, hs₃, rfl, _⟩ := expectPunct_inv hR₂ hrb
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  constructor
+  · obtain ⟨src, hit, hst, hsrc, hprint⟩ := hsk
+    refine ⟨lb :: src ++ [rb], hit, ?_, ?_, ?_⟩
+    · rw [hs, show (past s₂ rb r₃).rest = r₃ from rfl]
+      have hrest : r = src ++ s₂.rest := hst
+      rw [hrest, hs₃]
+      simp
+    · simpa [hlk, hrk] using hsrc.enclose (ho := Or.inr (Or.inr rfl))
+        (hc := Or.inr (Or.inr rfl))
+    · simpa [Stmt.blockWords, List.flatten_append, punctWord, lineBreak] using
+        hprint.enclose (ho := Or.inr (Or.inr rfl)) (hc := Or.inr (Or.inr rfl))
+  · simpa [Stmt.blockWords, List.flatten_append, punctWord, lineBreak, hlk, hrk] using
+      ((PastObs.tok hs).trans hob).trans (PastObs.tok hs₃)
 
 theorem blockStep_inv {T : Edition} {p : ParseM Stmt} (hp : GivesS T p) {s₀ : ParseState} {items items' : Array Stmt}
     {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
@@ -6483,6 +6668,20 @@ theorem parseBlock_block {n : Nat} {s s' : ParseState} {st : Stmt} (h : Parse.pa
     rw [Parse.bind_ok] at h; obtain ⟨_, _, _, h⟩ := h
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
     rfl
+
+theorem inFunctionBody_givesBlock {T : Edition} {n : Nat}
+    (hS : GivesS T (Parse.parseBlock n)) (hTrace : TracesS 0 T (Parse.parseBlock n)) :
+    GivesBlock T (Parse.inFunctionBody (Parse.parseBlock n)) := by
+  intro s body s' hR hT h
+  obtain ⟨s₁, hb, rfl⟩ := inFunctionBody_inv h
+  have hR' : Ready { s with inFunction := true, loopDepth := 0 } :=
+    ⟨hR.1, hR.2.1, hR.2.2.1, hR.2.2.2⟩
+  obtain ⟨hR₁, hK, hw, _, _, hok⟩ := hS _ _ _ hR' hT hb
+  obtain ⟨hsk, hob⟩ := hTrace _ _ _ hR' hT hb
+  refine ⟨⟨hR₁.1, hR₁.2.1, hR₁.2.2.1, hR₁.2.2.2⟩,
+    ⟨hK.eof_eq, rfl, rfl, hK.target_eq⟩, parseBlock_block hb, hw, hok.blockWords, ?_, ?_⟩
+  · exact hsk.pastSkel
+  · exact hob
 
 theorem mem_separated {sep : String} {w : Word} : ∀ {items : List (List Word)} {x : List Word},
     x ∈ items → w ∈ x → w ∈ separated sep items
