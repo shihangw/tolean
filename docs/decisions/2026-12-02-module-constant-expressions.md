@@ -58,7 +58,7 @@ an initializer. A computed divisor or exponent that is not bigint arithmetic
 on literals and earlier constants is refused too, such as `N > 1 ? 2n : 3n`,
 because the translator cannot work out its value without the number model.
 
-`??`, `instanceof`, `NaN` and spreads are refused in an initializer. None of
+`??`, `instanceof`, `~`, `NaN` and spreads are refused in an initializer. None of
 them is needed for the examples in #426, and each would need more rules in
 the interpreter's constant evaluator.
 

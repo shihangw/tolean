@@ -824,7 +824,7 @@ The translator refuses these forms:
   check its value.
 - A bigint `/`, `%` or `**` with a computed divisor or exponent inside an
   object literal.
-- `NaN`, `??`, `instanceof`, spreads and template literals in an
+- `NaN`, `??`, `instanceof`, `~`, spreads and template literals in an
   initializer. Template literals are refused everywhere for now.
 - An array or object constant whose type is mutable, such as `number[]`,
   or an interface with a field that is not `readonly`.

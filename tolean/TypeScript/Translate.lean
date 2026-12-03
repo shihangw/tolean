@@ -6368,12 +6368,6 @@ def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (
       | .bigint => pure ⟨.neg x.value, false, .bigint⟩
       | .number => pure ⟨.numberNeg x.value, false, .number⟩
       | _ => reject s "unsupported unary operator"
-    | .bitNot =>
-      if x.type == .number then pure ⟨.ext (.numberFn .bitNot) [x.value], false, .number⟩
-      else
-        unless x.type == .bigint do reject s "'~' needs a bigint or a number"
-        requireFeature s .bigintBitwise
-        pure ⟨.ext .bigintNot [x.value], false, .bigint⟩
     | _ => reject s "unsupported unary operator"
   | .binary s op l r =>
     let a ← translateGuarded fuel env values none l
