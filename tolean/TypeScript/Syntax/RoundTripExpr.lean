@@ -483,6 +483,7 @@ def Expr.afterOK (after : List (TokenKind × Bool)) : Expr → Bool
   | .assign _ op target value => target.afterOK (sameLine (symbol op.symbol ++ value.tokens) ++ after) &&
       value.afterOK after
   | .arrow _ _ _ body => body.afterOK after
+  | .arrowBlock .. => true
   | .asConst _ e => e.afterOK ((.ident "as", false) :: (.keyword "const", false) :: after)
   | .satisfies _ e t => e.afterOK (sameLine (.ident "satisfies" :: t.tokens) ++ after)
   | .array _ elems => Expr.afterOKList ((.punct "]", false) :: after) elems
@@ -709,6 +710,10 @@ theorem Expr.first : ∀ e : Expr, ∃ k, e.tokens.head? = some k ∧ startsExpr
     rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h
     · exact ⟨.ident p.name, by simp [Expr.tokens, Expr.words, h, identWord], rfl⟩
     · exact ⟨.punct "(", by simp [Expr.tokens, Expr.words, h, enclose, punctWord], by decide⟩
+  | .arrowBlock _ parens ps _ => by
+    rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h
+    · exact ⟨.ident p.name, by simp [Expr.tokens, Expr.words, h, identWord], rfl⟩
+    · exact ⟨.punct "(", by simp [Expr.tokens, Expr.words, h, enclose, punctWord], by decide⟩
   | .member _ o _ => by
     obtain ⟨k, h, hk⟩ := Expr.first o
     exact ⟨k, by simp [Expr.tokens, Expr.words] at h ⊢; simp [h], hk⟩
@@ -914,6 +919,7 @@ def Expr.height : Expr → Nat
   | .new _ _ _ as => Expr.heightOf as + 1
   | .cond _ t a b => max t.height (max a.height b.height) + 1
   | .arrow _ _ _ b | .asConst _ b | .satisfies _ b _ => b.height + 1
+  | .arrowBlock .. => 0
   -- `parseElement` reads the value of a spread with the fuel it gets.
   | .spread _ e => e.height
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ => 0
@@ -964,9 +970,9 @@ def Ends : Level → Expr → List Token → Prop
 
 /-- The function for each level reads every expression that is well formed
 there, with fuel `f`. -/
-def AllRead (T : Edition) (f : Nat) : Prop :=
+def AllRead (blk : ParseM Stmt) (T : Edition) (f : Nat) : Prop :=
   ∀ (level : Level) (e : Expr), e.wfAt T level = true → need level e ≤ f →
-    ReadsE T (parseAt f level) e (Ends level e)
+    ReadsE T (parseAt (blk := blk) f level) e (Ends level e)
 
 theorem ReadsW.weaken {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
     {afterOK : List (TokenKind × Bool) → α → Bool} {p : ParseM α} {x : α} {E E' : List Token → Prop}
@@ -1217,6 +1223,7 @@ theorem Expr.head_wf {T : Edition} : ∀ (e : Expr) (level : Level), e.wfAt T le
   | .arrow _ parens ps _, _, _ => by
     rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp <;>
       simp [Expr.tokens, Expr.words, hp, identWord, enclose, punctWord]
+  | .arrowBlock .., level, h => by cases level <;> simp [Expr.wfAt] at h
   | .unary _ op _, _, _ => by
     cases op <;> simp [Expr.tokens, Expr.words, UnaryOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord]
   | .prefix _ op _, _, _ => by cases op <;> simp [Expr.tokens, Expr.words, UpdateOp.symbol, punctWord]
@@ -2720,7 +2727,7 @@ theorem Expr.isSimpleTarget_erase : ∀ e : Expr, e.erase.isSimpleTarget = e.isS
   | .paren _ i => by simp [Expr.erase, Expr.isSimpleTarget, Expr.isSimpleTarget_erase i]
   | .ident .. | .member .. | .index .. => by simp [Expr.erase, Expr.isSimpleTarget]
   | .regexp .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .array .. | .object .. | .call .. | .optMember .. | .optIndex ..
-  | .unary .. | .prefix .. | .postfix .. | .binary .. | .cond .. | .assign .. | .arrow .. | .asConst ..
+  | .unary .. | .prefix .. | .postfix .. | .binary .. | .cond .. | .assign .. | .arrow .. | .arrowBlock .. | .asConst ..
   | .satisfies .. | .new .. | .spread .. => by
     simp [Expr.erase, Expr.isSimpleTarget]
 
@@ -3022,7 +3029,7 @@ theorem binSuffix_first : ∀ e : Expr, (binSuffix e).flatten = [] ∨
     · exact .inr ⟨k, ks ++ (.ident "satisfies" :: t.words.flatten), by simp [binSuffix, h, identWord], hk⟩
   | .regexp .. | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .array .. | .object ..
   | .paren .. | .member .. | .optMember .. | .index .. | .optIndex .. | .call .. | .unary .. | .prefix .. | .postfix ..
-  | .cond .. | .assign .. | .arrow .. | .new .. | .spread .. => .inl (by simp [binSuffix])
+  | .cond .. | .assign .. | .arrow .. | .arrowBlock .. | .new .. | .spread .. => .inl (by simp [binSuffix])
 
 theorem Expr.isLogical_erase (e : Expr) : e.erase.isLogical = e.isLogical := by
   cases e with
@@ -3609,6 +3616,10 @@ theorem Expr.tokens_arrow (parens : Bool) (ps : List Param) (b : Expr) :
     (Expr.arrow sp parens ps b).tokens = (arrowParams parens ps).flatten ++ .punct "=>" :: b.tokens := by
   simp [Expr.tokens, Expr.words, punctWord]
 
+theorem Expr.tokens_arrowBlock (parens : Bool) (ps : List Param) (b : Stmt) :
+    (Expr.arrowBlock sp parens ps b).tokens = (arrowParams parens ps).flatten ++ .punct "=>" :: b.blockWords.flatten := by
+  simp [Expr.tokens, Expr.words, punctWord]
+
 theorem enclose_params_flatten (ps : List Param) :
     (enclose "(" ")" (ps.map Param.bindingWords)).flatten =
       .punct "(" :: (joined "," (ps.map fun p => p.bindingWords.flatten) ++ [.punct ")"]) := by
@@ -3660,6 +3671,11 @@ theorem Expr.second_ok : ∀ e : Expr, ∀ n k r, e.tokens = .ident n :: k :: r 
   | .new .., _, _, _, h => by simp [Expr.tokens_new] at h
   | .arrow _ parens ps _, n, k, r, h => by
     rw [Expr.tokens_arrow] at h
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · simp [hp, identWord] at h; rw [← h.2.1]; rfl
+    · simp [hp, enclose, punctWord] at h
+  | .arrowBlock _ parens ps _, n, k, r, h => by
+    rw [Expr.tokens_arrowBlock] at h
     rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
     · simp [hp, identWord] at h; rw [← h.2.1]; rfl
     · simp [hp, enclose, punctWord] at h
@@ -3909,6 +3925,219 @@ theorem Param.bindingWords_parenBalanced (p : Param) : ParenBalanced p.bindingWo
       have := ParenBalanced.append pat.parenBalanced (ParenBalanced.cons (k := .punct ":") (by simp) (TypeExpr.parenBalanced t))
       simpa [typeAnnotation, punctWord, TypeExpr.tokens] using this
 
+/-! ### The body of an arrow function in braces
+
+`ParenBalanced` and `Neutral` hold for the same reasons: brackets match, and
+every other token keeps them. `TokPred` names those reasons once, so the
+lemmas about the words of a statement serve both. -/
+
+/-- A property of printed tokens that matching brackets, the other tokens, and
+the printed types, parameters and array bindings keep. -/
+structure TokPred (P : List TokenKind → Prop) : Prop where
+  nil : P []
+  append : ∀ {a b : List TokenKind}, P a → P b → P (a ++ b)
+  one : ∀ {k : TokenKind}, k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof] → P [k]
+  enclosed : ∀ {o c : String} {ks : List TokenKind}, o ∈ ["(", "[", "{"] → c ∈ [")", "]", "}"] → P ks →
+    P (.punct o :: (ks ++ [.punct c]))
+  type : ∀ t : TypeExpr, P t.tokens
+  param : ∀ p : Param, P p.words.flatten
+  pattern : ∀ p : ArrayPattern, P p.words.flatten
+
+theorem TokPred.cons {P : List TokenKind → Prop} (hP : TokPred P) {k : TokenKind} {ks : List TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) (h : P ks) :
+    P (k :: ks) :=
+  hP.append (a := [k]) (hP.one hk) h
+
+theorem TokPred.join {P : List TokenKind → Prop} (hP : TokPred P) : ∀ {xs : List (List TokenKind)},
+    (∀ x ∈ xs, P x) → P (joined "," xs)
+  | [], _ => hP.nil
+  | [x], h => by simpa [joined] using h x (by simp)
+  | x :: y :: xs, h => by
+    show P (x ++ .punct "," :: joined "," (y :: xs))
+    exact hP.append (h x (by simp)) (hP.cons (by simp)
+      (TokPred.join hP fun z hz => h z (by simp at hz ⊢; rcases hz with h' | h' <;> simp [h'])))
+
+theorem TokPred.kind {P : List TokenKind → Prop} (hP : TokPred P) (k : VarKind) : P k.word := by
+  cases k <;> exact hP.one (by simp [VarKind.word, keywordWord, identWord])
+
+theorem TokPred.typeAnn {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ ty : Option TypeExpr, P (typeAnnotation ty).flatten
+  | none => by simpa [typeAnnotation] using hP.nil
+  | some t => by
+    simpa [typeAnnotation, punctWord, TypeExpr.tokens] using hP.cons (k := .punct ":") (by simp) (hP.type t)
+
+theorem TokPred.typeParams {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ ns : List String, P (typeParamWords ns).flatten
+  | [] => by simpa [typeParamWords] using hP.nil
+  | n :: ns => by
+    have h := hP.cons (k := .punct "<") (by simp) (hP.append
+      (hP.join (xs := (n :: ns).map fun k => [TokenKind.ident k])
+        (fun x hx => by
+          simp only [List.mem_map] at hx
+          obtain ⟨k, _, rfl⟩ := hx
+          exact hP.one (by simp)))
+      (hP.one (k := .punct ">") (by simp)))
+    simpa [typeParamWords, enclose, punctWord, identWord, separated_flatten, List.map_map,
+      Function.comp_def] using h
+
+theorem TokPred.params {P : List TokenKind → Prop} (hP : TokPred P) (ps : List Param) :
+    P (enclose "(" ")" (ps.map Param.words)).flatten := by
+  have h := hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+    (hP.join (xs := ps.map fun p => p.words.flatten) (fun x hx => by
+      simp only [List.mem_map] at hx
+      obtain ⟨p, _, rfl⟩ := hx
+      exact hP.param p))
+  simpa [enclose, punctWord, separated_flatten, List.map_map, Function.comp_def] using h
+
+/-- The property for an optional expression. -/
+def OptP (P : List TokenKind → Prop) : Option Expr → Prop
+  | none => True
+  | some e => P e.tokens
+
+/-- The property for the parts of a statement that `Stmt.blockWords` prints
+by recursion. -/
+def Stmt.Sub (P : List TokenKind → Prop) : Stmt → Prop
+  | .varDecl _ ⟨_, _, _, init⟩ => OptP P init
+  | .destructure _ _ _ _ init => P init.tokens
+  | .objectDestructure _ _ p _ init => P p.tokens ∧ P init.tokens
+  | .exprStmt _ e | .throwStmt _ e => P e.tokens
+  | .returnStmt _ v => OptP P v
+  | .ifStmt _ test t none => P test.tokens ∧ P t.blockWords.flatten
+  | .ifStmt _ test t (some e) => P test.tokens ∧ P t.blockWords.flatten ∧ P e.blockWords.flatten
+  | .forOfStmt _ _ _ it body | .forOfPattern _ _ _ it body | .whileStmt _ it body =>
+    P it.tokens ∧ P body.blockWords.flatten
+  | .forStmt _ init test update body =>
+    (match init with | some ⟨_, _, _, i⟩ => OptP P i | none => True) ∧ OptP P test ∧ OptP P update ∧
+      P body.blockWords.flatten
+  | .block _ body => P (Stmt.blockWordsOf body).flatten
+  | .breakStmt _ | .continueStmt _ | .empty _ => True
+  | .switchStmt _ d cs => P d.tokens ∧ P (Stmt.clauseBlockWords cs).flatten
+  | .tryCatch _ b _ h => P b.blockWords.flatten ∧ P h.blockWords.flatten
+  | .funDecl _ _ _ _ _ body => P body.blockWords.flatten
+
+theorem TokPred.semi {P : List TokenKind → Prop} (hP : TokPred P) : P [.punct ";"] := hP.one (by simp)
+
+theorem TokPred.opt {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ (o : Option Expr), OptP P o → P (match o with | some e => e.words | none => []).flatten
+  | none, _ => hP.nil
+  | some e, h => h
+
+theorem TokPred.optEq {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ (o : Option Expr), OptP P o → P (match o with | some e => punctWord "=" :: e.words | none => []).flatten
+  | none, _ => hP.nil
+  | some e, h => by simpa [punctWord] using hP.cons (k := .punct "=") (by simp) h
+
+theorem TokPred.decl {P : List TokenKind → Prop} (hP : TokPred P) (k : VarKind) (n : String)
+    (ty : Option TypeExpr) (i : Option Expr) (h : OptP P i) :
+    P ([k.word, identWord n] ++ typeAnnotation ty ++
+      (match i with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]).flatten := by
+  cases i with
+  | none =>
+    simpa [identWord, punctWord] using
+      hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeAnn ty) hP.semi))
+  | some e =>
+    have h : P e.tokens := h
+    simpa [identWord, punctWord, Expr.tokens] using
+      hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeAnn ty)
+        (hP.cons (k := .punct "=") (by simp) (hP.append h hP.semi))))
+
+/-- The words of a statement keep the property when its parts do. -/
+theorem TokPred.stmt {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ s : Stmt, s.Sub P → P s.blockWords.flatten
+  | .varDecl _ ⟨k, n, ty, i⟩, h => by
+    have := hP.decl k n ty i h
+    cases i <;> simpa [Stmt.blockWords] using this
+  | .destructure _ k p ty init, h => by
+    have := hP.append (hP.kind k) (hP.append (hP.pattern p) (hP.append (hP.typeAnn ty)
+      (hP.cons (k := .punct "=") (by simp) (hP.append h hP.semi))))
+    simpa [Stmt.blockWords, Expr.tokens, punctWord] using this
+  | .objectDestructure _ k p ty init, h => by
+    have := hP.append (hP.kind k) (hP.append h.1 (hP.append (hP.typeAnn ty)
+      (hP.cons (k := .punct "=") (by simp) (hP.append h.2 hP.semi))))
+    simpa [Stmt.blockWords, Expr.tokens, punctWord] using this
+  | .exprStmt _ e, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord] using hP.append h hP.semi
+  | .throwStmt _ e, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "throw") (by simp) (hP.append h hP.semi)
+  | .returnStmt _ none, _ => by
+    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "return") (by simp) hP.semi
+  | .returnStmt _ (some e), h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "return") (by simp) (hP.append h hP.semi)
+  | .ifStmt _ test t none, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "if") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1) h.2)
+  | .ifStmt _ test t (some e), h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "if") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1)
+        (hP.append h.2.1 (hP.cons (k := .keyword "else") (by simp) h.2.2)))
+  | .forOfStmt _ k n it body, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord, identWord] using
+      hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp) (hP.cons (k := .ident "of") (by simp) h.1)))) h.2)
+  | .forOfPattern _ k p it body, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord, identWord] using
+      hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (hP.append (hP.kind k) (hP.append (hP.pattern p) (hP.cons (k := .ident "of") (by simp) h.1)))) h.2)
+  | .whileStmt _ it body, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "while") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1) h.2)
+  | .forStmt _ init test update body, h => by
+    obtain ⟨hi, ht, hu, hb⟩ := h
+    have hrest := hP.append (hP.opt test ht) (hP.cons (k := .punct ";") (by simp) (hP.opt update hu))
+    rcases init with _ | ⟨k, n, ty, i⟩
+    · have := hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (hP.append hP.semi hrest)) hb)
+      cases test <;> cases update <;> simpa [Stmt.blockWords, punctWord, keywordWord] using this
+    · have := hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (hP.append (hP.decl k n ty i hi) hrest)) hb)
+      cases i <;> cases test <;> cases update <;> simpa [Stmt.blockWords, punctWord, keywordWord] using this
+  | .block _ body, h => by
+    simpa [Stmt.blockWords, punctWord] using hP.enclosed (o := "{") (c := "}") (by simp) (by simp) h
+  | .breakStmt _, _ => by
+    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "break") (by simp) hP.semi
+  | .continueStmt _, _ => by
+    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "continue") (by simp) hP.semi
+  | .empty _, _ => by simpa [Stmt.blockWords, punctWord] using hP.semi
+  | .switchStmt _ d cs, h => by
+    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "switch") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1)
+        (hP.enclosed (o := "{") (c := "}") (by simp) (by simp) h.2))
+  | .tryCatch _ b n hd, h => by
+    simpa [Stmt.blockWords, punctWord, keywordWord, identWord] using
+      hP.cons (k := .keyword "try") (by simp) (hP.append h.1 (hP.cons (k := .keyword "catch") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (hP.one (k := .ident n) (by simp))) h.2)))
+  | .funDecl _ n tps ps rt body, h => by
+    simpa [Stmt.blockWords, punctWord, keywordWord, identWord] using
+      hP.cons (k := .keyword "function") (by simp) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeParams tps)
+        (hP.append (hP.params ps) (hP.append (hP.typeAnn rt) h))))
+
+theorem TokPred.stmtCons {P : List TokenKind → Prop} (hP : TokPred P) {s : Stmt} {ss : List Stmt}
+    (h : P s.blockWords.flatten) (hs : P (Stmt.blockWordsOf ss).flatten) :
+    P (Stmt.blockWordsOf (s :: ss)).flatten := by
+  simpa [Stmt.blockWordsOf] using hP.append h hs
+
+theorem TokPred.clause {P : List TokenKind → Prop} (hP : TokPred P) (test : Option Expr) (body : List Stmt)
+    (cs : List (Option Expr × List Stmt)) (ht : OptP P test) (hb : P (Stmt.blockWordsOf body).flatten)
+    (hc : P (Stmt.clauseBlockWords cs).flatten) : P (Stmt.clauseBlockWords ((test, body) :: cs)).flatten := by
+  match test, ht with
+  | some e, ht =>
+    simpa [Stmt.clauseBlockWords, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "case") (by simp) (hP.append ht (hP.cons (k := .punct ":") (by simp) (hP.append hb hc)))
+  | none, _ =>
+    simpa [Stmt.clauseBlockWords, punctWord, keywordWord] using
+      hP.cons (k := .keyword "default") (by simp) (hP.cons (k := .punct ":") (by simp) (hP.append hb hc))
+
+theorem ParenBalanced.tokPred : TokPred ParenBalanced where
+  nil := ParenBalanced.nil
+  append := ParenBalanced.append
+  one := ParenBalanced.one
+  enclosed ho hc h := by simpa using ParenBalanced.enclosed ho hc h
+  type := TypeExpr.parenBalanced
+  param := Param.parenBalanced
+  pattern := ArrayPattern.parenBalanced
+
 mutual
 
 /-- The brackets of a printed expression do not end a parameter-list probe. -/
@@ -3988,6 +4217,16 @@ theorem Expr.parenBalanced : ∀ e : Expr, ParenBalanced e.tokens
         (ParenBalanced.join (xs := ps.map fun p => p.bindingWords.flatten)
           (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_parenBalanced p))) hb
       simpa using h
+  | .arrowBlock _ parens ps b => by
+    have hb := ParenBalanced.cons (k := .punct "=>") (by simp) (Stmt.parenBalanced b)
+    rw [Expr.tokens_arrowBlock]
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · rw [hp]; exact ParenBalanced.append (ParenBalanced.all (by simp [identWord])) hb
+    · rw [hp, enclose_params_flatten]
+      have h := ParenBalanced.append (ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ParenBalanced.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_parenBalanced p))) hb
+      simpa using h
 
 theorem Expr.parenBalancedAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, ParenBalanced x
   | [], _, h => by simp at h
@@ -4014,6 +4253,51 @@ theorem Property.parenBalancedAll : ∀ ps : List Property, ∀ x ∈ ps.map Pro
     · exact Property.parenBalanced p
     · exact Property.parenBalancedAll ps x (by simpa using h)
 
+theorem Stmt.parenBalanced : ∀ s : Stmt, ParenBalanced s.blockWords.flatten
+  | .varDecl _ ⟨_, _, _, none⟩ => ParenBalanced.tokPred.stmt _ trivial
+  | .varDecl _ ⟨_, _, _, some e⟩ => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
+  | .destructure _ _ _ _ init => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced init)
+  | .objectDestructure _ _ p _ init => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced p, Expr.parenBalanced init⟩
+  | .exprStmt _ e => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
+  | .throwStmt _ e => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
+  | .returnStmt _ none => ParenBalanced.tokPred.stmt _ trivial
+  | .returnStmt _ (some e) => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
+  | .ifStmt _ test t none => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced test, Stmt.parenBalanced t⟩
+  | .ifStmt _ test t (some e) => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced test, Stmt.parenBalanced t, Stmt.parenBalanced e⟩
+  | .forOfStmt _ _ _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
+  | .forOfPattern _ _ _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
+  | .whileStmt _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
+  | .forStmt _ init test update body => ParenBalanced.tokPred.stmt _
+    ⟨match init with
+      | some ⟨_, _, _, none⟩ => trivial
+      | some ⟨_, _, _, some e⟩ => Expr.parenBalanced e
+      | none => trivial,
+     match test with
+      | none => trivial
+      | some e => Expr.parenBalanced e,
+     match update with
+      | none => trivial
+      | some e => Expr.parenBalanced e,
+     Stmt.parenBalanced body⟩
+  | .block _ body => ParenBalanced.tokPred.stmt _ (Stmt.parenBalancedOf body)
+  | .breakStmt _ => ParenBalanced.tokPred.stmt _ trivial
+  | .continueStmt _ => ParenBalanced.tokPred.stmt _ trivial
+  | .empty _ => ParenBalanced.tokPred.stmt _ trivial
+  | .switchStmt _ d cs => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced d, Stmt.parenBalancedClauses cs⟩
+  | .tryCatch _ b _ h => ParenBalanced.tokPred.stmt _ ⟨Stmt.parenBalanced b, Stmt.parenBalanced h⟩
+  | .funDecl _ _ _ _ _ body => ParenBalanced.tokPred.stmt _ (Stmt.parenBalanced body)
+
+theorem Stmt.parenBalancedOf : ∀ ss : List Stmt, ParenBalanced (Stmt.blockWordsOf ss).flatten
+  | [] => ParenBalanced.tokPred.nil
+  | s :: ss => ParenBalanced.tokPred.stmtCons (Stmt.parenBalanced s) (Stmt.parenBalancedOf ss)
+
+theorem Stmt.parenBalancedClauses : ∀ cs : List (Option Expr × List Stmt), ParenBalanced (Stmt.clauseBlockWords cs).flatten
+  | [] => ParenBalanced.tokPred.nil
+  | (test, body) :: cs => ParenBalanced.tokPred.clause test body cs
+    (match test with
+      | none => trivial
+      | some e => Expr.parenBalanced e) (Stmt.parenBalancedOf body) (Stmt.parenBalancedClauses cs)
+
 end
 
 /-- Once the matching parenthesis and its next token have been seen, the
@@ -4029,6 +4313,7 @@ theorem patternArrowTail_matching {inside : List TokenKind} (h : ParenBalanced i
 left operands, callees and objects that the tokens of `e` start with. -/
 def Expr.leftArrow : Expr → Bool
   | .arrow .. => true
+  | .arrowBlock .. => true
   | .member _ o _ | .optMember _ o _ | .index _ o _ | .optIndex _ o _ | .call _ o _ | .postfix _ _ o | .binary _ _ o _
   | .cond _ o _ _ | .assign _ _ o _ | .asConst _ o | .satisfies _ o _ => o.leftArrow
   | _ => false
@@ -4069,6 +4354,7 @@ theorem Expr.arrowStart_false : ∀ e : Expr, e.leftArrow = false → ∀ after 
   | .prefix _ op a, _, after, _ => by
     cases op <;> rw [Expr.tokens_prefix] <;> exact arrowStart_cons (by simp [UpdateOp.symbol]) (by simp [UpdateOp.symbol]) _
   | .arrow .., h, _, _ => by simp [Expr.leftArrow] at h
+  | .arrowBlock .., h, _, _ => by simp [Expr.leftArrow] at h
   | .paren _ i, _, after, ha => by
     rw [Expr.tokens_paren]
     simp only [List.cons_append, Parse.arrowStart, Bool.or_eq_false_iff]
@@ -4140,6 +4426,7 @@ arrow function. -/
 theorem Expr.leftArrow_wf {T : Edition} : ∀ (e : Expr) (level : Level), e.wfAt T level = true →
     level ≠ .assign → e.leftArrow = false
   | .arrow .., level, h, hl => by cases level <;> simp_all [Expr.wfAt]
+  | .arrowBlock .., level, h, hl => by cases level <;> simp_all [Expr.wfAt]
   | .this .., level, h, _ => by cases level <;> simp_all [Expr.wfAt, Expr.leftArrow]
   | .member _ o _, level, h, _ | .index _ o _, level, h, _ | .call _ o _, level, h, _ => by
     have : o.wfAt T .lhs = true := by cases level <;> simp_all [Expr.wfAt]
@@ -4334,7 +4621,7 @@ theorem parseArrow_ok {T : Edition} {g : Nat} {b : Expr} {s s₁ : ParseState} {
   rw [Parse.bind_eq (Parse.expectPunct_ok hs₁ (by simp) har)]
   rw [Parse.ite_guard (fun h => by simp [har'] at h)]
   rw [Parse.bind_eq (Parse.peek_eq (s := s₂) (t := u) (r := bts' ++ rest) (by simp [s₂]))]
-  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hu] at h)]
+  rw [if_neg (by simp [Token.isPunct, hu]), pure_bind]
   rw [Parse.bind_eq hpb, Parse.bind_eq (Parse.spanFrom_eq _ _)]
   rfl
 
@@ -4599,7 +4886,7 @@ theorem parsePrimary_object {T : Edition} (f : Nat) (sp : Span) (ps : List Prope
 
 
 /-- Every primary expression, with the levels below it read with less fuel. -/
-theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) (e : Expr)
+theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g) (e : Expr)
     (he : e.wfAt T .primary = true) (hn : need .primary e ≤ f + 1) :
     ReadsE T (Parse.parsePrimary blk (f + 1)) e (fun _ => True) := by
   cases e with
@@ -4669,7 +4956,7 @@ theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) (e
   | _ => simp [Expr.wfAt] at he
 
 /-- The step of the induction on fuel. -/
-theorem allRead_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) : AllRead T (f + 1) := by
+theorem allRead_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead blk T g) : AllRead blk T (f + 1) := by
   intro level e he hn
   simp only [need] at hn
   cases level with
@@ -4719,7 +5006,7 @@ theorem allRead_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) : A
         exact parseArrow_reads g sp p ps b he.1.1.1 he.1.1.2 he.2
           (IH g (by omega) .assign b he.1.2 (by simp only [need, Level.cost]; omega)))
 
-theorem exprs_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllRead T g := by
+theorem exprs_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllRead blk T g := by
   intro f
   induction f with
   | zero =>
@@ -4739,7 +5026,7 @@ theorem exprs_read_le (T : Edition) : ∀ f, ∀ g ≤ f, AllRead T g := by
 function for each level reads the printed tokens of every expression that is
 well formed there and needs at most `f`, as that expression apart from spans,
 whatever follows that ends the level. -/
-theorem exprs_read (T : Edition) (f : Nat) : AllRead T f := exprs_read_le T f f (Nat.le_refl _)
+theorem exprs_read (T : Edition) (f : Nat) : AllRead blk T f := exprs_read_le T f f (Nat.le_refl _)
 
 /-! ### What follows an expression -/
 
@@ -5091,6 +5378,18 @@ theorem Param.bindingWords_neutral (p : Param) : Neutral p.bindingWords.flatten 
       have := Neutral.append pat.neutral (Neutral.cons (k := .punct ":") (by simp) (TypeExpr.neutral t))
       simpa [typeAnnotation, punctWord, TypeExpr.tokens] using this
 
+theorem Neutral.tokPred : TokPred Neutral where
+  nil := Neutral.nil
+  append := Neutral.append
+  one {k} hk := by
+    by_cases h : k = .punct ";"
+    · subst h; exact Neutral.semicolon
+    · exact Neutral.one (by simp at hk ⊢; exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2.1, hk.2.2.2.2.1, hk.2.2.2.2.2.1, h, hk.2.2.2.2.2.2⟩)
+  enclosed ho hc h := Neutral.enclosed ho hc h
+  type := TypeExpr.neutral
+  param := Param.neutral
+  pattern := ArrayPattern.neutral
+
 mutual
 
 /-- The tokens of an expression are neutral: its brackets match, and it has no
@@ -5171,6 +5470,16 @@ theorem Expr.neutral : ∀ e : Expr, Neutral e.tokens
         (Neutral.join (xs := ps.map fun p => p.bindingWords.flatten)
           (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_neutral p))) hb
       simpa using h
+  | .arrowBlock _ parens ps b => by
+    have hb := Neutral.cons (k := .punct "=>") (by simp) (Stmt.neutral b)
+    rw [Expr.tokens_arrowBlock]
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · rw [hp]; exact Neutral.append (Neutral.all (by simp [identWord])) hb
+    · rw [hp, enclose_params_flatten]
+      have h := Neutral.append (Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (Neutral.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_neutral p))) hb
+      simpa using h
 
 theorem Expr.neutralAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, Neutral x
   | [], _, h => by simp at h
@@ -5196,6 +5505,51 @@ theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.
     rcases h with rfl | h
     · exact Property.neutral p
     · exact Property.neutralAll ps x (by simpa using h)
+
+theorem Stmt.neutral : ∀ s : Stmt, Neutral s.blockWords.flatten
+  | .varDecl _ ⟨_, _, _, none⟩ => Neutral.tokPred.stmt _ trivial
+  | .varDecl _ ⟨_, _, _, some e⟩ => Neutral.tokPred.stmt _ (Expr.neutral e)
+  | .destructure _ _ _ _ init => Neutral.tokPred.stmt _ (Expr.neutral init)
+  | .objectDestructure _ _ p _ init => Neutral.tokPred.stmt _ ⟨Expr.neutral p, Expr.neutral init⟩
+  | .exprStmt _ e => Neutral.tokPred.stmt _ (Expr.neutral e)
+  | .throwStmt _ e => Neutral.tokPred.stmt _ (Expr.neutral e)
+  | .returnStmt _ none => Neutral.tokPred.stmt _ trivial
+  | .returnStmt _ (some e) => Neutral.tokPred.stmt _ (Expr.neutral e)
+  | .ifStmt _ test t none => Neutral.tokPred.stmt _ ⟨Expr.neutral test, Stmt.neutral t⟩
+  | .ifStmt _ test t (some e) => Neutral.tokPred.stmt _ ⟨Expr.neutral test, Stmt.neutral t, Stmt.neutral e⟩
+  | .forOfStmt _ _ _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
+  | .forOfPattern _ _ _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
+  | .whileStmt _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
+  | .forStmt _ init test update body => Neutral.tokPred.stmt _
+    ⟨match init with
+      | some ⟨_, _, _, none⟩ => trivial
+      | some ⟨_, _, _, some e⟩ => Expr.neutral e
+      | none => trivial,
+     match test with
+      | none => trivial
+      | some e => Expr.neutral e,
+     match update with
+      | none => trivial
+      | some e => Expr.neutral e,
+     Stmt.neutral body⟩
+  | .block _ body => Neutral.tokPred.stmt _ (Stmt.neutralOf body)
+  | .breakStmt _ => Neutral.tokPred.stmt _ trivial
+  | .continueStmt _ => Neutral.tokPred.stmt _ trivial
+  | .empty _ => Neutral.tokPred.stmt _ trivial
+  | .switchStmt _ d cs => Neutral.tokPred.stmt _ ⟨Expr.neutral d, Stmt.neutralClauses cs⟩
+  | .tryCatch _ b _ h => Neutral.tokPred.stmt _ ⟨Stmt.neutral b, Stmt.neutral h⟩
+  | .funDecl _ _ _ _ _ body => Neutral.tokPred.stmt _ (Stmt.neutral body)
+
+theorem Stmt.neutralOf : ∀ ss : List Stmt, Neutral (Stmt.blockWordsOf ss).flatten
+  | [] => Neutral.tokPred.nil
+  | s :: ss => Neutral.tokPred.stmtCons (Stmt.neutral s) (Stmt.neutralOf ss)
+
+theorem Stmt.neutralClauses : ∀ cs : List (Option Expr × List Stmt), Neutral (Stmt.clauseBlockWords cs).flatten
+  | [] => Neutral.tokPred.nil
+  | (test, body) :: cs => Neutral.tokPred.clause test body cs
+    (match test with
+      | none => trivial
+      | some e => Expr.neutral e) (Stmt.neutralOf body) (Stmt.neutralClauses cs)
 
 end
 
@@ -5231,6 +5585,7 @@ mutual
 theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, AfterEquivObs a b → e.afterOK a = e.afterOK b
   | .this _, a, b, h => by simp [Expr.afterOK]
   | .arrow _ _ _ body, a, b, h => by simp only [Expr.afterOK, Expr.afterOK_congr body h]
+  | .arrowBlock .., _, _, _ => rfl
   | .binary _ op l r, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := binOp_head op
     simp only [Expr.afterOK]
@@ -5438,6 +5793,7 @@ theorem Expr.height_le : ∀ e : Expr, e.height ≤ e.tokens.length
     have := Expr.height_le b
     rw [Expr.tokens_arrow]; simp only [Expr.height, List.length_cons, List.length_append]
     omega
+  | .arrowBlock .. => by simp [Expr.height]
 
 theorem Expr.heightOf_le : ∀ es : List Expr, Expr.heightOf es ≤ (joined "," (es.map Expr.tokens)).length
   | [] => by simp [Expr.heightOf, joined]
