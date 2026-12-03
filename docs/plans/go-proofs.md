@@ -84,8 +84,9 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-An index check inside the argument of a call or `len`, mixed in one statement
-with a check outside one, is refused: gc tests the argument's check first
+An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand
+after an ordinary check in one statement is refused: gc tests the inner check first.
+A hoisted prefix followed by ordinary checks is accepted
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
@@ -95,6 +96,27 @@ checks is refused, since gc may test the bound first. Slices and
 checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
+
+For `xs[i] = e`, the interpreter and output evaluate arithmetic index
+values, unary minus and fields of direct struct literals before `e`.
+For plain nested indices, `e` precedes their deferred
+checks. The target index is checked last in both cases. Other checked
+indices with a checked `e` stay refused when they need eager or hoisted
+phases, including conversions, unary plus, fields reached through another
+index and computations inside a nested index. The translator retains the source expression to
+distinguish conversions that the IR erases
+([decision](../decisions/2026-12-01-go-slice-assign.md)).
+
+Struct-comparison operands keep a typed marker through the check-order
+analysis. An ordinary check before their hoisted checks is refused, including
+inside literal fields and outside index assignments. The same analysis runs
+again with the fields of selected direct literals marked as hoisted.
+Both passes must accept the order. This closes the ordinary-expression
+materialization hole without a new lowering mechanism. The remaining
+conflicts and any further pre-existing holes belong to #462.
+For IR function calls, the materialization pass checks arguments separately.
+The lexical pass still compares all arguments. This preserves accepted
+calls whose later argument selects a field of a direct literal.
 
 ### Methods and effects
 

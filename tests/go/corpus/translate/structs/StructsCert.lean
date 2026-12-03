@@ -418,14 +418,18 @@ def ir : List tolean.Go.IR.Decl :=
      (tolean.IR.Body.value
        (tolean.IR.Expr.decide
          (tolean.IR.Expr.eq
-           (tolean.IR.Expr.struct
-             [("X", tolean.IR.Expr.var "x"), ("Y", tolean.IR.Expr.var "y")]
-             { file := "", name := "Point" }
-             [])
-           (tolean.IR.Expr.struct
-             [("X", tolean.IR.Expr.var "y"), ("Y", tolean.IR.Expr.var "x")]
-             { file := "", name := "Point" }
-             []))))]
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.structOperand)
+             [tolean.IR.Expr.struct
+                [("X", tolean.IR.Expr.var "x"), ("Y", tolean.IR.Expr.var "y")]
+                { file := "", name := "Point" }
+                []])
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.structOperand)
+             [tolean.IR.Expr.struct
+                [("X", tolean.IR.Expr.var "y"), ("Y", tolean.IR.Expr.var "x")]
+                { file := "", name := "Point" }
+                []]))))]
 
 /-- `Pure.lean` gives `ir` for `decls`: the kernel runs the translator. -/
 theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by
