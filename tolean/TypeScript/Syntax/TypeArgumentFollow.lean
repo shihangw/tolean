@@ -57,11 +57,10 @@ def canFollowTypeArgumentsInExpression : List Token → Bool
 
 /-- Some possible closing `>` passes TypeScript's follow-token check.
 
-This historical probe treats every `>` before the enclosing group's end as
-a candidate, including those inside balanced brackets. A comma cannot end
-this scan because it may separate type arguments. The top-level operators
-below rule out a type list; inside brackets they may belong to a computed
-property.
+Every `>` before the enclosing group's end is a candidate, including those
+inside balanced brackets. A comma cannot end this scan because it may
+separate type arguments. The same top-level operators as the old scan rule
+out a type list; inside brackets they may belong to a computed property.
 
 The lexer splits `>>` and `>>>` into individual `>` tokens, so the scan tests
 each possible closing point rather than only the first. A `>` before
@@ -70,25 +69,6 @@ so only the last `>` of `>>` or `>>>` can pass.
 After a candidate fails the follow-token test, later candidates still count.
 Thus `b > c, d > (e)` cannot pass just because the first `>` is followed by
 an identifier. -/
-def possibleTypeArgumentCloseNested (depth : Nat) : List Token → Bool
-  | [] => false
-  | t :: rest =>
-    match t.kind with
-    | .eof => false
-    | .punct "(" | .punct "[" | .punct "{" => possibleTypeArgumentCloseNested (depth + 1) rest
-    | .punct ")" | .punct "]" | .punct "}" =>
-      if depth == 0 then false else possibleTypeArgumentCloseNested (depth - 1) rest
-    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
-    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
-    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
-      if depth == 0 then false else possibleTypeArgumentCloseNested depth rest
-    | .punct ">" => canFollowTypeArgumentsInExpression rest || possibleTypeArgumentCloseNested depth rest
-    | _ => possibleTypeArgumentCloseNested depth rest
-
-/-- A type-argument list closes outside its balanced groups. Candidates
-inside parentheses, brackets, or braces cannot close the enclosing list.
-In particular, a block arrow's body cannot supply a candidate to an outer
-comparison's probe. A candidate after the body still counts. -/
 def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
@@ -101,19 +81,7 @@ def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else possibleTypeArgumentClose depth rest
-    | .punct ">" =>
-      (depth == 0 && canFollowTypeArgumentsInExpression rest) || possibleTypeArgumentClose depth rest
+    | .punct ">" => canFollowTypeArgumentsInExpression rest || possibleTypeArgumentClose depth rest
     | _ => possibleTypeArgumentClose depth rest
-
-/-- A successful historical guard stays successful: the new boundary can
-only remove reasons to reject an expression. -/
-theorem possibleTypeArgumentClose_of_nested_false (depth : Nat) (ts : List Token)
-    (h : possibleTypeArgumentCloseNested depth ts = false) :
-    possibleTypeArgumentClose depth ts = false := by
-  induction ts generalizing depth with
-  | nil => rfl
-  | cons t ts ih =>
-    simp only [possibleTypeArgumentCloseNested, possibleTypeArgumentClose] at h ⊢
-    split <;> simp_all
 
 end tolean.TypeScript.Syntax.Parse

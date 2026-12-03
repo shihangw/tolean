@@ -54,6 +54,7 @@ import ts from 'typescript';
 import { Gen, type Signatures, type Ty } from './gen.ts';
 import { dateParseCases } from './dateParseCases.ts';
 import { checkRegexpModel } from './regexpModel.ts';
+import { callbackRoundTripCases } from './parserDifferentialInputs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const tolean = process.env.TOLEAN ?? join(root, '.lake/build/bin/tolean');
@@ -61,14 +62,7 @@ const seed = Number(process.env.TOLEAN_SEED ?? Math.floor(Math.random() * 1e9));
 const programCount = Number(process.env.TOLEAN_PROGRAMS ?? 1000);
 const callsPerFunction = 5;
 
-test.each([
-  ['plus', 'function f() { x < (() => { let x: Box<T>\n+1; }); }'],
-  ['minus', 'function f() { x < (() => { let x: Box<T>\n-1; }); }'],
-  ['binary operand', 'function f() { x < (() => { let x: Box<T>\n+1 * 2; }); }'],
-  ['array boundary', 'function f() { let x: Box<T>; [1]; }'],
-  ['parenthesis boundary', 'function f() { let x: Box<T>; (1); }'],
-  ['local function brace', 'function f() { x < (() => { function g(): Box<T> {} }); }'],
-])('block callback declaration boundaries round-trip: %s', (_name, source) => {
+test.each(callbackRoundTripCases)('block callback declaration boundaries round-trip: %s', (_name, source) => {
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-decl-round-trip-'));
   try {
     const path = join(dir, 'input.ts');

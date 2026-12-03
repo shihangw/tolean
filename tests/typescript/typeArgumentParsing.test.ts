@@ -148,12 +148,7 @@ test.each([
   'f(a < b, c >> d);',
   'f(a < b, c >>> d);',
   'a < (b > c);',
-  'a < (b > (c));',
-  'a < ((b > (c)));',
-  'a < [b > (c)];',
-  'a < [(b > (c))];',
   'a < b < c < d;',
-  'a < (b > (c)) < d;',
 ])('the parser reads the comparisons that TypeScript reads: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(0);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
@@ -162,6 +157,29 @@ test.each([
     writeFileSync(path, `export function check(f, a, b, c, d) { return ${source} }`);
     const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
     expect(parsed.status, parsed.stderr).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  'a < (b > (c));',
+  'a < ((b > (c)));',
+  'a < [b > (c)];',
+  'a < [(b > (c))];',
+  'a < (b > (c)) < d;',
+])('the parser refuses diagnosed TypeScript recovery trees: %s', (source) => {
+  const tree = ts.createSourceFile('recovery.ts', source, ts.ScriptTarget.ES2024, true, ts.ScriptKind.TS);
+  const diagnostics = (tree as unknown as { parseDiagnostics: ts.Diagnostic[] }).parseDiagnostics;
+  expect(diagnostics.length).toBeGreaterThan(0);
+  expect(expressionsWithTypeArguments(tree).length).toBeGreaterThan(0);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  try {
+    const path = join(dir, 'comparisons.ts');
+    writeFileSync(path, `export function check(f, a, b, c, d) { return ${source} }`);
+    const parsed = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+    expect(parsed.status, parsed.stderr).toBe(1);
+    expect(parsed.stderr).toContain("tsc may read this '<' as the start of type arguments");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

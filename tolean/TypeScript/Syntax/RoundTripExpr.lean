@@ -124,16 +124,6 @@ theorem possibleTypeArgumentClose_observations {a b : List Token}
       simp only [observations, List.map_cons, Token.observe, ih]
   rw [← fields a, ← fields b, h]
 
-/-- The depth-zero candidate rule does not change a successful historical
-guard's result or its state. -/
-theorem refuseTypeArgumentLookalike_of_nested_false {s : ParseState} (lt : Token)
-    (h : Parse.possibleTypeArgumentCloseNested 0 (s.rest.drop 1) = false) :
-    Parse.refuseTypeArgumentLookalike lt s = .ok () s := by
-  have hn := Parse.possibleTypeArgumentClose_of_nested_false 0 (s.rest.drop 1) h
-  simp [Parse.refuseTypeArgumentLookalike, get, getThe, MonadStateOf.get, EStateM.get,
-    bind, EStateM.bind, pure, EStateM.pure]
-  simpa using hn
-
 /-- The tokens of a word touch. A `lineBreak` has no tokens, and no tokens
 touch trivially. -/
 theorem Placed.chained {w : Word} {ws : List Word} {a b : List Token} (ha : a.map (·.kind) = w)
@@ -279,7 +269,7 @@ def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else closeObs depth rest
-    | .punct ">" => (depth == 0 && followObs rest) || closeObs depth rest
+    | .punct ">" => followObs rest || closeObs depth rest
     | _ => closeObs depth rest
 
 @[simp] theorem sameLine_append (a b : List TokenKind) : sameLine (a ++ b) = sameLine a ++ sameLine b :=

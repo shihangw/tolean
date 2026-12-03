@@ -1264,8 +1264,13 @@ class Printer {
 }
 
 /** Parse `text` with `tsc` and print its tree, or say why it is refused. */
-export function tscAst(fileName: string, text: string): TscResult {
-  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+export function tscAst(
+  fileName: string,
+  text: string,
+  target = ts.ScriptTarget.Latest,
+  eraseSpans = false,
+): TscResult {
+  const sf = ts.createSourceFile(fileName, text, target, true, ts.ScriptKind.TS);
   const diagnostics = (sf as unknown as { parseDiagnostics: Array<ts.Diagnostic> })
     .parseDiagnostics;
   const first = diagnostics[0];
@@ -1276,7 +1281,15 @@ export function tscAst(fileName: string, text: string): TscResult {
     };
   }
   try {
-    return { kind: 'tree', sexp: render(new Printer(sf).module()) };
+    const tree = new Printer(sf).module();
+    function erase(node: Sexp): Sexp {
+      return {
+        ...node,
+        span: node.span === undefined ? undefined : '0:0-0:0',
+        children: node.children.map(erase),
+      };
+    }
+    return { kind: 'tree', sexp: render(eraseSpans ? erase(tree) : tree) };
   } catch (error) {
     if (error instanceof Refused) {
       return { kind: 'refused', reason: error.message };
