@@ -195,8 +195,15 @@ written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with `xs[i] = e`, written
-`Go.sliceSet xs i e` after a test of the index, which Go makes after it
-evaluates `i` and `e`; the
+`Go.sliceSet xs i e`. Arithmetic index values, unary minus and fields of
+direct struct literals are evaluated before `e`.
+For plain nested indices, `e` comes before their deferred checks. The
+target's own bounds check always comes last. Other checked indices with a
+checked `e` stay refused when they need eager or hoisted evaluation phases,
+including conversions, unary plus, fields reached through another index,
+and computations inside a nested index. Unary plus stays distinct from
+unary minus because gc can erase it. The translator checks the source syntax because conversion
+to the IR can erase these distinctions. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions with a high bound such as `xs[a:b]`,
@@ -284,9 +291,11 @@ gives the reasons. The corpus package `strbytes` shows the output.
 
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
-Go might not evaluate. It also refuses a statement that mixes an index inside
-the argument of a call or `len` with a division or an index outside one,
-such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
+Go might not evaluate. Calls, `len`, `&&`, `||` and struct-comparison operands
+hold checks that gc evaluates before ordinary checks. A prefix of such
+checks is accepted, but an ordinary check before one of them is refused
+when the statement has an index check. For example, in `s[1][len(s[3])]`
+gc tests the check in the argument first, which
 the specification allows
 ([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
 bound of each `xs[a:]` before the other checks, so a statement is refused
@@ -298,6 +307,22 @@ rule applies inside the base and the bound of each slice, so
 `return a, b` and `a, b := …`. A slice whose base and bound both have checks,
 such as `ss[:][3][1/x:]`, is refused too, because gc may test the bound
 first. The corpus package `divide` shows the output.
+
+gc also materializes the operands of struct `==` and `!=` before ordinary
+checks in the surrounding expression. The translator retains a typed IR
+marker for these operands, even inside a literal field or another
+comparison. Hoisted checks may precede ordinary checks, but the reverse
+order is refused.
+
+Selecting a field of a direct literal can also materialize the literal
+before an earlier scalar check. For example, gc checks `[j]` first in
+`ys[13] + Atom{ys[j]}.V`. The same guard checks these fields as hoisted in
+a second pass. Both passes must accept the order, so a materialized literal
+cannot hide a conflict with a later call. This closes another pre-existing
+hole on main without changing the lowering
+([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
+For IR function calls, materialization checks stay inside each argument.
+The lexical pass still compares checks across arguments.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but

@@ -84,8 +84,9 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-An index check inside the argument of a call or `len`, mixed in one statement
-with a check outside one, is refused: gc tests the argument's check first
+An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand
+after an ordinary check in one statement is refused: gc tests the inner check first.
+A hoisted prefix followed by ordinary checks is accepted
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
@@ -96,12 +97,33 @@ checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
+For `xs[i] = e`, the interpreter and output evaluate arithmetic index
+values, unary minus and fields of direct struct literals before `e`.
+For plain nested indices, `e` precedes their deferred
+checks. The target index is checked last in both cases. Other checked
+indices with a checked `e` stay refused when they need eager or hoisted
+phases, including conversions, unary plus, fields reached through another
+index and computations inside a nested index. The translator retains the source expression to
+distinguish conversions that the IR erases
+([decision](../decisions/2026-12-01-go-slice-assign.md)).
+
+Struct-comparison operands keep a typed marker through the check-order
+analysis. An ordinary check before their hoisted checks is refused, including
+inside literal fields and outside index assignments. The same analysis runs
+again with the fields of selected direct literals marked as hoisted.
+Both passes must accept the order. This closes the ordinary-expression
+materialization hole without a new lowering mechanism. The remaining
+conflicts and any further pre-existing holes belong to #462.
+For IR function calls, the materialization pass checks arguments separately.
+The lexical pass still compares all arguments. This preserves accepted
+calls whose later argument selects a field of a direct literal.
+
 ### Methods and effects
 
 | Go | Lean | Refused |
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
-| Later: certificates for `g[i][j][k]` and chained indexes | The link proof of an index three levels deep exceeds the heartbeat limit, because it unfolds and splits each index again. It needs a link lemma for one index that the proof can compose ([#406](https://github.com/shihangw/tolean/issues/406)) | The certificate leaves the function out until then; the corpus package `index3` checks that, and `deepIndex` allows only indexes whose slice and position the syntax shows |
+| Later: certificates for chained indexes, an index at a value that another index or a call gives | Certificates use two layers ([#406](https://github.com/shihangw/tolean/issues/406), [#425](https://github.com/shihangw/tolean/issues/425); see the [decision record](../decisions/2026-12-02-go-index-link-lemmas.md)). Layer 1 keeps main's legacy admission rule and index certificates byte-identical, including the 56 known failures that `knownMain` lists in tests/go/enumerate ([#454](https://github.com/shihangw/tolean/issues/454)). Only functions that main refuses reach layer 2, which uses the new tactic and never admits a failing proof. Each index rewrites to an encoded list, so an index of any depth through a parameter, a local or a loop element can have a certificate. Layer 2 still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write, and combinations whose proofs exceed the heartbeat limit. A function in layer 2 that branches or loops, itself or through a callee, reads at most two weighted levels: an index of structs or bools counts one more and adds to the deepest other index or callee. tests/go/enumerate covers 1,254 cases, including mixed reads in one loop and branches without a loop, with int, string, bool and struct leaves, struct fields, methods, aliases, helpers, loops and writes. No layer 2 case fails in Lean. Chained indexes need the position of an index to be read back as a value of the printed function, not split on | Layer 2 leaves a function out when its proof exceeds the limit; the corpus package `index3` lists those functions in its `uncovered` file, and `deepIndex` allows only indexes whose slice and position the syntax shows |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
@@ -111,7 +133,7 @@ come first
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the indexes that `deepIndex` leaves out are such entries (#406). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
 
 ### Certificate proof budgets
 

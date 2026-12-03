@@ -169,14 +169,20 @@ def ir : List tolean.Go.IR.Decl :=
       ("b", tolean.IR.Ty.struct { file := "", name := "Pair" })]
      (tolean.IR.Ty.bool)
      (tolean.IR.Body.value
-       (tolean.IR.Expr.decide (tolean.IR.Expr.eq (tolean.IR.Expr.var "a") (tolean.IR.Expr.var "b")))),
+       (tolean.IR.Expr.decide
+         (tolean.IR.Expr.eq
+           (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.structOperand) [tolean.IR.Expr.var "a"])
+           (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.structOperand) [tolean.IR.Expr.var "b"])))),
    tolean.IR.Decl.function
      "SameTally"
      [("a", tolean.IR.Ty.struct { file := "", name := "Tally" }),
       ("b", tolean.IR.Ty.struct { file := "", name := "Tally" })]
      (tolean.IR.Ty.bool)
      (tolean.IR.Body.value
-       (tolean.IR.Expr.decide (tolean.IR.Expr.eq (tolean.IR.Expr.var "a") (tolean.IR.Expr.var "b"))))]
+       (tolean.IR.Expr.decide
+         (tolean.IR.Expr.eq
+           (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.structOperand) [tolean.IR.Expr.var "a"])
+           (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.structOperand) [tolean.IR.Expr.var "b"]))))]
 
 /-- `Pure.lean` gives `ir` for `decls`: the kernel runs the translator. -/
 theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by

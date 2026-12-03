@@ -146,6 +146,7 @@ def StringMethod.apply : StringMethod → JSString → List (Val N) → List (Op
   | .toUpperCase, s, args, _ => Eval.asciiCase s.toUpperAscii s args
   | .toLowerCase, s, args, _ => Eval.asciiCase s.toLowerAscii s args
   | .regexpReplace, s, args, _ => Eval.regexpReplace s args
+  | .regexpReplaceAll, s, args, _ => Eval.regexpReplaceAll s args
 
 /-- The elements of a list. -/
 def listItems? : Val N → Option (List (Val N))
@@ -212,6 +213,9 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
       | [] => some (.regexp r)
       | _ => none
     | .regexpTest => match args with
+      | [.regexp r, .str s] => if r.flags.stateful then none else some (.bool (r.test s))
+      | _ => none
+    | .regexpTestFresh => match args with
       | [.regexp r, .str s] => some (.bool (r.test s))
       | _ => none
     | .numberSameValue => match args with

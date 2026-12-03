@@ -7,9 +7,6 @@ namespace GridCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
--- The proved path also translates these functions, which have no theorem here:
--- Mark: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
-
 /-- The value of a `Cell` in the interpreter. -/
 def enc.Cell (v : _root_.Grid.Cell) : Val :=
   .strct [("Row", Val.int v.Row), ("Col", Val.int v.Col)]
@@ -710,6 +707,18 @@ theorem Square_cert (x0 : Int) (x1 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Square x0 x1))) :=
   tolean.Go.Proof.translate_sound decls order "Square" _ _ _
     (by rw [translated]; exact Square_link x0 x1)
+
+theorem Mark_link (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Mark"⟩ [Val.int x0, Val.int x1, Val.int x2] =
+      some (encExcept (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Mark x0 x1 x2)) := by
+  go_deep_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, enc.Cell, eq.Cell]
+
+/-- `Mark` returns what the interpreter returns for the same call. -/
+theorem Mark_cert (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Mark" [Val.int x0, Val.int x1, Val.int x2] =
+      some (encExcept (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Mark x0 x1 x2)) :=
+  tolean.Go.Proof.translate_sound decls order "Mark" _ _ _
+    (by rw [translated]; exact Mark_link x0 x1 x2)
 
 theorem Corner_link (x0 : (List (List _root_.Grid.Cell))) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Corner"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map enc.Cell)))) x0] =

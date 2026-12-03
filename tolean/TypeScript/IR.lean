@@ -79,7 +79,7 @@ deriving BEq, Repr, Inhabited, DecidableEq
 inductive StringMethod where
   | startsWith | endsWith | includes | indexOf | trim | trimStart | trimEnd | split
   | at | slice | padStart | padEnd | toUpperCase | toLowerCase
-  | regexpReplace
+  | regexpReplace | regexpReplaceAll
 deriving BEq, Repr, Inhabited, DecidableEq
 
 def StringMethod.name : StringMethod → String
@@ -87,7 +87,7 @@ def StringMethod.name : StringMethod → String
   | .indexOf => "indexOf" | .trim => "trim" | .trimStart => "trimStart" | .trimEnd => "trimEnd"
   | .split => "split" | .at => "at" | .slice => "slice" | .padStart => "padStart"
   | .padEnd => "padEnd" | .toUpperCase => "toUpperCase" | .toLowerCase => "toLowerCase"
-  | .regexpReplace => "replace"
+  | .regexpReplace => "replace" | .regexpReplaceAll => "replaceAll"
 
 /-- An integer literal as a Lean term, in parentheses when it is negative. -/
 def intTerm (k : Int) : String := if 0 ≤ k then s!"{k}" else s!"({k})"
@@ -150,8 +150,12 @@ inductive ExprExt where
   translator folds the format parser, not an engine's fallback parser. -/
   | dateParse (time : Option Int)
   | regexpLiteral (value : JSRegExp.Regex)
-  /-- `RegExp.prototype.test`, on a flagless literal and a string. -/
+  /-- `RegExp.prototype.test`, on a regular expression without `g` and `y`
+  and a string. -/
   | regexpTest
+  /-- `RegExp.prototype.test` on a literal that is its direct receiver, a
+  fresh object whose `lastIndex` is 0, so it may have `g` or `y`. -/
+  | regexpTestFresh
   /-- `(JSNumber.sameValue a b)`: `Object.is(a, b)` on numbers. -/
   | numberSameValue
   /-- `(JSNumber.ofInt a)`: `Number(a)` on a bigint. -/
@@ -477,6 +481,13 @@ where
     | ')' :: cs, d, false => if d == 1 then cs.isEmpty else go cs (d - 1) false
     | _ :: cs, d, false => d != 0 && go cs d false
 
+/-- The flags of a literal as a Lean term: `{}` without flags, otherwise the
+fields that hold. -/
+def regexpFlagsTerm (f : JSRegExp.Flags) : String :=
+  let set := [("global", f.global), ("ignoreCase", f.ignoreCase), ("multiline", f.multiline),
+    ("dotAll", f.dotAll), ("sticky", f.sticky)].filterMap fun (name, on) => if on then some s!"{name} := true" else none
+  if set.isEmpty then "{}" else "{ " ++ ", ".intercalate set ++ " }"
+
 def regexpPatternTerm : JSRegExp.Pattern → String
   | .empty => ".empty"
   | .unit u => s!"(.unit {u.toNat})"
@@ -534,8 +545,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
       | some t => s!"({leanName names "some"} {intTerm t})"
     s!"({leanName names "JSDate"}.number (N := {names.typeParam}) {t})"
   | .regexpLiteral r, [] =>
-    s!"({leanName names "JSRegExp.Regex"}.mk {regexpPatternTerm r.pattern} {r.captureCount})"
-  | .regexpTest, [r, s] =>
+    s!"({leanName names "JSRegExp.Regex"}.mk {regexpPatternTerm r.pattern} {r.captureCount} {regexpFlagsTerm r.flags})"
+  | .regexpTest, [r, s] | .regexpTestFresh, [r, s] =>
     s!"({leanName names "JSRegExp.Regex"}.test {argument r} {argument s})"
   | .numberSameValue, [a, b] => s!"({js}.sameValue {argument a} {argument b})"
   | .numberOfInt, [a] => s!"({js}.ofInt (N := {names.typeParam}) {argument a})"
@@ -588,8 +599,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
       | .padStart, [n] | .padEnd, [n] => [n, s!"({leanName names "JSString.ofString"} {tolean.Sexp.quote " "})"]
       | _, ts => ts
     let call := match method, terms with
-      | .regexpReplace, [r, replacement] =>
-        s!"{leanName names "JSRegExp.Regex"}.replaceFirst {r} {argument s} {replacement}"
+      | .regexpReplace, [r, replacement] | .regexpReplaceAll, [r, replacement] =>
+        s!"{leanName names "JSRegExp.Regex"}.replace {r} {argument s} {replacement}"
       | _, _ => s!"{str}.{method.leanName args.length} {" ".intercalate (argument s :: terms)}"
     if method == .indexOf then s!"({js}.ofSafeInt (N := {names.typeParam}) ({call}))"
     else s!"({call})"
@@ -713,8 +724,8 @@ def ExprExt.onDate : ExprExt → Bool
   | _ => false
 
 def ExprExt.onRegExp : ExprExt → Bool
-  | .regexpLiteral _ | .regexpTest => true
-  | .stringMethod .regexpReplace _ => true
+  | .regexpLiteral _ | .regexpTest | .regexpTestFresh => true
+  | .stringMethod .regexpReplace _ | .stringMethod .regexpReplaceAll _ => true
   | _ => false
 
 /-- The operation names `JSBigInt`, so the output imports its model. -/

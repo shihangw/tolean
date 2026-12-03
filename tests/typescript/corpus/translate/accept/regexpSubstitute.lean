@@ -6,6 +6,6 @@ open tolean.TypeScript
 namespace Test
 
 def swap (s : JSString) : JSString :=
-  (JSRegExp.Regex.replaceFirst ((JSRegExp.Regex.mk (.seq .empty (.seq (.seq (.seq .empty (.capture 0 (.seq .empty (.repeat (.unit 97) 1 .none)))) (.unit 45)) (.capture 1 (.seq .empty (.repeat (.unit 98) 1 .none))))) 2)) s (JSString.ofString "$2-$1 ($$, $&, $`, $')"))
+  (JSRegExp.Regex.replace ((JSRegExp.Regex.mk (.seq .empty (.seq (.seq (.seq .empty (.capture 0 (.seq .empty (.repeat (.unit 97) 1 .none)))) (.unit 45)) (.capture 1 (.seq .empty (.repeat (.unit 98) 1 .none))))) 2 {})) s (JSString.ofString "$2-$1 ($$, $&, $`, $')"))
 
 end Test

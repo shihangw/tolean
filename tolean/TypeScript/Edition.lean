@@ -176,6 +176,21 @@ inductive Feature where
   properties, because [[GetPrototypeOf]] gives null. ES2015 specifies both,
   with `Object.create` (§19.1.2.2 in ES2015, §20.1.2.2 in ES2024). -/
   | trustedRecord
+  /-- A Record read with no guard whose key is a literal that names no
+  property of Object.prototype (§20.1.3), such as `r["apple"]`, or a local
+  that a `const` (LexicalDeclaration, §14.3.1) binds once to a key with a
+  safe literal prefix, written as a template literal (§13.2.8) or with `+`
+  (§13.15.3). OrdinaryGet (§10.1.8.1) then finds an own property or reaches
+  the end of the prototype chain without a match, so the read gives an own
+  value or `undefined`. ES2015 specifies all of these. -/
+  | recordSafeKeyForms
+  /-- An `Object.hasOwn(r, k)` guard (ES2022 §20.1.2.13) around an array
+  callback covers the callback's reads of `r[k]`. The callback is a closure
+  (§10.2) over the same bindings of `r` and `k`, and `map`, `filter`,
+  `find`, `findIndex`, `findLast`, `some` and `every` (§23.1.3) call it
+  before the function returns, while those bindings still hold the guarded
+  values. -/
+  | recordOuterGuard
   | readonlyClasses
   /-- The counted `for` loop: `ForStatement` and `ForBodyEvaluation`
   (§14.7.4.2 in ES2024). -/
@@ -204,9 +219,12 @@ inductive Feature where
   body changed a captured binding, and the caller sees the bindings that the
   body left. Section numbers are from ES2024. ES2015 is the oldest target. -/
   | localGuardReturn
-  /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
-  and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
-  The translator accepts flagless literals and their `test` method from ES2015. -/
+  /-- RegExp patterns and `test`: Pattern Semantics, RepeatMatcher and
+  RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
+  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6), and `g` on the pattern of
+  `replace` or the receiver of `test` (`s` is `regexpDotAll` and `y` is
+  `regexpSticky`). The translator accepts these from
+  ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
   with a literal replacement template that GetSubstitution expands
@@ -214,6 +232,18 @@ inductive Feature where
   `$0` and a `$n` or `$nn` past the last capture, because ES2015 to ES2022
   leave them to the engine. -/
   | regexpReplace
+  /-- The regular expression flag `s` (dotAll), with which `.` also matches
+  a line terminator: RegExpInitialize and CharacterClassEscape
+  (ES2024 §22.2.3.1 and §22.2.2.7). It dates from ES2018. -/
+  | regexpDotAll
+  /-- The regular expression flag `y` (sticky), with which a match must
+  start at `lastIndex`: RegExpInitialize and RegExpBuiltinExec
+  (ES2024 §22.2.3.1 and §22.2.7.2). It dates from ES2015. -/
+  | regexpSticky
+  /-- String.prototype.replaceAll with a global regular expression
+  (ES2024 §22.1.3.20), which calls RegExp.prototype[@@replace]
+  (§22.2.6.11). It dates from ES2021. -/
+  | stringReplaceAll
   /-- A call changes one or more exclusively owned Map arguments: `EvaluateCall`,
   `OrdinaryCallBindThis`, `FunctionDeclarationInstantiation`,
   `Map.prototype.set`, `Map.prototype.delete` and `ReturnStatement`.
@@ -305,10 +335,15 @@ deriving BEq, Repr, Inhabited
 def Feature.since : Feature → Edition
   | .objectHasOwn => .es2022
   | .trustedRecord => .es2015
+  | .recordSafeKeyForms => .es2015
+  | .recordOuterGuard => .es2022
   | .readonlyClasses => .es2022
   | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
+  | .regexpDotAll => .es2018
+  | .regexpSticky => .es2015
+  | .stringReplaceAll => .es2021
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
   | .dateToISOString => .es2015
@@ -327,14 +362,19 @@ def Feature.since : Feature → Edition
 def Feature.describe : Feature → String
   | .objectHasOwn => "Object.hasOwn"
   | .trustedRecord => "a trusted Record, an object with no prototype"
+  | .recordSafeKeyForms => "a Record read of a safe literal key or a const safe-prefix key"
+  | .recordOuterGuard => "an Object.hasOwn guard around an array callback"
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
   | .localSiblingCalls => "calls between local functions, also along a chain of siblings, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
-  | .regexp => "regular expressions without flags"
+  | .regexp => "regular expressions"
   | .regexpReplace => "regular expression replacement"
+  | .regexpDotAll => "the regular expression flag 's'"
+  | .regexpSticky => "the regular expression flag 'y'"
+  | .stringReplaceAll => "String.prototype.replaceAll"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"

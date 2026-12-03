@@ -7,32 +7,29 @@ namespace Index3Cert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
+set_option maxRecDepth 20000
+
 -- The proved path also translates these functions, which have no theorem here:
--- At3: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Alias: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Elem: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Len: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Bytes: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Nested: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Target: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Called: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Chain: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- CalledLen: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Called2: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- ViaHelper: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- BranchJoin: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- LoopJoin: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- WriteRead: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Wrapped: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- Copied: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- AtArg: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- AtArg2: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- ViaLocal: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- ViaRead: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- ViaRead2: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- LenArg: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- FieldArg: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
--- SliceArg: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
+-- Nested: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Target: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Called: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Chain: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- CalledLen: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Called2: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- ViaHelper: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- BranchJoin: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- LoopJoin: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- WriteRead: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Wrapped: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- Copied: only indexes of parameters, local list literals and locals that index them once, at positions built from int parameters, constants, counters and len, have a certificate yet (#406)
+-- AtArg: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- AtArg2: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- ViaLocal: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- ViaRead: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- ViaRead2: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- LenArg: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- FieldArg: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
+-- SliceArg: only calls whose arguments are constants, parameters, counters, len and arithmetic on them have a certificate yet, since the callee may index at them (#406)
 
 /-- The value of a `Box` in the interpreter. -/
 def enc.Box (v : _root_.Index3.Box) : Val :=
@@ -4327,6 +4324,187 @@ theorem At2_cert (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
       some (encExcept Val.int (_root_.Index3.At2 x0 x1 x2)) :=
   tolean.Go.Proof.translate_sound decls order "At2" _ _ _
     (by rw [translated]; exact At2_link x0 x1 x2)
+
+theorem At3_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "At3"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.At3 x0 x1 x2 x3)) := by
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, enc.Box, eq.Box]
+
+/-- `At3` returns what the interpreter returns for the same call. -/
+theorem At3_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "At3" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.At3 x0 x1 x2 x3)) :=
+  tolean.Go.Proof.translate_sound decls order "At3" _ _ _
+    (by rw [translated]; exact At3_link x0 x1 x2 x3)
+
+theorem Alias_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Alias"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.Alias x0 x1 x2 x3)) := by
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, enc.Box, eq.Box]
+
+/-- `Alias` returns what the interpreter returns for the same call. -/
+theorem Alias_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Alias" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.Alias x0 x1 x2 x3)) :=
+  tolean.Go.Proof.translate_sound decls order "Alias" _ _ _
+    (by rw [translated]; exact Alias_link x0 x1 x2 x3)
+
+open tolean in
+/-- The loop over `a` in `Elem` runs as the printed `List.foldlM`. -/
+theorem Elem_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
+    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "s" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")) ∧ ρ.lookup "j" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "j")) ∧ ρ.lookup "k" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")))
+    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "g") = some vs →
+      ∀ v ∈ vs, (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) ((tolean.Go.Certify.decSlice (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt)) v) = v) :
+    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["s"] "a"
+      (tolean.IR.Body.ite
+          (tolean.IR.Expr.ne
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.var "a", tolean.IR.Expr.var "j"])
+            (tolean.IR.Expr.string ""))
+          (tolean.IR.Body.throw
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.after)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.wrap64)
+                 [tolean.IR.Expr.intOp
+                    (tolean.IR.IntOp.add)
+                    (tolean.IR.Expr.var "s")
+                    (tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.sliceAt)
+                      [tolean.IR.Expr.ext
+                         (tolean.Go.IR.ExprExt.sliceAt)
+                         [tolean.IR.Expr.var "a",
+                          tolean.IR.Expr.var "j",
+                          tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+                       tolean.IR.Expr.var "k",
+                       tolean.IR.Expr.int 0])],
+               tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceFault)
+                 [tolean.IR.Expr.var "a", tolean.IR.Expr.var "j"]]))
+          (tolean.IR.Body.ite
+            (tolean.IR.Expr.ne
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.sliceFault)
+                [tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceAt)
+                   [tolean.IR.Expr.var "a",
+                    tolean.IR.Expr.var "j",
+                    tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+                 tolean.IR.Expr.var "k"])
+              (tolean.IR.Expr.string ""))
+            (tolean.IR.Body.throw
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.after)
+                [tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.wrap64)
+                   [tolean.IR.Expr.intOp
+                      (tolean.IR.IntOp.add)
+                      (tolean.IR.Expr.var "s")
+                      (tolean.IR.Expr.ext
+                        (tolean.Go.IR.ExprExt.sliceAt)
+                        [tolean.IR.Expr.ext
+                           (tolean.Go.IR.ExprExt.sliceAt)
+                           [tolean.IR.Expr.var "a",
+                            tolean.IR.Expr.var "j",
+                            tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+                         tolean.IR.Expr.var "k",
+                         tolean.IR.Expr.int 0])],
+                 tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceFault)
+                   [tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.sliceAt)
+                      [tolean.IR.Expr.var "a",
+                       tolean.IR.Expr.var "j",
+                       tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+                    tolean.IR.Expr.var "k"]]))
+            (tolean.IR.Body.let
+              "s"
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.wrap64)
+                [tolean.IR.Expr.intOp
+                   (tolean.IR.IntOp.add)
+                   (tolean.IR.Expr.var "s")
+                   (tolean.IR.Expr.ext
+                     (tolean.Go.IR.ExprExt.sliceAt)
+                     [tolean.IR.Expr.ext
+                        (tolean.Go.IR.ExprExt.sliceAt)
+                        [tolean.IR.Expr.var "a",
+                         tolean.IR.Expr.var "j",
+                         tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+                      tolean.IR.Expr.var "k",
+                      tolean.IR.Expr.int 0])])
+              (tolean.IR.Body.state ["s"]))))
+      (tolean.IR.Expr.var "g") rest info) =
+      (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.var "g")).bind fun vs =>
+        afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["s"] ((fun (t : Int) => [Val.int t]) t)) rest)
+          (vs.foldlM (fun s v => (fun (ρ : tolean.Go.Eval.Env) => (fun (j : Int) (k : Int) => fun (s : Int) (a : List (List Int)) => (
+        if (Go.sliceFault a j) ≠ "" then
+          throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault a j))
+        else
+          if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
+            throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+          else
+            let s := (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int))))
+            pure s : Except String (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "j") (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")) ρ s ((tolean.Go.Certify.decSlice (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt)) v)) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")) := by
+  refine exec_foldM _ _ ["s"] "a" _ _ rest info (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (tolean.Go.Certify.decSlice (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt)) (fun (t : Int) => [Val.int t]) (fun ρ => tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")
+    (fun (ρ : tolean.Go.Eval.Env) => (fun (j : Int) (k : Int) => fun (s : Int) (a : List (List Int)) => (
+        if (Go.sliceFault a j) ≠ "" then
+          throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault a j))
+        else
+          if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
+            throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+          else
+            let s := (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int))))
+            pure s : Except String (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "j") (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))
+    (fun ρ => ρ.lookup "s" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s")) ∧ ρ.lookup "j" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "j")) ∧ ρ.lookup "k" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+  · intro ρ hI n hn
+    obtain ⟨h0, h1, h2⟩ := hI
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl <;> simp [h0]
+  · intro ρ s x hI
+    obtain ⟨h0, h1, h2⟩ := hI
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1, h2, enc.Box, eq.Box]
+  · intro ρ hI
+    obtain ⟨h0, h1, h2⟩ := hI
+    simp [tolean.Go.Certify.setNames, set_of_lookup h0]
+
+theorem Elem_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Elem"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
+      some (encExcept Val.int (_root_.Index3.Elem x0 x1 x2)) := by
+  go_deep_loop_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, enc.Box, eq.Box, Elem_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Box]
+
+/-- `Elem` returns what the interpreter returns for the same call. -/
+theorem Elem_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Elem" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
+      some (encExcept Val.int (_root_.Index3.Elem x0 x1 x2)) :=
+  tolean.Go.Proof.translate_sound decls order "Elem" _ _ _
+    (by rw [translated]; exact Elem_link x0 x1 x2)
+
+theorem Len_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Len"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
+      some (encExcept Val.int (_root_.Index3.Len x0 x1 x2)) := by
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, enc.Box, eq.Box]
+
+/-- `Len` returns what the interpreter returns for the same call. -/
+theorem Len_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Len" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
+      some (encExcept Val.int (_root_.Index3.Len x0 x1 x2)) :=
+  tolean.Go.Proof.translate_sound decls order "Len" _ _ _
+    (by rw [translated]; exact Len_link x0 x1 x2)
+
+theorem Bytes_link (x0 : (List (List String))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Bytes"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.Bytes x0 x1 x2 x3)) := by
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, enc.Box, eq.Box]
+
+/-- `Bytes` returns what the interpreter returns for the same call. -/
+theorem Bytes_cert (x0 : (List (List String))) (x1 : Int) (x2 : Int) (x3 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Bytes" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0, Val.int x1, Val.int x2, Val.int x3] =
+      some (encExcept Val.int (_root_.Index3.Bytes x0 x1 x2 x3)) :=
+  tolean.Go.Proof.translate_sound decls order "Bytes" _ _ _
+    (by rw [translated]; exact Bytes_link x0 x1 x2 x3)
 
 theorem Source_link  :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Source"⟩ [] =

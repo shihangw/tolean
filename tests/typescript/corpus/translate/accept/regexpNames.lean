@@ -6,6 +6,6 @@ open tolean.TypeScript
 namespace Test
 
 def JSRegExp (s : JSString) : Bool :=
-  (_root_.tolean.TypeScript.JSRegExp.Regex.test ((_root_.tolean.TypeScript.JSRegExp.Regex.mk (.seq .empty (.seq .empty (.repeat (.charClass false [(48, 57)]) 2 (.some 4)))) 0)) s)
+  (_root_.tolean.TypeScript.JSRegExp.Regex.test ((_root_.tolean.TypeScript.JSRegExp.Regex.mk (.seq .empty (.seq .empty (.repeat (.charClass false [(48, 57)]) 2 (.some 4)))) 0 {})) s)
 
 end Test

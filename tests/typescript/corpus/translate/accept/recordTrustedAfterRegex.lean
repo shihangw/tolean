@@ -9,7 +9,7 @@ open tolean.TypeScript
 namespace Test
 
 def uncomment {N : Type} [JSNumber N] (s : JSString) : JSString :=
-  (JSRegExp.Regex.replaceFirst ((JSRegExp.Regex.mk (.seq .empty (.seq .empty (.charClass false [(47, 47), (42, 42), (39, 39)]))) 0)) s (JSString.ofString ""))
+  (JSRegExp.Regex.replace ((JSRegExp.Regex.mk (.seq .empty (.seq .empty (.charClass false [(47, 47), (42, 42), (39, 39)]))) 0 {})) s (JSString.ofString ""))
 
 abbrev Counts (N : Type) := (_root_.tolean.TypeScript.JSRecord N)
 
