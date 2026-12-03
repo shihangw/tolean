@@ -58,10 +58,7 @@ theorem Stmt.lines_words : ∀ (st : Stmt) (d : Nat), (st.lines d).map Prod.snd 
 theorem Stmt.linesOf_words : ∀ (ss : List Stmt) (d : Nat),
     (Stmt.linesOf d ss).map Prod.snd = (Stmt.linesOf 0 ss).map Prod.snd
   | [], _ => rfl
-  | s :: ss, d => by
-    by_cases ho : s.omitSemiBefore ss = true
-    · simp [Stmt.linesOf, ho, Stmt.linesOf_words ss d]
-    · simp [Stmt.linesOf, ho, Stmt.lines_words s d, Stmt.linesOf_words ss d]
+  | s :: ss, d => by simp [Stmt.linesOf, Stmt.lines_words s d, Stmt.linesOf_words ss d]
 
 theorem Stmt.clauseLines_words : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
     (Stmt.clauseLines d cs).map Prod.snd = (Stmt.clauseLines 0 cs).map Prod.snd
@@ -3889,22 +3886,10 @@ theorem Stmt.depthOf_le_blockWordsOf : ∀ ss : List Stmt,
     Stmt.depthOf ss ≤ (Stmt.blockWordsOf ss).flatten.length
   | [] => by simp [Stmt.depthOf]
   | s :: ss => by
-    have htail := Stmt.depthOf_le_blockWordsOf ss
-    by_cases ho : s.omitSemiBefore ss = true
-    · have hz : s.depth = 0 := by
-        cases s <;> simp only [Stmt.omitSemiBefore] at ho
-        all_goals try contradiction
-        next sp d =>
-          obtain ⟨k, n, ty, i⟩ := d
-          cases ty <;> cases i
-          all_goals try contradiction
-          rfl
-      simp at htail
-      simp [Stmt.depthOf, hz, Stmt.blockWordsOf, ho]
-      omega
-    · have := Stmt.depth_lt_blockWords s
-      simp [Stmt.depthOf, Stmt.blockWordsOf, ho] at *
-      omega
+    have := Stmt.depth_lt_blockWords s
+    have := Stmt.depthOf_le_blockWordsOf ss
+    simp [Stmt.depthOf, Stmt.blockWordsOf] at *
+    omega
 
 theorem Stmt.depthClauses_le_clauseBlockWords : ∀ cs : List (Option Expr × List Stmt),
     Stmt.depthClauses cs ≤ (Stmt.clauseBlockWords cs).flatten.length

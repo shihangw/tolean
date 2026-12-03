@@ -386,8 +386,9 @@ def closesTypeArguments (depth : Nat) : List Token → Bool
 /-- `tsc` reads `f < A, B > (x)` as a call with type arguments, where
 JavaScript reads two comparisons, and type stripping keeps `tsc`'s reading.
 Tolean does not translate type arguments in expressions. It refuses a `<`
-or `<<` that a later `>` could close, unless a top-level expression operator
-first rules out a list of types, or unless the token after each such `>` fails
+or `<<` that a later `>` outside balanced groups could close, unless a
+top-level expression operator first rules out a list of types, or unless
+the token after each such `>` fails
 TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
 cannot follow type arguments. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do

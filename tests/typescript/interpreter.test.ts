@@ -67,6 +67,7 @@ test.each([
   ['binary operand', 'function f() { x < (() => { let x: Box<T>\n+1 * 2; }); }'],
   ['array boundary', 'function f() { let x: Box<T>; [1]; }'],
   ['parenthesis boundary', 'function f() { let x: Box<T>; (1); }'],
+  ['local function brace', 'function f() { x < (() => { function g(): Box<T> {} }); }'],
 ])('block callback declaration boundaries round-trip: %s', (_name, source) => {
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-decl-round-trip-'));
   try {

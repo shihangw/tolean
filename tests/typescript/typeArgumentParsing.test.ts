@@ -111,6 +111,7 @@ test.each([
 test.each([
   'f(a < b, c > (d));',
   'f < A, B > (x);',
+  'f < (() => {}) > (x);',
 ])('the parser and interpreter still refuse a call that TypeScript reads with type arguments: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(1);
   const program = `export function check() { return ${source} }`;

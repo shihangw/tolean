@@ -616,6 +616,8 @@ def extras : List Group := [
     ``Syntax.ProbePrefixEquiv.append, ``Syntax.ProbeFollows.prefix,
     ``Syntax.closesTypeArguments_observations,
     ``Syntax.canFollowTypeArguments_fields, ``Syntax.possibleTypeArgumentClose_fields,
+    ``Syntax.Parse.possibleTypeArgumentClose_of_nested_false,
+    ``Syntax.refuseTypeArgumentLookalike_of_nested_false,
     ``Syntax.possibleTypeArgumentClose_of_closes_false, ``Syntax.possibleTypeArgumentClose_observations,
     ``Syntax.closesTypeArguments_kinds, ``Syntax.Touching.kinds, ``Syntax.GtOK.cons_iff,
     ``Syntax.GtOK.append, ``Syntax.Touching.gtOK, ``Syntax.parsePrimary_simple,

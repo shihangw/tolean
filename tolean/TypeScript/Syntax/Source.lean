@@ -205,23 +205,6 @@ def joinWordLines : List (List Word) → List Word
   | [line] => line
   | line :: more => line ++ lineBreak :: joinWordLines more
 
-/-- Whether the expression starts with a unary `+` or `-` token. Parentheses
-and prefix updates have their own first token. -/
-def Expr.startsSign : Expr → Bool
-  | .unary _ .plus _ | .unary _ .neg _ => true
-  | .member _ e _ | .optMember _ e _ | .index _ e _ | .optIndex _ e _
-  | .call _ e _ | .postfix _ _ e | .binary _ _ e _ | .cond _ e _ _
-  | .assign _ _ e _ | .asConst _ e | .satisfies _ e _ => e.startsSign
-  | _ => false
-
-/-- A typed declaration without a value can end at the line break before
-a unary sign. Keep that boundary free of an inserted semicolon: after a
-generic type's final `>`, the semicolon would change the type-argument probe. -/
-def Stmt.omitSemiBefore : Stmt → List Stmt → Bool
-  | .varDecl _ ⟨_, _, some t, none⟩, .exprStmt _ e :: _ =>
-    t.words.flatten.getLast? == some (.punct ">") && e.startsSign
-  | _, _ => false
-
 mutual
 
 def Expr.words : Expr → List Word
@@ -321,9 +304,7 @@ def Stmt.blockWords : Stmt → List Word
 
 def Stmt.blockWordsOf : List Stmt → List Word
   | [] => []
-  | s :: ss =>
-    (if s.omitSemiBefore ss then s.blockWords.dropLast else s.blockWords) ++
-      lineBreak :: Stmt.blockWordsOf ss
+  | s :: ss => s.blockWords ++ lineBreak :: Stmt.blockWordsOf ss
 
 def Stmt.clauseBlockWords : List (Option Expr × List Stmt) → List Word
   | [] => []
@@ -407,9 +388,7 @@ def Stmt.lines (depth : Nat) : Stmt → List Line
 
 def Stmt.linesOf (depth : Nat) : List Stmt → List Line
   | [] => []
-  | s :: ss =>
-    (if s.omitSemiBefore ss then [(depth, s.blockWords.dropLast)] else s.lines depth) ++
-      Stmt.linesOf depth ss
+  | s :: ss => s.lines depth ++ Stmt.linesOf depth ss
 
 /-- The clauses of a `switch`: the head of each on a line of its own, and its
 statements one step further in. -/
