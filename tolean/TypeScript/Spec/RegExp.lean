@@ -62,7 +62,7 @@ deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- With `g` or `y`, `test` and `exec` read `lastIndex` and write it back
 (§22.2.7.2), so a second call on the same object can give another answer. -/
-def Flags.stateful (f : Flags) : Bool := f.global || f.sticky
+@[simp] def Flags.stateful (f : Flags) : Bool := f.global || f.sticky
 
 /-- A compiled literal. The subset never reads `lastIndex` after a match or
 observes identity. A literal with `g` or `y` appears only where it is a

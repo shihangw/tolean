@@ -4014,10 +4014,9 @@ theorem out_regexpTest {a b : IR.Expr} {ρ : Eval.Env N} {v : Val N}
       cases va with
       | regexp r =>
         cases vb <;> simp [IR.ExprExt.apply] at h
-        exact ⟨r, _, rfl, rfl, h.1, h.2.symm⟩
+        exact ⟨r, _, rfl, rfl, by simp [h.1.1, h.1.2], h.2.symm⟩
       | _ => simp [IR.ExprExt.apply] at h
 
-omit [IR.Constants N] in
 /-- `test` on a literal receiver, which may have `g` or `y`. -/
 theorem out_regexpTestFresh {a b : IR.Expr} {ρ : Eval.Env N} {v : Val N}
     (h : IR.Expr.eval fs fuel ρ (.ext .regexpTestFresh [a, b]) = some v) :
@@ -4048,7 +4047,11 @@ theorem eval_regexpCall (sp sp' : Span) (recv arg : Expr)
     Eval.eval m fuel ρ (.call sp (.member sp' recv "test") [arg]) = some (.bool (r.test s)) := by
   rw [Eval.eval]
   all_goals first
-    | (rw [hrecv]; rcases hg with hg | hg <;> simp [hg, harg])
+    | (rw [hrecv]
+       rcases hg with hg | hg
+       · simp [hg, harg]
+       · simp only [JSRegExp.Flags.stateful, Bool.or_eq_false_iff] at hg
+         simp [hg, harg])
     | (intros; subst_vars; simp [Expr.namesGlobal] at hr; done)
     | (intros; subst_vars; simp [Eval.eval] at harg; done)
     | simp
