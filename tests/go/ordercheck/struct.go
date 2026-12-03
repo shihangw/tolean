@@ -3,6 +3,7 @@ package main
 // structShapes reproduces the review's MATRIX_STRUCT, MATRIX_LAYOUT=1
 // matrix. The original 32 indices plus 60 integer-first struct literals,
 // each with five right sides, make 460 shapes.
+// --ordinary uses these same inputs in declarations instead of assignments.
 func structShapes(left []string) ([]string, []string) {
 	right := []string{
 		"9", "ys[j]", "Pair{ys[j]==0,0}.I",

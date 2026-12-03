@@ -11,8 +11,8 @@ private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
   | .ok file => return file.decls
   | .error _ => throw "the slice test did not parse"
 
-/-- Both sides give the same outcome for `F(input)`, which is `expected`. -/
-private def agree (src : String) (roots : List String) (input : Int)
+/-- Both evaluators give `expected` for `F(inputs)`. -/
+private def agreeInputs (src : String) (roots : List String) (inputs : List Eval.Val)
     (expected : Except Eval.Val Eval.Val) : Bool :=
   match parseDecls src with
   | .error _ => false
@@ -27,8 +27,12 @@ private def agree (src : String) (roots : List String) (input : Int)
         | .ok _ => false
       | none => false
     translated.length == roots.length &&
-      same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ [.int input]) &&
-      same (Eval.runIn (Eval.program decls) "F" [.int input])
+      same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ inputs) &&
+      same (Eval.runIn (Eval.program decls) "F" inputs)
+
+private def agree (src : String) (roots : List String) (input : Int)
+    (expected : Except Eval.Val Eval.Val) : Bool :=
+  agreeInputs src roots [.int input] expected
 
 private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\n}\n"
 
@@ -62,8 +66,8 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
 -- Logical checks are lexical too, even inside an otherwise unused field.
-#guard refused "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n"
-#guard refused "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]; return xs[0]\n}\n"
+#guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool true] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool false] (.error (.str "runtime error: index out of range [13] with length 2"))
 -- Go emits only Boolean and/or expressions. Other shared IR conditional
 -- forms fail closed rather than silently losing their nested checks.
 #guard Pure.orderScope (.and (.eq (.ext .sliceAt [.var "ys", .int 13, .int 0]) (.int 0)) (.bool true)) == some (true, false)
@@ -75,9 +79,19 @@ private def refused (src : String) : Bool :=
 #guard Pure.orderScope (.propOr (.bool true) (.bool false)) == none
 -- Typed comparison operands retain their materialization phase at any depth.
 #guard Pure.orderScope (.ext .structOperand [.ext .sliceAt [.var "ys", .int 13, .int 0]]) == some (true, false)
+#guard Pure.orderJoin (some (true, false)) (some (false, true)) == some (true, true)
+#guard Pure.orderJoin (some (false, true)) (some (true, false)) == none
+#guard Pure.orderHoist (some (true, true)) == some (true, false)
+#guard refused "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n"
+#guard refused "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n"
+private def hoistedPrefix := "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}; v := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}; return v.I\n}\n"
+#guard agreeInputs hoistedPrefix ["F"] [.int 13, .int 677] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 1] (.ok (.int 1))
+#guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
+#guard agreeInputs hoistedPrefix ["F"] [.int 1, .int 0] (.ok (.int 0))
 #guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
 #guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
-#guard refused "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]; return xs[0]\n}\n"
+#guard agree "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]; return xs[0]\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
 -- Arithmetic index values are eager; only the target check is deferred.

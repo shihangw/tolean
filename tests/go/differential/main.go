@@ -1848,7 +1848,8 @@ func run(dir, name string, args ...string) (string, error) {
 }
 
 // regression is a program whose Go behavior once disagreed with the proved
-// translation. Go must print want, and the proved path must refuse F.
+// translation. Go must print want. Accepted cases must also agree with the
+// interpreter, IR and printed Lean. The proved path must refuse the rest.
 type regression struct {
 	name   string
 	source string
@@ -1861,9 +1862,19 @@ condition string
 	// which the proved path reads with gen.go.
 	others []string
 	want   string
+accepted bool
 }
 
+const safePrefixSource = "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}\nv := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}\nreturn v.I\n}\n"
+
 var regressionCases = []regression{
+{name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
+{name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "hoisted prefix first check fails", source: safePrefixSource, condition: "F(13,677) == 0", want: "index out of range [13] with length 2", accepted: true},
+{name: "hoisted prefix success", source: safePrefixSource, condition: "F(0,1) == 1", want: "true", accepted: true},
+{name: "hoisted prefix second check fails", source: safePrefixSource, condition: "F(0,677) == 0", want: "index out of range [677] with length 2", accepted: true},
+{name: "hoisted prefix alternate success", source: safePrefixSource, condition: "F(1,0) == 0", want: "true", accepted: true},
 {
 name: "review 460 struct equality operands precede an earlier field",
 source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
@@ -1878,6 +1889,7 @@ want: "index out of range [13] with length 2",
 },
 {
 name: "review 460 struct comparison with reversed field order",
+accepted: true,
 source: "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
@@ -1914,12 +1926,14 @@ want: "index out of range [13] with length 2",
 },
 {
 name: "review 460 assignment left index has a checked logical and",
+accepted: true,
 source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, true) == 0",
 want: "index out of range [13] with length 2",
 },
 {
 name: "review 460 assignment left index has a checked logical or",
+accepted: true,
 source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, false) == 0",
 want: "index out of range [13] with length 2",
@@ -2076,8 +2090,8 @@ want: "slice bounds out of range [2:0]",
 	},
 }
 
-// regressions runs each regression in Go and checks that the proved path
-// refuses it.
+// regressions runs each regression in Go, then checks its required refusal
+// or its accepted result on all three implementations.
 func regressions() error {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -2092,16 +2106,24 @@ condition := r.condition
 if condition == "" {
 condition = "F()"
 }
+source := r.source
+if r.accepted {
+call, expected, ok := strings.Cut(condition, " == ")
+if !ok {
+return fmt.Errorf("%s: accepted condition must compare a call", r.name)
+}
+source += "\nfunc Regression() bool { value := " + call + "; return value == " + expected + " }\n"
+}
 		files := map[string]string{
 			"go.mod":  "module example.com/reg\n\ngo 1.22\n",
-			"gen.go":  "package main\n\n" + r.source,
+"gen.go":  "package main\n\n" + source,
 "main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif " + condition + " {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
 		}
 		for path, text := range r.files {
 			files[path] = text
 		}
 		parses := "Syntax.parse source"
-		defs := "def source : String := " + leanString("package main\n\n"+r.source) + "\n"
+defs := "def source : String := " + leanString("package main\n\n"+source) + "\n"
 		for i, text := range r.others {
 			files[fmt.Sprintf("other%d.go", i)] = "package main\n\n" + text
 			defs += fmt.Sprintf("def other%d : String := %s\n", i, leanString("package main\n\n"+text))
@@ -2131,6 +2153,35 @@ condition = "F()"
 			"  let .ok files := [" + parses + "].mapM id | throw (IO.userError \"parse\")\n" +
 			"  unless (Pure.translateFuncs (files.flatMap (·.decls)) [\"F\"]).isEmpty do\n" +
 			"    throw (IO.userError \"the proved path translates F\")\n"
+if r.accepted {
+translated := filepath.Join(dir, "Recovery.lean")
+if _, err := run(dir, filepath.Join(root, ".lake/build/bin/tolean"), "translate-go",
+"--root", "F", "--root", "Regression", translated, "Recovery", "gen.go"); err != nil {
+return fmt.Errorf("%s: %v", r.name, err)
+}
+printed, err := os.ReadFile(translated)
+if err != nil {
+return err
+}
+expected := ".ok (.bool " + strings.TrimSpace(out) + ")"
+if msg, ok := strings.CutPrefix(out, "panic: "); ok {
+expected = ".error (.str " + leanString(msg) + ")"
+}
+check = "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\n" +
+strings.Replace(string(printed), "import tolean.Go.Spec.Basic\n", "", 1) +
+"\nopen tolean.Go\n" + defs + "\n#eval show IO Unit from do\n" +
+"  let .ok file := Syntax.parse source | throw (IO.userError \"parse\")\n" +
+"  let translated := Pure.translateFuncs file.decls [\"F\", \"Regression\"]\n" +
+"  unless translated.length == 2 do throw (IO.userError \"accepted regression refused\")\n" +
+"  let expected : Except Eval.Val Eval.Val := " + expected + "\n" +
+"  let ev := Eval.runIn (Eval.program file.decls) \"Regression\" []\n" +
+"  let ir := IR.runIn (IR.functions (translated.map (·.1))) ⟨\"\", \"Regression\"⟩ []\n" +
+"  unless reprStr ev == reprStr (some expected) && reprStr ir == reprStr (some expected) do\n" +
+"    throw (IO.userError s!\"expected {reprStr expected}, Eval={reprStr ev}, IR={reprStr ir}\")\n" +
+"  let printed : Except Eval.Val Eval.Val := match Recovery.Regression with\n" +
+"    | .ok b => .ok (.bool b)\n    | .error e => .error (.str e)\n" +
+"  unless reprStr printed == reprStr expected do throw (IO.userError \"printed Lean disagrees\")\n"
+}
 		checkPath := filepath.Join(dir, "Check.lean")
 		if err := os.WriteFile(checkPath, []byte(check), 0o644); err != nil {
 			return err

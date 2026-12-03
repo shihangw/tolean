@@ -291,10 +291,11 @@ gives the reasons. The corpus package `strbytes` shows the output.
 
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
-Go might not evaluate. It also refuses a statement that mixes an index inside
-a call, `len`, `&&`, `||` or a struct-comparison operand with a division
-or an index outside these operations,
-such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
+Go might not evaluate. Calls, `len`, `&&`, `||` and struct-comparison operands
+hold checks that gc evaluates before ordinary checks. A prefix of such
+checks is accepted, but an ordinary check before one of them is refused
+when the statement has an index check. For example, in `s[1][len(s[3])]`
+gc tests the check in the argument first, which
 the specification allows
 ([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
 bound of each `xs[a:]` before the other checks, so a statement is refused
@@ -310,8 +311,15 @@ first. The corpus package `divide` shows the output.
 gc also materializes the operands of struct `==` and `!=` before ordinary
 checks in the surrounding expression. The translator retains a typed IR
 marker for these operands, even inside a literal field or another
-comparison. It refuses mixed hoisted and ordinary checks until their order
-is modeled. This closes a pre-existing hole on main
+comparison. Hoisted checks may precede ordinary checks, but the reverse
+order is refused.
+
+Selecting a field of a direct literal can also materialize the literal
+before an earlier scalar check. For example, gc checks `[j]` first in
+`ys[13] + Atom{ys[j]}.V`. The same guard checks these fields as hoisted in
+a second pass. Both passes must accept the order, so a materialized literal
+cannot hide a conflict with a later call. This closes another pre-existing
+hole on main without changing the lowering
 ([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
 
 A pure function may call a function that can panic, when the call stands

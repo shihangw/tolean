@@ -204,3 +204,42 @@ integer-first struct matrix. It requires 135 accepted shapes and zero
 mismatches. The original 416-shape matrix still requires 105 accepted
 shapes and zero mismatches. Mixed checked struct-comparison operands are
 another refused family tracked by #462.
+
+### Final scope and prefix recovery (#460, #462)
+
+The global guard now accepts hoisted checks followed by ordinary checks.
+`orderJoin` refuses only an ordinary check before a later hoisted one.
+Each child scope must pass this test before `orderHoist` combines its checks.
+This recovers the reviewer's ordinary `BoolFirst` declaration across all
+four inputs: success, either check failing and the alternate successful
+field values. The reversed-field-order comparison and the original checked
+logical assignment cases now have accepted regressions instead of refusal
+tests. These tests compare Go with the interpreter, IR and printed Lean.
+
+The ordinary expression `ys[13] + Atom{ys[j]}.V` exposed a separate hole
+that already existed on main. gc materializes the selected literal before
+the earlier scalar operand. The existing analysis handles this context
+without a new IR marker or a new lowering phase. `orderScopeAt` runs first
+with the existing lexical-operation markers, then again with the fields of
+selected direct literals treated as hoisted. Both passes must succeed.
+Marking every struct as hoisted in a single pass is unsound because gc can
+still evaluate a later call before an earlier literal's ordinary checks.
+The two passes retain that distinction. An unselected declaration literal
+does not acquire this extra marker.
+
+Two runtime-backed ordinary-expression regressions refuse the reported
+expression and a nested arithmetic version. The ordinary-declaration matrix
+from the review is committed as `go run ./ordercheck --ordinary`. It checks
+the same 460 shapes with `v := int(left) + int(right)`. The required counts
+are now 141 accepted of 416 assignments, 168 of 460 struct assignments and
+189 of 460 ordinary declarations. Every matrix requires zero mismatches.
+The previous ordinary baseline accepted 148 with 11 mismatches, so this
+round gains 52 correct accepted cases at the recorded input. It recovers
+54 previously refused cases. Two previously matching observations now
+remain refused because slice and computed-index element checks need a
+separate phase from literal materialization.
+
+Ordinary checks before selected-literal materialization, or before lexical
+operations, remain refused when these guards cannot establish their order.
+The remaining families stay with #462. This is the last scope expansion
+for #460; further holes that predate this PR belong to that follow-up.

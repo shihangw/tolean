@@ -2,6 +2,7 @@
 // of PR #460 against Go, the interpreter and the IR. Refusals are allowed.
 // Run from tests/go with go run ./ordercheck after lake build.
 // Use --struct for the review's 460-shape struct-comparison matrix.
+// Use --ordinary for the same 460 shapes in ordinary declarations.
 package main
 
 import (
@@ -16,12 +17,13 @@ import (
 
 func main() {
 	structs := flag.Bool("struct", false, "Check the 460-shape struct-comparison matrix.")
+ordinary := flag.Bool("ordinary", false, "Check the 460-shape ordinary-declaration matrix.")
 	flag.Parse()
 	root, err := filepath.Abs("../..")
 	must(err)
 	dir, err := os.MkdirTemp("", "tolean-ordercheck-")
 	must(err)
-	fmt.Println("assignment matrix artifacts:", dir)
+fmt.Println("ordering matrix artifacts:", dir)
 	left := []string{
 		"0", "ys[13]", "13/x", "Id(ys[13])", "len(zs[13])",
 		"ys[13:][0]", "len(ys[13:])", "ys[0:][13]",
@@ -53,7 +55,7 @@ func main() {
 		"Pair{ys[j] == 0, 0}.I",
 		"Pair{ys[j] == 0 && flag, ys[j+1]}.I",
 	}
-	if *structs {
+if *structs || *ordinary {
 		left, right = structShapes(left)
 	}
 	var src, runner strings.Builder
@@ -65,7 +67,11 @@ func main() {
 			n := fmt.Sprintf("F%d", len(names))
 			names = append(names, n)
 			labels = append(labels, l+" = "+r)
+if *ordinary {
+fmt.Fprintf(&src, "func %s(j int, flag bool, x int) int {\nys:=[]int{0,1}\nzs:=[]string{\"a\",\"b\"}\nj += 0 * (len(ys) + len(zs))\nv := int(%s) + int(%s)\nreturn v\n}\n", n, l, r)
+} else {
 			fmt.Fprintf(&src, "func %s(j int, flag bool, x int) int {\nxs:=[]int{7}\nys:=[]int{0,1}\nzs:=[]string{\"a\",\"b\"}\nj += 0 * (len(ys) + len(zs))\nxs[%s] = %s\nreturn xs[0]\n}\n", n, l, r)
+}
 			fmt.Fprintf(&runner, "fmt.Println(call(%s))\n", n)
 		}
 	}
@@ -84,6 +90,7 @@ func main() {
 	var lean strings.Builder
 	lean.WriteString("import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n")
 	fmt.Fprintf(&lean, "def structMatrix : Bool := %t\n", *structs)
+fmt.Fprintf(&lean, "def ordinaryMatrix : Bool := %t\n", *ordinary)
 	fmt.Fprintf(&lean, "def src : String := %s\n", strconv.Quote(src.String()))
 	lean.WriteString("def roots : List String := [\"Id\"")
 	for _, n := range names {
@@ -108,7 +115,7 @@ def text : Option (Except Eval.Val Eval.Val) → String
   let fs := IR.functions (translated.map (·.1))
   let program := Eval.program f.decls
   let accepted := translated.map (·.2.name)
-  if !structMatrix then
+  if !structMatrix && !ordinaryMatrix then
     unless accepted.contains "F14" do
       throw (IO.userError "the original deferred-index regression was refused")
     unless accepted.contains "F352" && accepted.contains "F183" do
@@ -123,12 +130,12 @@ def text : Option (Except Eval.Val Eval.Val) → String
       unless ev == want && ir == want do
         mismatches := mismatches + 1
         IO.println s!"MISMATCH {n}: {label}: gc={want}, Eval={ev}, IR={ir}"
-  IO.println s!"assignment matrix: {count} accepted of {cases.length}, {mismatches} mismatches"
-  if structMatrix then
-    unless cases.length == 460 && count == 135 do
-      throw (IO.userError s!"expected 135 accepted of 460 struct shapes, got {count}")
-  else
-    unless count == 105 do throw (IO.userError s!"expected 105 accepted shapes, got {count}")
+  let kind := if ordinaryMatrix then "ordinary" else "assignment"
+  IO.println s!"{kind} matrix: {count} accepted of {cases.length}, {mismatches} mismatches"
+  let expected := if ordinaryMatrix then 189 else if structMatrix then 168 else 141
+  let shapes := if ordinaryMatrix || structMatrix then 460 else 416
+  unless cases.length == shapes && count == expected do
+    throw (IO.userError s!"expected {expected} accepted of {shapes} shapes, got {count}")
   unless mismatches == 0 do throw (IO.userError "ordering mismatch")
 `)
 	path := filepath.Join(dir, "Matrix.lean")
