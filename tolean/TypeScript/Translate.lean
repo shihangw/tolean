@@ -6206,6 +6206,8 @@ def readonlyType (m : Module) : Nat → TypeExpr → Bool
   | fuel + 1, .union _ ts => ts.all (readonlyType m fuel)
   | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m fuel)
   | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlySet" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlyMap" [k, v] => readonlyType m fuel k && readonlyType m fuel v
   | fuel + 1, .ref _ name [] =>
     m.decls.any fun
       | .interface _ _ n [] fields => n == name && fields.all fun f =>
@@ -6240,8 +6242,15 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
       fun _ => constantInitError earlier literals b
   | .call s .. =>
     some (s, "a top-level const initializer may not call a function, because the value would depend on when the module runs")
-  | .new s .. =>
-    some (s, "a top-level const initializer may not construct an object with new, such as a Date, because the value would depend on when the module runs")
+  | .new s c _ args =>
+    if c == "Map" || c == "Set" then
+      if !literals then some (s, readonlyMessage)
+      else match args with
+        | [] => none
+        | [.array _ elems] => constantElemsError earlier elems
+        | _ => some (s, s!"a top-level {c} constant must be built from an array literal of its entries, such as new {c}([...])")
+    else
+      some (s, "a top-level const initializer may not construct an object with new, such as a Date, because the value would depend on when the module runs")
   | .array s elems =>
     if !literals then some (s, readonlyMessage)
     else constantElemsError earlier elems
@@ -6251,7 +6260,7 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
   | e => some (e.span, "a top-level const initializer must be a constant expression of literals, operators and earlier constants")
 where
   readonlyMessage : String :=
-    "a top-level array or object constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields, or end in 'as const', so that no alias can change it"
+    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields or ReadonlyMap<K, V>, or an array must end in 'as const', so that no alias can change it"
   constantElemsError (earlier : List String) : List Expr → Option (Span × String)
     | [] => none
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
@@ -6637,6 +6646,11 @@ def constAgrees (file : String) (earlier : List String) (e : Expr) (x : IR.Expr)
     constAgrees file earlier t c && constAgrees file earlier a y && constAgrees file earlier b z
   | .array _ elems, .list ys _ | .array _ elems, .tuple ys => constAgreesList file earlier elems ys
   | .object _ props, .struct fields _ _ => constAgreesProps file earlier props fields
+  | .new _ "Map" _ [], .ext .mapEmpty [] | .new _ "Set" _ [], .ext .setEmpty [] => true
+  | .new _ "Map" _ [.array _ elems], .ext .mapOfList [y] | .new _ "Set" _ [.array _ elems], .ext .setOfList [y] =>
+    match stripAscribe y with
+    | .list ys _ => constAgreesList file earlier elems ys
+    | _ => false
   | _, _ => false
 
 /-- `constAgrees` on each element of an array literal without spreads. -/

@@ -1713,6 +1713,14 @@ def constantExpr (read : String → Option (Val N)) : Expr → Option (Val N)
   -- An object literal of `key: value` and `{ a }` properties, without
   -- `__proto__` (§13.2.5.5), as `evalProps` reads it.
   | .object _ props => (constantProps read props).map .obj
+  -- `new Map()` and `new Set()`, or either of them on an array literal
+  -- without spreads (§24.1.1.1 and §24.2.2.1). The constructor iterates the
+  -- array and sets each `[key, value]` entry, or adds each element, in
+  -- order, as `mapOfItems` and `setOfItems` do.
+  | .new _ "Map" _ [] => some (.map [])
+  | .new _ "Set" _ [] => some (.set [])
+  | .new _ "Map" _ [.array _ elems] => do return .map (← mapOfItems (← constantElems read elems))
+  | .new _ "Set" _ [.array _ elems] => do return .set (← setOfItems (← constantElems read elems))
   | _ => none
 
 def constantElems (read : String → Option (Val N)) : List Expr → Option (List (Val N))

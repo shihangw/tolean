@@ -86,6 +86,18 @@ theorem constantExpr_binary [JSNumber N] {read : String → Option (Val N)} {sp 
 
 variable [IR.Constants N]
 
+/-- An operation on one argument whose code is a list literal: the
+operation applies to the values of the list's elements. -/
+theorem out_ofList {op : IR.ExprExt} {y : IR.Expr} {ys : List IR.Expr} {t : IR.Ty} {v : Val N}
+    (hv : IR.Expr.eval [] 0 [] (.ext op [y]) = some v) (hy : stripAscribe y = .list ys t) :
+    ∃ ws, IR.Expr.evalList [] 0 [] ys = some ws ∧ op.apply [.list ws] = some v := by
+  have hy' := eval_stripAscribe (N := N) [] 0 [] y
+  rw [hy] at hy'
+  simp only [IR.Expr.eval, IR.Expr.evalList] at hv hy'
+  cases hw : IR.Expr.evalList (N := N) [] 0 [] ys with
+  | none => simp [hw, ← hy'] at hv
+  | some ws => exact ⟨ws, rfl, by simpa [hw, ← hy'] using hv⟩
+
 section
 variable {file : String} {earlier : List String} {read : String → Option (Val N)}
 
@@ -262,6 +274,28 @@ theorem constAgrees_eval
         simp [hs] at hv
         subst hv
         simp [Eval.constantExpr, constAgreesProps_eval hr props fields ws h hs]
+    -- `new Map()` and `new Set()`.
+    next => clear ih; simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
+    next => clear ih; simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
+    -- `new Map(items)` and `new Set(items)` on an array literal.
+    next sp ta elems y =>
+      split at h
+      next ys t hy =>
+        obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
+        have he := constAgreesList_eval hr elems ys ws h hws
+        cases hm : Eval.mapOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      all_goals simp at h
+    next sp ta elems y =>
+      split at h
+      next ys t hy =>
+        obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
+        have he := constAgreesList_eval hr elems ys ws h hws
+        cases hm : Eval.setOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      all_goals simp at h
     all_goals simp at h
 termination_by e => sizeOf e
 
