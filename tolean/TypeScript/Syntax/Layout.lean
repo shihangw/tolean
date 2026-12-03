@@ -113,11 +113,12 @@ def Chained : List Token → Prop
   | _ => True
 
 /-- How the tokens `a` of the word `w` stand, when the words `ws` and their
-tokens `b` follow: the tokens of a word touch, and the next token starts a new
-line after a `lineBreak` and after no other word. -/
+tokens `b` follow: the tokens of a word touch with no line break between them,
+and the next token starts a new line after a `lineBreak` and after no other word. -/
 def Placed : Word → List Word → List Token → List Token → Prop
   | [], _, _, b => ∀ y ∈ b.head?, y.newlineBefore = true
-  | _ :: _, ws, a, b => Chained a ∧ ∀ v ∈ ws.head?, v ≠ [] → ∀ y ∈ b.head?, y.newlineBefore = false
+  | _ :: _, ws, a, b => Chained a ∧ (∀ y ∈ a.tail, y.newlineBefore = false) ∧
+      ∀ v ∈ ws.head?, v ≠ [] → ∀ y ∈ b.head?, y.newlineBefore = false
 
 /-- `ts` are the tokens of `words`, in order, and the tokens of each word
 touch. The lexer gives that for the printed source: a word such as `>=` has no

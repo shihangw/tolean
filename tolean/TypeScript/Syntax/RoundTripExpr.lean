@@ -136,7 +136,7 @@ with tokens follows it. -/
 theorem Placed.next {w v : Word} {ws : List Word} {a : List Token} {y : Token} {b : List Token}
     (hw : w ≠ []) (hv : v ≠ []) (h : Placed w (v :: ws) a (y :: b)) : y.newlineBefore = false := by
   match w, hw, h with
-  | _ :: _, _, h => exact h.2 v rfl hv y rfl
+  | _ :: _, _, h => exact h.2.2 v rfl hv y rfl
 
 /-- After a `lineBreak`, the next token starts a new line. -/
 theorem Touching.after_lineBreak {ts : List Token} {ws : List Word} (h : Touching ts (lineBreak :: ws)) :
@@ -785,13 +785,13 @@ theorem Touching.append_split : ∀ {ts : List Token} {ws₁ ws₂ : List Word},
       | nil => simp at hy
       | cons z _ => exact hc y (by simpa using hy)
     | _ :: _, hc =>
-      refine ⟨hc.1, fun v hv hne y hy => ?_⟩
+      refine ⟨hc.1, hc.2.1, fun v hv hne y hy => ?_⟩
       cases ws₁ with
       | nil => simp at hv
       | cons v' _ =>
         cases b₁ with
         | nil => simp at hy
-        | cons z _ => exact hc.2 v (by simpa using hv) hne y (by simpa using hy)
+        | cons z _ => exact hc.2.2 v (by simpa using hv) hne y (by simpa using hy)
 
 /-- A word of one token is one token of that kind. -/
 theorem Touching.cons_one {ts : List Token} {k : TokenKind} {ws : List Word} (h : Touching ts ([k] :: ws)) :

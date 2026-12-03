@@ -1809,7 +1809,7 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
     rw [wordsText_one ind (List.cons_ne_nil _ _)] at hs
     obtain ⟨s', a, k1, k2, k3, k4, k5, k6, k7, _, _, k10, k11, k12, k13⟩ :=
       lexAll_word (hw _ (by simp)) (List.cons_ne_nil _ _) (r := r) hg (Or.inr rfl) hs hf hT ht
-    refine ⟨s', a, [], k1, by simp [k2], by simp, k3, ⟨a, [], by simp, k4, ⟨k5, by simp⟩, rfl⟩,
+    refine ⟨s', a, [], k1, by simp [k2], by simp, k3, ⟨a, [], by simp, k4, ⟨k5, k7, by simp⟩, rfl⟩,
       fun y hy _ => k7 y hy, fun y hy => by simp [k6 y hy], k10, k11, k12, k13⟩
   | (k :: w) :: [] :: ws, hw, hb, g, r, s, hg, hs, hf, hT, ht => by
     rw [wordsText_cons_break ind (List.cons_ne_nil _ _), wordsText_break] at hs
@@ -1824,7 +1824,7 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
       simp only [breaksOK, Bool.and_eq_true] at hb; simpa using hb.1
     refine ⟨s', a₁ ++ a₂, g',
       fun f => by rw [List.length_append, Nat.add_comm a₁.length, ← Nat.add_assoc, k1, h1],
-      h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, by simp⟩, h5⟩, ?_, ?_, h8, h9, ?_, h11⟩
+      h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, k7, by simp⟩, h5⟩, ?_, ?_, h8, h9, ?_, h11⟩
     · cases a₁ with
       | nil => simp at k4
       | cons z a₁ =>
@@ -1863,7 +1863,7 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
     have hflag : ∀ y ∈ a₂.head?, y.newlineBefore = false := fun y hy => by rw [h7 y hy, k9]; rfl
     refine ⟨s', a₁ ++ a₂, g',
       fun f => by rw [List.length_append, Nat.add_comm a₁.length, ← Nat.add_assoc, k1, h1],
-      h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, fun _ _ _ y hy => hflag y hy⟩, h5⟩, ?_, ?_, h8, h9,
+      h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, k7, fun _ _ _ y hy => hflag y hy⟩, h5⟩, ?_, ?_, h8, h9,
       ?_, h11⟩
     · cases a₁ with
       | nil => simp at k4
