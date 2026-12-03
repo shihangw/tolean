@@ -736,8 +736,6 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- The certificate's program is the file "", so the tree names the file's
   -- own declarations under "".
   let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
-  if decls.any (· matches .const ..) then
-    throw s!"{file}: top-level constants need a certificate link for the module constant table"
   let parsed ← (Syntax.parse source target).mapError (·.render file)
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
   -- assumption, which every theorem that uses it names.
@@ -1014,6 +1012,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       | .function name _ _ body =>
         r.full s!"{transNs}.{name}" ::
           body.lifted.map (fun (ref, _, _, _) => r.full s!"{transNs}.{ref.name}")
+      -- A module constant: the proof reads its literal from the table that
+      -- `callIn` builds, and the printed definition unfolds to the same value.
+      | .const name _ _ => [r.full s!"{transNs}.{name}"]
       | _ => [])
   -- A local function lifted with guards returns an `if` that its caller
   -- binds, so the bind must move into the branches.
