@@ -75,6 +75,16 @@ private def refused (src : String) : Bool :=
 #guard Pure.orderScope (.propOr (.bool true) (.bool false)) == none
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
+-- Arithmetic index values are eager; only the target check is deferred.
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[ys[13]+0] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[13/x] = ys[677]; return 0" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[13%x] = ys[677]; return 0" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[(ys[13]+0)] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[x+0] = ys[677]; return 0" 13 "runtime error: index out of range [677] with length 2"
+-- These sources are not deferred even when translation erases their shape.
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int64(ys[13])] = ys[x]; return 0")
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int(ys[13])] = ys[x]; return 0")
+#guard refused "type Pair struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0, 0}.I] = ys[j]; return xs[0]\n}\n"
 -- Refused: a slice that the function does not own, or that a loop reads.
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")

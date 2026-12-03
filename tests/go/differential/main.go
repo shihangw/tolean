@@ -1865,6 +1865,18 @@ condition string
 
 var regressionCases = []regression{
 {
+name: "review 460 erased conversion index",
+source: "func F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[int64(ys[13])] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 eager dynamic struct index",
+source: "type Pair struct { B bool; I int }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
 name: "review 460 assignment left index has a checked logical and",
 source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, true) == 0",
@@ -2230,13 +2242,24 @@ c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 }
 calls = append(calls, c)
 }
-for _, name := range []string{"LogicalAndAssignOrder", "LogicalOrAssignOrder"} {
+for _, name := range []string{"LogicalAndAssignOrder", "LogicalOrAssignOrder", "ArithmeticIndexOrder"} {
 order = append(order, name)
 for _, n := range []int{0, 1, 13, 677} {
 s := strconv.Itoa(n)
 calls = append(calls, call{fn: name, results: []ty{tInt}, panics: true,
 goArgs: []string{s}, leanVals: []string{"(.int ("+s+"))"}, leanArgs: []string{"("+s+" : Int)"}})
 }
+}
+order = append(order, "DivideIndexOrder")
+for _, pair := range [][2]int{{677, 0}, {0, 0}, {0, 13}, {677, 13}} {
+c := call{fn: "DivideIndexOrder", results: []ty{tInt}, panics: true}
+for _, n := range pair {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
 }
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {

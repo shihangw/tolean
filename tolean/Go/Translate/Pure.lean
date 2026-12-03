@@ -388,6 +388,7 @@ def divisors : IR.Expr → List IR.Expr
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .ext .sliceSet [base, index, value] =>
     divisors value ++ divisors base ++ divisors index ++ [.ext .sliceFault [base, index]]
+  | .ext .sliceSetIndexFirst args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .ext .sliceFrom args => divisorsList args ++ [.ext .sliceFromFault args]
   | .not a => divisors a
   | .neg a => divisors a
@@ -799,6 +800,17 @@ out two values that may panic. -/
 def checkedOnce (codes : List IR.Expr) : Bool :=
   (codes.filter fun c => !(divisors c).isEmpty).length ≤ 1
 
+/-- Source forms whose index-value computations gc can leave until after
+the assignment's right side. `safeExpr` leaves names, literals and nested
+index operands alone. Other forms may need a temporary first, including
+conversions that `translateExpr` erases. This intentionally keeps the source
+expression rather than trying to recover this distinction from the IR. -/
+def deferredIndex : Expr → Bool
+  | .ident _ _ | .lit _ _ _ => true
+  | .paren _ e => deferredIndex e
+  | .index _ base index => deferredIndex base && deferredIndex index
+  | _ => false
+
 /-! ### The order of the checks
 
 Go fixes the order of calls and binary logical operations (Go specification,
@@ -835,6 +847,7 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
+  | .ext .sliceSetIndexFirst args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
     orderJoin (orderJoin (orderScope a) (orderScope b)) (some (false, !(tested b).isEmpty))
@@ -1386,16 +1399,25 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-    -- gc defers the left side's ordinary checks until after the right side.
+    -- Arithmetic index values are eager. Plain nested index checks can be
+    -- deferred, but only the final target check always waits for both sides.
     | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
       let .slice et := l.type | reject sp "the subset sets only elements of slices"
+      if Eval.indexFirst i then
+        let codes ← translateTopArgs ctx env sp [i, e]
+        let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
+        unless ti.isNum do reject sp "an index must be an integer"
+        unless te.fits et do reject sp "the value does not have the type of the elements"
+        let c' : IR.Expr := .ext .sliceSetIndexFirst [.var x, ci, ce]
+        return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
       let codes ← translateTopArgs ctx env sp [e, i]
       let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
-      unless (divisors ce).isEmpty || ((sliceChecks ci).isEmpty && match orderScope ci with
+      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i) &&
+          (sliceChecks ci).isEmpty && match orderScope ci with
           | some (hoisted, _) => !hoisted
           | none => false) do
-        reject sp "a checked assignment value with a slice bound or a check in a call, len, && or || on the left needs lexical order"
+        reject sp "a checked assignment value with eager or hoisted checks in the left index needs evaluation phases that the subset does not lower"
       unless ti.isNum do reject sp "an index must be an integer"
       unless te.fits et do reject sp "the value does not have the type of the elements"
       let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]

@@ -12,8 +12,9 @@ it.
   `Go.sliceSet` is `List.set` at a non-negative index. Go evaluates the
   operands of the index and the right side first, in the usual order, and
   only then tests the index and stores the value (Go specification,
-  "Assignment statements"). The output does the same. It checks the divisors
-  and indexes of `e` and then of `i`, then tests the target index with
+  "Assignment statements"). The output does the same. An arithmetic index
+  value is evaluated first. For plain nested indices, it checks the divisors
+  and indexes of `e` and then of `i`. It then tests the target index with
   `Go.sliceFault`, then sets the element. So a division by zero in `e` panics
   before an out-of-range target index does.
 - The interpreter has the same rule (`Eval.setIndex`), and
@@ -62,9 +63,11 @@ length, so a set element would change what later iterations see.
   (`Eval.lenBuiltin`).
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.
-- A checked value `e` together with a check inside a call, `len`, `&&` or `||` in
-  `i`, or a slice bound in `i`. These need a different order from the
-  ordinary left-side checks.
+- A checked value `e` together with other checked index forms that need eager
+  or hoisted evaluation phases. These include conversions, dynamic struct
+  fields and computations inside nested indices, as well as calls, `len`,
+  `&&`, `||` and slice bounds when the existing order guard cannot keep
+  their checks in gc's order.
 
 ## Follow-up: ordinary checks in the left index (#459)
 
@@ -77,7 +80,7 @@ in `5bc52aa` did not cause it.
 
 Go's specification fixes the order of calls but leaves ordinary operand
 order open. gc evaluates the right side before the deferred checks of the
-left index. The interpreter now evaluates `[e, i]`, and `Pure.divisors`
+left index. For these deferred forms, the interpreter evaluates `[e, i]`, and `Pure.divisors`
 orders the checks of `sliceSet` the same way. The target's own bounds check
 still comes last. The shared IR evaluator and `Go.sliceSet` need no change.
 
@@ -117,3 +120,35 @@ unsupported IR constructors instead of assuming they have no checks.
 Tests record this conservative result for `ite`, `coalesce`, `matchNull`,
 `propAnd` and `propOr`. A translation that starts emitting these forms will
 need to extend the analysis.
+
+### Review follow-up: eager index values (#460)
+
+The second review found that the first fix also reversed eager computations.
+gc's `safeExpr` leaves addressable index operands in place but materializes
+other index values before the right side. For `xs[ys[13]+0] = ys[677]`,
+gc panics at `[13]`, not `[677]`. Division, conversions and dynamic struct
+fields exposed the same mistake. Main had these cases right.
+
+The evaluator now distinguishes arithmetic index values from deferred
+indices. `Eval.indexFirst` recognizes an arithmetic expression at the root,
+including parentheses. Its checks precede those of the right side. The
+Go IR operation `sliceSetIndexFirst` records this order for `Pure.divisors`;
+it prints the same `Go.sliceSet` call. Both modes check the final target
+index only after both operands. The new auxiliary theorem
+`Proof.setIndex_first_sound` covers the eager mode. The existing
+`Proof.setIndex_sound` and public soundness statements are unchanged.
+
+The deferred mode now also checks the original source expression.
+`Pure.deferredIndex` admits only names, literals, parentheses and plain
+nested indices when both sides have checks. It refuses checked conversions,
+dynamic struct fields, unary computations and computed inner indices in
+that case. These forms need additional evaluation phases. A conversion may
+disappear in the IR, so an IR-only test cannot enforce this rule.
+
+The corpus compares the review's arithmetic and division reproductions
+against Go, the interpreter, the IR and printed Lean. Runtime-backed
+refusal regressions cover the conversion and dynamic struct reproductions.
+`go run ./ordercheck` from `tests/go` runs the review's complete 416-shape
+matrix against Go, the interpreter and the IR. It allows refusals but
+requires the original deferred case to remain accepted and requires zero
+mismatches.

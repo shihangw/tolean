@@ -2561,27 +2561,51 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
               cases hlt : l.type with
               | slice et =>
                 simp only [hlt] at h
-                tm_simp at h
-                obtain ⟨codes, hcodes, h⟩ := h
-                rcases codes with _ | ⟨⟨ce, te⟩, _ | ⟨⟨ci, ti⟩, _ | ⟨_, _⟩⟩⟩
-                all_goals try (simp [reject, throw, throwThe, MonadExceptOf.throw] at h; done)
-                tm_simp at h
-                obtain ⟨-, -, -, rb, hrb, rfl⟩ := h
-                have hargs := translateTopArgs_ok hcodes
-                refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
-                  (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
-                    (fun ρo o' hn hv => ?_) (ihs _ tail rest rb hrb))
-                · obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hv
-                  refine ⟨ds, hds, fun y hm => ?_⟩
-                  rw [outcome_fault hm] at hres
-                  rw [Eval.execStmt]; simp only [hold]
+                split at h
+                · next hfirst =>
+                  tm_simp at h
+                  obtain ⟨codes, hcodes, h⟩ := h
+                  rcases codes with _ | ⟨⟨ci, ti⟩, _ | ⟨⟨ce, te⟩, _ | ⟨_, _⟩⟩⟩
+                  all_goals try (simp [reject, throw, throwThe, MonadExceptOf.throw] at h; done)
+                  tm_simp at h
+                  obtain ⟨-, -, rb, hrb, rfl⟩ := h
+                  have hargs := translateTopArgs_ok hcodes
+                  refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
+                    (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
+                      (fun ρo o' hn hv => ?_) (ihs _ tail rest rb hrb))
+                  · obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_first_sound fs fuel p hp hc hargs ha hs hv
+                    refine ⟨ds, hds, fun y hm => ?_⟩
+                    rw [outcome_fault hm] at hres
+                    rw [Eval.execStmt]; simp only [hold, hfirst, ↓reduceIte]
+                    exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
+                  obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
+                  refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
+                  obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_first_sound fs fuel p hp hc hargs ha hs hw
+                  rw [outcome_ok (hn ds hds)] at hres
+                  rw [Eval.execStmt]; simp only [hold, hfirst, ↓reduceIte]
                   exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
-                obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
-                refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
-                obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hw
-                rw [outcome_ok (hn ds hds)] at hres
-                rw [Eval.execStmt]; simp only [hold]
-                exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
+                · next hfirst =>
+                  tm_simp at h
+                  obtain ⟨codes, hcodes, h⟩ := h
+                  rcases codes with _ | ⟨⟨ce, te⟩, _ | ⟨⟨ci, ti⟩, _ | ⟨_, _⟩⟩⟩
+                  all_goals try (simp [reject, throw, throwThe, MonadExceptOf.throw] at h; done)
+                  tm_simp at h
+                  obtain ⟨-, -, -, rb, hrb, rfl⟩ := h
+                  have hargs := translateTopArgs_ok hcodes
+                  refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
+                    (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])
+                      (fun ρo o' hn hv => ?_) (ihs _ tail rest rb hrb))
+                  · obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hv
+                    refine ⟨ds, hds, fun y hm => ?_⟩
+                    rw [outcome_fault hm] at hres
+                    rw [Eval.execStmt]; simp only [hold, hfirst]
+                    exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
+                  obtain ⟨w, hw, hb⟩ := out_let fs fuel hv
+                  refine .inl ⟨w, fun ρs ha hs => ?_, hb⟩
+                  obtain ⟨ds, old, hds, -, hold, hres⟩ := setIndex_sound fs fuel p hp hc hargs ha hs hw
+                  rw [outcome_ok (hn ds hds)] at hres
+                  rw [Eval.execStmt]; simp only [hold, hfirst]
+                  exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
               | _ => simp [hlt, reject, throw, throwThe, MonadExceptOf.throw] at h
           -- `x++` and `x--`
           · next sp op sp' x =>

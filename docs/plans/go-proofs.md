@@ -96,10 +96,13 @@ checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
-For `xs[i] = e`, the interpreter and output evaluate `e` before the ordinary
-checks of `i`, then check the target index. A checked `e` with a check inside
-a call, `len`, `&&` or `||` in `i`, or with a slice bound in `i`, stays refused because
-gc hoists those left-side checks instead
+For `xs[i] = e`, the interpreter and output evaluate an arithmetic index
+value before `e`. For plain nested indices, `e` precedes their deferred
+checks. The target index is checked last in both cases. Other checked
+indices with a checked `e` stay refused when they need eager or hoisted
+phases, including conversions, dynamic struct fields and computations
+inside a nested index. The translator retains the source expression to
+distinguish conversions that the IR erases
 ([decision](../decisions/2026-12-01-go-slice-assign.md)).
 
 ### Methods and effects

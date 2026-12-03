@@ -27,3 +27,17 @@ func LogicalOrAssignOrder(i int) int {
 	xs[IndexOrderPair{i == 0 || false, 0}.I] = ys[i]
 	return xs[0]
 }
+
+func ArithmeticIndexOrder(j int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[ys[13]+0] = ys[j]
+	return xs[0]
+}
+
+func DivideIndexOrder(j int, x int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[13/x] = ys[j]
+	return xs[0]
+}

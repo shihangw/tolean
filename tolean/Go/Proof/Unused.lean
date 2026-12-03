@@ -532,8 +532,14 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
       cases b.lookup y with
       | none => trivial
       | some old =>
-        rw [evalList_same p fuel x hS hs _ hie]
-        exact withValue_rel x _ fun w => Ins.set x h hy w
+        dsimp only
+        by_cases hf : indexFirst i = true <;> simp only [hf, ↓reduceIte]
+        · have hie' : x ∉ exprsIdents [i, e] := by
+            simpa [exprsIdents, List.mem_append, or_comm] using hie
+          rw [evalList_same p fuel x hS hs _ hie']
+          exact withValue_rel x _ fun w => Ins.set x h hy w
+        · rw [evalList_same p fuel x hS hs _ hie]
+          exact withValue_rel x _ fun w => Ins.set x h hy w
     · next op sp y =>
       simp only [Stmt.idents, Expr.idents, List.mem_singleton] at hx
       have hy : y ≠ x := Ne.symm hx
@@ -970,7 +976,9 @@ theorem execStmt_shape (ρ : Env) (s : Stmt) : OShape ρ (execStmt p fuel ρ s) 
         cases hf : setField old fld v <;> simp [hf, OShape, (Shape.refl ρ).set]
     · cases ρ.lookup _ with
       | none => trivial
-      | some old => exact withValue_shape _ fun w => (Shape.refl ρ).set _ _
+      | some old =>
+        dsimp only
+        split <;> exact withValue_shape _ fun w => (Shape.refl ρ).set _ _
     · simp only [bind, Option.bind]
       cases incDecOp? _ with
       | none => trivial
