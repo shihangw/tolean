@@ -62,7 +62,7 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
       (Eval.eval m fuel ρ recv).bind fun r =>
         match r with
         | .regexp re =>
-          if name == "test" && !re.flags.global then do
+          if name == "test" && (recv.isRegexpLiteral || !re.flags.stateful) then do
             let .str input ← Eval.eval m fuel ρ key | none
             return .bool (re.test input)
           else none

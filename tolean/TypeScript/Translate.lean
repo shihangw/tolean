@@ -2753,19 +2753,29 @@ def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
     | _ => true
   else false
 
-/-- A regular expression literal. The flag `g` makes `test` and `exec` read
-and write `lastIndex`, so `global` admits it only where the literal is
-the direct argument of `replace` or `replaceAll`, which start from index 0.
-`s` dates from ES2018. -/
-def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (global : Bool) :
+/-- A regular expression literal. The flags `g` and `y` make `test` and
+`exec` read and write `lastIndex`, so `fresh` admits them only where the
+literal is a new object that nothing else sees: the direct argument of
+`replace` or `replaceAll`, or the direct receiver of `test`. Its
+`lastIndex` is then 0. `s` dates from ES2018. -/
+def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (fresh : Bool) :
     TM Code := do
   requireFeature s .regexp
-  if flags.contains 'g' && !global then
-    reject s "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'"
+  if (flags.contains 'g' || flags.contains 'y') && !fresh then
+    reject s "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'"
+  if flags.contains 'y' then requireFeature s .regexpSticky
   if flags.contains 's' then requireFeature s .regexpDotAll
   match Syntax.RegExp.literal source target flags with
   | .error msg => reject s msg
   | .ok r => return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
+
+/-- The receiver of a method call, where `other` translates any receiver
+but a regular expression literal. Such a literal is a fresh object, so it
+may have `g` or `y`; only `test` is accepted on it. -/
+def callRecv (recv : Expr) (other : TM Code) : TM Code :=
+  match recv with
+  | .regexp s source target flags => regexpLiteral s source target flags true
+  | _ => other
 
 /-- The code for `str.method(args)`, a method of a string, where `str` is the
 code of the receiver, `args` are the codes of the arguments, and `lits` are
@@ -3549,9 +3559,9 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
   if args.any (·.isArrow) then reject s s!"'{method}' does not take a callback here"
-  let xs ← translateExpr fuel env none recv
+  let xs ← callRecv recv (translateExpr fuel env none recv)
   if xs.type == .string then
-    -- A regular expression literal may have the flag `g` here; `stringCall`
+    -- A regular expression literal may have `g` or `y` here; `stringCall`
     -- admits one only as the pattern of `replace` or `replaceAll`.
     let codes ← args.mapM fun
       | .regexp s source target flags => regexpLiteral s source target flags true
@@ -3565,6 +3575,7 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
     let [arg] := args | reject s "'test' takes one string argument"
     let input ← translateExpr fuel env (some .string) arg
     unless input.type == .string do reject arg.span "the argument of 'test' must be a string"
+    if recv.isRegexpLiteral then return ⟨.ext .regexpTestFresh [xs.value, input.value], false, .boolean⟩
     return ⟨.ext .regexpTest [xs.value, input.value], false, .boolean⟩
   else
   let elem ← orReject xs.type.element? recv.span "only an array or a string has this method"

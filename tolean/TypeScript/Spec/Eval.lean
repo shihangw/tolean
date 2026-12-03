@@ -855,6 +855,13 @@ an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
 def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
   return (← callbackBindings p argument).reverse ++ env
 
+/-- A regular expression literal. Each evaluation of one makes a new
+object whose `lastIndex` is 0 (§13.2.7.3), so a method called on it
+directly cannot see an earlier call. -/
+def _root_.tolean.TypeScript.Syntax.Expr.isRegexpLiteral : Expr → Bool
+  | .regexp .. => true
+  | _ => false
+
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
   | .number _ text => some text
@@ -2105,9 +2112,9 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   | .call _ (.member _ recv method) [arg] => do
     match ← eval m fuel env recv with
     | .regexp r =>
-      -- With `g`, `test` reads and sets `lastIndex` (§22.2.7.2), which the
-      -- model does not keep.
-      if method == "test" && !r.flags.global then
+      -- With `g` or `y`, `test` reads and sets `lastIndex` (§22.2.7.2),
+      -- which the model does not keep. On a literal receiver it is 0.
+      if method == "test" && (recv.isRegexpLiteral || !r.flags.stateful) then
         let .str input ← eval m fuel env arg | none
         return .bool (r.test input)
       else none

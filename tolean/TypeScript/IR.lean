@@ -150,8 +150,12 @@ inductive ExprExt where
   translator folds the format parser, not an engine's fallback parser. -/
   | dateParse (time : Option Int)
   | regexpLiteral (value : JSRegExp.Regex)
-  /-- `RegExp.prototype.test`, on a flagless literal and a string. -/
+  /-- `RegExp.prototype.test`, on a regular expression without `g` and `y`
+  and a string. -/
   | regexpTest
+  /-- `RegExp.prototype.test` on a literal that is its direct receiver, a
+  fresh object whose `lastIndex` is 0, so it may have `g` or `y`. -/
+  | regexpTestFresh
   /-- `(JSNumber.sameValue a b)`: `Object.is(a, b)` on numbers. -/
   | numberSameValue
   /-- `(JSNumber.ofInt a)`: `Number(a)` on a bigint. -/
@@ -481,7 +485,7 @@ where
 fields that hold. -/
 def regexpFlagsTerm (f : JSRegExp.Flags) : String :=
   let set := [("global", f.global), ("ignoreCase", f.ignoreCase), ("multiline", f.multiline),
-    ("dotAll", f.dotAll)].filterMap fun (name, on) => if on then some s!"{name} := true" else none
+    ("dotAll", f.dotAll), ("sticky", f.sticky)].filterMap fun (name, on) => if on then some s!"{name} := true" else none
   if set.isEmpty then "{}" else "{ " ++ ", ".intercalate set ++ " }"
 
 def regexpPatternTerm : JSRegExp.Pattern → String
@@ -542,7 +546,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
     s!"({leanName names "JSDate"}.number (N := {names.typeParam}) {t})"
   | .regexpLiteral r, [] =>
     s!"({leanName names "JSRegExp.Regex"}.mk {regexpPatternTerm r.pattern} {r.captureCount} {regexpFlagsTerm r.flags})"
-  | .regexpTest, [r, s] =>
+  | .regexpTest, [r, s] | .regexpTestFresh, [r, s] =>
     s!"({leanName names "JSRegExp.Regex"}.test {argument r} {argument s})"
   | .numberSameValue, [a, b] => s!"({js}.sameValue {argument a} {argument b})"
   | .numberOfInt, [a] => s!"({js}.ofInt (N := {names.typeParam}) {argument a})"
@@ -720,7 +724,7 @@ def ExprExt.onDate : ExprExt → Bool
   | _ => false
 
 def ExprExt.onRegExp : ExprExt → Bool
-  | .regexpLiteral _ | .regexpTest => true
+  | .regexpLiteral _ | .regexpTest | .regexpTestFresh => true
   | .stringMethod .regexpReplace _ | .stringMethod .regexpReplaceAll _ => true
   | _ => false
 

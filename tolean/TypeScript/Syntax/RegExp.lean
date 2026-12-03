@@ -193,14 +193,14 @@ def parse (source : String) (target : Edition := .default) : Except String (Patt
   return (p, after.captures)
 
 /-- The flags that the model has, from a flag string that the lexer has
-already checked (each of g, i, m, s, u and y at most once). `u` and `y`
-stay outside: `u` changes the pattern grammar and matching on code points,
-and `y` makes `lastIndex` observable. -/
+already checked (each of g, i, m, s, u and y at most once). `u` stays
+outside, because it changes the pattern grammar and makes matching work on
+code points. -/
 def flagsOf (flags : String) : Except String Flags :=
   if flags.contains 'u' then throw "the regular expression flag 'u' is not supported"
-  else if flags.contains 'y' then throw "the regular expression flag 'y' is not supported"
   else pure { global := flags.contains 'g', ignoreCase := flags.contains 'i',
-              multiline := flags.contains 'm', dotAll := flags.contains 's' }
+              multiline := flags.contains 'm', dotAll := flags.contains 's',
+              sticky := flags.contains 'y' }
 
 /-- A literal with its flags. With `i`, the pattern must be ASCII, so that
 Canonicalize gives the same result on every Unicode version
