@@ -94,30 +94,6 @@ theorem Laid.cons {ts : List Token} {l : List Word} {ls : List (List Word)} (h :
 
 
 
-mutual
-
-/-- How deep the statements of `st` nest. -/
-def Stmt.depth : Stmt → Nat
-  | .tryCatch _ b _ h => max b.depth h.depth + 1
-  | .ifStmt _ _ t none => t.depth + 1
-  | .ifStmt _ _ t (some e) => max t.depth e.depth + 1
-  | .forOfStmt _ _ _ _ b | .forOfPattern _ _ _ _ b | .forStmt _ _ _ _ b | .whileStmt _ _ b => b.depth + 1
-  | .block _ body => Stmt.depthOf body + 1
-  | .switchStmt _ _ cs => Stmt.depthClauses cs + 1
-  | .funDecl _ _ _ _ _ b => b.depth + 1
-  | .varDecl .. | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt .. | .breakStmt _ | .continueStmt _ | .empty _
-  | .throwStmt .. => 0
-
-def Stmt.depthOf : List Stmt → Nat
-  | [] => 0
-  | s :: ss => max s.depth (Stmt.depthOf ss)
-
-def Stmt.depthClauses : List (Option Expr × List Stmt) → Nat
-  | [] => 0
-  | (_, b) :: cs => max (Stmt.depthOf b) (Stmt.depthClauses cs)
-
-end
-
 /-! ### Declarations of variables -/
 
 theorem endStatement_semi {s : ParseState} {x : Token} {r : List Token} (hs : s.rest = x :: r) (hr : r ≠ [])
@@ -2979,6 +2955,10 @@ theorem stmt_switch {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T 
 
 /-- The fuel that `parseStatement` needs to read `st`. -/
 def Stmt.need (st : Stmt) : Nat := 3 * st.depth + 2
+
+theorem Stmt.need_eq_statementDepth {st : Stmt} (h : st.hasBlockArrow = false) :
+    st.need = 3 * st.statementDepth + 2 := by
+  rw [Stmt.need, Stmt.depth_eq_statementDepth st h]
 
 /-- `parseStatement`, with fuel `f`, reads every well-formed statement that needs
 at most `f`. -/

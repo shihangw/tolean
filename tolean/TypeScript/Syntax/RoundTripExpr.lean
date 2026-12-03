@@ -1,5 +1,6 @@
 import tolean.TypeScript.Syntax.RoundTrip
 import tolean.TypeScript.Syntax.TypeArgumentFollow
+import tolean.TypeScript.Syntax.BlockDepth
 
 /-!
 The parser's round trip for expressions, on tokens: the parser reads the
