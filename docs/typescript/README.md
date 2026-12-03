@@ -770,6 +770,10 @@ const SMALL = LIMIT < 30 ? "small" : "large";
 The operators are arithmetic, bitwise operators and shifts, `+` on strings,
 the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
 Parentheses and `as const` may wrap any part.
+On bigints, `/` and `%` need a nonzero bigint literal as the divisor, such
+as `TOTAL / 4n`, and `**` needs a bigint literal as the exponent, such as
+`BASE ** 3n`. `/` truncates toward zero, and `%` takes the sign of the
+dividend, as in JS.
 
 An array or object constant must be one that no alias can change. So its
 declared type must be readonly, or the array must end in `as const`:
@@ -801,6 +805,10 @@ The translator refuses these forms:
   constant itself, or an imported name. The first two throw a
   ReferenceError in JS. Tolean refuses imported names because an import
   cycle could make the read happen before the other file sets the value.
+- A bigint division or remainder by `0n`, or by a divisor that is not a
+  literal, and a bigint `**` whose exponent is not a literal. JS throws a
+  RangeError on `0n` and on a negative exponent, and an initializer cannot
+  throw.
 - `NaN`, `??`, `instanceof`, spreads and template literals in an
   initializer. Template literals are refused everywhere for now.
 - An array or object constant whose type is mutable, such as `number[]`,

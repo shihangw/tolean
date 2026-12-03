@@ -76,6 +76,59 @@ theorem stringOrderOf_op {op : BinOp} {p : Bool × Bool} (h : stringOrderOf op =
   cases op <;> simp [stringOrderOf, BinaryOp] at h ⊢
 
 omit [JSNumber N] in
+theorem divisionIs_binary [JSNumber N] {op : BinOp} {d : IR.Division} (h : divisionIs op d = true)
+    {x y : Int} (hy : y ≠ 0) : Eval.binary (N := N) op (.int x) (.int y) = some (.int (d.apply x y)) := by
+  cases op <;> cases d <;> simp [divisionIs] at h <;> simp [Eval.binary, hy, IR.Division.apply]
+
+theorem divisionIs_op {op : BinOp} {d : IR.Division} (h : divisionIs op d = true) : BinaryOp op := by
+  cases op <;> cases d <;> simp [divisionIs, BinaryOp] at h ⊢
+
+omit [JSNumber N] in
+/-- A nonzero bigint literal, perhaps negated or in parentheses, has a
+nonzero value. -/
+theorem constantExpr_nonzero [JSNumber N] {read : String → Option (Val N)} (r : Expr) {q : Int}
+    (h : isNonzeroBigintLiteral r = true) (hv : Eval.constantExpr read r = some (.int q)) : q ≠ 0 := by
+  cases r with
+  | paren _ e =>
+    simp only [isNonzeroBigintLiteral, Eval.constantExpr] at h hv
+    exact constantExpr_nonzero e h hv
+  | unary _ op e =>
+    cases op with
+    | neg =>
+      simp only [isNonzeroBigintLiteral, Eval.constantExpr] at h hv
+      cases he : Eval.constantExpr read e with
+      | none => simp [he] at hv
+      | some w =>
+        cases w <;> simp [he] at hv
+        subst hv
+        have := constantExpr_nonzero e h he
+        omega
+    | _ => simp [isNonzeroBigintLiteral] at h
+  | bigint _ text =>
+    simp only [isNonzeroBigintLiteral, Eval.constantExpr, bigintValue?] at h hv
+    simp only [Option.map_eq_some_iff, Val.int.injEq] at hv
+    obtain ⟨i, hi, rfl⟩ := hv
+    simpa [hi] using h
+  | _ => simp [isNonzeroBigintLiteral] at h
+
+omit [JSNumber N] in
+/-- A bigint literal, perhaps in parentheses, has the value that
+`bigintLiteralNat?` reads. -/
+theorem constantExpr_bigintLiteralNat [JSNumber N] {read : String → Option (Val N)} (r : Expr) {k : Nat}
+    (h : bigintLiteralNat? r = some k) : Eval.constantExpr read r = some (.int k) := by
+  cases r with
+  | paren _ e =>
+    simp only [bigintLiteralNat?, Eval.constantExpr] at h ⊢
+    exact constantExpr_bigintLiteralNat e h
+  | bigint _ text =>
+    simp only [bigintLiteralNat?, bigintValue?, Option.map_eq_some_iff] at h
+    obtain ⟨i, hi, rfl⟩ := h
+    have := bigintLiteral_nonneg hi
+    simp [Eval.constantExpr, hi]
+    omega
+  | _ => simp [bigintLiteralNat?] at h
+
+omit [JSNumber N] in
 /-- An operator other than `&&`, `||`, `??` and `instanceof` evaluates both
 operands, then applies `binary`. -/
 theorem constantExpr_binary [JSNumber N] {read : String → Option (Val N)} {sp : Span} {op : BinOp}
@@ -179,6 +232,21 @@ theorem constAgrees_eval
       have hne := bigintOpOf_op hop
       rw [constantExpr_binary hne, ih _ _ _ hl hp (by simp <;> omega), ih _ _ _ hr' hq (by simp <;> omega)]
       simpa using bigintOpOf_binary hop p q
+    -- Bigint `/` and `%`, by a nonzero literal.
+    next sp op l r d y z =>
+      obtain ⟨⟨⟨hop, hnz⟩, hl⟩, hr'⟩ := h
+      obtain ⟨p, q, hp, hq, rfl⟩ := out_division [] 0 hv
+      have hne := divisionIs_op hop
+      have hq' := ih _ _ _ hr' hq (by simp <;> omega)
+      rw [constantExpr_binary hne, ih _ _ _ hl hp (by simp <;> omega), hq']
+      simpa using divisionIs_binary hop (constantExpr_nonzero r hnz hq')
+    -- Bigint `**`, by a literal exponent.
+    next sp l r k y =>
+      obtain ⟨hk, hl⟩ := h
+      obtain ⟨p, hp, rfl⟩ := out_bigintPow [] 0 hv
+      rw [constantExpr_binary (by simp), ih _ _ _ hl hp (by simp <;> omega),
+        constantExpr_bigintLiteralNat r (by simpa using hk)]
+      simp [Eval.binary]
     -- An order on strings.
     next sp op l r le y z =>
       obtain ⟨p, q, hp, hq, rfl⟩ := out_stringOrder [] 0 hv

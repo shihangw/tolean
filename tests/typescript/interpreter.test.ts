@@ -315,6 +315,11 @@ test('top-level constant expressions and readonly values agree with Node', async
       calls: ['label', 'bigints'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
+      file: 'topLevelBigintArithmetic.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
       file: 'topLevelBooleanExpressions.ts',
       calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
@@ -398,6 +403,31 @@ export function value(): bigint { return undefined; }
   const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
   expect(mod.value()).toBe(1n);
   expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('top-level bigint division by 0n and negative powers stay refused, where Node throws', async () => {
+  const sources = ['6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)'].map(value =>
+    `const A = ${value};\nexport function read(): bigint { return A; }\n`);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const programs = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, source] of sources.entries()) {
+    const result = programs[index];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${source} did not parse`);
+    expect(result.accepted).toBe(false);
+    expect(result.results).toEqual([null]);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-throws-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    await expect(import(pathToFileURL(path).href)).rejects.toThrow(RangeError);
+  }
 });
 
 test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {

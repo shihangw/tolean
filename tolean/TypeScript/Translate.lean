@@ -6234,6 +6234,10 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
   | .binary s op l r =>
     if op == .coalesce || op == .instanceof then
       some (s, s!"'{op.symbol}' is not supported in a top-level const initializer")
+    -- A bigint power throws a RangeError on a negative exponent, and an
+    -- initializer cannot throw, so the exponent must be a literal.
+    else if op == .exp && (bigintLiteralNat? r).isNone && !(r matches .number ..) then
+      some (r.span, "'**' in a top-level const initializer needs a bigint literal exponent, such as 3n, because JS throws a RangeError on a negative one")
     else (constantInitError earlier literals l).orElse fun _ => constantInitError earlier literals r
   | .cond _ t a b =>
     ((constantInitError earlier literals t).orElse fun _ => constantInitError earlier literals a).orElse
@@ -6576,6 +6580,11 @@ def bigintOpOf : BinOp → Option IR.BigintOp
   | .shl => some .shiftLeft | .shr => some .shiftRight
   | _ => none
 
+/-- `applyOperator` writes the bigint division `d` for `op`. -/
+def divisionIs : BinOp → IR.Division → Bool
+  | .div, .tdiv | .mod, .tmod => true
+  | _, _ => false
+
 /-- The string order that `applyOperator` writes for `op`: whether it is
 `<=`, and whether it swaps the operands. -/
 def stringOrderOf : BinOp → Option (Bool × Bool)
@@ -6618,6 +6627,10 @@ def constAgrees (file : String) (earlier : List String) (e : Expr) (x : IR.Expr)
     orderIs op o && constAgrees file earlier l y && constAgrees file earlier r z
   | .binary _ op l r, .ext (.bigintOp b) [y, z] =>
     decide (bigintOpOf op = some b) && constAgrees file earlier l y && constAgrees file earlier r z
+  | .binary _ op l r, .division d y z =>
+    divisionIs op d && isNonzeroBigintLiteral r && constAgrees file earlier l y && constAgrees file earlier r z
+  | .binary _ .exp l r, .ext (.bigintPow k) [y] =>
+    bigintLiteralNat? r == some k && constAgrees file earlier l y
   | .binary _ op l r, .ext (.stringOrder le) [y, z] =>
     match stringOrderOf op with
     | some (le', false) => le == le' && constAgrees file earlier l y && constAgrees file earlier r z

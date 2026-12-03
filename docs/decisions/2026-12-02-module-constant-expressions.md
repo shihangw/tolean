@@ -8,10 +8,15 @@ A module-level `const` may now have a constant expression as its value. A
 constant expression is a literal, a constant that the same file declares
 earlier, or an operator applied to constant expressions. The operators are
 arithmetic, bitwise operators and shifts, `+` on strings, the comparisons,
-`===`, `!==`, `&&`, `||`, `!`, unary minus and `?:`. An array or object
-literal is allowed when no alias can change it. That holds when the declared
-type is readonly, such as `ReadonlyArray<Tier>` where `Tier` has only
-`readonly` fields, or a `readonly` tuple, or when an array ends in `as const`.
+`===`, `!==`, `&&`, `||`, `!`, unary minus and `?:`.
+On bigints, `/` and `%` need a nonzero bigint literal as the divisor, and
+`**` needs a bigint literal as the exponent. `/` truncates toward zero, and
+`%` takes the sign of the dividend, as ECMA-262 defines them (§6.1.6.2).
+
+An array or object literal is allowed when no alias can change it. That
+holds when the declared type is readonly, such as `ReadonlyArray<Tier>`
+where `Tier` has only `readonly` fields, or a `readonly` tuple, or when an
+array ends in `as const`.
 
 The interpreter evaluates the initializers once, in source order, and each
 one sees only the constants before it. ECMA-262 does the same when it
@@ -33,6 +38,12 @@ binding is still in its temporal dead zone, and the IR cannot throw there.
 A read of an imported name is refused. With an import cycle, the other file
 may not have run yet, so the read could also hit the temporal dead zone.
 Tolean would need a model of the order in which files run to accept it.
+
+A bigint division or remainder by `0n`, or a bigint power with a negative
+exponent, is refused. JS throws a RangeError there when the module runs, and
+the IR cannot throw in an initializer. The divisor must be a nonzero literal
+and the exponent a literal, so the translator can see that the operation
+does not throw.
 
 `??`, `instanceof`, `NaN` and spreads are refused in an initializer. None of
 them is needed for the examples in #426, and each would need more rules in
@@ -56,5 +67,7 @@ These statements changed. None of them is a public soundness theorem.
 - `translateDecls_constants` now concludes `constantsFaithful s.file m ds`.
 - `programTranslation_faithful` now concludes `constantsFaithful f m ds`.
 - `literalAgrees_eval` is replaced by `constAgrees_eval`.
+- `translateConstant_ok` now takes the module, because `translateConstant`
+  reads the file's interfaces to check that a declared type is readonly.
 - `initialize_lookup` also says that the table an initializer ran in is
   kept in the final table.
