@@ -232,6 +232,17 @@ theorem probePrefixEquiv_of_continuations {a b : List TokenKind}
       | _ => exact ih depth
   exact hbefore 0
 
+/-- An arrow supplies the probe hit before its body is read. The bodies
+need only preserve brackets, even when their internal hits differ. -/
+theorem ScanEq.arrow_balanced {a b : List TokenKind}
+    (ha : BracketBalanced a) (hb : BracketBalanced b) :
+    ScanEq (.punct "=>" :: a) (.punct "=>" :: b) := by
+  apply ScanEq.of_probeEquiv
+  · apply probePrefixEquiv_of_continuations
+    intro depth after
+    simp [closesKinds]
+  · intro depth
+    simpa [bracketDepth] using (ha depth).trans (hb depth).symm
 /-- Summaries with the same hit flag may replace one another in every probe
 context. This is the congruence needed by expression composition. -/
 theorem ScanSummary.probeEquiv {hit : Bool} {a b : List TokenKind}
