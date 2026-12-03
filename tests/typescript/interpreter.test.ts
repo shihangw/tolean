@@ -325,6 +325,16 @@ test('top-level constant expressions and readonly values agree with Node', async
         .map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
+      file: 'topLevelBigintComputedNested.ts',
+      calls: ['notEqual', 'ordered', 'chosen', 'chosenLate', 'maybe', 'list', 'nullableList', 'pair', 'nested']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelNumberNegatedDivision.ts',
+      calls: ['half', 'negZero', 'negZeroIsZero', 'negZeroInverse', 'negZeroDividend', 'negInfinity', 'notANumber', 'chosen']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
       file: 'topLevelBooleanExpressions.ts',
       calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
@@ -414,6 +424,7 @@ test('top-level bigint divisions by 0n and negative powers stay refused, literal
   const sources = [
     '6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)',
     'D / (D - D)', '7n % (D - 2n)', '2n ** (D - 3n)', '(D ** 2n) / (D * D - 4n)',
+    '!(6n / (D - D) === 1n)', 'D > 1n ? 6n % (D - D) : 1n', '6n / D > 2n && 2n ** -D === 1n',
   ].map(value => `const D = 2n;\nconst A = ${value};\nexport function read(): bigint { return A; }\n`);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: sources.map(source => ({

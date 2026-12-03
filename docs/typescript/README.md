@@ -781,7 +781,10 @@ const CUBE = TWO ** (TWO + 1n);
 ```
 
 The translator works out the value of such an operand, and refuses the
-constant when the divisor is `0n` or the exponent is negative.
+constant when the divisor is `0n` or the exponent is negative. Such an
+operation may sit inside other operators, `?:`, and array and tuple
+literals, as in `const XS: ReadonlyArray<bigint> = [13n / TWO]`, but not
+inside an object literal; declare it as a constant of its own there.
 
 An array or object constant must be one that no alias can change. So its
 declared type must be readonly, or the array must end in `as const`:
@@ -819,6 +822,8 @@ The translator refuses these forms:
 - A computed divisor or exponent that is not bigint arithmetic on literals
   and earlier constants, such as `N > 1 ? 2n : 3n`. The translator could not
   check its value.
+- A bigint `/`, `%` or `**` with a computed divisor or exponent inside an
+  object literal.
 - `NaN`, `??`, `instanceof`, spreads and template literals in an
   initializer. Template literals are refused everywhere for now.
 - An array or object constant whose type is mutable, such as `number[]`,

@@ -20,6 +20,10 @@ the exponent is not negative. Then the checker of each output initializer
 works out the same value from a table of the earlier constants' bigint
 values, `bigintTable`, and `bigintTable_agrees` proves that each value in
 that table is the interpreter's value.
+Such an operation may sit inside other operators, `?:`, and array and tuple
+literals. Inside an object literal it is refused for now, because the
+translator would need to type each field from the interface as
+`translateObject` does; a separate constant serves instead.
 
 An array or object literal is allowed when no alias can change it. That
 holds when the declared type is readonly, such as `ReadonlyArray<Tier>`

@@ -1950,15 +1950,37 @@ def bigintTable (decls : List Decl) : List (String × Option Int) :=
       else table
     | _ => table) []
 
-/-- `e` has a bigint `/` or `%` whose divisor is not a nonzero literal, or a
-`**` whose exponent is not a literal, inside parentheses, unary operators and
-binary operators. A module constant needs the value of such an operand. -/
-def computedGuard : Expr → Bool
-  | .paren _ e | .asConst _ e | .unary _ _ e => computedGuard e
+mutual
+
+/-- `e` has a `/` or `%` whose divisor is not a nonzero bigint literal, or a
+`**` whose exponent is not a bigint literal, where `p` holds of that operand,
+inside parentheses, unary operators, binary operators, `?:`, array literals
+and object literals. -/
+def guardIn (p : Expr → Bool) : Expr → Bool
+  | .paren _ e | .asConst _ e | .unary _ _ e => guardIn p e
   | .binary _ op l r =>
-    ((op == .div || op == .mod) && !isNonzeroBigintLiteral r) ||
-      (op == .exp && (bigintLiteralNat? r).isNone) || computedGuard l || computedGuard r
+    ((((op == .div || op == .mod) && !isNonzeroBigintLiteral r) ||
+        (op == .exp && (bigintLiteralNat? r).isNone)) && p r) ||
+      guardIn p l || guardIn p r
+  | .cond _ t a b => guardIn p t || guardIn p a || guardIn p b
+  | .array _ elems => guardInList p elems
+  | .object _ props => guardInProps p props
   | _ => false
+
+def guardInList (p : Expr → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => guardIn p e || guardInList p es
+
+def guardInProps (p : Expr → Bool) : List Property → Bool
+  | [] => false
+  | .keyValue _ _ v :: ps => guardIn p v || guardInProps p ps
+  | _ :: ps => guardInProps p ps
+
+end
+
+/-- A module constant needs the value of a divisor or exponent that is not a
+literal, when it is a bigint (see `guardIn`). -/
+def computedGuard (e : Expr) : Bool := guardIn (fun _ => true) e
 
 def numberTest? : String → Option IR.NumberTest
   | "isSafeInteger" => some .isSafeInteger
@@ -6316,25 +6338,50 @@ where
     | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
 
+/-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
+`bigintValueOf` can work out, but that is not a literal. -/
+def bigintGuardIn (values : String → Option Int) (e : Expr) : Bool :=
+  guardIn (fun r => (bigintValueOf values r).isSome) e
+
 /-- A module constant's initializer with a computed divisor or exponent (see
-`computedGuard`). The translator works out the value of that operand from
-literals and earlier constants, through `values`, and refuses the
-initializer when JS would throw: on a divisor of `0n`, or on a negative
-exponent. The other parts translate as in a function body. -/
-def translateGuarded (env : Env) (values : String → Option Int) (e : Expr) : TM Code := do
-  if !computedGuard e then return ← translateExpr (← fuelLimit) env none e
-  match e with
-  | .paren _ a | .asConst _ a => translateGuarded env values a
-  | .unary s .neg a =>
-    let x ← translateGuarded env values a
-    unless x.type == .bigint do reject s "unary minus on a computed divisor or exponent needs a bigint"
-    return ⟨.neg x.value, false, .bigint⟩
+`computedGuard`), where the context expects `expected`. The translator works
+out the value of a bigint divisor or exponent from literals and earlier
+constants, through `values`, and refuses the initializer when JS would
+throw: on a divisor of `0n`, or on a negative exponent. Parentheses, unary
+operators, binary operators, `?:` and array and tuple literals around such
+an operand translate as `translateExprCore` writes them; the other parts
+translate as in a function body. -/
+def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (expected : Option Ty)
+    (e : Expr) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  if !computedGuard e then return ← translateExpr fuel env expected e
+  let code ← match e with
+  | .paren _ a | .asConst _ a => translateGuarded fuel env values expected a
+  | .unary s op a =>
+    let x ← translateGuarded fuel env values none a
+    match op with
+    | .not =>
+      unless x.type == .boolean do reject s "'!' needs a boolean"
+      pure (if x.prop then ⟨.propNot x.code, true, .boolean⟩ else ⟨.not x.code, false, .boolean⟩)
+    | .neg =>
+      match x.type with
+      | .bigint => pure ⟨.neg x.value, false, .bigint⟩
+      | .number => pure ⟨.numberNeg x.value, false, .number⟩
+      | _ => reject s "unsupported unary operator"
+    | .bitNot =>
+      if x.type == .number then pure ⟨.ext (.numberFn .bitNot) [x.value], false, .number⟩
+      else
+        unless x.type == .bigint do reject s "'~' needs a bigint or a number"
+        requireFeature s .bigintBitwise
+        pure ⟨.ext .bigintNot [x.value], false, .bigint⟩
+    | _ => reject s "unsupported unary operator"
   | .binary s op l r =>
-    let a ← translateGuarded env values l
-    let b ← translateGuarded env values r
-    -- On other operands, `applyOperator` writes the operation as in a function
-    -- body, and refuses a `%` or `**` that is not on bigints.
-    unless a.type == .bigint && b.type == .bigint do return ← applyOperator s op r a b
+    let a ← translateGuarded fuel env values none l
+    let b ← translateGuarded fuel env values none r
+    -- On other operands, the operator is written as in a function body,
+    -- which refuses a `/`, `%` or `**` on bigints without a literal.
+    if !(a.type == .bigint && b.type == .bigint) then translateOperator s op r a b
+    else
     let value := bigintValueOf values r
     match op with
     | .div | .mod =>
@@ -6342,7 +6389,7 @@ def translateGuarded (env : Env) (values : String → Option Int) (e : Expr) : T
       | some 0 => reject r.span s!"the divisor of '{op.symbol}' is 0n, where JS throws a RangeError"
       | some _ =>
         requireFeature s .bigintDivision
-        return ⟨.division (if op == .div then .tdiv else .tmod) a.value b.value, false, .bigint⟩
+        pure ⟨.division (if op == .div then .tdiv else .tmod) a.value b.value, false, .bigint⟩
       | none => reject r.span (s!"the divisor of '{op.symbol}' in a module constant must be bigint " ++
           "arithmetic on literals and earlier bigint constants, so that the translator can check that it is not 0n")
     | .exp =>
@@ -6351,11 +6398,51 @@ def translateGuarded (env : Env) (values : String → Option Int) (e : Expr) : T
         if k < 0 then
           reject r.span "the exponent of '**' is negative, where JS throws a RangeError"
         requireFeature s .bigintBitwise
-        return ⟨.ext .bigintPowInt [a.value, b.value], false, .bigint⟩
+        pure ⟨.ext .bigintPowInt [a.value, b.value], false, .bigint⟩
       | none => reject r.span ("the exponent of '**' in a module constant must be bigint arithmetic " ++
           "on literals and earlier bigint constants, so that the translator can check that it is not negative")
-    | _ => applyOperator s op r a b
-  | _ => translateExpr (← fuelLimit) env none e
+    | _ => translateOperator s op r a b
+  | .cond s test ifTrue ifFalse =>
+    let c ← translateGuarded fuel env values none test
+    unless c.type == .boolean do reject test.span "a condition must be a boolean"
+    let a ← translateGuarded fuel env values expected ifTrue
+    let b ← translateGuarded fuel env values expected ifFalse
+    let message := match a.type.join b.type with
+      | some (.literal _) => "a tag field must be its string literal itself, not the value of '?:'"
+      | _ => "the branches of '?:' have different types"
+    let type ← orReject ((a.type.join b.type).filter fun t => !(t matches .literal _)) s message
+    let code := IR.Expr.ite c.code (a.into env.unions (some type)).value
+      (b.into env.unions (some type)).value
+    let needsAscription := type.isNullable && a.type != .null && b.type != .null
+    pure ⟨if needsAscription then .ascribe code type.lean else code, false, type⟩
+  | .array s elems =>
+    if elems.any (·.spreadArg?.isSome) then
+      reject s "a spread is not supported in a top-level const initializer"
+    match expected with
+    | some (.tuple tys) =>
+      unless elems.length == tys.length do reject s s!"the tuple needs {tys.length} elements"
+      let codes ← (elems.zip tys).mapM fun (elem, t) => do
+        let a ← translateGuarded fuel env values (some t) elem
+        unless a.type.assignableTo t do
+          reject elem.span "the element does not have the tuple's element type"
+        pure a
+      pure ⟨.tuple (codes.map (·.value)), false, .tuple tys⟩
+    | _ =>
+      let expectedElem := match expected with
+        | some (.array t) => some t
+        | _ => none
+      let codes ← elems.mapM (translateGuarded fuel env values expectedElem)
+      let elem ← elementType s expectedElem codes
+      for (c, e) in codes.zip elems do
+        unless c.type.assignableTo elem do reject e.span "the element does not have the array's element type"
+      let unions := (← get).unions
+      pure ⟨.list (codes.map fun c => (c.into unions (some elem)).value) elem.lean, false, .array elem⟩
+  | .object s _ =>
+    if !bigintGuardIn values e then translateExpr fuel env expected e else
+    reject s ("a bigint '/', '%' or '**' whose divisor or exponent is not a literal is not " ++
+      "supported inside an object literal of a module constant; declare it as a constant of its own")
+  | _ => translateExpr fuel env expected e
+  return code.into env.unions expected
 
 /-- Translate an immutable module declaration whose initializer is a
 constant expression. The first pass records the types; the second writes
@@ -6385,7 +6472,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
     let declared ← translateAnnotation d.type
     let env : Env := { constants := earlier }
     let values := fun n => ((bigintTable m.decls).lookup n).join
-    let code ← if computedGuard init then translateGuarded env values init
+    let code ← if computedGuard init then translateGuarded (← fuelLimit) env values declared init
       else translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some type =>
