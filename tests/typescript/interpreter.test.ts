@@ -299,6 +299,101 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   }
 });
 
+test('top-level constant expressions and readonly values agree with Node', async () => {
+  const fixtures = [
+    {
+      file: 'topLevelNumberExpressions.ts',
+      calls: [
+        ...['numbers', 'negativeZero']
+          .map(name => ({ function: name, args: [] as Array<unknown> })),
+        ...fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 20 })
+          .map(n => ({ function: 'scaled', args: [n] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelTextExpressions.ts',
+      calls: ['label', 'bigints'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintArithmetic.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedGuards.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedNested.ts',
+      calls: ['notEqual', 'ordered', 'chosen', 'chosenLate', 'maybe', 'list', 'nullableList', 'pair', 'nested']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelNumberNegatedDivision.ts',
+      calls: ['half', 'negZero', 'negZeroIsZero', 'negZeroInverse', 'negZeroDividend', 'negInfinity', 'notANumber', 'chosen']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBooleanExpressions.ts',
+      calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelReadonlyValues.ts',
+      calls: ['defaultLimit', 'total', 'names'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+  ];
+  for (const fixture of fixtures) {
+    const source = readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
+    const run = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{ source, calls: fixture.calls.map(call => ({
+        function: call.function, args: call.args.map(encode),
+      })) }] }), encoding: 'utf8',
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${fixture.file} did not parse`);
+    expect(result.accepted).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-constant-expressions-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+    for (const [index, call] of fixture.calls.entries()) {
+      expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+    }
+  }
+});
+
+test('the translator refuses constant initializers that depend on time, order or aliasing', () => {
+  const sources = [
+    'const A = Date.now();\nexport function read(): number { return A; }',
+    'const A = Math.random();\nexport function read(): number { return A; }',
+    'const A = B + 1;\nconst B = 2;\nexport function read(): number { return A; }',
+    'const A = A + 1;\nexport function read(): number { return A; }',
+    'const A = NaN;\nexport function read(): number { return A; }',
+    'const A: number | null = null;\nconst B = A ?? 1;\nexport function read(): number { return B; }',
+    'const XS: Array<number> = [1, 2];\nexport function read(): number { return XS.length; }',
+    'const XS = [1, 2];\nexport function read(): number { return XS.length; }',
+    'const XS = [...[1]] as const;\nexport function read(): number { return XS.length; }',
+    'interface T { name: string; }\nconst V: T = { name: "a" };\nexport function read(): string { return V.name; }',
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, result] of results.entries()) {
+    expect(result?.parsed, sources[index]).toBe(true);
+    if (!result?.parsed) continue;
+    expect(result.accepted, sources[index]).toBe(false);
+  }
+});
+
 test('a module binding named undefined still resolves as Node does', async () => {
   const source = `
 const undefined = 1n;
@@ -323,6 +418,34 @@ export function value(): bigint { return undefined; }
   const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
   expect(mod.value()).toBe(1n);
   expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('top-level bigint divisions by 0n and negative powers stay refused, literal or computed, where Node throws', async () => {
+  const sources = [
+    '6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)',
+    'D / (D - D)', '7n % (D - 2n)', '2n ** (D - 3n)', '(D ** 2n) / (D * D - 4n)',
+    '!(6n / (D - D) === 1n)', 'D > 1n ? 6n % (D - D) : 1n', '6n / D > 2n && 2n ** -D === 1n',
+  ].map(value => `const D = 2n;\nconst A = ${value};\nexport function read(): bigint { return A; }\n`);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const programs = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, source] of sources.entries()) {
+    const result = programs[index];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${source} did not parse`);
+    expect(result.accepted).toBe(false);
+    expect(result.results).toEqual([null]);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-throws-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    await expect(import(pathToFileURL(path).href)).rejects.toThrow(RangeError);
+  }
 });
 
 test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {

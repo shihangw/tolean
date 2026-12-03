@@ -431,3 +431,14 @@ end tolean.TypeScript
 -- local binding that shadows it is initialized throws a ReferenceError
 -- (ES2024 §9.1.1.1.6, GetBindingValue), and the translator refuses that body.
 -- Every supported target has these operations, so they add no edition gate.
+
+-- The initializer of a module-level `const` may be a constant expression:
+-- literals, earlier constants of the same file, and the additive,
+-- multiplicative, shift, bitwise, relational and equality operators, `&&`,
+-- `||`, `!`, unary minus and `?:` (ES2015 §12.5 to §12.13, ES2024 §13.5 to
+-- §13.14). BigInt operands need ES2020, and the bigint literal gate already
+-- covers them. An array literal (ES2015 §12.2.5, ES2024 §13.2.4) or object
+-- literal (ES2015 §12.2.6, ES2024 §13.2.5) with a readonly type, or an array
+-- with `as const`, is allowed too. The module evaluates the initializers in
+-- source order (ES2024 §16.2.1.6.4). Every supported target has these
+-- operations, so they add no edition gate beyond the bigint one.

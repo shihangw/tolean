@@ -782,24 +782,80 @@ and compile, and projects that it must refuse.
 
 ### Module constants
 
-A file may declare constants at the top level, outside every function, when
-each value is a primitive literal or a negated number or bigint literal:
+A file may declare constants at the top level, outside every function. The
+value must be a constant expression. That is a literal, a constant that the
+same file declares earlier, or an operator applied to them:
 
 ```ts
 const MAX_ITEMS = 10;
-export const LABEL = "items";
+const LIMIT = MAX_ITEMS * 2 + 1;
+export const LABEL = "items-" + LIMIT;
+const SMALL = LIMIT < 30 ? "small" : "large";
 ```
+
+The operators are arithmetic, bitwise operators and shifts, `+` on strings,
+the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
+Parentheses and `as const` may wrap any part.
+On bigints, `/` truncates toward zero, and `%` takes the sign of the
+dividend, as in JS. The divisor of `/` and `%` and the exponent of `**` may
+be computed from bigint literals and earlier bigint constants:
+
+```ts
+const TWO = 1n + 1n;
+const HALF = 13n / TWO;
+const CUBE = TWO ** (TWO + 1n);
+```
+
+The translator works out the value of such an operand, and refuses the
+constant when the divisor is `0n` or the exponent is negative. Such an
+operation may sit inside other operators, `?:`, and array and tuple
+literals, as in `const XS: ReadonlyArray<bigint> = [13n / TWO]`, but not
+inside an object literal; declare it as a constant of its own there.
+
+An array or object constant must be one that no alias can change. So its
+declared type must be readonly, or the array must end in `as const`:
+
+```ts
+export interface Tier { readonly name: string; readonly limit: number; }
+export const DEFAULT: Tier = { name: 'small', limit: 10 };
+export const DEFAULT_TIERS: ReadonlyArray<Tier> = [DEFAULT, { name: 'large', limit: 100 }];
+const SIZES = [1, 2, 3] as const;
+const PAIR: readonly [number, string] = [10, 'x'];
+```
+
+A readonly type here is `ReadonlyArray<T>`, a `readonly` tuple, or an
+interface of this file whose fields are all `readonly` and not optional,
+where each element or field type is readonly too.
 
 Each constant becomes a Lean definition, such as `def MAX_ITEMS`, and a
 function reads it by name. Another file may import an exported constant or
-re-export it, with or without a new name. The interpreter resolves the same
-names, so `program_sound` covers these reads, and files with literal
-constants certify.
+re-export it, with or without a new name. The interpreter evaluates each
+initializer once, in source order, as a JS module does. So `program_sound`
+covers these reads, and files with constants certify.
 
 The translator refuses these forms:
 
-- An initializer that is not a literal, such as a call, `new Date()`,
-  `Math.random()`, an array or an object.
+- An initializer that calls a function or uses `new`, such as
+  `Date.now()`, `new Date()` or `Math.random()`. Its value would depend
+  on when the module runs.
+- An initializer that reads a constant declared later in the file, the
+  constant itself, or an imported name. The first two throw a
+  ReferenceError in JS. Tolean refuses imported names because an import
+  cycle could make the read happen before the other file sets the value.
+- A bigint division or remainder by `0n`, and a bigint `**` with a negative
+  exponent, whether the operand is a literal or computed. JS throws a
+  RangeError there, and an initializer cannot throw.
+- A computed divisor or exponent that is not bigint arithmetic on literals
+  and earlier constants, such as `N > 1 ? 2n : 3n`. The translator could not
+  check its value.
+- A bigint `/`, `%` or `**` with a computed divisor or exponent inside an
+  object literal.
+- `NaN`, `??`, `instanceof`, `~`, spreads and template literals in an
+  initializer. Template literals are refused everywhere for now.
+- An array or object constant whose type is mutable, such as `number[]`,
+  or an interface with a field that is not `readonly`.
+- An object literal with `as const` and no declared type, because an
+  object literal must build an interface that the file declares.
 - Top-level `let` and `var`, top-level destructuring, and top-level
   statements other than declarations.
 - An assignment to a module constant.

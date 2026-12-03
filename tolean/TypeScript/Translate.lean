@@ -1911,6 +1911,77 @@ def bigintLiteralNat? : Expr → Option Nat
   | .bigint _ text => (bigintValue? text).map Int.toNat
   | _ => none
 
+
+/-- `op` on two bigints, when JS gives a value. `/` and `%` throw a
+RangeError on `0n`, and `**` throws one on a negative exponent
+(ECMA-262 §6.1.6.2). -/
+def bigintBinary : BinOp → Int → Int → Option Int
+  | .add, a, b => some (a + b)
+  | .sub, a, b => some (a - b)
+  | .mul, a, b => some (a * b)
+  | .div, a, b => if b == 0 then none else some (a.tdiv b)
+  | .mod, a, b => if b == 0 then none else some (a.tmod b)
+  | .exp, a, b => if b < 0 then none else some (a ^ b.toNat)
+  | .bitAnd, a, b => some (JSBigInt.bitAnd a b)
+  | .bitOr, a, b => some (JSBigInt.bitOr a b)
+  | .bitXor, a, b => some (JSBigInt.bitXor a b)
+  | .shl, a, b => some (JSBigInt.shiftLeft a b)
+  | .shr, a, b => some (JSBigInt.shiftRight a b)
+  | _, _, _ => none
+
+/-- The value of `e` when it is bigint arithmetic on bigint literals and on
+names whose values `read` gives. It is none for every other expression, and
+when the arithmetic would throw. -/
+def bigintValueOf (read : String → Option Int) : Expr → Option Int
+  | .bigint _ text => Eval.bigintLiteral text
+  | .ident _ name => read name
+  | .paren _ e | .asConst _ e => bigintValueOf read e
+  | .unary _ .neg e => (bigintValueOf read e).map (- ·)
+  | .binary _ op l r => do bigintBinary op (← bigintValueOf read l) (← bigintValueOf read r)
+  | _ => none
+
+/-- The bigint value of each module constant of `decls`, in order, as
+`Eval.constantTable` builds the values of all constants. -/
+def bigintTable (decls : List Decl) : List (String × Option Int) :=
+  decls.foldl (fun table d => match d with
+    | .exportedVar _ c | .stmt (.varDecl _ c) =>
+      if c.kind == .const then
+        table ++ [(c.name, c.init.bind (bigintValueOf fun n => (table.lookup n).join))]
+      else table
+    | _ => table) []
+
+mutual
+
+/-- `e` has a `/` or `%` whose divisor is not a nonzero bigint literal, or a
+`**` whose exponent is not a bigint literal, where `p` holds of that operand,
+inside parentheses, unary operators, binary operators, `?:`, array literals
+and object literals. -/
+def guardIn (p : Expr → Bool) : Expr → Bool
+  | .paren _ e | .asConst _ e | .unary _ _ e => guardIn p e
+  | .binary _ op l r =>
+    ((((op == .div || op == .mod) && !isNonzeroBigintLiteral r) ||
+        (op == .exp && (bigintLiteralNat? r).isNone)) && p r) ||
+      guardIn p l || guardIn p r
+  | .cond _ t a b => guardIn p t || guardIn p a || guardIn p b
+  | .array _ elems => guardInList p elems
+  | .object _ props => guardInProps p props
+  | _ => false
+
+def guardInList (p : Expr → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => guardIn p e || guardInList p es
+
+def guardInProps (p : Expr → Bool) : List Property → Bool
+  | [] => false
+  | .keyValue _ _ v :: ps => guardIn p v || guardInProps p ps
+  | _ :: ps => guardInProps p ps
+
+end
+
+/-- A module constant needs the value of a divisor or exponent that is not a
+literal, when it is a bigint (see `guardIn`). -/
+def computedGuard (e : Expr) : Bool := guardIn (fun _ => true) e
+
 def numberTest? : String → Option IR.NumberTest
   | "isSafeInteger" => some .isSafeInteger
   | "isNaN" => some .isNaN
@@ -6223,22 +6294,195 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
-/-- The initializers that a module constant may have: a primitive literal, or a
-negated number or bigint literal. -/
-def literalInit : Expr → Bool
-  | .number .. | .bigint .. | .string .. | .bool .. | .null _
-  | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
-  | _ => false
+/-- No alias can change a value of the type `t`: a primitive, or a
+`ReadonlyArray` or a `readonly` tuple whose parts are of such types, or an interface or object type of the module whose fields
+are all `readonly` and of such types. `fuel` bounds the aliases and
+interfaces that it unfolds. The recursion is on `fuel` alone, so that the
+kernel can run the check in a certificate. -/
+def readonlyType (m : Module) : Nat → TypeExpr → Bool
+  | 0, _ => false
+  | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
+  | _, .null _ | _, .literal .. => true
+  | fuel + 1, .paren _ t => readonlyType m fuel t
+  | fuel + 1, .union _ ts => ts.all (readonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m fuel)
+  | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ name [] =>
+    m.decls.any fun
+      | .interface _ _ n [] fields => n == name && fields.all fun f =>
+        f.readonly && !f.optional && readonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && readonlyType m fuel t
+      | .enum _ _ n _ => n == name
+      | _ => false
+  | fuel + 1, .object _ fields => fields.all fun
+    | .field _ ro _ optional t => ro && !optional && readonlyType m fuel t
+  | _, _ => false
 
-/-- Translate the primitive literal slice of immutable module declarations.
-The first pass records their types; the second writes their named values. -/
-def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
+
+/-- Why the initializer of a module constant leaves the subset, or none when
+it is a constant expression: literals, the constants that `earlier` names,
+and operators on them. A call or `new` has no place there, because the
+value would depend on when the module runs, as `Date.now()` and
+`Math.random()` do. A read of any other name could see a later constant in
+its temporal dead zone, or an import cycle. An array or object literal is
+allowed only when `literals` says that no alias can change it. -/
+def constantInitError (earlier : List String) (literals : Bool) : Expr → Option (Span × String)
+  | .ident s name =>
+    if earlier.contains name then none
+    else some (s, s!"a top-level const initializer may read only literals and the constants declared before it in the same file, and '{name}' is not one")
+  | .number .. | .bigint .. | .string .. | .bool .. | .null _ => none
+  | .paren _ e | .asConst _ e | .unary _ .neg e | .unary _ .not e => constantInitError earlier literals e
+  | .binary s op l r =>
+    if op == .coalesce || op == .instanceof then
+      some (s, s!"'{op.symbol}' is not supported in a top-level const initializer")
+    else (constantInitError earlier literals l).orElse fun _ => constantInitError earlier literals r
+  | .cond _ t a b =>
+    ((constantInitError earlier literals t).orElse fun _ => constantInitError earlier literals a).orElse
+      fun _ => constantInitError earlier literals b
+  | .call s .. =>
+    some (s, "a top-level const initializer may not call a function, because the value would depend on when the module runs")
+  | .new s .. =>
+    some (s, "a top-level const initializer may not construct an object with new, such as a Date, because the value would depend on when the module runs")
+  | .array s elems =>
+    if !literals then some (s, readonlyMessage)
+    else constantElemsError earlier elems
+  | .object s props =>
+    if !literals then some (s, readonlyMessage)
+    else constantPropsError earlier props
+  | e => some (e.span, "a top-level const initializer must be a constant expression of literals, operators and earlier constants")
+where
+  readonlyMessage : String :=
+    "a top-level array or object constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields, or end in 'as const', so that no alias can change it"
+  constantElemsError (earlier : List String) : List Expr → Option (Span × String)
+    | [] => none
+    | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
+    | e :: es => (constantInitError earlier literals e).orElse fun _ => constantElemsError earlier es
+  constantPropsError (earlier : List String) : List Property → Option (Span × String)
+    | [] => none
+    | .shorthand s name :: ps =>
+      if earlier.contains name then constantPropsError earlier ps
+      else some (s, s!"a top-level const initializer may read only literals and the constants declared before it in the same file, and '{name}' is not one")
+    | .keyValue s (.ident key) v :: ps =>
+      if key == "__proto__" then some (s, "__proto__ is not supported as a key")
+      else (constantInitError earlier literals v).orElse fun _ => constantPropsError earlier ps
+    | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
+    | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
+
+/-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
+`bigintValueOf` can work out, but that is not a literal. -/
+def bigintGuardIn (values : String → Option Int) (e : Expr) : Bool :=
+  guardIn (fun r => (bigintValueOf values r).isSome) e
+
+/-- A module constant's initializer with a computed divisor or exponent (see
+`computedGuard`), where the context expects `expected`. The translator works
+out the value of a bigint divisor or exponent from literals and earlier
+constants, through `values`, and refuses the initializer when JS would
+throw: on a divisor of `0n`, or on a negative exponent. Parentheses, unary
+operators, binary operators, `?:` and array and tuple literals around such
+an operand translate as `translateExprCore` writes them; the other parts
+translate as in a function body. -/
+def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (expected : Option Ty)
+    (e : Expr) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  if !computedGuard e then return ← translateExpr fuel env expected e
+  let code ← match e with
+  | .paren _ a | .asConst _ a => translateGuarded fuel env values expected a
+  | .unary s op a =>
+    let x ← translateGuarded fuel env values none a
+    match op with
+    | .not =>
+      unless x.type == .boolean do reject s "'!' needs a boolean"
+      pure (if x.prop then ⟨.propNot x.code, true, .boolean⟩ else ⟨.not x.code, false, .boolean⟩)
+    | .neg =>
+      match x.type with
+      | .bigint => pure ⟨.neg x.value, false, .bigint⟩
+      | .number => pure ⟨.numberNeg x.value, false, .number⟩
+      | _ => reject s "unsupported unary operator"
+    | _ => reject s "unsupported unary operator"
+  | .binary s op l r =>
+    let a ← translateGuarded fuel env values none l
+    let b ← translateGuarded fuel env values none r
+    -- On other operands, the operator is written as in a function body,
+    -- which refuses a `/`, `%` or `**` on bigints without a literal.
+    if !(a.type == .bigint && b.type == .bigint) then translateOperator s op r a b
+    else
+    let value := bigintValueOf values r
+    match op with
+    | .div | .mod =>
+      match value with
+      | some 0 => reject r.span s!"the divisor of '{op.symbol}' is 0n, where JS throws a RangeError"
+      | some _ =>
+        requireFeature s .bigintDivision
+        pure ⟨.division (if op == .div then .tdiv else .tmod) a.value b.value, false, .bigint⟩
+      | none => reject r.span (s!"the divisor of '{op.symbol}' in a module constant must be bigint " ++
+          "arithmetic on literals and earlier bigint constants, so that the translator can check that it is not 0n")
+    | .exp =>
+      match value with
+      | some k =>
+        if k < 0 then
+          reject r.span "the exponent of '**' is negative, where JS throws a RangeError"
+        requireFeature s .bigintBitwise
+        pure ⟨.ext .bigintPowInt [a.value, b.value], false, .bigint⟩
+      | none => reject r.span ("the exponent of '**' in a module constant must be bigint arithmetic " ++
+          "on literals and earlier bigint constants, so that the translator can check that it is not negative")
+    | _ => translateOperator s op r a b
+  | .cond s test ifTrue ifFalse =>
+    let c ← translateGuarded fuel env values none test
+    unless c.type == .boolean do reject test.span "a condition must be a boolean"
+    let a ← translateGuarded fuel env values expected ifTrue
+    let b ← translateGuarded fuel env values expected ifFalse
+    let message := match a.type.join b.type with
+      | some (.literal _) => "a tag field must be its string literal itself, not the value of '?:'"
+      | _ => "the branches of '?:' have different types"
+    let type ← orReject ((a.type.join b.type).filter fun t => !(t matches .literal _)) s message
+    let code := IR.Expr.ite c.code (a.into env.unions (some type)).value
+      (b.into env.unions (some type)).value
+    let needsAscription := type.isNullable && a.type != .null && b.type != .null
+    pure ⟨if needsAscription then .ascribe code type.lean else code, false, type⟩
+  | .array s elems =>
+    if elems.any (·.spreadArg?.isSome) then
+      reject s "a spread is not supported in a top-level const initializer"
+    match expected with
+    | some (.tuple tys) =>
+      unless elems.length == tys.length do reject s s!"the tuple needs {tys.length} elements"
+      let codes ← (elems.zip tys).mapM fun (elem, t) => do
+        let a ← translateGuarded fuel env values (some t) elem
+        unless a.type.assignableTo t do
+          reject elem.span "the element does not have the tuple's element type"
+        pure a
+      pure ⟨.tuple (codes.map (·.value)), false, .tuple tys⟩
+    | _ =>
+      let expectedElem := match expected with
+        | some (.array t) => some t
+        | _ => none
+      let codes ← elems.mapM (translateGuarded fuel env values expectedElem)
+      let elem ← elementType s expectedElem codes
+      for (c, e) in codes.zip elems do
+        unless c.type.assignableTo elem do reject e.span "the element does not have the array's element type"
+      let unions := (← get).unions
+      pure ⟨.list (codes.map fun c => (c.into unions (some elem)).value) elem.lean, false, .array elem⟩
+  | .object s _ =>
+    if !bigintGuardIn values e then translateExpr fuel env expected e else
+    reject s ("a bigint '/', '%' or '**' whose divisor or exponent is not a literal is not " ++
+      "supported inside an object literal of a module constant; declare it as a constant of its own")
+  | _ => translateExpr fuel env expected e
+  return code.into env.unions expected
+
+/-- Translate an immutable module declaration whose initializer is a
+constant expression. The first pass records the types; the second writes
+the named values. -/
+def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
   unless d.kind == .const do
     reject s "top-level let and var are not supported; a module binding must be const"
   let init ← orReject d.init s "a top-level const must have an initializer"
-  unless literalInit init do
-    reject init.span "a top-level const initializer must be a primitive literal or a negated number or bigint literal"
   let ctx ← get
+  let earlier := (ctx.constants.filter (·.file == ctx.file)).takeWhile (·.name != d.name)
+  -- An array or object literal must be one that no alias can change.
+  let asConst := match init with
+    | .asConst .. => true
+    | _ => false
+  let literals := asConst || d.type.any (readonlyType m 16)
+  if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
   if ctx.preparingConstants then
     declareTopLevel s d.name
   else
@@ -6246,10 +6490,14 @@ def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl :=
       modify fun c => { c with constants := [] }
       declareTopLevel s d.name
   let name ← checkName s d.name
-  -- The value is a literal, so its translation leaves nothing in the state.
+  -- The value reads only literals and earlier constants, so its translation
+  -- leaves nothing in the state.
   let (type, code) ← isolated do
     let declared ← translateAnnotation d.type
-    let code ← translateExpr (← fuelLimit) {} declared init
+    let env : Env := { constants := earlier }
+    let values := fun n => ((bigintTable m.decls).lookup n).join
+    let code ← if computedGuard init then translateGuarded (← fuelLimit) env values declared init
+      else translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some type =>
         if code.type.assignableTo type then pure type
@@ -6276,8 +6524,8 @@ def translateDecl (m : Module) (thr : String → Bool) (cls : String → Option 
   | .function s exported name typeParams params ret body =>
     some <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
   | .enum s exported name members => some <$> translateStringEnum s exported name members
-  | .exportedVar s d => some <$> translateConstant s true d
-  | .stmt (.varDecl s d) => some <$> translateConstant s false d
+  | .exportedVar s d => some <$> translateConstant m s true d
+  | .stmt (.varDecl s d) => some <$> translateConstant m s false d
   | .stmt (.destructure s _ _ _ _) | .stmt (.objectDestructure s _ _ _ _) =>
     reject s "top-level destructuring is not supported"
   -- `translateErrorTypes` has checked the class and written its constructor
@@ -6496,24 +6744,143 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
   ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone) &&
   (constantExportsFaithful c m && constantExportsResolve c m)
 
-/-- The expression under its type ascriptions. -/
+/-- The expression under its type ascriptions and the `decide` that turns a
+proposition into a boolean. Neither changes the value. -/
 def stripAscribe : IR.Expr → IR.Expr
   | .ascribe x _ => stripAscribe x
+  | .decide x => stripAscribe x
   | x => x
 
+/-- The number operation that `applyOperator` writes for `op`, and whether it
+swaps the operands, as `a > b` is `b < a`. -/
+def numberOpOf : BinOp → Option (IR.NumberOp × Bool)
+  | .add => some (.add, false) | .sub => some (.sub, false)
+  | .mul => some (.mul, false) | .div => some (.div, false)
+  | .bitAnd => some (.bitAnd, false) | .bitOr => some (.bitOr, false)
+  | .bitXor => some (.bitXor, false) | .shl => some (.shiftLeft, false)
+  | .shr => some (.shiftRight, false) | .ushr => some (.unsignedShiftRight, false)
+  | .lt => some (.lt, false) | .le => some (.le, false)
+  | .gt => some (.lt, true) | .ge => some (.le, true)
+  | .strictEq => some (.eq, false)
+  | _ => none
+
+/-- `applyOperator` writes the bigint operation `iop` for `op`. -/
+def intOpIs : BinOp → IR.IntOp → Bool
+  | .add, .add | .sub, .sub | .mul, .mul => true
+  | _, _ => false
+
+/-- `applyOperator` writes the bigint order `o` for `op`. -/
+def orderIs : BinOp → IR.Order → Bool
+  | .lt, .lt | .le, .le | .gt, .gt | .ge, .ge => true
+  | _, _ => false
+
+/-- The bitwise bigint operation that `applyOperator` writes for `op`. -/
+def bigintOpOf : BinOp → Option IR.BigintOp
+  | .bitAnd => some .bitAnd | .bitOr => some .bitOr | .bitXor => some .bitXor
+  | .shl => some .shiftLeft | .shr => some .shiftRight
+  | _ => none
+
+/-- `applyOperator` writes the bigint division `d` for `op`. -/
+def divisionIs : BinOp → IR.Division → Bool
+  | .div, .tdiv | .mod, .tmod => true
+  | _, _ => false
+
+/-- The string order that `applyOperator` writes for `op`: whether it is
+`<=`, and whether it swaps the operands. -/
+def stringOrderOf : BinOp → Option (Bool × Bool)
+  | .lt => some (false, false) | .le => some (true, false)
+  | .gt => some (false, true) | .ge => some (true, true)
+  | _ => none
+
+/-- The conversions that `concatParts?` picks for `+` on a string. -/
+def concatPair : IR.StringPart → IR.StringPart → Bool
+  | .string, _ | _, .string => true
+  | _, _ => false
+
+mutual
+
 /-- The output expression is one that `translateConstant` writes for the
-primitive literal `e`, under a type ascription when the declared type asks
-for one. The check is syntactic, so it holds for every number model. -/
-def literalAgrees (e : Expr) (x : IR.Expr) : Bool :=
+initializer `e` of a constant of `file`, where `earlier` names the
+constants that the file declares before it, and `big` gives the bigint
+values of those constants, so that a computed divisor or exponent can be
+checked. The check does not depend on the number model. -/
+def constAgrees (file : String) (earlier : List String)
+    (big : List (String × Option Int)) (e : Expr) (x : IR.Expr) : Bool :=
   match e, stripAscribe x with
-    | .number _ text, .number v => Eval.numberLiteral text == some v
-    | .unary _ .neg (.number _ text), .numberNeg (.number v) => Eval.numberLiteral text == some v
-    | .bigint _ text, .int v => Eval.bigintLiteral text == some v
-    | .unary _ .neg (.bigint _ text), .neg (.int v) => Eval.bigintLiteral text == some v
-    | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
-    | .bool _ b, .bool b' => b == b'
-    | .null _, .none => true
-    | _, _ => false
+  | .number _ text, .number v => Eval.numberLiteral text == some v
+  | .bigint _ text, .int v => Eval.bigintLiteral text == some v
+  | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
+  | .bool _ b, .bool b' => b == b'
+  | .null _, .none => true
+  | .ident _ name, .const ref => ref == ⟨file, name⟩ && earlier.contains name
+  | .paren _ a, _ | .asConst _ a, _ => constAgrees file earlier big a x
+  | .unary _ .neg a, .numberNeg y | .unary _ .neg a, .neg y => constAgrees file earlier big a y
+  | .unary _ .not a, .not y | .unary _ .not a, .propNot y => constAgrees file earlier big a y
+  | .binary _ op l r, .numberOp nop y z =>
+    match numberOpOf op with
+    | some (nop', false) => decide (nop = nop') && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (nop', true) => decide (nop = nop') && constAgrees file earlier big l z && constAgrees file earlier big r y
+    | none => false
+  | .binary _ .strictNe l r, .numberNe y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .intOp iop y z =>
+    intOpIs op iop && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .order o y z =>
+    orderIs op o && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .ext (.bigintOp b) [y, z] =>
+    decide (bigintOpOf op = some b) && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .division d y z =>
+    divisionIs op d &&
+      (isNonzeroBigintLiteral r || (bigintValueOf (fun n => (big.lookup n).join) r).any (· != 0)) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .exp l r, .ext (.bigintPow k) [y] =>
+    bigintLiteralNat? r == some k && constAgrees file earlier big l y
+  | .binary _ .exp l r, .ext .bigintPowInt [y, z] =>
+    (bigintValueOf (fun n => (big.lookup n).join) r).any (0 ≤ ·) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .ext (.stringOrder le) [y, z] =>
+    match stringOrderOf op with
+    | some (le', false) => le == le' && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (le', true) => le == le' && constAgrees file earlier big l z && constAgrees file earlier big r y
+    | none => false
+  | .binary _ .add l r, .ext (.stringAppend left right) [y, z] =>
+    concatPair left right && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .strictEq l r, .eq y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .strictNe l r, .ne y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .and l r, .and y z | .binary _ .and l r, .propAnd y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .or l r, .or y z | .binary _ .or l r, .propOr y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .cond _ t a b, .ite c y z =>
+    constAgrees file earlier big t c && constAgrees file earlier big a y && constAgrees file earlier big b z
+  | .array _ elems, .list ys _ | .array _ elems, .tuple ys => constAgreesList file earlier big elems ys
+  | .object _ props, .struct fields _ _ => constAgreesProps file earlier big props fields
+  | _, _ => false
+
+/-- `constAgrees` on each element of an array literal without spreads. -/
+def constAgreesList (file : String) (earlier : List String) (big : List (String × Option Int)) : List Expr → List IR.Expr → Bool
+  | [], [] => true
+  | .spread .. :: _, _ => false
+  | e :: es, y :: ys => constAgrees file earlier big e y && constAgreesList file earlier big es ys
+  | _, _ => false
+
+/-- `constAgrees` on each property of an object literal, with the field of
+the same name in the same place. `{ a }` reads the earlier constant `a`. -/
+def constAgreesProps (file : String) (earlier : List String) (big : List (String × Option Int)) : List Property → List (String × IR.Expr) → Bool
+  | [], [] => true
+  | .shorthand _ name :: ps, (k, y) :: fs =>
+    k == name && earlier.contains name &&
+      (match stripAscribe y with
+        | .const ref => ref == ⟨file, name⟩
+        | _ => false) &&
+      constAgreesProps file earlier big ps fs
+  | .keyValue _ (.ident key) v :: ps, (k, y) :: fs =>
+    k == key && key != "__proto__" && constAgrees file earlier big v y && constAgreesProps file earlier big ps fs
+  | _, _ => false
+
+end
 
 /-- The value of the first output constant named `name`. -/
 def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
@@ -6521,20 +6888,30 @@ def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
     | .const n _ x => if n == name then some x else none
     | _ => none
 
-/-- Each module binding of the file has an output constant of its name, and
-the first such constant holds the value of the binding's literal. -/
-def constantsFaithful (m : Module) (ds : List IR.Decl) : Bool :=
-  m.decls.all fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) =>
-      match Eval.constantOf m d.name, constValue? ds d.name with
-      | some c, some x => c.init.any (literalAgrees · x)
-      | _, _ => false
+/-- The names of the constants that `decls` declare, in order. -/
+def constantNames (decls : List Decl) : List String :=
+  decls.filterMap fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) => if d.kind == .const then some d.name else none
+    | _ => none
+
+/-- Each module binding of the file `file` has an output constant of its
+name, and the first such constant holds the value of the binding's
+initializer, which reads only the constants before it. -/
+def constantsFaithful (file : String) (m : Module) (ds : List IR.Decl) : Bool :=
+  (List.range m.decls.length).all fun i =>
+    match m.decls[i]? with
+    | some (.exportedVar _ d) | some (.stmt (.varDecl _ d)) =>
+      !(d.kind == .const) || (constantNames (m.decls.take i)).contains d.name ||
+        match d.init, constValue? ds d.name with
+        | some e, some x => constAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) e x
+        | _, _ => false
     | _ => true
 
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
 prints the result after it. -/
 def translateDecls (m : Module) : TM (List IR.Decl) := do
+  let file := (← get).file
   let reserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
     | .ident name => some name
     | _ => none
@@ -6557,8 +6934,8 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
   let out := errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
-  unless constantsFaithful m out do
-    reject default "a module constant has no output value that matches its literal"
+  unless constantsFaithful file m out do
+    reject default "a module constant has no output value that matches its initializer"
   return out
 
 mutual
