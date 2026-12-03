@@ -2348,11 +2348,15 @@ c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 }
 calls = append(calls, c)
 }
-order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder")
+order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder")
 for _, test := range []struct {
 name string
 args []int
 }{
+{"CallFieldOrder", []int{13, 677}},
+{"CallFieldOrder", []int{0, 1}},
+{"CallFieldOrder", []int{0, 677}},
+{"CallFieldOrder", []int{1, 0}},
 {"NegateIndexOrder", []int{13, 677}},
 {"NegateIndexOrder", []int{1, 677}},
 {"NegateIndexOrder", []int{1, 0}},

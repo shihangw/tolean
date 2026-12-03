@@ -321,6 +321,8 @@ a second pass. Both passes must accept the order, so a materialized literal
 cannot hide a conflict with a later call. This closes another pre-existing
 hole on main without changing the lowering
 ([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
+For IR function calls, materialization checks stay inside each argument.
+The lexical pass still compares checks across arguments.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but

@@ -851,7 +851,8 @@ expression; shared IR conditionals and other short-circuit forms must not
 silently count as check-free if a future translation starts emitting them. -/
 def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
   | .ext .structOperand args => orderHoist (orderList args)
-  | .call _ args => orderHoist (orderList args)
+  | .call _ args =>
+    if composites then orderArguments args else orderHoist (orderList args)
   | .ext .byteLen args => orderHoist (orderList args)
   | .ext .sliceLen args => orderHoist (orderList args)
   | .ext .sliceAppend args => orderHoist (orderList args)
@@ -884,6 +885,11 @@ def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
   | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
   | _ => none
 where
+  -- Materialization stays within each argument. The lexical pass still
+  -- compares all arguments, so a later call cannot pass an ordinary check.
+  orderArguments : List IR.Expr → Option (Bool × Bool)
+    | [] => some (false, false)
+    | e :: es => orderJoin (orderHoist (orderScopeAt composites e)) (orderArguments es)
   orderList : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
     | e :: es => orderJoin (orderScopeAt composites e) (orderList es)

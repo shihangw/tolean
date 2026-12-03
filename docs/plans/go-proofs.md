@@ -114,6 +114,9 @@ again with the fields of selected direct literals marked as hoisted.
 Both passes must accept the order. This closes the ordinary-expression
 materialization hole without a new lowering mechanism. The remaining
 conflicts and any further pre-existing holes belong to #462.
+For IR function calls, the materialization pass checks arguments separately.
+The lexical pass still compares all arguments. This preserves accepted
+calls whose later argument selects a field of a direct literal.
 
 ### Methods and effects
 

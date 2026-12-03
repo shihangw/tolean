@@ -89,6 +89,18 @@ private def hoistedPrefix := "type Atom struct { V int }\ntype BoolFirst struct 
 #guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 1] (.ok (.int 1))
 #guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
 #guard agreeInputs hoistedPrefix ["F"] [.int 1, .int 0] (.ok (.int 0))
+-- Materialization is local to a call argument, unlike lexical-call checks.
+private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(i int, j int) int {\nys := []int{0,1}; return Sum(ys[i], Atom{ys[j]}.V)\n}\n"
+#guard agreeInputs callFields ["Sum", "F"] [.int 13, .int 677] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 1] (.ok (.int 1))
+#guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
+#guard agreeInputs callFields ["Sum", "F"] [.int 1, .int 0] (.ok (.int 1))
+#guard match parseDecls "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(0, ys[13] + Atom{ys[j]}.V)\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["Sum", "F"]).map (·.2.name) == ["Sum"]
+  | .error _ => false
+#guard match parseDecls "func Sum(a int, b int) int { return a+b }\nfunc Id(a int) int { return a }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(ys[13], Id(ys[j]))\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["Sum", "Id", "F"]).map (·.2.name) == ["Sum", "Id"]
+  | .error _ => false
 #guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
 #guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
 #guard agree "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]; return xs[0]\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))

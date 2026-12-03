@@ -243,3 +243,29 @@ Ordinary checks before selected-literal materialization, or before lexical
 operations, remain refused when these guards cannot establish their order.
 The remaining families stay with #462. This is the last scope expansion
 for #460; further holes that predate this PR belong to that follow-up.
+
+### Call-argument boundary correction (#460)
+
+The materialization pass must not compare the ordinary checks of one
+function argument with selected-literal checks in another. gc evaluates
+`Sum(ys[i], Atom{ys[j]}.V)` in argument order. The previous guard refused
+this function even though main accepted it correctly.
+
+For IR function calls, the materialization pass now checks each argument
+before it combines their summaries. The lexical-operation pass still
+compares all arguments, so a later nested call cannot pass an earlier
+ordinary check. A materialization conflict within a single argument is
+still refused. Both negative cases have Lean tests.
+
+Four accepted runtime-backed inputs cover both successful sums and either
+argument failing. Every differential run compares them with Go in the
+interpreter, IR and printed Lean. The three committed matrix counts stay
+141 of 416, 168 of 460 and 189 of 460, with zero mismatches. The separate
+12-case call-field probe accepts all 12 with zero mismatches, so it recovers
+the eight cases that main accepted.
+
+This follow-up changes no theorem statement. Across the PR, the auxiliary
+`Proof.setIndex_sound` statement did change: its operand evaluation premise
+uses `[e, i]` instead of `[i, e]`. The public soundness statements remain
+unchanged. The pre-existing slice-literal materialization hole stays in
+#462 and is not changed here.
