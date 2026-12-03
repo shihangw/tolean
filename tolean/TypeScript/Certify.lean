@@ -2073,6 +2073,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "set_option linter.unusedSimpArgs false",
     "set_option linter.unusedVariables false",
     "-- Records and wide tuples unfold deeper than the default allows (#438).",
+    "-- A sort obligation can contain a deeply nested comparator expression.",
     "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"

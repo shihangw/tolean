@@ -511,6 +511,8 @@ field in one term, so a record with 64 fields passes the default depth
 (`tests/certificates/issue-438-record.ts`). A record with 128 fields checks
 with the setting. To remove it, prove the encoding and evaluation of a
 record one field at a time, in shallow lemmas.
+The remaining cost of checking a large certificate comes from
+`program_parsed`, which `decide +kernel` proves, not from these budgets.
 
 ## Open questions
 
