@@ -381,6 +381,7 @@ partial def comparesNumbers : IR.Expr → Bool
 
 /-- The callbacks in `e`, inner ones first, in the order of the source. -/
 partial def exprCallbacks : IR.Expr → List Callback
+  | .const _ => []
   | .listMethod method items param elem body info =>
     exprCallbacks items ++ exprCallbacks body ++ [(.list method, param, elem, body, info, items)]
   | .listFold items init acc param elem body info =>
@@ -388,7 +389,7 @@ partial def exprCallbacks : IR.Expr → List Callback
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ => exprCallbacks a
   | .ite a b c => exprCallbacks a ++ exprCallbacks b ++ exprCallbacks c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprCallbacks a ++ exprCallbacks b
   | .call _ args | .list args _ | .ext _ args => args.flatMap exprCallbacks
@@ -400,11 +401,13 @@ partial def exprCallbacks : IR.Expr → List Callback
 
 /-- The names that `e` reads. -/
 partial def exprNames : IR.Expr → List String
+  | .const _ => []
   | .var n => [n]
   | .listMethod _ items _ _ body _ => exprNames items ++ exprNames body
   | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
   | .push n a | .update _ n a => n :: exprNames a
   | .matchNull n a b _ => n :: exprNames a ++ exprNames b
+  | .letIn _ a b => exprNames a ++ exprNames b
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a
   | .inject _ _ a | .ascribe a _ => exprNames a
   | .ite a b c => exprNames a ++ exprNames b ++ exprNames c
@@ -474,6 +477,7 @@ mutual
 /-- Free names of list inputs and their callbacks. Each callback removes
 its own binders after visiting nested callbacks. -/
 def sortInputNames : IR.Expr → List String
+  | .const _ => []
   | .listMethod method items param _ cb _ =>
     let bound := param :: (match method with | .mapIdx index => [index] | _ => [])
     sortInputNames items ++ (sortInputNames cb).filter (fun n => !bound.contains n)
@@ -484,6 +488,7 @@ def sortInputNames : IR.Expr → List String
   | .isNone e | .isSome e | .propNot e | .inject _ _ e => sortInputNames e
   | .push n e | .update _ n e => n :: sortInputNames e
   | .matchNull n a b _ => n :: sortInputNames a ++ sortInputNames b
+  | .letIn n a b => sortInputNames a ++ (sortInputNames b).filter (· != n)
   | .intOp _ a b | .order _ a b | .division _ a b | .eq a b | .ne a b
   | .propAnd a b | .propOr a b | .and a b | .or a b | .coalesce a b _ =>
     sortInputNames a ++ sortInputNames b
@@ -546,6 +551,7 @@ mutual
 /-- Calls outside callback bodies. A source-call count below checks that no
 call which needs a condition was hidden in a callback or another scope. -/
 def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
+  | .const _ => []
   | .call ref args => (if ref.name == callee then [([], args)] else []) ++ conditionCallsList callee args
   | .listMethod _ items _ _ _ _ => conditionCalls callee items
   | .listFold items init _ _ _ _ _ => conditionCalls callee items ++ conditionCalls callee init
@@ -553,6 +559,7 @@ def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
   | .isNone e | .isSome e | .propNot e | .inject _ _ e | .push _ e | .update _ _ e =>
     conditionCalls callee e
   | .ite a b c => conditionCalls callee a ++ conditionCalls callee b ++ conditionCalls callee c
+  | .letIn _ a b => conditionCalls callee a ++ conditionCalls callee b
   | .matchNull n a b kind =>
     (conditionCalls callee a).map (fun (guards, args) => ((n, false, kind, false) :: guards, args)) ++
       (conditionCalls callee b).map (fun (guards, args) => ((n, true, kind, false) :: guards, args))
@@ -1008,6 +1015,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       | .function name _ _ body =>
         r.full s!"{transNs}.{name}" ::
           body.lifted.map (fun (ref, _, _, _) => r.full s!"{transNs}.{ref.name}")
+      -- A module constant: the proof reads its literal from the table that
+      -- `callIn` builds, and the printed definition unfolds to the same value.
+      | .const name _ _ => [r.full s!"{transNs}.{name}"]
       | _ => [])
   -- A local function lifted with guards returns an `if` that its caller
   -- binds, so the bind must move into the branches.
@@ -1033,7 +1043,19 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"theorem {safeProofName i} : {r.full "tolean.TypeScript.Eval.safeKeyPrefix"} {(repr p).pretty} = true := by decide"
   let safeProof := fun (p : String) =>
     r.cert (safeProofName ((safePrefixes.idxOf? p).getD safePrefixes.length))
-  let safeKeyLemmas := safeKeyLemmas safeProof
+  -- Each safe literal key, such as "apple" in `r["apple"]`, proved once.
+  let safeLiterals := (decls.flatMap fun d => match d with
+    | .function _ _ _ body => (recordBodyReadKeys body).filterMap safeRecordLiteral
+    | _ => []).eraseDups
+  let safeLiteralName := fun (i : Nat) => s!"safe_key_literal_{i}"
+  for (p, i) in safeLiterals.zipIdx do
+    if r.idents.contains (safeLiteralName i) then
+      throw s!"{file}: reserved certificate theorem name {safeLiteralName i}"
+    thms := thms.push <|
+      s!"theorem {safeLiteralName i} : {r.full "tolean.TypeScript.Eval.safeKeyLiteral"} {(repr p).pretty} = true := by decide"
+  let safeLiteralProof := fun (p : String) =>
+    r.cert (safeLiteralName ((safeLiterals.idxOf? p).getD safeLiterals.length))
+  let safeKeyLemmas := safeKeyLemmas safeProof safeLiteralProof
   let mut proofModules : List String := []
   let mut provedSortObligations : List String := []
   -- The translator requires a callee before its caller, so the condition
@@ -1178,7 +1200,24 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           "  try simp only []\n" ++
           String.join (coded.zipIdx.map fun ((n, _, dec), i) =>
             s!"  generalize {dec} (ρ.lookup {str n}) = v{i} at h{i} ⊢\n")
-      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames)
+      -- An `Object.hasOwn(r, k)` guard around the callback covers its reads
+      -- of `r[k]` when `r` and `k` are captured. The lemma takes each such
+      -- guard as a premise about `ρ`, and the function's proof gives it from
+      -- the branch that the callback is in. Only the guards that a read
+      -- needs become premises, so a callback that guards its own reads keeps
+      -- a lemma with no premise.
+      let capturedNames := coded.map (·.1)
+      let candidates : RecordOwners := capturedNames.flatMap fun record =>
+        capturedNames.filterMap fun key => if record != key then some (record, key) else none
+      let outerOwners := if unguardedRecordExpr [] cbBody && !unguardedRecordExpr candidates cbBody then
+          candidates.filter fun owner => unguardedRecordExpr (candidates.erase owner) cbBody
+        else []
+      let ownNames := (List.range outerOwners.length).map (s!"hown{·}")
+      let ownHyps := String.join (outerOwners.zipIdx.map fun ((record, key), i) =>
+        s!"\n    (hown{i} : tolean.TypeScript.JSRecord.hasOwn {decode record} {decode key} = true)")
+      let unpack := coded.zipIdx.foldl (fun text (_, i) =>
+        text.replace s!" at h{i} ⊢" (" at " ++ " ".intercalate (s!"h{i}" :: ownNames) ++ " ⊢")) unpack
+      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames ++ ownNames)
       let itemsTy := (IR.Ty.list elem).print names
       -- A callback of `reduce`: the lemma holds for every value so far `a`,
       -- which the body reads under the name of the first parameter. It holds
@@ -1482,7 +1521,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           | .all => s!"evalFind_false_on fs {fuel} ρ {str param} _ {encX} {fn}"
           | .findIndex => s!"evalFindIdx_findIdx_on fs {fuel} ρ {str param} _ {encX} {fn}"
           | _ => s!"evalFilter_filter_on fs {fuel} ρ {str param} _ {encX} {fn}"
-        let unpackKeys := hypNames.foldl (fun text h => text.replace s!"at {h} ⊢" s!"at {h} hkeys ⊢") unpack
+        let unpackKeys := hypNames.foldl (fun text h => text.replace s!" at {h} " s!" at {h} hkeys ") unpack
         let vars := ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
         let rewrites := if conditionalLemmas.isEmpty then "" else
           "  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
@@ -1491,7 +1530,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
-          s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}) :\n" ++
+          s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}){ownHyps} :\n" ++
           s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody}){want}{start}\n" ++
           s!"      (List.map {encX} items) = some ({result}) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
@@ -1513,16 +1552,16 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let simpSet := simpSet ++ if trustedBody then ", Function.comp_def" ++ trustedSimpSet else ""
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       thms := thms.push <|
-        -- A read of a trusted Record in a callback unfolds the evaluator
-        -- deeper than the file's default budget.
-        (if trustedBody then "set_option maxRecDepth 200000 in\n" else "") ++
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
-        s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
+        s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}){ownHyps} :\n" ++
         s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
         s!"  intro {intros}\n" ++ substHfs ++ unpack ++
-        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then "  try clear hI\n" else "") ++
+        -- A trusted Record read keeps `hI`, which states the read in terms of
+        -- itself, and `simp_all` would rewrite with it until it runs out of
+        -- recursion depth. The generalized copy is enough.
+        (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty || trustedBody then "  try clear hI\n" else "") ++
         s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
         (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then
           s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
@@ -1783,6 +1822,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       if restricted then conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
       thms := thms.push <|
+        -- A loop that calls a local function keeps the function in its
+        -- invariant. The step proof for one such loop in the corpus
+        -- (localFunctionStateValue) needs between 250000 and 300000
+        -- heartbeats, more than the default (#438).
+        (if closures.isEmpty then "" else "set_option maxHeartbeats 400000 in\n") ++
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (items : {itemsTy}) (ρ : Env {nv}) (hI : {inv "ρ"}) :\n" ++
         s!"    tolean.TypeScript.IR.Body.runFold fs {fuel} {list (stateNames.map str)} {str element}\n" ++
@@ -1931,7 +1975,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let some_ := r.write "some" "Option.some"
     -- A read of a key with a safe literal prefix succeeds, so only the
     -- other reads need the success premise.
-    let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => (safeRecordKey key).isNone) ||
+    let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => !safeKey key) ||
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
@@ -1954,7 +1998,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     -- reads need no premise. The theorem names the assumption instead.
     let hasTrusted := allRefs.contains IR.trustedDictionaryRef
     let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef ||
-      readKeys.any (fun key => (safeRecordKey key).isSome)
+      readKeys.any safeKey
     let recordSimpSet := if dynamicLookup then
       ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
@@ -1984,6 +2028,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- `simp_all` states a `find` that found nothing as a fact about every
       -- element, so the goal's `List.find?` needs that fact turned back.
       " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"
+      -- A `find` that found an element gives the witness of an `∃`.
+      ++ " | find_witness"
     let functionLoopLemmas := loopLemmas.toList.drop functionLoopLemmasStart
     let functionPostLoopLemmas := functionLoopLemmas
     let stagedSimpSet := ", ".intercalate
@@ -2001,7 +2047,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"\n  all_goals (try rw [{lemma}])\n  all_goals (try simp_all [{simpSet}])")
     let loopRewrites := if functionLoopLemmas.isEmpty then "" else
       loopRewrites ++
-      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))"
+      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))" ++
+      -- A `find` that found an element gives the witness of an `∃`.
+      "\n  all_goals (try find_witness)"
     thms := thms.push <|
       (if hasTrusted then
         s!"/-- This link {", ".intercalate (trustedNames.map Translate.trustNote)}. -/\n"
@@ -2067,14 +2115,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- The proofs pass the same lemmas everywhere, so some go unused.",
     "set_option linter.unusedSimpArgs false",
     "set_option linter.unusedVariables false",
-    "-- A link theorem for a function with a nullable record parameter splits",
-    "-- the record into every shape, and `link_tac` unfolds the evaluator in",
-    "-- each. That can pass Lean's default budget.",
-    (if hasClasses then "set_option maxHeartbeats 4000000"
-      else "set_option maxHeartbeats 400000"),
+    "-- Records and wide tuples unfold deeper than the default allows (#438).",
     "-- A sort obligation can contain a deeply nested comparator expression.",
-    (if hasClasses then "set_option maxRecDepth 100000"
-      else "set_option maxRecDepth 10000"),
+    "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),
@@ -2095,29 +2138,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "  tolean.TypeScript.Syntax.parseChars_eq_of_parsesTo (by decide +kernel)" ++ (if hasClasses then
       "\n\n/-- The kernel checks the elaboration result structurally. This is not a\n" ++
       "semantic-preservation theorem for the original JavaScript program. -/\n" ++
-      s!"theorem program_elaborated : tolean.TypeScript.Elaborate.runChars sourceChars .{target.name.toLower} parsedProgram = Except.ok program := by\n" ++
-      s!"  have hSource : (tolean.TypeScript.Elaborate.checkSource sourceChars .{target.name.toLower}).toBool = true := by decide +kernel\n" ++
-       "  simp (config := { maxSteps := 500000 }) [tolean.TypeScript.Elaborate.runChars, parsedProgram, program,\n" ++
-      "    tolean.TypeScript.Elaborate.checkSource_eq_of_checked hSource,\n" ++
-      "    tolean.TypeScript.Elaborate.elaborateClass, tolean.TypeScript.Elaborate.constructors,\n" ++
-      "    tolean.TypeScript.Elaborate.assignments, tolean.TypeScript.Elaborate.declaredFields,\n" ++
-      "    tolean.TypeScript.Elaborate.methods, tolean.TypeScript.Elaborate.unique,\n" ++
-      "    tolean.TypeScript.Elaborate.paramsEnv, tolean.TypeScript.Elaborate.expr,\n" ++
-      "    tolean.TypeScript.Elaborate.receiver, tolean.TypeScript.Elaborate.stmt,\n" ++
-      "    tolean.TypeScript.Elaborate.stmts, tolean.TypeScript.Elaborate.infer,\n" ++
-       "    tolean.TypeScript.Elaborate.receiverClass,\n" ++
-       "    tolean.TypeScript.Elaborate.checkClassBinding, tolean.TypeScript.Elaborate.hasClassType,\n" ++
-       "    tolean.TypeScript.Elaborate.constructedClass, tolean.TypeScript.Elaborate.directClassType,\n" ++
-       "    tolean.TypeScript.Elaborate.containsClassTypeFuel,\n" ++
-       "    tolean.TypeScript.Elaborate.exactClass,\n" ++
-       "    tolean.TypeScript.Elaborate.exactClassFuel,\n" ++
-      "    tolean.TypeScript.Elaborate.fields, tolean.TypeScript.Elaborate.classType,\n" ++
-      "    tolean.TypeScript.Elaborate.ctorName, tolean.TypeScript.Elaborate.methodName,\n" ++
-      "    tolean.TypeScript.Elaborate.generatedPrefix, tolean.TypeScript.Elaborate.thisName,\n" ++
-       "    List.eraseDups_cons, List.filterMap_cons, List.find?_cons,\n" ++
-       "    List.filterMap_nil, List.isEmpty_cons, List.isEmpty_nil,\n" ++
-       "    List.findSome?_cons, List.any_cons, List.lookup, Option.isSome,\n" ++
-       "    Bool.false_eq_true, Bool.true_eq_false, if_false, if_true] <;> rfl"
+      s!"theorem program_elaborated : tolean.TypeScript.Elaborate.runChars sourceChars .{target.name.toLower} parsedProgram = Except.ok program :=\n" ++
+      "  tolean.TypeScript.Elaborate.runChars_eq_of_elaboratesTo (by\n" ++
+      s!"    have hSource : (tolean.TypeScript.Elaborate.checkSource sourceChars .{target.name.toLower}).toBool = true := by decide +kernel\n" ++
+      "    unfold tolean.TypeScript.Elaborate.elaboratesTo tolean.TypeScript.Elaborate.runChars\n" ++
+      "    simp only [tolean.TypeScript.Elaborate.checkSource_eq_of_checked hSource]\n" ++
+      "    cbv)"
       else ""),
     "",
     "/-- The Tolean IR, as the translator gives it for the program. -/",

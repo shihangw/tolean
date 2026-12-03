@@ -206,6 +206,179 @@ function shown(x: unknown): string {
   }
 }
 
+test('top-level literal constants and local shadows agree with Node', async () => {
+  const source = readFileSync(new URL(
+    './corpus/translate/accept/topLevelLiterals.ts', import.meta.url,
+  ), 'utf8');
+  const inputs = fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 50 });
+  const calls = [
+    ...inputs.flatMap(n => [
+      { function: 'clamp', args: [n] },
+      { function: 'parameterShadow', args: [n] },
+    ]),
+    ...['minimum', 'big', 'label', 'flag', 'nothing', 'negativeZero', 'numberModelShadow', 'localShadow', 'later']
+      .map(name => ({ function: name, args: [] as Array<unknown> })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('literal constants did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constants-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
+test('top-level literal constants resolve through imports and re-exports as Node does', async () => {
+  const files = [
+    { path: 'origin.ts', source: `
+const PRIVATE = 17n;
+export const VALUE: bigint = 23n;
+export const TEXT = "constant";
+export { PRIVATE as exposed };
+` },
+    { path: 'barrel.ts', source: `
+export { VALUE as renamed, TEXT, exposed } from "./origin.ts";
+` },
+    { path: 'relay.ts', source: `
+export { renamed as forwarded, TEXT, exposed } from "./barrel.ts";
+` },
+  ];
+  const source = `
+export function beforeImport(): bigint { return VALUE; }
+import { VALUE } from "./origin.ts";
+import { forwarded as RENAMED, TEXT, exposed } from "./relay.ts";
+export function direct(): bigint { return VALUE; }
+export function renamed(): bigint { return RENAMED; }
+export function text(): string { return TEXT; }
+export function localExport(): bigint { return exposed; }
+export function shadow(VALUE: bigint): bigint { return VALUE; }
+`;
+  const calls = [
+    ...['beforeImport', 'direct', 'renamed', 'text', 'localExport'].map(name => ({
+      function: name, args: [] as Array<unknown>,
+    })),
+    ...fc.sample(fc.bigInt(), { seed, numRuns: 20 }).map(value => ({
+      function: 'shadow', args: [value],
+    })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, files, calls: calls.map(call => ({
+        function: call.function, args: call.args.map(encode),
+      })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('constant imports did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constant-imports-'));
+  for (const file of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(file.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, file.path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as
+    Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
+test('a module binding named undefined still resolves as Node does', async () => {
+  const source = `
+const undefined = 1n;
+export function value(): bigint { return undefined; }
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'value', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the module binding named undefined did not parse');
+  // The translator reserves this name, but the interpreter still observes it.
+  expect(result.accepted).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-undefined-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
+  expect(mod.value()).toBe(1n);
+  expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
+  const source = `
+const VALUE = 7n;
+export function self(): bigint {
+  const VALUE = VALUE;
+  return VALUE;
+}
+export function later(): bigint {
+  const result = VALUE;
+  const VALUE = 2n;
+  return result;
+}
+export function nestedSelf(): bigint {
+  { const VALUE = VALUE; return VALUE; }
+}
+export function nestedLater(): bigint {
+  { const result = VALUE; const VALUE = 2n; return result; }
+}
+export function helperSelf(): bigint {
+  function inner(): bigint { const VALUE = VALUE; return VALUE; }
+  return inner();
+}
+export function iterable(): bigint {
+  for (const VALUE of [VALUE]) { }
+  return VALUE;
+}
+export function assignment(): bigint {
+  VALUE = 9n;
+  return VALUE;
+}
+`;
+  const names = ['self', 'later', 'nestedSelf', 'nestedLater', 'helperSelf', 'iterable', 'assignment'];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: names.map(name => ({ function: name, args: [] })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('module constant shadow cases did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual(names.map(() => null));
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-shadows-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, () => unknown>;
+  for (const name of names) {
+    expect(mod[name]).toThrow(name === 'assignment' ? TypeError : ReferenceError);
+  }
+});
+
 test('read-only try bodies and ignored catches agree with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/tryCatch.ts', import.meta.url), 'utf8');
   const calls: Array<{ function: string; args: Array<unknown> }> = [];
@@ -1795,6 +1968,47 @@ test('the interpreter reads comparisons separated by expression operators as Nod
   }
 });
 
+// TypeScript 6.0.3 reads `g(a < b, c > d)` as two comparisons, because `d`
+// cannot follow type arguments. It reads `c >= d` as one token, which cannot
+// close them. Tolean reads both the same way.
+test('the interpreter reads comparison arguments as Node does', async () => {
+  const sources = [' > d', ' > -d', ' >= d'].map((rest) => [
+    'function g(l: boolean, r: boolean): boolean { return l && !r; }',
+    `export function f(a: number, b: number, c: number, d: number): boolean { return g(a < b, c${rest}); }`,
+  ].join('\n'));
+  const inputs = [[1, 2, 4, 3], [2, 1, 4, 3], [1, 2, 3, 4], [NaN, 2, 4, 3], [1, Infinity, -4, -3]];
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  const paths = sources.map((source, i) => {
+    const path = join(dir, `case${i}.ts`);
+    writeFileSync(path, source);
+    return path;
+  });
+  const program = ts.createProgram(paths, {
+    target: ts.ScriptTarget.ES2024, noEmit: true, strict: true, types: [], skipLibCheck: true,
+  });
+  expect(ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+  const input = {
+    programs: sources.map((source) => ({
+      source,
+      calls: inputs.map((args) => ({ function: 'f', args: args.map(encode) })),
+    })),
+  };
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify(input), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, source] of sources.entries()) {
+    const lean = results[i];
+    expect(lean?.parsed, source).toBe(true);
+    if (lean === undefined || !lean.parsed) continue;
+    const path = join(dir, `case${i}.mjs`);
+    writeFileSync(path, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText);
+    const mod = (await import(pathToFileURL(path).href)) as { f: (...args: Array<number>) => boolean };
+    for (const [j, args] of inputs.entries()) {
+      expect(lean.results[j]?.value, source).toBe(mod.f(...args));
+    }
+  }
+});
+
 // A parameter that a call leaves out is `undefined`, both for a call inside
 // the program and for the call that runs it, as in Node.
 test('the interpreter binds a parameter that a call leaves out to undefined', async () => {
@@ -2562,6 +2776,106 @@ export function each(r: Counts, id: string): number[] {
   }
 });
 
+// Three more read forms need no guard of their own: a local that a const
+// binds to a safe-prefix key, a literal key that names no Object.prototype
+// property, and a read in an array callback that an enclosing
+// Object.hasOwn guard covers. The interpreter agrees with Node on each, and
+// the certificate generator accepts them with no success premise for the
+// first two. Rebinding the key, a prototype-name prefix, a safe local read
+// in a callback, and a guard around a loop or a reduce stay refused.
+test('Record reads of const keys, literal keys and outer guards agree with Node', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function viaLocal(r: Counts, id: string): number {
+  const key = \`item:\${id}\`;
+  return r[key] ?? 0;
+}
+
+export function literal(r: Counts, id: string): number {
+  return (r["apple"] ?? 0) + id.length;
+}
+
+export function shift(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x) => (r[id] ?? 0) + x);
+  }
+  return [];
+}
+
+export function shiftIndexed(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x, i) => (r[id] ?? 0) + x + i);
+  }
+  return [];
+}
+
+export function shiftPairs(r: Counts, id: string): number[] {
+  const pairs: [number, number][] = [[1, 2], [3, 4]];
+  if (Object.hasOwn(r, id)) {
+    return pairs.map(([x, y]) => (r[id] ?? 0) + x + y);
+  }
+  return [];
+}
+`;
+  const record = { 'item:apple': 3, 'item:toString': 5, apple: 4, toString: 6 };
+  const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
+  const functions = ['viaLocal', 'literal', 'shift', 'shiftIndexed', 'shiftPairs'];
+  const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-key-forms-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+
+  const fixture = join(dir, 'forms.ts');
+  writeFileSync(fixture, source);
+  const translated = spawnSync(tolean, ['translate', fixture, join(dir, 'Forms.lean'), 'Forms'], { encoding: 'utf8' });
+  expect(translated.status, translated.stderr).toBe(0);
+  const certificate = join(dir, 'FormsCert.lean');
+  const certified = spawnSync(tolean, ['certify', fixture, 'Forms', 'Forms', certificate, 'FormsCert'], { encoding: 'utf8' });
+  expect(certified.status, certified.stderr).toBe(0);
+  const text = readFileSync(certificate, 'utf8');
+  expect(text).not.toMatch(/viaLocal_record_success/);
+  expect(text).not.toMatch(/literal_record_success/);
+  expect(text).toMatch(/hown0 : tolean\.TypeScript\.JSRecord\.hasOwn/);
+
+  const refused = [
+    'export function f(r: Counts, id: string): number {\n  let key = `item:${id}`;\n  key = id;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string): number {\n  const key = `to${id}`;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string, xs: number[]): number[] {\n  const key = `item:${id}`;\n  return xs.map((x) => (r[key] ?? 0) + x);\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  let sum = 0;\n  if (Object.hasOwn(r, k)) {\n    for (const x of xs) {\n      sum += (r[k] ?? 0) + x;\n    }\n  }\n  return sum;\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  if (Object.hasOwn(r, k)) {\n    return xs.reduce((a, x) => a + (r[k] ?? 0) + x, 0);\n  }\n  return 0;\n}',
+  ];
+  for (const [i, body] of refused.entries()) {
+    const file = join(dir, `refused${i}.ts`);
+    writeFileSync(file, `type Counts = Record<string, number>;\n${body}\n`);
+    const t = spawnSync(tolean, ['translate', file, join(dir, `Refused${i}.lean`), `Refused${i}`], { encoding: 'utf8' });
+    expect(t.status, t.stderr).toBe(0);
+    const c = spawnSync(tolean, ['certify', file, `Refused${i}`, `Refused${i}`, join(dir, `Refused${i}Cert.lean`), `Refused${i}Cert`], { encoding: 'utf8' });
+    expect(c.status, body).not.toBe(0);
+    expect(c.stderr + c.stdout, body).toMatch(/an unguarded Record<string, V> read can find an inherited Object\.prototype property/);
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.
@@ -2964,22 +3278,161 @@ test('flagless RegExp replacement agrees with Node on UTF-16 strings', () => {
   }
 });
 
-test('RegExp replacement refuses substitutions and dynamic replacements', () => {
+test('RegExp replacement substitutions agree with Node', () => {
+  // Pattern sources with their capture counts.
+  const patterns: Array<[string, number]> = [
+    ['a', 0], ['(a)(b)?', 2], ['(a|ab)(c?)', 2], ['([a-c])+', 1], ['(a?)*b', 1], ['(?:)', 0],
+    ['(a)(b)(c)(a)(b)(c)(a)(b)(c)(a)(b)?', 11],
+  ];
+  const templates = ['$$', '$&', '$`', "$'", '<$&|$`|$\'>', '$1', '$2', '$01', '$1$1', '[$<x>]', '$',
+    'x$', '$a', '$$1', '$10', '$11', '$1x', '$0', '$00', '$3', '$12', '😀$&'];
+  // ES2015 to ES2022 leave `$0` and references past the last capture to the engine.
+  const stable = (t: string, count: number): boolean => {
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '$') continue;
+      if (t[i + 1] === '$') { i++; continue; }
+      const d = t[i + 1] ?? '';
+      if (!/[0-9]/.test(d)) continue;
+      const e = t[i + 2] ?? '';
+      const index = /[0-9]/.test(e) ? Number(d + e) : Number(d);
+      if (index < 1 || index > count) return false;
+      i += /[0-9]/.test(e) ? 2 : 1;
+    }
+    return true;
+  };
+  const inputs = ['', 'a', 'ab', 'abc', 'xabcab', 'bbb', 'abcabcabcab', '\uD800a\uDC00'];
+  const cases = patterns.flatMap(([pattern, count]) =>
+    templates.map(template => ({ pattern, template, ok: stable(template, count) })));
+  const programs = cases.map(({ pattern, template }) => ({
+    source: `export function f(s: string): string {
+      return s.replace(/(?:${pattern})/, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  expect(cases.filter(c => !c.ok).length).toBeGreaterThan(10);
+  for (const [i, { pattern, template, ok }] of cases.entries()) {
+    expect(results[i]?.accepted, `${pattern} ${template}`).toBe(ok);
+    if (!ok) continue;
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `${pattern} ${template}: ${JSON.stringify(s)}`)
+        .toEqual(encode(s.replace(new RegExp(pattern), template)));
+    }
+  }
+});
+
+test('RegExp replacement refuses unstable substitutions and dynamic replacements', () => {
   const bodies = [
-    's.replace(/(?:a)/, "$&")',
-    's.replace(/(?:a)/, "$$")',
+    's.replace(/(?:a)/, "$0")',
+    's.replace(/(?:a)/, "$1")',
+    's.replace(/(?:(a))/, "$12")',
     's.replace(/(?:a)/, s)',
-    's.replace(/(?:a)/g, "x")',
+    's.replaceAll(/(?:a)/, "x")',
+    'const r = /(?:a)/g; return s.replace(r, "x");',
     's.replace(/(?:a)/, () => "x")',
   ];
   const programs = bodies.map(body => ({
-    source: `export function f(s: string): string { return ${body}; }`,
+    source: `export function f(s: string): string { ${body.startsWith('const') ? body : `return ${body};`} }`,
     calls: [],
   }));
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
   expect(run.status, run.stderr).toBe(0);
   const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
   for (const result of results) expect(result.accepted).not.toBe(true);
+});
+
+test('RegExp flags that the model leaves out are refused', () => {
+  // The parser reads g, i, m, s, u and y. The translator refuses `g` on
+  // `test`, `u` and `y` everywhere, and `i` on a pattern that is not ASCII.
+  const flags = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', '$', 'iu', 'my'];
+  const parsedFlags = ['g', 'u', 'y', 'gi', 'iu', 'my'];
+  const bodies = flags.map(flags => `/(?:a)/${flags}.test(s)`)
+    .concat(['/(?:é)/i.test(s)', '/(?:\\s)/i.test(s)', '/(?:[a-é])/i.test(s)',
+      's.replace(/(?:a)/y, "x") === s', 's.replaceAll(/(?:a)/u, "x") === s']);
+  const programs = bodies.map(body => ({
+    source: `export function f(s: string): boolean { return ${body}; }`,
+    calls: [],
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  expect(results).toHaveLength(bodies.length);
+  for (const [i, body] of bodies.entries()) {
+    const parsed = i >= flags.length || parsedFlags.includes(flags[i]);
+    expect(results[i]?.parsed, body).toBe(parsed);
+    expect(results[i]?.accepted, body).not.toBe(true);
+  }
+  // The exact diagnostic, with its position, for one case of each refusal.
+  const gMessage = "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'";
+  const diagnostics: Array<[string, string]> = [
+    ['/(?:a)/u', "the regular expression flag 'u' is not supported"],
+    ['/(?:a)/y', "the regular expression flag 'y' is not supported"],
+    ['/(?:a)/g', gMessage],
+    ['/(?:é)/i', "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"],
+  ];
+  const parseErrors = ['gg', 'd', 'v', 'x', '$']
+    .map(flag => [`/(?:a)/${flag}`, `unsupported regular expression flags '${flag}'`] as [string, string]);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-regexp-flags-'));
+  for (const [i, [literal, message]] of [...diagnostics, ...parseErrors].entries()) {
+    const path = join(dir, `${i}.ts`);
+    writeFileSync(path, `export function f(s: string): boolean { return ${literal}.test(s); }`);
+    const translated = spawnSync(tolean, ['translate', path, join(dir, `${i}.lean`), 'Test'],
+      { encoding: 'utf8' });
+    expect(translated.status, literal).toBe(1);
+    const diagnostic = i < diagnostics.length ? `${message}: ${literal}` : message;
+    expect(translated.stderr.trim(), literal).toBe(`${path}:1:48: ${diagnostic}`);
+  }
+});
+
+test('RegExp flags i, m and s on test agree with Node', () => {
+  const patterns = ['^a$', 'a.b', '^[a-c]+$', '[^A-C]', 'B', 'k', '^$', '.$', '^\\d[x-z]', '[_-z]', 'ab|^c'];
+  const flagSets = ['', 'i', 'm', 's', 'im', 'is', 'ms', 'ims'];
+  const inputs = ['', 'a', 'A', 'b\na', 'a\nb', 'a\rb', 'a\u2028b', 'AB\n', 'K', '\u212A', '\u017F',
+    'É', 'é', '_', '[', '^', '1X', 'x\nC', 'c\u2029', '\uD800'];
+  const cases = patterns.flatMap(pattern => flagSets.map(flags => ({ pattern, flags })));
+  const programs = cases.map(({ pattern, flags }) => ({
+    source: `export function f(s: string): boolean { return /(?:${pattern})/${flags}.test(s); }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags }] of cases.entries()) {
+    expect(results[i]?.accepted, `/${pattern}/${flags}`).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `/${pattern}/${flags}: ${JSON.stringify(s)}`)
+        .toEqual(new RegExp(pattern, flags).test(s));
+    }
+  }
+});
+
+test('RegExp replace and replaceAll with g agree with Node, also after empty matches', () => {
+  const patterns = ['', 'a', 'a*', '(a?)*b', 'a|', '^', '$', 'b|$', '(a)(b)?', '^.', '.$', 'A'];
+  const flagSets = ['g', 'gi', 'gm', 'gs', 'gims'];
+  const templates = ['', 'x', '[$&]', '<$`|$\'>', '😀'];
+  const inputs = ['', 'a', 'ab', 'aab', 'bab', 'a\nb\na', 'AaB', '\uD800a\uDC00', 'aaa'];
+  const cases = patterns.flatMap(pattern => flagSets.flatMap(flags =>
+    templates.flatMap(template => ['replace', 'replaceAll'].map(method => ({ pattern, flags, template, method })))));
+  const programs = cases.map(({ pattern, flags, template, method }) => ({
+    source: `export function f(s: string): string {
+      return s.${method}(/(?:${pattern})/${flags}, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags, template, method }] of cases.entries()) {
+    const label = `${method} /${pattern}/${flags} ${template}`;
+    expect(results[i]?.accepted, label).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      const regex = new RegExp(pattern, flags);
+      const expected = method === 'replace' ? s.replace(regex, template) : s.replaceAll(regex, template);
+      expect(results[i]?.results[j]?.value, `${label}: ${JSON.stringify(s)}`).toEqual(encode(expected));
+    }
+  }
 });
 
 test('Date.parse refuses local time and fallback formats', () => {
@@ -4448,5 +4901,77 @@ test('the interpreter compares number keys of a map or a set with SameValueZero'
     const mod = (await import(pathToFileURL(path).href)) as { f: (b: boolean) => unknown };
     const value = lean?.results[0]?.value;
     expect(value === undefined ? 'no value' : canonical(value), source).toBe(canonical(encode(mod.f(true))));
+  }
+});
+
+test('a closure that reads a module constant before a later local shadows it stays refused', async () => {
+  // tsc accepts this body, and Node returns the local value. Tolean refuses it,
+  // because the output cannot throw a ReferenceError at a read in the dead zone.
+  const source = `
+const VALUE = 7n;
+export function closure(): bigint {
+  const read = (): bigint => { return VALUE; };
+  const VALUE = 2n;
+  return read();
+}
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'closure', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the closure shadow case did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-closure-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { closure: () => bigint };
+  expect(mod.closure()).toBe(2n);
+});
+
+test('callbacks with tuple patterns agree with Node', async () => {
+  // `every` is here, not in the fixture, because its certificate fails (#446).
+  const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8') +
+    'export function allPositive(entries: ReadonlyArray<[string, bigint]>): boolean {\n' +
+    '  return entries.every(([k, v]) => k !== \'\' && v > 0n);\n' +
+    '}\n';
+  const pair = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }));
+  const triple = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }), fc.boolean());
+  const pairs = fc.sample(fc.array(pair, { maxLength: 4 }), { seed, numRuns: 20 });
+  const triples = fc.sample(fc.array(triple, { maxLength: 4 }), { seed, numRuns: 20 });
+  const calls = [
+    ...pairs.map(xs => ({ function: 'labels', args: [xs] as Array<unknown> })),
+    ...pairs.map(xs => ({ function: 'large', args: [xs, 0n] })),
+    ...pairs.map(xs => ({ function: 'valueOf', args: [xs, 'a'] })),
+    ...triples.map(xs => ({ function: 'anyNamed', args: [xs, 'b'] })),
+    ...pairs.map(xs => ({ function: 'allPositive', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'total', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'positions', args: [xs, 'b'] })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ files: [], source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-tuple-callbacks-'));
+  const js = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  writeFileSync(join(dir, 'main.mjs'), js);
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as Record<string, (...x: Array<unknown>) => unknown>;
+  for (const [i, c] of calls.entries()) {
+    expect(result.results[i], c.function).toEqual({ value: encode(mod[c.function]!(...c.args)) });
   }
 });

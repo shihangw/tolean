@@ -84,8 +84,9 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-An index check inside the argument of a call or `len`, mixed in one statement
-with a check outside one, is refused: gc tests the argument's check first
+An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand
+after an ordinary check in one statement is refused: gc tests the inner check first.
+A hoisted prefix followed by ordinary checks is accepted
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
@@ -95,6 +96,27 @@ checks is refused, since gc may test the bound first. Slices and
 checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
+
+For `xs[i] = e`, the interpreter and output evaluate arithmetic index
+values, unary minus and fields of direct struct literals before `e`.
+For plain nested indices, `e` precedes their deferred
+checks. The target index is checked last in both cases. Other checked
+indices with a checked `e` stay refused when they need eager or hoisted
+phases, including conversions, unary plus, fields reached through another
+index and computations inside a nested index. The translator retains the source expression to
+distinguish conversions that the IR erases
+([decision](../decisions/2026-12-01-go-slice-assign.md)).
+
+Struct-comparison operands keep a typed marker through the check-order
+analysis. An ordinary check before their hoisted checks is refused, including
+inside literal fields and outside index assignments. The same analysis runs
+again with the fields of selected direct literals marked as hoisted.
+Both passes must accept the order. This closes the ordinary-expression
+materialization hole without a new lowering mechanism. The remaining
+conflicts and any further pre-existing holes belong to #462.
+For IR function calls, the materialization pass checks arguments separately.
+The lexical pass still compares all arguments. This preserves accepted
+calls whose later argument selects a field of a direct literal.
 
 ### Methods and effects
 
@@ -112,6 +134,22 @@ come first
 | Check | What it does |
 |---|---|
 | Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+
+### Certificate proof budgets
+
+The [Go loop certificate generator](../decisions/2026-11-30-go-certificates.md#loops)
+still writes `maxRecDepth 20000` for every package with a loop
+([#438](https://github.com/shihangw/tolean/issues/438)). A link theorem
+unfolds the IR of the whole package, so its depth grows with list width,
+tuple width and call depth. A gate on list width alone missed a function
+with 64 results and a package with a chain of 32 helpers; both are now
+regressions in `tests/certificates/issue-438-*.go`. With the raised limit,
+a 128-result tuple and a 64-helper chain also check.
+
+To remove the setting, name the IR of each function and each long literal
+or tuple as separate definitions. Then prove their evaluation in chunks, and
+let each link theorem unfold only the functions it calls. The translation
+and the existing certificate statements must stay unchanged.
 
 ## Open questions
 

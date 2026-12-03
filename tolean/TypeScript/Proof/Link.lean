@@ -1031,7 +1031,7 @@ elab "loop_prepare" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic => do
     if constructor != ``tolean.IR.Body.fold then
       lemmas := lemmas.push (← `(Lean.Parser.Tactic.simpLemma| $(mkIdent equation):ident))
   evalTactic (← `(tactic| (try simp [
-      runIn, callIn, Except.toOption, functionsOf, functions,
+      runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, functionsOf, functions,
       $lemmas,*,
       Expr.eval, Expr.evalList, bindState, eqVal, tolean.IR.IntOp.apply,
       List.lookup, DeclRef.beq_def, Eval.Env.set,
@@ -1128,7 +1128,7 @@ syntax "link_tac" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 macro_rules
   | `(tactic| link_tac [$defs,*]) =>
     `(tactic| (
-      try simp [runIn, callIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
+      try simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
         Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
@@ -1173,6 +1173,64 @@ macro_rules
       -- Two `match`es that differ only in their auxiliary functions, as a
       -- loop lemma's step and the printed definition can, agree by `rfl`.
       all_goals (try rfl)))
+
+open Lean Meta Elab Tactic in
+/-- Split the variable `v` into its tuple components with `cases`, and split
+each component that is again a pair or a `Bool`. `simp` writes an `∃` over a
+tuple as one `∃` for each component and an `∃` over a `Bool` as a
+disjunction of its two values, so after the split the components can serve
+as witnesses one at a time. -/
+elab "split_tuple " v:ident : tactic => withMainContext do
+  let rec go (g : MVarId) (x : FVarId) (fuel : Nat) : MetaM (List MVarId) := do
+    match fuel with
+    | 0 => return [g]
+    | fuel + 1 =>
+      let ty ← g.withContext do whnfR (← instantiateMVars (← x.getType))
+      unless ty.isAppOfArity ``Prod 2 || ty.isConstOf ``Bool do return [g]
+      let subgoals ← g.cases x
+      let mut out := []
+      for sg in subgoals do
+        let mut gs := [sg.mvarId]
+        for f in sg.fields do
+          if let .fvar fx := f then
+            gs := (← gs.mapM fun g' => go g' fx fuel).flatten
+        out := out ++ gs
+      return out
+  let x ← getFVarId v
+  replaceMainGoal (← go (← getMainGoal) x 8)
+
+/-- Prove a goal of `∃`, `∨` and `∧` from the membership `hm` and the fact
+`hp` about the found element: introduce each witness as a hole, try each side
+of a disjunction, and close the rest with `hm` and `hp`. -/
+syntax "find_witness_search " ident ident : tactic
+macro_rules
+  | `(tactic| find_witness_search $hm $hp) => `(tactic| first
+    | exact ⟨$hm, by revert $hp; simp_all [Classical.or_iff_not_imp_left]⟩
+    | (apply Exists.intro; find_witness_search $hm $hp)
+    | (apply Or.inl; find_witness_search $hm $hp)
+    | (apply Or.inr; find_witness_search $hm $hp))
+
+/-- Close a goal `∃ x, x ∈ items ∧ q x` that `every` or `some` leaves, from a
+hypothesis `items.find? p = some v` and `p v` that implies `q v`. On an array of
+tuples, `simp` has split the `∃` into one variable for each component, and a
+`Bool` component into a disjunction, so the tactic splits `v` the same way
+before it searches for the witness.
+
+When every element passes, the goal is the callback for one element, and
+`simp` may have stated an `||` in it as `¬a ∨ b` but the hypothesis as
+`a → b`, or an `Int` comparison as `¬(a < b)` on one side and `b ≤ a` on the
+other. The second case rewrites the goal to match and applies the
+hypothesis. -/
+macro "find_witness" : tactic => `(tactic| first
+  | (rename_i v h
+     have hm := List.mem_of_find?_eq_some h
+     have hp := List.find?_some h
+     clear h
+     split_tuple v
+     all_goals find_witness_search hm hp)
+  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not, Int.not_lt, Int.not_le]
+     intros
+     solve_by_elim))
 
 open Lean Meta Elab Tactic in
 /-- For two hypotheses `h₁ : a = b` and `h₂ : a' = b'`, where `a` and `a'`

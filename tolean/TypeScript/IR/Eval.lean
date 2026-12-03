@@ -26,7 +26,15 @@ namespace tolean.TypeScript.IR
 
 open tolean.TypeScript.Eval (Val Env Outcome)
 
-variable {N : Type} [JSNumber N]
+/-- The immutable module values visible throughout one evaluation. Recursive
+calls share this table, but local bindings remain in `Env`. -/
+class Constants (N : Type) where
+  values : List (DeclRef × Val N)
+
+/-- Code without module constants keeps the existing evaluator interface. -/
+instance (priority := low) emptyConstants : Constants N := ⟨[]⟩
+
+variable {N : Type} [JSNumber N] [Constants N]
 
 /-- The value in the interpreter of an error that a translated function
 throws: the object of `new Error(m)`, or the `RangeError` of a built-in
@@ -40,13 +48,29 @@ body. -/
 def functions (decls : List Decl) : List (String × List String × Body) :=
   decls.filterMap fun
     | .function name params _ body => some (name, params.map (·.1), body)
-    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. => none
+    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. | .const .. => none
 
-/-- The functions of the output of a program, under the file of each: the
-output of each file, with that file's path. -/
-def functionsOf (program : List (String × List Decl)) : List (DeclRef × List String × Body) :=
-  program.flatMap fun (file, decls) =>
-    (functions decls).map fun (name, params, body) => (⟨file, name⟩, params, body)
+/-- The callable functions and their immutable module initializers. Constants
+stay outside the callable list, but a program call retains their declarations
+so it can initialize the global table before executing a body. -/
+structure FunctionTable where
+  functions : List (DeclRef × List String × Body)
+  initializers : List (DeclRef × Expr) := []
+
+instance : Coe FunctionTable (List (DeclRef × List String × Body)) :=
+  ⟨FunctionTable.functions⟩
+
+instance : Coe (List (DeclRef × List String × Body)) FunctionTable :=
+  ⟨fun fs => ⟨fs, []⟩⟩
+
+/-- Keep each file's functions and constant initializers under that file's
+path. Coercion to a function list never includes a constant. -/
+def functionsOf (program : List (String × List Decl)) : FunctionTable :=
+  ⟨program.flatMap fun (file, decls) =>
+    (functions decls).map fun (name, params, body) => (⟨file, name⟩, params, body),
+   program.flatMap fun (file, decls) => decls.filterMap fun
+    | .const name _ value => some (⟨file, name⟩, value)
+    | _ => none⟩
 
 /-- `=` on the values that the output compares: integers, booleans and
 strings. -/
@@ -122,6 +146,7 @@ def StringMethod.apply : StringMethod → JSString → List (Val N) → List (Op
   | .toUpperCase, s, args, _ => Eval.asciiCase s.toUpperAscii s args
   | .toLowerCase, s, args, _ => Eval.asciiCase s.toLowerAscii s args
   | .regexpReplace, s, args, _ => Eval.regexpReplace s args
+  | .regexpReplaceAll, s, args, _ => Eval.regexpReplaceAll s args
 
 /-- The elements of a list. -/
 def listItems? : Val N → Option (List (Val N))
@@ -188,7 +213,7 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
       | [] => some (.regexp r)
       | _ => none
     | .regexpTest => match args with
-      | [.regexp r, .str s] => some (.bool (r.test s))
+      | [.regexp r, .str s] => if r.flags.global then none else some (.bool (r.test s))
       | _ => none
     | .numberSameValue => match args with
       | [.num a, .num b] => some (.bool (JSNumber.sameValue a b))
@@ -443,6 +468,7 @@ mutual
 /-- The value of `e`. `fuel` bounds the depth of nested calls. -/
 def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     Expr → Option (Val N)
+  | .const ref => Constants.values.lookup ref
   | .int n => some (.int n)
   | .none => some .null
   | .ascribe e _ => Expr.eval fs fuel ρ e
@@ -479,6 +505,9 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   | .proj e index _ => do
     let .list items ← Expr.eval fs fuel ρ e | none
     items[index]?
+  -- `let x := v; body` evaluates `body` with `x` bound to the value of `v`.
+  | .letIn name value body => do
+    Expr.eval fs fuel ((name, ← Expr.eval fs fuel ρ value) :: ρ) body
   | .struct fields _ _ => do return .obj (← Expr.evalFields fs fuel ρ fields)
   -- `{ base with f := e }` sets each field of the object `base` in its place,
   -- as the spread of `base` and then the properties do.
@@ -822,9 +851,22 @@ termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 end
 
+/-- Initialize immutable declarations in program order. A constant is not a
+function, so `functionsOf` does not expose it as a callable declaration.
+Initializers run in an empty local environment and see only prior constants. -/
+def initializeConstants (initializers : List (DeclRef × Expr)) : Option (Constants N) :=
+  initializers.foldlM (fun table (ref, value) =>
+      letI : Constants N := table
+      (Expr.eval [] 0 [] value).map fun v => ⟨table.values ++ [(ref, v)]⟩) ⟨[]⟩
+
+/-- Build a program's constant table independently of its callable list. -/
+def constantsOf (program : List (String × List Decl)) : Option (Constants N) :=
+  initializeConstants (functionsOf program).initializers
+
 /-- Call the function `key` of the output with `args`: `.ok` of the value it
-returns, or `.error` of the error it throws. -/
-def callIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
+returns, or `.error` of the error it throws. Internal calls retain the table
+that their enclosing program call initialized. -/
+def callFunctionsIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
     (fuel : Nat := 64) : Option (Except (Val N) (Val N)) := do
   let (params, body) ← fs.lookup key
   if params.length != args.length then none
@@ -834,10 +876,28 @@ def callIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : 
   | Outcome.ret r => some r
   | Outcome.normal _ | Outcome.brk _ | Outcome.cont _ => none
 
+/-- Initialize a program's immutable table, then call one of its functions.
+The public entry point does not accept an arbitrary ambient constant table. -/
+def callIn (fs : FunctionTable) (key : DeclRef) (args : List (Val N))
+    (fuel : Nat := 64) : Option (Except (Val N) (Val N)) :=
+  (initializeConstants fs.initializers).bind fun table =>
+    letI : Constants N := table
+    callFunctionsIn fs.functions key args fuel
+
 /-- The value that the call of the function `key` of the output returns, or
 none when it throws. -/
-def runIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List (Val N))
+def runIn (fs : FunctionTable) (key : DeclRef) (args : List (Val N))
     (fuel : Nat := 64) : Option (Val N) :=
   (callIn fs key args fuel).bind Except.toOption
+
+/-- Call a program after its immutable module declarations have initialized. -/
+def callProgramIn (program : List (String × List Decl)) (key : DeclRef)
+    (args : List (Val N)) (fuel : Nat := 64) : Option (Except (Val N) (Val N)) :=
+  callIn (functionsOf program) key args fuel
+
+/-- The returned value of a program call, after constant initialization. -/
+def runProgramIn (program : List (String × List Decl)) (key : DeclRef)
+    (args : List (Val N)) (fuel : Nat := 64) : Option (Val N) :=
+  (callProgramIn program key args fuel).bind Except.toOption
 
 end tolean.TypeScript.IR

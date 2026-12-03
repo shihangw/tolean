@@ -139,14 +139,21 @@ uses UTF-16 code units and total ordered backtracking.
 
 PR #244 adds first-match replacement, including empty matches, only for
 `s.replace(/(?:pattern)/, "replacement")`. The pattern may contain captures,
-but the replacement must be a literal without `$`; captures affect matching
-but are not substituted into the result. Replacement requires a direct regex
-literal, while `test` may use an alias. Dynamic replacement strings remain
-refused because they may contain substitution tokens. Dollar substitutions
-and function replacers remain refused because their semantics are not modeled.
-Flags `i`, `g`, `m`, `s`, `u`, `y`, `d` and `v` remain refused. Global and
-sticky searches need `lastIndex` state, while the other flags change pattern
-or matcher semantics.
+but the replacement must be a literal. A later change adds the dollar
+patterns of GetSubstitution, which substitute the match, its surroundings and
+captures. The translator refuses `$0` and a reference past the last capture,
+because ES2015 to ES2022 leave them to the engine. Replacement requires a
+direct regex literal, while `test` may use an alias. Dynamic replacement
+strings remain refused because the translator cannot check their dollar
+patterns. Function replacers remain refused because callback replacement is
+not modeled.
+The flags `m` and `s` work in every position, and `s` needs ES2018.
+The flag `i` works on patterns whose characters and class bounds are ASCII,
+because only there is case folding the same in every Unicode version. The
+flag `g` works on a literal that is the direct argument of `replace` or
+`replaceAll`. Elsewhere it is refused, because `test` with `g` needs
+`lastIndex` state. The flags `u`, `y`, `d` and `v` remain refused. See the
+[flags decision](../decisions/2026-12-02-regexp-flags.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
 constructor calls. The supported grammar includes capturing and
@@ -241,48 +248,35 @@ be exact:
 - Unicode property escapes under RegExp `u` or `v` whose character sets vary
   with the engine's Unicode version (rule 1).
 
-## Unfinished parser work
+## Type-argument lookalikes
 
-[#208](https://github.com/shihangw/tolean/issues/208) remains open, but merged
-[#217](https://github.com/shihangw/tolean/pull/217) accepts its original
-example, `a < b && c > d`. A CLI translation of a typed
-`between` function containing that exact return expression succeeds. The
-issue still needs a broader fix: a typed function calling
-`f(a < b, c > d)` is refused, although TypeScript 6.0.3 reads two comparisons
-there. This is a known gap, not a permanent restriction, so the case is not
-in the rejection corpus.
+The parser reads `f(a < b, c > d)` as two comparisons, as TypeScript 6.0.3
+does ([#208](https://github.com/shihangw/tolean/issues/208)). Before a `<` or
+`<<`, the guard looks for every `>` that could close type arguments. It
+applies TypeScript's follow-token test to the token after each one. When every
+such `>` fails the test, `tsc` cannot read type arguments, so the parser
+reads comparisons. Otherwise it refuses the code, as in `f < A, B > (x)` and
+`f(a < b, c > (d))`.
 
-The parser accepts comparisons when a top-level `&&`, `||`, `??`, `===`,
-`!==`, `==`, `!=`, `+`, `*`, `/`, `%` or `**` rules out a type list before a
-closing `>`. The scan keeps going inside brackets, because a type literal can
-contain a computed property name. It also keeps going at `-`, `&`, `|`, `.`,
-`!` and `?`, because types can contain them. The conservative treatment of
-`>>`, `>=`, `<<` and `<=` remains unchanged because TypeScript rescans `>`
-while it closes type arguments. The unrelated merged
-[#230](https://github.com/shihangw/tolean/pull/230) fixes WebAssembly list
-termination and does not change this parser rule.
+TypeScript rescans a `>` before it closes type arguments, so `>=`, `>>`,
+`>>=`, `>>>` and `>>>=` cannot close them. Tolean's lexer splits these
+into single `>` and `=` tokens, so the guard treats a `=` after a `>` as
+failing the follow-token test. A `>` after a `>` already fails it. So
+`f(a < b, c >= d)` and `f(a < b, c >> d)` are comparisons. The guard does
+not check that the `=` touches the `>`, because the proofs see only token
+kinds and line breaks. When a space separates them, `tsc` reads type
+arguments in `f(a < b, c > = d)`, but the parser refuses the code anyway,
+because no expression starts with `=`.
 
-Merged [PR #242](https://github.com/shihangw/tolean/pull/242) prepares the
-proof interface for a later ambiguity check; it does not change which source
-expressions the parser accepts. Its token observations retain token kinds
-(including identifier text), preceding line breaks and adjacency across
-fragment boundaries. Its prefix and suffix relations let a future probe be
-reasoned about in surrounding token contexts and across printed suffixes.
-The current parser still scans token kinds and still refuses
-`f(a < b, c > d)`.
+A line break after the `>` passes the follow-token test, and `tsc` does
+read type arguments there: it reads `f(a < b, c >` and `d` on the next line
+as `f(a<b, c>` followed by `d`, and reports a missing comma. So the guard
+refuses that code, and the refusal matches `tsc`.
 
-The remaining task is to parse a possible comma-separated type list
-speculatively, then apply TypeScript 6.0.3's follow-token test. In
-`f(a < b, c > d)`, `b, c` can parse as types, but the following `d` can start
-an expression, so TypeScript reads two comparisons. In
-`f(a < b, c > (d))`, the parenthesis can instead follow type arguments, so
-TypeScript reads a call with type arguments; `f < A, B > (x)` is the same
-kind of ambiguity. The future check must use the token adjacency and
-line-break information that its rules inspect, and the round-trip proof must
-show that printing preserves the probe's decision. Until that work is done,
-the parser should keep refusing the type-argument cases and any form whose
-reading it cannot establish. Extending the operator stop set alone does not
-complete #208.
+The round-trip proof covers the new guard. `afterOK` checks `closeObs`, the
+guard on token kinds and newline flags, on the printed tokens. The printer
+puts no line breaks inside an expression, so the printed tokens pass the
+guard wherever the source tokens pass it (`ObsLE`).
 
 ## Steps
 
@@ -374,24 +368,41 @@ leaves a gap.
     Define module initialization order, preserve the ownership of shared
     values, and extend the parser, interpreter and translation proof so that
     callers can use the constants without inlining them.
-27. **P1.** Array patterns in callback parameters
-    ([#427](https://github.com/shihangw/tolean/issues/427)): accept
-    `([key, value]) => …` over map entries and other supported pairs.
-    Parse and bind the pattern without changing callback evaluation or
-    ownership, extend the interpreter and translation proof, and replace the
-    misleading arrow-parentheses error for unsupported patterns.
-28. **P2.** Type-argument lookalikes
-    ([#208](https://github.com/shihangw/tolean/issues/208)): accept plain
-    comparisons such as `f(a < b, c > d)` without accepting genuine type
-    arguments. Complete the speculative type-list parse and TypeScript
-    follow-token test, then prove that printing preserves the decision,
-    including adjacency and line breaks. The
-    [unfinished parser work](#unfinished-parser-work) and
-    [structural ambiguity refactor](#refactors-from-review) retain the
-    detailed proof requirements.
+    The first part landed. A private or exported `const` whose value is a
+    primitive literal, or a negated number or bigint literal, becomes a Lean
+    definition, and a function reads it by name. Imports and re-exports of
+    these constants work, and `program_sound` covers the reads. Files with
+    such constants certify, because the link tactics unfold the constant
+    definitions. See the [decision](../decisions/2026-12-02-module-literal-constants.md).
+    What remains is the rest of this step: initializers other than literals,
+    such as calls, arrays and objects, top-level `let` and `var`, and
+    destructuring at the top level. One refusal stays on purpose for now. A
+    closure that reads a module constant which a later local binding of the
+    same name shadows is refused, although `tsc` accepts it. In JS that read
+    throws a ReferenceError while the local is uninitialized, and the IR has
+    no way to throw at a read. Lifting it needs that IR support.
+27. **P1.** Flat array patterns in callback parameters (narrowed), such as
+    `([key, value]) => value`, with names and holes, as in local array
+    destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
+    The parts that landed: the element parameter of `map`, with or without
+    the index, `filter`, `find`, `some`, `every` and `reduce` may be such a
+    pattern on an array of tuples. The output binds each name with a `let`
+    of a projection, and `program_sound` covers the form. The
+    [decision record](../decisions/2026-12-02-callback-tuple-patterns.md)
+    explains the choice. The certificate of `every` on an array of tuples
+    fails with or without a pattern
+    ([#446](https://github.com/shihangw/tolean/issues/446)).
+
+    Still refused: a pattern on an array whose elements are not tuples, a
+    rest element, a pattern for the accumulator of `reduce`, the index of
+    `map` or a comparator of `sort`, and pattern-parameter arrows with a
+    return annotation, such as `([key]): number => key.length`. Distinguishing
+    their return-type colon from a colon following an ordinary parenthesized
+    expression needs a context-specific probe. The balanced pattern probe
+    recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
+    `g` outside replacement, `i` on non-ASCII patterns, `y`, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for
@@ -400,11 +411,13 @@ leaves a gap.
     must cover these results and state changes, and certificates need their
     encoders and decoders. See the [RegExp decision](../decisions/2026-11-14-regexp-subset.md).
 30. **P2.** String-keyed Record reads
-    ([#380](https://github.com/shihangw/tolean/issues/380)): carry an outer
-    own-key guard into callbacks and loops, and recognize safe-prefix keys
-    stored in a local or supplied as a literal key alone. Thread guard
-    evidence through the per-element and per-step proofs, and preserve the
-    proof that each key cannot name an inherited member. See the
+    ([#380](https://github.com/shihangw/tolean/issues/380)): a safe-prefix
+    key stored in a local, a literal key alone and an outer guard around an
+    array callback are certified. A guard around a loop, a `reduce` or a
+    sort comparator still does not cover reads inside it, because the loop
+    lemma's invariant would have to carry the guard through every step.
+    Unguarded reads of a plain Record, `trusted` on a non-alias and
+    prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 
 ## Refactors from review
@@ -472,16 +485,36 @@ that the earlier pull request already contains it.
   encoders. Keep the nested literal-append and loop certificate cases so
   the shared step preserves their normalization order.
 
-- **Complete the structural type-argument ambiguity check.**
-  Step 28 schedules this work.
-  The merged [#217](https://github.com/shihangw/tolean/pull/217) validates
-  the bounded operator stop set, not a complete ambiguity algorithm. Merged
-  [#242](https://github.com/shihangw/tolean/pull/242) supplies observations
-  and prefix proofs for a later probe, but does not implement that probe.
-  Retain #217's bracket-depth rule and pinned-TypeScript controls. The
-  remaining work is the speculative type-list parse, TypeScript's
-  follow-token test, and a round-trip proof that preserves the identifiers,
-  contextual tokens, adjacency and line breaks those checks use.
+## Proof budgets
+
+Three raised budgets remain ([#438](https://github.com/shihangw/tolean/issues/438)).
+The other TypeScript proofs check at Lean's defaults, and certificates otherwise check
+at the default heartbeats.
+
+The mutual block of the evaluator in `Spec/Eval.lean` sets `maxHeartbeats`
+to 800000, down from 2000000. It fails at 500000 and passes at 700000. Lean
+counts the whole block as one command, and most of the cost is the
+well-founded recursion setup for `eval`, whose `match` has many overlapping
+`.call` patterns. To bring it to the default, move the `.call` cases into a
+nested `match` on the callee, so that the matcher stays small. That change
+touches every proof that unfolds `eval`.
+
+The certificate generator writes `set_option maxHeartbeats 400000` on a loop
+lemma whose loop calls a local function. The step proof of such a loop in
+`localFunctionStateValue.ts` needs between 250000 and 300000 heartbeats.
+Neither leaving the closure out of the simp set nor naming fewer functions
+brought it under the default. A next step is to state the step obligation
+with the local function's result bound once, so that `link_tac` does not
+unfold it in each of the three state components.
+
+Each certificate still sets `maxRecDepth 10000` at the top of the file. A
+link theorem for a function that builds a record encodes and evaluates every
+field in one term, so a record with 64 fields passes the default depth
+(`tests/certificates/issue-438-record.ts`). A record with 128 fields checks
+with the setting. To remove it, prove the encoding and evaluation of a
+record one field at a time, in shallow lemmas.
+The remaining cost of checking a large certificate comes from
+`program_parsed`, which `decide +kernel` proves, not from these budgets.
 
 ## Open questions
 

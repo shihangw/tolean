@@ -1,4 +1,6 @@
 import tolean.TypeScript.Syntax.Layout
+import tolean.TypeScript.Syntax.RoundTripExpr
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 import tolean.TypeScript.Proof.Expr
 import tolean.Project
 
@@ -83,7 +85,7 @@ theorem translateImport_edition {sp : Span} {names : List ImportName} {source : 
   obtain ⟨c, s₁, ⟨rfl, rfl⟩, target, s₂, ⟨htarget, rfl⟩, iface, s₃, ⟨hiface, rfl⟩, h⟩ := h
   simp only [ite_state] at h
   split at h
-  · simp at h
+  · obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, h, -⟩ := h
   · rename_i hyear
     intro t i ht hi
     rw [htarget] at ht
@@ -177,3 +179,57 @@ end tolean.TypeScript.Coverage
     tolean.TypeScript.Syntax.observations before boundary == expected &&
     tolean.TypeScript.Syntax.observations before != expected
   | _ => false
+
+-- Every possible closing `>` must fail the follow-token test, not just the
+-- first. A failed lex does not count as a comparison.
+private def typeArgumentCloseFor (source : String) : Option Bool := do
+  let tokens ← (tolean.TypeScript.Syntax.lex source).toOption
+  return tolean.TypeScript.Syntax.Parse.possibleTypeArgumentClose 0 tokens.toList
+
+#guard typeArgumentCloseFor "b, c > d" == some false
+#guard typeArgumentCloseFor "b, c > (d)" == some true
+#guard typeArgumentCloseFor "b > c, d > (e)" == some true
+#guard typeArgumentCloseFor "b, c >> d" == some false
+#guard typeArgumentCloseFor "b, c >>> d" == some false
+#guard typeArgumentCloseFor "b, c >= d" == some false
+#guard typeArgumentCloseFor "b, c >>= d" == some false
+#guard typeArgumentCloseFor "b, c >>>= d" == some false
+-- tsc reads type arguments here, but the parser then rejects the `=`.
+#guard typeArgumentCloseFor "b, c > = d" == some false
+#guard typeArgumentCloseFor "b) > (d)" == some false
+#guard typeArgumentCloseFor "b; c > (d)" == some false
+#guard typeArgumentCloseFor "b && c > (d)" == some false
+#guard typeArgumentCloseFor "b, c >\nd" == some true
+#guard typeArgumentCloseFor "b, c > +d" == some false
+#guard typeArgumentCloseFor "b, c > -d" == some false
+#guard typeArgumentCloseFor "b, c >\n+d" == some false
+#guard typeArgumentCloseFor "b, c > /(?:x)/" == some true
+#guard typeArgumentCloseFor "b, c > import('m')" == some false
+#guard typeArgumentCloseFor "b, c > import.meta" == some false
+#guard typeArgumentCloseFor "b, c > import x" == some true
+#guard typeArgumentCloseFor "b, c > as T" == some true
+#guard typeArgumentCloseFor "b, c > satisfies T" == some true
+#guard typeArgumentCloseFor "b[{ [foo > (bar)]: x }] > d" == some true
+
+section
+open tolean.TypeScript.Syntax
+
+private def followTokenAt (row col : Nat) (kind : TokenKind) : Token :=
+  ⟨kind, ⟨⟨row, col⟩, ⟨row, col + 1⟩⟩, false⟩
+
+-- Moving a fragment to another line does not change its internal line breaks.
+example :
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 1 1 (.ident "b"), followTokenAt 1 2 (.punct ">"), followTokenAt 1 3 (.ident "c")] =
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 2 1 (.ident "b"), followTokenAt 2 2 (.punct ">"), followTokenAt 2 3 (.ident "c")] := by
+  apply possibleTypeArgumentClose_observations
+  rfl
+
+-- The refinement theorem preserves an operator that already ruled out types.
+example :
+    Parse.possibleTypeArgumentClose 0
+      [followTokenAt 1 1 (.ident "b"), followTokenAt 1 2 (.punct "&&")] = false := by
+  apply possibleTypeArgumentClose_of_closes_false
+  rfl
+end

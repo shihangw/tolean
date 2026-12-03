@@ -208,6 +208,49 @@ theorem paramRest_line (p : Param) : LineOK (optionalMark p.optional ++ typeAnno
 theorem Fine.ofLine {w : Word} {ws : List Word} (hw : w ≠ []) (h : LineOK ws) : Fine (w :: ws) :=
   ⟨LineOK.cons hw h, by simp⟩
 
+/-- Words that are none of them empty make a line. -/
+theorem LineOK.ofWords : ∀ ws : List Word, (∀ w ∈ ws, w ≠ []) → LineOK ws
+  | [], _ => LineOK.nil
+  | w :: ws, h => LineOK.cons (h w (by simp)) (LineOK.ofWords ws (fun x hx => h x (by simp [hx])))
+
+theorem patternElemWords_ne : ∀ xs : List (Option String), ∀ w ∈ patternElemWords xs, w ≠ []
+  | [], _, hw => by simp [patternElemWords] at hw
+  | [x], w, hw => by cases x <;> simp_all [patternElemWords, identWord]
+  | x :: y :: ys, w, hw => by
+    simp only [patternElemWords, List.mem_append, List.mem_cons] at hw
+    rcases hw with hw | rfl | hw
+    · cases x <;> simp_all [identWord]
+    · simp [punctWord]
+    · exact patternElemWords_ne (y :: ys) w hw
+
+theorem ArrayPattern.line (p : ArrayPattern) : LineOK p.words := by
+  have hm : ∀ w ∈ (match p.rest with
+      | some r => (if p.elems.isEmpty then [] else [punctWord ","]) ++ [punctWord "...", identWord r]
+      | none => []), w ≠ [] := by
+    split
+    · intro w hw
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with hw | rfl | rfl
+      · split at hw <;> simp_all [punctWord]
+      · simp [punctWord]
+      · simp [identWord]
+    · simp
+  refine LineOK.ofWords _ fun w hw => ?_
+  simp only [ArrayPattern.words, List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hw
+  rcases hw with ((rfl | hw) | hw) | rfl
+  · simp [punctWord]
+  · exact patternElemWords_ne _ w hw
+  · exact hm w hw
+  · simp [punctWord]
+
+theorem Param.bindingWords_fine (p : Param) : Fine p.bindingWords := by
+  unfold Param.bindingWords
+  split
+  · exact Fine.ofLine (by simp [identWord]) (paramRest_line p)
+  · rename_i pat _
+    refine ⟨(ArrayPattern.line pat).append (typeAnnotation_line _), ?_⟩
+    simp [ArrayPattern.words]
+
 theorem arrowParams_fine (parens : Bool) (ps : List Param) : Fine (arrowParams parens ps) := by
   rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h
   · rw [h]; exact Fine.word (by simp [identWord])
@@ -215,7 +258,7 @@ theorem arrowParams_fine (parens : Bool) (ps : List Param) : Fine (arrowParams p
     exact fine_enclose (fun x hx => by
       simp only [List.mem_map] at hx
       obtain ⟨p, _, rfl⟩ := hx
-      exact Fine.ofLine (by simp [identWord]) (paramRest_line p))
+      exact p.bindingWords_fine)
 
 theorem propertyName_ne (n : String) : propertyName n ≠ [] := by
   unfold propertyName; split <;> simp [keywordWord, identWord]
@@ -227,7 +270,7 @@ theorem Expr.fine : ∀ e : Expr, Fine e.words
   | .number _ t => by simpa [Expr.words] using Fine.word (w := [.number t]) (by simp)
   | .bigint _ t => by simpa [Expr.words] using Fine.word (w := [.bigint t]) (by simp)
   | .string _ v => by simpa [Expr.words] using Fine.word (w := [.string v]) (by simp)
-  | .regexp _ v target => by simpa [Expr.words] using Fine.word (w := [.regexp v target]) (by simp)
+  | .regexp _ v target fl => by simpa [Expr.words] using Fine.word (w := [.regexp v target fl]) (by simp)
   | .bool _ b => by simpa [Expr.words] using Fine.word (w := keywordWord (if b then "true" else "false")) (by simp [keywordWord])
   | .null _ => by simpa [Expr.words] using Fine.word (w := keywordWord "null") (by simp [keywordWord])
   | .this _ => by simpa [Expr.words] using Fine.word (w := keywordWord "this") (by simp [keywordWord])
@@ -327,41 +370,6 @@ theorem VarDecl.line (d : VarDecl) : LineOK d.words := by
   split
   · exact LineOK.cons (by simp [punctWord]) (Expr.fine _).line
   · exact LineOK.nil
-
-/-- Words that are none of them empty make a line. -/
-theorem LineOK.ofWords : ∀ ws : List Word, (∀ w ∈ ws, w ≠ []) → LineOK ws
-  | [], _ => LineOK.nil
-  | w :: ws, h => LineOK.cons (h w (by simp)) (LineOK.ofWords ws (fun x hx => h x (by simp [hx])))
-
-theorem patternElemWords_ne : ∀ xs : List (Option String), ∀ w ∈ patternElemWords xs, w ≠ []
-  | [], _, hw => by simp [patternElemWords] at hw
-  | [x], w, hw => by cases x <;> simp_all [patternElemWords, identWord]
-  | x :: y :: ys, w, hw => by
-    simp only [patternElemWords, List.mem_append, List.mem_cons] at hw
-    rcases hw with hw | rfl | hw
-    · cases x <;> simp_all [identWord]
-    · simp [punctWord]
-    · exact patternElemWords_ne (y :: ys) w hw
-
-theorem ArrayPattern.line (p : ArrayPattern) : LineOK p.words := by
-  have hm : ∀ w ∈ (match p.rest with
-      | some r => (if p.elems.isEmpty then [] else [punctWord ","]) ++ [punctWord "...", identWord r]
-      | none => []), w ≠ [] := by
-    split
-    · intro w hw
-      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
-      rcases hw with hw | rfl | rfl
-      · split at hw <;> simp_all [punctWord]
-      · simp [punctWord]
-      · simp [identWord]
-    · simp
-  refine LineOK.ofWords _ fun w hw => ?_
-  simp only [ArrayPattern.words, List.mem_cons, List.mem_append, List.not_mem_nil, or_false] at hw
-  rcases hw with ((rfl | hw) | hw) | rfl
-  · simp [punctWord]
-  · exact patternElemWords_ne _ w hw
-  · exact hm w hw
-  · simp [punctWord]
 
 theorem typeParamWords_line : ∀ names : List String, LineOK (typeParamWords names)
   | [] => LineOK.nil

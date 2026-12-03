@@ -87,8 +87,14 @@ def propKey (k : PropKey) : String :=
   | .string v => s!"({ns}PropKey.string {str v})"
   | .number t => s!"({ns}PropKey.number {str t})"
 
+def pattern (p : ArrayPattern) : String :=
+  s!"\{ elems := {list (p.elems.map fun n => option (n.map str))}, rest := {option (p.rest.map str)} }"
+
 def param (p : Param) : String :=
-  s!"\{ span := {span p.span}, name := {str p.name}, optional := {p.optional}, type := {option (p.type.map typeExpr)} }"
+  s!"\{ span := {span p.span}, name := {str p.name}, optional := {p.optional}, type := {option (p.type.map typeExpr)}" ++
+    (match p.pattern with
+      | none => ""
+      | some a => s!", pattern := some {pattern a}") ++ " }"
 
 mutual
 
@@ -97,7 +103,7 @@ def expr : Expr → String
   | .number s t => s!"({ns}Expr.number {span s} {str t})"
   | .bigint s t => s!"({ns}Expr.bigint {span s} {str t})"
   | .string s v => s!"({ns}Expr.string {span s} {str v})"
-  | .regexp s v target => s!"({ns}Expr.regexp {span s} {str v} .es{target.year})"
+  | .regexp s v target fl => s!"({ns}Expr.regexp {span s} {str v} .es{target.year} {str fl})"
   | .bool s b => s!"({ns}Expr.bool {span s} {b})"
   | .null s => s!"({ns}Expr.null {span s})"
   | .this s => s!"({ns}Expr.this {span s})"
@@ -136,10 +142,6 @@ end
 def varKind : VarKind → String
   | .const => s!"{ns}VarKind.const"
   | .«let» => s!"{ns}VarKind.«let»"
-
-def pattern (p : ArrayPattern) : String :=
-  s!"\{ elems := {list (p.elems.map fun n => option (n.map str))}, rest := {option (p.rest.map str)} }"
-
 def varDecl (d : VarDecl) : String :=
   s!"\{ kind := {varKind d.kind}, name := {str d.name}, type := {option (d.type.map typeExpr)}, " ++
     s!"init := {option (d.init.map expr)} }"

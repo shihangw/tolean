@@ -10,7 +10,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript tolean.TypeScript.Syntax tolean.TypeScript.Translate
 open tolean.TypeScript.Eval (Val Outcome)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
@@ -55,6 +55,7 @@ def mapMethodVal (name : String) : Val N → Val N → Option (Val N)
   | .set elems, x => (Eval.setHas elems x).bind fun found => if name = "has" then some (.bool found) else none
   | _, _ => none
 
+omit [IR.Constants N] in
 theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : recv.namesGlobal = false)
     (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
     (ρ : Eval.Env N) :
@@ -62,7 +63,7 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
       (Eval.eval m fuel ρ recv).bind fun r =>
         match r with
         | .regexp re =>
-          if name == "test" then do
+          if name == "test" && !re.flags.global then do
             let .str input ← Eval.eval m fuel ρ key | none
             return .bool (re.test input)
           else none
@@ -258,13 +259,15 @@ theorem translateMember_sound {F : Nat}
     rename_i hng
     simp only [not_or, Bool.not_eq_true] at hng
     have hname : e.name = n := by simpa using List.find?_some he
-    have hres := hs.2.2.1 e (List.mem_of_find?_eq_some he)
+    have hres := hs.2.1.2.1 e (List.mem_of_find?_eq_some he)
+    have hconstant := hs.2.1.2.2.2.2.enums e (List.mem_of_find?_eq_some he)
     rw [hname] at hres
+    rw [hname] at hconstant
     have hnone : ρs.lookup n = none := hs.none hng.1
     have hg : n ≠ "NaN" ∧ n ≠ "Infinity" ∧ n ≠ "undefined" := by
       have := hng.2
       refine ⟨?_, ?_, ?_⟩ <;> intro h <;> subst h <;> simp [isGlobalName, isNumberName] at this
-    simp only [Eval.eval, Expr.optSpine, Bool.false_eq_true, ↓reduceIte, hnone, hres, hg.1, hg.2.1,
+    simp only [Eval.eval, Expr.optSpine, Bool.false_eq_true, ↓reduceIte, hnone, hconstant, hres, hg.1, hg.2.1,
       hg.2.2, Option.map_some, Eval.enumObject, Eval.getProp, beq_iff_eq, Option.bind_eq_bind,
       Option.bind_some]
     rw [lookup_map_str hval]
@@ -448,6 +451,7 @@ theorem entriesRecv?_some {e recv : Expr} (h : entriesRecv? e = some recv) :
   · cases h; exact ⟨_, _, ‹_›⟩
   · cases h
 
+omit [IR.Constants N] in
 /-- An iterable other than `xs.entries()` gives what `iterValues` gives for
 its value. -/
 theorem evalIter_other {e : Expr} (h : entriesRecv? e = none) (ρ : Eval.Env N) :
@@ -461,6 +465,7 @@ theorem evalIter_other {e : Expr} (h : entriesRecv? e = none) (ρ : Eval.Env N) 
     · rename_i sp sp' recv heq; exact absurd heq (hne sp sp' recv)
     · rfl
 
+omit [IR.Constants N] in
 /-- `xs.entries()`, in any number of parentheses, gives each element of an
 array with its index, and the entries of a map. -/
 theorem evalIter_entries {e recv : Expr} (h : entriesRecv? e = some recv) (ρ : Eval.Env N) :
@@ -742,7 +747,7 @@ theorem translateNewDate_sound {tr : Option Ty → Expr → TM Code} {env : Tran
       have harg := htr _ _ _ _ _ ht ρs ρo _ ha hs hx
       subst typeArgs
       have hmark : Eval.hasHoistedMark [] = false := rfl
-      have hclassnone := hs.2.2.2.2 "Date" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Date" (by decide)
       simp [Eval.eval, hmark, hclassnone, hs.none (by simpa using hhas), harg]
     · simp at h
   | [], h =>
@@ -796,7 +801,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
       intro ρs ρo v _ hs hv
       simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
       subst hv
-      have hclassnone := hs.2.2.2.2 "Map" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Map" (by decide)
       simp [Eval.eval, hmark, hnone ρs hs, hclassnone]
     · simp only [bind_ok, orReject_ok] at h
       obtain ⟨declared, s₁, hdeclared, found, s₂, hfound, ⟨elem, li⟩, s₃, ⟨rfl, rfl⟩, type, s₄, -, h⟩ := h
@@ -820,7 +825,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
         rename_i vs
         obtain ⟨es, hes, rfl⟩ := hv
         have hiter := hit _ _ rfl ρs ρo _ ha hs hli
-        have hclassnone := hs.2.2.2.2 "Map" (by decide)
+        have hclassnone := hs.2.1.2.2.2.1 "Map" (by decide)
         simp [Eval.eval, hmark, hnone ρs hs, hclassnone, hiter, hes]
     · simp at h
   · simp only [show ("Set" == "Map") = false from rfl, ↓reduceIte, Bool.false_eq_true] at h
@@ -837,7 +842,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
       intro ρs ρo v _ hs hv
       simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
       subst hv
-      have hclassnone := hs.2.2.2.2 "Set" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Set" (by decide)
       simp [Eval.eval, hmark, hnone ρs hs, hclassnone]
     · simp only [bind_ok, orReject_ok] at h
       obtain ⟨declared, s₁, hdeclared, found, s₂, hfound, ⟨elem, li⟩, s₃, ⟨rfl, rfl⟩, type, s₄, -, h⟩ := h
@@ -861,7 +866,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
         rename_i vs
         obtain ⟨es, hes, rfl⟩ := hv
         have hiter := hit _ _ rfl ρs ρo _ ha hs hli
-        have hclassnone := hs.2.2.2.2 "Set" (by decide)
+        have hclassnone := hs.2.1.2.2.2.1 "Set" (by decide)
         simp [Eval.eval, hmark, hnone ρs hs, hclassnone, hiter, hes]
     · simp at h
 
@@ -888,6 +893,7 @@ theorem out_numberOfInt {a : IR.Expr} {ρ : Eval.Env N} {v : Val N}
   | none => simp [hx, IR.ExprExt.apply] at h
   | some w => cases w <;> simp_all [IR.ExprExt.apply]
 
+omit [IR.Constants N] in
 /-- The interpreter's rule for `Object.is(a, b)`, where no variable hides
 `Object`: SameValue of the values of the arguments. -/
 theorem eval_objectIs (sp sp' sp'' : Span) (x y : Expr) (ρ : Eval.Env N)
@@ -902,6 +908,7 @@ theorem eval_objectIs (sp sp' sp'' : Span) (x y : Expr) (ρ : Eval.Env N)
     cases Eval.sameValue p q <;> rfl
   all_goals simp
 
+omit [IR.Constants N] in
 /-- Two values that the output compares with `=` are the same by SameValue
 when they are equal. -/
 theorem sameValue_of_eqVal {p q : Val N} {t : Bool} (h : IR.eqVal p q = some t) :
@@ -1044,6 +1051,7 @@ theorem translateNumberCall_sound {tr : Expr → TM Code} {env : Translate.Env}
   | [], h => simp at h
   | _ :: _ :: _, h => simp at h
 
+omit [IR.Constants N] in
 /-- The interpreter's rule for `Math.f(args)`, where no variable hides `Math`:
 the function of `mathCall` on the values of the arguments. -/
 theorem eval_math (sp sp' sp'' : Span) (f : String) (args : List Expr) (ρ : Eval.Env N)
@@ -1183,7 +1191,7 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
               have hargs := zip_sim_value m fs fuel ?hg args fn.params _ first _ hle hcodes
                 ρs ρo vs ha hs hx
               · have hname : fn.name = name := by simpa using List.find?_some hfind
-                have hres := hs.2.1 fn (List.mem_of_find?_eq_some hfind)
+                have hres := hs.2.1.1 fn (List.mem_of_find?_eq_some hfind)
                 rw [hname] at hres
                 rw [evalCall_eq (hn := hN) (hb := hB) (hl := hs.none hlocal'), hargs]
                 simp only [Option.bind_some, hres, callS_append_undefined (hc _ _ _ hr)]
@@ -1400,6 +1408,7 @@ theorem translateObject_sound {F : Nat}
             · simp only [map_ok, reject_ne_ok, false_and, exists_false] at hg
         | _ => simp at hg
 
+omit [IR.Constants N] in
 /-- What a read of a `Record` gives: the property of an object that a string
 names. It splits each value on its own, so a new kind of value adds one case,
 not one for each other kind. -/
@@ -1413,6 +1422,7 @@ theorem apply_recordGet {r : DeclRef} {keys : List String} {ov kv v : Val N}
   · exact ⟨_, _, rfl, .inl ⟨rfl, h⟩⟩
   · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
+omit [IR.Constants N] in
 theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val N}
     (h : IR.ExprExt.apply (.recordGetFlatten r keys) [ov, kv] = some v) :
     ∃ fields k, kv = .str k ∧
@@ -1424,17 +1434,675 @@ theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val
   · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
 theorem regexpLiteral_sound {F : Nat} {env : Translate.Env} {expected : Option Ty}
-    {sp : Span} {source : String} {target : Edition} {ctx ctx' : Ctx} {c : Code}
-    (h : translateExprCore (F + 1) env expected (.regexp sp source target) ctx = .ok c ctx') :
-    Sim (N := N) m fs fuel env (.regexp sp source target) c.code := by
-  simp [translateExprCore] at h
-  obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
-  intro ρs ρo v _ _ hv
-  simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
-  subst v
-  simp [Eval.eval, hparse]
+    {sp : Span} {source : String} {target : Edition} {flags : String} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env expected (.regexp sp source target flags) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.regexp sp source target flags) c.code := by
+  simp only [translateExprCore] at h
+  exact regexpLiteral_sim m fs fuel h
 
-set_option maxHeartbeats 800000 in
+theorem exprCore_string_sound {F : Nat}
+    {env : Translate.Env} {exp : Option Ty} {sp str} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.string sp str) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.string sp str) c.code := by
+  -- A string, or the constructor of a literal union for it: either is
+  -- the string.
+  have hcode : ∀ ρ : Eval.Env N, IR.Expr.eval fs fuel ρ c.code = some (.str str) := by
+    intro ρ
+    simp only [translateExprCore] at h
+    split at h
+    all_goals simp only [bind_ok, get_ok, orReject_ok, ite_state, pure_ok] at h
+    all_goals first
+      | (obtain ⟨rfl, -⟩ := h; simp [IR.Expr.eval])
+      | (obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨-, rfl⟩, h⟩ := h
+         split at h
+         · simp at h
+         simp only [pure_bind] at h
+         split at h
+         · simp at h
+           obtain ⟨rfl, -⟩ := h
+           simp [IR.Expr.eval]
+         · simp at h)
+      | (split at h
+         · obtain ⟨rfl, -⟩ := h
+           simp [IR.Expr.eval]
+         · simp at h)
+  intro ρs ρo v _ _ hv'
+  rw [hcode] at hv'
+  simp at hv'
+  subst hv'; simp [Eval.eval]
+
+theorem exprCore_ident_sound {F : Nat}
+    {env : Translate.Env} {exp : Option Ty} {sp name} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.ident sp name) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.ident sp name) c.code := by
+  simp only [translateExprCore] at h
+  intro ρs ρo v ha hs hv'
+  cases hl : env.lookup name with
+  | none =>
+    simp only [hl] at h
+    have hnone : ρs.lookup name = none := hs.none (by simp [Translate.Env.has, hl])
+    cases hconstant : env.constants.find? (·.name == name) with
+    | some constant =>
+      simp only [hconstant, pure_ok] at h
+      obtain ⟨rfl, -⟩ := h
+      exact (constant_read hs.2.1.2.2.2.2 hs.2.2 hconstant hnone fs fuel sp).trans hv'
+    | none =>
+      simp only [hconstant] at h
+      have hmodule : Eval.resolveConstant m name = none := by
+        rw [hs.2.1.2.2.2.2.lookup name, hconstant]
+        rfl
+      split at h
+      · -- `undefined`, where an optional value is expected.
+        rename_i hu
+        have hu' : name = "undefined" := by simpa using hu
+        subst hu'
+        split at h
+        all_goals
+          first
+          | try simp only [pure_ok] at h
+            obtain ⟨rfl, -⟩ := h
+            simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
+            subst hv'
+            simp [Eval.eval, hnone, hmodule]
+          | simp at h
+      cases hk : numberConstant? name with
+      | none => simp [hk] at h
+      | some k =>
+        simp [hk] at h
+        obtain ⟨rfl, -⟩ := h
+        simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
+        subst hv'
+        unfold numberConstant? at hk
+        split at hk
+        · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+        · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+        · cases hk
+  | some l =>
+    simp only [hl] at h
+    -- A local function may only be called.
+    split at h
+    · simp at h
+    simp at h
+    obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+    have hc : c.code = .var name := by
+      split at h
+      · simp at h
+      · simp at h
+        obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+        split at h
+        · simp at h
+        · simp at h; rw [← h.1]
+    rw [hc] at hv'
+    simp only [IR.Expr.eval] at hv'
+    rw [← ha name] at hv'
+    simp only [Eval.eval, hv']
+
+theorem exprCore_optMember_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp obj name} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.optMember sp obj name) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.optMember sp obj name) c.code := by
+  simp only [translateExprCore, bind_ok] at h
+  obtain ⟨o, s₁, ho, ⟨bind, ty⟩, s₂, -, h⟩ := h
+  simp only [pure_ok] at h
+  obtain ⟨rfl, -⟩ := h
+  intro ρs ρo v ha hs hv'
+  simp only [IR.Expr.eval, IR.Expr.evalList] at hv'
+  rw [nullableConditionalReceiver_eval] at hv'
+  cases hobj : IR.Expr.eval fs fuel ρo o.code with
+  | none => simp [hobj] at hv'
+  | some ov =>
+    have := ihE _ _ _ _ _ _ ho ρs ρo ov ha hs hobj
+    simp only [hobj] at hv'
+    simp only [Eval.eval, this, Option.bind_eq_bind, Option.bind_some]
+    cases ov <;> simp only [IR.ExprExt.apply] at hv' <;> first | exact hv' | simp at hv'
+
+theorem exprCore_optIndex_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp obj key} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.optIndex sp obj key) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.optIndex sp obj key) c.code := by
+  simp only [translateExprCore, bind_ok] at h
+  obtain ⟨o, s₁, ho, h⟩ := h
+  generalize htu : o.type.maybeValue?.bind Ty.tupleElems? = tuple at h
+  cases tuple
+  case some tys =>
+    dsimp only at h
+    split at h
+    · rename_i sp' text
+      simp only [bind_ok, orReject_ok, ite_state] at h
+      obtain ⟨k, s₂, ⟨hk, rfl⟩, elem, s₃, ⟨_, rfl⟩, h⟩ := h
+      split at h
+      · rename_i hpos
+        simp only [pure_bind, ite_state] at h
+        split at h
+        · simp at h
+        simp only [pure_ok] at h
+        obtain ⟨rfl, _⟩ := h
+        intro ρs ρo v ha hs hv
+        simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+        rw [nullableConditionalReceiver_eval] at hv
+        cases hx : IR.Expr.eval fs fuel ρo o.value with
+        | none => simp [hx] at hv
+        | some w =>
+          have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
+            (by rw [← eval_value]; exact hx)
+          rw [Eval.eval.eq_def]
+          simp only [hobj, Option.bind_eq_bind, Option.bind_some]
+          cases w
+          case list items =>
+            change Eval.numberLiteral text = some k at hk
+            simp only [hx, Option.bind_eq_bind, Option.bind_some, pure_bind,
+              IR.ExprExt.apply, IR.optionalLiteralIndex, Option.some.injEq, Int.toNat_of_nonneg hpos] at hv
+            simp [Eval.optionalIndexValue, Eval.numberText?, hk, hv]
+          case null => simpa [hx, IR.ExprExt.apply] using hv
+          case undefined => simpa [hx, IR.ExprExt.apply] using hv
+          all_goals simp [hx, IR.ExprExt.apply] at hv
+      · simp at h
+    · simp at h
+  simp only [bind_ok, get_ok] at h
+  obtain ⟨ctx, s₂, ⟨rfl, rfl⟩, h⟩ := h
+  generalize hr : o.type.maybeValue?.bind (recordIndex s₂) = record at h
+  cases record
+  case some r =>
+    rcases r with ⟨keyRef, keys, type⟩
+    dsimp only at h
+    generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at h
+    simp only [ite_state] at h
+    split at h
+    · simp at h
+    simp only [pure_bind, bind_ok, ite_state] at h
+    obtain ⟨k, s₂, hk, h⟩ := h
+    split at h
+    · simp only [pure_ok] at h
+      obtain ⟨rfl, _⟩ := h
+      intro ρs ρo v ha hs hv
+      simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+      rw [nullableConditionalReceiver_eval] at hv
+      cases hx : IR.Expr.eval fs fuel ρo o.value with
+      | none => simp [hx] at hv
+      | some w =>
+        cases hy : IR.Expr.eval fs fuel ρo k.value with
+        | none => simp [hx, hy] at hv
+        | some j =>
+          have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
+            (by rw [← eval_value]; exact hx)
+          have hkey := ihE _ _ _ _ _ _ hk ρs ρo j ha hs
+            (by rw [← eval_value]; exact hy)
+          rw [Eval.eval.eq_def]
+          simp only [hobj, Option.bind_eq_bind, Option.bind_some]
+          cases w
+          case null =>
+            split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+            all_goals change some Val.undefined = some v
+            all_goals exact congrArg some hv
+          case undefined =>
+            split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+            all_goals change some Val.undefined = some v
+            all_goals exact congrArg some hv
+          case obj fields =>
+            cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+            all_goals first
+              | (change ((Eval.optionalIndexValue (.obj fields) key
+                  (fun _ => Eval.eval m fuel ρs key)) = some v)
+                ; simpa [Eval.optionalIndexValue, hkey] using hv)
+              | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
+          case dict fields =>
+            cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+            all_goals first
+              | (change ((Eval.optionalIndexValue (.dict fields) key
+                  (fun _ => Eval.eval m fuel ρs key)) = some v)
+                ; simpa [Eval.optionalIndexValue, hkey] using hv)
+              | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
+          all_goals split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
+    · simp at h
+  simp only [bind_ok, orReject_ok] at h
+  obtain ⟨elem, s₂, ⟨_, rfl⟩, h⟩ := h
+  simp only [ite_state] at h
+  split at h
+  · simp at h
+  simp only [pure_bind] at h
+  split at h
+  · rename_i sp' text
+    simp only [bind_ok, orReject_ok, ite_state] at h
+    obtain ⟨k, s₃, ⟨hk, rfl⟩, h⟩ := h
+    split at h
+    · rename_i hpos
+      simp only [pure_ok] at h
+      obtain ⟨rfl, _⟩ := h
+      intro ρs ρo v ha hs hv
+      simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+      rw [nullableConditionalReceiver_eval] at hv
+      cases hx : IR.Expr.eval fs fuel ρo o.value with
+      | none => simp [hx] at hv
+      | some w =>
+        have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
+          (by rw [← eval_value]; exact hx)
+        rw [Eval.eval.eq_def]
+        simp only [hobj, Option.bind_eq_bind, Option.bind_some]
+        cases w
+        case list items =>
+          change Eval.numberLiteral text = some k at hk
+          simp only [hx, Option.bind_eq_bind, Option.bind_some, pure_bind,
+            IR.ExprExt.apply, IR.optionalLiteralIndex, Option.some.injEq, Int.toNat_of_nonneg hpos] at hv
+          simp [Eval.optionalIndexValue, Eval.numberText?, hk, hv]
+        case null => simpa [hx, IR.ExprExt.apply] using hv
+        case undefined => simpa [hx, IR.ExprExt.apply] using hv
+        all_goals simp [hx, IR.ExprExt.apply] at hv
+    · simp at h
+  · rename_i hnot
+    have hnt : Eval.numberText? key = none := by
+      cases key <;> simp [Eval.numberText?] at hnot ⊢
+    simp only [bind_ok] at h
+    obtain ⟨i, s₂, hi, h⟩ := h
+    simp only [ite_state] at h
+    split at h
+    · simp only [pure_ok] at h
+      obtain ⟨rfl, _⟩ := h
+      intro ρs ρo v ha hs hv
+      simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+      rw [nullableConditionalReceiver_eval] at hv
+      cases hx : IR.Expr.eval fs fuel ρo o.value with
+      | none => simp [hx] at hv
+      | some w =>
+        cases hy : IR.Expr.eval fs fuel ρo i.value with
+        | none => simp [hx, hy] at hv
+        | some j =>
+          have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
+            (by rw [← eval_value]; exact hx)
+          have hkey := ihE _ _ _ _ _ _ hi ρs ρo j ha hs
+            (by rw [← eval_value]; exact hy)
+          rw [Eval.eval.eq_def]
+          simp only [hobj, Option.bind_eq_bind, Option.bind_some]
+          cases w
+          case null => simpa [hx, hy, IR.ExprExt.apply] using hv
+          case undefined => simpa [hx, hy, IR.ExprExt.apply] using hv
+          case list items =>
+            cases j <;> simp [hx, hy, IR.ExprExt.apply] at hv
+            simp [Eval.optionalIndexValue, hnt, hkey, hv]
+          all_goals simp [hx, hy, IR.ExprExt.apply] at hv
+    · simp at h
+
+theorem exprCore_index_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    (ihI : ∀ env s o elem key ctx c ctx', translateArrayIndex F env s o elem key ctx = .ok c ctx' →
+        ∀ sp obj, Sim (N := N) m fs fuel env obj o.value →
+          Sim (N := N) m fs fuel env (.index sp obj key) c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp obj key} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.index sp obj key) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.index sp obj key) c.code := by
+  simp only [translateExprCore, bind_ok] at h
+  obtain ⟨o, s₁, ho, h⟩ := h
+  cases hot : o.type.tupleElems? with
+  | some tys =>
+    -- `t[i]`: the element `i` of the tuple, which the array has at `i`.
+    simp only [hot] at h
+    cases key
+    case number sp' text =>
+      simp only [bind_ok, orReject_ok] at h
+      obtain ⟨i, s₂, ⟨hi, rfl⟩, h⟩ := h
+      cases hti : tys[i.toNat]? with
+      | none => simp [hti] at h
+      | some ty =>
+        simp only [hti] at h
+        split at h
+        · next hpos =>
+          simp at h
+          obtain ⟨rfl, -⟩ := h
+          intro ρs ρo v ha hs hv
+          simp only [IR.Expr.eval] at hv
+          cases hx : IR.Expr.eval fs fuel ρo o.code with
+          | none => simp [hx] at hv
+          | some w =>
+            cases w
+            case list items =>
+              simp [hx] at hv
+              have hobj := ihE _ _ _ _ _ _ ho ρs ρo _ ha hs hx
+              have hlit : Eval.numberLiteral text = some i := hi
+              simp only [Eval.eval, hobj, Eval.numberText?, hlit, Option.bind_eq_bind, Option.bind_some,
+                Eval.elementAt] at hpos ⊢
+              simp [hpos, hv]
+            all_goals simp [hx] at hv
+        · simp at h
+    all_goals simp at h
+  | none =>
+  simp only [hot] at h
+  cases hel : o.type.element? with
+  | some elem =>
+    -- `xs[i]` on an array: the element at the index, as the spec reads it.
+    simp only [hel] at h
+    exact ihI _ _ _ _ _ _ _ _ h sp obj fun ρs ρo w ha hs hw =>
+      ihE _ _ _ _ _ _ ho ρs ρo w ha hs (by rwa [eval_value] at hw)
+  | none =>
+  -- `r[k]` on a `Record<K, V>`: the evaluator reads the property that
+  -- the string names, as the spec does.
+  simp only [hel] at h
+  simp at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, keyRef, keys, ty, _, ⟨-, rfl⟩, k, s₃, hk, h⟩ := h
+  generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at hk h
+  split at h
+  · simp only [pure_ok] at h
+    obtain ⟨rfl, -⟩ := h
+    intro ρs ρo v ha hs hv'
+    simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv'
+    cases hobj : IR.Expr.eval fs fuel ρo o.code with
+    | none => simp [hobj] at hv'
+    | some ov =>
+      cases hkey : IR.Expr.eval fs fuel ρo k.code with
+      | none => simp [hobj, hkey] at hv'
+      | some kv =>
+        have h1 := ihE _ _ _ _ _ _ ho ρs ρo ov ha hs hobj
+        have h2 := ihE _ _ _ _ _ _ hk ρs ρo kv ha hs hkey
+        simp only [hobj, hkey, Option.bind_eq_bind, Option.bind_some, pure_bind] at hv'
+        simp only [Eval.eval, h1, h2, Option.bind_eq_bind, Option.bind_some]
+        have hrecord : ∃ fields k, kv = .str k ∧
+            ((ov = .obj fields ∧ Eval.getKey fields k = some v) ∨
+              (ov = .dict fields ∧ Eval.getOwnKey fields k = v)) := by
+          cases ty with
+          | optional inner =>
+            cases inner with
+            | optional value =>
+              simp at hv'
+              exact apply_recordGetFlatten hv'
+            | _ =>
+              simp at hv'
+              exact apply_recordGet hv'
+          | _ =>
+            simp at hv'
+            exact apply_recordGet hv'
+        obtain ⟨fields, k, rfl, ⟨rfl, hget⟩ | ⟨rfl, hget⟩⟩ := hrecord <;> simp_all
+  · simp at h
+
+theorem exprCore_unary_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp op arg} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.unary sp op arg) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.unary sp op arg) c.code := by
+  simp only [translateExprCore] at h
+  intro ρs ρo v ha hs hv'
+  cases op with
+  | not =>
+    simp +decide at h
+    obtain ⟨a, s₁, hta, h⟩ := h
+    split at h
+    · simp at h
+      obtain ⟨hcode, -⟩ := h
+      rw [← hcode] at hv'
+      have key : ∃ b, IR.Expr.eval fs fuel ρo a.code = some (.bool b) ∧ v = .bool !b := by
+        by_cases hp : a.prop = true
+        · simp only [hp, if_true] at hv'; exact out_propNot fs fuel hv'
+        · simp only [hp] at hv'; exact out_not fs fuel hv'
+      obtain ⟨b, hb, rfl⟩ := key
+      have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hb
+      simp [Eval.eval, this, Val.truthy]
+    · simp at h
+  | neg =>
+    simp +decide at h
+    split at h
+    · next hcond =>
+      simp at h
+      obtain ⟨hcode, -⟩ := h
+      rw [← hcode] at hv'
+      simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, IR.NumberConstant.value] at hv'
+      subst hv'
+      obtain ⟨hm, hhas⟩ := hcond
+      have hnone := hs.none hhas
+      obtain ⟨s', rfl⟩ := isInfinity_eq_true hm
+      simp only [Eval.eval, hnone]
+    · next hcond =>
+      simp at h
+      obtain ⟨a, s₁, hta, h⟩ := h
+      have hInf : ∀ s', arg = .ident s' "Infinity" → (ρs.lookup "Infinity").isSome := by
+        rintro s' rfl
+        apply hs.some
+        simpa [Expr.isInfinity] using hcond
+      cases ht : a.type <;> simp [ht] at h
+      · obtain ⟨hcode, -⟩ := h
+        rw [← hcode] at hv'
+        obtain ⟨i, hi, rfl⟩ := out_neg fs fuel hv'
+        rw [eval_value] at hi
+        have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hi
+        rw [eval_neg m fuel sp arg ρs _ this hInf]; rfl
+      · obtain ⟨hcode, -⟩ := h
+        rw [← hcode] at hv'
+        obtain ⟨n, hn, rfl⟩ := out_numberNeg fs fuel hv'
+        rw [eval_value] at hn
+        have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hn
+        rw [eval_neg m fuel sp arg ρs _ this hInf]; rfl
+  | bitNot =>
+    simp +decide at h
+    obtain ⟨a, s₁, hta, h⟩ := h
+    split at h
+    · simp at h
+      obtain ⟨rfl, -⟩ := h
+      obtain ⟨n, hn, rfl⟩ := out_numberFn fs fuel hv'
+      rw [eval_value] at hn
+      have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hn
+      simp [Eval.eval, this, IR.NumberFn.apply]
+    split at h
+    · simp at h
+      obtain ⟨⟨-, -⟩, rfl⟩ := h
+      obtain ⟨i, hi, rfl⟩ := out_bigintNot fs fuel hv'
+      rw [eval_value] at hi
+      have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hi
+      simp [Eval.eval, this]
+    · simp at h
+  | _ => simp +decide at h
+
+theorem exprCore_call_sound {F : Nat}
+    (ihC : ∀ env s callee args top ctx c ctx', translateCall F env s callee args top ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env (.call s callee args) c.code ∧
+          CallSim (N := N) m fs fuel env callee args c.code)
+    (ihM : ∀ env exp s recv method args ctx c ctx', translateArrayMethod F env exp s recv method args ctx = .ok c ctx' →
+        ∀ sp name, listMethod? name = some method →
+          Sim (N := N) m fs fuel env (.call s (.member sp recv name) args) c.code)
+    (ihR : ∀ env exp s recv args ctx c ctx', translateReduce F env exp s recv args ctx = .ok c ctx' →
+        ∀ sp, Sim (N := N) m fs fuel env (.call s (.member sp recv "reduce") args) c.code)
+    (ihT : ∀ env s recv method args ctx c ctx', translateSort F env s recv method args ctx = .ok c ctx' →
+        method = "toSorted" ∨ method = "sort" →
+        ∀ sp, Sim (N := N) m fs fuel env (.call s (.member sp recv method) args) c.code)
+    (ihMM : ∀ env s recv op args ctx c ctx', translateMapMethod F env s recv op args ctx = .ok c ctx' →
+        ∀ sp name, mapMethodOf (.member sp recv name) = some (recv, op) →
+          Sim (N := N) m fs fuel env (.call s (.member sp recv name) args) c.code)
+    (ihK : ∀ env s recv method args ctx c ctx', translateArrayCall F env s recv method args ctx = .ok c ctx' →
+        ∀ sp, recv.namesGlobal = false →
+          Sim (N := N) m fs fuel env (.call s (.member sp recv method) args) c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp callee args} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.call sp callee args) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.call sp callee args) c.code := by
+  simp only [translateExprCore] at h
+  cases hred : reduceOf callee with
+  | some recv =>
+    simp only [hred] at h
+    unfold reduceOf at hred
+    split at hred
+    · rename_i sp' recv'
+      cases hred
+      exact ihR _ _ _ _ _ _ _ _ h sp'
+    · simp at hred
+  | none =>
+  simp only [hred] at h
+  cases hso : sortOf callee with
+  | some rm =>
+    obtain ⟨recv, method⟩ := rm
+    simp only [hso] at h
+    obtain ⟨sp', rfl, hmethod⟩ := sortOf_some hso
+    exact ihT _ _ _ _ _ _ _ _ h hmethod sp'
+  | none =>
+  simp only [hso] at h
+  cases hm : arrayMethodOf callee with
+  | some rm =>
+    obtain ⟨recv, method⟩ := rm
+    simp only [hm] at h
+    unfold arrayMethodOf at hm
+    split at hm
+    · rename_i sp' recv' name
+      cases hl : listMethod? name with
+      | none => simp [hl] at hm
+      | some lm =>
+        simp [hl] at hm
+        obtain ⟨rfl, rfl⟩ := hm
+        exact ihM _ _ _ _ _ _ _ _ _ h sp' name hl
+    · simp at hm
+  | none =>
+    simp only [hm] at h
+    cases hmm : mapMethodOf callee with
+    | some ro =>
+      obtain ⟨recv, op⟩ := ro
+      simp only [hmm] at h
+      obtain ⟨sp', name, rfl⟩ : ∃ sp' name, callee = .member sp' recv name := by
+        cases callee <;> simp [mapMethodOf] at hmm
+        rename_i sp' o name
+        obtain ⟨rfl, -⟩ := (mapMethodOf_some hmm)
+        exact ⟨_, _, rfl⟩
+      exact ihMM _ _ _ _ _ _ _ _ h sp' name hmm
+    | none =>
+      simp only [hmm] at h
+      cases hk : arrayCallOf callee with
+      | some rk =>
+        obtain ⟨recv, method⟩ := rk
+        simp only [hk] at h
+        unfold arrayCallOf at hk
+        split at hk
+        · rename_i sp' recv' name
+          split at hk
+          · simp at hk
+          · rename_i hn
+            simp only [Option.some.injEq, Prod.mk.injEq] at hk
+            obtain ⟨rfl, rfl⟩ := hk
+            exact ihK _ _ _ _ _ _ _ _ h sp' (by simpa using hn)
+        · simp at hk
+      | none =>
+        simp only [hk] at h
+        exact (ihC _ _ _ _ _ _ _ _ h).1
+
+theorem exprCore_object_sound {F : Nat}
+    (ihO : ∀ env exp s ps ctx c ctx', translateObject F env exp s ps ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env (.object s ps) c.code)
+    (ihS : ∀ env s base rest ctx c ctx', translateSpread F env s base rest ctx = .ok c ctx' →
+        ∀ sp, Sim (N := N) m fs fuel env (.object s (.spread sp base :: rest)) c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp props} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.object sp props) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.object sp props) c.code := by
+  simp only [translateExprCore] at h
+  cases hsp : spreadOf props with
+  | some br =>
+    obtain ⟨base, rest⟩ := br
+    simp only [hsp] at h
+    obtain ⟨sp', rfl⟩ := spreadOf_some hsp
+    exact ihS _ _ _ _ _ _ _ h sp'
+  | none =>
+    simp only [hsp] at h
+    exact ihO _ _ _ _ _ _ _ h
+
+theorem exprCore_array_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    (ihA : ∀ env exp s es ctx c ctx', translateArray F env exp s es ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env (.array s es) c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp elems} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.array sp elems) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.array sp elems) c.code := by
+  simp only [translateExprCore] at h
+  cases hexp : exp with
+  | none => rw [hexp] at h; exact ihA _ _ _ _ _ _ _ h
+  | some t =>
+    rw [hexp] at h
+    cases t
+    case tuple tys =>
+      -- A tuple: the list of its elements, as the array literal is.
+      simp only at h
+      split at h
+      · next hlen =>
+        simp only [bind_ok, pure_ok] at h
+        obtain ⟨_, _, ⟨-, rfl⟩, codes, s₁, hcodes, hcode, -⟩ := h
+        intro ρs ρo v ha hs hv
+        rw [← hcode] at hv
+        simp only [IR.Expr.eval] at hv
+        cases hx : IR.Expr.evalList fs fuel ρo (codes.map Code.value) with
+        | none => simp [hx] at hv
+        | some vs =>
+          simp [hx] at hv
+          subst hv
+          have hel := zip_sim_value m fs fuel ?hg elems tys _ codes _ (Nat.le_of_eq (by simpa using hlen)) hcodes
+            ρs ρo vs ha hs hx
+          · simp [Eval.eval, evalElems_of_evalList m fuel hel]
+          case hg =>
+            intro x t c₀ o c₁ hgo
+            simp only [bind_ok] at hgo
+            obtain ⟨a, s₂, hta, hgo⟩ := hgo
+            split at hgo
+            · simp at hgo
+              obtain ⟨rfl, -⟩ := hgo
+              intro ρs' ρo' w ha' hs' hw
+              rw [eval_value] at hw
+              exact ihE _ _ _ _ _ _ hta ρs' ρo' w ha' hs' hw
+            · simp at hgo
+      · simp at h
+    all_goals exact ihA _ _ _ _ _ _ _ h
+
+theorem exprCore_cond_sound {F : Nat}
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+        Sim (N := N) m fs fuel env e c.code)
+    {env : Translate.Env} {exp : Option Ty} {sp test ifTrue ifFalse} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env exp (.cond sp test ifTrue ifFalse) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.cond sp test ifTrue ifFalse) c.code := by
+  simp only [translateExprCore] at h
+  rcases narrowFallback_ok h with h | h
+  · simp at h
+    obtain ⟨tc, s₁, htc, h⟩ := h
+    split at h
+    · simp at h
+      obtain ⟨ta, s₂, hta, tb, s₃, htb, h⟩ := h
+      obtain ⟨ty, ⟨-, -⟩, hcode⟩ := h
+      intro ρs ρo v ha hs hv'
+      rw [← hcode] at hv'
+      have hv' : IR.Expr.eval fs fuel ρo
+          (.ite tc.code (ta.into env.unions (some ty)).value
+            (tb.into env.unions (some ty)).value) = some v := by
+        split at hv' <;> simpa only [IR.Expr.eval] using hv'
+      obtain ⟨t, ht, hbr⟩ := out_ite fs fuel hv'
+      have htest := ihE _ _ _ _ _ _ htc ρs ρo _ ha hs ht
+      simp only [Eval.eval, htest, Option.bind_eq_bind, Option.bind_some, Val.truthy]
+      cases t
+      · simp only [eval_value, eval_into] at hbr ⊢
+        exact ihE _ _ _ _ _ _ htb ρs ρo _ ha hs hbr
+      · simp only [if_true, eval_value, eval_into] at hbr ⊢
+        exact ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hbr
+    · simp at h
+  · cases hn : optionTestOf env test with
+    | none => simp [hn] at h
+    | some t =>
+      obtain ⟨name, isEq, value, kind⟩ := t
+      simp [hn] at h
+      obtain ⟨ta, s₁, hta, tb, s₂, htb, ty, ⟨-, -⟩, hcode⟩ := h
+      intro ρs ρo v ha hs hv
+      rw [← hcode] at hv
+      obtain ⟨w, hw, ht⟩ := optionTestOf_eval m fuel hn hs
+      have hso : ρo.lookup name = some w := by rw [← ha]; exact hw
+      have hvalid : kind = .nullable → w ≠ .undefined := by
+        intro hk hu
+        subst kind
+        subst w
+        simp [IR.Expr.eval, hso] at hv
+      have ht := ht hvalid
+      have hs' : Scoped m (env.narrow name value) ρs :=
+        Scoped.congr hs rfl (fun x => narrow_has env name value x)
+      have hsa : Scoped m (if isEq then env else env.narrow name value) ρs := by
+        cases isEq <;> assumption
+      have hsb : Scoped m (if isEq then env.narrow name value else env) ρs := by
+        cases isEq <;> assumption
+      have ra := fun u hu => ihE _ _ _ _ _ _ hta ρs ρo u ha hsa hu
+      have rb := fun u hu => ihE _ _ _ _ _ _ htb ρs ρo u ha hsb hu
+      rw [Eval.eval, ht]
+      cases isEq <;> cases kind <;> cases w <;>
+      simp [IR.Expr.eval, hso, nullTestVal, Val.truthy, eval_value, eval_into] at hv ⊢
+      all_goals first | exact ra v hv | exact rb v hv
+
 theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
     (∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
       Sim (N := N) m fs fuel env e c.code) ∧
@@ -1535,583 +2203,20 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
         subst hv'; simp [Eval.eval]
       | regexp sp source target =>
         exact regexpLiteral_sound m fs fuel h
-      | string sp str =>
-        -- A string, or the constructor of a literal union for it: either is
-        -- the string.
-        have hcode : ∀ ρ : Eval.Env N, IR.Expr.eval fs fuel ρ c.code = some (.str str) := by
-          intro ρ
-          simp only [translateExprCore] at h
-          split at h
-          all_goals simp only [bind_ok, get_ok, orReject_ok, ite_state, pure_ok] at h
-          all_goals first
-            | (obtain ⟨rfl, -⟩ := h; simp [IR.Expr.eval])
-            | (obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨-, rfl⟩, h⟩ := h
-               split at h
-               · simp at h
-               simp only [pure_bind] at h
-               split at h
-               · simp at h
-                 obtain ⟨rfl, -⟩ := h
-                 simp [IR.Expr.eval]
-               · simp at h)
-            | (split at h
-               · obtain ⟨rfl, -⟩ := h
-                 simp [IR.Expr.eval]
-               · simp at h)
-        intro ρs ρo v _ _ hv'
-        rw [hcode] at hv'
-        simp at hv'
-        subst hv'; simp [Eval.eval]
-      | ident sp name =>
-        simp only [translateExprCore] at h
-        intro ρs ρo v ha hs hv'
-        cases hl : env.lookup name with
-        | none =>
-          simp only [hl] at h
-          have hnone : ρs.lookup name = none := hs.none (by simp [Translate.Env.has, hl])
-          split at h
-          · -- `undefined`, where an optional value is expected.
-            rename_i hu
-            have hu' : name = "undefined" := by simpa using hu
-            subst hu'
-            split at h
-            · simp only [pure_ok] at h
-              obtain ⟨rfl, -⟩ := h
-              simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
-              subst hv'
-              simp [Eval.eval, hnone]
-            · simp at h
-          cases hk : numberConstant? name with
-          | none => simp [hk] at h
-          | some k =>
-            simp [hk] at h
-            obtain ⟨rfl, -⟩ := h
-            simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
-            subst hv'
-            unfold numberConstant? at hk
-            split at hk
-            · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-            · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-            · cases hk
-        | some l =>
-          simp only [hl] at h
-          -- A local function may only be called.
-          split at h
-          · simp at h
-          simp at h
-          obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
-          have hc : c.code = .var name := by
-            split at h
-            · simp at h
-            · simp at h
-              obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
-              split at h
-              · simp at h
-              · simp at h; rw [← h.1]
-          rw [hc] at hv'
-          simp only [IR.Expr.eval] at hv'
-          rw [← ha name] at hv'
-          simp only [Eval.eval, hv']
+      | string sp str => exact exprCore_string_sound m fs fuel h
+      | ident sp name => exact exprCore_ident_sound m fs fuel h
       | member sp obj name => exact translateMember_sound m fs fuel ihE h
-      | optMember sp obj name =>
-        simp only [translateExprCore, bind_ok] at h
-        obtain ⟨o, s₁, ho, ⟨bind, ty⟩, s₂, -, h⟩ := h
-        simp only [pure_ok] at h
-        obtain ⟨rfl, -⟩ := h
-        intro ρs ρo v ha hs hv'
-        simp only [IR.Expr.eval, IR.Expr.evalList] at hv'
-        rw [nullableConditionalReceiver_eval] at hv'
-        cases hobj : IR.Expr.eval fs fuel ρo o.code with
-        | none => simp [hobj] at hv'
-        | some ov =>
-          have := ihE _ _ _ _ _ _ ho ρs ρo ov ha hs hobj
-          simp only [hobj] at hv'
-          simp only [Eval.eval, this, Option.bind_eq_bind, Option.bind_some]
-          cases ov <;> simp only [IR.ExprExt.apply] at hv' <;> first | exact hv' | simp at hv'
-      | optIndex sp obj key =>
-        simp only [translateExprCore, bind_ok] at h
-        obtain ⟨o, s₁, ho, h⟩ := h
-        generalize htu : o.type.maybeValue?.bind Ty.tupleElems? = tuple at h
-        cases tuple
-        case some tys =>
-          dsimp only at h
-          split at h
-          · rename_i sp' text
-            simp only [bind_ok, orReject_ok, ite_state] at h
-            obtain ⟨k, s₂, ⟨hk, rfl⟩, elem, s₃, ⟨_, rfl⟩, h⟩ := h
-            split at h
-            · rename_i hpos
-              simp only [pure_bind, ite_state] at h
-              split at h
-              · simp at h
-              simp only [pure_ok] at h
-              obtain ⟨rfl, _⟩ := h
-              intro ρs ρo v ha hs hv
-              simp only [IR.Expr.eval, IR.Expr.evalList] at hv
-              rw [nullableConditionalReceiver_eval] at hv
-              cases hx : IR.Expr.eval fs fuel ρo o.value with
-              | none => simp [hx] at hv
-              | some w =>
-                have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
-                  (by rw [← eval_value]; exact hx)
-                rw [Eval.eval.eq_def]
-                simp only [hobj, Option.bind_eq_bind, Option.bind_some]
-                cases w
-                case list items =>
-                  change Eval.numberLiteral text = some k at hk
-                  simp only [hx, Option.bind_eq_bind, Option.bind_some, pure_bind,
-                    IR.ExprExt.apply, IR.optionalLiteralIndex, Option.some.injEq, Int.toNat_of_nonneg hpos] at hv
-                  simp [Eval.optionalIndexValue, Eval.numberText?, hk, hv]
-                case null => simpa [hx, IR.ExprExt.apply] using hv
-                case undefined => simpa [hx, IR.ExprExt.apply] using hv
-                all_goals simp [hx, IR.ExprExt.apply] at hv
-            · simp at h
-          · simp at h
-        simp only [bind_ok, get_ok] at h
-        obtain ⟨ctx, s₂, ⟨rfl, rfl⟩, h⟩ := h
-        generalize hr : o.type.maybeValue?.bind (recordIndex s₂) = record at h
-        cases record
-        case some r =>
-          rcases r with ⟨keyRef, keys, type⟩
-          dsimp only at h
-          generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at h
-          simp only [ite_state] at h
-          split at h
-          · simp at h
-          simp only [pure_bind, bind_ok, ite_state] at h
-          obtain ⟨k, s₂, hk, h⟩ := h
-          split at h
-          · simp only [pure_ok] at h
-            obtain ⟨rfl, _⟩ := h
-            intro ρs ρo v ha hs hv
-            simp only [IR.Expr.eval, IR.Expr.evalList] at hv
-            rw [nullableConditionalReceiver_eval] at hv
-            cases hx : IR.Expr.eval fs fuel ρo o.value with
-            | none => simp [hx] at hv
-            | some w =>
-              cases hy : IR.Expr.eval fs fuel ρo k.value with
-              | none => simp [hx, hy] at hv
-              | some j =>
-                have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
-                  (by rw [← eval_value]; exact hx)
-                have hkey := ihE _ _ _ _ _ _ hk ρs ρo j ha hs
-                  (by rw [← eval_value]; exact hy)
-                rw [Eval.eval.eq_def]
-                simp only [hobj, Option.bind_eq_bind, Option.bind_some]
-                cases w
-                case null =>
-                  split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
-                  all_goals change some Val.undefined = some v
-                  all_goals exact congrArg some hv
-                case undefined =>
-                  split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
-                  all_goals change some Val.undefined = some v
-                  all_goals exact congrArg some hv
-                case obj fields =>
-                  cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
-                  all_goals first
-                    | (change ((Eval.optionalIndexValue (.obj fields) key
-                        (fun _ => Eval.eval m fuel ρs key)) = some v)
-                      ; simpa [Eval.optionalIndexValue, hkey] using hv)
-                    | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
-                case dict fields =>
-                  cases j <;> split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
-                  all_goals first
-                    | (change ((Eval.optionalIndexValue (.dict fields) key
-                        (fun _ => Eval.eval m fuel ρs key)) = some v)
-                      ; simpa [Eval.optionalIndexValue, hkey] using hv)
-                    | simp [Eval.eval, Eval.optionalIndexValue, hkey, hv]
-                all_goals split at hv <;> simp [hx, hy, IR.ExprExt.apply] at hv
-          · simp at h
-        simp only [bind_ok, orReject_ok] at h
-        obtain ⟨elem, s₂, ⟨_, rfl⟩, h⟩ := h
-        simp only [ite_state] at h
-        split at h
-        · simp at h
-        simp only [pure_bind] at h
-        split at h
-        · rename_i sp' text
-          simp only [bind_ok, orReject_ok, ite_state] at h
-          obtain ⟨k, s₃, ⟨hk, rfl⟩, h⟩ := h
-          split at h
-          · rename_i hpos
-            simp only [pure_ok] at h
-            obtain ⟨rfl, _⟩ := h
-            intro ρs ρo v ha hs hv
-            simp only [IR.Expr.eval, IR.Expr.evalList] at hv
-            rw [nullableConditionalReceiver_eval] at hv
-            cases hx : IR.Expr.eval fs fuel ρo o.value with
-            | none => simp [hx] at hv
-            | some w =>
-              have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
-                (by rw [← eval_value]; exact hx)
-              rw [Eval.eval.eq_def]
-              simp only [hobj, Option.bind_eq_bind, Option.bind_some]
-              cases w
-              case list items =>
-                change Eval.numberLiteral text = some k at hk
-                simp only [hx, Option.bind_eq_bind, Option.bind_some, pure_bind,
-                  IR.ExprExt.apply, IR.optionalLiteralIndex, Option.some.injEq, Int.toNat_of_nonneg hpos] at hv
-                simp [Eval.optionalIndexValue, Eval.numberText?, hk, hv]
-              case null => simpa [hx, IR.ExprExt.apply] using hv
-              case undefined => simpa [hx, IR.ExprExt.apply] using hv
-              all_goals simp [hx, IR.ExprExt.apply] at hv
-          · simp at h
-        · rename_i hnot
-          have hnt : Eval.numberText? key = none := by
-            cases key <;> simp [Eval.numberText?] at hnot ⊢
-          simp only [bind_ok] at h
-          obtain ⟨i, s₂, hi, h⟩ := h
-          simp only [ite_state] at h
-          split at h
-          · simp only [pure_ok] at h
-            obtain ⟨rfl, _⟩ := h
-            intro ρs ρo v ha hs hv
-            simp only [IR.Expr.eval, IR.Expr.evalList] at hv
-            rw [nullableConditionalReceiver_eval] at hv
-            cases hx : IR.Expr.eval fs fuel ρo o.value with
-            | none => simp [hx] at hv
-            | some w =>
-              cases hy : IR.Expr.eval fs fuel ρo i.value with
-              | none => simp [hx, hy] at hv
-              | some j =>
-                have hobj := ihE _ _ _ _ _ _ ho ρs ρo w ha hs
-                  (by rw [← eval_value]; exact hx)
-                have hkey := ihE _ _ _ _ _ _ hi ρs ρo j ha hs
-                  (by rw [← eval_value]; exact hy)
-                rw [Eval.eval.eq_def]
-                simp only [hobj, Option.bind_eq_bind, Option.bind_some]
-                cases w
-                case null => simpa [hx, hy, IR.ExprExt.apply] using hv
-                case undefined => simpa [hx, hy, IR.ExprExt.apply] using hv
-                case list items =>
-                  cases j <;> simp [hx, hy, IR.ExprExt.apply] at hv
-                  simp [Eval.optionalIndexValue, hnt, hkey, hv]
-                all_goals simp [hx, hy, IR.ExprExt.apply] at hv
-          · simp at h
-      | index sp obj key =>
-        simp only [translateExprCore, bind_ok] at h
-        obtain ⟨o, s₁, ho, h⟩ := h
-        cases hot : o.type.tupleElems? with
-        | some tys =>
-          -- `t[i]`: the element `i` of the tuple, which the array has at `i`.
-          simp only [hot] at h
-          cases key
-          case number sp' text =>
-            simp only [bind_ok, orReject_ok] at h
-            obtain ⟨i, s₂, ⟨hi, rfl⟩, h⟩ := h
-            cases hti : tys[i.toNat]? with
-            | none => simp [hti] at h
-            | some ty =>
-              simp only [hti] at h
-              split at h
-              · next hpos =>
-                simp at h
-                obtain ⟨rfl, -⟩ := h
-                intro ρs ρo v ha hs hv
-                simp only [IR.Expr.eval] at hv
-                cases hx : IR.Expr.eval fs fuel ρo o.code with
-                | none => simp [hx] at hv
-                | some w =>
-                  cases w
-                  case list items =>
-                    simp [hx] at hv
-                    have hobj := ihE _ _ _ _ _ _ ho ρs ρo _ ha hs hx
-                    have hlit : Eval.numberLiteral text = some i := hi
-                    simp only [Eval.eval, hobj, Eval.numberText?, hlit, Option.bind_eq_bind, Option.bind_some,
-                      Eval.elementAt] at hpos ⊢
-                    simp [hpos, hv]
-                  all_goals simp [hx] at hv
-              · simp at h
-          all_goals simp at h
-        | none =>
-        simp only [hot] at h
-        cases hel : o.type.element? with
-        | some elem =>
-          -- `xs[i]` on an array: the element at the index, as the spec reads it.
-          simp only [hel] at h
-          exact ihI _ _ _ _ _ _ _ _ h sp obj fun ρs ρo w ha hs hw =>
-            ihE _ _ _ _ _ _ ho ρs ρo w ha hs (by rwa [eval_value] at hw)
-        | none =>
-        -- `r[k]` on a `Record<K, V>`: the evaluator reads the property that
-        -- the string names, as the spec does.
-        simp only [hel] at h
-        simp at h
-        obtain ⟨_, _, ⟨rfl, rfl⟩, keyRef, keys, ty, _, ⟨-, rfl⟩, k, s₃, hk, h⟩ := h
-        generalize (if IR.isDictionaryRef keyRef = true then Ty.string else .enum keyRef) = keyType at hk h
-        split at h
-        · simp only [pure_ok] at h
-          obtain ⟨rfl, -⟩ := h
-          intro ρs ρo v ha hs hv'
-          simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv'
-          cases hobj : IR.Expr.eval fs fuel ρo o.code with
-          | none => simp [hobj] at hv'
-          | some ov =>
-            cases hkey : IR.Expr.eval fs fuel ρo k.code with
-            | none => simp [hobj, hkey] at hv'
-            | some kv =>
-              have h1 := ihE _ _ _ _ _ _ ho ρs ρo ov ha hs hobj
-              have h2 := ihE _ _ _ _ _ _ hk ρs ρo kv ha hs hkey
-              simp only [hobj, hkey, Option.bind_eq_bind, Option.bind_some, pure_bind] at hv'
-              simp only [Eval.eval, h1, h2, Option.bind_eq_bind, Option.bind_some]
-              have hrecord : ∃ fields k, kv = .str k ∧
-                  ((ov = .obj fields ∧ Eval.getKey fields k = some v) ∨
-                    (ov = .dict fields ∧ Eval.getOwnKey fields k = v)) := by
-                cases ty with
-                | optional inner =>
-                  cases inner with
-                  | optional value =>
-                    simp at hv'
-                    exact apply_recordGetFlatten hv'
-                  | _ =>
-                    simp at hv'
-                    exact apply_recordGet hv'
-                | _ =>
-                  simp at hv'
-                  exact apply_recordGet hv'
-              obtain ⟨fields, k, rfl, ⟨rfl, hget⟩ | ⟨rfl, hget⟩⟩ := hrecord <;> simp_all
-        · simp at h
-      | unary sp op arg =>
-        simp only [translateExprCore] at h
-        intro ρs ρo v ha hs hv'
-        cases op with
-        | not =>
-          simp +decide at h
-          obtain ⟨a, s₁, hta, h⟩ := h
-          split at h
-          · simp at h
-            obtain ⟨hcode, -⟩ := h
-            rw [← hcode] at hv'
-            have key : ∃ b, IR.Expr.eval fs fuel ρo a.code = some (.bool b) ∧ v = .bool !b := by
-              by_cases hp : a.prop = true
-              · simp only [hp, if_true] at hv'; exact out_propNot fs fuel hv'
-              · simp only [hp] at hv'; exact out_not fs fuel hv'
-            obtain ⟨b, hb, rfl⟩ := key
-            have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hb
-            simp [Eval.eval, this, Val.truthy]
-          · simp at h
-        | neg =>
-          simp +decide at h
-          split at h
-          · next hcond =>
-            simp at h
-            obtain ⟨hcode, -⟩ := h
-            rw [← hcode] at hv'
-            simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, IR.NumberConstant.value] at hv'
-            subst hv'
-            obtain ⟨hm, hhas⟩ := hcond
-            have hnone := hs.none hhas
-            obtain ⟨s', rfl⟩ := isInfinity_eq_true hm
-            simp only [Eval.eval, hnone]
-          · next hcond =>
-            simp at h
-            obtain ⟨a, s₁, hta, h⟩ := h
-            have hInf : ∀ s', arg = .ident s' "Infinity" → (ρs.lookup "Infinity").isSome := by
-              rintro s' rfl
-              apply hs.some
-              simpa [Expr.isInfinity] using hcond
-            cases ht : a.type <;> simp [ht] at h
-            · obtain ⟨hcode, -⟩ := h
-              rw [← hcode] at hv'
-              obtain ⟨i, hi, rfl⟩ := out_neg fs fuel hv'
-              rw [eval_value] at hi
-              have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hi
-              rw [eval_neg m fuel sp arg ρs _ this hInf]; rfl
-            · obtain ⟨hcode, -⟩ := h
-              rw [← hcode] at hv'
-              obtain ⟨n, hn, rfl⟩ := out_numberNeg fs fuel hv'
-              rw [eval_value] at hn
-              have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hn
-              rw [eval_neg m fuel sp arg ρs _ this hInf]; rfl
-        | bitNot =>
-          simp +decide at h
-          obtain ⟨a, s₁, hta, h⟩ := h
-          split at h
-          · simp at h
-            obtain ⟨rfl, -⟩ := h
-            obtain ⟨n, hn, rfl⟩ := out_numberFn fs fuel hv'
-            rw [eval_value] at hn
-            have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hn
-            simp [Eval.eval, this, IR.NumberFn.apply]
-          split at h
-          · simp at h
-            obtain ⟨⟨-, -⟩, rfl⟩ := h
-            obtain ⟨i, hi, rfl⟩ := out_bigintNot fs fuel hv'
-            rw [eval_value] at hi
-            have := ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hi
-            simp [Eval.eval, this]
-          · simp at h
-        | _ => simp +decide at h
+      | optMember sp obj name => exact exprCore_optMember_sound m fs fuel ihE h
+      | optIndex sp obj key => exact exprCore_optIndex_sound m fs fuel ihE h
+      | index sp obj key => exact exprCore_index_sound m fs fuel ihE ihI h
+      | unary sp op arg => exact exprCore_unary_sound m fs fuel ihE h
       | binary sp op l r =>
         simp only [translateExprCore] at h
         exact ihB _ _ _ _ _ _ _ _ h
-      | call sp callee args =>
-        simp only [translateExprCore] at h
-        cases hred : reduceOf callee with
-        | some recv =>
-          simp only [hred] at h
-          unfold reduceOf at hred
-          split at hred
-          · rename_i sp' recv'
-            cases hred
-            exact ihR _ _ _ _ _ _ _ _ h sp'
-          · simp at hred
-        | none =>
-        simp only [hred] at h
-        cases hso : sortOf callee with
-        | some rm =>
-          obtain ⟨recv, method⟩ := rm
-          simp only [hso] at h
-          obtain ⟨sp', rfl, hmethod⟩ := sortOf_some hso
-          exact ihT _ _ _ _ _ _ _ _ h hmethod sp'
-        | none =>
-        simp only [hso] at h
-        cases hm : arrayMethodOf callee with
-        | some rm =>
-          obtain ⟨recv, method⟩ := rm
-          simp only [hm] at h
-          unfold arrayMethodOf at hm
-          split at hm
-          · rename_i sp' recv' name
-            cases hl : listMethod? name with
-            | none => simp [hl] at hm
-            | some lm =>
-              simp [hl] at hm
-              obtain ⟨rfl, rfl⟩ := hm
-              exact ihM _ _ _ _ _ _ _ _ _ h sp' name hl
-          · simp at hm
-        | none =>
-          simp only [hm] at h
-          cases hmm : mapMethodOf callee with
-          | some ro =>
-            obtain ⟨recv, op⟩ := ro
-            simp only [hmm] at h
-            obtain ⟨sp', name, rfl⟩ : ∃ sp' name, callee = .member sp' recv name := by
-              cases callee <;> simp [mapMethodOf] at hmm
-              rename_i sp' o name
-              obtain ⟨rfl, -⟩ := (mapMethodOf_some hmm)
-              exact ⟨_, _, rfl⟩
-            exact ihMM _ _ _ _ _ _ _ _ h sp' name hmm
-          | none =>
-            simp only [hmm] at h
-            cases hk : arrayCallOf callee with
-            | some rk =>
-              obtain ⟨recv, method⟩ := rk
-              simp only [hk] at h
-              unfold arrayCallOf at hk
-              split at hk
-              · rename_i sp' recv' name
-                split at hk
-                · simp at hk
-                · rename_i hn
-                  simp only [Option.some.injEq, Prod.mk.injEq] at hk
-                  obtain ⟨rfl, rfl⟩ := hk
-                  exact ihK _ _ _ _ _ _ _ _ h sp' (by simpa using hn)
-              · simp at hk
-            | none =>
-              simp only [hk] at h
-              exact (ihC _ _ _ _ _ _ _ _ h).1
-      | object sp props =>
-        simp only [translateExprCore] at h
-        cases hsp : spreadOf props with
-        | some br =>
-          obtain ⟨base, rest⟩ := br
-          simp only [hsp] at h
-          obtain ⟨sp', rfl⟩ := spreadOf_some hsp
-          exact ihS _ _ _ _ _ _ _ h sp'
-        | none =>
-          simp only [hsp] at h
-          exact ihO _ _ _ _ _ _ _ h
-      | array sp elems =>
-        simp only [translateExprCore] at h
-        cases hexp : exp with
-        | none => rw [hexp] at h; exact ihA _ _ _ _ _ _ _ h
-        | some t =>
-          rw [hexp] at h
-          cases t
-          case tuple tys =>
-            -- A tuple: the list of its elements, as the array literal is.
-            simp only at h
-            split at h
-            · next hlen =>
-              simp only [bind_ok, pure_ok] at h
-              obtain ⟨_, _, ⟨-, rfl⟩, codes, s₁, hcodes, hcode, -⟩ := h
-              intro ρs ρo v ha hs hv
-              rw [← hcode] at hv
-              simp only [IR.Expr.eval] at hv
-              cases hx : IR.Expr.evalList fs fuel ρo (codes.map Code.value) with
-              | none => simp [hx] at hv
-              | some vs =>
-                simp [hx] at hv
-                subst hv
-                have hel := zip_sim_value m fs fuel ?hg elems tys _ codes _ (Nat.le_of_eq (by simpa using hlen)) hcodes
-                  ρs ρo vs ha hs hx
-                · simp [Eval.eval, evalElems_of_evalList m fuel hel]
-                case hg =>
-                  intro x t c₀ o c₁ hgo
-                  simp only [bind_ok] at hgo
-                  obtain ⟨a, s₂, hta, hgo⟩ := hgo
-                  split at hgo
-                  · simp at hgo
-                    obtain ⟨rfl, -⟩ := hgo
-                    intro ρs' ρo' w ha' hs' hw
-                    rw [eval_value] at hw
-                    exact ihE _ _ _ _ _ _ hta ρs' ρo' w ha' hs' hw
-                  · simp at hgo
-            · simp at h
-          all_goals exact ihA _ _ _ _ _ _ _ h
-      | cond sp test ifTrue ifFalse =>
-        simp only [translateExprCore] at h
-        rcases narrowFallback_ok h with h | h
-        · simp at h
-          obtain ⟨tc, s₁, htc, h⟩ := h
-          split at h
-          · simp at h
-            obtain ⟨ta, s₂, hta, tb, s₃, htb, h⟩ := h
-            obtain ⟨ty, ⟨-, -⟩, hcode⟩ := h
-            intro ρs ρo v ha hs hv'
-            rw [← hcode] at hv'
-            have hv' : IR.Expr.eval fs fuel ρo
-                (.ite tc.code (ta.into env.unions (some ty)).value
-                  (tb.into env.unions (some ty)).value) = some v := by
-              split at hv' <;> simpa only [IR.Expr.eval] using hv'
-            obtain ⟨t, ht, hbr⟩ := out_ite fs fuel hv'
-            have htest := ihE _ _ _ _ _ _ htc ρs ρo _ ha hs ht
-            simp only [Eval.eval, htest, Option.bind_eq_bind, Option.bind_some, Val.truthy]
-            cases t
-            · simp only [eval_value, eval_into] at hbr ⊢
-              exact ihE _ _ _ _ _ _ htb ρs ρo _ ha hs hbr
-            · simp only [if_true, eval_value, eval_into] at hbr ⊢
-              exact ihE _ _ _ _ _ _ hta ρs ρo _ ha hs hbr
-          · simp at h
-        · cases hn : optionTestOf env test with
-          | none => simp [hn] at h
-          | some t =>
-            obtain ⟨name, isEq, value, kind⟩ := t
-            simp [hn] at h
-            obtain ⟨ta, s₁, hta, tb, s₂, htb, ty, ⟨-, -⟩, hcode⟩ := h
-            intro ρs ρo v ha hs hv
-            rw [← hcode] at hv
-            obtain ⟨w, hw, ht⟩ := optionTestOf_eval m fuel hn hs
-            have hso : ρo.lookup name = some w := by rw [← ha]; exact hw
-            have hvalid : kind = .nullable → w ≠ .undefined := by
-              intro hk hu
-              subst kind
-              subst w
-              simp [IR.Expr.eval, hso] at hv
-            have ht := ht hvalid
-            have hs' : Scoped m (env.narrow name value) ρs :=
-              ⟨fun x => by rw [narrow_has]; exact hs.1 x, hs.2⟩
-            have hsa : Scoped m (if isEq then env else env.narrow name value) ρs := by
-              cases isEq <;> assumption
-            have hsb : Scoped m (if isEq then env.narrow name value else env) ρs := by
-              cases isEq <;> assumption
-            have ra := fun u hu => ihE _ _ _ _ _ _ hta ρs ρo u ha hsa hu
-            have rb := fun u hu => ihE _ _ _ _ _ _ htb ρs ρo u ha hsb hu
-            rw [Eval.eval, ht]
-            cases isEq <;> cases kind <;> cases w <;>
-            simp [IR.Expr.eval, hso, nullTestVal, Val.truthy, eval_value, eval_into] at hv ⊢
-            all_goals first | exact ra v hv | exact rb v hv
+      | call sp callee args => exact exprCore_call_sound m fs fuel ihC ihM ihR ihT ihMM ihK h
+      | object sp props => exact exprCore_object_sound m fs fuel ihO ihS h
+      | array sp elems => exact exprCore_array_sound m fs fuel ihE ihA h
+      | cond sp test ifTrue ifFalse => exact exprCore_cond_sound m fs fuel ihE h
       | new sp callee typeArgs args =>
         simp only [translateExprCore] at h
         exact translateNew_sound m fs fuel (fun _ _ _ _ _ hx => ihE _ _ _ _ _ _ hx) h

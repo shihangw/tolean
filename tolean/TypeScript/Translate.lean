@@ -531,6 +531,21 @@ def FnInfo.rename (f : FnInfo) (name : String) : FnInfo :=
 
 @[simp] theorem FnInfo.ref_rename (f : FnInfo) (name : String) : (f.rename name).ref = f.ref := rfl
 
+/-- An immutable module binding. Imports keep its defining declaration even
+when the local binding or an intermediate re-export uses another name. -/
+structure ConstantInfo where
+  file : String
+  name : String
+  type : Ty
+  exported : Bool := false
+  declName : Option String := none
+
+def ConstantInfo.ref (c : ConstantInfo) : DeclRef :=
+  ⟨c.file, c.declName.getD c.name⟩
+
+def ConstantInfo.rename (c : ConstantInfo) (name : String) : ConstantInfo :=
+  { c with name, declName := some c.ref.name }
+
 /-- An error class of the file, `class C extends Error`: the parameters of
 its constructor, each with its type and whether `readonly` makes it a field,
 in order. A class without a constructor has no parameters; `new C(m)` then
@@ -595,6 +610,7 @@ structure LocalFn where
 that a call may name. -/
 structure Env where
   locals : List Local := []
+  constants : List ConstantInfo := []
   functions : List FnInfo := []
   /-- The tagged unions whose tags a test may read. -/
   unions : List UnionInfo := []
@@ -677,6 +693,7 @@ mutual
 /-- Read requirements from the translated tree, because isolated declaration
 translation restores its temporary state. -/
 def exprSortObligations : IR.Expr → List SortObligation
+  | .const _ => []
   | .listMethod method items param elem body info =>
     exprSortObligations items ++ exprSortObligations body ++
       (match method with
@@ -690,7 +707,7 @@ def exprSortObligations : IR.Expr → List SortObligation
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ | .proj a _ _ => exprSortObligations a
   | .ite a b c => exprSortObligations a ++ exprSortObligations b ++ exprSortObligations c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprSortObligations a ++ exprSortObligations b
   | .call _ args | .list args _ | .ext _ args | .tuple args => exprListSortObligations args
@@ -727,6 +744,7 @@ def bodySortObligations : IR.Body → List SortObligation
 
 /-- What a file offers its importers, and the obligations its output states. -/
 structure Interface where
+  constants : List ConstantInfo := []
   functions : List FnInfo := []
   structs : List StructInfo := []
   aliases : List AliasInfo := []
@@ -746,6 +764,13 @@ structure Interface where
 
 structure Ctx where
   file : String
+  constants : List ConstantInfo := []
+  /-- The first pass gathers constants before any function body translates. -/
+  preparingConstants : Bool := false
+  /-- The names that imports of constants bind in this pass. `constants` holds
+  every constant of the file already, so these keep a second import of a name
+  from passing. -/
+  importedConstants : List String := []
   sortObligations : List SortObligation := []
   /-- All source borrow signatures, including declarations later in the file.
   The interpreter uses the same list for its ownership guard. -/
@@ -1284,6 +1309,7 @@ def translateType (t : TypeExpr) : TM Ty := do
   | .keyword _ "boolean" => return .boolean
   | .keyword _ "string" => return .string
   | .keyword _ "number" => return .number
+  | .null _ => return .null
   | .union _ [a, b] =>
     -- `T | null`: exactly two members, one of them `null`.
     match a, b with
@@ -2210,7 +2236,7 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
   | _ => none
 
 /-- The parameter and the body of the one argument of an array method: an
-arrow function with one parameter. -/
+arrow function with one parameter, a name or an array pattern. -/
 def callbackOf : List Expr → Option (Param × Expr)
   | [.arrow _ _ [p] body] => some (p, body)
   | _ => none
@@ -2229,7 +2255,7 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
 /-- The element parameter, the index parameter and the body of the one
 argument of `map`, when it is an arrow function with two parameters. -/
 def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => some (p, q, body)
+  | .map, [.arrow _ _ [p, q] body] => if q.pattern.isNone then some (p, q, body) else none
   | _, _ => none
 
 /-- The receiver of a call of `reduce`. -/
@@ -2240,7 +2266,24 @@ def reduceOf : Expr → Option Expr
 /-- The two parameters, the body and the initial value of a call of `reduce`:
 an arrow function with two parameters, then a value. -/
 def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
-  | [.arrow _ _ [a, p] body, init] => some (a, p, body, init)
+  | [.arrow _ _ [a, p] body, init] =>
+    if a.pattern.isNone then some (a, p, body, init) else none
+  | _ => none
+
+/-- Why a parameter that must be a name, such as the index of `map` or the
+accumulator of `reduce`, is refused when it is an array pattern. -/
+def namedParamReason : String := "this parameter must be a name, not an array pattern"
+
+/-- The index parameter of a callback of `map`, when it is an array pattern,
+which `indexedCallbackOf` refuses. -/
+def patternIndexOf : IR.ListMethod → List Expr → Option Param
+  | .map, [.arrow _ _ [_, q] _] => if q.pattern.isSome then some q else none
+  | _, _ => none
+
+/-- The accumulator of a call of `reduce`, when it is an array pattern, which
+`reducerOf` refuses. -/
+def patternAccumulatorOf : List Expr → Option Param
+  | [.arrow _ _ [a, _] _, _] => if a.pattern.isSome then some a else none
   | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
@@ -2561,7 +2604,8 @@ def _root_.tolean.TypeScript.Syntax.Expr.isArrow : Expr → Bool
 /-- The methods of a string that the subset has. -/
 def stringMethods : List IR.StringMethod :=
   [.startsWith, .endsWith, .includes, .indexOf, .trim, .trimStart, .trimEnd, .split, .at, .slice,
-   .padStart, .padEnd, .toUpperCase, .toLowerCase, .regexpReplace]
+   .padStart, .padEnd, .toUpperCase, .toLowerCase, .regexpReplace,
+   .regexpReplaceAll]
 
 /-- The method of a string that `name` names, among those the subset has. -/
 def stringMethod? (name : String) : Option IR.StringMethod :=
@@ -2578,7 +2622,7 @@ def StringMethod.params : IR.StringMethod → List Ty × List Ty
   | .at => ([.number], [])
   | .slice => ([], [.number, .number])
   | .padStart | .padEnd => ([.number], [.string])
-  | .regexpReplace => ([.regexp, .string], [])
+  | .regexpReplace | .regexpReplaceAll => ([.regexp, .string], [])
 
 /-- The arguments of a call fit the method: there are at least as many as it
 must take and no more than it can, each has the type of its parameter, and
@@ -2594,7 +2638,8 @@ def StringMethod.fits (m : IR.StringMethod) (types : List Ty) (lits : List (Opti
 /-- What a call of the method must pass, for the message that refuses another
 call. -/
 def StringMethod.usage (method : String) : IR.StringMethod → String
-  | .regexpReplace => "'replace' takes a flagless regular expression and a literal string without dollar signs"
+  | .regexpReplace => "'replace' takes a regular expression literal and a literal string"
+  | .regexpReplaceAll => "'replaceAll' takes a regular expression literal with the flag 'g' and a literal string"
   | .startsWith | .endsWith | .includes | .indexOf =>
     s!"'{method}' takes a string and perhaps a number position"
   | .split => "'split' takes a string separator and perhaps a number limit"
@@ -2617,7 +2662,7 @@ def StringMethod.padsTooFar : IR.StringMethod → List (Option Int) → Bool
 
 /-- The type of the value of a method of a string. -/
 def StringMethod.result : IR.StringMethod → Ty
-  | .regexpReplace => .string
+  | .regexpReplace | .regexpReplaceAll => .string
   | .startsWith | .endsWith | .includes => .boolean
   | .indexOf => .number
   | .trim | .trimStart | .trimEnd | .slice | .padStart | .padEnd | .toUpperCase | .toLowerCase => .string
@@ -2628,6 +2673,7 @@ def StringMethod.result : IR.StringMethod → Ty
 when that is later than ES2015. -/
 def StringMethod.feature : IR.StringMethod → Option Feature
   | .regexpReplace => some .regexpReplace
+  | .regexpReplaceAll => some .stringReplaceAll
   | .trim => some .trimWhiteSpace
   | .trimStart | .trimEnd => some .trimStartEnd
   | .padStart | .padEnd => some .stringPad
@@ -2703,13 +2749,49 @@ def requireFeature? (s : Span) : Option Feature → TM Unit
   | some f => requireFeature s f
   | none => pure ()
 
-/-- Replacement needs a literal without GetSubstitution tokens. -/
+/-- A replacement template whose GetSubstitution result is the same from
+ES2015 to ES2024, for a pattern with `count` captures. ES2015 to ES2022 leave
+`$n` and `$nn` to the engine when the index exceeds the capture count, and
+ES2023 defines a fallback, so such a reference and `$0` are refused. -/
+def stableSubstitution (count : Nat) : List Char → Bool
+  | '$' :: '$' :: rest => stableSubstitution count rest
+  | '$' :: d :: e :: more =>
+    let one := d.toNat - 48
+    if d.isDigit then
+      if e.isDigit then
+        let two := one * 10 + (e.toNat - 48)
+        1 ≤ two && two ≤ count && stableSubstitution count more
+      else 1 ≤ one && one ≤ count && stableSubstitution count (e :: more)
+    else stableSubstitution count (d :: e :: more)
+  | ['$', d] => !d.isDigit || (1 ≤ d.toNat - 48 && d.toNat - 48 ≤ count)
+  | _ :: rest => stableSubstitution count rest
+  | [] => true
+
+/-- Replacement needs a direct literal pattern and a literal template whose
+substitutions every edition defines alike. `replaceAll` also needs the flag
+`g`, without which it throws a `TypeError`. -/
 def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
-  if method == .regexpReplace then
+  if method == .regexpReplace || method == .regexpReplaceAll then
     match args.map Code.value with
-    | [.ext (.regexpLiteral _) [], .string text] => text.toList.contains '$'
+    | [.ext (.regexpLiteral r) [], .string text] =>
+      !stableSubstitution r.captureCount text.toList ||
+        (method == .regexpReplaceAll && !r.flags.global)
     | _ => true
   else false
+
+/-- A regular expression literal. The flag `g` makes `test` and `exec` read
+and write `lastIndex`, so `global` admits it only where the literal is
+the direct argument of `replace` or `replaceAll`, which start from index 0.
+`s` dates from ES2018. -/
+def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (global : Bool) :
+    TM Code := do
+  requireFeature s .regexp
+  if Syntax.RegExp.hasFlag flags 'g' && !global then
+    reject s "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'"
+  if Syntax.RegExp.hasFlag flags 's' then requireFeature s .regexpDotAll
+  match Syntax.RegExp.literal source target flags with
+  | .error msg => reject s msg
+  | .ok r => return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
 
 /-- The code for `str.method(args)`, a method of a string, where `str` is the
 code of the receiver, `args` are the codes of the arguments, and `lits` are
@@ -2723,8 +2805,8 @@ def stringCall (s : Span) (method : String) (str : Code) (args : List Code) (lit
         if StringMethod.padsTooFar m lits then
           reject s s!"'{method}' to more than {maxStringLength} code units could make a string that an engine refuses"
         else if unsafeReplacement m args || (StringMethod.changesCase m && !asciiString str.value) then
-          reject s (if m == .regexpReplace then
-            "'replace' needs a direct flagless regular expression literal and a literal replacement without dollar signs"
+          reject s (if m == .regexpReplace || m == .regexpReplaceAll then
+            s!"'{method}' needs a direct regular expression literal, with the flag 'g' for 'replaceAll', and a literal replacement; '$0' and '$n' past the last capture are refused because ES2015 to ES2022 leave them to the engine"
           else s!"'{method}' is supported only on a string that is ASCII, such as a literal; " ++
             "on other strings its result depends on the Unicode version of the engine")
         else do
@@ -2764,11 +2846,56 @@ def arrayCall (s : Span) (method : String) (elem : Ty) (xs : Code) (args : List 
     return ⟨.ext op [xs.value, x.value], op == .includes, .boolean⟩
   reject s s!"the array method '{method}' is not supported here"
 
+/-- The places of a pattern on a tuple `v` of `size` elements, from the
+element `i` on: each name with the type of its element and the code that
+reads it. -/
+def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
+    List (String × Ty × IR.Expr)
+  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
+  | _, _, _ => []
+
+/-- Declare each name of a pattern, in order. -/
+def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
+    (quoted : Bool := false) : TM Env :=
+  match reads with
+  | [] => pure env
+  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
+
+/-- `let a := e₁; let b := e₂; body`: each name of `reads` bound to the value
+of its code, in order, around `body`. -/
+def letsIn : List (String × Ty × IR.Expr) → IR.Expr → IR.Expr
+  | [], body => body
+  | (n, _, e) :: reads, body => .letIn n e (letsIn reads body)
+
+/-- Declare the element parameter `p` of a callback whose elements have the
+type `elem`. The result is the scope of the body, the name of the output's
+parameter, and the reads that bind the names of a pattern. A pattern
+`([a, b]) => e` on an array of tuples becomes `fun b => let a := b.1; let b :=
+b.2.1; e`: the function's parameter is the last name, which the last `let`
+shadows, so it hides no name of the scope that the body reads. -/
+def declareCallbackParam (env : Env) (p : Param) (elem : Ty) :
+    TM (Env × String × List (String × Ty × IR.Expr)) :=
+  match p.pattern with
+  | none => do pure (← declare env p.span p.name .param elem, p.name, [])
+  | some pattern => do
+    let tys ← orReject elem.tupleElems? p.span
+      "an array pattern parameter needs an array of tuples, such as [bigint, string][]"
+    if pattern.rest.isSome then reject p.span "a rest element on a tuple is not supported"
+    unless pattern.elems.length ≤ tys.length do reject p.span s!"the tuple has only {tys.length} elements"
+    let root ← orReject (pattern.elems.filterMap id).getLast? p.span "the pattern must name an element"
+    let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
+    pure (← declarePlaces p.span .param env reads, root, reads)
+
 /-- A callback's parameter may have a type written out: the element type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
     unless (← translateType t) == elem do
       reject p.span "the parameter must have the element type of the array"
+
+/-- A parameter that the translation binds by its name: not an array
+pattern. -/
+def checkNamedParam (p : Param) : TM Unit := do
+  if p.pattern.isSome then reject p.span namedParamReason
 
 /-- The first parameter of the callback of `reduce`, if it has a type, has the
 type of the initial value. -/
@@ -2982,10 +3109,7 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     return ⟨.number v, false, .number⟩
   | .null _ => return ⟨.none, false, .null⟩
   | .bool _ value => return ⟨.bool value, false, .boolean⟩
-  | .regexp s source target => do
-    requireFeature s .regexp
-    let r ← orReject (Syntax.RegExp.literal source target).toOption s "invalid regular expression literal"
-    return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
+  | .regexp s source target flags => regexpLiteral s source target flags false
   | .string s value =>
     -- In the context of a literal union, a string is one of its constructors.
     match expected with
@@ -3004,6 +3128,8 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
   | .ident s name =>
     match env.lookup name with
     | none =>
+      if let some constant := env.constants.find? (·.name == name) then
+        return ⟨.const constant.ref, false, constant.type⟩
       -- `undefined` where an optional value is expected, such as the
       -- argument of an optional parameter. A field of an object literal
       -- expects the type of the value that it holds, so it refuses
@@ -3407,15 +3533,16 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
     checkParamType p elem
     checkIndexType q
     let withIndex ← declare env q.span q.name .param .number
-    let inner ← declare withIndex p.span p.name .param elem
+    let (inner, x, reads) ← declareCallbackParam withIndex p elem
     let b ← translateExpr fuel inner (callbackExpected .map expected) body
     let type ← callbackResult s body.span .map elem b.type
     let info : IR.CallbackInfo IR.TyExt :=
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value p.name elem.lean b.value info, false, type⟩
-  let (p, body) ← orReject (callbackOf args) s
-    ("an array method here takes one arrow function with one parameter, such as " ++
+    return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
+  let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
+    (if (patternIndexOf method args).isSome then namedParamReason else
+      "an array method here takes one arrow function with one parameter, such as " ++
       "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
       "and no callback may take the array yet")
   -- `Number.map` is a property of the global `Number`, not of an array.
@@ -3423,13 +3550,13 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let xs ← translateExpr fuel env none recv
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
-  let inner ← declare env p.span p.name .param elem
+  let (inner, x, reads) ← declareCallbackParam env p elem
   let b ← translateExpr fuel inner (callbackExpected method expected) body
   let type ← callbackResult s body.span method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value p.name elem.lean b.value info, false, type⟩
+  return ⟨.listMethod method xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/
@@ -3452,7 +3579,11 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
   if args.any (·.isArrow) then reject s s!"'{method}' does not take a callback here"
   let xs ← translateExpr fuel env none recv
   if xs.type == .string then
-    let codes ← args.mapM (translateExpr fuel env none)
+    -- A regular expression literal may have the flag `g` here; `stringCall`
+    -- admits one only as the pattern of `replace` or `replaceAll`.
+    let codes ← args.mapM fun
+      | .regexp s source target flags => regexpLiteral s source target flags true
+      | e => translateExpr fuel env none e
     stringCall s method xs codes (args.map Eval.intLiteral?)
   else
   if xs.type == .date then translateDateCall s method xs args
@@ -3502,8 +3633,9 @@ ignores. -/
 def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  let (a, p, body, init) ← orReject (reducerOf args) s
-    ("'reduce' takes an arrow function with two parameters and an initial value, " ++
+  let (a, p, body, init) ← orReject (reducerOf args) ((patternAccumulatorOf args).elim s (·.span))
+    (if (patternAccumulatorOf args).isSome then namedParamReason else
+      "'reduce' takes an arrow function with two parameters and an initial value, " ++
       "such as xs.reduce((sum, x) => sum + x, 0n)")
   if recv.namesGlobal then reject recv.span "only an array has this method"
   let xs ← translateExpr fuel env none recv
@@ -3515,14 +3647,14 @@ def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (
   checkAccType a accType
   checkParamType p elem
   let withAcc ← declare env a.span a.name .param accType
-  let inner ← declare withAcc p.span p.name .param elem
+  let (inner, x, reads) ← declareCallbackParam withAcc p elem
   let b ← translateExpr fuel inner (some accType) body
   unless b.type == accType do
     reject body.span "the callback of 'reduce' must give a value of the type of the initial value"
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := accType.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value a.name p.name elem.lean b.value info, false, accType⟩
+  return ⟨.listFold xs.value i.value a.name x elem.lean (letsIn reads b.value) info, false, accType⟩
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/
@@ -3585,6 +3717,8 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
   let [.arrow _ _ [p, q] body] := args
     | reject s (s!"'{method}' takes a comparator here, an arrow function with two parameters, such as " ++
         s!"xs.{method}((a, b) => (a.k < b.k) ? -1 : (a.k > b.k) ? 1 : 0)")
+  checkNamedParam p
+  checkNamedParam q
   if method == "sort" && !recv.isArrayLiteral then
     reject s ("'sort' changes the array that it sorts, so it may sort only a new array, " ++
       "such as [...xs].sort(cmp); use xs.toSorted(cmp)")
@@ -4009,14 +4143,6 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
     | none => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
   | _ => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
 
-/-- The places of a pattern on a tuple `v` of `size` elements, from the
-element `i` on: each name with the type of its element and the code that
-reads it. -/
-def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
-    List (String × Ty × IR.Expr)
-  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
-  | _, _, _ => []
-
 /-- The places of a pattern on the list `li` of the values that iterating
 gives, from the position `i` on: each name, as the optional value at its
 position, which is `undefined` past the end, as `xs[i]` is. -/
@@ -4071,13 +4197,6 @@ def destructureBody (p : ArrayPattern) (t : Ty) (value : IR.Expr) (reads : List 
   | [(n, _, e)] => some (.let n e rest)
   | _ => some (.letTuple (reads.map (·.1))
       (if exactTuple p t then value else .tuple (reads.map (·.2.2))) rest)
-
-/-- Declare each name of a pattern, in order. -/
-def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
-    (quoted : Bool := false) : TM Env :=
-  match reads with
-  | [] => pure env
-  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
 
 /-- `const [a, b] = e`, then the statements after it, which `k` translates in
 the scope with the names. The output reads `e` once: a tuple with as many
@@ -5085,15 +5204,16 @@ def isolated {A : Type} (x : TM A) : TM A := do
   set c
   return r
 
-/-- The file has declared or imported `name`. -/
+/-- The file has declared or imported `name` as a type or a function, or this
+pass has imported it as a constant. `declareTopLevel` checks `constants` too. -/
 def Ctx.taken (ctx : Ctx) (name : String) : Bool :=
   ctx.structs.any (·.name == name) || ctx.aliases.any (·.name == name) ||
     ctx.enums.any (·.name == name) || ctx.unions.any (·.name == name) ||
-    ctx.functions.any (·.name == name)
+    ctx.functions.any (·.name == name) || ctx.importedConstants.contains name
 
 def declareTopLevel (s : Span) (name : String) : TM Unit := do
   let ctx ← get
-  if ctx.taken name || ctx.errorClasses.any (·.name == name) then
+  if ctx.taken name || ctx.constants.any (·.name == name) || ctx.errorClasses.any (·.name == name) then
     reject s s!"'{name}' is declared twice"
   -- A declaration of the module hides the global of the same name, and the
   -- subset reads these names as the globals.
@@ -5129,7 +5249,7 @@ def checkTypeParams (s : Span) (named : String → Bool) (seen : List String) : 
   | v :: vs => do
     let _ ← checkName s v
     if seen.contains v then reject s s!"the type parameter '{v}' is declared twice"
-    if (← get).taken v then
+    if (← get).taken v || (← get).constants.any (·.name == v) then
       reject s s!"the type parameter '{v}' would hide the type or function {v} in Lean; choose another name"
     unless named v do
       reject s s!"no parameter's type names the type parameter '{v}', so a call could not fix it"
@@ -5475,7 +5595,47 @@ def borrowResultLocal (s : Span) (env : Env) (value : Option Ty) (body : Stmt) :
 def borrowLocals (locals : List Local) (params : Option (List String)) : List Local :=
   locals.map fun l => if (params.map (·.contains l.name)).getD false then { l with binding := .map } else l
 
-def translateFunction (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
+/-- The file and the name that an import of `m`, the module of `file`, binds
+as `name` names: the first value import of that binding, as
+`Eval.resolveConstant` finds it. -/
+def importOf (file : String) (m : Module) (name : String) : Option (String × String) :=
+  m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (Eval.resolvePath file source).map (·, n.name)
+    | _ => none
+
+/-- The declaration that a read of the module constant `name` of `m` names,
+as the interfaces `ifaces` offer the constants of other files: its own
+constant, or else the constant of the file that it imports `name` from. -/
+def moduleConstantRef (ifaces : List (String × Interface)) (file : String) (m : Module)
+    (name : String) : Option DeclRef :=
+  if (Eval.constantOf m name).isSome then some ⟨file, name⟩
+  else (importOf file m name).bind fun (target, other) =>
+    (ifaces.lookup target).bind fun i => (i.constants.find? (·.name == other)).map ConstantInfo.ref
+
+/-- The names that a module constant of `m` can have: its own `const`
+declarations and the names that its imports bind. -/
+def constantCandidates (m : Module) : List String :=
+  m.decls.flatMap fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) => [d.name]
+    | .import _ names _ => names.map (·.binding)
+    | _ => []
+
+/-- The constants `constants` of a function's scope are exactly the module
+constants of `m`, each with the declaration that it names, and none of them
+hides a global or a string enum of `enums`. The file that an import of a
+constant names is a translated file. Each valid program passes; the check
+states the fact where the proof of `program_sound` needs it. -/
+def constantsAgree (ifaces : List (String × Interface)) (file : String) (m : Module)
+    (constants : List ConstantInfo) (enums : List EnumValue) : Bool :=
+  (constants.map (·.name) ++ constantCandidates m).all fun name =>
+    moduleConstantRef ifaces file m name == (constants.find? (·.name == name)).map ConstantInfo.ref &&
+    (importOf file m name).all (fun (t, _) => (ifaces.lookup t).isSome) &&
+    ((constants.find? (·.name == name)).isNone ||
+      !isGlobalName name && !enums.any (·.name == name))
+
+def translateFunction (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (params : List Param) (returnType : Option TypeExpr) (body : Stmt) : TM IR.Decl := do
@@ -5488,6 +5648,12 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
   -- declaration or a `return`, or in a place that JS may not evaluate.
   let sourceBody := body
   let body := Eval.preparedBody thr cls guards params (some returnType) body
+  let constants := (← get).constants
+  if Eval.moduleTDZ (fun name => constants.any (·.name == name)) body then
+    reject s "a local binding hides a module constant before the local is initialized"
+  let ctx ← get
+  unless constantsAgree ctx.interfaces ctx.file m ctx.constants ctx.enumValues do
+    reject s "a module constant does not name the declaration that the program binds it to"
   let name ← checkName s name
   declareTopLevel s name
   checkTypeParams s (fun v => params.any fun p => (p.type.map (typeNames v)).getD false) [] typeParams
@@ -5495,7 +5661,8 @@ def translateFunction (thr : String → Bool) (cls : String → Option (Option E
   -- The scope of the body, and the parameters in Lean and as types.
   let ctx ← get
   let start : Env :=
-    { functions := ctx.functions, unions := ctx.knownUnions, enums := ctx.enumValues, classes }
+    { functions := ctx.functions, constants := ctx.constants,
+      unions := ctx.knownUnions, enums := ctx.enumValues, classes }
   let (env, leanParams, types) ← isolated <| params.foldlM
     (init := (start, ([] : List (String × IR.Ty)), ([] : List Ty)))
     fun (env, leanParams, types) p => do
@@ -5689,10 +5856,71 @@ def Interface.stringEnum? (iface : Interface) (name : String) : Option (EnumInfo
   let pairs ← info.named
   return (info, pairs)
 
+/-- Declare the name that `n` binds. A constant of `iface` is in `constants`
+already outside the first pass, so that entry does not count here. -/
+def declareImported (iface : Interface) (n : ImportName) : TM Unit := do
+  let ctx ← get
+  let constant := if n.typeOnly then none else iface.constants.find? (·.name == n.name)
+  if !ctx.preparingConstants && constant.isSome then
+    isolated do
+      modify fun c => { c with constants := c.constants.filter fun k =>
+        !(k.name == n.binding && constant.any (·.ref == k.ref)) }
+      declareTopLevel n.span n.binding
+  else
+    declareTopLevel n.span n.binding
+
+/-- Import the constant `constant` as the name that `n` binds. The first pass
+adds it; outside it, `constants` holds it already. -/
+def importConstant (n : ImportName) (constant : ConstantInfo) : TM Unit :=
+  modify fun c => { c with
+    constants :=
+      if c.constants.any (fun k => k.name == n.binding && k.ref == constant.ref) then c.constants
+      else c.constants ++ [{ constant.rename n.binding with exported := false }]
+    importedConstants := c.importedConstants ++ [n.binding] }
+
+/-- One name of an import from `source`, whose interface is `iface`. -/
+def importName (source : String) (iface : Interface) (n : ImportName) : TM Unit := do
+  declareImported iface n
+  if n.typeOnly && n.alias.isSome then
+    reject n.span "renaming a type with 'as' is not supported; import it under its own name"
+  if n.typeOnly then
+    match iface.aliases.find? (·.name == n.name),
+        iface.enums.find? fun e => e.name == n.name && e.exported with
+    | some info, _ =>
+      modify fun c => { c with aliases := c.aliases ++ [{ info with exported := false }] }
+    | none, some info =>
+      modify fun c => { c with enums := c.enums ++ [{ info with exported := false }] }
+    | none, none =>
+    match iface.unions.find? fun u => u.name == n.name && u.exported with
+    | some info =>
+      modify fun c => { c with unions := c.unions ++ [{ info with exported := false }] }
+    | none =>
+      let info ← orReject (iface.structs.find? fun i => i.name == n.name && i.exported) n.span
+        s!"'{source}' exports no interface or type named '{n.name}'"
+      modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
+  else
+    if let some constant := iface.constants.find? (·.name == n.name) then
+      importConstant n constant
+      return
+    if iface.structs.any fun i => i.name == n.name && i.exported then
+      reject n.span s!"'{n.name}' is an interface; import it with 'type {n.name}'"
+    match iface.stringEnum? n.name with
+    -- A string enum is a value too: its object, whose members code reads.
+    | some (info, pairs) =>
+      modify fun c => { c with
+        enums := c.enums ++ [{ info.rename n.binding with exported := false }],
+        enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := pairs }] }
+    | none =>
+    if iface.aliases.any (·.name == n.name) || (iface.enums.any fun e => e.name == n.name && e.exported) ||
+        iface.unions.any fun u => u.name == n.name && u.exported then
+      reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
+    let fn ← orReject (iface.functions.find? (·.name == n.name)) n.span
+      s!"'{source}' exports no function named '{n.name}'"
+    modify fun c => { c with functions := c.functions ++ [{ fn.rename n.binding with exported := false }] }
+
 /-- `import { a, type B } from "./x.ts"`. Each name becomes a function, a
 string enum or a type of the file, as the file it names exports it. That file
 must be translated first. -/
-
 def translateImport (s : Span) (names : List ImportName) (source : String) : TM Unit := do
   let ctx ← get
   let target ← orReject (Eval.resolvePath ctx.file source) s
@@ -5703,41 +5931,7 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
   if ctx.target.year < iface.target.year then
     reject s (s!"'{source}' is translated for {iface.target.name}, which is newer than this " ++
       s!"file's {ctx.target.name}")
-  names.forM fun n => do
-    declareTopLevel n.span n.binding
-    if n.typeOnly && n.alias.isSome then
-      reject n.span "renaming a type with 'as' is not supported; import it under its own name"
-    if n.typeOnly then
-      match iface.aliases.find? (·.name == n.name),
-          iface.enums.find? fun e => e.name == n.name && e.exported with
-      | some info, _ =>
-        modify fun c => { c with aliases := c.aliases ++ [{ info with exported := false }] }
-      | none, some info =>
-        modify fun c => { c with enums := c.enums ++ [{ info with exported := false }] }
-      | none, none =>
-      match iface.unions.find? fun u => u.name == n.name && u.exported with
-      | some info =>
-        modify fun c => { c with unions := c.unions ++ [{ info with exported := false }] }
-      | none =>
-        let info ← orReject (iface.structs.find? fun i => i.name == n.name && i.exported) n.span
-          s!"'{source}' exports no interface or type named '{n.name}'"
-        modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
-    else
-      if iface.structs.any fun i => i.name == n.name && i.exported then
-        reject n.span s!"'{n.name}' is an interface; import it with 'type {n.name}'"
-      match iface.stringEnum? n.name with
-      -- A string enum is a value too: its object, whose members code reads.
-      | some (info, pairs) =>
-        modify fun c => { c with
-          enums := c.enums ++ [{ info.rename n.binding with exported := false }],
-          enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := pairs }] }
-      | none =>
-      if iface.aliases.any (·.name == n.name) || (iface.enums.any fun e => e.name == n.name && e.exported) ||
-          iface.unions.any fun u => u.name == n.name && u.exported then
-        reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
-      let fn ← orReject (iface.functions.find? (·.name == n.name)) n.span
-        s!"'{source}' exports no function named '{n.name}'"
-      modify fun c => { c with functions := c.functions ++ [{ fn.rename n.binding with exported := false }] }
+  names.forM (importName source iface)
 
 /-- Why the export list `names` is wrong in `c`, if it is. Each name must be
 a function, or with `type` an interface or a type, that the file declares
@@ -5746,6 +5940,12 @@ name with `type`, so a function may not have it, and a type must. A string
 enum is also a value, so only `export enum` exports it. -/
 def exportsError? (c : Ctx) (names : List ImportName) : Option (Span × String) :=
   names.findSome? fun n =>
+    if let some constant := c.constants.find? fun k => k.file == c.file && k.name == n.name then
+      if n.typeOnly then some (n.span, s!"'{n.name}' is a constant; export it without 'type'")
+      else if n.binding == n.name && constant.exported then
+        some (n.span, s!"'{n.name}' is exported already")
+      else none
+    else
     -- `export { f as g }` exports the function `f` as `g` too, even when `f`
     -- is exported already.
     if n.binding != n.name then
@@ -5869,7 +6069,8 @@ def reexportsError? (c : Ctx) (s : Span) (names : List ImportName) (source : Str
         if n.typeOnly && n.alias.isSome then
           some (n.span, "renaming a type with 'as' is not supported; re-export it under its own name")
         else if !n.typeOnly then
-          if iface.functions.any (·.name == n.name) || (iface.stringEnum? n.name).isSome then none
+          if iface.constants.any (·.name == n.name) ||
+              iface.functions.any (·.name == n.name) || (iface.stringEnum? n.name).isSome then none
           else if (iface.aliases.any (·.name == n.name)) ||
               (iface.structs.any fun i => i.name == n.name && i.exported) ||
               (iface.enums.any fun e => e.name == n.name && e.exported) ||
@@ -5908,7 +6109,7 @@ def prepareInlineParams (params : List Param) : TM Unit :=
 mutual
 
 def prepareInlineExpr : Expr → TM Unit
-  | .ident _ _ | .number _ _ | .bigint _ _ | .string _ _ | .regexp _ _ _
+  | .ident _ _ | .number _ _ | .bigint _ _ | .string _ _ | .regexp _ _ _ _
   | .bool _ _ | .null _ | .this _ => pure ()
   | .array _ exprs => prepareInlineExprs exprs
   | .object _ props => prepareInlineProperties props
@@ -6011,9 +6212,47 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
+/-- The initializers that a module constant may have: a primitive literal, or a
+negated number or bigint literal. -/
+def literalInit : Expr → Bool
+  | .number .. | .bigint .. | .string .. | .bool .. | .null _
+  | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
+  | _ => false
+
+/-- Translate the primitive literal slice of immutable module declarations.
+The first pass records their types; the second writes their named values. -/
+def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
+  unless d.kind == .const do
+    reject s "top-level let and var are not supported; a module binding must be const"
+  let init ← orReject d.init s "a top-level const must have an initializer"
+  unless literalInit init do
+    reject init.span "a top-level const initializer must be a primitive literal or a negated number or bigint literal"
+  let ctx ← get
+  if ctx.preparingConstants then
+    declareTopLevel s d.name
+  else
+    isolated do
+      modify fun c => { c with constants := [] }
+      declareTopLevel s d.name
+  let name ← checkName s d.name
+  -- The value is a literal, so its translation leaves nothing in the state.
+  let (type, code) ← isolated do
+    let declared ← translateAnnotation d.type
+    let code ← translateExpr (← fuelLimit) {} declared init
+    let type ← match declared with
+      | some type =>
+        if code.type.assignableTo type then pure type
+        else reject s "the constant value does not have the declared type"
+      | none => pure code.type
+    return (type, code)
+  if ctx.preparingConstants then
+    modify fun c => { c with
+      constants := c.constants ++ [{ file := c.file, name, type, exported }] }
+  return .const name type.lean (withType code.value type code.type)
+
 /-- One declaration: an output declaration, or none for an import, an
 export list or an error class. -/
-def translateDecl (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
+def translateDecl (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
     (classes : List ClassInfo) : Decl → TM (Option IR.Decl)
   | .import s names source => do translateImport s names source; return none
@@ -6024,25 +6263,56 @@ def translateDecl (thr : String → Bool) (cls : String → Option (Option Error
   | .interface s exported name typeParams fields => some <$> translateInterface s exported name typeParams fields
   | .typeAlias s exported name typeParams type => some <$> translateAlias s exported name typeParams type
   | .function s exported name typeParams params ret body =>
-    some <$> translateFunction thr cls guards classes s exported name typeParams params ret body
+    some <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
   | .enum s exported name members => some <$> translateStringEnum s exported name members
+  | .exportedVar s d => some <$> translateConstant s true d
+  | .stmt (.varDecl s d) => some <$> translateConstant s false d
+  | .stmt (.destructure s _ _ _ _) | .stmt (.objectDestructure s _ _ _ _) =>
+    reject s "top-level destructuring is not supported"
   -- `translateErrorTypes` has checked the class and written its constructor
   -- of `Thrown`. From here on, a `throw` may make an error of it.
   | .errorClass _ _ name _ => do
     modify fun c => { c with declaredClasses := c.declaredClasses ++ [name] }
     return none
-  | d => reject d.span "only imports, interfaces, types, enums and functions may appear at top level"
+  | d => reject d.span "top-level statements other than declarations are not supported"
 
 /-- The new structures precede the declaration that first needs them. Type
 preparation does not change the declaration that the semantic proof reads. -/
-def translateDeclWithInline (thr : String → Bool) (cls : String → Option (Option
+def translateDeclWithInline (m : Module) (thr : String → Bool) (cls : String → Option (Option
     ErrorCtor)) (guards : List (String × Eval.GuardTest)) (classes : List ClassInfo)
     (decl : Decl) : TM (Option IR.Decl) := do
   let before := (← get).inlineStructs.length
   prepareInline decl
-  let result ← translateDecl thr cls guards classes decl
+  let result ← translateDecl m thr cls guards classes decl
   modify fun c => { c with inlinePrefixes := c.inlinePrefixes ++ [c.inlineStructs.drop before] }
   return result
+
+/-- Gather immutable module bindings before function bodies translate. Types
+and imports resolve in source order, but function bodies may read a constant
+declared later in the file. The pass does not publish its temporary types or
+imports into the real declaration traversal. -/
+def prepareConstants (m : Module) (classes : List ClassInfo) : TM Unit := do
+  let start ← get
+  let hasOwn := m.decls.any fun
+      | .exportedVar .. | .stmt (.varDecl ..) => true
+      | _ => false
+  let hasImported := m.decls.any fun
+    | .import _ names source =>
+      ((Eval.resolvePath start.file source).bind fun file =>
+        start.interfaces.lookup file).any fun iface =>
+          names.any fun n => !n.typeOnly && iface.constants.any (·.name == n.name)
+    | _ => false
+  unless hasOwn || hasImported do return
+  modify fun c => { c with preparingConstants := true }
+  m.decls.forM fun decl => do
+    match decl with
+    | .function .. | .exports .. | .errorClass .. => pure ()
+    | _ =>
+      let _ ← translateDecl m (Eval.hoistThrows m) (Eval.errorClassOf m)
+        (Eval.guardTests m) classes decl
+      pure ()
+  let constants := (← get).constants
+  set { start with constants }
 
 def StructInfo.inlineDecl (info : StructInfo) : IR.Decl :=
   .struct info.name info.typeParams (info.fields.map fun (name, type) => (name, type.lean))
@@ -6067,6 +6337,7 @@ def Decl.exportedName? : Decl → Option String
   | .function _ true name _ _ _ _ | .interface _ true name _ _ | .typeAlias _ true name _ _
   | .enum _ true name _ | .errorClass _ true name _ => some name
   | .classDecl d => if d.exported then some d.name else none
+  | .exportedVar _ d => some d.name
   | _ => none
 
 /-- A name that two export lists of `m` name, or one list twice, with the
@@ -6097,7 +6368,9 @@ def importTarget (ifaces : List (String × Interface)) (file source : String) (n
     Option (Unit ⊕ FnInfo) := do
   let target ← Eval.resolvePath file source
   let i ← ifaces.lookup target
-  if (i.stringEnum? n.name).isSome then some (.inl ()) else (i.functions.find? (·.name == n.name)).map .inr
+  if (i.stringEnum? n.name).isSome || i.constants.any (·.name == n.name) then
+    some (.inl ())
+  else (i.functions.find? (·.name == n.name)).map .inr
 
 /-- The borrowing functions that `m` imports, under the names it binds, as
 `Eval.importedBorrows` finds them, read from the interfaces `ifaces`. -/
@@ -6141,6 +6414,64 @@ def ownExportNames (m : Module) : List String :=
     | .exports _ names none => (names.filter (!·.typeOnly)).map (·.binding)
     | _ => []
 
+/-- Constants exported directly or through a local export list keep the
+identity of their defining declaration. -/
+def Ctx.ownConstantExports (c : Ctx) (m : Module) : List ConstantInfo :=
+  let direct := m.decls.filterMap fun
+    | .exportedVar _ d => some d.name
+    | _ => none
+  (direct ++ (exportListed m).filterMap fun n =>
+      if n.typeOnly then none else some n.binding).filterMap fun name => do
+    let own ← Eval.exportedConstant m name
+    let value ← c.constants.find? fun k => k.file == c.file && k.name == own
+    return { value.rename name with exported := true }
+
+def Ctx.reexportedConstants (c : Ctx) (m : Module) : List ConstantInfo :=
+  (reexportValueNames m).filterMap fun name =>
+    if (Eval.exportedConstant m name).isSome then none else do
+      let (target, other) ← Eval.reexportSource c.file m name
+      let iface ← c.interfaces.lookup target
+      let value ← iface.constants.find? (·.name == other)
+      return { value.rename name with exported := true }
+
+/-- Each constant that the interface of `m` offers is not also a function
+that `m` exports, and a re-export of its name names a constant of the
+interface it comes from. Distinct bound names and `duplicateExport?` already
+imply this; the check states it where the borrow proof needs it. -/
+def constantExportsFaithful (c : Ctx) (m : Module) : Bool :=
+  (c.ownConstantExports m ++ c.reexportedConstants m).all fun k =>
+    (Eval.exportedFunction m k.name).isNone &&
+    (Eval.reexportSource c.file m k.name).all fun (t, o) =>
+      (c.interfaces.lookup t).any fun i => i.constants.any (·.name == o)
+
+/-- The names that `m` can export a value as: its exported constants and the
+bindings of its export lists, with or without `from`. -/
+def exportCandidates (m : Module) : List String :=
+  m.decls.flatMap fun
+    | .exportedVar _ d => [d.name]
+    | .exports _ names _ => names.map (·.binding)
+    | _ => []
+
+/-- The declaration of the constant that `m` exports as `name`, as
+`Eval.resolveExportConstant` finds it, read from the interfaces of the files
+that `m` re-exports from. -/
+def exportedConstantRef (c : Ctx) (m : Module) (name : String) : Option DeclRef :=
+  match Eval.exportedConstant m name with
+  | some own => some ⟨c.file, own⟩
+  | none => (Eval.reexportSource c.file m name).bind fun (t, o) =>
+    (c.interfaces.lookup t).bind fun i => (i.constants.find? (·.name == o)).map ConstantInfo.ref
+
+/-- The constants that the interface of `m` offers are exactly the ones that
+`m` exports, each with the declaration that it names, and a re-export of a
+name names a translated file. Each valid program passes; the check states the
+fact where the proof needs it. -/
+def constantExportsResolve (c : Ctx) (m : Module) : Bool :=
+  let offered := c.ownConstantExports m ++ c.reexportedConstants m
+  (offered.map (·.name) ++ exportCandidates m).all fun name =>
+    exportedConstantRef c m name == (offered.find? (·.name == name)).map ConstantInfo.ref &&
+    ((Eval.exportedConstant m name).isSome ||
+      (Eval.reexportSource c.file m name).all fun (t, _) => (c.interfaces.lookup t).isSome)
+
 /-- Facts that the interface of `m` passes on to the files that import from
 it. Each function of the file borrows what `Eval.moduleBorrows` says. A name
 that the file exports a function of its own as is not an exported string enum
@@ -6151,7 +6482,43 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
   (c.functions.all fun f => f.file != c.file || f.borrow == (Eval.moduleBorrows m).lookup f.name) &&
   ((ownExportNames m).all fun n => (Eval.exportedFunction m n).isNone ||
     ((Eval.enumsOf m true).lookup n).isNone && (Eval.reexportSource c.file m n).isNone) &&
-  ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone)
+  ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone) &&
+  (constantExportsFaithful c m && constantExportsResolve c m)
+
+/-- The expression under its type ascriptions. -/
+def stripAscribe : IR.Expr → IR.Expr
+  | .ascribe x _ => stripAscribe x
+  | x => x
+
+/-- The output expression is one that `translateConstant` writes for the
+primitive literal `e`, under a type ascription when the declared type asks
+for one. The check is syntactic, so it holds for every number model. -/
+def literalAgrees (e : Expr) (x : IR.Expr) : Bool :=
+  match e, stripAscribe x with
+    | .number _ text, .number v => Eval.numberLiteral text == some v
+    | .unary _ .neg (.number _ text), .numberNeg (.number v) => Eval.numberLiteral text == some v
+    | .bigint _ text, .int v => Eval.bigintLiteral text == some v
+    | .unary _ .neg (.bigint _ text), .neg (.int v) => Eval.bigintLiteral text == some v
+    | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
+    | .bool _ b, .bool b' => b == b'
+    | .null _, .none => true
+    | _, _ => false
+
+/-- The value of the first output constant named `name`. -/
+def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
+  ds.findSome? fun
+    | .const n _ x => if n == name then some x else none
+    | _ => none
+
+/-- Each module binding of the file has an output constant of its name, and
+the first such constant holds the value of the binding's literal. -/
+def constantsFaithful (m : Module) (ds : List IR.Decl) : Bool :=
+  m.decls.all fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) =>
+      match Eval.constantOf m d.name, constValue? ds d.name with
+      | some c, some x => c.init.any (literalAgrees · x)
+      | _, _ => false
+    | _ => true
 
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
@@ -6169,15 +6536,19 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let errorShapes := (← get).inlineStructs.map StructInfo.inlineDecl
   let types ← translateErrorTypes m
   let classes := (← get).errorClasses
+  prepareConstants m classes
   let decls ← m.decls.mapM
-    (translateDeclWithInline (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
+    (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
   let c ← get
   -- `translateImport` has refused each import that this check would.
   unless importsKnown c.interfaces c.file m do
     reject default "an import names a file or a name that no translated file offers"
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
-  return errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
+  let out := errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
+  unless constantsFaithful m out do
+    reject default "a module constant has no output value that matches its literal"
+  return out
 
 mutual
 
@@ -6207,6 +6578,7 @@ def Ctx.reachable (c : Ctx) : List DeclRef :=
   let own := (c.structs ++ c.inlineStructs).filter (·.file == c.file)
   let ownUnions := c.unions.filter (·.file == c.file)
   let roots := (c.aliases.filter fun a => a.exported && a.file == c.file).flatMap (·.type.declRefs) ++
+    (c.constants.filter (·.file == c.file)).flatMap (·.type.declRefs) ++
     (own.filter (·.exported)).map (·.ref) ++
     (c.enums.filter fun e => e.exported && e.file == c.file).map (·.ref) ++
     (ownUnions.filter (·.exported)).map (·.ref) ++
@@ -6295,7 +6667,8 @@ def Ctx.reexportedEnums (c : Ctx) (m : Module) : List EnumInfo :=
 
 def Ctx.interface (c : Ctx) (usesNumber : Bool) (numberVar : String)
     (listed : List (List ImportName × String) := []) (m : Module := ⟨[]⟩) : Interface :=
-  { functions := c.ownExports m ++ c.reexportedFunctions m,
+  { constants := c.ownConstantExports m ++ c.reexportedConstants m,
+    functions := c.ownExports m ++ c.reexportedFunctions m,
     structs := c.reachableStructs ++ (c.reexportInterfaces listed).flatMap fun (names, iface) =>
       iface.structs.filter fun i => i.exported && names.any fun n => n.typeOnly && n.name == i.name,
     aliases := (c.aliases.filter fun a => a.exported && a.file == c.file) ++
@@ -6592,7 +6965,12 @@ def translateWith (file source ns : String) (target : Edition := .default)
     ([s!"-- Generated by tolean {version} for {target.name} from {file}. Do not edit."] ++
       (notes.map (s!"-- tolean: " ++ ·)) ++
       header ++
-      [s!"namespace {ns}", "", "\n\n".intercalate (decls.map (·.print names) ++ obligations), "", s!"end {ns}", ""])
+      [s!"namespace {ns}", "", "\n\n".intercalate
+        ((if decls.any (· matches .const ..) then
+            decls.filter (fun d => !(d matches .function ..)) ++
+              decls.filter (· matches .function ..)
+          else decls).map (·.print names) ++ obligations),
+        "", s!"end {ns}", ""])
   let chain := (importedFiles file m).flatMap fun f => f :: ((deps.lookup f).map (·.imports)).getD []
   return { lean := text, interface := iface, imports := chain.eraseDups, notes }
 

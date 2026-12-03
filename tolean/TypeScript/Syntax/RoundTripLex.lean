@@ -61,7 +61,8 @@ def numberOK (T : Edition) (k : TokenKind) : Bool :=
 /-- A token that the lexer reads back as itself, for the target `T`, when a space or a line break follows
 its text. An identifier is a name that is not a reserved word, and a keyword is a reserved word. -/
 def TokenKind.ok (T : Edition) : TokenKind → Bool
-  | .regexp source target => target == T && RegExp.bodyOK T source
+  | .regexp source target flags =>
+    target == T && RegExp.bodyOK T source && RegExp.flagsOK flags.toList
   | .ident n => identName n && !Lex.reservedWords.contains n
   | .keyword n => Lex.reservedWords.contains n
   | .punct p => Lex.punctuators.contains p
@@ -1389,28 +1390,53 @@ theorem lexKind_number (start : Pos) {T : Edition} {k : TokenKind} (hk : numberO
 
 theorem reserved_identName : ∀ w ∈ reservedWords, identName w = true := by decide
 
-theorem lexRegExp_word (start : Pos) {T : Edition} {source : String}
-    (hOK : RegExp.bodyOK T source = true) {b : Char} (hb : b = ' ' ∨ b = '\n')
+theorem flagsOK_identPart : ∀ {flags : List Char}, RegExp.flagsOK flags = true →
+    ∀ c ∈ flags, isIdentPart c = true
+  | [], _, _, hc => by simp at hc
+  | d :: ds, h, c, hc => by
+    simp only [RegExp.flagsOK, Bool.and_eq_true] at h
+    have key : ∀ x ∈ "gimsuy".toList, isIdentPart x = true := by decide
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact key _ (by simpa using h.1.1)
+    · exact flagsOK_identPart h.2 c hc
+
+theorem takeWhile_flags {p : Char → Bool} :
+    ∀ {flags : List Char} {b : Char} {more : List Char}, (∀ c ∈ flags, p c = true) → p b = false →
+      (flags ++ b :: more).takeWhile p = flags ∧ (flags ++ b :: more).dropWhile p = b :: more
+  | [], _, _, _, hb => by simp [hb]
+  | d :: ds, b, more, h, hb => by
+    have hd : p d = true := h d (by simp)
+    obtain ⟨h1, h2⟩ := takeWhile_flags (flags := ds) (b := b) (more := more) (fun c hc => h c (by simp [hc])) hb
+    simp [hd, h1, h2]
+
+theorem lexRegExp_word (start : Pos) {T : Edition} {source flags : String}
+    (hOK : RegExp.bodyOK T source = true) (hF : RegExp.flagsOK flags.toList = true)
+    {b : Char} (hb : b = ' ' ∨ b = '\n')
     {more : List Char} {s : LexState}
-    (hs : s.rest = '/' :: (source.toList ++ '/' :: b :: more)) (hT : s.target = T) :
+    (hs : s.rest = '/' :: (source.toList ++ '/' :: (flags.toList ++ b :: more))) (hT : s.target = T) :
     lexRegExp start s =
-      .ok (.regexp source T)
-        { s with rest := b :: more, i := s.i + (source.length + 2), col := s.col + (source.length + 2) } := by
+      .ok (.regexp source T flags)
+        { s with rest := b :: more, i := s.i + (source.length + 2 + flags.length),
+                 col := s.col + (source.length + 2 + flags.length) } := by
   have hp := RegExp.validateBody_ok.mpr hOK
-  have hr := RegExp.bodyOK_read hOK (b :: more)
-  have hflags : isIdentPart b = false ∧ b ≠ '\\' := by
-    rcases hb with rfl | rfl <;> decide
-  have htail : s.rest.tail = source.toList ++ '/' :: b :: more := by simp [hs]
+  have hr := RegExp.bodyOK_read hOK (flags.toList ++ b :: more)
+  have hbi : isIdentPart b = false := by rcases hb with rfl | rfl <;> decide
+  obtain ⟨ht, hd⟩ := takeWhile_flags (more := more) (flagsOK_identPart hF) hbi
+  have hback : b ≠ '\\' := by rcases hb with rfl | rfl <;> decide
+  have htail : s.rest.tail = source.toList ++ '/' :: (flags.toList ++ b :: more) := by simp [hs]
   simp [lexRegExp, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get,
-    htail, hr, pure, EStateM.pure, hflags.1, hflags.2, hT, hp,
+    htail, hr, pure, EStateM.pure, ht, hd, hback, hF, hT, hp,
     modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
 
 theorem lexRegExp_result {start : Pos} {s s' : LexState} {k : TokenKind}
     (h : lexRegExp start s = .ok k s') :
     ∃ body rest, RegExp.readBody false false [] s.rest.tail = .ok (body, rest) ∧
       RegExp.bodyOK s.target (String.ofList body) = true ∧
-      k = .regexp (String.ofList body) s.target ∧
-      s' = { s with rest, i := s.i + (s.rest.length - rest.length), col := s.col + (s.rest.length - rest.length) } := by
+      RegExp.flagsOK (rest.takeWhile isIdentPart) = true ∧
+      k = .regexp (String.ofList body) s.target (String.ofList (rest.takeWhile isIdentPart)) ∧
+      s' = { s with rest := rest.dropWhile isIdentPart,
+                    i := s.i + (s.rest.length - rest.length + (rest.takeWhile isIdentPart).length),
+                    col := s.col + (s.rest.length - rest.length + (rest.takeWhile isIdentPart).length) } := by
   unfold lexRegExp at h
   rw [bind_eq (get_eq s)] at h
   cases hr : RegExp.readBody false false [] s.rest.tail with
@@ -1424,26 +1450,33 @@ theorem lexRegExp_result {start : Pos} {s s' : LexState} {k : TokenKind}
     · simp [failFrom, here, bind, EStateM.bind, get, getThe, MonadStateOf.get,
         EStateM.get, throw, throwThe, MonadExceptOf.throw, EStateM.throw, pure, EStateM.pure] at h
     · simp only [EStateM.pure, EStateM.bind] at h
-      cases hp : RegExp.validateBody s.target (String.ofList body) with
-      | error message =>
-        simp [hp, failFrom, here, bind, EStateM.bind, get, getThe, MonadStateOf.get,
+      split at h
+      · simp [failFrom, here, bind, EStateM.bind, get, getThe, MonadStateOf.get,
           EStateM.get, throw, throwThe, MonadExceptOf.throw, EStateM.throw, pure, EStateM.pure] at h
-      | ok result =>
-        cases result
-        rw [hp] at h
-        simp only [EStateM.pure, EStateM.bind, modify, modifyGet,
-          MonadStateOf.modifyGet, EStateM.modifyGet, EStateM.Result.ok.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        exact ⟨body, rest, rfl, RegExp.validateBody_ok.mp hp, rfl,
-          by rw [RegExp.readBody_length hr]⟩
+      · rename_i hF
+        simp only [EStateM.pure, EStateM.bind] at h
+        cases hp : RegExp.validateBody s.target (String.ofList body) with
+        | error message =>
+          simp [hp, failFrom, here, bind, EStateM.bind, get, getThe, MonadStateOf.get,
+            EStateM.get, throw, throwThe, MonadExceptOf.throw, EStateM.throw, pure, EStateM.pure] at h
+        | ok result =>
+          cases result
+          rw [hp] at h
+          simp only [EStateM.pure, EStateM.bind, modify, modifyGet,
+            MonadStateOf.modifyGet, EStateM.modifyGet, EStateM.Result.ok.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          refine ⟨body, rest, rfl, RegExp.validateBody_ok.mp hp, by simpa using hF, rfl, ?_⟩
+          rw [RegExp.readBody_length hr]
 
-theorem lexKind_regexp_word (start : Pos) {T : Edition} {source : String}
-    (hOK : RegExp.bodyOK T source = true) {b : Char} (hb : b = ' ' ∨ b = '\n')
+theorem lexKind_regexp_word (start : Pos) {T : Edition} {source flags : String}
+    (hOK : RegExp.bodyOK T source = true) (hF : RegExp.flagsOK flags.toList = true)
+    {b : Char} (hb : b = ' ' ∨ b = '\n')
     {more : List Char} {s : LexState}
-    (hs : s.rest = '/' :: (source.toList ++ '/' :: b :: more)) (hT : s.target = T) :
+    (hs : s.rest = '/' :: (source.toList ++ '/' :: (flags.toList ++ b :: more))) (hT : s.target = T) :
     lexKind start '/' s =
-      .ok (.regexp source T)
-        { s with rest := b :: more, i := s.i + (source.length + 2), col := s.col + (source.length + 2) } := by
+      .ok (.regexp source T flags)
+        { s with rest := b :: more, i := s.i + (source.length + 2 + flags.length),
+                 col := s.col + (source.length + 2 + flags.length) } := by
   obtain ⟨tail, hprefix⟩ := RegExp.bodyOK_prefix hOK
   have hc : startsWith s.rest "/(?:".toList = true := by
     simp [hs, hprefix, startsWith]
@@ -1451,13 +1484,14 @@ theorem lexKind_regexp_word (start : Pos) {T : Edition} {source : String}
   rw [if_neg (by decide), bind_eq (peekChar_eq 1 s)]
   rw [if_neg (by simp), if_neg (by decide), if_neg (by decide), if_neg (by decide)]
   rw [bind_eq (get_eq s), if_pos (by simpa using hc)]
-  exact lexRegExp_word start hOK hb hs hT
+  exact lexRegExp_word start hOK hF hb hs hT
 
-theorem regexpWord_drop {source : String} {b : Char} {more : List Char} {s : LexState}
-    (hs : s.rest = '/' :: (source.toList ++ '/' :: b :: more)) :
-    s.rest.drop (source.length + 2) = b :: more := by
-  rw [hs]
-  simp [List.drop_append]
+theorem regexpWord_drop {source flags : String} {b : Char} {more : List Char} {s : LexState}
+    (hs : s.rest = '/' :: (source.toList ++ '/' :: (flags.toList ++ b :: more))) :
+    s.rest.drop (source.length + 2 + flags.length) = b :: more := by
+  rw [hs, show '/' :: (source.toList ++ '/' :: (flags.toList ++ b :: more)) =
+    ('/' :: (source.toList ++ '/' :: flags.toList)) ++ b :: more by simp]
+  exact List.drop_left' (by simp; omega)
 
 /-- The lexer reads the text of a printable token `k`, followed by a space or a line break, as `k`. -/
 theorem lexKind_text (start : Pos) {T : Edition} {k : TokenKind} (hk : k.ok T = true) {b : Char}
@@ -1480,18 +1514,17 @@ theorem lexKind_text (start : Pos) {T : Edition} {k : TokenKind} (hk : k.ok T = 
     exact lexKind_punct start (by simpa using hk) hb hs
   | string v =>
     refine ⟨'"', by simp [TokenKind.text, quote_toList], lexKind_string start v hs hf⟩
-  | regexp source target =>
+  | regexp source target flags =>
     simp only [TokenKind.ok, Bool.and_eq_true, beq_iff_eq] at hk
-    have hOK := hk.2
-    have heq := hk.1
+    obtain ⟨⟨heq, hOK⟩, hF⟩ := hk
     subst target
-    have hsrc : s.rest = '/' :: (source.toList ++ '/' :: b :: more) := by
+    have hsrc : s.rest = '/' :: (source.toList ++ '/' :: (flags.toList ++ b :: more)) := by
       simpa [TokenKind.text] using hs
     refine ⟨'/', by simp [TokenKind.text], ?_⟩
-    have hl : (TokenKind.regexp source T).text.toList.length = source.length + 2 := by
-      simp [TokenKind.text]
+    have hl : (TokenKind.regexp source T flags).text.toList.length = source.length + 2 + flags.length := by
+      simp [TokenKind.text]; omega
     rw [hl]
-    simpa only [skipped, regexpWord_drop hsrc] using lexKind_regexp_word start hOK hb hsrc hT
+    simpa only [skipped, regexpWord_drop hsrc] using lexKind_regexp_word start hOK hF hb hsrc hT
   | number t => exact lexKind_number start hk hb hs hf hT
   | bigint t => exact lexKind_number start hk hb hs hf hT
   | eof => simp [TokenKind.ok] at hk
@@ -1512,9 +1545,9 @@ theorem noTrivia_text {T : Edition} {k : TokenKind} (hk : k.ok T = true) {b : Ch
     obtain ⟨h1, h2, h3⟩ := not_trivia (P := isIdentStart) (by decide) hc
     exact ⟨h1, h2, fun h => absurd h h3⟩
   cases k with
-  | regexp source target =>
+  | regexp source target flags =>
     simp only [TokenKind.ok, Bool.and_eq_true] at hk
-    obtain ⟨tail, hp⟩ := RegExp.bodyOK_prefix hk.2
+    obtain ⟨tail, hp⟩ := RegExp.bodyOK_prefix hk.1.2
     simp [TokenKind.text, hp, NoTrivia, isSpace, isLineBreak]
   | ident n =>
     simp only [TokenKind.ok, Bool.and_eq_true] at hk
@@ -1941,12 +1974,13 @@ theorem lexPunct_ok {start : Pos} {s s' : LexState} {k : TokenKind} (hf : Fits s
 /-- Every token that `lexKind` gives is printable. -/
 theorem lexRegExp_ok {start : Pos} {s s' : LexState} {k : TokenKind}
     (h : lexRegExp start s = .ok k s') : k.ok s.target = true ∧ Kept s s' := by
-  obtain ⟨body, rest, hr, hOK, rfl, rfl⟩ := lexRegExp_result h
-  refine ⟨by simpa [TokenKind.ok] using hOK, rfl, rfl, rfl, ?_⟩
+  obtain ⟨body, rest, hr, hOK, hF, rfl, rfl⟩ := lexRegExp_result h
+  refine ⟨by simpa [TokenKind.ok] using ⟨hOK, hF⟩, rfl, rfl, rfl, ?_⟩
   intro hf
   obtain ⟨consumed, hchars, _, _⟩ := RegExp.readBody_frame _ _ _ _ _ _ hr
   have hlength := congrArg List.length hchars
-  simp only [List.length_tail, List.length_append, List.length_cons] at hlength
+  have hsplit := congrArg List.length (List.takeWhile_append_dropWhile (p := isIdentPart) (l := rest))
+  simp only [List.length_tail, List.length_append, List.length_cons] at hlength hsplit
   simp only [Fits] at hf ⊢
   omega
 

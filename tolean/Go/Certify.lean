@@ -152,9 +152,11 @@ mutual
 
 /-- The variables that `e` reads. -/
 def exprVars : IR.Expr → List String
+  | .const _ => []
   | .var n => [n]
   | .push n a | .update _ n a => n :: exprVars a
   | .matchNull n a b _ => n :: (exprVars a ++ exprVars b)
+  | .letIn n a b => n :: (exprVars a ++ exprVars b)
   | .call _ args | .tuple args | .ext _ args | .list args _ => exprVarsList args
   | .struct fields _ _ => exprVarsFields fields
   | .structUpdate base fields => exprVars base ++ exprVarsFields fields
@@ -223,9 +225,11 @@ mutual
 /-- `e` and each expression inside it. -/
 def subExprs (e : IR.Expr) : List IR.Expr :=
   e :: match e with
+  | .const _ => []
   | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
   | .push _ a | .update _ _ a => subExprs a
   | .matchNull _ a b _ => subExprs a ++ subExprs b
+  | .letIn _ a b => subExprs a ++ subExprs b
   | .call _ args | .tuple args | .ext _ args | .list args _ => subExprsList args
   | .struct fields _ _ => subExprsFields fields
   | .structUpdate base fields => subExprs base ++ subExprsFields fields
@@ -1294,8 +1298,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "open tolean.Go.Certify",
     "open tolean.Go.Eval (Val)",
     ""] ++
-    -- A loop lemma's proof and a link theorem with one unfold the IR of the
-    -- whole package, which can be deeper than the default allows.
+    -- A link theorem unfolds the IR of the whole package. Its depth grows
+    -- with list and tuple width and with call depth, so every package with
+    -- a loop keeps the raised limit until the link proofs are split (#438).
     (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
     (structs.filterMap fun (n, fs) => structEq transNs n fs) ++

@@ -347,6 +347,24 @@ theorem getKey_encRecord_join_of_prefix (p : String) (hp : safeKeyPrefix p = tru
       some (encUndef enc (record.get? (JSString.ofString p ++ s)).join) := by
   rw [getKey_encRecord_of_prefix p hp (encUndef enc) record s, encUndef_join]
 
+/-- The record lookup of a literal key that names no `Object.prototype`
+property, with no guard. -/
+theorem getKey_encRecord_of_literal (p : String) (hp : safeKeyLiteral p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord V) :
+    getKey (record.fields.map fun (k, v) => (k, enc v)) (JSString.ofString p) =
+      some (encUndef enc (record.get? (JSString.ofString p))) := by
+  apply getKey_encRecord_of_success
+  apply (getKey_success_iff _ _).2
+  apply Or.inr
+  simpa [safeKeyLiteral] using hp
+
+/-- The same for a record of optional values, flattened. -/
+theorem getKey_encRecord_join_of_literal (p : String) (hp : safeKeyLiteral p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord (Option V)) :
+    getKey (record.fields.map fun (k, v) => (k, encUndef enc v)) (JSString.ofString p) =
+      some (encUndef enc (record.get? (JSString.ofString p)).join) := by
+  rw [getKey_encRecord_of_literal p hp (encUndef enc) record, encUndef_join]
+
 /-- A read of a trusted record gives its own property or `undefined`, as the
 record model's lookup does. No premise is needed, because the object has no
 prototype. -/
@@ -630,5 +648,38 @@ this lemma for a side condition itself, as in a loop's invariant. -/
   decList_list_null dec enc h hn xs
 
 @[simp] theorem decNull_null {α : Type} (dec : Option (Val N) → α) : decNull dec (some .null) = none := rfl
+
+theorem placeBindings_names (places : List (Option String)) (values : List (Val N)) :
+    (placeBindings places values).map Prod.fst = places.filterMap id := by
+  induction places generalizing values with
+  | nil => rfl
+  | cons place places ih =>
+    cases place <;> simp [placeBindings, ih]
+
+theorem patternBindings_names (pattern : Syntax.ArrayPattern) (values : List (Val N)) :
+    (patternBindings pattern values).map Prod.fst = pattern.names := by
+  obtain ⟨places, rest⟩ := pattern
+  cases rest <;> simp [patternBindings, Syntax.ArrayPattern.names, placeBindings_names]
+
+theorem callbackBindings_names {p : Syntax.Param} {argument : Val N} {bindings : Env N}
+    (h : callbackBindings p argument = some bindings) :
+    bindings.map Prod.fst = p.boundNames := by
+  cases hp : p.pattern with
+  | none =>
+    simp [callbackBindings, hp] at h
+    subst bindings
+    simp [Syntax.Param.boundNames, hp]
+  | some pattern =>
+    cases hv : iterValues argument with
+    | none => simp [callbackBindings, hp, hv] at h
+    | some values =>
+      simp [callbackBindings, hp, hv] at h
+      subst bindings
+      simpa [Syntax.Param.boundNames, hp] using patternBindings_names pattern values
+
+theorem callbackEnv_of_bindings {p : Syntax.Param} {argument : Val N} {bindings : Env N}
+    (h : callbackBindings p argument = some bindings) (env : Env N) :
+    callbackEnv env p argument = some (bindings.reverse ++ env) := by
+  simp [callbackEnv, h]
 
 end tolean.TypeScript.Eval

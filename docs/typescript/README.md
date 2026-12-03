@@ -133,15 +133,17 @@ reading. There are three such cases:
   It does not stop at `-`, `&`, `|`, `.`, `!` or `?`, which can occur in
   types. Nor does it stop at `>>`, `>=`, `<<` or `<=`, because TypeScript
   rescans `>` when it closes type arguments.
-  It keeps refusing tokens that it cannot rule out this
-  way. The refusal of `f(a < b, c > d)` is a known gap tracked by
-  [#208](https://github.com/shihangw/tolean/issues/208), not an intended
-  restriction. TypeScript 6.0.3 reads two comparisons there, so the parser
-  should accept it without extra parentheses. The remaining work is a
-  speculative type-list parse followed by TypeScript's follow-token test.
-  Its round-trip proof needs a stronger relation between source tokens and
-  printed tokens. The [plan](../plans/pure-typescript.md#unfinished-parser-work)
-  tracks that work.
+  The parser also accepts `f(a < b, c > d)`. After each `>` that could close
+  type arguments, it applies TypeScript 6.0.3's follow-token test. That test
+  rejects `d`, because `d` can start an expression on the same line. If every
+  such `>` fails the test, `tsc` cannot read type arguments, so the parser
+  reads comparisons. A `>` followed by `=` or another `>` fails the test
+  too, because TypeScript reads `>=`, `>>` and `>>=` as one token, which
+  cannot close type arguments. So `f(a < b, c >= d)` and `f(a < b, c >> d)`
+  are comparisons. The parser still refuses `f(a < b, c > (d))`, because `(`
+  can follow type arguments. It also refuses a `>` followed by a line break,
+  because `tsc` reads `f(a < b, c >` and `d` on the next line as type
+  arguments followed by `d`, and reports a missing comma.
 - `(a)` followed by `{`. `tsc` reads an arrow function that is missing its
   `=>`, but JavaScript reads `(a); {`.
 - `(a)`, then a line break, then `=>`. `tsc` reads an arrow function, but
@@ -155,6 +157,19 @@ with a return type and one whose body is in braces. It also refuses one with
 an optional parameter: `(a?: T) => a` starts like the conditional `(a ? …`.
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
+
+The element parameter of a callback may be an array pattern when the array
+holds tuples, as in `entries.map(([k, v]) => v)`. This works for `map`, with
+or without the index, and for `filter`, `find`, `some`, `every` and `reduce`.
+Each place of the pattern is a name or a hole, as in local destructuring. The
+output names its parameter after the last name of the pattern and binds each
+name with a `let` of a projection, such as `fun v => let k := v.1; let v :=
+v.2; v`. The translator refuses a pattern on an array whose elements are not
+tuples, a rest element, a pattern longer than the tuple, and a pattern for
+the accumulator of `reduce` or the index of `map`. The parser refuses an arrow
+whose pattern parameter has a return type, such as `([k]): number => 1`. The
+certificate of `every` on an array of tuples fails, with or without a pattern
+([#446](https://github.com/shihangw/tolean/issues/446)).
 
 The parser reads `new` only before a name and its arguments in parentheses,
 such as `new Map<string, bigint>()`. It refuses `new a.b()`, `new.target`
@@ -366,8 +381,8 @@ narrow in the catch handler. The protected body still rejects calls.
 
 #### Regular expressions
 
-The translator accepts `test` on flagless regular expressions with a string
-argument. It also accepts the restricted first-match replacement below.
+The translator accepts `test` on regular expressions with a string
+argument. It also accepts the restricted replacement below.
 It still refuses `match` with a regex argument.
 The parser accepts flagless
 literals that start with a non-capturing group, such as `/(?:a|ab)/`.
@@ -377,25 +392,58 @@ weakening the parser's round-trip proof. Plain `/a/` literals remain refused.
 Before a regex statement, end the preceding simple statement with a
 semicolon; do not rely on a line break to separate them.
 
+The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
+each at most once, and the round-trip proof covers them. The parser refuses
+`d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
+repeated flags and flags written as escapes. The translator accepts four flags:
+
+- `m` lets `^` and `$` also match next to a line terminator.
+- `s` lets `.` match a line terminator. It needs the target ES2018 or later.
+- `i` compares characters without case, but only when every character and
+  class bound in the pattern is ASCII. So `/(?:\s)/i` and `/(?:é)/i` are
+  refused. Case-insensitive matching uses the Unicode case tables of the
+  engine, which change between Unicode versions. For an ASCII pattern the
+  result is the same on every version, because the spec never lets a
+  character from 128 up match an ASCII one.
+- `g` is accepted only on a literal that is the direct argument of `replace`
+  or `replaceAll`. With `g`, `test` reads and writes `lastIndex`, which the
+  model does not keep, so `g` on `test` or on a variable is refused.
+
+The translator refuses `u` and `y`. `u` changes the pattern grammar and
+makes matching work on code points, and `y` makes `lastIndex` observable.
+
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
 corpus tests also compare literal syntax with `tsc` and check source round
 trips. Translation corpus tests cover `test`, and interpreter tests compare
 its results with Node, including repeated calls and UTF-16 surrogate inputs.
 
-The model uses ordered backtracking without flags. It includes character
+The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.
 It proves termination with the remaining minimum and input length, rather
 than interpreting fuel exhaustion as failure to match. See the
 [decision record](../decisions/2026-11-14-regexp-subset.md) for the intended
 source subset and the restrictions on future `match` support.
 
-`s.replace(/(?:pattern)/, "replacement")` replaces the first match. The
-pattern may contain captures. The replacement must be a string literal
-without dollar signs, because substitution tokens and replacement callbacks
-are not modeled. Dynamic replacements and regex aliases in this call are
-refused. Flags, named groups and the other pattern restrictions above still
-apply. Empty matches insert the replacement at the first matching position.
+`s.replace(/(?:pattern)/, "replacement")` replaces the first match. With `g`,
+`s.replace(/(?:pattern)/g, "replacement")` and
+`s.replaceAll(/(?:pattern)/g, "replacement")` replace every match. After an
+empty match the search moves on by one code unit, as in JS. `replaceAll`
+needs the target ES2021, and it is refused without `g`, because JS throws a
+`TypeError` there. The
+pattern may contain captures. The replacement must be a string literal, and
+its dollar patterns follow GetSubstitution (§22.1.3.19.1). `$$` gives a
+dollar sign, `$&` the match, `` $` `` the text before it and `$'` the text
+after it. `$n` and `$nn` give a capture, or the empty string when the capture
+did not take part. `$<` stays literal, because the subset has no named
+groups.
+
+The translator refuses `$0`, and `$n` or `$nn` past the last capture. ES2015
+to ES2022 leave those to the engine, and ES2023 gave them a fixed meaning, so
+the result would differ between editions. Dynamic replacements, replacement
+callbacks and regex aliases in this call are also refused. The flag rules,
+named groups and the other pattern restrictions above still apply. Empty matches
+insert the replacement at the first matching position.
 
 #### Certificates
 
@@ -725,6 +773,38 @@ operation in the interpreter. A file with imports has no certificate yet.
 `corpus/translate/projects/` holds projects that the translator must accept
 and compile, and projects that it must refuse.
 
+### Module constants
+
+A file may declare constants at the top level, outside every function, when
+each value is a primitive literal or a negated number or bigint literal:
+
+```ts
+const MAX_ITEMS = 10;
+export const LABEL = "items";
+```
+
+Each constant becomes a Lean definition, such as `def MAX_ITEMS`, and a
+function reads it by name. Another file may import an exported constant or
+re-export it, with or without a new name. The interpreter resolves the same
+names, so `program_sound` covers these reads, and files with literal
+constants certify.
+
+The translator refuses these forms:
+
+- An initializer that is not a literal, such as a call, `new Date()`,
+  `Math.random()`, an array or an object.
+- Top-level `let` and `var`, top-level destructuring, and top-level
+  statements other than declarations.
+- An assignment to a module constant.
+- An import cycle between files.
+- A function body that could read a module constant while a local binding of
+  the same name is uninitialized. JS throws a ReferenceError for such a read.
+  In straight-line code `tsc` rejects it too, with TS2448. A closure that
+  runs after the local is initialized is a gap: `tsc` accepts it, but
+  Tolean refuses it, because the output cannot throw at a read. The
+  [decision record](../decisions/2026-12-02-module-literal-constants.md)
+  explains why.
+
 ## The subset
 
 The TypeScript translation is a shallow embedding, which means it maps
@@ -1046,7 +1126,23 @@ function count(counts: Record<string, number>, key: string): number {
 }
 ```
 
-A guard must be in the same callback or loop body as the read.
+A guard around an array callback also covers the reads in the callback,
+as long as the callback reads the same record and key. This works for
+`map`, `filter`, `find`, `findIndex`, `findLast`, `some` and `every`:
+
+```ts
+function shift(counts: Record<string, number>, key: string, xs: number[]): number[] {
+  if (Object.hasOwn(counts, key)) {
+    return xs.map((x) => (counts[key] ?? 0) + x);
+  }
+  return xs;
+}
+```
+
+A guard around a loop, a `reduce` or a sort comparator does not cover the
+reads in its body. Put the guard inside the body instead. The proof of a
+loop step must show that every step keeps each fact that it assumes, and
+the certificate generator does not yet write that part for a guard.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
@@ -1062,8 +1158,20 @@ function count(counts: Record<string, number>, id: string): number {
 ```
 
 The certificate for `count` has no premise. A prefix that starts such a
-name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
-key must be written in the read itself, not bound to a local first. See the
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The key
+can also be bound to a local first, when nothing assigns the local again.
+A literal key alone needs no guard when it is not a name of
+`Object.prototype`:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  const key = `item:${id}`;
+  return (counts[key] ?? 0) + (counts["apple"] ?? 0);
+}
+```
+
+A safe local read inside a callback still needs a guard, because the
+callback's proof does not see the binding. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1379,11 +1487,13 @@ Tolean rejects these, among others:
   covers its branch after other bindings. A negated guard that returns or
   continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
   `has` a guard. Required certificates cover each form over number-valued
-  and optional-valued records. A guard outside a callback or loop body
-  does not cover reads inside it.
+  and optional-valued records. A guard around an array callback covers
+  the callback's reads of the same record and key. A guard around a loop,
+  a `reduce` or a sort comparator does not cover reads inside it.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
-  no premise.
+  no premise. Neither does a local bound once to such a key, or a literal
+  key that names no property of `Object.prototype`.
   It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See

@@ -12,10 +12,12 @@ it.
   `Go.sliceSet` is `List.set` at a non-negative index. Go evaluates the
   operands of the index and the right side first, in the usual order, and
   only then tests the index and stores the value (Go specification,
-  "Assignment statements"). The output does the same. It checks the divisors
-  and indexes of `i` and then of `e`, then tests the index with
+  "Assignment statements"). The output does the same. Arithmetic index
+  values, unary minus and fields of direct struct literals are evaluated
+  first. For plain nested indices, it checks the divisors
+  and indexes of `e` and then of `i`. It then tests the target index with
   `Go.sliceFault`, then sets the element. So a division by zero in `e` panics
-  before an index out of range does.
+  before an out-of-range target index does.
 - The interpreter has the same rule (`Eval.setIndex`), and
   `Proof.setIndex_sound` shows that the code agrees with it.
 - The list model is exact only when no other slice shares the array of
@@ -62,3 +64,208 @@ length, so a set element would change what later iterations see.
   (`Eval.lenBuiltin`).
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.
+- A checked value `e` together with other checked index forms that need eager
+  or hoisted evaluation phases. These include conversions, unary plus,
+  fields reached through another index and computations inside nested indices, as well as calls, `len`,
+  `&&`, `||` and slice bounds when the existing order guard cannot keep
+  their checks in gc's order.
+
+## Follow-up: ordinary checks in the left index (#459)
+
+Main CI on `5bc52aa` failed with differential seed `87532376`. The assignment
+was `v187[v186[v185]] = 835 - v186[p1]`, with `v185 = 13` and two elements
+in `v186`. The interpreter and output tested `[13]` first, but gc tested
+`[p1]` first. This rule was wrong since #351 introduced index assignment.
+The preceding main commit has identical Go code, so the TypeScript change
+in `5bc52aa` did not cause it.
+
+Go's specification fixes the order of calls but leaves ordinary operand
+order open. gc evaluates the right side before the deferred checks of the
+left index. For these deferred forms, the interpreter evaluates `[e, i]`, and `Pure.divisors`
+orders the checks of `sliceSet` the same way. The target's own bounds check
+still comes last. The shared IR evaluator and `Go.sliceSet` need no change.
+
+This is not a blanket reversal of lexical call order. The proved path
+refuses a checked right side when the left index has checks inside a call,
+`len`, `&&` or `||`, even when both operands' checks are inside calls. The same guard
+refuses a slice in the left index after a checked right side, even when
+the right side also contains a slice. These forms need separate hoisting phases before they can be
+accepted. The minimized corpus fixture `index_assign_order.go` runs against
+Go, the interpreter, the IR and printed Lean in every differential run.
+
+`translate_sound` and the package soundness statements are unchanged.
+The auxiliary `Proof.setIndex_sound` now takes the translation and
+evaluation of `[e, i]` instead of `[i, e]`.
+
+### Review follow-up: binary logical operations (#460)
+
+The first fix missed checked `&&` and `||` operations in the left index.
+Go's order-of-evaluation rule gives these operations lexical order too.
+For `xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]`, gc tests `[13]` first,
+but the first fix tested `[j]` first. Main had this case right.
+
+`orderScope` now treats the operands of both logical operators as hoisted.
+The assignment guard refuses them with a checked right side until the
+lowering can preserve their lexical order. The ordinary expression guard
+also refuses mixtures of hoisted logical checks and ordinary checks.
+The runtime-backed regressions include the reviewer's exact function and
+its `||` counterpart. The corpus keeps accepted cases with an unchecked
+right side or an unchecked logical left side, so these do not regress.
+
+The audit covers every expression that the Go translator emits. Unary `!`
+only evaluates its one operand, so its analysis recurses without changing
+the order. Go has no conditional expression. The translator does not emit
+the shared IR's conditional, nullish, or proposition short-circuit forms,
+and it refuses receive operations. `orderScope` now returns `none` for
+unsupported IR constructors instead of assuming they have no checks.
+Tests record this conservative result for `ite`, `coalesce`, `matchNull`,
+`propAnd` and `propOr`. A translation that starts emitting these forms will
+need to extend the analysis.
+
+### Review follow-up: eager index values (#460)
+
+The second review found that the first fix also reversed eager computations.
+gc's `safeExpr` leaves addressable index operands in place but materializes
+other index values before the right side. For `xs[ys[13]+0] = ys[677]`,
+gc panics at `[13]`, not `[677]`. Division, conversions and dynamic struct
+fields exposed the same mistake. Main had these cases right.
+
+The evaluator now distinguishes arithmetic index values from deferred
+indices. `Eval.indexFirst` recognizes an arithmetic expression at the root,
+including parentheses. Its checks precede those of the right side. The
+Go IR operation `sliceSetIndexFirst` records this order for `Pure.divisors`;
+it prints the same `Go.sliceSet` call. Both modes check the final target
+index only after both operands. The new auxiliary theorem
+`Proof.setIndex_first_sound` covers the eager mode. The existing
+`Proof.setIndex_sound` and public soundness statements are unchanged.
+
+The deferred mode now also checks the original source expression.
+`Pure.deferredIndex` admits only names, literals, parentheses and plain
+nested indices when both sides have checks. Other eager forms need the
+separate index-first mode or remain refused. A conversion may
+disappear in the IR, so an IR-only test cannot enforce this rule.
+
+The corpus compares the review's arithmetic, division and dynamic struct
+reproductions against Go, the interpreter, the IR and printed Lean.
+A runtime-backed refusal regression covers the conversion reproduction.
+`go run ./ordercheck` from `tests/go` runs the review's complete 416-shape
+matrix against Go, the interpreter and the IR. It allows refusals but
+requires the original deferred case to remain accepted and requires zero
+mismatches.
+
+### Acceptance follow-up: unary minus and direct struct fields (#460)
+
+Unary minus is equivalent to subtraction from zero, so it uses the existing
+index-first lowering. A field of a direct struct literal also uses that
+lowering because gc materializes the struct before the right side. This
+recovers ordinary dynamic fields and logical-only struct operands when the
+existing check-order guard accepts their order. Each recovered family has
+four accepted runtime-backed cases: a failed index-value computation, a
+failed right side, a failed target bounds check, and a successful store.
+The existing eager proof covers them without a new evaluation phase.
+
+The matrix now requires 105 accepted shapes out of 416, with zero
+mismatches. It also requires the unary-minus and direct-struct regressions
+to remain accepted. Unary plus is deliberately separate because gc can
+erase it rather than materialize a value.
+
+The computed nested index `ys[13 % (x+1)]` cannot use either complete-operand
+order. With `x = -1` and `j = 677`, gc reports division by zero before the
+right-side `ys[j]`. With `x = 20` and the same `j`, gc reports `[677]` before
+the nested element check `[13]`. Runtime-backed refusal tests cover both
+cases. Supporting this form needs an eager bound computation followed by a
+deferred element check, not the existing single eager mode.
+
+### Review follow-up: struct-comparison operands (#460, #462)
+
+gc materializes the operands of struct `==` and `!=` before ordinary
+surrounding checks. In `Target{ys[12], Atom{ys[13]} == Atom{0}}`, it checks
+`[13]` first even though the `[12]` field comes first. The interpreter
+evaluates fields in order, so this mixture must be refused until its
+hoisting is modeled. This hole already existed on main. The direct-struct
+recovery exposed it again after the earlier head had refused the checked
+assignment.
+
+The translator now marks each struct-comparison operand while its type is
+still known. The Go IR's `structOperand` is an identity in the evaluator
+and printer, but `orderScope` treats its checks as hoisted. Scalar equality
+is unchanged. The marker propagates through nested comparisons, Boolean
+operators, fields and literal elements, so the ordinary expression guard
+also refuses the bad mixture outside index assignments.
+
+The new auxiliary `Proof.structOperand_eval` proves that the marker does
+not change a value. Existing theorem statements are unchanged. Runtime
+regressions cover equality, inequality, reversed field order, a nested
+comparison and a plain local declaration. The first two reproduce the
+reported order mismatch; the others cover the guard's scope.
+
+`go run ./ordercheck --struct` runs the reviewer's complete 460-shape
+integer-first struct matrix. It requires 135 accepted shapes and zero
+mismatches. The original 416-shape matrix still requires 105 accepted
+shapes and zero mismatches. Mixed checked struct-comparison operands are
+another refused family tracked by #462.
+
+### Final scope and prefix recovery (#460, #462)
+
+The global guard now accepts hoisted checks followed by ordinary checks.
+`orderJoin` refuses only an ordinary check before a later hoisted one.
+Each child scope must pass this test before `orderHoist` combines its checks.
+This recovers the reviewer's ordinary `BoolFirst` declaration across all
+four inputs: success, either check failing and the alternate successful
+field values. The reversed-field-order comparison and the original checked
+logical assignment cases now have accepted regressions instead of refusal
+tests. These tests compare Go with the interpreter, IR and printed Lean.
+
+The ordinary expression `ys[13] + Atom{ys[j]}.V` exposed a separate hole
+that already existed on main. gc materializes the selected literal before
+the earlier scalar operand. The existing analysis handles this context
+without a new IR marker or a new lowering phase. `orderScopeAt` runs first
+with the existing lexical-operation markers, then again with the fields of
+selected direct literals treated as hoisted. Both passes must succeed.
+Marking every struct as hoisted in a single pass is unsound because gc can
+still evaluate a later call before an earlier literal's ordinary checks.
+The two passes retain that distinction. An unselected declaration literal
+does not acquire this extra marker.
+
+Two runtime-backed ordinary-expression regressions refuse the reported
+expression and a nested arithmetic version. The ordinary-declaration matrix
+from the review is committed as `go run ./ordercheck --ordinary`. It checks
+the same 460 shapes with `v := int(left) + int(right)`. The required counts
+are now 141 accepted of 416 assignments, 168 of 460 struct assignments and
+189 of 460 ordinary declarations. Every matrix requires zero mismatches.
+The previous ordinary baseline accepted 148 with 11 mismatches, so this
+round gains 52 correct accepted cases at the recorded input. It recovers
+54 previously refused cases. Two previously matching observations now
+remain refused because slice and computed-index element checks need a
+separate phase from literal materialization.
+
+Ordinary checks before selected-literal materialization, or before lexical
+operations, remain refused when these guards cannot establish their order.
+The remaining families stay with #462. This is the last scope expansion
+for #460; further holes that predate this PR belong to that follow-up.
+
+### Call-argument boundary correction (#460)
+
+The materialization pass must not compare the ordinary checks of one
+function argument with selected-literal checks in another. gc evaluates
+`Sum(ys[i], Atom{ys[j]}.V)` in argument order. The previous guard refused
+this function even though main accepted it correctly.
+
+For IR function calls, the materialization pass now checks each argument
+before it combines their summaries. The lexical-operation pass still
+compares all arguments, so a later nested call cannot pass an earlier
+ordinary check. A materialization conflict within a single argument is
+still refused. Both negative cases have Lean tests.
+
+Four accepted runtime-backed inputs cover both successful sums and either
+argument failing. Every differential run compares them with Go in the
+interpreter, IR and printed Lean. The three committed matrix counts stay
+141 of 416, 168 of 460 and 189 of 460, with zero mismatches. The separate
+12-case call-field probe accepts all 12 with zero mismatches, so it recovers
+the eight cases that main accepted.
+
+This follow-up changes no theorem statement. Across the PR, the auxiliary
+`Proof.setIndex_sound` statement did change: its operand evaluation premise
+uses `[e, i]` instead of `[i, e]`. The public soundness statements remain
+unchanged. The pre-existing slice-literal materialization hole stays in
+#462 and is not changed here.

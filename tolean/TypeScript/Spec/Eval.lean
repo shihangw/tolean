@@ -254,6 +254,12 @@ guard. -/
 def safeKeyPrefix (p : String) : Bool :=
   objectPrototypeNames.all fun n => !(JSString.ofString p).units.isPrefixOf (JSString.ofString n).units
 
+/-- The literal `p` is no name of `Object.prototype`, so a read of the key
+`p` alone, such as `r["apple"]`, finds an own property or `undefined`. The
+certificate generator uses this to prove such a read with no guard. -/
+def safeKeyLiteral (p : String) : Bool :=
+  !objectPrototypeNames.any fun n => JSString.ofString n == JSString.ofString p
+
 /-- `obj.name` on an object literal with `fields` (`OrdinaryGet`, ECMA-262
 §10.1.8.1): the value of its own property, or `undefined` when it has none.
 A property of `Object.prototype` leaves the subset. -/
@@ -567,11 +573,19 @@ def stringAt (s : JSString) (k : Int) : Val N :=
   | some c => .str c
   | none => .undefined
 
-/-- Literal replacement strings have no GetSubstitution tokens. -/
+/-- `s.replace(r, replacement)` with a regular expression, global or not.
+The translator admits only replacement literals whose GetSubstitution result
+is the same in every edition. -/
 def regexpReplace (s : JSString) : List (Val N) → Option (Val N)
+  | [.regexp r, .str replacement] => some (.str (r.replace s replacement))
+  | _ => none
+
+/-- `s.replaceAll(r, replacement)` with a regular expression
+(§22.1.3.20). Without `g` it throws a `TypeError` (step 2.b.iii), which
+the model leaves out. -/
+def regexpReplaceAll (s : JSString) : List (Val N) → Option (Val N)
   | [.regexp r, .str replacement] =>
-    if replacement.units.contains 36 then none
-    else some (.str (r.replaceLiteral s replacement))
+    if r.flags.global then some (.str (r.replace s replacement)) else none
   | _ => none
 
 /-- A method of the string `s` that takes no callback, on the values of its
@@ -616,6 +630,7 @@ def stringMethod (method : String) (s : JSString) (args : List (Val N)) (lits : 
   else if method == "toUpperCase" then asciiCase s.toUpperAscii s args
   else if method == "toLowerCase" then asciiCase s.toLowerAscii s args
   else if method == "replace" then regexpReplace s args
+  else if method == "replaceAll" then regexpReplaceAll s args
   else none
 
 mutual
@@ -833,6 +848,19 @@ rest takes a new array of the values that the places leave. -/
 def patternBindings (p : ArrayPattern) (vs : List (Val N)) : List (String × Val N) :=
   placeBindings p.elems vs ++ (p.rest.map (·, .list (vs.drop p.elems.length))).toList
 
+/-- The bindings that a callback parameter initializes from its argument. -/
+def callbackBindings (p : Param) (argument : Val N) : Option (Env N) := do
+  match p.pattern with
+  | none => return [(p.name, argument)]
+  | some pattern => return patternBindings pattern (← iterValues argument)
+
+/-- Initialize a callback parameter from its argument. Array bindings use
+IteratorBindingInitialization (ECMA-262 §8.6.3), just as a local array
+declaration does. Each place consumes one iterator value, including holes;
+an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
+def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
+  return (← callbackBindings p argument).reverse ++ env
+
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
   | .number _ text => some text
@@ -977,7 +1005,7 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .number s t => .number s t
   | .bigint s t => .bigint s t
   | .string s v => .string s v
-  | .regexp s v target => .regexp s v target
+  | .regexp s v target fl => .regexp s v target fl
   | .bool s b => .bool s b
   | .null s => .null s
   | .this s => .this s
@@ -995,7 +1023,8 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .binary s op a b => .binary s op (Expr.subst σ a) (Expr.subst σ b)
   | .cond s t a b => .cond s (Expr.subst σ t) (Expr.subst σ a) (Expr.subst σ b)
   | .assign s op t v => .assign s op (Expr.subst σ t) (Expr.subst σ v)
-  | .arrow s p ps body => .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.map (·.name)).contains n) body)
+  | .arrow s p ps body =>
+    .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.flatMap Param.boundNames).contains n) body)
   | .asConst s e => .asConst s (Expr.subst σ e)
   | .satisfies s e t => .satisfies s (Expr.subst σ e) t
   | .new s c ts args => .new s c ts (Expr.substList σ args)
@@ -1613,6 +1642,139 @@ def resolve (s : Scope) (name : String) : Option DeclRef := do
     | _ => none
   resolveExport s.program s.program.length target other
 
+/-- A module's own lexical constant declaration. Its initializer is checked
+separately, so an unsupported initializer cannot expose an imported binding
+with the same name (ECMA-262 §16.2.1.6, InitializeEnvironment). -/
+def constantOf (m : Module) (name : String) : Option VarDecl :=
+  m.decls.findSome? fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) =>
+      if d.kind == .const && d.name == name then some d else none
+    | _ => none
+
+/-- The local name exported as `name`, either directly or by a local export
+list. A re-export is resolved by `resolveExportConstant`. -/
+def exportedConstant (m : Module) (name : String) : Option String :=
+  if m.decls.any (fun
+    | .exportedVar _ d => d.kind == .const && d.name == name
+    | _ => false) then some name
+  else m.decls.findSome? fun
+    | .exports _ names none => names.findSome? fun n =>
+      if !n.typeOnly && n.binding == name && (constantOf m n.name).isSome then
+        some n.name
+      else none
+    | _ => none
+
+/-- Resolve an exported constant through named re-exports, with the same
+cycle bound as function exports (ECMA-262 §16.2.1.6.3, ResolveExport). -/
+def resolveExportConstant (p : Program) : Nat → String → String → Option DeclRef
+  | 0, _, _ => none
+  | fuel + 1, file, name => do
+    let m ← p.lookup file
+    if let some own := exportedConstant m name then return ⟨file, own⟩
+    let (target, other) ← reexportSource file m name
+    resolveExportConstant p fuel target other
+
+/-- Resolve a constant locally first, then through a value import. A
+re-export without an import does not bind a name in its own module. -/
+def resolveConstant (s : Scope) (name : String) : Option DeclRef := do
+  let m ← s.program.lookup s.file
+  if (constantOf m name).isSome then return ⟨s.file, name⟩
+  let (target, other) ← m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (resolvePath s.file source).map (·, n.name)
+    | _ => none
+  resolveExportConstant s.program s.program.length target other
+
+/-- The primitive literal initializer slice. Negation uses the number model,
+not integer negation followed by conversion, so `-0` keeps its sign
+(ECMA-262 §13.5.5). Unsupported initializers have no value here. -/
+def constantLiteral : Expr → Option (Val N)
+  | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
+  | .bigint _ text => (bigintLiteral text).map .int
+  | .string _ text => some (.str (JSString.ofString text))
+  | .bool _ value => some (.bool value)
+  | .null _ => some .null
+  | .unary _ .neg (.number _ text) =>
+    (numberLiteral text).map (.num ∘ JSNumber.neg ∘ JSNumber.ofSafeInt)
+  | .unary _ .neg (.bigint _ text) => (bigintLiteral text).map (.int ∘ Neg.neg)
+  | _ => none
+
+/-- Read a resolved module constant, independently of a function's locals.
+The program already retains every module's declarations. -/
+def constantValue (s : Scope) (ref : DeclRef) : Option (Val N) := do
+  let m ← s.program.lookup ref.file
+  let d ← constantOf m ref.name
+  constantLiteral (← d.init)
+
+/-- The lexical bindings of this statement's surrounding block. A loop's
+binding belongs to the loop instead, not the surrounding block. -/
+def blockBindings : Stmt → List String
+  | .varDecl _ d => [d.name]
+  | .destructure _ _ pattern _ _ => pattern.names
+  | .objectDestructure _ _ pattern _ _ => pattern.objectBindingNames
+  | .funDecl _ name _ _ _ _ => [name]
+  | _ => []
+
+/-- Reads before this statement initializes its own bindings. Nested blocks
+use a conservative mention check; declining a result is safe at this
+interpreter boundary, and the translator applies the same check. -/
+def readsBeforeBinding (name : String) : Stmt → Bool
+  | .varDecl _ d => d.init.any (·.mayHold (· == name))
+  | .destructure _ _ _ _ init | .objectDestructure _ _ _ _ init =>
+    init.mayHold (· == name)
+  | .forOfStmt _ _ binding iterable body =>
+    iterable.mayHold (· == name) || (binding != name && body.mentions name)
+  | .forOfPattern _ _ pattern iterable body =>
+    iterable.mayHold (· == name) ||
+      (!pattern.names.contains name && body.mentions name)
+  | st => st.mentions name
+
+/-- Do not read a module constant through a local's temporal dead zone.
+The environment contains initialized locals only, so this check prevents a
+missing local from falling back to the module binding (ECMA-262 §9.1.1.1.6).
+An iterator expression is inside its loop binding's temporal dead zone too. -/
+def shadowsModuleConstant (isConstant : String → Bool) (st : Stmt) (rest : List Stmt) : Bool :=
+  let loopBindings := match st with
+    | .forOfStmt _ _ name _ _ => [name]
+    | .forOfPattern _ _ pattern _ _ => pattern.names
+    | _ => []
+  (loopBindings ++ blockBindings st ++ rest.flatMap blockBindings).any fun name =>
+    isConstant name && readsBeforeBinding name st
+
+mutual
+
+/-- A function body must not read an outer module binding through a local's
+temporal dead zone. The interpreter declines these bodies, as it does other
+uninitialized local reads. It checks each block with all its declarations in
+scope, before running its statements (ECMA-262 §9.1.1.1.6 and §14.2.3). -/
+def moduleTDZ (isConstant : String → Bool) : Stmt → Bool
+  | .block _ ss => moduleTDZList isConstant ss
+  | .ifStmt _ _ yes no =>
+    moduleTDZ isConstant yes || (match no with
+      | some no => moduleTDZ isConstant no
+      | none => false)
+  | st@(.forOfStmt _ _ _ _ body) | st@(.forOfPattern _ _ _ _ body)
+  | st@(.forStmt _ _ _ _ body) | st@(.whileStmt _ _ body) =>
+    shadowsModuleConstant isConstant st [] || moduleTDZ isConstant body
+  | .tryCatch _ body _ handler =>
+    moduleTDZ isConstant body || moduleTDZ isConstant handler
+  | .switchStmt _ _ clauses => moduleTDZClauses isConstant clauses
+  | .funDecl _ _ _ _ _ body => moduleTDZ isConstant body
+  | st => shadowsModuleConstant isConstant st []
+
+def moduleTDZList (isConstant : String → Bool) : List Stmt → Bool
+  | [] => false
+  | st :: rest =>
+    shadowsModuleConstant isConstant st rest ||
+      moduleTDZ isConstant st || moduleTDZList isConstant rest
+
+def moduleTDZClauses (isConstant : String → Bool) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (_, ss) :: rest => moduleTDZList isConstant ss || moduleTDZClauses isConstant rest
+
+end
+
 /-- The string enums that `m` declares, or only the exported ones when
 `exportedOnly`: each with its name, and the name and the string of each
 member. -/
@@ -1784,7 +1946,7 @@ def optionalIndexValue (receiver : Val N) (key : Expr) (readKey : Unit → Optio
     return getOwnKey fields k
   | _ => none
 
-set_option maxHeartbeats 2000000 in
+set_option maxHeartbeats 800000 in
 set_option backward.eqns.deepRecursiveSplit false in
 mutual
 
@@ -1802,15 +1964,19 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match env.lookup name with
     | some v => some v
     | none =>
-      if name == "NaN" then some (.num JSNumber.nan)
-      else if name == "Infinity" then some (.num JSNumber.posInf)
-      else if name == "undefined" then some .undefined
-      else (resolveEnum m name).map enumObject
+      match resolveConstant m name with
+      | some ref => constantValue m ref
+      | none =>
+        if name == "NaN" then some (.num JSNumber.nan)
+        else if name == "Infinity" then some (.num JSNumber.posInf)
+        else if name == "undefined" then some .undefined
+        else (resolveEnum m name).map enumObject
   | .bigint _ text => (bigintLiteral text).map .int
   | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
   | .bool _ b => some (.bool b)
   | .string _ s => some (.str (JSString.ofString s))
-  | .regexp _ source target => (Syntax.RegExp.literal source target).toOption.map .regexp
+  | .regexp _ source target flags =>
+    (Syntax.RegExp.literal source target flags).toOption.map .regexp
   | .null _ => some .null
   | .paren _ inner => eval m fuel env inner
   -- Type stripping removes `as const` and `satisfies T`.
@@ -1994,22 +2160,24 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- variables of the call, and nothing changes them while the method runs. The
   -- method also passes the index and the array, which an arrow with one
   -- parameter ignores.
+  -- The parameter may be an array pattern, such as `([k, v]) => e`, and then
+  -- `callbackEnv` binds its names from the element.
   | .call _ (.member _ recv method) [.arrow _ _ [p] body] => do
     let .list items ← eval m fuel env recv | none
-    if method == "map" then return .list (← evalMap m fuel env p.name body items)
-    else if method == "filter" then return .list (← evalFilter m fuel env p.name body items)
-    else if method == "some" then return .bool (← evalFind m fuel env p.name body true items).isSome
+    if method == "map" then return .list (← evalMap m fuel env p body items)
+    else if method == "filter" then return .list (← evalFilter m fuel env p body items)
+    else if method == "some" then return .bool (← evalFind m fuel env p body true items).isSome
     else if method == "every" then
-      return .bool (← evalFind m fuel env p.name body false items).isNone
-    else if method == "find" then return (← evalFind m fuel env p.name body true items).getD .undefined
+      return .bool (← evalFind m fuel env p body false items).isNone
+    else if method == "find" then return (← evalFind m fuel env p body true items).getD .undefined
     -- `findIndex` (§23.1.3.10) gives the index of the element that `find`
     -- finds, or `-1`, and the index is a safe integer. `findLast`
     -- (§23.1.3.11) calls the callback on the elements from the last to the
     -- first.
     else if method == "findIndex" then
-      return .num (JSNumber.ofSafeInt (((← evalFindIdx m fuel env p.name body 0 items).map Int.ofNat).getD (-1)))
+      return .num (JSNumber.ofSafeInt (((← evalFindIdx m fuel env p body 0 items).map Int.ofNat).getD (-1)))
     else if method == "findLast" then
-      return (← evalFind m fuel env p.name body true items.reverse).getD .undefined
+      return (← evalFind m fuel env p body true items.reverse).getD .undefined
     else none
   -- `xs.at(k)` (`Array.prototype.at`, ECMA-262 §23.1.3.1). Its argument
   -- becomes an integer by `ToIntegerOrInfinity`. A literal is the integer it
@@ -2043,7 +2211,8 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- `xs.map((x, i) => e)`: `map` passes the index too, as a number
   -- (ECMA-262 §23.1.3.21, step 6.c.ii). An array has fewer than 2^32
   -- elements, so the index is a safe integer. Two parameters of one arrow
-  -- function may not have the same name (§15.3.1).
+  -- function may not have the same name (§15.3.1). The element may be an
+  -- array pattern, and the index is a name.
   --
   -- `xs.toSorted((a, b) => e)` (`Array.prototype.toSorted`, ECMA-262
   -- §23.1.3.34) gives a new array of the elements of `xs`, in the order that
@@ -2052,10 +2221,11 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- an array literal, such as `[...xs].sort((a, b) => e)`, which nothing else
   -- holds, and then the value is all that the call changes.
   | .call _ (.member _ recv method) [.arrow _ _ [p, q] body] => do
-    if p.name == q.name then none
+    if q.pattern.isSome || p.boundNames.contains q.name then none
     if method == "map" then
       let .list items ← eval m fuel env recv | none
-      return .list (← evalMapIdx m fuel env p.name q.name body 0 items)
+      return .list (← evalMapIdx m fuel env p q.name body 0 items)
+    else if p.pattern.isSome then none
     else if method == "toSorted" || (method == "sort" && recv.isArrayLiteral) then
       let .list items ← eval m fuel env recv | none
       return .list (← sortValues (evalCompare m fuel env p.name q.name body) items)
@@ -2065,18 +2235,21 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- order, with `acc` bound to the value so far, which starts at `init`.
   -- `reduce` also passes the index and the array, which an arrow with two
   -- parameters ignores. Two parameters of one arrow function may not have the
-  -- same name (§15.3.1).
+  -- same name (§15.3.1). The element may be an array pattern, and the
+  -- accumulator is a name.
   | .call _ (.member _ recv "reduce") [.arrow _ _ [a, p] body, init] => do
-    if a.name == p.name then none
+    if a.pattern.isSome || p.boundNames.contains a.name then none
     let .list items ← eval m fuel env recv | none
-    evalReduce m fuel env a.name p.name body (← eval m fuel env init) items
+    evalReduce m fuel env a.name p body (← eval m fuel env init) items
   -- `m.get(k)` and `m.has(k)` on a map (ECMA-262 §24.1.3.6 and §24.1.3.7).
   -- `get` gives `undefined` for a key that the map does not have.
   -- `s.has(x)` on a set (ECMA-262 §24.2.4.8).
   | .call _ (.member _ recv method) [arg] => do
     match ← eval m fuel env recv with
     | .regexp r =>
-      if method == "test" then
+      -- With `g`, `test` reads and sets `lastIndex` (§22.2.7.2), which the
+      -- model does not keep.
+      if method == "test" && !r.flags.global then
         let .str input ← eval m fuel env arg | none
         return .bool (r.test input)
       else none
@@ -2183,6 +2356,7 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
     | none =>
     let key ← resolve m name
     let (params, body) ← (functionsOf m.program).lookup key
+    if moduleTDZ (fun name => (resolveConstant { m with file := key.file } name).isSome) body then none
     -- The model holds a collection as a value, which is exact only when
     -- nothing else holds the object while the function changes it.
     if !Stmt.ownsChangesBorrow (borrowsOf { m with file := key.file }) params body then none
@@ -2411,22 +2585,22 @@ termination_by ps => (fuel, sizeOf ps, 0)
 
 /-- The callback `(name) => body` on each of `items`: the values that
 `Array.prototype.map` puts in its new array. -/
-def evalMap (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) :
+def evalMap (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
     List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    return (← eval m fuel ((name, x) :: env) body) :: (← evalMap m fuel env name body xs)
+    return (← eval m fuel (← callbackEnv env p x) body) :: (← evalMap m fuel env p body xs)
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The callback `(name, index) => body` on each of `items`, where the first
 of them is at position `start`: the values that `Array.prototype.map` puts
 in its new array, when the callback reads the index. -/
-def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (name index : String) (body : Expr)
+def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (index : String) (body : Expr)
     (start : Nat) : List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    let v ← eval m fuel ((name, x) :: (index, .num (JSNumber.ofSafeInt start)) :: env) body
-    return v :: (← evalMapIdx m fuel env name index body (start + 1) xs)
+    let v ← eval m fuel (← callbackEnv ((index, .num (JSNumber.ofSafeInt start)) :: env) p x) body
+    return v :: (← evalMapIdx m fuel env p index body (start + 1) xs)
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The sign of the comparator `(a, b) => body` on the elements `x` and `y`
@@ -2448,45 +2622,46 @@ termination_by (fuel, sizeOf body, 1)
 
 /-- The elements of `items` for which the callback `(name) => body` gives a
 truthy value, in order: what `Array.prototype.filter` keeps. -/
-def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) :
+def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
     List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    let keep := (← eval m fuel ((name, x) :: env) body).truthy
-    let rest ← evalFilter m fuel env name body xs
+    let keep := (← eval m fuel (← callbackEnv env p x) body).truthy
+    let rest ← evalFilter m fuel env p body xs
     return if keep then x :: rest else rest
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The callback `(acc, name) => body` on each of `items` in order, where
 `acc` is the value so far, which starts at `v`: the value of
 `Array.prototype.reduce` with an initial value. -/
-def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc name : String) (body : Expr) (v : Val N) :
+def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc : String) (p : Param) (body : Expr) (v : Val N) :
     List (Val N) → Option (Val N)
   | [] => some v
-  | x :: xs => do evalReduce m fuel env acc name body (← eval m fuel ((name, x) :: (acc, v) :: env) body) xs
+  | x :: xs => do
+    evalReduce m fuel env acc p body (← eval m fuel (← callbackEnv ((acc, v) :: env) p x) body) xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The position of the first of `items` for which `ToBoolean` of the
 callback `(name) => body` is true, where the first of `items` is at
 `start`, or none. The callback does not run on the elements after it. -/
-def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) (start : Nat) :
+def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (start : Nat) :
     List (Val N) → Option (Option Nat)
   | [] => some none
   | x :: xs => do
-    if (← eval m fuel ((name, x) :: env) body).truthy then return some start
-    evalFindIdx m fuel env name body (start + 1) xs
+    if (← eval m fuel (← callbackEnv env p x) body).truthy then return some start
+    evalFindIdx m fuel env p body (start + 1) xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The first of `items` for which `ToBoolean` of the callback
 `(name) => body` is `want`, or none. The callback does not run on the
 elements after it. `find` and `some` stop at the first truthy value, and
 `every` at the first falsy one. -/
-def evalFind (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) (want : Bool) :
+def evalFind (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (want : Bool) :
     List (Val N) → Option (Option (Val N))
   | [] => some none
   | x :: xs => do
-    if (← eval m fuel ((name, x) :: env) body).truthy == want then return some x
-    evalFind m fuel env name body want xs
+    if (← eval m fuel (← callbackEnv env p x) body).truthy == want then return some x
+    evalFind m fuel env p body want xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
@@ -2590,6 +2765,7 @@ def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N
         | .ret (.error t) => return .ret (.error t)
         | _ => none
   | .exprStmt _ (.assign _ .assign (.ident _ name) value) => do
+    let _ ← env.lookup name
     return .normal (env.set name (← eval m fuel env value))
   -- `x ??= e` (`LogicalAssignment`, ECMA-262 §13.15.2): `e` runs, and its
   -- value goes to `x`, only when `x` is `null` or `undefined`.
@@ -2784,6 +2960,7 @@ value that it throws. -/
 def callIn (p : Program) (key : DeclRef) (args : List (Val N)) (fuel : Nat := 64) :
     Option (Except (Val N) (Val N)) := do
   let (params, body) ← (functionsOf p).lookup key
+  if moduleTDZ (fun name => (resolveConstant ⟨p, key.file⟩ name).isSome) body then none
   -- As in `evalCall`: the function changes only collections that it owns.
   if !Stmt.ownsChangesBorrow (borrowsOf ⟨p, key.file⟩) params body then none
   match ← execStmt ⟨p, key.file⟩ fuel (← bindArgs params args) body with

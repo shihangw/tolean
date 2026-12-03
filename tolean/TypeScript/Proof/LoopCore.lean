@@ -6,7 +6,7 @@ namespace tolean.TypeScript.Proof.LoopCore
 open tolean.Core.Loop
 open tolean.TypeScript
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 def outcome : Eval.Outcome N → Outcome (Eval.Env N) (Except (Eval.Val N) (Eval.Val N))
   | .normal env => .normal env
@@ -14,6 +14,7 @@ def outcome : Eval.Outcome N → Outcome (Eval.Env N) (Except (Eval.Val N) (Eval
   | .brk env => .brk env
   | .cont env => .cont env
 
+omit [IR.Constants N] in
 theorem execLoop_eq (m : Eval.Scope) (fuel : Nat) (body : Syntax.Stmt)
     (bind : Eval.Val N → Option (Eval.Env N)) (env : Eval.Env N) (vs : List (Eval.Val N)) :
     (Eval.execLoop m fuel env bind body vs).map outcome =
@@ -54,6 +55,7 @@ theorem runFold_eq (fs : List (DeclRef × List String × IR.Body))
         cases IR.bindState names _ env <;> simp
       all_goals first | exact ih _ | rfl
 
+omit [IR.Constants N] in
 theorem execCounted_eq (m : Eval.Scope) (fuel : Nat) (body : Syntax.Stmt)
     (name : String) (bound : N) (start : Int) (left : Nat)
     (env : Eval.Env N) (values : List N)

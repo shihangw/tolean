@@ -151,6 +151,8 @@ inductive Expr (T E : Type) where
   | bool (b : Bool)
   | string (s : String)
   | var (name : String)
+  /-- An immutable module value, distinct from a local or a function call. -/
+  | const (ref : DeclRef)
   /-- `x.f`, or `(e).f` when `wrap` is true. -/
   | field (obj : Expr T E) (wrap : Bool) (name : String)
   /-- `¬(p)`, on a `Prop`. -/
@@ -226,6 +228,9 @@ inductive Expr (T E : Type) where
   /-- `e.2.1`: the element `index` of the tuple `e`, which has `size`
   elements. -/
   | proj (e : Expr T E) (index size : Nat)
+  /-- `(let x := value; body)`: `body` with `name` bound to `value`. A
+  callback uses it to name the parts of an array pattern parameter. -/
+  | letIn (name : String) (value body : Expr T E)
   /-- `(List.map (fun (x : T) => body) items)`, or another `method` with the
   function `fun (x : T) => body` on the elements of `items`, where `param` is
   `x` and `elem` is `T`. For `List.mapIdx`, the function also binds the
@@ -414,6 +419,8 @@ inductive Decl (T E : Type) where
   | errors (name : String) (members : List (String × List (String × Ty T)))
   /-- `def f (x : T) : R :=`, then the body. -/
   | function (name : String) (params : List (String × Ty T)) (ret : Ty T) (body : Body T E)
+  /-- `def name : type := value`, with no callable parameter list. -/
+  | const (name : String) (type : Ty T) (value : Expr T E)
 deriving Repr, Inhabited
 
 variable {T E : Type}
@@ -442,6 +449,7 @@ mutual
 
 /-- The functions and structures of the program that `e` names. -/
 def Expr.refs : Expr T E → List DeclRef
+  | .const ref => [ref]
   | .call r args => r :: Expr.refsList args
   | .list elems t => Expr.refsList elems ++ t.refs
   | .struct fields r args => r :: (Expr.refsFields fields ++ Ty.refsList args)
@@ -449,7 +457,7 @@ def Expr.refs : Expr T E → List DeclRef
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a => a.refs
   | .ite a b c => a.refs ++ b.refs ++ c.refs
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     a.refs ++ b.refs
   | .enumCase r _ => [r]
@@ -508,6 +516,7 @@ def Body.throws : Body T E → Bool
 
 /-- The functions and structures of the program that `d` names. -/
 def Decl.refs : Decl T E → List DeclRef
+  | .const _ type value => type.refs ++ value.refs
   | .struct _ _ fields => fields.flatMap (·.2.refs)
   | .alias _ _ type => type.refs
   | .enum .. => []
@@ -542,6 +551,7 @@ mutual
 whether an operation that the language adds names the string type, as an
 operation on strings does. -/
 def Expr.usesString (opUses : E → Bool) : Expr T E → Bool
+  | .const _ => false
   | .string _ => true
   | .call _ args => Expr.usesStringList opUses args
   | .ext op args => opUses op || Expr.usesStringList opUses args
@@ -550,7 +560,7 @@ def Expr.usesString (opUses : E → Bool) : Expr T E → Bool
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a => Expr.usesString opUses a
   | .ite a b c => Expr.usesString opUses a || Expr.usesString opUses b || Expr.usesString opUses c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     Expr.usesString opUses a || Expr.usesString opUses b
   | .ascribe e t => Expr.usesString opUses e || t.usesString
@@ -624,6 +634,7 @@ mutual
 /-- `e` names a map or set type, or runs an operation that `onMap` says is on
 maps or sets. -/
 def Expr.usesMap : Expr T E → Bool
+  | .const _ => false
   | .ext op args => onMap op || Expr.usesMapList args
   | .call _ args | .tuple args => Expr.usesMapList args
   | .list elems t => Expr.usesMapList elems || t.usesMap
@@ -632,7 +643,7 @@ def Expr.usesMap : Expr T E → Bool
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ => a.usesMap
   | .ite a b c => a.usesMap || b.usesMap || c.usesMap
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.usesMap || b.usesMap
   | .ascribe e t => e.usesMap || t.usesMap
   | .listMethod _ items _ t body _ => items.usesMap || t.usesMap || body.usesMap
@@ -670,6 +681,7 @@ def Body.usesMap : Body T E → Bool
 /-- The output of `d` names a map or set type, or runs an operation on maps
 or sets. A language imports its model of them then. -/
 def Decl.usesMap : Decl T E → Bool
+  | .const _ type value => type.usesMap || value.usesMap onMap
   | .struct _ _ fields | .tagged _ _ fields => fields.any (·.2.usesMap)
   | .errors _ members => members.any fun (_, fields) => fields.any (·.2.usesMap)
   | .alias _ _ type => type.usesMap
@@ -685,6 +697,7 @@ mutual
 
 /-- `e` runs an operation for which `p` holds. -/
 def Expr.anyOp : Expr T E → Bool
+  | .const _ => false
   | .ext op args => p op || Expr.anyOpList args
   | .call _ args | .tuple args | .list args _ => Expr.anyOpList args
   | .struct fields _ _ => Expr.anyOpFields fields
@@ -692,7 +705,7 @@ def Expr.anyOp : Expr T E → Bool
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ | .ascribe a _ => a.anyOp
   | .ite a b c => a.anyOp || b.anyOp || c.anyOp
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.anyOp || b.anyOp
   | .listMethod _ items _ _ body _ => items.anyOp || body.anyOp
   | .listFold items init _ _ _ body _ => items.anyOp || init.anyOp || body.anyOp
@@ -724,6 +737,7 @@ def Body.anyOp : Body T E → Bool
 /-- The output of `d` runs an operation for which `p` holds. A language
 imports the model that defines such operations then. -/
 def Decl.anyOp : Decl T E → Bool
+  | .const _ _ value => value.anyOp p
   | .function _ _ _ body => body.anyOp p
   | .struct .. | .tagged .. | .alias .. | .enum .. | .errors .. => false
 
@@ -754,6 +768,7 @@ mutual
 /-- `e` names a type for which `onTy` holds, or runs an operation for which
 `onOp` holds. -/
 def Expr.mentions : Expr T E → Bool
+  | .const _ => false
   | .ext op args => onOp op || Expr.mentionsList args
   | .call _ args | .tuple args => Expr.mentionsList args
   | .list elems t => Expr.mentionsList elems || t.anyExt onTy
@@ -762,7 +777,7 @@ def Expr.mentions : Expr T E → Bool
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ => a.mentions
   | .ite a b c => a.mentions || b.mentions || c.mentions
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.mentions || b.mentions
   | .ascribe e t => e.mentions || t.anyExt onTy
   | .listMethod _ items _ t body _ => items.mentions || t.anyExt onTy || body.mentions
@@ -801,6 +816,7 @@ def Body.mentions : Body T E → Bool
 operation for which `onOp` holds. A language imports the model that defines
 them then. -/
 def Decl.mentions : Decl T E → Bool
+  | .const _ type value => type.anyExt onTy || value.mentions onTy onOp
   | .struct _ _ fields | .tagged _ _ fields => fields.any (·.2.anyExt onTy)
   | .alias _ _ type => type.anyExt onTy
   | .enum .. => false
@@ -813,6 +829,7 @@ end
 /-- The output of `d` names the string type, or holds a string literal. A
 language whose strings are not Lean's `String` imports its model then. -/
 def Decl.usesString (opUses : E → Bool) : Decl T E → Bool
+  | .const _ type value => type.usesString || value.usesString opUses
   | .struct _ _ fields => fields.any (·.2.usesString)
   | .alias _ _ type => type.usesString
   | .enum .. => false
@@ -1153,6 +1170,7 @@ mutual
 /-- Each call of `self` in the expression passes as its argument `i` a part
 of `p` at least `need` steps below it. -/
 def Expr.callsShrink (self : DeclRef) (i : Nat) (need : Int) (depths : List (String × Int)) : Expr T E → Bool
+  | .const _ => true
   | .call r args =>
     (r != self || (args[i]?.bind fun a => a.unascribed.partOf depths).any (need ≤ ·)) &&
       Expr.callsShrinkList self i need depths args
@@ -1171,6 +1189,9 @@ def Expr.callsShrink (self : DeclRef) (i : Nat) (need : Int) (depths : List (Str
         (bindPart (bindPart depths acc Option.none) param ((items.partOf depths).map (· + 1)))
   | .matchNull name whenNull whenValue _ =>
     whenNull.callsShrink self i need depths && whenValue.callsShrink self i need (narrowPart depths name)
+  | .letIn name value body =>
+    value.callsShrink self i need depths &&
+      body.callsShrink self i need (bindPart depths name (value.partOf depths))
   | .field e _ _ | .propNot e | .not e | .neg e | .isNone e | .isSome e | .inject _ _ e
   | .decide e | .push _ e | .update _ _ e | .ascribe e _ | .proj e _ _ => e.callsShrink self i need depths
   | .ite a b c => a.callsShrink self i need depths && b.callsShrink self i need depths &&
@@ -1244,10 +1265,11 @@ mutual
 
 /-- The expression calls `self`. -/
 def Expr.calls (self : DeclRef) : Expr T E → Bool
+  | .const _ => false
   | .call r args => r == self || Expr.callsList self args
   | .listMethod _ items _ _ body _ => items.calls self || body.calls self
   | .listFold items init _ _ _ body _ => items.calls self || init.calls self || body.calls self
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b | .eq a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b | .eq a b
   | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.calls self || b.calls self
   | .field e _ _ | .propNot e | .not e | .neg e | .isNone e | .isSome e | .inject _ _ e
   | .decide e | .push _ e | .update _ _ e | .ascribe e _ | .proj e _ _ => e.calls self
@@ -1335,6 +1357,11 @@ def foldBinders (names : Names) (state : List String) (element : String) (info :
 mutual
 
 def Expr.print (names : Names) : Expr T E → String
+  | .const ref =>
+    let (name, generic) := names.ref ref
+    match generic with
+    | some binder => s!"({name} ({binder} := {names.typeParam}))"
+    | Option.none => name
   | .int n => s!"({n} : {leanName names "Int"})"
   | .none => leanName names "none"
   | .ascribe e t => s!"({e.print names} : {t.print names})"
@@ -1453,6 +1480,8 @@ def Expr.print (names : Names) : Expr T E → String
   | .ext op args => PrintOp.print names op (Expr.printList names args)
   | .tuple es => "(" ++ ", ".intercalate (Expr.printList names es) ++ ")"
   | .proj e index size => argument (e.print names) ++ projPath index size
+  | .letIn name value body =>
+    s!"(let {identName name} := {value.print names}; {body.print names})"
 
 def Expr.printList (names : Names) : List (Expr T E) → List String
   | [] => []
@@ -1687,6 +1716,9 @@ def printFunction (names : Names) (name : String) (params : List (String × Ty T
       indent (body.lines names monadic) ++ termination)
 
 def Decl.print (names : Names) : Decl T E → String
+  | .const name type value =>
+    let generic := if names.generic then PrintTy.binders (T := T) names else ""
+    s!"def {identName name}{generic} : {type.print names} :=\n  {value.print names}"
   | .struct name typeParams fields =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
     let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))

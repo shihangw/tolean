@@ -8,13 +8,19 @@ open tolean.TypeScript.Eval (Val)
 
 /-! ### §13.2.5.5 Runtime Semantics: PropertyDefinitionEvaluation {#sec-runtime-semantics-propertydefinitionevaluation} -/
 
-/-- `{ NaN }` reads the global `NaN` when no local hides it, as any
-`IdentifierReference` does. The interpreter once looked the name up only
-among the locals, and gave no value. -/
+/-- `{ NaN }` reads a module binding when one exists, and otherwise reads
+the global `NaN`, as any `IdentifierReference` does. The interpreter once
+looked the name up only among the locals, and gave no value. -/
 theorem shorthand_reads_global {N : Type} [JSNumber N] (m : Eval.Scope) (fuel : Nat) (sp : Span) :
     Eval.eval (N := N) m fuel [] (.object sp [.shorthand sp "NaN"]) =
-      some (.obj [("NaN", .num JSNumber.nan)]) := by
-  simp [Eval.eval, Eval.evalProps, List.lookup]
+      match Eval.resolveConstant m "NaN" with
+      | some ref => (Eval.constantValue m ref).map fun value => .obj [("NaN", value)]
+      | none => some (.obj [("NaN", .num JSNumber.nan)]) := by
+  cases h : Eval.resolveConstant m "NaN" with
+  | none => simp [Eval.eval, Eval.evalProps, List.lookup, h]
+  | some ref =>
+    cases hv : Eval.constantValue (N := N) m ref <;>
+      simp [Eval.eval, Eval.evalProps, List.lookup, h, hv]
 
 /-! ### §13.3.2 Property Accessors {#sec-property-accessors} -/
 

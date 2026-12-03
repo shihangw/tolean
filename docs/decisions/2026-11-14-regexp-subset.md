@@ -12,7 +12,8 @@ This decision answers the open questions in
 flagless patterns and `test` with a string argument. `test` may use a regex
 literal or an alias. PR #244 adds first-match replacement when the pattern is
 a direct flagless literal and the replacement is a literal string without
-`$`. `match`, `exec` and replacement substitutions remain future work.
+`$`. `match` and `exec` remain future work. A [later
+decision](2026-12-02-regexp-substitutions.md) adds dollar patterns.
 
 ## Start without flags
 
@@ -135,9 +136,8 @@ The initial `s.replace(r, replacement)` subset replaces only the first match
 and accepts a direct flagless regex literal with a literal replacement string
 that contains no dollar sign. Captures may affect which match wins, but the
 replacement does not substitute capture values. Dynamic replacement strings
-remain refused because they may contain GetSubstitution tokens. Dollar
-substitutions remain refused because the model does not implement
-GetSubstitution. Function replacers remain refused because callback
+remain refused because they may contain GetSubstitution tokens. The [substitution
+decision](2026-12-02-regexp-substitutions.md) later added dollar patterns. Function replacers remain refused because callback
 replacement semantics are not modeled. Regex aliases are supported by
 `test`, but `replace` currently requires a direct literal because the
 translator's safe-replacement check recognizes that literal form.
