@@ -1,14 +1,5 @@
 package main
 
-type CallOrderAtom struct { V int }
-
-func CallOrderSum(a int, b int) int { return a + b }
-
-func CallFieldOrder(i int, j int) int {
-ys := []int{0, 1}
-return CallOrderSum(ys[i], CallOrderAtom{ys[j]}.V)
-}
-
 func IndexAssignOrder(i int, j int) int {
 	xs := []int{7}
 	ys := []int{0, 1}

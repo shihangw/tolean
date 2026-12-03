@@ -2311,13 +2311,15 @@ func check(seed int64, programs int) (err error) {
 		fmt.Printf("differential: checked every claimed-covered function in %d programs (expected failures listed above)\n", programs)
 		return nil
 	}
-// Keep the minimized seed 87532376 failure in the parser corpus and run
-// it through the same runtime, interpreter, IR and printed-code checks.
-fixture, err := os.ReadFile("corpus/parse/accept/index_assign_order.go")
+// Keep the minimized index-order and call-argument regressions in the parser
+// corpus and run the same runtime, interpreter, IR and printed-code checks.
+for _, path := range []string{"corpus/parse/accept/call_field_order.go", "corpus/parse/accept/index_assign_order.go"} {
+fixture, err := os.ReadFile(path)
 if err != nil {
 return err
 }
 g.out.WriteString(strings.TrimPrefix(string(fixture), "package main\n"))
+}
 order = append(order, "IndexAssignOrder")
 for _, pair := range [][2]int{{13, -776}, {13, 677}, {13, 0}, {0, 13}, {1, 0}, {0, 1}} {
 c := call{fn: "IndexAssignOrder", results: []ty{tInt}, panics: true}
@@ -2371,6 +2373,11 @@ args []int
 {"LogicalStructIndexOrder", []int{0, 1, 0}},
 } {
 c := call{fn: test.name, results: []ty{tInt}, panics: true}
+if test.name == "CallFieldOrder" {
+c.goArgs = []string{"[]int{0, 1}"}
+c.leanVals = []string{"(.slice [.int 0, .int 1])"}
+c.leanArgs = []string{"([0, 1] : List Int)"}
+}
 for _, n := range test.args {
 s := strconv.Itoa(n)
 c.goArgs = append(c.goArgs, s)
