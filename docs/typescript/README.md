@@ -780,6 +780,38 @@ operation in the interpreter. A file with imports has no certificate yet.
 `corpus/translate/projects/` holds projects that the translator must accept
 and compile, and projects that it must refuse.
 
+### Module constants
+
+A file may declare constants at the top level, outside every function, when
+each value is a primitive literal or a negated number or bigint literal:
+
+```ts
+const MAX_ITEMS = 10;
+export const LABEL = "items";
+```
+
+Each constant becomes a Lean definition, such as `def MAX_ITEMS`, and a
+function reads it by name. Another file may import an exported constant or
+re-export it, with or without a new name. The interpreter resolves the same
+names, so `program_sound` covers these reads, and files with literal
+constants certify.
+
+The translator refuses these forms:
+
+- An initializer that is not a literal, such as a call, `new Date()`,
+  `Math.random()`, an array or an object.
+- Top-level `let` and `var`, top-level destructuring, and top-level
+  statements other than declarations.
+- An assignment to a module constant.
+- An import cycle between files.
+- A function body that could read a module constant while a local binding of
+  the same name is uninitialized. JS throws a ReferenceError for such a read.
+  In straight-line code `tsc` rejects it too, with TS2448. A closure that
+  runs after the local is initialized is a gap: `tsc` accepts it, but
+  Tolean refuses it, because the output cannot throw at a read. The
+  [decision record](../decisions/2026-12-02-module-literal-constants.md)
+  explains why.
+
 ## The subset
 
 The TypeScript translation is a shallow embedding, which means it maps
