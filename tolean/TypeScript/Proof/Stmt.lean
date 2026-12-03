@@ -6951,18 +6951,6 @@ theorem translateObjectDestructure_sound {tr : Option Ty → Expr → TM Code} {
 /-! ### Array destructuring in the head of a loop -/
 
 omit [JSNumber N] in
-theorem tuplePlaces_names {v : IR.Expr} {size : Nat} :
-    ∀ (xs : List (Option String)) (tys : List Ty) (i : Nat), xs.length ≤ tys.length →
-      (tuplePlaces v size xs tys i).map (·.1) = xs.filterMap id
-  | [], _, _, _ => by simp [tuplePlaces]
-  | _ :: _, [], _, hl => by simp at hl
-  | none :: xs, _ :: ts, i, hl => by
-    simp only [tuplePlaces, Option.map_none, Option.toList_none, List.nil_append]
-    simpa using tuplePlaces_names (v := v) (size := size) xs ts (i + 1) (by simpa using hl)
-  | some n :: xs, _ :: ts, i, hl => by
-    simp [tuplePlaces, tuplePlaces_names (v := v) (size := size) xs ts (i + 1) (by simpa using hl)]
-
-omit [JSNumber N] in
 theorem listPlaces_names {elem : Ty} {li : IR.Expr} :
     ∀ (xs : List (Option String)) (i : Nat), (listPlaces elem li xs i).map (·.1) = xs.filterMap id
   | [], _ => rfl

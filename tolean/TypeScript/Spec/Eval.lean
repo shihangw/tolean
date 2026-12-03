@@ -833,6 +833,19 @@ rest takes a new array of the values that the places leave. -/
 def patternBindings (p : ArrayPattern) (vs : List (Val N)) : List (String × Val N) :=
   placeBindings p.elems vs ++ (p.rest.map (·, .list (vs.drop p.elems.length))).toList
 
+/-- The bindings that a callback parameter initializes from its argument. -/
+def callbackBindings (p : Param) (argument : Val N) : Option (Env N) := do
+  match p.pattern with
+  | none => return [(p.name, argument)]
+  | some pattern => return patternBindings pattern (← iterValues argument)
+
+/-- Initialize a callback parameter from its argument. Array bindings use
+IteratorBindingInitialization (ECMA-262 §8.6.3), just as a local array
+declaration does. Each place consumes one iterator value, including holes;
+an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
+def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
+  return (← callbackBindings p argument).reverse ++ env
+
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
   | .number _ text => some text
@@ -995,7 +1008,8 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .binary s op a b => .binary s op (Expr.subst σ a) (Expr.subst σ b)
   | .cond s t a b => .cond s (Expr.subst σ t) (Expr.subst σ a) (Expr.subst σ b)
   | .assign s op t v => .assign s op (Expr.subst σ t) (Expr.subst σ v)
-  | .arrow s p ps body => .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.map (·.name)).contains n) body)
+  | .arrow s p ps body =>
+    .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.flatMap Param.boundNames).contains n) body)
   | .asConst s e => .asConst s (Expr.subst σ e)
   | .satisfies s e t => .satisfies s (Expr.subst σ e) t
   | .new s c ts args => .new s c ts (Expr.substList σ args)
@@ -1994,22 +2008,24 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- variables of the call, and nothing changes them while the method runs. The
   -- method also passes the index and the array, which an arrow with one
   -- parameter ignores.
+  -- The parameter may be an array pattern, such as `([k, v]) => e`, and then
+  -- `callbackEnv` binds its names from the element.
   | .call _ (.member _ recv method) [.arrow _ _ [p] body] => do
     let .list items ← eval m fuel env recv | none
-    if method == "map" then return .list (← evalMap m fuel env p.name body items)
-    else if method == "filter" then return .list (← evalFilter m fuel env p.name body items)
-    else if method == "some" then return .bool (← evalFind m fuel env p.name body true items).isSome
+    if method == "map" then return .list (← evalMap m fuel env p body items)
+    else if method == "filter" then return .list (← evalFilter m fuel env p body items)
+    else if method == "some" then return .bool (← evalFind m fuel env p body true items).isSome
     else if method == "every" then
-      return .bool (← evalFind m fuel env p.name body false items).isNone
-    else if method == "find" then return (← evalFind m fuel env p.name body true items).getD .undefined
+      return .bool (← evalFind m fuel env p body false items).isNone
+    else if method == "find" then return (← evalFind m fuel env p body true items).getD .undefined
     -- `findIndex` (§23.1.3.10) gives the index of the element that `find`
     -- finds, or `-1`, and the index is a safe integer. `findLast`
     -- (§23.1.3.11) calls the callback on the elements from the last to the
     -- first.
     else if method == "findIndex" then
-      return .num (JSNumber.ofSafeInt (((← evalFindIdx m fuel env p.name body 0 items).map Int.ofNat).getD (-1)))
+      return .num (JSNumber.ofSafeInt (((← evalFindIdx m fuel env p body 0 items).map Int.ofNat).getD (-1)))
     else if method == "findLast" then
-      return (← evalFind m fuel env p.name body true items.reverse).getD .undefined
+      return (← evalFind m fuel env p body true items.reverse).getD .undefined
     else none
   -- `xs.at(k)` (`Array.prototype.at`, ECMA-262 §23.1.3.1). Its argument
   -- becomes an integer by `ToIntegerOrInfinity`. A literal is the integer it
@@ -2043,7 +2059,8 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- `xs.map((x, i) => e)`: `map` passes the index too, as a number
   -- (ECMA-262 §23.1.3.21, step 6.c.ii). An array has fewer than 2^32
   -- elements, so the index is a safe integer. Two parameters of one arrow
-  -- function may not have the same name (§15.3.1).
+  -- function may not have the same name (§15.3.1). The element may be an
+  -- array pattern, and the index is a name.
   --
   -- `xs.toSorted((a, b) => e)` (`Array.prototype.toSorted`, ECMA-262
   -- §23.1.3.34) gives a new array of the elements of `xs`, in the order that
@@ -2052,10 +2069,11 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- an array literal, such as `[...xs].sort((a, b) => e)`, which nothing else
   -- holds, and then the value is all that the call changes.
   | .call _ (.member _ recv method) [.arrow _ _ [p, q] body] => do
-    if p.name == q.name then none
+    if q.pattern.isSome || p.boundNames.contains q.name then none
     if method == "map" then
       let .list items ← eval m fuel env recv | none
-      return .list (← evalMapIdx m fuel env p.name q.name body 0 items)
+      return .list (← evalMapIdx m fuel env p q.name body 0 items)
+    else if p.pattern.isSome then none
     else if method == "toSorted" || (method == "sort" && recv.isArrayLiteral) then
       let .list items ← eval m fuel env recv | none
       return .list (← sortValues (evalCompare m fuel env p.name q.name body) items)
@@ -2065,11 +2083,12 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- order, with `acc` bound to the value so far, which starts at `init`.
   -- `reduce` also passes the index and the array, which an arrow with two
   -- parameters ignores. Two parameters of one arrow function may not have the
-  -- same name (§15.3.1).
+  -- same name (§15.3.1). The element may be an array pattern, and the
+  -- accumulator is a name.
   | .call _ (.member _ recv "reduce") [.arrow _ _ [a, p] body, init] => do
-    if a.name == p.name then none
+    if a.pattern.isSome || p.boundNames.contains a.name then none
     let .list items ← eval m fuel env recv | none
-    evalReduce m fuel env a.name p.name body (← eval m fuel env init) items
+    evalReduce m fuel env a.name p body (← eval m fuel env init) items
   -- `m.get(k)` and `m.has(k)` on a map (ECMA-262 §24.1.3.6 and §24.1.3.7).
   -- `get` gives `undefined` for a key that the map does not have.
   -- `s.has(x)` on a set (ECMA-262 §24.2.4.8).
@@ -2411,22 +2430,22 @@ termination_by ps => (fuel, sizeOf ps, 0)
 
 /-- The callback `(name) => body` on each of `items`: the values that
 `Array.prototype.map` puts in its new array. -/
-def evalMap (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) :
+def evalMap (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
     List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    return (← eval m fuel ((name, x) :: env) body) :: (← evalMap m fuel env name body xs)
+    return (← eval m fuel (← callbackEnv env p x) body) :: (← evalMap m fuel env p body xs)
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The callback `(name, index) => body` on each of `items`, where the first
 of them is at position `start`: the values that `Array.prototype.map` puts
 in its new array, when the callback reads the index. -/
-def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (name index : String) (body : Expr)
+def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (index : String) (body : Expr)
     (start : Nat) : List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    let v ← eval m fuel ((name, x) :: (index, .num (JSNumber.ofSafeInt start)) :: env) body
-    return v :: (← evalMapIdx m fuel env name index body (start + 1) xs)
+    let v ← eval m fuel (← callbackEnv ((index, .num (JSNumber.ofSafeInt start)) :: env) p x) body
+    return v :: (← evalMapIdx m fuel env p index body (start + 1) xs)
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The sign of the comparator `(a, b) => body` on the elements `x` and `y`
@@ -2448,45 +2467,46 @@ termination_by (fuel, sizeOf body, 1)
 
 /-- The elements of `items` for which the callback `(name) => body` gives a
 truthy value, in order: what `Array.prototype.filter` keeps. -/
-def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) :
+def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
     List (Val N) → Option (List (Val N))
   | [] => some []
   | x :: xs => do
-    let keep := (← eval m fuel ((name, x) :: env) body).truthy
-    let rest ← evalFilter m fuel env name body xs
+    let keep := (← eval m fuel (← callbackEnv env p x) body).truthy
+    let rest ← evalFilter m fuel env p body xs
     return if keep then x :: rest else rest
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The callback `(acc, name) => body` on each of `items` in order, where
 `acc` is the value so far, which starts at `v`: the value of
 `Array.prototype.reduce` with an initial value. -/
-def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc name : String) (body : Expr) (v : Val N) :
+def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc : String) (p : Param) (body : Expr) (v : Val N) :
     List (Val N) → Option (Val N)
   | [] => some v
-  | x :: xs => do evalReduce m fuel env acc name body (← eval m fuel ((name, x) :: (acc, v) :: env) body) xs
+  | x :: xs => do
+    evalReduce m fuel env acc p body (← eval m fuel (← callbackEnv ((acc, v) :: env) p x) body) xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The position of the first of `items` for which `ToBoolean` of the
 callback `(name) => body` is true, where the first of `items` is at
 `start`, or none. The callback does not run on the elements after it. -/
-def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) (start : Nat) :
+def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (start : Nat) :
     List (Val N) → Option (Option Nat)
   | [] => some none
   | x :: xs => do
-    if (← eval m fuel ((name, x) :: env) body).truthy then return some start
-    evalFindIdx m fuel env name body (start + 1) xs
+    if (← eval m fuel (← callbackEnv env p x) body).truthy then return some start
+    evalFindIdx m fuel env p body (start + 1) xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- The first of `items` for which `ToBoolean` of the callback
 `(name) => body` is `want`, or none. The callback does not run on the
 elements after it. `find` and `some` stop at the first truthy value, and
 `every` at the first falsy one. -/
-def evalFind (m : Scope) (fuel : Nat) (env : Env N) (name : String) (body : Expr) (want : Bool) :
+def evalFind (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (want : Bool) :
     List (Val N) → Option (Option (Val N))
   | [] => some none
   | x :: xs => do
-    if (← eval m fuel ((name, x) :: env) body).truthy == want then return some x
-    evalFind m fuel env name body want xs
+    if (← eval m fuel (← callbackEnv env p x) body).truthy == want then return some x
+    evalFind m fuel env p body want xs
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
