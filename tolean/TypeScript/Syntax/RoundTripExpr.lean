@@ -5527,20 +5527,21 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     simp only [Expr.wfAt, Bool.and_eq_true] at he
     obtain ⟨⟨⟨hwt, hsim⟩, hop⟩, hwv⟩ := he
     simp only [Expr.words] at ht
-    obtain ⟨tts, more, hsplit, htt, hmore⟩ := Touching.append_split ht
+    obtain ⟨tts, more, hsplit, htt, hmore, hmf⟩ := Touching.junction ht (Expr.wordsEnd t)
+      (symbol_ne _ (by cases op <;> decide))
     obtain ⟨a, vts, rfl, ha', hc, hvt⟩ := hmore
     obtain ⟨u, vts', rfl, hu⟩ := Touching.head hvt
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
     obtain ⟨hta, hva⟩ := ha
     have hs₀ : s.rest = tts ++ (a ++ u :: (vts' ++ rest)) := by rw [hs, hsplit]; simp
-    have hne : tts ≠ [] := by obtain ⟨_, _, rfl, _⟩ := Touching.head htt; simp
+    have hG : GtOK (tts ++ (a ++ u :: vts')) := hsplit ▸ hn
     have hnc : ∀ sp t' a' b', t ≠ .cond sp t' a' b' := by
       rintro sp t' a' b' rfl; simp [isSimpleTarget_cond] at hsim
     obtain ⟨t', s₁, hpt, het, hL₁⟩ := hC t (by simp [Expr.height]; omega) hwt s tts (a ++ u :: (vts' ++ rest)) hT
-      hs₀ hl htt (fun y hy => hn y (tail_sub hsplit hne (.inl hy))) (by simp)
+      hs₀ hl htt hG.left (by simp)
       (by rw [ends_cond_eq hnc]; exact endsCond_assignOp ha' (hc.chained ha') hu)
-      (by rw [show a ++ u :: (vts' ++ rest) = (a ++ u :: vts') ++ rest by simp, List.map_append,
-            seen_sameLine (fun y hy => hn y (tail_sub hsplit hne (.inr hy))), List.map_append, ha', hvt.kinds]
+      (by dsimp only; rw [show a ++ u :: (vts' ++ rest) = (a ++ u :: vts') ++ rest by simp, List.map_append,
+            Expr.afterOK_seen _ _ hG.right (fun y hy _ => hmf y hy), List.map_append, ha', hvt.kinds]
           simpa [Expr.tokens, List.append_assoc] using hta)
     have hs₁ : s₁.rest = a ++ u :: (vts' ++ rest) := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
@@ -5551,7 +5552,7 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     have hl₂ : s₂.left = s₂.rest.length := by rw [hLk.left_eq, hLk.rest_eq]
     obtain ⟨v', s₃, hpv, hev, hL₃⟩ := hA v (by simp [Expr.height]; omega) hwv s₂ (u :: vts') rest
       (hLk.target_eq.trans (hL₁.target_eq.trans hT)) (by simpa using hLk.rest_eq) hl₂ hvt
-      (fun y hy => hn y (tail_sub hsplit hne (.inr (by simp at hy ⊢; simp [hy])))) hr hends hva
+      (GtOK.right (a := tts ++ o :: a') (by simpa using hG)) hr hends hva
     have hsim' : t'.isSimpleTarget = true := by rw [isSimpleTarget_of_erase het]; exact hsim
     have hT₁ : s₁.target = T := hL₁.target_eq.trans hT
     refine ⟨.assign ⟨x.span.start, s₃.lastStop⟩ op t' v', s₃, ?_, by simp [Expr.erase, het, hev],
@@ -6650,7 +6651,7 @@ expression. -/
 theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
     (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
-      s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
+      s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseAssign blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
@@ -6662,7 +6663,7 @@ assignment expression that no `,` follows. -/
 theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true)
     (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
-      s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
+      s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] → EndsExpr rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseExpression blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧
         Leaves s s' rest := by
@@ -6714,7 +6715,7 @@ theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (aft
 theorem parseObjectPattern_budget {T : Edition} (e : Expr) (hp : e.isObjectPattern = true)
     (he : e.wfAt T .primary = true) (hB : ArrowBlocksRead blk T) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
-      s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
+      s.left = s.rest.length → Touching ts e.words → GtOK ts →
       rest ≠ [] →
       ∃ e' s', Parse.parsePrimary blk (10 * (s.left + 1)) s = .ok e' s' ∧
         e'.erase = e.erase ∧ Leaves s s' rest := by
