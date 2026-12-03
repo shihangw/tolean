@@ -5599,9 +5599,8 @@ def moduleConstantRef (ifaces : List (String × Interface)) (file : String) (m :
 declarations and the names that its imports bind. -/
 def constantCandidates (m : Module) : List String :=
   m.decls.flatMap fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) => [d.name]
     | .import _ names _ => names.map (·.binding)
-    | _ => []
+    | d => Eval.declNames d
 
 /-- The constants `constants` of a function's scope are exactly the module
 constants of `m`, each with the declaration that it names, and none of them
@@ -6314,37 +6313,99 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
       constants := c.constants ++ [{ file := c.file, name, type, exported }] }
   return .const name type.lean (withType code.value type code.type)
 
+/-- The output constants of `const [a, b] = init` or `const { a, b: c } = init
+at the top level: one for each name, which reads its part of the value
+of `init`. An array pattern needs a tuple, so that each place has an
+element, and has no rest. An object pattern needs an interface. `init` is a
+constant expression, as for `translateConstant`, and none of the pattern's
+names is in scope there. -/
+def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : ArrayPattern ⊕ Expr)
+    (type : Option TypeExpr) (init : Expr) : TM (List (String × Ty × IR.Expr)) := do
+  unless kind == .const do
+    reject s "top-level let and var are not supported; a module binding must be const"
+  let names := match pattern with
+    | .inl p => p.names
+    | .inr p => p.objectBindingNames
+  unless names.Nodup do reject s "a name is declared twice in the pattern"
+  let ctx ← get
+  let earlier := (ctx.constants.filter (·.file == ctx.file)).takeWhile (!names.contains ·.name)
+  let asConst := match init with
+    | .asConst .. => true
+    | _ => false
+  let literals := asConst || type.any (readonlyType m 16)
+  if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
+  isolated do
+    unless ctx.preparingConstants do modify fun c => { c with constants := [] }
+    names.forM fun name => declareTopLevel s name
+    let declared ← translateAnnotation type
+    let code ← translateExpr (← fuelLimit) { constants := earlier } declared init
+    let t ← match declared with
+      | some t =>
+        if code.type.assignableTo t then pure t
+        else reject s "the constant value does not have the declared type"
+      | none => pure code.type
+    let value := withType code.value t code.type
+    match pattern with
+    | .inl p =>
+      if p.rest.isSome then reject s "a rest element is not supported in a top-level pattern"
+      let tys ← orReject t.tupleElems? init.span
+        "a top-level array pattern must destructure a tuple, such as a readonly [number, string] or an array with 'as const'"
+      p.elems.zipIdx.filterMapM fun (place, j) => do
+        let some name := place | return none
+        let elem ← orReject tys[j]? s s!"the tuple has no element {j} for '{name}'"
+        return some (← checkName s name, elem, IR.Expr.proj value j tys.length)
+    | .inr p =>
+      unless p.isObjectPattern do reject s "invalid object binding pattern"
+      p.objectBindings.mapM fun (key, name) => do
+        let field ← objectField s ⟨value, false, t⟩ key
+        return (← checkName s name, field.type, field.value)
+
+/-- Translate `const [a, b] = init` or `const { a, b: c } = init` at the top
+level, by `destructConstantParts`. The pass that gathers the constants
+records each name. -/
+def translateDestructConstant (m : Module) (s : Span) (kind : VarKind) (pattern : ArrayPattern ⊕ Expr)
+    (type : Option TypeExpr) (init : Expr) : TM (List IR.Decl) := do
+  let outs ← isolated (destructConstantParts m s kind pattern type init)
+  let ctx ← get
+  if ctx.preparingConstants then
+    modify fun c => { c with
+      constants := c.constants ++ outs.map fun (name, type, _) => { file := c.file, name, type, exported := false } }
+  return outs.map fun (name, type, value) => .const name type.lean value
+
 /-- One declaration: an output declaration, or none for an import, an
-export list or an error class. -/
+export list or an error class, and one for each name of a destructuring
+`const`. -/
 def translateDecl (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
-    (classes : List ClassInfo) : Decl → TM (Option IR.Decl)
-  | .import s names source => do translateImport s names source; return none
+    (classes : List ClassInfo) : Decl → TM (List IR.Decl)
+  | .import s names source => do translateImport s names source; return []
   | .exports s names source => do
     let ctx ← get
     if let some (sp, msg) := exportListError? ctx s names source then reject sp msg
-    return none
-  | .interface s exported name typeParams fields => some <$> translateInterface s exported name typeParams fields
-  | .typeAlias s exported name typeParams type => some <$> translateAlias s exported name typeParams type
+    return []
+  | .interface s exported name typeParams fields => List.singleton <$> translateInterface s exported name typeParams fields
+  | .typeAlias s exported name typeParams type => List.singleton <$> translateAlias s exported name typeParams type
   | .function s exported name typeParams params ret body =>
-    some <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
-  | .enum s exported name members => some <$> translateStringEnum s exported name members
-  | .exportedVar s d => some <$> translateConstant m s true d
-  | .stmt (.varDecl s d) => some <$> translateConstant m s false d
-  | .stmt (.destructure s _ _ _ _) | .stmt (.objectDestructure s _ _ _ _) =>
-    reject s "top-level destructuring is not supported"
+    List.singleton <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
+  | .enum s exported name members => List.singleton <$> translateStringEnum s exported name members
+  | .exportedVar s d => List.singleton <$> translateConstant m s true d
+  | .stmt (.varDecl s d) => List.singleton <$> translateConstant m s false d
+  | .stmt (.destructure s kind p type init) =>
+    translateDestructConstant m s kind (.inl p) type init
+  | .stmt (.objectDestructure s kind p type init) =>
+    translateDestructConstant m s kind (.inr p) type init
   -- `translateErrorTypes` has checked the class and written its constructor
   -- of `Thrown`. From here on, a `throw` may make an error of it.
   | .errorClass _ _ name _ => do
     modify fun c => { c with declaredClasses := c.declaredClasses ++ [name] }
-    return none
+    return []
   | d => reject d.span "top-level statements other than declarations are not supported"
 
 /-- The new structures precede the declaration that first needs them. Type
 preparation does not change the declaration that the semantic proof reads. -/
 def translateDeclWithInline (m : Module) (thr : String → Bool) (cls : String → Option (Option
     ErrorCtor)) (guards : List (String × Eval.GuardTest)) (classes : List ClassInfo)
-    (decl : Decl) : TM (Option IR.Decl) := do
+    (decl : Decl) : TM (List IR.Decl) := do
   let before := (← get).inlineStructs.length
   prepareInline decl
   let result ← translateDecl m thr cls guards classes decl
@@ -6358,7 +6419,7 @@ imports into the real declaration traversal. -/
 def prepareConstants (m : Module) (classes : List ClassInfo) : TM Unit := do
   let start ← get
   let hasOwn := m.decls.any fun
-      | .exportedVar .. | .stmt (.varDecl ..) => true
+      | .exportedVar .. | .stmt (.varDecl ..) | .stmt (.destructure ..) | .stmt (.objectDestructure ..) => true
       | _ => false
   let hasImported := m.decls.any fun
     | .import _ names source =>
@@ -6383,11 +6444,11 @@ def StructInfo.inlineDecl (info : StructInfo) : IR.Decl :=
 
 /-- Interleave the prepared structures without changing any function. The
 empty-prefix case also retains every declaration. -/
-def insertInlineDecls : List (Option IR.Decl) → List (List StructInfo) → List IR.Decl
+def insertInlineDecls : List (List IR.Decl) → List (List StructInfo) → List IR.Decl
   | [], _ => []
-  | decl :: decls, [] => decl.toList ++ insertInlineDecls decls []
+  | decl :: decls, [] => decl ++ insertInlineDecls decls []
   | decl :: decls, prefixDecls :: prefixes =>
-    prefixDecls.map StructInfo.inlineDecl ++ decl.toList ++ insertInlineDecls decls prefixes
+    prefixDecls.map StructInfo.inlineDecl ++ decl ++ insertInlineDecls decls prefixes
 
 /-- The names of the export lists of `m` that name declarations of the file:
 `export { a, type B }`. -/
@@ -6684,9 +6745,34 @@ def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
 
 /-- The names of the constants that `decls` declare, in order. -/
 def constantNames (decls : List Decl) : List String :=
-  decls.filterMap fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) => if d.kind == .const then some d.name else none
-    | _ => none
+  decls.flatMap Eval.declNames
+
+/-- The place of the first binding of `n` in the places of an array
+pattern. -/
+def placeIndex (n : String) : List (Option String) → Option Nat
+  | [] => none
+  | x :: xs => if x == some n then some 0 else (placeIndex n xs).map (· + 1)
+
+/-- The output value `x` of the constant `n` that the declaration `d` makes is
+the one that `translateConstant` or `translateDestructConstant` writes: the
+initializer of a `const`, the element of its place in the value of an array
+pattern's initializer, or the field of its key in the value of an object
+pattern's initializer. -/
+def bindingAgrees (file : String) (earlier : List String) (n : String) (x : IR.Expr) : Decl → Bool
+  | .exportedVar _ c | .stmt (.varDecl _ c) =>
+    match c.init with
+    | some e => constAgrees file earlier e x
+    | none => false
+  | .stmt (.destructure _ _ p _ init) =>
+    match stripAscribe x with
+    | .proj y j _ => placeIndex n p.elems == some j && constAgrees file earlier init y
+    | _ => false
+  | .stmt (.objectDestructure _ _ p _ init) =>
+    match stripAscribe x with
+    | .field y _ key =>
+      (p.objectBindings.find? (·.2 == n)).map (·.1) == some key && constAgrees file earlier init y
+    | _ => false
+  | _ => false
 
 /-- Each module binding of the file `file` has an output constant of its
 name, and the first such constant holds the value of the binding's
@@ -6694,12 +6780,12 @@ initializer, which reads only the constants before it. -/
 def constantsFaithful (file : String) (m : Module) (ds : List IR.Decl) : Bool :=
   (List.range m.decls.length).all fun i =>
     match m.decls[i]? with
-    | some (.exportedVar _ d) | some (.stmt (.varDecl _ d)) =>
-      !(d.kind == .const) || (constantNames (m.decls.take i)).contains d.name ||
-        match d.init, constValue? ds d.name with
-        | some e, some x => constAgrees file (constantNames (m.decls.take i)) e x
-        | _, _ => false
-    | _ => true
+    | some d => (Eval.declNames d).all fun n =>
+      (constantNames (m.decls.take i)).contains n ||
+        match constValue? ds n with
+        | some x => bindingAgrees file (constantNames (m.decls.take i)) n x d
+        | none => false
+    | none => true
 
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and

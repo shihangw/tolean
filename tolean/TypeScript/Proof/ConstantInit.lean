@@ -384,3 +384,140 @@ termination_by ps => sizeOf ps
 end
 
 end
+
+omit [JSNumber N] [IR.Constants N] in
+/-- The first place of `n` in an array pattern binds `n` to the value in that
+place. -/
+theorem placeBindings_lookup {n : String} :
+    ∀ (elems : List (Option String)) (vs : List (Val N)) (j : Nat) (w : Val N),
+      placeIndex n elems = some j → vs[j]? = some w → (Eval.placeBindings elems vs).lookup n = some w
+  | [], _, _, _, h, _ => by simp [placeIndex] at h
+  | x :: xs, vs, j, w, h, hw => by
+    unfold placeIndex at h
+    by_cases hx : x = some n
+    · subst hx
+      simp only [beq_self_eq_true, ite_true, Option.some.injEq] at h
+      subst h
+      cases vs with
+      | nil => simp at hw
+      | cons v vs =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at hw
+        subst hw
+        simp [Eval.placeBindings]
+    · have hx' : (x == some n) = false := by simpa using hx
+      rw [hx'] at h
+      simp only [Bool.false_eq_true, ite_false, Option.map_eq_some_iff] at h
+      obtain ⟨j', hj', rfl⟩ := h
+      have ih := placeBindings_lookup xs vs.tail j' w hj' (by cases vs <;> simp_all)
+      cases x with
+      | none => simpa [Eval.placeBindings] using ih
+      | some m =>
+        have hm : (n == m) = false := by
+          simp only [beq_eq_false_iff_ne]
+          exact fun e => hx (by rw [e])
+        simp [Eval.placeBindings, List.lookup, hm, ih]
+
+theorem lookup_map_self {α : Type} {f : String → α} :
+    ∀ {l : List String} {n : String}, n ∈ l → (l.map fun k => (k, f k)).lookup n = some (f n)
+  | k :: l, n, h => by
+    by_cases hk : n = k
+    · subst hk; simp
+    · have hne : (n == k) = false := beq_eq_false_iff_ne.mpr hk
+      simp only [List.map_cons, List.lookup, hne]
+      exact lookup_map_self (by simpa [hk] using h)
+
+
+section
+variable {file : String} {earlier : List String} {read : String → Option (Val N)}
+
+/-- The output value of a name of a module declaration, which
+`bindingAgrees` checked, gives the value that the interpreter's table gives
+the name. -/
+theorem bindingAgrees_eval
+    (hr : ∀ name, earlier.contains name = true → ∀ w,
+    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    {n : String} {x : IR.Expr} {v : Val N} {d : Decl}
+    (hn : n ∈ Eval.declNames d) (h : bindingAgrees file earlier n x d = true)
+    (hv : IR.Expr.eval [] 0 [] x = some v) :
+    ((Eval.declValues read d).lookup n).join = some v := by
+  rw [← eval_stripAscribe] at hv
+  cases d with
+  | exportedVar sp c =>
+    by_cases hk : (c.kind == .const) = true
+    · simp only [Eval.declNames, hk, ite_true, List.mem_singleton] at hn
+      subst hn
+      simp only [bindingAgrees] at h
+      split at h
+      · rename_i e he
+        rw [eval_stripAscribe] at hv
+        simp [Eval.declValues, hk, he, constAgrees_eval hr e x v h hv]
+      · cases h
+    · simp [Eval.declNames, hk] at hn
+  | stmt st =>
+    cases st with
+    | varDecl sp c =>
+      by_cases hk : (c.kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true, List.mem_singleton] at hn
+        subst hn
+        simp only [bindingAgrees] at h
+        split at h
+        · rename_i e he
+          rw [eval_stripAscribe] at hv
+          simp [Eval.declValues, hk, he, constAgrees_eval hr e x v h hv]
+        · cases h
+      · simp [Eval.declNames, hk] at hn
+    | destructure sp kind p ty init =>
+      by_cases hk : (kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true] at hn
+        simp only [Eval.declValues, hk, ite_true]
+        rw [lookup_map_self hn, Option.join_some]
+        simp only [bindingAgrees] at h
+        generalize stripAscribe x = x' at h hv
+        cases x' <;> simp only [Bool.false_eq_true] at h
+        rename_i y j size
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨hj, hy⟩ := h
+        simp only [IR.Expr.eval] at hv
+        cases hyv : IR.Expr.eval (N := N) [] 0 [] y with
+        | none => simp [hyv] at hv
+        | some u =>
+          rw [hyv] at hv
+          cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
+          all_goals try (simp at hv; done)
+          rename_i items
+          have hi := constAgrees_eval hr init y _ hy hyv
+          simp only [hi, Option.bind_some, Eval.iterValues, Eval.patternBindings]
+          rw [List.lookup_append, placeBindings_lookup p.elems items j v hj (by simpa using hv)]
+          rfl
+      · simp [Eval.declNames, hk] at hn
+    | objectDestructure sp kind p ty init =>
+      by_cases hk : (kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true] at hn
+        simp only [Eval.declValues, hk, ite_true]
+        rw [lookup_map_self hn, Option.join_some]
+        simp only [bindingAgrees] at h
+        generalize stripAscribe x = x' at h hv
+        cases x' <;> simp only [Bool.false_eq_true] at h
+        rename_i y wrap key
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨hkey, hy⟩ := h
+        simp only [IR.Expr.eval] at hv
+        cases hyv : IR.Expr.eval (N := N) [] 0 [] y with
+        | none => simp [hyv] at hv
+        | some u =>
+          rw [hyv] at hv
+          cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
+          all_goals try (simp at hv; done)
+          rename_i fields
+          have hi := constAgrees_eval hr init y _ hy hyv
+          rw [hi]
+          obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hkey
+          simp only [hb, Option.bind_some]
+          simpa using hv
+      · simp [Eval.declNames, hk] at hn
+    | _ => simp [Eval.declNames] at hn
+  | _ => simp [Eval.declNames] at hn
+
+end
+
+end tolean.TypeScript.Proof

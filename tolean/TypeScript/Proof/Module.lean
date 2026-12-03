@@ -1408,8 +1408,8 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
 state. -/
 theorem translateExports_ok {thr : String → Bool} {cls : String → Option (Option ErrorCtor)}
     {classes : List ClassInfo} {sp : Span} {names : List ImportName} {source : Option String} {s s' : Ctx}
-    {o : Option IR.Decl} (h : translateDecl md thr cls guards classes (.exports sp names source) s = .ok o s') :
-    o = none ∧ s' = s := by
+    {o : List IR.Decl} (h : translateDecl md thr cls guards classes (.exports sp names source) s = .ok o s') :
+    o = [] ∧ s' = s := by
   simp only [translateDecl] at h
   simp only [bind_ok] at h
   obtain ⟨c, s₁, hg, h⟩ := h
@@ -1431,30 +1431,22 @@ theorem functions_inlineStructs (infos : List StructInfo) :
 
 /-- Interleaving generated structures preserves the original functions and
 their order, even for an empty or shorter prefix schedule. -/
-theorem functions_insertInlineDecls (decls : List (Option IR.Decl)) (prefixes : List (List StructInfo)) :
-    IR.functions (insertInlineDecls decls prefixes) = IR.functions (decls.filterMap id) := by
+theorem functions_insertInlineDecls (decls : List (List IR.Decl)) (prefixes : List (List StructInfo)) :
+    IR.functions (insertInlineDecls decls prefixes) = IR.functions decls.flatten := by
   induction decls generalizing prefixes with
   | nil => rfl
   | cons decl decls ih =>
     cases prefixes with
     | nil =>
-      cases decl with
-      | none => exact ih []
-      | some decl =>
-        change IR.functions ([decl] ++ insertInlineDecls decls []) =
-          IR.functions ([decl] ++ decls.filterMap id)
-        have htail := ih []
-        simp only [IR.functions] at htail
-        simp only [IR.functions, List.filterMap_append]
-        rw [htail]
+      have htail := ih []
+      simp only [IR.functions] at htail
+      simp only [insertInlineDecls, IR.functions, List.filterMap_append, List.flatten_cons]
+      rw [htail]
     | cons prefixDecls prefixes =>
-      simp only [insertInlineDecls, IR.functions, List.filterMap_append] at ih ⊢
+      simp only [insertInlineDecls, IR.functions, List.filterMap_append, List.flatten_cons] at ih ⊢
       have hprefix := functions_inlineStructs prefixDecls
       simp only [IR.functions] at hprefix
       rw [hprefix, List.nil_append, ih]
-      cases decl with
-      | none => rfl
-      | some decl => cases decl <;> rfl
 
 /-- The first pass over the constants keeps the state, except for the list of
 constants. -/
@@ -1491,7 +1483,7 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
       m.decls.mapM
         (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
         { s₁ with constants := ks } = .ok os s' ∧
-      IR.functions ds = IR.functions (pre ++ os.filterMap id) := by
+      IR.functions ds = IR.functions (pre ++ os.flatten) := by
   simp only [translateDecls, bind_ok, get_ok, modify_ok] at h
   obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, rfl, h⟩ := h
   cases hd : duplicateExport? m with
@@ -1833,30 +1825,59 @@ theorem translateConstant_ok {md : Module} {sp : Span} {ex : Bool} {d : VarDecl}
          obtain ⟨rfl, rfl⟩ := h
          exact ⟨⟨[], by simp⟩, _, _, _, rfl⟩)
 
+/-- Output constants have no functions. -/
+theorem functions_consts (outs : List (String × Ty × IR.Expr)) :
+    IR.functions (outs.map fun (name, type, value) => IR.Decl.const name type.lean value) = [] := by
+  induction outs with
+  | nil => rfl
+  | cons a l ih => simp [IR.functions] at ih ⊢
+
+/-- A destructuring module constant adds at most its names to the constants,
+and writes only constants. -/
+theorem translateDestructConstant_ok {md : Module} {sp : Span} {kind : VarKind} {pat : ArrayPattern ⊕ Expr}
+    {type : Option TypeExpr} {init : Expr} {s s' : Ctx} {o : List IR.Decl}
+    (h : translateDestructConstant md sp kind pat type init s = .ok o s') :
+    (∃ ks, s' = { s with constants := s.constants ++ ks }) ∧ IR.functions o = [] := by
+  unfold translateDestructConstant at h
+  simp only [bind_ok] at h
+  obtain ⟨outs, s₁, h₁, h⟩ := h
+  obtain ⟨rfl, -⟩ := isolated_ok h₁
+  simp only [get_ok] at h
+  obtain ⟨c, s₂, ⟨rfl, rfl⟩, h⟩ := h
+  split at h
+  · simp only [bind_ok, modify_ok, pure_ok] at h
+    obtain ⟨_, _, rfl, rfl, rfl⟩ := h
+    exact ⟨⟨_, rfl⟩, functions_consts outs⟩
+  · simp only [pure_bind, pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨⟨[], by simp⟩, functions_consts outs⟩
+
 /-- A top-level `const` or statement: it adds at most constants, and its
-output is a constant. -/
+output has no functions. -/
 theorem translateDecl_var {thr : String → Bool} {cls : String → Option (Option ErrorCtor)}
-    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : Option IR.Decl}
+    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : List IR.Decl}
     (hd : (∃ sp v, d = .exportedVar sp v) ∨ ∃ st, d = .stmt st)
     (h : translateDecl md thr cls guards classes d s = .ok o s') :
-    (∃ ks, s' = { s with constants := s.constants ++ ks }) ∧ ∃ n t v, o = some (.const n t v) := by
+    (∃ ks, s' = { s with constants := s.constants ++ ks }) ∧ IR.functions o = [] := by
   rcases hd with ⟨sp, v, rfl⟩ | ⟨st, rfl⟩
   · simp only [translateDecl, map_ok] at h
     obtain ⟨o', h₁, rfl⟩ := h
     obtain ⟨hk, n, t, v, rfl⟩ := translateConstant_ok h₁
-    exact ⟨hk, n, t, v, rfl⟩
+    exact ⟨hk, rfl⟩
   · cases st
     all_goals try (simp [translateDecl] at h; done)
-    simp only [translateDecl, map_ok] at h
-    obtain ⟨o', h₁, rfl⟩ := h
-    obtain ⟨hk, n, t, v, rfl⟩ := translateConstant_ok h₁
-    exact ⟨hk, n, t, v, rfl⟩
+    · simp only [translateDecl, map_ok] at h
+      obtain ⟨o', h₁, rfl⟩ := h
+      obtain ⟨hk, n, t, v, rfl⟩ := translateConstant_ok h₁
+      exact ⟨hk, rfl⟩
+    · simp only [translateDecl] at h; exact translateDestructConstant_ok h
+    · simp only [translateDecl] at h; exact translateDestructConstant_ok h
 
 /-- What one declaration does to the state: it keeps the file and the
 interfaces, adds its functions at the end, and keeps their names distinct. A
 function that it adds as exported is one that it declares as exported. -/
 theorem translateDecl_ok {thr : String → Bool} {cls : String → Option (Option ErrorCtor)}
-    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : Option IR.Decl}
+    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : List IR.Decl}
     (h : translateDecl md thr cls guards classes d s = .ok o s') :
     s'.file = s.file ∧ s'.interfaces = s.interfaces ∧
       ∃ more, s'.functions = s.functions ++ more ∧
@@ -1926,7 +1947,7 @@ theorem translateDecl_ok {thr : String → Bool} {cls : String → Option (Optio
 
 theorem translateDecl_borrows {thr : String → Bool}
     {cls : String → Option (Option ErrorCtor)}
-    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : Option IR.Decl}
+    {classes : List ClassInfo} {d : Decl} {s s' : Ctx} {o : List IR.Decl}
     (h : translateDecl md thr cls guards classes d s = .ok o s') :
     s'.borrows = s.borrows := by
   cases d with
@@ -1970,7 +1991,7 @@ theorem translateDecl_borrows {thr : String → Bool}
 /-- What one declaration does to the names and the string enums of the file. -/
 theorem translateDecl_names {P : Eval.Program} {thr : String → Bool}
     {cls : String → Option (Option ErrorCtor)} {classes : List ClassInfo} {d : Decl} {s s' : Ctx}
-    {o : Option IR.Decl} (hfe : EnumsResolve P s.interfaces) (h : translateDecl md thr cls guards classes d s = .ok o s') :
+    {o : List IR.Decl} (hfe : EnumsResolve P s.interfaces) (h : translateDecl md thr cls guards classes d s = .ok o s') :
     DeclNames P d s s' := by
   cases d with
   | «import» sp names source =>
@@ -2053,7 +2074,7 @@ theorem Forall₂.mono {α β : Type} {R S : α → β → Prop} (h : ∀ a b, R
 translate. -/
 theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (classes : List ClassInfo) :
-    ∀ (ds : List Decl) (s s' : Ctx) (os : List (Option IR.Decl)),
+    ∀ (ds : List Decl) (s s' : Ctx) (os : List (List IR.Decl)),
     EnumsResolve P s.interfaces →
     ds.mapM (translateDeclWithInline md thr cls guards classes) s = .ok os s' →
     s'.file = s.file ∧ s'.interfaces = s.interfaces ∧
@@ -2066,7 +2087,7 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
       DeclsNames P ds s s' ∧
       Forall₂ (FnRelIn s'.functions s'.enumValues classes s.borrows
         (constantsAgree s.interfaces s.file md)) (Eval.functionsIn thr cls guards ds)
-        (IR.functions (os.filterMap id))
+        (IR.functions os.flatten)
   | [], s, s', os, _, h => by
     simp only [List.mapM_nil, pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
@@ -2126,7 +2147,8 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, henv, henvE, henvC,
           henvK, htdz, hagr, hmode⟩ := translateFunction_ok h₁
-        simp only [Eval.functionsIn, IR.functions, List.filterMap_cons] at hrel ⊢
+        simp only [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons,
+          List.singleton, List.cons_append, List.nil_append] at hrel ⊢
         refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, fun g hg => ?_, fun e he => ?_,
           fun k hk => by rwa [henvC] at hk, by rw [henvK]; exact htdz, by rw [henvK, henvE]; exact hagr, hmode⟩⟩, ?_⟩
         · rw [henv] at hg
@@ -2137,37 +2159,39 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
       | «import» sp names source =>
         simp only [translateDecl, bind_ok, pure_ok] at h₁
         obtain ⟨u, s₃, -, rfl, -⟩ := h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | interface sp ex name tps fields =>
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, n, tps', fs, rfl⟩ := translateInterface_ok h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | typeAlias sp ex name tps type =>
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, ⟨n, tps', t, rfl⟩ | ⟨n, ms, rfl⟩ | ⟨n, f, ps, rfl⟩ | ⟨n, tps', fs, rfl⟩⟩ :=
             translateAlias_ok h₁ <;>
-          simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+          simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | exports sp names source =>
         obtain ⟨rfl, rfl⟩ := translateExports_ok h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | enum sp ex name members =>
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, rfl, -⟩ := translateStringEnum_shape h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | exportedVar sp decl =>
-        obtain ⟨-, n, t, v, rfl⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        obtain ⟨-, hfo⟩ := translateDecl_var (.inl ⟨_, _, rfl⟩) h₁
+        simp only [IR.functions] at hfo
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, hfo] using hrel
       | errorClass _ _ _ _ =>
         simp only [translateDecl, bind_ok, modify_ok, pure_ok] at h₁
         obtain ⟨_, _, rfl, rfl, rfl⟩ := h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, List.singleton] using hrel
       | classDecl d => simp [translateDecl] at h₁
       | stmt st =>
-        obtain ⟨-, n, t, v, rfl⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h₁
-        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons] using hrel
+        obtain ⟨-, hfo⟩ := translateDecl_var (.inr ⟨_, rfl⟩) h₁
+        simp only [IR.functions] at hfo
+        simpa [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons, List.filterMap_append, hfo] using hrel
 
 theorem findSome_eq {α β : Type} {f : α → Option β} {x : β} :
     ∀ {l : List α}, (∃ a ∈ l, (f a).isSome) → (∀ a ∈ l, ∀ y, f a = some y → y = x) →
@@ -2216,14 +2240,19 @@ theorem find?_constant_none {l : List ConstantInfo} {name : String} (h : name �
   intro a ha he
   exact h (List.mem_map.mpr ⟨a, ha, by simpa using he⟩)
 
-theorem constantOf_mem {m : Module} {name : String} {d : VarDecl}
-    (h : Eval.constantOf m name = some d) : name ∈ constantCandidates m := by
-  obtain ⟨x, hx, hf⟩ := List.exists_of_findSome?_eq_some h
-  simp only [constantCandidates, List.mem_flatMap]
-  refine ⟨x, hx, ?_⟩
-  split at hf
-  all_goals simp at hf
-  all_goals simp [hf.1.2]
+theorem constantOf_mem {m : Module} {name : String} {u : Unit}
+    (h : Eval.constantOf m name = some u) : name ∈ constantCandidates m := by
+  unfold Eval.constantOf at h
+  split at h
+  · rename_i hany
+    obtain ⟨x, hx, hc⟩ := List.any_eq_true.mp hany
+    simp only [constantCandidates, List.mem_flatMap]
+    refine ⟨x, hx, ?_⟩
+    have hn : name ∈ Eval.declNames x := by simpa using hc
+    split
+    · simp [Eval.declNames] at hn
+    · exact hn
+  · cases h
 
 theorem importOf_mem {file : String} {m : Module} {name : String} {q : String × String}
     (h : importOf file m name = some q) : name ∈ constantCandidates m := by
@@ -3336,9 +3365,10 @@ theorem exportedConstant_isSome {m : Module} {name own : String}
   · rename_i hany
     cases h
     obtain ⟨decl, hmem, hd⟩ := List.any_eq_true.mp hany
-    unfold Eval.constantOf
-    refine findSome?_isSome_of_mem hmem ?_
-    split at hd <;> simp_all
+    have hall : (m.decls.any fun d => (Eval.declNames d).contains name) = true := by
+      refine List.any_eq_true.mpr ⟨decl, hmem, ?_⟩
+      split at hd <;> simp_all [Eval.declNames]
+    rw [Eval.constantOf, if_pos hall]; rfl
   · obtain ⟨decl, -, hd⟩ := List.exists_of_findSome?_eq_some h
     split at hd
     · obtain ⟨n, -, hn⟩ := List.exists_of_findSome?_eq_some hd
@@ -3386,86 +3416,53 @@ theorem resolveConstant_isSome {s : Eval.Scope} {name : String} {ref : DeclRef}
     | exact resolveExportConstant_isSome h
     | (obtain ⟨_, -, h⟩ := h; exact resolveExportConstant_isSome h)
 
-/-- The module binding that a declaration makes, if it makes one. -/
-def varOf : Decl → Option VarDecl
-  | .exportedVar _ c | .stmt (.varDecl _ c) => some c
-  | _ => none
-
-/-- One step of `Eval.constantTable`. -/
-def tableStep (table : List (String × Option (Val N))) (d : Decl) : List (String × Option (Val N)) :=
-  match varOf d with
-  | some c =>
-    if c.kind == .const then
-      table ++ [(c.name, c.init.bind (Eval.constantExpr fun n => (table.lookup n).join))]
-    else table
-  | none => table
-
 theorem constantTable_append (l : List Decl) (d : Decl) :
-    Eval.constantTable (N := N) (l ++ [d]) = tableStep (Eval.constantTable l) d := by
+    Eval.constantTable (N := N) (l ++ [d]) =
+      Eval.constantTable l ++ Eval.declValues (fun n => ((Eval.constantTable (N := N) l).lookup n).join) d := by
   simp only [Eval.constantTable, List.foldl_append, List.foldl_cons, List.foldl_nil]
-  cases d
-  case stmt st => cases st <;> rfl
-  all_goals rfl
 
 theorem constantNames_append (l : List Decl) (d : Decl) :
-    constantNames (l ++ [d]) = constantNames l ++
-      (match varOf d with
-        | some c => if c.kind == .const then [c.name] else []
-        | none => []) := by
-  simp only [constantNames, List.filterMap_append, List.filterMap_cons, List.filterMap_nil]
-  cases d
-  case stmt st =>
-    cases st
-    case varDecl sp c => by_cases hk : (c.kind == .const) = true <;> simp [varOf, hk]
-    all_goals rfl
-  case exportedVar sp c => by_cases hk : (c.kind == .const) = true <;> simp [varOf, hk]
-  all_goals rfl
+    constantNames (l ++ [d]) = constantNames l ++ Eval.declNames d := by
+  simp [constantNames]
 
-/-- What the check of a file's constants says of one declaration that makes a
-module constant whose name no earlier constant has. -/
+omit [JSNumber N] in
+/-- A declaration gives its constants in the order of its names. -/
+theorem declValues_keys [JSNumber N] (read : String → Option (Val N)) (d : Decl) :
+    (Eval.declValues read d).map Prod.fst = Eval.declNames d := by
+  unfold Eval.declValues Eval.declNames
+  split <;> (try split) <;> simp [Function.comp_def]
+
+/-- What the check of a file's constants says of one name of a declaration
+that no earlier constant has. -/
 theorem constantsFaithful_at {file : String} {m : Module} {ds : List IR.Decl} {i : Nat} {d : Decl}
-    {c : VarDecl} (h : constantsFaithful file m ds = true) (hi : m.decls[i]? = some d)
-    (hv : varOf d = some c) (hk : (c.kind == .const) = true)
-    (hn : (constantNames (m.decls.take i)).contains c.name = false) :
-    ∃ e x, c.init = some e ∧ constValue? ds c.name = some x ∧
-      constAgrees file (constantNames (m.decls.take i)) e x = true := by
+    {n : String} (h : constantsFaithful file m ds = true) (hi : m.decls[i]? = some d)
+    (hn : n ∈ Eval.declNames d)
+    (hold : (constantNames (m.decls.take i)).contains n = false) :
+    ∃ x, constValue? ds n = some x ∧
+      bindingAgrees file (constantNames (m.decls.take i)) n x d = true := by
   have hlt : i < m.decls.length := by
     rcases Nat.lt_or_ge i m.decls.length with hl | hl
     · exact hl
     · rw [List.getElem?_eq_none hl] at hi; cases hi
   have hc := List.all_eq_true.mp h i (List.mem_range.mpr hlt)
   rw [hi] at hc
-  have hn' : c.name ∉ constantNames (m.decls.take i) := by simpa using hn
-  have key : (match c.init, constValue? ds c.name with
-      | some e, some x => constAgrees file (constantNames (m.decls.take i)) e x
-      | _, _ => false) = true := by
-    cases d
-    case exportedVar sp c' =>
-      simp only [varOf, Option.some.injEq] at hv
-      subst hv
-      simpa [hk, hn'] using hc
-    case stmt st =>
-      cases st
-      case varDecl sp c' =>
-        simp only [varOf, Option.some.injEq] at hv
-        subst hv
-        simpa [hk, hn'] using hc
-      all_goals simp [varOf] at hv
-    all_goals simp [varOf] at hv
-  split at key
-  · rename_i e x he hx
-    exact ⟨e, x, he, hx, key⟩
-  · cases key
+  have hc' := List.all_eq_true.mp hc n hn
+  rw [hold, Bool.false_or] at hc'
+  split at hc'
+  · rename_i x hx
+    exact ⟨x, hx, hc'⟩
+  · cases hc'
 
 /-- A constant of a file is one of the names that its constants have. -/
-theorem constantOf_names {m : Module} {name : String} {d : VarDecl}
-    (h : Eval.constantOf m name = some d) : (constantNames m.decls).contains name = true := by
+theorem constantOf_names {m : Module} {name : String} {u : Unit}
+    (h : Eval.constantOf m name = some u) : (constantNames m.decls).contains name = true := by
   unfold Eval.constantOf at h
-  obtain ⟨decl, hmem, hf⟩ := List.exists_of_findSome?_eq_some h
-  simp only [constantNames, List.contains_iff_mem, List.mem_filterMap]
-  refine ⟨decl, hmem, ?_⟩
-  split at hf
-  all_goals (try split at hf) <;> simp_all
+  split at h
+  · rename_i hany
+    obtain ⟨d, hd, hc⟩ := List.any_eq_true.mp hany
+    simp only [constantNames, List.contains_iff_mem, List.mem_flatMap]
+    exact ⟨d, hd, by simpa using hc⟩
+  · cases h
 
 /-- Each file of a translated program has its output, which passed the check
 of its constants. -/
@@ -3628,47 +3625,37 @@ theorem constantTable_agrees [inst : IR.Constants N] {file : String} {m : Module
     have hget : m.decls[i]? = some m.decls[i] := List.getElem?_eq_getElem (by omega)
     rw [List.take_add_one, hget, Option.toList_some, constantTable_append, constantNames_append]
     generalize hd : m.decls[i] = d at hget
-    unfold tableStep
-    cases hvd : varOf d with
-    | none => simp only [List.append_nil]; exact ⟨hkeys, hvals⟩
-    | some c =>
-      cases hk : c.kind == .const with
-      | false => simp only [hk, Bool.false_eq_true, ite_false, List.append_nil]; exact ⟨hkeys, hvals⟩
-      | true =>
-        simp only [hk, ite_true, List.map_append, List.map_cons, List.map_nil, hkeys]
-        refine ⟨by simp, fun n hn => ?_⟩
-        by_cases hold : (constantNames (m.decls.take i)).contains n = true
-        · obtain ⟨w, hw, hl⟩ := hvals n hold
-          refine ⟨w, hw, ?_⟩
-          cases hlk : (Eval.constantTable (N := N) (m.decls.take i)).lookup n with
-          | none => rw [hlk] at hl; cases hl
-          | some o => rw [lookup_append_some hlk]; rwa [hlk] at hl
-        · have hnc : n = c.name := by
-            simp only [List.contains_append, Bool.or_eq_true, List.contains_cons, List.contains_nil,
-              Bool.or_false, beq_iff_eq] at hn
-            have hold' : n ∉ constantNames (m.decls.take i) := by simpa using hold
-            simpa [hold'] using hn
-          subst hnc
-          have hcn : (constantNames (m.decls.take i)).contains c.name = false := by simpa using hold
-          obtain ⟨e, x, he, hx, hagree⟩ := constantsFaithful_at hcf hget hvd hk hcn
-          obtain ⟨T₀, v, hv, hlook, hsub⟩ := hfind _ _ hx
-          refine ⟨v, hlook, ?_⟩
-          have hnone : (Eval.constantTable (N := N) (m.decls.take i)).lookup c.name = none := by
-            apply lookup_none_of_not_mem
-            rw [hkeys]
-            simpa using hcn
-          rw [List.lookup_append, hnone, Option.none_or]
-          simp only [List.lookup, beq_self_eq_true, Option.join_some, he, Option.bind_some]
-          have hr : ∀ name, (constantNames (m.decls.take i)).contains name = true → ∀ w,
-              T₀.values.lookup (⟨file, name⟩ : DeclRef) = some w →
-              ((Eval.constantTable (N := N) (m.decls.take i)).lookup name).join = some w := by
-            intro name hname w hw
-            obtain ⟨w', hw', hl⟩ := hvals name hname
-            rw [hsub _ _ hw, Option.some.injEq] at hw'
-            subst hw'
-            exact hl
-          letI : IR.Constants N := T₀
-          exact constAgrees_eval hr e x v hagree hv
+    have hk' := declValues_keys (N := N) (fun n => ((Eval.constantTable (N := N) (m.decls.take i)).lookup n).join) d
+    refine ⟨by rw [List.map_append, hkeys, hk'], fun n hn => ?_⟩
+    by_cases hold : (constantNames (m.decls.take i)).contains n = true
+    · obtain ⟨w, hw, hl⟩ := hvals n hold
+      refine ⟨w, hw, ?_⟩
+      cases hlk : (Eval.constantTable (N := N) (m.decls.take i)).lookup n with
+      | none => rw [hlk] at hl; cases hl
+      | some o => rw [lookup_append_some hlk]; rwa [hlk] at hl
+    · have hcn : (constantNames (m.decls.take i)).contains n = false := by simpa using hold
+      have hnd : n ∈ Eval.declNames d := by
+        simp only [List.contains_append, Bool.or_eq_true, hcn, Bool.false_eq_true, false_or,
+          List.contains_iff_mem] at hn
+        exact hn
+      obtain ⟨x, hx, hagree⟩ := constantsFaithful_at hcf hget hnd hcn
+      obtain ⟨T₀, v, hv, hlook, hsub⟩ := hfind _ _ hx
+      refine ⟨v, hlook, ?_⟩
+      have hnone : (Eval.constantTable (N := N) (m.decls.take i)).lookup n = none := by
+        apply lookup_none_of_not_mem
+        rw [hkeys]
+        simpa using hcn
+      rw [List.lookup_append, hnone, Option.none_or]
+      have hr : ∀ name, (constantNames (m.decls.take i)).contains name = true → ∀ w,
+          T₀.values.lookup (⟨file, name⟩ : DeclRef) = some w →
+          ((Eval.constantTable (N := N) (m.decls.take i)).lookup name).join = some w := by
+        intro name hname w hw
+        obtain ⟨w', hw', hl⟩ := hvals name hname
+        rw [hsub _ _ hw, Option.some.injEq] at hw'
+        subst hw'
+        exact hl
+      letI : IR.Constants N := T₀
+      exact bindingAgrees_eval hr hnd hagree hv
 
 /-- The table that initialization builds for a translated program gives each
 constant that a scope of the program resolves its value in the interpreter. -/
