@@ -1126,7 +1126,23 @@ function count(counts: Record<string, number>, key: string): number {
 }
 ```
 
-A guard must be in the same callback or loop body as the read.
+A guard around an array callback also covers the reads in the callback,
+as long as the callback reads the same record and key. This works for
+`map`, `filter`, `find`, `findIndex`, `findLast`, `some` and `every`:
+
+```ts
+function shift(counts: Record<string, number>, key: string, xs: number[]): number[] {
+  if (Object.hasOwn(counts, key)) {
+    return xs.map((x) => (counts[key] ?? 0) + x);
+  }
+  return xs;
+}
+```
+
+A guard around a loop, a `reduce` or a sort comparator does not cover the
+reads in its body. Put the guard inside the body instead. The proof of a
+loop step must show that every step keeps each fact that it assumes, and
+the certificate generator does not yet write that part for a guard.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
@@ -1142,8 +1158,20 @@ function count(counts: Record<string, number>, id: string): number {
 ```
 
 The certificate for `count` has no premise. A prefix that starts such a
-name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
-key must be written in the read itself, not bound to a local first. See the
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The key
+can also be bound to a local first, when nothing assigns the local again.
+A literal key alone needs no guard when it is not a name of
+`Object.prototype`:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  const key = `item:${id}`;
+  return (counts[key] ?? 0) + (counts["apple"] ?? 0);
+}
+```
+
+A safe local read inside a callback still needs a guard, because the
+callback's proof does not see the binding. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1459,11 +1487,13 @@ Tolean rejects these, among others:
   covers its branch after other bindings. A negated guard that returns or
   continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
   `has` a guard. Required certificates cover each form over number-valued
-  and optional-valued records. A guard outside a callback or loop body
-  does not cover reads inside it.
+  and optional-valued records. A guard around an array callback covers
+  the callback's reads of the same record and key. A guard around a loop,
+  a `reduce` or a sort comparator does not cover reads inside it.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
-  no premise.
+  no premise. Neither does a local bound once to such a key, or a literal
+  key that names no property of `Object.prototype`.
   It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See
