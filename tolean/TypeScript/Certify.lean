@@ -2005,7 +2005,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       loopRewrites ++
       s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))" ++
       -- A `find` that found an element gives the witness of an `∃`.
-      "\n  all_goals find_witness"
+      "\n  all_goals (try find_witness)"
     thms := thms.push <|
       (if hasTrusted then
         s!"/-- This link {", ".intercalate (trustedNames.map Translate.trustNote)}. -/\n"
