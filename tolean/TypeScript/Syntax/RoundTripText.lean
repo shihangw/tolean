@@ -13,7 +13,7 @@ states that the lexer reads the printed lines as tokens that `Laid`
 describes. And `module_reads` (`Syntax/RoundTripDecl.lean`) states that the
 parser reads those tokens as the module. `lexChars_render` asks two things of
 the printed words: each one lexes back, and each line break inside a line
-comes before a `(` (`breaksOK`). This file proves the second for every
+does not come right after a `>` (`breaksOK`). This file proves the second for every
 module, from the printer alone.
 -/
 namespace tolean.TypeScript.Syntax
@@ -21,35 +21,38 @@ namespace tolean.TypeScript.Syntax
 open tolean
 
 theorem breaksOK_append : ∀ (a b : List Word), breaksOK a = true → breaksOK b = true →
-    (a.getLast? = some [] → b.head? = some [.punct "("]) → breaksOK (a ++ b) = true
+    (∀ w ∈ a.getLast?, w.getLast? = some (.punct ">") → b.head? ≠ some []) →
+    breaksOK (a ++ b) = true
   | [], b, _, hb, _ => by simpa using hb
-  | [] :: a, b, ha, hb, hl => by
-    simp only [breaksOK, Bool.and_eq_true, beq_iff_eq] at ha
-    simp only [List.cons_append, breaksOK, Bool.and_eq_true, beq_iff_eq]
-    refine ⟨?_, breaksOK_append a b ha.2 hb (fun h => hl (by cases a <;> simp_all))⟩
+  | w :: a, b, ha, hb, hl => by
+    simp only [breaksOK, Bool.and_eq_true] at ha
+    simp only [List.cons_append, breaksOK, Bool.and_eq_true]
+    refine ⟨?_, breaksOK_append a b ha.2 hb (fun v hv => hl v (by cases a <;> simp_all))⟩
     cases a with
-    | nil => simpa using hl (by simp)
-    | cons w a => simpa using ha.1
-  | (k :: w) :: a, b, ha, hb, hl => by
-    simp only [breaksOK] at ha
-    simp only [List.cons_append, breaksOK]
-    exact breaksOK_append a b ha hb (fun h => hl (by cases a <;> simp_all))
+    | nil =>
+      by_cases hw : w.getLast? = some (.punct ">")
+      · have hn := hl w rfl hw
+        simp [hw, hn]
+      · simp [hw]
+    | cons v a => exact ha.1
 
 /-- Words with no `lineBreak`. -/
 theorem breaksOK_of_ne : ∀ ws : List Word, (∀ w ∈ ws, w ≠ []) → breaksOK ws = true
   | [], _ => rfl
-  | [] :: _, h => absurd rfl (h [] (by simp))
-  | (k :: w) :: ws, h => by simp only [breaksOK]; exact breaksOK_of_ne ws (fun x hx => h x (by simp [hx]))
+  | w :: ws, h => by
+    have ih := breaksOK_of_ne ws (fun x hx => h x (by simp [hx]))
+    cases ws with
+    | nil => simp [breaksOK]
+    | cons v ws => simp [breaksOK, h v (by simp), breaksOK] at ih ⊢; exact ih
 
-/-- The words of a line: `breaksOK` accepts them, and the last word has tokens. -/
-def LineOK (ws : List Word) : Prop := breaksOK ws = true ∧ ws.getLast? ≠ some []
+/-- The words of a line: `breaksOK` accepts them, and the first word has tokens. -/
+def LineOK (ws : List Word) : Prop := breaksOK ws = true ∧ ws.head? ≠ some []
 
 theorem LineOK.append {a b : List Word} (ha : LineOK a) (hb : LineOK b) : LineOK (a ++ b) := by
-  refine ⟨breaksOK_append a b ha.1 hb.1 (fun h => absurd h ha.2), ?_⟩
-  rw [List.getLast?_append]
-  cases h : b.getLast? with
-  | none => simpa using ha.2
-  | some x => simpa [h] using hb.2
+  refine ⟨breaksOK_append a b ha.1 hb.1 (fun _ _ _ => hb.2), ?_⟩
+  cases a with
+  | nil => exact hb.2
+  | cons w a => exact ha.2
 
 theorem LineOK.nil : LineOK [] := ⟨rfl, by simp⟩
 
@@ -89,28 +92,28 @@ theorem fine_separated (sep : String) : ∀ items : List (List Word), (∀ x ∈
 
 theorem fine_enclose {o c : String} {items : List (List Word)} (h : ∀ x ∈ items, Fine x) :
     Fine (enclose o c items) := by
-  obtain ⟨h1, h2⟩ := fine_separated "," items h
+  have hs := fine_separated "," items h
   simp only [enclose]
-  refine Fine.cons (by simp [punctWord]) ?_
-  exact ⟨⟨breaksOK_append _ _ h1 (by rfl) (fun h' => absurd h' h2), by simp [punctWord]⟩, by simp⟩
+  exact Fine.cons (by simp [punctWord])
+    ⟨hs.append (LineOK.word (by simp [punctWord])), by simp⟩
 
-/-- The words before the `(` of a call, and its arguments. -/
-theorem Fine.call {c : Expr} {items : List (List Word)} (h : ∀ x ∈ items, Fine x) :
-    Fine (callBreak c ++ enclose "(" ")" items) := by
+/-- The words of a call, including its callee and arguments. -/
+theorem Fine.call {c : Expr} {items : List (List Word)} (hc : Fine c.words)
+    (h : ∀ x ∈ items, Fine x) :
+    Fine (c.words ++ callBreak c ++ enclose "(" ")" items) := by
   have he := fine_enclose (o := "(") (c := ")") h
-  unfold callBreak; split
-  · refine ⟨⟨?_, ?_⟩, by simp⟩
-    · simp only [List.singleton_append, lineBreak, breaksOK, Bool.and_eq_true, beq_iff_eq]
-      exact ⟨by simp [enclose, punctWord], he.1.1⟩
-    · rw [List.getLast?_append]
-      cases h : (enclose "(" ")" items).getLast? with
-      | none => simp [enclose] at h
-      | some z => simpa [h] using he.1.2
-  · simpa using he
+  unfold callBreak
+  split
+  · simp only [Expr.words, List.singleton_append, identWord, lineBreak]
+    refine ⟨⟨?_, by simp⟩, by simp⟩
+    simpa only [breaksOK, List.getLast?_cons, List.getLast?_nil, Option.or_some,
+      List.head?_cons, List.head?_nil, List.getLast?_singleton, beq_self_eq_true,
+      Bool.false_and, Bool.not_false, Bool.true_and] using he.1.1
+  · simpa using hc.append he
 
 theorem TypeExpr.line (t : TypeExpr) : LineOK t.words :=
   ⟨breaksOK_of_ne _ (fun _ hw he => TypeExpr.no_lineBreak t (he ▸ hw)),
-    fun hl => TypeExpr.no_lineBreak t (List.mem_of_getLast? hl)⟩
+    fun hl => TypeExpr.no_lineBreak t (List.mem_of_mem_head? hl)⟩
 
 theorem typeAnnotation_line : ∀ a : Option TypeExpr, LineOK (typeAnnotation a)
   | some t => LineOK.cons (by simp [punctWord]) (TypeExpr.line t)
@@ -211,7 +214,7 @@ theorem Expr.fine : ∀ e : Expr, Fine e.words
         (Fine.cons (w := punctWord "[") (by simp [punctWord])
           ((Expr.fine i).append (Fine.word (w := punctWord "]") (by simp [punctWord])))))
   | .call _ c as => by
-    simpa [Expr.words, List.append_assoc] using (Expr.fine c).append (Fine.call (c := c) (Expr.fineAll as))
+    simpa [Expr.words, List.append_assoc] using Fine.call (Expr.fine c) (Expr.fineAll as)
   | .unary _ op a => by
     simpa [Expr.words] using Fine.cons (symbol_ne _ (by cases op <;> simp [UnaryOp.symbol])) (Expr.fine a)
   | .prefix _ op a => by

@@ -14,10 +14,9 @@ token. `lexChars_ok_kinds` proves that every token the lexer gives, apart from
 the end of the file, is a word of this kind. So `Word.ok` accepts exactly the
 tokens that the lexer can give.
 
-`lexChars_render` also needs each line break inside a line to come right
-before a `(` (`breaksOK`). The printer puts one only between `async` and the
-`(` of a call of it. `Laid` allows a line break inside a line only before a
-`(`, so a line break before another word would make the theorem false.
+`lexChars_render` also needs each line break inside a line not to come right
+after a `>` (`breaksOK`). The parser's type-argument probe reads newline flags
+there, so `Laid` preserves them.
 
 Most functions of the lexer read a printed token along one path, and the
 proofs step through that path. `lexNumber` has many paths. So `lexNumber_eq`
@@ -79,13 +78,35 @@ def Word.ok (T : Edition) : Word → Bool
   | [k] => k.ok T
   | k :: w => k == .punct ">" && Word.ok T w
 
-/-- Each `lineBreak` in the words `ws` comes right before the word `(`. The printer puts a line break
-only between `async` and the `(` of a call of it. `Laid` allows a line break inside a line only before a
-`(`, so the lexer would not read a line break before any other word as `Laid` states. -/
+/-- No `lineBreak` comes right after a word whose last token is `>`. -/
 def breaksOK : List Word → Bool
   | [] => true
-  | [] :: ws => ws.head? == some [.punct "("] && breaksOK ws
-  | _ :: ws => breaksOK ws
+  | w :: ws => !(w.getLast? == some (.punct ">") && ws.head? == some []) && breaksOK ws
+
+theorem Touching.gtOK : ∀ {ts : List Token} {ws : List Word},
+    Touching ts ws → breaksOK ws = true → GtOK ts
+  | ts, [], h, _ => by simpa [Touching] using h ▸ GtOK.nil
+  | _, w :: ws, h, hbr => by
+    obtain ⟨a, b, rfl, ha, hp, hb⟩ := h
+    simp only [breaksOK, Bool.and_eq_true] at hbr
+    have ih := Touching.gtOK hb hbr.2
+    cases w with
+    | nil =>
+      have : a = [] := List.map_eq_nil_iff.mp ha
+      simpa [this] using ih
+    | cons k w =>
+      obtain ⟨_, hin, hnext⟩ := hp
+      apply GtOK.append (GtOK.of_tail hin) ih
+      intro x hx hxgt y hy
+      cases ws with
+      | nil => simp [Touching] at hb; simp_all
+      | cons v ws =>
+        apply hnext v rfl ?_ y hy
+        intro he
+        have hlast : (k :: w).getLast? = some (.punct ">") := by
+          rw [← ha, List.getLast?_map, hx]
+          simpa using hxgt
+        simp [hlast, he] at hbr
 
 namespace Lex
 
@@ -1786,11 +1807,11 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
       s.rest = g ++ ((wordsText ind ws).toList ++ '\n' :: r) → Fits s → s.target = T → s.templates = [] →
       ∃ s' a g', (∀ f, lexAll (f + a.length) s = lexAll f s') ∧ s'.rest = g' ++ '\n' :: r ∧
         (∀ c ∈ g', c = ' ' ∨ c = '\n') ∧ s'.tokens.toList = s.tokens.toList ++ a ∧ Touching a ws ∧
-        (∀ y ∈ a.tail, NoBreak y) ∧
+        GtOK a ∧
         (∀ y ∈ a.head?, y.newlineBefore = (s.newline || g.contains '\n' || ws.head? == some [])) ∧
         Fits s' ∧ s'.target = T ∧ s'.rest.length + a.length ≤ s.rest.length ∧ s'.templates = []
   | [], _, _, g, r, s, hg, hs, hf, hT, ht => by
-    refine ⟨s, [], g, fun _ => rfl, by simpa [wordsText] using hs, hg, by simp, rfl, by simp, by simp, hf,
+    refine ⟨s, [], g, fun _ => rfl, by simpa [wordsText] using hs, hg, by simp, rfl, GtOK.nil, by simp, hf,
       hT, by simp, ht⟩
   | [] :: ws, hw, hb, g, r, s, hg, hs, hf, hT, ht => by
     simp only [breaksOK, Bool.and_eq_true] at hb
@@ -1810,7 +1831,7 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
     obtain ⟨s', a, k1, k2, k3, k4, k5, k6, k7, _, _, k10, k11, k12, k13⟩ :=
       lexAll_word (hw _ (by simp)) (List.cons_ne_nil _ _) (r := r) hg (Or.inr rfl) hs hf hT ht
     refine ⟨s', a, [], k1, by simp [k2], by simp, k3, ⟨a, [], by simp, k4, ⟨k5, k7, by simp⟩, rfl⟩,
-      fun y hy _ => k7 y hy, fun y hy => by simp [k6 y hy], k10, k11, k12, k13⟩
+      GtOK.of_tail k7, fun y hy => by simp [k6 y hy], k10, k11, k12, k13⟩
   | (k :: w) :: [] :: ws, hw, hb, g, r, s, hg, hs, hf, hT, ht => by
     rw [wordsText_cons_break ind (List.cons_ne_nil _ _), wordsText_break] at hs
     obtain ⟨s₁, a₁, k1, k2, k3, k4, k5, k6, k7, _, _, k10, k11, k12, k13⟩ :=
@@ -1818,32 +1839,13 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
         (r := ind.toList ++ (wordsText ind ws).toList ++ '\n' :: r) hg (Or.inr rfl) (by simp [hs]) hf hT ht
     obtain ⟨s', a₂, g', h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ :=
       lexAll_words ind hind (ws := [] :: ws)
-        (fun w hw' => hw w (by simp at hw' ⊢; rcases hw' with h | h <;> simp [h])) hb (g := []) (r := r)
+        (fun w hw' => hw w (by simp at hw' ⊢; rcases hw' with h | h <;> simp [h]))
+        (Bool.and_eq_true_iff.mp hb).2 (g := []) (r := r)
         (by simp) (by rw [k2, wordsText_break]; simp) k10 k11 k13
-    have hbr : ws.head? = some [.punct "("] := by
-      simp only [breaksOK, Bool.and_eq_true] at hb; simpa using hb.1
     refine ⟨s', a₁ ++ a₂, g',
       fun f => by rw [List.length_append, Nat.add_comm a₁.length, ← Nat.add_assoc, k1, h1],
       h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, k7, by simp⟩, h5⟩, ?_, ?_, h8, h9, ?_, h11⟩
-    · cases a₁ with
-      | nil => simp at k4
-      | cons z a₁ =>
-        intro y hy
-        simp only [List.cons_append, List.tail_cons, List.mem_append] at hy
-        rcases hy with hy | hy
-        · exact fun _ => k7 y hy
-        · cases a₂ with
-          | nil => simp at hy
-          | cons x a₂ =>
-            rcases List.mem_cons.mp hy with rfl | hy
-            · intro hne
-              have := h5.kinds
-              cases ws with
-              | nil => simp at hbr
-              | cons v ws =>
-                simp at hbr; subst hbr
-                simp at this; exact absurd this.1 hne
-            · exact h6 y hy
+    · exact Touching.gtOK (ws := (k :: w) :: [] :: ws) ⟨a₁, a₂, rfl, k4, ⟨k5, k7, by simp⟩, h5⟩ hb
     · cases a₁ with
       | nil => simp at k4
       | cons z a₁ =>
@@ -1858,26 +1860,16 @@ theorem lexAll_words {T : Edition} (ind : String) (hind : ∀ c ∈ ind.toList, 
         (r := (wordsText ind ((j :: v) :: ws)).toList ++ '\n' :: r) hg (Or.inl rfl) (by simp [hs]) hf hT ht
     obtain ⟨s', a₂, g', h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ :=
       lexAll_words ind hind (ws := (j :: v) :: ws)
-        (fun w hw' => hw w (by simp at hw' ⊢; rcases hw' with h | h <;> simp [h])) hb (g := [' '])
+        (fun w hw' => hw w (by simp at hw' ⊢; rcases hw' with h | h <;> simp [h]))
+        (Bool.and_eq_true_iff.mp hb).2 (g := [' '])
         (r := r) (by simp) (by rw [k2]; simp) k10 k11 k13
     have hflag : ∀ y ∈ a₂.head?, y.newlineBefore = false := fun y hy => by rw [h7 y hy, k9]; rfl
     refine ⟨s', a₁ ++ a₂, g',
       fun f => by rw [List.length_append, Nat.add_comm a₁.length, ← Nat.add_assoc, k1, h1],
       h2, h3, by simp [h4, k3], ⟨a₁, a₂, rfl, k4, ⟨k5, k7, fun _ _ _ y hy => hflag y hy⟩, h5⟩, ?_, ?_, h8, h9,
       ?_, h11⟩
-    · cases a₁ with
-      | nil => simp at k4
-      | cons z a₁ =>
-        intro y hy
-        simp only [List.cons_append, List.tail_cons, List.mem_append] at hy
-        rcases hy with hy | hy
-        · exact fun _ => k7 y hy
-        · cases a₂ with
-          | nil => simp at hy
-          | cons x a₂ =>
-            rcases List.mem_cons.mp hy with rfl | hy
-            · exact fun _ => hflag y rfl
-            · exact h6 y hy
+    · exact Touching.gtOK (ws := (k :: w) :: (j :: v) :: ws)
+        ⟨a₁, a₂, rfl, k4, ⟨k5, k7, fun _ _ _ y hy => hflag y hy⟩, h5⟩ hb
     · cases a₁ with
       | nil => simp at k4
       | cons z a₁ =>
@@ -2152,7 +2144,7 @@ end Lex
 
 /-- The lexer reads the printed lines as tokens that `Laid` describes, followed by the end of the file.
 Each word is one that the lexer reads back (`Word.ok`), and each line break inside a line comes right
-before a `(` (`breaksOK`), as the printer writes them. -/
+after no `>` (`breaksOK`), as the printer writes them. -/
 theorem lexChars_render (T : Edition) (lines : List Line)
     (h : ∀ l ∈ lines, ∀ w ∈ l.2, Word.ok T w = true) (hb : ∀ l ∈ lines, breaksOK l.2 = true) :
     ∃ ts e, lexChars (render lines).toList T = .ok (ts ++ [e]).toArray ∧ Laid ts (lines.map Prod.snd) ∧

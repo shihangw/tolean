@@ -137,6 +137,37 @@ theorem GtOK.cons_cons {x y : Token} {r : List Token} (h : GtOK (x :: y :: r)) (
     y.newlineBefore = false :=
   h [] x y r rfl hx
 
+theorem GtOK.cons_iff {x : Token} {ts : List Token} :
+    GtOK (x :: ts) ↔ (∀ y ∈ ts.head?, x.kind = .punct ">" → y.newlineBefore = false) ∧ GtOK ts := by
+  constructor
+  · intro h
+    refine ⟨?_, h.tail⟩
+    cases ts with
+    | nil => simp
+    | cons y ts => simpa using h.cons_cons
+  · rintro ⟨hh, ht⟩ l₁ a b l₂ he ha
+    cases l₁ with
+    | nil =>
+      simp only [List.nil_append, List.cons.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      exact hh b rfl ha
+    | cons z l₁ =>
+      simp only [List.cons_append, List.cons.injEq] at he
+      exact ht l₁ a b l₂ he.2 ha
+
+theorem GtOK.append {a b : List Token} (ha : GtOK a) (hb : GtOK b)
+    (hj : ∀ x ∈ a.getLast?, x.kind = .punct ">" → ∀ y ∈ b.head?, y.newlineBefore = false) :
+    GtOK (a ++ b) := by
+  induction a with
+  | nil => exact hb
+  | cons x a ih =>
+    rw [List.cons_append, GtOK.cons_iff]
+    obtain ⟨hh, ht⟩ := GtOK.cons_iff.mp ha
+    cases a with
+    | nil => exact ⟨fun y hy hx => hj x rfl hx y hy, hb⟩
+    | cons z a =>
+      exact ⟨hh, ih ht (by simpa using hj)⟩
+
 /-- Each token of `ts` after the first starts where the one before it stops. -/
 def Chained : List Token → Prop
   | x :: y :: r => y.span.start = x.span.stop ∧ Chained (y :: r)
@@ -161,11 +192,11 @@ def Touching : List Token → List Word → Prop
 /-- `ts` are the tokens of the lines of words `ls`, one line after another.
 The tokens of each line touch as `Touching` states, which also states the
 line break before the `(` of a call of `async`. A line break comes before the
-first token of each line after the first, and no other line break comes
-inside a line. -/
+ first token of each line after the first. Inside a line, no line break
+ comes right after a `>`. -/
 def Laid : List Token → List (List Word) → Prop
   | ts, [] => ts = []
-  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ (∀ y ∈ a.tail, NoBreak y) ∧
+  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧
       (∀ y ∈ b.head?, y.newlineBefore = true) ∧ Laid b ls
 
 theorem Touching.kinds : ∀ {ts : List Token} {ws : List Word}, Touching ts ws → ts.map (·.kind) = ws.flatten
