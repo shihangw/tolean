@@ -6193,39 +6193,30 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
-mutual
-
 /-- No alias can change a value of the type `t`: a primitive, or a
 `ReadonlyArray` or a `readonly` tuple whose parts are of such types, or an interface or object type of the module whose fields
 are all `readonly` and of such types. `fuel` bounds the aliases and
-interfaces that it unfolds. -/
+interfaces that it unfolds. The recursion is on `fuel` alone, so that the
+kernel can run the check in a certificate. -/
 def readonlyType (m : Module) : Nat → TypeExpr → Bool
   | 0, _ => false
   | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
   | _, .null _ | _, .literal .. => true
   | fuel + 1, .paren _ t => readonlyType m fuel t
-  | fuel + 1, .union _ ts => readonlyTypes m fuel ts
-  | fuel + 1, .tuple _ ro ts => ro && readonlyTypes m fuel ts
+  | fuel + 1, .union _ ts => ts.all (readonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m fuel)
   | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
   | fuel + 1, .ref _ name [] =>
     m.decls.any fun
       | .interface _ _ n [] fields => n == name && fields.all fun f =>
-        f.readonly && !f.optional && readonlyTypeField m fuel f.type
-      | .typeAlias _ _ n [] t => n == name && readonlyTypeField m fuel t
+        f.readonly && !f.optional && readonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && readonlyType m fuel t
       | .enum _ _ n _ => n == name
       | _ => false
   | fuel + 1, .object _ fields => fields.all fun
-    | .field _ ro _ optional t => ro && !optional && readonlyTypeField m fuel t
+    | .field _ ro _ optional t => ro && !optional && readonlyType m fuel t
   | _, _ => false
 
-/-- `readonlyType` of a field's type, one level down. -/
-def readonlyTypeField (m : Module) (fuel : Nat) (t : TypeExpr) : Bool := readonlyType m fuel t
-
-def readonlyTypes (m : Module) (fuel : Nat) : List TypeExpr → Bool
-  | [] => true
-  | t :: ts => readonlyType m fuel t && readonlyTypes m fuel ts
-
-end
 
 /-- Why the initializer of a module constant leaves the subset, or none when
 it is a constant expression: literals, the constants that `earlier` names,

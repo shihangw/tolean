@@ -302,13 +302,21 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
 test('top-level constant expressions and readonly values agree with Node', async () => {
   const fixtures = [
     {
-      file: 'topLevelConstantExpressions.ts',
+      file: 'topLevelNumberExpressions.ts',
       calls: [
-        ...['label', 'numbers', 'negativeZero', 'bigints', 'flags']
+        ...['numbers', 'negativeZero']
           .map(name => ({ function: name, args: [] as Array<unknown> })),
         ...fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 20 })
           .map(n => ({ function: 'scaled', args: [n] as Array<unknown> })),
       ],
+    },
+    {
+      file: 'topLevelTextExpressions.ts',
+      calls: ['label', 'bigints'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBooleanExpressions.ts',
+      calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
       file: 'topLevelReadonlyValues.ts',
