@@ -54,11 +54,11 @@ export function checkRegexpModel(seed: number): void {
     'open tolean.TypeScript.JSRegExp',
     'def observe (input : JSString) (p : Pattern) (count : Nat) :',
     '    Option (Nat × Nat × List (Option JSString)) :=',
-    '  (search input p count).map fun (start, result) =>',
+    '  (search {} input p count).map fun (start, result) =>',
     '    (start, result.pos.val, result.captures.map fun capture =>',
     '      capture.map fun (lo, hi) => ⟨(input.units.drop lo).take (hi - lo)⟩)',
-    '#guard match Syntax.RegExp.parse "\\\\s" .es2015 with | .error _ => false | .ok (p, _) => test ⟨[0x180e]⟩ p',
-    '#guard match Syntax.RegExp.parse "\\\\s" .es2016 with | .error _ => false | .ok (p, _) => !(test ⟨[0x180e]⟩ p)',
+    '#guard match Syntax.RegExp.parse "\\\\s" .es2015 with | .error _ => false | .ok (p, _) => test {} ⟨[0x180e]⟩ p',
+    '#guard match Syntax.RegExp.parse "\\\\s" .es2016 with | .error _ => false | .ok (p, _) => !(test {} ⟨[0x180e]⟩ p)',
   ];
   const add = (p: Pattern, s: string, captures: number): void => {
     const found = new RegExp(p.source).exec(s);
@@ -67,7 +67,7 @@ export function checkRegexpModel(seed: number): void {
         found.slice(1).map(c => c === undefined ? 'none' : `(some ${text(c)})`).join(', ')
       }])`;
     output.push(`#guard observe ${text(s)} ${p.lean} ${captures} = ${expected}`);
-    output.push(`#guard test ${text(s)} ${p.lean} = ${found !== null}`);
+    output.push(`#guard test {} ${text(s)} ${p.lean} = ${found !== null}`);
     output.push(`#guard Syntax.RegExp.bodyOK .default ${JSON.stringify(`(?:${p.source})`)}`);
     output.push(`#guard (match Syntax.RegExp.parse ${JSON.stringify(p.source)} with ` +
       `| .error _ => false | .ok (parsed, count) => ` +

@@ -63,7 +63,7 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
       (Eval.eval m fuel ρ recv).bind fun r =>
         match r with
         | .regexp re =>
-          if name == "test" then do
+          if name == "test" && !re.flags.global then do
             let .str input ← Eval.eval m fuel ρ key | none
             return .bool (re.test input)
           else none
@@ -1437,15 +1437,8 @@ theorem regexpLiteral_sound {F : Nat} {env : Translate.Env} {expected : Option T
     {sp : Span} {source : String} {target : Edition} {flags : String} {ctx ctx' : Ctx} {c : Code}
     (h : translateExprCore (F + 1) env expected (.regexp sp source target flags) ctx = .ok c ctx') :
     Sim (N := N) m fs fuel env (.regexp sp source target flags) c.code := by
-  by_cases hf : flags = ""
-  · subst hf
-    simp [translateExprCore] at h
-    obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
-    intro ρs ρo v _ _ hv
-    simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
-    subst v
-    simp [Eval.eval, hparse]
-  · simp [translateExprCore, hf, reject, throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
+  simp only [translateExprCore] at h
+  exact regexpLiteral_sim m fs fuel h
 
 theorem exprCore_string_sound {F : Nat}
     {env : Translate.Env} {exp : Option Ty} {sp str} {ctx ctx' : Ctx} {c : Code}

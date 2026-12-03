@@ -219,9 +219,11 @@ inductive Feature where
   body changed a captured binding, and the caller sees the bindings that the
   body left. Section numbers are from ES2024. ES2015 is the oldest target. -/
   | localGuardReturn
-  /-- Flagless RegExp patterns and `test`: Pattern Semantics, RepeatMatcher
-  and RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2).
-  The translator accepts flagless literals and their `test` method from ES2015. -/
+  /-- RegExp patterns and `test`: Pattern Semantics, RepeatMatcher and
+  RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
+  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6) and `g` on the pattern of
+  `replace` (`s` is `regexpDotAll`). The translator accepts these from
+  ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
   with a literal replacement template that GetSubstitution expands
@@ -229,6 +231,14 @@ inductive Feature where
   `$0` and a `$n` or `$nn` past the last capture, because ES2015 to ES2022
   leave them to the engine. -/
   | regexpReplace
+  /-- The regular expression flag `s` (dotAll), with which `.` also matches
+  a line terminator: RegExpInitialize and CharacterClassEscape
+  (ES2024 §22.2.3.1 and §22.2.2.7). It dates from ES2018. -/
+  | regexpDotAll
+  /-- String.prototype.replaceAll with a global regular expression
+  (ES2024 §22.1.3.20), which calls RegExp.prototype[@@replace]
+  (§22.2.6.11). It dates from ES2021. -/
+  | stringReplaceAll
   /-- A call changes one or more exclusively owned Map arguments: `EvaluateCall`,
   `OrdinaryCallBindThis`, `FunctionDeclarationInstantiation`,
   `Map.prototype.set`, `Map.prototype.delete` and `ReturnStatement`.
@@ -326,6 +336,8 @@ def Feature.since : Feature → Edition
   | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
+  | .regexpDotAll => .es2018
+  | .stringReplaceAll => .es2021
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
   | .dateToISOString => .es2015
@@ -352,8 +364,10 @@ def Feature.describe : Feature → String
   | .localSiblingCalls => "calls between local functions, also along a chain of siblings, including a value-returning caller that changes captured variables only by calling a sibling as a statement"
   | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
-  | .regexp => "regular expressions without flags"
+  | .regexp => "regular expressions"
   | .regexpReplace => "regular expression replacement"
+  | .regexpDotAll => "the regular expression flag 's'"
+  | .stringReplaceAll => "String.prototype.replaceAll"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"
