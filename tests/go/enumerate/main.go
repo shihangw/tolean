@@ -1,0 +1,721 @@
+// Command enumerate searches for Go functions that the certificate rules
+// admit but whose proofs Lean rejects (#425). It writes one small package
+// for each combination of index depth, leaf type, use of the leaf, source,
+// local alias, helper call, loop and writes, plus mixed reads in one loop
+// (mixed), branches without a loop (branches) and a few fixed shapes,
+// certifies it, and compiles every certificate that covers a function. It
+// exits non-zero if Lean rejects any of them.
+//
+// Leaves are int, string (whose byte is the last level), bool, a struct of
+// two ints and a struct that holds one. A struct leaf is read by a field,
+// copied to a local and then read, or passed as the receiver of a value
+// method that indexes nothing or one that indexes.
+//
+// Run it from tests/go after `lake build tolean-cli`:
+//
+//	go run ./enumerate
+//
+// Set TOLEAN_ENUMERATE_JOBS to compile more certificates at once (default 2)
+// and TOLEAN_ENUMERATE_ONLY to a regular expression of case names to run
+// fewer, such as `^D[34]Pt` for a shard,
+// or TOLEAN_ENUMERATE_LIST=1 to print the names only.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"tolean/tests/go/internal/certcheck"
+)
+
+const tolean = "../../.lake/build/bin/tolean"
+
+// A kase is one package to certify: its name, its source and the
+// functions to root the translation at.
+type kase struct {
+	name, source string
+	roots        []string
+}
+
+type spec struct {
+	depth   int    // index levels, counting the byte of a string
+	leaf    string // "Int", "Str", "Bool", "Pt" (a struct) or "Nest" (a struct in a struct)
+	use     string // of a struct leaf: "Field", "Copy", "Meth" or "IMeth"
+	literal bool   // the slice is a local literal, not a parameter
+	alias   bool   // a local holds the first index
+	palias  bool   // a local holds the parameter itself
+	helper  bool   // a helper function reads the index
+	loop    string // "", "counted" or "range"
+	writes  int    // writes to the slice before the read
+}
+
+func (s spec) str() bool { return s.leaf == "Str" }
+
+func (s spec) structLeaf() bool { return s.leaf == "Pt" || s.leaf == "Nest" }
+
+func (s spec) name() string {
+	src := "Param"
+	if s.literal {
+		src = "Lit"
+	}
+	n := fmt.Sprintf("D%d%s%s%s", s.depth, s.leaf, s.use, src)
+	if s.palias {
+		n += "PAlias"
+	}
+	if s.alias {
+		n += "Alias"
+	}
+	if s.helper {
+		n += "Call"
+	}
+	switch s.loop {
+	case "counted":
+		n += "Loop"
+	case "range":
+		n += "Range"
+	}
+	return n + "W" + strconv.Itoa(s.writes)
+}
+
+// valid leaves out the combinations that Go cannot write: a write to or an
+// alias of a string with no slice around it.
+func (s spec) valid() bool {
+	levels := s.depth // slice levels
+	if s.str() {
+		levels--
+	}
+	// The translation assigns only to locals, so a write needs a literal.
+	if s.writes > 0 && (levels == 0 || !s.literal) {
+		return false
+	}
+	if s.palias && s.literal {
+		return false
+	}
+	return !s.alias || s.depth >= 2
+}
+
+func (s spec) leafType() string {
+	switch s.leaf {
+	case "Str":
+		return "string"
+	case "Bool":
+		return "bool"
+	case "Pt":
+		return "Point"
+	case "Nest":
+		return "Outer"
+	}
+	return "int"
+}
+
+// typ is the type of the slice after `skip` levels.
+func (s spec) typ(skip int) string {
+	levels := s.depth
+	if s.str() {
+		levels--
+	}
+	return strings.Repeat("[]", levels-skip) + s.leafType()
+}
+
+// lit is a literal of the type after `skip` levels, with leaf `leaf`.
+func (s spec) lit(skip int, leaf string) string {
+	t := s.typ(skip)
+	if !strings.HasPrefix(t, "[]") {
+		return leaf
+	}
+	inner := s.lit(skip+1, leaf)
+	return t + "{" + inner + ", " + inner + "}"
+}
+
+func (s spec) leafValue(write bool) string {
+	v := "1"
+	if write {
+		v = "v"
+	}
+	switch s.leaf {
+	case "Str":
+		if write {
+			return `"abc"`
+		}
+		return `"ab"`
+	case "Bool":
+		if write {
+			return "false"
+		}
+		return "true"
+	case "Pt":
+		return "Point{X: " + v + ", Y: 2}"
+	case "Nest":
+		return "Outer{P: Point{X: " + v + ", Y: 2}, Z: 3}"
+	}
+	return v
+}
+
+// use turns the leaf `e` into an int.
+func (s spec) useOf(e string) string {
+	switch {
+	case s.str():
+		return "int(" + e + ")"
+	case s.use == "Field" && s.leaf == "Pt":
+		return e + ".X"
+	case s.use == "Field":
+		return e + ".P.X"
+	case s.use == "Meth":
+		return e + ".Sum()"
+	case s.use == "IMeth":
+		return e + ".At(1)"
+	}
+	return e
+}
+
+// reader returns the statements that compute the read of `g` at `idx`
+// into the int `x`.
+func (s spec) reader(indent, g string, idx []string) []string {
+	var out []string
+	if s.alias {
+		out = append(out, indent+"a := "+g+"["+idx[0]+"]")
+		g, idx = "a", idx[1:]
+	}
+	e := g
+	for _, i := range idx {
+		e += "[" + i + "]"
+	}
+	switch {
+	case s.leaf == "Bool":
+		return append(out, indent+"x := 0", indent+"if "+e+" {", indent+"\tx = 1", indent+"}")
+	case s.use == "Copy":
+		field := ".X"
+		if s.leaf == "Nest" {
+			field = ".P.X"
+		}
+		return append(out, indent+"y := "+e, indent+"x := y"+field)
+	}
+	return append(out, indent+"x := "+s.useOf(e))
+}
+
+const point = `type Point struct{ X, Y int }
+
+func (p Point) Sum() int { return p.X + p.Y }
+
+func (p Point) At(i int) int {
+	xs := []int{p.X, p.Y}
+	return xs[i]
+}
+
+`
+
+// outer holds a Point. Only a Nest leaf declares it, so that the other
+// cases certify no more structs than they use.
+const outer = `type Outer struct {
+	P Point
+	Z int
+}
+
+func (o Outer) Sum() int {
+	p := o.P
+	return p.X + p.Y + o.Z
+}
+
+func (o Outer) At(i int) int {
+	xs := []int{o.P.X, o.Z}
+	return xs[i]
+}
+
+`
+
+func (s spec) source() string {
+	idx := make([]string, s.depth)
+	params := make([]string, s.depth)
+	for i := range idx {
+		idx[i] = fmt.Sprintf("p%d", i+1)
+		params[i] = idx[i]
+	}
+	var b strings.Builder
+	b.WriteString("package p\n\n")
+	if s.structLeaf() {
+		b.WriteString(point)
+	}
+	if s.leaf == "Nest" {
+		b.WriteString(outer)
+	}
+	if s.helper {
+		fmt.Fprintf(&b, "func H(g %s, %s int) int {\n", s.typ(0), strings.Join(params, ", "))
+		for _, l := range s.reader("\t", "g", idx) {
+			b.WriteString(l + "\n")
+		}
+		b.WriteString("\treturn x\n}\n\n")
+	}
+	fparams := []string{}
+	if !s.literal {
+		fparams = append(fparams, "g "+s.typ(0))
+	}
+	if s.loop == "range" {
+		fparams = append(fparams, "xs []int")
+	}
+	fparams = append(fparams, strings.Join(params, ", ")+", v, w1, w2 int")
+	fmt.Fprintf(&b, "func F(%s) int {\n", strings.Join(fparams, ", "))
+	g := "g"
+	if s.literal {
+		b.WriteString("\tg := " + s.lit(0, s.leafValue(false)) + "\n")
+	}
+	if s.palias {
+		b.WriteString("\th := g\n")
+		g = "h"
+	}
+	for i := 0; i < s.writes; i++ {
+		fmt.Fprintf(&b, "\tg[w%d] = %s\n", i+1, s.lit(1, s.leafValue(true)))
+	}
+	indent := "\t"
+	at := idx
+	if s.loop != "" {
+		at = append([]string{"i"}, idx[1:]...)
+		b.WriteString("\ts := 0\n")
+		if s.loop == "counted" {
+			b.WriteString("\tfor i := 0; i < 2; i++ {\n")
+		} else {
+			b.WriteString("\tfor _, i := range xs {\n")
+		}
+		indent = "\t\t"
+	}
+	if s.helper {
+		fmt.Fprintf(&b, "%sx := H(%s, %s)\n", indent, g, strings.Join(at, ", "))
+	} else {
+		for _, l := range s.reader(indent, g, at) {
+			b.WriteString(l + "\n")
+		}
+	}
+	if s.loop != "" {
+		b.WriteString("\t\ts += x\n\t}\n\treturn s + p1\n}\n")
+	} else {
+		b.WriteString("\treturn x\n}\n")
+	}
+	return b.String()
+}
+
+// fixed holds the shapes outside the grid: range over a string, a slice
+// of strings and nested strings, a struct field that holds a slice, a method of such a
+// struct, range over a slice of structs and over its rows, and nested
+// loops.
+var fixed = []kase{
+	{"RangeStr", "package p\n\nfunc F(s string) int {\n\tn := 0\n\tfor _, c := range s {\n\t\tn += int(c)\n\t}\n\treturn n\n}\n", []string{"F"}},
+	{"RangeStrs", "package p\n\nfunc F(g [][]string, i int) int {\n\tn := 0\n\tfor _, s := range g[i] {\n\t\tn += len(s)\n\t}\n\treturn n\n}\n", []string{"F"}},
+	{"RangeStrSlice", "package p\n\nfunc F(xs []string) int {\n\tn := 0\n\tfor _, s := range xs {\n\t\tn += len(s) + int(s[0])\n\t}\n\treturn n\n}\n", []string{"F"}},
+	{"RangeStrsLocal", "package p\n\nfunc F(g [][]string, i int) int {\n\tn := 0\n\trow := g[i]\n\tfor _, s := range row {\n\t\tn += len(s)\n\t}\n\treturn n\n}\n", []string{"F"}},
+	{"SliceField", "package p\n\ntype Row struct{ V []int }\n\nfunc F(r []Row, i, j int) int { return r[i].V[j] }\n", []string{"F"}},
+	{"SliceFieldMeth", "package p\n\ntype Row struct{ V []int }\n\nfunc (r Row) At(j int) int { return r.V[j] }\n\nfunc F(r []Row, i, j int) int { return r[i].At(j) }\n", []string{"F"}},
+	{"RangeRowsPt", "package p\n\ntype Point struct{ X, Y int }\n\nfunc F(g [][]Point, j int) int {\n\ts := 0\n\tfor _, row := range g {\n\t\ts += row[j].X\n\t}\n\treturn s\n}\n", []string{"F"}},
+	{"RangePt", "package p\n\ntype Point struct{ X, Y int }\n\nfunc (p Point) Sum() int { return p.X + p.Y }\n\nfunc F(g []Point) int {\n\ts := 0\n\tfor _, p := range g {\n\t\ts += p.Sum()\n\t}\n\treturn s\n}\n", []string{"F"}},
+	{"TwoBoolLoop", "package p\n\nfunc F(f [][]bool, h [][]bool, j, k int) int {\n\ts := 0\n\tfor i := 0; i < 2; i++ {\n\t\tif f[i][j] {\n\t\t\tif h[i][k] {\n\t\t\t\ts++\n\t\t\t}\n\t\t}\n\t}\n\treturn s\n}\n", []string{"F"}},
+	{"NestedLoop", "package p\n\nfunc F(g [][]int) int {\n\tn := 0\n\tfor i := 0; i < len(g); i++ {\n\t\tfor j := 0; j < len(g[i]); j++ {\n\t\t\tn += g[i][j]\n\t\t}\n\t}\n\treturn n\n}\n", []string{"F"}},
+}
+
+// knownMain holds the cases whose certificate main generates at 5a9902d
+// and Lean rejects there too (#454). The certificate keeps main's
+// admission and proof for every function that main admits (#425), so
+// these cases fail the same way here. The run counts them apart and
+// fails when one of them compiles, so that the list stays exact.
+var knownMain = map[string]bool{
+	"BranchBool1HelperD2":       true,
+	"BranchBool1IntD2":          true,
+	"BranchBool1PtD2":           true,
+	"BranchBool2HelperD1":       true,
+	"BranchBool2HelperD2":       true,
+	"BranchBool2IntD1":          true,
+	"BranchBool2IntD2":          true,
+	"BranchBool2PtD1":           true,
+	"BranchBool2PtD2":           true,
+	"BranchParamPtD1":           true,
+	"BranchParamPtD2":           true,
+	"D1BoolLitW0":               true,
+	"D1IntLitCallW0":            true,
+	"D1IntLitW0":                true,
+	"D1PtFieldParamCallLoopW0":  true,
+	"D1PtFieldParamCallRangeW0": true,
+	"D1PtFieldParamCallW0":      true,
+	"D1PtFieldParamLoopW0":      true,
+	"D1PtFieldParamW0":          true,
+	"D2BoolLitCallLoopW0":       true,
+	"D2BoolLitCallRangeW0":      true,
+	"D2BoolLitCallW0":           true,
+	"D2BoolLitW0":               true,
+	"D2BoolParamCallLoopW0":     true,
+	"D2BoolParamCallRangeW0":    true,
+	"D2BoolParamCallW0":         true,
+	"D2BoolParamW0":             true,
+	"D2IntLitW0":                true,
+	"D2PtFieldParamCallLoopW0":  true,
+	"D2PtFieldParamCallRangeW0": true,
+	"D2PtFieldParamCallW0":      true,
+	"D2PtFieldParamLoopW0":      true,
+	"D2PtFieldParamW0":          true,
+	"D2StrLitW0":                true,
+	"MixedBool1HelperD2":        true,
+	"MixedBool1LoopD2":          true,
+	"MixedBool1OuterD2":         true,
+	"MixedBool2HelperD1":        true,
+	"MixedBool2HelperD2":        true,
+	"MixedBool2LoopD1":          true,
+	"MixedBool2LoopD2":          true,
+	"MixedBool2OuterD1":         true,
+	"MixedBool2OuterD2":         true,
+	"MixedPt1HelperD1":          true,
+	"MixedPt1HelperD2":          true,
+	"MixedPt1LoopD1":            true,
+	"MixedPt1LoopD2":            true,
+	"MixedPt1OuterD1":           true,
+	"MixedPt1OuterD2":           true,
+	"MixedPt2HelperD1":          true,
+	"MixedPt2HelperD2":          true,
+	"MixedPt2LoopD1":            true,
+	"MixedPt2LoopD2":            true,
+	"MixedPt2OuterD1":           true,
+	"MixedPt2OuterD2":           true,
+	"TwoBoolLoop":               true,
+}
+
+// keep trims the grid to what each leaf needs, since every case that
+// certifies a function costs a Lean run of half a minute or more. Int and
+// string leaves keep the whole grid, with the parameter alias added
+// without the other aliases, helpers and writes. A bool leaf takes at
+// most one write. A struct leaf comes from a parameter, since the subset
+// refuses a list literal of structs, so it has no writes either.
+func keep(leaf string, literal, palias, alias, helper bool, writes int) bool {
+	if palias && (alias || helper || writes > 0) {
+		return false
+	}
+	switch leaf {
+	case "Bool":
+		return !palias && writes <= 1
+	case "Pt", "Nest":
+		return !literal && writes == 0
+	}
+	return true
+}
+
+// mixed lists the loops that read two families at once (#425): a slice of
+// bools that a branch reads, or a field of a slice of structs, at one or
+// two levels in a loop body, beside an index of ints of one to four levels
+// in the same loop body, outside the loop, or in a helper that the
+// function calls outside the loop. Each grid case reads one index only, so
+// it never meets the cost of the two together.
+func mixed() []kase {
+	var out []kase
+	idx := func(name string, depth int, first string) string {
+		e := name + "[" + first + "]"
+		for l := 1; l < depth; l++ {
+			e += "[p" + strconv.Itoa(l) + "]"
+		}
+		return e
+	}
+	ty := func(depth int, leaf string) string {
+		return strings.Repeat("[]", depth) + leaf
+	}
+	for _, fam := range []string{"Bool", "Pt"} {
+		for fd := 1; fd <= 2; fd++ {
+			for _, where := range []string{"Loop", "Outer", "Helper"} {
+				for d := 1; d <= 4; d++ {
+					if where == "Loop" && d == 4 {
+						continue
+					}
+					var b strings.Builder
+					b.WriteString("package p\n\n")
+					leaf := "bool"
+					if fam == "Pt" {
+						leaf = "Point"
+						b.WriteString("type Point struct{ X, Y int }\n\n")
+					}
+					ps := "p1, p2, p3 int"
+					roots := []string{"F"}
+					if where == "Helper" {
+						fmt.Fprintf(&b, "func H(g %s, i, %s) int { return %s }\n\n", ty(d, "int"), ps, idx("g", d, "i"))
+						roots = append(roots, "H")
+					}
+					fmt.Fprintf(&b, "func F(g %s, f %s, a, %s) int {\n\tx := 0\n", ty(d, "int"), ty(fd, leaf), ps)
+					switch where {
+					case "Outer":
+						fmt.Fprintf(&b, "\tx = %s\n", idx("g", d, "a"))
+					case "Helper":
+						b.WriteString("\tx = H(g, a, p1, p2, p3)\n")
+					}
+					b.WriteString("\ts := 0\n\tfor i := 0; i < 2; i++ {\n")
+					other := "1"
+					if where == "Loop" {
+						other = idx("g", d, "i")
+					}
+					if fam == "Bool" {
+						fmt.Fprintf(&b, "\t\tif %s {\n\t\t\ts += %s\n\t\t}\n", idx("f", fd, "i"), other)
+					} else {
+						fmt.Fprintf(&b, "\t\ts += %s.X + %s\n", idx("f", fd, "i"), other)
+					}
+					b.WriteString("\t}\n\treturn s + x + p1 + p2 + p3\n}\n")
+					out = append(out, kase{fmt.Sprintf("Mixed%s%d%sD%d", fam, fd, where, d), b.String(), roots})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// branches lists functions that branch without a loop (#425): an if on an
+// int parameter or on one or two levels of a slice of bools, whose branch
+// reads one to four levels of a slice of ints or of structs, directly or
+// through a helper. The rule counts an index of bools or structs one level
+// more, and the levels of callees, across the branch and its condition.
+func branches() []kase {
+	var out []kase
+	idx := func(name string, depth int, first string) string {
+		e := name + "[" + first + "]"
+		for l := 1; l < depth; l++ {
+			e += "[p" + strconv.Itoa(l) + "]"
+		}
+		return e
+	}
+	for _, cond := range []string{"Param", "Bool1", "Bool2"} {
+		for _, leaf := range []string{"Int", "Pt", "Helper"} {
+			for d := 1; d <= 4; d++ {
+				var b strings.Builder
+				b.WriteString("package p\n\n")
+				roots := []string{"F"}
+				ty := strings.Repeat("[]", d) + "int"
+				read := idx("g", d, "a")
+				switch leaf {
+				case "Pt":
+					b.WriteString("type Point struct{ X, Y int }\n\n")
+					ty = strings.Repeat("[]", d) + "Point"
+					read += ".X"
+				case "Helper":
+					fmt.Fprintf(&b, "func H(g %s, a, p1, p2, p3 int) int { return %s }\n\n", ty, read)
+					roots = append(roots, "H")
+					read = "H(g, a, p1, p2, p3)"
+				}
+				test := "a > 0"
+				ft := "[]bool"
+				switch cond {
+				case "Bool1":
+					test = "f[a]"
+				case "Bool2":
+					test = "f[a][p1]"
+					ft = "[][]bool"
+				}
+				fmt.Fprintf(&b, "func F(g %s, f %s, a, p1, p2, p3 int) int {\n\tif %s {\n\t\treturn %s\n\t}\n\treturn p1 + p2 + p3\n}\n", ty, ft, test, read)
+				out = append(out, kase{fmt.Sprintf("Branch%s%sD%d", cond, leaf, d), b.String(), roots})
+			}
+		}
+	}
+	return out
+}
+
+// all lists every case: the grid of specs, then the fixed shapes.
+func all() []kase {
+	var out []kase
+	add := func(s spec) {
+		if s.valid() {
+			roots := []string{"F"}
+			if s.helper {
+				roots = append(roots, "H")
+			}
+			out = append(out, kase{s.name(), s.source(), roots})
+		}
+	}
+	for depth := 1; depth <= 5; depth++ {
+		for _, leaf := range []string{"Int", "Str", "Bool", "Pt", "Nest"} {
+			uses := []string{""}
+			if leaf == "Pt" || leaf == "Nest" {
+				uses = []string{"Field", "Copy", "Meth", "IMeth"}
+			}
+			for _, use := range uses {
+				for _, literal := range []bool{false, true} {
+					for _, palias := range []bool{false, true} {
+						for _, alias := range []bool{false, true} {
+							for _, helper := range []bool{false, true} {
+								for _, loop := range []string{"", "counted", "range"} {
+									for writes := 0; writes <= 2; writes++ {
+										if !keep(leaf, literal, palias, alias, helper, writes) {
+											continue
+										}
+										add(spec{depth, leaf, use, literal, alias, palias, helper, loop, writes})
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return append(append(append(out, mixed()...), branches()...), fixed...)
+}
+
+type result struct {
+	name, status, detail string
+}
+
+func main() {
+	only, err := regexp.Compile(os.Getenv("TOLEAN_ENUMERATE_ONLY"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	var cases []kase
+	for _, c := range all() {
+		if !only.MatchString(c.name) {
+			continue
+		}
+		if os.Getenv("TOLEAN_ENUMERATE_LIST") == "1" {
+			fmt.Println(c.name)
+			continue
+		}
+		cases = append(cases, c)
+	}
+	if os.Getenv("TOLEAN_ENUMERATE_LIST") == "1" {
+		return
+	}
+	jobs := 2
+	if n, err := strconv.Atoi(os.Getenv("TOLEAN_ENUMERATE_JOBS")); err == nil && n > 0 {
+		jobs = n
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	results := make([]result, len(cases))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for j := 0; j < jobs; j++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				results[i] = check(root, cases[i])
+				if knownMain[cases[i].name] {
+					switch results[i].status {
+					case "FAILED":
+						results[i].status = "known-main-failure"
+					case "compiled":
+						results[i].status = "INVALID"
+						results[i].detail = "listed in knownMain (#454), but Lean accepts it: " + results[i].detail
+					}
+				}
+				r := results[i]
+				fmt.Printf("%-32s %s %s\n", r.name, r.status, firstLine(r.detail))
+			}
+		}()
+	}
+	for i := range cases {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	counts := map[string]int{}
+	var failed []result
+	for _, r := range results {
+		counts[r.status]++
+		if r.status == "FAILED" || r.status == "INVALID" {
+			failed = append(failed, r)
+		}
+	}
+	keys := []string{}
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Printf("\n%d cases:", len(results))
+	for _, k := range keys {
+		fmt.Printf(" %s %d", k, counts[k])
+	}
+	fmt.Println()
+	for _, r := range failed {
+		fmt.Printf("\n%s %s\n%s\n", r.status, r.name, r.detail)
+	}
+	if len(failed) > 0 {
+		os.Exit(1)
+	}
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
+}
+
+func check(root string, s kase) result {
+	r := result{name: s.name}
+	dir, err := os.MkdirTemp("", "tolean-enumerate-")
+	if err != nil {
+		return result{r.name, "INVALID", err.Error()}
+	}
+	defer os.RemoveAll(dir)
+	src := filepath.Join(dir, "p.go")
+	text := s.source
+	if err := os.WriteFile(src, []byte(text), 0o644); err != nil {
+		return result{r.name, "INVALID", err.Error()}
+	}
+	if out, err := exec.Command("gofmt", "-e", src).CombinedOutput(); err != nil {
+		return result{r.name, "INVALID", string(out) + text}
+	}
+	module := filepath.Join(dir, "Repro.lean")
+	args := []string{}
+	for _, root := range s.roots {
+		args = append(args, "--root", root)
+	}
+	args = append(args, module, "Repro", src)
+	// A form that the translation refuses is outside the certificate.
+	out, err := exec.Command(tolean, append([]string{"translate-go"}, args...)...).CombinedOutput()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && !strings.Contains(string(out), "uncaught exception") {
+			return result{r.name, "untranslated", string(out)}
+		}
+		return result{r.name, "INVALID", string(out) + "\n" + text}
+	}
+	out, err = exec.Command(tolean, append([]string{"translate-go", "--certify"}, args...)...).CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(out), "there is no function to certify") {
+			return result{r.name, "refused", reason(string(out))}
+		}
+		return result{r.name, "INVALID", string(out) + "\n" + text}
+	}
+	manifest, err := os.ReadFile(module + ".chain.json")
+	if err != nil {
+		return result{r.name, "INVALID", err.Error()}
+	}
+	var m struct {
+		Nodes []struct {
+			ID string `json:"id"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return result{r.name, "INVALID", err.Error()}
+	}
+	certified := []string{}
+	for _, n := range m.Nodes {
+		if name, ok := strings.CutPrefix(n.ID, "certificate:"); ok {
+			certified = append(certified, name)
+		}
+	}
+	if err := certcheck.Compile(root, module, filepath.Join(dir, "ReproCert.lean"), ""); err != nil {
+		return result{r.name, "FAILED", err.Error() + "\n" + text}
+	}
+	status := "compiled"
+	if !strings.Contains(strings.Join(certified, " "), "F") {
+		status = "refused"
+	}
+	return result{r.name, status, "certified " + strings.Join(certified, ", ") + "; " + reason(string(out))}
+}
+
+// reason picks the refusal of F out of the generator's output.
+func reason(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "F") && (strings.Contains(l, "only") || strings.Contains(l, "refus") || strings.Contains(l, "no ")) {
+			return strings.TrimSpace(l)
+		}
+	}
+	return ""
+}

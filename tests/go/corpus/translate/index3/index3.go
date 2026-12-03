@@ -1,6 +1,6 @@
-// Package index3 indexes slices of slices. Two levels of index have a
-// certificate. Three levels, and an index inside an index, do not yet
-// (#406), however a local, a loop element or a call carries a level, and the
+// Package index3 indexes slices of slices. Three levels of index have a
+// certificate, through a parameter, a local or a loop element (#406). An index
+// at a value that another index or a call gives does not yet, and the
 // certificate leaves those functions out.
 package index3
 
