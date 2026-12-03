@@ -139,11 +139,14 @@ uses UTF-16 code units and total ordered backtracking.
 
 PR #244 adds first-match replacement, including empty matches, only for
 `s.replace(/(?:pattern)/, "replacement")`. The pattern may contain captures,
-but the replacement must be a literal without `$`; captures affect matching
-but are not substituted into the result. Replacement requires a direct regex
-literal, while `test` may use an alias. Dynamic replacement strings remain
-refused because they may contain substitution tokens. Dollar substitutions
-and function replacers remain refused because their semantics are not modeled.
+but the replacement must be a literal. A later change adds the dollar
+patterns of GetSubstitution, which substitute the match, its surroundings and
+captures. The translator refuses `$0` and a reference past the last capture,
+because ES2015 to ES2022 leave them to the engine. Replacement requires a
+direct regex literal, while `test` may use an alias. Dynamic replacement
+strings remain refused because the translator cannot check their dollar
+patterns. Function replacers remain refused because callback replacement is
+not modeled.
 Flags `i`, `g`, `m`, `s`, `u`, `y`, `d` and `v` remain refused. Global and
 sticky searches need `lastIndex` state, while the other flags change pattern
 or matcher semantics.
@@ -382,7 +385,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
+    flags `g`, `i`, `m`, `s` and `y`, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for

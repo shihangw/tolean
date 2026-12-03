@@ -406,11 +406,19 @@ than interpreting fuel exhaustion as failure to match. See the
 source subset and the restrictions on future `match` support.
 
 `s.replace(/(?:pattern)/, "replacement")` replaces the first match. The
-pattern may contain captures. The replacement must be a string literal
-without dollar signs, because substitution tokens and replacement callbacks
-are not modeled. Dynamic replacements and regex aliases in this call are
-refused. Flags, named groups and the other pattern restrictions above still
-apply. Empty matches insert the replacement at the first matching position.
+pattern may contain captures. The replacement must be a string literal, and
+its dollar patterns follow GetSubstitution (§22.1.3.19.1). `$$` gives a
+dollar sign, `$&` the match, `` $` `` the text before it and `$'` the text
+after it. `$n` and `$nn` give a capture, or the empty string when the capture
+did not take part. `$<` stays literal, because the subset has no named
+groups.
+
+The translator refuses `$0`, and `$n` or `$nn` past the last capture. ES2015
+to ES2022 leave those to the engine, and ES2023 gave them a fixed meaning, so
+the result would differ between editions. Dynamic replacements, replacement
+callbacks and regex aliases in this call are also refused. Flags, named
+groups and the other pattern restrictions above still apply. Empty matches
+insert the replacement at the first matching position.
 
 #### Certificates
 

@@ -2611,7 +2611,7 @@ def StringMethod.fits (m : IR.StringMethod) (types : List Ty) (lits : List (Opti
 /-- What a call of the method must pass, for the message that refuses another
 call. -/
 def StringMethod.usage (method : String) : IR.StringMethod → String
-  | .regexpReplace => "'replace' takes a flagless regular expression and a literal string without dollar signs"
+  | .regexpReplace => "'replace' takes a flagless regular expression and a literal string"
   | .startsWith | .endsWith | .includes | .indexOf =>
     s!"'{method}' takes a string and perhaps a number position"
   | .split => "'split' takes a string separator and perhaps a number limit"
@@ -2720,11 +2720,30 @@ def requireFeature? (s : Span) : Option Feature → TM Unit
   | some f => requireFeature s f
   | none => pure ()
 
-/-- Replacement needs a literal without GetSubstitution tokens. -/
+/-- A replacement template whose GetSubstitution result is the same from
+ES2015 to ES2024, for a pattern with `count` captures. ES2015 to ES2022 leave
+`$n` and `$nn` to the engine when the index exceeds the capture count, and
+ES2023 defines a fallback, so such a reference and `$0` are refused. -/
+def stableSubstitution (count : Nat) : List Char → Bool
+  | '$' :: '$' :: rest => stableSubstitution count rest
+  | '$' :: d :: e :: more =>
+    let one := d.toNat - 48
+    if d.isDigit then
+      if e.isDigit then
+        let two := one * 10 + (e.toNat - 48)
+        1 ≤ two && two ≤ count && stableSubstitution count more
+      else 1 ≤ one && one ≤ count && stableSubstitution count (e :: more)
+    else stableSubstitution count (d :: e :: more)
+  | ['$', d] => !d.isDigit || (1 ≤ d.toNat - 48 && d.toNat - 48 ≤ count)
+  | _ :: rest => stableSubstitution count rest
+  | [] => true
+
+/-- Replacement needs a direct literal pattern and a literal template whose
+substitutions every edition defines alike. -/
 def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
   if method == .regexpReplace then
     match args.map Code.value with
-    | [.ext (.regexpLiteral _) [], .string text] => text.toList.contains '$'
+    | [.ext (.regexpLiteral r) [], .string text] => !stableSubstitution r.captureCount text.toList
     | _ => true
   else false
 
@@ -2741,7 +2760,7 @@ def stringCall (s : Span) (method : String) (str : Code) (args : List Code) (lit
           reject s s!"'{method}' to more than {maxStringLength} code units could make a string that an engine refuses"
         else if unsafeReplacement m args || (StringMethod.changesCase m && !asciiString str.value) then
           reject s (if m == .regexpReplace then
-            "'replace' needs a direct flagless regular expression literal and a literal replacement without dollar signs"
+            "'replace' needs a direct flagless regular expression literal and a literal replacement; '$0' and '$n' past the last capture are refused because ES2015 to ES2022 leave them to the engine"
           else s!"'{method}' is supported only on a string that is ASCII, such as a literal; " ++
             "on other strings its result depends on the Unicode version of the engine")
         else do
