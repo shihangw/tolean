@@ -475,20 +475,24 @@ def FollowsArray (rest : List Token) : Prop :=
 def FollowsType (rest : List Token) : Prop :=
   FollowsArray rest ∧ ∀ t ∈ rest.head?, t.kind ≠ .punct "|" ∧ t.kind ≠ .punct "&"
 
-/-- What reading a node leaves as it was. -/
+/-- Reading a node preserves these fields and never drops a pending marker.
+A source less-than guard may add markers. -/
 structure Kept (s s' : ParseState) : Prop where
   eof_eq : s'.eof = s.eof
   inFunction_eq : s'.inFunction = s.inFunction
   loopDepth_eq : s'.loopDepth = s.loopDepth
   target_eq : s'.target = s.target
+  probes_mono : s.blockArrowProbes ⊆ s'.blockArrowProbes
 
-theorem Kept.refl (s : ParseState) : Kept s s := ⟨rfl, rfl, rfl, rfl⟩
+theorem Kept.refl (s : ParseState) : Kept s s := ⟨rfl, rfl, rfl, rfl, fun _ h => h⟩
 
 theorem Kept.trans {s₁ s₂ s₃ : ParseState} (h₁ : Kept s₁ s₂) (h₂ : Kept s₂ s₃) : Kept s₁ s₃ :=
   ⟨h₂.eof_eq.trans h₁.eof_eq, h₂.inFunction_eq.trans h₁.inFunction_eq,
-    h₂.loopDepth_eq.trans h₁.loopDepth_eq, h₂.target_eq.trans h₁.target_eq⟩
+    h₂.loopDepth_eq.trans h₁.loopDepth_eq, h₂.target_eq.trans h₁.target_eq,
+    fun _ h => h₂.probes_mono (h₁.probes_mono h)⟩
 
-theorem Kept.past (s : ParseState) (x : Token) (r : List Token) : Kept s (past s x r) := ⟨rfl, rfl, rfl, rfl⟩
+theorem Kept.past (s : ParseState) (x : Token) (r : List Token) : Kept s (past s x r) :=
+  ⟨rfl, rfl, rfl, rfl, fun _ h => h⟩
 
 /-- What reading printed tokens leaves in the state, apart from `lastStop`.
 A permitted printed less-than probe adds no pending block-arrow markers. -/
@@ -511,6 +515,7 @@ theorem leaves_advance {s : ParseState} {x : Token} {r : List Token} (h : s.rest
   inFunction_eq := rfl
   loopDepth_eq := rfl
   target_eq := rfl
+  probes_mono := fun _ h => h
   probes_eq := rfl
 
 theorem noBreak_of {y : Token} {p : String} (hy : y.kind = .punct p) (hp : p ≠ "(") (h : NoBreak y) :
@@ -727,7 +732,7 @@ theorem iterate_brackets {step : TypeExpr → ParseM (TypeExpr × Bool)}
       simp only [bind, EStateM.bind, hstep]
       exact hit
     · rw [he]; simp [TypeExpr.erase, arrayOf, arrayOf_array]
-    · exact ⟨⟨hL.eof_eq, hL.inFunction_eq, hL.loopDepth_eq, hL.target_eq⟩,
+    · exact ⟨⟨hL.eof_eq, hL.inFunction_eq, hL.loopDepth_eq, hL.target_eq, hL.probes_mono⟩,
         hL.rest_eq, hL.left_eq, hL.probes_eq⟩
 
 theorem brackets_succ (k : Nat) : brackets k ++ [.punct "[", .punct "]"] = brackets (k + 1) := by
@@ -943,7 +948,7 @@ theorem arrayStep_suffix (start : Pos) (key : Option String) (acc : TypeExpr)
     have hs' : s.rest = lb :: rb :: u :: r := by simpa using hs
     have hnl := noBreak_of hlb (by decide) (hn lb (by simp))
     refine ⟨⟨start, rb.span.stop⟩, past (past s lb (rb :: u :: r)) rb (u :: r), ?_,
-      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_, rfl⟩⟩
+      ⟨⟨rfl, rfl, rfl, rfl, fun _ h => h⟩, rfl, ?_, rfl⟩⟩
     · have h1 : s.rest[1]? = some rb := by simp [hs']
       simp [Parse.arrayStep, Parse.peek_eq hs', Parse.peekAt_eq h1, Token.isPunct, hlb, hrb, hnl,
         Parse.skip, Parse.advance_eq hs', Parse.advance_eq (s := past s lb (rb :: u :: r)) rfl,
@@ -959,7 +964,7 @@ theorem arrayStep_suffix (start : Pos) (key : Option String) (acc : TypeExpr)
       past (past (past s lb (kt :: rb :: u :: r)) kt (rb :: u :: r)) rb (u :: r),
       arrayStep_indexed start acc s lb kt rb u r key hs' hlb hkey hrb
         (noBreak_of hlb (by decide) (hn lb (by simp))),
-      ⟨⟨rfl, rfl, rfl, rfl⟩, rfl, ?_, rfl⟩⟩
+      ⟨⟨rfl, rfl, rfl, rfl, fun _ h => h⟩, rfl, ?_, rfl⟩⟩
     simp [hl, hs']
 
 /-- `parseArrayType` reads a type that `parsePrimaryType` reads, with `[ ]` after

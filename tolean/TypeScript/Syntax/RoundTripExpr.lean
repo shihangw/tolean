@@ -276,6 +276,27 @@ def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
     | .punct "=>" => Parse.blockArrowProbeHead (rest.map Prod.fst).head? || closeObs depth rest
     | _ => closeObs depth rest
 
+/-- The source observation ignores a reached block arrow only when its
+brace has a pending marker. Unlike the strict printed observation, it does
+not treat the recovery heads `=> |` and `=> ,` as block arrows. -/
+def pendingCloseObs (pending : List Nat) (depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => pendingCloseObs pending (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else pendingCloseObs pending (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else pendingCloseObs pending depth rest
+    | .punct ">" => followObs rest || pendingCloseObs pending depth rest
+    | .punct "=>" =>
+      (((rest.map Prod.fst).head? == some (.punct "{")) && !pending.contains rest.length) ||
+        pendingCloseObs pending depth rest
+    | _ => pendingCloseObs pending depth rest
+
 @[simp] theorem sameLine_append (a b : List TokenKind) : sameLine (a ++ b) = sameLine a ++ sameLine b :=
   List.map_append
 
@@ -323,34 +344,67 @@ theorem followObs_seen (ts : List Token) :
       generalize t.kind = k
       split <;> simp_all
 
+/-- A passing strict observation also passes the source observation, for
+any pending list. The converse need not hold for a local declaration. -/
+theorem pendingCloseObs_of_closeObs_false {depth : Nat} {pending : List Nat}
+    {ts : List (TokenKind × Bool)} (h : closeObs depth ts = false) :
+    pendingCloseObs pending depth ts = false := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [pendingCloseObs, closeObs] at h ⊢
+    split at h <;> simp_all [Parse.blockArrowProbeHead]
+
+/-- The source observation passes exactly when the runtime candidate scan
+passes and every reached block arrow already has a pending marker. -/
+theorem pendingCloseObs_seen {depth : Nat} {pending : List Nat} {ts : List Token} :
+    pendingCloseObs pending depth (ts.map Token.seen) = false ↔
+      Parse.possibleTypeArgumentClose depth ts = false ∧
+        ∀ n ∈ Parse.blockArrowProbePositions depth ts, n ∈ pending := by
+  induction ts generalizing depth with
+  | nil => simp [pendingCloseObs, Parse.possibleTypeArgumentClose, Parse.blockArrowProbePositions]
+  | cons t ts ih =>
+    simp only [List.map_cons, Token.seen, pendingCloseObs, Parse.possibleTypeArgumentClose,
+      Parse.blockArrowProbePositions]
+    split <;> simp_all [followObs_seen, Function.comp_def, Token.seen]
+    all_goals first | grind | skip
+    cases ts with
+    | nil => simp
+    | cons u ts =>
+      simp only [List.head?_cons, Option.any_some, Token.isPunct]
+      split <;> simp_all
+      all_goals grind
+
+/-- Once the guard records every reached brace, the source observation
+agrees with its runtime candidate scan. This does not identify the strict
+printed observation with that scan. -/
+theorem pendingCloseObs_recorded (depth : Nat) (ts : List Token) (pending : List Nat) :
+    pendingCloseObs (Parse.blockArrowProbePositions depth ts ++ pending) depth (ts.map Token.seen) =
+      Parse.possibleTypeArgumentClose depth ts := by
+  cases hc : Parse.possibleTypeArgumentClose depth ts with
+  | false =>
+    exact pendingCloseObs_seen.mpr ⟨hc, fun n hn => List.mem_append_left pending hn⟩
+  | true =>
+    cases hp : pendingCloseObs (Parse.blockArrowProbePositions depth ts ++ pending) depth (ts.map Token.seen)
+    · have := (pendingCloseObs_seen.mp hp).1
+      rw [hc] at this
+      contradiction
+    · rfl
+
 /-- If the stricter observation permits a probe, the runtime candidate scan
 also permits it. The converse need not hold for a local arrow declaration. -/
 theorem closeObs_seen {depth : Nat} {ts : List Token}
     (h : closeObs depth (ts.map Token.seen) = false) :
-    Parse.possibleTypeArgumentClose depth ts = false := by
-  induction ts generalizing depth with
-  | nil => rfl
-  | cons t r ih =>
-    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose] at h ⊢
-    split at h <;> simp_all [followObs_seen, Function.comp_def, Token.seen]
+    Parse.possibleTypeArgumentClose depth ts = false :=
+  (pendingCloseObs_seen.mp (pendingCloseObs_of_closeObs_false (pending := []) h)).1
 
 /-- A permitted strict observation reaches no block arrow, so the runtime
 guard adds no pending markers. -/
 theorem blockArrowProbePositions_of_closeObs_false {depth : Nat} {ts : List Token}
     (h : closeObs depth (ts.map Token.seen) = false) :
     Parse.blockArrowProbePositions depth ts = [] := by
-  induction ts generalizing depth with
-  | nil => rfl
-  | cons t r ih =>
-    simp only [List.map_cons, Token.seen, closeObs, Parse.blockArrowProbePositions] at h ⊢
-    split at h <;> simp_all [Function.comp_def, Token.seen]
-    cases r with
-    | nil => rfl
-    | cons u r =>
-      simp only [List.head?_cons, Option.map_some, Parse.blockArrowProbeHead,
-        Bool.or_eq_false_iff] at h
-      simp only [List.head?_cons, Option.any_some, Token.isPunct]
-      exact h.1.1.1
+  have hp := (pendingCloseObs_seen.mp (pendingCloseObs_of_closeObs_false (pending := []) h)).2
+  exact List.eq_nil_iff_forall_not_mem.mpr fun n hn => by simpa using hp n hn
 
 /-- The binary step's guard on printed tokens: tokens with no line break
 before them, then the tokens after them, as `closeObs` sees them. -/

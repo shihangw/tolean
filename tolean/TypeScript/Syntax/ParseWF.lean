@@ -661,7 +661,8 @@ theorem advance_ready {s s' : ParseState} {t : Token} (hR : Ready s)
       MonadStateOf.set, EStateM.set, pure, EStateM.pure, EStateM.Result.ok.injEq] at h
     obtain ⟨_, rfl⟩ := h
     refine ⟨⟨⟨by simp, by rw [hR.1.2, hs]⟩, by have := hR.2.1; rw [hs] at this; simpa using this,
-      hR.2.2.1, fun t ht => hR.2.2.2 t (by rw [hs]; simpa using ht)⟩, ⟨rfl, rfl, rfl, rfl⟩⟩
+      hR.2.2.1, fun t ht => hR.2.2.2 t (by rw [hs]; simpa using ht)⟩,
+      ⟨rfl, rfl, rfl, rfl, fun _ h => h⟩⟩
 
 theorem discard_advance_ready {s s' : ParseState} (hR : Ready s)
     (h : (discard Parse.advance) s = .ok () s') : Ready s' ∧ Kept s s' := by
@@ -742,7 +743,7 @@ theorem arrayStep_inv {T : Edition} {start : Pos} {a a' : TypeExpr} {b : Bool} {
       obtain ⟨⟨rfl, _⟩, rfl⟩ := h
       exact ⟨fun ha hro => ⟨by simp only [TypeExpr.arrayWF, ha, hro, Bool.not_false, Bool.and_self], rfl⟩, fun ha => by
         simpa [TypeExpr.words] using ha.append (WordsOK.cons (ok_punct (by decide)) (WordsOK.word (ok_punct (by decide)))),
-        hR₂, ⟨rfl, rfl, rfl, rfl⟩⟩
+        hR₂, ⟨rfl, rfl, rfl, rfl, fun _ h => h⟩⟩
     · simp only [hy, Bool.false_eq_true, ↓reduceIte] at h
       rw [Parse.bind_eq (Parse.peekAt_eq (k := 1) (t := y) (by simp [hs]))] at h
       cases hyk : y.kind <;> simp only [hyk] at h
@@ -761,7 +762,8 @@ theorem arrayStep_inv {T : Edition} {start : Pos} {a a' : TypeExpr} {b : Bool} {
         rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
         simp only [Parse.pure_ok, Prod.mk.injEq] at h
         obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-        refine ⟨fun ha hro => ⟨?_, rfl⟩, fun ha => ?_, hR₃, ⟨rfl, rfl, rfl, rfl⟩⟩
+        refine ⟨fun ha hro => ⟨?_, rfl⟩, fun ha => ?_, hR₃,
+          ⟨rfl, rfl, rfl, rfl, fun _ h => h⟩⟩
         · simp only [TypeExpr.arrayWF, ha, hro, Bool.not_false, Bool.and_self]
         · have hkword : Word.ok T [.string value] = true := by rfl
           simpa [TypeExpr.words] using ha.append
@@ -2063,7 +2065,7 @@ theorem skip_inv {s s' : ParseState} {a r : List Token} (h : Ready s) (hs : s.re
     (hk : Parse.skip a.length s = .ok () s') : s'.rest = r ∧ Ready s' ∧ Kept s s' := by
   obtain ⟨s'', h1, hL⟩ := Parse.skip_ok a hs hr h.1.2
   obtain ⟨_, rfl⟩ := ok_unique hk h1
-  have hK : Kept s s' := ⟨hL.eof_eq, hL.inFunction_eq, hL.loopDepth_eq, hL.target_eq⟩
+  have hK : Kept s s' := hL.toKept
   exact ⟨hL.rest_eq, h.suffix (by rw [hs, hL.rest_eq]) (by rw [hL.rest_eq]; exact hr)
     (by rw [hL.left_eq, hL.rest_eq]) hL.eof_eq hL.target_eq, hK⟩
 
@@ -2319,14 +2321,18 @@ theorem get_bind {α : Type} {f : ParseState → ParseM α} {s : ParseState} :
   simp [get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind]
 
 /-- The guard found no candidate closing `>` and recorded the block arrows
-that its scan reached. It need not preserve the pending-marker field. -/
+that its scan reached. Its source observation passes with those markers,
+but its strict printed observation need not pass. -/
 theorem refuseTypeArgumentLookalike_inv' {s s' : ParseState} {lt : Token}
     (h : Parse.refuseTypeArgumentLookalike lt s = .ok () s') :
     s' = { s with blockArrowProbes :=
       Parse.blockArrowProbePositions 0 (s.rest.drop 1) ++ s.blockArrowProbes } ∧
-      Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = false := by
+      Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = false ∧
+      pendingCloseObs s'.blockArrowProbes 0 ((s'.rest.drop 1).map Token.seen) = false := by
   obtain ⟨hc, hs⟩ := Parse.refuseTypeArgumentLookalike_ok_iff.mp h
-  exact ⟨hs, hc⟩
+  refine ⟨hs, hc, ?_⟩
+  rw [hs]
+  exact (pendingCloseObs_recorded 0 (s.rest.drop 1) s.blockArrowProbes).trans hc
 
 theorem requireFeature_inv {s s' : ParseState} {t : Token} {f : Feature}
     (h : Parse.requireFeature t f s = .ok () s') : s' = s ∧ s.target.supports f = true := by
@@ -3243,7 +3249,9 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
       · exact .inr (refuseTypeArgumentLookalike_inv' (hlt1 c)).1
       · exact .inl (hlt2 c)
     have hK₂ : Kept s₁ s₂ := by
-      rcases e2 with rfl | rfl <;> exact ⟨rfl, rfl, rfl, rfl⟩
+      rcases e2 with rfl | rfl
+      · exact .refl _
+      · exact ⟨rfl, rfl, rfl, rfl, fun _ hn => List.mem_append_right _ hn⟩
     have hR₂ : Ready s₂ := by
       rcases e2 with rfl | rfl <;> exact hR
     have hrest₂ : s₂.rest = s₁.rest := by
@@ -3271,7 +3279,7 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
         · exact .inl c
     have hlt : (op == BinOp.lt || op == BinOp.shl) = true →
         Parse.possibleTypeArgumentClose 0 (s₁.rest.drop 1) = false := fun c => by
-      exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).2
+      exact (refuseTypeArgumentLookalike_inv' (hlt1 c)).2.1
     rw [e4, e3] at h
     rw [Parse.bind_ok] at h
     obtain ⟨_, s₅, hsk, h⟩ := h
@@ -6295,7 +6303,8 @@ theorem withLoop_inv {T : Edition} {p : ParseM Stmt} (hp : GivesB T p) {s s' : P
   obtain ⟨hR₂, hK₂, hw, ho, hd, hok⟩ := hp _ _ _ hR₁ hT hb
   rw [Parse.bind_eq (Parse.modify_eq _ s₂)] at h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩, ⟨hK₂.eof_eq, hK₂.inFunction_eq, ?_, hK₂.target_eq⟩, ?_, ho, hd,
+  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩,
+    ⟨hK₂.eof_eq, hK₂.inFunction_eq, ?_, hK₂.target_eq, hK₂.probes_mono⟩, ?_, ho, hd,
     hok⟩
   · simp [hK₂.loopDepth_eq]
   · simpa using hw
@@ -6846,7 +6855,7 @@ theorem inFunctionBody_givesBlock {T : Edition} {n : Nat}
   obtain ⟨hR₁, hK, hw, _, _, hok⟩ := hS _ _ _ hR' hT hb
   have hsk := hTrace _ _ _ hR' hT hb
   refine ⟨⟨hR₁.1, hR₁.2.1, hR₁.2.2.1, hR₁.2.2.2⟩,
-    ⟨hK.eof_eq, rfl, rfl, hK.target_eq⟩, parseBlock_block hb, hw, hok.blockWords, ?_⟩
+    ⟨hK.eof_eq, rfl, rfl, hK.target_eq, hK.probes_mono⟩, parseBlock_block hb, hw, hok.blockWords, ?_⟩
   exact hsk.pastSkel
 
 theorem mem_separated {sep : String} {w : Word} : ∀ {items : List (List Word)} {x : List Word},
@@ -7063,7 +7072,7 @@ theorem parseDeclStatement_gives {T : Edition} {f : Nat} (hCB : GivesBlock T blk
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
     have hK₂' : Kept s₁ { s₂' with inFunction := s₁.inFunction, loopDepth := s₁.loopDepth } :=
-      ⟨by simp [hK₂.eof_eq], by simp, by simp, by simp [hK₂.target_eq]⟩
+      ⟨by simp [hK₂.eof_eq], by simp, by simp, by simp [hK₂.target_eq], hK₂.probes_mono⟩
     refine ⟨hR₃, hK₁.trans (hK₂'.trans hK₃), ?_, by simp [Stmt.openIf],
       StmtOK.funDecl hnok WordsOK.nil hpok hrok hbok⟩
     have hrt : rt.elim true TypeExpr.returnWF = true := by
@@ -7794,7 +7803,8 @@ theorem parseLocalFunction_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   have hfirst : x.kind = .keyword "function" := hx x (by simp [hs])
-  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, by simp [Stmt.openIf],
+  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩,
+    ⟨?_, ?_, ?_, ?_, fun _ hn => hK₂.probes_mono (hK₁.probes_mono hn)⟩, ?_, by simp [Stmt.openIf],
     fun _ y hy => by simp [hs] at hy; subst hy; exact .inr (.inr hfirst),
     StmtOK.funDecl hnok htpw hpw hrw hbok⟩
   · simp [hK₂.eof_eq, hK₁.eof_eq]
@@ -8257,7 +8267,9 @@ theorem parseFunction_wf {T : Edition} (start : Pos) (exported : Bool) :
   obtain ⟨hR₂, hK₂, hbw, _, _, hbok⟩ := (stmts_give T _).2.2.1 _ _ _ hR₁' (by simp [hK₁.target_eq, hT]) hb'
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
-  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, DeclOK.function hnok htpw hpw hrw hbok⟩
+  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩,
+    ⟨?_, ?_, ?_, ?_, fun _ hn => hK₂.probes_mono (hK₁.probes_mono hn)⟩,
+    ?_, DeclOK.function hnok htpw hpw hrw hbok⟩
   · simp [hK₂.eof_eq, hK₁.eof_eq]
   · simp [hK₁.inFunction_eq]
   · simp [hK₁.loopDepth_eq]
@@ -8398,7 +8410,7 @@ theorem classBody_gives {T : Edition} {s s' : ParseState} {body : Stmt} {f : Nat
   have hR' : Ready { s with inFunction := true, loopDepth := 0 } :=
     ⟨hR.1, hR.2.1, hR.2.2.1, hR.2.2.2⟩
   obtain ⟨hR₂, hK₂, hw, _, _, hok⟩ := (stmts_give T f).2.2.1 _ _ _ hR' hT hb
-  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩, ⟨?_, rfl, rfl, ?_⟩,
+  refine ⟨⟨hR₂.1, hR₂.2.1, hR₂.2.2.1, hR₂.2.2.2⟩, ⟨?_, rfl, rfl, ?_, hK₂.probes_mono⟩,
     parseBlock_block hb, by simpa using hw, hok⟩
   · exact hK₂.eof_eq
   · exact hK₂.target_eq
