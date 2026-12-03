@@ -2565,7 +2565,7 @@ theorem wfAt_bin_mono {T : Edition} {m m' : Nat} (hm : m' ≤ m) :
   | .regexp .., h | .ident .., h | .number .., h | .bigint .., h | .string .., h | .bool .., h | .null _, h | .array .., h
   | .object .., h | .paren .., h | .member .., h | .optMember .., h | .index .., h | .optIndex .., h | .call .., h
   | .unary .., h | .prefix .., h | .postfix .., h | .cond .., h | .assign .., h | .arrow .., h
-  | .new .., h | .spread .., h | .this .., h => by simp_all [Expr.wfAt]
+  | .new .., h | .spread .., h | .this .., h | .arrowBlock .., h => by simp_all [Expr.wfAt]
 
 theorem wfAt_cond_of_bin {T : Edition} {m : Nat} : ∀ {e : Expr}, e.wfAt T (.bin m) = true → e.wfAt T .cond = true := by
   intro e h
@@ -2601,6 +2601,28 @@ theorem Property.wordsOK_of {T : Edition} {ps : List Property} (h : ∀ q ∈ ps
   rw [Property.wordsOf_eq] at hx
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
   exact h q hq
+
+/-- The printed words of a statement end in `;` or `}`. -/
+theorem Stmt.blockWords_getLast : ∀ s : Stmt,
+    s.blockWords.flatten.getLast? = some (.punct ";") ∨ s.blockWords.flatten.getLast? = some (.punct "}")
+  | .varDecl _ ⟨_, _, _, none⟩ | .varDecl _ ⟨_, _, _, some _⟩ | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt _ none
+  | .returnStmt _ (some _) | .breakStmt _ | .continueStmt _ | .empty _ | .throwStmt .. | .block ..
+  | .switchStmt .. => by
+    simp [Stmt.blockWords, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .forStmt _ i t u e => by
+    have := Stmt.blockWords_getLast e
+    have hn : e.blockWords.flatten ≠ [] := by intro h; simp [h] at this
+    rcases i with _ | ⟨_, _, _, _ | _⟩ <;> rcases t with _ | _ <;> rcases u with _ | _ <;>
+      simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
+  | .ifStmt _ _ t none => by
+    have := Stmt.blockWords_getLast t
+    have hn : t.blockWords.flatten ≠ [] := by intro h; simp [h] at this
+    simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
+  | .ifStmt _ _ _ (some e) | .forOfStmt _ _ _ _ e | .forOfPattern _ _ _ _ e
+  | .whileStmt _ _ e | .tryCatch _ _ _ e | .funDecl _ _ _ _ _ e => by
+    have := Stmt.blockWords_getLast e
+    have hn : e.blockWords.flatten ≠ [] := by intro h; simp [h] at this
+    simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
 
 /-- `import` ends the printed tokens of an expression only as a member name,
 after `.` or `?.`. -/
@@ -2638,6 +2660,12 @@ theorem Expr.endsOK : ∀ e : Expr, EndsOK e.tokens
   | .arrow _ ps params b => by
     rw [Expr.tokens_arrow, ← List.singleton_append, ← List.append_assoc]
     exact (Expr.endsOK b).append _ (Expr.tokens_ne_nil b)
+  | .arrowBlock _ ps params b => by
+    rw [Expr.tokens_arrowBlock]; refine .of_getLast ?_
+    have hn : b.blockWords.flatten ≠ [] := by
+      intro h; have := Stmt.blockWords_getLast b; simp [h] at this
+    rcases Stmt.blockWords_getLast b with h | h <;>
+      simp [List.getLast?_append, List.getLast?_cons, hn, h]
   | .spread _ a => by
     simp only [Expr.tokens, Expr.words, punctWord, List.flatten_cons]
     rw [← List.singleton_append]
@@ -6040,7 +6068,7 @@ theorem parseForDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} 
 
 /-- The first part of a counted `for`: nothing, or a declaration. -/
 theorem forInit_inv {T : Edition} {s s' : ParseState} {i : Option VarDecl} (hR : Ready s) (hT : s.target = T)
-    (h : Parse.unlessPunct ";" Parse.parseForDeclaration blk s = .ok i s') :
+    (h : Parse.unlessPunct ";" (Parse.parseForDeclaration blk) s = .ok i s') :
     Ready s' ∧ Kept s s' ∧ (NextEnds s' → VarDecl.forWF T i = true) ∧ ∀ d, i = some d → WordsOK T d.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unlessPunct] at h
@@ -6624,9 +6652,9 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
   -- A destructuring or a variable declaration, as the `const` and `let` arm
   -- of the `match` gives it.
   have hdecl : (x.kind = .keyword "const" ∨ x.kind = .ident "let") →
-      (Parse.peekAt 1 >>= fun t => if t.isPunct "[" = true then Parse.parseDestructure blk x.span.start else
-        Parse.peekAt 1 >>= fun t => if t.isPunct "{" = true then Parse.parseObjectDestructure blk x.span.start else
-          Parse.parseDeclStatement blk (Parse.parseBlock f) x.span.start) s = .ok st s' →
+      (Parse.peekAt 1 >>= fun t => if t.isPunct "[" = true then Parse.parseDestructure (Parse.inFunctionBody (Parse.parseBlock f)) x.span.start else
+        Parse.peekAt 1 >>= fun t => if t.isPunct "{" = true then Parse.parseObjectDestructure (Parse.inFunctionBody (Parse.parseBlock f)) x.span.start else
+          Parse.parseDeclStatement (Parse.inFunctionBody (Parse.parseBlock f)) (Parse.parseBlock f) x.span.start) s = .ok st s' →
       Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧
         (st.openIf = true → ∀ u ∈ s'.rest.head?, u.kind ≠ .keyword "else") ∧
         (st.isDecl = true → ∀ x ∈ s.rest.head?,
@@ -8236,7 +8264,7 @@ theorem parseDecl_wf {T : Edition} : GivesD T Parse.parseDecl := by
     have hyne : y.kind ≠ .eof := by
       simp only [Bool.or_eq_true, Token.isKeyword, Token.isIdent, beq_iff_eq] at hcl
       rcases hcl with h' | h' <;> rw [h'] <;> simp
-    rw [Parse.bind_ok] at h; obtain ⟨dd, s₂, hvd, h⟩ := h
+    rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h; obtain ⟨dd, s₂, hvd, h⟩ := h
     obtain ⟨hR₂, hK₂, hdw, hdok⟩ := parseVarDecl_inv hR₁ hT₁ hs₁ hyne hvd
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
