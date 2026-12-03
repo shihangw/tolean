@@ -395,7 +395,7 @@ semicolon; do not rely on a line break to separate them.
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
 each at most once, and the round-trip proof covers them. The parser refuses
 `d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
-repeated flags and flags written as escapes. The translator accepts four flags:
+repeated flags and flags written as escapes. The translator accepts five flags:
 
 - `m` lets `^` and `$` also match next to a line terminator.
 - `s` lets `.` match a line terminator. It needs the target ES2018 or later.
@@ -405,12 +405,19 @@ repeated flags and flags written as escapes. The translator accepts four flags:
   engine, which change between Unicode versions. For an ASCII pattern the
   result is the same on every version, because the spec never lets a
   character from 128 up match an ASCII one.
-- `g` is accepted only on a literal that is the direct argument of `replace`
-  or `replaceAll`. With `g`, `test` reads and writes `lastIndex`, which the
-  model does not keep, so `g` on `test` or on a variable is refused.
+- `g` and `y` are accepted only on a literal that is the direct argument of
+  `replace` or `replaceAll`, or the direct receiver of `test`, as in
+  `/(?:a)/g.test(s)`. With these flags, `test` reads and writes `lastIndex`,
+  which the model does not keep. Each evaluation of a literal makes a new
+  object whose `lastIndex` is 0, so in these positions the result is fixed.
+  On a variable, or on a literal in parentheses, `g` and `y` are refused.
+- With `g`, `test` behaves as without it. With `y` (sticky), a match must
+  start at index 0. With both, `replace` replaces matches that follow each
+  other without a gap, starting at index 0, and it stops at the first place
+  where no match starts.
 
-The translator refuses `u` and `y`. `u` changes the pattern grammar and
-makes matching work on code points, and `y` makes `lastIndex` observable.
+The translator refuses `u`, because it changes the pattern grammar and makes
+matching work on code points.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser

@@ -1,10 +1,10 @@
-# Accept the RegExp flags g, i, m and s
+# Accept the RegExp flags g, i, m, s and y
 
 **Status:** accepted · **Date:** 2026-12-02
 
 Tolean now translates regular expression literals with the flags `m`, `s`,
-`i` and `g`, each with a restriction that keeps the result the same in every
-engine and edition. `u` and `y` stay refused. This is a step of
+`i`, `g` and `y`, each with a restriction that keeps the result the same in
+every engine and edition. `u` stays refused. This is a step of
 [#218](https://github.com/shihangw/tolean/issues/218), and it extends the
 [RegExp decision](2026-11-14-regexp-subset.md).
 
@@ -15,7 +15,8 @@ and `search` in `Spec/RegExp.lean` read the flags, so the evaluator, the
 interpreter and the Lean output all call the same matcher. `program_sound`
 covers the flags through the existing cases for literals, `test` and string
 methods. The proof changes are a new lemma for the literal, `regexpLiteral_sim`,
-and a hypothesis that `test` sees a regular expression without `g`.
+and a hypothesis that `test` sees a literal receiver or a regular
+expression without `g` and `y`.
 
 ## m and s
 
@@ -56,8 +57,12 @@ refuses `g` on every other literal, including one bound to a variable.
 
 The same reasoning holds for a literal that is the direct receiver of
 `test`. Each evaluation of `/(?:a)/g.test(s)` makes a new object whose
-`lastIndex` is 0, so the answer is fixed. Refusing it is a conservative
-choice that keeps the rule syntactic and simple. A follow-up PR will lift it.
+`lastIndex` is 0, so the answer is fixed: a search from index 0, the same
+as without `g`. The translator therefore accepts this form too. It emits a
+separate IR operation, `regexpTestFresh`, for it. The interpreter accepts
+`g` and `y` on `test` only when the receiver is a literal in the source, so
+`program_sound` covers both forms. A literal in parentheses or bound to a
+variable is still refused.
 
 `replaceGlobalFrom` follows the loop of §22.2.6.11. After an empty match it
 advances by one code unit, as AdvanceStringIndex does without `u`. Its
@@ -65,16 +70,38 @@ termination guard always holds on a match, because a match starts at or after
 `lastIndex` and ends at or after its start. `replaceAll` needs ES2021, and
 it is refused without `g`, because JS throws a `TypeError` there.
 
-## u and y stay refused
+## y in the same positions as g
+
+With `y` (sticky), RegExpBuiltinExec (§22.2.7.2) tries a match only at
+`lastIndex` and fails if none starts there. `y` dates from ES2015. It reads
+and writes `lastIndex` as `g` does, so the translator accepts it in the same
+positions: the direct receiver of `test` and the direct argument of
+`replace` or `replaceAll`. In all of them `lastIndex` starts at 0.
+
+`searchFrom` models this by trying only the start position when the flags
+have `sticky`. So `y` alone matches only at index 0, in `test` and in
+`replace`. With `gy`, `replaceGlobalFrom` replaces matches that follow each
+other without a gap. It stops at the first position where no match starts.
+After an empty match it moves on by one code unit, and the next match must
+start there. `replaceAll` with `y` but without `g` is refused, because JS
+throws a `TypeError` there.
+
+The model keeps no `lastIndex`, so a value with `y` that reached `replace`
+through a variable would be matched from index 0. JS would read the
+variable's `lastIndex` instead. The translator never produces such a value,
+because it refuses `y` on every literal outside the fresh positions.
+
+## u stays refused
 
 `u` changes the pattern grammar and makes matching work on code points, so
-it needs a second parser and matcher. `y` makes matching start exactly at
-`lastIndex`, which needs the same state as `g` on `test`.
+it needs a second parser and matcher.
 
 ## Tests
 
 Interpreter tests compare `test` with Node for every combination of `i`, `m`
 and `s` on a set of patterns and inputs, including `\u212A` (the Kelvin
 sign), `\u017F` (long s) and lone surrogates. They also compare `replace`
-and `replaceAll` with `g` on patterns that match the empty string. Corpus
-fixtures cover each refusal.
+and `replaceAll` with `g` on patterns that match the empty string. Further
+tests compare `g` and `y` on a literal receiver of `test`, and `replace` with
+`y` and `gy`, with Node. Corpus fixtures cover each refusal, including `g`
+and `y` on a variable.

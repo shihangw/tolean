@@ -221,8 +221,9 @@ inductive Feature where
   | localGuardReturn
   /-- RegExp patterns and `test`: Pattern Semantics, RepeatMatcher and
   RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
-  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6) and `g` on the pattern of
-  `replace` (`s` is `regexpDotAll`). The translator accepts these from
+  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6), and `g` on the pattern of
+  `replace` or the receiver of `test` (`s` is `regexpDotAll` and `y` is
+  `regexpSticky`). The translator accepts these from
   ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
@@ -235,6 +236,10 @@ inductive Feature where
   a line terminator: RegExpInitialize and CharacterClassEscape
   (ES2024 §22.2.3.1 and §22.2.2.7). It dates from ES2018. -/
   | regexpDotAll
+  /-- The regular expression flag `y` (sticky), with which a match must
+  start at `lastIndex`: RegExpInitialize and RegExpBuiltinExec
+  (ES2024 §22.2.3.1 and §22.2.7.2). It dates from ES2015. -/
+  | regexpSticky
   /-- String.prototype.replaceAll with a global regular expression
   (ES2024 §22.1.3.20), which calls RegExp.prototype[@@replace]
   (§22.2.6.11). It dates from ES2021. -/
@@ -337,6 +342,7 @@ def Feature.since : Feature → Edition
   | .regexp => .es2015
   | .regexpReplace => .es2015
   | .regexpDotAll => .es2018
+  | .regexpSticky => .es2015
   | .stringReplaceAll => .es2021
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
@@ -367,6 +373,7 @@ def Feature.describe : Feature → String
   | .regexp => "regular expressions"
   | .regexpReplace => "regular expression replacement"
   | .regexpDotAll => "the regular expression flag 's'"
+  | .regexpSticky => "the regular expression flag 'y'"
   | .stringReplaceAll => "String.prototype.replaceAll"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"

@@ -150,9 +150,11 @@ not modeled.
 The flags `m` and `s` work in every position, and `s` needs ES2018.
 The flag `i` works on patterns whose characters and class bounds are ASCII,
 because only there is case folding the same in every Unicode version. The
-flag `g` works on a literal that is the direct argument of `replace` or
-`replaceAll`. Elsewhere it is refused, because `test` with `g` needs
-`lastIndex` state. The flags `u`, `y`, `d` and `v` remain refused. See the
+flags `g` and `y` work on a literal that is the direct argument of `replace`
+or `replaceAll` or the direct receiver of `test`. Such a literal is a new
+object whose `lastIndex` is 0. Elsewhere they are refused, because `test`
+with `g` or `y` needs `lastIndex` state. The flags `u`, `d` and `v` remain
+refused. See the
 [flags decision](../decisions/2026-12-02-regexp-flags.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
@@ -402,7 +404,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    `g` outside replacement, `i` on non-ASCII patterns, `y`, and callback
+    `g` and `y` on aliases, `i` on non-ASCII patterns, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for
