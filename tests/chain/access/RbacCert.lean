@@ -11,10 +11,7 @@ open tolean.TypeScript tolean.TypeScript.Eval tolean.TypeScript.Syntax
 -- The proofs pass the same lemmas everywhere, so some go unused.
 set_option linter.unusedSimpArgs false
 set_option linter.unusedVariables false
--- A link theorem for a function with a nullable record parameter splits
--- the record into every shape, and `link_tac` unfolds the evaluator in
--- each. That can pass Lean's default budget.
-set_option maxHeartbeats 400000
+-- Records and wide tuples unfold deeper than the default allows (#438).
 -- A sort obligation can contain a deeply nested comparator expression.
 set_option maxRecDepth 10000
 
@@ -586,6 +583,7 @@ theorem inGroup_link {N : Type} [tolean.TypeScript.JSNumber N] (groups : List ac
   all_goals (try rw [inGroup_loop1])
   all_goals (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits])
   all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits]))
+  all_goals (try find_witness)
 
 theorem inGroup_cert {N : Type} [tolean.TypeScript.JSNumber N] (groups : List access.Rbac.Membership) (group : JSString) (principal : JSString) :
     run (N := N) program "inGroup" [((encList encodeMembership) groups), (Val.str group), (Val.str principal)] = some (Val.bool (access.Rbac.inGroup groups group principal)) :=
@@ -656,6 +654,7 @@ theorem roleGrants_link {N : Type} [tolean.TypeScript.JSNumber N] (grants : List
   all_goals (try rw [roleGrants_loop1])
   all_goals (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits])
   all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits]))
+  all_goals (try find_witness)
 
 theorem roleGrants_cert {N : Type} [tolean.TypeScript.JSNumber N] (grants : List access.Rbac.Grant) (role : JSString) (permission : JSString) :
     run (N := N) program "roleGrants" [((encList encodeGrant) grants), (Val.str role), (Val.str permission)] = some (Val.bool (access.Rbac.roleGrants grants role permission)) :=
@@ -732,6 +731,7 @@ theorem allowed_link {N : Type} [tolean.TypeScript.JSNumber N] (p : access.Rbac.
   all_goals (try rw [allowed_loop1])
   all_goals (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, allowed_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits])
   all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, allowed_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits]))
+  all_goals (try find_witness)
 
 theorem allowed_cert {N : Type} [tolean.TypeScript.JSNumber N] (p : access.Rbac.Policy) (req : access.Rbac.Request) :
     run (N := N) program "allowed" [(encodePolicy p), (encodeRequest req)] = some (Val.bool (access.Rbac.allowed p req)) :=
@@ -788,6 +788,7 @@ theorem denied_link {N : Type} [tolean.TypeScript.JSNumber N] (p : access.Rbac.P
   all_goals (try rw [denied_loop1])
   all_goals (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, allowed_loop1, denied_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits])
   all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [decls, Env.set_cons, Env.lookup_cons, Env.lookup_set_same, Env.lookup_set_ne, Env.set_set, Env.length_set, encList, decInt, decBool, decStr, decNum, encodeBinding, decodeBinding, encodeGrant, decodeGrant, encodeMembership, decodeMembership, encodeDeny, decodeDeny, encodePolicy, decodePolicy, encodeRequest, decodeRequest, inGroup_loop1, roleGrants_loop1, allowed_loop1, denied_loop1, JSNumber.countUp?_eq_of_isSome, access.Rbac.inGroup, access.Rbac.isMember, access.Rbac.roleGrants, access.Rbac.bindingAllows, access.Rbac.denyApplies, access.Rbac.allowed, access.Rbac.denied, access.Rbac.permits]))
+  all_goals (try find_witness)
 
 theorem denied_cert {N : Type} [tolean.TypeScript.JSNumber N] (p : access.Rbac.Policy) (req : access.Rbac.Request) :
     run (N := N) program "denied" [(encodePolicy p), (encodeRequest req)] = some (Val.bool (access.Rbac.denied p req)) :=

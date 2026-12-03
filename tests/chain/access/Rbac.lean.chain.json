@@ -132,5 +132,5 @@
   ["semantics", "certificate:permits"],
   ["certificate:permits", "translator"]],
  "certificate":
- {"sha256": "c26e32d0a850c1e19451270da9a2beac3604aad20cbae5b791cad63dfa7bd4c2",
+ {"sha256": "f7145477671c156dfabd901af0a88c9459379c3159dfcaee8f56f31f8764c57b",
   "path": "access/RbacCert.lean"}}

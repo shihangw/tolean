@@ -1,0 +1,71 @@
+// Regression for #438: a record with 64 fields must certify.
+interface R {
+  readonly f1: bigint;
+  readonly f2: bigint;
+  readonly f3: bigint;
+  readonly f4: bigint;
+  readonly f5: bigint;
+  readonly f6: bigint;
+  readonly f7: bigint;
+  readonly f8: bigint;
+  readonly f9: bigint;
+  readonly f10: bigint;
+  readonly f11: bigint;
+  readonly f12: bigint;
+  readonly f13: bigint;
+  readonly f14: bigint;
+  readonly f15: bigint;
+  readonly f16: bigint;
+  readonly f17: bigint;
+  readonly f18: bigint;
+  readonly f19: bigint;
+  readonly f20: bigint;
+  readonly f21: bigint;
+  readonly f22: bigint;
+  readonly f23: bigint;
+  readonly f24: bigint;
+  readonly f25: bigint;
+  readonly f26: bigint;
+  readonly f27: bigint;
+  readonly f28: bigint;
+  readonly f29: bigint;
+  readonly f30: bigint;
+  readonly f31: bigint;
+  readonly f32: bigint;
+  readonly f33: bigint;
+  readonly f34: bigint;
+  readonly f35: bigint;
+  readonly f36: bigint;
+  readonly f37: bigint;
+  readonly f38: bigint;
+  readonly f39: bigint;
+  readonly f40: bigint;
+  readonly f41: bigint;
+  readonly f42: bigint;
+  readonly f43: bigint;
+  readonly f44: bigint;
+  readonly f45: bigint;
+  readonly f46: bigint;
+  readonly f47: bigint;
+  readonly f48: bigint;
+  readonly f49: bigint;
+  readonly f50: bigint;
+  readonly f51: bigint;
+  readonly f52: bigint;
+  readonly f53: bigint;
+  readonly f54: bigint;
+  readonly f55: bigint;
+  readonly f56: bigint;
+  readonly f57: bigint;
+  readonly f58: bigint;
+  readonly f59: bigint;
+  readonly f60: bigint;
+  readonly f61: bigint;
+  readonly f62: bigint;
+  readonly f63: bigint;
+  readonly f64: bigint;
+}
+
+export function f(x: bigint): R {
+  return { f1: x, f2: x, f3: x, f4: x, f5: x, f6: x, f7: x, f8: x, f9: x, f10: x, f11: x, f12: x, f13: x, f14: x, f15: x, f16: x, f17: x, f18: x, f19: x, f20: x, f21: x, f22: x, f23: x, f24: x, f25: x, f26: x, f27: x, f28: x, f29: x, f30: x, f31: x, f32: x, f33: x, f34: x, f35: x, f36: x, f37: x, f38: x, f39: x, f40: x, f41: x, f42: x, f43: x, f44: x, f45: x, f46: x, f47: x, f48: x, f49: x, f50: x, f51: x, f52: x, f53: x, f54: x, f55: x, f56: x, f57: x, f58: x, f59: x, f60: x, f61: x, f62: x, f63: x, f64: x };
+}

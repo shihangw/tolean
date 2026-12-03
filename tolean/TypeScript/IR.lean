@@ -589,7 +589,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
       | _, ts => ts
     let call := match method, terms with
       | .regexpReplace, [r, replacement] =>
-        s!"{leanName names "JSRegExp.Regex"}.replaceLiteral {r} {argument s} {replacement}"
+        s!"{leanName names "JSRegExp.Regex"}.replaceFirst {r} {argument s} {replacement}"
       | _, _ => s!"{str}.{method.leanName args.length} {" ".intercalate (argument s :: terms)}"
     if method == .indexOf then s!"({js}.ofSafeInt (N := {names.typeParam}) ({call}))"
     else s!"({call})"

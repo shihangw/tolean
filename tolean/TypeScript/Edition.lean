@@ -209,8 +209,10 @@ inductive Feature where
   The translator accepts flagless literals and their `test` method from ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
-  with a literal replacement without GetSubstitution tokens
-  (ES2024 §22.1.3.19, §22.2.6.11 and §22.1.3.19.1). -/
+  with a literal replacement template that GetSubstitution expands
+  (ES2024 §22.1.3.19, §22.2.6.11 and §22.1.3.19.1). The translator refuses
+  `$0` and a `$n` or `$nn` past the last capture, because ES2015 to ES2022
+  leave them to the engine. -/
   | regexpReplace
   /-- A call changes one or more exclusively owned Map arguments: `EvaluateCall`,
   `OrdinaryCallBindThis`, `FunctionDeclarationInstantiation`,
@@ -332,7 +334,7 @@ def Feature.describe : Feature → String
   | .localReturnValue => "a local function that changes captured variables and ends by returning an expression, which may read its own locals and call functions"
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions without flags"
-  | .regexpReplace => "regular expression replacement without substitutions"
+  | .regexpReplace => "regular expression replacement"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
   | .objectSpread => "object spread '...'"

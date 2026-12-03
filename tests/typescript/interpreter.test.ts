@@ -3178,10 +3178,56 @@ test('flagless RegExp replacement agrees with Node on UTF-16 strings', () => {
   }
 });
 
-test('RegExp replacement refuses substitutions and dynamic replacements', () => {
+test('RegExp replacement substitutions agree with Node', () => {
+  // Pattern sources with their capture counts.
+  const patterns: Array<[string, number]> = [
+    ['a', 0], ['(a)(b)?', 2], ['(a|ab)(c?)', 2], ['([a-c])+', 1], ['(a?)*b', 1], ['(?:)', 0],
+    ['(a)(b)(c)(a)(b)(c)(a)(b)(c)(a)(b)?', 11],
+  ];
+  const templates = ['$$', '$&', '$`', "$'", '<$&|$`|$\'>', '$1', '$2', '$01', '$1$1', '[$<x>]', '$',
+    'x$', '$a', '$$1', '$10', '$11', '$1x', '$0', '$00', '$3', '$12', '😀$&'];
+  // ES2015 to ES2022 leave `$0` and references past the last capture to the engine.
+  const stable = (t: string, count: number): boolean => {
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '$') continue;
+      if (t[i + 1] === '$') { i++; continue; }
+      const d = t[i + 1] ?? '';
+      if (!/[0-9]/.test(d)) continue;
+      const e = t[i + 2] ?? '';
+      const index = /[0-9]/.test(e) ? Number(d + e) : Number(d);
+      if (index < 1 || index > count) return false;
+      i += /[0-9]/.test(e) ? 2 : 1;
+    }
+    return true;
+  };
+  const inputs = ['', 'a', 'ab', 'abc', 'xabcab', 'bbb', 'abcabcabcab', '\uD800a\uDC00'];
+  const cases = patterns.flatMap(([pattern, count]) =>
+    templates.map(template => ({ pattern, template, ok: stable(template, count) })));
+  const programs = cases.map(({ pattern, template }) => ({
+    source: `export function f(s: string): string {
+      return s.replace(/(?:${pattern})/, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  expect(cases.filter(c => !c.ok).length).toBeGreaterThan(10);
+  for (const [i, { pattern, template, ok }] of cases.entries()) {
+    expect(results[i]?.accepted, `${pattern} ${template}`).toBe(ok);
+    if (!ok) continue;
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `${pattern} ${template}: ${JSON.stringify(s)}`)
+        .toEqual(encode(s.replace(new RegExp(pattern), template)));
+    }
+  }
+});
+
+test('RegExp replacement refuses unstable substitutions and dynamic replacements', () => {
   const bodies = [
-    's.replace(/(?:a)/, "$&")',
-    's.replace(/(?:a)/, "$$")',
+    's.replace(/(?:a)/, "$0")',
+    's.replace(/(?:a)/, "$1")',
+    's.replace(/(?:(a))/, "$12")',
     's.replace(/(?:a)/, s)',
     's.replace(/(?:a)/g, "x")',
     's.replace(/(?:a)/, () => "x")',

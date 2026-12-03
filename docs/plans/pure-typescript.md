@@ -139,11 +139,14 @@ uses UTF-16 code units and total ordered backtracking.
 
 PR #244 adds first-match replacement, including empty matches, only for
 `s.replace(/(?:pattern)/, "replacement")`. The pattern may contain captures,
-but the replacement must be a literal without `$`; captures affect matching
-but are not substituted into the result. Replacement requires a direct regex
-literal, while `test` may use an alias. Dynamic replacement strings remain
-refused because they may contain substitution tokens. Dollar substitutions
-and function replacers remain refused because their semantics are not modeled.
+but the replacement must be a literal. A later change adds the dollar
+patterns of GetSubstitution, which substitute the match, its surroundings and
+captures. The translator refuses `$0` and a reference past the last capture,
+because ES2015 to ES2022 leave them to the engine. Replacement requires a
+direct regex literal, while `test` may use an alias. Dynamic replacement
+strings remain refused because the translator cannot check their dollar
+patterns. Function replacers remain refused because callback replacement is
+not modeled.
 Flags `i`, `g`, `m`, `s`, `u`, `y`, `d` and `v` remain refused. Global and
 sticky searches need `lastIndex` state, while the other flags change pattern
 or matcher semantics.
@@ -395,7 +398,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
+    flags `g`, `i`, `m`, `s` and `y`, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for
@@ -475,6 +478,37 @@ that the earlier pull request already contains it.
   function paths. Extract one proof-emission step that takes the required
   encoders. Keep the nested literal-append and loop certificate cases so
   the shared step preserves their normalization order.
+
+## Proof budgets
+
+Three raised budgets remain ([#438](https://github.com/shihangw/tolean/issues/438)).
+The other TypeScript proofs check at Lean's defaults, and certificates otherwise check
+at the default heartbeats.
+
+The mutual block of the evaluator in `Spec/Eval.lean` sets `maxHeartbeats`
+to 800000, down from 2000000. It fails at 500000 and passes at 700000. Lean
+counts the whole block as one command, and most of the cost is the
+well-founded recursion setup for `eval`, whose `match` has many overlapping
+`.call` patterns. To bring it to the default, move the `.call` cases into a
+nested `match` on the callee, so that the matcher stays small. That change
+touches every proof that unfolds `eval`.
+
+The certificate generator writes `set_option maxHeartbeats 400000` on a loop
+lemma whose loop calls a local function. The step proof of such a loop in
+`localFunctionStateValue.ts` needs between 250000 and 300000 heartbeats.
+Neither leaving the closure out of the simp set nor naming fewer functions
+brought it under the default. A next step is to state the step obligation
+with the local function's result bound once, so that `link_tac` does not
+unfold it in each of the three state components.
+
+Each certificate still sets `maxRecDepth 10000` at the top of the file. A
+link theorem for a function that builds a record encodes and evaluates every
+field in one term, so a record with 64 fields passes the default depth
+(`tests/certificates/issue-438-record.ts`). A record with 128 fields checks
+with the setting. To remove it, prove the encoding and evaluation of a
+record one field at a time, in shallow lemmas.
+The remaining cost of checking a large certificate comes from
+`program_parsed`, which `decide +kernel` proves, not from these budgets.
 
 ## Open questions
 
