@@ -836,8 +836,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "open tolean.Go.Certify",
     "open tolean.Go.Eval (Val)",
     ""] ++
-    -- A loop lemma's proof and a link theorem with one unfold the IR of the
-    -- whole package, which can be deeper than the default allows.
+    -- A link theorem unfolds the IR of the whole package. Its depth grows
+    -- with list and tuple width and with call depth, so every package with
+    -- a loop keeps the raised limit until the link proofs are split (#438).
     (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
     (structs.filterMap fun (n, fs) => structEq transNs n fs) ++

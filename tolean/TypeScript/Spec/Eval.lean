@@ -1798,7 +1798,7 @@ def optionalIndexValue (receiver : Val N) (key : Expr) (readKey : Unit → Optio
     return getOwnKey fields k
   | _ => none
 
-set_option maxHeartbeats 2000000 in
+set_option maxHeartbeats 800000 in
 set_option backward.eqns.deepRecursiveSplit false in
 mutual
 

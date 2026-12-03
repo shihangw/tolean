@@ -11,10 +11,7 @@ open tolean.TypeScript tolean.TypeScript.Eval tolean.TypeScript.Syntax
 -- The proofs pass the same lemmas everywhere, so some go unused.
 set_option linter.unusedSimpArgs false
 set_option linter.unusedVariables false
--- A link theorem for a function with a nullable record parameter splits
--- the record into every shape, and `link_tac` unfolds the evaluator in
--- each. That can pass Lean's default budget.
-set_option maxHeartbeats 400000
+-- Records and wide tuples unfold deeper than the default allows (#438).
 -- A sort obligation can contain a deeply nested comparator expression.
 set_option maxRecDepth 10000
 
