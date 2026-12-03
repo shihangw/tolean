@@ -667,6 +667,102 @@ theorem fail_bind_ne_ok {α β : Type} {t : Token} {m : String} {k : α → Pars
   obtain ⟨_, _, h, -⟩ := h
   exact Parse.failAt_ne_ok _ _ _ _ _ h
 
+theorem parseParam_pattern_none {ok field : Bool} {s s' : ParseState} {p : Param}
+    (h : Parse.parseParam ok field s = .ok p s') : p.pattern = none := by
+  simp only [Parse.parseParam] at h
+  repeat first
+    | rw [Parse.bind_ok] at h
+      obtain ⟨_, _, _, h⟩ := h
+    | split at h
+    | exact (fail_bind_ne_ok h).elim
+    | rw [Parse.pure_bind] at h
+    | rw [Parse.pure_ok] at h
+      obtain ⟨rfl, _⟩ := h
+      rfl
+
+theorem iterate_preserves {α : Type} {step : α → ParseM (α × Bool)} {P : α → Prop}
+    (hstep : ∀ a s b again s', P a → step a s = .ok (b, again) s' → P b) :
+    ∀ fuel a s b s', P a → Parse.iterate fuel a step s = .ok b s' → P b
+  | 0, _, _, _, _, _, h => by
+    exact (Parse.failAt_ne_ok _ _ _ _ _ h).elim
+  | fuel + 1, a, s, b, s', ha, h => by
+    rw [Parse.iterate_succ, Parse.bind_ok] at h
+    obtain ⟨⟨a', again⟩, s₁, hs, h⟩ := h
+    have ha' := hstep a s a' again s₁ ha hs
+    dsimp only at h
+    cases again with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Parse.pure_ok] at h
+      obtain ⟨rfl, _⟩ := h
+      exact ha'
+    | true => exact iterate_preserves hstep fuel a' s₁ b s' ha' h
+
+theorem listStep_preserves {α : Type} {close : String} {refuse : Token → ParseM Unit} {p : ParseM α}
+    {P : α → Prop} (hp : ∀ s a s', p s = .ok a s' → P a)
+    {items res : Array α} {s s' : ParseState} {again : Bool}
+    (hi : ∀ a ∈ items.toList, P a)
+    (h : Parse.listStep close refuse p items s = .ok (res, again) s') :
+    ∀ a ∈ res.toList, P a := by
+  simp only [Parse.listStep] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨t, s₁, _, h⟩ := h
+  split at h
+  · simp only [Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, _⟩, _⟩ := h
+    exact hi
+  · rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, s₂, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨a, s₃, hpa, h⟩ := h
+    rw [Parse.diagnoseArrowDefault_ok, Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    have hres : res = items.push a := by
+      repeat first
+        | split at h
+        | rw [Parse.bind_ok] at h
+          obtain ⟨_, _, _, h⟩ := h
+        | simp only [Parse.pure_ok, Prod.mk.injEq] at h
+          exact h.1.1.symm
+    subst res
+    intro x hx
+    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hx
+    exact hx.elim (hi x) (fun he => he ▸ hp _ _ _ hpa)
+
+theorem parseArrowParams_pattern_none {s s' : ParseState} {ps : List Param}
+    (h : Parse.parseArrowParams s = .ok ps s') :
+    ps.all (fun p => p.pattern.isNone) = true := by
+  simp only [Parse.parseArrowParams] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨_, _, _, h⟩ := h
+  split at h
+  · rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.pure_ok] at h
+    obtain ⟨rfl, _⟩ := h
+    rfl
+  · rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.bind_ok] at h
+    obtain ⟨items, _, hit, h⟩ := h
+    have hall : ∀ p ∈ items.toList, p.pattern = none :=
+      iterate_preserves
+        (fun _ _ _ _ _ hi hs =>
+          listStep_preserves (fun _ _ _ hp => parseParam_pattern_none hp) hi hs)
+        _ _ _ _ _ (by simp) hit
+    rw [Parse.bind_ok] at h
+    obtain ⟨_, _, _, h⟩ := h
+    rw [Parse.pure_ok] at h
+    obtain ⟨rfl, _⟩ := h
+    exact List.all_eq_true.mpr fun p hp => by simp [hall p hp]
+
 theorem peek_self (s : ParseState) : Parse.peek s = .ok (s.rest[0]?.getD s.eof) s := Parse.peekAt_rest s 0
 
 /-- Where `parseParam` reads a parameter of an arrow function,
@@ -743,15 +839,12 @@ def Expr.isArrowBlock : Expr → Bool
 theorem Expr.isArrowBlock_erase (e : Expr) : e.erase.isArrowBlock = e.isArrowBlock := by
   cases e <;> rfl
 
-theorem Expr.isArrowBlock_wf {T : Edition} {e : Expr} {l : Level} (h : e.wfAt T l = true) :
-    e.isArrowBlock = false := by
-  cases e <;> first | rfl | (cases l <;> simp [Expr.wfAt] at h)
-
 /-- Where `localArrowRest` finds a `{`, `parseArrow` reads an arrow function
 with a body in braces from the same state. -/
 theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
+    (hp : (s.rest[0]?.getD s.eof).isPunct "(" = true)
     (ha : Parse.parseArrow blk c s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) :
-    e.isArrowBlock = true := by
+    e.isLocalArrow = true := by
   cases c with
   | zero =>
     simp only [Parse.parseArrow, Parse.outOfFuel] at ha
@@ -764,6 +857,7 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
   simp only [Parse.localArrowRest] at hr
   rw [Parse.bind_ok] at hr
   obtain ⟨ps, t₁, hps, hr⟩ := hr
+  have hall := parseArrowParams_pattern_none hps
   rw [Parse.bind_eq (parseCallbackParams_of_arrowParams hps), Parse.bind_eq (peek_self t₁)] at ha
   rw [Parse.bind_eq (peek_self t₁)] at hr
   by_cases hc : (t₁.rest[0]?.getD t₁.eof).isPunct ":" = true
@@ -773,13 +867,13 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
   simp only [Parse.pure_bind] at ha hr
   rw [Parse.bind_ok] at hr
   obtain ⟨arrow, t₂, harr, hr⟩ := hr
-  have hp : (t₁.rest[0]?.getD t₁.eof).isPunct "=>" = true := by
+  have har : (t₁.rest[0]?.getD t₁.eof).isPunct "=>" = true := by
     simp only [Parse.expectPunct] at harr
     rw [Parse.bind_eq (peek_self t₁)] at harr
     by_cases h : (t₁.rest[0]?.getD t₁.eof).isPunct "=>" = true
     · exact h
     · rw [if_neg h] at harr; exact absurd harr (Parse.unexpected_ne_ok _ _ _ _ _)
-  rw [if_neg (by simp [hp]), Parse.pure_bind, Parse.bind_eq harr] at ha
+  rw [if_neg (by simp [har]), Parse.pure_bind, Parse.bind_eq harr] at ha
   by_cases hn : arrow.newlineBefore = true
   · rw [if_pos hn] at hr
     simp at hr
@@ -791,7 +885,7 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
     rw [Parse.bind_ok] at ha
     obtain ⟨_, _, _, ha⟩ := ha
     cases ha
-    rfl
+    simp [Expr.isLocalArrow, hp, hall]
   · simp [hb] at hr
 
 
@@ -802,9 +896,10 @@ theorem startsArrow_self (s : ParseState) :
 /-- Where an arrow function starts, `parseAssign` reads it with `parseArrow`,
 so where `localArrowRest` finds a `{`, it reads a body in braces. -/
 theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
+    (hp : (s.rest[0]?.getD s.eof).isPunct "(" = true)
     (hst : Parse.arrowStart (s.rest.map (·.kind)) = true)
     (ha : Parse.parseAssign blk b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) :
-    e.isArrowBlock = true := by
+    e.isLocalArrow = true := by
   cases b with
   | zero =>
     simp only [Parse.parseAssign, Parse.outOfFuel] at ha
@@ -817,13 +912,13 @@ theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r
   rw [Parse.bind_eq (startsArrow_self s), if_pos hst, Parse.bind_ok] at ha
   obtain ⟨e', s', ha', ha⟩ := ha
   cases ha
-  exact localArrowRest_arrow ha' hr
+  exact localArrowRest_arrow hp ha' hr
 
-/-- Where `parseDeclaration` reads a declaration of a variable whose value is
-not an arrow function with a body in braces, `localArrowHeadTry` finds no
-local function. -/
+/-- The local-function probe cannot succeed on a canonical variable
+declaration. The predicate includes the declaration kind, annotation,
+parentheses and parameter patterns that the probe checks. -/
 theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : String × List Param × Option TypeExpr}
-    (hd : Parse.parseDeclaration blk s = .ok d s₁) (hne : ∀ e ∈ d.init, e.isArrowBlock = false)
+    (hd : Parse.parseDeclaration blk s = .ok d s₁) (hne : d.isLocalArrow s.inFunction = false)
     (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) : False := by
   simp only [Parse.localArrowHeadTry] at hh
   have hg : (get : ParseM ParseState) s = .ok s s := rfl
@@ -866,37 +961,47 @@ theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : Str
     Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at hd
   obtain ⟨e, s₇, hae, hd⟩ := hd
   simp only [Bool.and_eq_true] at hst
-  have hie : d.init = some e := by
-    rw [Parse.pure_bind, Parse.bind_eq (peek_self s₇)] at hd
-    split at hd
-    · exact (fail_bind_ne_ok hd).elim
-    rw [Parse.pure_bind] at hd
-    split at hd
-    · exact (fail_bind_ne_ok hd).elim
-    rw [Parse.pure_bind] at hd
-    cases hd
-    rfl
-  have := localArrowRest_assign hst.2 hae hrest
-  rw [hne e (by simp [hie])] at this
-  exact absurd this (by simp)
+  have heLocal := localArrowRest_assign hst.1 hst.2 hae hrest
+  rw [Parse.pure_bind, Parse.bind_eq (peek_self s₇)] at hd
+  split at hd
+  · exact fail_bind_ne_ok hd
+  rw [Parse.pure_bind] at hd
+  split at hd
+  · exact fail_bind_ne_ok hd
+  rw [Parse.pure_bind] at hd
+  cases hd
+  simp [VarDecl.isLocalArrow, hf, heLocal] at hne
+
+/-- A successful local-function probe classifies the declaration by the
+same predicate that statement well-formedness excludes. -/
+theorem localArrowHeadTry_decl_isLocalArrow {s s₁ s₂ : ParseState} {d : VarDecl}
+    {h : String × List Param × Option TypeExpr}
+    (hd : Parse.parseDeclaration blk s = .ok d s₁)
+    (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) :
+    d.isLocalArrow s.inFunction = true := by
+  cases he : d.isLocalArrow s.inFunction with
+  | false => exact (localArrowHeadTry_decl hd he hh).elim
+  | true => rfl
 
 /-- So where a declaration of a variable reads, `localArrowHead` gives
 nothing and keeps the state. -/
 theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration blk s = .ok d s₁)
-    (hne : ∀ e ∈ d.init, e.isArrowBlock = false) :
+    (hne : d.isLocalArrow s.inFunction = false) :
     Parse.localArrowHead s = .ok none s := by
   simp only [Parse.localArrowHead]
   split
   · rename_i hh
-    exact (localArrowHeadTry_decl hd hne hh).elim
+    have hc := localArrowHeadTry_decl_isLocalArrow hd hh
+    simp [hne] at hc
   · rfl
 
 /-- A declaration of a variable. -/
 theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRead T f) (sp : Span) (d : VarDecl)
     (hw : (Stmt.varDecl sp d).wf T fn loop = true) :
     ReadsS T fn loop (Parse.parseStatement (f + 1)) (.varDecl sp d) := by
-  intro s ts rest hT _ _ hs hl ht hr _
-  simp only [Stmt.wf] at hw
+  intro s ts rest hT hF _ hs hl ht hr _
+  simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw
+  obtain ⟨hw, hc⟩ := hw
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
   obtain ⟨d', s', hp, hd', hL⟩ :=
@@ -911,19 +1016,9 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRead T
     cases hp
     exact ⟨s₀, h₀⟩
   obtain ⟨s₀, hd₀⟩ := hdecl
-  have hne : ∀ e ∈ d'.init, e.isArrowBlock = false := by
-    intro e he
-    have hi : d'.init.map Expr.erase = d.init.map Expr.erase := by
-      have := congrArg VarDecl.init hd'; simpa [VarDecl.erase] using this
-    rw [Option.mem_def] at he
-    rw [he] at hi
-    cases hdi : d.init with
-    | none => simp [hdi] at hi
-    | some e₀ =>
-      simp only [hdi, Option.map_some, Option.some.injEq] at hi
-      rw [← Expr.isArrowBlock_erase, hi, Expr.isArrowBlock_erase]
-      simp only [VarDecl.wf, hdi, Bool.and_eq_true] at hw
-      exact Expr.isArrowBlock_wf hw.2.1
+  have hne : d'.isLocalArrow s.inFunction = false := by
+    rw [hF, ← VarDecl.isLocalArrow_erase, hd', VarDecl.isLocalArrow_erase]
+    exact hc
   have h1' := h1
   simp only [VarDecl.words, VarKind.word_eq] at h1'
   obtain ⟨kw, ts', rfl, hkw, h2⟩ := Touching.cons_one (by simpa using h1')

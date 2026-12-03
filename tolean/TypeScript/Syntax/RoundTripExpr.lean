@@ -577,6 +577,40 @@ end
 
 /-! ### Well-formed expressions and statements -/
 
+/-- A parenthesized block arrow with named parameters. The local-function
+probe reads this form, but not a bare parameter or a pattern parameter. -/
+def Expr.isLocalArrow : Expr → Bool
+  | .arrowBlock _ parens ps _ => parens && ps.all (fun p => p.pattern.isNone)
+  | _ => false
+
+/-- The variable-declaration forms that the parser represents as a local
+function instead. Only `const` without a declaration annotation is probed. -/
+def VarDecl.isLocalArrow (fn : Bool) (d : VarDecl) : Bool :=
+  match d.kind, d.type, d.init with
+  | .const, none, some e => fn && e.isLocalArrow
+  | _, _, _ => false
+
+theorem Expr.isLocalArrow_erase (e : Expr) : e.erase.isLocalArrow = e.isLocalArrow := by
+  cases e <;> simp [Expr.erase, Expr.isLocalArrow, List.all_map, Function.comp_def, Param.erase]
+
+theorem VarDecl.isLocalArrow_erase (fn : Bool) (d : VarDecl) :
+    d.erase.isLocalArrow fn = d.isLocalArrow fn := by
+  cases d with
+  | mk k n t i =>
+    cases k <;> cases t <;> cases i <;>
+      simp [VarDecl.erase, VarDecl.isLocalArrow, Expr.isLocalArrow_erase]
+
+theorem Expr.isLocalArrow_of_noBlockArrow {e : Expr} (h : e.hasBlockArrow = false) :
+    e.isLocalArrow = false := by
+  cases e <;> first | rfl | simp [Expr.hasBlockArrow] at h
+
+theorem VarDecl.isLocalArrow_of_noBlockArrow (fn : Bool) {d : VarDecl}
+    (h : Expr.hasBlockArrowOpt d.init = false) : d.isLocalArrow fn = false := by
+  cases d with
+  | mk k n t i =>
+    cases k <;> cases t <;> cases i <;>
+      simp_all [VarDecl.isLocalArrow, Expr.hasBlockArrowOpt, Expr.isLocalArrow_of_noBlockArrow]
+
 theorem VarDecl.sizeOf_init {d : VarDecl} {e : Expr} (h : d.init = some e) : sizeOf e < sizeOf d := by
   cases d; subst h; simp; omega
 
@@ -717,7 +751,7 @@ termination_by e => (sizeOf e, 7)
 /-- `st` is a statement that `parseStatement` reads when the target edition is
 `T`, in a function if `fn` holds and in a loop if `loop` holds. -/
 def Stmt.wf (T : Edition) (fn loop : Bool) : Stmt → Bool
-  | .varDecl _ d => d.wf T
+  | .varDecl _ d => d.wf T && !d.isLocalArrow fn
   | .destructure _ _ p type init =>
     p.wf && (match type with | some t => t.wf | none => true) && init.wfAt T .assign && init.afterOK [(.punct ";", false)]
   | .objectDestructure _ _ p type init =>
@@ -764,6 +798,10 @@ def Stmt.allClauseWF (T : Edition) (fn loop : Bool) : List Stmt → Bool
 termination_by ss => (sizeOf ss, 8)
 
 end
+
+theorem Stmt.varDecl_wf_of_noBlockArrow {T : Edition} {fn loop : Bool} {sp : Span} {d : VarDecl}
+    (h : Expr.hasBlockArrowOpt d.init = false) : (Stmt.varDecl sp d).wf T fn loop = d.wf T := by
+  simp [Stmt.wf, VarDecl.isLocalArrow_of_noBlockArrow fn h]
 
 /-! ### Reading an expression -/
 
