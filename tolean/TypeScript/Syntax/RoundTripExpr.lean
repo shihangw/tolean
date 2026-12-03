@@ -1196,8 +1196,11 @@ theorem Stmt.blockWordsOf_lines : ∀ (ss : List Stmt) (d : Nat),
     Stmt.blockWordsOf ss = ((Stmt.linesOf d ss).map Prod.snd).flatMap (· ++ [lineBreak])
   | [], _ => rfl
   | s :: ss, d => by
-    simp [Stmt.blockWordsOf, Stmt.linesOf, ← Stmt.blockWords_lines s d,
-      ← Stmt.blockWordsOf_lines ss d, List.append_assoc]
+    by_cases ho : s.omitSemiBefore ss = true
+    · simp [Stmt.blockWordsOf, Stmt.linesOf, ho, ← Stmt.blockWordsOf_lines ss d,
+        List.append_assoc]
+    · simp [Stmt.blockWordsOf, Stmt.linesOf, ho, ← Stmt.blockWords_lines s d,
+        ← Stmt.blockWordsOf_lines ss d, List.append_assoc]
 
 theorem Stmt.clauseBlockWords_lines : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
     Stmt.clauseBlockWords cs = ((Stmt.clauseLines d cs).map Prod.snd).flatMap (· ++ [lineBreak])
@@ -5043,7 +5046,21 @@ theorem TokPred.stmt {P : List TokenKind → Prop} (hP : TokPred P) :
 theorem TokPred.stmtCons {P : List TokenKind → Prop} (hP : TokPred P) {s : Stmt} {ss : List Stmt}
     (h : P s.blockWords.flatten) (hs : P (Stmt.blockWordsOf ss).flatten) :
     P (Stmt.blockWordsOf (s :: ss)).flatten := by
-  simpa [Stmt.blockWordsOf] using hP.append h hs
+  by_cases ho : s.omitSemiBefore ss = true
+  · have hh : P s.blockWords.dropLast.flatten := by
+      cases s <;> simp only [Stmt.omitSemiBefore] at ho
+      all_goals try contradiction
+      next sp d =>
+        obtain ⟨k, n, ty, i⟩ := d
+        cases ty <;> cases i
+        all_goals try contradiction
+        next ty =>
+          have he := hP.append (hP.kind k)
+            (hP.cons (k := .ident n) (by simp) (hP.typeAnn (some ty)))
+          simp only [Stmt.blockWords, List.append_nil, List.dropLast_concat]
+          simpa [identWord] using he
+    simpa [Stmt.blockWordsOf, ho, lineBreak] using hP.append hh hs
+  · simpa [Stmt.blockWordsOf, ho, lineBreak] using hP.append h hs
 
 theorem TokPred.clause {P : List TokenKind → Prop} (hP : TokPred P) (test : Option Expr) (body : List Stmt)
     (cs : List (Option Expr × List Stmt)) (ht : OptP P test) (hb : P (Stmt.blockWordsOf body).flatten)

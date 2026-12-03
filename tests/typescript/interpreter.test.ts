@@ -44,7 +44,7 @@
 import { expect, test } from 'vitest';
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -60,6 +60,28 @@ const tolean = process.env.TOLEAN ?? join(root, '.lake/build/bin/tolean');
 const seed = Number(process.env.TOLEAN_SEED ?? Math.floor(Math.random() * 1e9));
 const programCount = Number(process.env.TOLEAN_PROGRAMS ?? 1000);
 const callsPerFunction = 5;
+
+test.each([
+  ['plus', 'function f() { x < (() => { let x: Box<T>\n+1; }); }'],
+  ['minus', 'function f() { x < (() => { let x: Box<T>\n-1; }); }'],
+  ['binary operand', 'function f() { x < (() => { let x: Box<T>\n+1 * 2; }); }'],
+  ['array boundary', 'function f() { let x: Box<T>; [1]; }'],
+  ['parenthesis boundary', 'function f() { let x: Box<T>; (1); }'],
+])('block callback declaration boundaries round-trip: %s', (_name, source) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-block-decl-round-trip-'));
+  try {
+    const path = join(dir, 'input.ts');
+    writeFileSync(path, source);
+    const run = spawnSync(tolean, ['parse', '--round-trip', path], {
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(run.error, run.stderr).toBeUndefined();
+    expect(run.status, run.stderr).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('the flagless RegExp parser and matcher agree with Node on patterns and UTF-16 inputs', () => {
   checkRegexpModel(seed);
