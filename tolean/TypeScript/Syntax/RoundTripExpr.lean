@@ -440,6 +440,140 @@ def Property.afterOKList (close : List (TokenKind × Bool)) : List Property → 
 
 end
 
+/-! ### Line breaks that the checks after a node do not read -/
+
+/-- Two lists of seen tokens with the same kinds, whose line-break flags
+agree on the first token when `s` holds and on every token after a `>`. The
+checks after a node read the flag only there, so they cannot tell the two
+apart. -/
+def ObsSim : Bool → List (TokenKind × Bool) → List (TokenKind × Bool) → Prop
+  | _, [], [] => True
+  | s, (k, n) :: a, (k', n') :: b => k = k' ∧ (s = true → n = n') ∧ ObsSim (k == .punct ">") a b
+  | _, _, _ => False
+
+theorem ObsSim.refl : ∀ (s : Bool) (a : List (TokenKind × Bool)), ObsSim s a a
+  | _, [] => trivial
+  | _, (_, _) :: a => ⟨rfl, fun _ => rfl, ObsSim.refl _ a⟩
+
+theorem ObsSim.weaken : ∀ {s : Bool} {a b : List (TokenKind × Bool)}, ObsSim true a b → ObsSim s a b
+  | _, [], [], _ => trivial
+  | _, (_, _) :: _, (_, _) :: _, h => ⟨h.1, fun _ => h.2.1 rfl, h.2.2⟩
+
+theorem ObsSim.prepend : ∀ (x : List (TokenKind × Bool)) {s : Bool} {a b : List (TokenKind × Bool)},
+    ObsSim true a b → ObsSim s (x ++ a) (x ++ b)
+  | [], _, _, _, h => h.weaken
+  | (_, _) :: x, _, _, _, h => ⟨rfl, fun _ => rfl, ObsSim.prepend x h⟩
+
+theorem ObsSim.cons (k : TokenKind) (n : Bool) {s : Bool} {a b : List (TokenKind × Bool)}
+    (h : ObsSim true a b) : ObsSim s ((k, n) :: a) ((k, n) :: b) :=
+  ObsSim.prepend [(k, n)] h
+
+theorem ObsSim.cons2 (k : TokenKind) (n : Bool) (k' : TokenKind) (n' : Bool) {s : Bool} {a b : List (TokenKind × Bool)}
+    (h : ObsSim true a b) : ObsSim s ((k, n) :: (k', n') :: a) ((k, n) :: (k', n') :: b) :=
+  ObsSim.prepend [(k, n), (k', n')] h
+
+theorem ObsSim.head : ∀ {s : Bool} {a b : List (TokenKind × Bool)}, ObsSim s a b →
+    (a.map Prod.fst).head? = (b.map Prod.fst).head?
+  | _, [], [], _ => rfl
+  | _, (_, _) :: _, (_, _) :: _, h => by simp [h.1]
+
+theorem ObsSim.follow : ∀ {a b : List (TokenKind × Bool)}, ObsSim true a b → followObs a = followObs b
+  | [], [], _ => rfl
+  | (k, n) :: a, (k', n') :: b, h => by
+    obtain ⟨rfl, hn, ht⟩ := h
+    cases hn rfl
+    simp only [followObs, ht.head]
+
+theorem ObsSim.close : ∀ (d : Nat) {s : Bool} {a b : List (TokenKind × Bool)}, ObsSim s a b →
+    closeObs d a = closeObs d b
+  | _, _, [], [], _ => rfl
+  | d, _, (k, n) :: a, (k', n') :: b, h => by
+    obtain ⟨rfl, _, ht⟩ := h
+    have ih := fun d' => ObsSim.close d' ht
+    by_cases hk : k = .punct ">"
+    · subst hk
+      simp only [closeObs, ih, ObsSim.follow (by simpa using ht)]
+    · unfold closeObs
+      split <;> simp_all
+
+/-- Seen tokens with no line break after a `>`, and none before the first
+when `s` holds, are like the same kinds inside one line. -/
+theorem seen_sim : ∀ {s : Bool} {ts : List Token}, GtOK ts → (s = true → ∀ y ∈ ts.head?, NoBreak y) →
+    ∀ R, ObsSim s (ts.map Token.seen ++ R) (sameLine (ts.map (·.kind)) ++ R)
+  | s, [], _, _, R => ObsSim.refl s R
+  | s, t :: ts, hg, hh, R => by
+    refine ⟨rfl, fun hs => by simpa [Token.seen] using congrArg Prod.snd (Token.seen_noBreak (hh hs t rfl)), ?_⟩
+    refine seen_sim hg.tail (fun hs y hy => ?_) R
+    have hgt : t.kind = .punct ">" := by simpa using hs
+    cases ts with
+    | nil => simp at hy
+    | cons z _ =>
+      simp at hy; subst hy
+      exact fun _ => hg.cons_cons hgt
+
+mutual
+
+/-- `afterOK` cannot tell apart lists that `ObsSim` relates. -/
+theorem Expr.afterOK_sim : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, ObsSim true a b → e.afterOK a = e.afterOK b
+  | .this _, a, b, h => by simp [Expr.afterOK]
+  | .arrow _ _ _ body, a, b, h => by simp only [Expr.afterOK, Expr.afterOK_sim body h]
+  | .arrowBlock .., _, _, _ => rfl
+  | .binary _ op l r, a, b, h => by
+    simp only [Expr.afterOK]
+    rw [ObsSim.close 0 (ObsSim.prepend (s := true) _ h), Expr.afterOK_sim r h,
+      Expr.afterOK_sim l (ObsSim.prepend _ h)]
+  | .paren _ i, a, b, h => by
+    simp only [Expr.afterOK, notFirst, h.head, Expr.afterOK_sim i (ObsSim.cons _ _ h)]
+  | .member _ o n, a, b, h | .optMember _ o n, a, b, h => by
+    simp only [Expr.afterOK]; exact Expr.afterOK_sim o (ObsSim.prepend _ h)
+  | .index _ o i, a, b, h | .optIndex _ o i, a, b, h => by
+    simp only [Expr.afterOK]
+    rw [Expr.afterOK_sim o (ObsSim.prepend _ h), Expr.afterOK_sim i (ObsSim.cons _ _ h)]
+  | .call _ c as, a, b, h => by
+    simp only [Expr.afterOK]
+    rw [Expr.afterOK_sim c (ObsSim.prepend _ h), Expr.afterOKList_sim as (ObsSim.cons _ _ h)]
+  | .unary _ _ x, a, b, h | .prefix _ _ x, a, b, h | .spread _ x, a, b, h => by
+    simp only [Expr.afterOK]; exact Expr.afterOK_sim x h
+  | .postfix _ _ x, a, b, h => by simp only [Expr.afterOK]; exact Expr.afterOK_sim x (ObsSim.cons _ _ h)
+  | .asConst _ x, a, b, h => by simp only [Expr.afterOK]; exact Expr.afterOK_sim x (ObsSim.cons2 _ _ _ _ h)
+  | .satisfies _ x _, a, b, h => by simp only [Expr.afterOK]; exact Expr.afterOK_sim x (ObsSim.prepend _ h)
+  | .cond _ t x y, a, b, h => by
+    simp only [Expr.afterOK]
+    rw [Expr.afterOK_sim t (ObsSim.prepend _ h), Expr.afterOK_sim x (ObsSim.prepend _ h), Expr.afterOK_sim y h]
+  | .assign _ _ t v, a, b, h => by
+    simp only [Expr.afterOK]
+    rw [Expr.afterOK_sim v h, Expr.afterOK_sim t (ObsSim.prepend _ h)]
+  | .array _ es, a, b, h | .new _ _ _ es, a, b, h => by
+    simp only [Expr.afterOK]; exact Expr.afterOKList_sim es (ObsSim.cons _ _ h)
+  | .object _ ps, a, b, h => by
+    simp only [Expr.afterOK]; exact Property.afterOKList_sim ps (ObsSim.cons _ _ h)
+  | .regexp .., _, _, _ | .ident .., _, _, _ | .number .., _, _, _ | .bigint .., _, _, _ | .string .., _, _, _
+  | .bool .., _, _, _ | .null _, _, _, _ => rfl
+
+theorem Expr.afterOKList_sim : ∀ (es : List Expr) {c c' : List (TokenKind × Bool)}, ObsSim true c c' →
+    Expr.afterOKList c es = Expr.afterOKList c' es
+  | [], _, _, _ => rfl
+  | [e], _, _, h => by simp only [Expr.afterOKList]; exact Expr.afterOK_sim e h
+  | e :: f :: es, _, _, h => by
+    simp only [Expr.afterOKList]
+    rw [Expr.afterOK_sim e (ObsSim.prepend _ h), Expr.afterOKList_sim (f :: es) h]
+
+theorem Property.afterOK_sim : ∀ (q : Property) {a b : List (TokenKind × Bool)}, ObsSim true a b →
+    q.afterOK a = q.afterOK b
+  | .shorthand .., _, _, _ => rfl
+  | .keyValue _ _ v, _, _, h | .spread _ v, _, _, h => by
+    simp only [Property.afterOK]; exact Expr.afterOK_sim v h
+
+theorem Property.afterOKList_sim : ∀ (ps : List Property) {c c' : List (TokenKind × Bool)}, ObsSim true c c' →
+    Property.afterOKList c ps = Property.afterOKList c' ps
+  | [], _, _, _ => rfl
+  | [q], _, _, h => by simp only [Property.afterOKList]; exact Property.afterOK_sim q h
+  | q :: r :: ps, _, _, h => by
+    simp only [Property.afterOKList]
+    rw [Property.afterOK_sim q (ObsSim.prepend _ h), Property.afterOKList_sim (r :: ps) h]
+
+end
+
 /-! ### Well-formed expressions and statements -/
 
 theorem VarDecl.sizeOf_init {d : VarDecl} {e : Expr} (h : d.init = some e) : sizeOf e < sizeOf d := by

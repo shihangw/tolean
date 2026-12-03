@@ -107,6 +107,29 @@ need. Where a proof reads it before a `(`, after `async` or after `return`,
 `Touching` states it exactly. -/
 abbrev NoBreak (y : Token) : Prop := y.kind ≠ .punct "(" → y.newlineBefore = false
 
+/-- No line break comes right after a `>` in `ts`. The checks after a node
+read whether a line break comes before a token only there and at the first
+token after the node, and the printer never ends a line with a `>`. -/
+def GtOK (ts : List Token) : Prop :=
+  ∀ l₁ x y l₂, ts = l₁ ++ x :: y :: l₂ → x.kind = .punct ">" → y.newlineBefore = false
+
+theorem GtOK.sub {a b c : List Token} (h : GtOK (a ++ b ++ c)) : GtOK b := by
+  intro l₁ x y l₂ he hx
+  exact h (a ++ l₁) x y (l₂ ++ c) (by simp [he]) hx
+
+theorem GtOK.left {a b : List Token} (h : GtOK (a ++ b)) : GtOK a :=
+  GtOK.sub (a := []) (c := b) (by simpa using h)
+
+theorem GtOK.right {a b : List Token} (h : GtOK (a ++ b)) : GtOK b :=
+  GtOK.sub (a := a) (c := []) (by simpa using h)
+
+theorem GtOK.tail {x : Token} {a : List Token} (h : GtOK (x :: a)) : GtOK a :=
+  GtOK.right (a := [x]) h
+
+theorem GtOK.cons_cons {x y : Token} {r : List Token} (h : GtOK (x :: y :: r)) (hx : x.kind = .punct ">") :
+    y.newlineBefore = false :=
+  h [] x y r rfl hx
+
 /-- Each token of `ts` after the first starts where the one before it stops. -/
 def Chained : List Token → Prop
   | x :: y :: r => y.span.start = x.span.stop ∧ Chained (y :: r)
