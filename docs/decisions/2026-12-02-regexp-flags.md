@@ -54,6 +54,11 @@ replaces every match. A literal that is the direct argument of `replace` or
 does not matter. The translator handles such an argument separately and
 refuses `g` on every other literal, including one bound to a variable.
 
+The same reasoning holds for a literal that is the direct receiver of
+`test`. Each evaluation of `/(?:a)/g.test(s)` makes a new object whose
+`lastIndex` is 0, so the answer is fixed. Refusing it is a conservative
+choice that keeps the rule syntactic and simple. A follow-up PR will lift it.
+
 `replaceGlobalFrom` follows the loop of §22.2.6.11. After an empty match it
 advances by one code unit, as AdvanceStringIndex does without `u`. Its
 termination guard always holds on a match, because a match starts at or after

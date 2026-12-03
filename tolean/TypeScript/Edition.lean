@@ -207,7 +207,8 @@ inductive Feature where
   /-- RegExp patterns and `test`: Pattern Semantics, RepeatMatcher and
   RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
   flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6) and `g` on the pattern of
-  `replace`. The translator accepts these from ES2015. -/
+  `replace` (`s` is `regexpDotAll`). The translator accepts these from
+  ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
   with a literal replacement template that GetSubstitution expands

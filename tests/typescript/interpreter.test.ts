@@ -3057,10 +3057,11 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
     's.replace(/(?:(a))/, "$12")',
     's.replace(/(?:a)/, s)',
     's.replaceAll(/(?:a)/, "x")',
+    'const r = /(?:a)/g; return s.replace(r, "x");',
     's.replace(/(?:a)/, () => "x")',
   ];
   const programs = bodies.map(body => ({
-    source: `export function f(s: string): string { return ${body}; }`,
+    source: `export function f(s: string): string { ${body.startsWith('const') ? body : `return ${body};`} }`,
     calls: [],
   }));
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
@@ -3070,10 +3071,11 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
 });
 
 test('RegExp flags that the model leaves out are refused', () => {
-  // `g` is refused on `test`, `u` and `y` everywhere, and `i` on a
-  // pattern that is not ASCII.
-  const bodies = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', 'iu', 'my', '$']
-    .map(flags => `/(?:a)/${flags}.test(s)`)
+  // The parser reads g, i, m, s, u and y. The translator refuses `g` on
+  // `test`, `u` and `y` everywhere, and `i` on a pattern that is not ASCII.
+  const flags = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', '$', 'iu', 'my'];
+  const parsedFlags = ['g', 'u', 'y', 'gi', 'iu', 'my'];
+  const bodies = flags.map(flags => `/(?:a)/${flags}.test(s)`)
     .concat(['/(?:é)/i.test(s)', '/(?:\\s)/i.test(s)', '/(?:[a-é])/i.test(s)',
       's.replace(/(?:a)/y, "x") === s', 's.replaceAll(/(?:a)/u, "x") === s']);
   const programs = bodies.map(body => ({
@@ -3083,7 +3085,32 @@ test('RegExp flags that the model leaves out are refused', () => {
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
   expect(run.status, run.stderr).toBe(0);
   const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
-  for (const result of results) expect(result.accepted).not.toBe(true);
+  expect(results).toHaveLength(bodies.length);
+  for (const [i, body] of bodies.entries()) {
+    const parsed = i >= flags.length || parsedFlags.includes(flags[i]);
+    expect(results[i]?.parsed, body).toBe(parsed);
+    expect(results[i]?.accepted, body).not.toBe(true);
+  }
+  // The exact diagnostic, with its position, for one case of each refusal.
+  const gMessage = "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'";
+  const diagnostics: Array<[string, string]> = [
+    ['/(?:a)/u', "the regular expression flag 'u' is not supported"],
+    ['/(?:a)/y', "the regular expression flag 'y' is not supported"],
+    ['/(?:a)/g', gMessage],
+    ['/(?:é)/i', "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"],
+  ];
+  const parseErrors = ['gg', 'd', 'v', 'x', '$']
+    .map(flag => [`/(?:a)/${flag}`, `unsupported regular expression flags '${flag}'`] as [string, string]);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-regexp-flags-'));
+  for (const [i, [literal, message]] of [...diagnostics, ...parseErrors].entries()) {
+    const path = join(dir, `${i}.ts`);
+    writeFileSync(path, `export function f(s: string): boolean { return ${literal}.test(s); }`);
+    const translated = spawnSync(tolean, ['translate', path, join(dir, `${i}.lean`), 'Test'],
+      { encoding: 'utf8' });
+    expect(translated.status, literal).toBe(1);
+    const diagnostic = i < diagnostics.length ? `${message}: ${literal}` : message;
+    expect(translated.stderr.trim(), literal).toBe(`${path}:1:48: ${diagnostic}`);
+  }
 });
 
 test('RegExp flags i, m and s on test agree with Node', () => {
