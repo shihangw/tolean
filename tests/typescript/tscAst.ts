@@ -926,10 +926,14 @@ class Printer {
     }
     if (ts.isRegularExpressionLiteral(e)) {
       const raw = e.text;
-      if (!raw.startsWith('/(?:') || !raw.endsWith('/')) {
-        refuse(e, 'regex literals must start with a non-capturing group and have no flags');
+      const end = raw.lastIndexOf('/');
+      const flags = raw.slice(end + 1);
+      if (!raw.startsWith('/(?:') || !/^[gimsuy]*$/.test(flags)
+          || new Set(flags).size !== flags.length) {
+        refuse(e, 'regex literals must start with a non-capturing group and use supported flags');
       }
-      return this.node('regexp', e, [JSON.stringify(raw.slice(1, -1))], []);
+      return this.node('regexp', e,
+        [JSON.stringify(raw.slice(1, end)), ...(flags === '' ? [] : [JSON.stringify(flags)])], []);
     }
     switch (e.kind) {
       case ts.SyntaxKind.TrueKeyword:

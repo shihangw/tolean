@@ -401,3 +401,12 @@ end tolean.TypeScript
 -- §13.12.9, ES2024 §14.12.4) runs on from a matched clause until a clause
 -- completes abruptly. An empty clause completes normally, so it adds no
 -- edition gate. Every supported target has this rule.
+
+-- A module-level `const` whose initializer is a primitive literal, or a negated
+-- number or bigint literal, uses LexicalDeclaration (ES2015 §13.3.1, ES2024
+-- §14.3.1) and module environment records (ES2024 §9.1.1.5). An import or
+-- re-export of such a constant uses ImportDeclaration and ExportDeclaration
+-- (ES2015 §15.2.2 and §15.2.3, ES2024 §16.2.2 and §16.2.3). A read before the
+-- local binding that shadows it is initialized throws a ReferenceError
+-- (ES2024 §9.1.1.1.6, GetBindingValue), and the translator refuses that body.
+-- Every supported target has these operations, so they add no edition gate.

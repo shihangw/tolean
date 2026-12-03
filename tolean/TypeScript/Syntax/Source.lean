@@ -194,7 +194,7 @@ def Expr.words : Expr → List Word
   | .number _ text => [[.number text]]
   | .bigint _ text => [[.bigint text]]
   | .string _ value => [[.string value]]
-  | .regexp _ source target => [[.regexp source target]]
+  | .regexp _ source target flags => [[.regexp source target flags]]
   | .bool _ b => [keywordWord (if b then "true" else "false")]
   | .null _ => [keywordWord "null"]
   | .this _ => [keywordWord "this"]
@@ -413,7 +413,7 @@ def Module.lines (m : Module) : List Line := m.decls.flatMap Decl.lines
 def TokenKind.text : TokenKind → String
   | .ident s | .keyword s | .number s | .bigint s | .punct s => s
   | .string value => quote value
-  | .regexp source _ => "/" ++ source ++ "/"
+  | .regexp source _ flags => "/" ++ source ++ "/" ++ flags
   | .eof => ""
 
 def Word.text (w : Word) : String := String.join (w.map TokenKind.text)
@@ -483,7 +483,7 @@ def Expr.erase : Expr → Expr
   | .number _ text => .number noSpan text
   | .bigint _ text => .bigint noSpan text
   | .string _ value => .string noSpan value
-  | .regexp _ source target => .regexp noSpan source target
+  | .regexp _ source target flags => .regexp noSpan source target flags
   | .bool _ b => .bool noSpan b
   | .null _ => .null noSpan
   | .this _ => .this noSpan

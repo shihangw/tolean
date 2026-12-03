@@ -547,7 +547,7 @@ def simpleExpr (x : Token) : Option Expr :=
   | .number text => some (.number x.span text)
   | .bigint text => some (.bigint x.span text)
   | .string value => some (.string x.span value)
-  | .regexp source target => some (.regexp x.span source target)
+  | .regexp source target fl => some (.regexp x.span source target fl)
   | .keyword "true" => some (.bool x.span true)
   | .keyword "false" => some (.bool x.span false)
   | .keyword "null" => some (.null x.span)
@@ -695,7 +695,7 @@ theorem Expr.first : ∀ e : Expr, ∃ k, e.tokens.head? = some k ∧ startsExpr
   | .number _ t => ⟨.number t, by simp [Expr.tokens, Expr.words], rfl⟩
   | .bigint _ t => ⟨.bigint t, by simp [Expr.tokens, Expr.words], rfl⟩
   | .string _ v => ⟨.string v, by simp [Expr.tokens, Expr.words], rfl⟩
-  | .regexp _ v target => ⟨.regexp v target, by simp [Expr.tokens, Expr.words], rfl⟩
+  | .regexp _ v target fl => ⟨.regexp v target fl, by simp [Expr.tokens, Expr.words], rfl⟩
   | .bool _ b => ⟨.keyword (if b then "true" else "false"), by simp [Expr.tokens, Expr.words, keywordWord], rfl⟩
   | .null _ => ⟨.keyword "null", by simp [Expr.tokens, Expr.words, keywordWord], rfl⟩
   | .array _ es => ⟨.punct "[", by simp [Expr.tokens, Expr.words, enclose, punctWord], by decide⟩
@@ -4614,9 +4614,9 @@ theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) (e
   | string sp v =>
     exact readsE_one (k := .string v) (by simp [Expr.words]) fun s x u r hs hx =>
       ⟨_, parsePrimary_simple f s x u r (.string x.span v) hs (by simp [simpleExpr, hx]), by simp [Expr.erase]⟩
-  | regexp sp v target =>
-    exact readsE_one (k := .regexp v target) (by simp [Expr.words]) fun s x u r hs hx =>
-      ⟨_, parsePrimary_simple f s x u r (.regexp x.span v target) hs (by simp [simpleExpr, hx]), by simp [Expr.erase]⟩
+  | regexp sp v target fl =>
+    exact readsE_one (k := .regexp v target fl) (by simp [Expr.words]) fun s x u r hs hx =>
+      ⟨_, parsePrimary_simple f s x u r (.regexp x.span v target fl) hs (by simp [simpleExpr, hx]), by simp [Expr.erase]⟩
   | bool sp b =>
     cases b
     · exact readsE_one (k := .keyword "false") (by simp [Expr.words, keywordWord]) fun s x u r hs hx =>

@@ -52,6 +52,7 @@ mutual
 
 /-- The keys of the dynamic record reads in an expression. -/
 def recordReadKeys : IR.Expr → List IR.Expr
+  | .const _ => []
   | .ext op args =>
     let here := match args with
       | [_, key] => if dynamicRecordOp op then [key] else []
@@ -189,6 +190,7 @@ mutual
 argument is judged by the same rule as a read on its own. Children under a
 binder, such as a callback body, start with no guards. -/
 def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
+  | .const _ => false
   | .ext op args =>
     let owned := match args with
       | [record, key] => recordKeyOwned owners record key

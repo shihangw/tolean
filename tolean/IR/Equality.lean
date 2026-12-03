@@ -79,6 +79,7 @@ deriving instance DecidableEq for CallbackInfo
 mutual
 
 def Expr.beq : Expr T E → Expr T E → Bool
+  | .const a, .const b => Decidable.decide (a = b)
   | .int a0, .int b0 => Decidable.decide (a0 = b0)
   | .none, .none => true
   | .ascribe a0 a1, .ascribe b0 b1 => Expr.beq a0 b0 && Decidable.decide (a1 = b1)
@@ -141,6 +142,8 @@ end
 mutual
 
 theorem Expr.beq_iff : (a b : Expr T E) → Expr.beq a b = true ↔ a = b
+  | .const a0, b => by
+    cases b <;> simp [and_assoc, Expr.beq]
   | .int a0, b => by
     cases b <;> simp [and_assoc, Expr.beq]
   | .none, b => by

@@ -10,7 +10,7 @@ namespace tolean.TypeScript.Proof
 open tolean.TypeScript tolean.TypeScript.Syntax tolean.TypeScript.Translate
 open tolean.TypeScript.Eval (Val Outcome)
 
-variable {N : Type} [JSNumber N]
+variable {N : Type} [JSNumber N] [IR.Constants N]
 
 variable (m : Eval.Scope) (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
 
@@ -55,6 +55,7 @@ def mapMethodVal (name : String) : Val N → Val N → Option (Val N)
   | .set elems, x => (Eval.setHas elems x).bind fun found => if name = "has" then some (.bool found) else none
   | _, _ => none
 
+omit [IR.Constants N] in
 theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : recv.namesGlobal = false)
     (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
     (ρ : Eval.Env N) :
@@ -258,13 +259,15 @@ theorem translateMember_sound {F : Nat}
     rename_i hng
     simp only [not_or, Bool.not_eq_true] at hng
     have hname : e.name = n := by simpa using List.find?_some he
-    have hres := hs.2.2.1 e (List.mem_of_find?_eq_some he)
+    have hres := hs.2.1.2.1 e (List.mem_of_find?_eq_some he)
+    have hconstant := hs.2.1.2.2.2.2.enums e (List.mem_of_find?_eq_some he)
     rw [hname] at hres
+    rw [hname] at hconstant
     have hnone : ρs.lookup n = none := hs.none hng.1
     have hg : n ≠ "NaN" ∧ n ≠ "Infinity" ∧ n ≠ "undefined" := by
       have := hng.2
       refine ⟨?_, ?_, ?_⟩ <;> intro h <;> subst h <;> simp [isGlobalName, isNumberName] at this
-    simp only [Eval.eval, Expr.optSpine, Bool.false_eq_true, ↓reduceIte, hnone, hres, hg.1, hg.2.1,
+    simp only [Eval.eval, Expr.optSpine, Bool.false_eq_true, ↓reduceIte, hnone, hconstant, hres, hg.1, hg.2.1,
       hg.2.2, Option.map_some, Eval.enumObject, Eval.getProp, beq_iff_eq, Option.bind_eq_bind,
       Option.bind_some]
     rw [lookup_map_str hval]
@@ -448,6 +451,7 @@ theorem entriesRecv?_some {e recv : Expr} (h : entriesRecv? e = some recv) :
   · cases h; exact ⟨_, _, ‹_›⟩
   · cases h
 
+omit [IR.Constants N] in
 /-- An iterable other than `xs.entries()` gives what `iterValues` gives for
 its value. -/
 theorem evalIter_other {e : Expr} (h : entriesRecv? e = none) (ρ : Eval.Env N) :
@@ -461,6 +465,7 @@ theorem evalIter_other {e : Expr} (h : entriesRecv? e = none) (ρ : Eval.Env N) 
     · rename_i sp sp' recv heq; exact absurd heq (hne sp sp' recv)
     · rfl
 
+omit [IR.Constants N] in
 /-- `xs.entries()`, in any number of parentheses, gives each element of an
 array with its index, and the entries of a map. -/
 theorem evalIter_entries {e recv : Expr} (h : entriesRecv? e = some recv) (ρ : Eval.Env N) :
@@ -742,7 +747,7 @@ theorem translateNewDate_sound {tr : Option Ty → Expr → TM Code} {env : Tran
       have harg := htr _ _ _ _ _ ht ρs ρo _ ha hs hx
       subst typeArgs
       have hmark : Eval.hasHoistedMark [] = false := rfl
-      have hclassnone := hs.2.2.2.2 "Date" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Date" (by decide)
       simp [Eval.eval, hmark, hclassnone, hs.none (by simpa using hhas), harg]
     · simp at h
   | [], h =>
@@ -796,7 +801,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
       intro ρs ρo v _ hs hv
       simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
       subst hv
-      have hclassnone := hs.2.2.2.2 "Map" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Map" (by decide)
       simp [Eval.eval, hmark, hnone ρs hs, hclassnone]
     · simp only [bind_ok, orReject_ok] at h
       obtain ⟨declared, s₁, hdeclared, found, s₂, hfound, ⟨elem, li⟩, s₃, ⟨rfl, rfl⟩, type, s₄, -, h⟩ := h
@@ -820,7 +825,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
         rename_i vs
         obtain ⟨es, hes, rfl⟩ := hv
         have hiter := hit _ _ rfl ρs ρo _ ha hs hli
-        have hclassnone := hs.2.2.2.2 "Map" (by decide)
+        have hclassnone := hs.2.1.2.2.2.1 "Map" (by decide)
         simp [Eval.eval, hmark, hnone ρs hs, hclassnone, hiter, hes]
     · simp at h
   · simp only [show ("Set" == "Map") = false from rfl, ↓reduceIte, Bool.false_eq_true] at h
@@ -837,7 +842,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
       intro ρs ρo v _ hs hv
       simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
       subst hv
-      have hclassnone := hs.2.2.2.2 "Set" (by decide)
+      have hclassnone := hs.2.1.2.2.2.1 "Set" (by decide)
       simp [Eval.eval, hmark, hnone ρs hs, hclassnone]
     · simp only [bind_ok, orReject_ok] at h
       obtain ⟨declared, s₁, hdeclared, found, s₂, hfound, ⟨elem, li⟩, s₃, ⟨rfl, rfl⟩, type, s₄, -, h⟩ := h
@@ -861,7 +866,7 @@ theorem translateNew_sound {tr : Option Ty → Expr → TM Code} {env : Translat
         rename_i vs
         obtain ⟨es, hes, rfl⟩ := hv
         have hiter := hit _ _ rfl ρs ρo _ ha hs hli
-        have hclassnone := hs.2.2.2.2 "Set" (by decide)
+        have hclassnone := hs.2.1.2.2.2.1 "Set" (by decide)
         simp [Eval.eval, hmark, hnone ρs hs, hclassnone, hiter, hes]
     · simp at h
 
@@ -888,6 +893,7 @@ theorem out_numberOfInt {a : IR.Expr} {ρ : Eval.Env N} {v : Val N}
   | none => simp [hx, IR.ExprExt.apply] at h
   | some w => cases w <;> simp_all [IR.ExprExt.apply]
 
+omit [IR.Constants N] in
 /-- The interpreter's rule for `Object.is(a, b)`, where no variable hides
 `Object`: SameValue of the values of the arguments. -/
 theorem eval_objectIs (sp sp' sp'' : Span) (x y : Expr) (ρ : Eval.Env N)
@@ -902,6 +908,7 @@ theorem eval_objectIs (sp sp' sp'' : Span) (x y : Expr) (ρ : Eval.Env N)
     cases Eval.sameValue p q <;> rfl
   all_goals simp
 
+omit [IR.Constants N] in
 /-- Two values that the output compares with `=` are the same by SameValue
 when they are equal. -/
 theorem sameValue_of_eqVal {p q : Val N} {t : Bool} (h : IR.eqVal p q = some t) :
@@ -1044,6 +1051,7 @@ theorem translateNumberCall_sound {tr : Expr → TM Code} {env : Translate.Env}
   | [], h => simp at h
   | _ :: _ :: _, h => simp at h
 
+omit [IR.Constants N] in
 /-- The interpreter's rule for `Math.f(args)`, where no variable hides `Math`:
 the function of `mathCall` on the values of the arguments. -/
 theorem eval_math (sp sp' sp'' : Span) (f : String) (args : List Expr) (ρ : Eval.Env N)
@@ -1183,7 +1191,7 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
               have hargs := zip_sim_value m fs fuel ?hg args fn.params _ first _ hle hcodes
                 ρs ρo vs ha hs hx
               · have hname : fn.name = name := by simpa using List.find?_some hfind
-                have hres := hs.2.1 fn (List.mem_of_find?_eq_some hfind)
+                have hres := hs.2.1.1 fn (List.mem_of_find?_eq_some hfind)
                 rw [hname] at hres
                 rw [evalCall_eq (hn := hN) (hb := hB) (hl := hs.none hlocal'), hargs]
                 simp only [Option.bind_some, hres, callS_append_undefined (hc _ _ _ hr)]
@@ -1400,6 +1408,7 @@ theorem translateObject_sound {F : Nat}
             · simp only [map_ok, reject_ne_ok, false_and, exists_false] at hg
         | _ => simp at hg
 
+omit [IR.Constants N] in
 /-- What a read of a `Record` gives: the property of an object that a string
 names. It splits each value on its own, so a new kind of value adds one case,
 not one for each other kind. -/
@@ -1413,6 +1422,7 @@ theorem apply_recordGet {r : DeclRef} {keys : List String} {ov kv v : Val N}
   · exact ⟨_, _, rfl, .inl ⟨rfl, h⟩⟩
   · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
+omit [IR.Constants N] in
 theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val N}
     (h : IR.ExprExt.apply (.recordGetFlatten r keys) [ov, kv] = some v) :
     ∃ fields k, kv = .str k ∧
@@ -1424,15 +1434,18 @@ theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val
   · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
 theorem regexpLiteral_sound {F : Nat} {env : Translate.Env} {expected : Option Ty}
-    {sp : Span} {source : String} {target : Edition} {ctx ctx' : Ctx} {c : Code}
-    (h : translateExprCore (F + 1) env expected (.regexp sp source target) ctx = .ok c ctx') :
-    Sim (N := N) m fs fuel env (.regexp sp source target) c.code := by
-  simp [translateExprCore] at h
-  obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
-  intro ρs ρo v _ _ hv
-  simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
-  subst v
-  simp [Eval.eval, hparse]
+    {sp : Span} {source : String} {target : Edition} {flags : String} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env expected (.regexp sp source target flags) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.regexp sp source target flags) c.code := by
+  by_cases hf : flags = ""
+  · subst hf
+    simp [translateExprCore] at h
+    obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
+    intro ρs ρo v _ _ hv
+    simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
+    subst v
+    simp [Eval.eval, hparse]
+  · simp [translateExprCore, hf, reject, throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
 
 theorem exprCore_string_sound {F : Nat}
     {env : Translate.Env} {exp : Option Ty} {sp str} {ctx ctx' : Ctx} {c : Code}
@@ -1475,30 +1488,42 @@ theorem exprCore_ident_sound {F : Nat}
   | none =>
     simp only [hl] at h
     have hnone : ρs.lookup name = none := hs.none (by simp [Translate.Env.has, hl])
-    split at h
-    · -- `undefined`, where an optional value is expected.
-      rename_i hu
-      have hu' : name = "undefined" := by simpa using hu
-      subst hu'
+    cases hconstant : env.constants.find? (·.name == name) with
+    | some constant =>
+      simp only [hconstant, pure_ok] at h
+      obtain ⟨rfl, -⟩ := h
+      exact (constant_read hs.2.1.2.2.2.2 hs.2.2 hconstant hnone fs fuel sp).trans hv'
+    | none =>
+      simp only [hconstant] at h
+      have hmodule : Eval.resolveConstant m name = none := by
+        rw [hs.2.1.2.2.2.2.lookup name, hconstant]
+        rfl
       split at h
-      · simp only [pure_ok] at h
+      · -- `undefined`, where an optional value is expected.
+        rename_i hu
+        have hu' : name = "undefined" := by simpa using hu
+        subst hu'
+        split at h
+        all_goals
+          first
+          | try simp only [pure_ok] at h
+            obtain ⟨rfl, -⟩ := h
+            simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
+            subst hv'
+            simp [Eval.eval, hnone, hmodule]
+          | simp at h
+      cases hk : numberConstant? name with
+      | none => simp [hk] at h
+      | some k =>
+        simp [hk] at h
         obtain ⟨rfl, -⟩ := h
         simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
         subst hv'
-        simp [Eval.eval, hnone]
-      · simp at h
-    cases hk : numberConstant? name with
-    | none => simp [hk] at h
-    | some k =>
-      simp [hk] at h
-      obtain ⟨rfl, -⟩ := h
-      simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv'
-      subst hv'
-      unfold numberConstant? at hk
-      split at hk
-      · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-      · cases hk; simp only [Eval.eval, hnone]; simp [IR.NumberConstant.value]
-      · cases hk
+        unfold numberConstant? at hk
+        split at hk
+        · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+        · cases hk; simp only [Eval.eval, hnone, hmodule]; simp [IR.NumberConstant.value]
+        · cases hk
   | some l =>
     simp only [hl] at h
     -- A local function may only be called.
@@ -2073,7 +2098,7 @@ theorem exprCore_cond_sound {F : Nat}
         simp [IR.Expr.eval, hso] at hv
       have ht := ht hvalid
       have hs' : Scoped m (env.narrow name value) ρs :=
-        ⟨fun x => by rw [narrow_has]; exact hs.1 x, hs.2⟩
+        Scoped.congr hs rfl (fun x => narrow_has env name value x)
       have hsa : Scoped m (if isEq then env else env.narrow name value) ρs := by
         cases isEq <;> assumption
       have hsb : Scoped m (if isEq then env.narrow name value else env) ρs := by
