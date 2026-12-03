@@ -58,6 +58,11 @@ values, so the premise is the same fact that the branch proves. A callback
 parameter that has the name of the key would shadow it, but the translator
 refuses such shadowing. A callback that guards its own reads keeps a lemma
 with no premise.
+The guard also holds when the callback binds an index, as in
+`xs.map((x, i) => …)`, or destructures a tuple, as in
+`xs.map(([x, y]) => …)`, because the analysis forgets only the guards
+that mention a name the callback binds
+(`recordOuterGuardBinders.ts`).
 
 A guard around a loop, a `reduce` or a sort comparator still does not
 cover reads inside it (`recordOuterGuardLoop.ts`,

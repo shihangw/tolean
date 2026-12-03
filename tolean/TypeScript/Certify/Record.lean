@@ -172,14 +172,17 @@ def recordKeyOwned (owners : RecordOwners) (record key : IR.Expr) : Bool :=
 
 /-- The guards that hold inside the callback of `method`. An enclosing
 `Object.hasOwn(r, k)` guard covers a read of `r[k]` in the callback of a
-`map`, `filter`, `find`, `findIndex`, `findLast`, `some` or `every`, unless
-the callback's parameter is `r` or `k`. The callback lemma then takes the
+`map` (with or without an index), `filter`, `find`, `findIndex`,
+`findLast`, `some` or `every`, unless a parameter of the callback is `r` or
+`k`. The callback lemma then takes the
 guard as a premise about its environment, and the function's proof gives it
 from the branch that it is in. Other callbacks start with no guards. -/
 def callbackOwners (owners : RecordOwners) : IR.ListMethod → String → RecordOwners
   | .map, param | .filter, param | .any, param | .all, param | .find, param
   | .findIndex, param | .findLast, param =>
     RecordOwners.forget (owners.filter fun (record, _) => record != "") param
+  | .mapIdx index, param =>
+    RecordOwners.forget (RecordOwners.forget (owners.filter fun (record, _) => record != "") param) index
   | _, _ => []
 
 mutual
@@ -209,8 +212,10 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
     unguardedRecordExpr owners a
   | .matchNull _ whenNull whenValue _ =>
     unguardedRecordExpr owners whenNull || unguardedRecordExpr [] whenValue
-  | .letIn _ value body =>
-    unguardedRecordExpr owners value || unguardedRecordExpr [] body
+  | .letIn name value body =>
+    -- A local, such as a projection of a tuple pattern, replaces only the
+    -- guards that mention its name.
+    unguardedRecordExpr owners value || unguardedRecordExpr (owners.forget name) body
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     unguardedRecordExpr owners a || unguardedRecordExpr owners b

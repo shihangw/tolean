@@ -2801,10 +2801,25 @@ export function shift(r: Counts, id: string): number[] {
   }
   return [];
 }
+
+export function shiftIndexed(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x, i) => (r[id] ?? 0) + x + i);
+  }
+  return [];
+}
+
+export function shiftPairs(r: Counts, id: string): number[] {
+  const pairs: [number, number][] = [[1, 2], [3, 4]];
+  if (Object.hasOwn(r, id)) {
+    return pairs.map(([x, y]) => (r[id] ?? 0) + x + y);
+  }
+  return [];
+}
 `;
   const record = { 'item:apple': 3, 'item:toString': 5, apple: 4, toString: 6 };
   const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
-  const functions = ['viaLocal', 'literal', 'shift'];
+  const functions = ['viaLocal', 'literal', 'shift', 'shiftIndexed', 'shiftPairs'];
   const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
