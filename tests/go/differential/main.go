@@ -1862,6 +1862,26 @@ type regression struct {
 }
 
 var regressionCases = []regression{
+{
+name: "assignment left index has a check inside len",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\tx := 3\n\txs[len(ys[13])] = xs[x]\n\treturn true\n}\n",
+want: "index out of range [13] with length 0",
+},
+{
+name: "assignment has checks inside len in both operands",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\txs[len(ys[13])] = len(ys[3])\n\treturn true\n}\n",
+want: "index out of range [13] with length 0",
+},
+{
+name: "assignment left index has a slice before a checked value",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tx := 3\n\txs[ys[2:][0]] = xs[x]\n\treturn true\n}\n",
+want: "slice bounds out of range [2:0]",
+},
+{
+name: "assignment has slices in both operands",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tzs := []int{}\n\txs[ys[2:][0]] = zs[3:][0]\n\treturn true\n}\n",
+want: "slice bounds out of range [2:0]",
+},
 	{
 		// Go evaluates the argument of errors.New before the other index
 		// of the comparison, so it panics at index 2.
@@ -2174,6 +2194,24 @@ func check(seed int64, programs int) (err error) {
 		fmt.Printf("differential: checked every claimed-covered function in %d programs (expected failures listed above)\n", programs)
 		return nil
 	}
+// Keep the minimized seed 87532376 failure in the parser corpus and run
+// it through the same runtime, interpreter, IR and printed-code checks.
+fixture, err := os.ReadFile("corpus/parse/accept/index_assign_order.go")
+if err != nil {
+return err
+}
+g.out.WriteString(strings.TrimPrefix(string(fixture), "package main\n"))
+order = append(order, "IndexAssignOrder")
+for _, pair := range [][2]int{{13, -776}, {13, 677}, {13, 0}, {0, 13}, {1, 0}, {0, 1}} {
+c := call{fn: "IndexAssignOrder", results: []ty{tInt}, panics: true}
+for _, n := range pair {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
+}
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {
 		return err

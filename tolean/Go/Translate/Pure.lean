@@ -386,7 +386,8 @@ def divisors : IR.Expr → List IR.Expr
   | .division _ a b => divisors a ++ divisors b ++ tested b
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
-  | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceSet [base, index, value] =>
+    divisors value ++ divisors base ++ divisors index ++ [.ext .sliceFault [base, index]]
   | .ext .sliceFrom args => divisorsList args ++ [.ext .sliceFromFault args]
   | .not a => divisors a
   | .neg a => divisors a
@@ -1382,13 +1383,16 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-    -- `x[i] = e` sets an element of the local slice `x`. The index and the
-    -- value are evaluated in order, then the index is tested.
+    -- gc defers the left side's ordinary checks until after the right side.
     | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
       let .slice et := l.type | reject sp "the subset sets only elements of slices"
-      let codes ← translateTopArgs ctx env sp [i, e]
-      let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
+      let codes ← translateTopArgs ctx env sp [e, i]
+      let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
+      unless (divisors ce).isEmpty || ((sliceChecks ci).isEmpty && match orderScope ci with
+          | some (hoisted, _) => !hoisted
+          | none => false) do
+        reject sp "a checked assignment value with a slice bound or a check in a call or len on the left needs lexical order"
       unless ti.isNum do reject sp "an index must be an integer"
       unless te.fits et do reject sp "the value does not have the type of the elements"
       let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]

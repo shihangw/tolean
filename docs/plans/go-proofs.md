@@ -96,6 +96,12 @@ checks that all sit inside the arguments of calls are kept when the slices
 come first
 ([decision](../decisions/2026-12-05-go-differential-seeds.md)).
 
+For `xs[i] = e`, the interpreter and output evaluate `e` before the ordinary
+checks of `i`, then check the target index. A checked `e` with a check inside
+a call or `len` in `i`, or with a slice bound in `i`, stays refused because
+gc hoists those left-side checks instead
+([decision](../decisions/2026-12-01-go-slice-assign.md)).
+
 ### Methods and effects
 
 | Go | Lean | Refused |

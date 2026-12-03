@@ -195,8 +195,10 @@ written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with `xs[i] = e`, written
-`Go.sliceSet xs i e` after a test of the index, which Go makes after it
-evaluates `i` and `e`; the
+`Go.sliceSet xs i e` after it evaluates `e`, then the ordinary checks of
+`i`, then the target's bounds check, as gc does. A checked `e` with a check
+inside a call or `len` in `i`, or with a slice bound in `i`, stays refused
+because gc hoists those left-side checks. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions with a high bound such as `xs[a:b]`,

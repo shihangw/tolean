@@ -13,9 +13,9 @@ it.
   operands of the index and the right side first, in the usual order, and
   only then tests the index and stores the value (Go specification,
   "Assignment statements"). The output does the same. It checks the divisors
-  and indexes of `i` and then of `e`, then tests the index with
+  and indexes of `e` and then of `i`, then tests the target index with
   `Go.sliceFault`, then sets the element. So a division by zero in `e` panics
-  before an index out of range does.
+  before an out-of-range target index does.
 - The interpreter has the same rule (`Eval.setIndex`), and
   `Proof.setIndex_sound` shows that the code agrees with it.
 - The list model is exact only when no other slice shares the array of
@@ -62,3 +62,33 @@ length, so a set element would change what later iterations see.
   (`Eval.lenBuiltin`).
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.
+- A checked value `e` together with a check inside a call or `len` in
+  `i`, or a slice bound in `i`. These need a different order from the
+  ordinary left-side checks.
+
+## Follow-up: ordinary checks in the left index (#459)
+
+Main CI on `5bc52aa` failed with differential seed `87532376`. The assignment
+was `v187[v186[v185]] = 835 - v186[p1]`, with `v185 = 13` and two elements
+in `v186`. The interpreter and output tested `[13]` first, but gc tested
+`[p1]` first. This rule was wrong since #351 introduced index assignment.
+The preceding main commit has identical Go code, so the TypeScript change
+in `5bc52aa` did not cause it.
+
+Go's specification fixes the order of calls but leaves ordinary operand
+order open. gc evaluates the right side before the deferred checks of the
+left index. The interpreter now evaluates `[e, i]`, and `Pure.divisors`
+orders the checks of `sliceSet` the same way. The target's own bounds check
+still comes last. The shared IR evaluator and `Go.sliceSet` need no change.
+
+This is not a blanket reversal of lexical call order. The proved path
+refuses a checked right side when the left index has checks inside a call
+or `len`, even when both operands' checks are inside calls. The same guard
+refuses a slice in the left index after a checked right side, even when
+the right side also contains a slice. These forms need separate hoisting phases before they can be
+accepted. The minimized corpus fixture `index_assign_order.go` runs against
+Go, the interpreter, the IR and printed Lean in every differential run.
+
+`translate_sound` and the package soundness statements are unchanged.
+The auxiliary `Proof.setIndex_sound` now takes the translation and
+evaluation of `[e, i]` instead of `[i, e]`.

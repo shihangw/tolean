@@ -2563,10 +2563,10 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 simp only [hlt] at h
                 tm_simp at h
                 obtain ⟨codes, hcodes, h⟩ := h
-                rcases codes with _ | ⟨⟨ci, ti⟩, _ | ⟨⟨ce, te⟩, _ | ⟨_, _⟩⟩⟩
+                rcases codes with _ | ⟨⟨ce, te⟩, _ | ⟨⟨ci, ti⟩, _ | ⟨_, _⟩⟩⟩
                 all_goals try (simp [reject, throw, throwThe, MonadExceptOf.throw] at h; done)
                 tm_simp at h
-                obtain ⟨-, -, rb, hrb, rfl⟩ := h
+                obtain ⟨-, -, -, rb, hrb, rfl⟩ := h
                 have hargs := translateTopArgs_ok hcodes
                 refine guarded_sim p fs fuel (fun ρs ρo v ha hs hv => ?_)
                   (set_sim p fs fuel (env_has_of_lookup hl) (by simp [stmtChanges])

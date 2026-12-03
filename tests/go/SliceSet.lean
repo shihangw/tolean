@@ -53,6 +53,14 @@ private def refused (src : String) : Bool :=
 -- The index and the value are evaluated first, then the index is tested.
 #guard panics "xs := []int{1}; xs[x] = 5; return 0" 3 "runtime error: index out of range [3] with length 1"
 #guard panics "xs := []int{1}; xs[x] = 5; return 0" (-1) "runtime error: index out of range [-1]"
+-- gc evaluates the right side before the ordinary checks of the left index.
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" (-776) "runtime error: index out of range [-776]"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 2"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 0 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[x]] = ys[13]; return 0" 0 "runtime error: index out of range [13] with length 2"
+#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = xs[x]; return 0")
+#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0")
+#guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
 -- Refused: a slice that the function does not own, or that a loop reads.

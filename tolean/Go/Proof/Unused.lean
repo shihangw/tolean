@@ -525,7 +525,7 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
         cases hf : setField old fld v <;> simp [hf, ORel, Ins.set x h hy]
     · next _ _ _ y i e =>
       have hy : y ≠ x := fun he => hx (by simp [Stmt.idents, exprsIdents, Expr.idents, he])
-      have hie : x ∉ exprsIdents [i, e] := fun hm => hx (by
+      have hie : x ∉ exprsIdents [e, i] := fun hm => hx (by
         simp only [exprsIdents, List.append_nil, List.mem_append] at hm
         rcases hm with hm | hm <;> simp [Stmt.idents, exprsIdents, Expr.idents, hm])
       rw [hS y hy]
