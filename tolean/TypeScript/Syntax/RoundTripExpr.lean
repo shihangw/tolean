@@ -822,6 +822,10 @@ def ReadsW {α : Type} (T : Edition) (erase : α → α) (words : α → List Wo
 abbrev ReadsE (T : Edition) (p : ParseM Expr) (e : Expr) (ends : List Token → Prop) : Prop :=
   ReadsW T Expr.erase Expr.words (fun after e => e.afterOK after) p e ends
 
+/-- An expression's block callback reads the printed statement body. -/
+abbrev ReadsB (T : Edition) (p : ParseM Stmt) (b : Stmt) : Prop :=
+  ReadsW T Stmt.erase Stmt.blockWords (fun _ _ => true) p b (fun _ => True)
+
 /-- A token after the first of `a ++ b`, when `a` has tokens. -/
 theorem tail_sub {ts a b : List Token} (h : ts = a ++ b) (ha : a ≠ []) {y : Token}
     (hy : y ∈ a.tail ∨ y ∈ b) : y ∈ ts.tail := by
@@ -5515,6 +5519,148 @@ theorem parseCallbackParams_reads {T : Edition} (ps : List Param)
   rw [Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs (by simp))), Parse.bind_eq (Parse.budget_eq _),
     Parse.bind_eq hit, Parse.bind_eq (Parse.expectPunct_ok hs₂ hr hrp)]
   rfl
+
+theorem Expr.eraseOpt_eq_map (o : Option Expr) : Expr.eraseOpt o = o.map Expr.erase := by
+  cases o <;> rfl
+
+mutual
+
+theorem Stmt.eraseIn_eq_erase : ∀ s : Stmt, s.eraseIn = s.erase
+  | .ifStmt _ _ t e => by
+    simp [Stmt.eraseIn, Stmt.erase, Stmt.eraseIn_eq_erase t, Stmt.eraseInOpt_eq_eraseOpt e]
+  | .forOfStmt _ _ _ _ b | .forOfPattern _ _ _ _ b | .whileStmt _ _ b
+  | .funDecl _ _ _ _ _ b => by simp [Stmt.eraseIn, Stmt.erase, Stmt.eraseIn_eq_erase b]
+  | .forStmt _ i _ _ b => by
+    cases i with
+    | none => simp [Stmt.eraseIn, Stmt.erase, Expr.eraseOpt_eq_map, Stmt.eraseIn_eq_erase b]
+    | some i =>
+      cases i
+      simp [Stmt.eraseIn, Stmt.erase, VarDecl.erase, Expr.eraseOpt_eq_map, Stmt.eraseIn_eq_erase b]
+  | .block _ b => by simp [Stmt.eraseIn, Stmt.erase, Stmt.eraseInAll_eq_eraseAll b]
+  | .switchStmt _ _ cs => by simp [Stmt.eraseIn, Stmt.erase, Stmt.eraseInClauses_eq_eraseClauses cs]
+  | .tryCatch _ b _ h => by
+    simp [Stmt.eraseIn, Stmt.erase, Stmt.eraseIn_eq_erase b, Stmt.eraseIn_eq_erase h]
+  | .varDecl _ d => by cases d; simp [Stmt.eraseIn, Stmt.erase, VarDecl.erase, Expr.eraseOpt_eq_map]
+  | .destructure .. | .objectDestructure .. | .exprStmt .. | .returnStmt ..
+  | .breakStmt _ | .continueStmt _ | .empty _ | .throwStmt .. => by
+    simp [Stmt.eraseIn, Stmt.erase, Expr.eraseOpt_eq_map]
+
+theorem Stmt.eraseInOpt_eq_eraseOpt : ∀ o : Option Stmt, Stmt.eraseInOpt o = Stmt.eraseOpt o
+  | none => rfl
+  | some s => by simp [Stmt.eraseInOpt, Stmt.eraseOpt, Stmt.eraseIn_eq_erase s]
+
+theorem Stmt.eraseInAll_eq_eraseAll : ∀ ss : List Stmt, Stmt.eraseInAll ss = Stmt.eraseAll ss
+  | [] => rfl
+  | s :: ss => by simp [Stmt.eraseInAll, Stmt.eraseAll, Stmt.eraseIn_eq_erase s, Stmt.eraseInAll_eq_eraseAll ss]
+
+theorem Stmt.eraseInClauses_eq_eraseClauses : ∀ cs : List (Option Expr × List Stmt),
+    Stmt.eraseInClauses cs = Stmt.eraseClauses cs
+  | [] => rfl
+  | (t, b) :: cs => by
+    simp [Stmt.eraseInClauses, Stmt.eraseClauses, Expr.eraseOpt_eq_map,
+      Stmt.eraseInAll_eq_eraseAll b, Stmt.eraseInClauses_eq_eraseClauses cs]
+
+end
+
+theorem parseArrowBlock_ok {T : Edition} {g : Nat} {bsp : Span} {bs : List Stmt}
+    {s s₁ : ParseState} {first ar : Token} {r bts rest : List Token} {ps' : List Param}
+    (hs : s.rest = first :: r) (hpp : Parse.parseCallbackParams s = .ok ps' s₁)
+    (hb : ReadsB T blk (.block bsp bs))
+    (hT : s₁.target = T) (hs₁ : s₁.rest = ar :: (bts ++ rest)) (hl₁ : s₁.left = s₁.rest.length)
+    (har : ar.kind = .punct "=>") (har' : ar.newlineBefore = false)
+    (hbt : Touching bts (Stmt.block bsp bs).blockWords) (hn : GtOK bts) (hr : rest ≠ []) :
+    ∃ b' s₃, Parse.parseArrow blk (g + 1) s =
+        .ok (.arrowBlock ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
+      b'.erase = (Stmt.block bsp bs).erase ∧ Leaves s₁ s₃ rest := by
+  obtain ⟨u, bts', rfl, hu, _⟩ := Touching.cons_one (by
+    simpa only [Stmt.blockWords, punctWord, List.cons_append] using hbt)
+  let s₂ : ParseState := { s₁ with rest := u :: bts' ++ rest, left := s₁.left - 1, lastStop := ar.span.stop }
+  have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hl₁, hs₁]
+  obtain ⟨b', s₃, hpb, heb, hL₃⟩ := hb s₂ (u :: bts') rest hT rfl hl₂ hbt hn hr trivial rfl
+  have hc : ar.kind ≠ .punct ":" := by rw [har]; exact punct_ne (by decide)
+  refine ⟨b', s₃, ?_, heb, leaves_trans (leaves_advance hs₁ hl₁) hL₃⟩
+  simp only [Parse.parseArrow]
+  rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq hpp, Parse.bind_eq (Parse.peek_eq hs₁)]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hc] at h)]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, har] at h)]
+  rw [Parse.bind_eq (Parse.expectPunct_ok hs₁ (by simp) har)]
+  rw [Parse.ite_guard (fun h => by simp [har'] at h)]
+  rw [Parse.bind_eq (Parse.peek_eq (s := s₂) (t := u) (r := bts' ++ rest) (by simp [s₂]))]
+  rw [if_pos (by simp [Token.isPunct, hu])]
+  rw [Parse.bind_eq hpb, Parse.bind_eq (Parse.spanFrom_eq _ _)]
+  rfl
+
+/-- A block arrow uses the ordinary parameter reader and the statement
+callback. No expression-parser fuel is spent inside the block. -/
+theorem parseArrowBlock_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool)
+    (ps : List Param) (bsp : Span) (bs : List Stmt)
+    (hshape : (parens || bareParam ps) = true) (hps : ∀ p ∈ ps, p.arrowWf = true)
+    (hb : ReadsB T blk (.block bsp bs)) :
+    ReadsE T (Parse.parseArrow blk (g + 1)) (.arrowBlock sp parens ps (.block bsp bs)) EndsAssign := by
+  intro s ts rest hT hs hl ht hn hr _ _
+  simp only [Expr.words] at ht
+  have hpe : WordsEnd (arrowParams parens ps) := by
+    rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h <;> rw [h]
+    · exact WordsEnd.single (by simp [identWord])
+    · simpa using WordsEnd.enclosed (a := []) "(" ")" (ps.map Param.bindingWords)
+  obtain ⟨pts, more, rfl, hpts, hmore, harf⟩ := Touching.junction ht hpe (by simp [punctWord])
+  obtain ⟨ar, bts, rfl, har, hbt⟩ := Touching.cons_one (by simpa [punctWord] using hmore)
+  have har' : ar.newlineBefore = false := harf ar rfl
+  have hbn : GtOK bts := GtOK.right (a := pts ++ [ar]) (by simpa using hn)
+  rcases arrowParams_cases parens ps with ⟨p, rfl, rfl, hp⟩ | hp
+  · obtain ⟨psp, n, o, ty, pattern⟩ := p
+    cases ty with
+    | some _ => simp [bareParam] at hshape
+    | none =>
+    cases pattern with
+    | some _ => simp [bareParam] at hshape
+    | none =>
+    have hw := hps ⟨psp, n, o, none, none⟩ (by simp)
+    simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at hw
+    obtain ⟨rfl, hw⟩ := hw
+    have hn' : n ∉ Parse.refusedNames := by simpa [Param.wf, exprName] using hw
+    rw [hp] at hpts
+    obtain ⟨nm, ts₁, rfl, hnm, h₁⟩ := Touching.cons_one (by simpa [identWord] using hpts)
+    simp [Touching] at h₁; subst h₁
+    have hs' : s.rest = nm :: ar :: (bts ++ rest) := by rw [hs]; simp
+    let s₁ := past s nm (ar :: (bts ++ rest))
+    have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
+    have hnp : nm.isPunct "(" = false := by simp [Token.isPunct, hnm]
+    have hpa : Parse.parseCallbackParams s = .ok [⟨nm.span, n, false, none, none⟩] s₁ := by
+      simp only [Parse.parseCallbackParams]
+      rw [Parse.bind_eq (Parse.peek_eq hs')]
+      simp only [hnp, Bool.not_false, ↓reduceIte]
+      rw [Parse.bind_eq (readName_ok hs' hnm hn')]
+      rfl
+    obtain ⟨b', s₃, hpar, heb, hL₃⟩ := parseArrowBlock_ok hs' hpa hb hT rfl hl₁ har har' hbt hbn hr
+    rw [hnp] at hpar
+    exact ⟨_, s₃, hpar, by simp [Expr.erase, Param.erase, Stmt.eraseIn_eq_erase, heb],
+      leaves_trans (leaves_advance hs' hl) hL₃⟩
+  · have hparens : parens = true := by
+      cases parens with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_or] at hshape
+        match ps, hshape, hp with
+        | [⟨_, _, _, none, none⟩], _, hp => simp [arrowParams, enclose, identWord, punctWord] at hp
+        | [⟨_, _, _, none, some _⟩], h, _ => simp [bareParam] at h
+        | [], h, _ => simp [bareParam] at h
+        | [⟨_, _, _, some _, _⟩], h, _ => simp [bareParam] at h
+        | _ :: _ :: _, h, _ => simp [bareParam] at h
+    subst hparens
+    rw [hp] at hpts
+    obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [enclose] using hpts)
+    have hs' : s.rest = lp :: (its ++ rp :: (ar :: (bts ++ rest))) := by rw [hs]; simp
+    have hn' : GtOK its := GtOK.sub (a := [lp]) (c := rp :: ar :: bts) (by simpa using hn)
+    obtain ⟨ps', s₁, hpp, hep, hL₁⟩ := parseCallbackParams_reads ps hps s lp rp its (ar :: (bts ++ rest)) hT hs'
+      hl hlp hrp hits hn' (by simp)
+    have hs₁ : s₁.rest = ar :: (bts ++ rest) := hL₁.rest_eq
+    have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
+    obtain ⟨b', s₃, hpar, heb, hL₃⟩ := parseArrowBlock_ok hs' hpp hb (hL₁.target_eq.trans hT) hs₁ hl₁
+      har har' hbt hbn hr
+    have hlp' : lp.isPunct "(" = true := by simp [Token.isPunct, hlp]
+    rw [hlp'] at hpar
+    exact ⟨_, s₃, hpar, by simp [Expr.erase, hep, Stmt.eraseIn_eq_erase, heb], leaves_trans hL₁ hL₃⟩
 
 /-- `parseArrow`, after `parseCallbackParams` read the parameters: `=>` and the
 body. -/

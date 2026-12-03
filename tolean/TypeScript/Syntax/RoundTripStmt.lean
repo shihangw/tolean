@@ -1570,6 +1570,28 @@ theorem leaves_inFunctionBody {s s' : ParseState} {r : List Token}
   loopDepth_eq := rfl
   target_eq := h.target_eq
 
+theorem ReadsS.inFunctionBody {T : Edition} {p : ParseM Stmt} {b : Stmt}
+    (hb : ReadsS T true false p b) (hblk : b.isBlock = true) :
+    ReadsB T (Parse.inFunctionBody p) b := by
+  intro s ts rest hT hs hl ht hn hr _ _
+  have hopen : b.openIf = false := by
+    cases b <;> simp_all [Stmt.isBlock, Stmt.openIf]
+  obtain ⟨b', s', hp, he, hL⟩ := hb { s with inFunction := true, loopDepth := 0 } ts rest hT rfl
+    (by simp) hs hl (ht.laid_blockWords hn) hr (by simp [hopen])
+  exact ⟨b', _, Parse.inFunctionBody_ok hp, he, leaves_inFunctionBody hL⟩
+
+theorem arrowBlocksRead_of_body {T : Edition} {depth : Nat} {p : ParseM Stmt}
+    (hb : ∀ b : Stmt, b.depth < depth → b.isBlock = true → b.wf T true false = true →
+      ReadsS T true false p b) :
+    ArrowBlocksRead (Parse.inFunctionBody p) T depth := by
+  intro g sp parens ps b hd hw
+  simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at hw
+  obtain ⟨⟨⟨hshape, hps⟩, hblk⟩, hbw⟩ := hw
+  have hbr := (hb b hd hblk hbw).inFunctionBody hblk
+  cases b with
+  | block bsp bs => exact parseArrowBlock_reads g sp parens ps bsp bs hshape hps hbr
+  | _ => simp [Stmt.isBlock] at hblk
+
 /-- A function declaration in a block: `parseLocalFunction` reads its head
 with `parseSignature`, and then its body with `parseBlock`, in a function and
 outside any loop. -/
@@ -3117,16 +3139,44 @@ theorem Stmt.depth_le_depthClauses {st : Stmt} :
     · have := Stmt.depth_le_depthOf (by simpa using hst); simp [Stmt.depthClauses]; omega
     · have := Stmt.depth_le_depthClauses hc hst; simp [Stmt.depthClauses]; omega
 
+theorem blocksRead_of_stmts {T : Edition} (f depth : Nat)
+    (IH : ∀ g < f, AllStmts T g) (hd : 3 * depth ≤ f + 3) :
+    BlocksRead T f depth := by
+  apply arrowBlocksRead_of_body
+  intro b hb hblk hw
+  cases b with
+  | block bsp bs =>
+    simp only [Stmt.depth] at hb
+    cases f with
+    | zero => omega
+    | succ g =>
+      simp only [Stmt.wf] at hw
+      exact parseBlock_reads g bsp bs fun st hst =>
+        ⟨Stmt.allWF_iff.mp hw st hst,
+          IH g (by omega) true false st (Stmt.allWF_iff.mp hw st hst)
+            (by have := Stmt.depth_le_depthOf hst; simp only [Stmt.need]; omega)⟩
+  | _ => simp [Stmt.isBlock] at hblk
+
 theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) : AllStmts T (f + 1) := by
+  have hB (g depth : Nat) (hg : g ≤ f) (hd : 3 * depth ≤ g + 3) : BlocksRead T g depth :=
+    blocksRead_of_stmts g depth (fun k hk => IH k (by omega)) hd
   intro fn loop st hw hn
   simp only [Stmt.need] at hn
   cases st with
-  | varDecl sp d => exact stmt_varDecl f sp d hw
-  | destructure sp kind p type init => exact stmt_destructure f sp kind p type init hw
-  | objectDestructure sp kind p type init => exact stmt_objectDestructure f sp kind p type init hw
+  | varDecl sp d =>
+    exact stmt_varDecl f (hB f d.blockDepth (by omega) (by simp only [Stmt.depth] at hn; omega))
+      sp d hw (Nat.le_refl _)
+  | destructure sp kind p type init =>
+    exact stmt_destructure f (hB f init.blockDepth (by omega) (by simp only [Stmt.depth] at hn; omega))
+      sp kind p type init hw (Nat.le_refl _)
+  | objectDestructure sp kind p type init =>
+    exact stmt_objectDestructure f
+      (hB f (max p.blockDepth init.blockDepth) (by omega) (by simp only [Stmt.depth] at hn; omega))
+      sp kind p type init hw (Nat.le_refl _)
   | exprStmt sp e =>
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by simp [Stmt.depth] at hn; omega⟩
-    exact stmt_expr g sp e hw
+    exact stmt_expr g (hB g e.blockDepth (by omega) (by simp only [Stmt.depth] at hn; omega))
+      sp e hw (Nat.le_refl _)
   | returnStmt sp v =>
     cases v with
     | none =>
@@ -3134,10 +3184,14 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     | some e =>
       simp only [Stmt.wf, Bool.and_eq_true] at hw
       obtain ⟨⟨hfn, he⟩, ha⟩ := hw
-      subst hfn; exact stmt_return_some f sp e he ha
+      subst hfn
+      exact stmt_return_some f
+        (hB f e.blockDepth (by omega) (by simp only [Stmt.depth, Expr.blockDepthOpt] at hn; omega))
+        sp e he ha (Nat.le_refl _)
   | throwStmt sp e =>
     simp only [Stmt.wf, Bool.and_eq_true] at hw
-    exact stmt_throw f sp e hw.1 hw.2
+    exact stmt_throw f (hB f e.blockDepth (by omega) (by simp only [Stmt.depth] at hn; omega))
+      sp e hw.1 hw.2 (Nat.le_refl _)
   | tryCatch sp b n h =>
     simp only [Stmt.wf, Bool.and_eq_true] at hw
     obtain ⟨⟨⟨⟨hbb, hbw⟩, hn'⟩, hhb⟩, hhw⟩ := hw
@@ -3166,7 +3220,8 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
       have hw' := hw
       simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
       obtain ⟨⟨_, hd⟩, htw⟩ := hw'
-      exact stmt_if_none g sp test t hw (parseBranch_reads g t hd htw
+      exact stmt_if_none g (hB (g + 1) test.blockDepth (by omega) (by omega)) sp test t hw
+        (Nat.le_refl _) (parseBranch_reads g t hd htw
         (IH g (by omega) fn loop t htw (by simp [Stmt.need]; omega)))
     | some e =>
       simp only [Stmt.depth] at hn
@@ -3174,7 +3229,8 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
       have hw' := hw
       simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
       obtain ⟨⟨⟨⟨⟨_, hd⟩, htw⟩, _⟩, hde⟩, hew⟩ := hw'
-      exact stmt_if_some g sp test t e hw
+      exact stmt_if_some g (hB (g + 1) test.blockDepth (by omega) (by omega)) sp test t e hw
+        (Nat.le_refl _)
         (parseBranch_reads g t hd htw (IH g (by omega) fn loop t htw (by simp [Stmt.need]; omega)))
         (parseBranch_reads g e hde hew (IH g (by omega) fn loop e hew (by simp [Stmt.need]; omega)))
   | forOfStmt sp kind name it body =>
@@ -3184,7 +3240,8 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
     obtain ⟨⟨_, hd⟩, hbw⟩ := hw'
     exact stmt_for (h + 1 + 1) sp kind name it body
-      (parseForOf_reads (h + 1) sp kind name it body hw
+      (parseForOf_reads (h + 1) (hB (h + 1) it.blockDepth (by omega) (by omega)) sp kind name it body hw
+        (Nat.le_refl _)
         (parseBranch_reads h body hd hbw (IH h (by omega) fn true body hbw (by simp [Stmt.need]; omega))))
   | forOfPattern sp kind p it body =>
     simp only [Stmt.depth] at hn
@@ -3193,7 +3250,8 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
     obtain ⟨⟨_, hd⟩, hbw⟩ := hw'
     exact stmt_forPattern (h + 1 + 1) sp kind p it body
-      (parseForOf_pattern_reads (h + 1) sp kind p it body hw
+      (parseForOf_pattern_reads (h + 1) (hB (h + 1) it.blockDepth (by omega) (by omega)) sp kind p it body hw
+        (Nat.le_refl _)
         (parseBranch_reads h body hd hbw (IH h (by omega) fn true body hbw (by simp [Stmt.need]; omega))))
   | forStmt sp init test update body =>
     simp only [Stmt.depth] at hn
@@ -3202,7 +3260,10 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
     obtain ⟨⟨_, hd⟩, hbw⟩ := hw'
     exact stmt_counted (h + 1 + 1) sp init test update body
-      (parseFor_reads (h + 1) sp init test update body hw
+      (parseFor_reads (h + 1)
+        (hB (h + 1) (max (VarDecl.blockDepthOpt init)
+          (max (Expr.blockDepthOpt test) (Expr.blockDepthOpt update))) (by omega) (by omega))
+        sp init test update body hw (Nat.le_refl _)
         (parseBranch_reads h body hd hbw (IH h (by omega) fn true body hbw (by simp [Stmt.need]; omega))))
   | whileStmt sp test body =>
     simp only [Stmt.depth] at hn
@@ -3210,7 +3271,7 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     have hw' := hw
     simp only [Stmt.wf, Bool.and_eq_true, Bool.not_eq_true'] at hw'
     obtain ⟨⟨_, hd⟩, hbw⟩ := hw'
-    exact stmt_while g sp test body hw
+    exact stmt_while g (hB (g + 1) test.blockDepth (by omega) (by omega)) sp test body hw (Nat.le_refl _)
       (parseBranch_reads g body hd hbw (IH g (by omega) fn true body hbw (by simp [Stmt.need]; omega)))
   | block sp body =>
     simp only [Stmt.depth] at hn
@@ -3246,7 +3307,10 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
     have hw' := hw
     simp only [Stmt.wf, Bool.and_eq_true] at hw'
-    exact stmt_switch g sp disc cs hw fun c hc st hst =>
+    exact stmt_switch g
+      (hB (g + 1) (max disc.blockDepth (Stmt.depthClauses cs)) (by omega) (by omega))
+      (hB g (max disc.blockDepth (Stmt.depthClauses cs)) (by omega) (by omega))
+      sp disc cs hw (Nat.le_refl _) fun c hc st hst =>
       (Stmt.allClauseWF_iff.mp (Stmt.clausesWF_mem hw'.2 hc).2 st hst).imp id fun hwst =>
         ⟨hwst, IH g (by omega) fn loop st hwst
           (by have := Stmt.depth_le_depthClauses hc hst; simp [Stmt.need]; omega)⟩
