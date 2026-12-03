@@ -168,6 +168,7 @@ def sections : List Section := [
     ``Eval.recordOwn_encRecord, ``Eval.recordOwn_encRecord_none,
     ``Eval.getKey_prefix_success, ``Eval.getKey_encRecord_of_prefix,
     ``Eval.getKey_encRecord_join_of_prefix,
+    ``Eval.getKey_encRecord_of_literal, ``Eval.getKey_encRecord_join_of_literal,
     ``Eval.getKey_encRecord_of_get, ``Eval.getKey_encRecord_join_of_get,
     ``Eval.getOwnKey_encRecord, ``Eval.getOwnKey_encRecord_join,
     ``Eval.encUndef_eq_undefined, ``Eval.encUndef_ne_null, ``Eval.encUndef_of_ne_none,

@@ -394,11 +394,13 @@ leaves a gap.
     must cover these results and state changes, and certificates need their
     encoders and decoders. See the [RegExp decision](../decisions/2026-11-14-regexp-subset.md).
 30. **P2.** String-keyed Record reads
-    ([#380](https://github.com/shihangw/tolean/issues/380)): carry an outer
-    own-key guard into callbacks and loops, and recognize safe-prefix keys
-    stored in a local or supplied as a literal key alone. Thread guard
-    evidence through the per-element and per-step proofs, and preserve the
-    proof that each key cannot name an inherited member. See the
+    ([#380](https://github.com/shihangw/tolean/issues/380)): a safe-prefix
+    key stored in a local, a literal key alone and an outer guard around an
+    array callback are certified. A guard around a loop, a `reduce` or a
+    sort comparator still does not cover reads inside it, because the loop
+    lemma's invariant would have to carry the guard through every step.
+    Unguarded reads of a plain Record, `trusted` on a non-alias and
+    prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 
 ## Refactors from review

@@ -254,6 +254,12 @@ guard. -/
 def safeKeyPrefix (p : String) : Bool :=
   objectPrototypeNames.all fun n => !(JSString.ofString p).units.isPrefixOf (JSString.ofString n).units
 
+/-- The literal `p` is no name of `Object.prototype`, so a read of the key
+`p` alone, such as `r["apple"]`, finds an own property or `undefined`. The
+certificate generator uses this to prove such a read with no guard. -/
+def safeKeyLiteral (p : String) : Bool :=
+  !objectPrototypeNames.any fun n => JSString.ofString n == JSString.ofString p
+
 /-- `obj.name` on an object literal with `fields` (`OrdinaryGet`, ECMA-262
 §10.1.8.1): the value of its own property, or `undefined` when it has none.
 A property of `Object.prototype` leaves the subset. -/
