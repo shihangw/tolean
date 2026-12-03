@@ -269,9 +269,9 @@ func Bool3(g [][][]bool, i, j, k int) int {
 	return 0
 }
 
-// Bool2Loop branches on two levels of a slice of bools in a loop.
-//
-// Refused: in a loop body, one level of a slice of bools is the limit.
+// Bool2Loop branches on two levels of a slice of bools in a loop. Nothing
+// outside the loop indexes, so the link proof is the plain one from before
+// #425, which Lean accepts.
 func Bool2Loop(g [][]bool, j int) int {
 	s := 0
 	for i := 0; i < 2; i++ {

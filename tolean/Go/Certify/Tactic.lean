@@ -321,4 +321,64 @@ macro "go_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
     tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
     $defs,*])
 
+
+open Lean Elab Tactic in
+/-- `go_and` as it was before #425: split each conjunction, whether or not
+it holds an equation. -/
+elab "go_and_plain" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
+
+/-- `go_simp` with the lemmas about slices from before #425, which split on
+whether each index is in range. -/
+syntax "go_simp_plain" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_simp_plain [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*])
+
+/-- The link proof from before #425. It splits on whether each index is in
+range, which costs twice as much for each level of index, but it is the
+cheaper proof for a function whose indexes are all in a loop body and read
+slices of bools, since the loop lemma has already read them (`Bool2Loop` in
+tests/certificates/issue-425.go). -/
+syntax "go_link_plain_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_link_plain_with [$defs,*]) => `(tactic| (
+      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*]
+      all_goals repeat' ((first | go_fold | split | go_split) <;> try go_orient <;> try go_simp_plain [$defs,*] <;>
+        try (go_and_plain; subst_vars; go_simp_plain [$defs,*]))
+      all_goals first
+        | omega
+        | rfl
+        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
+            tolean.Go.Eval.eqBasic]
+        | (go_bools <;> simp_all)))
+
+/-- `go_loop_link` with the link proof from before #425. -/
+macro "go_loop_link_plain" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_plain_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
+    tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
+    tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
+    tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
+    $defs,*])
+
 end tolean.Go.Certify

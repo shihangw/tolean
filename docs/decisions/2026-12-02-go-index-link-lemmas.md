@@ -63,7 +63,11 @@ that had certificates before (#425).
   index of ints, because the proof unfolds the struct again for each field
   it reads. A branch on an index of a slice of bools splits on the bool, so
   it costs more too. Lean accepts two levels of either outside a loop and
-  one level in a loop body, but rejects one more level in both places. A
+  one level in a loop body, but rejects one more level in both places.
+  The exception is two levels of bools in a loop body of a function that
+  indexes nothing outside its loops. There the link proof from before
+  this change, which splits on the bool, passes where the new one runs out
+  of heartbeats, so the generator keeps the old proof for that shape. A
   method on an index of structs rejects two levels even outside a loop, so
   the allowlist admits one level as the receiver of a method or the
   argument of a call. A helper that reads an index of structs or bools

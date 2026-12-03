@@ -469,6 +469,19 @@ def boolIndex (params : List (String × IR.Ty)) (binding : String → Option IR.
     (fuel : Nat) (e : IR.Expr) : Bool :=
   indexItems params binding fuel e == some .bool
 
+/-- Whether the link proof of the function with `params` and `body` is the
+one from before #425 (`go_loop_link_plain`): the function reads a slice of
+bools in a loop body and indexes nothing outside its loops. The loop lemma
+has read each index then, and the newer proof, which names each element and
+cases on each test of an index, costs more than the plain split on a bool
+(`Bool2Loop` in tests/certificates/issue-425.go). -/
+def plainLink (params : List (String × IR.Ty)) (body : IR.Body) : Bool :=
+  let bound := binders body
+  let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
+  !((outerParts body).any isIndex) &&
+    (loopParts body).any fun e =>
+      isIndex e && !(e matches .ext .sliceSet _) && boolIndex params binding (bound.length + 8) e
+
 /-- How many levels of index the function with `params` and `body` reads,
 counting the byte of a string as one, an index of structs or bools as one
 more (`structIndex`, `boolIndex`), and those of the functions it calls: `depths` holds them
@@ -516,7 +529,8 @@ each of these holds:
 - Outside a loop, an index of a local list literal reads one level, and
   not of a literal of bools.
 - An index of a slice of structs or bools reads at most two levels outside
-  a loop body and one inside (`structIndex`, `boolIndex`). An index of
+  a loop body and one inside (`structIndex`, `boolIndex`), or two of bools
+  inside when nothing outside the loops indexes (`plainLink`). An index of
   structs reads one level as the argument of a call, such as the receiver
   of a method.
 
@@ -663,11 +677,18 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   -- for each branch. Lean accepts two levels outside a loop and one in a
   -- loop body, and a struct of one level as the receiver of a method or
   -- the argument of a call, but rejects one more of each (`Pt3`, `Pt2Loop`,
-  -- `Pt2Meth`, `Bool3` and `Bool2Loop` in issue-425.go).
+  -- `Pt2Meth` and `Bool3` in issue-425.go). Two levels of bools in a loop
+  -- body pass with the plain link proof (`Bool2Loop`).
   else if (outerParts body).any (fun e => (structIdx e || boolIdx e) && depth e > 2) then
     some "only up to two levels of index of a slice of structs or bools have a certificate yet (#425)"
-  else if (loopParts body).any (fun e => (structIdx e || boolIdx e) && depth e > 1) then
-    some "only one level of index of a slice of structs or bools in a loop body has a certificate yet (#425)"
+  else if (loopParts body).any (fun e => structIdx e && depth e > 1) then
+    some "only one level of index of a slice of structs in a loop body has a certificate yet (#425)"
+  -- Two levels of bools in a loop body take the plain link proof, which
+  -- Lean accepts only when nothing outside the loops indexes (`plainLink`).
+  else if (loopParts body).any (fun e => boolIdx e && depth e > 1) && !plainLink params body then
+    some "only one level of index of a slice of bools in a loop body has a certificate yet, or two when nothing outside the loops indexes (#425)"
+  else if (loopParts body).any (fun e => boolIdx e && depth e > 2) then
+    some "only up to two levels of index of a slice of bools in a loop body have a certificate yet (#425)"
   else if (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
       (fun (_, args) => args.any fun a => structIdx a && depth a > 1) then
     some "only one level of index of a slice of structs as the receiver of a method or the argument of a call has a certificate yet (#425)"
@@ -1044,7 +1065,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  {if loopSet.isEmpty then "go_link" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
+      s!"  {if loopSet.isEmpty then "go_link" else if plainLink params body then "go_loop_link_plain" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call. -/\n" ++
       s!"theorem {cname} {binders} :\n" ++
