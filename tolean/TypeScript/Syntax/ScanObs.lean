@@ -17,6 +17,64 @@ namespace tolean.TypeScript.Syntax
 
 open tolean
 
+/-- The source suffix has `boundary` tokens. Only arrows strictly inside
+that suffix may use pending markers. Tokens before it use the strict
+printed observation, including its recovery-head checks. -/
+def scopedCloseObs (pending : List Nat) (boundary depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => scopedCloseObs pending boundary (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else scopedCloseObs pending boundary (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else scopedCloseObs pending boundary depth rest
+    | .punct ">" => followObs rest || scopedCloseObs pending boundary depth rest
+    | .punct "=>" =>
+      (if rest.length < boundary then
+        ((rest.map Prod.fst).head? == some (.punct "{")) && !pending.contains rest.length
+      else Parse.blockArrowProbeHead (rest.map Prod.fst).head?) ||
+        scopedCloseObs pending boundary depth rest
+    | _ => scopedCloseObs pending boundary depth rest
+
+theorem scopedCloseObs_source (pending : List Nat) {boundary : Nat} :
+    ∀ (ts : List (TokenKind × Bool)) (depth : Nat), ts.length ≤ boundary →
+      scopedCloseObs pending boundary depth ts = pendingCloseObs pending depth ts
+  | [], _, _ => rfl
+  | _ :: ts, depth, h => by
+    have ht : ts.length < boundary := by simp only [List.length_cons] at h; omega
+    have ih := fun d => scopedCloseObs_source pending ts d (by omega : ts.length ≤ boundary)
+    simp only [scopedCloseObs, pendingCloseObs]
+    split <;> simp_all
+
+theorem scopedCloseObs_printed (pending : List Nat) :
+    ∀ (ts : List (TokenKind × Bool)) (depth : Nat),
+      scopedCloseObs pending 0 depth ts = closeObs depth ts
+  | [], _ => rfl
+  | _ :: ts, depth => by
+    have ih := fun d => scopedCloseObs_printed pending ts d
+    simp only [scopedCloseObs, closeObs]
+    split <;> simp_all
+
+theorem scopedCloseObs_boundary_mono {pending : List Nat} {a b : Nat} (hab : a ≤ b) :
+    ∀ (ts : List (TokenKind × Bool)) (depth : Nat),
+      scopedCloseObs pending a depth ts = false → scopedCloseObs pending b depth ts = false
+  | [], _, _ => rfl
+  | _ :: ts, depth, h => by
+    have ih := fun d => scopedCloseObs_boundary_mono (pending := pending) hab ts d
+    simp only [scopedCloseObs] at h ⊢
+    split at h <;> simp_all [Parse.blockArrowProbeHead]
+    all_goals grind
+
+theorem scopedCloseObs_of_closeObs_false {pending : List Nat} {boundary depth : Nat}
+    {ts : List (TokenKind × Bool)} (h : closeObs depth ts = false) :
+    scopedCloseObs pending boundary depth ts = false :=
+  scopedCloseObs_boundary_mono (Nat.zero_le boundary) ts depth
+    (by simpa only [scopedCloseObs_printed] using h)
+
 /-- `b` passes the scan (gives `false`) in every context where `a` passes. -/
 def ObsLE (a b : List (TokenKind × Bool)) : Prop :=
   ∀ before after, closeObs 0 (before ++ a ++ after) = false → closeObs 0 (before ++ b ++ after) = false
@@ -429,41 +487,6 @@ theorem followObs_end {last : TokenKind} {x c : TokenKind × Bool}
     rw [List.cons_append, followObs_cons (b := (c' :: bs) ++ x :: r) (by simp)]
     exact h
 
-/-- The source's scan passes with `x` after a node whose printed tokens end
-in `last`, so it passes with the printed end `c` there. -/
-theorem closeObs_end {last : TokenKind} {x c : TokenKind × Bool}
-    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
-    (hc : ∀ d, closeObs d [c] = false)
-    (hblock : Parse.blockArrowProbeHead (some c.1) = false) :
-    ∀ (before : List (TokenKind × Bool)) (d : Nat),
-      ((before.map Prod.fst).getLast? = some last ∧ NoGtImport (before.map Prod.fst)) ∨ before = [] →
-      closeObs d (before ++ x :: r) = false → closeObs d (before ++ [c]) = false
-  | [], d, _, _ => by simpa using hc d
-  | (k, nl) :: bs, d, hl, h => by
-    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
-    have hl' : ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (bs.map Prod.fst)) ∨ bs = [] := by
-      cases bs with
-      | nil => exact .inr rfl
-      | cons b bs => left; exact ⟨by simpa [List.getLast?_cons_cons] using hl, NoGtImport.tail hni⟩
-    have hgk : k = .punct ">" → last = .punct ">" ∨ bs ≠ [] := by
-      intro hk
-      cases bs with
-      | nil => left; simp at hl; rcases hl with hl | hl <;> simp_all
-      | cons _ _ => exact .inr (by simp)
-    have hgb : k = .punct ">" →
-        ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] := by
-      intro hk
-      cases bs with
-      | nil => exact .inr rfl
-      | cons b bs =>
-        left; refine ⟨by simpa [List.getLast?_cons_cons] using hl, ?_⟩
-        subst hk; simpa using hni
-    have ih := fun d' => closeObs_end hgt hc hblock bs d' hl'
-    have hf := fun hk => followObs_end (c := c) hgt bs (hgb hk) (hgk hk)
-    simp only [List.cons_append, closeObs] at h ⊢
-    split <;> simp_all
-    all_goals cases bs <;> simp_all
-
 /-- `ObsFollows` for the scans whose tokens before `rest` end in `last`, the
 last printed token of the node that `rest` follows, and end in `import` only
 after a `.` or `?.`; `none` asks it for every scan. -/
@@ -495,16 +518,72 @@ theorem ObsFollowsAt.prefix {last : Option TokenKind} {a b rest after : List (To
         exact ⟨by simpa using hl, he.append _ (by simp)⟩
   simpa only [List.append_assoc] using h (before ++ b) hl' (by simpa only [List.append_assoc] using h')
 
+/-- Replacing a source suffix with a printed end preserves passing probes.
+Arrows in `before` stay strict, so recovery heads cannot bypass this fact. -/
+theorem scopedCloseObs_end {last : TokenKind} {pending : List Nat} {x c : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
+    (hc : ∀ d, closeObs d [c] = false)
+    (hblock : Parse.blockArrowProbeHead (some c.1) = false) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat),
+      ((before.map Prod.fst).getLast? = some last ∧ NoGtImport (before.map Prod.fst)) ∨ before = [] →
+      scopedCloseObs pending (x :: r).length d (before ++ x :: r) = false →
+        closeObs d (before ++ [c]) = false
+  | [], d, _, _ => by simpa using hc d
+  | (k, nl) :: bs, d, hl, h => by
+    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
+    have hl' : ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (bs.map Prod.fst)) ∨ bs = [] := by
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs => left; exact ⟨by simpa [List.getLast?_cons_cons] using hl, NoGtImport.tail hni⟩
+    have hgk : k = .punct ">" → last = .punct ">" ∨ bs ≠ [] := by
+      intro hk
+      cases bs with
+      | nil => left; simp at hl; rcases hl with hl | hl <;> simp_all
+      | cons _ _ => exact .inr (by simp)
+    have hgb : k = .punct ">" →
+        ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] := by
+      intro hk
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs =>
+        left; refine ⟨by simpa [List.getLast?_cons_cons] using hl, ?_⟩
+        subst hk; simpa using hni
+    have ih := fun d' => scopedCloseObs_end (pending := pending) hgt hc hblock bs d' hl'
+    have hf := fun hk => followObs_end (c := c) hgt bs (hgb hk) (hgk hk)
+    have hb : ¬(bs ++ x :: r).length < (x :: r).length := by simp
+    simp only [List.cons_append, scopedCloseObs, if_neg hb, closeObs] at h ⊢
+    split <;> simp_all
+    all_goals cases bs <;> simp_all
+
+/-- A printed continuation passes wherever the marked source suffix passes.
+The quantified prefix stays strict even when a stale marker has its length. -/
+def PendingObsFollowsAt (last : Option TokenKind) (pending : List Nat)
+    (rest after : List (TokenKind × Bool)) : Prop :=
+  ∀ before, (last = none ∨ ((before.map Prod.fst).getLast? = last ∧ EndsOK (before.map Prod.fst))) →
+    scopedCloseObs pending rest.length 0 (before ++ rest) = false →
+      closeObs 0 (before ++ after) = false
+
+theorem PendingObsFollowsAt.strict {last : Option TokenKind} {pending : List Nat}
+    {rest after : List (TokenKind × Bool)} (h : PendingObsFollowsAt last pending rest after) :
+    ObsFollowsAt last rest after :=
+  fun before hl hb => h before hl (scopedCloseObs_of_closeObs_false hb)
+
+theorem PendingObsFollowsAt.end_ {last : TokenKind} {pending : List Nat} {x c : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
+    (hc : ∀ d, closeObs d [c] = false) (hblock : Parse.blockArrowProbeHead (some c.1) = false) :
+    PendingObsFollowsAt (some last) pending (x :: r) [c] := by
+  intro before hl hb
+  rcases hl with hl | ⟨hl, he⟩
+  · exact absurd hl (by simp)
+  · exact scopedCloseObs_end hgt hc hblock before 0 (.inl ⟨hl, he.noGtImport⟩) hb
+
 /-- The printed end `c` of a statement or a group, such as `;` or `)`,
 after a node whose printed tokens end in `last`, where the source has `x`. -/
 theorem ObsFollowsAt.end_ {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
     (hc : ∀ d, closeObs d [c] = false)
-    (hblock : Parse.blockArrowProbeHead (some c.1) = false) : ObsFollowsAt (some last) (x :: r) [c] := by
-  intro before hl hb
-  rcases hl with hl | ⟨hl, he⟩
-  · exact absurd hl (by simp)
-  · exact closeObs_end hgt hc hblock before 0 (.inl ⟨hl, he.noGtImport⟩) hb
+    (hblock : Parse.blockArrowProbeHead (some c.1) = false) : ObsFollowsAt (some last) (x :: r) [c] :=
+  (PendingObsFollowsAt.end_ (pending := []) hgt hc hblock).strict
 
 theorem followObs_insertEnd {last : TokenKind} {x : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :

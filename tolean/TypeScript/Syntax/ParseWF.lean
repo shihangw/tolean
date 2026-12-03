@@ -2328,11 +2328,16 @@ theorem refuseTypeArgumentLookalike_inv' {s s' : ParseState} {lt : Token}
     s' = { s with blockArrowProbes :=
       Parse.blockArrowProbePositions 0 (s.rest.drop 1) ++ s.blockArrowProbes } ∧
       Parse.possibleTypeArgumentClose 0 (s.rest.drop 1) = false ∧
-      pendingCloseObs s'.blockArrowProbes 0 ((s'.rest.drop 1).map Token.seen) = false := by
+      pendingCloseObs s'.blockArrowProbes 0 ((s'.rest.drop 1).map Token.seen) = false ∧
+      scopedCloseObs s'.blockArrowProbes (s'.rest.drop 1).length 0
+        ((s'.rest.drop 1).map Token.seen) = false := by
   obtain ⟨hc, hs⟩ := Parse.refuseTypeArgumentLookalike_ok_iff.mp h
-  refine ⟨hs, hc, ?_⟩
-  rw [hs]
-  exact (pendingCloseObs_recorded 0 (s.rest.drop 1) s.blockArrowProbes).trans hc
+  have hp : pendingCloseObs s'.blockArrowProbes 0 ((s'.rest.drop 1).map Token.seen) = false := by
+    rw [hs]
+    exact (pendingCloseObs_recorded 0 (s.rest.drop 1) s.blockArrowProbes).trans hc
+  refine ⟨hs, hc, hp, ?_⟩
+  rw [scopedCloseObs_source _ _ _ (by simp)]
+  exact hp
 
 theorem requireFeature_inv {s s' : ParseState} {t : Token} {f : Feature}
     (h : Parse.requireFeature t f s = .ok () s') : s' = s ∧ s.target.supports f = true := by
