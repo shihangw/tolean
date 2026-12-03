@@ -18,6 +18,7 @@ import tolean.TypeScript.Syntax.ParseWF
 import tolean.TypeScript.Syntax.RoundTripText
 import tolean.TypeScript.Syntax.Scan
 import tolean.TypeScript.Syntax.ScanObs
+import tolean.TypeScript.Syntax.PendingObs
 import tolean.TypeScript.Spec.Error
 import tolean.TypeScript.Spec.RegExp
 import tolean.TypeScript.Spec.Lemmas.Number
@@ -954,7 +955,9 @@ def extras : List Group := [
     ``Syntax.bracketDepth_skel, ``Syntax.scanEq_skel, ``Syntax.ScanEq.of_skeletons, ``Syntax.Follows.prefix_scan,
     ``Syntax.seq_advance_summary, ``Syntax.fieldWith_summary, ``Syntax.objectField_summary,
     ``Syntax.objectStep_summary,
+    ``Syntax.PastObs.strict, ``Syntax.PastObs.pending,
     ``Syntax.PastObs.refl, ``Syntax.PastObs.trans, ``Syntax.PastObs.of_rest, ``Syntax.PastObs.tok,
+    ``Syntax.PastObs.expressionArrow, ``Syntax.patternElemWords_noArrow,
     ``Syntax.PastObs.of_eq, ``Syntax.PastObs.dropBar, ``Syntax.PastObs.semi, ``Syntax.PastObs.dropComma, ``Syntax.ListSoFar.obs, ``Syntax.PastObs.comma,
     ``Syntax.propertyName_of_ok, ``Syntax.argsPrint_snoc, ``Syntax.argsPrint_false, ``Syntax.iterate_again,
     ``Syntax.head_of_ite, ``Syntax.ite_kind, ``Syntax.FieldsObs.close,
@@ -974,8 +977,18 @@ def extras : List Group := [
     ``Syntax.scopedCloseObs_source, ``Syntax.scopedCloseObs_printed, ``Syntax.scopedCloseObs_boundary_mono,
     ``Syntax.scopedCloseObs_of_closeObs_false, ``Syntax.scopedCloseObs_pending_mono,
     ``Syntax.scopedCloseObs_blockArrow, ``Syntax.scopedCloseObs_flagLE, ``Syntax.scopedCloseObs_end,
+    ``Syntax.scopedCloseObs_context, ``Syntax.scopedCloseObs_insertSemiBefore,
+    ``Syntax.scopedCloseObs_drop, ``Syntax.scopedCloseObs_insertEnd,
+    ``Syntax.scopedCloseObs_prefix_boundary_congr, ``Syntax.scopedCloseObs_noArrow,
+    ``Syntax.PendingStep.append, ``Syntax.PendingStep.mono_final, ``Syntax.PendingStep.noArrow,
+    ``Syntax.PendingStep.sameLine, ``Syntax.PendingStep.dropSeparator, ``Syntax.PendingStep.expressionArrow,
+    ``Syntax.PendingPast.refl, ``Syntax.PendingPast.trans, ``Syntax.PendingPast.of_eq, ``Syntax.PendingPast.step,
+    ``Syntax.PendingPast.record, ``Syntax.PendingPast.of_rest_noArrow, ``Syntax.PendingPast.tok,
+    ``Syntax.PendingPast.refuseTypeArgumentLookalike, ``Syntax.PendingPast.blockArrow,
+    ``Syntax.PendingObsFollowsAt.prefix_step, ``Syntax.PendingObsFollowsAt.past,
     ``Syntax.PendingObsFollowsAt.restrict_pending, ``Syntax.PendingObsFollowsAt.strict, ``Syntax.PendingObsFollowsAt.end_,
-    ``Syntax.FollowsAt.follows, ``Syntax.FollowsAt.prefix, ``Syntax.FollowsAt.prefix_scan, ``Syntax.followsAt_end,
+    ``Syntax.FollowsAt.follows, ``Syntax.FollowsAt.restrict_pending,
+    ``Syntax.FollowsAt.prefix, ``Syntax.FollowsAt.prefix_scan, ``Syntax.followsAt_end,
     ``Syntax.followsAt_colon, ``Syntax.FollowsAt.close, ``Syntax.FollowsAt.of_none, ``Syntax.FollowsAt.drop,
     ``Syntax.obsLE_dropComma, ``Syntax.FollowsAt.past, ``Syntax.getLast_expr, ``Syntax.lastOK_expr,
     ``Syntax.EndsOK.of_append, ``Syntax.lastOK_node, ``Syntax.lastOK_of, ``Syntax.FollowsAt.of_tail,
