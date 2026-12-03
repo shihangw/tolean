@@ -199,6 +199,9 @@ inductive Expr where
   /-- `(a: T, b) => body`, or `a => body` when `parens` is false. The body is
   an expression. -/
   | arrow (span : Span) (parens : Bool) (params : List Param) (body : Expr)
+  /-- `(a: T, b) => { … }`: an arrow function whose body is a block
+  (ECMA-262 §15.3, ConciseBody `{ FunctionBody }`). -/
+  | arrowBlock (span : Span) (parens : Bool) (params : List Param) (body : Stmt)
   /-- `expr as const`. Type stripping removes `as const`, so it has the value
   of `expr`. -/
   | asConst (span : Span) (expr : Expr)
@@ -397,6 +400,7 @@ def Expr.assigns (n : String) : Expr → Bool
   -- The body runs only when the arrow is called; counting it anyway only
   -- refuses more.
   | .arrow _ _ _ body => body.assigns n
+  | .arrowBlock _ _ _ body => body.assigns n
   | .asConst _ e | .satisfies _ e _ => e.assigns n
   | .new _ _ _ args => Expr.assignsList n args
 
@@ -409,16 +413,12 @@ def Property.assignsList (n : String) : List Property → Bool
   | .shorthand .. :: ps => Property.assignsList n ps
   | .keyValue _ _ v :: ps | .spread _ v :: ps => v.assigns n || Property.assignsList n ps
 
-end
-
-mutual
 
 /-- `s` assigns the name `n` somewhere inside it. -/
 def Stmt.assigns (n : String) : Stmt → Bool
   | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.assigns n
-  | .varDecl _ d => match d.init with
-    | some e => e.assigns n
-    | none => false
+  | .varDecl _ { init := some e, .. } => e.assigns n
+  | .varDecl _ _ => false
   | .exprStmt _ e => e.assigns n
   | .returnStmt _ e => match e with
     | some e => e.assigns n
@@ -482,6 +482,7 @@ def Expr.mutates (n : String) : Expr → Bool
   | .call _ c args => c.mutates n || Expr.mutatesList n args
   | .cond _ a b c => a.mutates n || b.mutates n || c.mutates n
   | .arrow _ _ _ body => body.mutates n
+  | .arrowBlock _ _ _ body => body.mutates n
   | .asConst _ e | .satisfies _ e _ | .spread _ e => e.mutates n
   | .new _ _ _ args => Expr.mutatesList n args
 
@@ -494,18 +495,14 @@ def Property.mutatesList (n : String) : List Property → Bool
   | .shorthand .. :: ps => Property.mutatesList n ps
   | .keyValue _ _ v :: ps | .spread _ v :: ps => v.mutates n || Property.mutatesList n ps
 
-end
-
-mutual
 
 /-- `s` changes the array, map or set that the name `n` holds somewhere
 inside it, as `Expr.mutates` says. -/
 def Stmt.mutates (n : String) : Stmt → Bool
   | .tryCatch _ b _ h => b.mutates n || h.mutates n
   | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.mutates n
-  | .varDecl _ d => match d.init with
-    | some e => e.mutates n
-    | none => false
+  | .varDecl _ { init := some e, .. } => e.mutates n
+  | .varDecl _ _ => false
   | .exprStmt _ e | .throwStmt _ e => e.mutates n
   | .returnStmt _ e => match e with
     | some e => e.mutates n
@@ -595,6 +592,9 @@ def Expr.mayHold (p : String → Bool) : Expr → Bool
   | .call _ c args => c.mayHold p || Expr.mayHoldList p args
   | .cond _ a b c => a.mayHold p || b.mayHold p || c.mayHold p
   | .arrow _ _ _ body => body.mayHold p
+  -- A body in braces may name anything; counting it as holding every name
+  -- only refuses more.
+  | .arrowBlock .. => true
   | .asConst _ e | .satisfies _ e _ | .spread _ e => e.mayHold p
 
 def Expr.mayHoldList (p : String → Bool) : List Expr → Bool
@@ -709,6 +709,7 @@ def Expr.changed : Expr → List String
   | .object _ ps => Property.changedList ps
   | .paren _ e | .member _ e _ | .optMember _ e _ | .unary _ _ e | .prefix _ _ e | .postfix _ _ e
   | .arrow _ _ _ e | .asConst _ e | .satisfies _ e _ | .spread _ e => e.changed
+  | .arrowBlock _ _ _ b => b.changed
   | .index _ a b | .optIndex _ a b | .binary _ _ a b | .assign _ _ a b => a.changed ++ b.changed
   | .call _ c args => c.changed ++ Expr.changedList args
   | .cond _ a b c => a.changed ++ b.changed ++ c.changed
@@ -722,7 +723,46 @@ def Property.changedList : List Property → List String
   | .shorthand .. :: ps => Property.changedList ps
   | .keyValue _ _ v :: ps | .spread _ v :: ps => v.changed ++ Property.changedList ps
 
+
+/-- The names whose array, map or set `s` changes, as `Expr.changed` says. -/
+def Stmt.changed : Stmt → List String
+  | .tryCatch _ b _ h => b.changed ++ h.changed
+  | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.changed
+  | .varDecl _ { init := some e, .. } => e.changed
+  | .varDecl _ _ => []
+  | .exprStmt _ e | .throwStmt _ e => e.changed
+  | .returnStmt _ e => match e with
+    | some e => e.changed
+    | none => []
+  | .ifStmt _ t a b => t.changed ++ a.changed ++ (match b with
+    | some b => b.changed
+    | none => [])
+  | .forOfStmt _ _ _ it b | .forOfPattern _ _ _ it b => it.changed ++ b.changed
+  | .forStmt _ init t u b => (match init with
+    | some { init := some e, .. } => e.changed
+    | _ => []) ++ (match t with
+    | some t => t.changed
+    | none => []) ++ (match u with
+    | some u => u.changed
+    | none => []) ++ b.changed
+  | .whileStmt _ t b => t.changed ++ b.changed
+  | .block _ ss => Stmt.changedList ss
+  | .breakStmt _ | .continueStmt _ | .empty _ => []
+  | .switchStmt _ d cs => d.changed ++ Stmt.changedClauses cs
+  | .funDecl _ _ _ _ _ b => b.changed
+
+def Stmt.changedList : List Stmt → List String
+  | [] => []
+  | s :: ss => s.changed ++ Stmt.changedList ss
+
+def Stmt.changedClauses : List (Option Expr × List Stmt) → List String
+  | [] => []
+  | (t, body) :: cs => (match t with
+    | some t => t.changed
+    | none => []) ++ Stmt.changedList body ++ Stmt.changedClauses cs
+
 end
+
 
 mutual
 
@@ -745,6 +785,7 @@ def Expr.leaks (n : String) : Expr → Bool
   | .object _ ps => Property.leaksList n ps
   | .paren _ e | .member _ e _ | .optMember _ e _ | .unary _ _ e | .prefix _ _ e | .postfix _ _ e
   | .arrow _ _ _ e | .asConst _ e | .satisfies _ e _ | .spread _ e => e.leaks n
+  | .arrowBlock _ _ _ b => b.leaks n
   | .index _ a b | .optIndex _ a b | .binary _ _ a b | .assign _ _ a b => a.leaks n || b.leaks n
   | .call _ c args => c.leaks n || Expr.leaksList n args
   | .cond _ a b c => a.leaks n || b.leaks n || c.leaks n
@@ -758,7 +799,53 @@ def Property.leaksList (n : String) : List Property → Bool
   | .shorthand _ m :: ps => m == n || Property.leaksList n ps
   | .keyValue _ _ v :: ps | .spread _ v :: ps => v.leaks n || Property.leaksList n ps
 
+
+/-- `s` hands on the object that `n` holds (`Expr.leaks`), outside a
+`return` and outside the place of the collection that a `for … of` runs
+over. A `return` ends the function, so nothing changes the object after
+that. A loop reads the collection without keeping it. -/
+def Stmt.leaks (n : String) : Stmt → Bool
+  | .tryCatch _ b _ h => b.leaks n || h.leaks n
+  | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.leaks n
+  | .varDecl _ { init := some e, .. } => e.leaks n
+  | .varDecl _ _ => false
+  | .exprStmt _ e | .throwStmt _ e => e.leaks n
+  | .returnStmt .. => false
+  | .ifStmt _ t a b => t.leaks n || a.leaks n || (match b with
+    | some b => b.leaks n
+    | none => false)
+  | .forOfStmt _ _ _ it b | .forOfPattern _ _ _ it b => (match it with
+    | .ident .. => false
+    | it => it.leaks n) || b.leaks n
+  | .forStmt _ init t u b => (match init with
+    | some { init := some e, .. } => e.leaks n
+    | _ => false) || (match t with
+    | some t => t.leaks n
+    | none => false) || (match u with
+    | some u => u.leaks n
+    | none => false) || b.leaks n
+  | .whileStmt _ t b => t.leaks n || b.leaks n
+  | .block _ ss => Stmt.leaksList n ss
+  | .breakStmt _ | .continueStmt _ | .empty _ => false
+  | .switchStmt _ d cs => d.leaks n || Stmt.leaksClauses n cs
+  -- A local function may hold any name that it mentions and hand it on, so
+  -- the test counts it as handing on each of those. It cannot reach a name
+  -- that it does not mention: a call captures only the names that the body
+  -- names (`Eval.captures`).
+  | .funDecl _ name _ params _ b => name == n || params.any (·.name == n) || b.mentions n
+
+def Stmt.leaksList (n : String) : List Stmt → Bool
+  | [] => false
+  | s :: ss => s.leaks n || Stmt.leaksList n ss
+
+def Stmt.leaksClauses (n : String) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (t, body) :: cs => (match t with
+    | some t => t.leaks n
+    | none => false) || Stmt.leaksList n body || Stmt.leaksClauses n cs
+
 end
+
 
 /-- `d` makes a new collection that only its name holds: `const m = new Map()`,
 `const s = new Set(xs)`, or `const xs: Array<T> = [...]`. -/
@@ -805,97 +892,6 @@ def Stmt.bindsList (n : String) : List Stmt → List Bool
 def Stmt.bindsClauses (n : String) : List (Option Expr × List Stmt) → List Bool
   | [] => []
   | (_, body) :: cs => Stmt.bindsList n body ++ Stmt.bindsClauses n cs
-
-end
-
-mutual
-
-/-- The names whose array, map or set `s` changes, as `Expr.changed` says. -/
-def Stmt.changed : Stmt → List String
-  | .tryCatch _ b _ h => b.changed ++ h.changed
-  | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.changed
-  | .varDecl _ d => match d.init with
-    | some e => e.changed
-    | none => []
-  | .exprStmt _ e | .throwStmt _ e => e.changed
-  | .returnStmt _ e => match e with
-    | some e => e.changed
-    | none => []
-  | .ifStmt _ t a b => t.changed ++ a.changed ++ (match b with
-    | some b => b.changed
-    | none => [])
-  | .forOfStmt _ _ _ it b | .forOfPattern _ _ _ it b => it.changed ++ b.changed
-  | .forStmt _ init t u b => (match init with
-    | some { init := some e, .. } => e.changed
-    | _ => []) ++ (match t with
-    | some t => t.changed
-    | none => []) ++ (match u with
-    | some u => u.changed
-    | none => []) ++ b.changed
-  | .whileStmt _ t b => t.changed ++ b.changed
-  | .block _ ss => Stmt.changedList ss
-  | .breakStmt _ | .continueStmt _ | .empty _ => []
-  | .switchStmt _ d cs => d.changed ++ Stmt.changedClauses cs
-  | .funDecl _ _ _ _ _ b => b.changed
-
-def Stmt.changedList : List Stmt → List String
-  | [] => []
-  | s :: ss => s.changed ++ Stmt.changedList ss
-
-def Stmt.changedClauses : List (Option Expr × List Stmt) → List String
-  | [] => []
-  | (t, body) :: cs => (match t with
-    | some t => t.changed
-    | none => []) ++ Stmt.changedList body ++ Stmt.changedClauses cs
-
-end
-
-mutual
-
-/-- `s` hands on the object that `n` holds (`Expr.leaks`), outside a
-`return` and outside the place of the collection that a `for … of` runs
-over. A `return` ends the function, so nothing changes the object after
-that. A loop reads the collection without keeping it. -/
-def Stmt.leaks (n : String) : Stmt → Bool
-  | .tryCatch _ b _ h => b.leaks n || h.leaks n
-  | .destructure _ _ _ _ e | .objectDestructure _ _ _ _ e => e.leaks n
-  | .varDecl _ d => match d.init with
-    | some e => e.leaks n
-    | none => false
-  | .exprStmt _ e | .throwStmt _ e => e.leaks n
-  | .returnStmt .. => false
-  | .ifStmt _ t a b => t.leaks n || a.leaks n || (match b with
-    | some b => b.leaks n
-    | none => false)
-  | .forOfStmt _ _ _ it b | .forOfPattern _ _ _ it b => (match it with
-    | .ident .. => false
-    | it => it.leaks n) || b.leaks n
-  | .forStmt _ init t u b => (match init with
-    | some { init := some e, .. } => e.leaks n
-    | _ => false) || (match t with
-    | some t => t.leaks n
-    | none => false) || (match u with
-    | some u => u.leaks n
-    | none => false) || b.leaks n
-  | .whileStmt _ t b => t.leaks n || b.leaks n
-  | .block _ ss => Stmt.leaksList n ss
-  | .breakStmt _ | .continueStmt _ | .empty _ => false
-  | .switchStmt _ d cs => d.leaks n || Stmt.leaksClauses n cs
-  -- A local function may hold any name that it mentions and hand it on, so
-  -- the test counts it as handing on each of those. It cannot reach a name
-  -- that it does not mention: a call captures only the names that the body
-  -- names (`Eval.captures`).
-  | .funDecl _ name _ params _ b => name == n || params.any (·.name == n) || b.mentions n
-
-def Stmt.leaksList (n : String) : List Stmt → Bool
-  | [] => false
-  | s :: ss => s.leaks n || Stmt.leaksList n ss
-
-def Stmt.leaksClauses (n : String) : List (Option Expr × List Stmt) → Bool
-  | [] => false
-  | (t, body) :: cs => (match t with
-    | some t => t.leaks n
-    | none => false) || Stmt.leaksList n body || Stmt.leaksClauses n cs
 
 end
 
@@ -1607,7 +1603,7 @@ def Expr.span : Expr → Span
   | .ident s _ | .number s _ | .bigint s _ | .string s _ | .bool s _ | .null s | .array s _
   | .object s _ | .paren s _ | .member s _ _ | .optMember s _ _ | .index s _ _ | .optIndex s _ _ | .call s _ _ | .this s | .unary s _ _
   | .prefix s _ _ | .postfix s _ _ | .binary s _ _ _ | .cond s _ _ _ | .assign s _ _ _
-  | .arrow s _ _ _ | .asConst s _ | .satisfies s _ _ | .new s _ _ _ | .spread s _ => s
+  | .arrow s _ _ _ | .arrowBlock s _ _ _ | .asConst s _ | .satisfies s _ _ | .new s _ _ _ | .spread s _ => s
 
 def Stmt.span : Stmt → Span
   | .varDecl s _ | .destructure s _ _ _ _ | .objectDestructure s _ _ _ _ | .exprStmt s _ | .returnStmt s _ | .ifStmt s _ _ _ | .forOfStmt s _ _ _ _
@@ -1630,6 +1626,7 @@ def Expr.lessFree : Expr → Bool
   | .cond _ a b c => a.lessFree && b.lessFree && c.lessFree
   -- What the parser checks after an arrow is what it checks after its body.
   | .arrow _ _ _ body => body.lessFree
+  | .arrowBlock .. => false
   -- A `<` in the type reads type arguments, which the parser checks itself.
   | .asConst _ e | .satisfies _ e _ => e.lessFree
   | .spread _ e => e.lessFree
@@ -1664,6 +1661,7 @@ def Expr.inFree : Expr → Bool
   | .array _ es => Expr.inFreeList es
   | .member _ e _ | .optMember _ e _ | .index _ e _ | .optIndex _ e _ | .call _ e _ | .unary _ _ e | .prefix _ _ e
   | .postfix _ _ e | .arrow _ _ _ e | .asConst _ e | .satisfies _ e _ | .spread _ e => e.inFree
+  | .arrowBlock .. => true
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .object .. | .paren ..
   | .new .. => true
 
