@@ -829,6 +829,12 @@ The translator refuses these forms:
   `[1, 2] as const`. A name could then miss its element. An object pattern
   over a value that is not an interface, such as `const { length } = PAIR`,
   is refused for the same reason.
+
+One limit remains. A certificate cannot yet link `Map.get` on a map built
+from an array literal, whether a local or a module constant
+([#458](https://github.com/shihangw/tolean/issues/458)). The translation
+and `program_sound` cover such a call, but a file that uses it does not
+certify yet.
 - An initializer that reads a constant declared later in the file, the
   constant itself, or an imported name. The first two throw a
   ReferenceError in JS. Tolean refuses imported names because an import

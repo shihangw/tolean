@@ -6356,6 +6356,8 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
         return some (← checkName s name, elem, IR.Expr.proj value j tys.length)
     | .inr p =>
       unless p.isObjectPattern do reject s "invalid object binding pattern"
+      unless t matches .struct .. do
+        reject s "a destructured constant's object pattern must read the fields of an interface-typed value"
       p.objectBindings.mapM fun (key, name) => do
         let field ← objectField s ⟨value, false, t⟩ key
         return (← checkName s name, field.type, field.value)

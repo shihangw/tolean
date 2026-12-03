@@ -1,6 +1,6 @@
 # Module constants: map and set tables and destructuring
 
-Date: 2026-12-06. Issue: [#426](https://github.com/shihangw/tolean/issues/426), third part.
+Date: 2026-12-03. Issue: [#426](https://github.com/shihangw/tolean/issues/426), third part.
 
 ## Decision
 
@@ -56,5 +56,6 @@ accepted program.
   `const` name, through `bindingAgrees`.
 
 The certificate cannot yet link `Map.get` on a literal map, for a local map
-as much as for a module constant. So the fixture leaves out `get`, and the
+as much as for a module constant
+([#458](https://github.com/shihangw/tolean/issues/458)). So the fixture leaves out `get`, and the
 interpreter tests cover it against Node.

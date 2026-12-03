@@ -396,7 +396,7 @@ leaves a gap.
     `program_sound` covers the reads. Mutable map or set types, tables
     built from other values, rest elements and array patterns over
     non-tuples stay refused. See the
-    [third decision](../decisions/2026-12-06-module-constant-tables.md).
+    [third decision](../decisions/2026-12-03-module-constant-tables.md).
 27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).

@@ -1,11 +1,11 @@
 {"tolean": "0.3.2",
  "target": "ES2024",
  "sources":
- [{"sha256": "41e161ce93f63e4f43827bdc8e5c420ca2886e9fadf13a929862f31c641c916e",
-   "path": "corpus/translate/accept/topLevelTables.ts"}],
+ [{"sha256": "b5370a732a6868c44f77f7aa4e836d58b95fe8a278c1ca282508d99fb13ff128",
+   "path": "corpus/translate/accept/topLevelSetTable.ts"}],
  "output":
- {"sha256": "590e4369c60d72e9af5fae412737b4c9a5a85667b3a2b62d251df44ff3568649",
-  "path": "corpus/translate/accept/topLevelTables.lean"},
+ {"sha256": "d493adbc88deef952ba2e009b5b97af75ec8d2b7a9a9a65c069387915d447768",
+  "path": "corpus/translate/accept/topLevelSetTable.lean"},
  "nodes":
  [{"status": "tested",
    "label": "TypeScript parser",

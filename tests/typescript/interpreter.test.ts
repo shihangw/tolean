@@ -324,13 +324,17 @@ test('top-level constant expressions and readonly values agree with Node', async
       calls: ['defaultLimit', 'total', 'names'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
-      file: 'topLevelTables.ts',
+      file: 'topLevelMapTable.ts',
       calls: [
         { function: 'total', args: [] },
-        ...keys.flatMap(key => [
-          { function: 'known', args: [key] as Array<unknown> },
-          { function: 'isVowel', args: [key] as Array<unknown> },
-        ]),
+        ...keys.map(key => ({ function: 'known', args: [key] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelSetTable.ts',
+      calls: [
+        { function: 'count', args: [] },
+        ...keys.map(key => ({ function: 'isVowel', args: [key] as Array<unknown> })),
       ],
     },
     {
