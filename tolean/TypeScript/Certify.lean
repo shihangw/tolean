@@ -388,7 +388,7 @@ partial def exprCallbacks : IR.Expr → List Callback
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ => exprCallbacks a
   | .ite a b c => exprCallbacks a ++ exprCallbacks b ++ exprCallbacks c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprCallbacks a ++ exprCallbacks b
   | .call _ args | .list args _ | .ext _ args => args.flatMap exprCallbacks
@@ -405,6 +405,7 @@ partial def exprNames : IR.Expr → List String
   | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
   | .push n a | .update _ n a => n :: exprNames a
   | .matchNull n a b _ => n :: exprNames a ++ exprNames b
+  | .letIn _ a b => exprNames a ++ exprNames b
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a
   | .inject _ _ a | .ascribe a _ => exprNames a
   | .ite a b c => exprNames a ++ exprNames b ++ exprNames c
@@ -484,6 +485,7 @@ def sortInputNames : IR.Expr → List String
   | .isNone e | .isSome e | .propNot e | .inject _ _ e => sortInputNames e
   | .push n e | .update _ n e => n :: sortInputNames e
   | .matchNull n a b _ => n :: sortInputNames a ++ sortInputNames b
+  | .letIn n a b => sortInputNames a ++ (sortInputNames b).filter (· != n)
   | .intOp _ a b | .order _ a b | .division _ a b | .eq a b | .ne a b
   | .propAnd a b | .propOr a b | .and a b | .or a b | .coalesce a b _ =>
     sortInputNames a ++ sortInputNames b
@@ -553,6 +555,7 @@ def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
   | .isNone e | .isSome e | .propNot e | .inject _ _ e | .push _ e | .update _ _ e =>
     conditionCalls callee e
   | .ite a b c => conditionCalls callee a ++ conditionCalls callee b ++ conditionCalls callee c
+  | .letIn _ a b => conditionCalls callee a ++ conditionCalls callee b
   | .matchNull n a b kind =>
     (conditionCalls callee a).map (fun (guards, args) => ((n, false, kind, false) :: guards, args)) ++
       (conditionCalls callee b).map (fun (guards, args) => ((n, true, kind, false) :: guards, args))
@@ -1989,6 +1992,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- `simp_all` states a `find` that found nothing as a fact about every
       -- element, so the goal's `List.find?` needs that fact turned back.
       " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"
+      -- A `find` that found an element gives the witness of an `∃`.
+      ++ " | find_witness"
     let functionLoopLemmas := loopLemmas.toList.drop functionLoopLemmasStart
     let functionPostLoopLemmas := functionLoopLemmas
     let stagedSimpSet := ", ".intercalate
@@ -2006,7 +2011,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"\n  all_goals (try rw [{lemma}])\n  all_goals (try simp_all [{simpSet}])")
     let loopRewrites := if functionLoopLemmas.isEmpty then "" else
       loopRewrites ++
-      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))"
+      s!"\n  all_goals first | assumption | rfl | (intros; first | rfl | (try simp_all [{simpSet}]))" ++
+      -- A `find` that found an element gives the witness of an `∃`.
+      "\n  all_goals (try find_witness)"
     thms := thms.push <|
       (if hasTrusted then
         s!"/-- This link {", ".intercalate (trustedNames.map Translate.trustNote)}. -/\n"

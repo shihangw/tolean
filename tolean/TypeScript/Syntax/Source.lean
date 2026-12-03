@@ -153,6 +153,25 @@ def optionalMark : Bool → List Word
 
 def Param.words (p : Param) : List Word := identWord p.name :: (optionalMark p.optional ++ typeAnnotation p.type)
 
+/-- The places of an array binding, with a comma between two places. -/
+def patternElemWords : List (Option String) → List Word
+  | [] => []
+  | [x] => (x.map identWord).toList
+  | x :: xs => (x.map identWord).toList ++ punctWord "," :: patternElemWords xs
+
+/-- `[a, , b, ...rest]`. -/
+def ArrayPattern.words (p : ArrayPattern) : List Word :=
+  punctWord "[" :: patternElemWords p.elems ++
+    (match p.rest with
+     | some r => (if p.elems.isEmpty then [] else [punctWord ","]) ++ [punctWord "...", identWord r]
+     | none => []) ++ [punctWord "]"]
+
+/-- A callback parameter retains its binding instead of inventing a name. -/
+def Param.bindingWords (p : Param) : List Word :=
+  match p.pattern with
+  | none => p.words
+  | some pattern => pattern.words ++ typeAnnotation p.type
+
 /-- `readonly id: string`, a parameter of the constructor of an error class. -/
 def CtorParam.words (p : CtorParam) : List Word :=
   (if p.readonly then [identWord "readonly"] else []) ++ p.param.words
@@ -161,7 +180,7 @@ def CtorParam.words (p : CtorParam) : List Word :=
 parentheses around it, or the list in parentheses. -/
 def arrowParams : Bool → List Param → List Word
   | false, [p] => [identWord p.name]
-  | _, params => enclose "(" ")" (params.map Param.words)
+  | _, params => enclose "(" ")" (params.map Param.bindingWords)
 
 def PropKey.words : PropKey → List Word
   | .ident name => [propertyName name]
@@ -223,20 +242,6 @@ def VarKind.word : VarKind → Word
 def VarDecl.words (d : VarDecl) : List Word :=
   [d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
     (match d.init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
-
-/-- The words of the places of an array pattern, with a `,` between two. A
-hole is no word, so `[a, , b]` is `a`, `,`, `,`, `b`. -/
-def patternElemWords : List (Option String) → List Word
-  | [] => []
-  | [x] => (x.map identWord).toList
-  | x :: xs => (x.map identWord).toList ++ punctWord "," :: patternElemWords xs
-
-/-- `[a, , b, ...rest]`. -/
-def ArrayPattern.words (p : ArrayPattern) : List Word :=
-  punctWord "[" :: patternElemWords p.elems ++
-    (match p.rest with
-     | some r => (if p.elems.isEmpty then [] else [punctWord ","]) ++ [punctWord "...", identWord r]
-     | none => []) ++ [punctWord "]"]
 
 /-- `const [a, b]: T = init;`. -/
 def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :

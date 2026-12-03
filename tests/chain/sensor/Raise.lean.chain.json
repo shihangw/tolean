@@ -62,5 +62,5 @@
   ["semantics", "certificate:raise"],
   ["certificate:raise", "translator"]],
  "certificate":
- {"sha256": "9edc96187e9b18abb24a793e23033edd40ca64ff40abdd132c5209db85ea4123",
+ {"sha256": "47c982a1194e6b1a1752c5dc3929ba6b979926529029b70d365ad70705f7fe89",
   "path": "sensor/RaiseCert.lean"}}

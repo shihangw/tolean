@@ -74,7 +74,10 @@ def containsClassTypeFuel (ctx : Context) : Nat → TypeExpr → Bool
     | .predicate _ _ target => containsClassTypeFuel ctx fuel target
     | _ => false
 
-def paramsEnv (params : List Param) : Types := params.map fun p => (p.name, p.type)
+def paramsEnv (params : List Param) : Types :=
+  params.flatMap fun p => match p.pattern with
+    | none => [(p.name, p.type)]
+    | some _ => p.boundNames.map (·, none)
 
 def infer (ctx : Context) (env : Types) : Nat → Expr → Option TypeExpr
   | 0, _ => none
@@ -362,7 +365,7 @@ def elaborateClass (ctx : Context) (d : ClassDecl) : Result (List Decl) := do
     if hasClassType ctx m.returnType && (directClassType ctx m.returnType).isNone then
       refuse m.span "methods may not return class instances inside containers because their provenance cannot be checked"
     unique m.span "method parameter names" (m.params.map (·.name))
-    let selfParam : Param := ⟨m.span, thisName, false, some (classType d)⟩
+    let selfParam : Param := ⟨m.span, thisName, false, some (classType d), none⟩
     let body' ← stmt { ctx with self := some d, expectedReturn := m.returnType }
       (paramsEnv m.params) 1000 m.body
     pure (Decl.function m.span false (methodName d.name m.name) []

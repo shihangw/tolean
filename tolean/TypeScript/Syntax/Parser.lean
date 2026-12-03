@@ -1,6 +1,7 @@
 import tolean.TypeScript.Syntax.Ast
 import tolean.TypeScript.Syntax.Lexer
 import tolean.TypeScript.Syntax.Equality
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 
 /-!
 The TypeScript parser: recursive descent, with precedence climbing for binary
@@ -381,12 +382,11 @@ def closesTypeArguments (depth : Nat) : List Token → Bool
 JavaScript reads two comparisons, and type stripping keeps `tsc`'s reading.
 Tolean does not translate type arguments in expressions. It refuses a `<`
 or `<<` that a later `>` could close, unless a top-level expression operator
-first rules out a list of types. Thus `a < b && c > d` parses, independently
-of what follows `>`. The check stays conservative: `f(a < b, c > d)` still
-needs parentheses, although TypeScript 6.0.3's follow-token check rules out
-type arguments there. -/
+first rules out a list of types, or unless the token after each such `>` fails
+TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
+cannot follow type arguments. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do
-  if closesTypeArguments 0 ((← get).rest.drop 1) then
+  if possibleTypeArgumentClose 0 ((← get).rest.drop 1) then
     failAt lt ("tsc may read this '<' as the start of type arguments; " ++
       "add parentheses around the comparison")
 
@@ -604,11 +604,79 @@ def parseParam (optionalOK : Bool) (isField : Bool := false) : ParseM Param := d
       else "default parameter values are not supported; remove the default and pass the value explicitly at each call")
   return { span := ← spanFrom t.span.start, name, optional, type }
 
+/-- One place of an array binding: a name, a hole, or the end before a rest
+element. A final hole or comma stays outside the printed subset. -/
+def placeStep (places : Array (Option String)) : ParseM (Array (Option String) × Bool) := do
+  let t ← peek
+  if t.isPunct "..." then return (places, false)
+  if t.isPunct "," then
+    discard advance
+    return (places.push none, true)
+  if t.isPunct "]" then
+    failAt t (if places.isEmpty then "an empty array pattern is not supported"
+      else "a ',' before the ']' of an array pattern is not supported")
+  if t.isPunct "[" || t.isPunct "{" then failAt t "nested destructuring is not supported"
+  let name ← readName
+  let next ← peek
+  if next.isPunct "=" then failAt next "default values are not supported"
+  if next.isPunct "]" then return (places.push (some name), false)
+  unless next.isPunct "," do unexpected next "',' or ']'"
+  discard advance
+  return (places.push (some name), true)
+
+/-- The rest element of an array pattern, if present. -/
+def readRest : ParseM (Option String) := do
+  if !(← peek).isPunct "..." then return none
+  discard advance
+  let t ← peek
+  if t.isPunct "[" || t.isPunct "{" then failAt t "nested destructuring is not supported"
+  let name ← readName
+  let next ← peek
+  if next.isPunct "=" then failAt next "default values are not supported"
+  if next.isPunct "," then failAt next "nothing may follow the rest element of an array pattern"
+  return some name
+
+/-- An array pattern, from its `[` through its `]`. -/
+def readPattern : ParseM ArrayPattern := do
+  discard advance
+  let elems ← iterate (← budget) #[] placeStep
+  let rest ← readRest
+  let _ ← expectPunct "]"
+  return { elems := elems.toList, rest }
+
+/-- Array binding diagnostics identify the callback pattern, rather than
+suggesting another pair of parentheses around the arrow. -/
+def readCallbackPattern : ParseM ArrayPattern := fun s =>
+  match readPattern s with
+  | .ok pattern s' => .ok pattern s'
+  | .error error s' =>
+    if error.message == "nested destructuring is not supported" then
+      .error { error with message := "nested array or object patterns in callback parameters are not supported" } s'
+    else .error error s'
+
+/-- A callback parameter is a name or a flat array binding. Ordinary
+function declarations continue to use `parseParam`. -/
+def parseCallbackParam : ParseM Param := do
+  let t ← peek
+  if t.isPunct "{" then
+    failAt t "object patterns in callback parameters are not supported; name the parameter and read its fields"
+  if !t.isPunct "[" then return ← parseParam false
+  let pattern ← readCallbackPattern
+  if pattern.rest.isSome then
+    failAt t "rest elements in callback array patterns are not supported; use names and holes"
+  let mut type := none
+  if (← peek).isPunct ":" then
+    discard advance
+    type := some (← parseType (← budget))
+  let next ← peek
+  if next.isPunct "=" then failAt next "default values in callback array patterns are not supported"
+  return { span := ← spanFrom t.span.start, name := "", type, pattern := some pattern }
+
 /-- The kinds of the first tokens of an arrow function: `a =>`, `()`, `(a,`,
 `(a:` or `(a) =>`. No other expression starts with one of them, because the
 subset has no comma operator, and a name in an expression is never followed by
 `:` or `=>`. -/
-def arrowStart : List TokenKind → Bool
+def namedArrowStart : List TokenKind → Bool
   | a :: b :: rest =>
     (a matches .ident _) && b == .punct "=>" ||
       a == .punct "(" && (b == .punct ")" || (b matches .ident _) && match rest with
@@ -617,9 +685,52 @@ def arrowStart : List TokenKind → Bool
         | [] => false)
   | _ => false
 
+/-- Look past a pattern parameter list. Only an immediate arrow is enough:
+return annotations need a probe with the surrounding expression context. -/
+def patternArrowTail (depth : Nat) : List TokenKind → Bool
+  | [] => false
+  | .punct "(" :: rest | .punct "[" :: rest | .punct "{" :: rest =>
+    patternArrowTail (depth + 1) rest
+  | .punct ")" :: rest | .punct "]" :: rest | .punct "}" :: rest =>
+    if depth == 0 then rest.head? == some (.punct "=>")
+    else patternArrowTail (depth - 1) rest
+  | .eof :: _ => false
+  | _ :: rest => patternArrowTail depth rest
+
+/-- Named parameters keep their short probe. A leading pattern needs its
+matching closing parenthesis before it can be distinguished from an array
+or object expression in parentheses. -/
+def arrowStart (ks : List TokenKind) : Bool :=
+  namedArrowStart ks || match ks with
+    | .punct "(" :: rest =>
+      (rest.head? == some (.punct "[") || rest.head? == some (.punct "{")) &&
+        patternArrowTail 0 rest
+    | _ => false
+
+/-- The same scan on tokens avoids mapping the unconsumed file to kinds at
+each expression. Ordinary named heads still inspect at most four tokens. -/
+def patternArrowTailTokens (depth : Nat) : List Token → Bool
+  | [] => false
+  | t :: rest =>
+    match t.kind with
+    | .punct "(" | .punct "[" | .punct "{" => patternArrowTailTokens (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then rest.head?.map (·.kind) == some (.punct "=>")
+      else patternArrowTailTokens (depth - 1) rest
+    | .eof => false
+    | _ => patternArrowTailTokens depth rest
+
 /-- An arrow function starts at the next token. -/
 def startsArrow : ParseM Bool := do
-  return arrowStart (((← get).rest.take 4).map (·.kind))
+  let rest := (← get).rest
+  return namedArrowStart ((rest.take 4).map (·.kind)) ||
+    match rest with
+    | t :: more =>
+      t.kind == .punct "(" &&
+        (more.head?.map (·.kind) == some (.punct "[") ||
+          more.head?.map (·.kind) == some (.punct "{")) &&
+        patternArrowTailTokens 0 more
+    | [] => false
 
 /-- Skip a balanced return annotation up to the arrow. Delimiters inside an
 object, tuple, generic type or parenthesized type do not end the annotation. -/
@@ -723,6 +834,20 @@ def parseArrowParams : ParseM (List Param) := do
   let _ ← expectPunct ")"
   return params.toList
 
+/-- The parameters of an arrow function in an expression: as
+`parseArrowParams` reads them, but each item in parentheses may be a flat
+array binding. A local function with a body in braces keeps
+`parseArrowParams`, so its parameters stay names. -/
+def parseCallbackParams : ParseM (List Param) := do
+  let t ← peek
+  if !t.isPunct "(" then
+    let name ← readName
+    return [{ span := t.span, name, type := none }]
+  discard advance
+  let params ← iterate (← budget) #[] (listStep ")" (fun _ => pure ()) parseCallbackParam)
+  let _ ← expectPunct ")"
+  return params.toList
+
 mutual
 
 /-- An expression where a `,` would be the comma operator. -/
@@ -758,7 +883,7 @@ expression: a body in braces is refused. -/
 def parseArrow (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let first ← peek
-  let params ← parseArrowParams
+  let params ← parseCallbackParams
   let t ← peek
   if t.isPunct ":" then failAt t "return types of arrow functions are not supported"
   if !t.isPunct "=>" then
@@ -970,51 +1095,6 @@ def parseVarDecl : ParseM VarDecl := do
   diagnoseArrowDefault
     (head := some (if decl.init.isSome then defaultArrowInitializer head.rest else [])) endStatement
   return decl
-
-/-- One step of the loop over the places of an array pattern, after the `[`
-or after a `,`: a `,` alone is a hole, and a name takes the `,` after it. The
-loop stops before a `...`, and after a name that the `]` follows. A `]` where
-a place starts would leave the pattern empty or end it with a hole or a `,`.
-JavaScript allows such patterns, but the parser refuses them, so that the
-last place is always a name or the rest element. -/
-def placeStep (places : Array (Option String)) : ParseM (Array (Option String) × Bool) := do
-  let t ← peek
-  if t.isPunct "..." then return (places, false)
-  if t.isPunct "," then
-    discard advance
-    return (places.push none, true)
-  if t.isPunct "]" then
-    failAt t (if places.isEmpty then "an empty array pattern is not supported"
-      else "a ',' before the ']' of an array pattern is not supported")
-  if t.isPunct "[" || t.isPunct "{" then failAt t "nested destructuring is not supported"
-  let name ← readName
-  let next ← peek
-  if next.isPunct "=" then failAt next "default values are not supported"
-  if next.isPunct "]" then return (places.push (some name), false)
-  unless next.isPunct "," do unexpected next "',' or ']'"
-  discard advance
-  return (places.push (some name), true)
-
-/-- The rest element of an array pattern, `...name`, if one comes. Only the
-`]` may follow it. -/
-def readRest : ParseM (Option String) := do
-  if !(← peek).isPunct "..." then return none
-  discard advance
-  let t ← peek
-  if t.isPunct "[" || t.isPunct "{" then failAt t "nested destructuring is not supported"
-  let name ← readName
-  let next ← peek
-  if next.isPunct "=" then failAt next "default values are not supported"
-  if next.isPunct "," then failAt next "nothing may follow the rest element of an array pattern"
-  return some name
-
-/-- An array pattern, from its `[` through its `]`. -/
-def readPattern : ParseM ArrayPattern := do
-  discard advance
-  let elems ← iterate (← budget) #[] placeStep
-  let rest ← readRest
-  let _ ← expectPunct "]"
-  return { elems := elems.toList, rest }
 
 /-- `: T`, if a `:` comes. -/
 def readAnnotation : ParseM (Option TypeExpr) := do
