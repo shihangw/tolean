@@ -470,17 +470,28 @@ def boolIndex (params : List (String × IR.Ty)) (binding : String → Option IR.
   indexItems params binding fuel e == some .bool
 
 /-- Whether the link proof of the function with `params` and `body` is the
-one from before #425 (`go_loop_link_plain`): the function reads a slice of
-bools in a loop body and indexes nothing outside its loops. The loop lemma
-has read each index then, and the newer proof, which names each element and
-cases on each test of an index, costs more than the plain split on a bool
-(`Bool2Loop` in tests/certificates/issue-425.go). -/
-def plainLink (params : List (String × IR.Ty)) (body : IR.Body) : Bool :=
+one from before #425 (`go_loop_link_plain`): the function reads two levels
+of a slice of bools in a loop body, and nothing else indexes it deeper. The
+loop lemma has read each index then, and the newer proof, which names each
+element and cases on each test of an index, costs more than the plain split
+on a bool (`Bool2Loop` in tests/certificates/issue-425.go).
+
+Nothing outside the loops may index, and no function that the body calls
+may index either, at any depth of calls: `depths` holds the levels that
+each earlier function reads, its callees' included (`bodyIndexDepth`). The
+plain proof unfolds such a callee with a split at each index, and exceeds
+the heartbeat limit (`HiddenOutside` in issue-425.go). Every read in a loop
+body reads at most two levels, since a deeper read beside the bool exceeds
+the limit in the loop step (`MixedLoop` in issue-425.go). -/
+def plainLink (depths : List (String × Nat)) (params : List (String × IR.Ty))
+    (body : IR.Body) : Bool :=
   let bound := binders body
   let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
+  let reads (e : IR.Expr) := isIndex e && !(e matches .ext .sliceSet _)
   !((outerParts body).any isIndex) &&
-    (loopParts body).any fun e =>
-      isIndex e && !(e matches .ext .sliceSet _) && boolIndex params binding (bound.length + 8) e
+    body.refs.all (fun r => (depths.lookup r.name).all (· == 0)) &&
+    (loopParts body).all (fun e => !reads e || indexDepth binding (bound.length + 8) e ≤ 2) &&
+    (loopParts body).any fun e => reads e && boolIndex params binding (bound.length + 8) e
 
 /-- How many levels of index the function with `params` and `body` reads,
 counting the byte of a string as one, an index of structs or bools as one
@@ -530,7 +541,12 @@ each of these holds:
   not of a literal of bools.
 - An index of a slice of structs or bools reads at most two levels outside
   a loop body and one inside (`structIndex`, `boolIndex`), or two of bools
-  inside when nothing outside the loops indexes (`plainLink`). An index of
+  inside when nothing outside the loops indexes, directly or through a
+  callee (`plainLink`).
+- Beside a read of a slice of bools in a loop body, every other read in the
+  function and every callee reads one level. Beside a read of a slice of
+  structs in a loop body, every other read in a loop body reads one level,
+  and every other read and callee two. An index of
   structs reads one level as the argument of a call, such as the receiver
   of a method.
 
@@ -684,14 +700,35 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   else if (loopParts body).any (fun e => structIdx e && depth e > 1) then
     some "only one level of index of a slice of structs in a loop body has a certificate yet (#425)"
   -- Two levels of bools in a loop body take the plain link proof, which
-  -- Lean accepts only when nothing outside the loops indexes (`plainLink`).
-  else if (loopParts body).any (fun e => boolIdx e && depth e > 1) && !plainLink params body then
-    some "only one level of index of a slice of bools in a loop body has a certificate yet, or two when nothing outside the loops indexes (#425)"
+  -- Lean accepts only when nothing else in the function, its callees
+  -- included, indexes, and no read in the loop reads more than two levels
+  -- (`plainLink`).
+  else if (loopParts body).any (fun e => boolIdx e && depth e > 1) && !plainLink depths params body then
+    some "only one level of index of a slice of bools in a loop body has a certificate yet, or two when nothing outside the loops, its callees included, indexes and no read in the loop reads more than two levels (#425)"
   else if (loopParts body).any (fun e => boolIdx e && depth e > 2) then
     some "only up to two levels of index of a slice of bools in a loop body have a certificate yet (#425)"
   else if (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
       (fun (_, args) => args.any fun a => structIdx a && depth a > 1) then
     some "only one level of index of a slice of structs as the receiver of a method or the argument of a call has a certificate yet (#425)"
+  -- A loop body that reads both a slice of bools and another index splits
+  -- on the bool for each case of the other read, so the step or the link
+  -- exceeds the limit once the other read, anywhere in the function or in a
+  -- function it calls, reads two levels (`MixedLoop`, `MixedBool`,
+  -- `HiddenOutside` and `HiddenBool` in issue-425.go). The deepest of the
+  -- other reads and callees sets the limit for all of them together.
+  else if (loopParts body).any (fun e => boolIdx e) &&
+      ((es.any fun e => reads e && depth e > 1 && !((loopParts body).contains e && boolIdx e)) ||
+       body.refs.any fun r => (depths.lookup r.name).any (· > 1)) then
+    some "only one level of index beside a read of a slice of bools in a loop body has a certificate yet, also in the functions it calls (#425)"
+  -- The same holds for a slice of structs and another read in a loop body
+  -- (`MixedStruct` in issue-425.go). Outside the loop, in the function or
+  -- a function it calls, two levels pass and three exceed the limit
+  -- (`MixedPt1OuterD3` and `MixedPt1HelperD3` in tests/go/enumerate).
+  else if (loopParts body).any (fun e => structIdx e) &&
+      ((loopParts body).any (fun e => reads e && depth e > 1 && !structIdx e) ||
+       (es.any fun e => reads e && depth e > 2 && !structIdx e) ||
+       body.refs.any fun r => (depths.lookup r.name).any (· > 2)) then
+    some "only one level of index beside a read of a slice of structs in a loop body, and two outside it and in the functions it calls, have a certificate yet (#425)"
   -- Outside a loop, two levels of a local list literal exceed the cases
   -- that `go_bools` splits (`Lit2` in issue-425.go).
   else if (outerParts body).any (fun e => reads e && literalRoot e && depth e > 1) then
@@ -1065,7 +1102,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  {if loopSet.isEmpty then "go_link" else if plainLink params body then "go_loop_link_plain" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
+      s!"  {if loopSet.isEmpty then "go_link" else if plainLink indexDepths params body then "go_loop_link_plain" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call. -/\n" ++
       s!"theorem {cname} {binders} :\n" ++

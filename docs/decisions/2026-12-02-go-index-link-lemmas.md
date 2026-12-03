@@ -67,7 +67,14 @@ that had certificates before (#425).
   The exception is two levels of bools in a loop body of a function that
   indexes nothing outside its loops. There the link proof from before
   this change, which splits on the bool, passes where the new one runs out
-  of heartbeats, so the generator keeps the old proof for that shape. A
+  of heartbeats, so the generator keeps the old proof for that shape.
+  A callee that indexes counts as an index outside the loops, since the
+  old proof unfolds it. Reads of two families also cost more together:
+  beside a read of bools in a loop body, any other read of two levels,
+  in the function or a callee, exceeds the limit, and so does one of two
+  levels in a loop body beside a read of structs, or one of three levels
+  elsewhere. Main admits some of these and Lean rejects them there too.
+  The allowlist refuses them until compositional link lemmas exist. A
   method on an index of structs rejects two levels even outside a loop, so
   the allowlist admits one level as the receiver of a method or the
   argument of a call. A helper that reads an index of structs or bools
@@ -91,9 +98,12 @@ that had certificates before (#425).
   literal of structs. Nine fixed shapes add range over a string, over a
   slice of strings and over a row of one, a struct field that holds a
   slice, a method of such a struct, range over a slice of structs and over
-  its rows, and nested loops. It certifies each case and compiles every
-  certificate that covers a function. Of the 1,173 cases, 140 get theorems
-  that Lean accepts, 555 are refused, 478 do not translate, and none fail.
+  its rows, and nested loops. Forty-four mixed cases put a read of bools or
+  structs of one or two levels in a loop body beside an index of ints of
+  one to four levels, in the same loop body, outside it or in a helper. It
+  certifies each case and compiles every certificate that covers a
+  function. Of the 1,217 cases, 153 get theorems that Lean accepts, 586 are
+  refused, 478 do not translate, and none fail.
   Most cases that do not translate are subset limits: a slice of a struct
   that holds a struct, a call of a method that indexes on an index, range
   over a string, a slice field and nested loops. Before the struct and

@@ -292,3 +292,84 @@ func LitBool(i int) int {
 	}
 	return 0
 }
+
+// Deep4At reads four levels outside a loop.
+func Deep4At(g [][][][]int, a, b, c, d int) int { return g[a][b][c][d] }
+
+// HiddenOutside calls Deep4At before a loop that branches on two levels of
+// a slice of bools.
+//
+// Refused: the callee indexes, so the plain link proof unfolds it with a
+// split at each index and exceeds the heartbeat limit.
+func HiddenOutside(g [][][][]int, flags [][]bool, a, b, c, d, j int) int {
+x := Deep4At(g, a, b, c, d)
+s := 0
+for i := 0; i < 2; i++ {
+if flags[i][j] {
+s++
+}
+}
+return s + x
+}
+
+// HiddenBool calls Deep2 before a loop that branches on one level of a
+// slice of bools.
+//
+// Refused: beside a bool read in a loop, a callee that reads two levels
+// exceeds the heartbeat limit in the link proof. Main admits it and Lean
+// rejects it there too.
+func HiddenBool(g [][]int, flags []bool, a, b int) int {
+x := Deep2(g, a, b)
+s := 0
+for i := 0; i < 2; i++ {
+if flags[i] {
+s++
+}
+}
+return s + x
+}
+
+// MixedLoop branches on two levels of a slice of bools and adds three
+// levels of a slice of ints in the same loop body.
+//
+// Refused: the loop step splits on the bool for each case of the int read
+// and exceeds the heartbeat limit.
+func MixedLoop(g [][][]int, flags [][]bool, j, k int) int {
+s := 0
+for i := 0; i < 2; i++ {
+if flags[i][j] {
+s += g[i][j][k]
+}
+}
+return s
+}
+
+// MixedBool reads two levels outside a loop that branches on one level of a
+// slice of bools.
+//
+// Refused: as HiddenBool, with the read in the function itself. Main admits
+// it and Lean rejects it there too.
+func MixedBool(g [][]int, flags []bool, a, b int) int {
+x := g[a][b]
+s := 0
+for i := 0; i < 2; i++ {
+if flags[i] {
+s++
+}
+}
+return s + x
+}
+
+// MixedStruct adds a field of one level of a slice of structs and two levels
+// of a slice of ints in one loop body.
+//
+// Refused: the loop step unfolds the struct for each case of the int read
+// and exceeds the heartbeat limit. Main admits it and Lean rejects it there
+// too.
+func MixedStruct(g [][]int, ps []Point, a int) int {
+s := 0
+for i := 0; i < 2; i++ {
+s += ps[i].X + g[i][a]
+}
+return s
+}
