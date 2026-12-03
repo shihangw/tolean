@@ -83,13 +83,13 @@ theorem Laid.append : ∀ {ts : List Token} {l₁ l₂ : List (List Word)}, Laid
 
 /-- One line, which a line break or nothing follows. -/
 theorem Laid.one {ts : List Token} {l : List Word} (h : Laid ts [l]) :
-    Touching ts l ∧ ∀ y ∈ ts.tail, NoBreak y := by
+    Touching ts l ∧ GtOK ts := by
   obtain ⟨a, b, rfl, ha, hn, _, hb⟩ := h
   simp [Laid] at hb; subst hb; simpa using ⟨ha, hn⟩
 
 /-- A line, and the lines after it. -/
 theorem Laid.cons {ts : List Token} {l : List Word} {ls : List (List Word)} (h : Laid ts (l :: ls)) :
-    ∃ a b, ts = a ++ b ∧ Touching a l ∧ (∀ y ∈ a.tail, NoBreak y) ∧
+    ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧
       (∀ y ∈ b.head?, y.newlineBefore = true) ∧ Laid b ls := h
 
 
@@ -145,7 +145,7 @@ theorem varDecl_ss {T : Edition} (hB : ArrowBlocksRead blk T) (kind : VarKind) (
     (hd : VarDecl.wf T ⟨kind, name, some t, some e⟩ = true)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, some t, some e⟩))
-    (hn : ∀ y ∈ ts.tail, NoBreak y) :
+    (hn : GtOK ts) :
     ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, some t, some e⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
@@ -154,7 +154,15 @@ theorem varDecl_ss {T : Edition} (hB : ArrowBlocksRead blk T) (kind : VarKind) (
   simp only [VarDecl.words, VarKind.word_eq] at ht
   obtain ⟨kw, ts₁, rfl, hkw, h₁⟩ := Touching.cons_one (by simpa using ht)
   obtain ⟨nm, ts₂, rfl, hnm, h₂⟩ := Touching.cons_one (by simpa [identWord] using h₁)
-  obtain ⟨colon, ts₃, rfl, hcolon, h₃⟩ := Touching.cons_one (by simpa [punctWord] using h₂)
+  obtain ⟨colon, ts₃, rfl, hcolon, h₃, htf⟩ := Touching.cons_one' (by simpa [punctWord] using h₂)
+    (by
+      intro v hv he
+      cases hw : t.words with
+      | nil => simp [hw] at hv; simp_all [punctWord]
+      | cons w ws =>
+        simp at hv
+        have hm : v ∈ t.words := by simp [hw, ← hv]
+        exact t.no_lineBreak (he ▸ hm))
   obtain ⟨tts, ts₄, rfl, htt, h₄⟩ := Touching.append_split h₃
   obtain ⟨eq, ts₅, rfl, heq, h₅⟩ := Touching.cons_one (by simpa [punctWord] using h₄)
   obtain ⟨ets, ts₆, rfl, het, h₆⟩ := Touching.append_split h₅
@@ -166,14 +174,15 @@ theorem varDecl_ss {T : Edition} (hB : ArrowBlocksRead blk T) (kind : VarKind) (
   let s₃ : ParseState := { s₂ with rest := tts ++ eq :: (ets ++ semi :: rest), left := s₂.left - 1, lastStop := colon.span.stop }
   have hl₃ : s₃.left = s₃.rest.length := by simp [s₃, s₂, s₁, hl, hs']
   obtain ⟨t', s₄, hpt, het', hL₄⟩ := parseType_budget t hwt s₃ tts (eq :: (ets ++ semi :: rest)) rfl hl₃
-    htt.kinds (fun y hy => hn y (by simp [hy])) (by simp) (followsType_eq_semi (.inl heq))
+    htt.kinds (Touching.noBreak_all htt (fun w hw he => t.no_lineBreak (he ▸ hw))
+      (fun y hy => htf y (by cases tts <;> simp_all))) (by simp) (followsType_eq_semi (.inl heq))
   have hs₄ : s₄.rest = eq :: (ets ++ semi :: rest) := hL₄.rest_eq
   have hl₄ : s₄.left = s₄.rest.length := by rw [hL₄.left_eq, hL₄.rest_eq]
   let s₅ : ParseState := { s₄ with rest := ets ++ semi :: rest, left := s₄.left - 1, lastStop := eq.span.stop }
   have hl₅ : s₅.left = s₅.rest.length := by simp [s₅, hl₄, hs₄]
   have hT₅ : s₅.target = T := by simp [s₅, hL₄.target_eq, s₃, s₂, s₁, hT]
   obtain ⟨e', s₆, hpe, he', hL₆⟩ := parseAssign_budget e hwe hB s₅ ets (semi :: rest) hT₅ rfl hl₅ het
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hn.tail.tail.tail.right.tail.left (by simp)
     (endsAssign_separator hsemi (by simp [separators])) (afterOK_semicolon_seen hae hsemi _)
   have hs₆ : s₆.rest = semi :: rest := hL₆.rest_eq
   have hnot : nm.kind ≠ .punct "[" ∧ nm.kind ≠ .punct "{" := by rw [hnm]; simp
@@ -205,7 +214,7 @@ theorem varDecl_ns {T : Edition} (hB : ArrowBlocksRead blk T) (kind : VarKind) (
     (hd : VarDecl.wf T ⟨kind, name, none, some e⟩ = true)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, none, some e⟩))
-    (hn : ∀ y ∈ ts.tail, NoBreak y) :
+    (hn : GtOK ts) :
     ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, none, some e⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
@@ -224,7 +233,7 @@ theorem varDecl_ns {T : Edition} (hB : ArrowBlocksRead blk T) (kind : VarKind) (
   let s₅ : ParseState := { s₂ with rest := ets ++ semi :: rest, left := s₂.left - 1, lastStop := eq.span.stop }
   have hl₅ : s₅.left = s₅.rest.length := by simp [s₅, s₂, s₁, hl, hs']
   obtain ⟨e', s₆, hpe, he', hL₆⟩ := parseAssign_budget e hwe hB s₅ ets (semi :: rest) hT rfl hl₅ het
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hn.tail.tail.tail.left (by simp)
     (endsAssign_separator hsemi (by simp [separators])) (afterOK_semicolon_seen hae hsemi _)
   have hs₆ : s₆.rest = semi :: rest := hL₆.rest_eq
   have hnot : nm.kind ≠ .punct "[" ∧ nm.kind ≠ .punct "{" := by rw [hnm]; simp
@@ -254,7 +263,7 @@ theorem varDecl_sn {T : Edition} (kind : VarKind) (name : String) (t : TypeExpr)
     (hd : VarDecl.wf T ⟨kind, name, some t, none⟩ = true)
     (s : ParseState) (ts rest : List Token) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, some t, none⟩))
-    (hn : ∀ y ∈ ts.tail, NoBreak y) :
+    (_hn : GtOK ts) :
     ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, some t, none⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
@@ -265,7 +274,15 @@ theorem varDecl_sn {T : Edition} (kind : VarKind) (name : String) (t : TypeExpr)
   simp only [VarDecl.words, VarKind.word_eq] at ht
   obtain ⟨kw, ts₁, rfl, hkw, h₁⟩ := Touching.cons_one (by simpa using ht)
   obtain ⟨nm, ts₂, rfl, hnm, h₂⟩ := Touching.cons_one (by simpa [identWord] using h₁)
-  obtain ⟨colon, ts₃, rfl, hcolon, h₃⟩ := Touching.cons_one (by simpa [punctWord] using h₂)
+  obtain ⟨colon, ts₃, rfl, hcolon, h₃, htf⟩ := Touching.cons_one' (by simpa [punctWord] using h₂)
+    (by
+      intro v hv he
+      cases hw : t.words with
+      | nil => simp [hw] at hv; simp_all [punctWord]
+      | cons w ws =>
+        simp at hv
+        have hm : v ∈ t.words := by simp [hw, ← hv]
+        exact t.no_lineBreak (he ▸ hm))
   obtain ⟨tts, ts₄, rfl, htt, h₄⟩ := Touching.append_split h₃
   obtain ⟨semi, ts₇, rfl, hsemi, h₇⟩ := Touching.cons_one (by simpa [punctWord] using h₄)
   simp [Touching] at h₇; subst h₇
@@ -276,7 +293,8 @@ theorem varDecl_sn {T : Edition} (kind : VarKind) (name : String) (t : TypeExpr)
   let s₃ : ParseState := { s₂ with rest := tts ++ semi :: rest, left := s₂.left - 1, lastStop := colon.span.stop }
   have hl₃ : s₃.left = s₃.rest.length := by simp [s₃, s₂, s₁, hl, hs']
   obtain ⟨t', s₄, hpt, het', hL₄⟩ := parseType_budget t hwt s₃ tts (semi :: rest) rfl hl₃
-    htt.kinds (fun y hy => hn y (by simp [hy])) (by simp) (followsType_eq_semi (.inr hsemi))
+    htt.kinds (Touching.noBreak_all htt (fun w hw he => t.no_lineBreak (he ▸ hw))
+      (fun y hy => htf y (by cases tts <;> simp_all))) (by simp) (followsType_eq_semi (.inr hsemi))
   have hs₄ : s₄.rest = semi :: rest := hL₄.rest_eq
   have hnot : nm.kind ≠ .punct "[" ∧ nm.kind ≠ .punct "{" := by rw [hnm]; simp
   refine ⟨⟨.«let», name, some t', none⟩, s₄, kw :: nm :: colon :: tts, semi, by simp, hsemi, ?_,
@@ -346,7 +364,7 @@ theorem varDecl_nn {T : Edition} (kind : VarKind) (name : String)
 `;` that the printer puts after it. -/
 theorem parseDeclaration_reads {T : Edition} (hB : ArrowBlocksRead blk T) (d : VarDecl) (hd : d.wf T = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
-      Touching ts d.words → (∀ y ∈ ts.tail, NoBreak y) →
+      Touching ts d.words → GtOK ts →
       ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
         d'.erase = d.erase ∧ Leaves s s' (semi :: rest) := by
   intro s ts rest hT hs hl ht hn
@@ -360,7 +378,7 @@ theorem parseDeclaration_reads {T : Edition} (hB : ArrowBlocksRead blk T) (d : V
 /-- A declaration and its `;`. -/
 theorem parseVarDecl_reads {T : Edition} (hB : ArrowBlocksRead blk T) (d : VarDecl) (hd : d.wf T = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
-      Touching ts d.words → (∀ y ∈ ts.tail, NoBreak y) → rest ≠ [] →
+      Touching ts d.words → GtOK ts → rest ≠ [] →
       ∃ d' s', Parse.parseVarDecl blk s = .ok d' s' ∧ d'.erase = d.erase ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr
   obtain ⟨d', s', ts', semi, -, hsemi, hp, hd', hL⟩ := parseDeclaration_reads hB d hd s ts rest hT hs hl ht hn
@@ -542,7 +560,7 @@ theorem stmt_return_some {T : Edition} {loop : Bool} (f : Nat) (hB : BlocksRead 
   have hx2 : x.kind ≠ .punct "}" := fun h => by rw [h] at hx; simp [startsExpr] at hx
   have hx3 : x.kind ≠ .eof := fun h => by rw [h] at hx; simp [startsExpr] at hx
   obtain ⟨e', s₂, hp, he', hL₂⟩ := parseExpression_budget e he hB s₁ (x :: ets') (semi :: rest) hT (by simp [s₁])
-    hl₁ het (fun y hy => hn y (by simp at hy ⊢; simp [hy])) (by simp)
+    hl₁ het hn.tail.left (by simp)
     ⟨endsAssign_separator hsemi (by simp [separators]), fun u hu => by
       simp at hu; subst hu; rw [hsemi]; exact punct_ne (by decide)⟩
     (afterOK_semicolon_seen ha hsemi _)
@@ -587,7 +605,7 @@ theorem stmt_throw {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRead T f
     simpa [keywordWord, hw₀] using h1
   have hxn : x.newlineBefore = false := Touching.after_one h1' hne₀
   obtain ⟨e', s₂, hp, he', hL₂⟩ := parseExpression_budget e he hB s₁ (x :: ets') (semi :: rest) hT (by simp [s₁])
-    hl₁ het (fun y hy => hn y (by simp at hy ⊢; simp [hy])) (by simp)
+    hl₁ het hn.tail.left (by simp)
     ⟨endsAssign_separator hsemi (by simp [separators]), fun u hu => by
       simp at hu; subst hu; rw [hsemi]; exact punct_ne (by decide)⟩
     (afterOK_semicolon_seen ha hsemi _)
@@ -646,7 +664,7 @@ theorem stmt_expr {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T g)
     rw [← this]; exact hk
   have hs' : s.rest = x :: (ets' ++ semi :: rest) := by simpa using hs
   obtain ⟨e', s₂, hp, he', hL₂⟩ := parseExpression_budget e he hB s (x :: ets') (semi :: rest) hT (by simp [hs'])
-    hl het (fun y hy => hn y (by simp at hy ⊢; simp [hy])) (by simp)
+    hl het hn.left (by simp)
     ⟨endsAssign_separator hsemi (by simp [separators]), fun u hu => by
       simp at hu; subst hu; rw [hsemi]; exact punct_ne (by decide)⟩
     (afterOK_semicolon_seen ha hsemi _)
@@ -951,7 +969,7 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRead T
 /-- The type of a destructuring, if it has one, which the `=` follows. -/
 theorem readAnnotation_reads (type : Option TypeExpr) (hw : (match type with | some t => t.wf | none => true) = true)
     (s : ParseState) (ts : List Token) (u : Token) (rest : List Token) (hs : s.rest = ts ++ u :: rest)
-    (hl : s.left = s.rest.length) (ht : Touching ts (typeAnnotation type)) (hn : ∀ y ∈ ts, NoBreak y)
+    (hl : s.left = s.rest.length) (ht : Touching ts (typeAnnotation type))
     (hu : u.kind = .punct "=") :
     ∃ type' s', Parse.readAnnotation s = .ok type' s' ∧ type'.map TypeExpr.erase = type.map TypeExpr.erase ∧
       Leaves s s' (u :: rest) := by
@@ -967,12 +985,14 @@ theorem readAnnotation_reads (type : Option TypeExpr) (hw : (match type with | s
   | some t =>
     simp only at hw
     simp only [typeAnnotation] at ht
-    obtain ⟨colon, tts, rfl, hcolon, htt⟩ := Touching.cons_one (by simpa [punctWord] using ht)
+    obtain ⟨colon, tts, rfl, hcolon, htt, htf⟩ := Touching.cons_one' (by simpa [punctWord] using ht)
+      (fun w hw he => t.no_lineBreak (he ▸ List.mem_of_mem_head? hw))
     have hs' : s.rest = colon :: (tts ++ u :: rest) := by simpa using hs
     let s₁ := past s colon (tts ++ u :: rest)
     have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
     obtain ⟨t', s₂, hpt, het, hL₂⟩ := parseType_budget t hw s₁ tts (u :: rest) rfl hl₁ htt.kinds
-      (fun y hy => hn y (by simp [hy])) (by simp) (followsType_eq_semi (.inl hu))
+      (Touching.noBreak_all htt (fun w hw he => t.no_lineBreak (he ▸ hw)) htf)
+      (by simp) (followsType_eq_semi (.inl hu))
     refine ⟨some t', s₂, ?_, by simp [het], leaves_trans (leaves_advance hs' hl) hL₂⟩
     simp only [Parse.readAnnotation]
     rw [Parse.bind_eq (Parse.peek_eq hs')]
@@ -988,7 +1008,7 @@ theorem parseDestructure_reads {T : Edition} (hB : ArrowBlocksRead blk T) (start
     (htw : (match type with | some t => t.wf | none => true) = true) (he : init.wfAt T .assign = true)
     (ha : init.afterOK [(.punct ";", false)] = true) (s : ParseState) (ts rest : List Token) (hT : s.target = T)
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length) (ht : Touching ts (destructureWords kind p type init))
-    (hn : ∀ y ∈ ts.tail, NoBreak y) (hr : rest ≠ []) :
+    (hn : GtOK ts) (hr : rest ≠ []) :
     ∃ type' init' s', Parse.parseDestructure blk start s = .ok (.destructure ⟨start, s'.lastStop⟩ kind p type' init') s' ∧
       type'.map TypeExpr.erase = type.map TypeExpr.erase ∧ init'.erase = init.erase ∧ Leaves s s' rest := by
   simp only [destructureWords, VarKind.word_eq] at ht
@@ -1008,14 +1028,14 @@ theorem parseDestructure_reads {T : Edition} (hB : ArrowBlocksRead blk T) (start
     (by simp) hpt'
   have hl₅ : s₅.left = s₅.rest.length := by rw [hL₅.left_eq, hL₅.rest_eq]
   obtain ⟨type', s₆, hty, hte, hL₆⟩ := readAnnotation_reads type htw s₅ tts eq (ets ++ semi :: rest)
-    hL₅.rest_eq hl₅ htt (fun y hy => hn y (by simp [hy])) heq
+    hL₅.rest_eq hl₅ htt heq
   have hs₆ : s₆.rest = eq :: (ets ++ semi :: rest) := hL₆.rest_eq
   have hl₆ : s₆.left = s₆.rest.length := by rw [hL₆.left_eq, hL₆.rest_eq]
   let s₇ := past s₆ eq (ets ++ semi :: rest)
   have hl₇ : s₇.left = s₇.rest.length := by simp [s₇, hl₆, hs₆]
   have hT₇ : s₇.target = T := by simp [s₇, hL₆.target_eq, hL₅.target_eq, s₁, hT]
   obtain ⟨init', s₈, hpe, hie, hL₈⟩ := parseAssign_budget init he hB s₇ ets (semi :: rest) hT₇ rfl hl₇ het
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hn.tail.tail.right.right.tail.left (by simp)
     (endsAssign_separator hsemi (by simp [separators])) (afterOK_semicolon_seen ha hsemi _)
   have hs₈ : s₈.rest = semi :: rest := hL₈.rest_eq
   let s₉ : ParseState := { s₈ with rest := rest, left := s₈.left - 1, lastStop := semi.span.stop }
@@ -1037,7 +1057,9 @@ theorem stmt_destructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRe
     (type : Option TypeExpr) (init : Expr) (hw : (Stmt.destructure sp kind p type init).wf T fn loop = true) :
     ReadsS T fn loop (Parse.parseStatement (f + 1)) (.destructure sp kind p type init) := by
   intro s ts rest hT _ _ hs hl ht hr _
-  simp only [Stmt.wf, Bool.and_eq_true] at hw
+  have hw : ((p.wf = true ∧ type.elim true TypeExpr.wf = true) ∧
+      init.wfAt T .assign = true) ∧ init.afterOK [(.punct ";", false)] = true := by
+    cases type <;> simpa only [Stmt.wf, Option.elim, Bool.and_eq_true] using hw
   obtain ⟨⟨⟨hp, htw⟩, he⟩, ha⟩ := hw
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
@@ -1050,7 +1072,10 @@ theorem stmt_destructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRe
   have hs' : s.rest = kw :: lb :: (pts' ++ (ts'' ++ rest)) := by simpa using hs
   -- A `[` after the keyword starts a destructuring.
   have hb : (s.rest[1]?.getD s.eof).isPunct "[" = true := by simp [hs', Token.isPunct, hlb]
-  obtain ⟨type', init', s', hp', hte, hie, hL⟩ := parseDestructure_reads hB kw.span.start kind p type init hp htw he ha
+  obtain ⟨type', init', s', hp', hte, hie, hL⟩ := parseDestructure_reads hB kw.span.start kind p type init hp
+    (by cases type with
+        | none => rfl
+        | some t => simpa only [Option.elim] using htw) he ha
     s _ rest hT hs hl h1 hn hr
   refine ⟨.destructure ⟨kw.span.start, s'.lastStop⟩ kind p type' init', s', ?_, by simp [Stmt.erase, hte, hie], hL⟩
   simp only [Parse.parseStatement]
@@ -1066,7 +1091,7 @@ theorem parseObjectDestructure_reads {T : Edition} (hB : ArrowBlocksRead blk T) 
     (ha : init.afterOK [(.punct ";", false)] = true) (s : ParseState) (ts rest : List Token) (hT : s.target = T)
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Touching ts (objectDestructureWords kind p type init))
-    (hn : ∀ y ∈ ts.tail, NoBreak y) (hr : rest ≠ []) :
+    (hn : GtOK ts) (hr : rest ≠ []) :
     ∃ p' type' init' s', Parse.parseObjectDestructure blk start s =
         .ok (.objectDestructure ⟨start, s'.lastStop⟩ kind p' type' init') s' ∧
       p'.erase = p.erase ∧ type'.map TypeExpr.erase = type.map TypeExpr.erase ∧
@@ -1084,19 +1109,19 @@ theorem parseObjectDestructure_reads {T : Edition} (hB : ArrowBlocksRead blk T) 
   have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
   obtain ⟨p', s₅, hrp, hpe, hL₅⟩ := parseObjectPattern_budget p hp hpw hB
     s₁ pts (tts ++ eq :: (ets ++ semi :: rest)) (by simpa [s₁] using hT) rfl hl₁ hpt
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hn.tail.left (by simp)
   have hp' : p'.isObjectPattern = true := by
     rw [← Expr.isObjectPattern_erase p', hpe, Expr.isObjectPattern_erase p, hp]
   have hl₅ : s₅.left = s₅.rest.length := by rw [hL₅.left_eq, hL₅.rest_eq]
   obtain ⟨type', s₆, hty, hte, hL₆⟩ := readAnnotation_reads type htw s₅ tts eq (ets ++ semi :: rest)
-    hL₅.rest_eq hl₅ htt (fun y hy => hn y (by simp [hy])) heq
+    hL₅.rest_eq hl₅ htt heq
   have hs₆ : s₆.rest = eq :: (ets ++ semi :: rest) := hL₆.rest_eq
   have hl₆ : s₆.left = s₆.rest.length := by rw [hL₆.left_eq, hL₆.rest_eq]
   let s₇ := past s₆ eq (ets ++ semi :: rest)
   have hl₇ : s₇.left = s₇.rest.length := by simp [s₇, hl₆, hs₆]
   have hT₇ : s₇.target = T := by simp [s₇, hL₆.target_eq, hL₅.target_eq, s₁, hT]
   obtain ⟨init', s₈, hpi, hie, hL₈⟩ := parseAssign_budget init he hB s₇ ets (semi :: rest) hT₇ rfl hl₇ het
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hn.tail.right.right.tail.left (by simp)
     (endsAssign_separator hsemi (by simp [separators])) (afterOK_semicolon_seen ha hsemi _)
   have hs₈ : s₈.rest = semi :: rest := hL₈.rest_eq
   let s₉ : ParseState := { s₈ with rest := rest, left := s₈.left - 1, lastStop := semi.span.stop }
@@ -1118,7 +1143,10 @@ theorem stmt_objectDestructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : Bl
     (type : Option TypeExpr) (init : Expr) (hw : (Stmt.objectDestructure sp kind p type init).wf T fn loop = true) :
     ReadsS T fn loop (Parse.parseStatement (f + 1)) (.objectDestructure sp kind p type init) := by
   intro s ts rest hT _ _ hs hl ht hr _
-  simp only [Stmt.wf, Bool.and_eq_true] at hw
+  have hw : (((p.isObjectPattern = true ∧ p.wfAt T .primary = true) ∧
+      type.elim true TypeExpr.wf = true) ∧ init.wfAt T .assign = true) ∧
+      init.afterOK [(.punct ";", false)] = true := by
+    cases type <;> simpa only [Stmt.wf, Option.elim, Bool.and_eq_true] using hw
   obtain ⟨⟨⟨⟨hp, hpw⟩, htw⟩, he⟩, ha⟩ := hw
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
@@ -1133,8 +1161,11 @@ theorem stmt_objectDestructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : Bl
   have hs' : s.rest = kw :: lb :: (pts' ++ (ts'' ++ rest)) := by simpa using hs
   have hb : ¬ (s.rest[1]?.getD s.eof).isPunct "[" = true := by simp [hs', Token.isPunct, hlb]
   have ho : (s.rest[1]?.getD s.eof).isPunct "{" = true := by simp [hs', Token.isPunct, hlb]
-  obtain ⟨p', type', init', s', hp', hpe, hte, hie, hL⟩ := parseObjectDestructure_reads
-    kw.span.start kind p type init hp hpw htw he ha s _ rest hT hs hl h1 hn hr
+  obtain ⟨p', type', init', s', hp', hpe, hte, hie, hL⟩ := parseObjectDestructure_reads hB
+    kw.span.start kind p type init hp hpw
+    (by cases type with
+        | none => rfl
+        | some t => simpa only [Option.elim] using htw) he ha s _ rest hT hs hl h1 hn hr
   refine ⟨.objectDestructure ⟨kw.span.start, s'.lastStop⟩ kind p' type' init', s', ?_,
     by simp [Stmt.erase, hpe, hte, hie], hL⟩
   simp only [Parse.parseStatement]
@@ -1340,7 +1371,7 @@ theorem parseSignature_reads {T : Edition} (name : String) (typeParams : List St
       s.rest = ts ++ lb :: rest → s.left = s.rest.length →
       Touching ts (keywordWord "function" :: identWord name :: typeParamWords typeParams ++
         enclose "(" ")" (params.map Param.words) ++ typeAnnotation rt) →
-      (∀ y ∈ ts.tail, NoBreak y) → lb.kind = .punct "{" →
+      GtOK ts → lb.kind = .punct "{" →
       ∃ ps' rt' s', Parse.parseSignature s = .ok (name, typeParams, ps', rt') s' ∧
         ps'.map Param.erase = params.map Param.erase ∧ rt'.map TypeExpr.erase = rt.map TypeExpr.erase ∧
         Leaves s s' (lb :: rest) := by
@@ -1352,7 +1383,7 @@ theorem parseSignature_reads {T : Edition} (name : String) (typeParams : List St
   obtain ⟨pts, rts, rfl, hpts, hrts⟩ := Touching.append_split h₃
   obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [enclose] using hpts)
   have hnot1 : nm.kind ≠ .punct "*" := by rw [hnm]; simp
-  have hn' : ∀ y ∈ its, NoBreak y := fun y hy => hn y (by simp [hy])
+  have hn' : GtOK its := hn.tail.tail.right.left.tail.left
   cases rt with
   | none =>
     simp [typeAnnotation, Touching] at hrts; subst hrts
@@ -1393,7 +1424,9 @@ theorem parseSignature_reads {T : Edition} (name : String) (typeParams : List St
           (leaves_advance hs₄ (by rw [hL₄.left_eq, hs₄]))))))
   | some t =>
     have htw : t.returnWF = true := hrt t rfl
-    obtain ⟨colon, tts, rfl, hcolon, htt⟩ := Touching.cons_one (by simpa [typeAnnotation, punctWord] using hrts)
+    obtain ⟨colon, tts, rfl, hcolon, htt, htf⟩ :=
+      Touching.cons_one' (by simpa [typeAnnotation, punctWord] using hrts)
+        (fun w hw he => t.no_lineBreak (he ▸ List.mem_of_mem_head? hw))
     have hs' : s.rest = fk :: nm :: (gts ++ lp :: (its ++ rp :: (colon :: (tts ++ (lb :: rest))))) := by
       simpa using hs
     let s₁ := past s fk (nm :: (gts ++ lp :: (its ++ rp :: (colon :: (tts ++ (lb :: rest))))))
@@ -1417,7 +1450,8 @@ theorem parseSignature_reads {T : Edition} (name : String) (typeParams : List St
     let s₅' : ParseState := { s₅ with rest := tts ++ (lb :: rest), left := s₅.left - 1, lastStop := colon.span.stop }
     have hl₅' : s₅'.left = s₅'.rest.length := by simp [s₅', s₅, hL₄.left_eq]
     obtain ⟨t', s₆, hpt, het, hL₆⟩ := parseReturnType_reads t htw s₅' tts (lb :: rest) rfl hl₅' htt.kinds
-      (fun y hy => hn y (by simp [hy])) (by simp) (followsType_punct hlb (by simp))
+      (Touching.noBreak_all htt (fun w hw he => t.no_lineBreak (he ▸ hw)) htf)
+      (by simp) (followsType_punct hlb (by simp))
       (by simp [Token.isIdent, hlb])
     have hs₆ : s₆.rest = lb :: rest := by simpa using hL₆.rest_eq
     refine ⟨res.toList, some t', s₆, ?_, hes, by simp [het], ?_⟩
@@ -1463,7 +1497,10 @@ theorem stmt_funDecl {T : Edition} {fn loop : Bool} (g : Nat) (sp : Span) (name 
     (hb : ReadsS T true false (Parse.parseBlock g) (.block bsp bs)) :
     ReadsS T fn loop (Parse.parseStatement (g + 1)) (.funDecl sp name tps params rt (.block bsp bs)) := by
   intro s ts rest hT hF _ hs hl hlaid hr _
-  simp only [Stmt.wf, Bool.and_eq_true, List.all_eq_true] at hw
+  have hw : ((((((fn = true ∧ exprName name = true) ∧ (∀ n ∈ tps, typeName n = true)) ∧
+      (∀ p ∈ params, p.wf = true)) ∧ rt.elim true TypeExpr.returnWF = true) ∧
+      (Stmt.block bsp bs).isBlock = true) ∧ Stmt.wf T true false (.block bsp bs) = true) := by
+    cases rt <;> simpa only [Stmt.wf, Option.elim, Bool.and_eq_true, List.all_eq_true] using hw
   obtain ⟨⟨⟨⟨⟨⟨hfn, hname⟩, htps⟩, hps⟩, hrt⟩, -⟩, -⟩ := hw
   have hF' : s.inFunction = true := hF.trans hfn
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons] at hlaid
@@ -1761,7 +1798,7 @@ theorem stmt_if_none {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T
   let s₂ : ParseState := { s₁ with rest := tts ++ rp :: (b ++ rest), left := s₁.left - 1, lastStop := lp.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
   obtain ⟨test', s₃, hpt, het, hL₃⟩ := parseExpression_budget test hwe hB s₂ tts (rp :: (b ++ rest)) hT rfl hl₂ htt
-    (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp) (EndsExpr.closer hrp)
+    hna.tail.tail.left (by simp) (EndsExpr.closer hrp)
     (afterOK_closer_seen hae hrp _)
   have hs₃ : s₃.rest = rp :: (b ++ rest) := hL₃.rest_eq
   let s₄ : ParseState := { s₃ with rest := b ++ rest, left := s₃.left - 1, lastStop := rp.span.stop }
@@ -1809,7 +1846,7 @@ theorem stmt_if_some {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T
   let s₂ : ParseState := { s₁ with rest := tts ++ rp :: (b₁ ++ ek :: (b₃ ++ rest)), left := s₁.left - 1, lastStop := lp.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
   obtain ⟨test', s₃, hpt, het, hL₃⟩ := parseExpression_budget test hwe hB s₂ tts (rp :: (b₁ ++ ek :: (b₃ ++ rest)))
-    hT rfl hl₂ htt (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp) (EndsExpr.closer hrp)
+    hT rfl hl₂ htt hna.tail.tail.left (by simp) (EndsExpr.closer hrp)
     (afterOK_closer_seen hae hrp _)
   have hs₃ : s₃.rest = rp :: (b₁ ++ ek :: (b₃ ++ rest)) := hL₃.rest_eq
   let s₄ : ParseState := { s₃ with rest := b₁ ++ ek :: (b₃ ++ rest), left := s₃.left - 1, lastStop := rp.span.stop }
@@ -1875,7 +1912,7 @@ theorem stmt_while {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T (
   let s₂ : ParseState := { s₁ with rest := tts ++ rp :: (b ++ rest), left := s₁.left - 1, lastStop := lp.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
   obtain ⟨test', s₃, hpt, het, hL₃⟩ := parseExpression_budget test hwe hB s₂ tts (rp :: (b ++ rest)) hT rfl hl₂ htt
-    (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp) (EndsExpr.closer hrp)
+    hna.tail.tail.left (by simp) (EndsExpr.closer hrp)
     (afterOK_closer_seen hae hrp _)
   have hs₃ : s₃.rest = rp :: (b ++ rest) := hL₃.rest_eq
   let s₄ : ParseState := { s₃ with rest := b ++ rest, left := s₃.left - 1, lastStop := rp.span.stop }
@@ -1926,7 +1963,7 @@ theorem parseForOf_reads {T : Edition} {fn loop : Bool} (h : Nat) (hB : BlocksRe
   let s₅ : ParseState := { s₄ with rest := its ++ rp :: (b ++ rest), left := s₄.left - 1, lastStop := ofk.span.stop }
   have hl₅ : s₅.left = s₅.rest.length := by simp [s₅, s₄, s₃, s₂, s₁, hl, hs']
   obtain ⟨it', s₆, hpi, hei, hL₆⟩ := parseAssign_budget it hwe hB s₅ its (rp :: (b ++ rest)) hT rfl hl₅ hit
-    (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp)
+    hna.tail.tail.tail.tail.tail.left (by simp)
     (endsAssign_separator hrp (by simp [separators])) (afterOK_closer_seen hae hrp _)
   have hs₆ : s₆.rest = rp :: (b ++ rest) := hL₆.rest_eq
   let s₇ : ParseState := { s₆ with rest := b ++ rest, left := s₆.left - 1, lastStop := rp.span.stop }
@@ -2003,7 +2040,7 @@ theorem parseForOfPattern_reads {T : Edition} (hB : ArrowBlocksRead blk T) {fn :
     (s : ParseState) (lb ofk rp : Token) (pts its b rest : List Token) (hT : s.target = T) (hF : s.inFunction = fn)
     (hs : s.rest = lb :: (pts ++ ofk :: (its ++ rp :: (b ++ rest)))) (hl : s.left = s.rest.length)
     (hpt : Touching pts p.words.tail) (hofk : ofk.kind = .ident "of") (hit : Touching its it.words)
-    (hn : ∀ y ∈ its, NoBreak y) (hrp : rp.kind = .punct ")") (hbl : Laid b body.wordLines) (hr : rest ≠ [])
+    (hn : GtOK its) (hrp : rp.kind = .punct ")") (hbl : Laid b body.wordLines) (hr : rest ≠ [])
     (hopen : body.openIf = true → ∀ u ∈ rest.head?, u.kind ≠ .keyword "else") :
     ∃ it' body' s', Parse.parseForOfPattern blk parseBody start kind s =
         .ok (.forOfPattern ⟨start, s'.lastStop⟩ kind p it' body') s' ∧
@@ -2015,7 +2052,7 @@ theorem parseForOfPattern_reads {T : Edition} (hB : ArrowBlocksRead blk T) {fn :
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hl₁, hs₁]
   have hT₂ : s₂.target = T := by simp [s₂, hL₁.target_eq, hT]
   obtain ⟨it', s₃, hpi, hei, hL₃⟩ := parseAssign_budget it hwe hB s₂ its (rp :: (b ++ rest)) hT₂ rfl hl₂ hit
-    (fun y hy => hn y (List.mem_of_mem_tail hy)) (by simp)
+    hn (by simp)
     (endsAssign_separator hrp (by simp [separators])) (afterOK_closer_seen hae hrp _)
   have hs₃ : s₃.rest = rp :: (b ++ rest) := hL₃.rest_eq
   let s₄ : ParseState := { s₃ with rest := b ++ rest, left := s₃.left - 1, lastStop := rp.span.stop }
@@ -2063,7 +2100,7 @@ theorem parseForOf_pattern_reads {T : Edition} {fn loop : Bool} (h : Nat) (hB : 
   let s₃ := past s₂ kk (lb :: (pts' ++ ofk :: (its ++ rp :: (b ++ rest))))
   have hl₃ : s₃.left = s₃.rest.length := by simp [s₃, s₂, s₁, hl, hs']
   obtain ⟨it', body', s', hpp, hei, heb, hL'⟩ := parseForOfPattern_reads hB fk.span.start kind p it body hp hwe hae hb
-    s₃ lb ofk rp pts' its b rest hT hF rfl hl₃ hpt' hofk hit (fun y hy => hna y (by simp [hy])) hrp hbl hr hopen
+    s₃ lb ofk rp pts' its b rest hT hF rfl hl₃ hpt' hofk hit hna.tail.tail.tail.tail.right.tail.left hrp hbl hr hopen
   have hlp' : lp.kind ≠ .ident "await" := by rw [hlp]; simp
   refine ⟨.forOfPattern ⟨fk.span.start, s'.lastStop⟩ kind p it' body', s', ?_, by simp [Stmt.erase, hei, heb], leaves_trans (leaves_advance hs' hl)
     (leaves_trans (leaves_advance (s := s₁) rfl (by simp [s₁, hl, hs']))
@@ -2179,7 +2216,7 @@ theorem VarDecl.three_tokens {ts : List Token} (d : VarDecl) (h : Touching ts d.
 /-- The declaration at the start of a counted `for`, up to its `;`. -/
 theorem parseForDeclaration_reads {T : Edition} (hB : ArrowBlocksRead blk T) (d : VarDecl) (hd : d.wf T = true) (hi : d.inFree = true)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
-    (hl : s.left = s.rest.length) (ht : Touching ts d.words) (hn : ∀ y ∈ ts.tail, NoBreak y) :
+    (hl : s.left = s.rest.length) (ht : Touching ts d.words) (hn : GtOK ts) :
     ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseForDeclaration blk s = .ok d' s' ∧
       d'.erase = d.erase ∧ Leaves s s' (semi :: rest) := by
   obtain ⟨d', s', ts', semi, hts, hsemi, hp, hd', hL⟩ := parseDeclaration_reads hB d hd s ts rest hT hs hl ht hn
@@ -2197,7 +2234,7 @@ theorem parseForDeclaration_reads {T : Edition} (hB : ArrowBlocksRead blk T) (d 
 /-- The first part of a counted `for` and its `;`: nothing, or a declaration. -/
 theorem forInit_reads {T : Edition} (hB : ArrowBlocksRead blk T) (init : Option VarDecl) (hw : VarDecl.forWF T init = true)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
-    (hl : s.left = s.rest.length) (ht : Touching ts (forInitWords init)) (hn : ∀ y ∈ ts.tail, NoBreak y)
+    (hl : s.left = s.rest.length) (ht : Touching ts (forInitWords init)) (hn : GtOK ts)
     (hr : rest ≠ []) :
     ∃ i' s₁ semi s₂, Parse.unlessPunct ";" (Parse.parseForDeclaration blk) s = .ok i' s₁ ∧
       Parse.expectPunct ";" s₁ = .ok semi s₂ ∧ i'.map VarDecl.erase = init.map VarDecl.erase ∧
@@ -2225,7 +2262,7 @@ theorem forInit_reads {T : Edition} (hB : ArrowBlocksRead blk T) (init : Option 
 theorem forPart_reads {T : Edition} (hB : ArrowBlocksRead blk T) {stop : String} (hstop : stop = ";" ∨ stop = ")") (o : Option Expr)
     (hw : Expr.optWF T stop o = true) (s : ParseState) (ts : List Token) (c : Token) (rest : List Token)
     (hT : s.target = T) (hs : s.rest = ts ++ c :: rest) (hl : s.left = s.rest.length)
-    (ht : Touching ts (optWords o)) (hn : ∀ y ∈ ts.tail, NoBreak y) (hc : c.kind = .punct stop) :
+    (ht : Touching ts (optWords o)) (hn : GtOK ts) (hc : c.kind = .punct stop) :
     ∃ o' s', Parse.unlessPunct stop (do Parse.parseExpression blk (← Parse.budget)) s = .ok o' s' ∧
       o'.map Expr.erase = o.map Expr.erase ∧ Leaves s s' (c :: rest) := by
   cases o with
@@ -2273,22 +2310,21 @@ theorem parseFor_reads {T : Edition} {fn loop : Bool} (h : Nat) (hB : BlocksRead
   obtain ⟨rp, a₇, rfl, hrp, h₇⟩ := Touching.cons_one (by simpa [punctWord] using h₆)
   simp [Touching] at h₇; subst h₇
   have hs' : s.rest = fk :: lp :: (its ++ (tts ++ semi :: (uts ++ rp :: (b ++ rest)))) := by simpa using hs
-  have hn : ∀ y, y ∈ its ∨ y ∈ tts ∨ y ∈ uts → NoBreak y := fun y hy => hna y (by rcases hy with h | h | h <;> simp [h])
   let s₁ := past s fk (lp :: (its ++ (tts ++ semi :: (uts ++ rp :: (b ++ rest)))))
   let s₂ := past s₁ lp (its ++ (tts ++ semi :: (uts ++ rp :: (b ++ rest))))
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
   obtain ⟨i', s₃, semi₁, s₄, hpi, hps₁, hei, hL₄⟩ := forInit_reads hB init hwi s₂ its
-    (tts ++ semi :: (uts ++ rp :: (b ++ rest))) hT rfl hl₂ hit (fun y hy => hn y (.inl (List.mem_of_mem_tail hy)))
+    (tts ++ semi :: (uts ++ rp :: (b ++ rest))) hT rfl hl₂ hit hna.tail.tail.left
     (by simp)
   have hl₄ : s₄.left = s₄.rest.length := by rw [hL₄.left_eq, hL₄.rest_eq]
   obtain ⟨t', s₅, hpt, het, hL₅⟩ := forPart_reads hB (.inl rfl) test hwt s₄ tts semi (uts ++ rp :: (b ++ rest))
-    (hL₄.target_eq.trans hT) hL₄.rest_eq hl₄ htt (fun y hy => hn y (.inr (.inl (List.mem_of_mem_tail hy)))) hsemi
+    (hL₄.target_eq.trans hT) hL₄.rest_eq hl₄ htt hna.tail.tail.right.left hsemi
   have hs₅ : s₅.rest = semi :: (uts ++ rp :: (b ++ rest)) := hL₅.rest_eq
   let s₆ : ParseState := { s₅ with rest := uts ++ rp :: (b ++ rest), left := s₅.left - 1, lastStop := semi.span.stop }
   have hl₆ : s₆.left = s₆.rest.length := by simp [s₆, hL₅.left_eq]
   obtain ⟨u', s₇, hpu, heu, hL₇⟩ := forPart_reads hB (.inr rfl) update hwu s₆ uts rp (b ++ rest)
     (hL₅.target_eq.trans (hL₄.target_eq.trans hT)) rfl hl₆ hut
-    (fun y hy => hn y (.inr (.inr (List.mem_of_mem_tail hy)))) hrp
+    hna.tail.tail.right.right.tail.left hrp
   have hs₇ : s₇.rest = rp :: (b ++ rest) := hL₇.rest_eq
   let s₈ : ParseState := { s₇ with rest := b ++ rest, left := s₇.left - 1, lastStop := rp.span.stop }
   let s₈' : ParseState := { s₈ with loopDepth := s₈.loopDepth + 1 }
@@ -2804,7 +2840,7 @@ theorem parseClause_reads {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksR
     let s₁ := past s kw (tts ++ colon :: (a₂ ++ c :: r))
     have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
     obtain ⟨e', s₂, hpe, hee, hL₂⟩ := parseExpression_budget e hwe hB s₁ tts (colon :: (a₂ ++ c :: r)) hT rfl hl₁
-      htt (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp) (EndsExpr.colon hcolon)
+      htt hna.tail.left (by simp) (EndsExpr.colon hcolon)
       (by rw [List.map_cons, Token.seen, hcolon]; exact (Expr.afterOK_head e (b := [(.punct ":", false)]) hfree (by simp)).trans hae)
     have hs₂ : s₂.rest = colon :: (a₂ ++ c :: r) := hL₂.rest_eq
     have hfree' : e'.lessFree = true := by rw [← Expr.lessFree_erase, hee, Expr.lessFree_erase]; exact hfree
@@ -2893,7 +2929,7 @@ theorem stmt_switch {T : Edition} {fn loop : Bool} (g : Nat) (hB : BlocksRead T 
     { s₁ with rest := tts ++ rp :: lb :: (b₁ ++ rb :: rest), left := s₁.left - 1, lastStop := lp.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
   obtain ⟨disc', s₃, hpd, hed, hL₃⟩ := parseExpression_budget disc hwe hB s₂ tts (rp :: lb :: (b₁ ++ rb :: rest))
-    hT rfl hl₂ htt (fun y hy => hna y (by simp [List.mem_of_mem_tail hy])) (by simp) (EndsExpr.closer hrp)
+    hT rfl hl₂ htt hna.tail.tail.left (by simp) (EndsExpr.closer hrp)
     (afterOK_closer_seen hae hrp _)
   have hs₃ : s₃.rest = rp :: lb :: (b₁ ++ rb :: rest) := hL₃.rest_eq
   let s₄ : ParseState := { s₃ with rest := lb :: (b₁ ++ rb :: rest), left := s₃.left - 1, lastStop := rp.span.stop }
@@ -3005,6 +3041,7 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     | block bsp bs =>
       cases h with
       | block hsp hs =>
+        simp only [Stmt.wf] at hbw hhw
         simp only [Stmt.depth] at hn
         obtain ⟨g, rfl⟩ : ∃ g, f = g + 1 := ⟨f - 1, by omega⟩
         apply stmt_try
@@ -3086,8 +3123,10 @@ theorem allStmts_succ {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllStmts T g) :
     exact stmt_jump f _ "continue" ⟨rfl, .inr rfl⟩ fun sp' => by simp [Stmt.erase]
   | empty sp => exact stmt_empty f sp
   | funDecl sp name tps params rt body =>
-    have hw' := hw
-    simp only [Stmt.wf, Bool.and_eq_true] at hw'
+    have hw' : ((fn && exprName name && tps.all typeName && params.all Param.wf &&
+        rt.elim true TypeExpr.returnWF) && body.isBlock && Stmt.wf T true false body) = true := by
+      cases rt <;> simpa only [Stmt.wf, Option.elim] using hw
+    simp only [Bool.and_eq_true] at hw'
     obtain ⟨⟨_, hblk⟩, hbw⟩ := hw'
     cases body with
     | block bsp bs =>
