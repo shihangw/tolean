@@ -11,8 +11,8 @@ private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
   | .ok file => return file.decls
   | .error _ => throw "the slice test did not parse"
 
-/-- Both sides give the same outcome for `F(input)`, which is `expected`. -/
-private def agree (src : String) (roots : List String) (input : Int)
+/-- Both evaluators give `expected` for `F(inputs)`. -/
+private def agreeInputs (src : String) (roots : List String) (inputs : List Eval.Val)
     (expected : Except Eval.Val Eval.Val) : Bool :=
   match parseDecls src with
   | .error _ => false
@@ -27,8 +27,12 @@ private def agree (src : String) (roots : List String) (input : Int)
         | .ok _ => false
       | none => false
     translated.length == roots.length &&
-      same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ [.int input]) &&
-      same (Eval.runIn (Eval.program decls) "F" [.int input])
+      same (IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ inputs) &&
+      same (Eval.runIn (Eval.program decls) "F" inputs)
+
+private def agree (src : String) (roots : List String) (input : Int)
+    (expected : Except Eval.Val Eval.Val) : Bool :=
+  agreeInputs src roots [.int input] expected
 
 private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\n}\n"
 
@@ -53,8 +57,72 @@ private def refused (src : String) : Bool :=
 -- The index and the value are evaluated first, then the index is tested.
 #guard panics "xs := []int{1}; xs[x] = 5; return 0" 3 "runtime error: index out of range [3] with length 1"
 #guard panics "xs := []int{1}; xs[x] = 5; return 0" (-1) "runtime error: index out of range [-1]"
+-- gc evaluates the right side before the ordinary checks of the left index.
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" (-776) "runtime error: index out of range [-776]"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 2"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 0 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[x]] = ys[13]; return 0" 0 "runtime error: index out of range [13] with length 2"
+#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = xs[x]; return 0")
+#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0")
+#guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
+-- Logical checks are lexical too, even inside an otherwise unused field.
+#guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool true] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool false] (.error (.str "runtime error: index out of range [13] with length 2"))
+-- Go emits only Boolean and/or expressions. Other shared IR conditional
+-- forms fail closed rather than silently losing their nested checks.
+#guard Pure.orderScope (.and (.eq (.ext .sliceAt [.var "ys", .int 13, .int 0]) (.int 0)) (.bool true)) == some (true, false)
+#guard Pure.orderScope (.or (.eq (.ext .sliceAt [.var "ys", .int 13, .int 0]) (.int 0)) (.bool false)) == some (true, false)
+#guard Pure.orderScope (.ite (.bool true) (.int 1) (.int 0)) == none
+#guard Pure.orderScope (.coalesce (.none) (.int 0) false) == none
+#guard Pure.orderScope (.matchNull "x" (.int 0) (.int 1)) == none
+#guard Pure.orderScope (.propAnd (.bool true) (.bool false)) == none
+#guard Pure.orderScope (.propOr (.bool true) (.bool false)) == none
+-- Typed comparison operands retain their materialization phase at any depth.
+#guard Pure.orderScope (.ext .structOperand [.ext .sliceAt [.var "ys", .int 13, .int 0]]) == some (true, false)
+#guard Pure.orderJoin (some (true, false)) (some (false, true)) == some (true, true)
+#guard Pure.orderJoin (some (false, true)) (some (true, false)) == none
+#guard Pure.orderHoist (some (true, true)) == some (true, false)
+#guard refused "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n"
+#guard refused "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n"
+private def hoistedPrefix := "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}; v := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}; return v.I\n}\n"
+#guard agreeInputs hoistedPrefix ["F"] [.int 13, .int 677] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 1] (.ok (.int 1))
+#guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
+#guard agreeInputs hoistedPrefix ["F"] [.int 1, .int 0] (.ok (.int 0))
+-- Materialization is local to a call argument, unlike lexical-call checks.
+private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(i int, j int) int {\nys := []int{0,1}; return Sum(ys[i], Atom{ys[j]}.V)\n}\n"
+#guard agreeInputs callFields ["Sum", "F"] [.int 13, .int 677] (.error (.str "runtime error: index out of range [13] with length 2"))
+#guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 1] (.ok (.int 1))
+#guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
+#guard agreeInputs callFields ["Sum", "F"] [.int 1, .int 0] (.ok (.int 1))
+#guard match parseDecls "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(0, ys[13] + Atom{ys[j]}.V)\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["Sum", "F"]).map (·.2.name) == ["Sum"]
+  | .error _ => false
+#guard match parseDecls "func Sum(a int, b int) int { return a+b }\nfunc Id(a int) int { return a }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(ys[13], Id(ys[j]))\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["Sum", "Id", "F"]).map (·.2.name) == ["Sum", "Id"]
+  | .error _ => false
+#guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
+#guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
+#guard agree "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]; return xs[0]\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
+-- Arithmetic index values are eager; only the target check is deferred.
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[ys[13]+0] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[13/x] = ys[677]; return 0" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[13%x] = ys[677]; return 0" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[(ys[13]+0)] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[x+0] = ys[677]; return 0" 13 "runtime error: index out of range [677] with length 2"
+-- These sources are not deferred even when translation erases their shape.
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int64(ys[13])] = ys[x]; return 0")
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int(ys[13])] = ys[x]; return 0")
+#guard agree "type Pair struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
+-- Unary minus uses the eager path; unary plus is not treated as negation.
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[-ys[13]] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[-ys[1]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 2"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[-ys[1]] = ys[x]; return 0" 0 "runtime error: index out of range [-1]"
+#guard check "xs := []int{7}; ys := []int{0, 1}; xs[-ys[0]] = ys[x]; return xs[0]" 1 1
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[+ys[13]] = ys[x]; return 0")
+#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0")
 -- Refused: a slice that the function does not own, or that a loop reads.
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")

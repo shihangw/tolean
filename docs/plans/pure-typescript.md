@@ -147,9 +147,15 @@ direct regex literal, while `test` may use an alias. Dynamic replacement
 strings remain refused because the translator cannot check their dollar
 patterns. Function replacers remain refused because callback replacement is
 not modeled.
-Flags `i`, `g`, `m`, `s`, `u`, `y`, `d` and `v` remain refused. Global and
-sticky searches need `lastIndex` state, while the other flags change pattern
-or matcher semantics.
+The flags `m` and `s` work in every position, and `s` needs ES2018.
+The flag `i` works on patterns whose characters and class bounds are ASCII,
+because only there is case folding the same in every Unicode version. The
+flags `g` and `y` work on a literal that is the direct argument of `replace`
+or `replaceAll` or the direct receiver of `test`. Such a literal is a new
+object whose `lastIndex` is 0. Elsewhere they are refused, because `test`
+with `g` or `y` needs `lastIndex` state. The flags `u`, `d` and `v` remain
+refused. See the
+[flags decision](../decisions/2026-12-02-regexp-flags.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
 constructor calls. The supported grammar includes capturing and
@@ -418,7 +424,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    flags `g`, `i`, `m`, `s` and `y`, and callback
+    `g` and `y` on aliases, `i` on non-ASCII patterns, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for
@@ -427,11 +433,13 @@ leaves a gap.
     must cover these results and state changes, and certificates need their
     encoders and decoders. See the [RegExp decision](../decisions/2026-11-14-regexp-subset.md).
 30. **P2.** String-keyed Record reads
-    ([#380](https://github.com/shihangw/tolean/issues/380)): carry an outer
-    own-key guard into callbacks and loops, and recognize safe-prefix keys
-    stored in a local or supplied as a literal key alone. Thread guard
-    evidence through the per-element and per-step proofs, and preserve the
-    proof that each key cannot name an inherited member. See the
+    ([#380](https://github.com/shihangw/tolean/issues/380)): a safe-prefix
+    key stored in a local, a literal key alone and an outer guard around an
+    array callback are certified. A guard around a loop, a `reduce` or a
+    sort comparator still does not cover reads inside it, because the loop
+    lemma's invariant would have to carry the guard through every step.
+    Unguarded reads of a plain Record, `trusted` on a non-alias and
+    prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 
 ## Refactors from review

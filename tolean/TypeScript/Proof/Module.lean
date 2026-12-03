@@ -3439,7 +3439,7 @@ theorem constantsFaithful_at {file : String} {m : Module} {ds : List IR.Decl} {i
     (hn : n ∈ Eval.declNames d)
     (hold : (constantNames (m.decls.take i)).contains n = false) :
     ∃ x, constValue? ds n = some x ∧
-      bindingAgrees file (constantNames (m.decls.take i)) n x d = true := by
+      bindingAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) n x d = true := by
   have hlt : i < m.decls.length := by
     rcases Nat.lt_or_ge i m.decls.length with hl | hl
     · exact hl
@@ -3655,7 +3655,7 @@ theorem constantTable_agrees [inst : IR.Constants N] {file : String} {m : Module
         subst hw'
         exact hl
       letI : IR.Constants N := T₀
-      exact bindingAgrees_eval hr hnd hagree hv
+      exact bindingAgrees_eval hr (bigintTable_agrees _) hnd hagree hv
 
 /-- The table that initialization builds for a translated program gives each
 constant that a scope of the program resolves its value in the interpreter. -/

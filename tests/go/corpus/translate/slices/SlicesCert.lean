@@ -9,9 +9,6 @@ open tolean.Go.Eval (Val)
 
 set_option maxRecDepth 20000
 
--- The proved path also translates these functions, which have no theorem here:
--- Scale: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
-
 /-- The declarations of the package, as the parser read them. -/
 def decls : List tolean.Go.Syntax.Decl :=
   [tolean.Go.Syntax.Decl.func
@@ -1245,6 +1242,129 @@ theorem Evens_cert (x0 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Evens x0))) :=
   tolean.Go.Proof.translate_sound decls order "Evens" _ _ _
     (by rw [translated]; exact Evens_link x0)
+
+open tolean in
+/-- The loop over `i` in `Scale` runs as the printed `List.foldlM`. -/
+theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)
+    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)
+    (ρ : tolean.Go.Eval.Env) (hI : ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) ∧ ρ.lookup "k" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")))
+    (hv : ∀ vs, tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.list
+          [tolean.IR.Expr.int 0, tolean.IR.Expr.int 1, tolean.IR.Expr.int 2]
+          (tolean.IR.Ty.int)) = some vs →
+      ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
+    tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["xs"] "i"
+      (tolean.IR.Body.ite
+          (tolean.IR.Expr.ne
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
+            (tolean.IR.Expr.string ""))
+          (tolean.IR.Body.throw
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.after)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceSet)
+                 [tolean.IR.Expr.var "xs",
+                  tolean.IR.Expr.var "i",
+                  tolean.IR.Expr.ext
+                    (tolean.Go.IR.ExprExt.wrap64)
+                    [tolean.IR.Expr.intOp
+                       (tolean.IR.IntOp.mul)
+                       (tolean.IR.Expr.ext
+                         (tolean.Go.IR.ExprExt.sliceAt)
+                         [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
+                       (tolean.IR.Expr.var "k")]],
+               tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceFault)
+                 [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+          (tolean.IR.Body.ite
+            (tolean.IR.Expr.ne
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.sliceFault)
+                [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
+              (tolean.IR.Expr.string ""))
+            (tolean.IR.Body.throw
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.after)
+                [tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceSet)
+                   [tolean.IR.Expr.var "xs",
+                    tolean.IR.Expr.var "i",
+                    tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.wrap64)
+                      [tolean.IR.Expr.intOp
+                         (tolean.IR.IntOp.mul)
+                         (tolean.IR.Expr.ext
+                           (tolean.Go.IR.ExprExt.sliceAt)
+                           [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
+                         (tolean.IR.Expr.var "k")]],
+                 tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.sliceFault)
+                   [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+            (tolean.IR.Body.let
+              "xs"
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.sliceSet)
+                [tolean.IR.Expr.var "xs",
+                 tolean.IR.Expr.var "i",
+                 tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.wrap64)
+                   [tolean.IR.Expr.intOp
+                      (tolean.IR.IntOp.mul)
+                      (tolean.IR.Expr.ext
+                        (tolean.Go.IR.ExprExt.sliceAt)
+                        [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
+                      (tolean.IR.Expr.var "k")]])
+              (tolean.IR.Body.state ["xs"]))))
+      (tolean.IR.Expr.list
+          [tolean.IR.Expr.int 0, tolean.IR.Expr.int 1, tolean.IR.Expr.int 2]
+          (tolean.IR.Ty.int)) rest info) =
+      (tolean.Go.IR.Expr.items fs fuel ρ (tolean.IR.Expr.list
+          [tolean.IR.Expr.int 0, tolean.IR.Expr.int 1, tolean.IR.Expr.int 2]
+          (tolean.IR.Ty.int))).bind fun vs =>
+        afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["xs"] ((fun (t : (List Int)) => [(fun xs => Val.slice (xs.map Val.int)) t]) t)) rest)
+          (vs.foldlM (fun s v => (fun (ρ : tolean.Go.Eval.Env) => (fun (k : Int) => fun (xs : List Int) (i : Int) => (
+        if (Go.sliceFault xs i) ≠ "" then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        else
+          if (Go.sliceFault xs i) ≠ "" then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          else
+            let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
+            pure xs : Except String ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) := by
+  refine exec_foldM _ _ ["xs"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : (List Int)) => [(fun xs => Val.slice (xs.map Val.int)) t]) (fun ρ => tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")
+    (fun (ρ : tolean.Go.Eval.Env) => (fun (k : Int) => fun (xs : List Int) (i : Int) => (
+        if (Go.sliceFault xs i) ≠ "" then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        else
+          if (Go.sliceFault xs i) ≠ "" then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          else
+            let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
+            pure xs : Except String ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))
+    (fun ρ => ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) ∧ ρ.lookup "k" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
+  · intro ρ hI n hn
+    obtain ⟨h0, h1⟩ := hI
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hn
+    rcases hn with rfl <;> simp [h0]
+  · intro ρ s x hI
+    obtain ⟨h0, h1⟩ := hI
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+  · intro ρ hI
+    obtain ⟨h0, h1⟩ := hI
+    simp [tolean.Go.Certify.setNames, set_of_lookup h0]
+
+theorem Scale_link (x0 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Scale"⟩ [Val.int x0] =
+      some (encExcept (fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Scale x0)) := by
+  go_deep_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, Evens_loop1, Scale_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+
+/-- `Scale` returns what the interpreter returns for the same call. -/
+theorem Scale_cert (x0 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Scale" [Val.int x0] =
+      some (encExcept (fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Scale x0)) :=
+  tolean.Go.Proof.translate_sound decls order "Scale" _ _ _
+    (by rw [translated]; exact Scale_link x0)
 
 open tolean in
 /-- The loop over `i` in `Rows` runs as the printed `List.foldl`. -/

@@ -316,6 +316,26 @@ test('top-level constant expressions and readonly values agree with Node', async
       calls: ['label', 'bigints'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
+      file: 'topLevelBigintArithmetic.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedGuards.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedNested.ts',
+      calls: ['notEqual', 'ordered', 'chosen', 'chosenLate', 'maybe', 'list', 'nullableList', 'pair', 'nested']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelNumberNegatedDivision.ts',
+      calls: ['half', 'negZero', 'negZeroIsZero', 'negZeroInverse', 'negZeroDividend', 'negInfinity', 'notANumber', 'chosen']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
       file: 'topLevelBooleanExpressions.ts',
       calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
@@ -440,6 +460,34 @@ export function value(): bigint { return undefined; }
   const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
   expect(mod.value()).toBe(1n);
   expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('top-level bigint divisions by 0n and negative powers stay refused, literal or computed, where Node throws', async () => {
+  const sources = [
+    '6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)',
+    'D / (D - D)', '7n % (D - 2n)', '2n ** (D - 3n)', '(D ** 2n) / (D * D - 4n)',
+    '!(6n / (D - D) === 1n)', 'D > 1n ? 6n % (D - D) : 1n', '6n / D > 2n && 2n ** -D === 1n',
+  ].map(value => `const D = 2n;\nconst A = ${value};\nexport function read(): bigint { return A; }\n`);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const programs = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, source] of sources.entries()) {
+    const result = programs[index];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${source} did not parse`);
+    expect(result.accepted).toBe(false);
+    expect(result.results).toEqual([null]);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-throws-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    await expect(import(pathToFileURL(path).href)).rejects.toThrow(RangeError);
+  }
 });
 
 test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
@@ -2893,6 +2941,106 @@ export function each(r: Counts, id: string): number[] {
   }
 });
 
+// Three more read forms need no guard of their own: a local that a const
+// binds to a safe-prefix key, a literal key that names no Object.prototype
+// property, and a read in an array callback that an enclosing
+// Object.hasOwn guard covers. The interpreter agrees with Node on each, and
+// the certificate generator accepts them with no success premise for the
+// first two. Rebinding the key, a prototype-name prefix, a safe local read
+// in a callback, and a guard around a loop or a reduce stay refused.
+test('Record reads of const keys, literal keys and outer guards agree with Node', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function viaLocal(r: Counts, id: string): number {
+  const key = \`item:\${id}\`;
+  return r[key] ?? 0;
+}
+
+export function literal(r: Counts, id: string): number {
+  return (r["apple"] ?? 0) + id.length;
+}
+
+export function shift(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x) => (r[id] ?? 0) + x);
+  }
+  return [];
+}
+
+export function shiftIndexed(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x, i) => (r[id] ?? 0) + x + i);
+  }
+  return [];
+}
+
+export function shiftPairs(r: Counts, id: string): number[] {
+  const pairs: [number, number][] = [[1, 2], [3, 4]];
+  if (Object.hasOwn(r, id)) {
+    return pairs.map(([x, y]) => (r[id] ?? 0) + x + y);
+  }
+  return [];
+}
+`;
+  const record = { 'item:apple': 3, 'item:toString': 5, apple: 4, toString: 6 };
+  const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
+  const functions = ['viaLocal', 'literal', 'shift', 'shiftIndexed', 'shiftPairs'];
+  const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-key-forms-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+
+  const fixture = join(dir, 'forms.ts');
+  writeFileSync(fixture, source);
+  const translated = spawnSync(tolean, ['translate', fixture, join(dir, 'Forms.lean'), 'Forms'], { encoding: 'utf8' });
+  expect(translated.status, translated.stderr).toBe(0);
+  const certificate = join(dir, 'FormsCert.lean');
+  const certified = spawnSync(tolean, ['certify', fixture, 'Forms', 'Forms', certificate, 'FormsCert'], { encoding: 'utf8' });
+  expect(certified.status, certified.stderr).toBe(0);
+  const text = readFileSync(certificate, 'utf8');
+  expect(text).not.toMatch(/viaLocal_record_success/);
+  expect(text).not.toMatch(/literal_record_success/);
+  expect(text).toMatch(/hown0 : tolean\.TypeScript\.JSRecord\.hasOwn/);
+
+  const refused = [
+    'export function f(r: Counts, id: string): number {\n  let key = `item:${id}`;\n  key = id;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string): number {\n  const key = `to${id}`;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string, xs: number[]): number[] {\n  const key = `item:${id}`;\n  return xs.map((x) => (r[key] ?? 0) + x);\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  let sum = 0;\n  if (Object.hasOwn(r, k)) {\n    for (const x of xs) {\n      sum += (r[k] ?? 0) + x;\n    }\n  }\n  return sum;\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  if (Object.hasOwn(r, k)) {\n    return xs.reduce((a, x) => a + (r[k] ?? 0) + x, 0);\n  }\n  return 0;\n}',
+  ];
+  for (const [i, body] of refused.entries()) {
+    const file = join(dir, `refused${i}.ts`);
+    writeFileSync(file, `type Counts = Record<string, number>;\n${body}\n`);
+    const t = spawnSync(tolean, ['translate', file, join(dir, `Refused${i}.lean`), `Refused${i}`], { encoding: 'utf8' });
+    expect(t.status, t.stderr).toBe(0);
+    const c = spawnSync(tolean, ['certify', file, `Refused${i}`, `Refused${i}`, join(dir, `Refused${i}Cert.lean`), `Refused${i}Cert`], { encoding: 'utf8' });
+    expect(c.status, body).not.toBe(0);
+    expect(c.stderr + c.stdout, body).toMatch(/an unguarded Record<string, V> read can find an inherited Object\.prototype property/);
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.
@@ -3346,11 +3494,12 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
     's.replace(/(?:a)/, "$1")',
     's.replace(/(?:(a))/, "$12")',
     's.replace(/(?:a)/, s)',
-    's.replace(/(?:a)/g, "x")',
+    's.replaceAll(/(?:a)/, "x")',
+    'const r = /(?:a)/g; return s.replace(r, "x");',
     's.replace(/(?:a)/, () => "x")',
   ];
   const programs = bodies.map(body => ({
-    source: `export function f(s: string): string { return ${body}; }`,
+    source: `export function f(s: string): string { ${body.startsWith('const') ? body : `return ${body};`} }`,
     calls: [],
   }));
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
@@ -3359,30 +3508,156 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
   for (const result of results) expect(result.accepted).not.toBe(true);
 });
 
-test('RegExp flags reach the translator, which still refuses each of them', () => {
-  const flags = ['g', 'i', 'm', 's', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', '$'];
-  const programs = flags.map(flag => ({
-    source: `export function f(s: string): boolean { return /(?:a)/${flag}.test(s); }`,
+test('RegExp flags that the model leaves out are refused', () => {
+  // The parser reads g, i, m, s, u and y. The translator refuses `u`
+  // everywhere, `g` and `y` on a literal that is not a fresh object (the
+  // direct receiver of `test` or the direct pattern of `replace` or
+  // `replaceAll`), and `i` on a pattern that is not ASCII.
+  const flags = ['u', 'gg', 'd', 'v', 'x', '$', 'iu', 'yu'];
+  const parsedFlags = ['u', 'iu', 'yu'];
+  const bodies = flags.map(flags => `return /(?:a)/${flags}.test(s);`)
+    .concat(['return /(?:é)/i.test(s);', 'return /(?:\\s)/i.test(s);', 'return /(?:[a-é])/i.test(s);',
+      'return s.replaceAll(/(?:a)/u, "x") === s;', 'return s.replaceAll(/(?:a)/y, "x") === s;',
+      'const r = /(?:a)/g; return r.test(s);', 'const r = /(?:a)/y; return r.test(s);',
+      'const r = /(?:a)/gy; return s.replace(r, "x") === s;', 'return (/(?:a)/g).test(s);',
+      'return (/(?:a)/y).test(s);', 'return [/(?:a)/y][0].test(s);']);
+  const programs = bodies.map(body => ({
+    source: `export function f(s: string): boolean { ${body} }`,
     calls: [],
   }));
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
   expect(run.status, run.stderr).toBe(0);
   const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
-  expect(results).toHaveLength(flags.length);
+  expect(results).toHaveLength(bodies.length);
+  for (const [i, body] of bodies.entries()) {
+    const parsed = i >= flags.length || parsedFlags.includes(flags[i]);
+    expect(results[i]?.parsed, body).toBe(parsed);
+    expect(results[i]?.accepted, body).not.toBe(true);
+  }
+  // The exact diagnostic, with its position, for one case of each refusal.
+  const fresh = "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'";
+  const diagnostics: Array<[string, string, string]> = [
+    ['/(?:a)/u', 'return /(?:a)/u.test(s);', "the regular expression flag 'u' is not supported"],
+    ['/(?:a)/g', 'const r = /(?:a)/g; return r.test(s);', fresh],
+    ['/(?:a)/y', 'const r = /(?:a)/y; return r.test(s);', fresh],
+    ['/(?:a)/gy', 'return (/(?:a)/gy).test(s);', fresh],
+    ['/(?:é)/i', 'return /(?:é)/i.test(s);', "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"],
+  ];
+  const parseErrors = ['gg', 'd', 'v', 'x', '$'].map(flag =>
+    [`/(?:a)/${flag}`, `return /(?:a)/${flag}.test(s);`, `unsupported regular expression flags '${flag}'`] as [string, string, string]);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-regexp-flags-'));
-  for (const [i, flag] of flags.entries()) {
-    const valid = ['g', 'i', 'm', 's', 'u', 'y', 'gi'].includes(flag);
-    expect(results[i]?.parsed, flag).toBe(valid);
-    if (results[i]?.parsed) expect(results[i].accepted, flag).toBe(false);
+  for (const [i, [literal, body, message]] of [...diagnostics, ...parseErrors].entries()) {
     const path = join(dir, `${i}.ts`);
-    writeFileSync(path, programs[i].source);
+    const source = `export function f(s: string): boolean { ${body} }`;
+    writeFileSync(path, source);
     const translated = spawnSync(tolean, ['translate', path, join(dir, `${i}.lean`), 'Test'],
       { encoding: 'utf8' });
-    expect(translated.status, flag).toBe(1);
-    const diagnostic = valid
-      ? `the regular expression flags '${flag}' are not supported: /(?:a)/${flag}`
-      : `unsupported regular expression flags '${flag}'`;
-    expect(translated.stderr.trim(), flag).toBe(`${path}:1:48: ${diagnostic}`);
+    expect(translated.status, body).toBe(1);
+    const diagnostic = i < diagnostics.length ? `${message}: ${literal}` : message;
+    const column = source.indexOf(literal) + 1;
+    expect(translated.stderr.trim(), body).toBe(`${path}:1:${column}: ${diagnostic}`);
+  }
+});
+
+test('RegExp g and y on a literal receiver of test agree with Node', () => {
+  // Each evaluation makes a new object whose lastIndex is 0, so `g` changes
+  // nothing and `y` matches only at index 0.
+  const patterns = ['a', 'b', '^a', 'a$', '', 'a*', 'b|$', '[a-c]+', '.'];
+  const flagSets = ['g', 'y', 'gy', 'gi', 'iy', 'my', 'gmsy'];
+  const inputs = ['', 'a', 'b', 'ab', 'ba', 'bba', 'A', '\na', 'a\nb'];
+  const cases = patterns.flatMap(pattern => flagSets.map(flags => ({ pattern, flags })));
+  const programs = cases.map(({ pattern, flags }) => ({
+    source: `export function f(s: string): boolean { return /(?:${pattern})/${flags}.test(s); }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags }] of cases.entries()) {
+    expect(results[i]?.accepted, `/${pattern}/${flags}`).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `/${pattern}/${flags}: ${JSON.stringify(s)}`)
+        .toEqual(new RegExp(pattern, flags).test(s));
+    }
+  }
+});
+
+test('RegExp replace with y and gy agrees with Node, also after empty matches', () => {
+  // `y` alone replaces a match at index 0. `gy` replaces matches that follow
+  // each other without a gap and stops at the first failure.
+  const patterns = ['', 'a', 'a*', 'a?', 'a|', 'b', '^', '$', '(a)(b)?', '.', 'A'];
+  const cases = [
+    ...patterns.flatMap(pattern => ['y', 'gy', 'iy', 'giy', 'gmy'].map(flags => ({ pattern, flags, method: 'replace' }))),
+    ...patterns.flatMap(pattern => ['gy', 'giy'].map(flags => ({ pattern, flags, method: 'replaceAll' }))),
+  ];
+  const template = '[$&]';
+  const inputs = ['', 'a', 'ab', 'aab', 'bab', 'aaba', 'a\nab', 'AaB', 'ba'];
+  const programs = cases.map(({ pattern, flags, method }) => ({
+    source: `export function f(s: string): string {
+      return s.${method}(/(?:${pattern})/${flags}, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags, method }] of cases.entries()) {
+    const label = `${method} /${pattern}/${flags}`;
+    expect(results[i]?.accepted, label).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      const regex = new RegExp(pattern, flags);
+      const expected = method === 'replace' ? s.replace(regex, template) : s.replaceAll(regex, template);
+      expect(results[i]?.results[j]?.value, `${label}: ${JSON.stringify(s)}`).toEqual(encode(expected));
+    }
+  }
+});
+
+test('RegExp flags i, m and s on test agree with Node', () => {
+  const patterns = ['^a$', 'a.b', '^[a-c]+$', '[^A-C]', 'B', 'k', '^$', '.$', '^\\d[x-z]', '[_-z]', 'ab|^c'];
+  const flagSets = ['', 'i', 'm', 's', 'im', 'is', 'ms', 'ims'];
+  const inputs = ['', 'a', 'A', 'b\na', 'a\nb', 'a\rb', 'a\u2028b', 'AB\n', 'K', '\u212A', '\u017F',
+    'É', 'é', '_', '[', '^', '1X', 'x\nC', 'c\u2029', '\uD800'];
+  const cases = patterns.flatMap(pattern => flagSets.map(flags => ({ pattern, flags })));
+  const programs = cases.map(({ pattern, flags }) => ({
+    source: `export function f(s: string): boolean { return /(?:${pattern})/${flags}.test(s); }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags }] of cases.entries()) {
+    expect(results[i]?.accepted, `/${pattern}/${flags}`).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `/${pattern}/${flags}: ${JSON.stringify(s)}`)
+        .toEqual(new RegExp(pattern, flags).test(s));
+    }
+  }
+});
+
+test('RegExp replace and replaceAll with g agree with Node, also after empty matches', () => {
+  const patterns = ['', 'a', 'a*', '(a?)*b', 'a|', '^', '$', 'b|$', '(a)(b)?', '^.', '.$', 'A'];
+  const flagSets = ['g', 'gi', 'gm', 'gs', 'gims'];
+  const templates = ['', 'x', '[$&]', '<$`|$\'>', '😀'];
+  const inputs = ['', 'a', 'ab', 'aab', 'bab', 'a\nb\na', 'AaB', '\uD800a\uDC00', 'aaa'];
+  const cases = patterns.flatMap(pattern => flagSets.flatMap(flags =>
+    templates.flatMap(template => ['replace', 'replaceAll'].map(method => ({ pattern, flags, template, method })))));
+  const programs = cases.map(({ pattern, flags, template, method }) => ({
+    source: `export function f(s: string): string {
+      return s.${method}(/(?:${pattern})/${flags}, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags, template, method }] of cases.entries()) {
+    const label = `${method} /${pattern}/${flags} ${template}`;
+    expect(results[i]?.accepted, label).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      const regex = new RegExp(pattern, flags);
+      const expected = method === 'replace' ? s.replace(regex, template) : s.replaceAll(regex, template);
+      expect(results[i]?.results[j]?.value, `${label}: ${JSON.stringify(s)}`).toEqual(encode(expected));
+    }
   }
 });
 

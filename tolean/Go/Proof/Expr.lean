@@ -811,6 +811,12 @@ theorem divide_out {op : tolean.IR.Division} {o : BinOp}
               simp [h3, tolean.IR.Division.apply]
   · exact absurd h reject_ne_ok
 
+/-- The typed operand marker changes only the check-order analysis. -/
+theorem structOperand_eval (a : IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext .structOperand [a]) = IR.Expr.eval fs fuel ρ a := by
+  simp only [IR.Expr.eval, IR.Expr.evalList]
+  cases IR.Expr.eval fs fuel ρ a <;> rfl
+
 /-- The code of a binary operator gives what the interpreter gives on the
 values of the operands, or the interpreter panics on a zero divisor. -/
 theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .ok (c, t))
@@ -858,6 +864,13 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
       obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_eq hv
+      rw [structOperand_eval] at hx hy
+      exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
+        (by simp [Eval.binary, he]) (by simp [divisors, divisors.divisorsList])⟩
+    · simp only [pure_ok, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      rw [out_decide] at hv
+      obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_eq hv
       exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
         (by simp [Eval.binary, he]) (by simp [divisors])⟩
     · exact absurd h reject_ne_ok
@@ -879,6 +892,13 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
             (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
             (by simp [divisors, divisors.divisorsList])⟩
       · exact absurd h reject_ne_ok
+    · simp only [pure_ok, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      rw [out_decide] at hv
+      obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_ne hv
+      rw [structOperand_eval] at hx hy
+      exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
+        (by simp [Eval.binary, he]) (by simp [divisors, divisors.divisorsList])⟩
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
@@ -2254,14 +2274,47 @@ theorem setIndex_outcome (vs : List Val) (i : Int) (v : Val) :
     rfl
 
 /-- The code of `x[i] = e` gives a slice only when the interpreter evaluates
-the index and the value to the same slice, or panics because a check of the
-code fails. -/
+the value and then the index to the same slice, or panics because a check of
+the code fails. -/
 theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
     {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
-    (h : translateArgs ctx env exprFuel [i, e] = .ok [(ci, ti), (ce, te)])
+    (h : translateArgs ctx env exprFuel [e, i] = .ok [(ce, te), (ci, ti)])
     {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
     (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSet [.var x, ci, ce]) = some w) :
     ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSet [.var x, ci, ce])) = some ds ∧
+      CheckVals ds ∧ ρs.lookup x = some old ∧
+      ((Eval.evalList p fuel ρs [e, i]).andThen fun
+          | [ve, vi] => Eval.setIndex old vi ve
+          | _ => none) = some (outcome ds w) := by
+  obtain ⟨a, y, z, hx, hy, hz, happ⟩ := out_ext3 hv
+  simp only [IR.Expr.eval] at hx
+  have hl : IR.Expr.evalList fs fuel ρo ([(ce, te), (ci, ti)].map (·.1)) = some [z, y] := by
+    simp [IR.Expr.evalList, hy, hz]
+  obtain ⟨ds, hds, hck, hev⟩ := (expr_sound_aux fs fuel p hp hc exprFuel).2 env _ _ h ρs ρo _ ha hs hl
+  cases a <;> cases y <;> simp [IR.ExprExt.apply] at happ
+  next vs k =>
+  subst happ
+  have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
+      some (.str (sliceFault vs k)) := by
+    simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
+  refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
+  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
+        divisors.divisorsList ([(ce, te), (ci, ti)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
+      simp [divisors, divisors.divisorsList, List.append_assoc]
+    rw [hd]
+    exact evalList_append hds (evalList_single hfault)
+  · rw [ha x]; exact hx
+  · rw [hev]
+    exact outcome_then (setIndex_outcome vs k z)
+
+/-- An eager assignment index is materialized before the right side.
+Only the final target bounds check waits for both operands. -/
+theorem setIndex_first_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+    {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
+    (h : translateArgs ctx env exprFuel [i, e] = .ok [(ci, ti), (ce, te)])
+    {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
+    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSetIndexFirst [.var x, ci, ce]) = some w) :
+    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSetIndexFirst [.var x, ci, ce])) = some ds ∧
       CheckVals ds ∧ ρs.lookup x = some old ∧
       ((Eval.evalList p fuel ρs [i, e]).andThen fun
           | [vi, ve] => Eval.setIndex old vi ve
@@ -2278,7 +2331,7 @@ theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
       some (.str (sliceFault vs k)) := by
     simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
   refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
-  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
+  · have hd : divisors (.ext .sliceSetIndexFirst [.var x, ci, ce]) =
         divisors.divisorsList ([(ci, ti), (ce, te)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
       simp [divisors, divisors.divisorsList]
     rw [hd]

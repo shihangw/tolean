@@ -381,8 +381,8 @@ narrow in the catch handler. The protected body still rejects calls.
 
 #### Regular expressions
 
-The translator accepts `test` on flagless regular expressions with a string
-argument. It also accepts the restricted first-match replacement below.
+The translator accepts `test` on regular expressions with a string
+argument. It also accepts the restricted replacement below.
 It still refuses `match` with a regex argument.
 The parser accepts flagless
 literals that start with a non-capturing group, such as `/(?:a|ab)/`.
@@ -393,10 +393,31 @@ Before a regex statement, end the preceding simple statement with a
 semicolon; do not rely on a line break to separate them.
 
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
-each at most once, and the round-trip proof covers them. The translator
-still refuses every flag, because the evaluator does not model any of them
-yet. The parser refuses `d`, `v`, any other letter and non-letter flags such
-as `$`. It also refuses repeated flags and flags written as escapes.
+each at most once, and the round-trip proof covers them. The parser refuses
+`d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
+repeated flags and flags written as escapes. The translator accepts five flags:
+
+- `m` lets `^` and `$` also match next to a line terminator.
+- `s` lets `.` match a line terminator. It needs the target ES2018 or later.
+- `i` compares characters without case, but only when every character and
+  class bound in the pattern is ASCII. So `/(?:\s)/i` and `/(?:é)/i` are
+  refused. Case-insensitive matching uses the Unicode case tables of the
+  engine, which change between Unicode versions. For an ASCII pattern the
+  result is the same on every version, because the spec never lets a
+  character from 128 up match an ASCII one.
+- `g` and `y` are accepted only on a literal that is the direct argument of
+  `replace` or `replaceAll`, or the direct receiver of `test`, as in
+  `/(?:a)/g.test(s)`. With these flags, `test` reads and writes `lastIndex`,
+  which the model does not keep. Each evaluation of a literal makes a new
+  object whose `lastIndex` is 0, so in these positions the result is fixed.
+  On a variable, or on a literal in parentheses, `g` and `y` are refused.
+- With `g`, `test` behaves as without it. With `y` (sticky), a match must
+  start at index 0. With both, `replace` replaces matches that follow each
+  other without a gap, starting at index 0, and it stops at the first place
+  where no match starts.
+
+The translator refuses `u`, because it changes the pattern grammar and makes
+matching work on code points.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
@@ -404,14 +425,19 @@ corpus tests also compare literal syntax with `tsc` and check source round
 trips. Translation corpus tests cover `test`, and interpreter tests compare
 its results with Node, including repeated calls and UTF-16 surrogate inputs.
 
-The model uses ordered backtracking without flags. It includes character
+The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.
 It proves termination with the remaining minimum and input length, rather
 than interpreting fuel exhaustion as failure to match. See the
 [decision record](../decisions/2026-11-14-regexp-subset.md) for the intended
 source subset and the restrictions on future `match` support.
 
-`s.replace(/(?:pattern)/, "replacement")` replaces the first match. The
+`s.replace(/(?:pattern)/, "replacement")` replaces the first match. With `g`,
+`s.replace(/(?:pattern)/g, "replacement")` and
+`s.replaceAll(/(?:pattern)/g, "replacement")` replace every match. After an
+empty match the search moves on by one code unit, as in JS. `replaceAll`
+needs the target ES2021, and it is refused without `g`, because JS throws a
+`TypeError` there. The
 pattern may contain captures. The replacement must be a string literal, and
 its dollar patterns follow GetSubstitution (§22.1.3.19.1). `$$` gives a
 dollar sign, `$&` the match, `` $` `` the text before it and `$'` the text
@@ -422,8 +448,8 @@ groups.
 The translator refuses `$0`, and `$n` or `$nn` past the last capture. ES2015
 to ES2022 leave those to the engine, and ES2023 gave them a fixed meaning, so
 the result would differ between editions. Dynamic replacements, replacement
-callbacks and regex aliases in this call are also refused. Flags, named
-groups and the other pattern restrictions above still apply. Empty matches
+callbacks and regex aliases in this call are also refused. The flag rules,
+named groups and the other pattern restrictions above still apply. Empty matches
 insert the replacement at the first matching position.
 
 #### Certificates
@@ -770,6 +796,21 @@ const SMALL = LIMIT < 30 ? "small" : "large";
 The operators are arithmetic, bitwise operators and shifts, `+` on strings,
 the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
 Parentheses and `as const` may wrap any part.
+On bigints, `/` truncates toward zero, and `%` takes the sign of the
+dividend, as in JS. The divisor of `/` and `%` and the exponent of `**` may
+be computed from bigint literals and earlier bigint constants:
+
+```ts
+const TWO = 1n + 1n;
+const HALF = 13n / TWO;
+const CUBE = TWO ** (TWO + 1n);
+```
+
+The translator works out the value of such an operand, and refuses the
+constant when the divisor is `0n` or the exponent is negative. Such an
+operation may sit inside other operators, `?:`, and array and tuple
+literals, as in `const XS: ReadonlyArray<bigint> = [13n / TWO]`, but not
+inside an object literal; declare it as a constant of its own there.
 
 An array or object constant must be one that no alias can change. So its
 declared type must be readonly, or the array must end in `as const`:
@@ -839,7 +880,15 @@ certify yet.
   constant itself, or an imported name. The first two throw a
   ReferenceError in JS. Tolean refuses imported names because an import
   cycle could make the read happen before the other file sets the value.
-- `NaN`, `??`, `instanceof`, spreads and template literals in an
+- A bigint division or remainder by `0n`, and a bigint `**` with a negative
+  exponent, whether the operand is a literal or computed. JS throws a
+  RangeError there, and an initializer cannot throw.
+- A computed divisor or exponent that is not bigint arithmetic on literals
+  and earlier constants, such as `N > 1 ? 2n : 3n`. The translator could not
+  check its value.
+- A bigint `/`, `%` or `**` with a computed divisor or exponent inside an
+  object literal.
+- `NaN`, `??`, `instanceof`, `~`, spreads and template literals in an
   initializer. Template literals are refused everywhere for now.
 - An array or object constant whose type is mutable, such as `number[]`,
   or an interface with a field that is not `readonly`.
@@ -1178,7 +1227,23 @@ function count(counts: Record<string, number>, key: string): number {
 }
 ```
 
-A guard must be in the same callback or loop body as the read.
+A guard around an array callback also covers the reads in the callback,
+as long as the callback reads the same record and key. This works for
+`map`, `filter`, `find`, `findIndex`, `findLast`, `some` and `every`:
+
+```ts
+function shift(counts: Record<string, number>, key: string, xs: number[]): number[] {
+  if (Object.hasOwn(counts, key)) {
+    return xs.map((x) => (counts[key] ?? 0) + x);
+  }
+  return xs;
+}
+```
+
+A guard around a loop, a `reduce` or a sort comparator does not cover the
+reads in its body. Put the guard inside the body instead. The proof of a
+loop step must show that every step keeps each fact that it assumes, and
+the certificate generator does not yet write that part for a guard.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
@@ -1194,8 +1259,20 @@ function count(counts: Record<string, number>, id: string): number {
 ```
 
 The certificate for `count` has no premise. A prefix that starts such a
-name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
-key must be written in the read itself, not bound to a local first. See the
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The key
+can also be bound to a local first, when nothing assigns the local again.
+A literal key alone needs no guard when it is not a name of
+`Object.prototype`:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  const key = `item:${id}`;
+  return (counts[key] ?? 0) + (counts["apple"] ?? 0);
+}
+```
+
+A safe local read inside a callback still needs a guard, because the
+callback's proof does not see the binding. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1511,11 +1588,13 @@ Tolean rejects these, among others:
   covers its branch after other bindings. A negated guard that returns or
   continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
   `has` a guard. Required certificates cover each form over number-valued
-  and optional-valued records. A guard outside a callback or loop body
-  does not cover reads inside it.
+  and optional-valued records. A guard around an array callback covers
+  the callback's reads of the same record and key. A guard around a loop,
+  a `reduce` or a sort comparator does not cover reads inside it.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
-  no premise.
+  no premise. Neither does a local bound once to such a key, or a literal
+  key that names no property of `Object.prototype`.
   It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See

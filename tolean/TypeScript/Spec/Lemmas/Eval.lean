@@ -347,6 +347,24 @@ theorem getKey_encRecord_join_of_prefix (p : String) (hp : safeKeyPrefix p = tru
       some (encUndef enc (record.get? (JSString.ofString p ++ s)).join) := by
   rw [getKey_encRecord_of_prefix p hp (encUndef enc) record s, encUndef_join]
 
+/-- The record lookup of a literal key that names no `Object.prototype`
+property, with no guard. -/
+theorem getKey_encRecord_of_literal (p : String) (hp : safeKeyLiteral p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord V) :
+    getKey (record.fields.map fun (k, v) => (k, enc v)) (JSString.ofString p) =
+      some (encUndef enc (record.get? (JSString.ofString p))) := by
+  apply getKey_encRecord_of_success
+  apply (getKey_success_iff _ _).2
+  apply Or.inr
+  simpa [safeKeyLiteral] using hp
+
+/-- The same for a record of optional values, flattened. -/
+theorem getKey_encRecord_join_of_literal (p : String) (hp : safeKeyLiteral p = true) {V : Type}
+    (enc : V → Val N) (record : JSRecord (Option V)) :
+    getKey (record.fields.map fun (k, v) => (k, encUndef enc v)) (JSString.ofString p) =
+      some (encUndef enc (record.get? (JSString.ofString p)).join) := by
+  rw [getKey_encRecord_of_literal p hp (encUndef enc) record, encUndef_join]
+
 /-- A read of a trusted record gives its own property or `undefined`, as the
 record model's lookup does. No premise is needed, because the object has no
 prototype. -/

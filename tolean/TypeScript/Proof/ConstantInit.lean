@@ -76,6 +76,59 @@ theorem stringOrderOf_op {op : BinOp} {p : Bool × Bool} (h : stringOrderOf op =
   cases op <;> simp [stringOrderOf, BinaryOp] at h ⊢
 
 omit [JSNumber N] in
+theorem divisionIs_binary [JSNumber N] {op : BinOp} {d : IR.Division} (h : divisionIs op d = true)
+    {x y : Int} (hy : y ≠ 0) : Eval.binary (N := N) op (.int x) (.int y) = some (.int (d.apply x y)) := by
+  cases op <;> cases d <;> simp [divisionIs] at h <;> simp [Eval.binary, hy, IR.Division.apply]
+
+theorem divisionIs_op {op : BinOp} {d : IR.Division} (h : divisionIs op d = true) : BinaryOp op := by
+  cases op <;> cases d <;> simp [divisionIs, BinaryOp] at h ⊢
+
+omit [JSNumber N] in
+/-- A nonzero bigint literal, perhaps negated or in parentheses, has a
+nonzero value. -/
+theorem constantExpr_nonzero [JSNumber N] {read : String → Option (Val N)} (r : Expr) {q : Int}
+    (h : isNonzeroBigintLiteral r = true) (hv : Eval.constantExpr read r = some (.int q)) : q ≠ 0 := by
+  cases r with
+  | paren _ e =>
+    simp only [isNonzeroBigintLiteral, Eval.constantExpr] at h hv
+    exact constantExpr_nonzero e h hv
+  | unary _ op e =>
+    cases op with
+    | neg =>
+      simp only [isNonzeroBigintLiteral, Eval.constantExpr] at h hv
+      cases he : Eval.constantExpr read e with
+      | none => simp [he] at hv
+      | some w =>
+        cases w <;> simp [he] at hv
+        subst hv
+        have := constantExpr_nonzero e h he
+        omega
+    | _ => simp [isNonzeroBigintLiteral] at h
+  | bigint _ text =>
+    simp only [isNonzeroBigintLiteral, Eval.constantExpr, bigintValue?] at h hv
+    simp only [Option.map_eq_some_iff, Val.int.injEq] at hv
+    obtain ⟨i, hi, rfl⟩ := hv
+    simpa [hi] using h
+  | _ => simp [isNonzeroBigintLiteral] at h
+
+omit [JSNumber N] in
+/-- A bigint literal, perhaps in parentheses, has the value that
+`bigintLiteralNat?` reads. -/
+theorem constantExpr_bigintLiteralNat [JSNumber N] {read : String → Option (Val N)} (r : Expr) {k : Nat}
+    (h : bigintLiteralNat? r = some k) : Eval.constantExpr read r = some (.int k) := by
+  cases r with
+  | paren _ e =>
+    simp only [bigintLiteralNat?, Eval.constantExpr] at h ⊢
+    exact constantExpr_bigintLiteralNat e h
+  | bigint _ text =>
+    simp only [bigintLiteralNat?, bigintValue?, Option.map_eq_some_iff] at h
+    obtain ⟨i, hi, rfl⟩ := h
+    have := bigintLiteral_nonneg hi
+    simp [Eval.constantExpr, hi]
+    omega
+  | _ => simp [bigintLiteralNat?] at h
+
+omit [JSNumber N] in
 /-- An operator other than `&&`, `||`, `??` and `instanceof` evaluates both
 operands, then applies `binary`. -/
 theorem constantExpr_binary [JSNumber N] {read : String → Option (Val N)} {sp : Span} {op : BinOp}
@@ -83,6 +136,171 @@ theorem constantExpr_binary [JSNumber N] {read : String → Option (Val N)} {sp 
     Eval.constantExpr read (.binary sp op l r) =
       (do Eval.binary op (← Eval.constantExpr read l) (← Eval.constantExpr read r)) := by
   cases op <;> simp_all [Eval.constantExpr]
+
+omit [JSNumber N] in
+theorem bigintBinary_op {op : BinOp} {a b k : Int} (h : bigintBinary op a b = some k) : BinaryOp op := by
+  cases op <;> simp [bigintBinary, BinaryOp] at h ⊢
+
+omit [JSNumber N] in
+theorem bigintBinary_binary [JSNumber N] {op : BinOp} {a b k : Int} (h : bigintBinary op a b = some k) :
+    Eval.binary (N := N) op (.int a) (.int b) = some (.int k) := by
+  cases op <;> simp [bigintBinary] at h <;> simp_all [Eval.binary]
+
+omit [JSNumber N] in
+/-- When the bigint arithmetic of `bigintValueOf` gives `k`, the interpreter
+gives `k` too, provided each name that `values` gives a value has that
+value in `read`. -/
+theorem bigintValueOf_eval [JSNumber N] {values : String → Option Int} {read : String → Option (Val N)}
+    (hvals : ∀ n k, values n = some k → ∀ w, read n = some w → w = .int k) (e : Expr) {k : Int}
+    {w : Val N} (h : bigintValueOf values e = some k) (hw : Eval.constantExpr read e = some w) :
+    w = .int k := by
+  cases e with
+  | bigint _ text =>
+    simp only [bigintValueOf] at h
+    simp [Eval.constantExpr, h] at hw
+    exact hw.symm
+  | ident _ name => exact hvals name k h w hw
+  | paren _ a =>
+    simp only [bigintValueOf, Eval.constantExpr] at h hw
+    exact bigintValueOf_eval hvals a h hw
+  | asConst _ a =>
+    simp only [bigintValueOf, Eval.constantExpr] at h hw
+    exact bigintValueOf_eval hvals a h hw
+  | unary _ op a =>
+    cases op with
+    | neg =>
+      simp only [bigintValueOf, Option.map_eq_some_iff] at h
+      obtain ⟨k', hk', rfl⟩ := h
+      simp only [Eval.constantExpr] at hw
+      cases ha : Eval.constantExpr read a with
+      | none => simp [ha] at hw
+      | some u =>
+        rw [bigintValueOf_eval hvals a hk' ha] at ha
+        simp [ha] at hw
+        exact hw.symm
+    | _ => simp [bigintValueOf] at h
+  | binary _ op l r =>
+    cases ha : bigintValueOf values l with
+    | none => simp [bigintValueOf, ha] at h
+    | some a =>
+    cases hb : bigintValueOf values r with
+    | none => simp [bigintValueOf, ha, hb] at h
+    | some b =>
+    have hk : bigintBinary op a b = some k := by simpa [bigintValueOf, ha, hb] using h
+    have hne := bigintBinary_op hk
+    rw [constantExpr_binary hne] at hw
+    cases hu : Eval.constantExpr read l with
+    | none => simp [hu] at hw
+    | some u =>
+    cases hu' : Eval.constantExpr read r with
+    | none => simp [hu, hu'] at hw
+    | some u' =>
+    rw [bigintValueOf_eval hvals l ha hu] at hu
+    rw [bigintValueOf_eval hvals r hb hu'] at hu'
+    simp [hu, hu', bigintBinary_binary hk] at hw
+    exact hw.symm
+  | _ => simp [bigintValueOf] at h
+
+/-- Two tables of the same names in the same order, where each bigint value
+in the first is the value in the second. -/
+def BigintAgrees : List (String × Option Int) → List (String × Option (Val N)) → Prop
+  | [], [] => True
+  | p :: t, p' :: t' =>
+    p.1 = p'.1 ∧ (∀ k w, p.2 = some k → p'.2 = some w → w = .int k) ∧ BigintAgrees t t'
+  | _, _ => False
+
+omit [JSNumber N] in
+theorem BigintAgrees.lookup [JSNumber N] : ∀ {t : List (String × Option Int)} {t' : List (String × Option (Val N))},
+    BigintAgrees t t' → ∀ n k, (t.lookup n).join = some k → ∀ w, (t'.lookup n).join = some w → w = .int k
+  | [], [], _, n, k, h, _, _ => by simp at h
+  | p :: t, p' :: t', ⟨hp, hv, ht⟩, n, k, h, w, hw => by
+    simp only [List.lookup] at h hw
+    rw [hp] at h
+    split at h
+    · rename_i heq
+      simp only [heq, Option.join_some] at h hw
+      exact hv k w h hw
+    · rename_i heq
+      simp only [heq] at hw
+      exact BigintAgrees.lookup ht n k h w hw
+  | [], _ :: _, h, _, _, _, _, _ | _ :: _, [], h, _, _, _, _, _ => h.elim
+
+omit [JSNumber N] in
+theorem BigintAgrees.append [JSNumber N] : ∀ {t : List (String × Option Int)} {t' : List (String × Option (Val N))}
+    {p : String × Option Int} {p' : String × Option (Val N)},
+    BigintAgrees t t' → BigintAgrees [p] [p'] → BigintAgrees (t ++ [p]) (t' ++ [p'])
+  | [], [], _, _, _, h => h
+  | _ :: _, _ :: _, _, _, ⟨hp, hv, ht⟩, h => ⟨hp, hv, BigintAgrees.append ht h⟩
+  | [], _ :: _, _, _, h, _ | _ :: _, [], _, _, h, _ => h.elim
+
+omit [JSNumber N] in
+theorem BigintAgrees.appendList [JSNumber N] : ∀ {t u : List (String × Option Int)}
+    {t' u' : List (String × Option (Val N))},
+    BigintAgrees t t' → BigintAgrees u u' → BigintAgrees (t ++ u) (t' ++ u')
+  | [], _, [], _, _, h => h
+  | _ :: _, _, _ :: _, _, ⟨hp, hv, ht⟩, h => ⟨hp, hv, BigintAgrees.appendList ht h⟩
+  | [], _, _ :: _, _, h, _ | _ :: _, _, [], _, h, _ => h.elim
+
+omit [JSNumber N] in
+theorem BigintAgrees.none_map [JSNumber N] {f : String → Option (Val N)} :
+    ∀ (names : List String), BigintAgrees (names.map (·, none)) (names.map fun n => (n, f n))
+  | [] => trivial
+  | _ :: names => ⟨rfl, fun _ _ h _ => by simp at h, BigintAgrees.none_map names⟩
+
+omit [JSNumber N] in
+theorem bigintDeclValues_agrees [JSNumber N] {readB : String → Option Int} {read : String → Option (Val N)}
+    (hr : ∀ n k, readB n = some k → ∀ w, read n = some w → w = .int k) (d : Decl) :
+    BigintAgrees (bigintDeclValues readB d) (Eval.declValues read d) := by
+  have step : ∀ c : VarDecl, BigintAgrees
+      (if c.kind == .const then [(c.name, c.init.bind (bigintValueOf readB))] else [])
+      (if c.kind == .const then [(c.name, c.init.bind (Eval.constantExpr read))] else []) := by
+    intro c
+    split
+    · refine ⟨rfl, ?_, trivial⟩
+      intro k w hk hw
+      cases hi : c.init with
+      | none => simp [hi] at hk
+      | some e =>
+        simp only [hi, Option.bind_some] at hk hw
+        exact bigintValueOf_eval hr e hk hw
+    · trivial
+  cases d with
+  | exportedVar _ c => exact step c
+  | stmt st =>
+    cases st with
+    | varDecl _ c => exact step c
+    | destructure _ kind p _ _ =>
+      simp only [bigintDeclValues, Eval.declNames, Eval.declValues]
+      split
+      · exact BigintAgrees.none_map _
+      · trivial
+    | objectDestructure _ kind p _ _ =>
+      simp only [bigintDeclValues, Eval.declNames, Eval.declValues]
+      split
+      · exact BigintAgrees.none_map _
+      · trivial
+    | _ => exact trivial
+  | _ => exact trivial
+
+omit [JSNumber N] in
+theorem bigintTable_fold [JSNumber N] : ∀ (ds : List Decl) (t : List (String × Option Int))
+    (t' : List (String × Option (Val N))), BigintAgrees t t' →
+    BigintAgrees
+      (ds.foldl (fun table d => table ++ bigintDeclValues (fun n => (table.lookup n).join) d) t)
+      (ds.foldl (fun table d => table ++ Eval.declValues (fun n => (table.lookup n).join) d) t')
+  | [], _, _, h => h
+  | d :: ds, t, t', h => by
+    simp only [List.foldl_cons]
+    exact bigintTable_fold ds _ _ (BigintAgrees.appendList h
+      (bigintDeclValues_agrees (BigintAgrees.lookup h) d))
+
+omit [JSNumber N] in
+/-- Each bigint value in `bigintTable` is the interpreter's value of the
+constant. -/
+theorem bigintTable_agrees [JSNumber N] (ds : List Decl) :
+    ∀ n k, ((bigintTable ds).lookup n).join = some k →
+      ∀ w, ((Eval.constantTable (N := N) ds).lookup n).join = some w → w = .int k :=
+  BigintAgrees.lookup (bigintTable_fold ds [] [] trivial)
 
 variable [IR.Constants N]
 
@@ -99,7 +317,46 @@ theorem out_ofList {op : IR.ExprExt} {y : IR.Expr} {ys : List IR.Expr} {t : IR.T
   | some ws => exact ⟨ws, rfl, by simpa [hw, ← hy'] using hv⟩
 
 section
-variable {file : String} {earlier : List String} {read : String → Option (Val N)}
+variable {file : String} {earlier : List String} {big : List (String × Option Int)}
+  {read : String → Option (Val N)}
+
+/-- A table constant's output gives the table that the interpreter builds,
+when each checked list of elements gives the interpreter's values. -/
+theorem table_eval {sp : Span} {ctor : String} {ta : List TypeExpr} {args : List Expr} {op : IR.ExprExt}
+    {ys : List IR.Expr} {v : Val N}
+    (h : (match args, ys with
+      | [], [] => tableEmptyOp ctor op
+      | [.array _ elems], [y] =>
+        tableListOp ctor op && match stripAscribe y with
+          | .list zs _ => constAgreesList file earlier big elems zs
+          | _ => false
+      | _, _ => false) = true)
+    (hv : IR.Expr.eval [] 0 [] (.ext op ys) = some v)
+    (hl : ∀ elems zs ws, constAgreesList file earlier big elems zs = true →
+      IR.Expr.evalList [] 0 [] zs = some ws → sizeOf elems < sizeOf args → Eval.constantElems read elems = some ws) :
+    Eval.constantExpr read (.new sp ctor ta args) = some v := by
+  split at h
+  · unfold tableEmptyOp at h
+    split at h
+    all_goals simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
+  · rename_i sp' elems y
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hop, h⟩ := h
+    split at h
+    · rename_i zs t hy
+      obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
+      have he := hl elems zs ws h hws (by simp; omega)
+      unfold tableListOp at hop
+      split at hop
+      · cases hm : Eval.mapOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      · cases hm : Eval.setOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      · cases hop
+    · cases h
+  · cases h
 
 mutual
 
@@ -108,16 +365,17 @@ initializer gives, when each earlier constant that it reads has the same
 value in the IR's table as `read` gives. -/
 theorem constAgrees_eval
     (hr : ∀ name, earlier.contains name = true → ∀ w,
-    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w) :
-    ∀ (e : Expr) (x : IR.Expr) (v : Val N), constAgrees file earlier e x = true →
+    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    (hbig : ∀ n k, (big.lookup n).join = some k → ∀ w, read n = some w → w = .int k) :
+    ∀ (e : Expr) (x : IR.Expr) (v : Val N), constAgrees file earlier big e x = true →
       IR.Expr.eval [] 0 [] x = some v → Eval.constantExpr read e = some v
   | e, x, v, h, hv => by
     have hv0 := hv
     rw [← eval_stripAscribe] at hv
     unfold constAgrees at h
-    have ih := fun a y w (ha : constAgrees file earlier a y = true)
+    have ih := fun a y w (ha : constAgrees file earlier big a y = true)
         (hy : IR.Expr.eval [] 0 [] y = some w) (_ : sizeOf a < sizeOf e) =>
-      constAgrees_eval hr a y w ha hy
+      constAgrees_eval hr hbig a y w ha hy
     generalize stripAscribe x = y at h hv
     split at h
     all_goals try simp only [Bool.and_eq_true, beq_iff_eq] at h
@@ -191,6 +449,42 @@ theorem constAgrees_eval
       have hne := bigintOpOf_op hop
       rw [constantExpr_binary hne, ih _ _ _ hl hp (by simp <;> omega), ih _ _ _ hr' hq (by simp <;> omega)]
       simpa using bigintOpOf_binary hop p q
+    -- Bigint `/` and `%`, by a divisor that is not 0n.
+    next sp op l r d y z =>
+      simp only [Bool.or_eq_true] at h
+      obtain ⟨⟨⟨hop, hnz⟩, hl⟩, hr'⟩ := h
+      obtain ⟨p, q, hp, hq, rfl⟩ := out_division [] 0 hv
+      have hne := divisionIs_op hop
+      have hq' := ih _ _ _ hr' hq (by simp <;> omega)
+      rw [constantExpr_binary hne, ih _ _ _ hl hp (by simp <;> omega), hq']
+      have hq0 : q ≠ 0 := by
+        rcases hnz with hnz | hnz
+        · exact constantExpr_nonzero r hnz hq'
+        · simp only [Option.any_eq_true, bne_iff_ne] at hnz
+          obtain ⟨k, hk, hk0⟩ := hnz
+          have := bigintValueOf_eval hbig r hk hq'
+          simp only [Val.int.injEq] at this
+          rwa [this]
+      simpa using divisionIs_binary hop hq0
+    -- Bigint `**`, by a literal exponent.
+    next sp l r k y =>
+      obtain ⟨hk, hl⟩ := h
+      obtain ⟨p, hp, rfl⟩ := out_bigintPow [] 0 hv
+      rw [constantExpr_binary (by simp), ih _ _ _ hl hp (by simp <;> omega),
+        constantExpr_bigintLiteralNat r (by simpa using hk)]
+      simp [Eval.binary]
+    -- Bigint `**`, by an exponent that is not negative.
+    next sp l r y z =>
+      obtain ⟨⟨hk, hl⟩, hr'⟩ := h
+      obtain ⟨p, q, hp, hq, rfl⟩ := out_bigintPowInt [] 0 hv
+      have hq' := ih _ _ _ hr' hq (by simp <;> omega)
+      simp only [Option.any_eq_true, decide_eq_true_eq] at hk
+      obtain ⟨k, hk, hk0⟩ := hk
+      have hqk := bigintValueOf_eval hbig r hk hq'
+      simp only [Val.int.injEq] at hqk
+      subst hqk
+      rw [constantExpr_binary (by simp), ih _ _ _ hl hp (by simp <;> omega), hq']
+      simp [Eval.binary, Int.not_lt.mpr hk0]
     -- An order on strings.
     next sp op l r le y z =>
       obtain ⟨p, q, hp, hq, rfl⟩ := out_stringOrder [] 0 hv
@@ -256,7 +550,7 @@ theorem constAgrees_eval
       | some ws =>
         simp [hs] at hv
         subst hv
-        simp [Eval.constantExpr, constAgreesList_eval hr elems ys ws h hs]
+        simp [Eval.constantExpr, constAgreesList_eval hr hbig elems ys ws h hs]
     next sp elems ys =>
       simp only [IR.Expr.eval] at hv
       cases hs : IR.Expr.evalList (N := N) [] 0 [] ys with
@@ -264,7 +558,7 @@ theorem constAgrees_eval
       | some ws =>
         simp [hs] at hv
         subst hv
-        simp [Eval.constantExpr, constAgreesList_eval hr elems ys ws h hs]
+        simp [Eval.constantExpr, constAgreesList_eval hr hbig elems ys ws h hs]
     -- Object literals.
     next sp props fields ref args =>
       simp only [IR.Expr.eval] at hv
@@ -273,37 +567,22 @@ theorem constAgrees_eval
       | some ws =>
         simp [hs] at hv
         subst hv
-        simp [Eval.constantExpr, constAgreesProps_eval hr props fields ws h hs]
-    -- `new Map()` and `new Set()`.
-    next => clear ih; simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
-    next => clear ih; simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
-    -- `new Map(items)` and `new Set(items)` on an array literal.
-    next sp ta elems y =>
-      split at h
-      next ys t hy =>
-        obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
-        have he := constAgreesList_eval hr elems ys ws h hws
-        cases hm : Eval.mapOfItems ws with
-        | none => simp [hm, IR.ExprExt.apply] at hv'
-        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
-      all_goals simp at h
-    next sp ta elems y =>
-      split at h
-      next ys t hy =>
-        obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
-        have he := constAgreesList_eval hr elems ys ws h hws
-        cases hm : Eval.setOfItems ws with
-        | none => simp [hm, IR.ExprExt.apply] at hv'
-        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
-      all_goals simp at h
+        simp [Eval.constantExpr, constAgreesProps_eval hr hbig props fields ws h hs]
+    -- `new Map(...)` and `new Set(...)`.
+    next sp ctor ta args op ys =>
+      clear ih
+      exact table_eval h hv fun elems zs ws h1 h2 hs =>
+        have : sizeOf elems < sizeOf (Expr.new sp ctor ta args) := by simp; omega
+        constAgreesList_eval hr hbig elems zs ws h1 h2
     all_goals simp at h
 termination_by e => sizeOf e
 
 /-- `constAgrees_eval` on the elements of an array literal. -/
 theorem constAgreesList_eval
     (hr : ∀ name, earlier.contains name = true → ∀ w,
-    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w) :
-    ∀ (es : List Expr) (ys : List IR.Expr) (vs : List (Val N)), constAgreesList file earlier es ys = true →
+    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    (hbig : ∀ n k, (big.lookup n).join = some k → ∀ w, read n = some w → w = .int k) :
+    ∀ (es : List Expr) (ys : List IR.Expr) (vs : List (Val N)), constAgreesList file earlier big es ys = true →
       IR.Expr.evalList [] 0 [] ys = some vs → Eval.constantElems read es = some vs
   | es, ys, vs, h, hv => by
     unfold constAgreesList at h
@@ -321,8 +600,8 @@ theorem constAgreesList_eval
         | some ws =>
           simp [hy, hys] at hv
           subst hv
-          have h1 := constAgrees_eval hr e y w h.1 hy
-          have h2 := constAgreesList_eval hr es ys ws h.2 hys
+          have h1 := constAgrees_eval hr hbig e y w h.1 hy
+          have h2 := constAgreesList_eval hr hbig es ys ws h.2 hys
           unfold Eval.constantElems
           split
           next => simp at *
@@ -334,9 +613,10 @@ termination_by es => sizeOf es
 /-- `constAgrees_eval` on the properties of an object literal. -/
 theorem constAgreesProps_eval
     (hr : ∀ name, earlier.contains name = true → ∀ w,
-    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w) :
+    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    (hbig : ∀ n k, (big.lookup n).join = some k → ∀ w, read n = some w → w = .int k) :
     ∀ (ps : List Property) (fs : List (String × IR.Expr)) (vs : List (String × Val N)),
-      constAgreesProps file earlier ps fs = true →
+      constAgreesProps file earlier big ps fs = true →
       IR.Expr.evalFields [] 0 [] fs = some vs → Eval.constantProps read ps = some vs
   | ps, fs, vs, h, hv => by
     unfold constAgreesProps at h
@@ -363,7 +643,7 @@ theorem constAgreesProps_eval
           simp only at h1 h2
           rw [h1, h2] at hw
           simp only [IR.Expr.eval] at hw
-          simp [Eval.constantProps, hr _ hc _ hw, constAgreesProps_eval hr ps fs ws hps hws]
+          simp [Eval.constantProps, hr _ hc _ hw, constAgreesProps_eval hr hbig ps fs ws hps hws]
     next sp key v ps k y fs =>
       simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at h
       obtain ⟨⟨⟨rfl, hkey⟩, hv'⟩, hps⟩ := h
@@ -376,8 +656,8 @@ theorem constAgreesProps_eval
         | some ws =>
           simp [hw, hws] at hv
           subst hv
-          simp [Eval.constantProps, hkey, constAgrees_eval hr v y w hv' hw,
-            constAgreesProps_eval hr ps fs ws hps hws]
+          simp [Eval.constantProps, hkey, constAgrees_eval hr hbig v y w hv' hw,
+            constAgreesProps_eval hr hbig ps fs ws hps hws]
     next => simp at h
 termination_by ps => sizeOf ps
 
@@ -436,8 +716,10 @@ the name. -/
 theorem bindingAgrees_eval
     (hr : ∀ name, earlier.contains name = true → ∀ w,
     IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    {big : List (String × Option Int)}
+    (hbig : ∀ n k, (big.lookup n).join = some k → ∀ w, read n = some w → w = .int k)
     {n : String} {x : IR.Expr} {v : Val N} {d : Decl}
-    (hn : n ∈ Eval.declNames d) (h : bindingAgrees file earlier n x d = true)
+    (hn : n ∈ Eval.declNames d) (h : bindingAgrees file earlier big n x d = true)
     (hv : IR.Expr.eval [] 0 [] x = some v) :
     ((Eval.declValues read d).lookup n).join = some v := by
   rw [← eval_stripAscribe] at hv
@@ -450,7 +732,7 @@ theorem bindingAgrees_eval
       split at h
       · rename_i e he
         rw [eval_stripAscribe] at hv
-        simp [Eval.declValues, hk, he, constAgrees_eval hr e x v h hv]
+        simp [Eval.declValues, hk, he, constAgrees_eval hr hbig e x v h hv]
       · cases h
     · simp [Eval.declNames, hk] at hn
   | stmt st =>
@@ -463,7 +745,7 @@ theorem bindingAgrees_eval
         split at h
         · rename_i e he
           rw [eval_stripAscribe] at hv
-          simp [Eval.declValues, hk, he, constAgrees_eval hr e x v h hv]
+          simp [Eval.declValues, hk, he, constAgrees_eval hr hbig e x v h hv]
         · cases h
       · simp [Eval.declNames, hk] at hn
     | destructure sp kind p ty init =>
@@ -485,7 +767,7 @@ theorem bindingAgrees_eval
           cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
           all_goals try (simp at hv; done)
           rename_i items
-          have hi := constAgrees_eval hr init y _ hy hyv
+          have hi := constAgrees_eval hr hbig init y _ hy hyv
           simp only [hi, Option.bind_some, Eval.iterValues, Eval.patternBindings]
           rw [List.lookup_append, placeBindings_lookup p.elems items j v hj (by simpa using hv)]
           rfl
@@ -509,7 +791,7 @@ theorem bindingAgrees_eval
           cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
           all_goals try (simp at hv; done)
           rename_i fields
-          have hi := constAgrees_eval hr init y _ hy hyv
+          have hi := constAgrees_eval hr hbig init y _ hy hyv
           rw [hi]
           obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hkey
           simp only [hb, Option.bind_some]

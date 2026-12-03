@@ -8,10 +8,27 @@ A module-level `const` may now have a constant expression as its value. A
 constant expression is a literal, a constant that the same file declares
 earlier, or an operator applied to constant expressions. The operators are
 arithmetic, bitwise operators and shifts, `+` on strings, the comparisons,
-`===`, `!==`, `&&`, `||`, `!`, unary minus and `?:`. An array or object
-literal is allowed when no alias can change it. That holds when the declared
-type is readonly, such as `ReadonlyArray<Tier>` where `Tier` has only
-`readonly` fields, or a `readonly` tuple, or when an array ends in `as const`.
+`===`, `!==`, `&&`, `||`, `!`, unary minus and `?:`.
+
+On bigints, `/` truncates toward zero, and `%` takes the sign of the
+dividend, as ECMA-262 defines them (§6.1.6.2). The divisor of `/` and `%`
+and the exponent of `**` may be computed, such as `6n / D` where `D` is an
+earlier constant `1n + 1n`. The translator works out the value of such an
+operand from bigint literals, earlier bigint constants and bigint
+operators. It accepts the initializer only when the divisor is not `0n` and
+the exponent is not negative. Then the checker of each output initializer
+works out the same value from a table of the earlier constants' bigint
+values, `bigintTable`, and `bigintTable_agrees` proves that each value in
+that table is the interpreter's value.
+Such an operation may sit inside other operators, `?:`, and array and tuple
+literals. Inside an object literal it is refused for now, because the
+translator would need to type each field from the interface as
+`translateObject` does; a separate constant serves instead.
+
+An array or object literal is allowed when no alias can change it. That
+holds when the declared type is readonly, such as `ReadonlyArray<Tier>`
+where `Tier` has only `readonly` fields, or a `readonly` tuple, or when an
+array ends in `as const`.
 
 The interpreter evaluates the initializers once, in source order, and each
 one sees only the constants before it. ECMA-262 does the same when it
@@ -34,7 +51,14 @@ A read of an imported name is refused. With an import cycle, the other file
 may not have run yet, so the read could also hit the temporal dead zone.
 Tolean would need a model of the order in which files run to accept it.
 
-`??`, `instanceof`, `NaN` and spreads are refused in an initializer. None of
+A bigint division or remainder by `0n`, or a bigint power with a negative
+exponent, is refused, whether the operand is a literal or computed. JS
+throws a RangeError there when the module runs, and the IR cannot throw in
+an initializer. A computed divisor or exponent that is not bigint arithmetic
+on literals and earlier constants is refused too, such as `N > 1 ? 2n : 3n`,
+because the translator cannot work out its value without the number model.
+
+`??`, `instanceof`, `~`, `NaN` and spreads are refused in an initializer. None of
 them is needed for the examples in #426, and each would need more rules in
 the interpreter's constant evaluator.
 
@@ -56,5 +80,11 @@ These statements changed. None of them is a public soundness theorem.
 - `translateDecls_constants` now concludes `constantsFaithful s.file m ds`.
 - `programTranslation_faithful` now concludes `constantsFaithful f m ds`.
 - `literalAgrees_eval` is replaced by `constAgrees_eval`.
+- `translateConstant_ok` now takes the module, because `translateConstant`
+  reads the file's interfaces to check that a declared type is readonly.
+- `constAgrees`, `constAgreesList` and `constAgreesProps` take the table
+  `bigintTable` of the earlier constants' bigint values, and
+  `constAgrees_eval`, `constAgreesList_eval` and `constAgreesProps_eval` take
+  the matching hypothesis, which `bigintTable_agrees` gives.
 - `initialize_lookup` also says that the table an initializer ran in is
   kept in the final table.

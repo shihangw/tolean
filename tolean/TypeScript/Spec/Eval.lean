@@ -254,6 +254,12 @@ guard. -/
 def safeKeyPrefix (p : String) : Bool :=
   objectPrototypeNames.all fun n => !(JSString.ofString p).units.isPrefixOf (JSString.ofString n).units
 
+/-- The literal `p` is no name of `Object.prototype`, so a read of the key
+`p` alone, such as `r["apple"]`, finds an own property or `undefined`. The
+certificate generator uses this to prove such a read with no guard. -/
+def safeKeyLiteral (p : String) : Bool :=
+  !objectPrototypeNames.any fun n => JSString.ofString n == JSString.ofString p
+
 /-- `obj.name` on an object literal with `fields` (`OrdinaryGet`, ECMA-262
 §10.1.8.1): the value of its own property, or `undefined` when it has none.
 A property of `Object.prototype` leaves the subset. -/
@@ -567,11 +573,19 @@ def stringAt (s : JSString) (k : Int) : Val N :=
   | some c => .str c
   | none => .undefined
 
-/-- `s.replace(r, replacement)` with a flagless regular expression. The
-translator admits only replacement literals whose GetSubstitution result is
-the same in every edition. -/
+/-- `s.replace(r, replacement)` with a regular expression, global or not.
+The translator admits only replacement literals whose GetSubstitution result
+is the same in every edition. -/
 def regexpReplace (s : JSString) : List (Val N) → Option (Val N)
-  | [.regexp r, .str replacement] => some (.str (r.replaceFirst s replacement))
+  | [.regexp r, .str replacement] => some (.str (r.replace s replacement))
+  | _ => none
+
+/-- `s.replaceAll(r, replacement)` with a regular expression
+(§22.1.3.20). Without `g` it throws a `TypeError` (step 2.b.iii), which
+the model leaves out. -/
+def regexpReplaceAll (s : JSString) : List (Val N) → Option (Val N)
+  | [.regexp r, .str replacement] =>
+    if r.flags.global then some (.str (r.replace s replacement)) else none
   | _ => none
 
 /-- A method of the string `s` that takes no callback, on the values of its
@@ -616,6 +630,7 @@ def stringMethod (method : String) (s : JSString) (args : List (Val N)) (lits : 
   else if method == "toUpperCase" then asciiCase s.toUpperAscii s args
   else if method == "toLowerCase" then asciiCase s.toLowerAscii s args
   else if method == "replace" then regexpReplace s args
+  else if method == "replaceAll" then regexpReplaceAll s args
   else none
 
 mutual
@@ -845,6 +860,13 @@ declaration does. Each place consumes one iterator value, including holes;
 an exhausted iterator supplies `undefined`. A non-iterable leaves the subset. -/
 def callbackEnv (env : Env N) (p : Param) (argument : Val N) : Option (Env N) := do
   return (← callbackBindings p argument).reverse ++ env
+
+/-- A regular expression literal. Each evaluation of one makes a new
+object whose `lastIndex` is 0 (§13.2.7.3), so a method called on it
+directly cannot see an earlier call. -/
+def _root_.tolean.TypeScript.Syntax.Expr.isRegexpLiteral : Expr → Bool
+  | .regexp .. => true
+  | _ => false
 
 /-- The text of a number literal. -/
 def numberText? : Expr → Option String
@@ -2046,7 +2068,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   | .bool _ b => some (.bool b)
   | .string _ s => some (.str (JSString.ofString s))
   | .regexp _ source target flags =>
-    if flags.isEmpty then (Syntax.RegExp.literal source target).toOption.map .regexp else none
+    (Syntax.RegExp.literal source target flags).toOption.map .regexp
   | .null _ => some .null
   | .paren _ inner => eval m fuel env inner
   -- Type stripping removes `as const` and `satisfies T`.
@@ -2317,7 +2339,9 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   | .call _ (.member _ recv method) [arg] => do
     match ← eval m fuel env recv with
     | .regexp r =>
-      if method == "test" then
+      -- With `g` or `y`, `test` reads and sets `lastIndex` (§22.2.7.2),
+      -- which the model does not keep. On a literal receiver it is 0.
+      if method == "test" && (recv.isRegexpLiteral || !r.flags.stateful) then
         let .str input ← eval m fuel env arg | none
         return .bool (r.test input)
       else none
