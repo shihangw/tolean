@@ -990,7 +990,7 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .number s t => .number s t
   | .bigint s t => .bigint s t
   | .string s v => .string s v
-  | .regexp s v target => .regexp s v target
+  | .regexp s v target fl => .regexp s v target fl
   | .bool s b => .bool s b
   | .null s => .null s
   | .this s => .this s
@@ -1824,7 +1824,8 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
   | .bool _ b => some (.bool b)
   | .string _ s => some (.str (JSString.ofString s))
-  | .regexp _ source target => (Syntax.RegExp.literal source target).toOption.map .regexp
+  | .regexp _ source target flags =>
+    if flags.isEmpty then (Syntax.RegExp.literal source target).toOption.map .regexp else none
   | .null _ => some .null
   | .paren _ inner => eval m fuel env inner
   -- Type stripping removes `as const` and `satisfies T`.

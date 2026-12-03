@@ -110,6 +110,12 @@ def validateBody (target : Edition) (source : String) : Except String Unit :=
     if boundaryOK source then .ok ()
     else .error "regular expression body cannot be printed as a literal"
 
+/-- The flags the lexer reads: each of `g`, `i`, `m`, `s`, `u` and `y` at most
+once. The translator decides which of them it supports. -/
+def flagsOK : List Char → Bool
+  | [] => true
+  | c :: cs => "gimsuy".toList.contains c && !cs.contains c && flagsOK cs
+
 def bodyOK (target : Edition) (source : String) : Bool :=
   match validateBody target source with
   | .ok _ => true

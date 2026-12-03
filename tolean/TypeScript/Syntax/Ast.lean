@@ -168,7 +168,7 @@ inductive Expr where
   /-- As written in the source, with its `n`. -/
   | bigint (span : Span) (text : String)
   | string (span : Span) (value : String)
-  | regexp (span : Span) (source : String) (target : Edition)
+  | regexp (span : Span) (source : String) (target : Edition) (flags : String)
   | bool (span : Span) (value : Bool)
   | null (span : Span)
   | array (span : Span) (elems : List Expr)

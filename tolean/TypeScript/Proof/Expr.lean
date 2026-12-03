@@ -1424,15 +1424,18 @@ theorem apply_recordGetFlatten {r : DeclRef} {keys : List String} {ov kv v : Val
   · exact ⟨_, _, rfl, .inr ⟨rfl, h⟩⟩
 
 theorem regexpLiteral_sound {F : Nat} {env : Translate.Env} {expected : Option Ty}
-    {sp : Span} {source : String} {target : Edition} {ctx ctx' : Ctx} {c : Code}
-    (h : translateExprCore (F + 1) env expected (.regexp sp source target) ctx = .ok c ctx') :
-    Sim (N := N) m fs fuel env (.regexp sp source target) c.code := by
-  simp [translateExprCore] at h
-  obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
-  intro ρs ρo v _ _ hv
-  simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
-  subst v
-  simp [Eval.eval, hparse]
+    {sp : Span} {source : String} {target : Edition} {flags : String} {ctx ctx' : Ctx} {c : Code}
+    (h : translateExprCore (F + 1) env expected (.regexp sp source target flags) ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.regexp sp source target flags) c.code := by
+  by_cases hf : flags = ""
+  · subst hf
+    simp [translateExprCore] at h
+    obtain ⟨s₁, ⟨-, rfl⟩, r, ⟨hparse, rfl⟩, rfl⟩ := h
+    intro ρs ρo v _ _ hv
+    simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
+    subst v
+    simp [Eval.eval, hparse]
+  · simp [translateExprCore, hf, reject, throw, throwThe, MonadExceptOf.throw, EStateM.throw] at h
 
 set_option maxHeartbeats 800000 in
 theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :

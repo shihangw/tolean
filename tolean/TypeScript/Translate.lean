@@ -3063,8 +3063,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     return ⟨.number v, false, .number⟩
   | .null _ => return ⟨.none, false, .null⟩
   | .bool _ value => return ⟨.bool value, false, .boolean⟩
-  | .regexp s source target => do
+  | .regexp s source target flags => do
     requireFeature s .regexp
+    unless flags.isEmpty do
+      reject s s!"the regular expression flags '{flags}' are not supported"
     let r ← orReject (Syntax.RegExp.literal source target).toOption s "invalid regular expression literal"
     return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
   | .string s value =>
@@ -5978,7 +5980,7 @@ def prepareInlineParams (params : List Param) : TM Unit :=
 mutual
 
 def prepareInlineExpr : Expr → TM Unit
-  | .ident _ _ | .number _ _ | .bigint _ _ | .string _ _ | .regexp _ _ _
+  | .ident _ _ | .number _ _ | .bigint _ _ | .string _ _ | .regexp _ _ _ _
   | .bool _ _ | .null _ | .this _ => pure ()
   | .array _ exprs => prepareInlineExprs exprs
   | .object _ props => prepareInlineProperties props
