@@ -565,6 +565,10 @@ theorem Expr.firstWord : ∀ e : Expr, ∃ w ws, e.words = w :: ws ∧ w ≠ []
     rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h
     · exact ⟨_, _, by simp only [Expr.words, h]; exact rfl, by simp [identWord]⟩
     · exact ⟨_, _, by simp only [Expr.words, h, enclose]; exact rfl, by simp [punctWord]⟩
+  | .arrowBlock _ parens ps _ => by
+    rcases arrowParams_cases parens ps with ⟨p, _, _, h⟩ | h
+    · exact ⟨_, _, by simp only [Expr.words, h]; exact rfl, by simp [identWord]⟩
+    · exact ⟨_, _, by simp only [Expr.words, h, enclose]; exact rfl, by simp [punctWord]⟩
   | .unary _ op a => by
     obtain ⟨k, hk, _⟩ := unaryOp_symbol op
     exact ⟨_, _, by simp only [Expr.words]; exact rfl, by simp [hk]⟩
@@ -834,16 +838,29 @@ theorem parseCallbackParams_of_arrowParams {s s' : ParseState} {ps : List Param}
     simp only [hp, Bool.not_false, ↓reduceIte] at h ⊢
     exact h
 
-/-- `parseArrow` refuses the `{` that `localArrowRest` looks for, so the two
-never both succeed from the same state. -/
+/-- Whether an expression is an arrow function with a body in braces. -/
+def Expr.isArrowBlock : Expr → Bool
+  | .arrowBlock .. => true
+  | _ => false
+
+theorem Expr.isArrowBlock_erase (e : Expr) : e.erase.isArrowBlock = e.isArrowBlock := by
+  cases e <;> rfl
+
+theorem Expr.isArrowBlock_wf {T : Edition} {e : Expr} {l : Level} (h : e.wfAt T l = true) :
+    e.isArrowBlock = false := by
+  cases e <;> first | rfl | (cases l <;> simp [Expr.wfAt] at h)
+
+/-- Where `localArrowRest` finds a `{`, `parseArrow` reads an arrow function
+with a body in braces from the same state. -/
 theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
-    (ha : Parse.parseArrow blk c s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
+    (ha : Parse.parseArrow blk c s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) :
+    e.isArrowBlock = true := by
   cases c with
   | zero =>
     simp only [Parse.parseArrow, Parse.outOfFuel] at ha
     rw [Parse.bind_ok] at ha
     obtain ⟨_, _, _, ha⟩ := ha
-    exact Parse.failAt_ne_ok _ _ _ _ _ ha
+    exact (Parse.failAt_ne_ok _ _ _ _ _ ha).elim
   | succ c =>
   simp only [Parse.parseArrow] at ha
   rw [Parse.bind_eq (peek_self s)] at ha
@@ -854,7 +871,7 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
   rw [Parse.bind_eq (peek_self t₁)] at hr
   by_cases hc : (t₁.rest[0]?.getD t₁.eof).isPunct ":" = true
   · rw [if_pos hc] at ha
-    exact fail_bind_ne_ok ha
+    exact (fail_bind_ne_ok ha).elim
   rw [if_neg hc] at ha hr
   simp only [Parse.pure_bind] at ha hr
   rw [Parse.bind_ok] at hr
@@ -872,8 +889,12 @@ theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r 
   rw [if_neg hn, Parse.pure_bind, Parse.bind_eq (peek_self t₂)] at ha
   simp only [hn, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind, Parse.bind_eq (peek_self t₂)] at hr
   by_cases hb : (t₂.rest[0]?.getD t₂.eof).isPunct "{" = true
-  · rw [if_pos hb] at ha
-    exact fail_bind_ne_ok ha
+  · rw [if_pos hb, Parse.bind_ok] at ha
+    obtain ⟨_, _, _, ha⟩ := ha
+    rw [Parse.bind_ok] at ha
+    obtain ⟨_, _, _, ha⟩ := ha
+    cases ha
+    rfl
   · simp [hb] at hr
 
 
@@ -882,27 +903,31 @@ theorem startsArrow_self (s : ParseState) :
   exact Parse.startsArrow_eq s
 
 /-- Where an arrow function starts, `parseAssign` reads it with `parseArrow`,
-so `localArrowRest` finds no `{` there either. -/
+so where `localArrowRest` finds a `{`, it reads a body in braces. -/
 theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
     (hst : Parse.arrowStart (s.rest.map (·.kind)) = true)
-    (ha : Parse.parseAssign blk b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
+    (ha : Parse.parseAssign blk b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) :
+    e.isArrowBlock = true := by
   cases b with
   | zero =>
     simp only [Parse.parseAssign, Parse.outOfFuel] at ha
     rw [Parse.bind_ok] at ha
     obtain ⟨_, _, _, ha⟩ := ha
-    exact Parse.failAt_ne_ok _ _ _ _ _ ha
+    exact (Parse.failAt_ne_ok _ _ _ _ _ ha).elim
   | succ b =>
   simp only [Parse.parseAssign] at ha
   rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at ha
   rw [Parse.bind_eq (startsArrow_self s), if_pos hst, Parse.bind_ok] at ha
-  obtain ⟨e', s', ha, -⟩ := ha
-  exact localArrowRest_arrow ha hr
+  obtain ⟨e', s', ha', ha⟩ := ha
+  cases ha
+  exact localArrowRest_arrow ha' hr
 
-/-- Where `parseDeclaration` reads a declaration of a variable,
-`localArrowHeadTry` finds no local function. -/
+/-- Where `parseDeclaration` reads a declaration of a variable whose value is
+not an arrow function with a body in braces, `localArrowHeadTry` finds no
+local function. -/
 theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : String × List Param × Option TypeExpr}
-    (hd : Parse.parseDeclaration blk s = .ok d s₁) (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) : False := by
+    (hd : Parse.parseDeclaration blk s = .ok d s₁) (hne : ∀ e ∈ d.init, e.isArrowBlock = false)
+    (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) : False := by
   simp only [Parse.localArrowHeadTry] at hh
   have hg : (get : ParseM ParseState) s = .ok s s := rfl
   rw [Parse.bind_eq hg] at hh
@@ -942,18 +967,31 @@ theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : Str
     simp [Token.isPunct, this]
   rw [if_neg hcol, Parse.pure_bind, Parse.bind_eq (peek_self s₄), if_pos he, Parse.bind_eq hadv₂,
     Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at hd
-  obtain ⟨e, s₇, hae, -⟩ := hd
+  obtain ⟨e, s₇, hae, hd⟩ := hd
   simp only [Bool.and_eq_true] at hst
-  exact localArrowRest_assign hst.2 hae hrest
+  have hie : d.init = some e := by
+    rw [Parse.pure_bind, Parse.bind_eq (peek_self s₇)] at hd
+    split at hd
+    · exact (fail_bind_ne_ok hd).elim
+    rw [Parse.pure_bind] at hd
+    split at hd
+    · exact (fail_bind_ne_ok hd).elim
+    rw [Parse.pure_bind] at hd
+    cases hd
+    rfl
+  have := localArrowRest_assign hst.2 hae hrest
+  rw [hne e (by simp [hie])] at this
+  exact absurd this (by simp)
 
 /-- So where a declaration of a variable reads, `localArrowHead` gives
 nothing and keeps the state. -/
-theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration blk s = .ok d s₁) :
+theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration blk s = .ok d s₁)
+    (hne : ∀ e ∈ d.init, e.isArrowBlock = false) :
     Parse.localArrowHead s = .ok none s := by
   simp only [Parse.localArrowHead]
   split
   · rename_i hh
-    exact (localArrowHeadTry_decl hd hh).elim
+    exact (localArrowHeadTry_decl hd hne hh).elim
   · rfl
 
 /-- A declaration of a variable. -/
@@ -964,14 +1002,31 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (sp : Span) (d : V
   simp only [Stmt.wf] at hw
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
-  obtain ⟨d', s', hp, hd', hL⟩ := parseVarDecl_reads d hw s ts rest hT hs hl h1 hn hr
-  have hdecl : ∃ d₀ s₀, Parse.parseDeclaration blk s = .ok d₀ s₀ := by
+  obtain ⟨d', s', hp, hd', hL⟩ :=
+    parseVarDecl_reads (blk := Parse.inFunctionBody (Parse.parseBlock f)) d hw s ts rest hT hs hl h1 hn hr
+  have hdecl : ∃ s₀, Parse.parseDeclaration (Parse.inFunctionBody (Parse.parseBlock f)) s = .ok d' s₀ := by
     simp only [Parse.parseVarDecl] at hp
     rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at hp
     rw [Parse.bind_ok] at hp
-    obtain ⟨d₀, s₀, h₀, -⟩ := hp
-    exact ⟨d₀, s₀, h₀⟩
-  obtain ⟨d₀, s₀, hd₀⟩ := hdecl
+    obtain ⟨d₀, s₀, h₀, hp⟩ := hp
+    rw [Parse.bind_ok] at hp
+    obtain ⟨_, _, _, hp⟩ := hp
+    cases hp
+    exact ⟨s₀, h₀⟩
+  obtain ⟨s₀, hd₀⟩ := hdecl
+  have hne : ∀ e ∈ d'.init, e.isArrowBlock = false := by
+    intro e he
+    have hi : d'.init.map Expr.erase = d.init.map Expr.erase := by
+      have := congrArg VarDecl.init hd'; simpa [VarDecl.erase] using this
+    rw [Option.mem_def] at he
+    rw [he] at hi
+    cases hdi : d.init with
+    | none => simp [hdi] at hi
+    | some e₀ =>
+      simp only [hdi, Option.map_some, Option.some.injEq] at hi
+      rw [← Expr.isArrowBlock_erase, hi, Expr.isArrowBlock_erase]
+      simp only [VarDecl.wf, hdi, Bool.and_eq_true] at hw
+      exact Expr.isArrowBlock_wf hw.2.1
   have h1' := h1
   simp only [VarDecl.words, VarKind.word_eq] at h1'
   obtain ⟨kw, ts', rfl, hkw, h2⟩ := Touching.cons_one (by simpa using h1')
@@ -986,7 +1041,7 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (sp : Span) (d : V
   rcases hk : d.kind <;> rw [hk] at hkw <;> simp only [VarKind.token] at hkw <;> simp only [hkw] <;>
     rw [Parse.bind_eq (Parse.peekAt_rest _ _), if_neg hnb,
       Parse.bind_eq (Parse.peekAt_rest _ _), if_neg hno] <;> simp only [Parse.parseDeclStatement] <;>
-    rw [Parse.bind_eq (localArrowHead_decl hd₀)] <;>
+    rw [Parse.bind_eq (localArrowHead_decl hd₀ hne)] <;>
     simp only [] <;> rw [Parse.bind_eq hp, Parse.bind_eq (Parse.spanFrom_eq _ _)] <;>
     rfl
 
@@ -2171,6 +2226,7 @@ mutual
 
 theorem Expr.inFree_erase : ∀ e : Expr, e.erase.inFree = e.inFree
   | .regexp .. => rfl
+  | .arrowBlock .. => rfl
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ | .object .. | .paren ..
   | .new .. => rfl
   | .array _ es => by simp only [Expr.erase, Expr.inFree]; exact Expr.inFreeList_eraseAll es
@@ -2240,7 +2296,7 @@ theorem forInit_reads {T : Edition} (init : Option VarDecl) (hw : VarDecl.forWF 
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (forInitWords init)) (hn : ∀ y ∈ ts.tail, NoBreak y)
     (hr : rest ≠ []) :
-    ∃ i' s₁ semi s₂, Parse.unlessPunct ";" Parse.parseForDeclaration blk s = .ok i' s₁ ∧
+    ∃ i' s₁ semi s₂, Parse.unlessPunct ";" (Parse.parseForDeclaration blk) s = .ok i' s₁ ∧
       Parse.expectPunct ";" s₁ = .ok semi s₂ ∧ i'.map VarDecl.erase = init.map VarDecl.erase ∧
       Leaves s s₂ rest := by
   cases init with
@@ -2393,6 +2449,7 @@ mutual
 
 theorem Expr.lessFree_erase : ∀ e : Expr, e.erase.lessFree = e.lessFree
   | .regexp .. => rfl
+  | .arrowBlock .. => rfl
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .this _ => rfl
   | .array _ es => by simp only [Expr.erase, Expr.lessFree]; exact Expr.lessFreeList_eraseAll es
   | .object _ ps => by simp only [Expr.erase, Expr.lessFree]; exact Property.lessFreeList_eraseAll ps
