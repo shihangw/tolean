@@ -4623,3 +4623,34 @@ test('the interpreter compares number keys of a map or a set with SameValueZero'
     expect(value === undefined ? 'no value' : canonical(value), source).toBe(canonical(encode(mod.f(true))));
   }
 });
+
+test('a closure that reads a module constant before a later local shadows it stays refused', async () => {
+  // tsc accepts this body, and Node returns the local value. Tolean refuses it,
+  // because the output cannot throw a ReferenceError at a read in the dead zone.
+  const source = `
+const VALUE = 7n;
+export function closure(): bigint {
+  const read = (): bigint => { return VALUE; };
+  const VALUE = 2n;
+  return read();
+}
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'closure', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the closure shadow case did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-closure-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { closure: () => bigint };
+  expect(mod.closure()).toBe(2n);
+});
