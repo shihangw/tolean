@@ -342,61 +342,61 @@ func keep(leaf string, literal, palias, alias, helper bool, writes int) bool {
 // function calls outside the loop. Each grid case reads one index only, so
 // it never meets the cost of the two together.
 func mixed() []kase {
-var out []kase
-idx := func(name string, depth int, first string) string {
-e := name + "[" + first + "]"
-for l := 1; l < depth; l++ {
-e += "[p" + strconv.Itoa(l) + "]"
-}
-return e
-}
-ty := func(depth int, leaf string) string {
-return strings.Repeat("[]", depth) + leaf
-}
-for _, fam := range []string{"Bool", "Pt"} {
-for fd := 1; fd <= 2; fd++ {
-for _, where := range []string{"Loop", "Outer", "Helper"} {
-for d := 1; d <= 4; d++ {
-if where == "Loop" && d == 4 {
-continue
-}
-var b strings.Builder
-b.WriteString("package p\n\n")
-leaf := "bool"
-if fam == "Pt" {
-leaf = "Point"
-b.WriteString("type Point struct{ X, Y int }\n\n")
-}
-ps := "p1, p2, p3 int"
-roots := []string{"F"}
-if where == "Helper" {
-fmt.Fprintf(&b, "func H(g %s, i, %s) int { return %s }\n\n", ty(d, "int"), ps, idx("g", d, "i"))
-roots = append(roots, "H")
-}
-fmt.Fprintf(&b, "func F(g %s, f %s, a, %s) int {\n\tx := 0\n", ty(d, "int"), ty(fd, leaf), ps)
-switch where {
-case "Outer":
-fmt.Fprintf(&b, "\tx = %s\n", idx("g", d, "a"))
-case "Helper":
-b.WriteString("\tx = H(g, a, p1, p2, p3)\n")
-}
-b.WriteString("\ts := 0\n\tfor i := 0; i < 2; i++ {\n")
-other := "1"
-if where == "Loop" {
-other = idx("g", d, "i")
-}
-if fam == "Bool" {
-fmt.Fprintf(&b, "\t\tif %s {\n\t\t\ts += %s\n\t\t}\n", idx("f", fd, "i"), other)
-} else {
-fmt.Fprintf(&b, "\t\ts += %s.X + %s\n", idx("f", fd, "i"), other)
-}
-b.WriteString("\t}\n\treturn s + x + p1 + p2 + p3\n}\n")
-out = append(out, kase{fmt.Sprintf("Mixed%s%d%sD%d", fam, fd, where, d), b.String(), roots})
-}
-}
-}
-}
-return out
+	var out []kase
+	idx := func(name string, depth int, first string) string {
+		e := name + "[" + first + "]"
+		for l := 1; l < depth; l++ {
+			e += "[p" + strconv.Itoa(l) + "]"
+		}
+		return e
+	}
+	ty := func(depth int, leaf string) string {
+		return strings.Repeat("[]", depth) + leaf
+	}
+	for _, fam := range []string{"Bool", "Pt"} {
+		for fd := 1; fd <= 2; fd++ {
+			for _, where := range []string{"Loop", "Outer", "Helper"} {
+				for d := 1; d <= 4; d++ {
+					if where == "Loop" && d == 4 {
+						continue
+					}
+					var b strings.Builder
+					b.WriteString("package p\n\n")
+					leaf := "bool"
+					if fam == "Pt" {
+						leaf = "Point"
+						b.WriteString("type Point struct{ X, Y int }\n\n")
+					}
+					ps := "p1, p2, p3 int"
+					roots := []string{"F"}
+					if where == "Helper" {
+						fmt.Fprintf(&b, "func H(g %s, i, %s) int { return %s }\n\n", ty(d, "int"), ps, idx("g", d, "i"))
+						roots = append(roots, "H")
+					}
+					fmt.Fprintf(&b, "func F(g %s, f %s, a, %s) int {\n\tx := 0\n", ty(d, "int"), ty(fd, leaf), ps)
+					switch where {
+					case "Outer":
+						fmt.Fprintf(&b, "\tx = %s\n", idx("g", d, "a"))
+					case "Helper":
+						b.WriteString("\tx = H(g, a, p1, p2, p3)\n")
+					}
+					b.WriteString("\ts := 0\n\tfor i := 0; i < 2; i++ {\n")
+					other := "1"
+					if where == "Loop" {
+						other = idx("g", d, "i")
+					}
+					if fam == "Bool" {
+						fmt.Fprintf(&b, "\t\tif %s {\n\t\t\ts += %s\n\t\t}\n", idx("f", fd, "i"), other)
+					} else {
+						fmt.Fprintf(&b, "\t\ts += %s.X + %s\n", idx("f", fd, "i"), other)
+					}
+					b.WriteString("\t}\n\treturn s + x + p1 + p2 + p3\n}\n")
+					out = append(out, kase{fmt.Sprintf("Mixed%s%d%sD%d", fam, fd, where, d), b.String(), roots})
+				}
+			}
+		}
+	}
+	return out
 }
 
 // all lists every case: the grid of specs, then the fixed shapes.
