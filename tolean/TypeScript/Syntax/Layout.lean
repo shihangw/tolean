@@ -167,4 +167,32 @@ theorem Touching.kinds : ∀ {ts : List Token} {ws : List Word}, Touching ts ws 
     obtain ⟨a, b, rfl, ha, _, hb⟩ := h
     simp [ha, hb.kinds]
 
+
+/-- When no word is a `lineBreak`, no line break comes before any token
+after the first. -/
+theorem Touching.tail_noBreak : ∀ {ts : List Token} {ws : List Word}, Touching ts ws → (∀ w ∈ ws, w ≠ []) →
+    ∀ y ∈ ts.tail, y.newlineBefore = false
+  | ts, [], h, _ => by simp [Touching] at h; simp [h]
+  | _, w :: ws, h, hne => by
+    obtain ⟨a, b, rfl, ha, hp, hb⟩ := h
+    have ih := Touching.tail_noBreak hb (fun x hx => hne x (by simp [hx]))
+    match w, hne w (by simp), hp with
+    | k :: w', _, ⟨_, hin, hnext⟩ =>
+      intro y hy
+      cases a with
+      | nil => simp at ha
+      | cons x a' =>
+        simp only [List.cons_append, List.tail_cons, List.mem_append] at hy
+        rcases hy with hy | hy
+        · exact hin y (by simpa using hy)
+        · cases b with
+          | nil => simp at hy
+          | cons z b' =>
+            simp only [List.mem_cons] at hy
+            rcases hy with rfl | hy
+            · cases ws with
+              | nil => simp [Touching] at hb
+              | cons v ws => exact hnext v rfl (hne v (by simp)) y rfl
+            · exact ih y (by simpa using hy)
+
 end tolean.TypeScript.Syntax

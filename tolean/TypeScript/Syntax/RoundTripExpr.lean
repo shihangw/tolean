@@ -775,7 +775,7 @@ statement. -/
 def ReadsW {α : Type} (T : Edition) (erase : α → α) (words : α → List Word)
     (afterOK : List (TokenKind × Bool) → α → Bool) (p : ParseM α) (x : α) (ends : List Token → Prop) : Prop :=
   ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
-    s.left = s.rest.length → Touching ts (words x) → (∀ y ∈ ts.tail, NoBreak y) → rest ≠ [] →
+    s.left = s.rest.length → Touching ts (words x) → GtOK ts → rest ≠ [] →
     ends rest → afterOK (rest.map Token.seen) x = true →
     ∃ x' s', p s = .ok x' s' ∧ erase x' = erase x ∧ Leaves s s' rest
 
@@ -933,6 +933,222 @@ theorem Touching.cons_one {ts : List Token} {k : TokenKind} {ws : List Word} (h 
   obtain ⟨a, b, rfl, ha, _, hb⟩ := h
   match a, ha with
   | [x], ha => exact ⟨x, b, rfl, by simpa using ha, hb⟩
+
+
+theorem nil_not_mem_separated (sep : String) :
+    ∀ items : List (List Word), (∀ x ∈ items, [] ∉ x) → [] ∉ separated sep items
+  | [], _ => by simp [separated]
+  | [x], h => by simpa [separated] using h x (by simp)
+  | x :: y :: rest, h => by
+    simp only [separated, List.mem_append, List.mem_cons, not_or]
+    refine ⟨h x (by simp), by simp [punctWord], ?_⟩
+    simpa [separated] using nil_not_mem_separated sep (y :: rest) (fun z hz => h z (by simp_all))
+
+theorem symbol_ne (s : String) (h : s ≠ "") : symbol s ≠ [] := by
+  unfold symbol; split
+  · rename_i h'; intro he; simp at he; exact h he
+  · split <;> simp [keywordWord, punctWord]
+
+mutual
+
+/-- A type's words have tokens: no `lineBreak` is among them. -/
+theorem TypeExpr.no_lineBreak : ∀ t : TypeExpr, [] ∉ t.words
+  | .indexed _ receiver _ => by
+    simpa [TypeExpr.words, punctWord] using TypeExpr.no_lineBreak receiver
+  | .predicate _ _ target => by
+    simpa [TypeExpr.words, identWord] using TypeExpr.no_lineBreak target
+  | .keyword _ name => by simp only [TypeExpr.words]; split <;> simp [keywordWord, identWord]
+  | .null _ => by simp [TypeExpr.words, keywordWord]
+  | .literal _ (.string _) | .literal _ (.number _) | .literal _ (.bigint _) | .literal _ (.bool _) => by
+    simp [TypeExpr.words, LitType.words, keywordWord]
+  | .ref _ name [] => by simp [TypeExpr.words, identWord]
+  | .ref _ name (a :: args) => by
+    have := nil_not_mem_separated "," _ (TypeExpr.no_lineBreakAll (a :: args))
+    simp only [TypeExpr.words, List.mem_cons, List.mem_append, not_or]
+    simp [identWord, punctWord, this]
+  | .array _ elem => by
+    have := TypeExpr.no_lineBreak elem
+    simp only [TypeExpr.words, List.mem_append, List.mem_cons, not_or]
+    simp [punctWord, this]
+  | .union _ [] => by simp [TypeExpr.words, TypeExpr.wordsOf, separated]
+  | .union _ [m] => by
+    have := TypeExpr.no_lineBreak m
+    simp only [TypeExpr.words, List.mem_cons, not_or]
+    simp [punctWord, this]
+  | .union _ (a :: b :: ms) => by
+    simp only [TypeExpr.words]
+    exact nil_not_mem_separated "|" _ (TypeExpr.no_lineBreakAll (a :: b :: ms))
+  | .paren _ inner => by
+    have := TypeExpr.no_lineBreak inner
+    simp only [TypeExpr.words, List.mem_cons, List.mem_append, not_or]
+    simp [punctWord, this]
+  | .tuple _ ro elems => by
+    have := nil_not_mem_separated "," _ (TypeExpr.no_lineBreakAll elems)
+    cases ro <;> simp only [TypeExpr.words, List.mem_cons, List.mem_append, not_or] <;>
+      simp [identWord, punctWord, this]
+  | .object _ fields => by
+    have hfields := TypeField.no_lineBreakAll fields
+    simp only [TypeExpr.words, List.mem_cons, List.mem_append, not_or]
+    simp [punctWord, hfields]
+
+theorem TypeExpr.no_lineBreakAll : ∀ ts : List TypeExpr, ∀ x ∈ TypeExpr.wordsOf ts, [] ∉ x
+  | [], _, hx => by simp [TypeExpr.wordsOf] at hx
+  | t :: ts, x, hx => by
+    simp only [TypeExpr.wordsOf, List.mem_cons] at hx
+    rcases hx with rfl | hx
+    · exact TypeExpr.no_lineBreak t
+    · exact TypeExpr.no_lineBreakAll ts x hx
+
+theorem TypeField.no_lineBreak : ∀ f : TypeField, [] ∉ f.words
+  | .field _ readonly name optional type => by
+    have := TypeExpr.no_lineBreak type
+    have hname : propertyName name ≠ [] := by
+      intro hnil
+      have := propertyName_length name
+      rw [hnil] at this
+      contradiction
+    simp only [TypeField.words, List.mem_cons, List.mem_append, not_or]
+    simp [identWord, punctWord, hname, this]
+
+theorem TypeField.no_lineBreakAll : ∀ fs : List TypeField, [] ∉ TypeField.wordsOf fs
+  | [] => by simp [TypeField.wordsOf]
+  | f :: fs => by
+    simpa only [TypeField.wordsOf, List.mem_append, not_or] using
+      And.intro (TypeField.no_lineBreak f) (TypeField.no_lineBreakAll fs)
+
+end
+/-- Words that end in a word with tokens, so that a token follows the last
+of them on the same line unless a `lineBreak` comes next. -/
+def WordsEnd (ws : List Word) : Prop := ws ≠ [] ∧ ws.getLast? ≠ some []
+
+theorem WordsEnd.append {a b : List Word} (hb : WordsEnd b) : WordsEnd (a ++ b) := by
+  obtain ⟨h1, h2⟩ := hb
+  refine ⟨by simp [h1], ?_⟩
+  rw [List.getLast?_append]
+  cases h : b.getLast? with
+  | none => simp at h; exact absurd h h1
+  | some x => simpa [h] using h2
+
+theorem WordsEnd.single {w : Word} (hw : w ≠ []) : WordsEnd [w] := ⟨by simp, by simpa using hw⟩
+
+theorem WordsEnd.cons {w : Word} {ws : List Word} (h : WordsEnd ws) : WordsEnd (w :: ws) :=
+  WordsEnd.append (a := [w]) h
+
+theorem WordsEnd.of_no_nil {w : Word} {ws : List Word} (hw : w ≠ []) (h : [] ∉ ws) : WordsEnd (w :: ws) := by
+  refine ⟨by simp, fun he => ?_⟩
+  rcases List.mem_cons.mp (List.mem_of_getLast? he) with hx | hx
+  · exact hw hx.symm
+  · exact h hx
+
+theorem propertyName_ne_nil (n : String) : propertyName n ≠ [] := by
+  unfold propertyName; split <;> simp [keywordWord, identWord]
+
+theorem WordsEnd.flatten_ne {ws : List Word} (h : WordsEnd ws) : ws.flatten ≠ [] := by
+  intro hf
+  cases hx : ws.getLast? with
+  | none => exact h.1 (List.getLast?_eq_none_iff.mp hx)
+  | some x =>
+    apply h.2
+    rw [hx, List.flatten_eq_nil_iff.mp hf x (List.mem_of_getLast? hx)]
+
+theorem Touching.ne_nil {ts : List Token} {ws : List Word} (h : Touching ts ws) (he : WordsEnd ws) : ts ≠ [] := by
+  rintro rfl; exact he.flatten_ne (by simpa using h.kinds.symm)
+
+theorem WordsEnd.punct {a : List Word} (p : String) : WordsEnd (a ++ [punctWord p]) :=
+  WordsEnd.append (WordsEnd.single (by simp [punctWord]))
+
+theorem WordsEnd.enclosed {a : List Word} (o c : String) (items : List (List Word)) :
+    WordsEnd (a ++ enclose o c items) := by
+  simpa [enclose] using WordsEnd.punct (a := a ++ punctWord o :: separated "," items) c
+
+theorem Stmt.blockWordsEnd : ∀ s : Stmt, WordsEnd s.blockWords
+  | .varDecl _ d => by
+    rcases d with ⟨_, _, _, _ | _⟩ <;> simp only [Stmt.blockWords, List.cons_append, List.append_assoc] <;>
+      repeat (first | exact WordsEnd.single (by simp [punctWord]) | apply WordsEnd.cons | apply WordsEnd.append)
+  | .destructure .. | .objectDestructure ..
+  | .exprStmt .. | .returnStmt _ none | .returnStmt _ (some _) | .breakStmt _ | .continueStmt _ | .empty _
+  | .throwStmt .. | .block .. | .switchStmt .. => by
+    simp [WordsEnd, Stmt.blockWords, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .forStmt _ i t u e => by
+    have := Stmt.blockWordsEnd e
+    obtain ⟨x, hx⟩ : ∃ x, e.blockWords.getLast? = some x := Option.ne_none_iff_exists'.mp (by
+      intro h; exact this.1 (List.getLast?_eq_none_iff.mp h))
+    have hx' : x ≠ [] := fun h => this.2 (h ▸ hx)
+    refine ⟨?_, ?_⟩ <;> rcases i with _ | ⟨_, _, _, _ | _⟩ <;> rcases t with _ | _ <;> rcases u with _ | _ <;>
+      simp [Stmt.blockWords, List.getLast?_append, List.getLast?_cons, hx, hx']
+  | .ifStmt _ _ t none => by
+    have := Stmt.blockWordsEnd t
+    simp only [Stmt.blockWords, List.cons_append, List.append_assoc]
+    repeat (first | exact this | apply WordsEnd.cons | apply WordsEnd.append)
+  | .ifStmt _ _ _ (some e) | .forOfStmt _ _ _ _ e | .forOfPattern _ _ _ _ e
+  | .whileStmt _ _ e | .tryCatch _ _ _ e | .funDecl _ _ _ _ _ e => by
+    have := Stmt.blockWordsEnd e
+    simp only [Stmt.blockWords, List.cons_append, List.append_assoc]
+    repeat (first | exact this | apply WordsEnd.cons | apply WordsEnd.append)
+
+theorem Expr.wordsEnd : ∀ e : Expr, WordsEnd e.words
+  | .ident .. | .number .. | .bigint .. | .string .. | .regexp .. | .null _ | .this _ => by
+    simp [WordsEnd, Expr.words, identWord, keywordWord]
+  | .bool _ b => by cases b <;> simp [WordsEnd, Expr.words, keywordWord]
+  | .array _ _ | .object _ _ => by simpa [Expr.words] using WordsEnd.enclosed (a := []) _ _ _
+  | .paren _ i => by simpa [Expr.words] using WordsEnd.punct (a := punctWord "(" :: i.words) ")"
+  | .member _ o n | .optMember _ o n => by
+    simp only [Expr.words]
+    exact WordsEnd.append (WordsEnd.cons (WordsEnd.single (propertyName_ne_nil n)))
+  | .index _ o i => by simpa [Expr.words] using WordsEnd.punct (a := o.words ++ punctWord "[" :: i.words) "]"
+  | .optIndex _ o i => by
+    simpa [Expr.words] using WordsEnd.punct (a := o.words ++ punctWord "?." :: punctWord "[" :: i.words) "]"
+  | .call _ c as => by
+    simpa [Expr.words, List.append_assoc] using WordsEnd.enclosed (a := c.words ++ callBreak c) "(" ")" (Expr.wordsOf as)
+  | .new _ c ts as => by
+    simpa [Expr.words, List.append_assoc] using
+      WordsEnd.enclosed (a := keywordWord "new" :: identWord c :: typeArgWords ts) "(" ")" (Expr.wordsOf as)
+  | .unary _ _ a | .prefix _ _ a | .spread _ a => by simp only [Expr.words]; exact WordsEnd.cons (Expr.wordsEnd a)
+  | .postfix _ op a => by simpa [Expr.words] using WordsEnd.punct (a := a.words) op.symbol
+  | .binary _ _ _ r | .assign _ _ _ r => by
+    simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Expr.wordsEnd r))
+  | .cond _ t a b => by
+    simp only [Expr.words]
+    simpa [List.append_assoc] using WordsEnd.append (a := t.words ++ punctWord "?" :: a.words)
+      (WordsEnd.cons (w := punctWord ":") (Expr.wordsEnd b))
+  | .arrow _ _ _ b => by simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Expr.wordsEnd b))
+  | .arrowBlock _ _ _ b => by simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Stmt.blockWordsEnd b))
+  | .asConst _ l => by
+    simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (WordsEnd.single (by simp [keywordWord])))
+  | .satisfies _ l t => by
+    simp only [Expr.words]
+    exact WordsEnd.append (WordsEnd.of_no_nil (w := identWord "satisfies") (by simp [identWord]) (TypeExpr.no_lineBreak t))
+
+/-- When the words before `v` end in a word with tokens, no line break comes
+before the first token of `v`. -/
+theorem Touching.junction : ∀ {ts : List Token} {ws₁ ws₂ : List Word} {v : Word},
+    Touching ts (ws₁ ++ v :: ws₂) → WordsEnd ws₁ → v ≠ [] →
+    ∃ a b, ts = a ++ b ∧ Touching a ws₁ ∧ Touching b (v :: ws₂) ∧ ∀ y ∈ b.head?, y.newlineBefore = false
+  | _, [], _, _, _, he, _ => absurd rfl he.1
+  | _, [w], ws₂, v, h, he, hv => by
+    obtain ⟨a, b, rfl, ha, hp, hb⟩ := h
+    have hw : w ≠ [] := by simpa using he.2
+    refine ⟨a, b, by simp, ⟨a, [], by simp, ha, ?_, rfl⟩, hb, ?_⟩
+    · match w, hw, hp with
+      | _ :: _, _, hp => exact ⟨hp.1, hp.2.1, by simp⟩
+    · match w, hw, hp with
+      | _ :: _, _, hp => exact hp.2.2 v rfl hv
+  | _, w :: w' :: ws₁, ws₂, v, h, he, hv => by
+    obtain ⟨a, b, rfl, ha, hp, hb⟩ := h
+    have he' : WordsEnd (w' :: ws₁) := ⟨by simp, by simpa [List.getLast?_cons] using he.2⟩
+    obtain ⟨b₁, b₂, rfl, h₁, h₂, hh⟩ := Touching.junction (by simpa using hb) he' hv
+    refine ⟨a ++ b₁, b₂, by simp, ⟨a, b₁, rfl, ha, ?_, h₁⟩, h₂, hh⟩
+    match w, hp with
+    | [], hp =>
+      intro y hy
+      cases b₁ with
+      | nil => exact absurd rfl (h₁.ne_nil he')
+      | cons z _ => exact hp y (by simpa using hy)
+    | _ :: _, hp =>
+      refine ⟨hp.1, hp.2.1, fun u hu hu' y hy => ?_⟩
+      cases b₁ with
+      | nil => exact absurd rfl (h₁.ne_nil he')
+      | cons z _ => exact hp.2.2 u (by simpa using hu) hu' y (by simpa using hy)
 
 /-! ### The first token of an expression -/
 
