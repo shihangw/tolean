@@ -2287,7 +2287,7 @@ theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
   · rw [hev]
     exact outcome_then (setIndex_outcome vs k z)
 
-/-- An arithmetic assignment index is materialized before the right side.
+/-- An eager assignment index is materialized before the right side.
 Only the final target bounds check waits for both operands. -/
 theorem setIndex_first_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
     {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}

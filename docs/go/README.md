@@ -195,12 +195,14 @@ written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with `xs[i] = e`, written
-`Go.sliceSet xs i e`. An arithmetic index value is evaluated before `e`.
+`Go.sliceSet xs i e`. Arithmetic index values, unary minus and fields of
+direct struct literals are evaluated before `e`.
 For plain nested indices, `e` comes before their deferred checks. The
 target's own bounds check always comes last. Other checked indices with a
 checked `e` stay refused when they need eager or hoisted evaluation phases,
-including conversions, dynamic struct fields and computations inside a
-nested index. The translator checks the source syntax because conversion
+including conversions, unary plus, fields reached through another index,
+and computations inside a nested index. Unary plus stays distinct from
+unary minus because gc can erase it. The translator checks the source syntax because conversion
 to the IR can erase these distinctions. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or

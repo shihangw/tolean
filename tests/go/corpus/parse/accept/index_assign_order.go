@@ -41,3 +41,24 @@ func DivideIndexOrder(j int, x int) int {
 	xs[13/x] = ys[j]
 	return xs[0]
 }
+
+func NegateIndexOrder(i int, j int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[-ys[i]] = ys[j]
+	return xs[0]
+}
+
+func StructIndexOrder(i int, j int, k int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[IndexOrderPair{ys[i] == 0, k}.I] = ys[j]
+	return xs[0]
+}
+
+func LogicalStructIndexOrder(i int, j int, k int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[IndexOrderPair{ys[i] == 0 && i == 0, k}.I] = IndexOrderPair{ys[j] == 0 || j == 0, 1}.I
+	return xs[0]
+}

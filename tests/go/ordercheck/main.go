@@ -102,6 +102,8 @@ def text : Option (Except Eval.Val Eval.Val) → String
   let accepted := translated.map (·.2.name)
   unless accepted.contains "F14" do
     throw (IO.userError "the original deferred-index regression was refused")
+  unless accepted.contains "F352" && accepted.contains "F183" do
+    throw (IO.userError "the unary-minus or dynamic-struct recovery was refused")
   let mut count := 0
   let mut mismatches := 0
   for (n, label, want) in cases do
@@ -113,6 +115,7 @@ def text : Option (Except Eval.Val Eval.Val) → String
         mismatches := mismatches + 1
         IO.println s!"MISMATCH {n}: {label}: gc={want}, Eval={ev}, IR={ir}"
   IO.println s!"assignment matrix: {count} accepted of {cases.length}, {mismatches} mismatches"
+  unless count == 105 do throw (IO.userError s!"expected 105 accepted shapes, got {count}")
   unless mismatches == 0 do throw (IO.userError "ordering mismatch")
 `)
 	path := filepath.Join(dir, "Matrix.lean")

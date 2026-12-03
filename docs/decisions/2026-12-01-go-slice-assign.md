@@ -12,8 +12,9 @@ it.
   `Go.sliceSet` is `List.set` at a non-negative index. Go evaluates the
   operands of the index and the right side first, in the usual order, and
   only then tests the index and stores the value (Go specification,
-  "Assignment statements"). The output does the same. An arithmetic index
-  value is evaluated first. For plain nested indices, it checks the divisors
+  "Assignment statements"). The output does the same. Arithmetic index
+  values, unary minus and fields of direct struct literals are evaluated
+  first. For plain nested indices, it checks the divisors
   and indexes of `e` and then of `i`. It then tests the target index with
   `Go.sliceFault`, then sets the element. So a division by zero in `e` panics
   before an out-of-range target index does.
@@ -64,8 +65,8 @@ length, so a set element would change what later iterations see.
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.
 - A checked value `e` together with other checked index forms that need eager
-  or hoisted evaluation phases. These include conversions, dynamic struct
-  fields and computations inside nested indices, as well as calls, `len`,
+  or hoisted evaluation phases. These include conversions, unary plus,
+  fields reached through another index and computations inside nested indices, as well as calls, `len`,
   `&&`, `||` and slice bounds when the existing order guard cannot keep
   their checks in gc's order.
 
@@ -140,15 +141,37 @@ index only after both operands. The new auxiliary theorem
 
 The deferred mode now also checks the original source expression.
 `Pure.deferredIndex` admits only names, literals, parentheses and plain
-nested indices when both sides have checks. It refuses checked conversions,
-dynamic struct fields, unary computations and computed inner indices in
-that case. These forms need additional evaluation phases. A conversion may
+nested indices when both sides have checks. Other eager forms need the
+separate index-first mode or remain refused. A conversion may
 disappear in the IR, so an IR-only test cannot enforce this rule.
 
-The corpus compares the review's arithmetic and division reproductions
-against Go, the interpreter, the IR and printed Lean. Runtime-backed
-refusal regressions cover the conversion and dynamic struct reproductions.
+The corpus compares the review's arithmetic, division and dynamic struct
+reproductions against Go, the interpreter, the IR and printed Lean.
+A runtime-backed refusal regression covers the conversion reproduction.
 `go run ./ordercheck` from `tests/go` runs the review's complete 416-shape
 matrix against Go, the interpreter and the IR. It allows refusals but
 requires the original deferred case to remain accepted and requires zero
 mismatches.
+
+### Acceptance follow-up: unary minus and direct struct fields (#460)
+
+Unary minus is equivalent to subtraction from zero, so it uses the existing
+index-first lowering. A field of a direct struct literal also uses that
+lowering because gc materializes the struct before the right side. This
+recovers ordinary dynamic fields and logical-only struct operands when the
+existing check-order guard accepts their order. Each recovered family has
+four accepted runtime-backed cases: a failed index-value computation, a
+failed right side, a failed target bounds check, and a successful store.
+The existing eager proof covers them without a new evaluation phase.
+
+The matrix now requires 105 accepted shapes out of 416, with zero
+mismatches. It also requires the unary-minus and direct-struct regressions
+to remain accepted. Unary plus is deliberately separate because gc can
+erase it rather than materialize a value.
+
+The computed nested index `ys[13 % (x+1)]` cannot use either complete-operand
+order. With `x = -1` and `j = 677`, gc reports division by zero before the
+right-side `ys[j]`. With `x = 20` and the same `j`, gc reports `[677]` before
+the nested element check `[13]`. Runtime-backed refusal tests cover both
+cases. Supporting this form needs an eager bound computation followed by a
+deferred element check, not the existing single eager mode.

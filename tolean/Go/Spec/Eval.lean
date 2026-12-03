@@ -1895,13 +1895,21 @@ def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option
     else none
   | _, _, _ => none
 
-/-- gc materializes an arithmetic index value before the assignment's right
-side. The final target bounds check still comes after both operands.
+/-- gc materializes arithmetic index values, unary minus and dynamic struct
+values before the assignment's right side. Unary plus is not unary minus:
+gc can erase it. The final target bounds check still follows both operands.
 Other eager source forms remain outside the translator's checked subset. -/
 def indexFirst : Expr → Bool
   | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
+  | .unary _ "-" _ => true
+  | .selector _ obj _ => composite obj
   | .paren _ e => indexFirst e
   | _ => false
+where
+  composite : Expr → Bool
+    | .composite _ _ _ => true
+    | .paren _ e => composite e
+    | _ => false
 
 mutual
 
@@ -2101,7 +2109,7 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
-  -- `x[i] = e` on a local slice `x`. An arithmetic index value comes first;
+  -- `x[i] = e` on a local slice `x`. An eager index value comes first;
   -- otherwise the value precedes the deferred index checks. Go's "Assignment statements"
   -- and "Order of evaluation" leave this order open for ordinary operands;
   -- gc evaluates the right side before the left side's deferred checks.

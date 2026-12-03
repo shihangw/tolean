@@ -1399,7 +1399,8 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-    -- Arithmetic index values are eager. Plain nested index checks can be
+    -- Arithmetic, negation and direct struct-field index values are eager.
+    -- Plain nested index checks can be
     -- deferred, but only the final target check always waits for both sides.
     | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"

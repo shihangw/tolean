@@ -1865,14 +1865,20 @@ condition string
 
 var regressionCases = []regression{
 {
-name: "review 460 erased conversion index",
-source: "func F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[int64(ys[13])] = ys[j]\n\treturn xs[0]\n}\n",
-condition: "F(677) == 0",
-want: "index out of range [13] with length 2",
+name: "computed nested index needs an early arithmetic phase",
+source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, -1) == 0",
+want: "integer divide by zero",
 },
 {
-name: "review 460 eager dynamic struct index",
-source: "type Pair struct { B bool; I int }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+name: "computed nested index needs a deferred element check",
+source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, 20) == 0",
+want: "index out of range [677] with length 2",
+},
+{
+name: "review 460 erased conversion index",
+source: "func F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[int64(ys[13])] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
 },
@@ -2254,6 +2260,33 @@ order = append(order, "DivideIndexOrder")
 for _, pair := range [][2]int{{677, 0}, {0, 0}, {0, 13}, {677, 13}} {
 c := call{fn: "DivideIndexOrder", results: []ty{tInt}, panics: true}
 for _, n := range pair {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
+}
+order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder")
+for _, test := range []struct {
+name string
+args []int
+}{
+{"NegateIndexOrder", []int{13, 677}},
+{"NegateIndexOrder", []int{1, 677}},
+{"NegateIndexOrder", []int{1, 0}},
+{"NegateIndexOrder", []int{0, 1}},
+{"StructIndexOrder", []int{13, 677, 0}},
+{"StructIndexOrder", []int{0, 677, 13}},
+{"StructIndexOrder", []int{0, 0, 13}},
+{"StructIndexOrder", []int{0, 1, 0}},
+{"LogicalStructIndexOrder", []int{13, 677, 0}},
+{"LogicalStructIndexOrder", []int{0, 677, 13}},
+{"LogicalStructIndexOrder", []int{0, 0, 13}},
+{"LogicalStructIndexOrder", []int{0, 1, 0}},
+} {
+c := call{fn: test.name, results: []ty{tInt}, panics: true}
+for _, n := range test.args {
 s := strconv.Itoa(n)
 c.goArgs = append(c.goArgs, s)
 c.leanVals = append(c.leanVals, "(.int ("+s+"))")
