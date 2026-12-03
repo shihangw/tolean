@@ -192,15 +192,21 @@ def parse (source : String) (target : Edition := .default) : Except String (Patt
   if !after.rest.isEmpty then throw "unmatched regular expression closing parenthesis"
   return (p, after.captures)
 
+/-- Whether the flag string has the flag `c`. It reads the code units, as
+`parse` reads the source, so that certificates can evaluate it by `decide`;
+`String.contains` does not reduce in the kernel. -/
+def hasFlag (flags : String) (c : Char) : Bool :=
+  (JSString.ofString flags).units.contains c.toNat.toUInt16
+
 /-- The flags that the model has, from a flag string that the lexer has
 already checked (each of g, i, m, s, u and y at most once). `u` and `y`
 stay outside: `u` changes the pattern grammar and matching on code points,
 and `y` makes `lastIndex` observable. -/
 def flagsOf (flags : String) : Except String Flags :=
-  if flags.contains 'u' then throw "the regular expression flag 'u' is not supported"
-  else if flags.contains 'y' then throw "the regular expression flag 'y' is not supported"
-  else pure { global := flags.contains 'g', ignoreCase := flags.contains 'i',
-              multiline := flags.contains 'm', dotAll := flags.contains 's' }
+  let has := hasFlag flags
+  if has 'u' then throw "the regular expression flag 'u' is not supported"
+  else if has 'y' then throw "the regular expression flag 'y' is not supported"
+  else pure { global := has 'g', ignoreCase := has 'i', multiline := has 'm', dotAll := has 's' }
 
 /-- A literal with its flags. With `i`, the pattern must be ASCII, so that
 Canonicalize gives the same result on every Unicode version

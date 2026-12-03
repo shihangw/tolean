@@ -368,6 +368,19 @@ leaves a gap.
     Define module initialization order, preserve the ownership of shared
     values, and extend the parser, interpreter and translation proof so that
     callers can use the constants without inlining them.
+    The first part landed. A private or exported `const` whose value is a
+    primitive literal, or a negated number or bigint literal, becomes a Lean
+    definition, and a function reads it by name. Imports and re-exports of
+    these constants work, and `program_sound` covers the reads. Files with
+    such constants certify, because the link tactics unfold the constant
+    definitions. See the [decision](../decisions/2026-12-02-module-literal-constants.md).
+    What remains is the rest of this step: initializers other than literals,
+    such as calls, arrays and objects, top-level `let` and `var`, and
+    destructuring at the top level. One refusal stays on purpose for now. A
+    closure that reads a module constant which a later local binding of the
+    same name shadows is refused, although `tsc` accepts it. In JS that read
+    throws a ReferenceError while the local is uninitialized, and the IR has
+    no way to throw at a read. Lifting it needs that IR support.
 27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).

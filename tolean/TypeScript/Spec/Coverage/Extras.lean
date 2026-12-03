@@ -85,7 +85,7 @@ theorem translateImport_edition {sp : Span} {names : List ImportName} {source : 
   obtain ⟨c, s₁, ⟨rfl, rfl⟩, target, s₂, ⟨htarget, rfl⟩, iface, s₃, ⟨hiface, rfl⟩, h⟩ := h
   simp only [ite_state] at h
   split at h
-  · simp at h
+  · obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, h, -⟩ := h
   · rename_i hyear
     intro t i ht hi
     rw [htarget] at ht

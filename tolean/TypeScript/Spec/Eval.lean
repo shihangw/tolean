@@ -1636,6 +1636,139 @@ def resolve (s : Scope) (name : String) : Option DeclRef := do
     | _ => none
   resolveExport s.program s.program.length target other
 
+/-- A module's own lexical constant declaration. Its initializer is checked
+separately, so an unsupported initializer cannot expose an imported binding
+with the same name (ECMA-262 §16.2.1.6, InitializeEnvironment). -/
+def constantOf (m : Module) (name : String) : Option VarDecl :=
+  m.decls.findSome? fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) =>
+      if d.kind == .const && d.name == name then some d else none
+    | _ => none
+
+/-- The local name exported as `name`, either directly or by a local export
+list. A re-export is resolved by `resolveExportConstant`. -/
+def exportedConstant (m : Module) (name : String) : Option String :=
+  if m.decls.any (fun
+    | .exportedVar _ d => d.kind == .const && d.name == name
+    | _ => false) then some name
+  else m.decls.findSome? fun
+    | .exports _ names none => names.findSome? fun n =>
+      if !n.typeOnly && n.binding == name && (constantOf m n.name).isSome then
+        some n.name
+      else none
+    | _ => none
+
+/-- Resolve an exported constant through named re-exports, with the same
+cycle bound as function exports (ECMA-262 §16.2.1.6.3, ResolveExport). -/
+def resolveExportConstant (p : Program) : Nat → String → String → Option DeclRef
+  | 0, _, _ => none
+  | fuel + 1, file, name => do
+    let m ← p.lookup file
+    if let some own := exportedConstant m name then return ⟨file, own⟩
+    let (target, other) ← reexportSource file m name
+    resolveExportConstant p fuel target other
+
+/-- Resolve a constant locally first, then through a value import. A
+re-export without an import does not bind a name in its own module. -/
+def resolveConstant (s : Scope) (name : String) : Option DeclRef := do
+  let m ← s.program.lookup s.file
+  if (constantOf m name).isSome then return ⟨s.file, name⟩
+  let (target, other) ← m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (resolvePath s.file source).map (·, n.name)
+    | _ => none
+  resolveExportConstant s.program s.program.length target other
+
+/-- The primitive literal initializer slice. Negation uses the number model,
+not integer negation followed by conversion, so `-0` keeps its sign
+(ECMA-262 §13.5.5). Unsupported initializers have no value here. -/
+def constantLiteral : Expr → Option (Val N)
+  | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
+  | .bigint _ text => (bigintLiteral text).map .int
+  | .string _ text => some (.str (JSString.ofString text))
+  | .bool _ value => some (.bool value)
+  | .null _ => some .null
+  | .unary _ .neg (.number _ text) =>
+    (numberLiteral text).map (.num ∘ JSNumber.neg ∘ JSNumber.ofSafeInt)
+  | .unary _ .neg (.bigint _ text) => (bigintLiteral text).map (.int ∘ Neg.neg)
+  | _ => none
+
+/-- Read a resolved module constant, independently of a function's locals.
+The program already retains every module's declarations. -/
+def constantValue (s : Scope) (ref : DeclRef) : Option (Val N) := do
+  let m ← s.program.lookup ref.file
+  let d ← constantOf m ref.name
+  constantLiteral (← d.init)
+
+/-- The lexical bindings of this statement's surrounding block. A loop's
+binding belongs to the loop instead, not the surrounding block. -/
+def blockBindings : Stmt → List String
+  | .varDecl _ d => [d.name]
+  | .destructure _ _ pattern _ _ => pattern.names
+  | .objectDestructure _ _ pattern _ _ => pattern.objectBindingNames
+  | .funDecl _ name _ _ _ _ => [name]
+  | _ => []
+
+/-- Reads before this statement initializes its own bindings. Nested blocks
+use a conservative mention check; declining a result is safe at this
+interpreter boundary, and the translator applies the same check. -/
+def readsBeforeBinding (name : String) : Stmt → Bool
+  | .varDecl _ d => d.init.any (·.mayHold (· == name))
+  | .destructure _ _ _ _ init | .objectDestructure _ _ _ _ init =>
+    init.mayHold (· == name)
+  | .forOfStmt _ _ binding iterable body =>
+    iterable.mayHold (· == name) || (binding != name && body.mentions name)
+  | .forOfPattern _ _ pattern iterable body =>
+    iterable.mayHold (· == name) ||
+      (!pattern.names.contains name && body.mentions name)
+  | st => st.mentions name
+
+/-- Do not read a module constant through a local's temporal dead zone.
+The environment contains initialized locals only, so this check prevents a
+missing local from falling back to the module binding (ECMA-262 §9.1.1.1.6).
+An iterator expression is inside its loop binding's temporal dead zone too. -/
+def shadowsModuleConstant (isConstant : String → Bool) (st : Stmt) (rest : List Stmt) : Bool :=
+  let loopBindings := match st with
+    | .forOfStmt _ _ name _ _ => [name]
+    | .forOfPattern _ _ pattern _ _ => pattern.names
+    | _ => []
+  (loopBindings ++ blockBindings st ++ rest.flatMap blockBindings).any fun name =>
+    isConstant name && readsBeforeBinding name st
+
+mutual
+
+/-- A function body must not read an outer module binding through a local's
+temporal dead zone. The interpreter declines these bodies, as it does other
+uninitialized local reads. It checks each block with all its declarations in
+scope, before running its statements (ECMA-262 §9.1.1.1.6 and §14.2.3). -/
+def moduleTDZ (isConstant : String → Bool) : Stmt → Bool
+  | .block _ ss => moduleTDZList isConstant ss
+  | .ifStmt _ _ yes no =>
+    moduleTDZ isConstant yes || (match no with
+      | some no => moduleTDZ isConstant no
+      | none => false)
+  | st@(.forOfStmt _ _ _ _ body) | st@(.forOfPattern _ _ _ _ body)
+  | st@(.forStmt _ _ _ _ body) | st@(.whileStmt _ _ body) =>
+    shadowsModuleConstant isConstant st [] || moduleTDZ isConstant body
+  | .tryCatch _ body _ handler =>
+    moduleTDZ isConstant body || moduleTDZ isConstant handler
+  | .switchStmt _ _ clauses => moduleTDZClauses isConstant clauses
+  | .funDecl _ _ _ _ _ body => moduleTDZ isConstant body
+  | st => shadowsModuleConstant isConstant st []
+
+def moduleTDZList (isConstant : String → Bool) : List Stmt → Bool
+  | [] => false
+  | st :: rest =>
+    shadowsModuleConstant isConstant st rest ||
+      moduleTDZ isConstant st || moduleTDZList isConstant rest
+
+def moduleTDZClauses (isConstant : String → Bool) : List (Option Expr × List Stmt) → Bool
+  | [] => false
+  | (_, ss) :: rest => moduleTDZList isConstant ss || moduleTDZClauses isConstant rest
+
+end
+
 /-- The string enums that `m` declares, or only the exported ones when
 `exportedOnly`: each with its name, and the name and the string of each
 member. -/
@@ -1825,10 +1958,13 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     match env.lookup name with
     | some v => some v
     | none =>
-      if name == "NaN" then some (.num JSNumber.nan)
-      else if name == "Infinity" then some (.num JSNumber.posInf)
-      else if name == "undefined" then some .undefined
-      else (resolveEnum m name).map enumObject
+      match resolveConstant m name with
+      | some ref => constantValue m ref
+      | none =>
+        if name == "NaN" then some (.num JSNumber.nan)
+        else if name == "Infinity" then some (.num JSNumber.posInf)
+        else if name == "undefined" then some .undefined
+        else (resolveEnum m name).map enumObject
   | .bigint _ text => (bigintLiteral text).map .int
   | .number _ text => (numberLiteral text).map (.num ∘ JSNumber.ofSafeInt)
   | .bool _ b => some (.bool b)
@@ -2214,6 +2350,7 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
     | none =>
     let key ← resolve m name
     let (params, body) ← (functionsOf m.program).lookup key
+    if moduleTDZ (fun name => (resolveConstant { m with file := key.file } name).isSome) body then none
     -- The model holds a collection as a value, which is exact only when
     -- nothing else holds the object while the function changes it.
     if !Stmt.ownsChangesBorrow (borrowsOf { m with file := key.file }) params body then none
@@ -2622,6 +2759,7 @@ def execStmt (m : Scope) (fuel : Nat) (env : Env N) : Stmt → Option (Outcome N
         | .ret (.error t) => return .ret (.error t)
         | _ => none
   | .exprStmt _ (.assign _ .assign (.ident _ name) value) => do
+    let _ ← env.lookup name
     return .normal (env.set name (← eval m fuel env value))
   -- `x ??= e` (`LogicalAssignment`, ECMA-262 §13.15.2): `e` runs, and its
   -- value goes to `x`, only when `x` is `null` or `undefined`.
@@ -2816,6 +2954,7 @@ value that it throws. -/
 def callIn (p : Program) (key : DeclRef) (args : List (Val N)) (fuel : Nat := 64) :
     Option (Except (Val N) (Val N)) := do
   let (params, body) ← (functionsOf p).lookup key
+  if moduleTDZ (fun name => (resolveConstant ⟨p, key.file⟩ name).isSome) body then none
   -- As in `evalCall`: the function changes only collections that it owns.
   if !Stmt.ownsChangesBorrow (borrowsOf ⟨p, key.file⟩) params body then none
   match ← execStmt ⟨p, key.file⟩ fuel (← bindArgs params args) body with
