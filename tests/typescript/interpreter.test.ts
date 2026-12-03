@@ -363,6 +363,24 @@ test('top-level constant expressions and readonly values agree with Node', async
         .map(n => ({ function: 'clamp', args: [n] as Array<unknown> })),
     },
     {
+      file: 'topLevelDestructuringComputedBigint.ts',
+      calls: ['quotient', 'power', 'remainder', 'nested'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      // TypeScript types a const-asserted literal by the mutable annotation
+      // that it fills, and a readonly annotation may receive a constant.
+      file: 'readonly controls',
+      source: [
+        'const XS: number[] = [1, 2] as const;',
+        'const T: readonly [ReadonlySet<number>, number] = [new Set([1, 2]), 3];',
+        'const P: readonly [number, string] = [4, "s"];',
+        'const [A]: readonly [number, string] = P;',
+        'const [B] = P;',
+        'export function read(): number { return XS.length + T[1] + A + B; }',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
       // The certificate cannot yet link `Map.get` (as for a local map), so
       // this one has no fixture file.
       file: 'map get',
@@ -421,6 +439,19 @@ test('the translator refuses constant initializers that depend on time, order or
     'const [A] = [1, 2] as const;\nexport function read(): number { return A; }',
     'const { a } = { a: [1] };\nexport function read(): number { return a.length; }',
     'const PAIR: readonly [number, string] = [4, "four"];\nconst { length } = PAIR;\nexport function read(): number { return length; }',
+    // TypeScript refuses `as const` on a `new` expression (TS1355), and
+    // `as const` on an array does not make a table inside it readonly.
+    'const M: Map<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const S = new Set<number>([1]) as const;\nexport function read(): number { return S.size; }',
+    'const T = [new Set<number>([1])] as const;\nexport function read(): number { return T.length; }',
+    // A readonly constant cannot fill a mutable annotation (TS4104, TS2740).
+    'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: [number, string] = P;\nexport function read(): number { return A; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: Map<string, number> = M;\nexport function read(): number { return N.size; }',
+    // A computed bigint divisor of zero or a negative exponent throws in JS.
+    'const D = 1n - 1n;\nconst [A, B]: readonly [bigint, bigint] = [6n / D, 0n];\nexport function read(): number { return 0; }',
+    'const D = 2n - 3n;\nconst [A, B]: readonly [bigint, bigint] = [2n ** D, 1n];\nexport function read(): number { return 0; }',
   ];
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: sources.map(source => ({

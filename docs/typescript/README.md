@@ -860,6 +860,12 @@ The translator refuses these forms:
   described above.
 - A map or set constant with a mutable type, such as `Map<K, V>`, or with
   no declared type. Any code could then call `set`, `add` or `delete` on it.
+  `as const` does not help. TypeScript refuses it after `new Map(...)`, and
+  on an array it does not make a table inside the array readonly.
+- A constant with a mutable declared type, such as `[number, string]` or
+  `Map<K, V>`, whose value reads an array, tuple, map or set constant.
+  TypeScript refuses this too, because a readonly value cannot fill a
+  mutable type.
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
   the other value is a list of entries that no alias changes.
@@ -871,11 +877,6 @@ The translator refuses these forms:
   over a value that is not an interface, such as `const { length } = PAIR`,
   is refused for the same reason.
 
-One limit remains. A certificate cannot yet link `Map.get` on a map built
-from an array literal, whether a local or a module constant
-([#458](https://github.com/shihangw/tolean/issues/458)). The translation
-and `program_sound` cover such a call, but a file that uses it does not
-certify yet.
 - An initializer that reads a constant declared later in the file, the
   constant itself, or an imported name. The first two throw a
   ReferenceError in JS. Tolean refuses imported names because an import
@@ -905,6 +906,12 @@ certify yet.
   Tolean refuses it, because the output cannot throw at a read. The
   [decision record](../decisions/2026-12-02-module-literal-constants.md)
   explains why.
+
+One limit remains. A certificate cannot yet link `Map.get` on a map built
+from an array literal, whether a local or a module constant
+([#458](https://github.com/shihangw/tolean/issues/458)). The translation
+and `program_sound` cover such a call, but a file that uses it does not
+certify yet.
 
 ## The subset
 

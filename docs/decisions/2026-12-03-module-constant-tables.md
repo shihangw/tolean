@@ -17,7 +17,8 @@ pattern needs a value of a tuple type, and an object pattern needs a value
 of an interface type. The translator writes one Lean definition per name:
 an array name reads its element of the tuple, and an object name reads its
 field. Each name is then an ordinary module constant, which functions read
-by name and other files may import.
+by name and other files may import. A computed bigint divisor or exponent
+in a pattern's value gets the same guard as in a plain constant.
 
 The interpreter's table of constants now takes all names of a declaration
 at once (`Eval.declValues`). An array pattern iterates the value and binds
@@ -32,6 +33,12 @@ accepted program.
 - A map or set with a mutable type, or with no declared type. Any function
   could change a shared table with `set`, `add` or `delete`, and the Lean
   definition would not see the change.
+- `as const` in place of a readonly table type. TypeScript refuses it
+  after `new`, and on an array it leaves a table inside the array mutable.
+- A constant with a mutable declared type whose value reads an array,
+  tuple, map or set constant, as in `const [A]: [number] = P`. The
+  translator's types do not record readonlyness, so it checks the
+  annotation itself. TypeScript refuses such a declaration too.
 - A table built from anything other than an array literal, such as
   `new Map(PAIRS)` or a spread. The proof would need to know that the
   other value is a list of entries, which the constant check does not show.

@@ -6379,6 +6379,44 @@ where
     | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
 
+/-- Why a `new Map` or `new Set` in the initializer of a module constant
+leaves the subset, or none. A table needs a readonly annotation, such as
+`ReadonlyMap<K, V>`, because `as const` does not make a table readonly.
+TypeScript also refuses `as const` on a `new` expression. -/
+def tableInitError (readonlyAnn : Bool) : Expr → Option (Span × String)
+  | .paren _ e | .unary _ _ e => tableInitError readonlyAnn e
+  | .asConst s e => match e with
+    | .new .. => some (s, "'as const' applies only to a literal, so it cannot follow a new expression")
+    | _ => tableInitError readonlyAnn e
+  | .binary _ _ l r => (tableInitError readonlyAnn l).orElse fun _ => tableInitError readonlyAnn r
+  | .cond _ t a b => ((tableInitError readonlyAnn t).orElse fun _ => tableInitError readonlyAnn a).orElse
+      fun _ => tableInitError readonlyAnn b
+  | .new s c _ args =>
+    if (c == "Map" || c == "Set") && !readonlyAnn then
+      some (s, s!"a top-level {c} constant must have a readonly declared type, such as ReadonlyMap<K, V> or ReadonlySet<T>, because 'as const' does not stop an alias from changing a table")
+    else elemsError args
+  | .array _ elems => elemsError elems
+  | .object _ props => propsError props
+  | .spread _ e => tableInitError readonlyAnn e
+  | _ => none
+where
+  elemsError : List Expr → Option (Span × String)
+    | [] => none
+    | e :: es => (tableInitError readonlyAnn e).orElse fun _ => elemsError es
+  propsError : List Property → Option (Span × String)
+    | [] => none
+    | .keyValue _ _ v :: ps => (tableInitError readonlyAnn v).orElse fun _ => propsError ps
+    | .spread _ v :: ps => (tableInitError readonlyAnn v).orElse fun _ => propsError ps
+    | _ :: ps => propsError ps
+
+/-- `t` holds an array, a tuple, a map or a set outside any interface. A
+module constant of such a type is readonly in TypeScript, so a mutable
+annotation cannot receive it. -/
+def Ty.holdsCollection : Ty → Bool
+  | .array _ | .tuple _ | .map .. | .set _ => true
+  | .nullable t | .optional t => t.holdsCollection
+  | _ => false
+
 /-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
 `bigintValueOf` can work out, but that is not a literal. -/
 def bigintGuardIn (values : String → Option Int) (e : Expr) : Bool :=
@@ -6479,6 +6517,31 @@ def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (
   | _ => translateExpr fuel env expected e
   return code.into env.unions expected
 
+/-- `e` reads a constant of `earlier` whose type holds an array, a tuple, a
+map or a set. Such a constant is readonly in TypeScript. A literal is not:
+TypeScript types `[1, 2] as const` by the annotation it fills. -/
+def readsCollection (earlier : List (String × Ty)) : Expr → Bool
+  | .ident _ name => (earlier.lookup name).any (·.holdsCollection)
+  | .paren _ e | .asConst _ e | .unary _ _ e | .spread _ e => readsCollection earlier e
+  | .binary _ _ l r => readsCollection earlier l || readsCollection earlier r
+  | .cond _ t a b => readsCollection earlier t || readsCollection earlier a || readsCollection earlier b
+  | .array _ elems => elemsReads elems
+  | .object _ props => propsReads props
+  | _ => false
+where
+  elemsReads : List Expr → Bool
+    | [] => false
+    | e :: es => readsCollection earlier e || elemsReads es
+  propsReads : List Property → Bool
+    | [] => false
+    | .shorthand _ name :: ps => (earlier.lookup name).any (·.holdsCollection) || propsReads ps
+    | .keyValue _ _ v :: ps | .spread _ v :: ps => readsCollection earlier v || propsReads ps
+
+/-- Why a module constant that reads an array, tuple, map or set constant
+cannot have a mutable annotation. -/
+def mutableAnnotationMessage : String :=
+  "a top-level constant that reads an array, tuple, map or set constant must have a readonly declared type, such as readonly [number, string] or ReadonlyMap<K, V>, because TypeScript does not let a readonly value fill a mutable type"
+
 /-- Translate an immutable module declaration whose initializer is a
 constant expression. The first pass records the types; the second writes
 the named values. -/
@@ -6492,8 +6555,10 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
   let asConst := match init with
     | .asConst .. => true
     | _ => false
-  let literals := asConst || d.type.any (readonlyType m 16)
+  let readonlyAnn := d.type.any (readonlyType m 16)
+  let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
+  if let some (sp, message) := tableInitError readonlyAnn init then reject sp message
   if ctx.preparingConstants then
     declareTopLevel s d.name
   else
@@ -6511,8 +6576,10 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
       else translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some type =>
-        if code.type.assignableTo type then pure type
-        else reject s "the constant value does not have the declared type"
+        if !code.type.assignableTo type then reject s "the constant value does not have the declared type"
+        else if !readonlyAnn && readsCollection (earlier.map fun c => (c.name, c.type)) init then
+          reject s mutableAnnotationMessage
+        else pure type
       | none => pure code.type
     return (type, code)
   if ctx.preparingConstants then
@@ -6539,17 +6606,24 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
   let asConst := match init with
     | .asConst .. => true
     | _ => false
-  let literals := asConst || type.any (readonlyType m 16)
+  let readonlyAnn := type.any (readonlyType m 16)
+  let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
+  if let some (sp, message) := tableInitError readonlyAnn init then reject sp message
   isolated do
     unless ctx.preparingConstants do modify fun c => { c with constants := [] }
     names.forM fun name => declareTopLevel s name
     let declared ← translateAnnotation type
-    let code ← translateExpr (← fuelLimit) { constants := earlier } declared init
+    let env : Env := { constants := earlier }
+    let values := fun n => ((bigintTable m.decls).lookup n).join
+    let code ← if computedGuard init then translateGuarded (← fuelLimit) env values declared init
+      else translateExpr (← fuelLimit) env declared init
     let t ← match declared with
       | some t =>
-        if code.type.assignableTo t then pure t
-        else reject s "the constant value does not have the declared type"
+        if !code.type.assignableTo t then reject s "the constant value does not have the declared type"
+        else if !readonlyAnn && readsCollection (earlier.map fun c => (c.name, c.type)) init then
+          reject s mutableAnnotationMessage
+        else pure t
       | none => pure code.type
     let value := withType code.value t code.type
     match pattern with
