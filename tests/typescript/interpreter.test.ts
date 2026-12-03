@@ -206,6 +206,179 @@ function shown(x: unknown): string {
   }
 }
 
+test('top-level literal constants and local shadows agree with Node', async () => {
+  const source = readFileSync(new URL(
+    './corpus/translate/accept/topLevelLiterals.ts', import.meta.url,
+  ), 'utf8');
+  const inputs = fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 50 });
+  const calls = [
+    ...inputs.flatMap(n => [
+      { function: 'clamp', args: [n] },
+      { function: 'parameterShadow', args: [n] },
+    ]),
+    ...['minimum', 'big', 'label', 'flag', 'nothing', 'negativeZero', 'numberModelShadow', 'localShadow', 'later']
+      .map(name => ({ function: name, args: [] as Array<unknown> })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('literal constants did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constants-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
+test('top-level literal constants resolve through imports and re-exports as Node does', async () => {
+  const files = [
+    { path: 'origin.ts', source: `
+const PRIVATE = 17n;
+export const VALUE: bigint = 23n;
+export const TEXT = "constant";
+export { PRIVATE as exposed };
+` },
+    { path: 'barrel.ts', source: `
+export { VALUE as renamed, TEXT, exposed } from "./origin.ts";
+` },
+    { path: 'relay.ts', source: `
+export { renamed as forwarded, TEXT, exposed } from "./barrel.ts";
+` },
+  ];
+  const source = `
+export function beforeImport(): bigint { return VALUE; }
+import { VALUE } from "./origin.ts";
+import { forwarded as RENAMED, TEXT, exposed } from "./relay.ts";
+export function direct(): bigint { return VALUE; }
+export function renamed(): bigint { return RENAMED; }
+export function text(): string { return TEXT; }
+export function localExport(): bigint { return exposed; }
+export function shadow(VALUE: bigint): bigint { return VALUE; }
+`;
+  const calls = [
+    ...['beforeImport', 'direct', 'renamed', 'text', 'localExport'].map(name => ({
+      function: name, args: [] as Array<unknown>,
+    })),
+    ...fc.sample(fc.bigInt(), { seed, numRuns: 20 }).map(value => ({
+      function: 'shadow', args: [value],
+    })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, files, calls: calls.map(call => ({
+        function: call.function, args: call.args.map(encode),
+      })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('constant imports did not parse');
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-literal-constant-imports-'));
+  for (const file of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(file.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, file.path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as
+    Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+  }
+});
+
+test('a module binding named undefined still resolves as Node does', async () => {
+  const source = `
+const undefined = 1n;
+export function value(): bigint { return undefined; }
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'value', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the module binding named undefined did not parse');
+  // The translator reserves this name, but the interpreter still observes it.
+  expect(result.accepted).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-undefined-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
+  expect(mod.value()).toBe(1n);
+  expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
+  const source = `
+const VALUE = 7n;
+export function self(): bigint {
+  const VALUE = VALUE;
+  return VALUE;
+}
+export function later(): bigint {
+  const result = VALUE;
+  const VALUE = 2n;
+  return result;
+}
+export function nestedSelf(): bigint {
+  { const VALUE = VALUE; return VALUE; }
+}
+export function nestedLater(): bigint {
+  { const result = VALUE; const VALUE = 2n; return result; }
+}
+export function helperSelf(): bigint {
+  function inner(): bigint { const VALUE = VALUE; return VALUE; }
+  return inner();
+}
+export function iterable(): bigint {
+  for (const VALUE of [VALUE]) { }
+  return VALUE;
+}
+export function assignment(): bigint {
+  VALUE = 9n;
+  return VALUE;
+}
+`;
+  const names = ['self', 'later', 'nestedSelf', 'nestedLater', 'helperSelf', 'iterable', 'assignment'];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: names.map(name => ({ function: name, args: [] })),
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('module constant shadow cases did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual(names.map(() => null));
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-shadows-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, () => unknown>;
+  for (const name of names) {
+    expect(mod[name]).toThrow(name === 'assignment' ? TypeError : ReferenceError);
+  }
+});
+
 test('read-only try bodies and ignored catches agree with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/tryCatch.ts', import.meta.url), 'utf8');
   const calls: Array<{ function: string; args: Array<unknown> }> = [];
@@ -4563,6 +4736,37 @@ test('the interpreter compares number keys of a map or a set with SameValueZero'
     const value = lean?.results[0]?.value;
     expect(value === undefined ? 'no value' : canonical(value), source).toBe(canonical(encode(mod.f(true))));
   }
+});
+
+test('a closure that reads a module constant before a later local shadows it stays refused', async () => {
+  // tsc accepts this body, and Node returns the local value. Tolean refuses it,
+  // because the output cannot throw a ReferenceError at a read in the dead zone.
+  const source = `
+const VALUE = 7n;
+export function closure(): bigint {
+  const read = (): bigint => { return VALUE; };
+  const VALUE = 2n;
+  return read();
+}
+`;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      source, calls: [{ function: 'closure', args: [] }],
+    }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the closure shadow case did not parse');
+  expect(result.accepted).toBe(false);
+  expect(result.results).toEqual([null]);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-module-constant-closure-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as { closure: () => bigint };
+  expect(mod.closure()).toBe(2n);
 });
 
 test('callbacks with tuple patterns agree with Node', async () => {

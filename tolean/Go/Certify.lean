@@ -152,6 +152,7 @@ mutual
 
 /-- The variables that `e` reads. -/
 def exprVars : IR.Expr → List String
+  | .const _ => []
   | .var n => [n]
   | .push n a | .update _ n a => n :: exprVars a
   | .matchNull n a b _ => n :: (exprVars a ++ exprVars b)
@@ -224,6 +225,7 @@ mutual
 /-- `e` and each expression inside it. -/
 def subExprs (e : IR.Expr) : List IR.Expr :=
   e :: match e with
+  | .const _ => []
   | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
   | .push _ a | .update _ _ a => subExprs a
   | .matchNull _ a b _ => subExprs a ++ subExprs b
