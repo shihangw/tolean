@@ -361,12 +361,25 @@ leaves a gap.
     Define module initialization order, preserve the ownership of shared
     values, and extend the parser, interpreter and translation proof so that
     callers can use the constants without inlining them.
-27. **P1.** Array patterns in callback parameters
-    ([#427](https://github.com/shihangw/tolean/issues/427)): accept
-    `([key, value]) => …` over map entries and other supported pairs.
-    Parse and bind the pattern without changing callback evaluation or
-    ownership, extend the interpreter and translation proof, and replace the
-    misleading arrow-parentheses error for unsupported patterns.
+27. **P1.** Flat array patterns in callback parameters (narrowed), such as
+    `([key, value]) => value`, with names and holes, as in local array
+    destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
+    The parts that landed: the element parameter of `map`, with or without
+    the index, `filter`, `find`, `some`, `every` and `reduce` may be such a
+    pattern on an array of tuples. The output binds each name with a `let`
+    of a projection, and `program_sound` covers the form. The
+    [decision record](../decisions/2026-12-02-callback-tuple-patterns.md)
+    explains the choice. The certificate of `every` on an array of tuples
+    fails with or without a pattern
+    ([#446](https://github.com/shihangw/tolean/issues/446)).
+
+    Still refused: a pattern on an array whose elements are not tuples, a
+    rest element, a pattern for the accumulator of `reduce`, the index of
+    `map` or a comparator of `sort`, and pattern-parameter arrows with a
+    return annotation, such as `([key]): number => key.length`. Distinguishing
+    their return-type colon from a colon following an ordinary parenthesized
+    expression needs a context-specific probe. The balanced pattern probe
+    recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
     flags `g`, `i`, `m`, `s` and `y`, dollar substitutions and callback
