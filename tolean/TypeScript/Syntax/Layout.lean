@@ -113,6 +113,13 @@ token after the node, and the printer never ends a line with a `>`. -/
 def GtOK (ts : List Token) : Prop :=
   ∀ l₁ x y l₂, ts = l₁ ++ x :: y :: l₂ → x.kind = .punct ">" → y.newlineBefore = false
 
+theorem GtOK.nil : GtOK [] := fun l₁ _ _ _ h _ => by cases l₁ <;> simp at h
+
+theorem GtOK.of_tail {ts : List Token} (h : ∀ y ∈ ts.tail, y.newlineBefore = false) : GtOK ts := by
+  intro l₁ x y l₂ he _
+  subst he
+  cases l₁ <;> simp_all
+
 theorem GtOK.sub {a b c : List Token} (h : GtOK (a ++ b ++ c)) : GtOK b := by
   intro l₁ x y l₂ he hx
   exact h (a ++ l₁) x y (l₂ ++ c) (by simp [he]) hx

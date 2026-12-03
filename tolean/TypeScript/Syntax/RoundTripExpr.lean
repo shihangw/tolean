@@ -1467,14 +1467,15 @@ theorem Touching.nil {ts : List Token} : Touching ts [] ↔ ts = [] := by simp [
 `,` between two items, and stops before the `close`. -/
 theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
     {afterOK : List (TokenKind × Bool) → α → Bool} {p : ParseM α} {close : String} {refuse : Token → ParseM Unit}
-    (hclose : close ≠ ",") :
+    (hclose : close ≠ ",") (hend : ∀ x, WordsEnd (words x))
+    (hsim : ∀ x {a b : List (TokenKind × Bool)}, ObsSim true a b → afterOK a x = afterOK b x) :
     ∀ (items : List α) (fuel : Nat) (acc : Array α) (s : ParseState) (ts rest : List Token) (c : Token),
       (∀ x ∈ items, ReadsW T erase words afterOK p x (EndsItem close)) →
       (∀ x ∈ items, ∃ k, (words x).flatten.head? = some k ∧ k ≠ .punct close ∧
         ∀ (t : Token) s, t.kind = k → refuse t s = .ok () s) →
       items.length < fuel → s.target = T →
       s.rest = ts ++ c :: rest → c.kind = .punct close → s.left = s.rest.length →
-      Touching ts (separated "," (items.map words)) → (∀ y ∈ ts, NoBreak y) →
+      Touching ts (separated "," (items.map words)) → GtOK ts →
       ListAfter afterOK (fun x => (words x).flatten) ((c :: rest).map Token.seen) items →
       ∃ res s', Parse.iterate fuel acc (Parse.listStep close refuse p) s = .ok res s' ∧
         res.toList.map erase = (acc.toList ++ items).map erase ∧ Leaves s s' (c :: rest) := by
@@ -1493,13 +1494,14 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
     obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 1 := ⟨fuel - 1, by simp at hlen; omega⟩
     obtain ⟨k, hk, hkc, hrefuse⟩ := hstart x (by simp)
     -- The tokens of `x`, and what follows them.
-    obtain ⟨xts, more, rfl, hxt, hmore⟩ : ∃ xts more, ts = xts ++ more ∧ Touching xts (words x) ∧
-        Touching more (if items = [] then [] else punctWord "," :: separated "," (items.map words)) := by
+    obtain ⟨xts, more, rfl, hxt, hmore, hcomma⟩ : ∃ xts more, ts = xts ++ more ∧ Touching xts (words x) ∧
+        Touching more (if items = [] then [] else punctWord "," :: separated "," (items.map words)) ∧
+        ∀ y ∈ more.head?, y.newlineBefore = false := by
       cases items with
-      | nil => exact ⟨ts, [], by simp, by simpa [separated] using ht, by simp [Touching]⟩
+      | nil => exact ⟨ts, [], by simp, by simpa [separated] using ht, by simp [Touching], by simp⟩
       | cons y ys =>
-        have := Touching.append_split (ws₁ := words x) (ws₂ := punctWord "," :: separated "," ((y :: ys).map words))
-          (by simpa [separated] using ht)
+        have := Touching.junction (ws₁ := words x) (v := punctWord ",") (ws₂ := separated "," ((y :: ys).map words))
+          (by simpa [separated] using ht) (hend x) (by simp [punctWord])
         simpa using this
     obtain ⟨t, xts', rfl⟩ : ∃ t xts', xts = t :: xts' := by
       have hk' := hxt.kinds
@@ -1524,10 +1526,10 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
         have := hmore.kinds
         simp only [if_neg (List.cons_ne_nil y ys)] at this
         simp only [ListAfter] at hafter
-        rw [List.map_append, seen_sameLine (fun y hy => hn y (by simp [hy])), this]
+        rw [List.map_append, hsim x (seen_sim hn.right (fun _ y hy _ => hcomma y hy) _), this]
         simpa [punctWord, separated_flatten, List.map_map, Function.comp_def, hc] using hafter.1
     obtain ⟨x', s₁, hp, he, hL⟩ := hreads x (by simp) s (t :: xts') (more ++ c :: rest) hT (by simp [hs'])
-      hl hxt (fun y hy => hn y (by simp at hy ⊢; simp [hy])) (by simp) hends hafter₁
+      hl hxt hn.left (by simp) hends hafter₁
     have hT₁ : s₁.target = T := hL.target_eq.trans hT
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     cases items with
@@ -1535,7 +1537,7 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       simp [Touching] at hmore; subst hmore
       have hs₁ : s₁.rest = c :: rest := by simpa using hL.rest_eq
       obtain ⟨res, s', hit, he', hL'⟩ := ih f' (acc.push x') s₁ [] rest c (by simp) (by simp)
-        (by simp at hlen ⊢; omega) hT₁ (by simpa using hs₁) hc hl₁ (by simp [separated, Touching]) (by simp)
+        (by simp at hlen ⊢; omega) hT₁ (by simpa using hs₁) hc hl₁ (by simp [separated, Touching]) GtOK.nil
         (by simp [ListAfter])
       refine ⟨res, s', ?_, ?_, leaves_trans hL hL'⟩
       · rw [Parse.iterate_true (acc' := acc.push x') (s' := s₁)]
@@ -1554,7 +1556,7 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       obtain ⟨res, s', hit, he', hL'⟩ := ih f' (acc.push x') s₂ more' rest c
         (fun z hz => hreads z (by simp [hz])) (fun z hz => hstart z (by simp [hz]))
         (by simp at hlen ⊢; omega) hT₁ rfl hc hl₂ hmore'
-        (fun z hz => hn z (by simp [hz])) hafter.2
+        hn.right.tail hafter.2
       refine ⟨res, s', ?_, ?_, leaves_trans hL (leaves_trans (leaves_advance hs₁ hl₁) hL')⟩
       · rw [Parse.iterate_true (acc' := acc.push x') (s' := s₂)]
         · exact hit
