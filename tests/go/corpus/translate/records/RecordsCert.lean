@@ -7,9 +7,6 @@ namespace RecordsCert
 open tolean.Go.Certify
 open tolean.Go.Eval (Val)
 
--- The proved path also translates these functions, which have no theorem here:
--- Replace: only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)
-
 /-- The value of a `Item` in the interpreter. -/
 def enc.Item (v : _root_.Records.Item) : Val :=
   .strct [("Name", Val.str v.Name), ("Price", Val.int v.Price), ("Sold", Val.bool v.Sold)]
@@ -646,6 +643,18 @@ theorem Pair_cert (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
       some (.ok ((fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Pair x0 x1))) :=
   tolean.Go.Proof.translate_sound decls order "Pair" _ _ _
     (by rw [translated]; exact Pair_link x0 x1)
+
+theorem Replace_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 : Int) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Replace"⟩ [enc.Item x0, enc.Item x1, Val.int x2] =
+      some (encExcept (fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Replace x0 x1 x2)) := by
+  go_deep_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, _root_.Records.First, _root_.Records.Pair, _root_.Records.Replace, enc.Item, eq.Item]
+
+/-- `Replace` returns what the interpreter returns for the same call. -/
+theorem Replace_cert (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 : Int) :
+    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Replace" [enc.Item x0, enc.Item x1, Val.int x2] =
+      some (encExcept (fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Replace x0 x1 x2)) :=
+  tolean.Go.Proof.translate_sound decls order "Replace" _ _ _
+    (by rw [translated]; exact Replace_link x0 x1 x2)
 
 theorem Both_link (x0 : (List String)) (x1 : (List String)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Both"⟩ [(fun xs => Val.slice (xs.map Val.str)) x0, (fun xs => Val.slice (xs.map Val.str)) x1] =

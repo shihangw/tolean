@@ -368,22 +368,23 @@ theorem assign_index (sp si sx : Span) (x : String) (i e : Expr) (ρ : Eval.Env)
     split at h
     · simp at h
     · next old hold =>
-      unfold Eval.withValue at h
-      split at h
-      · simp at h
-      · simp only [Option.some.injEq] at h; subst h; trivial
-      · next w hr =>
-        simp only [Option.some.injEq] at h; subst h
-        unfold tolean.Core.Res.andThen at hr
-        dsimp only at hr
-        split at hr
-        · simp at hr
-        · simp at hr
-        · next vs _ =>
+      split at h <;> (
+        unfold Eval.withValue at h
+        split at h
+        · simp at h
+        · simp only [Option.some.injEq] at h; subst h; trivial
+        · next w hr =>
+          simp only [Option.some.injEq] at h; subst h
+          unfold tolean.Core.Res.andThen at hr
+          dsimp only at hr
           split at hr
-          · obtain ⟨xs, ws, rfl, rfl, hlen⟩ := setIndex_slice hr
-            exact step_setIndex hk safe hold hlen
           · simp at hr
+          · simp at hr
+          · next vs _ =>
+            split at hr
+            · obtain ⟨xs, ws, rfl, rfl, hlen⟩ := setIndex_slice hr
+              exact step_setIndex hk safe hold hlen
+            · simp at hr)
 
 theorem incdec_ok (sp : Span) (op : String) (sx : Span) (x : String) (ρ : Eval.Env) (o : Eval.Outcome)
     (safe : Eval.countedBodySafe K (.incDec sp op (.ident sx x)) = true) (hk : Keep K ρ0 ρ)

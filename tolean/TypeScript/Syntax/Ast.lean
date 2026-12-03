@@ -159,6 +159,13 @@ inductive PropKey where
   | string (value : String)
   | number (text : String)
 
+inductive VarKind where
+  | const | «let»
+deriving BEq, Repr, Inhabited
+
+def VarKind.keyword : VarKind → String
+  | .const => "const" | .«let» => "let"
+
 mutual
 
 inductive Expr where
@@ -215,6 +222,49 @@ inductive Property where
   /-- `{ ...e }`, which copies the properties of `e`. -/
   | spread (span : Span) (value : Expr)
 
+/-- One `const` or `let` declaration. -/
+structure VarDecl where
+  kind : VarKind
+  name : String
+  type : Option TypeExpr
+  init : Option Expr
+
+inductive Stmt where
+  | varDecl (span : Span) (decl : VarDecl)
+  /-- `const [a, , b, ...rest]: T = init;`, an array destructuring
+  (ECMA-262 §14.3.3), with an optional type. -/
+  | destructure (span : Span) (kind : VarKind) (pattern : ArrayPattern) (type : Option TypeExpr) (init : Expr)
+  /-- A flat object binding in a local declaration (ECMA-262 §14.3.3). -/
+  | objectDestructure (span : Span) (kind : VarKind) (pattern : Expr) (type : Option TypeExpr) (init : Expr)
+  | exprStmt (span : Span) (expr : Expr)
+  | returnStmt (span : Span) (value : Option Expr)
+  | ifStmt (span : Span) (test : Expr) (thenBranch : Stmt) (elseBranch : Option Stmt)
+  | forOfStmt (span : Span) (kind : VarKind) (name : String) (iterable : Expr) (body : Stmt)
+  /-- `for (const [k, v] of iterable) body`: a loop whose head destructures
+  each value (ECMA-262 §14.7.5.7). -/
+  | forOfPattern (span : Span) (kind : VarKind) (pattern : ArrayPattern) (iterable : Expr) (body : Stmt)
+  /-- `for (init; test; update) body`, the counted loop. Each of the three
+  parts may be absent. -/
+  | forStmt (span : Span) (init : Option VarDecl) (test : Option Expr) (update : Option Expr) (body : Stmt)
+  | whileStmt (span : Span) (test : Expr) (body : Stmt)
+  | block (span : Span) (body : List Stmt)
+  | breakStmt (span : Span)
+  | continueStmt (span : Span)
+  | empty (span : Span)
+  /-- `switch (disc) { … }`, with its clauses in source order. A clause is
+  `case test:` or, when `test` is `none`, `default:`, with its statements. -/
+  | switchStmt (span : Span) (disc : Expr) (clauses : List (Option Expr × List Stmt))
+  /-- `throw value;`. -/
+  | throwStmt (span : Span) (value : Expr)
+  /-- `try { … } catch (name) { … }` (ECMA-262 §14.15). Both children
+  are blocks. A `finally` clause is not part of this constructor. -/
+  | tryCatch (span : Span) (body : Stmt) (name : String) (handler : Stmt)
+  /-- `function name<A>(params): T { … }` in a block: a function declaration
+  (ECMA-262 §15.2) inside another function, which the block binds to
+  `name`. -/
+  | funDecl (span : Span) (name : String) (typeParams : List String) (params : List Param)
+      (returnType : Option TypeExpr) (body : Stmt)
+
 end
 
 instance : Inhabited Expr := ⟨.null default⟩
@@ -265,20 +315,6 @@ def Expr.isSimpleTarget : Expr → Bool
   | .paren _ inner => inner.isSimpleTarget
   | _ => false
 
-inductive VarKind where
-  | const | «let»
-deriving BEq, Repr, Inhabited
-
-def VarKind.keyword : VarKind → String
-  | .const => "const" | .«let» => "let"
-
-/-- One `const` or `let` declaration. -/
-structure VarDecl where
-  kind : VarKind
-  name : String
-  type : Option TypeExpr
-  init : Option Expr
-
 /-- A flat object binding reuses the spelling of an object literal. Only
 identifier keys and identifier binding targets belong to this pattern. -/
 def Expr.isObjectPattern : Expr → Bool
@@ -297,42 +333,6 @@ def Expr.objectBindings : Expr → List (String × String)
 
 def Expr.objectBindingNames (p : Expr) : List String :=
   p.objectBindings.map Prod.snd
-
-inductive Stmt where
-  | varDecl (span : Span) (decl : VarDecl)
-  /-- `const [a, , b, ...rest]: T = init;`, an array destructuring
-  (ECMA-262 §14.3.3), with an optional type. -/
-  | destructure (span : Span) (kind : VarKind) (pattern : ArrayPattern) (type : Option TypeExpr) (init : Expr)
-  /-- A flat object binding in a local declaration (ECMA-262 §14.3.3). -/
-  | objectDestructure (span : Span) (kind : VarKind) (pattern : Expr) (type : Option TypeExpr) (init : Expr)
-  | exprStmt (span : Span) (expr : Expr)
-  | returnStmt (span : Span) (value : Option Expr)
-  | ifStmt (span : Span) (test : Expr) (thenBranch : Stmt) (elseBranch : Option Stmt)
-  | forOfStmt (span : Span) (kind : VarKind) (name : String) (iterable : Expr) (body : Stmt)
-  /-- `for (const [k, v] of iterable) body`: a loop whose head destructures
-  each value (ECMA-262 §14.7.5.7). -/
-  | forOfPattern (span : Span) (kind : VarKind) (pattern : ArrayPattern) (iterable : Expr) (body : Stmt)
-  /-- `for (init; test; update) body`, the counted loop. Each of the three
-  parts may be absent. -/
-  | forStmt (span : Span) (init : Option VarDecl) (test : Option Expr) (update : Option Expr) (body : Stmt)
-  | whileStmt (span : Span) (test : Expr) (body : Stmt)
-  | block (span : Span) (body : List Stmt)
-  | breakStmt (span : Span)
-  | continueStmt (span : Span)
-  | empty (span : Span)
-  /-- `switch (disc) { … }`, with its clauses in source order. A clause is
-  `case test:` or, when `test` is `none`, `default:`, with its statements. -/
-  | switchStmt (span : Span) (disc : Expr) (clauses : List (Option Expr × List Stmt))
-  /-- `throw value;`. -/
-  | throwStmt (span : Span) (value : Expr)
-  /-- `try { … } catch (name) { … }` (ECMA-262 §14.15). Both children
-  are blocks. A `finally` clause is not part of this constructor. -/
-  | tryCatch (span : Span) (body : Stmt) (name : String) (handler : Stmt)
-  /-- `function name<A>(params): T { … }` in a block: a function declaration
-  (ECMA-262 §15.2) inside another function, which the block binds to
-  `name`. -/
-  | funDecl (span : Span) (name : String) (typeParams : List String) (params : List Param)
-      (returnType : Option TypeExpr) (body : Stmt)
 
 instance : Inhabited Stmt := ⟨.empty default⟩
 

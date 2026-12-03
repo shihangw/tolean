@@ -20,8 +20,9 @@ That premise rules out dynamic reads that resolve to an inherited
 Certification also supports a local guard inside an array callback or loop
 body. The per-element callback proof and loop-step proof derive ownership
 from the true branch of that guard. Their helper theorems need no external
-success premise. The analysis discards ownership evidence at helper entry,
-so an outer guard does not justify a read inside a callback or loop body.
+success premise. An outer guard covers the reads in an array callback
+since the [decision on more Record key forms](2026-12-02-record-key-forms.md),
+but not the reads in a loop body or a `reduce`.
 
 Four wider guard forms count as evidence too (`recordGuardForms.ts`,
 `recordGuardFormsOptional.ts`, both required):
@@ -75,7 +76,9 @@ or its flattened form. `JSString.append_assoc` brings the literal to the
 front of a longer key. The reject cases `recordKeyPrototypePrefix.ts`
 (`` `to${id}` ``), `recordKeyUnderscorePrefix.ts` (`"__" + id`),
 `recordKeyNoPrefix.ts` and `recordKeySuffixOnly.ts` keep these refused.
-A key bound to a local first, or a literal key alone, still needs a guard.
+A key bound to a local first, or a literal key alone, needed a guard here.
+The [decision on more Record key forms](2026-12-02-record-key-forms.md)
+lifts both.
 `recordSafeKey.ts` is the required certificate.
 
 Optional-valued Records use `Option.join` when printed. This makes a missing
@@ -125,5 +128,5 @@ The supported certified subset is intentionally narrower than general
 `Record<string, V>` indexing: guarded reads in the forms above are
 accepted. Unguarded reads remain refused. The generic type and own-key
 enumeration model remain available. An enclosing guard is not evidence for
-a read inside a callback or loop body: the helper proof for that body does
-not see the guard.
+a read inside a loop body or a `reduce` callback, because the helper proof
+for that body does not see the guard.

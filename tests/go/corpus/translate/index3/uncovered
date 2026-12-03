@@ -1,9 +1,4 @@
-# Indexes that the allowlist of #406 leaves out.
-At3
-Alias
-Elem
-Len
-Bytes
+# An index at a value that another index, a call or a second binding gives (#406).
 Nested
 Target
 Called
