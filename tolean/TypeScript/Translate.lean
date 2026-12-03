@@ -2598,8 +2598,13 @@ def sliceBound (tr : Expr → TM Code) (arg : Expr) : TM IR.Expr :=
 
 /-- `e` is an arrow function. -/
 def _root_.tolean.TypeScript.Syntax.Expr.isArrow : Expr → Bool
-  | .arrow .. => true
+  | .arrow .. | .arrowBlock .. => true
   | _ => false
+
+/-- Why an arrow function with a body in braces is refused. -/
+def blockCallbackReason : String :=
+  "an arrow function with a body in braces is not translated yet (#452); " ++
+    "write the body as an expression, or move it into a local function"
 
 /-- The methods of a string that the subset has. -/
 def stringMethods : List IR.StringMethod :=
@@ -3077,6 +3082,7 @@ context expects. -/
 def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
   match e with
+  | .arrowBlock s .. => reject s blockCallbackReason
   -- Parentheses and `as const` pass the operand on before it becomes a member
   -- of a union, so that `(s) satisfies U` keeps the type of `s`, as
   -- `s satisfies U` does. `translateExpr` makes the whole expression a member
@@ -3541,7 +3547,8 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
     return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
   let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
-    (if (patternIndexOf method args).isSome then namedParamReason else
+    (if (patternIndexOf method args).isSome then namedParamReason
+    else if args.any (· matches .arrowBlock ..) then blockCallbackReason else
       "an array method here takes one arrow function with one parameter, such as " ++
       "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
       "and no callback may take the array yet")
@@ -5768,6 +5775,8 @@ def exprUsesNumber : Expr → Bool
     ps.length ≥ 2 ||
     ps.any (fun p => isNumberName p.name || (p.type.map typeUsesNumber).getD false) ||
       exprUsesNumber body
+  -- The translator refuses a body in braces, so the answer only adds an import.
+  | .arrowBlock .. => true
   | .regexp .. | .bigint .. | .string .. | .bool .. | .null .. => false
 
 def exprsUseNumber : List Expr → Bool
@@ -6120,6 +6129,7 @@ def prepareInlineExpr : Expr → TM Unit
   | .call _ callee args => do prepareInlineExpr callee; prepareInlineExprs args
   | .cond _ a b c => do prepareInlineExpr a; prepareInlineExpr b; prepareInlineExpr c
   | .arrow _ _ params body => do prepareInlineParams params; prepareInlineExpr body
+  | .arrowBlock s .. => reject s blockCallbackReason
   | .satisfies _ expr type => do prepareInlineExpr expr; prepareInlineType type
   | .new _ _ types args => do prepareInlineTypes types; prepareInlineExprs args
 

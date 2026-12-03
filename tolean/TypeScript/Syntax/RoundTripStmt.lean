@@ -22,6 +22,8 @@ namespace tolean.TypeScript.Syntax
 
 open tolean
 
+variable {blk : ParseM Stmt}
+
 /-! ### Lines of tokens -/
 
 /-- The words of each line of a statement. They do not depend on how far in
@@ -241,7 +243,7 @@ theorem varDecl_ss {T : Edition} (kind : VarKind) (name : String) (t : TypeExpr)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, some t, some e⟩))
     (hn : ∀ y ∈ ts.tail, NoBreak y) :
-    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration s = .ok d' s' ∧
+    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, some t, some e⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
   obtain ⟨⟨hname, hwt⟩, hwe, hae⟩ := hd
@@ -301,7 +303,7 @@ theorem varDecl_ns {T : Edition} (kind : VarKind) (name : String) (e : Expr)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, none, some e⟩))
     (hn : ∀ y ∈ ts.tail, NoBreak y) :
-    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration s = .ok d' s' ∧
+    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, none, some e⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
   obtain ⟨⟨hname, -⟩, hwe, hae⟩ := hd
@@ -350,7 +352,7 @@ theorem varDecl_sn {T : Edition} (kind : VarKind) (name : String) (t : TypeExpr)
     (s : ParseState) (ts rest : List Token) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, some t, none⟩))
     (hn : ∀ y ∈ ts.tail, NoBreak y) :
-    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration s = .ok d' s' ∧
+    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, some t, none⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
   obtain ⟨⟨hname, hwt⟩, hlet⟩ := hd
@@ -401,7 +403,7 @@ theorem varDecl_nn {T : Edition} (kind : VarKind) (name : String)
     (hd : VarDecl.wf T ⟨kind, name, none, none⟩ = true)
     (s : ParseState) (ts rest : List Token) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (VarDecl.words ⟨kind, name, none, none⟩)) :
-    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration s = .ok d' s' ∧
+    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
       d'.erase = VarDecl.erase ⟨kind, name, none, none⟩ ∧ Leaves s s' (semi :: rest) := by
   simp only [VarDecl.wf, Bool.and_eq_true] at hd
   obtain ⟨⟨hname, -⟩, hlet⟩ := hd
@@ -442,7 +444,7 @@ theorem varDecl_nn {T : Edition} (kind : VarKind) (name : String)
 theorem parseDeclaration_reads {T : Edition} (d : VarDecl) (hd : d.wf T = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts d.words → (∀ y ∈ ts.tail, NoBreak y) →
-      ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration s = .ok d' s' ∧
+      ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseDeclaration blk s = .ok d' s' ∧
         d'.erase = d.erase ∧ Leaves s s' (semi :: rest) := by
   intro s ts rest hT hs hl ht hn
   obtain ⟨kind, name, type, init⟩ := d
@@ -456,7 +458,7 @@ theorem parseDeclaration_reads {T : Edition} (d : VarDecl) (hd : d.wf T = true) 
 theorem parseVarDecl_reads {T : Edition} (d : VarDecl) (hd : d.wf T = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts d.words → (∀ y ∈ ts.tail, NoBreak y) → rest ≠ [] →
-      ∃ d' s', Parse.parseVarDecl s = .ok d' s' ∧ d'.erase = d.erase ∧ Leaves s s' rest := by
+      ∃ d' s', Parse.parseVarDecl blk s = .ok d' s' ∧ d'.erase = d.erase ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr
   obtain ⟨d', s', ts', semi, -, hsemi, hp, hd', hL⟩ := parseDeclaration_reads d hd s ts rest hT hs hl ht hn
   refine ⟨d', { s' with rest := rest, left := s'.left - 1, lastStop := semi.span.stop }, ?_, hd',
@@ -835,7 +837,7 @@ theorem parseCallbackParams_of_arrowParams {s s' : ParseState} {ps : List Param}
 /-- `parseArrow` refuses the `{` that `localArrowRest` looks for, so the two
 never both succeed from the same state. -/
 theorem localArrowRest_arrow {c : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
-    (ha : Parse.parseArrow c s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
+    (ha : Parse.parseArrow blk c s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
   cases c with
   | zero =>
     simp only [Parse.parseArrow, Parse.outOfFuel] at ha
@@ -883,7 +885,7 @@ theorem startsArrow_self (s : ParseState) :
 so `localArrowRest` finds no `{` there either. -/
 theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r : List Param × Option TypeExpr}
     (hst : Parse.arrowStart (s.rest.map (·.kind)) = true)
-    (ha : Parse.parseAssign b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
+    (ha : Parse.parseAssign blk b s = .ok e s₁) (hr : Parse.localArrowRest s = .ok (some r) s₂) : False := by
   cases b with
   | zero =>
     simp only [Parse.parseAssign, Parse.outOfFuel] at ha
@@ -900,7 +902,7 @@ theorem localArrowRest_assign {b : Nat} {s s₁ s₂ : ParseState} {e : Expr} {r
 /-- Where `parseDeclaration` reads a declaration of a variable,
 `localArrowHeadTry` finds no local function. -/
 theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : String × List Param × Option TypeExpr}
-    (hd : Parse.parseDeclaration s = .ok d s₁) (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) : False := by
+    (hd : Parse.parseDeclaration blk s = .ok d s₁) (hh : Parse.localArrowHeadTry s = .ok (some h) s₂) : False := by
   simp only [Parse.localArrowHeadTry] at hh
   have hg : (get : ParseM ParseState) s = .ok s s := rfl
   rw [Parse.bind_eq hg] at hh
@@ -946,7 +948,7 @@ theorem localArrowHeadTry_decl {s s₁ s₂ : ParseState} {d : VarDecl} {h : Str
 
 /-- So where a declaration of a variable reads, `localArrowHead` gives
 nothing and keeps the state. -/
-theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration s = .ok d s₁) :
+theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration blk s = .ok d s₁) :
     Parse.localArrowHead s = .ok none s := by
   simp only [Parse.localArrowHead]
   split
@@ -963,7 +965,7 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (sp : Span) (d : V
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
   obtain ⟨d', s', hp, hd', hL⟩ := parseVarDecl_reads d hw s ts rest hT hs hl h1 hn hr
-  have hdecl : ∃ d₀ s₀, Parse.parseDeclaration s = .ok d₀ s₀ := by
+  have hdecl : ∃ d₀ s₀, Parse.parseDeclaration blk s = .ok d₀ s₀ := by
     simp only [Parse.parseVarDecl] at hp
     rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at hp
     rw [Parse.bind_ok] at hp
@@ -1029,7 +1031,7 @@ theorem parseDestructure_reads {T : Edition} (start : Pos) (kind : VarKind) (p :
     (ha : init.afterOK [(.punct ";", false)] = true) (s : ParseState) (ts rest : List Token) (hT : s.target = T)
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length) (ht : Touching ts (destructureWords kind p type init))
     (hn : ∀ y ∈ ts.tail, NoBreak y) (hr : rest ≠ []) :
-    ∃ type' init' s', Parse.parseDestructure start s = .ok (.destructure ⟨start, s'.lastStop⟩ kind p type' init') s' ∧
+    ∃ type' init' s', Parse.parseDestructure blk start s = .ok (.destructure ⟨start, s'.lastStop⟩ kind p type' init') s' ∧
       type'.map TypeExpr.erase = type.map TypeExpr.erase ∧ init'.erase = init.erase ∧ Leaves s s' rest := by
   simp only [destructureWords, VarKind.word_eq] at ht
   obtain ⟨kw, ts₁, rfl, hkw, h₁⟩ := Touching.cons_one (by simpa using ht)
@@ -1107,7 +1109,7 @@ theorem parseObjectDestructure_reads {T : Edition} (start : Pos) (kind : VarKind
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Touching ts (objectDestructureWords kind p type init))
     (hn : ∀ y ∈ ts.tail, NoBreak y) (hr : rest ≠ []) :
-    ∃ p' type' init' s', Parse.parseObjectDestructure start s =
+    ∃ p' type' init' s', Parse.parseObjectDestructure blk start s =
         .ok (.objectDestructure ⟨start, s'.lastStop⟩ kind p' type' init') s' ∧
       p'.erase = p.erase ∧ type'.map TypeExpr.erase = type.map TypeExpr.erase ∧
       init'.erase = init.erase ∧ Leaves s s' rest := by
@@ -2045,7 +2047,7 @@ theorem parseForOfPattern_reads {T : Edition} {fn : Bool} {parseBody : ParseM St
     (hpt : Touching pts p.words.tail) (hofk : ofk.kind = .ident "of") (hit : Touching its it.words)
     (hn : ∀ y ∈ its, NoBreak y) (hrp : rp.kind = .punct ")") (hbl : Laid b body.wordLines) (hr : rest ≠ [])
     (hopen : body.openIf = true → ∀ u ∈ rest.head?, u.kind ≠ .keyword "else") :
-    ∃ it' body' s', Parse.parseForOfPattern parseBody start kind s =
+    ∃ it' body' s', Parse.parseForOfPattern blk parseBody start kind s =
         .ok (.forOfPattern ⟨start, s'.lastStop⟩ kind p it' body') s' ∧
       it'.erase = it.erase ∧ body'.erase = body.erase ∧ Leaves s s' rest := by
   obtain ⟨s₁, hrd, hL₁⟩ := readPattern_reads p hp s lb pts (ofk :: (its ++ rp :: (b ++ rest))) hs hl (by simp) hpt
@@ -2219,7 +2221,7 @@ theorem VarDecl.three_tokens {ts : List Token} (d : VarDecl) (h : Touching ts d.
 theorem parseForDeclaration_reads {T : Edition} (d : VarDecl) (hd : d.wf T = true) (hi : d.inFree = true)
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts d.words) (hn : ∀ y ∈ ts.tail, NoBreak y) :
-    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseForDeclaration s = .ok d' s' ∧
+    ∃ d' s' ts' semi, ts = ts' ++ [semi] ∧ semi.kind = .punct ";" ∧ Parse.parseForDeclaration blk s = .ok d' s' ∧
       d'.erase = d.erase ∧ Leaves s s' (semi :: rest) := by
   obtain ⟨d', s', ts', semi, hts, hsemi, hp, hd', hL⟩ := parseDeclaration_reads d hd s ts rest hT hs hl ht hn
   refine ⟨d', s', ts', semi, hts, hsemi, ?_, hd', hL⟩
@@ -2238,7 +2240,7 @@ theorem forInit_reads {T : Edition} (init : Option VarDecl) (hw : VarDecl.forWF 
     (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hs : s.rest = ts ++ rest)
     (hl : s.left = s.rest.length) (ht : Touching ts (forInitWords init)) (hn : ∀ y ∈ ts.tail, NoBreak y)
     (hr : rest ≠ []) :
-    ∃ i' s₁ semi s₂, Parse.unlessPunct ";" Parse.parseForDeclaration s = .ok i' s₁ ∧
+    ∃ i' s₁ semi s₂, Parse.unlessPunct ";" Parse.parseForDeclaration blk s = .ok i' s₁ ∧
       Parse.expectPunct ";" s₁ = .ok semi s₂ ∧ i'.map VarDecl.erase = init.map VarDecl.erase ∧
       Leaves s s₂ rest := by
   cases init with
@@ -2265,7 +2267,7 @@ theorem forPart_reads {T : Edition} {stop : String} (hstop : stop = ";" ∨ stop
     (hw : Expr.optWF T stop o = true) (s : ParseState) (ts : List Token) (c : Token) (rest : List Token)
     (hT : s.target = T) (hs : s.rest = ts ++ c :: rest) (hl : s.left = s.rest.length)
     (ht : Touching ts (optWords o)) (hn : ∀ y ∈ ts.tail, NoBreak y) (hc : c.kind = .punct stop) :
-    ∃ o' s', Parse.unlessPunct stop (do Parse.parseExpression (← Parse.budget)) s = .ok o' s' ∧
+    ∃ o' s', Parse.unlessPunct stop (do Parse.parseExpression blk (← Parse.budget)) s = .ok o' s' ∧
       o'.map Expr.erase = o.map Expr.erase ∧ Leaves s s' (c :: rest) := by
   cases o with
   | none =>

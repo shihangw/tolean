@@ -32,6 +32,8 @@ namespace tolean.TypeScript.Syntax
 
 open tolean
 
+variable {blk : ParseM Stmt}
+
 /-! ### Token skeletons -/
 
 /-- The token kinds that `closesKinds` reads: brackets, `;`, `>`, the expression
@@ -2733,8 +2735,8 @@ theorem head_append_ne {a b : List TokenKind} {k : TokenKind} (ha : a.head? ≠ 
   | nil => exact absurd rfl hne
   | cons x a => simpa using ha
 
-theorem parseExpression_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
-    GivesE T .assign (Parse.parseExpression (f + 1)) := by
+theorem parseExpression_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
+    GivesE T .assign (Parse.parseExpression blk (f + 1)) := by
   intro s e s' hR hT h
   simp only [Parse.parseExpression] at h
   rw [Parse.bind_ok] at h
@@ -2756,12 +2758,12 @@ theorem symbol_binOp_head (op : BinOp) : (symbol op.symbol).head? ≠ some (.pun
     keywordWord]
 
 /-- The rest of `parseAssign` after its operator: the value, and the node. -/
-theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
+theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
     {s s₁ s' : ParseState} {lhs e : Expr} {op : AssignOp} {w : Nat} {start : Pos}
     (hT : s.target = T) (gl : GaveE T .cond s lhs s₁)
     (hop : ∃ a r, s₁.rest = a ++ r ∧ a.length = w ∧ a.map (·.kind) = symbol op.symbol ∧ r ≠ [])
     (hsimple : lhs.isSimpleTarget = true) (hallow : op.allowedIn T = true)
-    (h : (Parse.skip w >>= fun _ => Parse.parseAssign f >>= fun value =>
+    (h : (Parse.skip w >>= fun _ => Parse.parseAssign blk f >>= fun value =>
       Parse.spanFrom start >>= fun sp => pure (Expr.assign sp op lhs value)) s₁ = .ok e s') :
     GaveE T .assign s e s' := by
   obtain ⟨a, r, ha, rfl, hk, hr⟩ := hop
@@ -2796,9 +2798,9 @@ theorem assign_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseA
       (head_append_ne (symbol_assignOp_head op) (List.ne_nil_of_length_pos (length_symbol_assignOp op)))
       (((PastObs.of_rest (by rw [ha, hs₂])).of_eq hk).trans gv.obs) (lastOK_expr _ _ _) _
 
-theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
-    (hC : GivesE T .cond (Parse.parseConditional f)) (hW : GivesE T .assign (Parse.parseArrow f)) :
-    GivesE T .assign (Parse.parseAssign (f + 1)) := by
+theorem parseAssign_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
+    (hC : GivesE T .cond (Parse.parseConditional blk f)) (hW : GivesE T .assign (Parse.parseArrow blk f)) :
+    GivesE T .assign (Parse.parseAssign blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseAssign] at h
@@ -2864,8 +2866,8 @@ theorem skel_cons (k : TokenKind) (l : List TokenKind) :
     skel (k :: l) = if skelKind k then k :: skel l else skel l := by
   simp only [skel, List.filter_cons]
 
-theorem parseConditional_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
-    (hB : GivesBin T 0 (Parse.parseBinary f 0)) : GivesE T .cond (Parse.parseConditional (f + 1)) := by
+theorem parseConditional_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
+    (hB : GivesBin T 0 (Parse.parseBinary blk f 0)) : GivesE T .cond (Parse.parseConditional blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseConditional] at h
@@ -3161,10 +3163,10 @@ theorem typeOperatorStep_inv {T : Edition} {m B : Nat} {start : Pos} {s₀ st st
           (lastOK_node _ acc.tokens _ (Expr.tokens_satisfies acc ty) (by simp) (by simp)) _
 
 theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
-    (hB : ∀ m', GivesBin T m' (Parse.parseBinary f m'))
+    (hB : ∀ m', GivesBin T m' (Parse.parseBinary blk f m'))
     {s₀ : ParseState} {acc acc' : Expr} {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
     (hI : GaveE T (.bin m) s₀ acc st ∧ LeftStop acc st ∧ TypeStop acc st)
-    (h : Parse.binaryStep (Parse.parseBinary f) (Parse.parseType B) start m acc st = .ok (acc', b) st') :
+    (h : Parse.binaryStep (Parse.parseBinary blk f) (Parse.parseType B) start m acc st = .ok (acc', b) st') :
     (GaveE T (.bin m) s₀ acc' st' ∧ LeftStop acc' st' ∧ TypeStop acc' st') ∧ (b = false → StopsBin m st') := by
   obtain ⟨g, hls, hts⟩ := hI
   have hR := g.ready
@@ -3285,8 +3287,8 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
       obtain ⟨_, rfl, _, _⟩ := he
       exact hstop
 
-theorem parseBinary_gives {T : Edition} {f m : Nat} (hB : ∀ m', GivesBin T m' (Parse.parseBinary f m'))
-    (hU : GivesE T .unary (Parse.parseUnary f)) : GivesBin T m (Parse.parseBinary (f + 1) m) := by
+theorem parseBinary_gives {T : Edition} {f m : Nat} (hB : ∀ m', GivesBin T m' (Parse.parseBinary blk f m'))
+    (hU : GivesE T .unary (Parse.parseUnary blk f)) : GivesBin T m (Parse.parseBinary blk (f + 1) m) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseBinary] at h
@@ -3302,9 +3304,9 @@ theorem parseBinary_gives {T : Edition} {f m : Nat} (hB : ∀ m', GivesBin T m' 
     (fun a st a' b st' hI hst => (binaryStep_inv hB hT hI hst).1) _ u s₁ e s' hI0 h
   exact ⟨hI.1, (binaryStep_inv hB hT hI₁ hlast).2 rfl, hI.2.2⟩
 
-theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.parseUnary f))
-    (hL : GivesE T .lhs (Parse.parseLeftHandSide f)) (hP : GivesE T .postfix (Parse.parsePostfix f)) :
-    GivesE T .unary (Parse.parseUnary (f + 1)) := by
+theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.parseUnary blk f))
+    (hL : GivesE T .lhs (Parse.parseLeftHandSide blk f)) (hP : GivesE T .postfix (Parse.parsePostfix blk f)) :
+    GivesE T .unary (Parse.parseUnary blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseUnary] at h
@@ -3366,8 +3368,8 @@ theorem parseUnary_gives {T : Edition} {f : Nat} (hU : GivesE T .unary (Parse.pa
       simp only [hp] at h
       exact (hP _ _ _ hR hT h).lift wfAt_unary_of_postfix
 
-theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.parseLeftHandSide f)) :
-    GivesE T .postfix (Parse.parsePostfix (f + 1)) := by
+theorem parsePostfix_gives {T : Edition} {f : Nat} (hL : GivesE T .lhs (Parse.parseLeftHandSide blk f)) :
+    GivesE T .postfix (Parse.parsePostfix blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parsePostfix] at h
@@ -3529,8 +3531,8 @@ theorem bracketed {α : Type} {wf : α → Bool} {tokens : α → List TokenKind
       simpa [hs₂] using this
     · simpa [hs₂] using hf1
 
-theorem parseArguments_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
-    GivesArgs T (Parse.parseArguments (f + 1)) := by
+theorem parseArguments_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
+    GivesArgs T (Parse.parseArguments blk (f + 1)) := by
   intro s args s' hR hT h
   simp only [Parse.parseArguments] at h
   rw [Parse.bind_ok] at h; obtain ⟨lp, s₁, hl, h⟩ := h
@@ -3546,8 +3548,8 @@ theorem parseArguments_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Par
     wordsOK_enclose (by decide) (by decide) (Expr.wordsOK_of (fun e he => both_right (hwf e he))),
     hobs.of_eq (by rw [tokens_args]), fun after hf => Expr.afterOKList_of _ (hafterAt after hf)⟩
 
-theorem parseArrayLiteral_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
-    GivesE T .primary (Parse.parseArrayLiteral (f + 1)) := by
+theorem parseArrayLiteral_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
+    GivesE T .primary (Parse.parseArrayLiteral blk (f + 1)) := by
   intro s e s' hR hT h
   simp only [Parse.parseArrayLiteral] at h
   rw [Parse.bind_ok] at h; obtain ⟨lp, s₁, hl, h⟩ := h
@@ -3569,12 +3571,12 @@ theorem skel_propertyName (n : String) : skel (propertyName n) = [] := by
   unfold propertyName; split <;> simp [keywordWord, identWord, skel, skelKind]
 
 /-- `key : value`, after the key token. -/
-theorem keyValue_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
+theorem keyValue_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
     {s s' : ParseState} {t c : Token} {r r₁ : List Token} {key : PropKey} {q : Property} {start : Pos}
     (hT : s.target = T) (hs : s.rest = t :: r) (hR₁ : Ready (past s t r)) (hs₁ : r = c :: r₁)
     (hc : c.kind = .punct ":") (hkey : skel (PropKey.words key).flatten = []) (ht : skel [t.kind] = [])
     (hkok : WordsOK T key.words) (htk : (PropKey.words key).flatten = [t.kind])
-    (h : (discard Parse.advance >>= fun _ => Parse.parseAssign f >>= fun value =>
+    (h : (discard Parse.advance >>= fun _ => Parse.parseAssign blk f >>= fun value =>
       Parse.spanFrom start >>= fun sp => pure (Property.keyValue sp key value)) (past s t r) = .ok q s') :
     Ready s' ∧ Kept s s' ∧ (∃ src, s.rest = src ++ s'.rest ∧ ScanEq (skel (src.map (·.kind))) (skel q.tokens)) ∧
       (Property.wf T q && q.words.all (Word.ok T)) = true ∧
@@ -3603,9 +3605,9 @@ theorem keyValue_tail {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.pars
       simpa [Property.words, punctWord] using hkok.append (WordsOK.cons (ok_punct (p := ":") (by decide)) gv.ok))
   · intro after hf; simpa [Property.afterOK] using gv.afterAt after hf.of_none
 
-theorem parseProperty_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
+theorem parseProperty_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
     GivesItem T (fun q => Property.wf T q && q.words.all (Word.ok T)) Property.tokens (fun after q => q.afterOK after)
-      (Parse.parseProperty (f + 1)) := by
+      (Parse.parseProperty blk (f + 1)) := by
   intro s q s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseProperty] at h
@@ -3707,8 +3709,8 @@ theorem parseProperty_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Pars
 
 theorem parseObjectLiteral_gives {T : Edition} {f : Nat}
     (hP : GivesItem T (fun q => Property.wf T q && q.words.all (Word.ok T)) Property.tokens
-      (fun after q => q.afterOK after) (Parse.parseProperty f)) :
-    GivesE T .primary (Parse.parseObjectLiteral (f + 1)) := by
+      (fun after q => q.afterOK after) (Parse.parseProperty blk f)) :
+    GivesE T .primary (Parse.parseObjectLiteral blk (f + 1)) := by
   intro s e s' hR hT h
   simp only [Parse.parseObjectLiteral] at h
   rw [Parse.bind_ok] at h; obtain ⟨lp, s₁, hl, h⟩ := h
@@ -3746,8 +3748,8 @@ theorem tokens_ref_span (sp sp' : Span) (c : String) (ts : List TypeExpr) :
     (TypeExpr.ref sp c ts).tokens = (TypeExpr.ref sp' c ts).tokens := by
   cases ts <;> rfl
 
-theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parseArguments f)) :
-    GivesNew T (Parse.parseNew (f + 1)) := by
+theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parseArguments blk f)) :
+    GivesNew T (Parse.parseNew blk (f + 1)) := by
   intro s e s' hR hT h x r hs hx
   simp only [Parse.parseNew] at h
   rw [Parse.bind_ok] at h; obtain ⟨t, s₁, ha, h⟩ := h
@@ -3795,10 +3797,10 @@ theorem parseNew_gives {T : Edition} {f : Nat} (hArgs : GivesArgs T (Parse.parse
         (by rw [Expr.tokens_new, tokens_ref_span _ sp]; simp))
   | _ => simp only at h; exact absurd h (Parse.failAt_ne_ok _ _ _ _ _)
 
-theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse.parseExpression f))
-    (hArr : GivesE T .primary (Parse.parseArrayLiteral f)) (hObj : GivesE T .primary (Parse.parseObjectLiteral f))
-    (hNew : GivesNew T (Parse.parseNew f)) :
-    GivesE T .primary (Parse.parsePrimary (f + 1)) := by
+theorem parsePrimary_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse.parseExpression blk f))
+    (hArr : GivesE T .primary (Parse.parseArrayLiteral blk f)) (hObj : GivesE T .primary (Parse.parseObjectLiteral blk f))
+    (hNew : GivesNew T (Parse.parseNew blk f)) :
+    GivesE T .primary (Parse.parsePrimary blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok] at h
@@ -3906,10 +3908,10 @@ theorem seq_same {c : Prop} {a : ParseM PUnit} {s s₁ : ParseState} (h1 : c →
 theorem skel_one {p : String} (h : skelKind (.punct p) = false) : skel [.punct p] = [] := by
   simp [skel, h]
 
-theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign (Parse.parseExpression f))
-    (hA : GivesArgs T (Parse.parseArguments f)) {s₀ : ParseState} {acc acc' : Expr} {b : Bool}
+theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign (Parse.parseExpression blk f))
+    (hA : GivesArgs T (Parse.parseArguments blk f)) {s₀ : ParseState} {acc acc' : Expr} {b : Bool}
     {st st' : ParseState} (hT : s₀.target = T) (g : GaveE T .lhs s₀ acc st)
-    (h : Parse.leftHandSideStep (Parse.parseExpression f) (Parse.parseArguments f) start acc st = .ok (acc', b) st') :
+    (h : Parse.leftHandSideStep (Parse.parseExpression blk f) (Parse.parseArguments blk f) start acc st = .ok (acc', b) st') :
     GaveE T .lhs s₀ acc' st' := by
   have hR := g.ready
   have hTs : st.target = T := g.kept.target_eq.trans hT
@@ -4129,9 +4131,9 @@ theorem lhsStep_inv {T : Edition} {f : Nat} {start : Pos} (hE : GivesE T .assign
   simp only [Parse.pure_ok, Prod.mk.injEq] at h; obtain ⟨⟨rfl, _⟩, rfl⟩ := h
   exact g
 
-theorem parseLeftHandSide_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse.parseExpression f))
-    (hA : GivesArgs T (Parse.parseArguments f)) (hP : GivesE T .primary (Parse.parsePrimary f)) :
-    GivesE T .lhs (Parse.parseLeftHandSide (f + 1)) := by
+theorem parseLeftHandSide_gives {T : Edition} {f : Nat} (hE : GivesE T .assign (Parse.parseExpression blk f))
+    (hA : GivesArgs T (Parse.parseArguments blk f)) (hP : GivesE T .primary (Parse.parsePrimary blk f)) :
+    GivesE T .lhs (Parse.parseLeftHandSide blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseLeftHandSide] at h
@@ -4982,8 +4984,8 @@ theorem parseCallbackParams_gives {T : Edition} {s s' : ParseState} {ps : List P
     · rw [hpar, htk]; rfl
 
 /-- What `parseArrow` gives, when `parseAssign` gives its body. -/
-theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f)) :
-    GivesE T .assign (Parse.parseArrow (f + 1)) := by
+theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f)) :
+    GivesE T .assign (Parse.parseArrow blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨first, r, hs⟩ := hR.cons
   simp only [Parse.parseArrow] at h
@@ -5046,15 +5048,15 @@ theorem parseArrow_gives {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.p
 /-- Every function of the expression parser gives what `GaveE` states, at its
 level, for every amount of fuel. -/
 theorem exprs_give (T : Edition) : ∀ f : Nat,
-    GivesE T .assign (Parse.parseExpression f) ∧ GivesE T .assign (Parse.parseAssign f) ∧
-    GivesE T .cond (Parse.parseConditional f) ∧ (∀ m, GivesBin T m (Parse.parseBinary f m)) ∧
-    GivesE T .unary (Parse.parseUnary f) ∧ GivesE T .postfix (Parse.parsePostfix f) ∧
-    GivesE T .lhs (Parse.parseLeftHandSide f) ∧ GivesArgs T (Parse.parseArguments f) ∧
-    GivesE T .primary (Parse.parseArrayLiteral f) ∧
+    GivesE T .assign (Parse.parseExpression blk f) ∧ GivesE T .assign (Parse.parseAssign blk f) ∧
+    GivesE T .cond (Parse.parseConditional blk f) ∧ (∀ m, GivesBin T m (Parse.parseBinary blk f m)) ∧
+    GivesE T .unary (Parse.parseUnary blk f) ∧ GivesE T .postfix (Parse.parsePostfix blk f) ∧
+    GivesE T .lhs (Parse.parseLeftHandSide blk f) ∧ GivesArgs T (Parse.parseArguments blk f) ∧
+    GivesE T .primary (Parse.parseArrayLiteral blk f) ∧
     GivesItem T (fun q => Property.wf T q && q.words.all (Word.ok T)) Property.tokens (fun after q => q.afterOK after)
-      (Parse.parseProperty f) ∧
-    GivesE T .primary (Parse.parseObjectLiteral f) ∧ GivesE T .primary (Parse.parsePrimary f) ∧
-    GivesE T .assign (Parse.parseArrow f) ∧ GivesNew T (Parse.parseNew f)
+      (Parse.parseProperty blk f) ∧
+    GivesE T .primary (Parse.parseObjectLiteral blk f) ∧ GivesE T .primary (Parse.parsePrimary blk f) ∧
+    GivesE T .assign (Parse.parseArrow blk f) ∧ GivesNew T (Parse.parseNew blk f)
   | 0 => by
     refine ⟨?_, ?_, ?_, fun m => ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intro s e s' _ _ h <;>
       first
@@ -5141,8 +5143,8 @@ def StopA (T : Edition) (p : ParseM Expr) : Prop :=
 def StopC (T : Edition) (p : ParseM Expr) : Prop :=
   ∀ s e s', Ready s → s.target = T → p s = .ok e s' → AStop s'
 
-theorem parseExpression_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
-    (hS : StopA T (Parse.parseAssign f)) : StopA T (Parse.parseExpression (f + 1)) := by
+theorem parseExpression_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
+    (hS : StopA T (Parse.parseAssign blk f)) : StopA T (Parse.parseExpression blk (f + 1)) := by
   intro s e s' hR hT h
   simp only [Parse.parseExpression] at h
   rw [Parse.bind_ok] at h
@@ -5156,7 +5158,7 @@ theorem parseExpression_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Par
     simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
     exact hS _ _ _ hR hT hx
 
-theorem parseArrow_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign f)) : StopA T (Parse.parseArrow (f + 1)) := by
+theorem parseArrow_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign blk f)) : StopA T (Parse.parseArrow blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨first, r, hs⟩ := hR.cons
   simp only [Parse.parseArrow] at h
@@ -5180,9 +5182,9 @@ theorem parseArrow_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   exact hst
 
-theorem parseConditional_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign f))
-    (hB : GivesBin T 0 (Parse.parseBinary f 0)) (hS : StopA T (Parse.parseAssign f)) :
-    StopC T (Parse.parseConditional (f + 1)) := by
+theorem parseConditional_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Parse.parseAssign blk f))
+    (hB : GivesBin T 0 (Parse.parseBinary blk f 0)) (hS : StopA T (Parse.parseAssign blk f)) :
+    StopC T (Parse.parseConditional blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseConditional] at h
@@ -5216,11 +5218,11 @@ theorem parseConditional_stop {T : Edition} {f : Nat} (hA : GivesE T .assign (Pa
     exact hsb.aStop
 
 /-- The rest of `parseAssign` after its operator ends where the value does. -/
-theorem assign_tail_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign f))
+theorem assign_tail_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign blk f))
     {s₁ s' : ParseState} {e lhs : Expr} {op : AssignOp} {w : Nat} {start : Pos} (hR : Ready s₁)
     (hT : s₁.target = T)
     (hop : ∃ a r, s₁.rest = a ++ r ∧ a.length = w ∧ a.map (·.kind) = symbol op.symbol ∧ r ≠ [])
-    (h : (Parse.skip w >>= fun _ => Parse.parseAssign f >>= fun value =>
+    (h : (Parse.skip w >>= fun _ => Parse.parseAssign blk f >>= fun value =>
       Parse.spanFrom start >>= fun sp => pure (Expr.assign sp op lhs value)) s₁ = .ok e s') :
     EndStop s' := by
   obtain ⟨a, r, ha, rfl, _, hr⟩ := hop
@@ -5234,9 +5236,9 @@ theorem assign_tail_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssig
   simp only [Parse.pure_ok] at h; obtain ⟨rfl, rfl⟩ := h
   exact hst
 
-theorem parseAssign_stop {T : Edition} {f : Nat} (hC : GivesE T .cond (Parse.parseConditional f))
-    (hS : StopA T (Parse.parseAssign f)) (hSC : StopC T (Parse.parseConditional f))
-    (hSW : StopA T (Parse.parseArrow f)) : StopA T (Parse.parseAssign (f + 1)) := by
+theorem parseAssign_stop {T : Edition} {f : Nat} (hC : GivesE T .cond (Parse.parseConditional blk f))
+    (hS : StopA T (Parse.parseAssign blk f)) (hSC : StopC T (Parse.parseConditional blk f))
+    (hSW : StopA T (Parse.parseArrow blk f)) : StopA T (Parse.parseAssign blk (f + 1)) := by
   intro s e s' hR hT h
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseAssign] at h
@@ -5290,8 +5292,8 @@ theorem parseAssign_stop {T : Edition} {f : Nat} (hC : GivesE T .cond (Parse.par
 next: a binary operator would have been read, and `=`, `>>=` or `>>>=` would have
 been read as an assignment, or refused. -/
 theorem exprs_stop (T : Edition) : ∀ f : Nat,
-    StopA T (Parse.parseExpression f) ∧ StopA T (Parse.parseAssign f) ∧
-      StopC T (Parse.parseConditional f) ∧ StopA T (Parse.parseArrow f)
+    StopA T (Parse.parseExpression blk f) ∧ StopA T (Parse.parseAssign blk f) ∧
+      StopC T (Parse.parseConditional blk f) ∧ StopA T (Parse.parseArrow blk f)
   | 0 => by
     refine ⟨?_, ?_, ?_, ?_⟩ <;> intro s e s' _ _ h <;>
       first
@@ -5595,7 +5597,7 @@ theorem varDecl_tail {β : Type} {st s' : ParseState} {c : Prop} [Decidable c] {
 
 theorem parseDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
-    (h : Parse.parseDeclaration s = .ok d s') :
+    (h : Parse.parseDeclaration blk s = .ok d s') :
     Ready s' ∧ Kept s s' ∧ (NextEnds s' → d.wf T = true) ∧ WordsOK T d.words := by
   simp only [Parse.parseDeclaration] at h
   rw [Parse.bind_eq (advance_past hR hs hx)] at h
@@ -5682,7 +5684,7 @@ theorem parseDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x 
 
 theorem parseVarDecl_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
-    (h : Parse.parseVarDecl s = .ok d s') : Ready s' ∧ Kept s s' ∧ d.wf T = true ∧ WordsOK T d.words := by
+    (h : Parse.parseVarDecl blk s = .ok d s') : Ready s' ∧ Kept s s' ∧ d.wf T = true ∧ WordsOK T d.words := by
   simp only [Parse.parseVarDecl] at h
   rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)] at h
   rw [Parse.bind_ok] at h; obtain ⟨d₁, s₁, hd, h⟩ := h
@@ -5697,7 +5699,7 @@ theorem parseVarDecl_inv {T : Edition} {s s' : ParseState} {d : VarDecl} {x : To
 lex back. -/
 theorem parseDestructure_gives {T : Edition} {s s' : ParseState} {st : Stmt} {start : Pos} {x : Token}
     {r : List Token} (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
-    (h : Parse.parseDestructure start s = .ok st s') :
+    (h : Parse.parseDestructure blk start s = .ok st s') :
     Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧ st.openIf = false ∧ StmtOK T st := by
   simp only [Parse.parseDestructure] at h
   rw [Parse.bind_eq (advance_past hR hs hx)] at h
@@ -5738,7 +5740,7 @@ theorem parseDestructure_gives {T : Edition} {s s' : ParseState} {st : Stmt} {st
 
 theorem parseObjectDestructure_gives {T : Edition} {s s' : ParseState} {st : Stmt} {start : Pos} {x : Token}
     {r : List Token} (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hx : x.kind ≠ .eof)
-    (h : Parse.parseObjectDestructure start s = .ok st s') :
+    (h : Parse.parseObjectDestructure blk start s = .ok st s') :
     Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧ st.openIf = false ∧ StmtOK T st := by
   simp only [Parse.parseObjectDestructure] at h
   rw [Parse.bind_eq (advance_past hR hs hx)] at h
@@ -5928,7 +5930,7 @@ theorem choose_inv {α β : Type} {c1 c2 : Prop} [Decidable c1] [Decidable c2] {
 stand in a loop. -/
 theorem parseForOfPattern_inv {T : Edition} {parseBody : ParseM Stmt} (hB : GivesB T parseBody) {start : Pos}
     {kind : VarKind} {s s' : ParseState} {st : Stmt} (hR : Ready s) (hT : s.target = T)
-    (h : Parse.parseForOfPattern parseBody start kind s = .ok st s') :
+    (h : Parse.parseForOfPattern blk parseBody start kind s = .ok st s') :
     Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧
       (st.openIf = true → ∀ u ∈ s'.rest.head?, u.kind ≠ .keyword "else") ∧ st.isDecl = false ∧ StmtOK T st := by
   simp only [Parse.parseForOfPattern] at h
@@ -6021,7 +6023,7 @@ theorem parseForOf_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch
 
 /-- The declaration at the start of a counted `for`. -/
 theorem parseForDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} (hR : Ready s) (hT : s.target = T)
-    (h : Parse.parseForDeclaration s = .ok d s') :
+    (h : Parse.parseForDeclaration blk s = .ok d s') :
     Ready s' ∧ Kept s s' ∧ (NextEnds s' → d.wf T = true) ∧ d.inFree = true ∧ WordsOK T d.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.parseForDeclaration] at h
@@ -6038,7 +6040,7 @@ theorem parseForDeclaration_inv {T : Edition} {s s' : ParseState} {d : VarDecl} 
 
 /-- The first part of a counted `for`: nothing, or a declaration. -/
 theorem forInit_inv {T : Edition} {s s' : ParseState} {i : Option VarDecl} (hR : Ready s) (hT : s.target = T)
-    (h : Parse.unlessPunct ";" Parse.parseForDeclaration s = .ok i s') :
+    (h : Parse.unlessPunct ";" Parse.parseForDeclaration blk s = .ok i s') :
     Ready s' ∧ Kept s s' ∧ (NextEnds s' → VarDecl.forWF T i = true) ∧ ∀ d, i = some d → WordsOK T d.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unlessPunct] at h
@@ -6056,7 +6058,7 @@ theorem forInit_inv {T : Edition} {s s' : ParseState} {i : Option VarDecl} (hR :
 `)` that `stop` names. -/
 theorem forPart_inv {T : Edition} {stop : String} (hstop : stop = ";" ∨ stop = ")") {s s' : ParseState}
     {o : Option Expr} (hR : Ready s) (hT : s.target = T)
-    (h : Parse.unlessPunct stop (do Parse.parseExpression (← Parse.budget)) s = .ok o s') :
+    (h : Parse.unlessPunct stop (do Parse.parseExpression blk (← Parse.budget)) s = .ok o s') :
     Ready s' ∧ Kept s s' ∧ (NextEnds s' → Expr.optWF T stop o = true) ∧ ∀ e, o = some e → WordsOK T e.words := by
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.unlessPunct] at h
@@ -6111,7 +6113,7 @@ theorem parseFor_inv {T : Edition} {f : Nat} (hB : GivesB T (Parse.parseBranch f
 /-- `( test )`, after `if` or `while`. -/
 theorem parenTest_inv {β : Type} {T : Edition} {s s' : ParseState} {K : Expr → ParseM β} {res : β}
     (hR : Ready s) (hT : s.target = T)
-    (h : (Parse.expectPunct "(" >>= fun _ => Parse.budget >>= fun b => Parse.parseExpression b >>= fun test =>
+    (h : (Parse.expectPunct "(" >>= fun _ => Parse.budget >>= fun b => Parse.parseExpression blk b >>= fun test =>
       Parse.expectPunct ")" >>= fun _ => K test) s = .ok res s') :
     ∃ test s₁, Ready s₁ ∧ Kept s s₁ ∧ test.wfParen T = true ∧ WordsOK T test.words ∧ K test s₁ = .ok res s' := by
   rw [Parse.bind_ok] at h; obtain ⟨lp, s₁, hlp, h⟩ := h
@@ -6512,7 +6514,7 @@ a variable, or a local function written as an arrow function. -/
 theorem parseDeclStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.parseBlock f))
     {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token} (hR : Ready s) (hT : s.target = T)
     (hs : s.rest = x :: r) (hk : x.kind = .keyword "const" ∨ x.kind = .ident "let")
-    (h : Parse.parseDeclStatement (Parse.parseBlock f) x.span.start s = .ok st s') :
+    (h : Parse.parseDeclStatement blk (Parse.parseBlock f) x.span.start s = .ok st s') :
     Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧
       (st.openIf = true → ∀ u ∈ s'.rest.head?, u.kind ≠ .keyword "else") ∧ StmtOK T st := by
   have hxne : x.kind ≠ .eof := by rcases hk with hk | hk <;> rw [hk] <;> simp
@@ -6622,9 +6624,9 @@ theorem parseStatement_gives {T : Edition} {f : Nat} (hBlk : GivesS T (Parse.par
   -- A destructuring or a variable declaration, as the `const` and `let` arm
   -- of the `match` gives it.
   have hdecl : (x.kind = .keyword "const" ∨ x.kind = .ident "let") →
-      (Parse.peekAt 1 >>= fun t => if t.isPunct "[" = true then Parse.parseDestructure x.span.start else
-        Parse.peekAt 1 >>= fun t => if t.isPunct "{" = true then Parse.parseObjectDestructure x.span.start else
-          Parse.parseDeclStatement (Parse.parseBlock f) x.span.start) s = .ok st s' →
+      (Parse.peekAt 1 >>= fun t => if t.isPunct "[" = true then Parse.parseDestructure blk x.span.start else
+        Parse.peekAt 1 >>= fun t => if t.isPunct "{" = true then Parse.parseObjectDestructure blk x.span.start else
+          Parse.parseDeclStatement blk (Parse.parseBlock f) x.span.start) s = .ok st s' →
       Ready s' ∧ Kept s s' ∧ st.wf T s.inFunction (s.loopDepth != 0) = true ∧
         (st.openIf = true → ∀ u ∈ s'.rest.head?, u.kind ≠ .keyword "else") ∧
         (st.isDecl = true → ∀ x ∈ s.rest.head?,

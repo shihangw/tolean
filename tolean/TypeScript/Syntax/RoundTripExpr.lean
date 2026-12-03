@@ -26,6 +26,8 @@ namespace tolean.TypeScript.Syntax
 
 open tolean
 
+variable {blk : ParseM Stmt}
+
 /-- `closesTypeArguments` on token kinds. -/
 def closesKinds (depth : Nat) : List TokenKind → Bool
   | [] => false
@@ -556,7 +558,7 @@ def simpleExpr (x : Token) : Option Expr :=
 
 theorem parsePrimary_simple (f : Nat) (s : ParseState) (x u : Token) (r : List Token) (e : Expr)
     (hs : s.rest = x :: u :: r) (he : simpleExpr x = some e) :
-    Parse.parsePrimary (f + 1) s = .ok e (past s x (u :: r)) := by
+    Parse.parsePrimary blk (f + 1) s = .ok e (past s x (u :: r)) := by
   unfold simpleExpr at he
   split at he <;> simp only [Option.some.injEq, reduceCtorEq] at he <;> subst he <;>
     simp_all [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok, Parse.peek_eq hs, Parse.advance_eq hs, discard, Functor.mapConst,
@@ -564,7 +566,7 @@ theorem parsePrimary_simple (f : Nat) (s : ParseState) (x u : Token) (r : List T
 
 theorem parsePrimary_ident (f : Nat) (s : ParseState) (x u : Token) (r : List Token) (name : String)
     (hs : s.rest = x :: u :: r) (hx : x.kind = .ident name) (hn : name ∉ Parse.refusedNames) :
-    Parse.parsePrimary (f + 1) s = .ok (.ident x.span name) (past s x (u :: r)) := by
+    Parse.parsePrimary blk (f + 1) s = .ok (.ident x.span name) (past s x (u :: r)) := by
   simp [Parse.parsePrimary, Parse.diagnoseArrowDefault_ok, Parse.peek_eq hs, hx, Parse.readName, Parse.advance_eq hs, hn,
     bind, EStateM.bind, pure, EStateM.pure]
 
@@ -940,13 +942,13 @@ def need (level : Level) (e : Expr) : Nat := 9 * e.height + level.cost
 
 /-- The parser's function for `level`. -/
 def parseAt (f : Nat) : Level → ParseM Expr
-  | .assign => Parse.parseAssign f
-  | .cond => Parse.parseConditional f
-  | .bin m => Parse.parseBinary f m
-  | .unary => Parse.parseUnary f
-  | .postfix => Parse.parsePostfix f
-  | .lhs => Parse.parseLeftHandSide f
-  | .primary => Parse.parsePrimary f
+  | .assign => Parse.parseAssign blk f
+  | .cond => Parse.parseConditional blk f
+  | .bin m => Parse.parseBinary blk f m
+  | .unary => Parse.parseUnary blk f
+  | .postfix => Parse.parsePostfix blk f
+  | .lhs => Parse.parseLeftHandSide blk f
+  | .primary => Parse.parsePrimary blk f
 
 /-- What may follow `e` when the function for `level` reads it. A conditional
 expression ends with an assignment expression, so an assignment cannot follow
@@ -1274,8 +1276,8 @@ theorem Expr.elemWF_eq {T : Edition} {x : Expr} (hne : ∀ sp v, x ≠ .spread s
 /-- An element, when `parseAssign` reads each well-formed expression no
 higher than it. -/
 theorem parseElement_of {T : Edition} {g : Nat} {x : Expr} (hx : x.elemWF T = true)
-    (IH : ∀ v, v.wfAt T .assign = true → v.height ≤ x.height → ReadsE T (Parse.parseAssign g) v EndsAssign) :
-    ReadsE T (Parse.parseElement (Parse.parseAssign g)) x EndsAssign :=
+    (IH : ∀ v, v.wfAt T .assign = true → v.height ≤ x.height → ReadsE T (Parse.parseAssign blk g) v EndsAssign) :
+    ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign :=
   parseElement_reads x hx
     (fun sp v h => by subst h; exact IH v (by simpa [Expr.elemWF] using hx) (by simp [Expr.height]))
     (fun hne => IH x (by rw [← Expr.elemWF_eq hne]; exact hx) (Nat.le_refl _))
@@ -1961,12 +1963,12 @@ theorem callbackParams_reads {T : Edition} (params : List Param) (hps : ∀ p �
 
 /-- `( args )`, when `parseElement` reads each argument. -/
 theorem parseArguments_reads {T : Edition} (g : Nat) (args : List Expr)
-    (hargs : ∀ x ∈ args, ReadsE T (Parse.parseElement (Parse.parseAssign g)) x EndsAssign) :
+    (hargs : ∀ x ∈ args, ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts (enclose "(" ")" (Expr.wordsOf args)) →
       (∀ y ∈ ts, NoBreak y) → rest ≠ [] →
       Expr.afterOKList ((.punct ")", false) :: rest.map Token.seen) args = true →
-      ∃ args' s', Parse.parseArguments (g + 1) s = .ok args' s' ∧
+      ∃ args' s', Parse.parseArguments blk (g + 1) s = .ok args' s' ∧
         Expr.eraseAll args' = Expr.eraseAll args ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr ha
   obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [enclose] using ht)
@@ -1994,8 +1996,8 @@ theorem parseArguments_reads {T : Edition} (g : Nat) (args : List Expr)
 
 /-- `[ elems ]`, when `parseElement` reads each element. -/
 theorem parseArrayLiteral_reads {T : Edition} (g : Nat) (sp : Span) (elems : List Expr)
-    (helems : ∀ x ∈ elems, ReadsE T (Parse.parseElement (Parse.parseAssign g)) x EndsAssign) :
-    ReadsE T (Parse.parseArrayLiteral (g + 1)) (.array sp elems) (fun _ => True) := by
+    (helems : ∀ x ∈ elems, ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign) :
+    ReadsE T (Parse.parseArrayLiteral blk (g + 1)) (.array sp elems) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr _ ha
   obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   have hs₁ : s.rest = lp :: (its ++ rp :: rest) := by simpa using hs
@@ -2031,8 +2033,8 @@ theorem typeArgWords_ref (sp : Span) (c : String) (ts : List TypeExpr) :
 as a type reference. -/
 theorem parseNew_reads {T : Edition} (g : Nat) (sp : Span) (c : String) (targs : List TypeExpr)
     (args : List Expr) (hc : typeName c = true) (hts : TypeExpr.allWF targs = true)
-    (hargs : ∀ x ∈ args, ReadsE T (Parse.parseElement (Parse.parseAssign g)) x EndsAssign) :
-    ReadsE T (Parse.parseNew (g + 1 + 1)) (.new sp c targs args) (fun _ => True) := by
+    (hargs : ∀ x ∈ args, ReadsE T (Parse.parseElement (Parse.parseAssign blk g)) x EndsAssign) :
+    ReadsE T (Parse.parseNew blk (g + 1 + 1)) (.new sp c targs args) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr _ ha
   have hw : (Expr.new sp c targs args).words =
       [.keyword "new"] :: ((TypeExpr.ref sp c targs).words ++ enclose "(" ")" (Expr.wordsOf args)) := by
@@ -2131,9 +2133,9 @@ macro "property_tail " s₁:ident hcolon:ident hne:ident hp:ident : tactic => `(
 
 /-- A property, when `parseAssign` reads the value of a key and value. -/
 theorem parseProperty_reads {T : Edition} (g : Nat) (q : Property) (hq : q.wf T = true)
-    (hv : ∀ sp key v, q = .keyValue sp key v → ReadsE T (Parse.parseAssign g) v EndsAssign)
-    (hsv : ∀ sp v, q = .spread sp v → ReadsE T (Parse.parseAssign g) v EndsAssign) :
-    ReadsP T (Parse.parseProperty (g + 1)) q (EndsItem "}") := by
+    (hv : ∀ sp key v, q = .keyValue sp key v → ReadsE T (Parse.parseAssign blk g) v EndsAssign)
+    (hsv : ∀ sp v, q = .spread sp v → ReadsE T (Parse.parseAssign blk g) v EndsAssign) :
+    ReadsP T (Parse.parseProperty blk (g + 1)) q (EndsItem "}") := by
   intro s ts rest hT hs hl ht hn hr hE ha
   cases q with
   | shorthand sp name =>
@@ -2202,8 +2204,8 @@ theorem parseProperty_reads {T : Edition} (g : Nat) (q : Property) (hq : q.wf T 
 
 /-- `{ props }`, when `parseProperty` reads each property. -/
 theorem parseObjectLiteral_reads {T : Edition} (g : Nat) (sp : Span) (props : List Property)
-    (hprops : ∀ q ∈ props, ReadsP T (Parse.parseProperty g) q (EndsItem "}")) :
-    ReadsE T (Parse.parseObjectLiteral (g + 1)) (.object sp props) (fun _ => True) := by
+    (hprops : ∀ q ∈ props, ReadsP T (Parse.parseProperty blk g) q (EndsItem "}")) :
+    ReadsE T (Parse.parseObjectLiteral blk (g + 1)) (.object sp props) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr _ ha
   obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   have hs₁ : s.rest = lp :: (its ++ rp :: rest) := by simpa using hs
@@ -2228,8 +2230,8 @@ theorem parseObjectLiteral_reads {T : Edition} (g : Nat) (sp : Span) (props : Li
   · simpa [Expr.erase, Property.eraseAll_eq] using he
 
 /-- `parseExpression` reads what `parseAssign` reads, when no `,` follows. -/
-theorem expression_reads {T : Edition} (g : Nat) (e : Expr) (h : ReadsE T (Parse.parseAssign g) e EndsAssign) :
-    ReadsE T (Parse.parseExpression (g + 1)) e EndsExpr := by
+theorem expression_reads {T : Edition} (g : Nat) (e : Expr) (h : ReadsE T (Parse.parseAssign blk g) e EndsAssign) :
+    ReadsE T (Parse.parseExpression blk (g + 1)) e EndsExpr := by
   intro s ts rest hT hs hl ht hn hr hE ha
   obtain ⟨e', s', hp, he, hL⟩ := h s ts rest hT hs hl ht hn hr hE.1 ha
   obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
@@ -2249,8 +2251,8 @@ theorem notFirst_cons {k k' : TokenKind} {after : List TokenKind} (h : notFirst 
 
 /-- `( inner )`, when `parseExpression` reads `inner`. -/
 theorem parsePrimary_paren {T : Edition} (f : Nat) (sp : Span) (inner : Expr)
-    (h : ReadsE T (Parse.parseExpression f) inner EndsExpr) :
-    ReadsE T (Parse.parsePrimary (f + 1)) (.paren sp inner) (fun _ => True) := by
+    (h : ReadsE T (Parse.parseExpression blk f) inner EndsExpr) :
+    ReadsE T (Parse.parsePrimary blk (f + 1)) (.paren sp inner) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr _ ha
   obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed (by simpa [Expr.words] using ht)
   have hs₁ : s.rest = lp :: (its ++ rp :: rest) := by simpa using hs
@@ -2681,12 +2683,12 @@ theorem Touching.head {ts : List Token} {e : Expr} (h : Touching ts e.words) :
 
 /-- A chain of members, indices and calls. -/
 theorem parseLeftHandSide_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .lhs = true)
-    (hP : ReadsE T (Parse.parsePrimary f) (lhsHead e) (fun _ => True))
+    (hP : ReadsE T (Parse.parsePrimary blk f) (lhsHead e) (fun _ => True))
     (hE : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
-      ReadsE T (Parse.parseExpression f) x EndsExpr)
+      ReadsE T (Parse.parseExpression blk f) x EndsExpr)
     (hA : ∀ args : List Expr, Expr.heightOf args < e.height → Expr.allWF T args = true →
-      ArgsRead T (Parse.parseArguments f) args) :
-    ReadsE T (Parse.parseLeftHandSide (f + 1)) e EndsLhs := by
+      ArgsRead T (Parse.parseArguments blk f) args) :
+    ReadsE T (Parse.parseLeftHandSide blk (f + 1)) e EndsLhs := by
   intro s ts rest hT hs hl ht hn hr hends ha
   rw [words_lhs] at ht
   obtain ⟨hts, sts, rfl, hht, hst⟩ := Touching.append_split ht
@@ -2704,7 +2706,7 @@ theorem parseLeftHandSide_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt 
     omega
   obtain ⟨k, hk⟩ : ∃ k, 10 * (s.left + 1) = (k + 1) + lhsSteps e :=
     ⟨10 * (s.left + 1) - 1 - lhsSteps e, by rw [hl, hs']; simp; omega⟩
-  obtain ⟨e', s₂, hit, he', hL₂⟩ := lhs_loop (pi := Parse.parseExpression f) (pa := Parse.parseArguments f)
+  obtain ⟨e', s₂, hit, he', hL₂⟩ := lhs_loop (pi := Parse.parseExpression blk f) (pa := Parse.parseArguments blk f)
     (start := x.span.start) (H := e.height) hE hA e he (Nat.le_refl _) (k + 1) h' s₁ sts (u :: r) heh
     (hL.target_eq.trans hT) hL.rest_eq hl₁ hst (fun y hy => hn y (List.mem_append_right _ hy)) (by simp) ha
   refine ⟨e', s₂, ?_, he', leaves_trans hL hL₂⟩
@@ -2801,8 +2803,8 @@ theorem unaryOp_symbol (op : UnaryOp) : ∃ k, symbol op.symbol = [k] ∧ ∀ t 
 /-- A postfix `++` or `--`, or what `parseLeftHandSide` reads. -/
 theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .postfix = true)
     (hL : ∀ x : Expr, x.height ≤ e.height → x.wfAt T .lhs = true →
-      ReadsE T (Parse.parseLeftHandSide f) x EndsLhs) :
-    ReadsE T (Parse.parsePostfix (f + 1)) e EndsPostfix := by
+      ReadsE T (Parse.parseLeftHandSide blk f) x EndsLhs) :
+    ReadsE T (Parse.parsePostfix blk (f + 1)) e EndsPostfix := by
   intro s ts rest hT hs hl ht hn hr hends ha
   obtain ⟨x, ts', rfl, _⟩ := Touching.head ht
   have hs' : s.rest = x :: (ts' ++ rest) := by simpa using hs
@@ -2853,11 +2855,11 @@ theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .po
 /-- A unary or prefix operator, or what `parsePostfix` reads. -/
 theorem parseUnary_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .unary = true)
     (hU : ∀ x : Expr, x.height < e.height → x.wfAt T .unary = true →
-      ReadsE T (Parse.parseUnary f) x EndsPostfix)
+      ReadsE T (Parse.parseUnary blk f) x EndsPostfix)
     (hL : ∀ x : Expr, x.height < e.height → x.wfAt T .lhs = true →
-      ReadsE T (Parse.parseLeftHandSide f) x EndsLhs)
-    (hP : e.wfAt T .postfix = true → ReadsE T (Parse.parsePostfix f) e EndsPostfix) :
-    ReadsE T (Parse.parseUnary (f + 1)) e EndsPostfix := by
+      ReadsE T (Parse.parseLeftHandSide blk f) x EndsLhs)
+    (hP : e.wfAt T .postfix = true → ReadsE T (Parse.parsePostfix blk f) e EndsPostfix) :
+    ReadsE T (Parse.parseUnary blk (f + 1)) e EndsPostfix := by
   intro s ts rest hT hs hl ht hn hr hends ha
   by_cases hu : ∃ sp op arg, e = .unary sp op arg
   · obtain ⟨sp, op, arg, rfl⟩ := hu
@@ -3392,10 +3394,10 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
 
 /-- A chain of binary operators. -/
 theorem parseBinary_reads {T : Edition} (f m : Nat) (e : Expr) (he : e.wfAt T (.bin m) = true)
-    (hU : ReadsE T (Parse.parseUnary f) (binHead e) EndsPostfix)
+    (hU : ReadsE T (Parse.parseUnary blk f) (binHead e) EndsPostfix)
     (hR : ∀ (x : Expr) (k : Nat), x.height < e.height → x.wfAt T (.bin k) = true →
-      ReadsE T (Parse.parseBinary f k) x (Ends (.bin k) x)) :
-    ReadsE T (Parse.parseBinary (f + 1) m) e (Ends (.bin m) e) := by
+      ReadsE T (Parse.parseBinary blk f k) x (Ends (.bin k) x)) :
+    ReadsE T (Parse.parseBinary blk (f + 1) m) e (Ends (.bin m) e) := by
   intro s ts rest hT hs hl ht hn hr hends ha
   rw [words_bin] at ht
   obtain ⟨hts, sts, rfl, hht, hst⟩ := Touching.append_split ht
@@ -3430,7 +3432,7 @@ theorem parseBinary_reads {T : Edition} (f m : Nat) (e : Expr) (he : e.wfAt T (.
     have h1 := TypeExpr.height_le t
     have h2 : sts.length ≤ s₁.left := by rw [hl₁, hL.rest_eq, List.length_append]; omega
     exact (types_reads _).1 t ht (by omega)
-  obtain ⟨e', s₂, hit, he', hL₂⟩ := bin_loop (pr := Parse.parseBinary f) (start := x.span.start) (m := m)
+  obtain ⟨e', s₂, hit, he', hL₂⟩ := bin_loop (pr := Parse.parseBinary blk f) (start := x.span.start) (m := m)
     (H := e.height) hR hTy e he (Nat.le_refl _) (k + 1) h' s₁ sts rest heh (hL.target_eq.trans hT) hL.rest_eq hl₁
     hst (fun y hy => hn y (List.mem_append_right _ hy)) hr (Nat.le_refl _) hnext hends.2 ha
   refine ⟨e', s₂, ?_, he', leaves_trans hL hL₂⟩
@@ -3454,10 +3456,10 @@ theorem ends_cond_eq {e : Expr} (h : ∀ sp t a b, e ≠ .cond sp t a b) : Ends 
 /-- A conditional expression, or what `parseBinary` reads. -/
 theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .cond = true)
     (hB : ∀ x : Expr, x.height ≤ e.height → x.wfAt T (.bin 0) = true →
-      ReadsE T (Parse.parseBinary f 0) x (Ends (.bin 0) x))
+      ReadsE T (Parse.parseBinary blk f 0) x (Ends (.bin 0) x))
     (hA : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
-      ReadsE T (Parse.parseAssign f) x EndsAssign) :
-    ReadsE T (Parse.parseConditional (f + 1)) e (Ends .cond e) := by
+      ReadsE T (Parse.parseAssign blk f) x EndsAssign) :
+    ReadsE T (Parse.parseConditional blk (f + 1)) e (Ends .cond e) := by
   intro s ts rest hT hs hl ht hn hr hends ha
   obtain ⟨x, ts', rfl, _⟩ := Touching.head ht
   have hs' : s.rest = x :: (ts' ++ rest) := by simpa using hs
@@ -4305,12 +4307,12 @@ body. -/
 theorem parseArrow_ok {T : Edition} {g : Nat} {b : Expr} {s s₁ : ParseState} {first ar : Token}
     {r bts rest : List Token} {ps' : List Param}
     (hs : s.rest = first :: r) (hpp : Parse.parseCallbackParams s = .ok ps' s₁)
-    (hbrace : notFirst (.punct "{") b.tokens = true) (hb : ReadsE T (Parse.parseAssign g) b EndsAssign)
+    (hbrace : notFirst (.punct "{") b.tokens = true) (hb : ReadsE T (Parse.parseAssign blk g) b EndsAssign)
     (hT : s₁.target = T) (hs₁ : s₁.rest = ar :: (bts ++ rest)) (hl₁ : s₁.left = s₁.rest.length)
     (har : ar.kind = .punct "=>") (har' : ar.newlineBefore = false) (hbt : Touching bts b.words)
     (hn : ∀ y ∈ bts, NoBreak y) (hr : rest ≠ []) (hends : EndsAssign rest)
     (ha : b.afterOK (rest.map Token.seen) = true) :
-    ∃ b' s₃, Parse.parseArrow (g + 1) s =
+    ∃ b' s₃, Parse.parseArrow blk (g + 1) s =
         .ok (.arrow ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
       b'.erase = b.erase ∧ Leaves s₁ s₃ rest := by
   obtain ⟨u, bts', rfl, _⟩ := Touching.head hbt
@@ -4341,8 +4343,8 @@ body. -/
 theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps : List Param) (b : Expr)
     (hshape : (parens || bareParam ps) = true) (hps : ∀ p ∈ ps, p.arrowWf = true)
     (hbrace : notFirst (.punct "{") b.tokens = true)
-    (hb : ReadsE T (Parse.parseAssign g) b EndsAssign) :
-    ReadsE T (Parse.parseArrow (g + 1)) (.arrow sp parens ps b) EndsAssign := by
+    (hb : ReadsE T (Parse.parseAssign blk g) b EndsAssign) :
+    ReadsE T (Parse.parseArrow blk (g + 1)) (.arrow sp parens ps b) EndsAssign := by
   intro s ts rest hT hs hl ht hn hr hends ha
   simp only [Expr.afterOK] at ha
   simp only [Expr.words] at ht
@@ -4412,11 +4414,11 @@ theorem isSimpleTarget_cond {sp : Span} {t a b : Expr} : (Expr.cond sp t a b).is
 /-- An assignment, or what `parseConditional` reads. -/
 theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .assign = true)
     (hC : ∀ x : Expr, x.height ≤ e.height → x.wfAt T .cond = true →
-      ReadsE T (Parse.parseConditional f) x (Ends .cond x))
+      ReadsE T (Parse.parseConditional blk f) x (Ends .cond x))
     (hA : ∀ x : Expr, x.height < e.height → x.wfAt T .assign = true →
-      ReadsE T (Parse.parseAssign f) x EndsAssign)
-    (hR : ∀ sp p ps b, e = .arrow sp p ps b → ReadsE T (Parse.parseArrow f) e EndsAssign) :
-    ReadsE T (Parse.parseAssign (f + 1)) e EndsAssign := by
+      ReadsE T (Parse.parseAssign blk f) x EndsAssign)
+    (hR : ∀ sp p ps b, e = .arrow sp p ps b → ReadsE T (Parse.parseArrow blk f) e EndsAssign) :
+    ReadsE T (Parse.parseAssign blk (f + 1)) e EndsAssign := by
   intro s ts rest hT hs hl ht hn hr hends ha
   have hkinds : s.rest.map (·.kind) = e.tokens ++ rest.map (·.kind) := by
     rw [hs, List.map_append, ht.kinds]; rfl
@@ -4556,8 +4558,8 @@ theorem readsE_one {T : Edition} {p : ParseM Expr} {e : Expr} {k : TokenKind} {E
 
 /-- `parsePrimary` reads `[`…`]` with `parseArrayLiteral`. -/
 theorem parsePrimary_array {T : Edition} (f : Nat) (sp : Span) (es : List Expr)
-    (h : ReadsE T (Parse.parseArrayLiteral f) (.array sp es) (fun _ => True)) :
-    ReadsE T (Parse.parsePrimary (f + 1)) (.array sp es) (fun _ => True) := by
+    (h : ReadsE T (Parse.parseArrayLiteral blk f) (.array sp es) (fun _ => True)) :
+    ReadsE T (Parse.parsePrimary blk (f + 1)) (.array sp es) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr he ha
   obtain ⟨lp, its, rp, rfl, hlp, _, _⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   obtain ⟨e', s', hp, hee, hL⟩ := h s _ rest hT hs hl ht hn hr he ha
@@ -4569,8 +4571,8 @@ theorem parsePrimary_array {T : Edition} (f : Nat) (sp : Span) (es : List Expr)
 
 /-- `parsePrimary` reads `new …` with `parseNew`. -/
 theorem parsePrimary_new {T : Edition} (f : Nat) (sp : Span) (c : String) (targs : List TypeExpr)
-    (args : List Expr) (h : ReadsE T (Parse.parseNew f) (.new sp c targs args) (fun _ => True)) :
-    ReadsE T (Parse.parsePrimary (f + 1)) (.new sp c targs args) (fun _ => True) := by
+    (args : List Expr) (h : ReadsE T (Parse.parseNew blk f) (.new sp c targs args) (fun _ => True)) :
+    ReadsE T (Parse.parsePrimary blk (f + 1)) (.new sp c targs args) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr he ha
   have ht' := ht
   rw [show (Expr.new sp c targs args).words = [.keyword "new"] :: _ from rfl] at ht'
@@ -4584,8 +4586,8 @@ theorem parsePrimary_new {T : Edition} (f : Nat) (sp : Span) (c : String) (targs
 
 /-- `parsePrimary` reads `{`…`}` with `parseObjectLiteral`. -/
 theorem parsePrimary_object {T : Edition} (f : Nat) (sp : Span) (ps : List Property)
-    (h : ReadsE T (Parse.parseObjectLiteral f) (.object sp ps) (fun _ => True)) :
-    ReadsE T (Parse.parsePrimary (f + 1)) (.object sp ps) (fun _ => True) := by
+    (h : ReadsE T (Parse.parseObjectLiteral blk f) (.object sp ps) (fun _ => True)) :
+    ReadsE T (Parse.parsePrimary blk (f + 1)) (.object sp ps) (fun _ => True) := by
   intro s ts rest hT hs hl ht hn hr he ha
   obtain ⟨lp, its, rp, rfl, hlp, _, _⟩ := Touching.enclosed (by simpa [Expr.words, enclose] using ht)
   obtain ⟨e', s', hp, hee, hL⟩ := h s _ rest hT hs hl ht hn hr he ha
@@ -4599,7 +4601,7 @@ theorem parsePrimary_object {T : Edition} (f : Nat) (sp : Span) (ps : List Prope
 /-- Every primary expression, with the levels below it read with less fuel. -/
 theorem primary_reads {T : Edition} (f : Nat) (IH : ∀ g ≤ f, AllRead T g) (e : Expr)
     (he : e.wfAt T .primary = true) (hn : need .primary e ≤ f + 1) :
-    ReadsE T (Parse.parsePrimary (f + 1)) e (fun _ => True) := by
+    ReadsE T (Parse.parsePrimary blk (f + 1)) e (fun _ => True) := by
   cases e with
   | ident sp n =>
     have hn' : n ∉ Parse.refusedNames := by simpa [Expr.wfAt, exprName] using he
@@ -5488,7 +5490,7 @@ theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = tru
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
-      ∃ e' s', Parse.parseAssign (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
+      ∃ e' s', Parse.parseAssign blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
     exprs_read T (10 * (s.left + 1)) .assign e he (by have := need_le_budget (level := .assign) hs hl ht; omega)
       s ts rest hT hs hl ht hn hr hE ha
@@ -5499,7 +5501,7 @@ theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign =
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] → EndsExpr rest → e.afterOK (rest.map Token.seen) = true →
-      ∃ e' s', Parse.parseExpression (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧
+      ∃ e' s', Parse.parseExpression blk (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧
         Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr hE ha
   have hb := need_le_budget (level := .assign) hs hl ht
@@ -5551,7 +5553,7 @@ theorem parseObjectPattern_budget {T : Edition} (e : Expr) (hp : e.isObjectPatte
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
       rest ≠ [] →
-      ∃ e' s', Parse.parsePrimary (10 * (s.left + 1)) s = .ok e' s' ∧
+      ∃ e' s', Parse.parsePrimary blk (10 * (s.left + 1)) s = .ok e' s' ∧
         e'.erase = e.erase ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr
   apply exprs_read T (10 * (s.left + 1)) .primary e he
