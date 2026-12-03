@@ -8432,6 +8432,297 @@ theorem parseTry_traces {T : Edition} {f : Nat}
   · rw [if_neg hcatch] at hp
     exact False.elim (Parse.unexpected_ne_ok _ _ _ _ _ hp)
 
+theorem PastSummary.of_skel {floor : Nat} {s s' : ParseState} {print : List TokenKind}
+    (h : PastSkel s s' (skel print)) (hp : ScanSafe floor print) :
+    PastSummary floor s s' print := by
+  obtain ⟨src, hrest, hsk⟩ := h
+  obtain ⟨hit, hp⟩ := hp
+  exact ⟨src, hit, hrest, hp.of_scanEq hsk.of_skeletons, hp⟩
+
+theorem readAnnotation_summary {s s' : ParseState} {ty : Option TypeExpr}
+    (hR : Ready s) (h : Parse.readAnnotation s = .ok ty s') :
+    PastSummary 0 s s' (typeAnnotation ty).flatten := by
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.readAnnotation] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+  by_cases hc : (!x.isPunct ":") = true
+  · rw [if_pos hc, Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact PastSummary.refl _ _
+  rw [if_neg hc, Parse.pure_bind] at h
+  have hk : x.kind = .punct ":" := by simpa [Token.isPunct] using hc
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx)),
+    Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨t, s₂, ht, h⟩ := h
+  obtain ⟨_, hsk, _⟩ := (types_skel _).1 _ _ _ (hR.past hs (hR.more hs hx)) ht
+  rw [Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hp := PastSummary.tok hs (by simpa [hk] using ScanSummary.colon)
+  simpa [typeAnnotation, punctWord, TypeExpr.tokens, hk] using
+    hp.trans (PastSummary.of_skel hsk t.scanSafe)
+
+theorem parseDeclaration_summary {T : Edition} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {d : VarDecl} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "const" ∨ x.kind = .ident "let")
+    (h : Parse.parseDeclaration blk s = .ok d s') :
+    PastSummary 1 s s' ([d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
+      (match d.init with | some e => punctWord "=" :: e.words | none => [])).flatten := by
+  have hx : x.kind ≠ .eof := by rcases hk with hk | hk <;> rw [hk] <;> simp
+  have hxscan : ScanSummary 1 false [x.kind] := by
+    rcases hk with hk | hk
+    · simpa [hk] using (ScanSummary.keyword "const").weaken (show 0 ≤ 1 by decide)
+    · simpa [hk] using (ScanSummary.ident "let").weaken (show 0 ≤ 1 by decide)
+  simp only [Parse.parseDeclaration] at h
+  rw [Parse.bind_eq (advance_past hR hs hx)] at h
+  have hR₁ := hR.past hs (hR.more hs hx)
+  obtain ⟨y, r₁, hs₁⟩ := hR₁.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₁)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨name, s₂, hn, h⟩ := h
+  obtain ⟨tn, r₂, htn, _, hsn, rfl, hR₂⟩ := readName_inv hR₁ hn
+  have hhead := (PastSummary.tok hs hxscan).trans
+    (PastSummary.tok hsn (by simpa [htn] using (ScanSummary.ident name).weaken (show 0 ≤ 1 by decide)))
+  have hhead' : PastSummary 1 s (past (past s x r) tn r₂)
+      [x.kind, .ident name] := by simpa [htn] using hhead
+  have tail : ∀ (ty : Option TypeExpr) (s₃ : ParseState), Ready s₃ → s₃.target = T →
+      PastSummary 1 s s₃ ([x.kind, .ident name] ++ (typeAnnotation ty).flatten) →
+      (Parse.peek >>= fun w => do
+        let init ← if w.isPunct "=" then do
+            discard Parse.advance
+            pure (some (← Parse.parseAssign blk (← Parse.budget)))
+          else pure none
+        let t ← Parse.peek
+        if t.isPunct "," then Parse.failAt t "declare one variable per statement"
+        if (if x.isKeyword "const" then VarKind.const else .«let») == .const && init.isNone then
+          Parse.failAt x "a 'const' needs a value"
+        pure { kind := if x.isKeyword "const" then VarKind.const else .«let», name, type := ty, init }) s₃ = .ok d s' →
+      PastSummary 1 s s' ([d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
+        (match d.init with | some e => punctWord "=" :: e.words | none => [])).flatten := by
+    intro ty s₃ hR₃ hT₃ hprefix h
+    obtain ⟨w, r₃, hs₃⟩ := hR₃.cons
+    rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+    by_cases heq : w.isPunct "=" = true
+    · have hwk : w.kind = .punct "=" := by simpa [Token.isPunct] using heq
+      have hwne : w.kind ≠ .eof := by rw [hwk]; simp
+      rw [if_pos heq, Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₃ hwne)),
+        Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+      obtain ⟨v, s₄, hv, h⟩ := h
+      have gv := (exprs_give T hCB _).2.1 _ _ _ (hR₃.past hs₃ (hR₃.more hs₃ hwne)) hT₃ hv
+      rw [Parse.pure_bind] at h
+      obtain ⟨_, rfl, rfl, _, _⟩ := varDecl_tail gv.ready h
+      have heqscan : ScanSummary 1 false [w.kind] := by
+        rw [hwk]
+        exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
+      have htotal := (hprefix.trans (PastSummary.tok hs₃ heqscan)).trans gv.pastSummary
+      rcases hk with hk | hk <;>
+        simpa [VarKind.word, Token.isKeyword, hk, hwk, keywordWord, identWord, punctWord, Expr.tokens,
+          List.append_assoc] using htotal
+    · rw [if_neg heq, Parse.pure_bind] at h
+      obtain ⟨_, rfl, rfl, _, _⟩ := varDecl_tail hR₃ h
+      rcases hk with hk | hk <;>
+        simpa [VarKind.word, Token.isKeyword, hk, keywordWord, identWord, punctWord] using hprefix
+  obtain ⟨z, r₃, hs₃⟩ := hR₂.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  by_cases hc : z.isPunct ":" = true
+  · have hzk : z.kind = .punct ":" := by simpa [Token.isPunct] using hc
+    have hzne : z.kind ≠ .eof := by rw [hzk]; simp
+    rw [if_pos hc, Parse.bind_eq (Parse.discard_eq (advance_past hR₂ hs₃ hzne)),
+      Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+    obtain ⟨ty, s₃, hty, h⟩ := h
+    have hR₃ := ((types_give T _).1 _ _ _ (hR₂.past hs₃ (hR₂.more hs₃ hzne)) hT hty).2.1
+    have hK₃ := ((types_give T _).1 _ _ _ (hR₂.past hs₃ (hR₂.more hs₃ hzne)) hT hty).2.2
+    have hsk := ((types_skel _).1 _ _ _ (hR₂.past hs₃ (hR₂.more hs₃ hzne)) hty).2.1
+    have hcol := PastSummary.tok hs₃ (by simpa [hzk] using ScanSummary.colon.weaken (show 0 ≤ 1 by decide))
+    have htype := (PastSummary.of_skel hsk ty.scanSafe).weaken (show 0 ≤ 1 by decide)
+    rw [Parse.pure_bind] at h
+    apply tail (some ty) s₃ hR₃ (hK₃.target_eq.trans hT) _ h
+    simpa [typeAnnotation, punctWord, TypeExpr.tokens, hzk, List.append_assoc] using
+      (hhead'.trans hcol).trans htype
+  · rw [if_neg hc, Parse.pure_bind] at h
+    exact tail none _ hR₂ hT (by simpa [typeAnnotation] using hhead') h
+
+theorem parseVarDecl_summary {T : Edition} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {d : VarDecl} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "const" ∨ x.kind = .ident "let")
+    (h : Parse.parseVarDecl blk s = .ok d s') :
+    PastSummary 1 s s' d.words.flatten := by
+  simp only [Parse.parseVarDecl] at h
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl), Parse.bind_ok] at h
+  obtain ⟨d₁, s₁, hd, h⟩ := h
+  have hsummary := parseDeclaration_summary hCB hR hT hs hk hd
+  have hx : x.kind ≠ .eof := by rcases hk with hk | hk <;> rw [hk] <;> simp
+  have hR₁ := (parseDeclaration_inv hCB hR hT hs hx hd).1
+  rw [Parse.bind_ok] at h
+  obtain ⟨_, s₂, he, h⟩ := h
+  rw [Parse.diagnoseArrowDefault_ok] at he
+  rw [Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  simpa [VarDecl.words, punctWord, List.append_assoc] using
+    hsummary.trans (endStatement_summary hR₁ he)
+
+theorem parseDestructure_summary {T : Edition} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {st : Stmt} {start : Pos} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "const" ∨ x.kind = .ident "let")
+    (hb : (s.rest[1]?.getD s.eof).isPunct "[" = true)
+    (h : Parse.parseDestructure blk start s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rcases hk with hk | hk <;> rw [hk] <;> simp
+  simp only [Parse.parseDestructure] at h
+  rw [Parse.bind_eq (advance_past hR hs hx), Parse.bind_ok] at h
+  obtain ⟨p, s₁, hp, h⟩ := h
+  have hR₀ := hR.past hs (hR.more hs hx)
+  obtain ⟨lb, rr, hsl⟩ := hR₀.cons
+  have hr : r = lb :: rr := hsl
+  have hlb : lb.kind = .punct "[" := by
+    simpa [hs, hr, Token.isPunct] using hb
+  obtain ⟨hR₁, hK₁, _, _⟩ := readPattern_inv hR₀ hT hp
+  have hpskel : skel p.words.flatten = [.punct "[", .punct "]"] := by
+    obtain ⟨inner, hin, hik⟩ := p.words_inner
+    have hq : skel inner = [] := by
+      simp only [skel, List.filter_eq_nil_iff]
+      intro k hk
+      rcases hik k hk with rfl | rfl | ⟨n, rfl⟩ <;> simp [skelKind]
+    rw [hin]
+    rw [show TokenKind.punct "[" :: (inner ++ [.punct "]"]) =
+      [.punct "["] ++ inner ++ [.punct "]"] by simp, skel_append, skel_append, hq]
+    rfl
+  have hpat := PastSummary.of_skel
+    ((readPattern_skel hR₀ hsl hlb hp).of_eq hpskel.symm) p.scanSafe
+  rw [Parse.bind_ok] at h
+  obtain ⟨ty, s₂, hty, h⟩ := h
+  obtain ⟨hR₂, hK₂, _, _⟩ := readAnnotation_inv hR₁ (hK₁.target_eq.trans hT) hty
+  have hannot := (readAnnotation_summary hR₁ hty).weaken (show 0 ≤ 1 by decide)
+  obtain ⟨w, r₂, hs₂⟩ := hR₂.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
+  obtain ⟨heq, h⟩ := pass_inv h
+  have hwk : w.kind = .punct "=" := by simpa [Token.isPunct] using heq
+  have hwne : w.kind ≠ .eof := by rw [hwk]; simp
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₂ hs₂ hwne)),
+    Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨v, s₃, hv, h⟩ := h
+  have gv := (exprs_give T hCB _).2.1 _ _ _ (hR₂.past hs₂ (hR₂.more hs₂ hwne))
+    (hK₂.target_eq.trans (hK₁.target_eq.trans hT)) hv
+  obtain ⟨z, r₃, hs₃⟩ := gv.ready.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨_, s₄, hend, h⟩ := h
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hkw : ScanSummary 1 false [x.kind] := by
+    rcases hk with hk | hk
+    · simpa [hk] using (ScanSummary.keyword "const").weaken (show 0 ≤ 1 by decide)
+    · simpa [hk] using (ScanSummary.ident "let").weaken (show 0 ≤ 1 by decide)
+  have heqscan : ScanSummary 1 false [w.kind] := by
+    rw [hwk]
+    exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
+  have htotal := ((((PastSummary.tok hs hkw).trans hpat).trans hannot).trans
+    (PastSummary.tok hs₂ heqscan)).trans (gv.pastSummary.trans (endStatement_summary gv.ready hend))
+  rcases hk with hk | hk <;>
+    simpa [Stmt.blockWords, VarKind.word, Token.isKeyword, hk, hwk, keywordWord, identWord,
+      punctWord, Expr.tokens, List.append_assoc] using htotal
+
+theorem parseDeclStatement_let_summary {T : Edition} {f : Nat} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hk : x.kind = .ident "let")
+    (h : Parse.parseDeclStatement blk (Parse.parseBlock f) x.span.start s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  have hnone : Parse.localArrowHead s = .ok none s := by
+    by_cases hf : s.inFunction = true
+    · have htry : Parse.localArrowHeadTry s = .ok none (past s x r) := by
+        simp only [Parse.localArrowHeadTry]
+        rw [get_bind, if_pos hf, Parse.pure_bind, Parse.bind_eq (advance_past hR hs hx)]
+        simp [Token.isKeyword, hk]
+      simp [Parse.localArrowHead, htry]
+    · have htry : Parse.localArrowHeadTry s = .ok none s := by
+        simp only [Parse.localArrowHeadTry]
+        rw [get_bind, if_neg hf]
+        rfl
+      simp [Parse.localArrowHead, htry]
+  simp only [Parse.parseDeclStatement] at h
+  rw [Parse.bind_eq hnone, Parse.bind_ok] at h
+  obtain ⟨d, s₁, hd, h⟩ := h
+  have hsummary := parseVarDecl_summary hCB hR hT hs (.inr hk) hd
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hwords : ∀ (sp : Span) (decl : VarDecl), (Stmt.varDecl sp decl).blockWords = decl.words :=
+    fun _ ⟨_, _, _, init⟩ => by cases init <;> simp only [Stmt.blockWords, VarDecl.words]
+  rw [hwords]
+  exact hsummary
+
+theorem parseObjectDestructure_summary {T : Edition} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {st : Stmt} {start : Pos} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "const" ∨ x.kind = .ident "let")
+    (h : Parse.parseObjectDestructure blk start s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rcases hk with hk | hk <;> rw [hk] <;> simp
+  simp only [Parse.parseObjectDestructure] at h
+  rw [Parse.bind_eq (advance_past hR hs hx), Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨p, s₁, hp, h⟩ := h
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hPrim, _, _⟩ := exprs_give T hCB _
+  have gp := hPrim _ _ _ (hR.past hs (hR.more hs hx)) hT hp
+  obtain ⟨_, h⟩ := pass_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨ty, s₂, hty, h⟩ := h
+  obtain ⟨hR₂, hK₂, _, _⟩ := readAnnotation_inv gp.ready (gp.kept.target_eq.trans hT) hty
+  have hannot := (readAnnotation_summary gp.ready hty).weaken (show 0 ≤ 1 by decide)
+  obtain ⟨w, r₂, hs₂⟩ := hR₂.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
+  obtain ⟨heq, h⟩ := pass_inv h
+  have hwk : w.kind = .punct "=" := by simpa [Token.isPunct] using heq
+  have hwne : w.kind ≠ .eof := by rw [hwk]; simp
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₂ hs₂ hwne)),
+    Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨v, s₃, hv, h⟩ := h
+  have gv := (exprs_give T hCB _).2.1 _ _ _ (hR₂.past hs₂ (hR₂.more hs₂ hwne))
+    (hK₂.target_eq.trans (gp.kept.target_eq.trans hT)) hv
+  obtain ⟨z, r₃, hs₃⟩ := gv.ready.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨_, s₄, hend, h⟩ := h
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hkw : ScanSummary 1 false [x.kind] := by
+    rcases hk with hk | hk
+    · simpa [hk] using (ScanSummary.keyword "const").weaken (show 0 ≤ 1 by decide)
+    · simpa [hk] using (ScanSummary.ident "let").weaken (show 0 ≤ 1 by decide)
+  have heqscan : ScanSummary 1 false [w.kind] := by
+    rw [hwk]
+    exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
+  have htotal := ((((PastSummary.tok hs hkw).trans gp.pastSummary).trans hannot).trans
+    (PastSummary.tok hs₂ heqscan)).trans (gv.pastSummary.trans (endStatement_summary gv.ready hend))
+  rcases hk with hk | hk <;>
+    simpa [Stmt.blockWords, VarKind.word, Token.isKeyword, hk, hwk, keywordWord, identWord,
+      punctWord, Expr.tokens, List.append_assoc] using htotal
+
+theorem parseStatement_let_traces {T : Edition} {f : Nat}
+    (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hk : x.kind = .ident "let")
+    (h : Parse.parseStatement (f + 1) s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  simp only [Parse.parseStatement] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs), hk] at h
+  simp only at h
+  rw [Parse.bind_eq (Parse.peekAt_rest _ _)] at h
+  by_cases hb : (s.rest[1]?.getD s.eof).isPunct "[" = true
+  · rw [if_pos hb] at h
+    exact parseDestructure_summary hCB hR hT hs (.inr hk) hb h
+  rw [if_neg hb, Parse.bind_eq (Parse.peekAt_rest _ _)] at h
+  by_cases ho : (s.rest[1]?.getD s.eof).isPunct "{" = true
+  · rw [if_pos ho] at h
+    exact parseObjectDestructure_summary hCB hR hT hs (.inr hk) h
+  rw [if_neg ho] at h
+  exact parseDeclStatement_let_summary hCB hR hT hs hk h
+
 theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement f) := by
   induction f using Nat.strongRecOn with
   | ind f ih =>
@@ -8475,7 +8766,7 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
       | ident name =>
         by_cases hlet : name = "let"
         · subst hlet
-          simp only at h
+          exact parseStatement_let_traces outputs.callback hR hT hs hk horiginal
         · simp [hlet] at h
           exact outputs.expressionTrace _ _ _ hR hT h
       | keyword word =>
