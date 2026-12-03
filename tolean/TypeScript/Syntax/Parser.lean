@@ -143,6 +143,10 @@ def readPropertyName : ParseM String := do
   | .ident name | .keyword name => return name
   | _ => unexpected t "a property name"
 
+/-- The refusal of a labelled statement, and of `break` or `continue` with a
+label. -/
+def labelsRefused : String := "JavaScript labels are not supported"
+
 /-- End a statement: read its `;`, or insert one where ECMAScript inserts it,
 before a line break, a `}` or the end of the file. Require a written `;`
 before a regex statement: otherwise its slash could continue the preceding
@@ -153,6 +157,7 @@ def endStatement : ParseM Unit := do
   else if t.kind matches .regexp .. then
     failAt t "a semicolon is required before a regular expression statement"
   else if t.isPunct "}" || t.isEof || t.newlineBefore then return
+  else if t.isPunct ":" then failAt t labelsRefused
   else unexpected t "';'"
 
 def withLoop {A : Type} (body : ParseM A) : ParseM A := do
@@ -1187,7 +1192,7 @@ JavaScript allows it outside a loop. -/
 def parseClauseBreak : ParseM Stmt := do
   let t ← advance
   let next ← peek
-  if next.isAnyIdent && !next.newlineBefore then failAt next "labels are not supported"
+  if next.isAnyIdent && !next.newlineBefore then failAt next labelsRefused
   endStatement
   return .breakStmt (← spanFrom t.span.start)
 
@@ -1403,7 +1408,7 @@ def parseStatement (fuel : Nat) : ParseM Stmt := do
     discard advance
     if (← get).loopDepth == 0 then failAt t s!"{t.kind.describe} outside a loop"
     let next ← peek
-    if next.isAnyIdent && !next.newlineBefore then failAt next "labels are not supported"
+    if next.isAnyIdent && !next.newlineBefore then failAt next labelsRefused
     endStatement
     let span ← spanFrom start
     return if t.isKeyword "break" then .breakStmt span else .continueStmt span
@@ -1927,13 +1932,26 @@ def parseModule : ParseM Module := do
 
 end Parse
 
+/-- A label as the first statement of an arrow body, as in `(x) => { a: 1 }`,
+is most likely an object literal that was meant to be returned. -/
+def Parse.hintArrowBlock (tokens : List Token) (e : ParseError) : ParseError :=
+  if e.message != Parse.labelsRefused then e else
+  let rec go : List Token → Bool
+    | a :: rest@(b :: c :: d :: _) =>
+      if a.isPunct "=>" && b.isPunct "{" && c.isAnyIdent && d.span.start == e.span.start then true
+      else go rest
+    | _ => false
+  if go tokens then
+    { e with message := e.message ++ "; an arrow body starting with { is a block, so write => ({ a: 1 }) to return an object" }
+  else e
+
 /-- Parse the tokens of a TypeScript module, refusing syntax newer than
 `target`. The last token is `eof`. -/
 def parseTokens (tokens : List Token) (target : Edition := .default) : Except ParseError Module :=
   let eof := tokens.getLastD { kind := .eof, span := ⟨⟨1, 1⟩, ⟨1, 1⟩⟩, newlineBefore := false }
   match Parse.parseModule.run { rest := tokens, left := tokens.length, eof, target } with
   | .ok m _ => .ok m
-  | .error e _ => .error e
+  | .error e _ => .error (Parse.hintArrowBlock tokens e)
 
 /-- Parse the characters of a TypeScript module, refusing syntax newer than
 `target`. The kernel runs this in time linear in the source. -/
