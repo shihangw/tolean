@@ -68,5 +68,5 @@
   ["semantics", "certificate:Distance"],
   ["certificate:Distance", "translator"]],
  "certificate":
- {"sha256": "030005fa37add283c894c9ddda7a00556361f741f9f45d23306958b124f803ee",
+ {"sha256": "d742f53c62fc9a25fe7e7875e1ee08618d185e712249d711719eefb22452a654",
   "path": "corpus/translate/methods/MethodsCert.lean"}}

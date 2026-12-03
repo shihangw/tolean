@@ -98,5 +98,5 @@
   ["semantics", "certificate:Names"],
   ["certificate:Names", "translator"]],
  "certificate":
- {"sha256": "6e545ef3c3479a1c7431f04d6431e2b6cf94a21856ac8adfe27607c657cd7edc",
+ {"sha256": "9014e860178100cf6f2ef67941852667d48194ed7a060f1be8c32195dc33ffc4",
   "path": "corpus/translate/grid/GridCert.lean"}}

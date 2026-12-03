@@ -969,7 +969,7 @@ theorem Pick_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     obtain ⟨h0, h1⟩ := hI
-    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
   · intro ρ hI
     obtain ⟨h0, h1⟩ := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -977,7 +977,7 @@ theorem Pick_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
 theorem Pick_link (x0 : (List Int)) (x1 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Pick"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
       some (encExcept Val.int (_root_.Loopexits.Pick x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_deep_loop_link [ir, _root_.Loopexits.Pick, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Pick` returns what the interpreter returns for the same call. -/
 theorem Pick_cert (x0 : (List Int)) (x1 : (List Int)) :
@@ -1057,7 +1057,7 @@ theorem Quotients_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.I
 theorem Quotients_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Quotients"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Loopexits.Quotients x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, Pick_loop1, Quotients_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Quotients, Quotients_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Quotients` returns what the interpreter returns for the same call. -/
 theorem Quotients_cert (x0 : (List Int)) (x1 : Int) :
@@ -1110,7 +1110,7 @@ theorem FirstBig_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR
 theorem FirstBig_link (x0 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "FirstBig"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.FirstBig x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, Pick_loop1, Quotients_loop1, FirstBig_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, Quotients_loop1, FirstBig_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `FirstBig` returns what the interpreter returns for the same call. -/
 theorem FirstBig_cert (x0 : (List Int)) :
@@ -1191,7 +1191,7 @@ theorem PickUntil_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.I
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     obtain ⟨h0, h1⟩ := hI
-    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
   · intro ρ hI
     obtain ⟨h0, h1⟩ := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -1199,7 +1199,7 @@ theorem PickUntil_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.I
 theorem PickUntil_link (x0 : (List Int)) (x1 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "PickUntil"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
       some (encExcept Val.int (_root_.Loopexits.PickUntil x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_deep_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `PickUntil` returns what the interpreter returns for the same call. -/
 theorem PickUntil_cert (x0 : (List Int)) (x1 : (List Int)) :
@@ -1300,7 +1300,7 @@ theorem Shares_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.B
 theorem Shares_link (x0 : Int) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Shares"⟩ [Val.int x0, Val.int x1] =
       some (encExcept (fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loopexits.Shares x0 x1)) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, Quotients_loop1, FirstBig_loop1, Shares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Shares` returns what the interpreter returns for the same call. -/
 theorem Shares_cert (x0 : Int) (x1 : Int) :
@@ -1351,7 +1351,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
 theorem Sum_link (x0 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Sum"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.Sum x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Sum` returns what the interpreter returns for the same call. -/
 theorem Sum_cert (x0 : (List Int)) :
@@ -1398,7 +1398,7 @@ theorem SumRows_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.
   · intro ρ s x hI
     have h0 := hI
     generalize tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total" = c0 at *
-    go_loop_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+    go_loop_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
   · intro ρ hI
     have h0 := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -1406,7 +1406,7 @@ theorem SumRows_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.
 theorem SumRows_link (x0 : (List (List Int))) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "SumRows"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0] =
       some (.ok (Val.int (_root_.Loopexits.SumRows x0))) := by
-  go_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, _root_.Loopexits.Shares, _root_.Loopexits.Sum, _root_.Loopexits.SumRows, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, Shares_loop1, Sum_loop1, SumRows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, _root_.Loopexits.SumRows, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, SumRows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `SumRows` returns what the interpreter returns for the same call. -/
 theorem SumRows_cert (x0 : (List (List Int))) :

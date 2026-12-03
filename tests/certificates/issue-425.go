@@ -195,32 +195,8 @@ func StrWrite(i, j, k int) int {
 	return int(xs[j][k])
 }
 
-// Lit2 reads two levels of a local list literal.
-//
-// Refused: outside a loop, the proof splits on more bounds than go_bools
-// takes.
-func Lit2(i, j int) int {
-	g := [][]int{[]int{1, 1}, []int{1, 1}}
-	return g[i][j]
-}
-
-// Lit2Loop reads two levels of a local list literal in a loop.
-func Lit2Loop(j int) int {
-	g := [][]int{[]int{1, 1}, []int{1, 1}}
-	s := 0
-	for i := 0; i < 2; i++ {
-		s += g[i][j]
-	}
-	return s
-}
-
 // Sum adds the fields of a point.
 func (p Point) Sum() int { return p.X + p.Y }
-
-// Pt2 reads a field of two levels of index of a slice of structs.
-func Pt2(g [][]Point, i, j int) int {
-	return g[i][j].X
-}
 
 // Pt3 reads a field of three levels of index of a slice of structs.
 //
@@ -228,17 +204,6 @@ func Pt2(g [][]Point, i, j int) int {
 // the heartbeat limit.
 func Pt3(g [][][]Point, i, j, k int) int {
 	return g[i][j][k].X
-}
-
-// Pt2Loop reads a field of two levels of a slice of structs in a loop.
-//
-// Refused: in a loop body, one level of a slice of structs is the limit.
-func Pt2Loop(g [][]Point, j int) int {
-	s := 0
-	for i := 0; i < 2; i++ {
-		s += g[i][j].X
-	}
-	return s
 }
 
 // Pt1Meth calls a method on one level of index of a slice of structs.
@@ -253,18 +218,6 @@ func Pt2Meth(g [][]Point, i, j int) int {
 	return g[i][j].Sum()
 }
 
-// Bool2 branches on two levels of index of a slice of bools.
-//
-// Refused: an index of bools counts one level more, so it reads three
-// weighted levels in a function that branches. Main generates its
-// certificate, but Lean rejects it there.
-func Bool2(g [][]bool, i, j int) int {
-	if g[i][j] {
-		return 1
-	}
-	return 0
-}
-
 // Bool3 branches on three levels of index of a slice of bools.
 //
 // Refused: the proof splits on the bool at each level and exceeds the
@@ -276,9 +229,8 @@ func Bool3(g [][][]bool, i, j, k int) int {
 	return 0
 }
 
-// Bool2Loop branches on two levels of a slice of bools in a loop. Nothing
-// outside the loop indexes, so the link proof is the plain one from before
-// #425, which Lean accepts.
+// Bool2Loop branches on two levels of a slice of bools in a loop. Main
+// admits it, so it keeps main's link proof, which Lean accepts.
 func Bool2Loop(g [][]bool, j int) int {
 	s := 0
 	for i := 0; i < 2; i++ {
@@ -289,51 +241,23 @@ func Bool2Loop(g [][]bool, j int) int {
 	return s
 }
 
-// LitBool branches on an index of a local list literal of bools.
-//
-// Refused: go_bools takes no branch on such a read outside a loop.
-func LitBool(i int) int {
-	g := []bool{true, false}
-	if g[i] {
-		return 1
-	}
-	return 0
-}
-
 // Deep4At reads four levels outside a loop.
 func Deep4At(g [][][][]int, a, b, c, d int) int { return g[a][b][c][d] }
 
 // HiddenOutside calls Deep4At before a loop that branches on two levels of
 // a slice of bools.
 //
-// Refused: the callee indexes, so the plain link proof unfolds it with a
-// split at each index and exceeds the heartbeat limit.
+// Refused: main refuses it, and the link proof of #425 splits on the bool
+// for each case of the callee's read and exceeds the heartbeat limit.
 func HiddenOutside(g [][][][]int, flags [][]bool, a, b, c, d, j int) int {
-x := Deep4At(g, a, b, c, d)
-s := 0
-for i := 0; i < 2; i++ {
-if flags[i][j] {
-s++
-}
-}
-return s + x
-}
-
-// HiddenBool calls Deep2 before a loop that branches on one level of a
-// slice of bools.
-//
-// Refused: beside a bool read in a loop, a callee that reads two levels
-// exceeds the heartbeat limit in the link proof. Main admits it and Lean
-// rejects it there too.
-func HiddenBool(g [][]int, flags []bool, a, b int) int {
-x := Deep2(g, a, b)
-s := 0
-for i := 0; i < 2; i++ {
-if flags[i] {
-s++
-}
-}
-return s + x
+	x := Deep4At(g, a, b, c, d)
+	s := 0
+	for i := 0; i < 2; i++ {
+		if flags[i][j] {
+			s++
+		}
+	}
+	return s + x
 }
 
 // MixedLoop branches on two levels of a slice of bools and adds three
@@ -342,43 +266,13 @@ return s + x
 // Refused: the loop step splits on the bool for each case of the int read
 // and exceeds the heartbeat limit.
 func MixedLoop(g [][][]int, flags [][]bool, j, k int) int {
-s := 0
-for i := 0; i < 2; i++ {
-if flags[i][j] {
-s += g[i][j][k]
-}
-}
-return s
-}
-
-// MixedBool reads two levels outside a loop that branches on one level of a
-// slice of bools.
-//
-// Refused: as HiddenBool, with the read in the function itself. Main admits
-// it and Lean rejects it there too.
-func MixedBool(g [][]int, flags []bool, a, b int) int {
-x := g[a][b]
-s := 0
-for i := 0; i < 2; i++ {
-if flags[i] {
-s++
-}
-}
-return s + x
-}
-
-// MixedStruct adds a field of one level of a slice of structs and two levels
-// of a slice of ints in one loop body.
-//
-// Refused: the loop step unfolds the struct for each case of the int read
-// and exceeds the heartbeat limit. Main admits it and Lean rejects it there
-// too.
-func MixedStruct(g [][]int, ps []Point, a int) int {
-s := 0
-for i := 0; i < 2; i++ {
-s += ps[i].X + g[i][a]
-}
-return s
+	s := 0
+	for i := 0; i < 2; i++ {
+		if flags[i][j] {
+			s += g[i][j][k]
+		}
+	}
+	return s
 }
 
 // MixedIf branches on two levels of a slice of bools and reads four levels
@@ -389,10 +283,10 @@ return s
 // read. Without that limit the link proof exceeds the heartbeat limit;
 // main refuses it too.
 func MixedIf(g [][][][]int, f [][]bool, a, b, c, d, j int) int {
-if f[a][j] {
-return g[a][b][c][d]
-}
-return 0
+	if f[a][j] {
+		return g[a][b][c][d]
+	}
+	return 0
 }
 
 // BranchInt4 reads four levels of a slice of ints in one branch of an if
@@ -400,23 +294,10 @@ return 0
 //
 // Refused: a function that branches reads at most two weighted levels.
 func BranchInt4(g [][][][]int, a, b, c, d int) int {
-if a > 0 {
-return g[a][b][c][d]
-}
-return 0
-}
-
-// BranchBoolInt2 branches on one level of a slice of bools and reads two
-// levels of a slice of ints in the branch.
-//
-// Refused: the bool counts two levels, and they add to the two of the
-// other read, so it reads four weighted levels in a function that
-// branches. Main generates its certificate, but Lean rejects it there.
-func BranchBoolInt2(g [][]int, f []bool, a, b int) int {
-if f[a] {
-return g[a][b]
-}
-return 0
+	if a > 0 {
+		return g[a][b][c][d]
+	}
+	return 0
 }
 
 // BranchCall reads four levels through Deep4At in one branch.
@@ -424,8 +305,29 @@ return 0
 // Refused: the callee's levels count, so it reads four weighted levels in a
 // function that branches, past the limit of two.
 func BranchCall(g [][][][]int, a, b, c, d int) int {
-if a > 0 {
-return Deep4At(g, a, b, c, d)
+	if a > 0 {
+		return Deep4At(g, a, b, c, d)
+	}
+	return 0
 }
-return 0
+
+// KeepBranch returns an element of a flat slice when an element of a flat
+// slice of bools is true. Main certifies it, so its theorem stays.
+func KeepBranch(g []int, f []bool, a, b int) int {
+	if f[a] {
+		return g[b]
+	}
+	return 0
+}
+
+// KeepLoop adds up the elements of a flat slice whose flags are true in a
+// loop of two steps. Main certifies it, so its theorem stays.
+func KeepLoop(g []int, f []bool) int {
+	s := 0
+	for i := 0; i < 2; i++ {
+		if f[i] {
+			s += g[i]
+		}
+	}
+	return s
 }

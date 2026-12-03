@@ -20,10 +20,8 @@ def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except 
   | .error m => .error (.str m)
 
 /- `simp [ExprExt.apply]` needs the equations of its `match`, and Lean
-builds them on first use. Building them takes more than the default
-heartbeats, and a certificate would build them again in each proof, so this
-file builds them once and every certificate imports them. -/
-set_option maxHeartbeats 1000000 in
+builds them on first use. This file caches them once so that certificates
+import them instead of rebuilding them in each proof. -/
 run_meta do
   let _ ← Lean.Meta.Match.getEquationsFor ``tolean.Go.IR.ExprExt.apply.match_1
 
@@ -53,20 +51,6 @@ theorem dite_slice {c : Prop} [Decidable c] (a : c → List Eval.Val) (b : List 
     (if h : c then Eval.Val.slice (a h) else Eval.Val.slice b) =
       .slice (if h : c then a h else b) := by
   split <;> rfl
-
-/-- The test of an index in the interpreter, as the printed function writes
-it. -/
-theorem imp_le_iff (a n : Int) : (0 ≤ a → n ≤ a) ↔ (a < 0 ∨ n ≤ a) := by omega
-
-/-- An element of a slice of slices, as the interpreter reads it: the
-element of the printed list, encoded. The zero value of an element out of
-range is the empty slice on both sides. With this lemma, each index of
-`xs[i][j]` rewrites the one before it, instead of splitting the proof on
-whether the index is in range, so a chain of indexes costs one rewrite per
-index (#406, #425). -/
-theorem getD_map_slice_map {α : Type _} (o : Option (List α)) (g : α → Eval.Val) :
-    (o.map fun x => Eval.Val.slice (x.map g)).getD (.slice []) = .slice ((o.getD []).map g) := by
-  cases o <;> rfl
 
 open Lean Elab Tactic Meta in
 /-- Split the goal on the condition of an `if` in the goal or a hypothesis
@@ -176,10 +160,105 @@ elab "go_fold" : tactic => withMainContext do
 
 open Lean Elab Tactic in
 /-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
+equations in it. A split on a match of two values gives such a hypothesis. -/
+elab "go_and" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
+
+/-- `simp_all` with the evaluator of the IR, the lemmas about slices, and
+the printed definitions named in `defs`. -/
+syntax "go_simp" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*])
+
+/-- The proof of a link theorem, with the equations of `Body.exec` in
+`defs`. -/
+syntax "go_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_link_with [$defs,*]) => `(tactic| (
+      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*]
+      -- A split on a match of a struct names its fields `fs`, with an
+      -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
+      -- the fields are substituted. A split on a match of a list of values
+      -- gives a conjunction of such equations, which `go_and` splits first.
+      all_goals repeat' ((first | go_fold | split | go_split) <;> try go_orient <;> try go_simp [$defs,*] <;>
+        try (go_and; subst_vars; go_simp [$defs,*]))
+      -- Two branches can decide the same order with opposite results. A
+      -- fold can be left with two step functions that differ in instances
+      -- only, which `rfl` unfolds.
+      -- A comparison of two structs compares their fields. A goal over
+      -- booleans can need a split on each of them.
+      all_goals first
+        | omega
+        | rfl
+        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
+            tolean.Go.Eval.eqBasic]
+        | (go_bools <;> simp_all)))
+
+/-- The proof of a link theorem: unfold the evaluator of the IR on the IR
+and on the printed definitions named in `defs`, then split each branch. -/
+macro "go_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec, $defs,*])
+
+/-- `go_link` for a function with loops. It unfolds each equation of
+`Body.exec` but the loop's, `eq_11`, so that the loop lemmas in `defs`
+rewrite each loop. -/
+macro "go_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_link_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
+    tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
+    tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
+    tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
+    $defs,*])
+
+/-! ### The link proof of deeper indexes (#406, #425)
+
+The tactics above are the link proof that main certifies with, and every
+function that main's rules admit keeps them. A function that only the
+rules of #425 admit takes the tactics below instead: they name each
+element of a list and case on each test of an index, so a chain of
+indexes costs one rewrite per level. -/
+
+/-- The test of an index in the interpreter, as the printed function writes
+it. -/
+theorem imp_le_iff (a n : Int) : (0 ≤ a → n ≤ a) ↔ (a < 0 ∨ n ≤ a) := by omega
+
+/-- An element of a slice of slices, as the interpreter reads it: the
+element of the printed list, encoded. The zero value of an element out of
+range is the empty slice on both sides. With this lemma, each index of
+`xs[i][j]` rewrites the one before it, instead of splitting the proof on
+whether the index is in range, so a chain of indexes costs one rewrite per
+index (#406, #425). -/
+theorem getD_map_slice_map {α : Type _} (o : Option (List α)) (g : α → Eval.Val) :
+    (o.map fun x => Eval.Val.slice (x.map g)).getD (.slice []) = .slice ((o.getD []).map g) := by
+  cases o <;> rfl
+
+
+open Lean Elab Tactic in
+/-- Split each hypothesis `a ∧ b` in two, so that `subst_vars` sees the
 equations in it. A split on a match of two values gives such a hypothesis.
 It fails when no hypothesis is an equation of a variable or a conjunction
 with an equation. -/
-elab "go_and" : tactic => liftMetaTactic fun g => g.withContext do
+elab "go_and_deep" : tactic => liftMetaTactic fun g => g.withContext do
   -- Only a conjunction with an equation: one of bounds, such as the test
   -- of an index, gives `subst_vars` nothing, and the `simp_all` after it
   -- costs as much as the whole proof again (#406).
@@ -189,7 +268,7 @@ elab "go_and" : tactic => liftMetaTactic fun g => g.withContext do
     if (t.isAppOfArity ``And 2 && (t.find? (·.isEq)).isSome) ||
         (t.isEq && ((t.getArg! 1).isFVar || (t.getArg! 2).isFVar)) then
       found := true
-  if !found then throwError "go_and: no equation to substitute"
+  if !found then throwError "go_and_deep: no equation to substitute"
   return [← g.casesAnd]
 
 open Lean Elab Tactic in
@@ -237,10 +316,10 @@ elab "go_opt" : tactic => withMainContext do
 
 /-- `simp_all` with the evaluator of the IR, the lemmas about slices, and
 the printed definitions named in `defs`. -/
-syntax "go_simp" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+syntax "go_simp_deep" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_simp [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+  | `(tactic| go_simp_deep [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
@@ -255,10 +334,10 @@ macro_rules
 
 /-- The proof of a link theorem, with the equations of `Body.exec` in
 `defs`. -/
-syntax "go_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+syntax "go_deep_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_link_with [$defs,*]) => `(tactic| (
+  | `(tactic| go_deep_link_with [$defs,*]) => `(tactic| (
       simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
@@ -287,8 +366,8 @@ macro_rules
       -- equation `[…] = fs` that `simp_all` would rewrite the wrong way, so
       -- the fields are substituted. A split on a match of a list of values
       -- gives a conjunction of such equations, which `go_and` splits first.
-      all_goals repeat' ((first | go_fold | split | go_split | go_opt) <;> try go_orient <;> try go_simp [$defs,*] <;>
-        try (go_and; subst_vars; go_simp [$defs,*]))
+      all_goals repeat' ((first | go_fold | split | go_split | go_opt) <;> try go_orient <;> try go_simp_deep [$defs,*] <;>
+        try (go_and_deep; subst_vars; go_simp_deep [$defs,*]))
       -- Two branches can decide the same order with opposite results. A
       -- fold can be left with two step functions that differ in instances
       -- only, which `rfl` unfolds.
@@ -299,7 +378,7 @@ macro_rules
         | rfl
         | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
             tolean.Go.Eval.eqBasic]
-        | ((repeat' (go_opt <;> try go_simp [$defs,*])); done)
+        | ((repeat' (go_opt <;> try go_simp_deep [$defs,*])); done)
         -- A read after a write of a list literal: the same index reads the
         -- value written, another one the item of the literal.
         | ((subst_vars; simp only [List.getElem_set, List.getElem_cons]
@@ -308,74 +387,14 @@ macro_rules
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR
 and on the printed definitions named in `defs`, then split each branch. -/
-macro "go_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| go_link_with [tolean.Go.IR.Body.exec, $defs,*])
+macro "go_deep_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_deep_link_with [tolean.Go.IR.Body.exec, $defs,*])
 
-/-- `go_link` for a function with loops. It unfolds each equation of
+/-- `go_deep_link` for a function with loops. It unfolds each equation of
 `Body.exec` but the loop's, `eq_11`, so that the loop lemmas in `defs`
 rewrite each loop. -/
-macro "go_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| go_link_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
-    tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
-    tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
-    tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
-    $defs,*])
-
-
-open Lean Elab Tactic in
-/-- `go_and` as it was before #425: split each conjunction, whether or not
-it holds an equation. -/
-elab "go_and_plain" : tactic => liftMetaTactic fun g => do return [← g.casesAnd]
-
-/-- `go_simp` with the lemmas about slices from before #425, which split on
-whether each index is in range. -/
-syntax "go_simp_plain" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
-
-macro_rules
-  | `(tactic| go_simp_plain [$defs,*]) => `(tactic| simp_all [tolean.Go.IR.runIn, tolean.Go.IR.functions,
-        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
-        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
-        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
-        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
-        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
-        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*])
-
-/-- The link proof from before #425. It splits on whether each index is in
-range, which costs twice as much for each level of index, but it is the
-cheaper proof for a function whose indexes are all in a loop body and read
-slices of bools, since the loop lemma has already read them (`Bool2Loop` in
-tests/certificates/issue-425.go). -/
-syntax "go_link_plain_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
-
-macro_rules
-  | `(tactic| go_link_plain_with [$defs,*]) => `(tactic| (
-      simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
-        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
-        tolean.Go.IR.ExprExt.apply, tolean.Go.IR.bindState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
-        tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
-        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
-        tolean.Go.after, encExcept, sliceAt_eq, getD_map_slice, dite_slice, tolean.Go.indexMessage_ne,
-        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
-        List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
-        MonadExceptOf.throw, reduceWrap64, ite_bind_option, $defs,*]
-      all_goals repeat' ((first | go_fold | split | go_split) <;> try go_orient <;> try go_simp_plain [$defs,*] <;>
-        try (go_and_plain; subst_vars; go_simp_plain [$defs,*]))
-      all_goals first
-        | omega
-        | rfl
-        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
-            tolean.Go.Eval.eqBasic]
-        | (go_bools <;> simp_all)))
-
-/-- `go_loop_link` with the link proof from before #425. -/
-macro "go_loop_link_plain" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
-  `(tactic| go_link_plain_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
+macro "go_deep_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
+  `(tactic| go_deep_link_with [tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2,
     tolean.Go.IR.Body.exec.eq_3, tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5,
     tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
     tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,

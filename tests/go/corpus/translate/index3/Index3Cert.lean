@@ -4328,7 +4328,7 @@ theorem At2_cert (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
 theorem At3_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "At3"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
       some (encExcept Val.int (_root_.Index3.At3 x0 x1 x2 x3)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, enc.Box, eq.Box]
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, enc.Box, eq.Box]
 
 /-- `At3` returns what the interpreter returns for the same call. -/
 theorem At3_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
@@ -4340,7 +4340,7 @@ theorem At3_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int
 theorem Alias_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Alias"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2, Val.int x3] =
       some (encExcept Val.int (_root_.Index3.Alias x0 x1 x2 x3)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, enc.Box, eq.Box]
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, enc.Box, eq.Box]
 
 /-- `Alias` returns what the interpreter returns for the same call. -/
 theorem Alias_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) (x3 : Int) :
@@ -4465,7 +4465,7 @@ theorem Elem_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     obtain ⟨h0, h1, h2⟩ := hI
-    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1, h2, enc.Box, eq.Box]
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1, h2, enc.Box, eq.Box]
   · intro ρ hI
     obtain ⟨h0, h1, h2⟩ := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -4473,7 +4473,7 @@ theorem Elem_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
 theorem Elem_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Elem"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
       some (encExcept Val.int (_root_.Index3.Elem x0 x1 x2)) := by
-  go_loop_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, enc.Box, eq.Box, Elem_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Box]
+  go_deep_loop_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, enc.Box, eq.Box, Elem_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Box]
 
 /-- `Elem` returns what the interpreter returns for the same call. -/
 theorem Elem_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
@@ -4485,7 +4485,7 @@ theorem Elem_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
 theorem Len_link (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Len"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) x0, Val.int x1, Val.int x2] =
       some (encExcept Val.int (_root_.Index3.Len x0 x1 x2)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, enc.Box, eq.Box]
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, enc.Box, eq.Box]
 
 /-- `Len` returns what the interpreter returns for the same call. -/
 theorem Len_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
@@ -4497,7 +4497,7 @@ theorem Len_cert (x0 : (List (List (List Int)))) (x1 : Int) (x2 : Int) :
 theorem Bytes_link (x0 : (List (List String))) (x1 : Int) (x2 : Int) (x3 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Bytes"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0, Val.int x1, Val.int x2, Val.int x3] =
       some (encExcept Val.int (_root_.Index3.Bytes x0 x1 x2 x3)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, enc.Box, eq.Box]
+  go_deep_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, enc.Box, eq.Box]
 
 /-- `Bytes` returns what the interpreter returns for the same call. -/
 theorem Bytes_cert (x0 : (List (List String))) (x1 : Int) (x2 : Int) (x3 : Int) :
@@ -4509,7 +4509,7 @@ theorem Bytes_cert (x0 : (List (List String))) (x1 : Int) (x2 : Int) (x3 : Int) 
 theorem Source_link  :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Source"⟩ [] =
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) (_root_.Index3.Source))) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, enc.Box, eq.Box]
 
 /-- `Source` returns what the interpreter returns for the same call. -/
 theorem Source_cert  :
@@ -4521,7 +4521,7 @@ theorem Source_cert  :
 theorem Source2_link  :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Source2"⟩ [] =
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))))) t.1) (Val.int t.2))) (_root_.Index3.Source2))) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, _root_.Index3.Source2, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, _root_.Index3.Source2, enc.Box, eq.Box]
 
 /-- `Source2` returns what the interpreter returns for the same call. -/
 theorem Source2_cert  :
@@ -4533,7 +4533,7 @@ theorem Source2_cert  :
 theorem Two_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Two"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Index3.Two x0 x1)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, enc.Box, eq.Box]
 
 /-- `Two` returns what the interpreter returns for the same call. -/
 theorem Two_cert (x0 : (List Int)) (x1 : Int) :
@@ -4545,7 +4545,7 @@ theorem Two_cert (x0 : (List Int)) (x1 : Int) :
 theorem At2At_link (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "At2At"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0, Val.int x1, Val.int x2] =
       some (encExcept Val.int (_root_.Index3.At2At x0 x1 x2)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, enc.Box, eq.Box]
 
 /-- `At2At` returns what the interpreter returns for the same call. -/
 theorem At2At_cert (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
@@ -4557,7 +4557,7 @@ theorem At2At_cert (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
 theorem Read_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Read"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Index3.Read x0 x1)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, _root_.Index3.Read, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, _root_.Index3.Read, enc.Box, eq.Box]
 
 /-- `Read` returns what the interpreter returns for the same call. -/
 theorem Read_cert (x0 : (List Int)) (x1 : Int) :
@@ -4569,7 +4569,7 @@ theorem Read_cert (x0 : (List Int)) (x1 : Int) :
 theorem Read2_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Read2"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept (fun t => (Val.pair (Val.int t.1) (Val.bool t.2))) (_root_.Index3.Read2 x0 x1)) := by
-  go_link [ir, _root_.Index3.At2, _root_.Index3.At3, _root_.Index3.Alias, _root_.Index3.Elem, _root_.Index3.Len, _root_.Index3.Bytes, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, _root_.Index3.Read, _root_.Index3.Read2, enc.Box, eq.Box]
+  go_link [ir, _root_.Index3.At2, _root_.Index3.Source, _root_.Index3.Source2, _root_.Index3.Two, _root_.Index3.At2At, _root_.Index3.Read, _root_.Index3.Read2, enc.Box, eq.Box]
 
 /-- `Read2` returns what the interpreter returns for the same call. -/
 theorem Read2_cert (x0 : (List Int)) (x1 : Int) :

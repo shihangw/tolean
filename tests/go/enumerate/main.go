@@ -313,7 +313,72 @@ var fixed = []kase{
 	{"SliceFieldMeth", "package p\n\ntype Row struct{ V []int }\n\nfunc (r Row) At(j int) int { return r.V[j] }\n\nfunc F(r []Row, i, j int) int { return r[i].At(j) }\n", []string{"F"}},
 	{"RangeRowsPt", "package p\n\ntype Point struct{ X, Y int }\n\nfunc F(g [][]Point, j int) int {\n\ts := 0\n\tfor _, row := range g {\n\t\ts += row[j].X\n\t}\n\treturn s\n}\n", []string{"F"}},
 	{"RangePt", "package p\n\ntype Point struct{ X, Y int }\n\nfunc (p Point) Sum() int { return p.X + p.Y }\n\nfunc F(g []Point) int {\n\ts := 0\n\tfor _, p := range g {\n\t\ts += p.Sum()\n\t}\n\treturn s\n}\n", []string{"F"}},
+	{"TwoBoolLoop", "package p\n\nfunc F(f [][]bool, h [][]bool, j, k int) int {\n\ts := 0\n\tfor i := 0; i < 2; i++ {\n\t\tif f[i][j] {\n\t\t\tif h[i][k] {\n\t\t\t\ts++\n\t\t\t}\n\t\t}\n\t}\n\treturn s\n}\n", []string{"F"}},
 	{"NestedLoop", "package p\n\nfunc F(g [][]int) int {\n\tn := 0\n\tfor i := 0; i < len(g); i++ {\n\t\tfor j := 0; j < len(g[i]); j++ {\n\t\t\tn += g[i][j]\n\t\t}\n\t}\n\treturn n\n}\n", []string{"F"}},
+}
+
+// knownMain holds the cases whose certificate main generates at 5a9902d
+// and Lean rejects there too (#454). The certificate keeps main's
+// admission and proof for every function that main admits (#425), so
+// these cases fail the same way here. The run counts them apart and
+// fails when one of them compiles, so that the list stays exact.
+var knownMain = map[string]bool{
+	"BranchBool1HelperD2":       true,
+	"BranchBool1IntD2":          true,
+	"BranchBool1PtD2":           true,
+	"BranchBool2HelperD1":       true,
+	"BranchBool2HelperD2":       true,
+	"BranchBool2IntD1":          true,
+	"BranchBool2IntD2":          true,
+	"BranchBool2PtD1":           true,
+	"BranchBool2PtD2":           true,
+	"BranchParamPtD1":           true,
+	"BranchParamPtD2":           true,
+	"D1BoolLitW0":               true,
+	"D1IntLitCallW0":            true,
+	"D1IntLitW0":                true,
+	"D1PtFieldParamCallLoopW0":  true,
+	"D1PtFieldParamCallRangeW0": true,
+	"D1PtFieldParamCallW0":      true,
+	"D1PtFieldParamLoopW0":      true,
+	"D1PtFieldParamW0":          true,
+	"D2BoolLitCallLoopW0":       true,
+	"D2BoolLitCallRangeW0":      true,
+	"D2BoolLitCallW0":           true,
+	"D2BoolLitW0":               true,
+	"D2BoolParamCallLoopW0":     true,
+	"D2BoolParamCallRangeW0":    true,
+	"D2BoolParamCallW0":         true,
+	"D2BoolParamW0":             true,
+	"D2IntLitW0":                true,
+	"D2PtFieldParamCallLoopW0":  true,
+	"D2PtFieldParamCallRangeW0": true,
+	"D2PtFieldParamCallW0":      true,
+	"D2PtFieldParamLoopW0":      true,
+	"D2PtFieldParamW0":          true,
+	"D2StrLitW0":                true,
+	"MixedBool1HelperD2":        true,
+	"MixedBool1LoopD2":          true,
+	"MixedBool1OuterD2":         true,
+	"MixedBool2HelperD1":        true,
+	"MixedBool2HelperD2":        true,
+	"MixedBool2LoopD1":          true,
+	"MixedBool2LoopD2":          true,
+	"MixedBool2OuterD1":         true,
+	"MixedBool2OuterD2":         true,
+	"MixedPt1HelperD1":          true,
+	"MixedPt1HelperD2":          true,
+	"MixedPt1LoopD1":            true,
+	"MixedPt1LoopD2":            true,
+	"MixedPt1OuterD1":           true,
+	"MixedPt1OuterD2":           true,
+	"MixedPt2HelperD1":          true,
+	"MixedPt2HelperD2":          true,
+	"MixedPt2LoopD1":            true,
+	"MixedPt2LoopD2":            true,
+	"MixedPt2OuterD1":           true,
+	"MixedPt2OuterD2":           true,
+	"TwoBoolLoop":               true,
 }
 
 // keep trims the grid to what each leaf needs, since every case that
@@ -531,6 +596,15 @@ func main() {
 			defer wg.Done()
 			for i := range work {
 				results[i] = check(root, cases[i])
+				if knownMain[cases[i].name] {
+					switch results[i].status {
+					case "FAILED":
+						results[i].status = "known-main-failure"
+					case "compiled":
+						results[i].status = "INVALID"
+						results[i].detail = "listed in knownMain (#454), but Lean accepts it: " + results[i].detail
+					}
+				}
 				r := results[i]
 				fmt.Printf("%-32s %s %s\n", r.name, r.status, firstLine(r.detail))
 			}

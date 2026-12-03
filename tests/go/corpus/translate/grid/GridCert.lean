@@ -711,7 +711,7 @@ theorem Square_cert (x0 : Int) (x1 : Int) :
 theorem Mark_link (x0 : Int) (x1 : Int) (x2 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Mark"⟩ [Val.int x0, Val.int x1, Val.int x2] =
       some (encExcept (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Mark x0 x1 x2)) := by
-  go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, enc.Cell, eq.Cell]
+  go_deep_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, enc.Cell, eq.Cell]
 
 /-- `Mark` returns what the interpreter returns for the same call. -/
 theorem Mark_cert (x0 : Int) (x1 : Int) (x2 : Int) :
@@ -723,7 +723,7 @@ theorem Mark_cert (x0 : Int) (x1 : Int) (x2 : Int) :
 theorem Corner_link (x0 : (List (List _root_.Grid.Cell))) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Corner"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map enc.Cell)))) x0] =
       some (encExcept enc.Cell (_root_.Grid.Corner x0)) := by
-  go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, _root_.Grid.Corner, enc.Cell, eq.Cell]
+  go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Corner, enc.Cell, eq.Cell]
 
 /-- `Corner` returns what the interpreter returns for the same call. -/
 theorem Corner_cert (x0 : (List (List _root_.Grid.Cell))) :
@@ -735,7 +735,7 @@ theorem Corner_cert (x0 : (List (List _root_.Grid.Cell))) :
 theorem Names_link (x0 : (List (List String))) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Names"⟩ [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0] =
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) t.1) (Val.int t.2))) (_root_.Grid.Names x0))) := by
-  go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, _root_.Grid.Corner, _root_.Grid.Names, enc.Cell, eq.Cell]
+  go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Corner, _root_.Grid.Names, enc.Cell, eq.Cell]
 
 /-- `Names` returns what the interpreter returns for the same call. -/
 theorem Names_cert (x0 : (List (List String))) :

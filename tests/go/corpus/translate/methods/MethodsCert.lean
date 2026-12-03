@@ -434,7 +434,7 @@ theorem Point.Add_cert (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
 theorem Distance_link (x0 : Int) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Distance"⟩ [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Methods.Distance x0 x1))) := by
-  go_link [ir, _root_.Methods.Point.Manhattan, _root_.Methods.Point.Add, _root_.Methods.Distance, enc.Point, eq.Point]
+  go_deep_link [ir, _root_.Methods.Point.Manhattan, _root_.Methods.Point.Add, _root_.Methods.Distance, enc.Point, eq.Point]
 
 /-- `Distance` returns what the interpreter returns for the same call. -/
 theorem Distance_cert (x0 : Int) (x1 : Int) :

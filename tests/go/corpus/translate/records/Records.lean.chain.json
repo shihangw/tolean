@@ -110,5 +110,5 @@
   ["semantics", "certificate:Both"],
   ["certificate:Both", "translator"]],
  "certificate":
- {"sha256": "dd4ad6e35e3c266c8bbead58c8fc63c3b2aef34a4a022125a48238506ed5e173",
+ {"sha256": "800600aa784cc83287825c74c29bd269360ed266d1d5ad68d7d649b218c80015",
   "path": "corpus/translate/records/RecordsCert.lean"}}

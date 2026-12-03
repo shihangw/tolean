@@ -8,6 +8,15 @@ that had certificates before (#425).
 
 ## The decision
 
+- **Two layers.** The certificate first runs main's admission rule from
+  5a9902d, unchanged but for its names (`legacyIndex`). A function that
+  main admits keeps main's link proof, `go_link` or `go_loop_link`, and
+  sees only the theorems and loop lemmas that main would have at that
+  point. So its certificate text is the one main generates, byte for byte,
+  also where Lean rejects it on main (#454). Only a function that main
+  refuses goes through the rules below (`deepIndex`, `branchIndex`) and
+  takes the new link proof, `go_deep_link` or `go_deep_loop_link`. This
+  change neither loses nor adds a theorem for a function that main admits.
 - **Rewrite, do not split.** The link proof unfolded each index with
   `sliceAt_eq`, which splits on whether the index is in range, and an index
   of an index split again. Now `tolean.Go.sliceAt` unfolds to
@@ -64,28 +73,23 @@ that had certificates before (#425).
   it reads. A branch on an index of a slice of bools splits on the bool, so
   it costs more too. Lean accepts two levels of either outside a loop and
   one level in a loop body, but rejects one more level in both places.
-  The exception is two levels of bools in a loop body of a function that
-  indexes nothing outside its loops. There the link proof from before
-  this change, which splits on the bool, passes where the new one runs out
-  of heartbeats, so the generator keeps the old proof for that shape.
-  A callee that indexes counts as an index outside the loops, since the
-  old proof unfolds it. Reads of two families also cost more together:
+  Main admits some shapes of two levels of bools in a loop body, such as
+  `Bool2Loop`, and they keep main's proof, which Lean accepts. Reads of two families also cost more together:
   beside a read of bools in a loop body, any other read of two levels,
   in the function or a callee, exceeds the limit, and so does one of two
   levels in a loop body beside a read of structs, or one of three levels
-  elsewhere. Main admits some of these and Lean rejects them there too.
-  The allowlist refuses them until compositional link lemmas exist.
+  elsewhere. Where main refuses such a function, the allowlist refuses it
+  too until compositional link lemmas exist.
 - **Blanket limit for branches.** Rules for single shapes kept missing
   combinations, including one without a loop: a branch on `f[a][j]` that
   returns `g[a][b][c][d]`. So a function that branches or loops, itself or
   through a callee, now reads at most two weighted levels. The weight is
   the deepest read of bools or structs, plus one, added to the deepest
   other read or callee. An `if` whose branch throws, such as the bounds
-  check of an index, is no branch. The only exceptions are exact shapes
-  that main certifies and Lean accepts: `Bool2Loop` and the corpus
-  function `Pick` (`branchIndexExceptions`). `Bool2`, `Loop3` and the int
-  reads of three levels in a branch lose the theorems this change had
-  given them. Main generates `Bool2`, but Lean rejects it there. A
+  check of an index, is no branch. The limit applies only to functions
+  that main refuses, so `Bool2Loop` and the corpus function `Pick` keep
+  their theorems. `Loop3` and the int reads of three levels in a branch
+  lose the theorems that earlier rounds of this change had given them. A
   method on an index of structs rejects two levels even outside a loop, so
   the allowlist admits one level as the receiver of a method or the
   argument of a call. A helper that reads an index of structs or bools
@@ -109,14 +113,22 @@ that had certificates before (#425).
   literal of structs. Nine fixed shapes add range over a string, over a
   slice of strings and over a row of one, a struct field that holds a
   slice, a method of such a struct, range over a slice of structs and over
-  its rows, and nested loops. Thirty-six branch cases put a read of ints
+  its rows, and nested loops. A tenth, `TwoBoolLoop` from the review,
+  branches on two slices of bools of two levels in a loop. Thirty-six branch cases put a read of ints
   or structs of one to four levels, directly or through a helper, in an
   `if` on a parameter or on one or two levels of bools. Forty-four mixed cases put a read of bools or
   structs of one or two levels in a loop body beside an index of ints of
   one to four levels, in the same loop body, outside it or in a helper. It
   certifies each case and compiles every certificate that covers a
-  function. Of the 1,253 cases, 132 get theorems that Lean accepts, 643 are
-  refused, 478 do not translate, and none fail.
+  function. Of the 1,254 cases, 129 get theorems that Lean accepts, 591 are
+  refused, 478 do not translate, and 56 are known failures of main.
+  In the 191 cases where main admits a function, 62 compile, 73 certify
+  only a helper, and 56 fail. Main generates the same certificates for
+  them and Lean rejects them there too (#454). `knownMain` in the
+  enumerator lists these cases. The run counts them apart, and it fails
+  when one of them compiles, so the list stays exact. In the other 1,063
+  cases, 67 compile with the new proof, 518 are refused, 478 do not
+  translate, and none fail.
   Most cases that do not translate are subset limits: a slice of a struct
   that holds a struct, a call of a method that indexes on an index, range
   over a string, a slice field and nested loops. Before the struct and
@@ -137,7 +149,11 @@ that had certificates before (#425).
   also added a field of two and three levels of structs, two levels in a
   loop, a method on one and two levels, a branch on two and three levels of
   bools, two levels of bools in a loop, and a branch on a local literal of
-  bools. A doc
+  bools. It also has two functions that main certifies and that keep their
+  theorems: `KeepBranch` returns `g[b]` when `f[a]` holds, and `KeepLoop`
+  adds `g[i]` when `f[i]` holds in a loop of two steps. Shapes that main
+  admits and Lean rejects, such as `Bool2`, are not in the file, since the
+  certificate keeps main's text for them. The enumerator tracks them. A doc
   comment line that starts with `Refused:` marks a function that must get
   no theorem. Every other function in tests/certificates must get one, and
   Lean must accept it, whether or not the file marks any.

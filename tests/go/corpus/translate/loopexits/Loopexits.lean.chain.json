@@ -108,5 +108,5 @@
   ["semantics", "certificate:SumRows"],
   ["certificate:SumRows", "translator"]],
  "certificate":
- {"sha256": "08469d7fc6b391f6d5f59580e5bdcc1b8c428cf35094ab5b7379cac9a79a3c94",
+ {"sha256": "91e7ec1a7f60187f19678fa93196b5c876a8c9a3fbd3140245ce3d411e5a7ad7",
   "path": "corpus/translate/loopexits/LoopexitsCert.lean"}}

@@ -469,30 +469,6 @@ def boolIndex (params : List (String × IR.Ty)) (binding : String → Option IR.
     (fuel : Nat) (e : IR.Expr) : Bool :=
   indexItems params binding fuel e == some .bool
 
-/-- Whether the link proof of the function with `params` and `body` is the
-one from before #425 (`go_loop_link_plain`): the function reads two levels
-of a slice of bools in a loop body, and nothing else indexes it deeper. The
-loop lemma has read each index then, and the newer proof, which names each
-element and cases on each test of an index, costs more than the plain split
-on a bool (`Bool2Loop` in tests/certificates/issue-425.go).
-
-Nothing outside the loops may index, and no function that the body calls
-may index either, at any depth of calls: `depths` holds the levels that
-each earlier function reads, its callees' included (`bodyIndexDepth`). The
-plain proof unfolds such a callee with a split at each index, and exceeds
-the heartbeat limit (`HiddenOutside` in issue-425.go). Every read in a loop
-body reads at most two levels, since a deeper read beside the bool exceeds
-the limit in the loop step (`MixedLoop` in issue-425.go). -/
-def plainLink (depths : List (String × Nat)) (params : List (String × IR.Ty))
-    (body : IR.Body) : Bool :=
-  let bound := binders body
-  let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
-  let reads (e : IR.Expr) := isIndex e && !(e matches .ext .sliceSet _)
-  !((outerParts body).any isIndex) &&
-    body.refs.all (fun r => (depths.lookup r.name).all (· == 0)) &&
-    (loopParts body).all (fun e => !reads e || indexDepth binding (bound.length + 8) e ≤ 2) &&
-    (loopParts body).any fun e => reads e && boolIndex params binding (bound.length + 8) e
-
 /-- Whether `b` has a branch or a loop of its own: an `if`, a `switch`, a
 match or a loop. The test of a fault, an `if` whose branch throws, such as
 the bounds check of an index, is no branch. -/
@@ -505,47 +481,12 @@ def hasBranch : IR.Body → Bool
   | .letCall _ _ _ _ _ _ _ body _ rest => hasBranch body || hasBranch rest
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
 
-/-- The exact shapes that `branchIndex` lets through: shapes at the limit
-whose certificates main generates and Lean accepts, in the corpus or in
-tests/certificates. There are two:
-
-- `Bool2Loop` (tests/certificates/issue-425.go): a loop that branches on
-  two levels of a `[][]bool` parameter, where every index reads such a
-  parameter, nothing outside the loops indexes and no callee indexes
-  (`plainLink`). Its link proof is main's.
-- `Pick` (tests/go/corpus/translate/slices): a branch on one level of a
-  `[]bool` parameter, where every other index reads one level at a
-  constant position and no callee indexes.
-
-`Bool2`, the same read as `Bool2Loop` in an `if` without a loop, is no
-exception: main generates its certificate, but Lean rejects it there. -/
-def branchIndexExceptions (depths : List (String × Nat)) (params : List (String × IR.Ty))
-    (body : IR.Body) : Bool :=
-  let es := (bodyParts body).1
-  let bound := binders body
-  let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
-  let fuel := bound.length + 8
-  let rootTy (e : IR.Expr) (t : IR.Ty) := match indexRoot binding fuel e with
-    | some n => params.any fun (m, u) => m == n && u == t
-    | none => false
-  let reads := es.filter fun e => isIndex e && !(e matches .ext .sliceSet _)
-  let noCallee := body.refs.all fun r => (depths.lookup r.name).all (· == 0)
-  let constAt : IR.Expr → Bool
-    | .ext .sliceAt (_ :: .int _ :: _) | .ext .sliceFault (_ :: .int _ :: _) => true
-    | _ => false
-  (plainLink depths params body && reads.all (rootTy · (.list (.list .bool)))) ||
-  (noCallee && reads.all fun e =>
-    (rootTy e (.list .bool) && indexDepth binding fuel e == 1) ||
-    (!boolIndex params binding fuel e && !structIndex params binding fuel e &&
-      indexDepth binding fuel e == 1 && constAt e))
-
 /-- The weighted index depth that `branchIndex` limits: the levels of the
 deepest read of a slice of bools or structs, which counts one level more,
 plus the levels of the deepest other read or of the deepest function the
 function calls (`bodyIndexDepth`). The two add up because the proof splits
 the other read again in each case of the bool or the struct
-(`BranchBool1IntD2` in tests/go/enumerate, `MixedBool` in
-tests/certificates/issue-425.go). -/
+(`BranchBool1IntD2` in tests/go/enumerate). -/
 def weightedDepth (depths : List (String × Nat)) (params : List (String × IR.Ty))
     (body : IR.Body) : Nat :=
   let es := (bodyParts body).1
@@ -564,12 +505,11 @@ def weightedDepth (depths : List (String × Nat)) (params : List (String × IR.T
 through a callee (`branchy`), has no certificate. Each case split of a
 branch multiplies the splits of the indexes, and the rules of `deepIndex`
 for single shapes kept missing combinations (`MixedIf` in
-tests/certificates/issue-425.go). The exceptions are exact shapes whose
-certificates main generates and Lean accepts (`branchIndexExceptions`). -/
+tests/certificates/issue-425.go). It applies only to the functions that
+main's rules refuse (`legacyIndex`); those keep main's admission. -/
 def branchIndex (depths : List (String × Nat)) (branchy : List (String × Bool)) (name : String)
     (params : List (String × IR.Ty)) (body : IR.Body) : Option String :=
   if weightedDepth depths params body < 3 || !(branchy.lookup name).getD false then none
-  else if branchIndexExceptions depths params body then none
   else some "only up to two levels of index in all, where an index of structs or bools counts one more and adds to the deepest other index or callee, have a certificate yet in a function that branches or loops (#425)"
 
 /-- How many levels of index the function with `params` and `body` reads,
@@ -619,9 +559,7 @@ each of these holds:
 - Outside a loop, an index of a local list literal reads one level, and
   not of a literal of bools.
 - An index of a slice of structs or bools reads at most two levels outside
-  a loop body and one inside (`structIndex`, `boolIndex`), or two of bools
-  inside when nothing outside the loops indexes, directly or through a
-  callee (`plainLink`).
+  a loop body and one inside (`structIndex`, `boolIndex`).
 - Beside a read of a slice of bools in a loop body, every other read in the
   function and every callee reads one level. Beside a read of a slice of
   structs in a loop body, every other read in a loop body reads one level,
@@ -630,7 +568,9 @@ each of these holds:
   of a method.
 
 A function that branches or loops also reads at most two weighted levels
-in all (`branchIndex`), apart from the shapes in `branchIndexExceptions`.
+in all (`branchIndex`). These rules apply only to the functions that main's
+rules refuse: a function that `legacyIndex` admits keeps main's admission
+and link proof.
 
 Levels count the byte of a string and follow locals. tests/go/enumerate
 certifies each combination of these shapes and checks that Lean accepts
@@ -774,36 +714,32 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   -- the proof unfolds a struct again for each field, and splits on a bool
   -- for each branch. Lean accepts two levels outside a loop and one in a
   -- loop body, and a struct of one level as the receiver of a method or
-  -- the argument of a call, but rejects one more of each (`Pt3`, `Pt2Loop`,
-  -- `Pt2Meth` and `Bool3` in issue-425.go). Two levels of bools in a loop
-  -- body pass with the plain link proof (`Bool2Loop`).
+  -- the argument of a call, but rejects one more of each (`Pt3`, `Pt2Meth`
+  -- and `Bool3` in issue-425.go).
   else if (outerParts body).any (fun e => (structIdx e || boolIdx e) && depth e > 2) then
     some "only up to two levels of index of a slice of structs or bools have a certificate yet (#425)"
   else if (loopParts body).any (fun e => structIdx e && depth e > 1) then
     some "only one level of index of a slice of structs in a loop body has a certificate yet (#425)"
-  -- Two levels of bools in a loop body take the plain link proof, which
-  -- Lean accepts only when nothing else in the function, its callees
-  -- included, indexes, and no read in the loop reads more than two levels
-  -- (`plainLink`).
-  else if (loopParts body).any (fun e => boolIdx e && depth e > 1) && !plainLink depths params body then
-    some "only one level of index of a slice of bools in a loop body has a certificate yet, or two when nothing outside the loops, its callees included, indexes and no read in the loop reads more than two levels (#425)"
-  else if (loopParts body).any (fun e => boolIdx e && depth e > 2) then
-    some "only up to two levels of index of a slice of bools in a loop body have a certificate yet (#425)"
+  -- Two levels of bools in a loop body exceed the limit with the link
+  -- proof of #425; main's rules admit the shapes of them that Lean accepts
+  -- with main's proof (`Bool2Loop` in issue-425.go).
+  else if (loopParts body).any (fun e => boolIdx e && depth e > 1) then
+    some "only one level of index of a slice of bools in a loop body has a certificate yet (#425)"
   else if (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
       (fun (_, args) => args.any fun a => structIdx a && depth a > 1) then
     some "only one level of index of a slice of structs as the receiver of a method or the argument of a call has a certificate yet (#425)"
   -- A loop body that reads both a slice of bools and another index splits
   -- on the bool for each case of the other read, so the step or the link
   -- exceeds the limit once the other read, anywhere in the function or in a
-  -- function it calls, reads two levels (`MixedLoop`, `MixedBool`,
-  -- `HiddenOutside` and `HiddenBool` in issue-425.go). The deepest of the
+  -- function it calls, reads two levels (`MixedLoop` and
+  -- `HiddenOutside` in issue-425.go). The deepest of the
   -- other reads and callees sets the limit for all of them together.
   else if (loopParts body).any (fun e => boolIdx e) &&
       ((es.any fun e => reads e && depth e > 1 && !((loopParts body).contains e && boolIdx e)) ||
        body.refs.any fun r => (depths.lookup r.name).any (· > 1)) then
     some "only one level of index beside a read of a slice of bools in a loop body has a certificate yet, also in the functions it calls (#425)"
   -- The same holds for a slice of structs and another read in a loop body
-  -- (`MixedStruct` in issue-425.go). Outside the loop, in the function or
+  -- in a loop body. Outside the loop, in the function or
   -- a function it calls, two levels pass and three exceed the limit
   -- (`MixedPt1OuterD3` and `MixedPt1HelperD3` in tests/go/enumerate).
   else if (loopParts body).any (fun e => structIdx e) &&
@@ -812,11 +748,11 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
        body.refs.any fun r => (depths.lookup r.name).any (· > 2)) then
     some "only one level of index beside a read of a slice of structs in a loop body, and two outside it and in the functions it calls, have a certificate yet (#425)"
   -- Outside a loop, two levels of a local list literal exceed the cases
-  -- that `go_bools` splits (`Lit2` in issue-425.go).
+  -- that `go_bools` splits (`D2IntLitW0` in tests/go/enumerate).
   else if (outerParts body).any (fun e => reads e && literalRoot e && depth e > 1) then
     some "only one level of index of a local list literal outside a loop has a certificate yet (#425)"
   -- Nor does it split a branch on a bool that such an index reads
-  -- (`LitBool` in issue-425.go).
+  -- (`D1BoolLitW0` in tests/go/enumerate).
   else if (outerParts body).any (fun e => reads e && literalRoot e && boolLiteral e) then
     some "only an index of a local list literal of ints or strings outside a loop has a certificate yet (#425)"
   else none
@@ -892,6 +828,9 @@ structure LoopCalls where
   /-- The structs of the package, with the namespace of the printed code. -/
   structs : Structs := []
   ns : String := ""
+  /-- Whether the function takes the link proof of #425 (`go_deep_link`),
+  not main's. -/
+  deep : Bool := false
   /-- The encoders of the structs. -/
   encoders : List String := []
 
@@ -1055,11 +994,127 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
        -- `decAt` forever.
        let gens := if calleeLoops then String.join ((state ++ others).zipIdx.map fun ((n, _, _, dec), i) =>
          s!"    generalize tolean.Go.Certify.decAt {dec} ρ {quote n} = c{i} at *\n") else ""
-       gens ++ s!"    {if calleeLoops then "go_loop_link" else "go_link"} [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ extra)}]\n") ++
+       gens ++ s!"    {if calleeLoops then (if calls.deep then "go_deep_loop_link" else "go_loop_link") else if calls.deep then "go_deep_link" else "go_link"} [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ extra)}]\n") ++
       s!"  · intro ρ hI\n" ++
       s!"    {bindHyps}\n" ++
       s!"    simp [tolean.Go.Certify.setNames, {", ".intercalate stateHyps}]"
   | _ => throw "not a loop"
+
+/-! ### Main's admission (#425)
+
+The rules that main certifies with, unchanged from 5a9902d but for their
+names. A function that they admit keeps main's link proof (`go_link`),
+so its certificate is the one main generates, also where Lean rejects it
+on main (#454). Only a function that they refuse goes through the rules of #406
+and #425 (`deepIndex`, `branchIndex`) and their link proof
+(`go_deep_link`). So no certificate that main generates and Lean accepts
+is lost. -/
+
+/-- How many indexes a value of type `t` takes in a row: one for a slice
+and one for a string, so `2` for `[]string` and `3` for `[][][]int`. -/
+def legacyIndexLevels : IR.Ty → Nat
+  | .list t => legacyIndexLevels t + 1
+  | .string => 1
+  | _ => 0
+
+/-- Whether the function `name` with `body` is free of indexes, given the
+functions before it that are (`free`). It must neither index nor slice,
+and call only such functions of the package: an imported or a recursive
+callee, which is not among them, counts as one that indexes, and so does a
+method (`T.M`). A struct that it builds (`types`) is no callee. -/
+def legacyIndexFree (free types : List String) (name : String) (body : IR.Body) : Bool :=
+  !name.contains '.' && !((bodyParts body).1.any slicing) &&
+    body.refs.all fun r => free.contains r.name || types.contains r.name
+
+/-- Whether the function with `params`, result `ret` and `body` may index
+in a way that the link proof cannot afford (#406). The proof unfolds and
+splits each index again, and when an index takes its position or its slice
+from another index, through a local, a call, a branch, a loop or a write,
+the splits multiply past the heartbeat limit.
+
+Following values through the function missed one form after another, so
+the rule allows only indexes whose parts it can read off the syntax: the
+position is built from `int` parameters, constants, the counters of loops
+over a list literal of constants or up to such a bound, and `len` of such a
+slice, and the slice is a parameter, a local list literal of constants and
+parameters that hold no slice, or an index of one of them, where neither is
+bound again. A loop element, the result of a call and a slice written through are
+not such slices. Each argument of a call of a function that may index, also
+in a function that does not index itself, is a constant, a parameter or counter that keeps its value, `len` of
+such a slice, or arithmetic and division on them, since the callee may
+index at it. Types still bound the depth: in a function that indexes,
+no parameter, result, literal or loop may have a type that takes three
+indexes, counting a string as one. -/
+def legacyIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR.Ty) (body : IR.Body) : Bool :=
+  let (es, ts) := bodyParts body
+  let tys := ret :: params.map (·.2) ++ ts ++ es.filterMap fun
+    | .list _ t => some (.list t)
+    | _ => none
+  let bound := binders body
+  let once (n : String) := (bound.filter (·.1 == n)).length
+  let param (n : String) :=
+    params.any (fun (m, t) => m == n && t == .int) && once n == 0
+  -- A parameter that keeps its value and holds no slice: an item of a list
+  -- literal that the proof may index.
+  let item (n : String) :=
+    params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
+  -- A parameter, or a local with a single binding, the `let` of a list literal
+  -- whose items index nothing.
+  let slice (n : String) :=
+    (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
+      | (m, some (.list items _)) => m == n && !(params.any (·.1 == n)) &&
+        items.all (literalItem item)
+      | _ => false)
+  -- An `int` parameter that keeps its value, or the counter of a loop over
+  -- a list literal that nothing binds again.
+  -- The bounds of a counter: built from such parameters, constants and `len`.
+  let bounds := allowedPosition slice param
+  let position (n : String) :=
+    param n || (once n == 1 && !(params.any (·.1 == n)) && bound.any fun
+        | (m, some (.list items _)) => m == n && items.all fun
+          | .int _ => true
+          | _ => false
+        | (m, some (.ext .upTo [a, b])) => m == n && bounds a && bounds b
+        | _ => false)
+  let base := allowedSlice slice position
+  let pos := allowedPosition slice position
+  let allowed : IR.Expr → Bool
+    | .ext .sliceAt (xs :: i :: _) | .ext .sliceFault (xs :: i :: _)
+    | .ext .byteAt (xs :: i :: _) | .ext .indexFault (xs :: i :: _)
+    | .ext .sliceSet (xs :: i :: _) => base xs && pos i
+    | _ => true
+  -- A callee may index at an argument, so an argument that carries an index,
+  -- directly or through a local, chains the two indexes. Whether or not the
+  -- function indexes itself, each argument of a callee that may index
+  -- (`indexFree`) is a constant, a parameter or a counter that keeps its
+  -- value, `len` of an allowed slice, or arithmetic on them.
+  let argName (n : String) := (params.any (·.1 == n) && once n == 0) || position n
+  let argument : IR.Expr → Bool
+    | .bool _ | .string _ => true
+    | a => allowedPosition slice argName a
+  (callArgs body ++ es.filterMap (fun | .call r args => some (r.name, args) | _ => none)).any
+    (fun (callee, args) => !free.contains callee && !args.all argument) ||
+  -- A function that indexes nothing keeps its theorem, whatever its types.
+  es.any isIndex && (tys.any (fun t => legacyIndexLevels t ≥ 3 || match t with
+      | .except _ t => legacyIndexLevels t ≥ 3
+      | .tuple ts => ts.any (legacyIndexLevels · ≥ 3)
+      | _ => false) ||
+    !(es.all allowed))
+
+/-- Main's reason for leaving out the function `d` (`refusal` on main), or
+`none` when main gives it a theorem. -/
+def legacyRefusal (structs : Structs) (ns : String) (covered free : List String) :
+    IR.Decl → Option String
+  | .function _ params ret body =>
+    if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
+        (resultCode structs ns ret "").isNone then
+      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
+    else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
+      some "it calls a function that has no certificate"
+    else if legacyIndex free params ret body then
+      some "only indexes of parameters and local list literals at positions built from int parameters, constants, counters and len, up to two levels, and calls whose arguments are constants, parameters, counters, len and arithmetic on them, have a certificate yet (#406)"
+    else none
+  | _ => some "not a function"
 
 /-- Why the certificate leaves out the function `d`, or `none` when it has
 a theorem. `covered` holds the functions before it that have one, and `free`
@@ -1125,6 +1180,14 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut skipped : List (String × String) := []
   -- The functions so far that neither index nor call one that may.
   let mut free : List String := []
+  -- The same for main's rules (`legacyIndexFree`), and the functions
+  -- that main's rules admit (`legacyRefusal`).
+  let mut legacyFree : List String := []
+  let mut legacyCovered : List String := []
+  -- The loop lemmas and call depths that main has at this point: a function
+  -- that main's rules admit sees only these, so its certificate is main's.
+  let mut legacyLoopNames : List String := []
+  let mut legacyDepths : List (String × Nat) := []
   -- How many levels of index each function so far reads (`bodyIndexDepth`).
   let mut indexDepths : List (String × Nat) := []
   -- Whether each function so far branches or loops, its callees' included.
@@ -1143,19 +1206,27 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let calls := (callArgs body).map (·.1) ++ (bodyParts body).1.filterMap
       (fun | .call r _ => some r.name | _ => none)
     branchy := branchy ++ [(name, hasBranch body || calls.any fun c => (branchy.lookup c).getD false)]
-    if let some reason := refusal structs transNs covered free indexDepths d then
-      skipped := skipped ++ [(name, reason)]
-      continue
-    if let some reason := branchIndex indexDepths branchy name params body then
-      skipped := skipped ++ [(name, reason)]
-      continue
+    if legacyIndexFree legacyFree (structs.map (·.1)) name body then
+      legacyFree := name :: legacyFree
+    -- Main's rules first: a function that they admit keeps main's proof.
+    let legacy := (legacyRefusal structs transNs legacyCovered legacyFree d).isNone
+    if !legacy then
+      if let some reason := refusal structs transNs covered free indexDepths d then
+        skipped := skipped ++ [(name, reason)]
+        continue
+      if let some reason := branchIndex indexDepths branchy name params body then
+        skipped := skipped ++ [(name, reason)]
+        continue
     let .function _ _ _ body := d | continue
+    -- What the proof may use: main's view for a function that main admits.
+    let seen := if legacy then legacyCovered else covered
+    let seenLoops := if legacy then legacyLoopNames else loopNames
     let calls : LoopCalls := {
-      depth := depths
+      depth := if legacy then legacyDepths else depths
       defs := "ir" :: encoders ++
-        covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"
-      loops := loopNames
-      structs, ns := transNs, encoders }
+        seen.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"
+      loops := seenLoops
+      structs, ns := transNs, encoders, deep := !legacy }
     -- Each loop sees the types of the locals in its own scope.
     let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) =>
       loopLemma names name (tolean.IR.identName s!"{name}_loop{i + 1}") params { calls with locals } l
@@ -1173,6 +1244,13 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       (depths.lookup r.name).map (· + 1)
     if refDepths.all Option.isSome then
       depths := depths ++ [(name, refDepths.foldl (fun m d => max m (d.getD 0)) 0)]
+    if legacy then
+      legacyCovered := legacyCovered ++ [name]
+      legacyLoopNames := legacyLoopNames ++ lemmaNames
+      let refDepths := (body.refs.filter fun r => (structs.lookup r.name).isNone).map fun r =>
+        (legacyDepths.lookup r.name).map (· + 1)
+      if refDepths.all Option.isSome then
+        legacyDepths := legacyDepths ++ [(name, refDepths.foldl (fun m d => max m (d.getD 0)) 0)]
     let xs := (List.range params.length).map (s!"x{·}")
     let types := params.map fun (_, t) => ((encoder structs transNs t).map Prod.fst).getD ""
     let encs := params.map fun (_, t) => ((encoder structs transNs t).map Prod.snd).getD ""
@@ -1185,14 +1263,14 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let cname := tolean.IR.identName s!"{name}_cert"
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
-    let loopSet := if loopNames.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
-      loopNames ++ loopSimps ++ decoders
-    let callees := (covered.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
+    let loopSet := if (seenLoops ++ lemmaNames).isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
+      seenLoops ++ lemmaNames ++ loopSimps ++ decoders
+    let callees := ((seen ++ [name]).map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  {if loopSet.isEmpty then "go_link" else if plainLink indexDepths params body then "go_loop_link_plain" else "go_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
+      s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call. -/\n" ++
       s!"theorem {cname} {binders} :\n" ++

@@ -1349,7 +1349,7 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     obtain ⟨h0, h1⟩ := hI
-    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
+    go_deep_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, h1]
   · intro ρ hI
     obtain ⟨h0, h1⟩ := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -1357,7 +1357,7 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
 theorem Scale_link (x0 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Scale"⟩ [Val.int x0] =
       some (encExcept (fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Scale x0)) := by
-  go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, Evens_loop1, Scale_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_deep_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, Evens_loop1, Scale_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Scale` returns what the interpreter returns for the same call. -/
 theorem Scale_cert (x0 : Int) :
@@ -1416,7 +1416,7 @@ theorem Rows_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
 theorem Rows_link (x0 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Rows"⟩ [Val.int x0] =
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Slices.Rows x0))) := by
-  go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, _root_.Slices.Rows, Evens_loop1, Scale_loop1, Rows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Rows, Evens_loop1, Rows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Rows` returns what the interpreter returns for the same call. -/
 theorem Rows_cert (x0 : Int) :
@@ -1464,7 +1464,7 @@ theorem Rest_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bod
 theorem Rest_link (x0 : (List Int)) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Rest"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Slices.Rest x0 x1)) := by
-  go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, _root_.Slices.Rows, _root_.Slices.Rest, Evens_loop1, Scale_loop1, Rows_loop1, Rest_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Rows, _root_.Slices.Rest, Evens_loop1, Rows_loop1, Rest_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
 /-- `Rest` returns what the interpreter returns for the same call. -/
 theorem Rest_cert (x0 : (List Int)) (x1 : Int) :
