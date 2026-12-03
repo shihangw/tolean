@@ -801,28 +801,30 @@ def checkedOnce (codes : List IR.Expr) : Bool :=
 
 /-! ### The order of the checks
 
-Go fixes the order of calls only (Go specification, "Order of
-evaluation"). gc evaluates the calls of an expression, and `len` and
-`append`, before its other operands, so the checks in their arguments come
+Go fixes the order of calls and binary logical operations (Go specification,
+"Order of evaluation"). gc evaluates these operations, and `len` and
+`append`, before its other operands, so the checks in their operands come
 first: in `s[1][len(s[3])]` gc tests the index `3` before the index `1`. The
 interpreter and the output test the checks left to right. They agree with gc
 when the checks of each part of an expression all sit in such arguments, or
 none of them does. -/
 
-/-- Combines what two parts hold: a check inside the argument of a call,
-`len` or `append`, and a check outside any. -/
+/-- Combines what two parts hold: a check inside a call, `len`, `append` or
+binary logical operation, and an ordinary check outside them. -/
 def orderJoin : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
   | some (h₁, p₁), some (h₂, p₂) => some (h₁ || h₂, p₁ || p₂)
   | _, _ => none
 
-/-- The arguments of a call, `len` or `append`, which gc evaluates first. -/
+/-- The operands of an operation that gc evaluates in lexical order first. -/
 def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
   | some (h, p) => if h && p then none else some (h || p, false)
   | none => none
 
-/-- Whether `c` holds a check inside the argument of a call, `len` or
-`append`, and whether it holds one outside any, or `none` when the arguments
-of one call mix both. -/
+/-- Whether `c` holds a check inside a call, `len`, `append`, `&&` or `||`,
+and whether it holds an ordinary check outside them. Mixed operands and
+unsupported IR forms give `none`. In particular, Go has no conditional
+expression; shared IR conditionals and other short-circuit forms must not
+silently count as check-free if a future translation starts emitting them. -/
 def orderScope : IR.Expr → Option (Bool × Bool)
   | .call _ args => orderHoist (orderList args)
   | .ext .byteLen args => orderHoist (orderList args)
@@ -843,15 +845,16 @@ def orderScope : IR.Expr → Option (Bool × Bool)
   | .order _ a b => orderJoin (orderScope a) (orderScope b)
   | .eq a b => orderJoin (orderScope a) (orderScope b)
   | .ne a b => orderJoin (orderScope a) (orderScope b)
-  | .and a b => orderJoin (orderScope a) (orderScope b)
-  | .or a b => orderJoin (orderScope a) (orderScope b)
+  | .and a b => orderHoist (orderJoin (orderScope a) (orderScope b))
+  | .or a b => orderHoist (orderJoin (orderScope a) (orderScope b))
   | .ext _ args => orderList args
   | .tuple es => orderList es
   | .field a _ _ => orderScope a
   | .struct fields _ _ => orderFields fields
   | .structUpdate base fields => orderJoin (orderScope base) (orderFields fields)
   | .list items _ => orderList items
-  | _ => some (false, false)
+  | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
+  | _ => none
 where
   orderList : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
@@ -967,7 +970,7 @@ interpreter's order. -/
 def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
   let r ← translateExpr ctx env exprFuel e
   unless orderKnown r.1 do
-    reject e.span "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
+    reject e.span "gc may test a check inside a call, len, && or ||, or the bound of xs[a:], before the other checks"
   pure r
 
 theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
@@ -985,7 +988,7 @@ def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
     TM (List (IR.Expr × Ty)) := do
   let codes ← translateArgs ctx env exprFuel es
   unless orderKnown (.tuple (codes.map (·.1))) do
-    reject sp "gc may test an index in the argument of a call or len, or the bound of xs[a:], before the other checks"
+    reject sp "gc may test a check inside a call, len, && or ||, or the bound of xs[a:], before the other checks"
   pure codes
 
 theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
@@ -1392,7 +1395,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless (divisors ce).isEmpty || ((sliceChecks ci).isEmpty && match orderScope ci with
           | some (hoisted, _) => !hoisted
           | none => false) do
-        reject sp "a checked assignment value with a slice bound or a check in a call or len on the left needs lexical order"
+        reject sp "a checked assignment value with a slice bound or a check in a call, len, && or || on the left needs lexical order"
       unless ti.isNum do reject sp "an index must be an integer"
       unless te.fits et do reject sp "the value does not have the type of the elements"
       let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]

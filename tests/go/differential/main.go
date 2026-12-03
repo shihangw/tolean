@@ -1848,10 +1848,12 @@ func run(dir, name string, args ...string) (string, error) {
 }
 
 // regression is a program whose Go behavior once disagreed with the proved
-// translation. Go must print want for F(), and the proved path must refuse F.
+// translation. Go must print want, and the proved path must refuse F.
 type regression struct {
 	name   string
 	source string
+// condition calls F and returns a bool; an empty value means F().
+condition string
 	// files are more files of the module, by path, such as a package of
 	// its own named errors.
 	files map[string]string
@@ -1862,6 +1864,18 @@ type regression struct {
 }
 
 var regressionCases = []regression{
+{
+name: "review 460 assignment left index has a checked logical and",
+source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, true) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 assignment left index has a checked logical or",
+source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, false) == 0",
+want: "index out of range [13] with length 2",
+},
 {
 name: "assignment left index has a check inside len",
 source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\tx := 3\n\txs[len(ys[13])] = xs[x]\n\treturn true\n}\n",
@@ -2026,10 +2040,14 @@ func regressions() error {
 		if err != nil {
 			return err
 		}
+condition := r.condition
+if condition == "" {
+condition = "F()"
+}
 		files := map[string]string{
 			"go.mod":  "module example.com/reg\n\ngo 1.22\n",
 			"gen.go":  "package main\n\n" + r.source,
-			"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif F() {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
+"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif " + condition + " {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
 		}
 		for path, text := range r.files {
 			files[path] = text
@@ -2211,6 +2229,14 @@ c.leanVals = append(c.leanVals, "(.int ("+s+"))")
 c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 }
 calls = append(calls, c)
+}
+for _, name := range []string{"LogicalAndAssignOrder", "LogicalOrAssignOrder"} {
+order = append(order, name)
+for _, n := range []int{0, 1, 13, 677} {
+s := strconv.Itoa(n)
+calls = append(calls, call{fn: name, results: []ty{tInt}, panics: true,
+goArgs: []string{s}, leanVals: []string{"(.int ("+s+"))"}, leanArgs: []string{"("+s+" : Int)"}})
+}
 }
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {

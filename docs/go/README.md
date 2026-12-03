@@ -197,7 +197,7 @@ or call ever reads it, and it leaves only by `return xs`. The
 check. Such a local can also change an element with `xs[i] = e`, written
 `Go.sliceSet xs i e` after it evaluates `e`, then the ordinary checks of
 `i`, then the target's bounds check, as gc does. A checked `e` with a check
-inside a call or `len` in `i`, or with a slice bound in `i`, stays refused
+inside a call, `len`, `&&` or `||` in `i`, or with a slice bound in `i`, stays refused
 because gc hoists those left-side checks. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
@@ -287,7 +287,7 @@ gives the reasons. The corpus package `strbytes` shows the output.
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
 Go might not evaluate. It also refuses a statement that mixes an index inside
-the argument of a call or `len` with a division or an index outside one,
+a call, `len`, `&&` or `||` with a division or an index outside these operations,
 such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
 the specification allows
 ([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the

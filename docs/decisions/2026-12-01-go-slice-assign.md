@@ -62,7 +62,7 @@ length, so a set element would change what later iterations see.
   (`Eval.lenBuiltin`).
 - `xs[i] op= e`, `xs[i]++`, `xs[i].f = e`, `xs[i][j] = e`, and a
   statement with several targets.
-- A checked value `e` together with a check inside a call or `len` in
+- A checked value `e` together with a check inside a call, `len`, `&&` or `||` in
   `i`, or a slice bound in `i`. These need a different order from the
   ordinary left-side checks.
 
@@ -82,8 +82,8 @@ orders the checks of `sliceSet` the same way. The target's own bounds check
 still comes last. The shared IR evaluator and `Go.sliceSet` need no change.
 
 This is not a blanket reversal of lexical call order. The proved path
-refuses a checked right side when the left index has checks inside a call
-or `len`, even when both operands' checks are inside calls. The same guard
+refuses a checked right side when the left index has checks inside a call,
+`len`, `&&` or `||`, even when both operands' checks are inside calls. The same guard
 refuses a slice in the left index after a checked right side, even when
 the right side also contains a slice. These forms need separate hoisting phases before they can be
 accepted. The minimized corpus fixture `index_assign_order.go` runs against
@@ -92,3 +92,28 @@ Go, the interpreter, the IR and printed Lean in every differential run.
 `translate_sound` and the package soundness statements are unchanged.
 The auxiliary `Proof.setIndex_sound` now takes the translation and
 evaluation of `[e, i]` instead of `[i, e]`.
+
+### Review follow-up: binary logical operations (#460)
+
+The first fix missed checked `&&` and `||` operations in the left index.
+Go's order-of-evaluation rule gives these operations lexical order too.
+For `xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]`, gc tests `[13]` first,
+but the first fix tested `[j]` first. Main had this case right.
+
+`orderScope` now treats the operands of both logical operators as hoisted.
+The assignment guard refuses them with a checked right side until the
+lowering can preserve their lexical order. The ordinary expression guard
+also refuses mixtures of hoisted logical checks and ordinary checks.
+The runtime-backed regressions include the reviewer's exact function and
+its `||` counterpart. The corpus keeps accepted cases with an unchecked
+right side or an unchecked logical left side, so these do not regress.
+
+The audit covers every expression that the Go translator emits. Unary `!`
+only evaluates its one operand, so its analysis recurses without changing
+the order. Go has no conditional expression. The translator does not emit
+the shared IR's conditional, nullish, or proposition short-circuit forms,
+and it refuses receive operations. `orderScope` now returns `none` for
+unsupported IR constructors instead of assuming they have no checks.
+Tests record this conservative result for `ite`, `coalesce`, `matchNull`,
+`propAnd` and `propOr`. A translation that starts emitting these forms will
+need to extend the analysis.

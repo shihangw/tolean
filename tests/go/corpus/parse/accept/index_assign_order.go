@@ -6,3 +6,24 @@ func IndexAssignOrder(i int, j int) int {
 	xs[ys[i]] = ys[j]
 	return xs[0]
 }
+
+type IndexOrderPair struct {
+	B bool
+	I int
+}
+
+func LogicalAndAssignOrder(i int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[IndexOrderPair{ys[i] == 0 && i == 0, 0}.I] = 9
+	xs[IndexOrderPair{i == 0 && true, 0}.I] = ys[i]
+	return xs[0]
+}
+
+func LogicalOrAssignOrder(i int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[IndexOrderPair{ys[i] == 0 || i == 0, 0}.I] = 9
+	xs[IndexOrderPair{i == 0 || false, 0}.I] = ys[i]
+	return xs[0]
+}

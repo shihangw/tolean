@@ -61,6 +61,18 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = xs[x]; return 0")
 #guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
+-- Logical checks are lexical too, even inside an otherwise unused field.
+#guard refused "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n"
+#guard refused "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]; return xs[0]\n}\n"
+-- Go emits only Boolean and/or expressions. Other shared IR conditional
+-- forms fail closed rather than silently losing their nested checks.
+#guard Pure.orderScope (.and (.eq (.ext .sliceAt [.var "ys", .int 13, .int 0]) (.int 0)) (.bool true)) == some (true, false)
+#guard Pure.orderScope (.or (.eq (.ext .sliceAt [.var "ys", .int 13, .int 0]) (.int 0)) (.bool false)) == some (true, false)
+#guard Pure.orderScope (.ite (.bool true) (.int 1) (.int 0)) == none
+#guard Pure.orderScope (.coalesce (.none) (.int 0) false) == none
+#guard Pure.orderScope (.matchNull "x" (.int 0) (.int 1)) == none
+#guard Pure.orderScope (.propAnd (.bool true) (.bool false)) == none
+#guard Pure.orderScope (.propOr (.bool true) (.bool false)) == none
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
 -- Refused: a slice that the function does not own, or that a loop reads.

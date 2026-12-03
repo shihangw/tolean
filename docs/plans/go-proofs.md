@@ -84,8 +84,8 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-An index check inside the argument of a call or `len`, mixed in one statement
-with a check outside one, is refused: gc tests the argument's check first
+An index check inside a call, `len`, `&&` or `||`, mixed in one statement
+with a check outside these operations, is refused: gc tests the inner check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
 tests slice bounds first
@@ -98,7 +98,7 @@ come first
 
 For `xs[i] = e`, the interpreter and output evaluate `e` before the ordinary
 checks of `i`, then check the target index. A checked `e` with a check inside
-a call or `len` in `i`, or with a slice bound in `i`, stays refused because
+a call, `len`, `&&` or `||` in `i`, or with a slice bound in `i`, stays refused because
 gc hoists those left-side checks instead
 ([decision](../decisions/2026-12-01-go-slice-assign.md)).
 
