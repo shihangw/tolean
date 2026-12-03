@@ -75,6 +75,20 @@ theorem scopedCloseObs_of_closeObs_false {pending : List Nat} {boundary depth : 
   scopedCloseObs_boundary_mono (Nat.zero_le boundary) ts depth
     (by simpa only [scopedCloseObs_printed] using h)
 
+/-- Recording more probes can only make the bounded source scan pass more
+often. The source boundary stays fixed. -/
+theorem scopedCloseObs_pending_mono {initial final : List Nat}
+    (hp : ∀ p ∈ initial, p ∈ final) (boundary : Nat) :
+    ∀ (ts : List (TokenKind × Bool)) (depth : Nat),
+      scopedCloseObs initial boundary depth ts = false →
+        scopedCloseObs final boundary depth ts = false
+  | [], _, _ => rfl
+  | _ :: ts, depth, h => by
+    have ih := fun d => scopedCloseObs_pending_mono hp boundary ts d
+    simp only [scopedCloseObs] at h ⊢
+    split at h <;> simp_all
+    all_goals grind
+
 /-- `b` passes the scan (gives `false`) in every context where `a` passes. -/
 def ObsLE (a b : List (TokenKind × Bool)) : Prop :=
   ∀ before after, closeObs 0 (before ++ a ++ after) = false → closeObs 0 (before ++ b ++ after) = false
@@ -96,15 +110,21 @@ theorem ObsLE.cons {a b : List (TokenKind × Bool)} (x : TokenKind × Bool) (h :
     ObsLE (x :: a) (x :: b) :=
   (ObsLE.refl [x]).append h
 
-/-- Once a probe reaches `=> {`, it refuses the comparison without reading
-the body's statements or their layout. -/
-theorem closeObs_blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
+/-- An unmarked outer arrow hides the body's layout and markers from the
+bounded scan. The quantified prefix stays outside the source boundary. -/
+theorem scopedCloseObs_blockArrow {pending : List Nat} {boundary : Nat}
+    (a b : List (TokenKind × Bool)) (nl nl' : Bool)
+    (hb : boundary ≤ ((.punct "=>", nl) :: (.punct "{", nl') :: a).length)
+    (hm : ((.punct "{", nl') :: a).length < boundary →
+      ((.punct "{", nl') :: a).length ∉ pending) :
     ∀ before d,
-      closeObs d (before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a) =
+      scopedCloseObs pending boundary d (before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a) =
       closeObs d (before ++ (.punct "=>", false) :: (.punct "{", false) :: b)
-  | [], d => by simp [closeObs, Parse.blockArrowProbeHead]
+  | [], d => by
+    simp only [List.nil_append, scopedCloseObs, closeObs, Parse.blockArrowProbeHead]
+    split <;> simp_all
   | (k, f) :: before, d => by
-    have ih := fun d' => closeObs_blockArrow a b nl nl' before d'
+    have ih := fun d' => scopedCloseObs_blockArrow a b nl nl' hb hm before d'
     have hh : ((before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a).map Prod.fst).head? =
         ((before ++ (.punct "=>", false) :: (.punct "{", false) :: b).map Prod.fst).head? := by
       cases before <;> rfl
@@ -115,8 +135,22 @@ theorem closeObs_blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
       | cons p before =>
         apply followObs_cons
         cases before <;> rfl
-    simp only [List.cons_append, closeObs]
+    have hboundary : ¬(before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a).length < boundary := by
+      simp only [List.length_append, List.length_cons] at hb ⊢
+      omega
+    simp only [List.cons_append, scopedCloseObs, if_neg hboundary, closeObs]
     split <;> simp_all
+
+/-- Once a probe reaches `=> {`, it refuses the comparison without reading
+the body's statements or their layout. -/
+theorem closeObs_blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
+    ∀ before d,
+      closeObs d (before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a) =
+        closeObs d (before ++ (.punct "=>", false) :: (.punct "{", false) :: b) := by
+  intro before d
+  simpa only [scopedCloseObs_printed] using
+    scopedCloseObs_blockArrow (pending := []) (boundary := 0) a b nl nl'
+      (Nat.zero_le _) (by omega) before d
 
 theorem ObsLE.blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
     ObsLE ((.punct "=>", nl) :: (.punct "{", nl') :: a)
@@ -169,20 +203,31 @@ theorem followObs_flagLE {a b : List (TokenKind × Bool)} (h : FlagLE a b) :
       | exact id
       | (intro hb; cases nl' <;> cases nl <;> simp_all)
 
-theorem closeObs_flagLE {a b : List (TokenKind × Bool)} :
-    FlagLE a b → ∀ d, closeObs d b = true → closeObs d a = true := by
+/-- Clearing newline flags preserves a passing bounded observation. The
+token counts, and therefore the pending-marker positions, do not change. -/
+theorem scopedCloseObs_flagLE {pending : List Nat} {a b : List (TokenKind × Bool)} :
+    FlagLE a b → ∀ boundary d,
+      scopedCloseObs pending boundary d b = true →
+        scopedCloseObs pending boundary d a = true := by
   intro h
   induction h with
-  | nil => intro d; exact id
+  | nil => intro boundary d; exact id
   | @cons x y a b hxy hr ih =>
-    intro d
+    intro boundary d
     obtain ⟨k, nl⟩ := x
     obtain ⟨k', nl'⟩ := y
     obtain ⟨rfl, -⟩ := hxy
     have hf := followObs_flagLE hr
     have hh := congrArg List.head? hr.fst
-    simp only [closeObs]
+    have hlen : a.length = b.length := by
+      simpa only [List.length_map] using congrArg List.length hr.fst
+    simp only [scopedCloseObs, hlen]
     split <;> simp_all <;> grind
+
+theorem closeObs_flagLE {a b : List (TokenKind × Bool)} :
+    FlagLE a b → ∀ d, closeObs d b = true → closeObs d a = true := by
+  intro h
+  simpa only [scopedCloseObs_printed] using scopedCloseObs_flagLE (pending := []) h 0
 
 theorem FlagLE.refl : ∀ a : List (TokenKind × Bool), FlagLE a a
   | [] => FlagLE.nil
@@ -563,10 +608,18 @@ def PendingObsFollowsAt (last : Option TokenKind) (pending : List Nat)
     scopedCloseObs pending rest.length 0 (before ++ rest) = false →
       closeObs 0 (before ++ after) = false
 
+/-- A continuation that handles a larger marker list also handles a
+smaller one. This direction is opposite to the source scan's monotonicity. -/
+theorem PendingObsFollowsAt.restrict_pending {last : Option TokenKind} {initial final : List Nat}
+    {rest after : List (TokenKind × Bool)} (h : PendingObsFollowsAt last final rest after)
+    (hp : ∀ p ∈ initial, p ∈ final) : PendingObsFollowsAt last initial rest after :=
+  fun before hl hb => h before hl (scopedCloseObs_pending_mono hp _ _ _ hb)
+
 theorem PendingObsFollowsAt.strict {last : Option TokenKind} {pending : List Nat}
     {rest after : List (TokenKind × Bool)} (h : PendingObsFollowsAt last pending rest after) :
     ObsFollowsAt last rest after :=
-  fun before hl hb => h before hl (scopedCloseObs_of_closeObs_false hb)
+  fun before hl hb => h.restrict_pending (initial := []) (by simp) before hl
+    (scopedCloseObs_of_closeObs_false hb)
 
 theorem PendingObsFollowsAt.end_ {last : TokenKind} {pending : List Nat} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
