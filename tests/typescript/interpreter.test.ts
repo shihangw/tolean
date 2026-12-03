@@ -320,6 +320,11 @@ test('top-level constant expressions and readonly values agree with Node', async
         .map(name => ({ function: name, args: [] as Array<unknown> })),
     },
     {
+      file: 'topLevelBigintComputedGuards.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
       file: 'topLevelBooleanExpressions.ts',
       calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
@@ -405,9 +410,11 @@ export function value(): bigint { return undefined; }
   expect(result.results).toEqual([{ value: encode(mod.value()) }]);
 });
 
-test('top-level bigint division by 0n and negative powers stay refused, where Node throws', async () => {
-  const sources = ['6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)'].map(value =>
-    `const A = ${value};\nexport function read(): bigint { return A; }\n`);
+test('top-level bigint divisions by 0n and negative powers stay refused, literal or computed, where Node throws', async () => {
+  const sources = [
+    '6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)',
+    'D / (D - D)', '7n % (D - 2n)', '2n ** (D - 3n)', '(D ** 2n) / (D * D - 4n)',
+  ].map(value => `const D = 2n;\nconst A = ${value};\nexport function read(): bigint { return A; }\n`);
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: sources.map(source => ({
       source, calls: [{ function: 'read', args: [] }],

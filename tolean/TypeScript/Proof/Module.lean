@@ -3428,7 +3428,7 @@ theorem constantsFaithful_at {file : String} {m : Module} {ds : List IR.Decl} {i
     (hv : varOf d = some c) (hk : (c.kind == .const) = true)
     (hn : (constantNames (m.decls.take i)).contains c.name = false) :
     ∃ e x, c.init = some e ∧ constValue? ds c.name = some x ∧
-      constAgrees file (constantNames (m.decls.take i)) e x = true := by
+      constAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) e x = true := by
   have hlt : i < m.decls.length := by
     rcases Nat.lt_or_ge i m.decls.length with hl | hl
     · exact hl
@@ -3437,7 +3437,7 @@ theorem constantsFaithful_at {file : String} {m : Module} {ds : List IR.Decl} {i
   rw [hi] at hc
   have hn' : c.name ∉ constantNames (m.decls.take i) := by simpa using hn
   have key : (match c.init, constValue? ds c.name with
-      | some e, some x => constAgrees file (constantNames (m.decls.take i)) e x
+      | some e, some x => constAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) e x
       | _, _ => false) = true := by
     cases d
     case exportedVar sp c' =>
@@ -3668,7 +3668,7 @@ theorem constantTable_agrees [inst : IR.Constants N] {file : String} {m : Module
             subst hw'
             exact hl
           letI : IR.Constants N := T₀
-          exact constAgrees_eval hr e x v hagree hv
+          exact constAgrees_eval hr (bigintTable_agrees _) e x v hagree hv
 
 /-- The table that initialization builds for a translated program gives each
 constant that a scope of the program resolves its value in the interpreter. -/

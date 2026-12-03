@@ -394,6 +394,8 @@ def sections : List Section := [
     ``Proof.stringOrderOf_binary, ``Proof.concatPair_binary, ``Proof.numberOpOf_op, ``Proof.intOpIs_op,
     ``Proof.orderIs_op, ``Proof.bigintOpOf_op, ``Proof.divisionIs_binary, ``Proof.divisionIs_op,
     ``Proof.constantExpr_nonzero, ``Proof.constantExpr_bigintLiteralNat, ``Proof.stringOrderOf_op,
+    ``Proof.bigintBinary_op, ``Proof.bigintBinary_binary, ``Proof.bigintValueOf_eval,
+    ``Proof.BigintAgrees.lookup, ``Proof.BigintAgrees.append, ``Proof.bigintTable_fold, ``Proof.bigintTable_agrees,
     ``Proof.constantsFaithful_at,
     ``Proof.constantTable_agrees, ``Proof.constantTable_append, ``Proof.constantNames_append,
     ``Proof.constantOf_names, ``Proof.constantOf_mem, ``Proof.translateDecl_var,

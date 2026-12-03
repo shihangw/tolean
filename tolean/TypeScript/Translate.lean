@@ -1911,6 +1911,55 @@ def bigintLiteralNat? : Expr → Option Nat
   | .bigint _ text => (bigintValue? text).map Int.toNat
   | _ => none
 
+
+/-- `op` on two bigints, when JS gives a value. `/` and `%` throw a
+RangeError on `0n`, and `**` throws one on a negative exponent
+(ECMA-262 §6.1.6.2). -/
+def bigintBinary : BinOp → Int → Int → Option Int
+  | .add, a, b => some (a + b)
+  | .sub, a, b => some (a - b)
+  | .mul, a, b => some (a * b)
+  | .div, a, b => if b == 0 then none else some (a.tdiv b)
+  | .mod, a, b => if b == 0 then none else some (a.tmod b)
+  | .exp, a, b => if b < 0 then none else some (a ^ b.toNat)
+  | .bitAnd, a, b => some (JSBigInt.bitAnd a b)
+  | .bitOr, a, b => some (JSBigInt.bitOr a b)
+  | .bitXor, a, b => some (JSBigInt.bitXor a b)
+  | .shl, a, b => some (JSBigInt.shiftLeft a b)
+  | .shr, a, b => some (JSBigInt.shiftRight a b)
+  | _, _, _ => none
+
+/-- The value of `e` when it is bigint arithmetic on bigint literals and on
+names whose values `read` gives. It is none for every other expression, and
+when the arithmetic would throw. -/
+def bigintValueOf (read : String → Option Int) : Expr → Option Int
+  | .bigint _ text => Eval.bigintLiteral text
+  | .ident _ name => read name
+  | .paren _ e | .asConst _ e => bigintValueOf read e
+  | .unary _ .neg e => (bigintValueOf read e).map (- ·)
+  | .binary _ op l r => do bigintBinary op (← bigintValueOf read l) (← bigintValueOf read r)
+  | _ => none
+
+/-- The bigint value of each module constant of `decls`, in order, as
+`Eval.constantTable` builds the values of all constants. -/
+def bigintTable (decls : List Decl) : List (String × Option Int) :=
+  decls.foldl (fun table d => match d with
+    | .exportedVar _ c | .stmt (.varDecl _ c) =>
+      if c.kind == .const then
+        table ++ [(c.name, c.init.bind (bigintValueOf fun n => (table.lookup n).join))]
+      else table
+    | _ => table) []
+
+/-- `e` has a bigint `/` or `%` whose divisor is not a nonzero literal, or a
+`**` whose exponent is not a literal, inside parentheses, unary operators and
+binary operators. A module constant needs the value of such an operand. -/
+def computedGuard : Expr → Bool
+  | .paren _ e | .asConst _ e | .unary _ _ e => computedGuard e
+  | .binary _ op l r =>
+    ((op == .div || op == .mod) && !isNonzeroBigintLiteral r) ||
+      (op == .exp && (bigintLiteralNat? r).isNone) || computedGuard l || computedGuard r
+  | _ => false
+
 def numberTest? : String → Option IR.NumberTest
   | "isSafeInteger" => some .isSafeInteger
   | "isNaN" => some .isNaN
@@ -6234,10 +6283,6 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
   | .binary s op l r =>
     if op == .coalesce || op == .instanceof then
       some (s, s!"'{op.symbol}' is not supported in a top-level const initializer")
-    -- A bigint power throws a RangeError on a negative exponent, and an
-    -- initializer cannot throw, so the exponent must be a literal.
-    else if op == .exp && (bigintLiteralNat? r).isNone && !(r matches .number ..) then
-      some (r.span, "'**' in a top-level const initializer needs a bigint literal exponent, such as 3n, because JS throws a RangeError on a negative one")
     else (constantInitError earlier literals l).orElse fun _ => constantInitError earlier literals r
   | .cond _ t a b =>
     ((constantInitError earlier literals t).orElse fun _ => constantInitError earlier literals a).orElse
@@ -6271,6 +6316,47 @@ where
     | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
 
+/-- A module constant's initializer with a computed divisor or exponent (see
+`computedGuard`). The translator works out the value of that operand from
+literals and earlier constants, through `values`, and refuses the
+initializer when JS would throw: on a divisor of `0n`, or on a negative
+exponent. The other parts translate as in a function body. -/
+def translateGuarded (env : Env) (values : String → Option Int) (e : Expr) : TM Code := do
+  if !computedGuard e then return ← translateExpr (← fuelLimit) env none e
+  match e with
+  | .paren _ a | .asConst _ a => translateGuarded env values a
+  | .unary s .neg a =>
+    let x ← translateGuarded env values a
+    unless x.type == .bigint do reject s "unary minus on a computed divisor or exponent needs a bigint"
+    return ⟨.neg x.value, false, .bigint⟩
+  | .binary s op l r =>
+    let a ← translateGuarded env values l
+    let b ← translateGuarded env values r
+    -- On other operands, `applyOperator` writes the operation as in a function
+    -- body, and refuses a `%` or `**` that is not on bigints.
+    unless a.type == .bigint && b.type == .bigint do return ← applyOperator s op r a b
+    let value := bigintValueOf values r
+    match op with
+    | .div | .mod =>
+      match value with
+      | some 0 => reject r.span s!"the divisor of '{op.symbol}' is 0n, where JS throws a RangeError"
+      | some _ =>
+        requireFeature s .bigintDivision
+        return ⟨.division (if op == .div then .tdiv else .tmod) a.value b.value, false, .bigint⟩
+      | none => reject r.span (s!"the divisor of '{op.symbol}' in a module constant must be bigint " ++
+          "arithmetic on literals and earlier bigint constants, so that the translator can check that it is not 0n")
+    | .exp =>
+      match value with
+      | some k =>
+        if k < 0 then
+          reject r.span "the exponent of '**' is negative, where JS throws a RangeError"
+        requireFeature s .bigintBitwise
+        return ⟨.ext .bigintPowInt [a.value, b.value], false, .bigint⟩
+      | none => reject r.span ("the exponent of '**' in a module constant must be bigint arithmetic " ++
+          "on literals and earlier bigint constants, so that the translator can check that it is not negative")
+    | _ => applyOperator s op r a b
+  | _ => translateExpr (← fuelLimit) env none e
+
 /-- Translate an immutable module declaration whose initializer is a
 constant expression. The first pass records the types; the second writes
 the named values. -/
@@ -6297,7 +6383,10 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
   -- leaves nothing in the state.
   let (type, code) ← isolated do
     let declared ← translateAnnotation d.type
-    let code ← translateExpr (← fuelLimit) { constants := earlier } declared init
+    let env : Env := { constants := earlier }
+    let values := fun n => ((bigintTable m.decls).lookup n).join
+    let code ← if computedGuard init then translateGuarded env values init
+      else translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some type =>
         if code.type.assignableTo type then pure type
@@ -6601,9 +6690,11 @@ mutual
 
 /-- The output expression is one that `translateConstant` writes for the
 initializer `e` of a constant of `file`, where `earlier` names the
-constants that the file declares before it. The check is syntactic, so it
-holds for every number model. -/
-def constAgrees (file : String) (earlier : List String) (e : Expr) (x : IR.Expr) : Bool :=
+constants that the file declares before it, and `big` gives the bigint
+values of those constants, so that a computed divisor or exponent can be
+checked. The check does not depend on the number model. -/
+def constAgrees (file : String) (earlier : List String)
+    (big : List (String × Option Int)) (e : Expr) (x : IR.Expr) : Bool :=
   match e, stripAscribe x with
   | .number _ text, .number v => Eval.numberLiteral text == some v
   | .bigint _ text, .int v => Eval.bigintLiteral text == some v
@@ -6611,66 +6702,71 @@ def constAgrees (file : String) (earlier : List String) (e : Expr) (x : IR.Expr)
   | .bool _ b, .bool b' => b == b'
   | .null _, .none => true
   | .ident _ name, .const ref => ref == ⟨file, name⟩ && earlier.contains name
-  | .paren _ a, _ | .asConst _ a, _ => constAgrees file earlier a x
-  | .unary _ .neg a, .numberNeg y | .unary _ .neg a, .neg y => constAgrees file earlier a y
-  | .unary _ .not a, .not y | .unary _ .not a, .propNot y => constAgrees file earlier a y
+  | .paren _ a, _ | .asConst _ a, _ => constAgrees file earlier big a x
+  | .unary _ .neg a, .numberNeg y | .unary _ .neg a, .neg y => constAgrees file earlier big a y
+  | .unary _ .not a, .not y | .unary _ .not a, .propNot y => constAgrees file earlier big a y
   | .binary _ op l r, .numberOp nop y z =>
     match numberOpOf op with
-    | some (nop', false) => decide (nop = nop') && constAgrees file earlier l y && constAgrees file earlier r z
-    | some (nop', true) => decide (nop = nop') && constAgrees file earlier l z && constAgrees file earlier r y
+    | some (nop', false) => decide (nop = nop') && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (nop', true) => decide (nop = nop') && constAgrees file earlier big l z && constAgrees file earlier big r y
     | none => false
   | .binary _ .strictNe l r, .numberNe y z =>
-    constAgrees file earlier l y && constAgrees file earlier r z
+    constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ op l r, .intOp iop y z =>
-    intOpIs op iop && constAgrees file earlier l y && constAgrees file earlier r z
+    intOpIs op iop && constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ op l r, .order o y z =>
-    orderIs op o && constAgrees file earlier l y && constAgrees file earlier r z
+    orderIs op o && constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ op l r, .ext (.bigintOp b) [y, z] =>
-    decide (bigintOpOf op = some b) && constAgrees file earlier l y && constAgrees file earlier r z
+    decide (bigintOpOf op = some b) && constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ op l r, .division d y z =>
-    divisionIs op d && isNonzeroBigintLiteral r && constAgrees file earlier l y && constAgrees file earlier r z
+    divisionIs op d &&
+      (isNonzeroBigintLiteral r || (bigintValueOf (fun n => (big.lookup n).join) r).any (· != 0)) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ .exp l r, .ext (.bigintPow k) [y] =>
-    bigintLiteralNat? r == some k && constAgrees file earlier l y
+    bigintLiteralNat? r == some k && constAgrees file earlier big l y
+  | .binary _ .exp l r, .ext .bigintPowInt [y, z] =>
+    (bigintValueOf (fun n => (big.lookup n).join) r).any (0 ≤ ·) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ op l r, .ext (.stringOrder le) [y, z] =>
     match stringOrderOf op with
-    | some (le', false) => le == le' && constAgrees file earlier l y && constAgrees file earlier r z
-    | some (le', true) => le == le' && constAgrees file earlier l z && constAgrees file earlier r y
+    | some (le', false) => le == le' && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (le', true) => le == le' && constAgrees file earlier big l z && constAgrees file earlier big r y
     | none => false
   | .binary _ .add l r, .ext (.stringAppend left right) [y, z] =>
-    concatPair left right && constAgrees file earlier l y && constAgrees file earlier r z
+    concatPair left right && constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ .strictEq l r, .eq y z =>
-    constAgrees file earlier l y && constAgrees file earlier r z
+    constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ .strictNe l r, .ne y z =>
-    constAgrees file earlier l y && constAgrees file earlier r z
+    constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ .and l r, .and y z | .binary _ .and l r, .propAnd y z =>
-    constAgrees file earlier l y && constAgrees file earlier r z
+    constAgrees file earlier big l y && constAgrees file earlier big r z
   | .binary _ .or l r, .or y z | .binary _ .or l r, .propOr y z =>
-    constAgrees file earlier l y && constAgrees file earlier r z
+    constAgrees file earlier big l y && constAgrees file earlier big r z
   | .cond _ t a b, .ite c y z =>
-    constAgrees file earlier t c && constAgrees file earlier a y && constAgrees file earlier b z
-  | .array _ elems, .list ys _ | .array _ elems, .tuple ys => constAgreesList file earlier elems ys
-  | .object _ props, .struct fields _ _ => constAgreesProps file earlier props fields
+    constAgrees file earlier big t c && constAgrees file earlier big a y && constAgrees file earlier big b z
+  | .array _ elems, .list ys _ | .array _ elems, .tuple ys => constAgreesList file earlier big elems ys
+  | .object _ props, .struct fields _ _ => constAgreesProps file earlier big props fields
   | _, _ => false
 
 /-- `constAgrees` on each element of an array literal without spreads. -/
-def constAgreesList (file : String) (earlier : List String) : List Expr → List IR.Expr → Bool
+def constAgreesList (file : String) (earlier : List String) (big : List (String × Option Int)) : List Expr → List IR.Expr → Bool
   | [], [] => true
   | .spread .. :: _, _ => false
-  | e :: es, y :: ys => constAgrees file earlier e y && constAgreesList file earlier es ys
+  | e :: es, y :: ys => constAgrees file earlier big e y && constAgreesList file earlier big es ys
   | _, _ => false
 
 /-- `constAgrees` on each property of an object literal, with the field of
 the same name in the same place. `{ a }` reads the earlier constant `a`. -/
-def constAgreesProps (file : String) (earlier : List String) : List Property → List (String × IR.Expr) → Bool
+def constAgreesProps (file : String) (earlier : List String) (big : List (String × Option Int)) : List Property → List (String × IR.Expr) → Bool
   | [], [] => true
   | .shorthand _ name :: ps, (k, y) :: fs =>
     k == name && earlier.contains name &&
       (match stripAscribe y with
         | .const ref => ref == ⟨file, name⟩
         | _ => false) &&
-      constAgreesProps file earlier ps fs
+      constAgreesProps file earlier big ps fs
   | .keyValue _ (.ident key) v :: ps, (k, y) :: fs =>
-    k == key && key != "__proto__" && constAgrees file earlier v y && constAgreesProps file earlier ps fs
+    k == key && key != "__proto__" && constAgrees file earlier big v y && constAgreesProps file earlier big ps fs
   | _, _ => false
 
 end
@@ -6696,7 +6792,7 @@ def constantsFaithful (file : String) (m : Module) (ds : List IR.Decl) : Bool :=
     | some (.exportedVar _ d) | some (.stmt (.varDecl _ d)) =>
       !(d.kind == .const) || (constantNames (m.decls.take i)).contains d.name ||
         match d.init, constValue? ds d.name with
-        | some e, some x => constAgrees file (constantNames (m.decls.take i)) e x
+        | some e, some x => constAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) e x
         | _, _ => false
     | _ => true
 
