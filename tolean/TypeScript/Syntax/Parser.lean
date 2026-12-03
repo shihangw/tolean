@@ -1029,9 +1029,9 @@ def parsePrimary (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
   | .string value =>
     discard advance
     return .string t.span value
-  | .regexp source target =>
+  | .regexp source target flags =>
     discard advance
-    return .regexp t.span source target
+    return .regexp t.span source target flags
   | .punct "/" =>
     failAt t "regular expression literals must start with a non-capturing group '(?:...)'"
   | .keyword "true" =>

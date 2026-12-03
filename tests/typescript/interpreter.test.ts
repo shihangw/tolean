@@ -3069,6 +3069,33 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
   for (const result of results) expect(result.accepted).not.toBe(true);
 });
 
+test('RegExp flags reach the translator, which still refuses each of them', () => {
+  const flags = ['g', 'i', 'm', 's', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', '$'];
+  const programs = flags.map(flag => ({
+    source: `export function f(s: string): boolean { return /(?:a)/${flag}.test(s); }`,
+    calls: [],
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  expect(results).toHaveLength(flags.length);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-regexp-flags-'));
+  for (const [i, flag] of flags.entries()) {
+    const valid = ['g', 'i', 'm', 's', 'u', 'y', 'gi'].includes(flag);
+    expect(results[i]?.parsed, flag).toBe(valid);
+    if (results[i]?.parsed) expect(results[i].accepted, flag).toBe(false);
+    const path = join(dir, `${i}.ts`);
+    writeFileSync(path, programs[i].source);
+    const translated = spawnSync(tolean, ['translate', path, join(dir, `${i}.lean`), 'Test'],
+      { encoding: 'utf8' });
+    expect(translated.status, flag).toBe(1);
+    const diagnostic = valid
+      ? `the regular expression flags '${flag}' are not supported: /(?:a)/${flag}`
+      : `unsupported regular expression flags '${flag}'`;
+    expect(translated.stderr.trim(), flag).toBe(`${path}:1:48: ${diagnostic}`);
+  }
+});
+
 test('Date.parse refuses local time and fallback formats', () => {
   const strings = [
     '2000-01-01T00:00', '2000-01-01T00:00:00.000', 'January 1, 2000',

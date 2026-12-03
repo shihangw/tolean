@@ -19,9 +19,9 @@ inductive TokenKind where
   | bigint (text : String)
   /-- A string literal, with its escapes decoded. -/
   | string (value : String)
-  /-- The source of a flagless regular expression, without its slashes.
+  /-- The source of a regular expression, without its slashes, and its flags.
   Keep the target because the whitespace escape changed after ES2015. -/
-  | regexp (source : String) (target : Edition)
+  | regexp (source : String) (target : Edition) (flags : String)
   /-- A punctuator. The lexer gives each `>` alone, as `tsc` does; the parser
   joins `>` `>` `=` and the like in expressions, so that `Array<Array<T>>`
   closes two type argument lists. -/

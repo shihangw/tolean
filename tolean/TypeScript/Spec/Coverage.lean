@@ -828,7 +828,7 @@ def extras : List Group := [
     ``Syntax.RegExp.readBody_frame, ``Syntax.RegExp.readBody_length,
     ``Syntax.RegExp.readBody_replay, ``Syntax.RegExp.validateBody_ok,
     ``Syntax.RegExp.bodyOK_eq, ``Syntax.RegExp.bodyOK_parts,
-    ``Syntax.RegExp.bodyOK_prefix, ``Syntax.RegExp.bodyOK_read, ``Syntax.Lex.lexRegExp_word,
+    ``Syntax.RegExp.bodyOK_prefix, ``Syntax.RegExp.bodyOK_read, ``Syntax.Lex.lexRegExp_word, ``Syntax.Lex.flagsOK_identPart, ``Syntax.Lex.takeWhile_flags,
     ``Syntax.Lex.lexRegExp_result, ``Syntax.Lex.lexKind_regexp_word, ``Syntax.Lex.regexpWord_drop,
     ``Syntax.Lex.lexRegExp_ok,
     ``Syntax.Lex.skipTrivia_gap, ``Syntax.Lex.modify_eq, ``Syntax.Lex.blank_length,

@@ -1,2 +1,2 @@
-// expect: 2:18 regular expression flags are not supported
-export const r = /(?:.)/u;
+// expect: 2:18 unsupported regular expression flags 'v'
+export const r = /(?:.)/v;

@@ -59,7 +59,8 @@ partial def Expr.toSexp : Expr → Sexp
   | .number s text => node "number" s [text] []
   | .bigint s text => node "bigint" s [text] []
   | .string s value => node "string" s [Sexp.quote value] []
-  | .regexp s source _ => node "regexp" s [Sexp.quote source] []
+  | .regexp s source _ flags =>
+    node "regexp" s (Sexp.quote source :: if flags.isEmpty then [] else [Sexp.quote flags]) []
   | .bool s value => node (if value then "true" else "false") s [] []
   | .null s => node "null" s [] []
   | .this s => node "this" s [] []

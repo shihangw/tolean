@@ -384,15 +384,19 @@ def lexRegExp (start : Pos) : LexM TokenKind := do
     match RegExp.readBody false false [] s.rest.tail with
     | .error message => failFrom start message
     | .ok found => pure found
-  if rest.head?.any isIdentPart || rest.head? == some '\\' then
-    failFrom start "regular expression flags are not supported"
+  let flags := rest.takeWhile isIdentPart
+  let after := rest.dropWhile isIdentPart
+  if after.head? == some '\\' then
+    failFrom start "a regular expression flag cannot be written as an escape"
+  if !RegExp.flagsOK flags then
+    failFrom start s!"unsupported regular expression flags '{String.ofList flags}'"
   let source := String.ofList body
   match RegExp.validateBody s.target source with
   | .error message => failFrom start message
   | .ok _ =>
-    let consumed := body.length + 2
-    modify fun s => { s with rest, i := s.i + consumed, col := s.col + consumed }
-    return .regexp source s.target
+    let consumed := body.length + 2 + flags.length
+    modify fun s => { s with rest := after, i := s.i + consumed, col := s.col + consumed }
+    return .regexp source s.target (String.ofList flags)
 
 def lexKind (start : Pos) (c : Char) : LexM TokenKind := do
   if isIdentStart c then
