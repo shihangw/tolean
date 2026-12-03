@@ -3237,8 +3237,8 @@ theorem binaryStep_inv {T : Edition} {f m B : Nat} {start : Pos}
     obtain ⟨hexp, h⟩ := fail_inv h
     have hleft := leftOK_of hls hv (fun he sp uop arg hacc => by subst hacc; simp [he] at hexp)
     obtain ⟨s₂, hlt1, hlt2, h⟩ := seq_inv h
-    have e2 : s₂ = s₁ ∨ s₂ = { s₁ with blockArrowProbes :=
-        Parse.blockArrowProbePositions 0 (s₁.rest.drop 1) ++ s₁.blockArrowProbes } := by
+    have e2 : s₂ = s₁ ∨
+        s₂ = { s₁ with blockArrowProbes := Parse.blockArrowProbePositions 0 (s₁.rest.drop 1) ++ s₁.blockArrowProbes } := by
       by_cases c : (op == BinOp.lt || op == BinOp.shl) = true
       · exact .inr (refuseTypeArgumentLookalike_inv' (hlt1 c)).1
       · exact .inl (hlt2 c)
@@ -5191,6 +5191,10 @@ theorem parseArrow_gives {T : Edition} {f : Nat}
   have hT₂ : (past s₁ ar r₂).target = T := hK₁.target_eq.trans hT
   by_cases hbrace : u.isPunct "{" = true
   · rw [if_pos hbrace, Parse.bind_ok] at h
+    obtain ⟨_, s₂', hguard, h⟩ := h
+    obtain ⟨hstate, _⟩ := Parse.refuseProbedBlockArrow_ok_iff.mp hguard
+    subst s₂'
+    rw [Parse.bind_ok] at h
     obtain ⟨body, s₃, hb, h⟩ := h
     have gb := hBlk _ _ _ hR₂ hT₂ hb
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
@@ -5433,6 +5437,10 @@ theorem parseArrow_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign
   rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
   by_cases hbrace : u.isPunct "{" = true
   · rw [if_pos hbrace, Parse.bind_ok] at h
+    obtain ⟨_, s₂', hguard, h⟩ := h
+    obtain ⟨hstate, _⟩ := Parse.refuseProbedBlockArrow_ok_iff.mp hguard
+    subst s₂'
+    rw [Parse.bind_ok] at h
     obtain ⟨body, s₃, hb, h⟩ := h
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h

@@ -640,7 +640,7 @@ theorem source_reads {T : Edition} (m : Module) (hm : m.wf T = true) (hw : ∀ l
   obtain ⟨m', s', hp, herase⟩ := module_reads m hm
     { rest := ts ++ [e], left := (ts ++ [e]).length,
       eof := (ts ++ [e]).getLastD { kind := .eof, span := ⟨⟨1, 1⟩, ⟨1, 1⟩⟩, newlineBefore := false },
-      target := T } ts e rfl rfl rfl he rfl hlaid
+      target := T } ts e rfl rfl rfl rfl he rfl hlaid
   refine ⟨m', ?_, herase⟩
   simp only [List.getLastD_concat, List.length_append, List.length_singleton] at hp
   simp [parseChars, Module.source, hlex, parseTokens, EStateM.run, bind, Except.bind, hp]

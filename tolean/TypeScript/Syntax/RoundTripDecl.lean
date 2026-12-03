@@ -109,24 +109,24 @@ theorem Stmt.need_le_budget {st : Stmt} {s : ParseState} {ts rest : List Token}
 
 /-- `parseStatement`, with the fuel that `budget` gives, reads every well-formed statement. -/
 theorem parseStatement_budget {T : Edition} {fn loop : Bool} (st : Stmt) (hw : st.wf T fn loop = true) :
-    ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.inFunction = fn →
+    ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.blockArrowProbes = [] → s.inFunction = fn →
       (loop = true → s.loopDepth ≠ 0) → s.rest = ts ++ rest → s.left = s.rest.length →
       Laid ts st.wordLines → rest ≠ [] → (st.openIf = true → ∀ u ∈ rest.head?, u.kind ≠ .keyword "else") →
       ∃ st' s', Parse.parseStatement (10 * (s.left + 1)) s = .ok st' s' ∧ st'.erase = st.erase ∧
         Leaves s s' rest :=
-  fun s ts rest hT hF hL hs hl ht hr he =>
+  fun s ts rest hT hP hF hL hs hl ht hr he =>
     stmts_read_mono hw (Nat.le_refl st.need) (by have := Stmt.need_le_budget hs hl ht; omega)
-      s ts rest hT hF hL hs hl ht hr he
+      s ts rest hT hP hF hL hs hl ht hr he
 
 /-- `parseBlock`, with the fuel that `budget` gives, reads every well-formed block. -/
 theorem parseBlock_budget {T : Edition} {fn loop : Bool} (sp : Span) (body : List Stmt)
     (hw : (Stmt.block sp body).wf T fn loop = true) :
-    ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.inFunction = fn →
+    ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.blockArrowProbes = [] → s.inFunction = fn →
       (loop = true → s.loopDepth ≠ 0) → s.rest = ts ++ rest → s.left = s.rest.length →
       Laid ts (Stmt.block sp body).wordLines → rest ≠ [] →
       ∃ st' s', Parse.parseBlock (10 * (s.left + 1)) s = .ok st' s' ∧ st'.erase = (Stmt.block sp body).erase ∧
         Leaves s s' rest := by
-  intro s ts rest hT hF hL hs hl ht hr
+  intro s ts rest hT hP hF hL hs hl ht hr
   have hb := Stmt.need_le_budget hs hl ht
   have hd := Stmt.depthOf_le body
   have hlt := Stmt.depth_lt (.block sp body)
@@ -137,7 +137,7 @@ theorem parseBlock_budget {T : Edition} {fn loop : Bool} (sp : Span) (body : Lis
   exact parseBlock_reads g sp body (fun st hst => ⟨Stmt.allWF_iff.mp hw st hst,
     stmts_read T g fn loop st (Stmt.allWF_iff.mp hw st hst)
       (by have := Stmt.depth_le_depthOf hst; simp only [Stmt.need]; omega)⟩)
-    s ts rest hT hF hL hs hl ht hr (fun h => by simp [Stmt.openIf] at h)
+    s ts rest hT hP hF hL hs hl ht hr (fun h => by simp [Stmt.openIf] at h)
 
 /-! ### Functions -/
 
@@ -148,7 +148,7 @@ theorem parseFunction_reads {T : Edition} (start : Pos) (exported : Bool) (sp : 
     (hname : exprName name = true) (htps : ∀ n ∈ typeParams, typeName n = true)
     (hps : ∀ p ∈ params, p.wf = true) (hrt : ∀ t ∈ rt, t.returnWF = true)
     (hbw : (Stmt.block bsp bs).wf T true false = true) :
-    ∀ (s : ParseState) (ts bts rest : List Token), s.target = T → s.inFunction = false →
+    ∀ (s : ParseState) (ts bts rest : List Token), s.target = T → s.blockArrowProbes = [] → s.inFunction = false →
       s.rest = ts ++ bts ++ rest → s.left = s.rest.length →
       Touching ts (keywordWord "function" :: identWord name :: typeParamWords typeParams ++
         enclose "(" ")" (params.map Param.words) ++ typeAnnotation rt) →
@@ -156,17 +156,17 @@ theorem parseFunction_reads {T : Edition} (start : Pos) (exported : Bool) (sp : 
       ∃ d' s', Parse.parseFunction start exported s = .ok d' s' ∧
         d'.erase = (Decl.function sp exported name typeParams params rt (.block bsp bs)).erase ∧
         Leaves s s' rest := by
-  intro s ts bts rest hT _ hs hl ht hn hb hr
+  intro s ts bts rest hT hP _ hs hl ht hn hb hr
   have hb' := hb
   simp only [Stmt.wordLines, Stmt.lines] at hb'
   obtain ⟨ba, bb, rfl, hba, _⟩ := Laid.cons hb'
   obtain ⟨lb, ba', rfl, hlb, _⟩ := Touching.cons_one (by simpa [punctWord] using hba)
   obtain ⟨ps', rt', s₁, hsig, hes, het, hL₁⟩ := parseSignature_reads name typeParams params rt hname htps hps hrt
-    s ts lb (ba' ++ bb ++ rest) hT (by simpa using hs) hl ht hn hlb
+    s ts lb (ba' ++ bb ++ rest) hT hP (by simpa using hs) hl ht hn hlb
   let s₂ : ParseState := { s₁ with inFunction := true, loopDepth := 0 }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hL₁.left_eq, hL₁.rest_eq]
   obtain ⟨body', s₃, hpb, heb, hL₃⟩ := parseBlock_budget (loop := false) bsp bs hbw s₂ (lb :: ba' ++ bb) rest
-    (by simp [s₂, hL₁.target_eq, hT]) rfl (fun h => by cases h) (by simp [s₂, hL₁.rest_eq]) hl₂ hb hr
+    (by simp [s₂, hL₁.target_eq, hT]) (hL₁.probes_eq.trans hP) rfl (fun h => by cases h) (by simp [s₂, hL₁.rest_eq]) hl₂ hb hr
   refine ⟨.function ⟨start, s₃.lastStop⟩ exported name typeParams ps' rt' body',
     { s₃ with inFunction := s₁.inFunction, loopDepth := s₁.loopDepth }, ?_, ?_,
     leaves_trans hL₁ (leaves_inFunctionBody hL₃)⟩
@@ -1370,9 +1370,10 @@ def Decl.openIf : Decl → Bool
 def Decl.wordLines (d : Decl) : List (List Word) := d.lines.map Prod.snd
 
 /-- `p` reads the tokens of the lines of `d` at the top of a module, followed by
-any rest, as `d` apart from spans, and leaves the rest. -/
+any rest, as `d` apart from spans, and leaves the rest. No earlier
+type-argument probe is pending in the initial state. -/
 def ReadsD (T : Edition) (p : ParseM Decl) (d : Decl) : Prop :=
-  ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.inFunction = false →
+  ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.blockArrowProbes = [] → s.inFunction = false →
     s.rest = ts ++ rest → s.left = s.rest.length → Laid ts d.wordLines → rest ≠ [] →
     (d.openIf = true → ∀ u ∈ rest.head?, u.kind ≠ .keyword "else") →
     ∃ d' s', p s = .ok d' s' ∧ d'.erase = d.erase ∧ Leaves s s' rest
@@ -1449,10 +1450,10 @@ theorem parseDeclBody_typeAlias {s : ParseState} {t nm : Token} {r : List Token}
 /-- A statement at the top of a module. -/
 theorem parseDecl_stmt {T : Edition} (st : Stmt) (hw : st.wf T false false = true) :
     ReadsD T Parse.parseDecl (.stmt st) := by
-  intro s ts rest hT hF hs hl ht hr hopen
+  intro s ts rest hT hP hF hs hl ht hr hopen
   have ht' : Laid ts st.wordLines := by simpa [Decl.wordLines, Decl.lines, Stmt.wordLines] using ht
   obtain ⟨x, ts', rfl, h1, h2, h3, h5, h6, h4⟩ := Stmt.declStart st hw ht'
-  obtain ⟨st', s', hp, he, hL⟩ := parseStatement_budget (loop := false) st hw s _ rest hT hF (fun h => by cases h)
+  obtain ⟨st', s', hp, he, hL⟩ := parseStatement_budget (loop := false) st hw s _ rest hT hP hF (fun h => by cases h)
     hs hl ht' hr hopen
   refine ⟨.stmt st', s', ?_, by simp [Decl.erase, he], hL⟩
   have hs' : s.rest = x :: (ts' ++ rest) := by simpa using hs
@@ -1558,7 +1559,7 @@ theorem parseExportList_reads (start : Pos) (sp : Span) (names : List ImportName
 theorem parseDecl_exports {T : Edition} (sp : Span) (names : List ImportName) (source : Option String)
     (hw : (Decl.exports sp names source).wf T = true) :
     ReadsD T Parse.parseDecl (.exports sp names source) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ _ _ hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at hw
   obtain ⟨hne, hn⟩ := hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_nil] at ht
@@ -1587,7 +1588,7 @@ theorem parseDecl_exports {T : Edition} (sp : Span) (names : List ImportName) (s
 theorem parseDecl_import {T : Edition} (sp : Span) (names : List ImportName) (source : String)
     (hw : (Decl.«import» sp names source).wf T = true) :
     ReadsD T Parse.parseDecl (.«import» sp names source) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ _ _ hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at hw
   obtain ⟨hne, hn⟩ := hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_nil] at ht
@@ -1606,7 +1607,7 @@ theorem parseDecl_import {T : Edition} (sp : Span) (names : List ImportName) (so
 theorem parseDecl_typeAlias {T : Edition} (sp : Span) (exported : Bool) (name : String) (tps : List String)
     (ty : TypeExpr) (hw : (Decl.typeAlias sp exported name tps ty).wf T = true) :
     ReadsD T Parse.parseDecl (.typeAlias sp exported name tps ty) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ _ _ hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true, List.all_eq_true] at hw
   obtain ⟨⟨hname, htps⟩, hty⟩ := hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_nil] at ht
@@ -1645,7 +1646,7 @@ theorem parseDecl_typeAlias {T : Edition} (sp : Span) (exported : Bool) (name : 
 theorem parseDecl_interface {T : Edition} (sp : Span) (exported : Bool) (name : String) (tps : List String)
     (fields : List Field) (hw : (Decl.interface sp exported name tps fields).wf T = true) :
     ReadsD T Parse.parseDecl (.interface sp exported name tps fields) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ _ _ hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true, List.all_eq_true] at hw
   obtain ⟨⟨hname, htps⟩, hfs⟩ := hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_append, List.map_map, List.map_nil] at ht
@@ -1720,7 +1721,7 @@ is not followed by a name, so `readonly` before a name is the modifier, and a
 parameter named `readonly` is a name. -/
 theorem parseCtorParam_reads {T : Edition} (p : CtorParam) (hp : p.param.wf = true) :
     ReadsW T CtorParam.erase CtorParam.words (fun _ _ => true) Parse.parseCtorParam p (EndsItem ")") := by
-  intro s ts rest hT hs hl ht hn hr hE _
+  intro s ts rest hT hP hs hl ht hn hr hE _
   obtain ⟨ro, q⟩ := p
   have hread := parseParam_reads (T := T) (ok := true) q hp (fun _ => rfl)
   -- The token after the name is a punctuator: `?`, `:`, `,` or `)`.
@@ -1749,7 +1750,7 @@ theorem parseCtorParam_reads {T : Edition} (p : CtorParam) (hp : p.param.wf = tr
   cases ro with
   | false =>
     simp only [CtorParam.words, Bool.false_eq_true, ↓reduceIte, List.nil_append] at ht
-    obtain ⟨q', s', hq, he, hL⟩ := hread s ts rest hT hs hl ht hn hr hE rfl
+    obtain ⟨q', s', hq, he, hL⟩ := hread s ts rest hT hP hs hl ht hn hr hE rfl
     have ht' := ht
     simp only [Param.words] at ht'
     obtain ⟨nm, ts', rfl, hnm, h'⟩ := Touching.cons_one (by simpa [identWord] using ht')
@@ -1775,7 +1776,7 @@ theorem parseCtorParam_reads {T : Edition} (p : CtorParam) (hp : p.param.wf = tr
     have hnb : nm.newlineBefore = false := hnf nm rfl
     let s₁ := past s ro (nm :: (ts'' ++ rest))
     have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
-    obtain ⟨q', s', hq, he, hL⟩ := hread s₁ (nm :: ts'') rest (by simp [s₁, hT]) (by simp [s₁]) hl₁ h'
+    obtain ⟨q', s', hq, he, hL⟩ := hread s₁ (nm :: ts'') rest (by simp [s₁, hT]) hP (by simp [s₁]) hl₁ h'
       (GtOK.tail hn) hr hE rfl
     refine ⟨⟨true, { q' with span := ⟨ro.span.start, s'.lastStop⟩ }⟩, s', ?_, ?_,
       leaves_trans (leaves_advance hs' hl) hL⟩
@@ -1791,7 +1792,8 @@ theorem parseCtorParam_reads {T : Edition} (p : CtorParam) (hp : p.param.wf = tr
 
 /-- `( params )` of a constructor, which `listStep` and `parseCtorParam` read. -/
 theorem ctorParams_reads {T : Edition} (params : List CtorParam) (hps : ∀ p ∈ params, p.param.wf = true)
-    (s : ParseState) (its rest : List Token) (rp : Token) (hT : s.target = T) (hs : s.rest = its ++ rp :: rest)
+    (s : ParseState) (its rest : List Token) (rp : Token) (hT : s.target = T)
+    (hP : s.blockArrowProbes = []) (hs : s.rest = its ++ rp :: rest)
     (hrp : rp.kind = .punct ")") (hl : s.left = s.rest.length)
     (ht : Touching its (separated "," (params.map CtorParam.words))) (hn : GtOK its) :
     ∃ res s', Parse.iterate (10 * (s.left + 1)) #[] (Parse.listStep ")" (fun _ => pure ()) Parse.parseCtorParam) s =
@@ -1809,7 +1811,7 @@ theorem ctorParams_reads {T : Edition} (params : List CtorParam) (hps : ∀ p �
       by cases h : p.readonly <;> simp [CtorParam.words, Param.words, identWord, h],
       by split <;> simp, fun _ _ _ => rfl⟩)
     (by have := length_items ht; have : s.left = its.length + rest.length + 1 := by simp [hl, hs]; omega
-        omega) hT hs hrp hl ht hn (listAfter_true params)
+        omega) hT hP hs hrp hl ht hn (listAfter_true params)
   exact ⟨res, s', hit, by simpa using he, hL⟩
 
 theorem parseClassReturnAnnotation_reads (rt : Option TypeExpr)
@@ -1849,7 +1851,7 @@ reading lemmas; changing the function context is confined to the body. -/
 theorem parseOrdinaryClassCtor_reads {T : Edition} (params : List CtorParam)
     (sp : Span) (body : List Stmt) (hps : ∀ p ∈ params, p.param.wf = true)
     (hbw : (Stmt.block sp body).wf T true false = true)
-    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hP : s.blockArrowProbes = [])
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Laid ts ((ClassMember.lines 1 (.ctor params (.block sp body))).map Prod.snd))
     (hr : rest ≠ []) :
@@ -1866,7 +1868,7 @@ theorem parseOrdinaryClassCtor_reads {T : Edition} (params : List CtorParam)
   have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hs₀, hl]
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hs₀, hl]
   obtain ⟨ps', s₃, hpp, hep, hL₃⟩ := ctorParams_reads (T := T) params hps s₂ its (b ++ rest) rp
-    (by simp [s₂, s₁, hT]) rfl hrp hl₂ hits
+    (by simp [s₂, s₁, hT]) hP rfl hrp hl₂ hits
       (GtOK.sub (a := [ct, lp]) (c := [rp]) (by simpa using hna))
   have hs₃ : s₃.rest = rp :: (b ++ rest) := hL₃.rest_eq
   let s₄ := past s₃ rp (b ++ rest)
@@ -1874,7 +1876,7 @@ theorem parseOrdinaryClassCtor_reads {T : Edition} (params : List CtorParam)
   have hl₅ : s₅.left = s₅.rest.length := by
     simp [s₅, s₄, hL₃.left_eq]
   obtain ⟨body', s₆, hpb, heb, hL₆⟩ := parseBlock_budget (loop := false) sp body hbw s₅ b rest
-    (by simp [s₅, s₄, hL₃.target_eq, s₂, s₁, hT]) rfl (fun h => by cases h)
+    (by simp [s₅, s₄, hL₃.target_eq, s₂, s₁, hT]) (hL₃.probes_eq.trans hP) rfl (fun h => by cases h)
     rfl hl₅ (by simpa only [Stmt.lines_words, Stmt.wordLines] using hb) hr
   refine ⟨ps'.toList, body',
     { s₆ with inFunction := s₄.inFunction, loopDepth := s₄.loopDepth }, ?_, hep, heb, ?_⟩
@@ -1892,7 +1894,7 @@ theorem parseOrdinaryClassCtor_reads {T : Edition} (params : List CtorParam)
 
 theorem parseClassMethod_reads {T : Edition} (m : ClassMethod)
     (hw : m.wf T = true) (s : ParseState) (ts rest : List Token)
-    (hT : s.target = T) (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
+    (hT : s.target = T) (hP : s.blockArrowProbes = []) (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Laid ts ((m.lines 1).map Prod.snd)) (hr : rest ≠ []) :
     ∃ m' s', Parse.parseClassMethod s = .ok m' s' ∧
       m'.erase = m.erase ∧ Leaves s s' rest := by
@@ -1921,7 +1923,7 @@ theorem parseClassMethod_reads {T : Edition} (m : ClassMethod)
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs₀]
   obtain ⟨ps', s₃, hpp, hep, hL₃⟩ := params_reads (T := T) (ok := true) params
     (by simpa using hps) (fun _ _ _ => rfl) s₂ its (rts ++ b ++ rest) rp
-    (by simp [s₂, s₁, hT]) rfl hrp hl₂ hits
+    (by simp [s₂, s₁, hT]) hP rfl hrp hl₂ hits
       (GtOK.sub (a := [nm, lp]) (c := rp :: rts) (by simpa using hna))
   have hs₃ : s₃.rest = rp :: (rts ++ b ++ rest) := hL₃.rest_eq
   let s₄ := past s₃ rp (rts ++ b ++ rest)
@@ -1940,6 +1942,7 @@ theorem parseClassMethod_reads {T : Edition} (m : ClassMethod)
   obtain ⟨body', s₇, hpb, heb, hL₇⟩ := parseBlock_budget (loop := false) bsp bs hbody
     s₆ (lb :: ba' ++ bb) rest
     (by simp [s₆, hL₅.target_eq, s₄, hL₃.target_eq, s₂, s₁, hT])
+    (hL₅.probes_eq.trans (hL₃.probes_eq.trans hP))
     rfl (fun h => by cases h) (by simp [s₆, hL₅.rest_eq, List.append_assoc])
     (by simp [s₆, hL₅.left_eq, hL₅.rest_eq]) hb' hr
   refine ⟨⟨⟨nm.span.start, s₇.lastStop⟩, name, ps'.toList, rt', body'⟩,
@@ -1967,14 +1970,14 @@ theorem parseClassMethod_reads {T : Edition} (m : ClassMethod)
 theorem parseClassMember_ctor_reads {T : Edition} (params : List CtorParam)
     (sp : Span) (body : List Stmt) (hps : ∀ p ∈ params, p.param.wf = true)
     (hbw : (Stmt.block sp body).wf T true false = true)
-    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hP : s.blockArrowProbes = [])
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Laid ts ((ClassMember.lines 1 (.ctor params (.block sp body))).map Prod.snd))
     (hr : rest ≠ []) :
     ∃ m' s', Parse.parseClassMember s = .ok m' s' ∧
       m'.erase = ClassMember.erase (.ctor params (.block sp body)) ∧ Leaves s s' rest := by
   obtain ⟨params', body', s', hp, hep, heb, hL⟩ :=
-    parseOrdinaryClassCtor_reads params sp body hps hbw s ts rest hT hs hl ht hr
+    parseOrdinaryClassCtor_reads params sp body hps hbw s ts rest hT hP hs hl ht hr
   have ht' := ht
   simp only [ClassMember.lines, List.map_cons] at ht'
   obtain ⟨a, b, rfl, ha, _⟩ := Laid.cons ht'
@@ -1988,12 +1991,12 @@ theorem parseClassMember_ctor_reads {T : Edition} (params : List CtorParam)
   rw [hp]
 
 theorem parseClassMember_method_reads {T : Edition} (m : ClassMethod) (hw : m.wf T = true)
-    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hP : s.blockArrowProbes = [])
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Laid ts ((ClassMember.lines 1 (.method m)).map Prod.snd)) (hr : rest ≠ []) :
     ∃ m' s', Parse.parseClassMember s = .ok m' s' ∧
       m'.erase = ClassMember.erase (.method m) ∧ Leaves s s' rest := by
-  obtain ⟨m', s', hp, he, hL⟩ := parseClassMethod_reads m hw s ts rest hT hs hl ht hr
+  obtain ⟨m', s', hp, he, hL⟩ := parseClassMethod_reads m hw s ts rest hT hP hs hl ht hr
   have hname : m.name ≠ "readonly" ∧ m.name ≠ "constructor" ∧ m.name ≠ "extends" := by
     have h := hw
     simp only [ClassMethod.wf, Bool.and_eq_true, bne_iff_ne] at h
@@ -2051,7 +2054,7 @@ theorem parseClassMember_method_reads {T : Edition} (m : ClassMethod) (hw : m.wf
     rfl
 
 theorem parseClassMember_reads {T : Edition} (m : ClassMember) (hw : m.wf T = true)
-    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T) (hP : s.blockArrowProbes = [])
     (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
     (ht : Laid ts ((m.lines 1).map Prod.snd)) (hr : rest ≠ []) :
     ∃ m' s', Parse.parseClassMember s = .ok m' s' ∧
@@ -2065,13 +2068,13 @@ theorem parseClassMember_reads {T : Edition} (m : ClassMember) (hw : m.wf T = tr
     cases body <;> simp only [Stmt.isBlock, Bool.false_eq_true, and_false, false_and] at hw
     rename_i sp bs
     exact parseClassMember_ctor_reads params sp bs (by simpa using hw.1.1) hw.2
-      s ts rest hT hs hl ht hr
-  | method m => exact parseClassMember_method_reads m hw s ts rest hT hs hl ht hr
+      s ts rest hT hP hs hl ht hr
+  | method m => exact parseClassMember_method_reads m hw s ts rest hT hP hs hl ht hr
 
 theorem classMember_loop {T : Edition} (members : List ClassMember)
     (hw : ∀ m ∈ members, m.wf T = true) (fuel : Nat) (acc : Array ClassMember)
     (s : ParseState) (ts rest : List Token) (c : Token)
-    (hlen : members.length < fuel) (hT : s.target = T)
+    (hlen : members.length < fuel) (hT : s.target = T) (hP : s.blockArrowProbes = [])
     (hs : s.rest = ts ++ c :: rest) (hc : c.kind = .punct "}")
     (hl : s.left = s.rest.length)
     (ht : Laid ts (members.flatMap (fun m => (m.lines 1).map Prod.snd))) :
@@ -2079,9 +2082,10 @@ theorem classMember_loop {T : Edition} (members : List ClassMember)
       res.toList.map ClassMember.erase = (acc.toList ++ members).map ClassMember.erase ∧
       Leaves s s' (c :: rest) := by
   refine blockStep_loop (lines := fun m => (m.lines 1).map Prod.snd)
-    (Inv := fun s => s.target = T) (fun h hL => hL.target_eq.trans h) ?_ hc
-    members (fun _ h => h) fuel acc s ts hlen hT hs hl (by simpa using ht)
-  intro m hm later hsub s a b hT hs hl ha _
+    (Inv := fun s => s.target = T ∧ s.blockArrowProbes = [])
+    (fun h hL => ⟨hL.target_eq.trans h.1, hL.probes_eq.trans h.2⟩) ?_ hc
+    members (fun _ h => h) fuel acc s ts hlen ⟨hT, hP⟩ hs hl (by simpa using ht)
+  intro m hm later hsub s a b hI hs hl ha _
   obtain ⟨k, hk, hk1, hk2⟩ := ClassMember.first m
   have hfirst : (a.map (·.kind)).head? = some k := by rw [ha.kinds]; exact hk
   obtain ⟨x, a', rfl, hx⟩ : ∃ x a', a = x :: a' ∧ x.kind = k := by
@@ -2089,7 +2093,7 @@ theorem classMember_loop {T : Edition} (members : List ClassMember)
     | nil => simp at hfirst
     | cons x a' => simp at hfirst; exact ⟨x, a', rfl, hfirst⟩
   obtain ⟨m', s', hp, he, hL⟩ := parseClassMember_reads m (hw m hm) s (x :: a')
-    (b ++ c :: rest) hT hs hl ha (by simp)
+    (b ++ c :: rest) hI.1 hI.2 hs hl ha (by simp)
   exact ⟨m', s', x, a', rfl, by rw [hx]; exact hk1, by rw [hx]; exact hk2, hp, he, hL⟩
 
 theorem Laid.length_classMembers : ∀ (members : List ClassMember) (ts : List Token),
@@ -2117,7 +2121,7 @@ theorem ClassMember.countCtor_erase (ms : List ClassMember) :
 
 theorem parseOrdinaryClass_reads {T : Edition} (d : ClassDecl) (hw : d.wf T = true)
     (start : Pos) (exported : Bool) (s : ParseState) (ts mts rest : List Token) (rb : Token)
-    (hT : s.target = T) (hs : s.rest = ts ++ mts ++ rb :: rest)
+    (hT : s.target = T) (hP : s.blockArrowProbes = []) (hs : s.rest = ts ++ mts ++ rb :: rest)
     (hl : s.left = s.rest.length)
     (ht : Touching ts [keywordWord "class", identWord d.name, punctWord "{"])
     (hm : Laid mts (d.members.flatMap (fun m => (m.lines 1).map Prod.snd)))
@@ -2141,7 +2145,7 @@ theorem parseOrdinaryClass_reads {T : Edition} (d : ClassDecl) (hw : d.wf T = tr
       have : s₃.left = mts.length + rest.length + 1 := by
         rw [hl₃]; simp [s₃]; omega
       omega)
-    (by simp [s₃, s₂, s₁, hT]) rfl hrb hl₃ hm
+    (by simp [s₃, s₂, s₁, hT]) hP rfl hrb hl₃ hm
   have hs₄ : s₄.rest = rb :: rest := hL.rest_eq
   have he' : res.toList.map ClassMember.erase = d.members.map ClassMember.erase := by simpa using he
   have hcount' : res.toList.countP ClassMember.isCtor ≤ 1 := by
@@ -2250,12 +2254,12 @@ theorem errorName_reads (name : Option String) (s : ParseState) (ts rest : List 
 theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Span) (name : String)
     (ctor : Option ErrorCtor) (hname : exprName name = true) (hc : ctorWF T ctor = true) :
     ∀ (s : ParseState) (ts cts rest : List Token) (rb : Token), s.rest = ts ++ cts ++ rb :: rest →
-      s.target = T → s.left = s.rest.length →
+      s.target = T → s.blockArrowProbes = [] → s.left = s.rest.length →
       Touching ts [keywordWord "class", identWord name, keywordWord "extends", identWord "Error", punctWord "{"] →
       Laid cts ((ctorLines ctor).map Prod.snd) → rb.kind = .punct "}" → rest ≠ [] →
       ∃ d' s', Parse.parseClass start exported s = .ok d' s' ∧
         d'.erase = (Decl.errorClass sp exported name ctor).erase ∧ Leaves s s' rest := by
-  intro s ts cts rest rb hs hT hl ht hcts hrb hr
+  intro s ts cts rest rb hs hT hP hl ht hcts hrb hr
   have hname' : name ∉ Parse.refusedNames := by simpa [exprName] using hname
   obtain ⟨ck, ts₁, rfl, hck, h₁⟩ := Touching.cons_one (by simpa [keywordWord] using ht)
   obtain ⟨nm, ts₂, rfl, hnm, h₂⟩ := Touching.cons_one (by simpa [identWord] using h₁)
@@ -2327,7 +2331,7 @@ theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Spa
     have hl₇ : s₇.left = s₇.rest.length := by simp [s₇, s₆, hl₅, hs₅]
     have hT₇ : s₇.target = T := by simp [s₇, s₆, hT₅]
     obtain ⟨res, s₈, hit, hes, hL₈⟩ := ctorParams_reads params hps s₇ its
-      (cb :: sk :: lpm :: (mts ++ rpm :: semi :: (b₁''''' ++ cr :: rb :: rest))) rp hT₇ rfl hrp hl₇ hits
+      (cb :: sk :: lpm :: (mts ++ rpm :: semi :: (b₁''''' ++ cr :: rb :: rest))) rp hT₇ hP rfl hrp hl₇ hits
       (GtOK.sub (a := [ct, lp]) (c := [rp, cb]) (by simpa using hna))
     have hs₈ : s₈.rest = rp :: cb :: sk :: lpm :: (mts ++ rpm :: semi :: (b₁''''' ++ cr :: rb :: rest)) := hL₈.rest_eq
     let s₉ : ParseState := { s₈ with rest := cb :: sk :: lpm :: (mts ++ rpm :: semi :: (b₁''''' ++ cr :: rb :: rest)), left := s₈.left - 1, lastStop := rp.span.stop }
@@ -2348,7 +2352,7 @@ theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Spa
       omega
     obtain ⟨m', s₁₃, hpm, hem, hL₁₃⟩ := parseExpression_budget message hwe hB hdepth s₁₂ mts
       (rpm :: semi :: (b₁''''' ++ cr :: rb :: rest))
-      hT₁₂ (by simp [s₁₂]) hl₁₂ hmts
+      hT₁₂ (hL₈.probes_eq.trans hP) (by simp [s₁₂]) hl₁₂ hmts
       (GtOK.sub (a := [sk, lpm]) (c := rpm :: semi :: b₁''''') (by simpa using hnb₁)) (by simp)
       (EndsExpr.closer hrpm) (afterOK_closer_seen hae hrpm _)
     have hs₁₃ : s₁₃.rest = rpm :: semi :: (b₁''''' ++ cr :: rb :: rest) := hL₁₃.rest_eq
@@ -2410,7 +2414,7 @@ theorem parseClass_reads {T : Edition} (start : Pos) (exported : Bool) (sp : Spa
 theorem parseDecl_class {T : Edition} (sp : Span) (exported : Bool) (name : String)
     (ctor : Option ErrorCtor) (hw : (Decl.errorClass sp exported name ctor).wf T = true) :
     ReadsD T Parse.parseDecl (.errorClass sp exported name ctor) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ hP _ hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true] at hw
   obtain ⟨hname, hc⟩ := hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_append, List.map_nil] at ht
@@ -2428,7 +2432,7 @@ theorem parseDecl_class {T : Edition} (sp : Span) (exported : Bool) (name : Stri
       Touching.cons_one (by simpa [keywordWord] using h₂)
     have hs' : s.rest = ck :: nm :: (base :: a₃ ++ (cts ++ rb :: rest)) := by simpa using hs
     obtain ⟨d', s', hp, he, hL⟩ := parseClass_reads ck.span.start (ck.isKeyword "export") sp name ctor hname hc
-      s (ck :: nm :: base :: a₃) cts rest rb (by simpa using hs) (by assumption) hl ha hcts hrbk hr
+      s (ck :: nm :: base :: a₃) cts rest rb (by simpa using hs) (by assumption) hP hl ha hcts hrbk hr
     refine ⟨d', s', ?_, by rw [he]; simp [Decl.erase, Token.isKeyword, hck], hL⟩
     rw [parseDecl_body hs' (by simp) (by rw [hck]; simp) (fun h => by simp [Token.isKeyword, hck] at h),
       if_neg (show ¬ (ck.isKeyword "export" = true) by simp [Token.isKeyword, hck]),
@@ -2447,7 +2451,7 @@ theorem parseDecl_class {T : Edition} (sp : Span) (exported : Bool) (name : Stri
     have hs' : s.rest = ex :: ck :: nm :: (base :: a₃ ++ (cts ++ rb :: rest)) := by simpa using hs
     let s₁ := past s ex (ck :: (nm :: (base :: a₃ ++ (cts ++ rb :: rest))))
     obtain ⟨d', s', hp, he, hL⟩ := parseClass_reads ex.span.start (ex.isKeyword "export") sp name ctor hname hc
-      s₁ (ck :: nm :: base :: a₃) cts rest rb (by simp [s₁]) (by simp [s₁]; assumption) (by simp [s₁, hl, hs']) h₀ hcts hrbk hr
+      s₁ (ck :: nm :: base :: a₃) cts rest rb (by simp [s₁]) (by simp [s₁]; assumption) hP (by simp [s₁, hl, hs']) h₀ hcts hrbk hr
     refine ⟨d', s', ?_, by rw [he]; simp [Decl.erase, Token.isKeyword, hex], leaves_trans (leaves_advance hs' hl) hL⟩
     rw [parseDecl_body hs' (by simp) (by rw [hex]; simp) (fun _ => startsExportList_head rfl (by rw [hck]; simp) (by rw [hck]; simp)),
       if_pos (show ex.isKeyword "export" = true by simp [Token.isKeyword, hex]),
@@ -2460,7 +2464,7 @@ theorem parseDecl_class {T : Edition} (sp : Span) (exported : Bool) (name : Stri
 theorem parseDecl_enum {T : Edition} (sp : Span) (exported : Bool) (name : String) (members : List EnumMember)
     (hw : (Decl.enum sp exported name members).wf T = true) :
     ReadsD T Parse.parseDecl (.enum sp exported name members) := by
-  intro s ts rest _ _ hs hl ht hr _
+  intro s ts rest _ _ _ hs hl ht hr _
   simp only [Decl.wf] at hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_append, List.map_map, List.map_nil] at ht
   obtain ⟨a, b, rfl, ha, _, _, hb⟩ := Laid.cons ht
@@ -2502,7 +2506,7 @@ theorem parseDecl_function {T : Edition} (sp : Span) (exported : Bool) (name : S
     (params : List Param) (rt : Option TypeExpr) (body : Stmt)
     (hw : (Decl.function sp exported name tps params rt body).wf T = true) :
     ReadsD T Parse.parseDecl (.function sp exported name tps params rt body) := by
-  intro s ts rest hT hF hs hl ht hr _
+  intro s ts rest hT hP hF hs hl ht hr _
   simp only [Decl.wf, Bool.and_eq_true, List.all_eq_true] at hw
   obtain ⟨⟨⟨⟨⟨hname, htps⟩, hps⟩, hrt⟩, hblk⟩, hbw⟩ := hw
   obtain ⟨bsp, bs, rfl⟩ : ∃ bsp bs, body = .block bsp bs := by
@@ -2519,7 +2523,7 @@ theorem parseDecl_function {T : Edition} (sp : Span) (exported : Bool) (name : S
     obtain ⟨fk, a₁, rfl, hfk, _⟩ := Touching.cons_one (by simpa [keywordWord] using ha)
     have hs' : s.rest = fk :: (a₁ ++ (b ++ rest)) := by simpa using hs
     obtain ⟨d', s', hp, he, hL⟩ := parseFunction_reads fk.span.start (fk.isKeyword "export") sp name tps params rt bsp bs
-      hname htps hps hrt' hbw s (fk :: a₁) b rest hT hF (by simpa using hs) hl ha hna hb hr
+      hname htps hps hrt' hbw s (fk :: a₁) b rest hT hP hF (by simpa using hs) hl ha hna hb hr
     refine ⟨d', s', ?_, by rw [he]; simp [Decl.erase, Token.isKeyword, hfk], hL⟩
     rw [parseDecl_body hs' (by simp [hr]) (by rw [hfk]; simp) (fun h => by simp [Token.isKeyword, hfk] at h),
       if_neg (show ¬ (fk.isKeyword "export" = true) by simp [Token.isKeyword, hfk]),
@@ -2532,7 +2536,7 @@ theorem parseDecl_function {T : Edition} (sp : Span) (exported : Bool) (name : S
     have hs' : s.rest = ex :: fk :: (a₁ ++ (b ++ rest)) := by simpa using hs
     let s₁ := past s ex (fk :: (a₁ ++ (b ++ rest)))
     obtain ⟨d', s', hp, he, hL⟩ := parseFunction_reads ex.span.start (ex.isKeyword "export") sp name tps params rt bsp bs
-      hname htps hps hrt' hbw s₁ (fk :: a₁) b rest hT hF (by simp [s₁]) (by simp [s₁, hl, hs'])
+      hname htps hps hrt' hbw s₁ (fk :: a₁) b rest hT hP hF (by simp [s₁]) (by simp [s₁, hl, hs'])
       (by simpa [keywordWord] using h₀)
       (GtOK.tail hna) hb hr
     refine ⟨d', s', ?_, by rw [he]; simp [Decl.erase, Token.isKeyword, hex], leaves_trans (leaves_advance hs' hl) hL⟩
@@ -2544,7 +2548,7 @@ theorem parseDecl_function {T : Edition} (sp : Span) (exported : Bool) (name : S
 theorem parseDecl_exportedVar {T : Edition} (sp : Span) (d : VarDecl)
     (hw : (Decl.exportedVar sp d).wf T = true) :
     ReadsD T Parse.parseDecl (.exportedVar sp d) := by
-  intro s ts rest hT _ hs hl ht hr _
+  intro s ts rest hT hP _ hs hl ht hr _
   simp only [Decl.wf] at hw
   simp only [Decl.wordLines, Decl.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hnl⟩ := Laid.one ht
@@ -2567,7 +2571,7 @@ theorem parseDecl_exportedVar {T : Edition} (sp : Span) (d : VarDecl)
       change (kw :: nm :: (ts₂ ++ rest)).length = _
       simp [Nat.add_assoc]
     omega
-  obtain ⟨d', s', hp, he, hL⟩ := parseVarDecl_reads hB d hw hdepth s₁ (kw :: nm :: ts₂) rest hT
+  obtain ⟨d', s', hp, he, hL⟩ := parseVarDecl_reads hB d hw hdepth s₁ (kw :: nm :: ts₂) rest hT hP
     (by simp [s₁]) hl₁ h₀ (GtOK.tail hnl) hr
   refine ⟨.exportedVar ⟨ex.span.start, s'.lastStop⟩ d', s', ?_, by simp [Decl.erase, he],
     leaves_trans (leaves_advance hs' hl) hL⟩
@@ -2591,7 +2595,7 @@ theorem parseDecl_exportedVar {T : Edition} (sp : Span) (d : VarDecl)
 
 theorem parseDecl_ordinaryClass {T : Edition} (d : ClassDecl) (hw : d.wf T = true) :
     ReadsD T Parse.parseDecl (.classDecl d) := by
-  intro s ts rest hT _ hs hl ht hr _
+  intro s ts rest hT hP _ hs hl ht hr _
   simp only [Decl.wordLines, Decl.lines, ClassDecl.lines, List.map_cons, List.map_append,
     List.map_nil] at ht
   obtain ⟨a, b, rfl, ha, _, _, hb⟩ := Laid.cons ht
@@ -2611,7 +2615,7 @@ theorem parseDecl_ordinaryClass {T : Edition} (d : ClassDecl) (hw : d.wf T = tru
     simp [Touching] at h₃; subst h₃
     have hs' : s.rest = ck :: nm :: lb :: (mts ++ rb :: rest) := by simpa using hs
     obtain ⟨d', s', hp, her, hL⟩ := parseOrdinaryClass_reads d hw ck.span.start false s
-      [ck, nm, lb] mts rest rb hT (by simpa using hs) hl ha hmts' hrbk hr
+      [ck, nm, lb] mts rest rb hT hP (by simpa using hs) hl ha hmts' hrbk hr
     refine ⟨d', s', ?_, by simpa [he, Decl.erase, ClassDecl.erase] using her, hL⟩
     rw [parseDecl_body hs' (by simp) (by rw [hck]; simp)
       (fun h => by simp [Token.isKeyword, hck] at h),
@@ -2629,7 +2633,7 @@ theorem parseDecl_ordinaryClass {T : Edition} (d : ClassDecl) (hw : d.wf T = tru
     have hs' : s.rest = ex :: ck :: nm :: lb :: (mts ++ rb :: rest) := by simpa using hs
     let s₁ := past s ex (ck :: nm :: lb :: (mts ++ rb :: rest))
     obtain ⟨d', s', hp, her, hL⟩ := parseOrdinaryClass_reads d hw ex.span.start true s₁
-      [ck, nm, lb] mts rest rb (by simp [s₁, hT]) rfl (by simp [s₁, hl, hs'])
+      [ck, nm, lb] mts rest rb (by simp [s₁, hT]) hP rfl (by simp [s₁, hl, hs'])
       h₀ hmts' hrbk hr
     refine ⟨d', s', ?_, by simpa [he, Decl.erase, ClassDecl.erase] using her,
       leaves_trans (leaves_advance hs' hl) hL⟩
@@ -2736,7 +2740,7 @@ theorem Laid.length_decls {T : Edition} : ∀ {decls : List Decl} {ts : List Tok
 /-- The loop of `parseModule` reads the declarations of a module, which the end of the file follows. -/
 theorem decl_loop {T : Edition} :
     ∀ (decls : List Decl) (fuel : Nat) (acc : Array Decl) (s : ParseState) (ts : List Token) (c : Token),
-      (∀ d ∈ decls, d.wf T = true) → decls.length < fuel → s.target = T → s.inFunction = false →
+      (∀ d ∈ decls, d.wf T = true) → decls.length < fuel → s.target = T → s.blockArrowProbes = [] → s.inFunction = false →
       s.rest = ts ++ [c] → c.kind = .eof → s.left = s.rest.length →
       Laid ts (decls.map Decl.wordLines).flatten →
       ∃ res s', Parse.iterate fuel acc Parse.declStep s = .ok res s' ∧
@@ -2744,7 +2748,7 @@ theorem decl_loop {T : Edition} :
   intro decls
   induction decls with
   | nil =>
-    intro fuel acc s ts c _ hlen _ _ hs hc hl ht
+    intro fuel acc s ts c _ hlen _ _ _ hs hc hl ht
     obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 1 := ⟨fuel - 1, by simp at hlen; omega⟩
     simp [Laid] at ht; subst ht
     have hs' : s.rest = [c] := by simpa using hs
@@ -2753,7 +2757,7 @@ theorem decl_loop {T : Edition} :
     rw [Parse.bind_eq (Parse.peek_eq hs')]
     simp [Token.isEof, hc, pure, EStateM.pure]
   | cons d decls ih =>
-    intro fuel acc s ts c hw hlen hT hF hs hc hl ht
+    intro fuel acc s ts c hw hlen hT hP hF hs hc hl ht
     obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 1 := ⟨fuel - 1, by simp at hlen; omega⟩
     obtain ⟨a, b, rfl, ha, hb, _⟩ := Laid.append (by simpa using ht)
     obtain ⟨x, a', rfl, hx1, _⟩ := Decl.first d (hw d (by simp)) ha
@@ -2767,11 +2771,11 @@ theorem decl_loop {T : Edition} :
         obtain ⟨a₂, b₂, rfl, ha₂, _, _⟩ := Laid.append (by simpa using hb)
         obtain ⟨y, a₂', rfl, _, hy⟩ := Decl.first d' (hw d' (by simp)) ha₂
         intro u hu; simp at hu; subst hu; exact hy
-    obtain ⟨d', s₁, hp, he, hL₁⟩ := parseDecl_reads d (hw d (by simp)) s (x :: a') (b ++ [c]) hT hF
+    obtain ⟨d', s₁, hp, he, hL₁⟩ := parseDecl_reads d (hw d (by simp)) s (x :: a') (b ++ [c]) hT hP hF
       (by simp [hs']) hl ha (by simp) (fun _ => hnext)
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
     obtain ⟨res, s', hit, he', hL'⟩ := ih f' (acc.push d') s₁ b c (fun e he => hw e (by simp [he]))
-      (by simp at hlen; omega) (hL₁.target_eq.trans hT) (hL₁.inFunction_eq.trans hF) hL₁.rest_eq hc hl₁ hb
+      (by simp at hlen; omega) (hL₁.target_eq.trans hT) (hL₁.probes_eq.trans hP) (hL₁.inFunction_eq.trans hF) hL₁.rest_eq hc hl₁ hb
     refine ⟨res, s', ?_, by rw [he']; simp [he], leaves_trans hL₁ hL'⟩
     rw [Parse.iterate_true (acc' := acc.push d') (s' := s₁)]
     · exact hit
@@ -2784,16 +2788,16 @@ theorem decl_loop {T : Edition} :
 tokens of the printed lines of every well-formed module, which the end of the
 file follows, as that module apart from spans. -/
 theorem module_reads {T : Edition} (m : Module) (hm : m.wf T = true) :
-    ∀ (s : ParseState) (ts : List Token) (c : Token), s.target = T → s.inFunction = false →
+    ∀ (s : ParseState) (ts : List Token) (c : Token), s.target = T → s.blockArrowProbes = [] → s.inFunction = false →
       s.rest = ts ++ [c] → c.kind = .eof → s.left = s.rest.length → Laid ts (m.lines.map Prod.snd) →
       ∃ m' s', Parse.parseModule s = .ok m' s' ∧ m'.erase = m.erase := by
-  intro s ts c hT hF hs hc hl ht
+  intro s ts c hT hP hF hs hc hl ht
   rw [Module.lines_words] at ht
   have hw : ∀ d ∈ m.decls, d.wf T = true := by simpa [Module.wf] using hm
   have hlen := Laid.length_decls hw ht
   obtain ⟨res, s', hit, he, _⟩ := decl_loop m.decls (10 * (s.left + 1)) #[] s ts c hw
     (by have : s.left = ts.length + 1 := by simp [hl, hs]
-        omega) hT hF hs hc hl ht
+        omega) hT hP hF hs hc hl ht
   refine ⟨{ decls := res.toList }, s', ?_, by simpa [Module.erase] using he⟩
   simp only [Parse.parseModule]
   rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_eq hit]
