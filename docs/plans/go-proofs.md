@@ -116,12 +116,18 @@ come first
 ### Certificate proof budgets
 
 The [Go loop certificate generator](../decisions/2026-11-30-go-certificates.md#loops)
-still writes `maxRecDepth 20000` ([#438](https://github.com/shihangw/tolean/issues/438)). Removing it makes
-the `counted` corpus fail at Lean's default recursion depth: the package IR
-and `Limit`'s 256-element literal fold are unfolded in the link proofs.
-Per-function lookup lemmas alone did not fix this. Give the literal data
-names and split the link proofs before removing the override. The
-translation and all existing certificate statements must stay unchanged.
+still writes `maxRecDepth 20000` for every package with a loop
+([#438](https://github.com/shihangw/tolean/issues/438)). A link theorem
+unfolds the IR of the whole package, so its depth grows with list width,
+tuple width and call depth. A gate on list width alone missed a function
+with 64 results and a package with a chain of 32 helpers; both are now
+regressions in `tests/certificates/issue-438-*.go`. With the raised limit,
+a 128-result tuple and a 64-helper chain also check.
+
+To remove the setting, name the IR of each function and each long literal
+or tuple as separate definitions. Then prove their evaluation in chunks, and
+let each link theorem unfold only the functions it calls. The translation
+and the existing certificate statements must stay unchanged.
 
 ## Open questions
 

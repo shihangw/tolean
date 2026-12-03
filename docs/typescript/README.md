@@ -394,7 +394,8 @@ semicolon; do not rely on a line break to separate them.
 
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
 each at most once, and the round-trip proof covers them. The parser refuses
-`d`, `v` and any other letter. The translator accepts four flags:
+`d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
+repeated flags and flags written as escapes. The translator accepts four flags:
 
 - `m` lets `^` and `$` also match next to a line terminator.
 - `s` lets `.` match a line terminator. It needs the target ES2018 or later.

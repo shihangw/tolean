@@ -3072,7 +3072,7 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
 test('RegExp flags that the model leaves out are refused', () => {
   // `g` is refused on `test`, `u` and `y` everywhere, and `i` on a
   // pattern that is not ASCII.
-  const bodies = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', 'iu', 'my']
+  const bodies = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', 'iu', 'my', '$']
     .map(flags => `/(?:a)/${flags}.test(s)`)
     .concat(['/(?:é)/i.test(s)', '/(?:\\s)/i.test(s)', '/(?:[a-é])/i.test(s)',
       's.replace(/(?:a)/y, "x") === s', 's.replaceAll(/(?:a)/u, "x") === s']);
