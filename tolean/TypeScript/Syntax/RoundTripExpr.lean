@@ -29,7 +29,8 @@ open tolean
 
 variable {blk : ParseM Stmt}
 
-/-- `closesTypeArguments` on token kinds. -/
+/-- `closesTypeArguments` on token kinds. It conservatively treats every
+arrow as a hit; the actual guard examines the next token. -/
 def closesKinds (depth : Nat) : List TokenKind → Bool
   | [] => false
   | k :: rest =>
@@ -42,7 +43,7 @@ def closesKinds (depth : Nat) : List TokenKind → Bool
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else closesKinds depth rest
-    | .punct ">" => true
+    | .punct ">" | .punct "=>" => true
     | _ => closesKinds depth rest
 
 /-- The scan currently ignores line breaks, but its observation keeps them
@@ -94,9 +95,11 @@ theorem possibleTypeArgumentClose_fields {a b : List Token}
       obtain ⟨⟨hk, _⟩, ht⟩ := h
       have hrec : ∀ n, Parse.possibleTypeArgumentClose n a = Parse.possibleTypeArgumentClose n b :=
         fun n => ih ht n
+      have hnext : a.head?.map (·.kind) = b.head?.map (·.kind) := by
+        cases a <;> cases b <;> simp_all
       simp only [Parse.possibleTypeArgumentClose]
       rw [hk]
-      split <;> simp only [hrec, canFollowTypeArguments_fields ht]
+      split <;> simp only [hrec, hnext, canFollowTypeArguments_fields ht]
 
 /-- The new scan cannot reject anything the old scan already permits. -/
 theorem possibleTypeArgumentClose_of_closes_false (depth : Nat) (ts : List Token)
@@ -270,6 +273,7 @@ def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else closeObs depth rest
     | .punct ">" => followObs rest || closeObs depth rest
+    | .punct "=>" => Parse.blockArrowProbeHead (rest.map Prod.fst).head? || closeObs depth rest
     | _ => closeObs depth rest
 
 @[simp] theorem sameLine_append (a b : List TokenKind) : sameLine (a ++ b) = sameLine a ++ sameLine b :=
@@ -326,7 +330,7 @@ theorem closeObs_seen (depth : Nat) (ts : List Token) :
   | nil => rfl
   | cons t r ih =>
     simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
-    split <;> simp_all [followObs_seen]
+    split <;> simp_all [followObs_seen, Function.comp_def, Token.seen]
 
 /-- The binary step's guard on printed tokens: tokens with no line break
 before them, then the tokens after them, as `closeObs` sees them. -/
@@ -490,7 +494,7 @@ theorem ObsSim.close : ∀ (d : Nat) {s : Bool} {a b : List (TokenKind × Bool)}
     · subst hk
       simp only [closeObs, ih, ObsSim.follow (by simpa using ht)]
     · unfold closeObs
-      split <;> simp_all
+      split <;> simp_all [ht.head]
 
 /-- Seen tokens with no line break after a `>`, and none before the first
 when `s` holds, are like the same kinds inside one line. -/
@@ -6256,8 +6260,8 @@ theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Boo
     followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
   simp only [followObs]; rw [h]
 
-/-- Every `>` is a candidate for `closeObs`, and `possibleTypeArgumentClose`
-returns true only where `closesTypeArguments` does. -/
+/-- Every `>` is a candidate for `closeObs`. Its block-arrow refusal also
+implies a hit in the conservative kind-only scan. -/
 theorem closesKinds_of_closeObs : ∀ {d : Nat} {xs : List (TokenKind × Bool)},
     closeObs d xs = true → closesKinds d (xs.map Prod.fst) = true
   | _, [], h => by simp [closeObs] at h
@@ -6266,7 +6270,7 @@ theorem closesKinds_of_closeObs : ∀ {d : Nat} {xs : List (TokenKind × Bool)},
       fun h => closesKinds_of_closeObs h
     simp only [closeObs] at h
     simp only [List.map_cons, closesKinds]
-    split <;> simp_all
+    split <;> simp_all <;> grind
 
 /-- `closeObs` ignores the newline flag of a `(`, wherever it is. -/
 theorem closeObs_paren (d : Nat) (pre a : List (TokenKind × Bool)) (nl : Bool) :

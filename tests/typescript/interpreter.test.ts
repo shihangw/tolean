@@ -54,13 +54,32 @@ import ts from 'typescript';
 import { Gen, type Signatures, type Ty } from './gen.ts';
 import { dateParseCases } from './dateParseCases.ts';
 import { checkRegexpModel } from './regexpModel.ts';
-import { callbackRoundTripCases } from './parserDifferentialInputs.ts';
+import { callbackProbeRefusalCases, callbackRoundTripCases } from './parserDifferentialInputs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const tolean = process.env.TOLEAN ?? join(root, '.lake/build/bin/tolean');
 const seed = Number(process.env.TOLEAN_SEED ?? Math.floor(Math.random() * 1e9));
 const programCount = Number(process.env.TOLEAN_PROGRAMS ?? 1000);
 const callsPerFunction = 5;
+
+test.each(callbackProbeRefusalCases)('block callbacks inside a less-than probe are refused: %s', (_name, source) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-block-probe-refusal-'));
+  try {
+    const path = join(dir, 'input.ts');
+    writeFileSync(path, source);
+    const run = spawnSync(tolean, ['parse', path], {
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(run.error, run.stderr).toBeUndefined();
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain(
+      'a block-bodied arrow function inside the right operand of < is not supported; move it into a const',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test.each(callbackRoundTripCases)('block callback declaration boundaries round-trip: %s', (_name, source) => {
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-decl-round-trip-'));

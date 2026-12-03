@@ -35,6 +35,35 @@ theorem ObsLE.cons {a b : List (TokenKind × Bool)} (x : TokenKind × Bool) (h :
     ObsLE (x :: a) (x :: b) :=
   (ObsLE.refl [x]).append h
 
+/-- Once a probe reaches `=> {`, it refuses the comparison without reading
+the body's statements or their layout. -/
+theorem closeObs_blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
+    ∀ before d,
+      closeObs d (before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a) =
+      closeObs d (before ++ (.punct "=>", false) :: (.punct "{", false) :: b)
+  | [], d => by simp [closeObs, Parse.blockArrowProbeHead]
+  | (k, f) :: before, d => by
+    have ih := fun d' => closeObs_blockArrow a b nl nl' before d'
+    have hh : ((before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a).map Prod.fst).head? =
+        ((before ++ (.punct "=>", false) :: (.punct "{", false) :: b).map Prod.fst).head? := by
+      cases before <;> rfl
+    have hf : followObs (before ++ (.punct "=>", nl) :: (.punct "{", nl') :: a) =
+        followObs (before ++ (.punct "=>", false) :: (.punct "{", false) :: b) := by
+      cases before with
+      | nil => simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression]
+      | cons p before =>
+        apply followObs_cons
+        cases before <;> rfl
+    simp only [List.cons_append, closeObs]
+    split <;> simp_all
+
+theorem ObsLE.blockArrow (a b : List (TokenKind × Bool)) (nl nl' : Bool) :
+    ObsLE ((.punct "=>", nl) :: (.punct "{", nl') :: a)
+      ((.punct "=>", false) :: (.punct "{", false) :: b) := by
+  intro before after h
+  simpa only [List.cons_append, List.append_assoc,
+    closeObs_blockArrow (a ++ after) (b ++ after) nl nl' before 0] using h
+
 /-- The source passes before `rest`, so the printed tokens pass before `after`. -/
 def ObsFollows (rest after : List (TokenKind × Bool)) : Prop :=
   ProbeFollows (closeObs 0) rest after
@@ -90,6 +119,7 @@ theorem closeObs_flagLE {a b : List (TokenKind × Bool)} :
     obtain ⟨k', nl'⟩ := y
     obtain ⟨rfl, -⟩ := hxy
     have hf := followObs_flagLE hr
+    have hh := congrArg List.head? hr.fst
     simp only [closeObs]
     split <;> simp_all <;> grind
 
@@ -171,6 +201,7 @@ theorem closeObs_insertSemi {x : TokenKind × Bool} (hx : ∀ r, followObs (x ::
     have hf := followObs_replace hx himp (.punct ";", false) ((x.1, false) :: after) bs after
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all [Parse.blockArrowProbeHead]
 
 /-- A field printed with `;` passes wherever its source passes without one,
 when the next token is on a new line or closes the type. -/
@@ -198,6 +229,7 @@ theorem closeObs_comma (nl : Bool) :
       (by simp [Parse.typeArgumentFollowStartsExpression]) (.punct ";", false) after bs after
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all [Parse.blockArrowProbeHead]
 
 theorem ObsLE.comma (nl : Bool) : ObsLE [(.punct ",", nl)] [(.punct ";", false)] := by
   intro before after h
@@ -221,6 +253,7 @@ theorem closeObs_insertSemiBefore {x : TokenKind × Bool} (hx : ∀ r, followObs
     have hf := followObs_replace hx himp (.punct ";", false) (x :: after) bs after
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all [Parse.blockArrowProbeHead]
 
 theorem ObsLE.insertSemiBefore {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
     (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false) :
@@ -232,27 +265,33 @@ theorem ObsLE.insertSemiBefore {x : TokenKind × Bool} (hx : ∀ r, followObs (x
 answer `true`, such as a leading `|`, may be dropped before another token. -/
 theorem closeObs_drop {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
     (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false)
-    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool) :
+    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool)
+    (hblock : Parse.blockArrowProbeHead (some y.1) = true →
+      Parse.blockArrowProbeHead (some x.1) = true) :
     ∀ (before : List (TokenKind × Bool)) (d : Nat) (after : List (TokenKind × Bool)),
       closeObs d (before ++ x :: y :: after) = false → closeObs d (before ++ y :: after) = false
   | [], d, after, h => by rw [List.nil_append, hskip] at h; exact h
   | (k, nl) :: bs, d, after, h => by
-    have ih := fun d' => closeObs_drop hx himp hskip y bs d' after
+    have ih := fun d' => closeObs_drop hx himp hskip y hblock bs d' after
     have hf := followObs_replace hx himp y after bs (y :: after)
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all
 
 theorem ObsLE.drop {x : TokenKind × Bool} (hx : ∀ r, followObs (x :: r) = true)
     (himp : Parse.typeArgumentFollowStartsExpression (.keyword "import") (some x.1) = false)
-    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool) :
+    (hskip : ∀ d r, closeObs d (x :: r) = closeObs d r) (y : TokenKind × Bool)
+    (hblock : Parse.blockArrowProbeHead (some y.1) = true →
+      Parse.blockArrowProbeHead (some x.1) = true) :
     ObsLE [x, y] [y] := by
   intro before after h
-  simpa using closeObs_drop hx himp hskip y before 0 after (by simpa using h)
+  simpa using closeObs_drop hx himp hskip y hblock before 0 after (by simpa using h)
 
 /-- A leading `|` of a union, which the printer drops. -/
 theorem ObsLE.dropBar (nl : Bool) (y : TokenKind × Bool) : ObsLE [(.punct "|", nl), y] [y] :=
   ObsLE.drop (fun r => by simp [followObs, Parse.typeArgumentFollowBinary])
     (by simp [Parse.typeArgumentFollowStartsExpression]) (fun d r => by simp [closeObs]) y
+    (by simp [Parse.blockArrowProbeHead])
 
 /-- `import` ends `l` only after a `.` or a `?.`, as in `a.import`. The
 parser's follow-token test reads one token past `import`, so the end lemmas
@@ -391,7 +430,8 @@ theorem followObs_end {last : TokenKind} {x c : TokenKind × Bool}
 in `last`, so it passes with the printed end `c` there. -/
 theorem closeObs_end {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
-    (hc : ∀ d, closeObs d [c] = false) :
+    (hc : ∀ d, closeObs d [c] = false)
+    (hblock : Parse.blockArrowProbeHead (some c.1) = false) :
     ∀ (before : List (TokenKind × Bool)) (d : Nat),
       ((before.map Prod.fst).getLast? = some last ∧ NoGtImport (before.map Prod.fst)) ∨ before = [] →
       closeObs d (before ++ x :: r) = false → closeObs d (before ++ [c]) = false
@@ -415,10 +455,11 @@ theorem closeObs_end {last : TokenKind} {x c : TokenKind × Bool}
       | cons b bs =>
         left; refine ⟨by simpa [List.getLast?_cons_cons] using hl, ?_⟩
         subst hk; simpa using hni
-    have ih := fun d' => closeObs_end hgt hc bs d' hl'
+    have ih := fun d' => closeObs_end hgt hc hblock bs d' hl'
     have hf := fun hk => followObs_end (c := c) hgt bs (hgb hk) (hgk hk)
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all
 
 /-- `ObsFollows` for the scans whose tokens before `rest` end in `last`, the
 last printed token of the node that `rest` follows, and end in `import` only
@@ -455,11 +496,12 @@ theorem ObsFollowsAt.prefix {last : Option TokenKind} {a b rest after : List (To
 after a node whose printed tokens end in `last`, where the source has `x`. -/
 theorem ObsFollowsAt.end_ {last : TokenKind} {x c : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true)
-    (hc : ∀ d, closeObs d [c] = false) : ObsFollowsAt (some last) (x :: r) [c] := by
+    (hc : ∀ d, closeObs d [c] = false)
+    (hblock : Parse.blockArrowProbeHead (some c.1) = false) : ObsFollowsAt (some last) (x :: r) [c] := by
   intro before hl hb
   rcases hl with hl | ⟨hl, he⟩
   · exact absurd hl (by simp)
-  · exact closeObs_end hgt hc before 0 (.inl ⟨hl, he.noGtImport⟩) hb
+  · exact closeObs_end hgt hc hblock before 0 (.inl ⟨hl, he.noGtImport⟩) hb
 
 theorem followObs_insertEnd {last : TokenKind} {x : TokenKind × Bool}
     {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :
@@ -521,6 +563,7 @@ theorem closeObs_insertEnd {last : TokenKind} {x : TokenKind × Bool}
     have hf := fun hk => followObs_insertEnd hgt bs (hgb hk) (hgk hk)
     simp only [List.cons_append, closeObs] at h ⊢
     split <;> simp_all
+    all_goals cases bs <;> simp_all [Parse.blockArrowProbeHead]
 
 /-- A printed semicolon preserves observations after a nonempty node.
 Only a final `>` needs a follow test; a final property named `import` is safe

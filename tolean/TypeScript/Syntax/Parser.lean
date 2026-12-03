@@ -366,7 +366,8 @@ that group, a `;` outside every bracket, or the end of the file. A top-level
 expression operator from the stop set below ends the scan too, because none
 can occur in a type argument list in TypeScript 6.0.3. Inside brackets they
 may occur in the computed property name of a type literal, so the scan keeps
-going there. -/
+going there. This kind-only overapproximation also treats every `=>` as a
+hit. The actual guard below distinguishes expression and block bodies. -/
 def closesTypeArguments (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
@@ -380,7 +381,7 @@ def closesTypeArguments (depth : Nat) : List Token → Bool
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else closesTypeArguments depth rest
-    | .punct ">" => true
+    | .punct ">" | .punct "=>" => true
     | _ => closesTypeArguments depth rest
 
 /-- `tsc` reads `f < A, B > (x)` as a call with type arguments, where
@@ -390,10 +391,14 @@ or `<<` that a later `>` outside balanced groups could close, unless a
 top-level expression operator first rules out a list of types, or unless
 the token after each such `>` fails
 TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
-cannot follow type arguments. -/
+cannot follow type arguments. A block-bodied arrow inside this scan is
+also refused, because printing its statements can change that follow test. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do
-  if possibleTypeArgumentClose 0 ((← get).rest.drop 1) then
-    failAt lt ("tsc may read this '<' as the start of type arguments; " ++
+  let rest := (← get).rest.drop 1
+  if possibleTypeArgumentClose 0 rest then
+    failAt lt (if blockArrowInTypeArgumentProbe 0 rest then
+      "a block-bodied arrow function inside the right operand of < is not supported; move it into a const"
+    else "tsc may read this '<' as the start of type arguments; " ++
       "add parentheses around the comparison")
 
 /-- `tsc` reads `(a)` or `async(a)` followed by `{` as an arrow function that

@@ -55,6 +55,12 @@ def canFollowTypeArgumentsInExpression : List Token → Bool
     | _ => t.newlineBefore || typeArgumentFollowBinary t.kind ||
         !typeArgumentFollowStartsExpression t.kind (rest.head?.map (·.kind))
 
+/-- A brace begins a block body. The separators cannot begin an expression
+body either; retaining their refusal lets type and argument printers drop
+a leading `|` or trailing `,` without exposing a new block-body refusal. -/
+def blockArrowProbeHead (kind : Option TokenKind) : Bool :=
+  kind == some (.punct "{") || kind == some (.punct "|") || kind == some (.punct ",")
+
 /-- Some possible closing `>` passes TypeScript's follow-token check.
 
 Every `>` before the enclosing group's end is a candidate, including those
@@ -68,7 +74,11 @@ another `>` or an `=` fails the follow-token test, as in `>>` and `>=`,
 so only the last `>` of `>>` or `>>>` can pass.
 After a candidate fails the follow-token test, later candidates still count.
 Thus `b > c, d > (e)` cannot pass just because the first `>` is followed by
-an identifier. -/
+an identifier.
+
+The probe also refuses a block-bodied arrow before its stopping point.
+Printing the statements in that body can change the follow-token test for
+an internal `>`. Expression-bodied arrows do not need this restriction. -/
 def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
@@ -82,6 +92,26 @@ def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else possibleTypeArgumentClose depth rest
     | .punct ">" => canFollowTypeArgumentsInExpression rest || possibleTypeArgumentClose depth rest
+    | .punct "=>" => blockArrowProbeHead (rest.head?.map (·.kind)) || possibleTypeArgumentClose depth rest
     | _ => possibleTypeArgumentClose depth rest
+
+/-- Find the block-arrow refusal separately so that the guard can explain
+it. The stopping points match `possibleTypeArgumentClose`, but a `>` does
+not stop this scan. -/
+def blockArrowInTypeArgumentProbe (depth : Nat) : List Token → Bool
+  | [] => false
+  | t :: rest =>
+    match t.kind with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => blockArrowInTypeArgumentProbe (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else blockArrowInTypeArgumentProbe (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else blockArrowInTypeArgumentProbe depth rest
+    | .punct "=>" =>
+      (rest.head?.map (·.kind) == some (.punct "{")) || blockArrowInTypeArgumentProbe depth rest
+    | _ => blockArrowInTypeArgumentProbe depth rest
 
 end tolean.TypeScript.Syntax.Parse

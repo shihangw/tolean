@@ -5,13 +5,17 @@ import { fileURLToPath } from 'node:url';
 
 import { Gen } from './gen.ts';
 
-export const callbackRoundTripCases = [
+export const callbackProbeRefusalCases = [
   ['plus', 'function f() { x < (() => { let x: Box<T>\n+1; }); }'],
   ['minus', 'function f() { x < (() => { let x: Box<T>\n-1; }); }'],
   ['binary operand', 'function f() { x < (() => { let x: Box<T>\n+1 * 2; }); }'],
+  ['local function brace', 'function f() { x < (() => { function g(): Box<T> {} }); }'],
+] as const;
+
+export const callbackRoundTripCases = [
   ['array boundary', 'function f() { let x: Box<T>; [1]; }'],
   ['parenthesis boundary', 'function f() { let x: Box<T>; (1); }'],
-  ['local function brace', 'function f() { x < (() => { function g(): Box<T> {} }); }'],
+  ['comparison before local arrow', 'function f() { x < y\nconst g = () => {}; }'],
 ] as const;
 
 /** The comparison and generic-call shapes from the original callback audit. */
@@ -81,10 +85,11 @@ export function prepareParserDifferential(directory: string): void {
   for (let seed = 1; seed <= 1000; seed++) add(`seed-${seed}.ts`, new Gen(seed).program());
   const shapes = parserShapes();
   for (const shape of shapes) add(shape.name, shape.source);
-  for (const [name, source] of callbackRoundTripCases) add(`regression-${name.replaceAll(' ', '-')}.ts`, source);
+  const regressions = [...callbackProbeRefusalCases, ...callbackRoundTripCases];
+  for (const [name, source] of regressions) add(`regression-${name.replaceAll(' ', '-')}.ts`, source);
   writeFileSync(join(directory, 'manifest'), paths.join('\n') + '\n');
   console.log(JSON.stringify({
-    corpus: corpusCount, seeds: 1000, shapes: shapes.length, regressions: callbackRoundTripCases.length,
+    corpus: corpusCount, seeds: 1000, shapes: shapes.length, regressions: regressions.length,
     invocations: paths.length * 2,
   }));
 }

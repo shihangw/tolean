@@ -153,10 +153,18 @@ The parser refuses default parameter values. Remove the default and pass the
 value explicitly at each call.
 
 Except as a local function in a `const`, the parser refuses an arrow function
-with a return type and one whose body is in braces. It also refuses one with
-an optional parameter: `(a?: T) => a` starts like the conditional `(a ? …`.
+with a return type. It also refuses one with an optional parameter:
+`(a?: T) => a` starts like the conditional `(a ? …`.
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
+
+Block-bodied arrows are not supported where an enclosing `<` or `<<`
+type-argument probe can scan into the body, even through parentheses, array
+literals or object literals. This includes `x < (() => { return 1; })`.
+Move the arrow into a preceding `const` and compare the name instead.
+The restriction prevents the printer's statement layout from changing how
+the enclosing comparison parses. A top-level expression operator that
+ends the probe, such as `+` or `&&`, also ends this restriction.
 
 The element parameter of a callback may be an array pattern when the array
 holds tuples, as in `entries.map(([k, v]) => v)`. This works for `map`, with

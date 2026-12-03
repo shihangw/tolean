@@ -408,7 +408,7 @@ end
 theorem ScanSafe.one {k : TokenKind}
     (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) :
     ScanSafe 1 [k] := by
-  refine ⟨k == .punct ">", ?_, BracketBalanced.one hk⟩
+  refine ⟨k == .punct ">" || k == .punct "=>", ?_, BracketBalanced.one hk⟩
   intro depth hd after
   have hd0 : (depth == 0) = false := by simp; omega
   cases k with

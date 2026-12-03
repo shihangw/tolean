@@ -36,10 +36,11 @@ variable {blk : ParseM Stmt}
 
 /-! ### Token skeletons -/
 
-/-- The token kinds that `closesKinds` reads: brackets, `;`, `>`, the expression
-operators that rule out types, and the end of the file. -/
+/-- The token kinds that `closesKinds` reads: brackets, `;`, `>`, arrows, the
+expression operators that rule out types, and the end of the file. -/
 def skelKind : TokenKind → Bool
   | .punct "(" | .punct "[" | .punct "{" | .punct ")" | .punct "]" | .punct "}" | .punct ";" | .punct ">"
+  | .punct "=>"
   | .punct "&&" | .punct "||" | .punct "??"
   | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
   | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**"
@@ -201,7 +202,9 @@ printed tokens end in `last`, where a `>` there passes the follow test. -/
 theorem followsAt_end {last : TokenKind} {x : TokenKind × Bool} {r : List (TokenKind × Bool)} {c : String}
     (hc : c = ";" ∨ c = ")") (hgt : last = .punct ">" → followObs (x :: r) = true) :
     FollowsAt (some last) (x :: r) [(.punct c, false)] :=
-  ⟨follows_end hc, ObsFollowsAt.end_ hgt (fun d => by rcases hc with rfl | rfl <;> cases d <;> simp [closeObs])⟩
+  ⟨follows_end hc, ObsFollowsAt.end_ hgt
+    (fun d => by rcases hc with rfl | rfl <;> cases d <;> simp [closeObs])
+    (by rcases hc with rfl | rfl <;> decide)⟩
 
 theorem FollowsAt.close {l : List TokenKind} {x : TokenKind} {rest after : List (TokenKind × Bool)}
     (h : FollowsAt l.getLast? rest after) (a : List TokenKind) (hl : l = a ++ [x]) : FollowsAt (some x) rest after := by
@@ -225,7 +228,7 @@ theorem obsLE_dropComma {z w : Token} (hz : z.kind = .punct ",") (R : List (Toke
   have hd : ObsLE [(.punct ",", false), w.seen] [w.seen] :=
     ObsLE.drop (fun _ => by simp [followObs, Parse.typeArgumentFollowBinary,
       Parse.typeArgumentFollowStartsExpression]) (by simp [Parse.typeArgumentFollowStartsExpression])
-      (fun _ _ => by simp [closeObs]) _
+      (fun _ _ => by simp [closeObs]) _ (by simp [Parse.blockArrowProbeHead])
   have e1 : ObsLE [z.seen] [(.punct ",", false)] := by simpa [sameLine, hz] using obsLE_sameLine [z]
   have a := e1.append (ObsLE.refl (w.seen :: R))
   have b := hd.append (ObsLE.refl R)
@@ -237,7 +240,7 @@ theorem obsLE_dropComma {z w : Token} (hz : z.kind = .punct ",") (R : List (Toke
 theorem followsAt_colon {last : TokenKind} {x : TokenKind × Bool} {r : List (TokenKind × Bool)}
     (hgt : last = .punct ">" → followObs (x :: r) = true) :
     FollowsAt (some last) (x :: r) [(.punct ":", false)] :=
-  ⟨follows_colon, ObsFollowsAt.end_ hgt (fun d => by cases d <;> simp [closeObs])⟩
+  ⟨follows_colon, ObsFollowsAt.end_ hgt (fun d => by cases d <;> simp [closeObs]) (by decide)⟩
 
 /-! ### States -/
 
@@ -1313,7 +1316,7 @@ theorem PastObs.dropComma {s s' : ParseState} {P : List TokenKind} {w : Token} {
   have hd : ObsLE [(.punct ",", false), w.seen] [w.seen] :=
     ObsLE.drop (fun _ => by simp [followObs, Parse.typeArgumentFollowBinary,
       Parse.typeArgumentFollowStartsExpression]) (by simp [Parse.typeArgumentFollowStartsExpression])
-      (fun _ _ => by simp [closeObs]) _
+      (fun _ _ => by simp [closeObs]) _ (by simp [Parse.blockArrowProbeHead])
   have e := (ObsLE.refl (sameLine P)).append (hd.append (ObsLE.refl (r.map Token.seen)))
   simp only [PastObs, hs, List.map_cons] at h ⊢
   simpa [sameLine] using h.trans (by simpa [sameLine] using e)
@@ -5102,7 +5105,8 @@ theorem localArrowHeadTry_of_declaration {T : Edition}
 
 /-- A block callback preserves its caller's flags, but checks its body in
 the function context that the callback establishes. Its source tokens also
-preserve the close scan and its observations. -/
+preserve the kind-only scan and brackets. The enclosing arrow supplies the
+observation fact at `=> {`, where the actual probe refuses. -/
 structure GaveBlock (T : Edition) (s : ParseState) (body : Stmt) (s' : ParseState) : Prop where
   ready : Ready s'
   kept : Kept s s'
@@ -5110,7 +5114,6 @@ structure GaveBlock (T : Edition) (s : ParseState) (body : Stmt) (s' : ParseStat
   wf : body.wf T true false = true
   ok : WordsOK T body.blockWords
   tokens : PastSkel s s' (skel body.blockWords.flatten)
-  obs : PastObs s s' body.blockWords.flatten
 
 def GivesBlock (T : Edition) (p : ParseM Stmt) : Prop :=
   ∀ s body s', Ready s → s.target = T → p s = .ok body s' → GaveBlock T s body s'
@@ -5152,7 +5155,7 @@ theorem PastSummary.pastSkel {s s' : ParseState} {print : List TokenKind}
 the statement can serve as an expression's block body. -/
 def TracesS (floor : Nat) (T : Edition) (p : ParseM Stmt) : Prop :=
   ∀ s body s', Ready s → s.target = T → p s = .ok body s' →
-    PastSummary floor s s' body.blockWords.flatten ∧ PastObs s s' body.blockWords.flatten
+    PastSummary floor s s' body.blockWords.flatten
 
 theorem GaveE.pastSummary {T : Edition} {level : Level} {s s' : ParseState} {e : Expr}
     (h : GaveE T level s e s') : PastSummary 1 s s' e.tokens := by
@@ -5189,14 +5192,34 @@ theorem parseArrow_gives {T : Edition} {f : Nat}
     obtain ⟨rfl, rfl⟩ := h
     obtain ⟨bsrc, hb1, hb2⟩ := gb.tokens
     have hst : s.rest = psrc ++ ar :: (bsrc ++ s₃.rest) := by rw [hp1, hs₁', ← hb1]
+    have hbobs : PastObs s₁ s₃ (.punct "=>" :: body.blockWords.flatten) := by
+      have huk : u.kind = .punct "{" := by simpa [Token.isPunct] using hbrace
+      have hbshape := gb.block
+      obtain ⟨span, items, hbody⟩ : ∃ span items, body = .block span items := by
+        cases body <;> simp_all [Stmt.isBlock]
+      have hr₂ : r₂ = u :: r₃ := hs₂
+      have harseen : ar.seen = (.punct "=>", ar.newlineBefore) := by
+        simp only [Token.seen, hark, show (TokenKind.punct "=>" != .punct "(") = true from rfl,
+          Bool.and_true]
+      have huseen : u.seen = (.punct "{", u.newlineBefore) := by
+        simp only [Token.seen, huk, show (TokenKind.punct "{" != .punct "(") = true from rfl,
+          Bool.and_true]
+      have hprint : body.blockWords.flatten =
+          .punct "{" :: (Stmt.blockWordsOf items).flatten ++ [.punct "}"] := by
+        simp [hbody, Stmt.blockWords, punctWord, lineBreak]
+      simp only [PastObs, hs₁', hr₂, List.map_cons, harseen, huseen, hprint, sameLine_cons]
+      exact ObsLE.blockArrow (r₃.map Token.seen)
+        (sameLine ((Stmt.blockWordsOf items).flatten ++ [.punct "}"]) ++ s₃.rest.map Token.seen)
+        ar.newlineBefore u.newlineBefore
     refine ⟨gb.ready, hK₁.trans ((Kept.past _ _ _).trans gb.kept),
       ⟨psrc ++ ar :: bsrc, by rw [hst]; simp, ?_, ?_⟩,
       ?_, ?_,
-      ((hpobs.trans (PastObs.tok hs₁')).trans gb.obs).of_eq
-        (by simp [Expr.tokens_arrowBlock, hark]),
+      (hpobs.trans hbobs).of_eq
+        (by simp [Expr.tokens_arrowBlock]),
       fun _ _ => rfl⟩
     · rw [Expr.tokens_arrowBlock]
-      simp only [List.map_append, List.map_cons, skel_append, hark, skel_nonSkel (k := .punct "=>") rfl]
+      simp only [List.map_append, List.map_cons, skel_append, hark, skel_cons,
+        skelKind, ↓reduceIte]
       scan_congr
     · rw [Expr.tokens_arrowBlock]
       have hne : (arrowParams (first.isPunct "(") ps).flatten ≠ [] := by intro h'; rw [h'] at hhead; simp at hhead
@@ -5238,7 +5261,8 @@ theorem parseArrow_gives {T : Edition} {f : Nat}
     fun after hf => by
       simpa [Expr.afterOK] using gb.afterAt after (hf.of_tail body ((arrowParams (first.isPunct "(") ps).flatten ++ [.punct "=>"]) (by rw [Expr.tokens_arrow]; simp))⟩
   · rw [Expr.tokens_arrow]
-    simp only [List.map_append, List.map_cons, skel_append, hark, skel_nonSkel (k := .punct "=>") rfl]
+    simp only [List.map_append, List.map_cons, skel_append, hark, skel_cons,
+      skelKind, ↓reduceIte]
     scan_congr
   · rw [Expr.tokens_arrow]
     have hne : (arrowParams (first.isPunct "(") ps).flatten ≠ [] := by intro h'; rw [h'] at hhead; simp at hhead
@@ -6117,13 +6141,11 @@ theorem blockStep_traces {T : Edition} {p : ParseM Stmt}
     (hp : GivesS T p) (ht : TracesS 1 T p) {s₀ : ParseState} {items items' : Array Stmt}
     {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
     (hI : Ready st ∧ Kept s₀ st ∧
-      PastSummary 1 s₀ st (Stmt.blockWordsOf items.toList).flatten ∧
-      PastObs s₀ st (Stmt.blockWordsOf items.toList).flatten)
+      PastSummary 1 s₀ st (Stmt.blockWordsOf items.toList).flatten)
     (h : Parse.blockStep p items st = .ok (items', b) st') :
     Ready st' ∧ Kept s₀ st' ∧
-      PastSummary 1 s₀ st' (Stmt.blockWordsOf items'.toList).flatten ∧
-      PastObs s₀ st' (Stmt.blockWordsOf items'.toList).flatten := by
-  obtain ⟨hR, hK, hsk, hob⟩ := hI
+      PastSummary 1 s₀ st' (Stmt.blockWordsOf items'.toList).flatten := by
+  obtain ⟨hR, hK, hsk⟩ := hI
   obtain ⟨x, r, hs⟩ := hR.cons
   simp only [Parse.blockStep] at h
   rw [Parse.bind_eq (Parse.peek_eq hs)] at h
@@ -6131,7 +6153,7 @@ theorem blockStep_traces {T : Edition} {p : ParseM Stmt}
   · rw [if_pos hc] at h
     simp only [Parse.pure_ok, Prod.mk.injEq] at h
     obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-    exact ⟨hR, hK, hsk, hob⟩
+    exact ⟨hR, hK, hsk⟩
   rw [if_neg hc, Parse.pure_bind] at h
   by_cases he : x.isEof = true
   · rw [if_pos he] at h
@@ -6139,12 +6161,11 @@ theorem blockStep_traces {T : Edition} {p : ParseM Stmt}
   rw [if_neg he, Parse.pure_bind, Parse.bind_ok] at h
   obtain ⟨y, s₁, hy, h⟩ := h
   obtain ⟨hR₁, hK₁, -⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hy
-  obtain ⟨hysk, hyob⟩ := ht _ _ _ hR (hK.target_eq.trans hT) hy
+  have hysk := ht _ _ _ hR (hK.target_eq.trans hT) hy
   simp only [Parse.pure_ok, Prod.mk.injEq] at h
   obtain ⟨⟨rfl, _⟩, rfl⟩ := h
-  refine ⟨hR₁, hK.trans hK₁, ?_, ?_⟩
-  · simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak] using hsk.trans hysk
-  · simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak] using hob.trans hyob
+  refine ⟨hR₁, hK.trans hK₁, ?_⟩
+  simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak] using hsk.trans hysk
 
 theorem parseBlock_traces {T : Edition} {f : Nat}
     (hS : GivesS T (Parse.parseStatement f)) (hTrace : TracesS 1 T (Parse.parseStatement f)) :
@@ -6156,32 +6177,28 @@ theorem parseBlock_traces {T : Edition} {f : Nat}
   obtain ⟨hlk, r, hs, rfl, hR₁⟩ := expectPunct_inv hR hl
   rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
   obtain ⟨items, s₂, hit, h⟩ := h
-  obtain ⟨hR₂, _, hsk, hob⟩ := (iterate_inv
+  obtain ⟨hR₂, _, hsk⟩ := (iterate_inv
     (I := fun a st => Ready st ∧ Kept (past s lb r) st ∧
-      PastSummary 1 (past s lb r) st (Stmt.blockWordsOf a.toList).flatten ∧
-      PastObs (past s lb r) st (Stmt.blockWordsOf a.toList).flatten)
+      PastSummary 1 (past s lb r) st (Stmt.blockWordsOf a.toList).flatten)
     (fun _ _ _ _ _ hI hst => blockStep_traces (s₀ := past s lb r) hS hTrace
       (show (past s lb r).target = T from hT) hI hst)
     _ #[] _ items s₂
-    ⟨hR₁, Kept.refl _, PastSummary.refl 1 _, PastObs.refl _⟩ hit).1
+    ⟨hR₁, Kept.refl _, PastSummary.refl 1 _⟩ hit).1
   rw [Parse.bind_ok] at h
   obtain ⟨rb, s₃, hrb, h⟩ := h
   obtain ⟨hrk, r₃, hs₃, rfl, _⟩ := expectPunct_inv hR₂ hrb
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
-  constructor
-  · obtain ⟨src, hit, hst, hsrc, hprint⟩ := hsk
-    refine ⟨lb :: src ++ [rb], hit, ?_, ?_, ?_⟩
-    · rw [hs, show (past s₂ rb r₃).rest = r₃ from rfl]
-      have hrest : r = src ++ s₂.rest := hst
-      rw [hrest, hs₃]
-      simp
-    · simpa [hlk, hrk] using hsrc.enclose (ho := Or.inr (Or.inr rfl))
-        (hc := Or.inr (Or.inr rfl))
-    · simpa [Stmt.blockWords, List.flatten_append, punctWord, lineBreak] using
-        hprint.enclose (ho := Or.inr (Or.inr rfl)) (hc := Or.inr (Or.inr rfl))
-  · simpa [Stmt.blockWords, List.flatten_append, punctWord, lineBreak, hlk, hrk] using
-      ((PastObs.tok hs).trans hob).trans (PastObs.tok hs₃)
+  obtain ⟨src, hit, hst, hsrc, hprint⟩ := hsk
+  refine ⟨lb :: src ++ [rb], hit, ?_, ?_, ?_⟩
+  · rw [hs, show (past s₂ rb r₃).rest = r₃ from rfl]
+    have hrest : r = src ++ s₂.rest := hst
+    rw [hrest, hs₃]
+    simp
+  · simpa [hlk, hrk] using hsrc.enclose (ho := Or.inr (Or.inr rfl))
+      (hc := Or.inr (Or.inr rfl))
+  · simpa [Stmt.blockWords, List.flatten_append, punctWord, lineBreak] using
+      hprint.enclose (ho := Or.inr (Or.inr rfl)) (hc := Or.inr (Or.inr rfl))
 
 theorem blockStep_inv {T : Edition} {p : ParseM Stmt} (hp : GivesS T p) {s₀ : ParseState} {items items' : Array Stmt}
     {b : Bool} {st st' : ParseState} (hT : s₀.target = T)
@@ -6343,10 +6360,10 @@ theorem parseExpressionStatement_traces {T : Edition} {n : Nat}
     exact absurd h (outOfFuel_ne_ok _ _ _)
   | succ f =>
     obtain ⟨x, r, hs⟩ := hR.cons
-    obtain ⟨_, _, _, e, rfl, _, _, _, _, hsk, hob⟩ :=
+    obtain ⟨_, _, _, e, rfl, _, _, _, _, hsk, _⟩ :=
       parseExpressionStatement_inv (hCB f rfl) hR hT hs h
     simpa only [Stmt.blockWords, List.flatten_append, List.flatten_cons,
-      List.flatten_nil, List.append_nil, punctWord, Expr.tokens] using And.intro hsk hob
+      List.flatten_nil, List.append_nil, punctWord, Expr.tokens] using hsk
 
 /-- `unless c do failAt …`, where the parser went on: `c` holds. -/
 theorem pass_inv {β : Type} {c : Prop} [Decidable c] {t : Token} {msg : String} {K : PUnit → ParseM β}
@@ -6814,11 +6831,10 @@ theorem inFunctionBody_givesBlock {T : Edition} {n : Nat}
   have hR' : Ready { s with inFunction := true, loopDepth := 0 } :=
     ⟨hR.1, hR.2.1, hR.2.2.1, hR.2.2.2⟩
   obtain ⟨hR₁, hK, hw, _, _, hok⟩ := hS _ _ _ hR' hT hb
-  obtain ⟨hsk, hob⟩ := hTrace _ _ _ hR' hT hb
+  have hsk := hTrace _ _ _ hR' hT hb
   refine ⟨⟨hR₁.1, hR₁.2.1, hR₁.2.2.1, hR₁.2.2.2⟩,
-    ⟨hK.eof_eq, rfl, rfl, hK.target_eq⟩, parseBlock_block hb, hw, hok.blockWords, ?_, ?_⟩
-  · exact hsk.pastSkel
-  · exact hob
+    ⟨hK.eof_eq, rfl, rfl, hK.target_eq⟩, parseBlock_block hb, hw, hok.blockWords, ?_⟩
+  exact hsk.pastSkel
 
 theorem mem_separated {sep : String} {w : Word} : ∀ {items : List (List Word)} {x : List Word},
     x ∈ items → w ∈ x → w ∈ separated sep items
@@ -7949,10 +7965,10 @@ theorem withLoop_traces {T : Edition} {p : ParseM Stmt}
   obtain ⟨b, s₂, hb, h⟩ := h
   have hR₁ : Ready { s with loopDepth := s.loopDepth + 1 } :=
     ⟨hR.1, hR.2.1, hR.2.2.1, hR.2.2.2⟩
-  obtain ⟨hsk, hob⟩ := hTrace _ _ _ hR₁ hT hb
+  have hsk := hTrace _ _ _ hR₁ hT hb
   rw [Parse.bind_eq (Parse.modify_eq _ s₂), Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
-  exact ⟨hsk, hob⟩
+  exact hsk
 
 theorem parenTest_traces {β : Type} {T : Edition} (hCB : GivesBlock T blk)
     {s s' : ParseState} {K : Expr → ParseM β} {res : β}
@@ -7981,27 +7997,24 @@ theorem parseStatement_while_traces {T : Edition} {f : Nat}
     {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hk : x.kind = .keyword "while")
     (h : Parse.parseStatement (f + 1) s = .ok st s') :
-    PastSummary 1 s s' st.blockWords.flatten ∧ PastObs s s' st.blockWords.flatten := by
+    PastSummary 1 s s' st.blockWords.flatten := by
   simp only [Parse.parseStatement] at h
   rw [Parse.bind_eq (Parse.peek_eq hs), hk] at h
   simp only at h
   have hx : x.kind ≠ .eof := by rw [hk]; simp
   have hR₁ := hR.past hs (hR.more hs hx)
   rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx))] at h
-  obtain ⟨test, s₁, hR₂, hK₂, htest, hotest, h⟩ := parenTest_traces hCB hR₁ hT h
+  obtain ⟨test, s₁, hR₂, hK₂, htest, _, h⟩ := parenTest_traces hCB hR₁ hT h
   rw [Parse.bind_ok] at h
   obtain ⟨body, s₂, hb, h⟩ := h
   have hT₂ : s₁.target = T := hK₂.target_eq.trans hT
-  obtain ⟨hbody, hobody⟩ := withLoop_traces hBr _ _ _ hR₂ hT₂ hb
+  have hbody := withLoop_traces hBr _ _ _ hR₂ hT₂ hb
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
   have hp := PastSummary.tok hs
     (by simpa only [hk] using (ScanSummary.keyword "while").weaken (show 0 ≤ 1 by decide))
-  constructor
-  · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using
-      (hp.trans (htest.weaken (by decide))).trans hbody
-  · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using
-      ((PastObs.tok hs).trans hotest).trans hobody
+  simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using
+    (hp.trans (htest.weaken (by decide))).trans hbody
 
 theorem parseStatement_if_traces {T : Edition} {f : Nat}
     (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
@@ -8009,23 +8022,22 @@ theorem parseStatement_if_traces {T : Edition} {f : Nat}
     {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hk : x.kind = .keyword "if")
     (h : Parse.parseStatement (f + 1) s = .ok st s') :
-    PastSummary 1 s s' st.blockWords.flatten ∧ PastObs s s' st.blockWords.flatten := by
+    PastSummary 1 s s' st.blockWords.flatten := by
   simp only [Parse.parseStatement] at h
   rw [Parse.bind_eq (Parse.peek_eq hs), hk] at h
   simp only at h
   have hx : x.kind ≠ .eof := by rw [hk]; simp
   have hR₁ := hR.past hs (hR.more hs hx)
   rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx))] at h
-  obtain ⟨test, s₁, hR₂, hK₂, htest, hotest, h⟩ := parenTest_traces hCB hR₁ hT h
+  obtain ⟨test, s₁, hR₂, hK₂, htest, _, h⟩ := parenTest_traces hCB hR₁ hT h
   rw [Parse.bind_ok] at h
   obtain ⟨tb, s₂, htb, h⟩ := h
   have hT₂ : s₁.target = T := hK₂.target_eq.trans hT
   obtain ⟨hR₃, hK₃, _⟩ := hBr _ _ _ hR₂ hT₂ htb
-  obtain ⟨htbsk, htbob⟩ := hTrace _ _ _ hR₂ hT₂ htb
+  have htbsk := hTrace _ _ _ hR₂ hT₂ htb
   have hp := PastSummary.tok hs
     (by simpa only [hk] using (ScanSummary.keyword "if").weaken (show 0 ≤ 1 by decide))
   have hhead := (hp.trans (htest.weaken (by decide))).trans htbsk
-  have hohead := ((PastObs.tok hs).trans hotest).trans htbob
   obtain ⟨y, r₂, hs₂⟩ := hR₃.cons
   rw [Parse.bind_eq (Parse.peek_eq hs₂)] at h
   by_cases he : y.isKeyword "else" = true
@@ -8034,22 +8046,17 @@ theorem parseStatement_if_traces {T : Edition} {f : Nat}
     have hy : y.kind ≠ .eof := by rw [hyk]; simp
     rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₂ hy)), Parse.bind_ok] at h
     obtain ⟨eb, s₃, heb, h⟩ := h
-    obtain ⟨hebsk, hebob⟩ := hTrace _ _ _ (hR₃.past hs₂ (hR₃.more hs₂ hy))
+    have hebsk := hTrace _ _ _ (hR₃.past hs₂ (hR₃.more hs₂ hy))
       (hK₃.target_eq.trans hT₂) heb
     rw [Parse.pure_bind, Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     have helse := PastSummary.tok hs₂
       (by simpa only [hyk] using (ScanSummary.keyword "else").weaken (show 0 ≤ 1 by decide))
-    constructor
-    · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, hyk, List.append_assoc] using
-        (hhead.trans helse).trans hebsk
-    · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, hyk, List.append_assoc] using
-        (hohead.trans (PastObs.tok hs₂)).trans hebob
+    simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, hyk, List.append_assoc] using
+      (hhead.trans helse).trans hebsk
   · rw [if_neg he, Parse.pure_bind, Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
-    constructor
-    · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using hhead
-    · simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using hohead
+    simpa [Stmt.blockWords, Expr.tokens, keywordWord, punctWord, lineBreak, hk, List.append_assoc] using hhead
 
 theorem parseStatement_jump_traces {f : Nat}
     {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token} {word : String}
@@ -8089,14 +8096,14 @@ theorem parseTry_traces {T : Edition} {f : Nat}
     {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
     (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r) (hk : x.kind = .keyword "try")
     (hp : Parse.parseTry (Parse.parseBlock f) s = .ok st s') :
-    PastSummary 1 s s' st.blockWords.flatten ∧ PastObs s s' st.blockWords.flatten := by
+    PastSummary 1 s s' st.blockWords.flatten := by
   have hx : x.kind ≠ .eof := by rw [hk]; simp
   simp only [Parse.parseTry] at hp
   rw [Parse.bind_eq (advance_past hR hs hx), Parse.bind_ok] at hp
   obtain ⟨b, s₁, hb, hp⟩ := hp
   have hR₀ := hR.past hs (hR.more hs hx)
   obtain ⟨hR₁, hK₁, _⟩ := hBlk _ _ _ hR₀ hT hb
-  obtain ⟨hbsk, hbob⟩ := hTrace _ _ _ hR₀ hT hb
+  have hbsk := hTrace _ _ _ hR₀ hT hb
   have hT₁ : s₁.target = T := hK₁.target_eq.trans hT
   rw [Parse.bind_ok] at hp
   obtain ⟨caught, s₂, hc, hp⟩ := hp
@@ -8118,25 +8125,20 @@ theorem parseTry_traces {T : Edition} {f : Nat}
     obtain ⟨hrk, rr, hsr, rfl, hR₅⟩ := expectPunct_inv hR₄ hrp
     rw [Parse.bind_ok] at hp
     obtain ⟨handler, s₆, hh, hp⟩ := hp
-    obtain ⟨hhsk, hhob⟩ := hTrace _ _ _ hR₅ hT₁ hh
+    have hhsk := hTrace _ _ _ hR₅ hT₁ hh
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at hp
     obtain ⟨rfl, rfl⟩ := hp
     have hnsummary := PastSummary.tok hsn
       (by simpa [hn] using (ScanSummary.ident name).weaken (show 0 ≤ 1 by decide))
     have hparams := hnsummary.enclosed hsl hsr (.inl hlk) (.inl hrk)
-    have hoparams := ((PastObs.tok hsl).trans (PastObs.tok hsn)).trans (PastObs.tok hsr)
     have htry := PastSummary.tok hs
       (by simpa [hk] using (ScanSummary.keyword "try").weaken (show 0 ≤ 1 by decide))
     have hcatch := PastSummary.tok hs₁
       (by simpa [hct] using (ScanSummary.keyword "catch").weaken (show 0 ≤ 1 by decide))
-    constructor
-    · simpa [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak,
-        hk, hct, hlk, hrk, hn, List.append_assoc] using
-        ((((htry.trans (hbsk.weaken (by decide))).trans hcatch).trans
-          (hparams.weaken (by decide))).trans (hhsk.weaken (by decide)))
-    · simpa [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak,
-        hk, hct, hlk, hrk, hn, List.append_assoc] using
-        (((((PastObs.tok hs).trans hbob).trans (PastObs.tok hs₁)).trans hoparams).trans hhob)
+    simpa [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak,
+      hk, hct, hlk, hrk, hn, List.append_assoc] using
+      ((((htry.trans (hbsk.weaken (by decide))).trans hcatch).trans
+        (hparams.weaken (by decide))).trans (hhsk.weaken (by decide)))
   · rw [if_neg hcatch] at hp
     exact False.elim (Parse.unexpected_ne_ok _ _ _ _ _ hp)
 
@@ -8168,19 +8170,16 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
         by_cases hb : p = "{"
         · subst hb
           simp only at h
-          obtain ⟨hsk, hob⟩ := outputs.blockTrace _ _ _ hR hT h
-          exact ⟨hsk.weaken (by decide), hob⟩
+          exact (outputs.blockTrace _ _ _ hR hT h).weaken (by decide)
         by_cases hsemi : p = ";"
         · subst hsemi
           simp only at h
           have hxne : x.kind ≠ .eof := by rw [hk]; simp
           rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hxne)), Parse.pure_ok] at h
           obtain ⟨rfl, rfl⟩ := h
-          constructor
-          · exact ⟨[x], false, by simpa [past] using hs,
-              by simpa [hk] using ScanSummary.semicolon,
-              by simpa [Stmt.blockWords, punctWord] using ScanSummary.semicolon⟩
-          · simpa [Stmt.blockWords, punctWord, hk] using PastObs.tok hs
+          exact ⟨[x], false, by simpa [past] using hs,
+            by simpa [hk] using ScanSummary.semicolon,
+            by simpa [Stmt.blockWords, punctWord] using ScanSummary.semicolon⟩
         simp [hb, hsemi] at h
         exact outputs.expressionTrace _ _ _ hR hT h
       | ident name =>
@@ -8197,17 +8196,17 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
         · subst hwhile
           exact parseStatement_while_traces outputs.callback hBr hR hT hs hk horiginal
         by_cases hjump : word = "break" ∨ word = "continue"
-        · exact parseStatement_jump_traces hR hs hk hjump horiginal
+        · exact (parseStatement_jump_traces hR hs hk hjump horiginal).1
         by_cases htry : word = "try"
         · subst htry
           simp only at h
           exact parseTry_traces outputs.block outputs.blockTrace hR hT hs hk h
         by_cases hret : word = "return"
         · subst hret
-          exact parseStatement_return_traces outputs.callback hR hT hs hk horiginal
+          exact (parseStatement_return_traces outputs.callback hR hT hs hk horiginal).1
         by_cases hthrow : word = "throw"
         · subst hthrow
-          exact parseStatement_throw_traces outputs.callback hR hT hs hk horiginal
+          exact (parseStatement_throw_traces outputs.callback hR hT hs hk horiginal).1
         by_cases hexpr : word ∈ ["true", "false", "null", "typeof", "void", "new", "this"]
         · simp only [List.mem_cons, List.not_mem_nil, or_false] at hexpr
           rcases hexpr with rfl | rfl | rfl | rfl | rfl | rfl | rfl

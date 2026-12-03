@@ -960,6 +960,7 @@ def extras : List Group := [
     ``Syntax.BracketBalanced.one, ``Syntax.BracketBalanced.enclose,
     ``Syntax.bracketDepth_openPrefix, ``Syntax.ScanEq.brackets,
     ``Syntax.ObsLE.refl, ``Syntax.ObsLE.of_eq, ``Syntax.ObsLE.trans, ``Syntax.ObsLE.append, ``Syntax.ObsLE.cons,
+    ``Syntax.closeObs_blockArrow, ``Syntax.ObsLE.blockArrow,
     ``Syntax.ObsFollows.prefix, ``Syntax.ObsFollows.of_obsLE, ``Syntax.FlagLE.fst, ``Syntax.followObs_flagLE,
     ``Syntax.closeObs_flagLE, ``Syntax.FlagLE.refl, ``Syntax.FlagLE.append, ``Syntax.ObsLE.of_flagLE,
     ``Syntax.flagLE_sameLine, ``Syntax.obsLE_sameLine, ``Syntax.followObs_end, ``Syntax.closeObs_end,
