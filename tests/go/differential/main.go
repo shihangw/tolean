@@ -1865,6 +1865,36 @@ condition string
 
 var regressionCases = []regression{
 {
+name: "review 460 struct equality operands precede an earlier field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct inequality operands precede an earlier field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct comparison with reversed field order",
+source: "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 nested struct comparison in a field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], !(Atom{ys[13]} != Atom{0}) == true}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct comparison outside index assignments",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\tys := []int{0, 1}\n\tt := Target{ys[12], Atom{ys[13]} == Atom{0}}\n\treturn t.I + j\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
 name: "computed nested index needs an early arithmetic phase",
 source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, -1) == 0",

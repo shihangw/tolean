@@ -811,6 +811,12 @@ theorem divide_out {op : tolean.IR.Division} {o : BinOp}
               simp [h3, tolean.IR.Division.apply]
   · exact absurd h reject_ne_ok
 
+/-- The typed operand marker changes only the check-order analysis. -/
+theorem structOperand_eval (a : IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext .structOperand [a]) = IR.Expr.eval fs fuel ρ a := by
+  simp only [IR.Expr.eval, IR.Expr.evalList]
+  cases IR.Expr.eval fs fuel ρ a <;> rfl
+
 /-- The code of a binary operator gives what the interpreter gives on the
 values of the operands, or the interpreter panics on a zero divisor. -/
 theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .ok (c, t))
@@ -858,6 +864,13 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv
       obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_eq hv
+      rw [structOperand_eval] at hx hy
+      exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
+        (by simp [Eval.binary, he]) (by simp [divisors, divisors.divisorsList])⟩
+    · simp only [pure_ok, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      rw [out_decide] at hv
+      obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_eq hv
       exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
         (by simp [Eval.binary, he]) (by simp [divisors])⟩
     · exact absurd h reject_ne_ok
@@ -879,6 +892,13 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
             (by decide) (by simp [Eval.binary, Eval.eqVal, tolean.Go.isNil])
             (by simp [divisors, divisors.divisorsList])⟩
       · exact absurd h reject_ne_ok
+    · simp only [pure_ok, Prod.mk.injEq] at h
+      obtain ⟨rfl, -⟩ := h
+      rw [out_decide] at hv
+      obtain ⟨x, y, r, hx, hy, he, rfl⟩ := out_ne hv
+      rw [structOperand_eval] at hx hy
+      exact ⟨_, _, hx, hy, binaryOut_plain (by decide) (by decide) (by decide) (by decide)
+        (by simp [Eval.binary, he]) (by simp [divisors, divisors.divisorsList])⟩
     · simp only [pure_ok, Prod.mk.injEq] at h
       obtain ⟨rfl, -⟩ := h
       rw [out_decide] at hv

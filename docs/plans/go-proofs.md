@@ -84,7 +84,7 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-An index check inside a call, `len`, `&&` or `||`, mixed in one statement
+An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand, mixed in one statement
 with a check outside these operations, is refused: gc tests the inner check first
 ([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
 slice bound `xs[a:]` comes after another check is refused too, because gc
@@ -105,6 +105,12 @@ phases, including conversions, unary plus, fields reached through another
 index and computations inside a nested index. The translator retains the source expression to
 distinguish conversions that the IR erases
 ([decision](../decisions/2026-12-01-go-slice-assign.md)).
+
+Struct-comparison operands keep a typed marker through the check-order
+analysis. A mixture of their hoisted checks with ordinary checks is refused,
+including inside literal fields and outside index assignments. This
+pre-existing main bug and the remaining phase restrictions are tracked in
+#462.
 
 ### Methods and effects
 

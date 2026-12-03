@@ -1,9 +1,11 @@
 // Command ordercheck checks the 416 assignment shapes from the second review
 // of PR #460 against Go, the interpreter and the IR. Refusals are allowed.
 // Run from tests/go with go run ./ordercheck after lake build.
+// Use --struct for the review's 460-shape struct-comparison matrix.
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +15,8 @@ import (
 )
 
 func main() {
+	structs := flag.Bool("struct", false, "Check the 460-shape struct-comparison matrix.")
+	flag.Parse()
 	root, err := filepath.Abs("../..")
 	must(err)
 	dir, err := os.MkdirTemp("", "tolean-ordercheck-")
@@ -49,8 +53,11 @@ func main() {
 		"Pair{ys[j] == 0, 0}.I",
 		"Pair{ys[j] == 0 && flag, ys[j+1]}.I",
 	}
+	if *structs {
+		left, right = structShapes(left)
+	}
 	var src, runner strings.Builder
-	src.WriteString("package main\n\ntype Pair struct { B bool; I int }\ntype Bool bool\nfunc Id(i int) int { return i }\n")
+	src.WriteString("package main\n\ntype Pair struct { B bool; I int }\ntype Reverse struct { I int; B bool }\ntype S struct { V int }\ntype Triple struct { A int; B bool; I int }\ntype Bool bool\nfunc Id(i int) int { return i }\n")
 	runner.WriteString("package main\nimport \"fmt\"\nfunc call(f func(int,bool,int) int) (r string) { defer func(){ if p:=recover();p!=nil { r=fmt.Sprint(p) } }(); return fmt.Sprint(f(677,true,0)) }\nfunc main(){\n")
 	var names, labels []string
 	for _, l := range left {
@@ -76,6 +83,7 @@ func main() {
 	}
 	var lean strings.Builder
 	lean.WriteString("import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n")
+	fmt.Fprintf(&lean, "def structMatrix : Bool := %t\n", *structs)
 	fmt.Fprintf(&lean, "def src : String := %s\n", strconv.Quote(src.String()))
 	lean.WriteString("def roots : List String := [\"Id\"")
 	for _, n := range names {
@@ -100,10 +108,11 @@ def text : Option (Except Eval.Val Eval.Val) → String
   let fs := IR.functions (translated.map (·.1))
   let program := Eval.program f.decls
   let accepted := translated.map (·.2.name)
-  unless accepted.contains "F14" do
-    throw (IO.userError "the original deferred-index regression was refused")
-  unless accepted.contains "F352" && accepted.contains "F183" do
-    throw (IO.userError "the unary-minus or dynamic-struct recovery was refused")
+  if !structMatrix then
+    unless accepted.contains "F14" do
+      throw (IO.userError "the original deferred-index regression was refused")
+    unless accepted.contains "F352" && accepted.contains "F183" do
+      throw (IO.userError "the unary-minus or dynamic-struct recovery was refused")
   let mut count := 0
   let mut mismatches := 0
   for (n, label, want) in cases do
@@ -115,7 +124,11 @@ def text : Option (Except Eval.Val Eval.Val) → String
         mismatches := mismatches + 1
         IO.println s!"MISMATCH {n}: {label}: gc={want}, Eval={ev}, IR={ir}"
   IO.println s!"assignment matrix: {count} accepted of {cases.length}, {mismatches} mismatches"
-  unless count == 105 do throw (IO.userError s!"expected 105 accepted shapes, got {count}")
+  if structMatrix then
+    unless cases.length == 460 && count == 135 do
+      throw (IO.userError s!"expected 135 accepted of 460 struct shapes, got {count}")
+  else
+    unless count == 105 do throw (IO.userError s!"expected 105 accepted shapes, got {count}")
   unless mismatches == 0 do throw (IO.userError "ordering mismatch")
 `)
 	path := filepath.Join(dir, "Matrix.lean")

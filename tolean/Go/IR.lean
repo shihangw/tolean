@@ -62,6 +62,8 @@ inductive ExprExt where
   | sliceSet
   /-- `Go.sliceSet` after the eager index-value checks, then the right side. -/
   | sliceSetIndexFirst
+  /-- A typed marker for a materialized struct-comparison operand. -/
+  | structOperand
   /-- `(a ++ b)` on two lists: `append(a, b…)` of a slice. -/
   | sliceAppend
   /-- `(Go.after c m)`: the value `m`, after the output has evaluated `c`. -/
@@ -168,6 +170,7 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .sliceFromFault, [a, b] => s!"({leanName names "Go.sliceFromFault"} {arg a} {arg b})"
   | .sliceSet, [a, b, v] => s!"({leanName names "Go.sliceSet"} {arg a} {arg b} {arg v})"
   | .sliceSetIndexFirst, [a, b, v] => s!"({leanName names "Go.sliceSet"} {arg a} {arg b} {arg v})"
+  | .structOperand, [a] => a
   | .sliceAppend, [a, b] => s!"({a} ++ {b})"
   | .after, [a, b] => s!"({leanName names "Go.after"} {arg a} {arg b})"
   | .upTo, [a, b] => s!"({leanName names "Go.upTo"} {arg a} {arg b})"

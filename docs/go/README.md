@@ -292,7 +292,8 @@ gives the reasons. The corpus package `strbytes` shows the output.
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
 Go might not evaluate. It also refuses a statement that mixes an index inside
-a call, `len`, `&&` or `||` with a division or an index outside these operations,
+a call, `len`, `&&`, `||` or a struct-comparison operand with a division
+or an index outside these operations,
 such as `s[1][len(s[3])]`: gc tests the check in the argument first, which
 the specification allows
 ([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
@@ -305,6 +306,13 @@ rule applies inside the base and the bound of each slice, so
 `return a, b` and `a, b := …`. A slice whose base and bound both have checks,
 such as `ss[:][3][1/x:]`, is refused too, because gc may test the bound
 first. The corpus package `divide` shows the output.
+
+gc also materializes the operands of struct `==` and `!=` before ordinary
+checks in the surrounding expression. The translator retains a typed IR
+marker for these operands, even inside a literal field or another
+comparison. It refuses mixed hoisted and ordinary checks until their order
+is modeled. This closes a pre-existing hole on main
+([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but

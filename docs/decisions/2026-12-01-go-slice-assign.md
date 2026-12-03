@@ -175,3 +175,32 @@ right-side `ys[j]`. With `x = 20` and the same `j`, gc reports `[677]` before
 the nested element check `[13]`. Runtime-backed refusal tests cover both
 cases. Supporting this form needs an eager bound computation followed by a
 deferred element check, not the existing single eager mode.
+
+### Review follow-up: struct-comparison operands (#460, #462)
+
+gc materializes the operands of struct `==` and `!=` before ordinary
+surrounding checks. In `Target{ys[12], Atom{ys[13]} == Atom{0}}`, it checks
+`[13]` first even though the `[12]` field comes first. The interpreter
+evaluates fields in order, so this mixture must be refused until its
+hoisting is modeled. This hole already existed on main. The direct-struct
+recovery exposed it again after the earlier head had refused the checked
+assignment.
+
+The translator now marks each struct-comparison operand while its type is
+still known. The Go IR's `structOperand` is an identity in the evaluator
+and printer, but `orderScope` treats its checks as hoisted. Scalar equality
+is unchanged. The marker propagates through nested comparisons, Boolean
+operators, fields and literal elements, so the ordinary expression guard
+also refuses the bad mixture outside index assignments.
+
+The new auxiliary `Proof.structOperand_eval` proves that the marker does
+not change a value. Existing theorem statements are unchanged. Runtime
+regressions cover equality, inequality, reversed field order, a nested
+comparison and a plain local declaration. The first two reproduce the
+reported order mismatch; the others cover the guard's scope.
+
+`go run ./ordercheck --struct` runs the reviewer's complete 460-shape
+integer-first struct matrix. It requires 135 accepted shapes and zero
+mismatches. The original 416-shape matrix still requires 105 accepted
+shapes and zero mismatches. Mixed checked struct-comparison operands are
+another refused family tracked by #462.

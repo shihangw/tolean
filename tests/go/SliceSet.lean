@@ -73,6 +73,11 @@ private def refused (src : String) : Bool :=
 #guard Pure.orderScope (.matchNull "x" (.int 0) (.int 1)) == none
 #guard Pure.orderScope (.propAnd (.bool true) (.bool false)) == none
 #guard Pure.orderScope (.propOr (.bool true) (.bool false)) == none
+-- Typed comparison operands retain their materialization phase at any depth.
+#guard Pure.orderScope (.ext .structOperand [.ext .sliceAt [.var "ys", .int 13, .int 0]]) == some (true, false)
+#guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
+#guard refused "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]; return xs[0]\n}\n"
+#guard refused "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]; return xs[0]\n}\n"
 #guard panics "xs := []int{1}; xs[x] = 10 / (x - 3); return 0" 3 "runtime error: integer divide by zero"
 #guard panics "xs := []int{1}; xs[10 / x] = xs[x]; return 0" 0 "runtime error: integer divide by zero"
 -- Arithmetic index values are eager; only the target check is deferred.

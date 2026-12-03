@@ -528,6 +528,8 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
       match nilOther a b with
       | some x => pure (.ext .isNil [x], .bool)
       | none => reject sp "the subset compares an error only with nil"
+    | some (.strct _) =>
+      pure (.decide (.eq (.ext .structOperand [a]) (.ext .structOperand [b])), .bool)
     | some _ => pure (.decide (.eq a b), .bool)
     | none => reject sp "the operands do not have one type"
   | .ne =>
@@ -537,6 +539,8 @@ def translateBinary (sp : Span) (o : BinOp) (a : IR.Expr) (ta : Ty) (b : IR.Expr
       match nilOther a b with
       | some x => pure (.not (.ext .isNil [x]), .bool)
       | none => reject sp "the subset compares an error only with nil"
+    | some (.strct _) =>
+      pure (.decide (.ne (.ext .structOperand [a]) (.ext .structOperand [b])), .bool)
     | some _ => pure (.decide (.ne a b), .bool)
     | none => reject sp "the operands do not have one type"
 
@@ -822,7 +826,8 @@ when the checks of each part of an expression all sit in such arguments, or
 none of them does. -/
 
 /-- Combines what two parts hold: a check inside a call, `len`, `append` or
-binary logical operation, and an ordinary check outside them. -/
+binary logical operation or a struct-comparison operand, and an ordinary
+check outside them. -/
 def orderJoin : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
   | some (h₁, p₁), some (h₂, p₂) => some (h₁ || h₂, p₁ || p₂)
   | _, _ => none
@@ -832,12 +837,14 @@ def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
   | some (h, p) => if h && p then none else some (h || p, false)
   | none => none
 
-/-- Whether `c` holds a check inside a call, `len`, `append`, `&&` or `||`,
-and whether it holds an ordinary check outside them. Mixed operands and
+/-- Whether `c` holds a check inside a call, `len`, `append`, `&&`, `||` or
+a materialized struct-comparison operand, and whether it holds an ordinary
+check outside them. Mixed operands and
 unsupported IR forms give `none`. In particular, Go has no conditional
 expression; shared IR conditionals and other short-circuit forms must not
 silently count as check-free if a future translation starts emitting them. -/
 def orderScope : IR.Expr → Option (Bool × Bool)
+  | .ext .structOperand args => orderHoist (orderList args)
   | .call _ args => orderHoist (orderList args)
   | .ext .byteLen args => orderHoist (orderList args)
   | .ext .sliceLen args => orderHoist (orderList args)
@@ -983,7 +990,7 @@ interpreter's order. -/
 def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
   let r ← translateExpr ctx env exprFuel e
   unless orderKnown r.1 do
-    reject e.span "gc may test a check inside a call, len, && or ||, or the bound of xs[a:], before the other checks"
+    reject e.span "gc may test checks inside a call, len, &&, || or a struct comparison, or the bound of xs[a:], before the other checks"
   pure r
 
 theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
@@ -1001,7 +1008,7 @@ def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
     TM (List (IR.Expr × Ty)) := do
   let codes ← translateArgs ctx env exprFuel es
   unless orderKnown (.tuple (codes.map (·.1))) do
-    reject sp "gc may test a check inside a call, len, && or ||, or the bound of xs[a:], before the other checks"
+    reject sp "gc may test checks inside a call, len, &&, || or a struct comparison, or the bound of xs[a:], before the other checks"
   pure codes
 
 theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
