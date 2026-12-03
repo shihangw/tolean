@@ -192,7 +192,24 @@ def parse (source : String) (target : Edition := .default) : Except String (Patt
   if !after.rest.isEmpty then throw "unmatched regular expression closing parenthesis"
   return (p, after.captures)
 
-def literal (source : String) (target : Edition) : Except String Regex :=
-  (parse source target).map fun (pattern, count) => ⟨pattern, count⟩
+/-- The flags that the model has, from a flag string that the lexer has
+already checked (each of g, i, m, s, u and y at most once). `u` and `y`
+stay outside: `u` changes the pattern grammar and matching on code points,
+and `y` makes `lastIndex` observable. -/
+def flagsOf (flags : String) : Except String Flags :=
+  if flags.contains 'u' then throw "the regular expression flag 'u' is not supported"
+  else if flags.contains 'y' then throw "the regular expression flag 'y' is not supported"
+  else pure { global := flags.contains 'g', ignoreCase := flags.contains 'i',
+              multiline := flags.contains 'm', dotAll := flags.contains 's' }
+
+/-- A literal with its flags. With `i`, the pattern must be ASCII, so that
+Canonicalize gives the same result on every Unicode version
+(`JSRegExp.canonicalize`). -/
+def literal (source : String) (target : Edition) (flags : String := "") : Except String Regex := do
+  let f ← flagsOf flags
+  let (pattern, count) ← parse source target
+  if f.ignoreCase && !pattern.ascii then
+    throw "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"
+  return ⟨pattern, count, f⟩
 
 end tolean.TypeScript.Syntax.RegExp

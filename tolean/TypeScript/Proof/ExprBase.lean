@@ -1608,6 +1608,47 @@ theorem binary_exp_literal {l r : Expr} {ρ : Eval.Env N} {k : Nat} {x : Int}
     · rintro rfl
       exact ⟨s', s', ⟨rfl, rfl⟩, by simp [ht]⟩
 
+/-- A regular expression literal that the translator accepts is the literal
+that `Syntax.RegExp.literal` reads, with its flags. -/
+theorem regexpLiteral_code {s : Span} {source : String} {target : Edition} {flags : String}
+    {global : Bool} {ctx ctx' : Ctx} {c : Code}
+    (h : regexpLiteral s source target flags global ctx = .ok c ctx') :
+    ∃ r, Syntax.RegExp.literal source target flags = .ok r ∧ c.code = .ext (.regexpLiteral r) [] := by
+  unfold regexpLiteral at h
+  simp only [bind_ok, requireFeature_ok] at h
+  obtain ⟨_, s₁, -, h⟩ := h
+  split at h
+  · simp only [bind_ok] at h
+    obtain ⟨_, _, h, -⟩ := h
+    exact absurd h (reject_ne_ok _ _ _ _ _)
+  simp only [pure_bind] at h
+  split at h
+  · simp only [bind_ok, requireFeature_ok] at h
+    obtain ⟨_, _, -, h⟩ := h
+    cases hl : Syntax.RegExp.literal source target flags with
+    | error _ => simp only [hl] at h; exact absurd h (reject_ne_ok _ _ _ _ _)
+    | ok r =>
+      simp only [hl, pure_ok] at h
+      exact ⟨r, rfl, by rw [← h.1]⟩
+  · cases hl : Syntax.RegExp.literal source target flags with
+    | error _ => simp only [hl] at h; exact absurd h (reject_ne_ok _ _ _ _ _)
+    | ok r =>
+      simp only [hl, pure_ok] at h
+      exact ⟨r, rfl, by rw [← h.1]⟩
+
+/-- The code of an accepted regular expression literal gives the regular
+expression that the interpreter gives. -/
+theorem regexpLiteral_sim {env : Translate.Env} {s : Span} {source : String} {target : Edition}
+    {flags : String} {global : Bool} {ctx ctx' : Ctx} {c : Code}
+    (h : regexpLiteral s source target flags global ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.regexp s source target flags) c.code := by
+  obtain ⟨r, hl, hc⟩ := regexpLiteral_code h
+  intro ρs ρo v _ _ hv
+  rw [hc] at hv
+  simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] at hv
+  subst v
+  simp [Eval.eval, hl, Except.toOption]
+
 /-- The parts that `concatParts?` picks convert the operands as the
 interpreter's rule for `+` does. -/
 theorem concatParts?_binary {s t : Ty} {left right : IR.StringPart}
@@ -3886,7 +3927,7 @@ theorem out_dateOfNumber {a : IR.Expr} {ρ : Eval.Env N} {v : Val N}
 theorem out_regexpTest {a b : IR.Expr} {ρ : Eval.Env N} {v : Val N}
     (h : IR.Expr.eval fs fuel ρ (.ext .regexpTest [a, b]) = some v) :
     ∃ r s, IR.Expr.eval fs fuel ρ a = some (.regexp r) ∧
-      IR.Expr.eval fs fuel ρ b = some (.str s) ∧ v = .bool (r.test s) := by
+      IR.Expr.eval fs fuel ρ b = some (.str s) ∧ r.flags.global = false ∧ v = .bool (r.test s) := by
   simp only [IR.Expr.eval, IR.Expr.evalList] at h
   cases ha : IR.Expr.eval fs fuel ρ a with
   | none => simp [ha] at h
@@ -3896,17 +3937,19 @@ theorem out_regexpTest {a b : IR.Expr} {ρ : Eval.Env N} {v : Val N}
     | some vb =>
       simp [ha, hb] at h
       cases va with
-      | regexp r => cases vb <;> simp_all [IR.ExprExt.apply]
+      | regexp r =>
+        cases vb <;> simp [IR.ExprExt.apply] at h
+        exact ⟨r, _, rfl, rfl, h.1, h.2.symm⟩
       | _ => simp [IR.ExprExt.apply] at h
 
 theorem eval_regexpCall (sp sp' : Span) (recv arg : Expr)
     (hr : recv.namesGlobal = false) (ρ : Eval.Env N) {r : JSRegExp.Regex} {s : JSString}
     (hrecv : Eval.eval m fuel ρ recv = some (.regexp r))
-    (harg : Eval.eval m fuel ρ arg = some (.str s)) :
+    (harg : Eval.eval m fuel ρ arg = some (.str s)) (hg : r.flags.global = false) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv "test") [arg]) = some (.bool (r.test s)) := by
   rw [Eval.eval]
   all_goals first
-    | (rw [hrecv, harg]; rfl)
+    | (rw [hrecv]; simp [hg, harg])
     | (intros; subst_vars; simp [Expr.namesGlobal] at hr; done)
     | (intros; subst_vars; simp [Eval.eval] at harg; done)
     | simp
@@ -4050,7 +4093,10 @@ theorem translateArrayCall_sound {F : Nat}
     obtain ⟨t, vs, ht, hvs, hval⟩ := stringCall_sound fs fuel h hv
     rw [eval_value] at ht
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs ht
-    have hargs := mapM_sim m fs fuel (fun e ctx c ctx' he => ihE _ _ _ _ _ _ he) args _ codes _ hcodes
+    have hargs := mapM_sim m fs fuel (fun e ctx c ctx' he => by
+        split at he
+        · exact regexpLiteral_sim m fs fuel he
+        · exact ihE _ _ _ _ _ _ he) args _ codes _ hcodes
       ρs ρo vs ha hs hvs
     rw [eval_stringCall m fuel _ _ _ _ _ hr (by simpa using harg) _ hrecv]
     simp [hargs, hval]
@@ -4073,11 +4119,11 @@ theorem translateArrayCall_sound {F : Nat}
       simp only [pure_ok] at h
       obtain ⟨rfl, -⟩ := h
       intro ρs ρo v ha hs hv
-      obtain ⟨r, text, hregex, htext, rfl⟩ := out_regexpTest fs fuel hv
+      obtain ⟨r, text, hregex, htext, hg, rfl⟩ := out_regexpTest fs fuel hv
       rw [eval_value] at hregex htext
       exact eval_regexpCall m fuel _ _ _ _ hr _
         (ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hregex)
-        (ihE _ _ _ _ _ _ hinput ρs ρo _ ha hs htext)
+        (ihE _ _ _ _ _ _ hinput ρs ρo _ ha hs htext) hg
     · simp [hm] at h
   simp only [bind_ok, orReject_ok] at h
   obtain ⟨elem, s₂, ⟨-, rfl⟩, h⟩ := h

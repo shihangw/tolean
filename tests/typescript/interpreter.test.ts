@@ -3056,7 +3056,7 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
     's.replace(/(?:a)/, "$1")',
     's.replace(/(?:(a))/, "$12")',
     's.replace(/(?:a)/, s)',
-    's.replace(/(?:a)/g, "x")',
+    's.replaceAll(/(?:a)/, "x")',
     's.replace(/(?:a)/, () => "x")',
   ];
   const programs = bodies.map(body => ({
@@ -3069,9 +3069,13 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
   for (const result of results) expect(result.accepted).not.toBe(true);
 });
 
-test('RegExp flags reach the translator, which still refuses each of them', () => {
-  const bodies = ['g', 'i', 'm', 's', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x']
-    .map(flags => `/(?:a)/${flags}.test(s)`);
+test('RegExp flags that the model leaves out are refused', () => {
+  // `g` is refused on `test`, `u` and `y` everywhere, and `i` on a
+  // pattern that is not ASCII.
+  const bodies = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', 'iu', 'my']
+    .map(flags => `/(?:a)/${flags}.test(s)`)
+    .concat(['/(?:é)/i.test(s)', '/(?:\\s)/i.test(s)', '/(?:[a-é])/i.test(s)',
+      's.replace(/(?:a)/y, "x") === s', 's.replaceAll(/(?:a)/u, "x") === s']);
   const programs = bodies.map(body => ({
     source: `export function f(s: string): boolean { return ${body}; }`,
     calls: [],
@@ -3080,6 +3084,55 @@ test('RegExp flags reach the translator, which still refuses each of them', () =
   expect(run.status, run.stderr).toBe(0);
   const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
   for (const result of results) expect(result.accepted).not.toBe(true);
+});
+
+test('RegExp flags i, m and s on test agree with Node', () => {
+  const patterns = ['^a$', 'a.b', '^[a-c]+$', '[^A-C]', 'B', 'k', '^$', '.$', '^\\d[x-z]', '[_-z]', 'ab|^c'];
+  const flagSets = ['', 'i', 'm', 's', 'im', 'is', 'ms', 'ims'];
+  const inputs = ['', 'a', 'A', 'b\na', 'a\nb', 'a\rb', 'a\u2028b', 'AB\n', 'K', '\u212A', '\u017F',
+    'É', 'é', '_', '[', '^', '1X', 'x\nC', 'c\u2029', '\uD800'];
+  const cases = patterns.flatMap(pattern => flagSets.map(flags => ({ pattern, flags })));
+  const programs = cases.map(({ pattern, flags }) => ({
+    source: `export function f(s: string): boolean { return /(?:${pattern})/${flags}.test(s); }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags }] of cases.entries()) {
+    expect(results[i]?.accepted, `/${pattern}/${flags}`).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `/${pattern}/${flags}: ${JSON.stringify(s)}`)
+        .toEqual(new RegExp(pattern, flags).test(s));
+    }
+  }
+});
+
+test('RegExp replace and replaceAll with g agree with Node, also after empty matches', () => {
+  const patterns = ['', 'a', 'a*', '(a?)*b', 'a|', '^', '$', 'b|$', '(a)(b)?', '^.', '.$', 'A'];
+  const flagSets = ['g', 'gi', 'gm', 'gs', 'gims'];
+  const templates = ['', 'x', '[$&]', '<$`|$\'>', '😀'];
+  const inputs = ['', 'a', 'ab', 'aab', 'bab', 'a\nb\na', 'AaB', '\uD800a\uDC00', 'aaa'];
+  const cases = patterns.flatMap(pattern => flagSets.flatMap(flags =>
+    templates.flatMap(template => ['replace', 'replaceAll'].map(method => ({ pattern, flags, template, method })))));
+  const programs = cases.map(({ pattern, flags, template, method }) => ({
+    source: `export function f(s: string): string {
+      return s.${method}(/(?:${pattern})/${flags}, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags, template, method }] of cases.entries()) {
+    const label = `${method} /${pattern}/${flags} ${template}`;
+    expect(results[i]?.accepted, label).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      const regex = new RegExp(pattern, flags);
+      const expected = method === 'replace' ? s.replace(regex, template) : s.replaceAll(regex, template);
+      expect(results[i]?.results[j]?.value, `${label}: ${JSON.stringify(s)}`).toEqual(encode(expected));
+    }
+  }
 });
 
 test('Date.parse refuses local time and fallback formats', () => {

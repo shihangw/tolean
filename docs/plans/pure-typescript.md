@@ -147,9 +147,13 @@ direct regex literal, while `test` may use an alias. Dynamic replacement
 strings remain refused because the translator cannot check their dollar
 patterns. Function replacers remain refused because callback replacement is
 not modeled.
-Flags `i`, `g`, `m`, `s`, `u`, `y`, `d` and `v` remain refused. Global and
-sticky searches need `lastIndex` state, while the other flags change pattern
-or matcher semantics.
+The flags `m` and `s` work in every position, and `s` needs ES2018.
+The flag `i` works on patterns whose characters and class bounds are ASCII,
+because only there is case folding the same in every Unicode version. The
+flag `g` works on a literal that is the direct argument of `replace` or
+`replaceAll`. Elsewhere it is refused, because `test` with `g` needs
+`lastIndex` state. The flags `u`, `y`, `d` and `v` remain refused. See the
+[flags decision](../decisions/2026-12-02-regexp-flags.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
 constructor calls. The supported grammar includes capturing and
@@ -385,7 +389,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    flags `g`, `i`, `m`, `s` and `y`, and callback
+    `g` outside replacement, `i` on non-ASCII patterns, `y`, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for

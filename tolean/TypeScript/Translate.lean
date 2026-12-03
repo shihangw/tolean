@@ -2578,7 +2578,8 @@ def _root_.tolean.TypeScript.Syntax.Expr.isArrow : Expr → Bool
 /-- The methods of a string that the subset has. -/
 def stringMethods : List IR.StringMethod :=
   [.startsWith, .endsWith, .includes, .indexOf, .trim, .trimStart, .trimEnd, .split, .at, .slice,
-   .padStart, .padEnd, .toUpperCase, .toLowerCase, .regexpReplace]
+   .padStart, .padEnd, .toUpperCase, .toLowerCase, .regexpReplace,
+   .regexpReplaceAll]
 
 /-- The method of a string that `name` names, among those the subset has. -/
 def stringMethod? (name : String) : Option IR.StringMethod :=
@@ -2595,7 +2596,7 @@ def StringMethod.params : IR.StringMethod → List Ty × List Ty
   | .at => ([.number], [])
   | .slice => ([], [.number, .number])
   | .padStart | .padEnd => ([.number], [.string])
-  | .regexpReplace => ([.regexp, .string], [])
+  | .regexpReplace | .regexpReplaceAll => ([.regexp, .string], [])
 
 /-- The arguments of a call fit the method: there are at least as many as it
 must take and no more than it can, each has the type of its parameter, and
@@ -2611,7 +2612,8 @@ def StringMethod.fits (m : IR.StringMethod) (types : List Ty) (lits : List (Opti
 /-- What a call of the method must pass, for the message that refuses another
 call. -/
 def StringMethod.usage (method : String) : IR.StringMethod → String
-  | .regexpReplace => "'replace' takes a flagless regular expression and a literal string"
+  | .regexpReplace => "'replace' takes a regular expression literal and a literal string"
+  | .regexpReplaceAll => "'replaceAll' takes a regular expression literal with the flag 'g' and a literal string"
   | .startsWith | .endsWith | .includes | .indexOf =>
     s!"'{method}' takes a string and perhaps a number position"
   | .split => "'split' takes a string separator and perhaps a number limit"
@@ -2634,7 +2636,7 @@ def StringMethod.padsTooFar : IR.StringMethod → List (Option Int) → Bool
 
 /-- The type of the value of a method of a string. -/
 def StringMethod.result : IR.StringMethod → Ty
-  | .regexpReplace => .string
+  | .regexpReplace | .regexpReplaceAll => .string
   | .startsWith | .endsWith | .includes => .boolean
   | .indexOf => .number
   | .trim | .trimStart | .trimEnd | .slice | .padStart | .padEnd | .toUpperCase | .toLowerCase => .string
@@ -2645,6 +2647,7 @@ def StringMethod.result : IR.StringMethod → Ty
 when that is later than ES2015. -/
 def StringMethod.feature : IR.StringMethod → Option Feature
   | .regexpReplace => some .regexpReplace
+  | .regexpReplaceAll => some .stringReplaceAll
   | .trim => some .trimWhiteSpace
   | .trimStart | .trimEnd => some .trimStartEnd
   | .padStart | .padEnd => some .stringPad
@@ -2739,13 +2742,30 @@ def stableSubstitution (count : Nat) : List Char → Bool
   | [] => true
 
 /-- Replacement needs a direct literal pattern and a literal template whose
-substitutions every edition defines alike. -/
+substitutions every edition defines alike. `replaceAll` also needs the flag
+`g`, without which it throws a `TypeError`. -/
 def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
-  if method == .regexpReplace then
+  if method == .regexpReplace || method == .regexpReplaceAll then
     match args.map Code.value with
-    | [.ext (.regexpLiteral r) [], .string text] => !stableSubstitution r.captureCount text.toList
+    | [.ext (.regexpLiteral r) [], .string text] =>
+      !stableSubstitution r.captureCount text.toList ||
+        (method == .regexpReplaceAll && !r.flags.global)
     | _ => true
   else false
+
+/-- A regular expression literal. The flag `g` makes `test` and `exec` read
+and write `lastIndex`, so `global` admits it only where the literal is
+the direct argument of `replace` or `replaceAll`, which start from index 0.
+`s` dates from ES2018. -/
+def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (global : Bool) :
+    TM Code := do
+  requireFeature s .regexp
+  if flags.contains 'g' && !global then
+    reject s "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'"
+  if flags.contains 's' then requireFeature s .regexpDotAll
+  match Syntax.RegExp.literal source target flags with
+  | .error msg => reject s msg
+  | .ok r => return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
 
 /-- The code for `str.method(args)`, a method of a string, where `str` is the
 code of the receiver, `args` are the codes of the arguments, and `lits` are
@@ -2759,8 +2779,8 @@ def stringCall (s : Span) (method : String) (str : Code) (args : List Code) (lit
         if StringMethod.padsTooFar m lits then
           reject s s!"'{method}' to more than {maxStringLength} code units could make a string that an engine refuses"
         else if unsafeReplacement m args || (StringMethod.changesCase m && !asciiString str.value) then
-          reject s (if m == .regexpReplace then
-            "'replace' needs a direct flagless regular expression literal and a literal replacement; '$0' and '$n' past the last capture are refused because ES2015 to ES2022 leave them to the engine"
+          reject s (if m == .regexpReplace || m == .regexpReplaceAll then
+            s!"'{method}' needs a direct regular expression literal, with the flag 'g' for 'replaceAll', and a literal replacement; '$0' and '$n' past the last capture are refused because ES2015 to ES2022 leave them to the engine"
           else s!"'{method}' is supported only on a string that is ASCII, such as a literal; " ++
             "on other strings its result depends on the Unicode version of the engine")
         else do
@@ -3063,12 +3083,7 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
     return ⟨.number v, false, .number⟩
   | .null _ => return ⟨.none, false, .null⟩
   | .bool _ value => return ⟨.bool value, false, .boolean⟩
-  | .regexp s source target flags => do
-    requireFeature s .regexp
-    unless flags.isEmpty do
-      reject s s!"the regular expression flags '{flags}' are not supported"
-    let r ← orReject (Syntax.RegExp.literal source target).toOption s "invalid regular expression literal"
-    return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
+  | .regexp s source target flags => regexpLiteral s source target flags false
   | .string s value =>
     -- In the context of a literal union, a string is one of its constructors.
     match expected with
@@ -3536,7 +3551,11 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
   if args.any (·.isArrow) then reject s s!"'{method}' does not take a callback here"
   let xs ← translateExpr fuel env none recv
   if xs.type == .string then
-    let codes ← args.mapM (translateExpr fuel env none)
+    -- A regular expression literal may have the flag `g` here; `stringCall`
+    -- admits one only as the pattern of `replace` or `replaceAll`.
+    let codes ← args.mapM fun
+      | .regexp s source target flags => regexpLiteral s source target flags true
+      | e => translateExpr fuel env none e
     stringCall s method xs codes (args.map Eval.intLiteral?)
   else
   if xs.type == .date then translateDateCall s method xs args
