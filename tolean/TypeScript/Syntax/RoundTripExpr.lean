@@ -5504,6 +5504,31 @@ theorem Parse.startsArrow_eq (s : ParseState) :
     simp only [List.head?_map] at hhead
     rw [hhead]
 
+/-- Parenthesized named parameters, without optional parameters, as the local
+arrow probe reads them. -/
+theorem parseArrowParams_reads {T : Edition} (ps : List Param)
+    (hps : ∀ p ∈ ps, p.wf = true)
+    (hopt : ∀ p ∈ ps, p.optional = false)
+    (s : ParseState) (lp rp : Token) (its rest : List Token) (hT : s.target = T)
+    (hs : s.rest = lp :: (its ++ rp :: rest)) (hl : s.left = s.rest.length)
+    (hlp : lp.kind = .punct "(") (hrp : rp.kind = .punct ")")
+    (ht : Touching its (separated "," (ps.map Param.words))) (hn : GtOK its) (hr : rest ≠ []) :
+    ∃ ps' s', Parse.parseArrowParams s = .ok ps' s' ∧ ps'.map Param.erase = ps.map Param.erase ∧
+      Leaves s s' rest := by
+  let s₁ : ParseState := { s with rest := its ++ rp :: rest, left := s.left - 1, lastStop := lp.span.stop }
+  have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs]
+  obtain ⟨res, s₂, hit, hes, hL₂⟩ := params_reads (ok := false) ps hps
+    (fun p hp ho => by simp [hopt p hp] at ho) s₁ its rest rp hT rfl hrp hl₁ ht hn
+  have hs₂ : s₂.rest = rp :: rest := hL₂.rest_eq
+  refine ⟨res.toList, { s₂ with rest := rest, left := s₂.left - 1, lastStop := rp.span.stop }, ?_, hes,
+    leaves_trans (leaves_advance hs hl) (leaves_trans hL₂ (leaves_advance hs₂ (by rw [hL₂.left_eq, hs₂])))⟩
+  simp only [Parse.parseArrowParams]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  simp only [Token.isPunct, hlp, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rw [Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs (by simp))), Parse.bind_eq (Parse.budget_eq _),
+    Parse.bind_eq hit, Parse.bind_eq (Parse.expectPunct_ok hs₂ hr hrp)]
+  rfl
+
 /-- `( params )`, which `parseCallbackParams` reads. -/
 theorem parseCallbackParams_reads {T : Edition} (ps : List Param)
     (hps : ∀ p ∈ ps, p.arrowWf = true)

@@ -760,6 +760,8 @@ def extras : List Group := [
     ``Syntax.parseParam_pattern_none, ``Syntax.iterate_preserves,
     ``Syntax.listStep_preserves, ``Syntax.parseArrowParams_pattern_none,
     ``Syntax.localArrowHeadTry_decl_isLocalArrow,
+    ``Syntax.parseArrowParams_reads, ``Syntax.localArrowHeadTry_reads,
+    ``Syntax.localArrowHeadTry_printed, ``Syntax.localArrowHeadTry_printed_iff,
     ``Syntax.Stmt.lines_words, ``Syntax.Stmt.linesOf_words, ``Syntax.Laid.append, ``Syntax.Laid.one,
     ``Syntax.Laid.cons, ``Syntax.endStatement_semi, ``Syntax.VarKind.word_eq,
     ``Syntax.followsType_eq_semi, ``Syntax.varDecl_ss, ``Syntax.varDecl_ns, ``Syntax.varDecl_sn,

@@ -990,6 +990,147 @@ theorem localArrowHeadTry_decl_isLocalArrow {s s₁ s₂ : ParseState} {d : VarD
   | false => exact (localArrowHeadTry_decl hd he hh).elim
   | true => rfl
 
+/-- The local-function probe reads a printed parenthesized arrow head with
+named parameters and stops before its opening brace. -/
+theorem localArrowHeadTry_reads {T : Edition} (name : String) (ps : List Param)
+    (hname : exprName name = true) (hps : ∀ p ∈ ps, p.wf = true)
+    (hopt : ∀ p ∈ ps, p.optional = false)
+    (s : ParseState) (ts rest : List Token) (lb : Token)
+    (hT : s.target = T) (hfn : s.inFunction = true)
+    (hs : s.rest = ts ++ lb :: rest) (hl : s.left = s.rest.length)
+    (ht : Touching ts (keywordWord "const" :: identWord name :: punctWord "=" ::
+      (enclose "(" ")" (ps.map Param.words) ++ [punctWord "=>"])))
+    (hn : GtOK ts) (hlb : lb.kind = .punct "{") :
+    ∃ ps' s', Parse.localArrowHeadTry s = .ok (some (name, ps', none)) s' ∧
+      ps'.map Param.erase = ps.map Param.erase ∧ Leaves s s' (lb :: rest) := by
+  obtain ⟨kw, ts₁, rfl, hkw, ht₁⟩ := Touching.cons_one (by simpa [keywordWord] using ht)
+  obtain ⟨nm, ts₂, rfl, hnm, ht₂⟩ := Touching.cons_one (by simpa [identWord] using ht₁)
+  obtain ⟨eq, ts₃, rfl, heq, ht₃⟩ := Touching.cons_one (by simpa [punctWord] using ht₂)
+  obtain ⟨pts, ats, rfl, hpts, hats, hflag⟩ := Touching.junction ht₃
+    (WordsEnd.enclosed (a := []) "(" ")" (ps.map Param.words)) (by simp)
+  obtain ⟨ar, ats', rfl, har, hats'⟩ := Touching.cons_one hats
+  simp [Touching] at hats'; subst ats'
+  have har' : ar.newlineBefore = false := hflag ar rfl
+  have hstart : Parse.arrowStart ((pts ++ ar :: lb :: rest).map (·.kind)) = true := by
+    have hpw : ps.map Param.bindingWords = ps.map Param.words := List.map_congr_left fun p hp => by
+      have hw := hps p hp
+      have hpat : p.pattern = none := by
+        cases he : p.pattern <;> simp_all [Param.wf]
+      simp [Param.bindingWords, hpat]
+    have h := arrowStart_params true ps [.punct "{"] (rest.map (·.kind)) hopt
+    simpa [List.map_append, hpts.kinds, arrowParams, hpw, har, hlb] using h
+  obtain ⟨lp, its, rp, rfl, hlp, hits, hrp⟩ := Touching.enclosed hpts
+  have hs' : s.rest = kw :: nm :: eq :: lp :: (its ++ rp :: ar :: lb :: rest) := by
+    simpa [List.append_assoc] using hs
+  let s₁ := past s kw (nm :: eq :: lp :: (its ++ rp :: ar :: lb :: rest))
+  let s₂ := past s₁ nm (eq :: lp :: (its ++ rp :: ar :: lb :: rest))
+  let s₃ := past s₂ eq (lp :: (its ++ rp :: ar :: lb :: rest))
+  have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
+  have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs']
+  have hl₃ : s₃.left = s₃.rest.length := by simp [s₃, s₂, s₁, hl, hs']
+  have hn' : GtOK its := GtOK.sub (a := [kw, nm, eq, lp]) (c := [rp, ar]) (by simpa using hn)
+  obtain ⟨ps', s₄, hpp, hep, hL₄⟩ := parseArrowParams_reads ps hps hopt s₃ lp rp its (ar :: lb :: rest)
+    hT rfl hl₃ hlp hrp hits hn' (by simp)
+  have hs₄ : s₄.rest = ar :: lb :: rest := hL₄.rest_eq
+  have hl₄ : s₄.left = s₄.rest.length := by rw [hL₄.left_eq, hL₄.rest_eq]
+  let s₅ := past s₄ ar (lb :: rest)
+  have hrn : Parse.readName s₁ = .ok name s₂ := by
+    apply readName_ok rfl hnm
+    simpa [exprName] using hname
+  have hrest : Parse.localArrowRest s₃ = .ok (some (ps', none)) s₅ := by
+    simp only [Parse.localArrowRest]
+    rw [Parse.bind_eq hpp, Parse.bind_eq (Parse.peek_eq hs₄)]
+    rw [if_neg (by simp [Token.isPunct, har]), Parse.pure_bind]
+    rw [Parse.bind_eq (Parse.expectPunct_ok hs₄ (by simp) har)]
+    rw [if_neg (by simp [har']), Parse.pure_bind, Parse.bind_eq (Parse.peek_eq (s := s₅) rfl)]
+    rw [if_pos (by simp [Token.isPunct, hlb]), Parse.pure_bind]
+    rfl
+  refine ⟨ps', s₅, ?_, hep,
+    leaves_trans (leaves_advance hs' hl) (leaves_trans (leaves_advance (s := s₁) rfl hl₁)
+      (leaves_trans (leaves_advance (s := s₂) rfl hl₂)
+        (leaves_trans hL₄ (leaves_advance hs₄ hl₄))))⟩
+  simp only [Parse.localArrowHeadTry]
+  rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
+  rw [if_pos hfn, Parse.pure_bind, Parse.bind_eq (Parse.advance_eq hs')]
+  rw [if_pos (by simp [Token.isKeyword, hkw]), Parse.pure_bind, Parse.bind_eq hrn,
+    Parse.bind_eq (Parse.peek_eq (s := s₂) rfl)]
+  rw [if_pos (by simp [Token.isPunct, heq]), Parse.pure_bind,
+    Parse.bind_eq (Parse.discard_eq (Parse.advance_eq (s := s₂) rfl)),
+    Parse.bind_eq (Parse.peek_eq (s := s₃) rfl), Parse.bind_eq (startsArrow_self s₃)]
+  rw [if_pos (by simpa [Token.isPunct, hlp, s₃, List.append_assoc] using hstart), Parse.pure_bind, Parse.bind_eq hrest]
+  rfl
+
+/-- Every printed well-formed declaration classified as a local arrow makes
+the local-function probe succeed. -/
+theorem localArrowHeadTry_printed {T : Edition} (d : VarDecl) (hw : d.wf T = true)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
+    (ht : Touching ts d.words) (hn : GtOK ts) (hc : d.isLocalArrow s.inFunction = true) :
+    ∃ head s', Parse.localArrowHeadTry s = .ok (some head) s' := by
+  obtain ⟨kind, name, ty, init⟩ := d
+  cases kind <;> cases ty <;> cases init <;>
+    simp only [VarDecl.isLocalArrow, Bool.false_eq_true] at hc
+  all_goals try contradiction
+  rename_i e
+  cases e <;> simp only [Expr.isLocalArrow, Bool.and_false, Bool.false_eq_true] at hc
+  all_goals try contradiction
+  rename_i sp parens ps body
+  obtain ⟨hfn, hc⟩ := Bool.and_eq_true_iff.mp hc
+  obtain ⟨rfl, hnamed⟩ := Bool.and_eq_true_iff.mp hc
+  simp only [VarDecl.wf, Expr.wfAt, Bool.true_or, Bool.true_and, Bool.and_eq_true] at hw
+  have hname := hw.1.1
+  have hall := hw.2.1.1.1
+  have hblock := hw.2.1.1.2
+  have hps : ∀ p ∈ ps, p.wf = true := by
+    intro p hp
+    have ha : p.arrowWf = true := List.all_eq_true.mp hall p hp
+    have hpnone : p.pattern = none := by
+      have hh := List.all_eq_true.mp hnamed p hp
+      cases he : p.pattern <;> simp_all
+    simp only [Param.arrowWf, hpnone, Bool.and_eq_true] at ha
+    exact ha.2
+  have hopt : ∀ p ∈ ps, p.optional = false := by
+    intro p hp
+    have ha := List.all_eq_true.mp hall p hp
+    simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at ha
+    exact ha.1
+  cases body <;> simp only [Stmt.isBlock, Bool.false_eq_true] at hblock
+  all_goals try contradiction
+  rename_i bsp bs
+  have hpw : ps.map Param.bindingWords = ps.map Param.words := List.map_congr_left fun p hp => by
+    have hh := List.all_eq_true.mp hnamed p hp
+    have hpnone : p.pattern = none := by cases he : p.pattern <;> simp_all
+    simp [Param.bindingWords, hpnone]
+  have ht' : Touching ts
+      ((keywordWord "const" :: identWord name :: punctWord "=" ::
+        (enclose "(" ")" (ps.map Param.words) ++ [punctWord "=>"])) ++
+        ((Stmt.block bsp bs).blockWords ++ [punctWord ";"])) := by
+    simpa [VarDecl.words, VarKind.word, typeAnnotation, Expr.words, arrowParams, hpw,
+      List.append_assoc] using ht
+  obtain ⟨headts, bts, rfl, hhead, hbody⟩ := Touching.append_split ht'
+  obtain ⟨lb, bts', rfl, hlb, _⟩ := Touching.cons_one (by
+    simpa [Stmt.blockWords, punctWord, List.append_assoc] using hbody)
+  obtain ⟨ps', s', hh, _⟩ := localArrowHeadTry_reads name ps hname hps hopt s headts (bts' ++ rest) lb
+    hT hfn (by simpa [List.append_assoc] using hs) hl hhead (GtOK.left hn) hlb
+  exact ⟨(name, ps', none), s', hh⟩
+
+/-- On printed well-formed declarations, the probe and the canonicality
+predicate agree whenever the declaration reader returns the printed tree
+apart from spans. -/
+theorem localArrowHeadTry_printed_iff {T : Edition} (d : VarDecl) (hw : d.wf T = true)
+    (s : ParseState) (ts rest : List Token) (hT : s.target = T)
+    (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length)
+    (ht : Touching ts d.words) (hn : GtOK ts)
+    {d' : VarDecl} {s₁ : ParseState} (hd : Parse.parseDeclaration blk s = .ok d' s₁)
+    (he : d'.erase = d.erase) :
+    (∃ head s', Parse.localArrowHeadTry s = .ok (some head) s') ↔ d.isLocalArrow s.inFunction = true := by
+  constructor
+  · rintro ⟨head, s', hh⟩
+    have hc := localArrowHeadTry_decl_isLocalArrow hd hh
+    rw [← VarDecl.isLocalArrow_erase, he, VarDecl.isLocalArrow_erase] at hc
+    exact hc
+  · exact localArrowHeadTry_printed d hw s ts rest hT hs hl ht hn
+
 /-- So where a declaration of a variable reads, `localArrowHead` gives
 nothing and keeps the state. -/
 theorem localArrowHead_decl {s s₁ : ParseState} {d : VarDecl} (hd : Parse.parseDeclaration blk s = .ok d s₁)
