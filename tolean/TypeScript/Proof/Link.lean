@@ -1031,7 +1031,7 @@ elab "loop_prepare" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic => do
     if constructor != ``tolean.IR.Body.fold then
       lemmas := lemmas.push (← `(Lean.Parser.Tactic.simpLemma| $(mkIdent equation):ident))
   evalTactic (← `(tactic| (try simp [
-      runIn, callIn, Except.toOption, functionsOf, functions,
+      runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, functionsOf, functions,
       $lemmas,*,
       Expr.eval, Expr.evalList, bindState, eqVal, tolean.IR.IntOp.apply,
       List.lookup, DeclRef.beq_def, Eval.Env.set,
@@ -1128,7 +1128,7 @@ syntax "link_tac" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 macro_rules
   | `(tactic| link_tac [$defs,*]) =>
     `(tactic| (
-      try simp [runIn, callIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
+      try simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
         Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
