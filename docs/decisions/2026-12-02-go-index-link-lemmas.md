@@ -74,7 +74,18 @@ that had certificates before (#425).
   in the function or a callee, exceeds the limit, and so does one of two
   levels in a loop body beside a read of structs, or one of three levels
   elsewhere. Main admits some of these and Lean rejects them there too.
-  The allowlist refuses them until compositional link lemmas exist. A
+  The allowlist refuses them until compositional link lemmas exist.
+- **Blanket limit for branches.** Rules for single shapes kept missing
+  combinations, including one without a loop: a branch on `f[a][j]` that
+  returns `g[a][b][c][d]`. So a function that branches or loops, itself or
+  through a callee, now reads at most two weighted levels. The weight is
+  the deepest read of bools or structs, plus one, added to the deepest
+  other read or callee. An `if` whose branch throws, such as the bounds
+  check of an index, is no branch. The only exceptions are exact shapes
+  that main certifies and Lean accepts: `Bool2Loop` and the corpus
+  function `Pick` (`branchIndexExceptions`). `Bool2`, `Loop3` and the int
+  reads of three levels in a branch lose the theorems this change had
+  given them. Main generates `Bool2`, but Lean rejects it there. A
   method on an index of structs rejects two levels even outside a loop, so
   the allowlist admits one level as the receiver of a method or the
   argument of a call. A helper that reads an index of structs or bools
@@ -98,11 +109,13 @@ that had certificates before (#425).
   literal of structs. Nine fixed shapes add range over a string, over a
   slice of strings and over a row of one, a struct field that holds a
   slice, a method of such a struct, range over a slice of structs and over
-  its rows, and nested loops. Forty-four mixed cases put a read of bools or
+  its rows, and nested loops. Thirty-six branch cases put a read of ints
+  or structs of one to four levels, directly or through a helper, in an
+  `if` on a parameter or on one or two levels of bools. Forty-four mixed cases put a read of bools or
   structs of one or two levels in a loop body beside an index of ints of
   one to four levels, in the same loop body, outside it or in a helper. It
   certifies each case and compiles every certificate that covers a
-  function. Of the 1,217 cases, 153 get theorems that Lean accepts, 586 are
+  function. Of the 1,253 cases, 132 get theorems that Lean accepts, 643 are
   refused, 478 do not translate, and none fail.
   Most cases that do not translate are subset limits: a slice of a struct
   that holds a struct, a call of a method that indexes on an index, range

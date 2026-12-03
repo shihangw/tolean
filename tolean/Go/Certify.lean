@@ -493,6 +493,85 @@ def plainLink (depths : List (String × Nat)) (params : List (String × IR.Ty))
     (loopParts body).all (fun e => !reads e || indexDepth binding (bound.length + 8) e ≤ 2) &&
     (loopParts body).any fun e => reads e && boolIndex params binding (bound.length + 8) e
 
+/-- Whether `b` has a branch or a loop of its own: an `if`, a `switch`, a
+match or a loop. The test of a fault, an `if` whose branch throws, such as
+the bounds check of an index, is no branch. -/
+def hasBranch : IR.Body → Bool
+  | .ite _ (.throw _) b => hasBranch b
+  | .ite .. | .matchNull .. | .matchTag .. | .fold .. => true
+  | .letState _ a b | .handle a _ b => hasBranch a || hasBranch b
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => hasBranch rest
+  | .letCall _ _ _ _ _ _ _ body _ rest => hasBranch body || hasBranch rest
+  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
+
+/-- The exact shapes that `branchIndex` lets through: shapes at the limit
+whose certificates main generates and Lean accepts, in the corpus or in
+tests/certificates. There are two:
+
+- `Bool2Loop` (tests/certificates/issue-425.go): a loop that branches on
+  two levels of a `[][]bool` parameter, where every index reads such a
+  parameter, nothing outside the loops indexes and no callee indexes
+  (`plainLink`). Its link proof is main's.
+- `Pick` (tests/go/corpus/translate/slices): a branch on one level of a
+  `[]bool` parameter, where every other index reads one level at a
+  constant position and no callee indexes.
+
+`Bool2`, the same read as `Bool2Loop` in an `if` without a loop, is no
+exception: main generates its certificate, but Lean rejects it there. -/
+def branchIndexExceptions (depths : List (String × Nat)) (params : List (String × IR.Ty))
+    (body : IR.Body) : Bool :=
+  let es := (bodyParts body).1
+  let bound := binders body
+  let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
+  let fuel := bound.length + 8
+  let rootTy (e : IR.Expr) (t : IR.Ty) := match indexRoot binding fuel e with
+    | some n => params.any fun (m, u) => m == n && u == t
+    | none => false
+  let reads := es.filter fun e => isIndex e && !(e matches .ext .sliceSet _)
+  let noCallee := body.refs.all fun r => (depths.lookup r.name).all (· == 0)
+  let constAt : IR.Expr → Bool
+    | .ext .sliceAt (_ :: .int _ :: _) | .ext .sliceFault (_ :: .int _ :: _) => true
+    | _ => false
+  (plainLink depths params body && reads.all (rootTy · (.list (.list .bool)))) ||
+  (noCallee && reads.all fun e =>
+    (rootTy e (.list .bool) && indexDepth binding fuel e == 1) ||
+    (!boolIndex params binding fuel e && !structIndex params binding fuel e &&
+      indexDepth binding fuel e == 1 && constAt e))
+
+/-- The weighted index depth that `branchIndex` limits: the levels of the
+deepest read of a slice of bools or structs, which counts one level more,
+plus the levels of the deepest other read or of the deepest function the
+function calls (`bodyIndexDepth`). The two add up because the proof splits
+the other read again in each case of the bool or the struct
+(`BranchBool1IntD2` in tests/go/enumerate, `MixedBool` in
+tests/certificates/issue-425.go). -/
+def weightedDepth (depths : List (String × Nat)) (params : List (String × IR.Ty))
+    (body : IR.Body) : Nat :=
+  let es := (bodyParts body).1
+  let bound := binders body
+  let binding (n : String) : Option IR.Expr := (bound.find? (·.1 == n)).bind (·.2)
+  let fuel := bound.length + 8
+  let costly (e : IR.Expr) := structIndex params binding fuel e || boolIndex params binding fuel e
+  let reads := es.filter isIndex
+  let family := reads.foldl (fun m e => if costly e then max m (indexDepth binding fuel e + 1) else m) 0
+  let other := reads.foldl (fun m e => if costly e then m else max m (indexDepth binding fuel e)) 0
+  let calls := (callArgs body).map (·.1) ++ es.filterMap (fun | .call r _ => some r.name | _ => none)
+  family + calls.foldl (fun m c => max m ((depths.lookup c).getD 0)) other
+
+/-- The blanket limit of #425: a function whose weighted index depth
+(`weightedDepth`) reaches three, and that branches or loops, itself or
+through a callee (`branchy`), has no certificate. Each case split of a
+branch multiplies the splits of the indexes, and the rules of `deepIndex`
+for single shapes kept missing combinations (`MixedIf` in
+tests/certificates/issue-425.go). The exceptions are exact shapes whose
+certificates main generates and Lean accepts (`branchIndexExceptions`). -/
+def branchIndex (depths : List (String × Nat)) (branchy : List (String × Bool)) (name : String)
+    (params : List (String × IR.Ty)) (body : IR.Body) : Option String :=
+  if weightedDepth depths params body < 3 || !(branchy.lookup name).getD false then none
+  else if branchIndexExceptions depths params body then none
+  else some "only up to two levels of index in all, where an index of structs or bools counts one more and adds to the deepest other index or callee, have a certificate yet in a function that branches or loops (#425)"
+
 /-- How many levels of index the function with `params` and `body` reads,
 counting the byte of a string as one, an index of structs or bools as one
 more (`structIndex`, `boolIndex`), and those of the functions it calls: `depths` holds them
@@ -549,6 +628,9 @@ each of these holds:
   and every other read and callee two. An index of
   structs reads one level as the argument of a call, such as the receiver
   of a method.
+
+A function that branches or loops also reads at most two weighted levels
+in all (`branchIndex`), apart from the shapes in `branchIndexExceptions`.
 
 Levels count the byte of a string and follow locals. tests/go/enumerate
 certifies each combination of these shapes and checks that Lean accepts
@@ -1045,6 +1127,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut free : List String := []
   -- How many levels of index each function so far reads (`bodyIndexDepth`).
   let mut indexDepths : List (String × Nat) := []
+  -- Whether each function so far branches or loops, its callees' included.
+  let mut branchy : List (String × Bool) := []
   let mut theorems : Array String := #[]
   -- The loop lemmas so far: a theorem uses those of its callees too.
   let mut loopNames : List String := []
@@ -1056,7 +1140,13 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     if indexFree free (structs.map (·.1)) name body then
       free := name :: free
     indexDepths := indexDepths ++ [(name, bodyIndexDepth indexDepths params body)]
+    let calls := (callArgs body).map (·.1) ++ (bodyParts body).1.filterMap
+      (fun | .call r _ => some r.name | _ => none)
+    branchy := branchy ++ [(name, hasBranch body || calls.any fun c => (branchy.lookup c).getD false)]
     if let some reason := refusal structs transNs covered free indexDepths d then
+      skipped := skipped ++ [(name, reason)]
+      continue
+    if let some reason := branchIndex indexDepths branchy name params body then
       skipped := skipped ++ [(name, reason)]
       continue
     let .function _ _ _ body := d | continue

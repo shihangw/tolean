@@ -103,6 +103,9 @@ func Bytes3(g [][]string, i, j, k int) int { return int(g[i][j][k]) }
 func Bytes4(g [][][]string, i, j, k, l int) int { return int(g[i][j][k][l]) }
 
 // Loop3 sums three levels of index in a counted loop.
+//
+// Refused: a function that loops reads at most two weighted levels
+// (branchIndex). Main refuses it too.
 func Loop3(g [][][]int, j, k int) int {
 	s := 0
 	for i := 0; i < 3; i++ {
@@ -251,6 +254,10 @@ func Pt2Meth(g [][]Point, i, j int) int {
 }
 
 // Bool2 branches on two levels of index of a slice of bools.
+//
+// Refused: an index of bools counts one level more, so it reads three
+// weighted levels in a function that branches. Main generates its
+// certificate, but Lean rejects it there.
 func Bool2(g [][]bool, i, j int) int {
 	if g[i][j] {
 		return 1
@@ -372,4 +379,53 @@ for i := 0; i < 2; i++ {
 s += ps[i].X + g[i][a]
 }
 return s
+}
+
+// MixedIf branches on two levels of a slice of bools and reads four levels
+// of a slice of ints in the branch.
+//
+// Refused: the bool counts three levels and adds to the four of the int
+// read, past the two weighted levels that a function that branches may
+// read. Without that limit the link proof exceeds the heartbeat limit;
+// main refuses it too.
+func MixedIf(g [][][][]int, f [][]bool, a, b, c, d, j int) int {
+if f[a][j] {
+return g[a][b][c][d]
+}
+return 0
+}
+
+// BranchInt4 reads four levels of a slice of ints in one branch of an if
+// on a parameter.
+//
+// Refused: a function that branches reads at most two weighted levels.
+func BranchInt4(g [][][][]int, a, b, c, d int) int {
+if a > 0 {
+return g[a][b][c][d]
+}
+return 0
+}
+
+// BranchBoolInt2 branches on one level of a slice of bools and reads two
+// levels of a slice of ints in the branch.
+//
+// Refused: the bool counts two levels, and they add to the two of the
+// other read, so it reads four weighted levels in a function that
+// branches. Main generates its certificate, but Lean rejects it there.
+func BranchBoolInt2(g [][]int, f []bool, a, b int) int {
+if f[a] {
+return g[a][b]
+}
+return 0
+}
+
+// BranchCall reads four levels through Deep4At in one branch.
+//
+// Refused: the callee's levels count, so it reads four weighted levels in a
+// function that branches, past the limit of two.
+func BranchCall(g [][][][]int, a, b, c, d int) int {
+if a > 0 {
+return Deep4At(g, a, b, c, d)
+}
+return 0
 }

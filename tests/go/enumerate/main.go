@@ -2,7 +2,7 @@
 // admit but whose proofs Lean rejects (#425). It writes one small package
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
-// (mixed) and a few fixed shapes,
+// (mixed), branches without a loop (branches) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero if Lean rejects any of them.
 //
@@ -399,6 +399,55 @@ func mixed() []kase {
 	return out
 }
 
+// branches lists functions that branch without a loop (#425): an if on an
+// int parameter or on one or two levels of a slice of bools, whose branch
+// reads one to four levels of a slice of ints or of structs, directly or
+// through a helper. The rule counts an index of bools or structs one level
+// more, and the levels of callees, across the branch and its condition.
+func branches() []kase {
+	var out []kase
+	idx := func(name string, depth int, first string) string {
+		e := name + "[" + first + "]"
+		for l := 1; l < depth; l++ {
+			e += "[p" + strconv.Itoa(l) + "]"
+		}
+		return e
+	}
+	for _, cond := range []string{"Param", "Bool1", "Bool2"} {
+		for _, leaf := range []string{"Int", "Pt", "Helper"} {
+			for d := 1; d <= 4; d++ {
+				var b strings.Builder
+				b.WriteString("package p\n\n")
+				roots := []string{"F"}
+				ty := strings.Repeat("[]", d) + "int"
+				read := idx("g", d, "a")
+				switch leaf {
+				case "Pt":
+					b.WriteString("type Point struct{ X, Y int }\n\n")
+					ty = strings.Repeat("[]", d) + "Point"
+					read += ".X"
+				case "Helper":
+					fmt.Fprintf(&b, "func H(g %s, a, p1, p2, p3 int) int { return %s }\n\n", ty, read)
+					roots = append(roots, "H")
+					read = "H(g, a, p1, p2, p3)"
+				}
+				test := "a > 0"
+				ft := "[]bool"
+				switch cond {
+				case "Bool1":
+					test = "f[a]"
+				case "Bool2":
+					test = "f[a][p1]"
+					ft = "[][]bool"
+				}
+				fmt.Fprintf(&b, "func F(g %s, f %s, a, p1, p2, p3 int) int {\n\tif %s {\n\t\treturn %s\n\t}\n\treturn p1 + p2 + p3\n}\n", ty, ft, test, read)
+				out = append(out, kase{fmt.Sprintf("Branch%s%sD%d", cond, leaf, d), b.String(), roots})
+			}
+		}
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -437,7 +486,7 @@ func all() []kase {
 			}
 		}
 	}
-	return append(append(out, mixed()...), fixed...)
+	return append(append(append(out, mixed()...), branches()...), fixed...)
 }
 
 type result struct {
