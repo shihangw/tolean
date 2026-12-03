@@ -112,6 +112,10 @@ test.each([
   'f(a < b, c > (d));',
   'f < A, B > (x);',
   'f < (() => {}) > (x);',
+  'f<(T)>(x);',
+  'f<((T))>(x);',
+  'f<[(T)]>(x);',
+  'f<{ k: Box<T> }>(x);',
 ])('the parser and interpreter still refuse a call that TypeScript reads with type arguments: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(1);
   const program = `export function check() { return ${source} }`;
@@ -143,6 +147,13 @@ test.each([
   'f(a < b, c >= d);',
   'f(a < b, c >> d);',
   'f(a < b, c >>> d);',
+  'a < (b > c);',
+  'a < (b > (c));',
+  'a < ((b > (c)));',
+  'a < [b > (c)];',
+  'a < [(b > (c))];',
+  'a < b < c < d;',
+  'a < (b > (c)) < d;',
 ])('the parser reads the comparisons that TypeScript reads: %s', (source) => {
   expect(expressionsWithTypeArguments(parse(source))).toHaveLength(0);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));

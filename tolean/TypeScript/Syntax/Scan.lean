@@ -9,11 +9,68 @@ token context.
 
 namespace tolean.TypeScript.Syntax
 
+/-- The brackets left open after a fragment, or `none` if a closing bracket
+has no opener or the fragment contains the end of the file. Unlike the
+type-argument probe, this scan continues past every `>`. -/
+def bracketDepth (depth : Nat) : List TokenKind → Option Nat
+  | [] => some depth
+  | k :: rest =>
+    match k with
+    | .eof => none
+    | .punct "(" | .punct "[" | .punct "{" => bracketDepth (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then none else bracketDepth (depth - 1) rest
+    | _ => bracketDepth depth rest
+
+theorem bracketDepth_append (depth : Nat) (a b : List TokenKind) :
+    bracketDepth depth (a ++ b) =
+      (bracketDepth depth a).bind (fun d => bracketDepth d b) := by
+  induction a generalizing depth with
+  | nil => rfl
+  | cons k a ih =>
+    simp only [List.cons_append, bracketDepth]
+    split <;> simp_all
+    all_goals split <;> simp_all
+
+/-- A fragment preserves every starting bracket depth without underflow. -/
+def BracketBalanced (tokens : List TokenKind) : Prop :=
+  ∀ depth, bracketDepth depth tokens = some depth
+
+theorem BracketBalanced.nil : BracketBalanced [] := fun _ => rfl
+
+theorem BracketBalanced.append {a b : List TokenKind}
+    (ha : BracketBalanced a) (hb : BracketBalanced b) : BracketBalanced (a ++ b) := by
+  intro depth
+  rw [bracketDepth_append, ha]
+  exact hb depth
+
+theorem BracketBalanced.one {k : TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) :
+    BracketBalanced [k] := by
+  intro depth
+  cases k with
+  | eof => simp at hk
+  | punct p =>
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or, TokenKind.punct.injEq] at hk
+    simp only [bracketDepth]
+    split <;> simp_all
+  | _ => rfl
+
+theorem BracketBalanced.enclose {tokens : List TokenKind} (h : BracketBalanced tokens)
+    {opening closing : String}
+    (ho : opening = "(" ∨ opening = "[" ∨ opening = "{")
+    (hc : closing = ")" ∨ closing = "]" ∨ closing = "}") :
+    BracketBalanced (.punct opening :: tokens ++ [.punct closing]) := by
+  intro depth
+  rcases ho with rfl | rfl | rfl <;> rcases hc with rfl | rfl | rfl
+  all_goals simp [bracketDepth, bracketDepth_append, h (depth + 1)]
+
 /-- The probe's complete observation of a token fragment, including arbitrary
-tokens before and after the fragment. Equality of these functions is a
-congruence, not equality of the fragments themselves. -/
-def scanView (tokens : List TokenKind) (before after : List TokenKind) : Bool :=
-  closesKinds 0 (before ++ tokens ++ after)
+tokens before and after the fragment. It also keeps the bracket continuation
+that a successful probe would otherwise hide. Equality of these functions
+is a congruence, not equality of the fragments themselves. -/
+def scanView (tokens : List TokenKind) (before after : List TokenKind) : Bool × Option Nat :=
+  (closesKinds 0 (before ++ tokens ++ after), bracketDepth 0 (before ++ tokens ++ after))
 
 def ScanEq (a b : List TokenKind) : Prop := scanView a = scanView b
 
@@ -26,25 +83,20 @@ theorem ScanEq.of_eq {a b : List TokenKind} (h : a = b) : ScanEq a b := by
 theorem ScanEq.probeEquiv {a b : List TokenKind} (h : ScanEq a b) :
     ProbePrefixEquiv (closesKinds 0) a b := by
   intro before after
-  exact congrFun (congrFun h before) after
+  exact congrArg Prod.fst (congrFun (congrFun h before) after)
 
 theorem ScanEq.of_probeEquiv {a b : List TokenKind}
-    (h : ProbePrefixEquiv (closesKinds 0) a b) : ScanEq a b := by
+    (h : ProbePrefixEquiv (closesKinds 0) a b)
+    (hb : ∀ depth, bracketDepth depth a = bracketDepth depth b) : ScanEq a b := by
   funext before after
-  exact h before after
+  apply Prod.ext
+  · exact h before after
+  · simp only [scanView, List.append_assoc, bracketDepth_append, hb]
 
 theorem ScanEq.trans {a b c : List TokenKind} (h₁ : ScanEq a b) (h₂ : ScanEq b c) :
     ScanEq a c := Eq.trans h₁ h₂
 
 theorem ScanEq.symm {a b : List TokenKind} (h : ScanEq a b) : ScanEq b a := Eq.symm h
-
-theorem ScanEq.append {a b c d : List TokenKind} (h₁ : ScanEq a b) (h₂ : ScanEq c d) :
-    ScanEq (a ++ c) (b ++ d) :=
-  ScanEq.of_probeEquiv (h₁.probeEquiv.append h₂.probeEquiv)
-
-theorem ScanEq.cons {a b : List TokenKind} {token : TokenKind} (h : ScanEq a b) :
-    ScanEq (token :: a) (token :: b) :=
-  (show ScanEq [token] [token] from rfl).append h
 
 theorem closesKinds_openPrefix (count depth : Nat) (after : List TokenKind) :
     closesKinds depth (List.replicate count (.punct "{") ++ after) =
@@ -61,71 +113,90 @@ theorem ScanEq.at_depth {a b : List TokenKind} (h : ScanEq a b) (depth : Nat)
   have hp := h.probeEquiv (List.replicate depth (.punct "{")) after
   simpa only [List.append_assoc, closesKinds_openPrefix, Nat.zero_add] using hp
 
+/-- Bracket continuations remain available even after a probe has hit `>`. -/
+theorem bracketDepth_openPrefix (count depth : Nat) (after : List TokenKind) :
+    bracketDepth depth (List.replicate count (.punct "{") ++ after) =
+      bracketDepth (depth + count) after := by
+  induction count generalizing depth with
+  | zero => simp
+  | succ count ih =>
+    simp only [List.replicate_succ, List.cons_append, bracketDepth]
+    simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih (depth + 1)
+
+theorem ScanEq.brackets {a b : List TokenKind} (h : ScanEq a b) (depth : Nat) :
+    bracketDepth depth a = bracketDepth depth b := by
+  have hp := congrArg Prod.snd
+    (congrFun (congrFun h (List.replicate depth (.punct "{"))) [])
+  simpa only [scanView, List.append_nil, bracketDepth_openPrefix, Nat.zero_add] using hp
+
+theorem ScanEq.append {a b c d : List TokenKind} (h₁ : ScanEq a b) (h₂ : ScanEq c d) :
+    ScanEq (a ++ c) (b ++ d) :=
+  ScanEq.of_probeEquiv (h₁.probeEquiv.append h₂.probeEquiv)
+    (by intro depth; simp only [bracketDepth_append, h₁.brackets, h₂.brackets])
+
+theorem ScanEq.cons {a b : List TokenKind} {token : TokenKind} (h : ScanEq a b) :
+    ScanEq (token :: a) (token :: b) :=
+  (show ScanEq [token] [token] from rfl).append h
+
 /-- At depths at least `floor`, reading `tokens` either finds a `>` (`hit`),
-or resumes the probe at the original depth. The continuation is arbitrary. -/
+or resumes the probe at the original depth. The continuation is arbitrary.
+The fragment also preserves brackets beyond any successful hit. -/
 def ScanSummary (floor : Nat) (hit : Bool) (tokens : List TokenKind) : Prop :=
-  ∀ depth, floor ≤ depth → ∀ after,
-    closesKinds depth (tokens ++ after) = (hit || closesKinds depth after)
+  (∀ depth, floor ≤ depth → ∀ after,
+    closesKinds depth (tokens ++ after) = (hit || closesKinds depth after)) ∧
+  BracketBalanced tokens
 
 theorem ScanSummary.nil (floor : Nat) : ScanSummary floor false [] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.nil⟩
 
 theorem ScanSummary.weaken {low high : Nat} {hit : Bool} {tokens : List TokenKind}
     (h : ScanSummary low hit tokens) (hle : low ≤ high) :
     ScanSummary high hit tokens := by
-  intro depth hd after
-  exact h depth (Nat.le_trans hle hd) after
+  exact ⟨fun depth hd after => h.1 depth (Nat.le_trans hle hd) after, h.2⟩
 
 theorem ScanSummary.of_scanEq {floor : Nat} {hit : Bool} {a b : List TokenKind}
     (h : ScanSummary floor hit b) (heq : ScanEq a b) : ScanSummary floor hit a := by
-  intro depth hd after
-  exact (heq.at_depth depth after).trans (h depth hd after)
+  exact ⟨fun depth hd after => (heq.at_depth depth after).trans (h.1 depth hd after),
+    fun depth => (heq.brackets depth).trans (h.2 depth)⟩
 
 theorem ScanSummary.append {floor : Nat} {a b : List TokenKind} {ha hb : Bool}
     (h₁ : ScanSummary floor ha a) (h₂ : ScanSummary floor hb b) :
     ScanSummary floor (ha || hb) (a ++ b) := by
+  refine ⟨?_, h₁.2.append h₂.2⟩
   intro depth hd after
-  rw [List.append_assoc, h₁ depth hd, h₂ depth hd, Bool.or_assoc]
+  rw [List.append_assoc, h₁.1 depth hd, h₂.1 depth hd, Bool.or_assoc]
 
 theorem ScanSummary.ident (name : String) : ScanSummary 0 false [.ident name] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.keyword (name : String) : ScanSummary 0 false [.keyword name] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.comma : ScanSummary 0 false [.punct ","] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.colon : ScanSummary 0 false [.punct ":"] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.question : ScanSummary 0 false [.punct "?"] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.bar : ScanSummary 0 false [.punct "|"] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 theorem ScanSummary.less : ScanSummary 0 false [.punct "<"] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 /-- A semicolon is neutral only at positive depth; it must not be dropped
 unconditionally from the skeleton. -/
 theorem ScanSummary.semicolon : ScanSummary 1 false [.punct ";"] := by
+  refine ⟨?_, BracketBalanced.one (by simp)⟩
   intro depth hd after
   have hne : depth ≠ 0 := by omega
   simp [closesKinds, hne]
 
 theorem ScanSummary.greater : ScanSummary 0 true [.punct ">"] := by
-  intro depth _ after
-  rfl
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
 
 /-- Enclosing a positive-depth summary makes it valid even at depth zero. -/
 theorem ScanSummary.enclose {hit : Bool} {tokens : List TokenKind}
@@ -133,8 +204,9 @@ theorem ScanSummary.enclose {hit : Bool} {tokens : List TokenKind}
     (ho : opening = "(" ∨ opening = "[" ∨ opening = "{")
     (hc : closing = ")" ∨ closing = "]" ∨ closing = "}") :
     ScanSummary 0 hit (.punct opening :: tokens ++ [.punct closing]) := by
+  refine ⟨?_, h.2.enclose ho hc⟩
   intro depth _ after
-  have hs := h (depth + 1) (by omega) (.punct closing :: after)
+  have hs := h.1 (depth + 1) (by omega) (.punct closing :: after)
   rcases ho with rfl | rfl | rfl <;> rcases hc with rfl | rfl | rfl
   all_goals
     simpa [List.append_assoc, closesKinds] using hs
@@ -167,11 +239,11 @@ theorem ScanSummary.probeEquiv {hit : Bool} {a b : List TokenKind}
     ProbePrefixEquiv (closesKinds 0) a b := by
   apply probePrefixEquiv_of_continuations
   intro depth after
-  exact (ha depth (Nat.zero_le _) after).trans (hb depth (Nat.zero_le _) after).symm
+  exact (ha.1 depth (Nat.zero_le _) after).trans (hb.1 depth (Nat.zero_le _) after).symm
 
 theorem ScanSummary.scanEq {hit : Bool} {a b : List TokenKind}
     (ha : ScanSummary 0 hit a) (hb : ScanSummary 0 hit b) : ScanEq a b :=
-  ScanEq.of_probeEquiv (ha.probeEquiv hb)
+  ScanEq.of_probeEquiv (ha.probeEquiv hb) (fun depth => (ha.2 depth).trans (hb.2 depth).symm)
 
 /-- A fragment with some stable probe summary. -/
 def ScanSafe (floor : Nat) (tokens : List TokenKind) : Prop :=
@@ -240,7 +312,8 @@ mutual
 
 theorem TypeExpr.scanSafe : ∀ type : TypeExpr, ScanSafe 0 type.tokens
   | .indexed _ receiver key => by
-    have hk : ScanSafe 1 [.string key] := ⟨false, by intro depth _ after; rfl⟩
+    have hk : ScanSafe 1 [.string key] :=
+      ⟨false, (fun _ _ _ => rfl), BracketBalanced.one (by simp)⟩
     simpa [TypeExpr.tokens, TypeExpr.words, punctWord] using
       receiver.scanSafe.append (hk.enclose (.inr (.inl rfl)) (.inr (.inl rfl)))
   | .predicate _ name type => by
@@ -257,7 +330,7 @@ theorem TypeExpr.scanSafe : ∀ type : TypeExpr, ScanSafe 0 type.tokens
   | .literal _ lit => by
     cases lit with
     | string value | number value | bigint value =>
-      exact ⟨false, by intro depth _ after; rfl⟩
+      exact ⟨false, (fun _ _ _ => rfl), BracketBalanced.one (by simp)⟩
     | bool value =>
       exact ⟨false, ScanSummary.keyword (if value then "true" else "false")⟩
   | .ref sp name args => by
@@ -335,7 +408,7 @@ end
 theorem ScanSafe.one {k : TokenKind}
     (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) :
     ScanSafe 1 [k] := by
-  refine ⟨k == .punct ">", ?_⟩
+  refine ⟨k == .punct ">", ?_, BracketBalanced.one hk⟩
   intro depth hd after
   have hd0 : (depth == 0) = false := by simp; omega
   cases k with

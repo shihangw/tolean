@@ -120,6 +120,80 @@ theorem obsLE_sameLine (src : List Token) : ObsLE (src.map Token.seen) (sameLine
   have h := ObsLE.of_flagLE (flagLE_sameLine (src.map Token.seen))
   simpa using h
 
+/-! ### Balanced groups
+
+At positive depth the probe only reads brackets. It ignores `>` candidates
+and their follow-token flags, so a block's contents need no standalone
+depth-zero observation contract.
+-/
+
+theorem closeObs_above_brackets {tokens : List (TokenKind × Bool)} {base finish : Nat}
+    (h : bracketDepth base (tokens.map Prod.fst) = some finish) (offset : Nat)
+    (after : List (TokenKind × Bool)) :
+    closeObs (offset + base + 1) (tokens ++ after) =
+      closeObs (offset + finish + 1) after := by
+  induction tokens generalizing base with
+  | nil =>
+    simp only [List.map_nil, bracketDepth, Option.some.injEq] at h
+    simp [h]
+  | cons token tokens ih =>
+    obtain ⟨k, nl⟩ := token
+    simp only [List.map_cons, bracketDepth] at h
+    simp only [List.cons_append, closeObs]
+    split at h <;> split <;> simp_all
+    all_goals first
+      | exact ih h
+      | (have heq : offset + (base - 1) + 1 = offset + base := by omega
+         simpa only [heq] using ih h.2)
+
+theorem BracketBalanced.closeObs {tokens : List (TokenKind × Bool)}
+    (h : BracketBalanced (tokens.map Prod.fst)) (depth : Nat)
+    (after : List (TokenKind × Bool)) :
+    closeObs (depth + 1) (tokens ++ after) = closeObs (depth + 1) after := by
+  simpa only [Nat.add_zero] using closeObs_above_brackets (h 0) depth after
+
+/-- Balanced contents may change freely inside a group, including their
+newline flags. The opener's flag stays fixed because a preceding `>` can
+read it before the probe enters the group. -/
+theorem closeObs_enclosed {a b : List (TokenKind × Bool)}
+    (ha : BracketBalanced (a.map Prod.fst)) (hb : BracketBalanced (b.map Prod.fst))
+    {o c : String} (ho : o = "(" ∨ o = "[" ∨ o = "{")
+    (hc : c = ")" ∨ c = "]" ∨ c = "}")
+    (nl nlc nlc' : Bool) (before after : List (TokenKind × Bool)) (depth : Nat) :
+    closeObs depth (before ++ (.punct o, nl) :: a ++ (.punct c, nlc) :: after) =
+      closeObs depth (before ++ (.punct o, nl) :: b ++ (.punct c, nlc') :: after) := by
+  have hf : ∀ pre, followObs (pre ++ (.punct o, nl) :: a ++ (.punct c, nlc) :: after) =
+      followObs (pre ++ (.punct o, nl) :: b ++ (.punct c, nlc') :: after) := by
+    intro pre
+    simp only [List.append_assoc, List.cons_append]
+    apply followObs_append (x := pre) (by simp)
+    rcases ho with rfl | rfl | rfl <;> rfl
+  induction before generalizing depth with
+  | nil =>
+    simp only [List.nil_append]
+    rcases ho with rfl | rfl | rfl <;> rcases hc with rfl | rfl | rfl
+    all_goals simp only [List.cons_append, closeObs, ha.closeObs, hb.closeObs]
+  | cons token before ih =>
+    obtain ⟨k, flag⟩ := token
+    simp only [List.cons_append, closeObs]
+    split <;> simp_all
+
+theorem ObsLE.enclosed {a b : List (TokenKind × Bool)}
+    (ha : BracketBalanced (a.map Prod.fst)) (hb : BracketBalanced (b.map Prod.fst))
+    {o c : String} (ho : o = "(" ∨ o = "[" ∨ o = "{")
+    (hc : c = ")" ∨ c = "]" ∨ c = "}") (nl nlc nlc' : Bool) :
+    ObsLE ((.punct o, nl) :: a ++ [(.punct c, nlc)])
+      ((.punct o, false) :: b ++ [(.punct c, nlc')]) := by
+  have hflag : FlagLE ((.punct o, nl) :: a ++ [(.punct c, nlc)])
+      ((.punct o, false) :: a ++ [(.punct c, nlc)]) :=
+    .cons ⟨rfl, by simp⟩ (FlagLE.refl _)
+  apply (ObsLE.of_flagLE hflag).trans
+  intro before after h
+  have heq := closeObs_enclosed ha hb ho hc false nlc nlc' before after 0
+  simp only [List.append_assoc, List.cons_append, List.nil_append] at h heq ⊢
+  rw [← heq]
+  exact h
+
 /-! ### A `;` printed where the source has none
 
 The printer ends every field of an object type with `;`. The source may
