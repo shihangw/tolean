@@ -395,7 +395,8 @@ semicolon; do not rely on a line break to separate them.
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
 each at most once, and the round-trip proof covers them. The translator
 still refuses every flag, because the evaluator does not model any of them
-yet. The parser refuses `d`, `v` and any other letter.
+yet. The parser refuses `d`, `v`, any other letter and non-letter flags such
+as `$`. It also refuses repeated flags and flags written as escapes.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
