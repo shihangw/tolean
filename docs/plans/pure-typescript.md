@@ -370,9 +370,21 @@ leaves a gap.
     these constants work, and `program_sound` covers the reads. Files with
     such constants certify, because the link tactics unfold the constant
     definitions. See the [decision](../decisions/2026-12-02-module-literal-constants.md).
-    What remains is the rest of this step: initializers other than literals,
-    such as calls, arrays and objects, top-level `let` and `var`, and
-    destructuring at the top level. One refusal stays on purpose for now. A
+    The second part landed too. An initializer may be a constant expression:
+    literals, constants declared earlier in the same file, and operators on
+    them. Arrays and objects are allowed when their type is readonly, such
+    as `ReadonlyArray<Tier>` of an interface with readonly fields, or when
+    an array ends in `as const`. The interpreter evaluates the initializers
+    in source order, and `program_sound` covers them. See the
+    [second decision](../decisions/2026-12-02-module-constant-expressions.md).
+    These forms stay refused. Calls and `new` are refused because the value
+    would depend on when the module runs. Reads of later constants or
+    imported names are refused because of the temporal dead zone and import
+    cycles. Top-level `let` and `var` and top-level destructuring are
+    refused too. An object with `as const` and no declared type is refused,
+    because an object literal must build a declared interface. Template
+    literals are refused because the lexer does not read them yet. One
+    refusal stays on purpose for now. A
     closure that reads a module constant which a later local binding of the
     same name shadows is refused, although `tsc` accepts it. In JS that read
     throws a ReferenceError while the local is uninitialized, and the IR has
