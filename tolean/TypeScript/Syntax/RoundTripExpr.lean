@@ -1131,6 +1131,96 @@ theorem WordsEnd.enclosed {a : List Word} (o c : String) (items : List (List Wor
     WordsEnd (a ++ enclose o c items) := by
   simpa [enclose] using WordsEnd.punct (a := a ++ punctWord o :: separated "," items) c
 
+theorem joinWordLines_trailing : ∀ ls : List (List Word), ls ≠ [] →
+    joinWordLines ls ++ [lineBreak] = ls.flatMap (· ++ [lineBreak])
+  | [], h => absurd rfl h
+  | [_], _ => by simp [joinWordLines]
+  | l :: m :: ls, _ => by
+    simpa [joinWordLines, List.append_assoc] using
+      congrArg (l ++ lineBreak :: ·) (joinWordLines_trailing (m :: ls) (by simp))
+
+theorem Stmt.lines_ne_nil (s : Stmt) (d : Nat) : s.lines d ≠ [] := by
+  cases s <;> simp [Stmt.lines]
+  · rename_i _ v; cases v <;> simp [Stmt.lines]
+  · rename_i _ _ _ e; cases e <;> simp [Stmt.lines]
+
+mutual
+
+theorem Stmt.blockWords_lines : ∀ (s : Stmt) (d : Nat),
+    s.blockWords ++ [lineBreak] =
+      ((s.lines d).map Prod.snd).flatMap (· ++ [lineBreak])
+  | .varDecl _ ⟨k, n, t, i⟩, d => by
+    cases i <;> simp [Stmt.blockWords, Stmt.lines, VarDecl.words]
+  | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
+  | .returnStmt _ none, _ | .returnStmt _ (some _), _
+  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
+    simp [Stmt.blockWords, Stmt.lines, destructureWords, objectDestructureWords]
+  | .ifStmt _ _ t none, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines t (d + 1), List.append_assoc]
+  | .ifStmt _ _ t (some e), d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines t (d + 1),
+      ← Stmt.blockWords_lines e (d + 1), List.append_assoc]
+  | .forOfStmt _ _ _ _ b, d | .forOfPattern _ _ _ _ b, d | .whileStmt _ _ b, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
+  | .forStmt _ i t u b, d => by
+    cases i with
+    | none =>
+      cases t <;> cases u <;>
+        simp [Stmt.blockWords, Stmt.lines, forInitWords, optWords,
+          ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
+    | some i =>
+      rcases i with ⟨_, _, _, _ | _⟩ <;> cases t <;> cases u <;>
+        simp [Stmt.blockWords, Stmt.lines, forInitWords, optWords, VarDecl.words,
+          ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
+  | .block _ b, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWordsOf_lines b (d + 1), List.append_assoc]
+  | .switchStmt _ _ cs, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.clauseBlockWords_lines cs (d + 1), List.append_assoc]
+  | .tryCatch _ b _ h, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b d,
+      ← Stmt.blockWords_lines h d, List.append_assoc]
+  | .funDecl _ _ _ _ _ b, d => by
+    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b d, List.append_assoc]
+
+theorem Stmt.blockWordsOf_lines : ∀ (ss : List Stmt) (d : Nat),
+    Stmt.blockWordsOf ss = ((Stmt.linesOf d ss).map Prod.snd).flatMap (· ++ [lineBreak])
+  | [], _ => rfl
+  | s :: ss, d => by
+    simp [Stmt.blockWordsOf, Stmt.linesOf, ← Stmt.blockWords_lines s d,
+      ← Stmt.blockWordsOf_lines ss d, List.append_assoc]
+
+theorem Stmt.clauseBlockWords_lines : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
+    Stmt.clauseBlockWords cs = ((Stmt.clauseLines d cs).map Prod.snd).flatMap (· ++ [lineBreak])
+  | [], _ => rfl
+  | (t, b) :: cs, d => by
+    cases t <;>
+      simp [Stmt.clauseBlockWords, Stmt.clauseLines, clauseHead,
+        ← Stmt.blockWordsOf_lines b (d + 1), ← Stmt.clauseBlockWords_lines cs d, List.append_assoc]
+
+end
+
+/-- A block arrow prints the same lines as an ordinary statement block. -/
+theorem Stmt.blockWords_eq_join (s : Stmt) (d : Nat) :
+    s.blockWords = joinWordLines ((s.lines d).map Prod.snd) := by
+  apply List.append_cancel_right (bs := [lineBreak])
+  rw [joinWordLines_trailing _ (by simpa using s.lines_ne_nil d)]
+  exact s.blockWords_lines d
+
+theorem Touching.laid_join : ∀ {ls : List (List Word)} {ts : List Token},
+    Touching ts (joinWordLines ls) → GtOK ts → Laid ts ls
+  | [], ts, ht, _ => ht
+  | [l], ts, ht, hg => ⟨ts, [], by simp, ht, hg, by simp, rfl⟩
+  | l :: m :: ls, ts, ht, hg => by
+    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split ht
+    obtain ⟨hn, hb⟩ := Touching.after_lineBreak hb
+    exact ⟨a, b, rfl, ha, hg.left, hn, Touching.laid_join hb hg.right⟩
+
+theorem Touching.laid_blockWords {s : Stmt} {ts : List Token}
+    (ht : Touching ts s.blockWords) (hg : GtOK ts) :
+    Laid ts ((s.lines 0).map Prod.snd) := by
+  rw [s.blockWords_eq_join 0] at ht
+  exact ht.laid_join hg
+
 theorem Stmt.blockWordsEnd : ∀ s : Stmt, WordsEnd s.blockWords
   | .varDecl _ d => by
     rcases d with ⟨_, _, _, _ | _⟩ <;> simp only [Stmt.blockWords, List.cons_append, List.append_assoc] <;>

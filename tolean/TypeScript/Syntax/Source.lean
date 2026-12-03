@@ -9,7 +9,8 @@ trip follows the tree:
 
 - Every statement and every declaration has a line of its own, and every
   statement ends in `;`. So no `;` is inserted.
-- A statement breaks across lines in one place only: between the name
+- An expression breaks across lines between statements in a block arrow
+  body, and between the name
   `async` and the `(` of a call of it. ECMA-262 reads `async (1)` on one line
   as a call. But on one line, `tsc` can read `async (` as the start of an
   async arrow function, such as `async () : T => …`, and so the parser
@@ -18,8 +19,8 @@ trip follows the tree:
   §15.9 lets no line break come between `async` and the parameters of an
   async arrow function, and `tsc` reads none after one either. So `async`,
   then a line break, then `(`, is a call in both, and the parser reads it.
-  The printer puts no line break at any other place inside a statement. So
-  no `[no LineTerminator here]` rule of the standard applies.
+  Other expression boundaries stay on one line, so the printer respects
+  the standard's `[no LineTerminator here]` rules.
 - The printer builds lines of words, and `render` writes them with one space
   between two words. A word is one token, or the `>` and `=` tokens of a
   `>=` or a `>>`, which the parser reads as tokens that touch. So no two
@@ -197,6 +198,13 @@ def typeParamWords : List String → List Word
   | [] => []
   | n :: more => enclose "<" ">" ((n :: more).map fun k => [identWord k])
 
+/-- Join statement lines inside an expression, with a line break between
+each pair of lines. The renderer gives these lines one flat indent. -/
+def joinWordLines : List (List Word) → List Word
+  | [] => []
+  | [line] => line
+  | line :: more => line ++ lineBreak :: joinWordLines more
+
 mutual
 
 def Expr.words : Expr → List Word
@@ -244,9 +252,8 @@ def Property.wordsOf : List Property → List (List Word)
   | p :: ps => p.words :: Property.wordsOf ps
 
 
-/-- The words of a statement on one line, as `Stmt.lines` gives them
-without the line breaks: the body of an arrow function in braces, inside an
-expression. -/
+/-- The words of a statement inside an expression. A line break separates
+the lines that `Stmt.lines` gives. -/
 def Stmt.blockWords : Stmt → List Word
   | .varDecl _ ⟨kind, name, type, init⟩ =>
     [kind.word, identWord name] ++ typeAnnotation type ++
@@ -259,16 +266,16 @@ def Stmt.blockWords : Stmt → List Word
   | .returnStmt _ none => [keywordWord "return", punctWord ";"]
   | .returnStmt _ (some e) => keywordWord "return" :: e.words ++ [punctWord ";"]
   | .ifStmt _ test t none =>
-    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")"] ++ t.blockWords
+    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ t.blockWords
   | .ifStmt _ test t (some e) =>
-    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")"] ++ t.blockWords ++
-      keywordWord "else" :: e.blockWords
+    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ t.blockWords ++
+      lineBreak :: keywordWord "else" :: lineBreak :: e.blockWords
   | .forOfStmt _ kind name iterable body =>
     keywordWord "for" :: punctWord "(" :: kind.word :: identWord name :: identWord "of" :: iterable.words ++
-      [punctWord ")"] ++ body.blockWords
+      [punctWord ")", lineBreak] ++ body.blockWords
   | .forOfPattern _ kind p iterable body =>
     keywordWord "for" :: punctWord "(" :: kind.word :: p.words ++ identWord "of" :: iterable.words ++
-      [punctWord ")"] ++ body.blockWords
+      [punctWord ")", lineBreak] ++ body.blockWords
   | .forStmt _ init test update body =>
     keywordWord "for" :: punctWord "(" ::
       (match init with
@@ -277,34 +284,34 @@ def Stmt.blockWords : Stmt → List Word
             (match init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
         | none => [punctWord ";"]) ++
       (match test with | some e => e.words | none => []) ++ punctWord ";" ::
-      (match update with | some e => e.words | none => []) ++ [punctWord ")"] ++ body.blockWords
+      (match update with | some e => e.words | none => []) ++ [punctWord ")", lineBreak] ++ body.blockWords
   | .whileStmt _ test body =>
-    keywordWord "while" :: punctWord "(" :: test.words ++ [punctWord ")"] ++ body.blockWords
-  | .block _ body => punctWord "{" :: Stmt.blockWordsOf body ++ [punctWord "}"]
+    keywordWord "while" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ body.blockWords
+  | .block _ body => punctWord "{" :: lineBreak :: Stmt.blockWordsOf body ++ [punctWord "}"]
   | .breakStmt _ => [keywordWord "break", punctWord ";"]
   | .continueStmt _ => [keywordWord "continue", punctWord ";"]
   | .empty _ => [punctWord ";"]
   | .switchStmt _ disc clauses =>
-    keywordWord "switch" :: punctWord "(" :: disc.words ++ [punctWord ")", punctWord "{"] ++
+    keywordWord "switch" :: punctWord "(" :: disc.words ++ [punctWord ")", punctWord "{", lineBreak] ++
       Stmt.clauseBlockWords clauses ++ [punctWord "}"]
   | .throwStmt _ e => keywordWord "throw" :: e.words ++ [punctWord ";"]
   | .tryCatch _ b n h =>
-    keywordWord "try" :: b.blockWords ++
-      [keywordWord "catch", punctWord "(", identWord n, punctWord ")"] ++ h.blockWords
+    keywordWord "try" :: lineBreak :: b.blockWords ++
+      [lineBreak, keywordWord "catch", punctWord "(", identWord n, punctWord ")", lineBreak] ++ h.blockWords
   | .funDecl _ name typeParams params returnType body =>
     keywordWord "function" :: identWord name :: typeParamWords typeParams ++
-      enclose "(" ")" (params.map Param.words) ++ typeAnnotation returnType ++ body.blockWords
+      enclose "(" ")" (params.map Param.words) ++ typeAnnotation returnType ++ lineBreak :: body.blockWords
 
 def Stmt.blockWordsOf : List Stmt → List Word
   | [] => []
-  | s :: ss => s.blockWords ++ Stmt.blockWordsOf ss
+  | s :: ss => s.blockWords ++ lineBreak :: Stmt.blockWordsOf ss
 
 def Stmt.clauseBlockWords : List (Option Expr × List Stmt) → List Word
   | [] => []
   | (test, body) :: cs =>
     (match test with
-      | some e => keywordWord "case" :: e.words ++ [punctWord ":"]
-      | none => [keywordWord "default", punctWord ":"]) ++
+      | some e => keywordWord "case" :: e.words ++ [punctWord ":", lineBreak]
+      | none => [keywordWord "default", punctWord ":", lineBreak]) ++
       Stmt.blockWordsOf body ++ Stmt.clauseBlockWords cs
 
 end
