@@ -17,6 +17,8 @@ with `EvaluateCall` (§13.3.6.2 in ES2024). TypeScript interfaces and aliases
 erase before execution, so recursive types add no runtime operation or edition
 gate.
 
+## What step 11 leaves refused
+
 `program_sound` covers these translated programs. A certificate does not cover
 them yet. A recursive interface needs an encoder and decoder that recurse
 through nested lists and optional fields, plus a reusable proof that decoding
@@ -37,7 +39,7 @@ checked measure obligation for those forms. These limits affect certificates
 and translation separately. They do not weaken `program_sound` or allow a
 partial definition.
 
-These remaining forms are outside this plan's narrowed step 11. A new step
-would need the recursive codec proofs, fuel monotonicity or checked
-termination obligations described above. Keeping them refused is the scope
-decision, not unfinished certificate work promised by this step.
+These remaining forms are outside the narrowed step 11. Step 23 of the
+[plan](../plans/pure-typescript.md#steps) now schedules the recursive codec
+proofs, fuel monotonicity and checked termination obligations described above.
+The narrowed step did not implement these forms.

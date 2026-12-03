@@ -707,7 +707,7 @@ def exprSortObligations : IR.Expr → List SortObligation
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ | .proj a _ _ => exprSortObligations a
   | .ite a b c => exprSortObligations a ++ exprSortObligations b ++ exprSortObligations c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprSortObligations a ++ exprSortObligations b
   | .call _ args | .list args _ | .ext _ args | .tuple args => exprListSortObligations args
@@ -2236,7 +2236,7 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
   | _ => none
 
 /-- The parameter and the body of the one argument of an array method: an
-arrow function with one parameter. -/
+arrow function with one parameter, a name or an array pattern. -/
 def callbackOf : List Expr → Option (Param × Expr)
   | [.arrow _ _ [p] body] => some (p, body)
   | _ => none
@@ -2255,7 +2255,7 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
 /-- The element parameter, the index parameter and the body of the one
 argument of `map`, when it is an arrow function with two parameters. -/
 def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => some (p, q, body)
+  | .map, [.arrow _ _ [p, q] body] => if q.pattern.isNone then some (p, q, body) else none
   | _, _ => none
 
 /-- The receiver of a call of `reduce`. -/
@@ -2266,7 +2266,24 @@ def reduceOf : Expr → Option Expr
 /-- The two parameters, the body and the initial value of a call of `reduce`:
 an arrow function with two parameters, then a value. -/
 def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
-  | [.arrow _ _ [a, p] body, init] => some (a, p, body, init)
+  | [.arrow _ _ [a, p] body, init] =>
+    if a.pattern.isNone then some (a, p, body, init) else none
+  | _ => none
+
+/-- Why a parameter that must be a name, such as the index of `map` or the
+accumulator of `reduce`, is refused when it is an array pattern. -/
+def namedParamReason : String := "this parameter must be a name, not an array pattern"
+
+/-- The index parameter of a callback of `map`, when it is an array pattern,
+which `indexedCallbackOf` refuses. -/
+def patternIndexOf : IR.ListMethod → List Expr → Option Param
+  | .map, [.arrow _ _ [_, q] _] => if q.pattern.isSome then some q else none
+  | _, _ => none
+
+/-- The accumulator of a call of `reduce`, when it is an array pattern, which
+`reducerOf` refuses. -/
+def patternAccumulatorOf : List Expr → Option Param
+  | [.arrow _ _ [a, _] _, _] => if a.pattern.isSome then some a else none
   | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
@@ -2790,11 +2807,56 @@ def arrayCall (s : Span) (method : String) (elem : Ty) (xs : Code) (args : List 
     return ⟨.ext op [xs.value, x.value], op == .includes, .boolean⟩
   reject s s!"the array method '{method}' is not supported here"
 
+/-- The places of a pattern on a tuple `v` of `size` elements, from the
+element `i` on: each name with the type of its element and the code that
+reads it. -/
+def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
+    List (String × Ty × IR.Expr)
+  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
+  | _, _, _ => []
+
+/-- Declare each name of a pattern, in order. -/
+def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
+    (quoted : Bool := false) : TM Env :=
+  match reads with
+  | [] => pure env
+  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
+
+/-- `let a := e₁; let b := e₂; body`: each name of `reads` bound to the value
+of its code, in order, around `body`. -/
+def letsIn : List (String × Ty × IR.Expr) → IR.Expr → IR.Expr
+  | [], body => body
+  | (n, _, e) :: reads, body => .letIn n e (letsIn reads body)
+
+/-- Declare the element parameter `p` of a callback whose elements have the
+type `elem`. The result is the scope of the body, the name of the output's
+parameter, and the reads that bind the names of a pattern. A pattern
+`([a, b]) => e` on an array of tuples becomes `fun b => let a := b.1; let b :=
+b.2.1; e`: the function's parameter is the last name, which the last `let`
+shadows, so it hides no name of the scope that the body reads. -/
+def declareCallbackParam (env : Env) (p : Param) (elem : Ty) :
+    TM (Env × String × List (String × Ty × IR.Expr)) :=
+  match p.pattern with
+  | none => do pure (← declare env p.span p.name .param elem, p.name, [])
+  | some pattern => do
+    let tys ← orReject elem.tupleElems? p.span
+      "an array pattern parameter needs an array of tuples, such as [bigint, string][]"
+    if pattern.rest.isSome then reject p.span "a rest element on a tuple is not supported"
+    unless pattern.elems.length ≤ tys.length do reject p.span s!"the tuple has only {tys.length} elements"
+    let root ← orReject (pattern.elems.filterMap id).getLast? p.span "the pattern must name an element"
+    let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
+    pure (← declarePlaces p.span .param env reads, root, reads)
+
 /-- A callback's parameter may have a type written out: the element type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
     unless (← translateType t) == elem do
       reject p.span "the parameter must have the element type of the array"
+
+/-- A parameter that the translation binds by its name: not an array
+pattern. -/
+def checkNamedParam (p : Param) : TM Unit := do
+  if p.pattern.isSome then reject p.span namedParamReason
 
 /-- The first parameter of the callback of `reduce`, if it has a type, has the
 type of the initial value. -/
@@ -3435,15 +3497,16 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
     checkParamType p elem
     checkIndexType q
     let withIndex ← declare env q.span q.name .param .number
-    let inner ← declare withIndex p.span p.name .param elem
+    let (inner, x, reads) ← declareCallbackParam withIndex p elem
     let b ← translateExpr fuel inner (callbackExpected .map expected) body
     let type ← callbackResult s body.span .map elem b.type
     let info : IR.CallbackInfo IR.TyExt :=
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value p.name elem.lean b.value info, false, type⟩
-  let (p, body) ← orReject (callbackOf args) s
-    ("an array method here takes one arrow function with one parameter, such as " ++
+    return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
+  let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
+    (if (patternIndexOf method args).isSome then namedParamReason else
+      "an array method here takes one arrow function with one parameter, such as " ++
       "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
       "and no callback may take the array yet")
   -- `Number.map` is a property of the global `Number`, not of an array.
@@ -3451,13 +3514,13 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let xs ← translateExpr fuel env none recv
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
-  let inner ← declare env p.span p.name .param elem
+  let (inner, x, reads) ← declareCallbackParam env p elem
   let b ← translateExpr fuel inner (callbackExpected method expected) body
   let type ← callbackResult s body.span method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value p.name elem.lean b.value info, false, type⟩
+  return ⟨.listMethod method xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/
@@ -3530,8 +3593,9 @@ ignores. -/
 def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  let (a, p, body, init) ← orReject (reducerOf args) s
-    ("'reduce' takes an arrow function with two parameters and an initial value, " ++
+  let (a, p, body, init) ← orReject (reducerOf args) ((patternAccumulatorOf args).elim s (·.span))
+    (if (patternAccumulatorOf args).isSome then namedParamReason else
+      "'reduce' takes an arrow function with two parameters and an initial value, " ++
       "such as xs.reduce((sum, x) => sum + x, 0n)")
   if recv.namesGlobal then reject recv.span "only an array has this method"
   let xs ← translateExpr fuel env none recv
@@ -3543,14 +3607,14 @@ def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (
   checkAccType a accType
   checkParamType p elem
   let withAcc ← declare env a.span a.name .param accType
-  let inner ← declare withAcc p.span p.name .param elem
+  let (inner, x, reads) ← declareCallbackParam withAcc p elem
   let b ← translateExpr fuel inner (some accType) body
   unless b.type == accType do
     reject body.span "the callback of 'reduce' must give a value of the type of the initial value"
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := accType.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value a.name p.name elem.lean b.value info, false, accType⟩
+  return ⟨.listFold xs.value i.value a.name x elem.lean (letsIn reads b.value) info, false, accType⟩
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/
@@ -3613,6 +3677,8 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
   let [.arrow _ _ [p, q] body] := args
     | reject s (s!"'{method}' takes a comparator here, an arrow function with two parameters, such as " ++
         s!"xs.{method}((a, b) => (a.k < b.k) ? -1 : (a.k > b.k) ? 1 : 0)")
+  checkNamedParam p
+  checkNamedParam q
   if method == "sort" && !recv.isArrayLiteral then
     reject s ("'sort' changes the array that it sorts, so it may sort only a new array, " ++
       "such as [...xs].sort(cmp); use xs.toSorted(cmp)")
@@ -4037,14 +4103,6 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
     | none => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
   | _ => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
 
-/-- The places of a pattern on a tuple `v` of `size` elements, from the
-element `i` on: each name with the type of its element and the code that
-reads it. -/
-def tuplePlaces (v : IR.Expr) (size : Nat) : List (Option String) → List Ty → Nat →
-    List (String × Ty × IR.Expr)
-  | x :: xs, t :: ts, i => (x.map fun n => (n, t, .proj v i size)).toList ++ tuplePlaces v size xs ts (i + 1)
-  | _, _, _ => []
-
 /-- The places of a pattern on the list `li` of the values that iterating
 gives, from the position `i` on: each name, as the optional value at its
 position, which is `undefined` past the end, as `xs[i]` is. -/
@@ -4099,13 +4157,6 @@ def destructureBody (p : ArrayPattern) (t : Ty) (value : IR.Expr) (reads : List 
   | [(n, _, e)] => some (.let n e rest)
   | _ => some (.letTuple (reads.map (·.1))
       (if exactTuple p t then value else .tuple (reads.map (·.2.2))) rest)
-
-/-- Declare each name of a pattern, in order. -/
-def declarePlaces (s : Span) (binding : Binding) (env : Env) (reads : List (String × Ty × IR.Expr))
-    (quoted : Bool := false) : TM Env :=
-  match reads with
-  | [] => pure env
-  | (n, t, _) :: ps => do declarePlaces s binding (← declare env s n binding t quoted) ps quoted
 
 /-- `const [a, b] = e`, then the statements after it, which `k` translates in
 the scope with the names. The output reads `e` once: a tuple with as many

@@ -631,4 +631,37 @@ this lemma for a side condition itself, as in a loop's invariant. -/
 
 @[simp] theorem decNull_null {α : Type} (dec : Option (Val N) → α) : decNull dec (some .null) = none := rfl
 
+theorem placeBindings_names (places : List (Option String)) (values : List (Val N)) :
+    (placeBindings places values).map Prod.fst = places.filterMap id := by
+  induction places generalizing values with
+  | nil => rfl
+  | cons place places ih =>
+    cases place <;> simp [placeBindings, ih]
+
+theorem patternBindings_names (pattern : Syntax.ArrayPattern) (values : List (Val N)) :
+    (patternBindings pattern values).map Prod.fst = pattern.names := by
+  obtain ⟨places, rest⟩ := pattern
+  cases rest <;> simp [patternBindings, Syntax.ArrayPattern.names, placeBindings_names]
+
+theorem callbackBindings_names {p : Syntax.Param} {argument : Val N} {bindings : Env N}
+    (h : callbackBindings p argument = some bindings) :
+    bindings.map Prod.fst = p.boundNames := by
+  cases hp : p.pattern with
+  | none =>
+    simp [callbackBindings, hp] at h
+    subst bindings
+    simp [Syntax.Param.boundNames, hp]
+  | some pattern =>
+    cases hv : iterValues argument with
+    | none => simp [callbackBindings, hp, hv] at h
+    | some values =>
+      simp [callbackBindings, hp, hv] at h
+      subst bindings
+      simpa [Syntax.Param.boundNames, hp] using patternBindings_names pattern values
+
+theorem callbackEnv_of_bindings {p : Syntax.Param} {argument : Val N} {bindings : Env N}
+    (h : callbackBindings p argument = some bindings) (env : Env N) :
+    callbackEnv env p argument = some (bindings.reverse ++ env) := by
+  simp [callbackEnv, h]
+
 end tolean.TypeScript.Eval

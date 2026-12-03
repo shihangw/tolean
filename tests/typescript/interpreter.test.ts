@@ -1968,6 +1968,47 @@ test('the interpreter reads comparisons separated by expression operators as Nod
   }
 });
 
+// TypeScript 6.0.3 reads `g(a < b, c > d)` as two comparisons, because `d`
+// cannot follow type arguments. It reads `c >= d` as one token, which cannot
+// close them. Tolean reads both the same way.
+test('the interpreter reads comparison arguments as Node does', async () => {
+  const sources = [' > d', ' > -d', ' >= d'].map((rest) => [
+    'function g(l: boolean, r: boolean): boolean { return l && !r; }',
+    `export function f(a: number, b: number, c: number, d: number): boolean { return g(a < b, c${rest}); }`,
+  ].join('\n'));
+  const inputs = [[1, 2, 4, 3], [2, 1, 4, 3], [1, 2, 3, 4], [NaN, 2, 4, 3], [1, Infinity, -4, -3]];
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-comparison-arguments-'));
+  const paths = sources.map((source, i) => {
+    const path = join(dir, `case${i}.ts`);
+    writeFileSync(path, source);
+    return path;
+  });
+  const program = ts.createProgram(paths, {
+    target: ts.ScriptTarget.ES2024, noEmit: true, strict: true, types: [], skipLibCheck: true,
+  });
+  expect(ts.getPreEmitDiagnostics(program).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+  const input = {
+    programs: sources.map((source) => ({
+      source,
+      calls: inputs.map((args) => ({ function: 'f', args: args.map(encode) })),
+    })),
+  };
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify(input), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, source] of sources.entries()) {
+    const lean = results[i];
+    expect(lean?.parsed, source).toBe(true);
+    if (lean === undefined || !lean.parsed) continue;
+    const path = join(dir, `case${i}.mjs`);
+    writeFileSync(path, ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText);
+    const mod = (await import(pathToFileURL(path).href)) as { f: (...args: Array<number>) => boolean };
+    for (const [j, args] of inputs.entries()) {
+      expect(lean.results[j]?.value, source).toBe(mod.f(...args));
+    }
+  }
+});
+
 // A parameter that a call leaves out is `undefined`, both for a call inside
 // the program and for the call that runs it, as in Node.
 test('the interpreter binds a parameter that a call leaves out to undefined', async () => {
@@ -4653,4 +4694,45 @@ export function closure(): bigint {
   }).outputText);
   const mod = await import(pathToFileURL(path).href) as { closure: () => bigint };
   expect(mod.closure()).toBe(2n);
+});
+
+test('callbacks with tuple patterns agree with Node', async () => {
+  // `every` is here, not in the fixture, because its certificate fails (#446).
+  const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8') +
+    'export function allPositive(entries: ReadonlyArray<[string, bigint]>): boolean {\n' +
+    '  return entries.every(([k, v]) => k !== \'\' && v > 0n);\n' +
+    '}\n';
+  const pair = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }));
+  const triple = fc.tuple(fc.constantFrom('', 'a', 'b'), fc.bigInt({ min: -3n, max: 3n }), fc.boolean());
+  const pairs = fc.sample(fc.array(pair, { maxLength: 4 }), { seed, numRuns: 20 });
+  const triples = fc.sample(fc.array(triple, { maxLength: 4 }), { seed, numRuns: 20 });
+  const calls = [
+    ...pairs.map(xs => ({ function: 'labels', args: [xs] as Array<unknown> })),
+    ...pairs.map(xs => ({ function: 'large', args: [xs, 0n] })),
+    ...pairs.map(xs => ({ function: 'valueOf', args: [xs, 'a'] })),
+    ...triples.map(xs => ({ function: 'anyNamed', args: [xs, 'b'] })),
+    ...pairs.map(xs => ({ function: 'allPositive', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'total', args: [xs] })),
+    ...pairs.map(xs => ({ function: 'positions', args: [xs, 'b'] })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ files: [], source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-tuple-callbacks-'));
+  const js = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  writeFileSync(join(dir, 'main.mjs'), js);
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as Record<string, (...x: Array<unknown>) => unknown>;
+  for (const [i, c] of calls.entries()) {
+    expect(result.results[i], c.function).toEqual({ value: encode(mod[c.function]!(...c.args)) });
+  }
 });

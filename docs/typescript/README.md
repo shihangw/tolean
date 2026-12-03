@@ -133,15 +133,17 @@ reading. There are three such cases:
   It does not stop at `-`, `&`, `|`, `.`, `!` or `?`, which can occur in
   types. Nor does it stop at `>>`, `>=`, `<<` or `<=`, because TypeScript
   rescans `>` when it closes type arguments.
-  It keeps refusing tokens that it cannot rule out this
-  way. The refusal of `f(a < b, c > d)` is a known gap tracked by
-  [#208](https://github.com/shihangw/tolean/issues/208), not an intended
-  restriction. TypeScript 6.0.3 reads two comparisons there, so the parser
-  should accept it without extra parentheses. The remaining work is a
-  speculative type-list parse followed by TypeScript's follow-token test.
-  Its round-trip proof needs a stronger relation between source tokens and
-  printed tokens. The [plan](../plans/pure-typescript.md#unfinished-parser-work)
-  tracks that work.
+  The parser also accepts `f(a < b, c > d)`. After each `>` that could close
+  type arguments, it applies TypeScript 6.0.3's follow-token test. That test
+  rejects `d`, because `d` can start an expression on the same line. If every
+  such `>` fails the test, `tsc` cannot read type arguments, so the parser
+  reads comparisons. A `>` followed by `=` or another `>` fails the test
+  too, because TypeScript reads `>=`, `>>` and `>>=` as one token, which
+  cannot close type arguments. So `f(a < b, c >= d)` and `f(a < b, c >> d)`
+  are comparisons. The parser still refuses `f(a < b, c > (d))`, because `(`
+  can follow type arguments. It also refuses a `>` followed by a line break,
+  because `tsc` reads `f(a < b, c >` and `d` on the next line as type
+  arguments followed by `d`, and reports a missing comma.
 - `(a)` followed by `{`. `tsc` reads an arrow function that is missing its
   `=>`, but JavaScript reads `(a); {`.
 - `(a)`, then a line break, then `=>`. `tsc` reads an arrow function, but
@@ -155,6 +157,19 @@ with a return type and one whose body is in braces. It also refuses one with
 an optional parameter: `(a?: T) => a` starts like the conditional `(a ? …`.
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
+
+The element parameter of a callback may be an array pattern when the array
+holds tuples, as in `entries.map(([k, v]) => v)`. This works for `map`, with
+or without the index, and for `filter`, `find`, `some`, `every` and `reduce`.
+Each place of the pattern is a name or a hole, as in local destructuring. The
+output names its parameter after the last name of the pattern and binds each
+name with a `let` of a projection, such as `fun v => let k := v.1; let v :=
+v.2; v`. The translator refuses a pattern on an array whose elements are not
+tuples, a rest element, a pattern longer than the tuple, and a pattern for
+the accumulator of `reduce` or the index of `map`. The parser refuses an arrow
+whose pattern parameter has a return type, such as `([k]): number => 1`. The
+certificate of `every` on an array of tuples fails, with or without a pattern
+([#446](https://github.com/shihangw/tolean/issues/446)).
 
 The parser reads `new` only before a name and its arguments in parentheses,
 such as `new Map<string, bigint>()`. It refuses `new a.b()`, `new.target`

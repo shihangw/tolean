@@ -389,7 +389,7 @@ partial def exprCallbacks : IR.Expr → List Callback
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ => exprCallbacks a
   | .ite a b c => exprCallbacks a ++ exprCallbacks b ++ exprCallbacks c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprCallbacks a ++ exprCallbacks b
   | .call _ args | .list args _ | .ext _ args => args.flatMap exprCallbacks
@@ -407,6 +407,7 @@ partial def exprNames : IR.Expr → List String
   | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
   | .push n a | .update _ n a => n :: exprNames a
   | .matchNull n a b _ => n :: exprNames a ++ exprNames b
+  | .letIn _ a b => exprNames a ++ exprNames b
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a
   | .inject _ _ a | .ascribe a _ => exprNames a
   | .ite a b c => exprNames a ++ exprNames b ++ exprNames c
@@ -487,6 +488,7 @@ def sortInputNames : IR.Expr → List String
   | .isNone e | .isSome e | .propNot e | .inject _ _ e => sortInputNames e
   | .push n e | .update _ n e => n :: sortInputNames e
   | .matchNull n a b _ => n :: sortInputNames a ++ sortInputNames b
+  | .letIn n a b => sortInputNames a ++ (sortInputNames b).filter (· != n)
   | .intOp _ a b | .order _ a b | .division _ a b | .eq a b | .ne a b
   | .propAnd a b | .propOr a b | .and a b | .or a b | .coalesce a b _ =>
     sortInputNames a ++ sortInputNames b
@@ -557,6 +559,7 @@ def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
   | .isNone e | .isSome e | .propNot e | .inject _ _ e | .push _ e | .update _ _ e =>
     conditionCalls callee e
   | .ite a b c => conditionCalls callee a ++ conditionCalls callee b ++ conditionCalls callee c
+  | .letIn _ a b => conditionCalls callee a ++ conditionCalls callee b
   | .matchNull n a b kind =>
     (conditionCalls callee a).map (fun (guards, args) => ((n, false, kind, false) :: guards, args)) ++
       (conditionCalls callee b).map (fun (guards, args) => ((n, true, kind, false) :: guards, args))
@@ -2077,11 +2080,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- A link theorem for a function with a nullable record parameter splits",
     "-- the record into every shape, and `link_tac` unfolds the evaluator in",
     "-- each. That can pass Lean's default budget.",
-    (if hasClasses then "set_option maxHeartbeats 4000000"
-      else "set_option maxHeartbeats 400000"),
+    "set_option maxHeartbeats 400000",
     "-- A sort obligation can contain a deeply nested comparator expression.",
-    (if hasClasses then "set_option maxRecDepth 100000"
-      else "set_option maxRecDepth 10000"),
+    "set_option maxRecDepth 10000",
     "",
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),
@@ -2102,29 +2103,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "  tolean.TypeScript.Syntax.parseChars_eq_of_parsesTo (by decide +kernel)" ++ (if hasClasses then
       "\n\n/-- The kernel checks the elaboration result structurally. This is not a\n" ++
       "semantic-preservation theorem for the original JavaScript program. -/\n" ++
-      s!"theorem program_elaborated : tolean.TypeScript.Elaborate.runChars sourceChars .{target.name.toLower} parsedProgram = Except.ok program := by\n" ++
-      s!"  have hSource : (tolean.TypeScript.Elaborate.checkSource sourceChars .{target.name.toLower}).toBool = true := by decide +kernel\n" ++
-       "  simp (config := { maxSteps := 500000 }) [tolean.TypeScript.Elaborate.runChars, parsedProgram, program,\n" ++
-      "    tolean.TypeScript.Elaborate.checkSource_eq_of_checked hSource,\n" ++
-      "    tolean.TypeScript.Elaborate.elaborateClass, tolean.TypeScript.Elaborate.constructors,\n" ++
-      "    tolean.TypeScript.Elaborate.assignments, tolean.TypeScript.Elaborate.declaredFields,\n" ++
-      "    tolean.TypeScript.Elaborate.methods, tolean.TypeScript.Elaborate.unique,\n" ++
-      "    tolean.TypeScript.Elaborate.paramsEnv, tolean.TypeScript.Elaborate.expr,\n" ++
-      "    tolean.TypeScript.Elaborate.receiver, tolean.TypeScript.Elaborate.stmt,\n" ++
-      "    tolean.TypeScript.Elaborate.stmts, tolean.TypeScript.Elaborate.infer,\n" ++
-       "    tolean.TypeScript.Elaborate.receiverClass,\n" ++
-       "    tolean.TypeScript.Elaborate.checkClassBinding, tolean.TypeScript.Elaborate.hasClassType,\n" ++
-       "    tolean.TypeScript.Elaborate.constructedClass, tolean.TypeScript.Elaborate.directClassType,\n" ++
-       "    tolean.TypeScript.Elaborate.containsClassTypeFuel,\n" ++
-       "    tolean.TypeScript.Elaborate.exactClass,\n" ++
-       "    tolean.TypeScript.Elaborate.exactClassFuel,\n" ++
-      "    tolean.TypeScript.Elaborate.fields, tolean.TypeScript.Elaborate.classType,\n" ++
-      "    tolean.TypeScript.Elaborate.ctorName, tolean.TypeScript.Elaborate.methodName,\n" ++
-      "    tolean.TypeScript.Elaborate.generatedPrefix, tolean.TypeScript.Elaborate.thisName,\n" ++
-       "    List.eraseDups_cons, List.filterMap_cons, List.find?_cons,\n" ++
-       "    List.filterMap_nil, List.isEmpty_cons, List.isEmpty_nil,\n" ++
-       "    List.findSome?_cons, List.any_cons, List.lookup, Option.isSome,\n" ++
-       "    Bool.false_eq_true, Bool.true_eq_false, if_false, if_true] <;> rfl"
+      s!"theorem program_elaborated : tolean.TypeScript.Elaborate.runChars sourceChars .{target.name.toLower} parsedProgram = Except.ok program :=\n" ++
+      "  tolean.TypeScript.Elaborate.runChars_eq_of_elaboratesTo (by\n" ++
+      s!"    have hSource : (tolean.TypeScript.Elaborate.checkSource sourceChars .{target.name.toLower}).toBool = true := by decide +kernel\n" ++
+      "    unfold tolean.TypeScript.Elaborate.elaboratesTo tolean.TypeScript.Elaborate.runChars\n" ++
+      "    simp only [tolean.TypeScript.Elaborate.checkSource_eq_of_checked hSource]\n" ++
+      "    cbv)"
       else ""),
     "",
     "/-- The Tolean IR, as the translator gives it for the program. -/",

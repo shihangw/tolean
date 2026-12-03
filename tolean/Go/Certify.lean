@@ -156,6 +156,7 @@ def exprVars : IR.Expr → List String
   | .var n => [n]
   | .push n a | .update _ n a => n :: exprVars a
   | .matchNull n a b _ => n :: (exprVars a ++ exprVars b)
+  | .letIn n a b => n :: (exprVars a ++ exprVars b)
   | .call _ args | .tuple args | .ext _ args | .list args _ => exprVarsList args
   | .struct fields _ _ => exprVarsFields fields
   | .structUpdate base fields => exprVars base ++ exprVarsFields fields
@@ -228,6 +229,7 @@ def subExprs (e : IR.Expr) : List IR.Expr :=
   | .var _ | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
   | .push _ a | .update _ _ a => subExprs a
   | .matchNull _ a b _ => subExprs a ++ subExprs b
+  | .letIn _ a b => subExprs a ++ subExprs b
   | .call _ args | .tuple args | .ext _ args | .list args _ => subExprsList args
   | .struct fields _ _ => subExprsFields fields
   | .structUpdate base fields => subExprs base ++ subExprsFields fields

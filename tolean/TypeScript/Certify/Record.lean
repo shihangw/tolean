@@ -46,7 +46,7 @@ def recordReadKeys : IR.Expr → List IR.Expr
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ | .ascribe a _ =>
     recordReadKeys a
   | .ite a b c => recordReadKeys a ++ recordReadKeys b ++ recordReadKeys c
-  | .matchNull _ a b _ | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     recordReadKeys a ++ recordReadKeys b
   | .listMethod _ items _ _ body _ => recordReadKeys items ++ recordReadKeys body
@@ -163,6 +163,8 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
     unguardedRecordExpr owners a
   | .matchNull _ whenNull whenValue _ =>
     unguardedRecordExpr owners whenNull || unguardedRecordExpr [] whenValue
+  | .letIn _ value body =>
+    unguardedRecordExpr owners value || unguardedRecordExpr [] body
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     unguardedRecordExpr owners a || unguardedRecordExpr owners b

@@ -504,6 +504,9 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   | .proj e index _ => do
     let .list items ← Expr.eval fs fuel ρ e | none
     items[index]?
+  -- `let x := v; body` evaluates `body` with `x` bound to the value of `v`.
+  | .letIn name value body => do
+    Expr.eval fs fuel ((name, ← Expr.eval fs fuel ρ value) :: ρ) body
   | .struct fields _ _ => do return .obj (← Expr.evalFields fs fuel ρ fields)
   -- `{ base with f := e }` sets each field of the object `base` in its place,
   -- as the spread of `base` and then the properties do.

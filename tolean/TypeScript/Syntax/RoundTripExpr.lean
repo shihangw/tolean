@@ -1,4 +1,5 @@
 import tolean.TypeScript.Syntax.RoundTrip
+import tolean.TypeScript.Syntax.TypeArgumentFollow
 
 /-!
 The parser's round trip for expressions, on tokens: the parser reads the
@@ -56,6 +57,69 @@ theorem closesTypeArguments_observations (depth : Nat) (ts : List Token) :
 theorem closesTypeArguments_kinds (depth : Nat) (ts : List Token) :
     Parse.closesTypeArguments depth ts = closesKinds depth (ts.map (·.kind)) := by
   rw [closesTypeArguments_observations, observations_kinds]
+
+/-- The follow-token test needs token kinds and line breaks, but no absolute
+source positions. Its `import` case also observes the next token kind. -/
+theorem canFollowTypeArguments_fields {a b : List Token}
+    (h : a.map (fun t => (t.kind, t.newlineBefore)) = b.map (fun t => (t.kind, t.newlineBefore))) :
+    Parse.canFollowTypeArgumentsInExpression a = Parse.canFollowTypeArgumentsInExpression b := by
+  cases a with
+  | nil => cases b <;> simp_all [Parse.canFollowTypeArgumentsInExpression]
+  | cons x a =>
+    cases b with
+    | nil => simp_all
+    | cons y b =>
+      simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+      obtain ⟨⟨hk, hn⟩, ht⟩ := h
+      have hnext : a.head?.map (·.kind) = b.head?.map (·.kind) := by
+        cases a <;> cases b <;> simp_all
+      simp only [Parse.canFollowTypeArgumentsInExpression]
+      rw [hk, hn, hnext]
+
+/-- Candidate scanning preserves equality of the token fields it reads. -/
+theorem possibleTypeArgumentClose_fields {a b : List Token}
+    (h : a.map (fun t => (t.kind, t.newlineBefore)) = b.map (fun t => (t.kind, t.newlineBefore)))
+    (depth : Nat) :
+    Parse.possibleTypeArgumentClose depth a = Parse.possibleTypeArgumentClose depth b := by
+  induction a generalizing b depth with
+  | nil => cases b <;> simp_all [Parse.possibleTypeArgumentClose]
+  | cons x a ih =>
+    cases b with
+    | nil => simp_all
+    | cons y b =>
+      simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+      obtain ⟨⟨hk, _⟩, ht⟩ := h
+      have hrec : ∀ n, Parse.possibleTypeArgumentClose n a = Parse.possibleTypeArgumentClose n b :=
+        fun n => ih ht n
+      simp only [Parse.possibleTypeArgumentClose]
+      rw [hk]
+      split <;> simp only [hrec, canFollowTypeArguments_fields ht]
+
+/-- The new scan cannot reject anything the old scan already permits. -/
+theorem possibleTypeArgumentClose_of_closes_false (depth : Nat) (ts : List Token)
+    (h : Parse.closesTypeArguments depth ts = false) :
+    Parse.possibleTypeArgumentClose depth ts = false := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [Parse.closesTypeArguments, Parse.possibleTypeArgumentClose] at h ⊢
+    split at h <;> split <;> simp_all
+
+/-- The observations from the structural ambiguity interface retain every
+field that the follow-token scan needs. -/
+theorem possibleTypeArgumentClose_observations {a b : List Token}
+    (h : observations a = observations b) (depth : Nat) :
+    Parse.possibleTypeArgumentClose depth a = Parse.possibleTypeArgumentClose depth b := by
+  apply possibleTypeArgumentClose_fields (depth := depth)
+  have fields : ∀ ts : List Token,
+      (observations ts).map (fun t => (t.kind, t.newlineBefore)) =
+        ts.map (fun t => (t.kind, t.newlineBefore)) := by
+    intro ts
+    induction ts with
+    | nil => rfl
+    | cons t ts ih =>
+      simp only [observations, List.map_cons, Token.observe, ih]
+  rw [← fields a, ← fields b, h]
 
 /-- The tokens of a word touch. A `lineBreak` has no tokens, and no tokens
 touch trivially. -/
@@ -166,17 +230,146 @@ def Property.tokens (p : Property) : List TokenKind := p.words.flatten
 /-- The first of `after` is not `k`. -/
 def notFirst (k : TokenKind) (after : List TokenKind) : Bool := after.head? != some k
 
-def Param.wf (p : Param) : Bool := exprName p.name && (match p.type with | some t => t.wf | none => true)
+/-- What the parser's checks after a node see of a token: its kind, and
+whether a line break comes before it. The checks never read that flag on a
+`(`, so it is `false` there. -/
+def Token.seen (t : Token) : TokenKind × Bool := (t.kind, t.newlineBefore && t.kind != .punct "(")
+
+/-- Printed tokens inside one line, as `Token.seen` gives them. -/
+def sameLine (ks : List TokenKind) : List (TokenKind × Bool) := ks.map (·, false)
+
+@[simp] theorem sameLine_nil : sameLine [] = [] := rfl
+
+@[simp] theorem sameLine_cons (k : TokenKind) (ks : List TokenKind) :
+    sameLine (k :: ks) = (k, false) :: sameLine ks := rfl
+
+/-- `Parse.canFollowTypeArgumentsInExpression` on token kinds and newline flags. -/
+def followObs : List (TokenKind × Bool) → Bool
+  | [] => true
+  | (k, nl) :: rest =>
+    match k with
+    | .punct "(" => true
+    | .punct "<" | .punct ">" | .punct "=" | .punct "+" | .punct "-" => false
+    | _ => nl || Parse.typeArgumentFollowBinary k ||
+        !Parse.typeArgumentFollowStartsExpression k (rest.map Prod.fst).head?
+
+/-- `Parse.possibleTypeArgumentClose` on token kinds and newline flags. -/
+def closeObs (depth : Nat) : List (TokenKind × Bool) → Bool
+  | [] => false
+  | (k, _) :: rest =>
+    match k with
+    | .eof => false
+    | .punct "(" | .punct "[" | .punct "{" => closeObs (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then false else closeObs (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then false else closeObs depth rest
+    | .punct ">" => followObs rest || closeObs depth rest
+    | _ => closeObs depth rest
+
+@[simp] theorem sameLine_append (a b : List TokenKind) : sameLine (a ++ b) = sameLine a ++ sameLine b :=
+  List.map_append
+
+@[simp] theorem sameLine_fst (ks : List TokenKind) : (sameLine ks).map Prod.fst = ks := by
+  induction ks <;> simp_all
+
+@[simp] theorem seen_fst (ts : List Token) : (ts.map Token.seen).map Prod.fst = ts.map (·.kind) := by
+  simp [Token.seen]
+
+theorem Token.seen_noBreak {y : Token} (h : NoBreak y) : y.seen = (y.kind, false) := by
+  by_cases hk : y.kind = .punct "("
+  · simp [Token.seen, hk]
+  · simp [Token.seen, h hk]
+
+/-- A closing token inside a line, and the tokens after it. -/
+theorem seen_closer {c : Token} {k : TokenKind} (hn : NoBreak c) (hk : c.kind = k) (rest : List Token) :
+    (c :: rest).map Token.seen = (k, false) :: rest.map Token.seen := by
+  rw [List.map_cons, Token.seen_noBreak hn, hk]
+
+/-- Tokens with no line break before them, except before a `(`, are seen as
+tokens inside one line. -/
+theorem seen_sameLine {ts : List Token} (h : ∀ y ∈ ts, NoBreak y) :
+    ts.map Token.seen = sameLine (ts.map (·.kind)) := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [List.map_cons, sameLine_cons, ih (fun y hy => h y (by simp [hy]))]
+    have ht := h t (by simp)
+    by_cases hk : t.kind = .punct "("
+    · simp [Token.seen, hk]
+    · simp [Token.seen, ht hk]
+
+/-- `followObs` is TypeScript's follow-token test on the tokens it sees. -/
+theorem followObs_seen (ts : List Token) :
+    followObs (ts.map Token.seen) = Parse.canFollowTypeArgumentsInExpression ts := by
+  cases ts with
+  | nil => rfl
+  | cons t r =>
+    have hh : ((r.map Token.seen).map Prod.fst).head? = r.head?.map (·.kind) := by cases r <;> rfl
+    simp only [List.map_cons, Token.seen, followObs, Parse.canFollowTypeArgumentsInExpression, hh]
+    by_cases hk : t.kind = .punct "("
+    · simp [hk]
+    · have hb : (t.kind != .punct "(") = true := bne_iff_ne.mpr hk
+      simp only [hb, Bool.and_true]
+      generalize t.kind = k
+      split <;> simp_all
+
+/-- `closeObs` is `Parse.possibleTypeArgumentClose` on the tokens it sees. -/
+theorem closeObs_seen (depth : Nat) (ts : List Token) :
+    closeObs depth (ts.map Token.seen) = Parse.possibleTypeArgumentClose depth ts := by
+  induction ts generalizing depth with
+  | nil => rfl
+  | cons t r ih =>
+    simp only [List.map_cons, Token.seen, closeObs, Parse.possibleTypeArgumentClose]
+    split <;> simp_all [followObs_seen]
+
+/-- The binary step's guard on printed tokens: tokens with no line break
+before them, then the tokens after them, as `closeObs` sees them. -/
+theorem possibleTypeArgumentClose_printed {d : Nat} {ts : List Token} {ks : List TokenKind}
+    (hk : ts.map (·.kind) = ks) (hn : ∀ y ∈ ts, NoBreak y) (rest : List Token) :
+    Parse.possibleTypeArgumentClose d (ts ++ rest) = closeObs d (sameLine ks ++ rest.map Token.seen) := by
+  rw [← closeObs_seen, List.map_append, seen_sameLine hn, hk]
+
+
+def Param.wf (p : Param) : Bool :=
+  p.pattern.isNone && exprName p.name && (match p.type with | some t => t.wf | none => true)
+
+/-- The last place of the pattern is a name or the rest element, never a
+hole: the printer writes no word for a hole, so a hole at the end would print
+as a `,` before the `]`, which the parser refuses. An empty pattern has no
+last place. -/
+def ArrayPattern.endsWell (p : ArrayPattern) : Bool :=
+  match p.rest, p.elems.getLast? with
+  | some _, _ => true
+  | none, some (some _) => true
+  | none, _ => false
+
+/-- A pattern that `parseDestructure` reads: each name is one that the parser
+allows as a name, as `VarDecl.wf` requires of a declared name, and the last
+place is a name or the rest element. -/
+def ArrayPattern.wf (p : ArrayPattern) : Bool :=
+  p.elems.all (fun x => x.all exprName) && p.rest.all exprName && p.endsWell
+
+/-- A parameter of an arrow function: a name, as `Param.wf` requires, or a flat
+array binding without a rest element, which `parseCallbackParam` reads. Neither
+is optional. -/
+def Param.arrowWf (p : Param) : Bool :=
+  !p.optional && match p.pattern with
+    | none => p.wf
+    | some pat => pat.wf && pat.rest.isNone && p.name == "" &&
+        (match p.type with | some t => t.wf | none => true)
 
 /-- One parameter without a type, which an arrow function may have without
 parentheses. -/
 def bareParam : List Param → Bool
-  | [⟨_, _, _, none⟩] => true
+  | [⟨_, _, _, none, none⟩] => true
   | _ => false
 
 theorem arrowParams_cases (parens : Bool) (ps : List Param) :
     (∃ p, parens = false ∧ ps = [p] ∧ arrowParams parens ps = [identWord p.name]) ∨
-      arrowParams parens ps = enclose "(" ")" (ps.map Param.words) := by
+      arrowParams parens ps = enclose "(" ")" (ps.map Param.bindingWords) := by
   match parens, ps with
   | false, [p] => exact .inl ⟨p, rfl, rfl, rfl⟩
   | false, [] => exact .inr rfl
@@ -191,7 +384,7 @@ def Expr.wfAt (T : Edition) : Level → Expr → Bool
   | .assign, .assign _ op target value =>
     target.wfAt T .cond && target.isSimpleTarget && op.allowedIn T && value.wfAt T .assign
   | .assign, .arrow _ parens params body =>
-    (parens || bareParam params) && params.all (fun p => p.wf && !p.optional) && body.wfAt T .assign &&
+    (parens || bareParam params) && params.all Param.arrowWf && body.wfAt T .assign &&
       notFirst (.punct "{") body.tokens
   | .assign, e => e.wfAt T .cond
   | .cond, .cond _ test a b =>
@@ -262,55 +455,56 @@ mutual
 operator, and no `{` follows `(…)`. The parser also checks what follows a
 call of `async`, but only when no line break comes before its `(`, and the
 printer puts one there. -/
-def Expr.afterOK (after : List TokenKind) : Expr → Bool
+def Expr.afterOK (after : List (TokenKind × Bool)) : Expr → Bool
   | .regexp .. => true
   | .this _ => true
   | .binary _ op l r =>
-    (if op == .lt || op == .shl then !closesKinds 0 (r.tokens ++ after) else true) &&
-      l.afterOK ((symbol op.symbol) ++ r.tokens ++ after) && r.afterOK after
-  | .paren _ inner => notFirst (.punct "{") after && inner.afterOK (.punct ")" :: after)
-  | .member _ obj name => obj.afterOK (.punct "." :: propertyName name ++ after)
-  | .optMember _ obj name => obj.afterOK (.punct "?." :: propertyName name ++ after)
+    (if op == .lt || op == .shl then !closeObs 0 (sameLine r.tokens ++ after) else true) &&
+      l.afterOK (sameLine (symbol op.symbol ++ r.tokens) ++ after) && r.afterOK after
+  | .paren _ inner => notFirst (.punct "{") (after.map Prod.fst) && inner.afterOK ((.punct ")", false) :: after)
+  | .member _ obj name => obj.afterOK (sameLine (.punct "." :: propertyName name) ++ after)
+  | .optMember _ obj name => obj.afterOK (sameLine (.punct "?." :: propertyName name) ++ after)
   | .index _ obj idx =>
-    obj.afterOK (.punct "[" :: idx.tokens ++ .punct "]" :: after) && idx.afterOK (.punct "]" :: after)
+    obj.afterOK (sameLine (.punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
+      idx.afterOK ((.punct "]", false) :: after)
   | .optIndex _ obj idx =>
-    obj.afterOK (.punct "?." :: .punct "[" :: idx.tokens ++ .punct "]" :: after) &&
-      idx.afterOK (.punct "]" :: after)
+    obj.afterOK (sameLine (.punct "?." :: .punct "[" :: (idx.tokens ++ [.punct "]"])) ++ after) &&
+      idx.afterOK ((.punct "]", false) :: after)
   | .call _ callee args =>
-    callee.afterOK ((enclose "(" ")" (Expr.wordsOf args)).flatten ++ after) &&
-      Expr.afterOKList (.punct ")" :: after) args
+    callee.afterOK (sameLine (enclose "(" ")" (Expr.wordsOf args)).flatten ++ after) &&
+      Expr.afterOKList ((.punct ")", false) :: after) args
   | .unary _ _ arg | .prefix _ _ arg => arg.afterOK after
-  | .postfix _ op arg => arg.afterOK (.punct op.symbol :: after)
+  | .postfix _ op arg => arg.afterOK ((.punct op.symbol, false) :: after)
   | .cond _ test a b =>
-    test.afterOK (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens ++ after) &&
-      a.afterOK (.punct ":" :: b.tokens ++ after) && b.afterOK after
-  | .assign _ op target value => target.afterOK (symbol op.symbol ++ value.tokens ++ after) &&
+    test.afterOK (sameLine (.punct "?" :: a.tokens ++ .punct ":" :: b.tokens) ++ after) &&
+      a.afterOK (sameLine (.punct ":" :: b.tokens) ++ after) && b.afterOK after
+  | .assign _ op target value => target.afterOK (sameLine (symbol op.symbol ++ value.tokens) ++ after) &&
       value.afterOK after
   | .arrow _ _ _ body => body.afterOK after
-  | .asConst _ e => e.afterOK (.ident "as" :: .keyword "const" :: after)
-  | .satisfies _ e t => e.afterOK (.ident "satisfies" :: t.tokens ++ after)
-  | .array _ elems => Expr.afterOKList (.punct "]" :: after) elems
-  | .object _ props => Property.afterOKList (.punct "}" :: after) props
-  | .new _ _ _ args => Expr.afterOKList (.punct ")" :: after) args
+  | .asConst _ e => e.afterOK ((.ident "as", false) :: (.keyword "const", false) :: after)
+  | .satisfies _ e t => e.afterOK (sameLine (.ident "satisfies" :: t.tokens) ++ after)
+  | .array _ elems => Expr.afterOKList ((.punct "]", false) :: after) elems
+  | .object _ props => Property.afterOKList ((.punct "}", false) :: after) props
+  | .new _ _ _ args => Expr.afterOKList ((.punct ")", false) :: after) args
   | .spread _ e => e.afterOK after
   | .ident .. | .number .. | .bigint .. | .string .. | .bool .. | .null _ => true
 
 /-- `afterOK` for each of `items`, with a `,` between two of them, which
 `close` follows. -/
-def Expr.afterOKList (close : List TokenKind) : List Expr → Bool
+def Expr.afterOKList (close : List (TokenKind × Bool)) : List Expr → Bool
   | [] => true
   | [e] => e.afterOK close
-  | e :: rest => e.afterOK (.punct "," :: joined "," (rest.map Expr.tokens) ++ close) &&
+  | e :: rest => e.afterOK (sameLine (.punct "," :: joined "," (rest.map Expr.tokens)) ++ close) &&
       Expr.afterOKList close rest
 
-def Property.afterOK (after : List TokenKind) : Property → Bool
+def Property.afterOK (after : List (TokenKind × Bool)) : Property → Bool
   | .shorthand .. => true
   | .keyValue _ _ value | .spread _ value => value.afterOK after
 
-def Property.afterOKList (close : List TokenKind) : List Property → Bool
+def Property.afterOKList (close : List (TokenKind × Bool)) : List Property → Bool
   | [] => true
   | [p] => p.afterOK close
-  | p :: rest => p.afterOK (.punct "," :: joined "," (rest.map Property.tokens) ++ close) &&
+  | p :: rest => p.afterOK (sameLine (.punct "," :: joined "," (rest.map Property.tokens)) ++ close) &&
       Property.afterOKList close rest
 
 end
@@ -324,10 +518,10 @@ first token, a line break comes only where the printer puts one, as
 `Touching` states, but one may come before the first, as at the start of a
 statement. -/
 def ReadsW {α : Type} (T : Edition) (erase : α → α) (words : α → List Word)
-    (afterOK : List TokenKind → α → Bool) (p : ParseM α) (x : α) (ends : List Token → Prop) : Prop :=
+    (afterOK : List (TokenKind × Bool) → α → Bool) (p : ParseM α) (x : α) (ends : List Token → Prop) : Prop :=
   ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
     s.left = s.rest.length → Touching ts (words x) → (∀ y ∈ ts.tail, NoBreak y) → rest ≠ [] →
-    ends rest → afterOK (rest.map (·.kind)) x = true →
+    ends rest → afterOK (rest.map Token.seen) x = true →
     ∃ x' s', p s = .ok x' s' ∧ erase x' = erase x ∧ Leaves s s' rest
 
 /-- `ReadsW` for an expression. -/
@@ -773,7 +967,7 @@ def AllRead (T : Edition) (f : Nat) : Prop :=
     ReadsE T (parseAt f level) e (Ends level e)
 
 theorem ReadsW.weaken {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
-    {afterOK : List TokenKind → α → Bool} {p : ParseM α} {x : α} {E E' : List Token → Prop}
+    {afterOK : List (TokenKind × Bool) → α → Bool} {p : ParseM α} {x : α} {E E' : List Token → Prop}
     (h : ReadsW T erase words afterOK p x E) (hE : ∀ r, E' r → E r) : ReadsW T erase words afterOK p x E' :=
   fun s ts rest hT hs hl ht hn hr he ha => h s ts rest hT hs hl ht hn hr (hE rest he) ha
 
@@ -784,11 +978,11 @@ def EndsItem (close : String) (rest : List Token) : Prop :=
   ∃ u r, rest = u :: r ∧ (u.kind = .punct "," ∨ u.kind = .punct close)
 
 /-- `afterOK` for each item of a list, which `close` follows. -/
-def ListAfter {α : Type} (afterOK : List TokenKind → α → Bool) (tokens : α → List TokenKind)
-    (close : List TokenKind) : List α → Prop
+def ListAfter {α : Type} (afterOK : List (TokenKind × Bool) → α → Bool) (tokens : α → List TokenKind)
+    (close : List (TokenKind × Bool)) : List α → Prop
   | [] => True
   | [x] => afterOK close x = true
-  | x :: y :: rest => afterOK (.punct "," :: joined "," ((y :: rest).map tokens) ++ close) x = true ∧
+  | x :: y :: rest => afterOK (sameLine (.punct "," :: joined "," ((y :: rest).map tokens)) ++ close) x = true ∧
       ListAfter afterOK tokens close (y :: rest)
 
 theorem Touching.nil {ts : List Token} : Touching ts [] ↔ ts = [] := by simp [Touching]
@@ -796,7 +990,7 @@ theorem Touching.nil {ts : List Token} : Touching ts [] ↔ ts = [] := by simp [
 /-- The loop of a list in `open … close`: it reads each item with `p`, and a
 `,` between two items, and stops before the `close`. -/
 theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α → List Word}
-    {afterOK : List TokenKind → α → Bool} {p : ParseM α} {close : String} {refuse : Token → ParseM Unit}
+    {afterOK : List (TokenKind × Bool) → α → Bool} {p : ParseM α} {close : String} {refuse : Token → ParseM Unit}
     (hclose : close ≠ ",") :
     ∀ (items : List α) (fuel : Nat) (acc : Array α) (s : ParseState) (ts rest : List Token) (c : Token),
       (∀ x ∈ items, ReadsW T erase words afterOK p x (EndsItem close)) →
@@ -805,7 +999,7 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       items.length < fuel → s.target = T →
       s.rest = ts ++ c :: rest → c.kind = .punct close → s.left = s.rest.length →
       Touching ts (separated "," (items.map words)) → (∀ y ∈ ts, NoBreak y) →
-      ListAfter afterOK (fun x => (words x).flatten) (.punct close :: rest.map (·.kind)) items →
+      ListAfter afterOK (fun x => (words x).flatten) ((c :: rest).map Token.seen) items →
       ∃ res s', Parse.iterate fuel acc (Parse.listStep close refuse p) s = .ok res s' ∧
         res.toList.map erase = (acc.toList ++ items).map erase ∧ Leaves s s' (c :: rest) := by
   intro items
@@ -847,14 +1041,14 @@ theorem iterate_list {α : Type} {T : Edition} {erase : α → α} {words : α �
       | cons y ys =>
         obtain ⟨d, more', rfl, hd, _⟩ := Touching.cons_one (by simpa [punctWord] using hmore)
         exact ⟨d, _, rfl, .inl hd⟩
-    have hafter₁ : afterOK ((more ++ c :: rest).map (·.kind)) x = true := by
+    have hafter₁ : afterOK ((more ++ c :: rest).map Token.seen) x = true := by
       cases items with
-      | nil => simp [Touching] at hmore; subst hmore; simpa [ListAfter, hc] using hafter
+      | nil => simp [Touching] at hmore; subst hmore; simpa [ListAfter] using hafter
       | cons y ys =>
         have := hmore.kinds
         simp only [if_neg (List.cons_ne_nil y ys)] at this
         simp only [ListAfter] at hafter
-        rw [List.map_append, this]
+        rw [List.map_append, seen_sameLine (fun y hy => hn y (by simp [hy])), this]
         simpa [punctWord, separated_flatten, List.map_map, Function.comp_def, hc] using hafter.1
     obtain ⟨x', s₁, hp, he, hL⟩ := hreads x (by simp) s (t :: xts') (more ++ c :: rest) hT (by simp [hs'])
       hl hxt (fun y hy => hn y (by simp at hy ⊢; simp [hy])) (by simp) hends hafter₁
@@ -917,7 +1111,7 @@ theorem Property.eraseAll_eq (ps : List Property) : Property.eraseAll ps = ps.ma
   | nil => rfl
   | cons p ps ih => simp [Property.eraseAll, ih]
 
-theorem Expr.listAfter {close : List TokenKind} :
+theorem Expr.listAfter {close : List (TokenKind × Bool)} :
     ∀ es : List Expr, Expr.afterOKList close es = true →
       ListAfter (fun after e => e.afterOK after) (fun e => e.words.flatten) close es
   | [], _ => trivial
@@ -926,7 +1120,7 @@ theorem Expr.listAfter {close : List TokenKind} :
     simp only [Expr.afterOKList, Bool.and_eq_true] at h
     exact ⟨by simpa [Expr.tokens] using h.1, Expr.listAfter (f :: es) h.2⟩
 
-theorem Property.listAfter {close : List TokenKind} :
+theorem Property.listAfter {close : List (TokenKind × Bool)} :
     ∀ ps : List Property, Property.afterOKList close ps = true →
       ListAfter (fun after q => q.afterOK after) (fun q => q.words.flatten) close ps
   | [], _ => trivial
@@ -1238,6 +1432,260 @@ theorem readOptionalMark_none {ok : Bool} {s : ParseState} {u : Token} {r : List
   rw [Parse.bind_eq (Parse.peek_eq hs), if_neg (by simp [Token.isPunct, hu])]
   rfl
 
+/-! ### Array destructuring -/
+
+/-- A place of an array pattern and the `,` after it. A hole is no word. -/
+def placeWords (x : Option String) : List Word := (x.map identWord).toList ++ [punctWord ","]
+
+theorem patternElemWords_name (n : String) : ∀ xs : List (Option String),
+    patternElemWords (xs ++ [some n]) = (xs.map placeWords).flatten ++ [identWord n]
+  | [] => rfl
+  | [x] => by cases x <;> simp [patternElemWords, placeWords]
+  | x :: y :: ys => by
+    have ih := patternElemWords_name n (y :: ys)
+    simp only [List.cons_append] at ih ⊢
+    simp only [patternElemWords, ih, List.map_cons, List.flatten_cons, placeWords, List.append_assoc,
+      List.cons_append, List.nil_append]
+
+theorem patternElemWords_comma : ∀ xs : List (Option String), xs ≠ [] →
+    patternElemWords xs ++ [punctWord ","] = (xs.map placeWords).flatten
+  | [], h => absurd rfl h
+  | [x], _ => by simp [patternElemWords, placeWords]
+  | x :: y :: ys, _ => by
+    have ih := patternElemWords_comma (y :: ys) (by simp)
+    simp only [patternElemWords, List.map_cons, List.flatten_cons, placeWords, List.append_assoc,
+      List.cons_append, List.nil_append] at ih ⊢
+    rw [ih]
+
+
+theorem ArrayPattern.words_rest (xs : List (Option String)) (r : String) :
+    (ArrayPattern.words ⟨xs, some r⟩).tail =
+      (xs.map placeWords).flatten ++ [punctWord "...", identWord r, punctWord "]"] := by
+  cases xs with
+  | nil => simp [ArrayPattern.words, patternElemWords]
+  | cons x xs =>
+    have := patternElemWords_comma (x :: xs) (by simp)
+    simp only [ArrayPattern.words, List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte] at this ⊢
+    rw [← this]; simp
+
+theorem ArrayPattern.words_name (xs : List (Option String)) (n : String) :
+    (ArrayPattern.words ⟨xs ++ [some n], none⟩).tail =
+      (xs.map placeWords).flatten ++ [identWord n, punctWord "]"] := by
+  simp [ArrayPattern.words, patternElemWords_name]
+
+theorem ArrayPattern.words_open (p : ArrayPattern) : p.words = punctWord "[" :: p.words.tail := rfl
+
+theorem ArrayPattern.shape {p : ArrayPattern} (h : p.endsWell = true) :
+    (∃ r, p.rest = some r) ∨ (p.rest = none ∧ ∃ xs n, p.elems = xs ++ [some n]) := by
+  obtain ⟨elems, rest⟩ := p
+  cases rest with
+  | some r => exact .inl ⟨r, rfl⟩
+  | none =>
+    refine .inr ⟨rfl, ?_⟩
+    cases hl : elems.getLast? with
+    | none => simp [ArrayPattern.endsWell, hl] at h
+    | some x =>
+      cases x with
+      | none => simp [ArrayPattern.endsWell, hl] at h
+      | some n =>
+        obtain ⟨xs, hxs⟩ := List.getLast?_eq_some_iff.mp hl
+        exact ⟨xs, n, hxs⟩
+
+theorem placeWords_length : ∀ xs : List (Option String), xs.length ≤ ((xs.map placeWords).flatten).flatten.length
+  | [] => by simp
+  | x :: xs => by
+    have := placeWords_length xs
+    have h1 : 1 ≤ (placeWords x).flatten.length := by cases x <;> simp [placeWords, punctWord, identWord]
+    rw [List.map_cons, List.flatten_cons, List.flatten_append, List.length_append, List.length_cons]
+    omega
+
+theorem placeStep_dots {acc : Array (Option String)} {s : ParseState} {d : Token} {r : List Token}
+    (hs : s.rest = d :: r) (hd : d.kind = .punct "...") : Parse.placeStep acc s = .ok (acc, false) s := by
+  simp only [Parse.placeStep]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  rw [if_pos (show d.isPunct "..." = true by simp [Token.isPunct, hd])]
+  rfl
+
+theorem placeStep_hole {acc : Array (Option String)} {s : ParseState} {c : Token} {r : List Token}
+    (hs : s.rest = c :: r) (hr : r ≠ []) (hc : c.kind = .punct ",") :
+    Parse.placeStep acc s = .ok (acc.push none, true) (past s c r) := by
+  simp only [Parse.placeStep]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  rw [if_neg (show ¬ (c.isPunct "..." = true) by simp [Token.isPunct, hc]), Parse.pure_bind]
+  rw [if_pos (show c.isPunct "," = true by simp [Token.isPunct, hc])]
+  rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs hr))]
+  rfl
+
+/-- The steps of `placeStep` up to the token after a name. -/
+theorem placeStep_name {acc : Array (Option String)} {s : ParseState} {x c : Token} {r : List Token} {n : String}
+    (hs : s.rest = x :: c :: r) (hx : x.kind = .ident n) (hn : n ∉ Parse.refusedNames)
+    (hc : c.kind ≠ .punct "=") :
+    Parse.placeStep acc s = (do
+      if c.isPunct "]" = true then return (acc.push (some n), false)
+      unless c.isPunct "," do Parse.unexpected c "',' or ']'"
+      discard Parse.advance
+      return (acc.push (some n), true)) (past s x (c :: r)) := by
+  simp only [Parse.placeStep]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  rw [if_neg (show ¬ (x.isPunct "..." = true) by simp [Token.isPunct, hx]), Parse.pure_bind]
+  rw [if_neg (show ¬ (x.isPunct "," = true) by simp [Token.isPunct, hx]), Parse.pure_bind]
+  rw [if_neg (show ¬ (x.isPunct "]" = true) by simp [Token.isPunct, hx]), Parse.pure_bind]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hx] at h)]
+  rw [Parse.bind_eq (readName_ok hs hx hn), Parse.bind_eq (Parse.peek_eq (s := past s x (c :: r)) rfl)]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hc] at h)]
+
+theorem placeStep_comma {acc : Array (Option String)} {s : ParseState} {x c : Token} {r : List Token} {n : String}
+    (hs : s.rest = x :: c :: r) (hx : x.kind = .ident n) (hn : n ∉ Parse.refusedNames)
+    (hc : c.kind = .punct ",") (hr : r ≠ []) :
+    Parse.placeStep acc s = .ok (acc.push (some n), true) (past (past s x (c :: r)) c r) := by
+  rw [placeStep_name hs hx hn (by rw [hc]; exact punct_ne (by decide))]
+  rw [if_neg (show ¬ (c.isPunct "]" = true) by simp [Token.isPunct, hc]), Parse.pure_bind,
+    if_pos (show c.isPunct "," = true by simp [Token.isPunct, hc])]
+  simp only [Parse.pure_bind]
+  rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_cons (s := past s x (c :: r)) rfl hr))]
+  rfl
+
+theorem placeStep_close {acc : Array (Option String)} {s : ParseState} {x c : Token} {r : List Token} {n : String}
+    (hs : s.rest = x :: c :: r) (hx : x.kind = .ident n) (hn : n ∉ Parse.refusedNames)
+    (hc : c.kind = .punct "]") :
+    Parse.placeStep acc s = .ok (acc.push (some n), false) (past s x (c :: r)) := by
+  rw [placeStep_name hs hx hn (by rw [hc]; exact punct_ne (by decide))]
+  rw [if_pos (show c.isPunct "]" = true by simp [Token.isPunct, hc])]
+  rfl
+
+/-- The loop of `parseDestructure` reads the places `xs`, each with the `,`
+after it, one step for each place. -/
+theorem place_loop : ∀ (xs : List (Option String)) (fuel : Nat) (acc : Array (Option String)) (s : ParseState)
+    (ts tail : List Token), (∀ x ∈ xs, x.all exprName = true) → s.rest = ts ++ tail → s.left = s.rest.length →
+    tail ≠ [] → Touching ts (xs.map placeWords).flatten →
+    ∃ acc' s', Parse.iterate (fuel + xs.length) acc Parse.placeStep s = Parse.iterate fuel acc' Parse.placeStep s' ∧
+      acc'.toList = acc.toList ++ xs ∧ Leaves s s' tail
+  | [], fuel, acc, s, ts, tail, _, hs, hl, _, ht => by
+    have : ts = [] := Touching.nil.mp (by simpa using ht)
+    subst this
+    exact ⟨acc, s, rfl, by simp, Leaves.refl (by simpa using hs) (by simp [hl, hs])⟩
+  | x :: xs, fuel, acc, s, ts, tail, hx, hs, hl, htl, ht => by
+    simp only [List.map_cons, List.flatten_cons] at ht
+    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split ht
+    have hbt : b ++ tail ≠ [] := by simp [htl]
+    obtain ⟨s₁, hstep, hL₁⟩ : ∃ s₁, Parse.placeStep acc s = .ok (acc.push x, true) s₁ ∧ Leaves s s₁ (b ++ tail) := by
+      cases x with
+      | none =>
+        obtain ⟨c, a', rfl, hc, ha'⟩ := Touching.cons_one (by simpa [placeWords, punctWord] using ha)
+        simp [Touching] at ha'; subst ha'
+        have hs' : s.rest = c :: (b ++ tail) := by simpa using hs
+        exact ⟨_, placeStep_hole hs' hbt hc, leaves_advance hs' hl⟩
+      | some n =>
+        obtain ⟨y, a', rfl, hy, ha'⟩ := Touching.cons_one (by simpa [placeWords, identWord, punctWord] using ha)
+        obtain ⟨c, a'', rfl, hc, ha''⟩ := Touching.cons_one ha'
+        simp [Touching] at ha''; subst ha''
+        have hs' : s.rest = y :: c :: (b ++ tail) := by simpa using hs
+        have hn : n ∉ Parse.refusedNames := by simpa [exprName] using hx (some n) (by simp)
+        exact ⟨_, placeStep_comma hs' hy hn hc hbt, leaves_trans (leaves_advance hs' hl)
+          (leaves_advance (s := past s y (c :: (b ++ tail))) rfl (by simp [hl, hs']))⟩
+    have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
+    obtain ⟨acc', s', hit, hacc, hL'⟩ := place_loop xs fuel (acc.push x) s₁ b tail
+      (fun y hy => hx y (by simp [hy])) hL₁.rest_eq hl₁ htl hb
+    refine ⟨acc', s', ?_, by simp [hacc], leaves_trans hL₁ hL'⟩
+    rw [show fuel + (x :: xs).length = (fuel + xs.length) + 1 by simp; omega, Parse.iterate_true hstep]
+    exact hit
+
+theorem readRest_none {s : ParseState} {c : Token} {r : List Token} (hs : s.rest = c :: r)
+    (hc : c.kind = .punct "]") : Parse.readRest s = .ok none s := by
+  simp only [Parse.readRest]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  rw [if_pos (show (!c.isPunct "...") = true by simp [Token.isPunct, hc])]
+  rfl
+
+theorem readRest_some {s : ParseState} {d x c : Token} {r : List Token} {n : String}
+    (hs : s.rest = d :: x :: c :: r) (hd : d.kind = .punct "...") (hx : x.kind = .ident n)
+    (hn : n ∉ Parse.refusedNames) (hc : c.kind = .punct "]") :
+    Parse.readRest s = .ok (some n) (past (past s d (x :: c :: r)) x (c :: r)) := by
+  simp only [Parse.readRest]
+  rw [Parse.bind_eq (Parse.peek_eq hs)]
+  rw [if_neg (show ¬ ((!d.isPunct "...") = true) by simp [Token.isPunct, hd]), Parse.pure_bind]
+  rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_eq hs)),
+    Parse.bind_eq (Parse.peek_eq (s := past s d (x :: c :: r)) rfl)]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hx] at h)]
+  rw [Parse.bind_eq (readName_ok (s := past s d (x :: c :: r)) rfl hx hn),
+    Parse.bind_eq (Parse.peek_eq (s := past (past s d (x :: c :: r)) x (c :: r)) rfl)]
+  rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hc] at h),
+    Parse.ite_guard (fun h => by simp [Token.isPunct, hc] at h)]
+  rfl
+
+/-- From the token after the `[` through the `]`: the loop over the places,
+the rest element and the `]`. -/
+theorem patternBody_reads (p : ArrayPattern) (hp : p.wf = true) (fuel : Nat) (s : ParseState)
+    (ts rest : List Token) (hs : s.rest = ts ++ rest) (hl : s.left = s.rest.length) (hr : rest ≠ [])
+    (ht : Touching ts p.words.tail) (hf : ts.length ≤ fuel) :
+    ∃ elems s₁ s₂ c s₃, Parse.iterate fuel #[] Parse.placeStep s = .ok elems s₁ ∧ elems.toList = p.elems ∧
+      Parse.readRest s₁ = .ok p.rest s₂ ∧ Parse.expectPunct "]" s₂ = .ok c s₃ ∧ Leaves s s₃ rest := by
+  simp only [ArrayPattern.wf, Bool.and_eq_true, List.all_eq_true] at hp
+  obtain ⟨⟨helems, hrest⟩, hends⟩ := hp
+  obtain ⟨elems, prest⟩ := p
+  rcases ArrayPattern.shape hends with ⟨r, hr'⟩ | ⟨hr', xs, n, hxs⟩
+  · simp only at hr'; subst hr'
+    rw [ArrayPattern.words_rest] at ht
+    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split ht
+    obtain ⟨d, b₁, rfl, hd, hb₁⟩ := Touching.cons_one (by simpa [punctWord] using hb)
+    obtain ⟨x, b₂, rfl, hx, hb₂⟩ := Touching.cons_one (by simpa [identWord] using hb₁)
+    obtain ⟨c, b₃, rfl, hc, hb₃⟩ := Touching.cons_one (by simpa [punctWord] using hb₂)
+    simp [Touching] at hb₃; subst hb₃
+    have hlen := placeWords_length elems
+    have hka := congrArg List.length ha.kinds
+    simp only [List.length_map] at hka
+    have hfuel : fuel = (fuel - elems.length - 1) + 1 + elems.length := by
+      simp only [List.length_append, List.length_cons, List.length_nil] at hf; omega
+    obtain ⟨acc', s', hit, hacc, hL'⟩ := place_loop elems (fuel - elems.length - 1 + 1) #[] s a
+      (d :: x :: c :: rest) helems (by simpa using hs) hl (by simp) ha
+    have hs' : s'.rest = d :: x :: c :: rest := hL'.rest_eq
+    have hn : r ∉ Parse.refusedNames := by simpa [exprName] using hrest
+    have hl' : s'.left = s'.rest.length := by rw [hL'.left_eq, hL'.rest_eq]
+    let s₂ := past (past s' d (x :: c :: rest)) x (c :: rest)
+    refine ⟨acc', s', s₂, c, { s₂ with rest := rest, left := s₂.left - 1, lastStop := c.span.stop }, ?_,
+      by simpa using hacc, readRest_some hs' hd hx hn hc, Parse.expectPunct_ok (s := s₂) rfl hr hc, ?_⟩
+    · rw [hfuel, hit]; exact Parse.iterate_false (placeStep_dots hs' hd)
+    · exact leaves_trans hL' (leaves_trans (leaves_advance hs' hl') (leaves_trans
+        (leaves_advance (s := past s' d (x :: c :: rest)) rfl (by simp [hl', hs']))
+        (leaves_advance (s := s₂) rfl (by simp [s₂, hl', hs']))))
+  · simp only at hr' hxs; subst hr'; subst hxs
+    rw [ArrayPattern.words_name] at ht
+    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split ht
+    obtain ⟨x, b₁, rfl, hx, hb₁⟩ := Touching.cons_one (by simpa [identWord] using hb)
+    obtain ⟨c, b₂, rfl, hc, hb₂⟩ := Touching.cons_one (by simpa [punctWord] using hb₁)
+    simp [Touching] at hb₂; subst hb₂
+    have hlen := placeWords_length xs
+    have hka := congrArg List.length ha.kinds
+    simp only [List.length_map] at hka
+    have hfuel : fuel = (fuel - xs.length - 1) + 1 + xs.length := by
+      simp only [List.length_append, List.length_cons, List.length_nil] at hf; omega
+    obtain ⟨acc', s', hit, hacc, hL'⟩ := place_loop xs (fuel - xs.length - 1 + 1) #[] s a
+      (x :: c :: rest) (fun y hy => helems y (by simp [hy])) (by simpa using hs) hl (by simp) ha
+    have hs' : s'.rest = x :: c :: rest := hL'.rest_eq
+    have hn : n ∉ Parse.refusedNames := by simpa [exprName] using helems (some n) (by simp)
+    have hl' : s'.left = s'.rest.length := by rw [hL'.left_eq, hL'.rest_eq]
+    let s₂ := past s' x (c :: rest)
+    refine ⟨acc'.push (some n), s₂, s₂, c, { s₂ with rest := rest, left := s₂.left - 1, lastStop := c.span.stop },
+      ?_, by simp [hacc], readRest_none (s := s₂) rfl hc, Parse.expectPunct_ok (s := s₂) rfl hr hc, ?_⟩
+    · rw [hfuel, hit]; exact Parse.iterate_false (placeStep_close hs' hx hn hc)
+    · exact leaves_trans hL' (leaves_trans (leaves_advance hs' hl')
+        (leaves_advance (s := s₂) rfl (by simp [s₂, hl', hs'])))
+
+/-- An array pattern from its `[` through its `]`, which `rest` follows. -/
+theorem readPattern_reads (p : ArrayPattern) (hp : p.wf = true) (s : ParseState) (lb : Token)
+    (ts rest : List Token) (hs : s.rest = lb :: (ts ++ rest)) (hl : s.left = s.rest.length) (hr : rest ≠ [])
+    (ht : Touching ts p.words.tail) :
+    ∃ s', Parse.readPattern s = .ok p s' ∧ Leaves s s' rest := by
+  let s₁ := past s lb (ts ++ rest)
+  have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs]
+  obtain ⟨elems, s₂, s₃, c, s₄, hit, hel, hrr, hrb, hL₄⟩ := patternBody_reads p hp (10 * (s₁.left + 1)) s₁ ts
+    rest rfl hl₁ hr ht (by rw [hl₁]; simp [s₁]; omega)
+  refine ⟨s₄, ?_, leaves_trans (leaves_advance hs hl) hL₄⟩
+  simp only [Parse.readPattern]
+  rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs (by simp [hr]))), Parse.bind_eq (Parse.budget_eq _),
+    Parse.bind_eq hit, Parse.bind_eq hrr, Parse.bind_eq hrb]
+  simp [hel, pure, EStateM.pure]
+
 /-- `readOptionalMark` reads a `?` where an optional parameter may stand. -/
 theorem readOptionalMark_some {s : ParseState} {q : Token} {r : List Token}
     (hs : s.rest = q :: r) (hr : r ≠ []) (hq : q.kind = .punct "?") :
@@ -1252,9 +1700,11 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
     (hopt : p.optional = true → ok = true) :
     ReadsW T Param.erase Param.words (fun _ _ => true) (Parse.parseParam ok) p (EndsItem ")") := by
   intro s ts rest _ hs hl ht hn hr hE _
-  obtain ⟨sp, name, optional, type⟩ := p
+  obtain ⟨sp, name, optional, type, pattern⟩ := p
   simp only [Param.wf, Bool.and_eq_true] at hp
-  obtain ⟨hname, hty⟩ := hp
+  obtain ⟨⟨hpattern, hname⟩, hty⟩ := hp
+  have hpattern : pattern = none := Option.isNone_iff_eq_none.mp hpattern
+  subst pattern
   have hname' : name ∉ Parse.refusedNames := by simpa [exprName] using hname
   obtain ⟨u, r, rfl, hu⟩ := hE
   have hu1 : u.kind ≠ .punct "?" := by rcases hu with h | h <;> rw [h] <;> exact punct_ne (by decide)
@@ -1298,7 +1748,7 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
   | none =>
     simp [Touching, typeAnnotation] at htt; subst htt
     simp only [List.nil_append] at hs₁ hL₁
-    refine ⟨⟨⟨nm.span.start, s₁.lastStop⟩, name, optional, none⟩, s₁, ?_, rfl, hL₁⟩
+    refine ⟨⟨⟨nm.span.start, s₁.lastStop⟩, name, optional, none, none⟩, s₁, ?_, rfl, hL₁⟩
     simp only [Parse.parseParam]
     rw [Parse.bind_eq (Parse.peek_eq hs')]
     rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hn1] at h),
@@ -1316,7 +1766,7 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
     obtain ⟨t', s₃, hpt, het, hL₃⟩ := parseType_budget t (by simpa using hty) s₂ ts₂ (u :: r) rfl hl₂ h₂.kinds
       (fun y hy => hn y (by simpa using hsub y (by simp [hy]))) (by simp) (followsType_item hu)
     have hs₃ : s₃.rest = u :: r := hL₃.rest_eq
-    refine ⟨⟨⟨nm.span.start, s₃.lastStop⟩, name, optional, some t'⟩, s₃, ?_, by simp [Param.erase, het],
+    refine ⟨⟨⟨nm.span.start, s₃.lastStop⟩, name, optional, some t', none⟩, s₃, ?_, by simp [Param.erase, het],
       leaves_trans hL₁ (leaves_trans (leaves_advance (s := s₁) (by simpa using hs₁) hl₁) hL₃)⟩
     simp only [Parse.parseParam]
     rw [Parse.bind_eq (Parse.peek_eq hs')]
@@ -1333,7 +1783,7 @@ theorem parseParam_reads {T : Edition} {ok : Bool} (p : Param) (hp : p.wf = true
     rfl
 
 
-theorem listAfter_true {α : Type} {tokens : α → List TokenKind} {close : List TokenKind} :
+theorem listAfter_true {α : Type} {tokens : α → List TokenKind} {close : List (TokenKind × Bool)} :
     ∀ xs : List α, ListAfter (fun _ _ => true) tokens close xs
   | [] => trivial
   | [_] => rfl
@@ -1355,13 +1805,167 @@ theorem params_reads {T : Edition} {ok : Bool} (params : List Param) (hps : ∀ 
   exact ⟨res, s', hit, by simpa using he, hL⟩
 
 
+/-- A token of an array pattern between its brackets. -/
+def PatternKind (k : TokenKind) : Prop := k = .punct "," ∨ k = .punct "..." ∨ ∃ n, k = .ident n
+
+theorem patternElemWords_kinds : ∀ (xs : List (Option String)), ∀ k ∈ (patternElemWords xs).flatten, PatternKind k
+  | [] => by simp [patternElemWords]
+  | [x] => by cases x <;> simp [patternElemWords, identWord, PatternKind]
+  | x :: y :: ys => by
+    intro k hk
+    have ih := patternElemWords_kinds (y :: ys)
+    have e : (patternElemWords (x :: y :: ys)).flatten =
+        (x.map identWord).toList.flatten ++ .punct "," :: (patternElemWords (y :: ys)).flatten := by
+      simp [patternElemWords, punctWord]
+    rw [e] at hk
+    simp only [List.mem_append, List.mem_cons] at hk
+    rcases hk with h | rfl | h
+    · cases x <;> simp [identWord] at h; subst h; exact .inr (.inr ⟨_, rfl⟩)
+    · exact .inl rfl
+    · exact ih k h
+
+theorem ArrayPattern.words_inner (p : ArrayPattern) : ∃ inner, p.words.flatten = .punct "[" :: (inner ++ [.punct "]"]) ∧
+    ∀ k ∈ inner, PatternKind k := by
+  obtain ⟨elems, rest⟩ := p
+  have hek := patternElemWords_kinds elems
+  cases rest with
+  | none => exact ⟨(patternElemWords elems).flatten, by simp [ArrayPattern.words, punctWord], hek⟩
+  | some r =>
+    refine ⟨(patternElemWords elems).flatten ++ ((if elems.isEmpty then [] else [.punct ","]) ++
+      [.punct "...", .ident r]), ?_, ?_⟩
+    · by_cases he : elems.isEmpty <;> simp [ArrayPattern.words, punctWord, identWord, he]
+    · intro k hk
+      simp only [List.mem_append] at hk
+      rcases hk with h | h | h
+      · exact hek k h
+      · split at h <;> simp at h; subst h; exact .inl rfl
+      · simp at h; rcases h with rfl | rfl
+        · exact .inr (.inl rfl)
+        · exact .inr (.inr ⟨_, rfl⟩)
+
+theorem PatternKind.not {k : TokenKind} (h : PatternKind k) :
+    k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .punct ";", .eof] := by
+  rcases h with rfl | rfl | ⟨n, rfl⟩ <;> simp
+
+/-- A parameter of an arrow function: a name, which `parseParam` reads, or a
+flat array binding with its type. -/
+theorem parseCallbackParam_reads {T : Edition} (p : Param) (hp : p.arrowWf = true) :
+    ReadsW T Param.erase Param.bindingWords (fun _ _ => true) Parse.parseCallbackParam p (EndsItem ")") := by
+  intro s ts rest hT hs hl ht hn hr hE ha
+  obtain ⟨sp, name, optional, type, pattern⟩ := p
+  cases pattern with
+  | none =>
+    simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at hp
+    obtain ⟨hopt, hwf⟩ := hp
+    have ht₀ : Touching ts (Param.words ⟨sp, name, optional, type, none⟩) := by
+      simpa [Param.bindingWords] using ht
+    obtain ⟨x', s', hpp, he, hL⟩ := parseParam_reads (ok := false) ⟨sp, name, optional, type, none⟩ hwf
+      (by simp [hopt]) s ts rest hT hs hl ht₀ hn hr hE ha
+    refine ⟨x', s', ?_, he, hL⟩
+    obtain ⟨nm, ts', rfl, hnm, -⟩ := Touching.cons_one (by simpa [Param.words, identWord] using ht₀)
+    have hs' : s.rest = nm :: (ts' ++ rest) := by simpa using hs
+    simp only [Parse.parseCallbackParam]
+    rw [Parse.bind_eq (Parse.peek_eq hs')]
+    rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hnm] at h)]
+    rw [if_pos (by simp [Token.isPunct, hnm]), Parse.bind_eq hpp]
+    rfl
+  | some pat =>
+    simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hp
+    obtain ⟨hopt, ⟨⟨hpw, hrest⟩, rfl⟩, hty⟩ := hp
+    subst hopt
+    have hrest : pat.rest = none := Option.isNone_iff_eq_none.mp hrest
+    simp only [Param.bindingWords] at ht
+    obtain ⟨pts, tts, rfl, hpt, htt⟩ := Touching.append_split ht
+    rw [ArrayPattern.words_open] at hpt
+    obtain ⟨lb, pts', rfl, hlb, hpt'⟩ := Touching.cons_one hpt
+    obtain ⟨u, r, rfl, hu⟩ := hE
+    have hu2 : u.kind ≠ .punct "=" := by rcases hu with h | h <;> rw [h] <;> exact punct_ne (by decide)
+    have hu3 : u.kind ≠ .punct ":" := by rcases hu with h | h <;> rw [h] <;> exact punct_ne (by decide)
+    have hlb' : lb.kind = .punct "[" := by simpa [punctWord] using hlb
+    have hs' : s.rest = lb :: (pts' ++ (tts ++ u :: r)) := by simpa using hs
+    obtain ⟨s₁, hrp, hL₁⟩ := readPattern_reads pat hpw s lb pts' (tts ++ u :: r) hs' hl (by simp) hpt'
+    have hrc : Parse.readCallbackPattern s = .ok pat s₁ := by
+      simp only [Parse.readCallbackPattern]; rw [hrp]
+    have hs₁ : s₁.rest = tts ++ u :: r := hL₁.rest_eq
+    have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
+    have head : ∀ k : ParseM Param, (Parse.parseCallbackParam) s = (do
+        let pattern ← Parse.readCallbackPattern
+        if pattern.rest.isSome = true then
+          Parse.failAt lb "rest elements in callback array patterns are not supported; use names and holes"
+        let mut type := none
+        if (← Parse.peek).isPunct ":" = true then
+          discard Parse.advance
+          type := some (← Parse.parseType (← Parse.budget))
+        let next ← Parse.peek
+        if next.isPunct "=" = true then
+          Parse.failAt next "default values in callback array patterns are not supported"
+        return ({ span := ← Parse.spanFrom lb.span.start, name := "", type, pattern := some pattern } : Param)) s := by
+      intro _
+      simp only [Parse.parseCallbackParam]
+      rw [Parse.bind_eq (Parse.peek_eq hs')]
+      rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hlb'] at h)]
+      rw [if_neg (by simp [Token.isPunct, hlb'])]
+      rfl
+    rw [head (pure ⟨sp, "", false, type, some pat⟩)]
+    rw [Parse.bind_eq hrc, hrest]
+    simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind]
+    cases type with
+    | none =>
+      simp [Touching, typeAnnotation] at htt; subst htt
+      simp only [List.nil_append] at hs₁ hL₁
+      refine ⟨⟨⟨lb.span.start, s₁.lastStop⟩, "", false, none, some pat⟩, s₁, ?_, rfl, hL₁⟩
+      rw [Parse.bind_eq (Parse.peek_eq hs₁)]
+      rw [if_neg (by simp [Token.isPunct, hu3]), Parse.pure_bind, Parse.bind_eq (Parse.peek_eq hs₁)]
+      rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hu2] at h)]
+      rw [Parse.bind_eq (Parse.spanFrom_eq _ _)]
+      rfl
+    | some t =>
+      obtain ⟨colon, ts₂, rfl, hcolon, h₂⟩ := Touching.cons_one (by simpa [punctWord, typeAnnotation] using htt)
+      let s₂ := past s₁ colon (ts₂ ++ u :: r)
+      have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hl₁, hs₁]
+      obtain ⟨t', s₃, hpt, het, hL₃⟩ := parseType_budget t (by simpa using hty) s₂ ts₂ (u :: r) rfl hl₂ h₂.kinds
+        (fun y hy => hn y (by simp [hy])) (by simp) (followsType_item hu)
+      have hs₃ : s₃.rest = u :: r := hL₃.rest_eq
+      refine ⟨⟨⟨lb.span.start, s₃.lastStop⟩, "", false, some t', some pat⟩, s₃, ?_, by simp [Param.erase, het],
+        leaves_trans hL₁ (leaves_trans (leaves_advance (s := s₁) (by simpa using hs₁) hl₁) hL₃)⟩
+      rw [Parse.bind_eq (Parse.peek_eq (by simpa using hs₁))]
+      rw [if_pos (by simp [Token.isPunct, hcolon])]
+      rw [Parse.bind_eq (Parse.discard_eq (Parse.advance_cons (s := s₁) (by simpa using hs₁) (by simp))),
+        Parse.bind_eq (Parse.budget_eq _), Parse.bind_eq hpt, Parse.pure_bind, Parse.bind_eq (Parse.peek_eq hs₃)]
+      rw [Parse.ite_guard (fun h => by simp [Token.isPunct, hu2] at h)]
+      rw [Parse.bind_eq (Parse.spanFrom_eq _ _)]
+      rfl
+
+/-- `( params )` of an arrow function, which `listStep` and
+`parseCallbackParam` read. -/
+theorem callbackParams_reads {T : Edition} (params : List Param) (hps : ∀ p ∈ params, p.arrowWf = true)
+    (s : ParseState) (its rest : List Token) (rp : Token) (hT : s.target = T) (hs : s.rest = its ++ rp :: rest)
+    (hrp : rp.kind = .punct ")") (hl : s.left = s.rest.length)
+    (ht : Touching its (separated "," (params.map Param.bindingWords))) (hn : ∀ y ∈ its, NoBreak y) :
+    ∃ res s', Parse.iterate (10 * (s.left + 1)) #[]
+        (Parse.listStep ")" (fun _ => pure ()) Parse.parseCallbackParam) s =
+      .ok res s' ∧ res.toList.map Param.erase = params.map Param.erase ∧ Leaves s s' (rp :: rest) := by
+  obtain ⟨res, s', hit, he, hL⟩ := iterate_list (close := ")") (refuse := fun _ => pure ()) (by decide)
+    params (10 * (s.left + 1)) #[] s its rest rp (fun p hp => parseCallbackParam_reads p (hps p hp))
+    (fun p _ => by
+      obtain ⟨_, n, _, ty, pat⟩ := p
+      cases pat with
+      | none => exact ⟨.ident n, by simp [Param.bindingWords, Param.words, identWord], by simp, fun _ _ _ => rfl⟩
+      | some pat =>
+        refine ⟨.punct "[", ?_, by simp, fun _ _ _ => rfl⟩
+        obtain ⟨inner, hin, -⟩ := pat.words_inner
+        simp [Param.bindingWords, hin])
+    (by have := length_items ht; have : s.left = its.length + rest.length + 1 := by simp [hl, hs]; omega
+        omega) hT hs hrp hl ht hn (listAfter_true params)
+  exact ⟨res, s', hit, by simpa using he, hL⟩
+
 /-- `( args )`, when `parseElement` reads each argument. -/
 theorem parseArguments_reads {T : Edition} (g : Nat) (args : List Expr)
     (hargs : ∀ x ∈ args, ReadsE T (Parse.parseElement (Parse.parseAssign g)) x EndsAssign) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts (enclose "(" ")" (Expr.wordsOf args)) →
       (∀ y ∈ ts, NoBreak y) → rest ≠ [] →
-      Expr.afterOKList (.punct ")" :: rest.map (·.kind)) args = true →
+      Expr.afterOKList ((.punct ")", false) :: rest.map Token.seen) args = true →
       ∃ args' s', Parse.parseArguments (g + 1) s = .ok args' s' ∧
         Expr.eraseAll args' = Expr.eraseAll args ∧ Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr ha
@@ -1376,7 +1980,7 @@ theorem parseArguments_reads {T : Edition} (g : Nat) (args : List Expr)
     (fun x _ => Expr.start (by simp) (fun _ _ _ => rfl) x)
     (by have := length_items hits; have : s₁.left = its.length + rest.length + 1 := by simp [s₁, hl, hs₁]; omega
         omega) hT rfl hrp hl₁ hits
-    (fun y hy => hn y (by simp [hy])) (Expr.listAfter args ha)
+    (fun y hy => hn y (by simp [hy])) (Expr.listAfter args (by rw [seen_closer (hn rp (by simp)) hrp]; exact ha))
   have hs₂ : s₂.rest = rp :: rest := hL.rest_eq
   refine ⟨res.toList, { s₂ with rest := rest, left := s₂.left - 1, lastStop := rp.span.stop }, ?_, ?_,
     leaves_trans (leaves_advance hs₁ hl) (leaves_trans hL (leaves_advance hs₂ (by rw [hL.left_eq, hs₂])))⟩
@@ -1404,7 +2008,8 @@ theorem parseArrayLiteral_reads {T : Edition} (g : Nat) (sp : Span) (elems : Lis
     (fun x _ => Expr.start (by simp) refuseElement_ok x)
     (by have := length_items hits; have : s₁.left = its.length + rest.length + 1 := by simp [s₁, hl, hs₁]; omega
         omega) hT rfl hrp hl₁ hits
-    (fun y hy => hn y (by simp [hy])) (Expr.listAfter elems (by simpa [Expr.afterOK] using ha))
+    (fun y hy => hn y (by simp [hy]))
+    (Expr.listAfter elems (by rw [seen_closer (hn rp (by simp)) hrp]; simpa [Expr.afterOK] using ha))
   have hs₂ : s₂.rest = rp :: rest := hL.rest_eq
   let s₃ : ParseState := { s₂ with rest := rest, left := s₂.left - 1, lastStop := rp.span.stop }
   refine ⟨.array ⟨lp.span.start, s₃.lastStop⟩ res.toList, s₃, ?_, ?_,
@@ -1609,7 +2214,8 @@ theorem parseObjectLiteral_reads {T : Edition} (g : Nat) (sp : Span) (props : Li
     props (10 * (s₁.left + 1)) #[] s₁ its rest rp hprops (fun q _ => Property.start q)
     (by have := length_items hits; have : s₁.left = its.length + rest.length + 1 := by simp [s₁, hl, hs₁]; omega
         omega) hT rfl hrp hl₁ hits
-    (fun y hy => hn y (by simp [hy])) (Property.listAfter props (by simpa [Expr.afterOK] using ha))
+    (fun y hy => hn y (by simp [hy]))
+    (Property.listAfter props (by rw [seen_closer (hn rp (by simp)) hrp]; simpa [Expr.afterOK] using ha))
   have hs₂ : s₂.rest = rp :: rest := hL.rest_eq
   let s₃ : ParseState := { s₂ with rest := rest, left := s₂.left - 1, lastStop := rp.span.stop }
   refine ⟨.object ⟨lp.span.start, s₃.lastStop⟩ res.toList, s₃, ?_, ?_,
@@ -1657,7 +2263,8 @@ theorem parsePrimary_paren {T : Edition} (f : Nat) (sp : Span) (inner : Expr)
     ⟨endsAssign_separator hrp (by simp [separators]), fun t ht => by
       simp at ht; subst ht; rw [hrp]; exact punct_ne (by decide)⟩
   obtain ⟨inner', s₂, hp, he, hL⟩ := h s₁ its (rp :: u :: r) (hT ▸ rfl) rfl hl₁ hits
-    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp) hE (by simpa [hrp] using ha.2)
+    (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp) hE
+    (by rw [seen_closer (hn rp (by simp)) hrp]; exact ha.2)
   have hs₂ : s₂.rest = rp :: u :: r := hL.rest_eq
   let s₃ : ParseState := { s₂ with rest := u :: r, left := s₂.left - 1, lastStop := rp.span.stop }
   refine ⟨.paren ⟨lp.span.start, s₃.lastStop⟩ inner', s₃, ?_, by simp [Expr.erase, he],
@@ -1709,8 +2316,8 @@ theorem wf_lhsHead {T : Edition} (e : Expr) (h : e.wfAt T .lhs = true) : (lhsHea
   | call _ o as => simp [Expr.wfAt] at h; simpa [lhsHead] using wf_lhsHead o h.1
   | _ => simp_all [lhsHead, Expr.wfAt]
 
-theorem afterOK_lhsHead (e : Expr) (after : List TokenKind) (h : e.afterOK after = true) :
-    (lhsHead e).afterOK ((lhsSuffix e).flatten ++ after) = true := by
+theorem afterOK_lhsHead (e : Expr) (after : List (TokenKind × Bool)) (h : e.afterOK after = true) :
+    (lhsHead e).afterOK (sameLine (lhsSuffix e).flatten ++ after) = true := by
   cases e with
   | member _ o n =>
     simp [Expr.afterOK] at h
@@ -1887,7 +2494,7 @@ def ArgsRead (T : Edition) (pa : ParseM (List Expr)) (args : List Expr) : Prop :
   ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
     s.left = s.rest.length → Touching ts (enclose "(" ")" (Expr.wordsOf args)) →
     (∀ y ∈ ts, NoBreak y) → rest ≠ [] →
-    Expr.afterOKList (.punct ")" :: rest.map (·.kind)) args = true →
+    Expr.afterOKList ((.punct ")", false) :: rest.map Token.seen) args = true →
     ∃ args' s', pa s = .ok args' s' ∧ Expr.eraseAll args' = Expr.eraseAll args ∧ Leaves s s' rest
 
 /-- A property name after `.` is one token. -/
@@ -1915,7 +2522,7 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       ∀ (n : Nat) (acc : Expr) (s : ParseState) (ts rest : List Token),
       acc.erase = (lhsHead e).erase → s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts (lhsSuffix e) → (∀ y ∈ ts, NoBreak y) → rest ≠ [] →
-      e.afterOK (rest.map (·.kind)) = true →
+      e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.iterate (n + lhsSteps e) acc (Parse.leftHandSideStep pi pa start) s =
         Parse.iterate n e' (Parse.leftHandSideStep pi pa start) s' ∧ e'.erase = e.erase ∧ Leaves s s' rest := by
   intro e he hH n acc s ts rest hacc hT hs hl ht hn hr ha
@@ -1930,7 +2537,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     simp only [Expr.afterOK] at ha
     obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he hHo (n + 1) acc s ots (dot :: nm :: rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot (fun y hy => hn y (by simp [hy])) (by simp)
-      (by simpa [hdot, ← hnm] using ha)
+      (by simpa [Token.seen_noBreak (hn dot (by simp)), Token.seen_noBreak (hn nm (by simp)), hdot, ← hnm]
+        using ha)
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     have hs₁ : s₁.rest = dot :: nm :: u :: r := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
@@ -1949,7 +2557,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     simp only [Expr.afterOK] at ha
     obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.2 hHo (n + 1) acc s ots (dot :: nm :: rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot (fun y hy => hn y (by simp [hy])) (by simp)
-      (by simpa [hdot, ← hnm] using ha)
+      (by simpa [Token.seen_noBreak (hn dot (by simp)), Token.seen_noBreak (hn nm (by simp)), hdot, ← hnm]
+        using ha)
     obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
     have hs₁ : s₁.rest = dot :: nm :: u :: r := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
@@ -1969,7 +2578,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     simp only [Expr.afterOK, Bool.and_eq_true] at ha
     obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo (n + 1) acc s ots (lb :: (its ++ rb :: rest))
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot (fun y hy => hn y (by simp [hy])) (by simp)
-      (by simpa [hlb, hrb, hits.kinds, Expr.tokens] using ha.1)
+      (by simpa [Token.seen_noBreak (hn lb (by simp)), Token.seen_noBreak (hn rb (by simp)),
+        seen_sameLine (fun y (hy : y ∈ its) => hn y (by simp [hy])), hlb, hrb, hits.kinds, Expr.tokens] using ha.1)
     have hs₁ : s₁.rest = lb :: (its ++ rb :: rest) := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     let s₁' : ParseState := { s₁ with rest := its ++ rb :: rest, left := s₁.left - 1, lastStop := lb.span.stop }
@@ -1977,7 +2587,8 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       ⟨endsAssign_separator hrb (by simp [separators]), fun t ht => by
         simp at ht; subst ht; rw [hrb]; exact punct_ne (by decide)⟩
     obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi he.2 s₁' its (rb :: rest) (hL.target_eq.trans hT) rfl
-      (by simp [s₁', hl₁, hs₁]) hits (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp) hE' (by simpa [hrb] using ha.2)
+      (by simp [s₁', hl₁, hs₁]) hits (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp) hE'
+      (by rw [seen_closer (hn rb (by simp)) hrb]; exact ha.2)
     have hs₂ : s₂.rest = rb :: rest := hLi.rest_eq
     refine ⟨.index ⟨start, rb.span.stop⟩ o' i', { s₂ with rest := rest, left := s₂.left - 1, lastStop := rb.span.stop },
       ?_, by simp [Expr.erase, he', hei], ?_⟩
@@ -1999,7 +2610,9 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
       (dot :: lb :: (its ++ rb :: rest))
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot
       (fun y hy => hn y (by simp [hy])) (by simp)
-      (by simpa [hdot, hlb, hrb, hits.kinds, Expr.tokens] using ha.1)
+      (by simpa [Token.seen_noBreak (hn dot (by simp)), Token.seen_noBreak (hn lb (by simp)),
+        Token.seen_noBreak (hn rb (by simp)), seen_sameLine (fun y (hy : y ∈ its) => hn y (by simp [hy])),
+        hdot, hlb, hrb, hits.kinds, Expr.tokens] using ha.1)
     have hs₁ : s₁.rest = dot :: lb :: (its ++ rb :: rest) := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     let s₀ := past s₁ dot (lb :: (its ++ rb :: rest))
@@ -2011,7 +2624,7 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     obtain ⟨i', s₂, hpi, hei, hLi⟩ := hE i hHi he.2.2 s₁' its (rb :: rest)
       (hL.target_eq.trans hT) rfl (by simp [s₁', s₀, hl₁, hs₁]) hits
       (fun y hy => hn y (by simp [List.mem_of_mem_tail hy])) (by simp) hE'
-      (by simpa [hrb] using ha.2)
+      (by rw [seen_closer (hn rb (by simp)) hrb]; exact ha.2)
     have hs₂ : s₂.rest = rb :: rest := hLi.rest_eq
     refine ⟨.optIndex ⟨start, rb.span.stop⟩ o' i',
       { s₂ with rest := rest, left := s₂.left - 1, lastStop := rb.span.stop },
@@ -2036,7 +2649,7 @@ theorem lhs_loop {T : Edition} {pi : ParseM Expr} {pa : ParseM (List Expr)} {sta
     obtain ⟨hao, hargs⟩ := ha
     obtain ⟨o', s₁, hit, he', hL⟩ := lhs_loop hE hA o he.1 hHo (n + 1) acc s ots (lp :: (its ++ [rp]) ++ rest)
       (by simpa [lhsHead] using hacc) hT (by simp [hs]) hl hot (fun y hy => hn y (by simp [hy])) (by simp)
-      (by rw [List.map_append, hats.kinds]; exact hao)
+      (by rw [List.map_append, seen_sameLine (fun y hy => hn y (by simp_all)), hats.kinds]; exact hao)
     have hs₁ : s₁.rest = lp :: (its ++ [rp] ++ rest) := by simpa using hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     obtain ⟨args', s₂, hpa, hea, hLa⟩ := hA args hHa he.2 s₁ (lp :: (its ++ [rp])) rest (hL.target_eq.trans hT)
@@ -2081,7 +2694,8 @@ theorem parseLeftHandSide_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt 
   have hs' : s.rest = x :: (hts' ++ sts ++ rest) := by simpa using hs
   obtain ⟨h', s₁, hp, heh, hL⟩ := hP s (x :: hts') (sts ++ rest) hT (by simp [hs]) hl hht
     (fun y hy => hn y (List.mem_append_left _ hy)) (by simp [hr]) trivial
-    (by rw [List.map_append, hst.kinds]; exact afterOK_lhsHead e _ ha)
+    (by rw [List.map_append, seen_sameLine (fun y hy => hn y (by simp [hy])), hst.kinds]
+        exact afterOK_lhsHead e _ ha)
   have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
   obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
   have hsteps : lhsSteps e ≤ sts.length := by
@@ -2205,7 +2819,7 @@ theorem parsePostfix_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .po
     have hEnd : EndsLhs (o :: rest) := fun t ht => by
       simp at ht; subst ht; rw [hok]; cases op <;> simp [UpdateOp.symbol]
     obtain ⟨arg', s₁, hpa, hea, hL₁⟩ := hL arg (by simp [Expr.height]) he.1 s ats (o :: rest) hT hs₀ hl hat
-      (fun y hy => hn y (tail_sub hsplit hne (.inl hy))) (by simp) hEnd (by simpa [Expr.afterOK, hok] using ha)
+      (fun y hy => hn y (tail_sub hsplit hne (.inl hy))) (by simp) hEnd (by simpa [Expr.afterOK, Token.seen, hok, hno] using ha)
     have hs₁ : s₁.rest = o :: rest := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
     have hsim : arg'.isSimpleTarget = true := by rw [isSimpleTarget_of_erase hea]; exact he.2
@@ -2353,8 +2967,8 @@ theorem wf_binHead {T : Edition} {m : Nat} (e : Expr) (h : e.wfAt T (.bin m) = t
     simpa [binHead] using wf_binHead l h.1.1.2
   | _ => simp_all [binHead, Expr.wfAt]
 
-theorem afterOK_binHead (e : Expr) (after : List TokenKind) (h : e.afterOK after = true) :
-    (binHead e).afterOK ((binSuffix e).flatten ++ after) = true := by
+theorem afterOK_binHead (e : Expr) (after : List (TokenKind × Bool)) (h : e.afterOK after = true) :
+    (binHead e).afterOK (sameLine (binSuffix e).flatten ++ after) = true := by
   cases e with
   | binary _ op l r =>
     simp only [Expr.afterOK, Bool.and_eq_true] at h
@@ -2580,7 +3194,7 @@ theorem binStep_go {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr} {start : Po
     (hs : s.rest = a ++ b) (ha : a.map (·.kind) = symbol op.symbol) (hc : Chained a)
     (hb : ∃ u r, b = u :: r ∧ startsExpr u.kind = true) (hm : m ≤ op.precedence)
     (hexp : op = .exp → ∀ sp o x, acc ≠ .unary sp o x)
-    (hlt : op = .lt ∨ op = .shl → Parse.closesTypeArguments 0 b = false)
+    (hlt : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 b = false)
     (hT : op.allowedIn s.target = true)
     (hskip : Parse.skip a.length s = .ok () s₁)
     (hp : pr (rhsPrec op) s₁ = .ok rhs s₂)
@@ -2659,7 +3273,7 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       ∀ (n : Nat) (acc : Expr) (s : ParseState) (ts rest : List Token),
       acc.erase = (binHead e).erase → s.target = T → s.rest = ts ++ rest → s.left = s.rest.length →
       Touching ts (binSuffix e) → (∀ y ∈ ts, NoBreak y) → rest ≠ [] → ts.length ≤ K →
-      NextOp e rest → (e.endsInType = true → TypeOK rest) → e.afterOK (rest.map (·.kind)) = true →
+      NextOp e rest → (e.endsInType = true → TypeOK rest) → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.iterate (n + binSteps e) acc (Parse.binaryStep pr pt start m) s =
         Parse.iterate n e' (Parse.binaryStep pr pt start m) s' ∧ e'.erase = e.erase ∧ Leaves s s' rest := by
   intro e he hH n acc s ts rest hacc hT hs hl ht hn hr hK hnext hTR ha
@@ -2680,7 +3294,8 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt (fun y hy => hn y (by simp [hy]))
       (by simp) (by simp at hK; omega) (nextOp_left hlo ha' (hc.chained ha') hu)
       (fun hle => typeOK_binOp (by simpa [hle] using htl) ha')
-      (by rw [List.map_append, ha', ← List.cons_append, List.map_append, hb.kinds]
+      (by rw [show a ++ u :: (b' ++ rest) = (a ++ u :: b') ++ rest by simp, List.map_append,
+            seen_sameLine (fun y hy => hn y (List.mem_append_right _ hy)), List.map_append, ha', hb.kinds]
           simpa [Expr.tokens, List.append_assoc] using hla)
     have hs₁ : s₁.rest = a ++ u :: (b' ++ rest) := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
@@ -2692,15 +3307,14 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       hra
     have hexp : op = .exp → ∀ sp o x, l' ≠ .unary sp o x := fun h =>
       notUnary_of_erase hel (leftOK_exp (h ▸ hlo))
-    have hlt' : op = .lt ∨ op = .shl → Parse.closesTypeArguments 0 (u :: (b' ++ rest)) = false := by
+    have hlt' : op = .lt ∨ op = .shl → Parse.possibleTypeArgumentClose 0 (u :: (b' ++ rest)) = false := by
       intro h
       have hc' : (op == .lt || op == .shl) = true := by rcases h with rfl | rfl <;> rfl
       rw [hc'] at hclose
       simp only [if_true, Bool.not_eq_true'] at hclose
-      rw [closesTypeArguments_kinds]
-      rw [show (u :: (b' ++ rest)).map (·.kind) = r.tokens ++ rest.map (·.kind) by
-        rw [← List.cons_append, List.map_append, hb.kinds]; rfl]
-      exact hclose
+      rw [← List.cons_append, possibleTypeArgumentClose_printed hb.kinds
+        (fun y hy => hn y (by simp at hy ⊢; simp [hy])) rest]
+      simpa [Expr.tokens] using hclose
     have hT' : op.allowedIn s₁.target = true := by rw [hL.target_eq, hT]; exact hA
     have hmix' : ((op == .coalesce && (l'.isLogical || r'.isLogical)) ||
         ((op == .and || op == .or) && (l'.isCoalesce || r'.isCoalesce))) = false := by
@@ -2727,7 +3341,8 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
     obtain ⟨l', s₁, hit, hel, hL⟩ := bin_loop (start := start) hR hTy l hlw hHl (n + 1) acc s lts
       (x :: c :: u :: r) (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt
       (fun y hy => hn y (by simp [hy])) (by simp) (by simp at hK; omega) (nextOp_type hlo hx)
-      (fun _ => noTypeOk_ident hx) (by simpa [hx, hc] using ha)
+      (fun _ => noTypeOk_ident hx)
+      (by simpa [Token.seen_noBreak (hn x (by simp)), Token.seen_noBreak (hn c (by simp)), hx, hc] using ha)
     have hs₁ : s₁.rest = x :: c :: u :: r := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     have hxn : x.newlineBefore = false := hn x (by simp) (by rw [hx]; simp)
@@ -2751,7 +3366,9 @@ theorem bin_loop {T : Edition} {pr : Nat → ParseM Expr} {pt : ParseM TypeExpr}
       (x :: (tts ++ u :: r)) (by simpa [binHead] using hacc) hT (by simp [hs]) hl hlt
       (fun y hy => hn y (by simp [hy])) (by simp) (by simp at hK; omega) (nextOp_type hlo hx)
       (fun _ => noTypeOk_ident hx)
-      (by rw [List.map_cons, List.map_append, htts.kinds, hx]; simpa [TypeExpr.tokens] using ha)
+      (by rw [show x :: (tts ++ u :: r) = (x :: tts) ++ u :: r from rfl, List.map_append,
+            seen_sameLine (fun y hy => hn y (List.mem_append_right _ hy)), List.map_cons, htts.kinds, hx]
+          simpa [TypeExpr.tokens] using ha)
     have hs₁ : s₁.rest = x :: (tts ++ u :: r) := hL.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
     have hxn : x.newlineBefore = false := hn x (by simp) (by rw [hx]; simp)
@@ -2792,7 +3409,8 @@ theorem parseBinary_reads {T : Edition} (f m : Nat) (e : Expr) (he : e.wfAt T (.
       exact endsPostfix_of (hy ▸ hk)
   obtain ⟨h', s₁, hp, heh, hL⟩ := hU s (x :: hts') (sts ++ rest) hT (by simp [hs]) hl hht
     (fun y hy => hn y (List.mem_append_left _ hy)) (by simp [hr]) hEnd
-    (by rw [List.map_append, hst.kinds]; exact afterOK_binHead e _ ha)
+    (by rw [List.map_append, seen_sameLine (fun y hy => hn y (by simp [hy])), hst.kinds]
+        exact afterOK_binHead e _ ha)
   have hl₁ : s₁.left = s₁.rest.length := by rw [hL.left_eq, hL.rest_eq]
   have hsteps : binSteps e ≤ sts.length := by
     have h1 := binSteps_le e
@@ -2857,10 +3475,13 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
     obtain ⟨⟨hat', haa⟩, hab⟩ := ha
     have hs₀ : s.rest = tts ++ q :: (ats ++ c :: (bts ++ rest)) := by rw [hs, hsplit]; simp
     have hne : tts ≠ [] := by obtain ⟨_, _, rfl, _⟩ := Touching.head htt; simp
+    have hnm : ∀ y ∈ q :: (ats ++ c :: bts), NoBreak y := fun y hy => hn y (tail_sub hsplit hne (.inr hy))
     obtain ⟨t', s₁, hpt, het, hL₁⟩ := hB t (by simp [Expr.height]; omega) hwt s tts
       (q :: (ats ++ c :: (bts ++ rest))) hT hs₀ hl htt (fun y hy => hn y (tail_sub hsplit hne (.inl hy))) (by simp)
       ⟨endsBin_question hq, fun h => by simp [h] at hnt⟩
-      (by simpa [hq, hcolon, hat.kinds, hbt.kinds, Expr.tokens, List.append_assoc] using hat')
+      (by rw [show q :: (ats ++ c :: (bts ++ rest)) = (q :: (ats ++ c :: bts)) ++ rest by simp, List.map_append,
+            seen_sameLine hnm]
+          simpa [hq, hcolon, hat.kinds, hbt.kinds, Expr.tokens, List.append_assoc] using hat')
     have hs₁ : s₁.rest = q :: (ats ++ c :: (bts ++ rest)) := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
     let s₂ : ParseState := { s₁ with rest := ats ++ c :: (bts ++ rest), left := s₁.left - 1, lastStop := q.span.stop }
@@ -2868,7 +3489,9 @@ theorem parseConditional_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T
       (hL₁.target_eq.trans hT) rfl (by simp [s₂, hl₁, hs₁]) hat
       (fun y hy => hn y (tail_sub hsplit hne (.inr (by simp [List.mem_of_mem_tail hy]))))
       (by simp) (endsAssign_separator hcolon (by simp [separators]))
-      (by simpa [hcolon, hbt.kinds, Expr.tokens] using haa)
+      (by rw [show c :: (bts ++ rest) = (c :: bts) ++ rest by simp, List.map_append,
+            seen_sameLine (fun y hy => hnm y (List.mem_cons_of_mem _ (List.mem_append_right _ hy)))]
+          simpa [hcolon, hbt.kinds, Expr.tokens] using haa)
     have hs₃ : s₃.rest = c :: (bts ++ rest) := hL₃.rest_eq
     let s₄ : ParseState := { s₃ with rest := bts ++ rest, left := s₃.left - 1, lastStop := c.span.stop }
     have hl₃ : s₃.left = s₃.rest.length := by rw [hL₃.left_eq, hL₃.rest_eq]
@@ -2985,8 +3608,8 @@ theorem Expr.tokens_arrow (parens : Bool) (ps : List Param) (b : Expr) :
   simp [Expr.tokens, Expr.words, punctWord]
 
 theorem enclose_params_flatten (ps : List Param) :
-    (enclose "(" ")" (ps.map Param.words)).flatten =
-      .punct "(" :: (joined "," (ps.map fun p => p.words.flatten) ++ [.punct ")"]) := by
+    (enclose "(" ")" (ps.map Param.bindingWords)).flatten =
+      .punct "(" :: (joined "," (ps.map fun p => p.bindingWords.flatten) ++ [.punct ")"]) := by
   simp [enclose, punctWord, separated_flatten, List.map_map, Function.comp_def]
 
 theorem Property.tokens_keyValue (k : PropKey) (v : Expr) :
@@ -3091,6 +3714,315 @@ theorem Expr.second_ok : ∀ e : Expr, ∀ n k r, e.tokens = .ident n :: k :: r 
     rw [hc] at h
     exact secondOK_append (by intro h'; simp [h'] at hx) (Expr.second_ok t) hck n k r (by simpa using h)
 
+/-- A fragment whose brackets the pattern-parameter probe passes without
+changing its depth or inspecting the continuation. -/
+def ParenBalanced (ks : List TokenKind) : Prop :=
+  ∀ d rest, Parse.patternArrowTail d (ks ++ rest) = Parse.patternArrowTail d rest
+
+theorem ParenBalanced.nil : ParenBalanced [] := by intro d rest; rfl
+
+theorem ParenBalanced.append {a b : List TokenKind}
+    (ha : ParenBalanced a) (hb : ParenBalanced b) : ParenBalanced (a ++ b) := by
+  intro d rest
+  rw [List.append_assoc, ha, hb]
+
+theorem ParenBalanced.one {k : TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) :
+    ParenBalanced [k] := by
+  intro d rest
+  simp only [List.singleton_append]
+  unfold Parse.patternArrowTail
+  split <;> simp_all
+  conv => lhs; unfold Parse.patternArrowTail
+  simp only [Nat.beq_eq_true_eq]
+
+theorem ParenBalanced.cons {k : TokenKind} {ks : List TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof])
+    (h : ParenBalanced ks) : ParenBalanced (k :: ks) :=
+  ParenBalanced.append (a := [k]) (ParenBalanced.one hk) h
+
+theorem ParenBalanced.all : ∀ {ks : List TokenKind},
+    (∀ k ∈ ks, k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) →
+      ParenBalanced ks
+  | [], _ => ParenBalanced.nil
+  | k :: ks, h => ParenBalanced.cons (h k (by simp)) (ParenBalanced.all fun x hx => h x (by simp [hx]))
+
+theorem ParenBalanced.semicolon : ParenBalanced [.punct ";"] :=
+  ParenBalanced.one (by simp)
+
+theorem ParenBalanced.enclosed {o c : String} {ks : List TokenKind}
+    (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"])
+    (h : ParenBalanced ks) : ParenBalanced (.punct o :: ks ++ [.punct c]) := by
+  intro d rest
+  simp at ho hc
+  rcases ho with rfl | rfl | rfl <;> simp only [List.cons_append, List.append_assoc, Parse.patternArrowTail]
+  all_goals rw [h]; rcases hc with rfl | rfl | rfl <;> simp [Parse.patternArrowTail]
+
+theorem ParenBalanced.join : ∀ {xs : List (List TokenKind)},
+    (∀ x ∈ xs, ParenBalanced x) → ParenBalanced (joined "," xs)
+  | [], _ => ParenBalanced.nil
+  | [x], h => by simpa [joined] using h x (by simp)
+  | x :: y :: xs, h => by
+    show ParenBalanced (x ++ .punct "," :: joined "," (y :: xs))
+    exact ParenBalanced.append (h x (by simp)) (ParenBalanced.cons (by simp)
+      (ParenBalanced.join fun z hz => h z (by simp at hz ⊢; rcases hz with h' | h' <;> simp [h'])))
+
+theorem parenBalanced_binOp (op : BinOp) : ParenBalanced (symbol op.symbol) := by
+  apply ParenBalanced.all
+  cases op <;> simp [BinOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord]
+
+theorem parenBalanced_assignOp (op : AssignOp) : ParenBalanced (symbol op.symbol) := by
+  apply ParenBalanced.all
+  cases op <;> simp [AssignOp.symbol, symbol, Lex.reservedWords, punctWord]
+
+theorem parenBalanced_unaryOp (op : UnaryOp) : ParenBalanced (symbol op.symbol) := by
+  apply ParenBalanced.all
+  cases op <;> simp [UnaryOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord]
+
+theorem parenBalanced_updateOp (op : UpdateOp) : ParenBalanced [.punct op.symbol] := by
+  apply ParenBalanced.all
+  cases op <;> simp [UpdateOp.symbol]
+
+theorem parenBalanced_propertyName (n : String) : ParenBalanced (propertyName n) := by
+  apply ParenBalanced.all
+  unfold propertyName; split <;> simp [keywordWord, identWord]
+
+theorem parenBalanced_key (k : PropKey) : ParenBalanced (k.words.flatten) := by
+  cases k with
+  | ident n => simpa [PropKey.words] using parenBalanced_propertyName n
+  | string v => exact ParenBalanced.all (by simp [PropKey.words])
+  | number t => exact ParenBalanced.all (by simp [PropKey.words])
+
+mutual
+
+/-- The brackets of a printed type do not end a parameter-list probe. -/
+theorem TypeExpr.parenBalanced : ∀ t : TypeExpr, ParenBalanced t.tokens
+  | .indexed _ receiver key => by
+    simpa [TypeExpr.tokens, TypeExpr.words, punctWord] using
+      ParenBalanced.append (TypeExpr.parenBalanced receiver)
+        (ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp)
+          (ParenBalanced.one (k := .string key) (by simp)))
+  | .predicate _ _ target => by
+    simpa [TypeExpr.tokens, TypeExpr.words, identWord] using
+      ParenBalanced.cons (k := .ident _) (by simp) (ParenBalanced.cons (k := .ident "is") (by simp) (TypeExpr.parenBalanced target))
+  | .ref _ n [] => ParenBalanced.all (by simp [TypeExpr.tokens, TypeExpr.words, identWord])
+  | .ref sp n (a :: as) => by
+    rw [tokens_ref sp n _ (by simp)]
+    exact ParenBalanced.cons (by simp) (ParenBalanced.cons (by simp)
+      (ParenBalanced.append (ParenBalanced.join (TypeExpr.parenBalancedAll (a :: as))) (ParenBalanced.one (by simp))))
+  | .paren sp i => by
+    rw [TypeExpr.tokens_paren]
+    exact ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp) (TypeExpr.parenBalanced i)
+  | .array sp e => by
+    rw [TypeExpr.tokens_array]
+    exact ParenBalanced.append (TypeExpr.parenBalanced e)
+      (by simpa using ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) ParenBalanced.nil)
+  | .union _ [] => by simpa [TypeExpr.tokens, TypeExpr.words, separated, TypeExpr.wordsOf] using ParenBalanced.nil
+  | .union sp [m] => by rw [tokens_union_one]; exact ParenBalanced.cons (by simp) (TypeExpr.parenBalanced m)
+  | .union sp (m₁ :: m₂ :: ms) => by
+    rw [tokens_union]; exact ParenBalanced.append (TypeExpr.parenBalanced m₁) (TypeExpr.parenBalancedBars (m₂ :: ms))
+  | .keyword _ n => ParenBalanced.all (by
+      simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord])
+  | .null _ => ParenBalanced.all (by simp [TypeExpr.tokens, TypeExpr.words, keywordWord])
+  | .literal _ l => ParenBalanced.all (by
+      cases l <;> simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord])
+  | .tuple sp false es => by
+    rw [tokens_tuple]
+    exact ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) (ParenBalanced.join (TypeExpr.parenBalancedAll es))
+  | .tuple sp true es => by
+    rw [tokens_readonly, tokens_tuple]
+    exact ParenBalanced.cons (by simp)
+      (ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) (ParenBalanced.join (TypeExpr.parenBalancedAll es)))
+  | .object sp fields => by
+    rw [tokens_object]
+    exact ParenBalanced.enclosed (o := "{") (c := "}") (by simp) (by simp)
+      (TypeField.parenBalancedAll fields)
+
+theorem TypeField.parenBalanced (field : TypeField) : ParenBalanced field.tokens := by
+  cases field with
+  | field sp readonly name optional type =>
+    have hreadonly : ParenBalanced (if readonly then [.ident "readonly"] else []) := by
+      cases readonly <;> simp [ParenBalanced.all]
+    have hname := parenBalanced_propertyName name
+    have hoptional : ParenBalanced (if optional then [.punct "?"] else []) := by
+      cases optional <;> simp [ParenBalanced.all]
+    have hcolon : ParenBalanced [.punct ":"] := ParenBalanced.one (by decide)
+    have hsemi : ParenBalanced [.punct ";"] := ParenBalanced.semicolon
+    have htype := TypeExpr.parenBalanced type
+    cases readonly <;> cases optional <;>
+      simpa [TypeField.tokens, TypeField.words, TypeExpr.tokens, identWord, punctWord, List.append_assoc] using
+        hreadonly.append (hname.append (hoptional.append (hcolon.append (htype.append hsemi))))
+
+theorem TypeField.parenBalancedAll : ∀ fields : List TypeField, ParenBalanced (TypeField.tokensOf fields)
+  | [] => by simp [TypeField.tokensOf, ParenBalanced.nil]
+  | field :: fields => by
+    simp only [TypeField.tokensOf, List.map_cons, List.flatten_cons]
+    exact ParenBalanced.append (TypeField.parenBalanced field) (TypeField.parenBalancedAll fields)
+
+theorem TypeExpr.parenBalancedAll : ∀ ts : List TypeExpr, ∀ x ∈ ts.map TypeExpr.tokens, ParenBalanced x
+  | [], _, h => by simp at h
+  | t :: ts, x, h => by
+    simp at h
+    rcases h with rfl | h
+    · exact TypeExpr.parenBalanced t
+    · exact TypeExpr.parenBalancedAll ts x (by simpa using h)
+
+theorem TypeExpr.parenBalancedBars : ∀ ts : List TypeExpr,
+    ParenBalanced (ts.map fun i => .punct "|" :: i.tokens).flatten
+  | [] => ParenBalanced.nil
+  | t :: ts => by
+    simp only [List.map_cons, List.flatten_cons]
+    exact ParenBalanced.append (ParenBalanced.cons (by simp) (TypeExpr.parenBalanced t)) (TypeExpr.parenBalancedBars ts)
+
+end
+
+theorem Param.parenBalanced (p : Param) : ParenBalanced p.words.flatten := by
+  obtain ⟨_, n, o, ty, _⟩ := p
+  cases o <;> cases ty with
+  | none => exact ParenBalanced.all (by simp [Param.words, optionalMark, typeAnnotation, identWord, punctWord])
+  | some t =>
+    first
+    | have := ParenBalanced.cons (k := .ident n) (by simp) (ParenBalanced.cons (k := .punct ":") (by simp) (TypeExpr.parenBalanced t))
+      simpa [Param.words, optionalMark, typeAnnotation, identWord, punctWord, TypeExpr.tokens] using this
+    | have := ParenBalanced.cons (k := .ident n) (by simp) (ParenBalanced.cons (k := .punct "?") (by simp)
+        (ParenBalanced.cons (k := .punct ":") (by simp) (TypeExpr.parenBalanced t)))
+      simpa [Param.words, optionalMark, typeAnnotation, identWord, punctWord, TypeExpr.tokens] using this
+
+theorem ArrayPattern.parenBalanced (p : ArrayPattern) : ParenBalanced p.words.flatten := by
+  obtain ⟨inner, h, hk⟩ := p.words_inner
+  rw [h]
+  exact ParenBalanced.enclosed (by simp) (by simp) (ParenBalanced.all fun k hk' => by
+    have := (hk k hk').not
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at this ⊢
+    exact ⟨this.1, this.2.1, this.2.2.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2.2⟩)
+
+theorem Param.bindingWords_parenBalanced (p : Param) : ParenBalanced p.bindingWords.flatten := by
+  unfold Param.bindingWords
+  split
+  · exact p.parenBalanced
+  · rename_i pat _
+    cases ht : p.type with
+    | none => simpa [typeAnnotation] using pat.parenBalanced
+    | some t =>
+      have := ParenBalanced.append pat.parenBalanced (ParenBalanced.cons (k := .punct ":") (by simp) (TypeExpr.parenBalanced t))
+      simpa [typeAnnotation, punctWord, TypeExpr.tokens] using this
+
+mutual
+
+/-- The brackets of a printed expression do not end a parameter-list probe. -/
+theorem Expr.parenBalanced : ∀ e : Expr, ParenBalanced e.tokens
+  | .ident _ n => ParenBalanced.all (by simp [Expr.tokens, Expr.words, identWord])
+  | .regexp .. | .number .. | .bigint .. | .string .. | .null _ | .this _ => ParenBalanced.all (by simp [Expr.tokens, Expr.words, keywordWord])
+  | .bool _ b => ParenBalanced.all (by cases b <;> simp [Expr.tokens, Expr.words, keywordWord])
+  | .array _ es => by
+    have h := ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) (ParenBalanced.join (Expr.parenBalancedAll es))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Expr.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .object _ ps => by
+    have h := ParenBalanced.enclosed (o := "{") (c := "}") (by simp) (by simp) (ParenBalanced.join (Property.parenBalancedAll ps))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Property.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .paren _ i => by
+    have h := ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp) (Expr.parenBalanced i)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .new sp c ts as => by
+    rw [Expr.tokens_new]
+    exact ParenBalanced.cons (by simp) (ParenBalanced.append (TypeExpr.parenBalanced (.ref sp c ts))
+      (ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp) (ParenBalanced.join (Expr.parenBalancedAll as))))
+  | .member _ o n => by
+    have h := ParenBalanced.append (Expr.parenBalanced o) (ParenBalanced.cons (k := .punct ".") (by simp) (parenBalanced_propertyName n))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .optMember _ o n => by
+    have h := ParenBalanced.append (Expr.parenBalanced o) (ParenBalanced.cons (k := .punct "?.") (by simp) (parenBalanced_propertyName n))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .index _ o i => by
+    have h := ParenBalanced.append (Expr.parenBalanced o)
+      (ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.parenBalanced i))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .optIndex _ o i => by
+    have h := ParenBalanced.append (Expr.parenBalanced o) (ParenBalanced.cons (k := .punct "?.") (by simp)
+      (ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.parenBalanced i)))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .call _ c as => by
+    have h := ParenBalanced.append (Expr.parenBalanced c)
+      (ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp) (ParenBalanced.join (Expr.parenBalancedAll as)))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Expr.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .unary _ op a => by
+    have h := ParenBalanced.append (parenBalanced_unaryOp op) (Expr.parenBalanced a)
+    simpa [Expr.tokens, Expr.words] using h
+  | .prefix _ op a => by
+    have h := ParenBalanced.append (parenBalanced_updateOp op) (Expr.parenBalanced a)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .postfix _ op a => by
+    have h := ParenBalanced.append (Expr.parenBalanced a) (parenBalanced_updateOp op)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .binary _ op l r => by
+    have h := ParenBalanced.append (Expr.parenBalanced l) (ParenBalanced.append (parenBalanced_binOp op) (Expr.parenBalanced r))
+    simpa [Expr.tokens, Expr.words] using h
+  | .asConst _ l => by
+    have h := ParenBalanced.append (Expr.parenBalanced l) (ParenBalanced.all (ks := [.ident "as", .keyword "const"]) (by simp))
+    rw [Expr.tokens_asConst]; exact h
+  | .satisfies _ l t => by
+    have h := ParenBalanced.append (Expr.parenBalanced l) (ParenBalanced.cons (k := .ident "satisfies") (by simp) (TypeExpr.parenBalanced t))
+    rw [Expr.tokens_satisfies]; exact h
+  | .spread _ v => by
+    have h := ParenBalanced.cons (k := .punct "...") (by simp) (Expr.parenBalanced v)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .cond _ t a b => by
+    have h := ParenBalanced.append (Expr.parenBalanced t) (ParenBalanced.cons (k := .punct "?") (by simp)
+      (ParenBalanced.append (Expr.parenBalanced a) (ParenBalanced.cons (k := .punct ":") (by simp) (Expr.parenBalanced b))))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .assign _ op t v => by
+    have h := ParenBalanced.append (Expr.parenBalanced t) (ParenBalanced.append (parenBalanced_assignOp op) (Expr.parenBalanced v))
+    simpa [Expr.tokens, Expr.words] using h
+  | .arrow _ parens ps b => by
+    have hb := ParenBalanced.cons (k := .punct "=>") (by simp) (Expr.parenBalanced b)
+    rw [Expr.tokens_arrow]
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · rw [hp]; exact ParenBalanced.append (ParenBalanced.all (by simp [identWord])) hb
+    · rw [hp, enclose_params_flatten]
+      have h := ParenBalanced.append (ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ParenBalanced.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_parenBalanced p))) hb
+      simpa using h
+
+theorem Expr.parenBalancedAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, ParenBalanced x
+  | [], _, h => by simp at h
+  | e :: es, x, h => by
+    simp at h
+    rcases h with rfl | h
+    · exact Expr.parenBalanced e
+    · exact Expr.parenBalancedAll es x (by simpa using h)
+
+theorem Property.parenBalanced : ∀ q : Property, ParenBalanced q.tokens
+  | .shorthand _ n => ParenBalanced.all (by simp [Property.tokens, Property.words, identWord])
+  | .keyValue _ k v => by
+    have h := ParenBalanced.append (parenBalanced_key k) (ParenBalanced.cons (k := .punct ":") (by simp) (Expr.parenBalanced v))
+    simpa [Property.tokens, Property.words, punctWord] using h
+  | .spread _ v => by
+    have h := ParenBalanced.cons (k := .punct "...") (by simp) (Expr.parenBalanced v)
+    simpa [Property.tokens, Property.words, punctWord] using h
+
+theorem Property.parenBalancedAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.tokens, ParenBalanced x
+  | [], _, h => by simp at h
+  | p :: ps, x, h => by
+    simp at h
+    rcases h with rfl | h
+    · exact Property.parenBalanced p
+    · exact Property.parenBalancedAll ps x (by simpa using h)
+
+end
+
+/-- Once the matching parenthesis and its next token have been seen, the
+pattern probe does not inspect any later token. -/
+theorem patternArrowTail_matching {inside : List TokenKind} (h : ParenBalanced inside)
+    (after : List TokenKind) :
+    Parse.patternArrowTail 0 (inside ++ .punct ")" :: after) =
+      (after.head? == some (.punct "=>")) := by
+  rw [h]
+  simp [Parse.patternArrowTail]
+
 /-- An arrow function starts the tokens of `e`, at the end of the chain of
 left operands, callees and objects that the tokens of `e` start with. -/
 def Expr.leftArrow : Expr → Bool
@@ -3102,9 +4034,9 @@ def Expr.leftArrow : Expr → Bool
 theorem arrowStart_cons {k : TokenKind} (hk : ∀ n, k ≠ .ident n) (hp : k ≠ .punct "(") (ks : List TokenKind) :
     Parse.arrowStart (k :: ks) = false := by
   cases ks with
-  | nil => rfl
+  | nil => cases k <;> simp_all [Parse.arrowStart, Parse.namedArrowStart]
   | cons b ks =>
-    cases k <;> simp_all [Parse.arrowStart]
+    cases k <;> simp_all [Parse.arrowStart, Parse.namedArrowStart]
 
 theorem arrowStart_append {a b : List TokenKind} {c : TokenKind}
     (ha : ∀ after : List TokenKind, after.head? ≠ some (.punct "=>") → Parse.arrowStart (a ++ after) = false)
@@ -3118,7 +4050,7 @@ theorem Expr.arrowStart_false : ∀ e : Expr, e.leftArrow = false → ∀ after 
   | .ident _ n, _, after, ha => by
     cases after with
     | nil => rfl
-    | cons b after => simp_all [Expr.tokens, Expr.words, identWord, Parse.arrowStart]
+    | cons b after => simp_all [Expr.tokens, Expr.words, identWord, Parse.arrowStart, Parse.namedArrowStart]
   | .regexp .., _, after, _ | .number .., _, after, _ | .bigint .., _, after, _ | .string .., _, after, _ | .null _, _, after, _ | .this _, _, after, _ =>
     arrowStart_cons (by simp) (by simp) _
   | .bool _ b, _, after, _ => by cases b <;> exact arrowStart_cons (by simp) (by simp) _
@@ -3137,25 +4069,29 @@ theorem Expr.arrowStart_false : ∀ e : Expr, e.leftArrow = false → ∀ after 
   | .arrow .., h, _, _ => by simp [Expr.leftArrow] at h
   | .paren _ i, _, after, ha => by
     rw [Expr.tokens_paren]
-    obtain ⟨k, hk, hks⟩ := Expr.first i
-    obtain ⟨r, hr⟩ : ∃ r, i.tokens = k :: r := by
-      cases h : i.tokens with
-      | nil => simp [h] at hk
-      | cons x r => simp [h] at hk; exact ⟨r, by rw [hk]⟩
-    have hk' : k ≠ .punct ")" := by intro h; rw [h] at hks; simp [startsExpr] at hks
-    rw [hr]
-    by_cases hid : ∃ n, k = .ident n
-    · obtain ⟨n, rfl⟩ := hid
-      cases r with
-      | nil => cases after with
-        | nil => simp [Parse.arrowStart]
-        | cons d after => simp_all [Parse.arrowStart]
-      | cons c r =>
-        have hc := Expr.second_ok i n c r hr
-        simp [secondOK] at hc
-        simp [Parse.arrowStart, hc.1.1, hc.1.2, hc.2]
-    · have hid' : ∀ n, k ≠ .ident n := fun n h => hid ⟨n, h⟩
-      cases k <;> simp_all [Parse.arrowStart]
+    simp only [List.cons_append, Parse.arrowStart, Bool.or_eq_false_iff]
+    constructor
+    · obtain ⟨k, hk, hks⟩ := Expr.first i
+      obtain ⟨r, hr⟩ : ∃ r, i.tokens = k :: r := by
+        cases h : i.tokens with
+        | nil => simp [h] at hk
+        | cons x r => simp [h] at hk; exact ⟨r, by rw [hk]⟩
+      have hk' : k ≠ .punct ")" := by intro h; rw [h] at hks; simp [startsExpr] at hks
+      rw [hr]
+      by_cases hid : ∃ n, k = .ident n
+      · obtain ⟨n, rfl⟩ := hid
+        cases r with
+        | nil => cases after with
+          | nil => simp [Parse.namedArrowStart]
+          | cons d after => simp_all [Parse.namedArrowStart]
+        | cons c r =>
+          have hc := Expr.second_ok i n c r hr
+          simp [secondOK] at hc
+          simp [Parse.namedArrowStart, hc.1.1, hc.1.2, hc.2]
+      · have hid' : ∀ n, k ≠ .ident n := fun n h => hid ⟨n, h⟩
+        cases k <;> simp_all [Parse.namedArrowStart]
+    · rw [List.append_assoc, List.singleton_append, patternArrowTail_matching (Expr.parenBalanced i)]
+      simp [ha]
   | .member _ o nm, h, after, _ => by
     rw [Expr.tokens_member, List.append_assoc]
     exact arrowStart_append (Expr.arrowStart_false o (by simpa [Expr.leftArrow] using h)) (by simp)
@@ -3262,71 +4198,118 @@ theorem Expr.leftArrow_assign {T : Edition} {e : Expr} (he : e.wfAt T .assign = 
   · have hne : ∀ sp op t v, e ≠ .assign sp op t v := fun sp op t v h' => hasg ⟨sp, op, t, v, h'⟩
     exact Expr.leftArrow_wf e .cond (by rw [← wfAt_assign_eq hne hna]; exact he) (by simp)
 
+/-- A list in parentheses that starts with a pattern takes the second probe of
+`arrowStart`, past its matching parenthesis. -/
+theorem arrowStart_pattern {J after : List TokenKind} (hJ : ParenBalanced J)
+    (hh : J.head? = some (.punct "[")) :
+    Parse.arrowStart (.punct "(" :: (J ++ .punct ")" :: .punct "=>" :: after)) = true := by
+  have h1 := patternArrowTail_matching hJ (.punct "=>" :: after)
+  cases J with
+  | nil => simp at hh
+  | cons k J' =>
+    simp only [List.head?_cons, Option.some.injEq] at hh
+    subst hh
+    simp only [List.cons_append] at h1 ⊢
+    simp [Parse.arrowStart, h1]
+
 /-- `arrowStart` finds every arrow function that the printer writes. -/
 theorem arrowStart_arrow (sp : Span) (parens : Bool) (ps : List Param) (b : Expr) (after : List TokenKind)
     (hopt : ∀ p ∈ ps, p.optional = false) :
     Parse.arrowStart ((Expr.arrow sp parens ps b).tokens ++ after) = true := by
   rw [Expr.tokens_arrow]
   rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
-  · simp [hp, identWord, Parse.arrowStart]
+  · simp [hp, identWord, Parse.arrowStart, Parse.namedArrowStart]
   rw [hp, enclose_params_flatten]
   match ps, hopt with
-  | [], _ => simp [Parse.arrowStart, joined]
-  | [⟨_, n, o, none⟩], h =>
+  | [], _ => simp [Parse.arrowStart, Parse.namedArrowStart, joined]
+  | ⟨_, n, o, ty, none⟩ :: qs, h =>
     obtain rfl : o = false := h _ List.mem_cons_self
-    simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord]
-  | [⟨_, n, o, some t⟩], h =>
-    obtain rfl : o = false := h _ List.mem_cons_self
-    simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
-  | ⟨_, n, o, none⟩ :: q :: qs, h =>
-    obtain rfl : o = false := h _ List.mem_cons_self
-    simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord]
-  | ⟨_, n, o, some t⟩ :: q :: qs, h =>
-    obtain rfl : o = false := h _ List.mem_cons_self
-    simp [Parse.arrowStart, joined, Param.words, optionalMark, typeAnnotation, identWord, punctWord]
+    cases ty <;> cases qs <;>
+      simp [Parse.arrowStart, Parse.namedArrowStart, joined, Param.bindingWords, Param.words, optionalMark,
+        typeAnnotation, identWord, punctWord]
+  | ⟨sp', n, o, ty, some pat⟩ :: qs, _ =>
+    obtain ⟨inner, hin, -⟩ := pat.words_inner
+    have hbal := ParenBalanced.join (xs := (⟨sp', n, o, ty, some pat⟩ :: qs).map fun p => p.bindingWords.flatten)
+      (fun x hx => by
+        simp only [List.mem_map] at hx
+        obtain ⟨p, _, rfl⟩ := hx
+        exact Param.bindingWords_parenBalanced p)
+    have hfirst : (Param.bindingWords ⟨sp', n, o, ty, some pat⟩).flatten.head? = some (.punct "[") := by
+      simp [Param.bindingWords, hin]
+    have hhead : (joined "," ((⟨sp', n, o, ty, some pat⟩ :: qs).map fun p => p.bindingWords.flatten)).head? =
+        some (.punct "[") := by
+      cases qs with
+      | nil => simpa [joined] using hfirst
+      | cons q qs =>
+        have e : joined "," ((⟨sp', n, o, ty, some pat⟩ :: q :: qs).map fun p => p.bindingWords.flatten) =
+            (Param.bindingWords ⟨sp', n, o, ty, some pat⟩).flatten ++
+              .punct "," :: joined "," ((q :: qs).map fun p => p.bindingWords.flatten) := rfl
+        rw [e, List.head?_append, hfirst]; rfl
+    simpa [List.append_assoc] using arrowStart_pattern (after := b.tokens ++ after) hbal hhead
 
-theorem arrowStart_take : ∀ ks : List TokenKind, Parse.arrowStart (ks.take 4) = Parse.arrowStart ks
+theorem namedArrowStart_take : ∀ ks : List TokenKind, Parse.namedArrowStart (ks.take 4) = Parse.namedArrowStart ks
   | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] => rfl
-  | a :: b :: c :: d :: e :: ks => by simp [Parse.arrowStart]
+  | a :: b :: c :: d :: e :: ks => by simp [Parse.namedArrowStart]
+
+theorem patternArrowTailTokens_map (d : Nat) (ts : List Token) :
+    Parse.patternArrowTailTokens d ts = Parse.patternArrowTail d (ts.map (·.kind)) := by
+  induction ts generalizing d with
+  | nil => rfl
+  | cons t ts ih =>
+    simp only [Parse.patternArrowTailTokens, List.map_cons]
+    conv => rhs; unfold Parse.patternArrowTail
+    split <;> simp_all [List.head?_map]
 
 theorem Parse.startsArrow_eq (s : ParseState) :
     Parse.startsArrow s = .ok (Parse.arrowStart (s.rest.map (·.kind))) s := by
-  have : Parse.startsArrow s = .ok (Parse.arrowStart ((s.rest.take 4).map (·.kind))) s := rfl
-  rw [this, List.map_take, arrowStart_take]
+  have hshort : Parse.namedArrowStart ((s.rest.take 4).map (·.kind)) =
+      Parse.namedArrowStart (s.rest.map (·.kind)) := by
+    rw [List.map_take, namedArrowStart_take]
+  simp only [Parse.startsArrow, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind,
+    pure, EStateM.pure]
+  rw [hshort]
+  cases hs : s.rest with
+  | nil => rfl
+  | cons t ts =>
+    cases hk : t.kind <;> simp [Parse.arrowStart, hk, patternArrowTailTokens_map]
+    split <;> simp_all [beq_iff_eq, TokenKind.punct.injEq]
+    rename_i ks rest hmatch
+    have hhead := congrArg List.head? hmatch.2
+    simp only [List.head?_map] at hhead
+    rw [hhead]
 
-/-- `( params )`, which `parseArrowParams` reads. -/
-theorem parseArrowParams_reads {T : Edition} (ps : List Param)
-    (hps : ∀ p ∈ ps, p.wf = true ∧ (!p.optional) = true)
+/-- `( params )`, which `parseCallbackParams` reads. -/
+theorem parseCallbackParams_reads {T : Edition} (ps : List Param)
+    (hps : ∀ p ∈ ps, p.arrowWf = true)
     (s : ParseState) (lp rp : Token) (its rest : List Token) (hT : s.target = T)
     (hs : s.rest = lp :: (its ++ rp :: rest)) (hl : s.left = s.rest.length) (hlp : lp.kind = .punct "(")
-    (hrp : rp.kind = .punct ")") (ht : Touching its (separated "," (ps.map Param.words)))
+    (hrp : rp.kind = .punct ")") (ht : Touching its (separated "," (ps.map Param.bindingWords)))
     (hn : ∀ y ∈ its, NoBreak y) (hr : rest ≠ []) :
-    ∃ ps' s', Parse.parseArrowParams s = .ok ps' s' ∧ ps'.map Param.erase = ps.map Param.erase ∧
+    ∃ ps' s', Parse.parseCallbackParams s = .ok ps' s' ∧ ps'.map Param.erase = ps.map Param.erase ∧
       Leaves s s' rest := by
   let s₁ : ParseState := { s with rest := its ++ rp :: rest, left := s.left - 1, lastStop := lp.span.stop }
   have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs]
-  obtain ⟨res, s₂, hit, hes, hL₂⟩ := params_reads (ok := false) ps (fun p hp => (hps p hp).1)
-    (fun p hp h => by have := (hps p hp).2; simp [h] at this) s₁ its rest rp hT rfl hrp hl₁ ht hn
+  obtain ⟨res, s₂, hit, hes, hL₂⟩ := callbackParams_reads ps hps s₁ its rest rp hT rfl hrp hl₁ ht hn
   have hs₂ : s₂.rest = rp :: rest := hL₂.rest_eq
   refine ⟨res.toList, { s₂ with rest := rest, left := s₂.left - 1, lastStop := rp.span.stop }, ?_, hes,
     leaves_trans (leaves_advance hs hl) (leaves_trans hL₂ (leaves_advance hs₂ (by rw [hL₂.left_eq, hs₂])))⟩
-  simp only [Parse.parseArrowParams]
+  simp only [Parse.parseCallbackParams]
   rw [Parse.bind_eq (Parse.peek_eq hs)]
   simp only [Token.isPunct, hlp, beq_self_eq_true, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rw [Parse.pure_bind, Parse.bind_eq (Parse.discard_eq (Parse.advance_cons hs (by simp))), Parse.bind_eq (Parse.budget_eq _),
     Parse.bind_eq hit, Parse.bind_eq (Parse.expectPunct_ok hs₂ hr hrp)]
   rfl
 
-/-- `parseArrow`, after `parseArrowParams` read the parameters: `=>` and the
+/-- `parseArrow`, after `parseCallbackParams` read the parameters: `=>` and the
 body. -/
 theorem parseArrow_ok {T : Edition} {g : Nat} {b : Expr} {s s₁ : ParseState} {first ar : Token}
     {r bts rest : List Token} {ps' : List Param}
-    (hs : s.rest = first :: r) (hpp : Parse.parseArrowParams s = .ok ps' s₁)
+    (hs : s.rest = first :: r) (hpp : Parse.parseCallbackParams s = .ok ps' s₁)
     (hbrace : notFirst (.punct "{") b.tokens = true) (hb : ReadsE T (Parse.parseAssign g) b EndsAssign)
     (hT : s₁.target = T) (hs₁ : s₁.rest = ar :: (bts ++ rest)) (hl₁ : s₁.left = s₁.rest.length)
     (har : ar.kind = .punct "=>") (har' : ar.newlineBefore = false) (hbt : Touching bts b.words)
     (hn : ∀ y ∈ bts, NoBreak y) (hr : rest ≠ []) (hends : EndsAssign rest)
-    (ha : b.afterOK (rest.map (·.kind)) = true) :
+    (ha : b.afterOK (rest.map Token.seen) = true) :
     ∃ b' s₃, Parse.parseArrow (g + 1) s =
         .ok (.arrow ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
       b'.erase = b.erase ∧ Leaves s₁ s₃ rest := by
@@ -3356,7 +4339,7 @@ theorem parseArrow_ok {T : Edition} {g : Nat} {b : Expr} {s s₁ : ParseState} {
 /-- An arrow function, which `parseArrow` reads when `parseAssign` reads its
 body. -/
 theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps : List Param) (b : Expr)
-    (hshape : (parens || bareParam ps) = true) (hps : ∀ p ∈ ps, p.wf = true ∧ (!p.optional) = true)
+    (hshape : (parens || bareParam ps) = true) (hps : ∀ p ∈ ps, p.arrowWf = true)
     (hbrace : notFirst (.punct "{") b.tokens = true)
     (hb : ReadsE T (Parse.parseAssign g) b EndsAssign) :
     ReadsE T (Parse.parseArrow (g + 1)) (.arrow sp parens ps b) EndsAssign := by
@@ -3367,12 +4350,17 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
   obtain ⟨ar, bts, rfl, har, hbt⟩ := Touching.cons_one (by simpa [punctWord] using hmore)
   rcases arrowParams_cases parens ps with ⟨p, rfl, rfl, hp⟩ | hp
   · -- One name, without parentheses.
-    obtain ⟨psp, n, o, ty⟩ := p
+    obtain ⟨psp, n, o, ty, pattern⟩ := p
     cases ty with
     | some _ => simp [bareParam] at hshape
     | none =>
-    obtain rfl : o = false := by simpa using (hps ⟨psp, n, o, none⟩ (by simp)).2
-    have hn' : n ∉ Parse.refusedNames := by simpa [Param.wf, exprName] using (hps ⟨psp, n, false, none⟩ (by simp)).1
+    cases pattern with
+    | some _ => simp [bareParam] at hshape
+    | none =>
+    have hw := hps ⟨psp, n, o, none, none⟩ (by simp)
+    simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at hw
+    obtain ⟨rfl, hw⟩ := hw
+    have hn' : n ∉ Parse.refusedNames := by simpa [Param.wf, exprName] using hw
     rw [hp] at hpts
     obtain ⟨nm, ts₁, rfl, hnm, h₁⟩ := Touching.cons_one (by simpa [identWord] using hpts)
     simp [Touching] at h₁; subst h₁
@@ -3381,8 +4369,8 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
     let s₁ := past s nm (ar :: (bts ++ rest))
     have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs']
     have hnp : nm.isPunct "(" = false := by simp [Token.isPunct, hnm]
-    have hpa : Parse.parseArrowParams s = .ok [⟨nm.span, n, false, none⟩] s₁ := by
-      simp only [Parse.parseArrowParams]
+    have hpa : Parse.parseCallbackParams s = .ok [⟨nm.span, n, false, none, none⟩] s₁ := by
+      simp only [Parse.parseCallbackParams]
       rw [Parse.bind_eq (Parse.peek_eq hs')]
       simp only [hnp, Bool.not_false, ↓reduceIte]
       rw [Parse.bind_eq (readName_ok hs' hnm hn')]
@@ -3398,9 +4386,10 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
       | false =>
         simp only [Bool.false_or] at hshape
         match ps, hshape, hp with
-        | [⟨_, _, _, none⟩], _, hp => simp [arrowParams, enclose, identWord, punctWord] at hp
+        | [⟨_, _, _, none, none⟩], _, hp => simp [arrowParams, enclose, identWord, punctWord] at hp
+        | [⟨_, _, _, none, some _⟩], h, _ => simp [bareParam] at h
         | [], h, _ => simp [bareParam] at h
-        | [⟨_, _, _, some _⟩], h, _ => simp [bareParam] at h
+        | [⟨_, _, _, some _, _⟩], h, _ => simp [bareParam] at h
         | _ :: _ :: _, h, _ => simp [bareParam] at h
     subst hparens
     rw [hp] at hpts
@@ -3408,7 +4397,7 @@ theorem parseArrow_reads {T : Edition} (g : Nat) (sp : Span) (parens : Bool) (ps
     have hs' : s.rest = lp :: (its ++ rp :: (ar :: (bts ++ rest))) := by rw [hs]; simp
     have hn' : ∀ y ∈ its, NoBreak y := fun y hy => hn y (by simp [hy])
     have har' : ar.newlineBefore = false := noBreak_of har (by decide) (hn ar (by simp))
-    obtain ⟨ps', s₁, hpp, hep, hL₁⟩ := parseArrowParams_reads ps hps s lp rp its (ar :: (bts ++ rest)) hT hs'
+    obtain ⟨ps', s₁, hpp, hep, hL₁⟩ := parseCallbackParams_reads ps hps s lp rp its (ar :: (bts ++ rest)) hT hs'
       hl hlp hrp hits hn' (by simp)
     have hs₁ : s₁.rest = ar :: (bts ++ rest) := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
@@ -3439,7 +4428,9 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     rw [Parse.bind_eq (show (get : ParseM ParseState) s = .ok s s from rfl)]
     have hopt : ∀ q ∈ ps, q.optional = false := fun q hq => by
       simp only [Expr.wfAt, Bool.and_eq_true, List.all_eq_true] at he
-      simpa using (he.1.1.2 q hq).2
+      have hw := he.1.1.2 q hq
+      simp only [Param.arrowWf, Bool.and_eq_true, Bool.not_eq_true'] at hw
+      exact hw.1
     rw [Parse.bind_eq (Parse.startsArrow_eq s), hkinds, arrowStart_arrow _ _ _ _ _ hopt]
     simp only [↓reduceIte]
     rw [Parse.bind_eq hp]
@@ -3468,7 +4459,8 @@ theorem parseAssign_reads {T : Edition} (f : Nat) (e : Expr) (he : e.wfAt T .ass
     obtain ⟨t', s₁, hpt, het, hL₁⟩ := hC t (by simp [Expr.height]; omega) hwt s tts (a ++ u :: (vts' ++ rest)) hT
       hs₀ hl htt (fun y hy => hn y (tail_sub hsplit hne (.inl hy))) (by simp)
       (by rw [ends_cond_eq hnc]; exact endsCond_assignOp ha' (hc.chained ha') hu)
-      (by rw [List.map_append, ha', ← List.cons_append, List.map_append, hvt.kinds]
+      (by rw [show a ++ u :: (vts' ++ rest) = (a ++ u :: vts') ++ rest by simp, List.map_append,
+            seen_sameLine (fun y hy => hn y (tail_sub hsplit hne (.inr hy))), List.map_append, ha', hvt.kinds]
           simpa [Expr.tokens, List.append_assoc] using hta)
     have hs₁ : s₁.rest = a ++ u :: (vts' ++ rest) := hL₁.rest_eq
     have hl₁ : s₁.left = s₁.rest.length := by rw [hL₁.left_eq, hL₁.rest_eq]
@@ -3772,18 +4764,6 @@ def scanKinds (depth : Nat) : List TokenKind → TypeArgScan
     | .punct ">" => .done true
     | _ => scanKinds depth rest
 
-def TypeArgScan.found : TypeArgScan → Bool
-  | .more _ => false
-  | .done b => b
-
-theorem closesKinds_scan (d : Nat) (ks : List TokenKind) :
-    closesKinds d ks = (scanKinds d ks).found := by
-  induction ks generalizing d with
-  | nil => rfl
-  | cons k ks ih =>
-    by_cases hd : d = 0 <;> simp only [closesKinds, scanKinds, hd]
-    all_goals split <;> simp_all [TypeArgScan.found]
-
 theorem scanKinds_append (d : Nat) (a b : List TokenKind) :
     scanKinds d (a ++ b) =
       match scanKinds d a with
@@ -3796,43 +4776,124 @@ theorem scanKinds_append (d : Nat) (a b : List TokenKind) :
     split <;> simp_all
     all_goals split <;> simp_all
 
-/-- A scan that passes through `ks` leaves the bracket depth unchanged.
-It may instead stop at `>` or at a token that rules out type arguments. -/
-def Neutral (ks : List TokenKind) : Prop :=
-  ∀ d, match scanKinds d ks with
-    | .more n => n = d
-    | .done _ => True
+/-- `followObs` reads the tail of a list only through its first kind. -/
+theorem followObs_cons {k : TokenKind} {nl : Bool} {a b : List (TokenKind × Bool)}
+    (h : (a.map Prod.fst).head? = (b.map Prod.fst).head?) :
+    followObs ((k, nl) :: a) = followObs ((k, nl) :: b) := by
+  simp only [followObs]; rw [h]
 
-theorem Neutral.nil : Neutral [] := fun _ => rfl
+/-- Every `>` is a candidate for `closeObs`, and `possibleTypeArgumentClose`
+returns true only where `closesTypeArguments` does. -/
+theorem closesKinds_of_closeObs : ∀ {d : Nat} {xs : List (TokenKind × Bool)},
+    closeObs d xs = true → closesKinds d (xs.map Prod.fst) = true
+  | _, [], h => by simp [closeObs] at h
+  | d, (k, nl) :: xs, h => by
+    have ih : ∀ {d'}, closeObs d' xs = true → closesKinds d' (xs.map Prod.fst) = true :=
+      fun h => closesKinds_of_closeObs h
+    simp only [closeObs] at h
+    simp only [List.map_cons, closesKinds]
+    split <;> simp_all
+
+/-- `closeObs` ignores the newline flag of a `(`, wherever it is. -/
+theorem closeObs_paren (d : Nat) (pre a : List (TokenKind × Bool)) (nl : Bool) :
+    closeObs d (pre ++ (.punct "(", nl) :: a) = closeObs d (pre ++ (.punct "(", false) :: a) := by
+  have hf : ∀ (pre : List (TokenKind × Bool)),
+      followObs (pre ++ (.punct "(", nl) :: a) = followObs (pre ++ (.punct "(", false) :: a) := by
+    intro pre
+    match pre with
+    | [] => simp [followObs]
+    | [(k, f)] => exact followObs_cons rfl
+    | (k, f) :: _ :: _ => exact followObs_cons rfl
+  induction pre generalizing d with
+  | nil => simp [closeObs]
+  | cons p pre ih =>
+    obtain ⟨k, f⟩ := p
+    simp only [List.cons_append, closeObs]
+    split <;> simp_all
+
+/-- `followObs` after a prefix depends on what follows only through the
+first kind and its own answer. -/
+theorem followObs_append {x a b : List (TokenKind × Bool)}
+    (hh : (a.map Prod.fst).head? = (b.map Prod.fst).head?) (hf : followObs a = followObs b) :
+    followObs (x ++ a) = followObs (x ++ b) := by
+  match x with
+  | [] => exact hf
+  | [(k, nl)] => exact followObs_cons hh
+  | (k, nl) :: _ :: _ => exact followObs_cons (by simp)
+
+/-- `closeObs` passes through `x` and comes back to the depth where it
+started, unless it stops first. So what follows matters only through what
+`AfterEquivObs` compares, at any depth. -/
+def NeutralObs (x : List (TokenKind × Bool)) : Prop :=
+  ∀ d (a b : List (TokenKind × Bool)), (a.map Prod.fst).head? = (b.map Prod.fst).head? →
+    followObs a = followObs b → closeObs d a = closeObs d b → closeObs d (x ++ a) = closeObs d (x ++ b)
+
+theorem NeutralObs.nil : NeutralObs [] := fun _ _ _ _ _ h => h
+
+theorem NeutralObs.append {x y : List (TokenKind × Bool)} (hx : NeutralObs x) (hy : NeutralObs y) :
+    NeutralObs (x ++ y) := by
+  intro d a b hh hf hc
+  rw [List.append_assoc, List.append_assoc]
+  apply hx d
+  · cases y with
+    | nil => simpa using hh
+    | cons p y => simp
+  · exact followObs_append hh hf
+  · exact hy d a b hh hf hc
+
+/-- A token other than a bracket and the end of the file, with any newline flag. -/
+theorem NeutralObs.one {k : TokenKind} (nl : Bool) (h1 : k ∉ [.punct "(", .punct "[", .punct "{",
+    .punct ")", .punct "]", .punct "}", .eof]) : NeutralObs [(k, nl)] := by
+  intro d a b _ hf hc
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at h1
+  simp only [List.cons_append, List.nil_append, closeObs]
+  split <;> simp_all
+
+/-- A group in brackets, with any newline flags. -/
+theorem NeutralObs.enclosed {o c : String} (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"])
+    (nlo nlc : Bool) {x : List (TokenKind × Bool)} (h : NeutralObs x) :
+    NeutralObs ((.punct o, nlo) :: (x ++ [(.punct c, nlc)])) := by
+  intro d a b _ _ hcl
+  have hopen : ∀ t, closeObs d ((.punct o, nlo) :: t) = closeObs (d + 1) t := by
+    simp at ho; rcases ho with rfl | rfl | rfl <;> intro t <;> simp [closeObs]
+  simp only [List.cons_append, hopen, List.append_assoc]
+  apply h (d + 1)
+  · rfl
+  · simp at hc; rcases hc with rfl | rfl | rfl <;>
+      simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression]
+  · simp at hc; rcases hc with rfl | rfl | rfl <;> simpa [closeObs] using hcl
+
+/-- A scan that passes through `ks` leaves the bracket depth unchanged.
+It may instead stop at `>` or at a token that rules out type arguments.
+The same holds for `closeObs` on the tokens printed on one line. -/
+def Neutral (ks : List TokenKind) : Prop :=
+  (∀ d, match scanKinds d ks with
+    | .more n => n = d
+    | .done _ => True) ∧ NeutralObs (sameLine ks)
+
+/-- Printed tokens that `Neutral` covers are neutral for `closeObs` too. -/
+theorem Neutral.obs {ks : List TokenKind} (h : Neutral ks) : NeutralObs (sameLine ks) := h.2
+
+theorem Neutral.nil : Neutral [] := ⟨fun _ => rfl, NeutralObs.nil⟩
 
 theorem Neutral.append {a b : List TokenKind} (ha : Neutral a) (hb : Neutral b) :
     Neutral (a ++ b) := by
-  intro d
+  refine ⟨fun d => ?_, by rw [sameLine_append]; exact ha.2.append hb.2⟩
   rw [scanKinds_append]
-  have h := ha d
+  have h := ha.1 d
   cases hs : scanKinds d a with
   | done v => trivial
   | more n =>
     simp only [hs] at h
     subst n
-    exact hb d
-
-theorem Neutral.congr {ks a b : List TokenKind} (h : Neutral ks) {d : Nat}
-    (hab : closesKinds d a = closesKinds d b) :
-    closesKinds d (ks ++ a) = closesKinds d (ks ++ b) := by
-  rw [closesKinds_scan, closesKinds_scan, scanKinds_append, scanKinds_append]
-  have hn := h d
-  cases hs : scanKinds d ks with
-  | done v => rfl
-  | more n =>
-    simp only [hs] at hn
-    subst n
-    exact (closesKinds_scan d a).symm.trans (hab.trans (closesKinds_scan d b))
+    exact hb.1 d
 
 /-- A token other than a bracket, a `;` and the end of the file. -/
 theorem Neutral.one {k : TokenKind} (h1 : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]",
     .punct "}", .punct ";", .eof]) : Neutral [k] := by
-  intro d
+  refine ⟨fun d => ?_, NeutralObs.one false (by
+    simp at h1 ⊢
+    exact ⟨h1.1, h1.2.1, h1.2.2.1, h1.2.2.2.1, h1.2.2.2.2.1, h1.2.2.2.2.2.1, h1.2.2.2.2.2.2.2⟩)⟩
   simp at h1
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h1
   by_cases hs : k ∈ [.punct "&&", .punct "||", .punct "??",
@@ -3850,20 +4911,20 @@ theorem Neutral.one {k : TokenKind} (h1 : k ∉ [.punct "(", .punct "[", .punct 
   | eof => exact absurd rfl h8
   | _ => rfl
 
-theorem Neutral.semicolon : Neutral [.punct ";"] := by
-  intro d
-  cases d <;> simp [scanKinds]
+theorem Neutral.semicolon : Neutral [.punct ";"] :=
+  ⟨fun d => by cases d <;> simp [scanKinds], NeutralObs.one false (by simp)⟩
 
 /-- A group in brackets. -/
 theorem Neutral.enclosed {o c : String} (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"])
     {ks : List TokenKind} (h : Neutral ks) : Neutral (.punct o :: (ks ++ [.punct c])) := by
-  intro d
+  refine ⟨fun d => ?_, by
+    rw [sameLine_cons, sameLine_append]; exact NeutralObs.enclosed ho hc false false h.2⟩
   have hopen : scanKinds d (.punct o :: (ks ++ [.punct c])) =
       scanKinds (d + 1) (ks ++ [.punct c]) := by
     simp at ho
     rcases ho with rfl | rfl | rfl <;> simp [scanKinds]
   rw [hopen, scanKinds_append]
-  have hn := h (d + 1)
+  have hn := h.1 (d + 1)
   cases hs : scanKinds (d + 1) ks with
   | done v => trivial
   | more n =>
@@ -4012,6 +5073,22 @@ theorem Param.neutral (p : Param) : Neutral p.words.flatten := by
         (Neutral.cons (k := .punct ":") (by simp) (TypeExpr.neutral t)))
       simpa [Param.words, optionalMark, typeAnnotation, identWord, punctWord, TypeExpr.tokens] using this
 
+theorem ArrayPattern.neutral (p : ArrayPattern) : Neutral p.words.flatten := by
+  obtain ⟨inner, h, hk⟩ := p.words_inner
+  rw [h]
+  exact Neutral.enclosed (by simp) (by simp) (Neutral.all fun k hk' => (hk k hk').not)
+
+theorem Param.bindingWords_neutral (p : Param) : Neutral p.bindingWords.flatten := by
+  unfold Param.bindingWords
+  split
+  · exact p.neutral
+  · rename_i pat _
+    cases ht : p.type with
+    | none => simpa [typeAnnotation] using pat.neutral
+    | some t =>
+      have := Neutral.append pat.neutral (Neutral.cons (k := .punct ":") (by simp) (TypeExpr.neutral t))
+      simpa [typeAnnotation, punctWord, TypeExpr.tokens] using this
+
 mutual
 
 /-- The tokens of an expression are neutral: its brackets match, and it has no
@@ -4089,8 +5166,8 @@ theorem Expr.neutral : ∀ e : Expr, Neutral e.tokens
     · rw [hp]; exact Neutral.append (Neutral.all (by simp [identWord])) hb
     · rw [hp, enclose_params_flatten]
       have h := Neutral.append (Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp)
-        (Neutral.join (xs := ps.map fun p => p.words.flatten)
-          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.neutral p))) hb
+        (Neutral.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_neutral p))) hb
       simpa using h
 
 theorem Expr.neutralAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, Neutral x
@@ -4121,21 +5198,26 @@ theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.
 end
 
 
-/-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
-they start with the same token, and the scan for a `>` finds the same at
-depth 0. -/
-def AfterEquiv (a b : List TokenKind) : Prop := a.head? = b.head? ∧ closesKinds 0 a = closesKinds 0 b
 
-theorem AfterEquiv.prepend {x a b : List TokenKind} (hx : Neutral x) (hne : x ≠ []) (h : AfterEquiv a b) :
-    AfterEquiv (x ++ a) (x ++ b) := by
-  refine ⟨?_, hx.congr h.2⟩
+/-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
+they start with the same token kind, TypeScript's follow-token test gives
+the same answer on them, and `closeObs` gives the same answer at depth 0. -/
+def AfterEquivObs (a b : List (TokenKind × Bool)) : Prop :=
+  (a.map Prod.fst).head? = (b.map Prod.fst).head? ∧ followObs a = followObs b ∧
+    closeObs 0 a = closeObs 0 b
+
+theorem AfterEquivObs.prepend {x : List TokenKind} {a b : List (TokenKind × Bool)} (hx : Neutral x)
+    (hne : x ≠ []) (h : AfterEquivObs a b) : AfterEquivObs (sameLine x ++ a) (sameLine x ++ b) := by
+  refine ⟨?_, followObs_append h.1 h.2.1, hx.obs 0 a b h.1 h.2.1 h.2.2⟩
   cases x with
   | nil => exact absurd rfl hne
   | cons k x => simp
 
-theorem AfterEquiv.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List TokenKind) :
-    AfterEquiv (.punct c :: a) (.punct c :: b) :=
-  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closesKinds]⟩
+theorem AfterEquivObs.closer {c : String} (hc : c ∈ [")", "]", "}"]) (a b : List (TokenKind × Bool)) :
+    AfterEquivObs ((.punct c, false) :: a) ((.punct c, false) :: b) :=
+  ⟨rfl, by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [followObs, Parse.typeArgumentFollowBinary,
+      Parse.typeArgumentFollowStartsExpression],
+    by simp at hc; rcases hc with rfl | rfl | rfl <;> simp [closeObs]⟩
 
 theorem neutral_args (args : List Expr) : Neutral (enclose "(" ")" (Expr.wordsOf args)).flatten := by
   have h := Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp) (Neutral.join (Expr.neutralAll args))
@@ -4143,105 +5225,102 @@ theorem neutral_args (args : List Expr) : Neutral (enclose "(" ")" (Expr.wordsOf
 
 mutual
 
-/-- `afterOK` depends on what follows only through what `AfterEquiv` compares. -/
-theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List TokenKind}, AfterEquiv a b → e.afterOK a = e.afterOK b
+/-- `afterOK` depends on what follows only through what `AfterEquivObs` compares. -/
+theorem Expr.afterOK_congr : ∀ (e : Expr) {a b : List (TokenKind × Bool)}, AfterEquivObs a b → e.afterOK a = e.afterOK b
   | .this _, a, b, h => by simp [Expr.afterOK]
   | .arrow _ _ _ body, a, b, h => by simp only [Expr.afterOK, Expr.afterOK_congr body h]
   | .binary _ op l r, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := binOp_head op
     simp only [Expr.afterOK]
-    rw [(Expr.neutral r).congr h.2, Expr.afterOK_congr r h,
-      Expr.afterOK_congr l (AfterEquiv.prepend (Neutral.append (neutral_binOp op) (Expr.neutral r))
+    rw [(Expr.neutral r).obs 0 a b h.1 h.2.1 h.2.2, Expr.afterOK_congr r h,
+      Expr.afterOK_congr l (AfterEquivObs.prepend (Neutral.append (neutral_binOp op) (Expr.neutral r))
         (by simp [hk]) h)]
   | .paren _ i, a, b, h => by
-    simp only [Expr.afterOK, notFirst, h.1, Expr.afterOK_congr i (AfterEquiv.closer (c := ")") (by simp) a b)]
+    simp only [Expr.afterOK, notFirst, h.1, Expr.afterOK_congr i (AfterEquivObs.closer (c := ")") (by simp) a b)]
   | .member _ o n, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr o (AfterEquiv.prepend (x := .punct "." :: propertyName n)
+    exact Expr.afterOK_congr o (AfterEquivObs.prepend (x := .punct "." :: propertyName n)
       (Neutral.cons (by simp) (neutral_propertyName n)) (by simp) h)
   | .optMember _ o n, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr o (AfterEquiv.prepend (x := .punct "?." :: propertyName n)
+    exact Expr.afterOK_congr o (AfterEquivObs.prepend (x := .punct "?." :: propertyName n)
       (Neutral.cons (by simp) (neutral_propertyName n)) (by simp) h)
   | .index _ o i, a, b, h => by
     simp only [Expr.afterOK]
     have hx := Neutral.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.neutral i)
-    have ho := Expr.afterOK_congr o (AfterEquiv.prepend hx (by simp) h)
-    simp only [List.cons_append, List.append_assoc, List.nil_append] at ho ⊢
-    rw [ho, Expr.afterOK_congr i (AfterEquiv.closer (c := "]") (by simp) a b)]
+    have ho := Expr.afterOK_congr o (AfterEquivObs.prepend hx (by simp) h)
+    rw [ho, Expr.afterOK_congr i (AfterEquivObs.closer (c := "]") (by simp) a b)]
   | .optIndex _ o i, a, b, h => by
     simp only [Expr.afterOK]
     have hx := Neutral.cons (k := .punct "?.") (by simp)
       (Neutral.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.neutral i))
-    have ho := Expr.afterOK_congr o (AfterEquiv.prepend hx (by simp) h)
-    simp only [List.cons_append, List.append_assoc, List.nil_append] at ho ⊢
-    rw [ho, Expr.afterOK_congr i (AfterEquiv.closer (c := "]") (by simp) a b)]
+    have ho := Expr.afterOK_congr o (AfterEquivObs.prepend hx (by simp) h)
+    rw [ho, Expr.afterOK_congr i (AfterEquivObs.closer (c := "]") (by simp) a b)]
   | .call _ c as, a, b, h => by
     simp only [Expr.afterOK]
-    rw [Expr.afterOK_congr c (AfterEquiv.prepend (neutral_args as) (by simp [enclose, punctWord]) h),
-      Expr.afterOKList_congr as (AfterEquiv.closer (c := ")") (by simp) a b)]
+    rw [Expr.afterOK_congr c (AfterEquivObs.prepend (neutral_args as) (by simp [enclose, punctWord]) h),
+      Expr.afterOKList_congr as (AfterEquivObs.closer (c := ")") (by simp) a b)]
   | .unary _ _ x, a, b, h | .prefix _ _ x, a, b, h => by
     simp only [Expr.afterOK]; exact Expr.afterOK_congr x h
   | .postfix _ op x, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr x (AfterEquiv.prepend (x := [.punct op.symbol]) (neutral_updateOp op) (by simp) h)
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (x := [.punct op.symbol]) (neutral_updateOp op) (by simp) h)
   | .asConst _ x, a, b, h => by
     simp only [Expr.afterOK]
-    have hc := Expr.afterOK_congr x (AfterEquiv.prepend (x := [.ident "as", .keyword "const"]) (Neutral.all (by simp))
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (x := [.ident "as", .keyword "const"]) (Neutral.all (by simp))
       (by simp) h)
-    simpa only [List.cons_append, List.nil_append] using hc
   | .satisfies _ x t, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOK_congr x (AfterEquiv.prepend (Neutral.cons (by simp) (TypeExpr.neutral t)) (by simp) h)
+    exact Expr.afterOK_congr x (AfterEquivObs.prepend (Neutral.cons (by simp) (TypeExpr.neutral t)) (by simp) h)
   | .spread _ x, a, b, h => by simp only [Expr.afterOK]; exact Expr.afterOK_congr x h
   | .cond _ t x y, a, b, h => by
     simp only [Expr.afterOK]
-    have hy := AfterEquiv.prepend (x := .punct ":" :: y.tokens) (Neutral.cons (by simp) (Expr.neutral y))
+    have hy := AfterEquivObs.prepend (x := .punct ":" :: y.tokens) (Neutral.cons (by simp) (Expr.neutral y))
       (by simp) h
-    have hx := AfterEquiv.prepend (x := .punct "?" :: x.tokens ++ .punct ":" :: y.tokens)
+    have hx := AfterEquivObs.prepend (x := .punct "?" :: x.tokens ++ .punct ":" :: y.tokens)
       (Neutral.cons (by simp) (Neutral.append (Expr.neutral x) (Neutral.cons (by simp) (Expr.neutral y))))
       (by simp) h
     rw [Expr.afterOK_congr t hx, Expr.afterOK_congr x hy, Expr.afterOK_congr y h]
   | .assign _ op t v, a, b, h => by
     obtain ⟨k, ks, hk, _⟩ := assignOp_head op
     simp only [Expr.afterOK]
-    rw [Expr.afterOK_congr v h, Expr.afterOK_congr t (AfterEquiv.prepend
+    rw [Expr.afterOK_congr v h, Expr.afterOK_congr t (AfterEquivObs.prepend
       (Neutral.append (neutral_assignOp op) (Expr.neutral v)) (by simp [hk]) h)]
   | .array _ es, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOKList_congr es (AfterEquiv.closer (c := "]") (by simp) a b)
+    exact Expr.afterOKList_congr es (AfterEquivObs.closer (c := "]") (by simp) a b)
   | .object _ ps, a, b, h => by
     simp only [Expr.afterOK]
-    exact Property.afterOKList_congr ps (AfterEquiv.closer (c := "}") (by simp) a b)
+    exact Property.afterOKList_congr ps (AfterEquivObs.closer (c := "}") (by simp) a b)
   | .new _ _ _ as, a, b, h => by
     simp only [Expr.afterOK]
-    exact Expr.afterOKList_congr as (AfterEquiv.closer (c := ")") (by simp) a b)
+    exact Expr.afterOKList_congr as (AfterEquivObs.closer (c := ")") (by simp) a b)
   | .regexp .., _, _, _ | .ident .., _, _, _ | .number .., _, _, _ | .bigint .., _, _, _ | .string .., _, _, _
   | .bool .., _, _, _ | .null _, _, _, _ => rfl
 
-theorem Expr.afterOKList_congr : ∀ (es : List Expr) {c c' : List TokenKind}, AfterEquiv c c' →
+theorem Expr.afterOKList_congr : ∀ (es : List Expr) {c c' : List (TokenKind × Bool)}, AfterEquivObs c c' →
     Expr.afterOKList c es = Expr.afterOKList c' es
   | [], _, _, _ => rfl
   | [e], _, _, h => by simp only [Expr.afterOKList]; exact Expr.afterOK_congr e h
   | e :: f :: es, _, _, h => by
     simp only [Expr.afterOKList]
-    rw [Expr.afterOK_congr e (AfterEquiv.prepend (x := .punct "," :: joined "," ((f :: es).map Expr.tokens))
+    rw [Expr.afterOK_congr e (AfterEquivObs.prepend (x := .punct "," :: joined "," ((f :: es).map Expr.tokens))
       (Neutral.cons (by simp) (Neutral.join (Expr.neutralAll (f :: es)))) (by simp) h),
       Expr.afterOKList_congr (f :: es) h]
 
-theorem Property.afterOK_congr : ∀ (q : Property) {a b : List TokenKind}, AfterEquiv a b →
+theorem Property.afterOK_congr : ∀ (q : Property) {a b : List (TokenKind × Bool)}, AfterEquivObs a b →
     q.afterOK a = q.afterOK b
   | .shorthand .., _, _, _ => rfl
   | .keyValue _ _ v, _, _, h | .spread _ v, _, _, h => by
     simp only [Property.afterOK]; exact Expr.afterOK_congr v h
 
-theorem Property.afterOKList_congr : ∀ (ps : List Property) {c c' : List TokenKind}, AfterEquiv c c' →
+theorem Property.afterOKList_congr : ∀ (ps : List Property) {c c' : List (TokenKind × Bool)}, AfterEquivObs c c' →
     Property.afterOKList c ps = Property.afterOKList c' ps
   | [], _, _, _ => rfl
   | [q], _, _, h => by simp only [Property.afterOKList]; exact Property.afterOK_congr q h
   | q :: r :: ps, _, _, h => by
     simp only [Property.afterOKList]
-    rw [Property.afterOK_congr q (AfterEquiv.prepend
+    rw [Property.afterOK_congr q (AfterEquivObs.prepend
       (x := .punct "," :: joined "," ((r :: ps).map Property.tokens))
       (Neutral.cons (by simp) (Neutral.join (Property.neutralAll (r :: ps)))) (by simp) h),
       Property.afterOKList_congr (r :: ps) h]
@@ -4249,9 +5328,17 @@ theorem Property.afterOKList_congr : ∀ (ps : List Property) {c c' : List Token
 end
 
 /-- What `afterOK` checks before a `;` does not depend on what follows the `;`. -/
-theorem afterOK_semicolon {e : Expr} (h : e.afterOK [.punct ";"] = true) (x : List TokenKind) :
-    e.afterOK (.punct ";" :: x) = true := by
-  rw [Expr.afterOK_congr e (a := .punct ";" :: x) (b := [.punct ";"]) ⟨rfl, by simp [closesKinds]⟩]; exact h
+theorem afterOK_semicolon {e : Expr} (h : e.afterOK [(.punct ";", false)] = true) (b : Bool)
+    (x : List (TokenKind × Bool)) : e.afterOK ((.punct ";", b) :: x) = true := by
+  rw [Expr.afterOK_congr e (a := (.punct ";", b) :: x) (b := [(.punct ";", false)])
+    ⟨rfl, by simp [followObs, Parse.typeArgumentFollowBinary, Parse.typeArgumentFollowStartsExpression],
+      by simp [closeObs]⟩]
+  exact h
+
+/-- `afterOK_semicolon` on the tokens after an expression. -/
+theorem afterOK_semicolon_seen {e : Expr} (h : e.afterOK [(.punct ";", false)] = true) {c : Token}
+    (hc : c.kind = .punct ";") (rest : List Token) : e.afterOK ((c :: rest).map Token.seen) = true := by
+  rw [List.map_cons, Token.seen, hc]; exact afterOK_semicolon h _ _
 
 
 /-! ### Fuel from the budget -/
@@ -4400,7 +5487,7 @@ expression. -/
 theorem parseAssign_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
-      rest ≠ [] → EndsAssign rest → e.afterOK (rest.map (·.kind)) = true →
+      rest ≠ [] → EndsAssign rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseAssign (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧ Leaves s s' rest :=
   fun s ts rest hT hs hl ht hn hr hE ha =>
     exprs_read T (10 * (s.left + 1)) .assign e he (by have := need_le_budget (level := .assign) hs hl ht; omega)
@@ -4411,7 +5498,7 @@ assignment expression that no `,` follows. -/
 theorem parseExpression_budget {T : Edition} (e : Expr) (he : e.wfAt T .assign = true) :
     ∀ (s : ParseState) (ts rest : List Token), s.target = T → s.rest = ts ++ rest →
       s.left = s.rest.length → Touching ts e.words → (∀ y ∈ ts.tail, NoBreak y) →
-      rest ≠ [] → EndsExpr rest → e.afterOK (rest.map (·.kind)) = true →
+      rest ≠ [] → EndsExpr rest → e.afterOK (rest.map Token.seen) = true →
       ∃ e' s', Parse.parseExpression (10 * (s.left + 1)) s = .ok e' s' ∧ e'.erase = e.erase ∧
         Leaves s s' rest := by
   intro s ts rest hT hs hl ht hn hr hE ha
@@ -4435,7 +5522,7 @@ theorem Expr.isObjectPattern_erase (e : Expr) :
   | keyValue sp key value =>
     cases key <;> cases value <;> rfl
 
-theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (after : List TokenKind) :
+theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (after : List (TokenKind × Bool)) :
     e.afterOK after = true := by
   cases e <;> simp only [Expr.isObjectPattern] at hp
   all_goals try contradiction
@@ -4444,7 +5531,7 @@ theorem Expr.objectPattern_after {e : Expr} (hp : e.isObjectPattern = true) (aft
   simp only [Expr.afterOK]
   have hall := hp.2
   clear hp
-  generalize closeEq : TokenKind.punct "}" :: after = close
+  generalize closeEq : (TokenKind.punct "}", false) :: after = close
   clear closeEq after
   induction props with
   | nil => rfl

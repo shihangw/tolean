@@ -14,6 +14,9 @@
 //     covers must be refused for that reason. When the directory has a file
 //     `certified`, every function of the proved path must have a theorem.
 //     A file `uncovered` names functions that must have none yet.
+//     The committed manifest must equal the one tolean writes. With the
+//     marker, it comes from `--certify` and records the committed
+//     certificate; without it, it records only the fixed output.
 //   - corpus/projects/*/: a project with a `tolean.json` whose Go unit sets
 //     `"certify": true`. `tolean translate --check` finds the committed Lean,
 //     certificate and manifest current. Lean must accept each certificate in
@@ -194,7 +197,129 @@ func checkTranslate(dir string) error {
 	if output, err := lean.CombinedOutput(); err != nil {
 		return fmt.Errorf("Lean refused the translation:\n%s", output)
 	}
+	if err := checkManifest(dir, ns, opts, sources); err != nil {
+		return err
+	}
 	return checkCertificate(dir, ns, opts, sources)
+}
+
+// checkManifest requires the committed manifest of the package in `dir` to
+// say how the package is checked. A package marked certified records its
+// certificate, which is committed next to it. Its translator is proved
+// only when every function has a theorem, so it stays tested when a file
+// `uncovered` names one without, or when the string translation writes one.
+// Any other package records only the fixed corpus output. The manifest must also
+// equal the one that tolean writes now, so that it cannot drift from the
+// sources or from the marker.
+func checkManifest(dir, ns string, opts, sources []string) error {
+	_, missing := os.Stat(filepath.Join(dir, "certified"))
+	certified := missing == nil
+	_, missing = os.Stat(filepath.Join(dir, "uncovered"))
+	uncovered := missing == nil
+	manifest := filepath.Join(dir, ns+".lean.chain.json")
+	cert := filepath.Join(dir, ns+"Cert.lean")
+if !certified {
+if _, err := os.Stat(cert); err == nil {
+return fmt.Errorf("%s is committed, but the package is not marked certified", cert)
+}
+}
+	want, err := os.ReadFile(manifest)
+	if err != nil {
+if !os.IsNotExist(err) {
+return fmt.Errorf("read %s: %w", manifest, err)
+}
+		if certified {
+			return fmt.Errorf("missing %s", manifest)
+		}
+		// A package without the marker may leave its manifest out.
+		return nil
+	}
+	var m struct {
+		Certificate *struct{ Path string } `json:"certificate"`
+		Nodes       []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(want, &m); err != nil {
+		return fmt.Errorf("%s: %v", manifest, err)
+	}
+	translator := ""
+	for _, n := range m.Nodes {
+		if n.ID == "translator" {
+			translator = n.Status
+		}
+	}
+	switch {
+	case certified && m.Certificate == nil:
+		return fmt.Errorf("%s records no certificate, but the package is marked certified", manifest)
+	case !certified && m.Certificate != nil:
+		return fmt.Errorf("%s records a certificate, but the package is not marked certified", manifest)
+	case (!certified || uncovered) && translator != "tested":
+		return fmt.Errorf("%s: the translator is %s, but some function has no theorem", manifest, translator)
+	}
+	if certified {
+		if err := checkCertManifest(manifest); err != nil {
+			return err
+		}
+	}
+
+	// Translate a copy of the package at the same relative path, because the
+	// manifest records the paths of its files.
+	work, err := os.MkdirTemp("", "tolean-manifest-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	if err := os.MkdirAll(filepath.Join(work, dir), 0o755); err != nil {
+		return err
+	}
+	for _, source := range sources {
+		text, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(work, source), text, 0o644); err != nil {
+			return err
+		}
+	}
+	args := []string{"translate-go"}
+	if certified {
+		args = append(args, "--certify")
+	}
+	args = append(append(args, opts...), filepath.Join(dir, ns+".lean"), ns)
+	args = append(args, sources...)
+	abs, err := filepath.Abs(tolean)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(abs, args...)
+	cmd.Dir = work
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("tolean %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	regenerate := fmt.Sprintf("run tolean %s in tests/go", strings.Join(args, " "))
+	got, err := os.ReadFile(filepath.Join(work, manifest))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(got, want) {
+		return fmt.Errorf("%s is out of date; %s", manifest, regenerate)
+	}
+	if certified {
+		got, err := os.ReadFile(filepath.Join(work, cert))
+		if err != nil {
+			return err
+		}
+		want, err := os.ReadFile(cert)
+		if err != nil {
+			return fmt.Errorf("missing %s; %s", cert, regenerate)
+		}
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("%s is out of date; %s", cert, regenerate)
+		}
+	}
+	return nil
 }
 
 // checkCertificate certifies the translation of the package in `dir`, and

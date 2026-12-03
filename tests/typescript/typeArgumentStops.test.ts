@@ -86,13 +86,26 @@ test('expression operators stop the type-argument probe in all five shapes', () 
     }
     for (const expr of ['a < -1 > (d)', 'a < b | c > (d)', 'a < b<c >> (d)',
       'a < b & c > (d)', 'a < b.c > (d)', 'a < b > (d)',
-      'a < b! > (d)', 'a < b ? c : d > (d)',
-      'a < b >= d', 'a < b << c > d', 'a < b <= c > d']) {
+      'a < b! > (d)', 'a < b ? c : d > (d)']) {
       const path = join(dir, 'excluded.ts');
       writeFileSync(path, `export function f(a, b, c, d) { return ${expr}; }`);
       const run = spawnSync(tolean, ['parse', path], { encoding: 'utf8' });
       expect(run.status, expr).toBe(1);
       expect(run.stderr, expr).toContain('tsc may read this');
+    }
+    // The scan does not stop at `<<` or `<=`, but the token after the
+    // closing `>` cannot follow type arguments, so both readings agree.
+    // TypeScript reads `>=` as one token, which cannot close type arguments.
+    for (const expr of ['a < b << c > d', 'a < b <= c > d', 'a < b >= d']) {
+      const path = join(dir, 'follow.ts');
+      const source = `export function f(a, b, c, d) { return ${expr}; }`;
+      writeFileSync(path, source);
+      const run = spawnSync(tolean, ['parse', '--round-trip', path], { encoding: 'utf8' });
+      const expected = tscAst(path, source);
+      expect(expected.kind, expr).toBe('tree');
+      if (expected.kind !== 'tree') continue;
+      expect(run.status, `${expr}\n${run.stderr}`).toBe(0);
+      expect(run.stdout.trimEnd(), expr).toBe(expected.sexp);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
