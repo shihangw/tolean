@@ -461,4 +461,87 @@ theorem ObsFollowsAt.end_ {last : TokenKind} {x c : TokenKind × Bool}
   · exact absurd hl (by simp)
   · exact closeObs_end hgt hc before 0 (.inl ⟨hl, he.noGtImport⟩) hb
 
+theorem followObs_insertEnd {last : TokenKind} {x : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :
+    ∀ (bs : List (TokenKind × Bool)),
+      ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] →
+      last = .punct ">" ∨ bs ≠ [] →
+      followObs (bs ++ x :: r) = false →
+      followObs (bs ++ (.punct ";", false) :: x :: r) = false
+  | [], _, hb, h => by
+    rcases hb with hb | hb
+    · rw [List.nil_append, hgt hb] at h
+      exact absurd h (by simp)
+    · exact absurd rfl hb
+  | [(k, nl)], hl, _, h => by
+    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
+    have hk : k = last := by simpa using hl
+    subst hk
+    have himp : k ≠ .keyword "import" := by
+      rintro rfl
+      exact hni [] rfl
+    simp only [List.cons_append, List.nil_append, followObs, List.map_cons, List.head?_cons] at h ⊢
+    rw [startsExpression_next himp (some (.punct ";")) (some x.1)]
+    exact h
+  | (k, nl) :: c' :: bs, _, _, h => by
+    rw [List.cons_append, followObs_cons (b := (c' :: bs) ++ x :: r) (by simp)]
+    exact h
+
+theorem closeObs_insertEnd {last : TokenKind} {x : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hgt : last = .punct ">" → followObs (x :: r) = true) :
+    ∀ (before : List (TokenKind × Bool)) (d : Nat),
+      ((before.map Prod.fst).getLast? = some last ∧ NoGtImport (before.map Prod.fst)) ∨ before = [] →
+      closeObs d (before ++ x :: r) = false →
+      closeObs d (before ++ (.punct ";", false) :: x :: r) = false
+  | [], d, _, h => by
+    change (if d == 0 then false else closeObs d (x :: r)) = false
+    split <;> simp_all
+  | (k, nl) :: bs, d, hl, h => by
+    obtain ⟨hl, hni⟩ := hl.resolve_right (by simp)
+    have hl' : ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (bs.map Prod.fst)) ∨ bs = [] := by
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs => exact .inl ⟨by simpa using hl, hni.tail⟩
+    have hgk : k = .punct ">" → last = .punct ">" ∨ bs ≠ [] := by
+      intro hk
+      cases bs with
+      | nil => left; simpa using (show k = last by simpa using hl).symm.trans hk
+      | cons _ _ => exact .inr (by simp)
+    have hgb : k = .punct ">" →
+        ((bs.map Prod.fst).getLast? = some last ∧ NoGtImport (.punct ">" :: bs.map Prod.fst)) ∨ bs = [] := by
+      intro hk
+      cases bs with
+      | nil => exact .inr rfl
+      | cons b bs =>
+        left
+        refine ⟨by simpa [List.getLast?_cons_cons] using hl, ?_⟩
+        subst hk
+        simpa using hni
+    have ih := fun d' => closeObs_insertEnd hgt bs d' hl'
+    have hf := fun hk => followObs_insertEnd hgt bs (hgb hk) (hgk hk)
+    simp only [List.cons_append, closeObs] at h ⊢
+    split <;> simp_all
+
+/-- A printed semicolon preserves observations after a nonempty node.
+Only a final `>` needs a follow test; a final property named `import` is safe
+because `EndsOK` records the preceding member operator. -/
+theorem ObsLE.insertSemiAfter {print : List TokenKind} {x : TokenKind × Bool}
+    {r : List (TokenKind × Bool)} (hne : print ≠ []) (he : EndsOK print)
+    (hgt : print.getLast? = some (.punct ">") → ∀ tail, followObs (x :: tail) = true) :
+    ObsLE (sameLine print ++ x :: r) (sameLine print ++ (.punct ";", false) :: x :: r) := by
+  obtain ⟨pre, last, hp⟩ := (List.eq_nil_or_concat print).resolve_left hne
+  have hlast : print.getLast? = some last := by rw [hp]; simp
+  intro before after h
+  have hEnds : EndsOK ((before ++ sameLine print).map Prod.fst) := by
+    simpa only [List.map_append, sameLine_fst] using he.append (before.map Prod.fst) hne
+  have hb : ((before ++ sameLine print).map Prod.fst).getLast? = some last ∧
+      NoGtImport ((before ++ sameLine print).map Prod.fst) := by
+    refine ⟨?_, hEnds.noGtImport⟩
+    simp only [List.map_append, sameLine_fst]
+    simp [List.getLast?_append, hlast]
+  have hout := closeObs_insertEnd (last := last) (r := r ++ after)
+    (fun hl => hgt (by rw [hlast, hl]) _) (before ++ sameLine print) 0 (.inl hb)
+    (by simpa only [List.append_assoc, List.cons_append] using h)
+  simpa only [List.append_assoc, List.cons_append] using hout
+
 end tolean.TypeScript.Syntax

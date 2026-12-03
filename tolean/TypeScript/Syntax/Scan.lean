@@ -332,4 +332,262 @@ theorem TypeField.scanSafe_all : ∀ fields : List TypeField, ScanSafe 1 (TypeFi
 
 end
 
+theorem ScanSafe.one {k : TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) :
+    ScanSafe 1 [k] := by
+  refine ⟨k == .punct ">", ?_⟩
+  intro depth hd after
+  have hd0 : (depth == 0) = false := by simp; omega
+  cases k with
+  | eof => simp at hk
+  | punct p =>
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or, TokenKind.punct.injEq] at hk
+    simp only [List.singleton_append, closesKinds]
+    split <;> simp_all
+  | _ => rfl
+
+theorem ScanSafe.cons {k : TokenKind} {ks : List TokenKind}
+    (hk : k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof])
+    (h : ScanSafe 1 ks) : ScanSafe 1 (k :: ks) :=
+  (ScanSafe.one hk).append h
+
+theorem ScanSafe.all : ∀ {ks : List TokenKind},
+    (∀ k ∈ ks, k ∉ [.punct "(", .punct "[", .punct "{", .punct ")", .punct "]", .punct "}", .eof]) →
+    ScanSafe 1 ks
+  | [], _ => ⟨false, ScanSummary.nil 1⟩
+  | k :: ks, h => ScanSafe.cons (h k (by simp)) (ScanSafe.all fun x hx => h x (by simp [hx]))
+
+theorem ScanSafe.enclosed {o c : String} {ks : List TokenKind}
+    (ho : o ∈ ["(", "[", "{"]) (hc : c ∈ [")", "]", "}"]) (h : ScanSafe 1 ks) :
+    ScanSafe 1 (.punct o :: ks ++ [.punct c]) :=
+  (h.enclose (by simpa using ho) (by simpa using hc)).weaken (by decide)
+
+theorem Param.scanSafe (p : Param) : ScanSafe 1 p.words.flatten := by
+  obtain ⟨_, n, o, ty⟩ := p
+  cases o <;> cases ty with
+  | none => exact ScanSafe.all (by simp [Param.words, optionalMark, typeAnnotation, identWord, punctWord])
+  | some t =>
+    first
+    | have := ScanSafe.cons (k := .ident n) (by simp)
+        (ScanSafe.cons (k := .punct ":") (by simp) (t.scanSafe.weaken (by decide)))
+      simpa [Param.words, optionalMark, typeAnnotation, identWord, punctWord, TypeExpr.tokens] using this
+    | have := ScanSafe.cons (k := .ident n) (by simp) (ScanSafe.cons (k := .punct "?") (by simp)
+        (ScanSafe.cons (k := .punct ":") (by simp) (t.scanSafe.weaken (by decide))))
+      simpa [Param.words, optionalMark, typeAnnotation, identWord, punctWord, TypeExpr.tokens] using this
+
+theorem ArrayPattern.scanSafe (p : ArrayPattern) : ScanSafe 1 p.words.flatten := by
+  obtain ⟨inner, h, hk⟩ := p.words_inner
+  rw [h]
+  apply ScanSafe.enclosed (by simp) (by simp)
+  apply ScanSafe.all
+  intro k hk' hbad
+  apply (hk k hk').not
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hbad ⊢
+  rcases hbad with h | h | h | h | h | h | h <;> simp_all
+
+theorem Param.bindingWords_scanSafe (p : Param) : ScanSafe 1 p.bindingWords.flatten := by
+  unfold Param.bindingWords
+  split
+  · exact p.scanSafe
+  · rename_i pat _
+    cases ht : p.type with
+    | none => simpa [typeAnnotation] using pat.scanSafe
+    | some t =>
+      have := pat.scanSafe.append
+        (ScanSafe.cons (k := .punct ":") (by simp) (t.scanSafe.weaken (by decide)))
+      simpa [typeAnnotation, punctWord, TypeExpr.tokens] using this
+
+theorem ScanSafe.tokPred : TokPred (ScanSafe 1) where
+  nil := ⟨false, ScanSummary.nil 1⟩
+  append := ScanSafe.append
+  one := ScanSafe.one
+  enclosed := ScanSafe.enclosed
+  type t := t.scanSafe.weaken (by decide)
+  param := Param.scanSafe
+  pattern := ArrayPattern.scanSafe
+
+mutual
+
+/-- Every printed expression has a stable close-scan summary at positive depth.
+The hit flag records whether the scan encounters a `>`. -/
+theorem Expr.scanSafe : ∀ e : Expr, ScanSafe 1 e.tokens
+  | .ident _ n => ScanSafe.all (by simp [Expr.tokens, Expr.words, identWord])
+  | .regexp .. | .number .. | .bigint .. | .string .. | .null _ | .this _ =>
+    ScanSafe.all (by simp [Expr.tokens, Expr.words, keywordWord])
+  | .bool _ b => ScanSafe.all (by cases b <;> simp [Expr.tokens, Expr.words, keywordWord])
+  | .array _ es => by
+    have h := ScanSafe.enclosed (o := "[") (c := "]") (by simp) (by simp)
+      (ScanSafe.tokPred.join (Expr.scanSafeAll es))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Expr.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .object _ ps => by
+    have h := ScanSafe.enclosed (o := "{") (c := "}") (by simp) (by simp)
+      (ScanSafe.tokPred.join (Property.scanSafeAll ps))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Property.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .paren _ i => by
+    have h := ScanSafe.enclosed (o := "(") (c := ")") (by simp) (by simp) (Expr.scanSafe i)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .new sp c ts args => by
+    rw [Expr.tokens_new]
+    exact ScanSafe.cons (by simp) (((TypeExpr.ref sp c ts).scanSafe.weaken (by decide)).append
+      (ScanSafe.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ScanSafe.tokPred.join (Expr.scanSafeAll args))))
+  | .member _ o n => by
+    have h := (Expr.scanSafe o).append (ScanSafe.cons (k := .punct ".") (by simp)
+      ((ScanSafe.propertyName_safe n).weaken (by decide)))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .optMember _ o n => by
+    have h := (Expr.scanSafe o).append (ScanSafe.cons (k := .punct "?.") (by simp)
+      ((ScanSafe.propertyName_safe n).weaken (by decide)))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .index _ o i => by
+    have h := (Expr.scanSafe o).append
+      (ScanSafe.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.scanSafe i))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .optIndex _ o i => by
+    have h := (Expr.scanSafe o).append (ScanSafe.cons (k := .punct "?.") (by simp)
+      (ScanSafe.enclosed (o := "[") (c := "]") (by simp) (by simp) (Expr.scanSafe i)))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .call _ c args => by
+    have h := (Expr.scanSafe c).append
+      (ScanSafe.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ScanSafe.tokPred.join (Expr.scanSafeAll args)))
+    simpa [Expr.tokens, Expr.words, enclose, punctWord, separated_flatten, Expr.wordsOf_eq, List.map_map,
+      Function.comp_def] using h
+  | .unary _ op a => by
+    have h := (ScanSafe.all (ks := symbol op.symbol)
+      (by cases op <;> simp [UnaryOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord])).append
+      (Expr.scanSafe a)
+    simpa [Expr.tokens, Expr.words] using h
+  | .prefix _ op a => by
+    have h := (ScanSafe.all (ks := [.punct op.symbol]) (by cases op <;> simp [UpdateOp.symbol])).append
+      (Expr.scanSafe a)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .postfix _ op a => by
+    have h := (Expr.scanSafe a).append
+      (ScanSafe.all (ks := [.punct op.symbol]) (by cases op <;> simp [UpdateOp.symbol]))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .binary _ op l r => by
+    have h := (Expr.scanSafe l).append
+      ((ScanSafe.all (ks := symbol op.symbol)
+        (by cases op <;> simp [BinOp.symbol, symbol, Lex.reservedWords, punctWord, keywordWord])).append
+        (Expr.scanSafe r))
+    simpa [Expr.tokens, Expr.words] using h
+  | .asConst _ l => by
+    rw [Expr.tokens_asConst]
+    exact (Expr.scanSafe l).append (ScanSafe.all (by simp))
+  | .satisfies _ l t => by
+    rw [Expr.tokens_satisfies]
+    exact (Expr.scanSafe l).append
+      (ScanSafe.cons (k := .ident "satisfies") (by simp) (t.scanSafe.weaken (by decide)))
+  | .spread _ v => by
+    have h := ScanSafe.cons (k := .punct "...") (by simp) (Expr.scanSafe v)
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .cond _ t a b => by
+    have h := (Expr.scanSafe t).append (ScanSafe.cons (k := .punct "?") (by simp)
+      ((Expr.scanSafe a).append (ScanSafe.cons (k := .punct ":") (by simp) (Expr.scanSafe b))))
+    simpa [Expr.tokens, Expr.words, punctWord] using h
+  | .assign _ op t v => by
+    have h := (Expr.scanSafe t).append
+      ((ScanSafe.all (ks := symbol op.symbol)
+        (by cases op <;> simp [AssignOp.symbol, symbol, Lex.reservedWords, punctWord])).append
+        (Expr.scanSafe v))
+    simpa [Expr.tokens, Expr.words] using h
+  | .arrow _ parens ps b => by
+    have hb := ScanSafe.cons (k := .punct "=>") (by simp) (Expr.scanSafe b)
+    rw [Expr.tokens_arrow]
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · rw [hp]; exact (ScanSafe.all (by simp [identWord])).append hb
+    · rw [hp, enclose_params_flatten]
+      exact (ScanSafe.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ScanSafe.tokPred.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact p.bindingWords_scanSafe))).append hb
+  | .arrowBlock _ parens ps b => by
+    have hb := ScanSafe.cons (k := .punct "=>") (by simp) (Stmt.scanSafe b)
+    rw [Expr.tokens_arrowBlock]
+    rcases arrowParams_cases parens ps with ⟨p, _, _, hp⟩ | hp
+    · rw [hp]; exact (ScanSafe.all (by simp [identWord])).append hb
+    · rw [hp, enclose_params_flatten]
+      exact (ScanSafe.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ScanSafe.tokPred.join (xs := ps.map fun p => p.bindingWords.flatten)
+          (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact p.bindingWords_scanSafe))).append hb
+
+theorem Expr.scanSafeAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, ScanSafe 1 x
+  | [], _, h => by simp at h
+  | e :: es, x, h => by
+    simp at h
+    rcases h with rfl | h
+    · exact Expr.scanSafe e
+    · exact Expr.scanSafeAll es x (by simpa using h)
+
+theorem Property.scanSafe : ∀ q : Property, ScanSafe 1 q.tokens
+  | .shorthand _ n => ScanSafe.all (by simp [Property.tokens, Property.words, identWord])
+  | .keyValue _ k v => by
+    have hk : ScanSafe 1 k.words.flatten := by
+      cases k with
+      | ident n => simpa [PropKey.words] using (ScanSafe.propertyName_safe n).weaken (show 0 ≤ 1 by decide)
+      | string v => exact ScanSafe.all (by simp [PropKey.words])
+      | number t => exact ScanSafe.all (by simp [PropKey.words])
+    have h := hk.append (ScanSafe.cons (k := .punct ":") (by simp) (Expr.scanSafe v))
+    simpa [Property.tokens, Property.words, punctWord] using h
+  | .spread _ v => by
+    have h := ScanSafe.cons (k := .punct "...") (by simp) (Expr.scanSafe v)
+    simpa [Property.tokens, Property.words, punctWord] using h
+
+theorem Property.scanSafeAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.tokens, ScanSafe 1 x
+  | [], _, h => by simp at h
+  | p :: ps, x, h => by
+    simp at h
+    rcases h with rfl | h
+    · exact Property.scanSafe p
+    · exact Property.scanSafeAll ps x (by simpa using h)
+
+theorem Stmt.scanSafe : ∀ s : Stmt, ScanSafe 1 s.blockWords.flatten
+  | .varDecl _ ⟨_, _, _, none⟩ => ScanSafe.tokPred.stmt _ trivial
+  | .varDecl _ ⟨_, _, _, some e⟩ => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
+  | .destructure _ _ _ _ init => ScanSafe.tokPred.stmt _ (Expr.scanSafe init)
+  | .objectDestructure _ _ p _ init => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe p, Expr.scanSafe init⟩
+  | .exprStmt _ e => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
+  | .throwStmt _ e => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
+  | .returnStmt _ none => ScanSafe.tokPred.stmt _ trivial
+  | .returnStmt _ (some e) => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
+  | .ifStmt _ test t none => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe test, Stmt.scanSafe t⟩
+  | .ifStmt _ test t (some e) => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe test, Stmt.scanSafe t, Stmt.scanSafe e⟩
+  | .forOfStmt _ _ _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
+  | .forOfPattern _ _ _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
+  | .whileStmt _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
+  | .forStmt _ init test update body => ScanSafe.tokPred.stmt _
+    ⟨match init with
+      | some ⟨_, _, _, none⟩ => trivial
+      | some ⟨_, _, _, some e⟩ => Expr.scanSafe e
+      | none => trivial,
+     match test with
+      | none => trivial
+      | some e => Expr.scanSafe e,
+     match update with
+      | none => trivial
+      | some e => Expr.scanSafe e,
+     Stmt.scanSafe body⟩
+  | .block _ body => ScanSafe.tokPred.stmt _ (Stmt.scanSafeOf body)
+  | .breakStmt _ => ScanSafe.tokPred.stmt _ trivial
+  | .continueStmt _ => ScanSafe.tokPred.stmt _ trivial
+  | .empty _ => ScanSafe.tokPred.stmt _ trivial
+  | .switchStmt _ d cs => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe d, Stmt.scanSafeClauses cs⟩
+  | .tryCatch _ b _ h => ScanSafe.tokPred.stmt _ ⟨Stmt.scanSafe b, Stmt.scanSafe h⟩
+  | .funDecl _ _ _ _ _ body => ScanSafe.tokPred.stmt _ (Stmt.scanSafe body)
+
+theorem Stmt.scanSafeOf : ∀ ss : List Stmt, ScanSafe 1 (Stmt.blockWordsOf ss).flatten
+  | [] => ScanSafe.tokPred.nil
+  | s :: ss => ScanSafe.tokPred.stmtCons (Stmt.scanSafe s) (Stmt.scanSafeOf ss)
+
+theorem Stmt.scanSafeClauses : ∀ cs : List (Option Expr × List Stmt), ScanSafe 1 (Stmt.clauseBlockWords cs).flatten
+  | [] => ScanSafe.tokPred.nil
+  | (test, body) :: cs => ScanSafe.tokPred.clause test body cs
+    (match test with
+      | none => trivial
+      | some e => Expr.scanSafe e) (Stmt.scanSafeOf body) (Stmt.scanSafeClauses cs)
+
+end
+
 end tolean.TypeScript.Syntax
