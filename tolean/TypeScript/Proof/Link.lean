@@ -1067,19 +1067,37 @@ elab "split_find" : tactic => withMainContext do
 open Lean Elab Tactic Meta in
 /-- Split on an element that the goal reads from a list, such as `xs[0]?` or
 `JSNumber.elementAt? xs i` or `JSNumber.atIndex? xs i`, where the evaluator
-encodes it with `encUndef`, or on the code unit that `s.at(k)` reads from a
+encodes it with `encUndef`, on the result of `s.match(r)`, or on the code unit that `s.at(k)` reads from a
 string, `JSString.at? s k`.
 The value is `undefined` when there is no element, so the evaluator and the
 printed definition read it only through a `match`, as for `find`. -/
 elab "split_undef" : tactic => withMainContext do
   let target ← instantiateMVars (← getMainTarget)
-  let element := target.find? fun e =>
-      e.isAppOf ``tolean.TypeScript.Eval.encUndef && e.getAppNumArgs > 0 &&
-        (e.appArg!.isAppOf ``GetElem?.getElem? || e.appArg!.isAppOf ``tolean.TypeScript.JSNumber.elementAt? ||
-          e.appArg!.isAppOf ``tolean.TypeScript.JSNumber.atIndex?) &&
-        !e.hasLooseBVars
+  -- A lookup, or a lookup that later steps flatten or continue: an index of
+  -- an array of `T | undefined` is `(xs[i]?).join`, and an optional read
+  -- `xs[i]?.[j]` binds the first lookup. Their payloads are split the same way.
+  let rec lookup : Nat → Lean.Expr → Bool
+    | 0, _ => false
+    | n + 1, e =>
+      e.isAppOf ``GetElem?.getElem? || e.isAppOf ``tolean.TypeScript.JSNumber.elementAt? ||
+        e.isAppOf ``tolean.TypeScript.JSNumber.atIndex? ||
+        (e.isAppOfArity ``Option.join 2 && lookup n e.appArg!) ||
+        (e.isAppOfArity ``Option.bind 4 && lookup n (e.getArg! 2))
+  let isElement := fun (e : Lean.Expr) =>
+    e.isAppOf ``tolean.TypeScript.Eval.encUndef && e.getAppNumArgs > 0 &&
+      lookup 16 e.appArg! && !e.hasLooseBVars
+  -- Split the innermost payload first: an outer payload that contains an
+  -- inner one would otherwise hide the inner one from the other side.
+  let mut element := target.find? isElement
+  for _ in [0:16] do
+    if let some e := element then
+      if let some inner := e.appArg!.find? isElement then element := some inner
   let unit := target.find? fun e => e.isAppOfArity ``tolean.TypeScript.JSString.at? 2 && !e.hasLooseBVars
-  let some e := (element.map (·.appArg!)).orElse fun _ => unit
+  -- The result of `s.match(r)`, which is `null` or an array: the evaluator
+  -- reads it through a `match` on the encoded value, as for an element.
+  let matched := target.find? fun e =>
+    e.isAppOfArity ``tolean.TypeScript.JSRegExp.Regex.stringMatch 2 && !e.hasLooseBVars
+  let some e := ((element.map (·.appArg!)).orElse fun _ => unit).orElse fun _ => matched
     | throwError "split_undef: no element of a list or code unit of a string in the goal"
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
@@ -1137,7 +1155,7 @@ macro_rules
         -- has reduced, so strict equality on primitives must reduce too.
         Eval.includesVal, Eval.sameValueZero, Eval.strictEq, Eval.setProp,
         tolean.IR.IntOp.apply, tolean.IR.Order.apply,
-        tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
+        tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
         -- A map or set read, such as the initial value of a `reduce`, must
@@ -1156,7 +1174,7 @@ macro_rules
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))

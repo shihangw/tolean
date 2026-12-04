@@ -458,7 +458,7 @@ def sections : List Section := [
   ⟨"sec-string.prototype.indexof", "22.1.3.9", "String.prototype.indexOf",
     [``JSString.indexOfFrom_zero]⟩,
   ⟨"sec-string.prototype.match", "22.1.3.13", "String.prototype.match",
-    [``Proof.stringCall_sound, ``Proof.stringMethod_of, ``Proof.regexpLiteral_sim,
+    [``Eval.regexpMatch_regexp, ``Proof.stringCall_sound, ``Proof.stringMethod_of, ``Proof.regexpLiteral_sim,
     ``JSRegExp.advanceIn_le]⟩,
   ⟨"sec-string.prototype.padend", "22.1.3.16", "String.prototype.padEnd", []⟩,
   ⟨"sec-string.prototype.padstart", "22.1.3.17", "String.prototype.padStart",

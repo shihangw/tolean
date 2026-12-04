@@ -53,6 +53,17 @@ match from index 0 with `g`, otherwise the first one. `Regex.replace` and
 (`matchesFrom`, sharing its termination measure with `advanceIn`), and
 replacement and `match` cannot disagree on where matches are.
 
+## Certificates
+
+A certificate links the IR's `match` to `Regex.stringMatch` with the lemma
+`Eval.regexpMatch_regexp`, which states that the evaluator's result is the
+encoding of `stringMatch` at `Array<string | undefined> | null`. The link
+tactic splits on the result of `stringMatch`, as it splits on a list
+element, and it splits a flattened read `(xs[i]?).join` and a read of a read
+`xs[i]?.[j]` from the innermost lookup outward. The fixtures
+`corpus/certify/accept/regexpMatch.ts` and `nestedOptionalIndex.ts` require
+these certificates.
+
 ## Not in this step
 
 Callback replacement, `matchAll`, `RegExp.prototype.exec`, `g` and `y` on

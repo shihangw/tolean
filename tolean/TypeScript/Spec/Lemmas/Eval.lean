@@ -283,6 +283,18 @@ def encUndef {α : Type} (enc : α → Val N) : Option α → Val N
   | none => rfl
   | some value => cases value <;> rfl
 
+/-- `s.match(r)` gives the encoding of `Regex.stringMatch` at the type
+`Array<string | undefined> | null`, the type the translator gives it. -/
+@[simp] theorem regexpMatch_regexp (s : JSString) (r : JSRegExp.Regex) :
+    regexpMatch (N := N) s [.regexp r] =
+      some (encNull (encList (encUndef Val.str)) (r.stringMatch s)) := by
+  simp only [regexpMatch]
+  cases r.stringMatch s with
+  | none => rfl
+  | some items =>
+    simp only [encNull, encList, Option.some.injEq, Val.list.injEq]
+    exact List.map_congr_left fun x _ => by cases x <;> rfl
+
 /-- A successful property read agrees with the total lookup in the printed
 record model. The success premise excludes absent inherited properties. -/
 theorem getKey_encRecord_of_success {V : Type} (enc : V → Val N)
