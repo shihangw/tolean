@@ -248,6 +248,15 @@ theorem run_erasedCallback [IR.Constants N] (method : IR.ListMethod) (fs : List 
       IR.Expr.evalCallback, Option.map_map, Function.comp_def]
   all_goals rfl
 
+/-- A saturated application rewrites without unfolding callback functions
+that symbolic-input certificate lemmas still need to match. -/
+theorem evalCallback_args [IR.Constants N] (fs : List (DeclRef × List String × IR.Body))
+    (fuel : Nat) (ρ : Eval.Env N) (params : List (Nat × String)) (body : IR.Expr)
+    (args : List (Val N)) :
+    IR.Expr.evalCallback fs fuel ρ params body args =
+      IR.Expr.eval fs fuel
+        ((params.map fun (i, name) => (name, args[i]?.getD .undefined)).reverse ++ ρ) body := rfl
+
 /-- Mapping needs agreement only on the input elements. -/
 theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
@@ -1263,19 +1272,25 @@ macro_rules
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
       all_goals repeat' (rw [tolean.TypeScript.Proof.run_erasedCallback] <;>
         simp [$defs,*])
-      all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
-        Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
+        Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))
-      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, -List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       -- The steps above keep `List.map enc (xs ++ ys)` whole, so that a fold
       -- lemma can rewrite a loop over an array with a spread. Where an
       -- encoded literal stands beside it, the two sides agree once the map
       -- splits again.
       all_goals (try simp [List.map_append])
+      -- Concrete input lists compute through the same generic traversals.
+      -- Leave these opaque until symbolic-input certificate lemmas have run.
+      all_goals (try simp [tolean.TypeScript.ArrayCallback.map_nil, tolean.TypeScript.ArrayCallback.map_cons,
+        tolean.TypeScript.Proof.evalCallback_args, Expr.eval, Expr.evalList,
+        tolean.IR.IntOp.apply, tolean.IR.Order.apply, eqVal, List.lookup,
+        -List.map_map, $defs,*])
       all_goals (try simp_all [JSString.ofString, JSString.utf16])
       -- A case change of a string that the translator showed is ASCII
       -- leaves a branch where it is not, which a literal refutes.

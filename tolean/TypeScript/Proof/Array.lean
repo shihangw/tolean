@@ -9,6 +9,17 @@ namespace tolean.TypeScript.ArrayCallback
 
 variable {α β σ : Type}
 
+theorem map_nil (indexValue : Nat → α) (apply : Callback.Apply α) (start : Nat) :
+    map indexValue apply start [] = some [] := rfl
+
+theorem map_cons (indexValue : Nat → α) (apply : Callback.Apply α) (start : Nat)
+    (x : α) (xs : List α) :
+    map indexValue apply start (x :: xs) = do
+      let value ← apply [x, indexValue start]
+      let rest ← map indexValue apply (start + 1) xs
+      return value :: rest := by
+  cases h : apply [x, indexValue start] <;> simp [map, collect, h]
+
 theorem collect_const_index (step : α → Option (Option β)) (xs : List α) (i j : Nat) :
     collect (fun _ => step) i xs = collect (fun _ => step) j xs := by
   induction xs generalizing i j with
