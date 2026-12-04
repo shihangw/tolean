@@ -381,6 +381,34 @@ test('top-level constant expressions and readonly values agree with Node', async
       calls: [{ function: 'read', args: [] }],
     },
     {
+      // Main accepts these, and tsc does too: a source with a mutable
+      // declared type, or a fresh literal, may fill a mutable type.
+      file: 'mutable sources',
+      source: [
+        'interface Box { readonly xs: number[]; readonly n: number; }',
+        'interface Pair { readonly xs: ReadonlyArray<number>; n: number; }',
+        'const XS: number[] = [1, 2] as const;',
+        'const YS: number[] = XS;',
+        'const ZS = XS;',
+        'const WS: number[] = ZS;',
+        'const P: [number, string] = [4, "s"] as const;',
+        'const Q: [number, string] = P;',
+        'const [A, B]: [number, string] = P;',
+        'const R: [number, string] = [5, "t"] as const;',
+        'const C: [number, string] = false ? P : R;',
+        'const RO: ReadonlyArray<number> = [7];',
+        'const BOX: Box = { xs: XS, n: 1 } as const;',
+        'const FRESH: Box = { xs: [1, 2, 3], n: 2 } as const;',
+        'const PAIR: Pair = { xs: RO, n: 3 } as const;',
+        'const N = -1 as const;',
+        'const LIST = ([1, 2]) as const;',
+        'export function read(): number {',
+        '  return YS.length + WS.length + Q[0] + A + C[0] + BOX.xs.length + FRESH.xs.length + PAIR.n + N + LIST.length;',
+        '}',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
       // The certificate cannot yet link `Map.get` (as for a local map), so
       // this one has no fixture file.
       file: 'map get',
@@ -449,6 +477,19 @@ test('the translator refuses constant initializers that depend on time, order or
     'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: [number, string] = P;\nexport function read(): number { return A; }',
     'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
     'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: Map<string, number> = M;\nexport function read(): number { return N.size; }',
+    // Parentheses do not hide the operand of `as const` (TS1355).
+    'const M: ReadonlyMap<string, number> = (new Map([["a", 1]])) as const;\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = ((new Set([1]))) as const;\nexport function read(): number { return S.size; }',
+    'const T: readonly [ReadonlySet<number>, number] = [(new Set([1])) as const, 2];\nexport function read(): number { return T[1]; }',
+    'const S: ReadonlySet<number> = (true ? new Set([1]) : new Set([2])) as const;\nexport function read(): number { return S.size; }',
+    // A source whose declared or inferred type is readonly cannot fill a
+    // mutable type (TS4104), also through an alias, a field or a pattern.
+    'const P = [1, 2] as const;\nconst Q: number[] = P;\nexport function read(): number { return Q.length; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst Q = P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q: [number, string] = true ? R : P;\nexport function read(): number { return Q[0]; }',
+    'interface Box { readonly xs: number[]; readonly n: number; }\nconst XS: ReadonlyArray<number> = [1, 2];\nconst B: Box = { xs: XS, n: 1 } as const;\nexport function read(): number { return B.n; }',
+    'const [P, N]: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst Q: [number, number] = P;\nexport function read(): number { return Q[0] + N; }',
+    'type Pair = [number, string];\nconst P: readonly [number, string] = [4, "s"];\nconst Q: Pair = P;\nexport function read(): number { return Q[0]; }',
     // A computed bigint divisor of zero or a negative exponent throws in JS.
     'const D = 1n - 1n;\nconst [A, B]: readonly [bigint, bigint] = [6n / D, 0n];\nexport function read(): number { return 0; }',
     'const D = 2n - 3n;\nconst [A, B]: readonly [bigint, bigint] = [2n ** D, 1n];\nexport function read(): number { return 0; }',

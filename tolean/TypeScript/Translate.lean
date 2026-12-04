@@ -6379,15 +6379,30 @@ where
     | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
 
+/-- `e` evaluates a `new Map` or `new Set` itself, rather than as an
+element of a literal: through parentheses, a conditional or an operator. -/
+def buildsTable : Expr → Bool
+  | .new _ c _ _ => c == "Map" || c == "Set"
+  | .paren _ e | .unary _ _ e | .asConst _ e => buildsTable e
+  | .binary _ _ l r => buildsTable l || buildsTable r
+  | .cond _ _ a b => buildsTable a || buildsTable b
+  | _ => false
+
 /-- Why a `new Map` or `new Set` in the initializer of a module constant
 leaves the subset, or none. A table needs a readonly annotation, such as
 `ReadonlyMap<K, V>`, because `as const` does not make a table readonly.
-TypeScript also refuses `as const` on a `new` expression. -/
+TypeScript also refuses `as const` on anything but a literal (TS1355), so
+this refuses it on an operand that builds a table, inside any parentheses
+or conditional. Main accepts some other operands that TypeScript refuses,
+such as `(BASE + 1) as const`, and this does not change them. -/
 def tableInitError (readonlyAnn : Bool) : Expr → Option (Span × String)
   | .paren _ e | .unary _ _ e => tableInitError readonlyAnn e
-  | .asConst s e => match e with
-    | .new .. => some (s, "'as const' applies only to a literal, so it cannot follow a new expression")
-    | _ => tableInitError readonlyAnn e
+  | .asConst s e => match e.stripParens with
+    | .number .. | .bigint .. | .string .. | .bool .. | .array .. | .object ..
+    | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => tableInitError readonlyAnn e
+    | inner => if buildsTable inner then
+        some (s, "'as const' applies only to a literal, such as an array, an object, a string or a number, so it cannot apply to a new Map or new Set, as TypeScript requires")
+      else tableInitError readonlyAnn e
   | .binary _ _ l r => (tableInitError readonlyAnn l).orElse fun _ => tableInitError readonlyAnn r
   | .cond _ t a b => ((tableInitError readonlyAnn t).orElse fun _ => tableInitError readonlyAnn a).orElse
       fun _ => tableInitError readonlyAnn b
@@ -6409,13 +6424,187 @@ where
     | .spread _ v :: ps => (tableInitError readonlyAnn v).orElse fun _ => propsError ps
     | _ :: ps => propsError ps
 
-/-- `t` holds an array, a tuple, a map or a set outside any interface. A
-module constant of such a type is readonly in TypeScript, so a mutable
-annotation cannot receive it. -/
-def Ty.holdsCollection : Ty → Bool
-  | .array _ | .tuple _ | .map .. | .set _ => true
-  | .nullable t | .optional t => t.holdsCollection
-  | _ => false
+/-- What the translator knows of the TypeScript type of a module constant
+that another constant reads: its type, a type that `as const` made readonly
+all the way down, or nothing. -/
+inductive SourceType where
+  | ty (t : TypeExpr)
+  | deep
+  | unknown
+
+/-- The type that the alias `name` of `m` stands for, if it is one. -/
+def aliasOf (m : Module) (name : String) : Option TypeExpr :=
+  m.decls.findSome? fun
+    | .typeAlias _ _ n [] t => if n == name then some t else none
+    | _ => none
+
+/-- The fields of the object type or interface `t` of `m`. -/
+def fieldsOf (m : Module) : TypeExpr → List TypeField
+  | .paren _ t => match t with
+    | .object _ fs => fs
+    | _ => []
+  | .object _ fs => fs
+  | .ref _ name [] => (m.decls.findSome? fun
+      | .interface _ _ n [] fs => if n == name then
+          some (fs.map fun f => .field f.span f.readonly f.name f.optional f.type) else none
+      | _ => none).getD []
+  | _ => []
+
+/-- The type of the field `key` among `fs`. -/
+def fieldType (fs : List TypeField) (key : String) : Option TypeExpr :=
+  fs.findSome? fun | .field _ _ n _ t => if n == key then some t else none
+
+/-- The type of the field `key` of `t`. -/
+def fieldOf (m : Module) (t : SourceType) (key : String) : SourceType :=
+  match t with
+  | .deep => .deep
+  | .unknown => .unknown
+  | .ty t => match fieldType (fieldsOf m t) key with
+    | some ft => .ty ft
+    | none => .unknown
+
+/-- The types of the elements of `t`, an array or a tuple: one for each
+place of a tuple, or the single element type of an array. -/
+def elemsOf (m : Module) : Nat → SourceType → List SourceType
+  | _, .deep => [.deep]
+  | _, .unknown => []
+  | 0, _ => []
+  | fuel + 1, .ty t => match t with
+    | .paren _ t => elemsOf m fuel (.ty t)
+    | .tuple _ _ ts => ts.map .ty
+    | .array _ t | .ref _ "ReadonlyArray" [t] | .ref _ "Array" [t] => [.ty t]
+    | .ref _ name [] => match aliasOf m name with
+      | some t => elemsOf m fuel (.ty t)
+      | none => []
+    | _ => []
+
+/-- `t` is a readonly array, tuple, map or set, or a union with one. -/
+def readonlyCollection (m : Module) : Nat → SourceType → Bool
+  | _, .deep => true
+  | _, .unknown => false
+  | 0, _ => false
+  | fuel + 1, .ty t => match t with
+    | .paren _ t => readonlyCollection m fuel (.ty t)
+    | .tuple _ ro _ => ro
+    | .ref _ "ReadonlyArray" [_] | .ref _ "ReadonlyMap" [_, _] | .ref _ "ReadonlySet" [_] => true
+    | .union _ ts => ts.any fun t => readonlyCollection m fuel (.ty t)
+    | .ref _ name [] => match aliasOf m name with
+      | some t => readonlyCollection m fuel (.ty t)
+      | none => false
+    | _ => false
+
+/-- The TypeScript type of the module constant `name` of `m`, as a source
+of another constant. A declared type wins. Without one, `as const` makes
+the value readonly, and an alias has the type of the constant it reads. A
+name of a pattern has its part of the pattern's type. -/
+def sourceOf (m : Module) : Nat → String → SourceType
+  | 0, _ => .unknown
+  | fuel + 1, name =>
+    let initSource : Expr → SourceType := fun e => match initRef e with
+      | some (some n) => sourceOf m fuel n
+      | some none => .deep
+      | none => .unknown
+    (m.decls.findSome? fun
+      | .exportedVar _ d | .stmt (.varDecl _ d) =>
+        if d.name != name then none
+        else some (match d.type, d.init with
+          | some t, _ => .ty t
+          | none, some e => initSource e
+          | none, none => .unknown)
+      | .stmt (.destructure _ _ p ty init) =>
+        match p.elems.idxOf? (some name) with
+        | none => none
+        | some j =>
+          let whole := match ty with
+            | some t => SourceType.ty t
+            | none => initSource init
+          some ((elemsOf m fuel whole)[j]?.getD .unknown)
+      | .stmt (.objectDestructure _ _ p ty init) =>
+        match p.objectBindings.find? (·.2 == name) with
+        | none => none
+        | some (key, _) =>
+          let whole := match ty with
+            | some t => SourceType.ty t
+            | none => initSource init
+          some (fieldOf m whole key)
+      | _ => none).getD .unknown
+where
+  /-- What an unannotated initializer says about its type: the constant
+  it aliases, `as const` (none), or nothing. -/
+  initRef : Expr → Option (Option String)
+    | .paren _ e => match e with
+      | .asConst .. => some none
+      | .ident _ n => some (some n)
+      | _ => none
+    | .asConst .. => some none
+    | .ident _ n => some (some n)
+    | _ => none
+
+/-- `t` is a mutable array, tuple, map or set, or a union whose members
+other than `null` all are. -/
+def mutableCollection (m : Module) : Nat → TypeExpr → Bool
+  | 0, _ => false
+  | fuel + 1, t => match t with
+    | .paren _ t => mutableCollection m fuel t
+    | .tuple _ ro _ => !ro
+    | .array .. | .ref _ "Array" [_] | .ref _ "Map" [_, _] | .ref _ "Set" [_] => true
+    | .union _ ts =>
+      let ts := ts.filter fun | .null _ => false | _ => true
+      !ts.isEmpty && ts.all (mutableCollection m fuel)
+    | .ref _ name [] => match aliasOf m name with
+      | some t => mutableCollection m fuel t
+      | none => false
+    | _ => false
+
+/-- A value of type `src` cannot fill `tgt`: TypeScript refuses a readonly
+collection where a mutable one is expected, also as an element. -/
+def readonlyIntoMutable (m : Module) : Nat → SourceType → TypeExpr → Bool
+  | 0, _, _ => false
+  | fuel + 1, src, tgt =>
+    (readonlyCollection m fuel src && mutableCollection m fuel tgt) ||
+    match tgt with
+    | .paren _ t => readonlyIntoMutable m fuel src t
+    | .tuple _ _ ts =>
+      let ss := elemsOf m fuel src
+      (ts.zipIdx.any fun (t, j) => match ss with
+        | [s] => readonlyIntoMutable m fuel s t
+        | _ => (ss[j]?.map fun s => readonlyIntoMutable m fuel s t).getD false)
+    | .array _ t | .ref _ "ReadonlyArray" [t] | .ref _ "Array" [t] =>
+      (elemsOf m fuel src).any fun s => readonlyIntoMutable m fuel s t
+    | _ => false
+
+/-- TypeScript refuses `e` as a value of the declared type `tgt`, because a
+constant that `e` reads has a readonly collection type where `tgt` needs a
+mutable one. A fresh literal takes its type from `tgt`, even with
+`as const`, so only the constants it reads count. -/
+def readonlyFlowError (m : Module) : Nat → TypeExpr → Expr → Bool
+  | 0, _, _ => false
+  | fuel + 1, tgt, e => match e with
+    | .paren _ e | .asConst _ e => readonlyFlowError m fuel tgt e
+    | .cond _ _ a b => readonlyFlowError m fuel tgt a || readonlyFlowError m fuel tgt b
+    | .ident _ n => readonlyIntoMutable m fuel (sourceOf m fuel n) tgt
+    | .array _ elems => match tgt with
+      | .paren _ t => readonlyFlowError m fuel t e
+      | .tuple _ _ ts => elems.zipIdx.any fun (x, j) =>
+        (ts[j]?.map fun t => readonlyFlowError m fuel t x).getD false
+      | .array _ t | .ref _ "ReadonlyArray" [t] | .ref _ "Array" [t] =>
+        elems.any fun x => readonlyFlowError m fuel t x
+      | .union _ ts => ts.all fun t => readonlyFlowError m fuel t e
+      | .ref _ name [] => match aliasOf m name with
+        | some t => readonlyFlowError m fuel t e
+        | none => false
+      | _ => false
+    | .object _ props => match tgt with
+      | .union _ ts => ts.all fun t => readonlyFlowError m fuel t e
+      | _ =>
+        let fs := fieldsOf m tgt
+        props.any fun
+          | .shorthand s n => ((fieldType fs n).map fun t =>
+              readonlyFlowError m fuel t (.ident s n)).getD false
+          | .keyValue _ (.ident k) v => ((fieldType fs k).map fun t =>
+              readonlyFlowError m fuel t v).getD false
+          | _ => false
+    | _ => false
 
 /-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
 `bigintValueOf` can work out, but that is not a literal. -/
@@ -6517,30 +6706,10 @@ def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (
   | _ => translateExpr fuel env expected e
   return code.into env.unions expected
 
-/-- `e` reads a constant of `earlier` whose type holds an array, a tuple, a
-map or a set. Such a constant is readonly in TypeScript. A literal is not:
-TypeScript types `[1, 2] as const` by the annotation it fills. -/
-def readsCollection (earlier : List (String × Ty)) : Expr → Bool
-  | .ident _ name => (earlier.lookup name).any (·.holdsCollection)
-  | .paren _ e | .asConst _ e | .unary _ _ e | .spread _ e => readsCollection earlier e
-  | .binary _ _ l r => readsCollection earlier l || readsCollection earlier r
-  | .cond _ t a b => readsCollection earlier t || readsCollection earlier a || readsCollection earlier b
-  | .array _ elems => elemsReads elems
-  | .object _ props => propsReads props
-  | _ => false
-where
-  elemsReads : List Expr → Bool
-    | [] => false
-    | e :: es => readsCollection earlier e || elemsReads es
-  propsReads : List Property → Bool
-    | [] => false
-    | .shorthand _ name :: ps => (earlier.lookup name).any (·.holdsCollection) || propsReads ps
-    | .keyValue _ _ v :: ps | .spread _ v :: ps => readsCollection earlier v || propsReads ps
-
-/-- Why a module constant that reads an array, tuple, map or set constant
-cannot have a mutable annotation. -/
+/-- Why a module constant cannot read a readonly collection constant where
+its declared type needs a mutable one. -/
 def mutableAnnotationMessage : String :=
-  "a top-level constant that reads an array, tuple, map or set constant must have a readonly declared type, such as readonly [number, string] or ReadonlyMap<K, V>, because TypeScript does not let a readonly value fill a mutable type"
+  "a readonly array, tuple, map or set constant cannot fill a mutable declared type, such as [number, string] or Map<K, V>; TypeScript refuses this too, so declare the type readonly"
 
 /-- Translate an immutable module declaration whose initializer is a
 constant expression. The first pass records the types; the second writes
@@ -6577,7 +6746,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
     let type ← match declared with
       | some type =>
         if !code.type.assignableTo type then reject s "the constant value does not have the declared type"
-        else if !readonlyAnn && readsCollection (earlier.map fun c => (c.name, c.type)) init then
+        else if readonlyFlowError m 32 (d.type.getD (.null s)) init then
           reject s mutableAnnotationMessage
         else pure type
       | none => pure code.type
@@ -6621,7 +6790,7 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
     let t ← match declared with
       | some t =>
         if !code.type.assignableTo t then reject s "the constant value does not have the declared type"
-        else if !readonlyAnn && readsCollection (earlier.map fun c => (c.name, c.type)) init then
+        else if readonlyFlowError m 32 (type.getD (.null s)) init then
           reject s mutableAnnotationMessage
         else pure t
       | none => pure code.type

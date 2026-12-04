@@ -35,10 +35,14 @@ accepted program.
   definition would not see the change.
 - `as const` in place of a readonly table type. TypeScript refuses it
   after `new`, and on an array it leaves a table inside the array mutable.
-- A constant with a mutable declared type whose value reads an array,
-  tuple, map or set constant, as in `const [A]: [number] = P`. The
-  translator's types do not record readonlyness, so it checks the
-  annotation itself. TypeScript refuses such a declaration too.
+- A constant with a mutable declared type that reads a constant with a
+  readonly type, as in `const [A, B]: [number, string] = P`. The
+  translator's types do not record readonlyness, so `readonlyFlowError`
+  works on the source types. It takes each constant's declared type, or
+  the type that `as const` or an alias gives it, and follows elements and
+  fields. A constant with a mutable declared type, or a fresh literal, may
+  fill a mutable type, as TypeScript allows. TypeScript refuses the other
+  case too.
 - A table built from anything other than an array literal, such as
   `new Map(PAIRS)` or a spread. The proof would need to know that the
   other value is a list of entries, which the constant check does not show.

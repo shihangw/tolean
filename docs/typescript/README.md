@@ -860,11 +860,15 @@ The translator refuses these forms:
   described above.
 - A map or set constant with a mutable type, such as `Map<K, V>`, or with
   no declared type. Any code could then call `set`, `add` or `delete` on it.
-  `as const` does not help. TypeScript refuses it after `new Map(...)`, and
-  on an array it does not make a table inside the array readonly.
+  `as const` does not help. TypeScript refuses it on a `new Map(...)`, also
+  inside parentheses or a conditional. On an array, it does not make a
+  table inside the array readonly.
 - A constant with a mutable declared type, such as `[number, string]` or
-  `Map<K, V>`, whose value reads an array, tuple, map or set constant.
-  TypeScript refuses this too, because a readonly value cannot fill a
+  `Map<K, V>`, that reads a constant whose type is readonly. TypeScript
+  refuses this too, because a readonly value cannot fill a mutable type.
+  The check follows the declared type of each constant, or the type that
+  `as const` or an alias gives it, into elements and fields. A constant
+  with a mutable declared type and a fresh literal may still fill a
   mutable type.
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
