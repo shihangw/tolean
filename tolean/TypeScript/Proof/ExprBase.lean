@@ -3130,11 +3130,12 @@ theorem callbackOf_some {args : List Expr} {p : Param} {body : Expr}
   · cases h; exact ⟨_, _, rfl⟩
   · cases h
 
-theorem translateArrayMethod_sound {F : Nat}
+theorem translateArrayMethod_expression_sound {F : Nat}
     (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
       Sim (N := N) m fs fuel env e c.code)
     {env : Translate.Env} {exp : Option Ty} {s : Span} {recv : Expr} {method : IR.ListMethod}
     {args : List Expr} {ctx ctx' : Ctx} {c : Code}
+    (hblock : blockCallbackOf args = none)
     (h : translateArrayMethod (F + 1) env exp s recv method args ctx = .ok c ctx')
     {sp : Span} {name : String} (hname : listMethod? name = some method) :
     Sim (N := N) m fs fuel env (.call s (.member sp recv name) args) c.code := by
@@ -3144,7 +3145,7 @@ theorem translateArrayMethod_sound {F : Nat}
     obtain ⟨rfl, hqp, sa, par, rfl⟩ := indexedCallbackOf_some hidx
     have hn : name = "map" := listMethod?_map hname
     subst hn
-    simp only [translateArrayMethod, hidx, ite_state] at h
+    simp only [translateArrayMethod, hblock, hidx] at h
     split at h
     · simp at h
     rename_i hr
@@ -3177,7 +3178,7 @@ theorem translateArrayMethod_sound {F : Nat}
     cases hr2 : IR.Expr.evalMapIdx fs fuel ρo x q.name (letsIn reads b.value) 0 items <;> simp [hr2] at hval
     simp [evalMapIdx_sim m fs fuel hidx' items 0 _ hr2, hval]
   | none =>
-    simp only [translateArrayMethod, hidx, pure_bind, bind_ok, orReject_ok] at h
+    simp only [translateArrayMethod, hblock, hidx, pure_bind, bind_ok, orReject_ok] at h
     obtain ⟨⟨p, body⟩, s₁, ⟨hcb, rfl⟩, h⟩ := h
     obtain ⟨sa, par, rfl⟩ := callbackOf_some hcb
     simp only [ite_state] at h

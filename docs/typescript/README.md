@@ -160,9 +160,24 @@ with an optional parameter:
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
 The parser accepts multi-line block bodies, including nested callbacks,
-conditionals, loops and early returns. The translator still refuses block
-callbacks with a diagnostic that suggests an expression body or a local
-function. Parsing a callback does not yet mean that it translates.
+conditionals, loops and early returns. For `map`, `filter`, `some`, `every`
+and `find`, the translator accepts a block callback with one named parameter,
+initialized `const` or `let` declarations, and a final `return` expression.
+The callback may read captured variables and contain nested callbacks, but it
+may not change a captured variable. For example:
+
+```typescript
+return xs.map(x => {
+  const y = x * k;
+  return y + 1n;
+});
+```
+
+The translator still refuses other callback statements, including assignments,
+conditional returns and loops. It also refuses block callbacks with tuple
+patterns or index parameters. Parsing those forms does not mean that they
+translate. An expression body keeps the broader array-method support
+described below.
 
 Block-bodied arrow expressions are not supported where an enclosing `<` or `<<`
 type-argument probe can scan into the body, even through parentheses, array

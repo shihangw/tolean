@@ -1,4 +1,4 @@
-import tolean.TypeScript.Proof.ExprBase
+import tolean.TypeScript.Proof.Callback
 
 /-!
 The second half of the proof that the translation of an expression means what

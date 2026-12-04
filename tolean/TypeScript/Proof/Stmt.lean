@@ -3392,17 +3392,6 @@ theorem lookup_foldl_writeStep (after : Eval.Env N) (n : String) :
         · rfl
       simp only [hw, List.map_cons, List.mem_cons, hnk, false_or]
 
-theorem lookup_isSome_of_mem {β : Type} {k : String} {v : β} :
-    ∀ {l : List (String × β)}, (k, v) ∈ l → (l.lookup k).isSome
-  | (j, w) :: l, h => by
-    by_cases hj : k = j
-    · subst hj; simp
-    · have : (k == j) = false := by simpa using hj
-      simp only [List.lookup_cons, this]
-      rcases List.mem_cons.mp h with h | h
-      · simp at h; exact absurd h.1 hj
-      · exact lookup_isSome_of_mem h
-
 theorem mem_of_lookup {β : Type} {k : String} {v : β} :
     ∀ {l : List (String × β)}, l.lookup k = some v → (k, v) ∈ l
   | [], h => by simp at h

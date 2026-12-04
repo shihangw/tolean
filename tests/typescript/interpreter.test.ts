@@ -4978,7 +4978,8 @@ export function findStops(xs: ReadonlyArray<bigint>): bigint {
   const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
   expect(result?.parsed).toBe(true);
   if (!result?.parsed) throw new Error('the block callback program did not parse');
-  // This parser and interpreter step does not yet translate block callbacks.
+  // The suite includes loops and conditional returns, which still need
+  // expression-valued lowering before the translator can accept this module.
   expect(result.accepted).toBe(false);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-callbacks-'));
   try {
@@ -4995,6 +4996,90 @@ export function findStops(xs: ReadonlyArray<bigint>): bigint {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test.each([
+  ['captured assignment',
+    'let seen = 0n; return xs.map(x => { seen = x; return x; });',
+    'a callback may not change captured variables'],
+  ['conditional return',
+    'return xs.map(x => { if (x > 0n) return x; return 0n; });',
+    'other callback statements are not translated yet'],
+  ['loop',
+    'return xs.map(x => { let y = 0n; for (const z of xs) { y += z; } return x + y; });',
+    'other callback statements are not translated yet'],
+  ['no return',
+    'return xs.map(x => { const y = x + 1n; });',
+    'other callback statements are not translated yet'],
+  ['index parameter',
+    'return xs.map((x, i) => { return x; });',
+    'an arrow function with a body in braces'],
+  ['search index',
+    'return xs.findIndex(x => { return x > 0n; });',
+    'block callbacks are translated only for map, filter, some, every and find'],
+])('block callback translation states the remaining boundary: %s', (_name, body, message) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-block-callback-boundary-'));
+  try {
+    const path = join(dir, 'input.ts');
+    writeFileSync(path, `export function f(xs: ReadonlyArray<bigint>): ReadonlyArray<bigint> { ${body} }`);
+    const run = spawnSync(tolean, ['translate', path, join(dir, 'Refused.lean'), 'Refused'], {
+      encoding: 'utf8', timeout: 30_000,
+    });
+    expect(run.error, run.stderr).toBeUndefined();
+    expect(run.status, run.stderr).toBe(1);
+    expect(run.stderr).toContain(message);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('translated block callback values agree with Node', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/scaled.ts', import.meta.url), 'utf8') +
+    readFileSync(new URL('./corpus/certify/accept/blockCallbacks.ts', import.meta.url), 'utf8');
+  const arrays = [
+    [], [0n], [-3n, -1n, 0n, 1n, 3n], [2n, 2n, -2n],
+    ...fc.sample(fc.array(fc.bigInt({ min: -12n, max: 12n }), { maxLength: 6 }), { seed, numRuns: 20 }),
+  ];
+  const calls = arrays.flatMap(xs => [-2n, 0n, 3n].flatMap(k =>
+    ['scaled', 'mapped', 'filtered', 'somePositive', 'everyPositive', 'found', 'nested']
+      .map(name => ({ function: name, args: [xs, k] as Array<unknown> }))));
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-translated-block-callbacks-'));
+  try {
+    const path = join(dir, 'input.ts');
+    const output = join(dir, 'Translated.lean');
+    writeFileSync(path, source);
+    const translated = spawnSync(tolean, ['translate', path, output, 'Translated'], {
+      encoding: 'utf8', timeout: 30_000,
+    });
+    expect(translated.error, translated.stderr).toBeUndefined();
+    expect(translated.status, translated.stderr).toBe(0);
+    const js = join(dir, 'main.mjs');
+    writeFileSync(js, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(js).href) as Record<string, (...args: Array<unknown>) => unknown>;
+    const leanValue = (value: unknown): string => {
+      if (Array.isArray(value)) return `[${value.map(leanValue).join(', ')}]`;
+      if (typeof value === 'bigint') return `(${value})`;
+      if (typeof value === 'boolean') return String(value);
+      throw new Error(`no Lean literal for ${String(value)}`);
+    };
+    const checks = calls.map(call => {
+      const args = call.args.map(leanValue).join(' ');
+      const expected = leanValue(mod[call.function]!(...call.args));
+      return `#eval decide (Translated.${call.function} (N := Float) ${args} = ${expected})`;
+    });
+    writeFileSync(output, 'import tolean.TypeScript.Interpret\n' +
+      readFileSync(output, 'utf8') + '\n' + checks.join('\n') + '\n');
+    const evaluated = spawnSync('lake', ['env', 'lean', output], {
+      cwd: root, encoding: 'utf8', timeout: 180_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    expect(evaluated.error, evaluated.stdout + evaluated.stderr).toBeUndefined();
+    expect(evaluated.status, evaluated.stdout + evaluated.stderr).toBe(0);
+    expect(evaluated.stdout.trim().split('\n')).toEqual(calls.map(() => 'true'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 200_000);
 
 test('callbacks with tuple patterns agree with Node', async () => {
   // `every` is here, not in the fixture, because its certificate fails (#446).

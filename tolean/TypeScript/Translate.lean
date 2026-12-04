@@ -3067,6 +3067,49 @@ def translateBooleanMatch (rhs : Env → TM Code) (env : Env) (name : String)
   unless whenSome.type == .boolean do reject span s!"'{op.symbol}' needs two booleans"
   return ⟨.matchNull name (.bool (op == .or)) whenSome.value kind, false, .boolean⟩
 
+/-- Lower expression-valued callback statements without restarting expression
+fuel. The caller supplies the expression translator for the next fuel level. -/
+def translateCallbackStatements (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) : List Stmt → TM Code
+  | [.returnStmt _ (some e)] => tr env expected e
+  | .varDecl s d :: rest => do
+    if (Stmt.varDecl s d).constAssignedIn rest then
+      reject s s!"'{d.name}' is a const, and a later statement assigns it"
+    let init ← orReject d.init s "a callback declaration needs an initializer"
+    let declared ← d.type.mapM translateType
+    let c ← tr env declared init
+    unless declared.all (· == c.type) do reject s "the value must have the declared type"
+    let inner ← declare env s d.name (varBinding d.kind init) c.type
+    let b ← translateCallbackStatements tr inner expected span rest
+    return ⟨.letIn d.name c.value b.value, false, b.type⟩
+  | _ => reject span "this block callback needs initialized declarations followed by a return; other callback statements are not translated yet (#452)"
+
+/-- Recognize a one-parameter block callback without changing the source tree. -/
+def blockCallbackOf : List Expr → Option (Param × Span × List Stmt)
+  | [.arrowBlock _ _ [p] (.block s ss)] => some (p, s, ss)
+  | _ => none
+
+/-- Lower a block callback with the expression translator for its children. -/
+def translateBlockArrayMethod (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
+    (method : IR.ListMethod) (p : Param) (bs : Span) (ss : List Stmt) : TM Code := do
+  unless method == .map || method == .filter || method == .any || method == .all || method == .find do
+    reject s "block callbacks are translated only for map, filter, some, every and find"
+  checkNamedParam p
+  unless env.locals.all (fun l => !(.block bs ss : Stmt).changesName l.name) do
+    reject bs "a callback may not change captured variables"
+  if recv.namesGlobal then reject recv.span "only an array has this method"
+  let xs ← tr env none recv
+  let elem ← orReject xs.type.element? recv.span "only an array has this method"
+  checkParamType p elem
+  let inner ← declare env p.span p.name .param elem
+  let b ← translateCallbackStatements tr inner (callbackExpected method expected) bs ss
+  let type ← callbackResult s bs method elem b.type
+  let info : IR.CallbackInfo IR.TyExt :=
+    { span := s, result := b.type.lean,
+      scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
+  return ⟨.listMethod method xs.value p.name elem.lean b.value info, false, type⟩
+
 mutual
 
 /-- `expected` is the type the context gives, which an object literal needs:
@@ -3530,6 +3573,8 @@ callback with one parameter ignores. -/
 def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (method : IR.ListMethod) (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
+  if let some (p, bs, ss) := blockCallbackOf args then
+    return ← translateBlockArrayMethod (translateExpr fuel) env expected s recv method p bs ss
   -- `xs.map((x, i) => e)` becomes `List.mapIdx`, whose function binds the
   -- index as a number.
   if let some (p, q, body) := indexedCallbackOf method args then
@@ -6129,27 +6174,29 @@ def prepareInlineExpr : Expr → TM Unit
   | .call _ callee args => do prepareInlineExpr callee; prepareInlineExprs args
   | .cond _ a b c => do prepareInlineExpr a; prepareInlineExpr b; prepareInlineExpr c
   | .arrow _ _ params body => do prepareInlineParams params; prepareInlineExpr body
-  | .arrowBlock s .. => reject s blockCallbackReason
+  | .arrowBlock _ _ params body => do prepareInlineParams params; prepareInlineStmt body
   | .satisfies _ expr type => do prepareInlineExpr expr; prepareInlineType type
   | .new _ _ types args => do prepareInlineTypes types; prepareInlineExprs args
+termination_by expr => sizeOf expr
 
 def prepareInlineExprs : List Expr → TM Unit
   | [] => pure ()
   | expr :: exprs => do prepareInlineExpr expr; prepareInlineExprs exprs
+termination_by exprs => sizeOf exprs
 
 def prepareInlineProperties : List Property → TM Unit
   | [] => pure ()
   | .shorthand _ _ :: props => prepareInlineProperties props
   | .keyValue _ _ expr :: props | .spread _ expr :: props => do
     prepareInlineExpr expr; prepareInlineProperties props
+termination_by props => sizeOf props
 
-end
-
-def prepareInlineVar (decl : VarDecl) : TM Unit := do
-  decl.type.forM prepareInlineType
-  decl.init.forM prepareInlineExpr
-
-mutual
+def prepareInlineVar : VarDecl → TM Unit
+  | ⟨_, _, type, none⟩ => type.forM prepareInlineType
+  | ⟨_, _, type, some expr⟩ => do
+    type.forM prepareInlineType
+    prepareInlineExpr expr
+termination_by decl => sizeOf decl
 
 def prepareInlineStmt : Stmt → TM Unit
   | .tryCatch _ b _ h => do prepareInlineStmt b; prepareInlineStmt h
@@ -6157,7 +6204,8 @@ def prepareInlineStmt : Stmt → TM Unit
   | .destructure _ _ _ type expr | .objectDestructure _ _ _ type expr =>
     do type.forM prepareInlineType; prepareInlineExpr expr
   | .exprStmt _ expr | .throwStmt _ expr => prepareInlineExpr expr
-  | .returnStmt _ expr => expr.forM prepareInlineExpr
+  | .returnStmt _ none => pure ()
+  | .returnStmt _ (some expr) => prepareInlineExpr expr
   | .ifStmt _ test yes no => do
     prepareInlineExpr test
     prepareInlineStmt yes
@@ -6167,9 +6215,15 @@ def prepareInlineStmt : Stmt → TM Unit
   | .forOfStmt _ _ _ expr body | .forOfPattern _ _ _ expr body | .whileStmt _ expr body => do
     prepareInlineExpr expr; prepareInlineStmt body
   | .forStmt _ init test update body => do
-    init.forM prepareInlineVar
-    test.forM prepareInlineExpr
-    update.forM prepareInlineExpr
+    match init with
+    | none => pure ()
+    | some decl => prepareInlineVar decl
+    match test with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
+    match update with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
     prepareInlineStmt body
   | .block _ body => prepareInlineStmts body
   | .switchStmt _ expr clauses => do prepareInlineExpr expr; prepareInlineClauses clauses
@@ -6181,15 +6235,22 @@ def prepareInlineStmt : Stmt → TM Unit
     prepareInlineStmt body
     modify fun c => { c with typeParams := outer }
   | .breakStmt _ | .continueStmt _ | .empty _ => pure ()
+termination_by stmt => sizeOf stmt
 
 def prepareInlineStmts : List Stmt → TM Unit
   | [] => pure ()
   | stmt :: stmts => do prepareInlineStmt stmt; prepareInlineStmts stmts
+termination_by stmts => sizeOf stmts
 
 def prepareInlineClauses : List (Option Expr × List Stmt) → TM Unit
   | [] => pure ()
   | (test, body) :: clauses => do
-    test.forM prepareInlineExpr; prepareInlineStmts body; prepareInlineClauses clauses
+    match test with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
+    prepareInlineStmts body
+    prepareInlineClauses clauses
+termination_by clauses => sizeOf clauses
 
 end
 

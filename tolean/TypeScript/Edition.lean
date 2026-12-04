@@ -65,6 +65,8 @@ A callback with a block body uses ArrowFunction and ConciseBody
 ReturnStatement supplies the callback's result (ES2015 §13.10;
 ES2024 §14.10). A line break may occur inside the body, but not before
 `=>`. ES2015 specifies these rules, so block callbacks add no edition gate.
+The translated callback subset also uses lexical declarations
+(ES2015 §13.3.1; ES2024 §14.3.1). These declarations add no edition gate.
 
 Flat object binding patterns use BindingInitialization and
 KeyedBindingInitialization (ES2015 §13.3.3.5 and §13.3.3.7; ES2024 §14.3.3.3
