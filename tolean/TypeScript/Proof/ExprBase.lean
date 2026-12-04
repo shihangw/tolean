@@ -2344,61 +2344,12 @@ theorem translateBinary_sound {F : Nat}
 
 /-! ### Array methods with a callback -/
 
-/-- The value of a `List` function with a callback in the output, from the
-value of the list. -/
-def outMethodVal (method : IR.ListMethod) (ρ : Eval.Env N) (name : String) (body : IR.Expr)
-    (items : List (Val N)) : Option (Val N) :=
-  match method with
-  | .map => do return .list (← IR.Expr.evalMap fs fuel ρ name body items)
-  | .filter => do return .list (← IR.Expr.evalFilter fs fuel ρ name body items)
-  | .any => do return .bool (← IR.Expr.evalFind fs fuel ρ name body true items).isSome
-  | .all => do return .bool (← IR.Expr.evalFind fs fuel ρ name body false items).isNone
-  | .find => do return (← IR.Expr.evalFind fs fuel ρ name body true items).getD .undefined
-  | .mapIdx index => do return .list (← IR.Expr.evalMapIdx fs fuel ρ name index body 0 items)
-  | .findIndex => do
-    return .num (JSNumber.ofSafeInt (((← IR.Expr.evalFindIdx fs fuel ρ name body 0 items).map Int.ofNat).getD (-1)))
-  | .findLast => do return (← IR.Expr.evalFind fs fuel ρ name body true items.reverse).getD .undefined
-  | .sortWith other => do return .list (← Eval.sortValues (IR.Expr.evalCompare fs fuel ρ name other body) items)
-
-omit [JSNumber N] [IR.Constants N] in
-theorem option_bind_map {α β : Type} (a : Option α) (f : α → β) :
-    a.bind (fun x => some (f x)) = f <$> a := by
-  cases a <;> rfl
-
 theorem evalLambda_erase (ρ : Eval.Env N) (fn : tolean.IR.Lambda IR.Ty IR.Expr)
     (args : List (Val N)) :
     IR.Expr.evalLambda fs fuel ρ fn args =
       IR.Expr.evalCallback fs fuel ρ (fn.params.map (fun p => (p.1, p.2.1))) fn.body args := by
   simp [IR.Expr.evalLambda, IR.Expr.evalCallback, tolean.IR.Lambda.applyBound,
     tolean.IR.Lambda.bind, List.map_map, Function.comp_def]
-
-theorem outMethodVal_run (method : IR.ListMethod) (ρ : Eval.Env N) (param : String)
-    (body : IR.Expr) (xs : List (Val N)) :
-    outMethodVal fs fuel method ρ param body xs =
-      ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
-        (IR.Expr.evalCallback fs fuel ρ (IR.callbackParameters param method) body) xs := by
-  cases method <;>
-    dsimp only [outMethodVal, IR.Expr.evalCompare] <;>
-    simp [ArrayCallback.run, IR.callbackOperation, IR.callbackParameters,
-      IR.Expr.evalMap, IR.Expr.evalFilter, IR.Expr.evalFind, IR.Expr.evalFindIdx,
-      IR.Expr.evalMapIdx, ArrayCallback.map, ArrayCallback.filter,
-      ArrayCallback.any, ArrayCallback.every, ArrayCallback.find, ArrayCallback.findPair,
-      ArrayCallback.findIndex, ArrayCallback.findLast, ArrayCallback.sort,
-      Eval.arrayCallbackModel, IR.Expr.evalCallback, Option.map_map, option_bind_map,
-      Function.comp_def]
-  all_goals first | rfl | (unfold IR.Expr.evalCompare; rfl)
-
-theorem outMethodVal_lambda (method : IR.ListMethod) (ρ : Eval.Env N) (name : String)
-    (fn : tolean.IR.Lambda IR.Ty IR.Expr) (xs : List (Val N))
-    (hp : fn.params.map (fun p => (p.1, p.2.1)) = IR.callbackParameters name method) :
-    outMethodVal fs fuel method ρ name fn.body xs =
-      ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
-        (IR.Expr.evalLambda fs fuel ρ fn) xs := by
-  rw [outMethodVal_run]
-  apply congrArg (fun apply => ArrayCallback.run Eval.arrayCallbackModel
-    (IR.callbackOperation method) apply xs)
-  funext args
-  simp only [evalLambda_erase, hp]
 
 theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr}
     {callback : tolean.IR.Lambda IR.Ty IR.Expr} {ρ : Eval.Env N} {v : Val N}

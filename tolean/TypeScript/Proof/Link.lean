@@ -218,14 +218,46 @@ theorem applyBound_erase [IR.Constants N] (fs : List (DeclRef × List String × 
   funext args
   exact evalLambda_erase fs fuel ρ fn args
 
+/-- Erase the method's unused implicit arguments for certificate matching.
+This is a projection of the generic evaluator, not another method evaluator. -/
+theorem run_erasedCallback [IR.Constants N] (method : IR.ListMethod) (fs : List (DeclRef × List String × IR.Body))
+    (fuel : Nat) (ρ : Eval.Env N) (param : String) (body : IR.Expr) (xs : List (Val N)) :
+    ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
+      (IR.Expr.evalCallback fs fuel ρ (IR.callbackParameters param method) body) xs =
+      (let index : Nat → Val N := fun i => Val.num (JSNumber.ofSafeInt i)
+       let unary := IR.Expr.evalCallback fs fuel ρ [(0, param)] body
+       match method with
+       | .map => Val.list <$> ArrayCallback.map index unary 0 xs
+       | .mapIdx other => Val.list <$> ArrayCallback.map index
+           (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body) 0 xs
+       | .filter => Val.list <$> ArrayCallback.filter Val.truthy index unary xs
+       | .any => (fun found => Val.bool found.isSome) <$> ArrayCallback.find Val.truthy index unary true xs
+       | .all => (fun found => Val.bool found.isNone) <$> ArrayCallback.find Val.truthy index unary false xs
+       | .find => (fun found => found.getD .undefined) <$> ArrayCallback.find Val.truthy index unary true xs
+       | .findIndex => (fun found => Val.num (JSNumber.ofSafeInt
+           ((found.map Int.ofNat).getD (-1)))) <$> ArrayCallback.findIndex Val.truthy index unary xs
+       | .findLast => (fun found => found.getD .undefined) <$> ArrayCallback.find Val.truthy index unary true xs.reverse
+       | .sortWith other => Val.list <$> Eval.sortValues
+           (ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+             (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body)) xs) := by
+  cases method <;>
+    simp [ArrayCallback.run, IR.callbackOperation, IR.callbackParameters,
+      ArrayCallback.map, ArrayCallback.filter, ArrayCallback.any, ArrayCallback.every,
+      ArrayCallback.find, ArrayCallback.findPair, ArrayCallback.findIndex,
+      ArrayCallback.findLast, ArrayCallback.sort, Eval.arrayCallbackModel,
+      IR.Expr.evalCallback, Option.map_map, Function.comp_def]
+  all_goals rfl
+
 /-- A callback of the output and a Lean function agree on the elements of a
 list when they agree on each element. A certificate proves a lemma for each
 call of `map` from this one. -/
 theorem evalMap_map {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
     (f : α → β) (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
-    ∀ xs : List α, IR.Expr.evalMap fs fuel ρ param body (xs.map encX) = some ((xs.map f).map encY) := by
-  simp [IR.Expr.evalMap, ArrayCallback.map, IR.Expr.evalCallback]
+    ∀ xs : List α, ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) 0 (xs.map encX) =
+      some ((xs.map f).map encY) := by
+  simp [ArrayCallback.map, IR.Expr.evalCallback]
   intro xs
   induction xs with
   | nil => rfl
@@ -237,8 +269,10 @@ theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.B
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
     (f : α → β) (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
-    IR.Expr.evalMap fs fuel ρ param body (xs.map encX) = some ((xs.map f).map encY) := by
-  simp [IR.Expr.evalMap, ArrayCallback.map, IR.Expr.evalCallback]
+    ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) 0 (xs.map encX) =
+      some ((xs.map f).map encY) := by
+  simp [ArrayCallback.map, IR.Expr.evalCallback]
   induction xs with
   | nil => rfl
   | cons x xs ih =>
@@ -252,9 +286,10 @@ theorem evalMapIdx_from {α β : Type} (fs : List (DeclRef × List String × IR.
     (f : Nat → α → β)
     (hb : ∀ (n : Nat) x, IR.Expr.eval fs fuel ((param, encX x) :: (index, .num (JSNumber.ofSafeInt n)) :: ρ) body =
       some (encY (f n x))) :
-    ∀ (xs : List α) (start : Nat), IR.Expr.evalMapIdx fs fuel ρ param index body start (xs.map encX) =
+    ∀ (xs : List α) (start : Nat), ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(1, index), (0, param)] body) start (xs.map encX) =
       some ((xs.mapIdx fun k => f (start + k)).map encY) := by
-  simp [IR.Expr.evalMapIdx, ArrayCallback.map, IR.Expr.evalCallback]
+  simp [ArrayCallback.map, IR.Expr.evalCallback]
   intro xs
   induction xs with
   | nil => intro start; rfl
@@ -272,7 +307,9 @@ theorem evalMapIdx_mapIdx {α β : Type} (fs : List (DeclRef × List String × I
     (hb : ∀ (n : Nat) x, IR.Expr.eval fs fuel ((param, encX x) :: (index, .num (JSNumber.ofSafeInt n)) :: ρ) body =
       some (encY (f n x)))
     (xs : List α) :
-    IR.Expr.evalMapIdx fs fuel ρ param index body 0 (xs.map encX) = some ((xs.mapIdx f).map encY) := by
+    ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(1, index), (0, param)] body) 0 (xs.map encX) =
+      some ((xs.mapIdx f).map encY) := by
   simpa using evalMapIdx_from fs fuel ρ param index body encX encY f hb xs 0
 
 /-- The position of the first element for which `body` is true, as
@@ -280,9 +317,13 @@ theorem evalMapIdx_mapIdx {α β : Type} (fs : List (DeclRef × List String × I
 theorem evalFindIdx_from {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    ∀ (xs : List α) (start : Nat), IR.Expr.evalFindIdx fs fuel ρ param body start (xs.map encX) =
+    ∀ (xs : List α) (start : Nat),
+      (fun found => found.map Prod.fst) <$>
+        ArrayCallback.search (fun i x => Val.truthy <$>
+          IR.Expr.evalCallback fs fuel ρ [(0, param)] body [x, .num (JSNumber.ofSafeInt i)])
+          start (xs.map encX) =
       some ((xs.findIdx? p).map (· + start)) := by
-  simp [IR.Expr.evalFindIdx, IR.Expr.evalCallback, -Option.map_eq_some_iff]
+  simp [IR.Expr.evalCallback, -Option.map_eq_some_iff]
   intro xs
   induction xs with
   | nil => intro start; rfl
@@ -302,8 +343,9 @@ theorem evalFindIdx_from {α : Type} (fs : List (DeclRef × List String × IR.Bo
 theorem evalFindIdx_findIdx {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) (xs : List α) :
-    IR.Expr.evalFindIdx fs fuel ρ param body 0 (xs.map encX) = some (xs.findIdx? p) := by
-  simpa using evalFindIdx_from fs fuel ρ param body encX p hb xs 0
+    ArrayCallback.findIndex Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) (xs.map encX) = some (xs.findIdx? p) := by
+  simpa [ArrayCallback.findIndex, ArrayCallback.findPair] using evalFindIdx_from fs fuel ρ param body encX p hb xs 0
 
 /-- A callback of `reduce` and a Lean function agree on a list when they agree
 on each value so far and each element. A certificate proves a lemma for each
@@ -312,9 +354,10 @@ theorem evalReduce_foldl {α β : Type} (fs : List (DeclRef × List String × IR
     (ρ : Eval.Env N) (acc param : String) (body : IR.Expr) (encA : β → Val N) (encX : α → Val N)
     (f : β → α → β)
     (hb : ∀ a x, IR.Expr.eval fs fuel ((param, encX x) :: (acc, encA a) :: ρ) body = some (encA (f a x))) :
-    ∀ (xs : List α) (a : β), IR.Expr.evalReduce fs fuel ρ acc param body (encA a) (xs.map encX) =
+    ∀ (xs : List α) (a : β), ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) (encA a) (xs.map encX) =
       some (encA (xs.foldl f a)) := by
-  simp [IR.Expr.evalReduce, ArrayCallback.reduce, IR.Expr.evalCallback]
+  simp [ArrayCallback.reduce, IR.Expr.evalCallback]
   intro xs
   induction xs with
   | nil => intro a; rfl
@@ -332,7 +375,8 @@ theorem evalReduce_foldl_val {α β : Type} (fs : List (DeclRef × List String �
     (f : β → α → β) (dec : Option (Val N) → β)
     (hb : ∀ a x, IR.Expr.eval fs fuel ((param, encX x) :: (acc, encA a) :: ρ) body = some (encA (f a x)))
     (xs : List α) (v : Val N) (hv : encA (dec (some v)) = v) :
-    IR.Expr.evalReduce fs fuel ρ acc param body v (xs.map encX) =
+    ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) v (xs.map encX) =
       some (encA (xs.foldl f (dec (some v)))) := by
   have := evalReduce_foldl fs fuel ρ acc param body encA encX f hb xs (dec (some v))
   rwa [hv] at this
@@ -344,8 +388,9 @@ theorem run_reduce_out [IR.Constants N] (fs : List (DeclRef × List String × IR
     (init : Val N) (xs : List (Val N)) :
     ArrayCallback.run Eval.arrayCallbackModel .reduce
       (IR.Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) xs (some init) =
-      IR.Expr.evalReduce fs fuel ρ acc param body init xs := by
-  simp [ArrayCallback.run, ArrayCallback.reduce, IR.Expr.evalReduce, IR.Expr.evalCallback,
+      ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
+        (IR.Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) init xs := by
+  simp [ArrayCallback.run, ArrayCallback.reduce, IR.Expr.evalCallback,
     Eval.arrayCallbackModel]
 
 /-- Filtering needs agreement only on the input elements. -/
@@ -353,8 +398,10 @@ theorem evalFilter_filter_on {α : Type} (fs : List (DeclRef × List String × I
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    IR.Expr.evalFilter fs fuel ρ param body (xs.map encX) = some ((xs.filter p).map encX) := by
-  simp [IR.Expr.evalFilter, ArrayCallback.filter, IR.Expr.evalCallback]
+    ArrayCallback.filter Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) (xs.map encX) =
+      some ((xs.filter p).map encX) := by
+  simp [ArrayCallback.filter, IR.Expr.evalCallback]
   induction xs with
   | nil => rfl
   | cons x xs ih =>
@@ -366,7 +413,9 @@ theorem evalFilter_filter_on {α : Type} (fs : List (DeclRef × List String × I
 theorem evalFilter_filter {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    ∀ xs : List α, IR.Expr.evalFilter fs fuel ρ param body (xs.map encX) = some ((xs.filter p).map encX) := by
+    ∀ xs : List α, ArrayCallback.filter Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) (xs.map encX) =
+      some ((xs.filter p).map encX) := by
   intro xs
   exact evalFilter_filter_on fs fuel ρ param body encX p xs (fun x _ => hb x)
 
@@ -374,9 +423,10 @@ theorem evalFilter_filter {α : Type} (fs : List (DeclRef × List String × IR.B
 theorem evalFind_find {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool) (want : Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    ∀ xs : List α, IR.Expr.evalFind fs fuel ρ param body want (xs.map encX) =
+    ∀ xs : List α, ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) want (xs.map encX) =
       some ((xs.find? fun x => p x == want).map encX) := by
-  simp [IR.Expr.evalFind, ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
+  simp [ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
     -Option.map_eq_some_iff]
   intro xs
   induction xs with
@@ -391,14 +441,17 @@ theorem evalFind_find {α : Type} (fs : List (DeclRef × List String × IR.Body)
 theorem evalFind_true {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) (xs : List α) :
-    IR.Expr.evalFind fs fuel ρ param body true (xs.map encX) = some ((xs.find? p).map encX) := by
+    ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) true (xs.map encX) =
+      some ((xs.find? p).map encX) := by
   simpa using evalFind_find fs fuel ρ param body encX p true hb xs
 
 /-- The same for `every`, which stops at the first element that fails. -/
 theorem evalFind_false {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) (xs : List α) :
-    IR.Expr.evalFind fs fuel ρ param body false (xs.map encX) =
+    ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) false (xs.map encX) =
       some ((xs.find? fun x => !p x).map encX) := by
   simpa using evalFind_find fs fuel ρ param body encX p false hb xs
 
@@ -407,9 +460,10 @@ theorem evalFind_find_on {α : Type} (fs : List (DeclRef × List String × IR.Bo
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool) (want : Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    IR.Expr.evalFind fs fuel ρ param body want (xs.map encX) =
+    ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) want (xs.map encX) =
       some ((xs.find? fun x => p x == want).map encX) := by
-  simp [IR.Expr.evalFind, ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
+  simp [ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
     -Option.map_eq_some_iff]
   induction xs with
   | nil => rfl
@@ -426,7 +480,9 @@ theorem evalFind_true_on {α : Type} (fs : List (DeclRef × List String × IR.Bo
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    IR.Expr.evalFind fs fuel ρ param body true (xs.map encX) = some ((xs.find? p).map encX) := by
+    ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) true (xs.map encX) =
+      some ((xs.find? p).map encX) := by
   simpa using evalFind_find_on fs fuel ρ param body encX p true xs hb
 
 /-- `every` needs agreement only on the input elements. -/
@@ -434,7 +490,8 @@ theorem evalFind_false_on {α : Type} (fs : List (DeclRef × List String × IR.B
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    IR.Expr.evalFind fs fuel ρ param body false (xs.map encX) =
+    ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) false (xs.map encX) =
       some ((xs.find? fun x => !p x).map encX) := by
   simpa using evalFind_find_on fs fuel ρ param body encX p false xs hb
 
@@ -443,9 +500,13 @@ theorem evalFindIdx_from_on {α : Type} (fs : List (DeclRef × List String × IR
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    ∀ start : Nat, IR.Expr.evalFindIdx fs fuel ρ param body start (xs.map encX) =
+    ∀ start : Nat,
+      (fun found => found.map Prod.fst) <$>
+        ArrayCallback.search (fun i x => Val.truthy <$>
+          IR.Expr.evalCallback fs fuel ρ [(0, param)] body [x, .num (JSNumber.ofSafeInt i)])
+          start (xs.map encX) =
       some ((xs.findIdx? p).map (· + start)) := by
-  simp [IR.Expr.evalFindIdx, IR.Expr.evalCallback, -Option.map_eq_some_iff]
+  simp [IR.Expr.evalCallback, -Option.map_eq_some_iff]
   induction xs with
   | nil => intro start; rfl
   | cons x xs ih =>
@@ -466,8 +527,9 @@ theorem evalFindIdx_findIdx_on {α : Type} (fs : List (DeclRef × List String ×
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    IR.Expr.evalFindIdx fs fuel ρ param body 0 (xs.map encX) = some (xs.findIdx? p) := by
-  simpa using evalFindIdx_from_on fs fuel ρ param body encX p xs hb 0
+    ArrayCallback.findIndex Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) (xs.map encX) = some (xs.findIdx? p) := by
+  simpa [ArrayCallback.findIndex, ArrayCallback.findPair] using evalFindIdx_from_on fs fuel ρ param body encX p xs hb 0
 
 /-- `some` is `List.any`. -/
 @[simp] theorem find?_isSome {α : Type} (p : α → Bool) (xs : List α) :
@@ -968,9 +1030,11 @@ theorem sortValues_sortWith_on {α : Type} (fs : List (DeclRef × List String ×
     (hu : ∀ x, encX x ≠ .undefined)
     (xs : List α)
     (hc : Eval.consistentOn (fun x y => JSNumber.compareSign (cmp x y)) xs = true) :
-    Eval.sortValues (IR.Expr.evalCompare fs fuel ρ param other body) (xs.map encX) =
+    Eval.sortValues (ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+      (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body)) (xs.map encX) =
       some ((JSNumber.sortWith cmp xs).map encX) := by
-  have he : ∀ x y, IR.Expr.evalCompare fs fuel ρ param other body (encX x) (encX y) =
+  have he : ∀ x y, ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+      (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body) (encX x) (encX y) =
       JSNumber.compareSign (cmp x y) := by
     intro x y
     have hx := hu x
@@ -979,13 +1043,16 @@ theorem sortValues_sortWith_on {α : Type} (fs : List (DeclRef × List String ×
       cases hv : encX x <;> simp_all [Eval.arrayCallbackModel]
     have huy : (Eval.arrayCallbackModel (N := N)).isUndefined (encX y) = false := by
       cases hv : encX y <;> simp_all [Eval.arrayCallbackModel]
-    simp only [IR.Expr.evalCompare, ArrayCallback.compare, hux, huy, Bool.false_eq_true, ↓reduceIte]
+    simp only [ArrayCallback.compare, hux, huy, Bool.false_eq_true, ↓reduceIte]
     simp [IR.Expr.evalCallback, hb x y, Eval.arrayCallbackModel]
-  have hcons : Eval.consistentOn (IR.Expr.evalCompare fs fuel ρ param other body) (xs.map encX) = true := by
+  have hcons : Eval.consistentOn (ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+      (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body)) (xs.map encX) = true := by
     unfold Eval.consistentOn at hc ⊢
     simpa [List.all_map, he] using hc
   unfold Eval.sortValues JSNumber.sortWith
-  rw [if_pos hcons, List.map_mergeSort (s := fun a b => IR.Expr.evalCompare fs fuel ρ param other body a b != some .gt)
+  rw [if_pos hcons, List.map_mergeSort (s := fun a b =>
+      ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+        (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body) a b != some .gt)
     (fun a _ b _ => by simp only [he])]
 
 /-- A sort of encoded values and `JSNumber.sortWith` agree, when the body of
@@ -998,7 +1065,8 @@ theorem sortValues_sortWith {α : Type} (fs : List (DeclRef × List String × IR
     (hu : ∀ x, encX x ≠ .undefined)
     (hc : ∀ xs : List α, Eval.consistentOn (fun x y => JSNumber.compareSign (cmp x y)) xs = true)
     (xs : List α) :
-    Eval.sortValues (IR.Expr.evalCompare fs fuel ρ param other body) (xs.map encX) =
+    Eval.sortValues (ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
+      (IR.Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body)) (xs.map encX) =
       some ((JSNumber.sortWith cmp xs).map encX) :=
   sortValues_sortWith_on fs fuel ρ param other body encX cmp hb hu xs (hc xs)
 
@@ -1178,8 +1246,8 @@ macro_rules
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
         Expr.evalFields, ↓tolean.TypeScript.Proof.applyBound_erase,
-        tolean.TypeScript.Proof.evalLambda_erase, ← tolean.TypeScript.Proof.outMethodVal_run,
-        tolean.TypeScript.Proof.outMethodVal, tolean.TypeScript.Proof.run_reduce_out,
+        tolean.TypeScript.Proof.evalLambda_erase, tolean.TypeScript.Proof.run_erasedCallback,
+        tolean.TypeScript.Proof.run_reduce_out,
         bindState, callResult, eqVal, ← List.map_reverse,
         -- `includes` on an array literal compares with `===` once the list
         -- has reduced, so strict equality on primitives must reduce too.
@@ -1201,8 +1269,8 @@ macro_rules
         JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
         JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
-      all_goals repeat' (rw [← tolean.TypeScript.Proof.outMethodVal_run] <;>
-        simp [tolean.TypeScript.Proof.outMethodVal, $defs,*])
+      all_goals repeat' (rw [tolean.TypeScript.Proof.run_erasedCallback] <;>
+        simp [$defs,*])
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,

@@ -1196,6 +1196,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           ((Eval.arrowClosure? arrow).map fun (_, body) => callDepth m body).getD 0
         | _ => 0
       let fuel := if depth == 0 then "fuel" else s!"(fuel + {depth})"
+      let callbackApply (params : List (Nat × String)) :=
+        s!"(tolean.TypeScript.IR.Expr.evalCallback fs {fuel} ρ [" ++
+          ", ".intercalate (params.map fun (i, n) => s!"({i}, {str n})") ++ s!"] ({term cbBody}))"
+      let indexValue := "(fun (i : _root_.Nat) => tolean.TypeScript.Eval.Val.num (tolean.TypeScript.JSNumber.ofSafeInt i))"
+      let comparator (other : String) :=
+        "(tolean.TypeScript.ArrayCallback.compare tolean.TypeScript.Eval.arrayCallbackModel.isUndefined " ++
+          s!"tolean.TypeScript.Eval.arrayCallbackModel.sign {callbackApply [(1, other), (0, param)]})"
       let hfs := if depth == 0 then "" else s!" (hfs : fs = {outputFs})"
       let substHfs := if depth == 0 then "" else "  subst hfs\n"
       let hfsName := if depth == 0 then [] else [r.cert "decls"]
@@ -1263,7 +1270,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (v : Val {nv})\n" ++
           s!"    (hv : {encY} ({decY} (some v)) = v) :\n" ++
-          s!"    tolean.TypeScript.IR.Expr.evalReduce fs {fuel} ρ {str acc} {str param} ({term cbBody})\n" ++
+          s!"    tolean.TypeScript.ArrayCallback.reduce {indexValue} {callbackApply [(0, acc), (1, param)]}\n" ++
           s!"      v (List.map {encX} items) = some ({encY} (List.foldl {fn} ({decY} (some v)) items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.evalReduce_foldl_val fs {fuel} ρ {str acc} {str param} _ {encY} {encX} {fn} {decY} ?_ items v hv\n" ++
           s!"  intro a x\n" ++ substHfs ++ unpack ++
@@ -1318,7 +1325,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           thms := thms.push <|
             s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
             s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
-            s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+            s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
             s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) ({consistencyName} ({nv} := {nv}){String.join arguments}) items\n" ++
@@ -1398,7 +1405,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             thms := thms.push <|
               s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
               s!"    (fuel : Nat) (ρ : Env {nv}) (items : {itemsTy}){hypotheses} :\n" ++
-              s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+              s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
               s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
               s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_ (fun _ => by simp) items ?_\n" ++
               s!"  · intro x y\n    {casesOn decls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
@@ -1448,7 +1455,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           thms := thms.push <|
             s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
             s!"    (fuel : Nat) (ρ : Env {nv}) (items : {itemsTy}) (hkeys : {condition "items"}) :\n" ++
-            s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+            s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
             s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) items ?_\n" ++
@@ -1467,36 +1474,36 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
-          s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+          s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
           s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
           s!"    (fun _ => by simp) (tolean.TypeScript.Proof.consistentOn_of_transCmp {o} (by sort_tac)) items\n" ++
           s!"  intro x y\n" ++ substHfs ++ unpack ++
           s!"  {casesOn decls vars}link_tac [{simpSet}]"
         continue
-      let (evalFn, want, result, fromLemma) := match method with
-        | .map => ("evalMap", "", s!"List.map {encY} (List.map {fn} items)",
+      let unary := callbackApply [(0, param)]
+      let (callbackCall, result, fromLemma) := match method with
+        | .map => (s!"tolean.TypeScript.ArrayCallback.map {indexValue} {unary} 0", s!"List.map {encY} (List.map {fn} items)",
             s!"evalMap_map fs {fuel} ρ {str param} _ {encX} {encY} {fn}")
-        | .mapIdx index => ("evalMapIdx", "", s!"List.map {encY} (List.mapIdx {fn} items)",
+        | .mapIdx index => (s!"tolean.TypeScript.ArrayCallback.map {indexValue} {callbackApply [(1, index), (0, param)]} 0", s!"List.map {encY} (List.mapIdx {fn} items)",
             s!"evalMapIdx_mapIdx fs {fuel} ρ {str param} {str index} _ {encX} {encY} {fn}")
-        | .filter => ("evalFilter", "", s!"List.map {encX} (List.filter {fn} items)",
+        | .filter => (s!"tolean.TypeScript.ArrayCallback.filter tolean.TypeScript.Eval.Val.truthy {indexValue} {unary}", s!"List.map {encX} (List.filter {fn} items)",
             s!"evalFilter_filter fs {fuel} ρ {str param} _ {encX} {fn}")
         -- `findLast` is `find` on the reversed list, which `link_tac` writes as
         -- `List.map encX` of the reversed elements, so the same lemma applies.
-        | .any | .find | .findLast => ("evalFind", " true", s!"Option.map {encX} (List.find? {fn} items)",
+        | .any | .find | .findLast => (s!"tolean.TypeScript.ArrayCallback.find tolean.TypeScript.Eval.Val.truthy {indexValue} {unary} true", s!"Option.map {encX} (List.find? {fn} items)",
             s!"evalFind_true fs {fuel} ρ {str param} _ {encX} {fn}")
-        | .findIndex => ("evalFindIdx", "", s!"List.findIdx? {fn} items",
+        | .findIndex => (s!"tolean.TypeScript.ArrayCallback.findIndex tolean.TypeScript.Eval.Val.truthy {indexValue} {unary}", s!"List.findIdx? {fn} items",
             s!"evalFindIdx_findIdx fs {fuel} ρ {str param} _ {encX} {fn}")
-        | .all => ("evalFind", " false", s!"Option.map {encX} (List.find? (fun x => !({fn} x)) items)",
+        | .all => (s!"tolean.TypeScript.ArrayCallback.find tolean.TypeScript.Eval.Val.truthy {indexValue} {unary} false", s!"Option.map {encX} (List.find? (fun x => !({fn} x)) items)",
             s!"evalFind_false fs {fuel} ρ {str param} _ {encX} {fn}")
         -- Written above.
-        | .sortWith _ => ("", "", "", "")
-      let (indexArg, start, intros) := match method with
+        | .sortWith _ => ("", "", "")
+      let intros := match method with
         -- The proof names the index `idx`, not by its name in the source,
         -- which could hide one of the lemma's hypotheses, such as `hI`.
-        | .mapIdx index => (s!" {str index}", " 0", "idx x")
-        | .findIndex => ("", " 0", "x")
-        | _ => ("", "", "x")
+        | .mapIdx _ => "idx x"
+        | _ => "x"
       if !childConditions.isEmpty then
         unless method matches .map | .filter | .any | .find | .all | .findIndex do
           throw s!"{file}: sort conditions in this callback need an element-restricted link lemma in {name}"
@@ -1544,7 +1551,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}){ownHyps} :\n" ++
-          s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody}){want}{start}\n" ++
+          s!"    {callbackCall}\n" ++
           s!"      (List.map {encX} items) = some ({result}) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
           "  intro x hx\n" ++ substHfs ++ unpackKeys ++
@@ -1567,7 +1574,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       thms := thms.push <|
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}){ownHyps} :\n" ++
-        s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
+        s!"    {callbackCall}\n" ++
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
         s!"  intro {intros}\n" ++ substHfs ++ unpack ++

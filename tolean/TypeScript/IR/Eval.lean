@@ -798,43 +798,6 @@ def Expr.evalLambda (fs : List (DeclRef × List String × Body)) (fuel : Nat) (�
     (fn : tolean.IR.Lambda Ty Expr) (args : List (Val N)) : Option (Val N) :=
   fn.applyBound .undefined (fun inner => Expr.eval fs fuel inner fn.body) ρ args
 
-/-- Compatibility instances; the method algorithms live in `Spec/Array`. -/
-def Expr.evalMap (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) : List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
-    (Expr.evalCallback fs fuel ρ [(0, param)] body) 0
-
-def Expr.evalMapIdx (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param index : String) (body : Expr) (start : Nat) : List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
-    (Expr.evalCallback fs fuel ρ [(1, index), (0, param)] body) start
-
-def Expr.evalCompare (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param other : String) (body : Expr) (x y : Val N) : Option Ordering :=
-  ArrayCallback.compare Eval.arrayCallbackModel.isUndefined Eval.arrayCallbackModel.sign
-    (Expr.evalCallback fs fuel ρ [(1, other), (0, param)] body) x y
-
-def Expr.evalReduce (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (acc param : String) (body : Expr) (v : Val N) : List (Val N) → Option (Val N) :=
-  ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
-    (Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) v
-
-def Expr.evalFindIdx (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) (start : Nat) : List (Val N) → Option (Option Nat) :=
-  fun xs => (fun found => found.map Prod.fst) <$>
-    ArrayCallback.search (fun i x => Val.truthy <$>
-      Expr.evalCallback fs fuel ρ [(0, param)] body [x, .num (JSNumber.ofSafeInt i)]) start xs
-
-def Expr.evalFilter (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) : List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.filter Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
-    (Expr.evalCallback fs fuel ρ [(0, param)] body)
-
-def Expr.evalFind (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) (want : Bool) : List (Val N) → Option (Option (Val N)) :=
-  ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
-    (Expr.evalCallback fs fuel ρ [(0, param)] body) want
-
 /-- Initialize immutable declarations in program order. A constant is not a
 function, so `functionsOf` does not expose it as a callable declaration.
 Initializers run in an empty local environment and see only prior constants. -/
