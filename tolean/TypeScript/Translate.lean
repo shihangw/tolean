@@ -3206,6 +3206,40 @@ end
 
 mutual
 
+/-- Check a continuing branch before compiling its continuation. Otherwise a
+later assignment could report a missing local before its declaration refuses. -/
+def callbackChangesUnsupported : Stmt → Option (Span × String)
+  | .empty _ => none
+  | .exprStmt s e =>
+    if (callbackAssignment e).isSome then none
+    else some (s, "a non-assignment expression statement")
+  | .varDecl s _ => some (s, "a declaration")
+  | .destructure s _ _ _ _ | .objectDestructure s _ _ _ _ =>
+    some (s, "a destructuring declaration")
+  | .returnStmt s _ => some (s, "a return")
+  | .forOfStmt s _ _ _ _ | .forOfPattern s _ _ _ _ | .forStmt s _ _ _ _ |
+    .whileStmt s _ _ => some (s, "a loop")
+  | .block _ ss => callbackChangesListUnsupported ss
+  | .ifStmt _ _ t f =>
+    match callbackChangesUnsupported t with
+    | some issue => some issue
+    | none =>
+      match f with
+      | some f => callbackChangesUnsupported f
+      | none => none
+  | stmt => some (stmt.span, "this statement")
+
+def callbackChangesListUnsupported : List Stmt → Option (Span × String)
+  | [] => none
+  | stmt :: rest =>
+    match callbackChangesUnsupported stmt with
+    | some issue => some issue
+    | none => callbackChangesListUnsupported rest
+
+end
+
+mutual
+
 /-- Choose standalone return lowering rather than an updating continuation.
 Soundness comes from the selected compiler, not from this syntactic test. -/
 def callbackReturns : Stmt → Bool
@@ -3249,8 +3283,12 @@ def compileCallbackBody (fuel : Nat) (tr : Env → Option Ty → Expr → TM Cod
       unless b.type == a.type do reject s "the callback branches must return the same type"
       return ⟨.ite c.value a.value b.value, false, a.type⟩
     | _ =>
-      let k ← compileCallbackBody fuel tr env expected span rest
-      compileCallbackChanges fuel tr env span stmt k
+      match callbackChangesUnsupported stmt with
+      | some (sp, construct) =>
+        reject sp s!"{construct} in a callback branch that continues is not supported"
+      | none =>
+        let k ← compileCallbackBody fuel tr env expected span rest
+        compileCallbackChanges fuel tr env span stmt k
 
 def compileCallbackArm (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
     (env : Env) (expected : Option Ty) (span : Span) (stmt : Stmt) (rest : List Stmt) : TM Code := do
@@ -3258,8 +3296,12 @@ def compileCallbackArm (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code
   if callbackReturns stmt then
     compileCallbackBody fuel tr env expected span (blockStatements stmt)
   else
-    let k ← compileCallbackBody fuel tr env expected span rest
-    compileCallbackChanges fuel tr env span stmt k
+    match callbackChangesUnsupported stmt with
+    | some (sp, construct) =>
+      reject sp s!"{construct} in a callback branch that continues is not supported"
+    | none =>
+      let k ← compileCallbackBody fuel tr env expected span rest
+      compileCallbackChanges fuel tr env span stmt k
 
 end
 

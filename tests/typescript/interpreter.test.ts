@@ -5464,13 +5464,16 @@ test.each([
     'a callback may not change captured variables'],
   ['loop',
     'return xs.map(x => { let y = 0n; while (y < x) { y += 1n; } return y; });',
-    'a callback branch that continues may contain assignments'],
+    'a loop in a callback branch that continues is not supported'],
   ['no return',
     'return xs.map(x => { const y = x + 1n; });',
     'a block callback must return a value'],
   ['continued branch declaration',
-    'return xs.map(x => { let y = x; if (x < 0n) { const z = -x; y = 0n; } return y; });',
-    'a callback branch that continues may contain assignments'],
+    'return xs.map(x => { let y = x; if (x < 0n) { const z = -x; y = z; } return y; });',
+    'a declaration in a callback branch that continues is not supported'],
+  ['nested continued branch declaration',
+    'return xs.map(x => { let y = x; if (x < 0n) { if (x < -1n) { let z = -x; y = z; } } return y; });',
+    'a declaration in a callback branch that continues is not supported'],
   ['const assignment',
     'return xs.map(x => { const y = x; y = 0n; return y; });',
     'a callback may not assign a const'],
@@ -5491,6 +5494,9 @@ test.each([
     expect(run.error, run.stderr).toBeUndefined();
     expect(run.status, run.stderr).toBe(1);
     expect(run.stderr).toContain(message);
+    if (_name.includes('declaration')) {
+      expect(run.stderr).not.toContain('only parameters and locals may be referenced');
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

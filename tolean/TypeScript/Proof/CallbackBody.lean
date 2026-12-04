@@ -241,15 +241,21 @@ theorem compileCallbackBody_sound
         rename_i hc
         simp only [pure_bind] at h
         have fallback : ∀ stmt, ¬stmt.constAssignedIn rest = true →
-            (do let k ← compileCallbackBody F tr env exp sp rest
-                compileCallbackChanges F tr env sp stmt k) ctx = .ok c ctx' →
+            (match callbackChangesUnsupported stmt with
+             | some (s, construct) =>
+               reject s s!"{construct} in a callback branch that continues is not supported"
+             | none => do let k ← compileCallbackBody F tr env exp sp rest
+                          compileCallbackChanges F tr env sp stmt k) ctx = .ok c ctx' →
             Eval.exec m fuel ρs (stmt :: rest) = some (.ret (.ok v)) := by
           intro stmt hconst h
-          simp only [bind_ok] at h
-          obtain ⟨k, st, hk, hstmt⟩ := h
-          obtain ⟨after, output, hex, _, hag, hsc, hkv⟩ := ihC _ _ _ _ _ _ _ hstmt _ _ _ ha hs hv
-          have hrest := ihB _ _ _ _ _ _ _ hk _ _ _ hag hsc hkv
-          simp [Eval.exec, hconst, hex, hrest]
+          cases hi : callbackChangesUnsupported stmt with
+          | some issue => obtain ⟨s, construct⟩ := issue; simp [hi] at h
+          | none =>
+            simp only [hi, bind_ok] at h
+            obtain ⟨k, st, hk, hstmt⟩ := h
+            obtain ⟨after, output, hex, _, hag, hsc, hkv⟩ := ihC _ _ _ _ _ _ _ hstmt _ _ _ ha hs hv
+            have hrest := ihB _ _ _ _ _ _ _ hk _ _ _ hag hsc hkv
+            simp [Eval.exec, hconst, hex, hrest]
         cases stmt with
         | returnStmt rp value =>
           cases value with
@@ -335,10 +341,13 @@ theorem compileCallbackBody_sound
       · have hbody := ihB _ _ _ _ _ _ _ h _ _ _ ha hs hv
         have hex := callbackBlock_ret m fuel stmt hbody
         simp [callbackArmResult, hex]
-      · simp only [bind_ok] at h
-        obtain ⟨k, st, hk, hstmt⟩ := h
-        obtain ⟨after, output, hex, hlen, hag, hsc, hkv⟩ := ihC _ _ _ _ _ _ _ hstmt _ _ _ ha hs hv
-        have hrest := ihB _ _ _ _ _ _ _ hk _ _ _ hag hsc hkv
-        simp [callbackArmResult, hex, hlen, hrest]
+      · cases hi : callbackChangesUnsupported stmt with
+        | some issue => obtain ⟨s, construct⟩ := issue; simp [hi] at h
+        | none =>
+          simp only [hi, bind_ok] at h
+          obtain ⟨k, st, hk, hstmt⟩ := h
+          obtain ⟨after, output, hex, hlen, hag, hsc, hkv⟩ := ihC _ _ _ _ _ _ _ hstmt _ _ _ ha hs hv
+          have hrest := ihB _ _ _ _ _ _ _ hk _ _ _ hag hsc hkv
+          simp [callbackArmResult, hex, hlen, hrest]
 
 end tolean.TypeScript.Proof
