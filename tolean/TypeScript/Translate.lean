@@ -6618,25 +6618,65 @@ def sourceOf (m : Module) : Nat → String → SourceType
       | _ => none).getD .unknown
 
 /-- `t` has a mutable array, tuple, map or set at some level, or a part
-that the translator cannot see, which counts as mutable. -/
-def mutableSomewhere (m : Module) : Nat → TypeExpr → Bool
-  | 0, _ => true
-  | fuel + 1, t => match resolveType m fuel t with
-    | none => true
-    | some t => match t with
-      | .tuple _ ro ts => !ro || ts.any (mutableSomewhere m fuel)
-      | .array .. | .ref _ "Array" [_] | .ref _ "Map" [_, _] | .ref _ "Set" [_] => true
-      | .ref _ "ReadonlyArray" [e] | .ref _ "ReadonlySet" [e] => mutableSomewhere m fuel e
-      | .ref _ "ReadonlyMap" [k, v] => mutableSomewhere m fuel k || mutableSomewhere m fuel v
-      | .union _ ts => ts.any (mutableSomewhere m fuel)
-      | .object _ fs => fs.any fun | .field _ _ _ _ t => mutableSomewhere m fuel t
-      | .ref _ name args => match interfaceFields m name args with
-        | some fs => fs.any fun | .field _ _ _ _ t => mutableSomewhere m fuel t
-        | none => !(args.isEmpty && m.decls.any fun
-          | .enum _ _ n _ => n == name
-          | _ => false)
-      | .keyword .. | .null _ | .literal .. => false
-      | _ => true
+that the translator cannot see, which counts as mutable. `visited` holds
+the aliases and interfaces that enclose `t`. On a cycle, only the type
+arguments can bring a collection that the first visit did not see, so a
+recursive type without a collection has none. -/
+def mayMutable (m : Module) : Nat → List String → TypeExpr → Bool
+  | 0, _, _ => true
+  | fuel + 1, visited, t => match t with
+    | .paren _ t => mayMutable m fuel visited t
+    | .tuple _ ro ts => !ro || ts.any (mayMutable m fuel visited)
+    | .array .. => true
+    | .union _ ts => ts.any (mayMutable m fuel visited)
+    | .object _ fs => fs.any fun | .field _ _ _ _ t => mayMutable m fuel visited t
+    | .ref _ name args =>
+      if visited.contains name then args.any (mayMutable m fuel visited)
+      else match aliasOf m name args with
+      | some u => mayMutable m fuel (name :: visited) u
+      | none => match name, args with
+        | "Array", [_] | "Map", [_, _] | "Set", [_] => true
+        | "ReadonlyArray", [e] | "ReadonlySet", [e] => mayMutable m fuel visited e
+        | "ReadonlyMap", [k, v] => mayMutable m fuel visited k || mayMutable m fuel visited v
+        | _, _ => match interfaceFields m name args with
+          | some fs => fs.any fun | .field _ _ _ _ t => mayMutable m fuel (name :: visited) t
+          | none => !(args.isEmpty && m.decls.any fun
+            | .enum _ _ n _ => n == name
+            | _ => false)
+    | .keyword .. | .null _ | .literal .. => false
+    | _ => true
+
+/-- `mayMutable` from the top of a type. -/
+def mutableSomewhere (m : Module) (fuel : Nat) (t : TypeExpr) : Bool := mayMutable m fuel [] t
+
+/-- The readonly check does not model `t`, after aliases: an indexed access
+type, a predicate, or a name that is not a collection, an alias, an
+interface or an enum of the module. -/
+def opaqueType (m : Module) : TypeExpr → Bool
+  | .indexed .. | .predicate .. => true
+  | .ref _ name args =>
+    !(["Array", "ReadonlyArray", "Map", "ReadonlyMap", "Set", "ReadonlySet"].contains name) &&
+    (aliasOf m name args).isNone && (interfaceFields m name args).isNone &&
+    !(args.isEmpty && m.decls.any fun
+      | .enum _ _ n _ => n == name
+      | _ => false)
+  | _ => false
+
+/-- `t` uses an indexed access type, such as `P["value"]`, at some level,
+through aliases and interfaces. -/
+def hasIndexed (m : Module) : Nat → List String → TypeExpr → Bool
+  | 0, _, _ => true
+  | fuel + 1, visited, t => match t with
+    | .indexed .. => true
+    | .paren _ t | .array _ t | .predicate _ _ t => hasIndexed m fuel visited t
+    | .union _ ts | .tuple _ _ ts => ts.any (hasIndexed m fuel visited)
+    | .object _ fs => fs.any fun | .field _ _ _ _ t => hasIndexed m fuel visited t
+    | .ref _ name args =>
+      args.any (hasIndexed m fuel visited) || (!visited.contains name &&
+        (((aliasOf m name args).map (hasIndexed m fuel (name :: visited))).getD false ||
+         ((interfaceFields m name args).map fun fs =>
+            fs.any fun | .field _ _ _ _ t => hasIndexed m fuel (name :: visited) t).getD false))
+    | _ => false
 
 /-- `t` is a readonly array, tuple, map or set at its top. -/
 def readonlyTop : TypeExpr → Bool
@@ -6665,13 +6705,28 @@ def readonlyIntoMutable (m : Module) : Nat → SourceType → Option TypeExpr �
         | some st => readonlyIntoMutable m fuel (.ty st) (some ft)
         | none => mutableSomewhere m fuel ft
       | _, _ => mutableSomewhere m fuel t
+    -- The same alias or interface on both sides differs only in its type
+    -- arguments, so they alone can bring a readonly collection.
+    let sameRef (s t : TypeExpr) : Option Bool :=
+      match s, t with
+      | .ref _ sn sargs, .ref _ tn targs =>
+        if sn == tn && sargs.length == targs.length &&
+            ((aliasOf m sn sargs).isSome || (interfaceFields m sn sargs).isSome) then
+          some ((sargs.zip targs).any fun (a, b) => readonlyIntoMutable m fuel (.ty a) (some b))
+        else none
+      | _, _ => none
     match src with
     | .either a b => readonlyIntoMutable m fuel a tgt || readonlyIntoMutable m fuel b tgt
     | .scalar => false
     | .deep | .unknown => tgt.all (mutableSomewhere m fuel)
     | .ty s => match tgt with
       | none => true
-      | some tgt => match resolveType m fuel s, resolveType m fuel tgt with
+      | some tgt =>
+        -- A target without a mutable collection takes any source.
+        if !mutableSomewhere m fuel tgt then false else
+        match sameRef s tgt with
+        | some r => r
+        | none => match resolveType m fuel s, resolveType m fuel tgt with
         | none, _ | _, none => true
         | some (.union _ ss), _ => ss.any fun s => match s with
           | .null _ => false
@@ -6679,7 +6734,12 @@ def readonlyIntoMutable (m : Module) : Nat → SourceType → Option TypeExpr �
         | some s, some (.union _ ts) =>
           let ts := ts.filter fun | .null _ => false | _ => true
           !ts.isEmpty && ts.all fun t => readonlyIntoMutable m fuel (.ty s) (some t)
-        | some s, some t => match t with
+        | some s, some t =>
+          -- A source form that the check does not model refuses.
+          if opaqueType m s then true else
+          match sameRef s t with
+          | some r => r
+          | none => match t with
           | .tuple _ ro ts =>
             (!ro && readonlyTop s) || ts.zipIdx.any fun (t, j) =>
               readonlyIntoMutable m fuel (elemAt m fuel (.ty s) (some j)) (some t)
@@ -6743,29 +6803,19 @@ through every declaration, and for deep types at each step. When it runs
 out, the check refuses. -/
 def flowFuel (m : Module) : Nat := (m.decls.length + 1) * 64
 
-/-- A constant whose type `t` holds a map or a set, at any level the
-translator can see. -/
-def holdsTable (m : Module) : Nat → SourceType → Bool
-  | 0, _ => true
-  | fuel + 1, src => match src with
-    | .either a b => holdsTable m fuel a || holdsTable m fuel b
-    | .scalar | .deep => false
-    | .unknown => true
-    | .ty t => typeHolds fuel t
-where
-  typeHolds : Nat → TypeExpr → Bool
-    | 0, _ => true
-    | fuel + 1, t => match resolveType m fuel t with
-      | none => true
-      | some t => match t with
-        | .ref _ c args =>
-          c == "Map" || c == "Set" || c == "ReadonlyMap" || c == "ReadonlySet" ||
-          args.any (typeHolds fuel) ||
-          ((interfaceFields m c args).map fun fs => fs.any fun | .field _ _ _ _ t => typeHolds fuel t).getD false
-        | .tuple _ _ ts | .union _ ts => ts.any (typeHolds fuel)
-        | .array _ t => typeHolds fuel t
-        | .object _ fs => fs.any fun | .field _ _ _ _ t => typeHolds fuel t
-        | _ => false
+/-- Why the initializer `init` of a module constant with the declared type
+`type` leaves the subset, for the table and `as const` rules, or none.
+They apply only in a module that `addsConstForms` marks, because main
+refused every such module. In any other module the translator behaves as
+main does. The readonly check there does not follow an indexed access
+type, so such a module refuses one. -/
+def constTableError (m : Module) (readonlyAnn : Bool) (type : Option TypeExpr) (s : Span) (init : Expr) :
+    Option (Span × String) :=
+  if addsConstForms m then
+    if type.any (hasIndexed m (flowFuel m) []) then
+      some (s, "an indexed access type, such as P[\"value\"], is not supported in a module with a destructuring constant or a map or set constant, because the readonly check cannot follow it")
+    else tableInitError readonlyAnn true (fun _ => false) init
+  else none
 
 /-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
 `bigintValueOf` can work out, but that is not a literal. -/
@@ -6888,9 +6938,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
   let readonlyAnn := d.type.any (readonlyType m 16)
   let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
-  if let some (sp, message) := tableInitError readonlyAnn (addsConstForms m)
-      (fun n => holdsTable m (flowFuel m) (sourceOf m (flowFuel m) n)) init then
-    reject sp message
+  if let some (sp, message) := constTableError m readonlyAnn d.type s init then reject sp message
   if ctx.preparingConstants then
     declareTopLevel s d.name
   else
@@ -6909,7 +6957,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
     let type ← match declared with
       | some type =>
         if !code.type.assignableTo type then reject s "the constant value does not have the declared type"
-        else if d.type.any fun ann => readonlyFlowError m (flowFuel m) (some ann) init then
+        else if addsConstForms m && d.type.any fun ann => readonlyFlowError m (flowFuel m) (some ann) init then
           reject s mutableAnnotationMessage
         else pure type
       | none => pure code.type
@@ -6941,7 +6989,7 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
   let readonlyAnn := type.any (readonlyType m 16)
   let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
-  if let some (sp, message) := tableInitError readonlyAnn true (fun _ => false) init then reject sp message
+  if let some (sp, message) := constTableError m readonlyAnn type s init then reject sp message
   isolated do
     unless ctx.preparingConstants do modify fun c => { c with constants := [] }
     names.forM fun name => declareTopLevel s name

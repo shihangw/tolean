@@ -1808,7 +1808,7 @@ theorem translateConstant_ok {md : Module} {sp : Span} {ex : Bool} {d : VarDecl}
     obtain ⟨_, _, h, -⟩ := h
     exact absurd h (reject_ne_ok _ _ _ _ _)
   simp only at h
-  generalize tableInitError _ _ _ _ = r at h
+  generalize constTableError _ _ _ _ _ = r at h
   rcases r with _ | ⟨sp', msg'⟩
   rotate_left
   · simp only [bind_ok] at h

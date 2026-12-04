@@ -42,17 +42,24 @@ accepted program.
   the type that `as const` or an alias gives it, and follows elements and
   fields. It unfolds type aliases at every level, and it fills in the type
   arguments of a generic interface or alias. A type without a collection
-  never counts. The analysis fails closed: a type it cannot see that may
-  hold a collection, or any type when its fuel runs out, counts as a
-  refusal when the target is mutable. The fuel grows with the number
-  of declarations. A constant with a mutable declared type, or a fresh
-  literal, may fill a mutable type, as TypeScript allows. TypeScript
-  refuses the other case too.
-- `as const` on an operand that is not a literal, in any constant of a
-  module that has a destructuring constant or builds a table (TS1355).
-  Main refused every such module, so the rule is uniform: only a module
-  that main could accept keeps main's leniency. Main accepts such an
-  operand in a plain constant, and #465 tracks that.
+  never counts. `mayMutable` keeps the aliases and interfaces it has
+  entered, so a recursive type ends: on a cycle only the type arguments
+  can bring a new collection. The same alias or interface on both sides
+  compares only its type arguments. The analysis fails closed: a type
+  form it does not model, such as an indexed access type or a name it
+  cannot see, counts as a refusal when the target is mutable. A constant
+  with a mutable declared type, or a fresh literal, may fill a mutable
+  type, as TypeScript allows.
+- An indexed access type in the declared type of a constant, in a module
+  with a table or a pattern. The readonly check does not model it.
+- `as const` on an operand that is not a literal, in a module with a
+  table or a pattern (TS1355).
+
+These checks apply only in a module with a destructuring constant or a
+table, which `addsConstForms` finds. Main refused every such module. Any
+other module keeps main's behavior exactly, so this change cannot refuse a
+program that main accepts. Main's own gaps there are tracked as issues:
+#465 for `as const` and #466 for the readonly check.
 - A table built from anything other than an array literal, such as
   `new Map(PAIRS)` or a spread. The proof would need to know that the
   other value is a list of entries, which the constant check does not show.

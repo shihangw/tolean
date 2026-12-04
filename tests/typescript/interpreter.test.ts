@@ -456,6 +456,10 @@ test('top-level constant expressions and readonly values agree with Node', async
 });
 
 test('the translator refuses constant initializers that depend on time, order or aliasing', () => {
+  // Main accepts a readonly constant in a mutable place when the module has
+  // no table and no pattern, and such a module keeps main's behavior. So
+  // these refusals put a pattern in the module.
+  const PATTERN = 'const [Z0, Z1]: readonly [number, number] = [0, 1];\n';
   const sources = [
     'const A = Date.now();\nexport function read(): number { return A; }',
     'const A = Math.random();\nexport function read(): number { return A; }',
@@ -484,7 +488,7 @@ test('the translator refuses constant initializers that depend on time, order or
     'const T = [new Set<number>([1])] as const;\nexport function read(): number { return T.length; }',
     // A readonly constant cannot fill a mutable annotation (TS4104, TS2740).
     'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: [number, string] = P;\nexport function read(): number { return A; }',
-    'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
     'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: Map<string, number> = M;\nexport function read(): number { return N.size; }',
     // Parentheses do not hide the operand of `as const` (TS1355).
     'const M: ReadonlyMap<string, number> = (new Map([["a", 1]])) as const;\nexport function read(): number { return M.size; }',
@@ -493,12 +497,12 @@ test('the translator refuses constant initializers that depend on time, order or
     'const S: ReadonlySet<number> = (true ? new Set([1]) : new Set([2])) as const;\nexport function read(): number { return S.size; }',
     // A source whose declared or inferred type is readonly cannot fill a
     // mutable type (TS4104), also through an alias, a field or a pattern.
-    'const P = [1, 2] as const;\nconst Q: number[] = P;\nexport function read(): number { return Q.length; }',
+    PATTERN + 'const P = [1, 2] as const;\nconst Q: number[] = P;\nexport function read(): number { return Q.length; }',
     'const P: readonly [number, string] = [4, "s"];\nconst Q = P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
-    'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q: [number, string] = true ? R : P;\nexport function read(): number { return Q[0]; }',
-    'interface Box { readonly xs: number[]; readonly n: number; }\nconst XS: ReadonlyArray<number> = [1, 2];\nconst B: Box = { xs: XS, n: 1 } as const;\nexport function read(): number { return B.n; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q: [number, string] = true ? R : P;\nexport function read(): number { return Q[0]; }',
+    PATTERN + 'interface Box { readonly xs: number[]; readonly n: number; }\nconst XS: ReadonlyArray<number> = [1, 2];\nconst B: Box = { xs: XS, n: 1 } as const;\nexport function read(): number { return B.n; }',
     'const [P, N]: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst Q: [number, number] = P;\nexport function read(): number { return Q[0] + N; }',
-    'type Pair = [number, string];\nconst P: readonly [number, string] = [4, "s"];\nconst Q: Pair = P;\nexport function read(): number { return Q[0]; }',
+    PATTERN + 'type Pair = [number, string];\nconst P: readonly [number, string] = [4, "s"];\nconst Q: Pair = P;\nexport function read(): number { return Q[0]; }',
     // The source analysis fails closed: parentheses, conditionals, field
     // aliases, long alias chains and target aliases keep a readonly source.
     'const P: readonly [number, string] = [4, "s"];\nconst Q = ((P));\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
@@ -532,14 +536,14 @@ test('the translator refuses constant initializers that depend on time, order or
   }
 });
 
-// The review probes of the module constant tables, with tsc's diagnostics
-// and the translator's verdict. A probe that tsc refuses stays refused,
-// except a plain constant with 'as const' on an operand that is not a
-// literal, which main accepted before tables (issue 465). Each accepted
-// probe returns what Node returns.
+// The review probes of the module constant tables, with tsc's diagnostics,
+// main's verdict and the translator's verdict. A probe that tsc refuses
+// stays refused, unless main accepted the same program, because a module
+// that main accepts keeps main's behavior. Each accepted probe returns what
+// Node returns.
 test('the review probes of module constant tables keep their verdicts and agree with Node', async () => {
   const probes = JSON.parse(readFileSync(new URL('./constantTableProbes.json', import.meta.url), 'utf8')) as
-    Array<{ name: string; source: string; tsc: Array<number>; accepted: boolean }>;
+    Array<{ name: string; source: string; tsc: Array<number>; mainAccepted: boolean; accepted: boolean }>;
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: probes.map(probe => ({
       source: probe.source, calls: [{ function: 'read', args: [] }],
@@ -549,7 +553,8 @@ test('the review probes of module constant tables keep their verdicts and agree 
   const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
   for (const [index, probe] of probes.entries()) {
     const result = results[index];
-    if (probe.tsc.length > 0 && probe.accepted) expect(probe.tsc, probe.name).toEqual([1355]);
+    if (probe.tsc.length > 0 && probe.accepted) expect(probe.mainAccepted, probe.name).toBe(true);
+    if (probe.mainAccepted && probe.tsc.length === 0) expect(probe.accepted, probe.name).toBe(true);
     if (!result?.parsed) {
       expect(probe.accepted, probe.name).toBe(false);
       continue;

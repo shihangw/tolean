@@ -863,21 +863,26 @@ The translator refuses these forms:
   `as const` does not help. TypeScript refuses it on a `new Map(...)`, also
   inside parentheses or a conditional. On an array, it does not make a
   table inside the array readonly.
-- A constant with a mutable declared type, such as `[number, string]` or
+- In a module with a destructuring constant or a map or set constant, a
+  constant with a mutable declared type, such as `[number, string]` or
   `Map<K, V>`, that reads a constant whose type is readonly. TypeScript
   refuses this too, because a readonly value cannot fill a mutable type.
   The check follows the declared type of each constant, or the type that
-  `as const`, parentheses, a conditional or an alias gives it. It also
-  follows type aliases into elements and fields at every level, and it
-  fills in the type arguments of a generic interface or alias. A type
-  without an array, a tuple, a map or a set never counts. When it cannot
-  see a type that may hold one, it refuses the program if the target is
-  mutable. A
-  constant with a mutable declared type and a fresh literal may still fill
-  a mutable type.
-- `as const` on an operand that is not a literal, in any constant of a
-  module that has a destructuring constant or builds a map or a set
-  (TS1355).
+  `as const`, parentheses, a conditional or an alias gives it. It follows
+  type aliases into elements and fields at every level, and it fills in
+  the type arguments of a generic interface or alias. A type without an
+  array, a tuple, a map or a set never counts, even when it refers to
+  itself. When the check cannot see a type that may hold one, it refuses
+  the program if the target is mutable. A constant with a mutable declared
+  type and a fresh literal may still fill a mutable type. A module without
+  these constants keeps the behavior it had before tables. Issue #466
+  tracks the readonly check there.
+- In such a module, an indexed access type, such as `P["value"]`, in the
+  declared type of a constant. The readonly check does not follow it, so
+  it refuses it with its own message. The parser refuses mapped,
+  conditional and `keyof` types anywhere.
+- In such a module, `as const` on an operand that is not a literal
+  (TS1355). Issue #465 tracks other modules.
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
   the other value is a list of entries that no alias changes.
