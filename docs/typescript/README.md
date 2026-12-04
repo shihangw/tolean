@@ -160,9 +160,11 @@ with an optional parameter:
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
 The parser accepts multi-line block bodies, including nested callbacks,
-conditionals, loops and early returns. For `map`, `filter`, `some`, `every`
-and `find`, the translator accepts a block callback with one named parameter
-and initialized `const` or `let` declarations. It also accepts reassignment
+conditionals, loops and early returns. Every translated array callback
+accepts either an expression or a block body: `map` (also with an index),
+`filter`, `some`, `every`, `find`, `findIndex`, `findLast`, `reduce`, `sort`
+and `toSorted`. A block may contain initialized `const` or `let`
+declarations. It also accepts reassignment
 of a `let` local with `=`, `+=`, `-=` or `*=`.
 The callback may read captured variables and contain nested callbacks, but it
 may not change a captured variable. Both branches of an `if` may return.
@@ -180,14 +182,17 @@ return xs.map(x => {
 
 The translator still refuses loops inside callbacks. Its callback proof
 relates expression lets and conditionals to the original statement evaluator.
-A loop needs a separate proof that accounts for loop state and evaluator
-fuel. The translator also refuses declarations inside a branch that continues
+A loop needs the Stage 2 follow-up: shared local-function statement lowering
+and a combined expression/statement proof accounting for loop state and
+evaluator fuel. The translator also refuses declarations inside a branch that continues
 after the `if`, because that branch must drop its new locals before the
 continuation runs. A branch that returns may declare locals.
 
-Block callbacks with tuple patterns or index parameters are still refused.
-Parsing those forms does not mean that they translate. An expression body
-keeps the broader array-method support described below.
+Both body forms use the same parameter preparation: an element may be an
+array pattern for a tuple element, `map` may bind an index, `reduce` binds
+an accumulator and an element, and sorting binds two elements. The callback
+cannot bind the implicit array argument. A unary callback ignores the
+implicit index and array values supplied by the method.
 
 Block-bodied arrow expressions are not supported where an enclosing `<` or `<<`
 type-argument probe can scan into the body, even through parentheses, array
@@ -1539,12 +1544,16 @@ Tolean rejects these, among others:
   also refuses a function that changes such a collection and has another
   variable of the same name in a different block. Rename one of them.
 - An arrow function anywhere except as the callback of `map`, `filter`,
-  `some`, `every` and `find`, or as a local function in a `const`, and a
+  `some`, `every`, `find`, `findIndex`, `findLast`, `reduce`, `sort` or
+  `toSorted`, or as a local function in a `const`, and a
   named function as a callback. A callback
-  of `map` may take the index as its second parameter. The other callbacks
+  of `map` may take the index as its second parameter. A reducer binds its
+  accumulator and element; a comparator binds two elements. Other callbacks
   take one parameter, and no callback may take the array, which JS passes
-  too. A later step will translate those. The body of a callback must not assign, and
-  for every method but `map` it must give a boolean. Tolean also refuses
+  too. A callback may assign its own `let` locals, but not captured
+  variables. Predicate methods require a boolean result; comparators
+  require a number, and a reducer's result has its accumulator's type.
+  Tolean also refuses
   `find` on an array of nullable values, because Lean's `none` would stand
   for both `null` and `undefined`.
 - A spread anywhere but first in an object literal, a spread of a value that

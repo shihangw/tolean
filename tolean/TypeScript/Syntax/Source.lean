@@ -260,69 +260,6 @@ def Property.wordsOf : List Property → List (List Word)
   | p :: ps => p.words :: Property.wordsOf ps
 
 
-/-- Statement words used by the legacy token-summary proofs. The callback
-printer now joins `Stmt.lines` directly. -/
-def Stmt.blockWords : Stmt → List Word
-  | .varDecl _ ⟨kind, name, type, init⟩ =>
-    [kind.word, identWord name] ++ typeAnnotation type ++
-      (match init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
-  | .destructure _ kind p type init =>
-    [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
-  | .objectDestructure _ kind p type init =>
-    [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
-  | .exprStmt _ e => e.words ++ [punctWord ";"]
-  | .returnStmt _ none => [keywordWord "return", punctWord ";"]
-  | .returnStmt _ (some e) => keywordWord "return" :: e.words ++ [punctWord ";"]
-  | .ifStmt _ test t none =>
-    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ t.blockWords
-  | .ifStmt _ test t (some e) =>
-    keywordWord "if" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ t.blockWords ++
-      lineBreak :: keywordWord "else" :: lineBreak :: e.blockWords
-  | .forOfStmt _ kind name iterable body =>
-    keywordWord "for" :: punctWord "(" :: kind.word :: identWord name :: identWord "of" :: iterable.words ++
-      [punctWord ")", lineBreak] ++ body.blockWords
-  | .forOfPattern _ kind p iterable body =>
-    keywordWord "for" :: punctWord "(" :: kind.word :: p.words ++ identWord "of" :: iterable.words ++
-      [punctWord ")", lineBreak] ++ body.blockWords
-  | .forStmt _ init test update body =>
-    keywordWord "for" :: punctWord "(" ::
-      (match init with
-        | some ⟨kind, name, type, init⟩ =>
-          [kind.word, identWord name] ++ typeAnnotation type ++
-            (match init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
-        | none => [punctWord ";"]) ++
-      (match test with | some e => e.words | none => []) ++ punctWord ";" ::
-      (match update with | some e => e.words | none => []) ++ [punctWord ")", lineBreak] ++ body.blockWords
-  | .whileStmt _ test body =>
-    keywordWord "while" :: punctWord "(" :: test.words ++ [punctWord ")", lineBreak] ++ body.blockWords
-  | .block _ body => punctWord "{" :: lineBreak :: Stmt.blockWordsOf body ++ [punctWord "}"]
-  | .breakStmt _ => [keywordWord "break", punctWord ";"]
-  | .continueStmt _ => [keywordWord "continue", punctWord ";"]
-  | .empty _ => [punctWord ";"]
-  | .switchStmt _ disc clauses =>
-    keywordWord "switch" :: punctWord "(" :: disc.words ++ [punctWord ")", punctWord "{", lineBreak] ++
-      Stmt.clauseBlockWords clauses ++ [punctWord "}"]
-  | .throwStmt _ e => keywordWord "throw" :: e.words ++ [punctWord ";"]
-  | .tryCatch _ b n h =>
-    keywordWord "try" :: lineBreak :: b.blockWords ++
-      [lineBreak, keywordWord "catch", punctWord "(", identWord n, punctWord ")", lineBreak] ++ h.blockWords
-  | .funDecl _ name typeParams params returnType body =>
-    let head := keywordWord "function" :: identWord name :: typeParamWords typeParams ++
-      enclose "(" ")" (params.map Param.words) ++ typeAnnotation returnType
-    head ++ callbackGap head ++ body.blockWords
-
-def Stmt.blockWordsOf : List Stmt → List Word
-  | [] => []
-  | s :: ss => s.blockWords ++ lineBreak :: Stmt.blockWordsOf ss
-
-def Stmt.clauseBlockWords : List (Option Expr × List Stmt) → List Word
-  | [] => []
-  | (test, body) :: cs =>
-    (match test with
-      | some e => keywordWord "case" :: e.words ++ [punctWord ":", lineBreak]
-      | none => [keywordWord "default", punctWord ":", lineBreak]) ++
-      Stmt.blockWordsOf body ++ Stmt.clauseBlockWords cs
-
 def VarDecl.words : VarDecl → List Word
   | ⟨kind, name, type, init⟩ =>
     [kind.word, identWord name] ++ typeAnnotation type ++
@@ -395,6 +332,17 @@ def Stmt.clauseLines (depth : Nat) : List (Option Expr × List Stmt) → List Li
   | (test, body) :: cs => (depth, clauseHead test) :: Stmt.linesOf (depth + 1) body ++ Stmt.clauseLines depth cs
 
 end
+
+/-- Proof summaries project the sole statement printer. They have no
+recursive statement cases of their own. -/
+def Stmt.blockWords (s : Stmt) : List Word :=
+  joinWordLines ((s.lines 0).map Prod.snd)
+
+def Stmt.blockWordsOf (ss : List Stmt) : List Word :=
+  ((Stmt.linesOf 0 ss).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
+
+def Stmt.clauseBlockWords (cs : List (Option Expr × List Stmt)) : List Word :=
+  ((Stmt.clauseLines 0 cs).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
 
 /-- `const [a, b]: T = init;`. -/
 def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :

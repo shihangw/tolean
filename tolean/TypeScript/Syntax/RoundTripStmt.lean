@@ -37,38 +37,6 @@ abbrev BlocksRead (T : Edition) (f depth : Nat) : Prop :=
 the statement is. -/
 def Stmt.wordLines (st : Stmt) : List (List Word) := (st.lines 0).map Prod.snd
 
-mutual
-
-theorem Stmt.lines_words : ∀ (st : Stmt) (d : Nat), (st.lines d).map Prod.snd = (st.lines 0).map Prod.snd
-  | .ifStmt _ test t none, d => by simp [Stmt.lines, Stmt.lines_words t (d + 1), Stmt.lines_words t 1]
-  | .ifStmt _ test t (some e), d => by
-    simp [Stmt.lines, Stmt.lines_words t (d + 1), Stmt.lines_words t 1, Stmt.lines_words e (d + 1),
-      Stmt.lines_words e 1]
-  | .forOfStmt _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
-  | .forOfPattern _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
-  | .forStmt _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
-  | .whileStmt _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
-  | .block _ body, d => by simp [Stmt.lines, Stmt.linesOf_words body (d + 1), Stmt.linesOf_words body 1]
-  | .switchStmt _ _ cs, d => by
-    simp [Stmt.lines, Stmt.clauseLines_words cs (d + 1), Stmt.clauseLines_words cs 1]
-  | .funDecl _ _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body d]
-  | .tryCatch _ b _ h, d => by simp [Stmt.lines, Stmt.lines_words b d, Stmt.lines_words h d]
-  | .varDecl .., _ | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _ | .returnStmt _ none, _ | .returnStmt _ (some _), _
-  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by simp [Stmt.lines]
-
-theorem Stmt.linesOf_words : ∀ (ss : List Stmt) (d : Nat),
-    (Stmt.linesOf d ss).map Prod.snd = (Stmt.linesOf 0 ss).map Prod.snd
-  | [], _ => rfl
-  | s :: ss, d => by simp [Stmt.linesOf, Stmt.lines_words s d, Stmt.linesOf_words ss d]
-
-theorem Stmt.clauseLines_words : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
-    (Stmt.clauseLines d cs).map Prod.snd = (Stmt.clauseLines 0 cs).map Prod.snd
-  | [], _ => rfl
-  | (_, b) :: cs, d => by
-    simp [Stmt.clauseLines, Stmt.linesOf_words b (d + 1), Stmt.linesOf_words b 1, Stmt.clauseLines_words cs d]
-
-end
-
 theorem Laid.append : ∀ {ts : List Token} {l₁ l₂ : List (List Word)}, Laid ts (l₁ ++ l₂) →
     ∃ a b, ts = a ++ b ∧ Laid a l₁ ∧ Laid b l₂ ∧ (l₁ ≠ [] → LineBoundary (l₁.getLastD []) b)
   | ts, [], l₂, h => ⟨[], ts, rfl, rfl, h, fun h => absurd rfl h⟩
@@ -3731,6 +3699,12 @@ theorem stmts_read_mono {T : Edition} {small large : Nat} {fn loop : Bool} {st :
   stmts_read T large fn loop st hw (Nat.le_trans hn hf)
 
 /-! ### Depth bounds for budgeted readers -/
+
+attribute [local simp] joinWordLines_flatten callbackLines_flatten
+  Stmt.lines Stmt.linesOf Stmt.clauseLines
+  Stmt.lines_words Stmt.linesOf_words Stmt.clauseLines_words
+  Stmt.blockWords Stmt.blockWordsOf Stmt.clauseBlockWords VarDecl.words clauseHead
+  Function.comp_def
 
 mutual
 

@@ -1270,10 +1270,54 @@ theorem VarDecl.words_eq (d : VarDecl) :
   rcases d with ⟨k, n, ty, init⟩
   cases init <;> simp only [VarDecl.words]
 
+mutual
+
+theorem Stmt.lines_words : ∀ (st : Stmt) (d : Nat), (st.lines d).map Prod.snd = (st.lines 0).map Prod.snd
+  | .ifStmt _ test t none, d => by simp [Stmt.lines, Stmt.lines_words t (d + 1), Stmt.lines_words t 1]
+  | .ifStmt _ test t (some e), d => by
+    simp [Stmt.lines, Stmt.lines_words t (d + 1), Stmt.lines_words t 1, Stmt.lines_words e (d + 1),
+      Stmt.lines_words e 1]
+  | .forOfStmt _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
+  | .forOfPattern _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
+  | .forStmt _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
+  | .whileStmt _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body (d + 1), Stmt.lines_words body 1]
+  | .block _ body, d => by simp [Stmt.lines, Stmt.linesOf_words body (d + 1), Stmt.linesOf_words body 1]
+  | .switchStmt _ _ cs, d => by
+    simp [Stmt.lines, Stmt.clauseLines_words cs (d + 1), Stmt.clauseLines_words cs 1]
+  | .funDecl _ _ _ _ _ body, d => by simp [Stmt.lines, Stmt.lines_words body d]
+  | .tryCatch _ b _ h, d => by simp [Stmt.lines, Stmt.lines_words b d, Stmt.lines_words h d]
+  | .varDecl .., _ | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _ | .returnStmt _ none, _ | .returnStmt _ (some _), _
+  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by simp [Stmt.lines]
+
+theorem Stmt.linesOf_words : ∀ (ss : List Stmt) (d : Nat),
+    (Stmt.linesOf d ss).map Prod.snd = (Stmt.linesOf 0 ss).map Prod.snd
+  | [], _ => rfl
+  | s :: ss, d => by simp [Stmt.linesOf, Stmt.lines_words s d, Stmt.linesOf_words ss d]
+
+theorem Stmt.clauseLines_words : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
+    (Stmt.clauseLines d cs).map Prod.snd = (Stmt.clauseLines 0 cs).map Prod.snd
+  | [], _ => rfl
+  | (_, b) :: cs, d => by
+    simp [Stmt.clauseLines, Stmt.linesOf_words b (d + 1), Stmt.linesOf_words b 1, Stmt.clauseLines_words cs d]
+
+end
+
 theorem Stmt.lines_ne_nil (s : Stmt) (d : Nat) : s.lines d ≠ [] := by
   cases s <;> simp [Stmt.lines]
   · rename_i _ v; cases v <;> simp [Stmt.lines]
   · rename_i _ _ _ e; cases e <;> simp [Stmt.lines]
+
+theorem Stmt.linesOf_append (d : Nat) (a b : List Stmt) :
+    Stmt.linesOf d (a ++ b) = Stmt.linesOf d a ++ Stmt.linesOf d b := by
+  induction a with
+  | nil => rfl
+  | cons s ss ih => simp [Stmt.linesOf, ih, List.append_assoc]
+
+theorem Stmt.clauseLines_append (d : Nat) (a b : List (Option Expr × List Stmt)) :
+    Stmt.clauseLines d (a ++ b) = Stmt.clauseLines d a ++ Stmt.clauseLines d b := by
+  induction a with
+  | nil => rfl
+  | cons item items ih => cases item; simp [Stmt.clauseLines, ih, List.append_assoc]
 
 theorem lastD_cons_nonempty {α : Type} (x z : α) (xs : List α) (h : xs ≠ []) :
     (x :: xs).getLastD z = xs.getLastD z := by
@@ -1325,54 +1369,20 @@ mutual
 theorem Stmt.blockWords_lines : ∀ (s : Stmt) (d : Nat),
     s.blockWords ++ [lineBreak] =
       ((s.lines d).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
-  | .varDecl _ ⟨k, n, t, i⟩, d => by
-    cases i <;> simp [Stmt.blockWords, Stmt.lines, VarDecl.words]
-  | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
-  | .returnStmt _ none, _ | .returnStmt _ (some _), _
-  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
-    simp [Stmt.blockWords, Stmt.lines]
-  | .ifStmt _ _ t none, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines t (d + 1), List.append_assoc]
-  | .ifStmt _ _ t (some e), d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines t (d + 1),
-      ← Stmt.blockWords_lines e (d + 1), List.append_assoc]
-  | .forOfStmt _ _ _ _ b, d | .forOfPattern _ _ _ _ b, d | .whileStmt _ _ b, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
-  | .forStmt _ i t u b, d => by
-    cases i with
-    | none =>
-      cases t <;> cases u <;>
-        simp [Stmt.blockWords, Stmt.lines, forInitWords, optWords,
-          ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
-    | some i =>
-      rcases i with ⟨_, _, _, _ | _⟩ <;> cases t <;> cases u <;>
-        simp [Stmt.blockWords, Stmt.lines, forInitWords, optWords, VarDecl.words,
-          ← Stmt.blockWords_lines b (d + 1), List.append_assoc]
-  | .block _ b, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWordsOf_lines b (d + 1), List.append_assoc]
-  | .switchStmt _ _ cs, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.clauseBlockWords_lines cs (d + 1), List.append_assoc]
-  | .tryCatch _ b _ h, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b d,
-      ← Stmt.blockWords_lines h d, List.append_assoc]
-  | .funDecl _ _ _ _ _ b, d => by
-    simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b d, List.append_assoc]
+  | s, d => by
+    rw [Stmt.lines_words s d]
+    unfold Stmt.blockWords
+    rw [← Stmt.callbackGap_last_lines s 0]
+    exact joinWordLines_trailing _ (by simp)
 
 theorem Stmt.blockWordsOf_lines : ∀ (ss : List Stmt) (d : Nat),
     Stmt.blockWordsOf ss = ((Stmt.linesOf d ss).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
-  | [], _ => rfl
-  | s :: ss, d => by
-    simp [Stmt.blockWordsOf, Stmt.linesOf, ← Stmt.blockWords_lines s d,
-      ← Stmt.blockWordsOf_lines ss d, List.append_assoc]
+  | ss, d => by simp only [Stmt.blockWordsOf, Stmt.linesOf_words ss d]
 
 theorem Stmt.clauseBlockWords_lines : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
     Stmt.clauseBlockWords cs =
       ((Stmt.clauseLines d cs).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
-  | [], _ => rfl
-  | (t, b) :: cs, d => by
-    cases t <;>
-      simp [Stmt.clauseBlockWords, Stmt.clauseLines, clauseHead,
-        ← Stmt.blockWordsOf_lines b (d + 1), ← Stmt.clauseBlockWords_lines cs d, List.append_assoc]
+  | cs, d => by simp only [Stmt.clauseBlockWords, Stmt.clauseLines_words cs d]
 
 end
 

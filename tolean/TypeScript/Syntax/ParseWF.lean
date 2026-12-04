@@ -2759,6 +2759,19 @@ theorem Property.wordsOK_of {T : Edition} {ps : List Property} (h : ∀ q ∈ ps
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
   exact h q hq
 
+theorem callbackTokenLines_flatten (ls : List Line) :
+    (ls.flatMap (fun line => line.2 ++ callbackGap line.2)).flatten =
+      (ls.map (fun line => line.2.flatten)).flatten := by
+  simpa only [List.flatMap_map, Function.comp_def, List.flatMap, List.map_map] using
+    callbackLines_flatten (ls.map Prod.snd)
+
+attribute [local simp] joinWordLines_flatten callbackLines_flatten callbackTokenLines_flatten
+  Stmt.lines Stmt.linesOf Stmt.clauseLines
+  Stmt.lines_words Stmt.linesOf_words Stmt.clauseLines_words
+  Stmt.blockWords Stmt.blockWordsOf Stmt.clauseBlockWords VarDecl.words clauseHead
+  Function.comp_def List.flatMap_map callbackGap_flatten
+  forInitWords optWords Stmt.linesOf_append Stmt.clauseLines_append
+
 /-- The printed words of a statement end in `;` or `}`. -/
 theorem Stmt.blockWords_getLast : ∀ s : Stmt,
     s.blockWords.flatten.getLast? = some (.punct ";") ∨ s.blockWords.flatten.getLast? = some (.punct "}")
@@ -2767,19 +2780,17 @@ theorem Stmt.blockWords_getLast : ∀ s : Stmt,
   | .switchStmt .. => by
     simp [Stmt.blockWords, punctWord, List.getLast?_cons, List.getLast?_append]
   | .forStmt _ i t u e => by
-    have := Stmt.blockWords_getLast e
-    have hn : e.blockWords.flatten ≠ [] := by intro h; simp [h] at this
-    rcases i with _ | ⟨_, _, _, _ | _⟩ <;> rcases t with _ | _ <;> rcases u with _ | _ <;>
-      simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
+    rcases Stmt.blockWords_getLast e with h | h
+    all_goals rcases i with _ | ⟨_, _, _, _ | _⟩ <;> rcases t with _ | _ <;> rcases u with _ | _ <;>
+      simp_all [Stmt.blockWords, forInitWords, optWords, punctWord, keywordWord, identWord,
+        List.getLast?_cons, List.getLast?_append]
   | .ifStmt _ _ t none => by
-    have := Stmt.blockWords_getLast t
-    have hn : t.blockWords.flatten ≠ [] := by intro h; simp [h] at this
-    simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
+    rcases Stmt.blockWords_getLast t with h | h <;>
+      simp_all [Stmt.blockWords, List.getLast?_append]
   | .ifStmt _ _ _ (some e) | .forOfStmt _ _ _ _ e | .forOfPattern _ _ _ _ e
   | .whileStmt _ _ e | .tryCatch _ _ _ e | .funDecl _ _ _ _ _ e => by
-    have := Stmt.blockWords_getLast e
-    have hn : e.blockWords.flatten ≠ [] := by intro h; simp [h] at this
-    simpa [Stmt.blockWords, List.getLast?_cons, List.getLast?_append, List.getLast?_eq_none_iff, hn] using this
+    rcases Stmt.blockWords_getLast e with h | h <;>
+      simp_all [Stmt.blockWords, List.getLast?_append]
 
 /-- `import` ends the printed tokens of an expression only as a member name,
 after `.` or `?.`. -/
@@ -2820,7 +2831,7 @@ theorem Expr.endsOK : ∀ e : Expr, EndsOK e.tokens
   | .arrowBlock _ ps params b => by
     rw [Expr.tokens_arrowBlock]; refine .of_getLast ?_
     rcases Stmt.blockWords_getLast b with h | h <;>
-      simp [List.getLast?_append, List.getLast?_cons, h]
+      simp_all [List.getLast?_append, List.getLast?_cons]
   | .spread _ a => by
     simp only [Expr.tokens, Expr.words, punctWord, List.flatten_cons]
     rw [← List.singleton_append]
@@ -5436,7 +5447,7 @@ theorem parseArrow_gives {T : Edition} {f : Nat}
           Bool.and_true]
       have hprint : body.blockWords.flatten =
           .punct "{" :: (Stmt.blockWordsOf items).flatten ++ [.punct "}"] := by
-        simp [hbody, Stmt.blockWords, punctWord, lineBreak]
+        simp [hbody, Stmt.blockWords, punctWord]
       refine ⟨?_, ?_⟩
       · simp only [hs₁', hr₂, List.map_cons, harseen, huseen, hprint, sameLine_cons]
         exact ObsLE.blockArrow (r₃.map Token.seen)
@@ -5709,7 +5720,7 @@ theorem parseArrow_stop {T : Edition} {f : Nat} (hS : StopA T (Parse.parseAssign
     intro hlast
     rw [Expr.tokens_arrowBlock] at hlast
     rcases Stmt.blockWords_getLast body with h | h <;>
-      simp [List.getLast?_append, List.getLast?_cons, h] at hlast
+      simp_all [List.getLast?_append, List.getLast?_cons]
   rw [if_neg hbrace, Parse.pure_bind] at h
   rw [Parse.bind_ok] at h; obtain ⟨body, s₃, hb, h⟩ := h
   have hT₂ : (past s₁ ar r₂).target = T := hK₁.target_eq.trans hT
@@ -6413,9 +6424,7 @@ def GivesS (T : Edition) (p : ParseM Stmt) : Prop :=
 
 theorem Stmt.blockWordsOf_append (a b : List Stmt) :
     Stmt.blockWordsOf (a ++ b) = Stmt.blockWordsOf a ++ Stmt.blockWordsOf b := by
-  induction a with
-  | nil => rfl
-  | cons s ss ih => simp [Stmt.blockWordsOf, ih, List.append_assoc]
+  simp [Stmt.blockWordsOf]
 
 theorem blockStep_traces {T : Edition} {p : ParseM Stmt}
     (hp : GivesS T p) (ht : TracesS 1 T p) {s₀ : ParseState} {items items' : Array Stmt}
@@ -6664,7 +6673,7 @@ theorem parseExpressionStatement_traces {T : Edition} {n : Nat}
     obtain ⟨x, r, hs⟩ := hR.cons
     obtain ⟨_, _, _, e, rfl, _, _, _, _, hsk, _⟩ :=
       parseExpressionStatement_inv (hCB f rfl) hR hT hs h
-    simpa only [Stmt.blockWords, List.flatten_append, List.flatten_cons,
+    simpa [Stmt.blockWords, List.flatten_append, List.flatten_cons,
       List.flatten_nil, List.append_nil, punctWord, Expr.tokens] using hsk
 
 /-- `unless c do failAt …`, where the parser went on: `c` holds. -/
@@ -8871,7 +8880,7 @@ theorem parseDeclStatement_summary {T : Edition} {f : Nat} (hCB : GivesBlock T b
     rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     have hwords : ∀ (sp : Span) (decl : VarDecl), (Stmt.varDecl sp decl).blockWords = decl.words :=
-      fun _ ⟨_, _, _, init⟩ => by cases init <;> simp only [Stmt.blockWords, VarDecl.words]
+      fun _ ⟨_, _, _, init⟩ => by cases init <;> simp [Stmt.blockWords, joinWordLines]
     rw [hwords]
     exact hsum
   | some head =>
@@ -9384,7 +9393,7 @@ theorem parseForOf_summary {T : Edition} {f : Nat}
         hCB hTrace hR₄ (hK₄.target_eq.trans hT)
         hs hk hsl hlk rfl hhead ?_ heq
       intro sp it body
-      simp [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak, Expr.tokens,
+      simp [Stmt.blockWords, keywordWord, punctWord, identWord, Expr.tokens,
         List.append_assoc]
     · rw [if_neg hb] at h
       obtain ⟨_, h⟩ := fail_inv h
@@ -9397,7 +9406,7 @@ theorem parseForOf_summary {T : Edition} {f : Nat}
         hCB hTrace hR₄ hT hs hk hsl hlk rfl
         (hkw.trans hnSum) ?_ h
       intro sp it body
-      simp [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak, Expr.tokens,
+      simp [Stmt.blockWords, keywordWord, punctWord, identWord, Expr.tokens,
         htn, List.append_assoc]
   by_cases hc : kw.isKeyword "const" = true
   · rw [if_pos hc, Parse.pure_bind] at h
@@ -9544,11 +9553,7 @@ theorem parseClause_summary {T : Edition} {f : Nat}
 
 theorem Stmt.clauseBlockWords_append (a b : List (Option Expr × List Stmt)) :
     Stmt.clauseBlockWords (a ++ b) = Stmt.clauseBlockWords a ++ Stmt.clauseBlockWords b := by
-  induction a with
-  | nil => rfl
-  | cons c cs ih =>
-    obtain ⟨test, body⟩ := c
-    cases test <;> simp [Stmt.clauseBlockWords, ih, List.append_assoc]
+  simp [Stmt.clauseBlockWords]
 
 theorem clauseBlockStep_summary {T : Edition} {p : ParseM (Option Expr × List Stmt)}
     (hp : GivesC T p)
