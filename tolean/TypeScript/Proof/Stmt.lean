@@ -4214,6 +4214,7 @@ theorem callLocal_block (ps : List String) (sp : Span) (ss : List Stmt) (vs : Li
         else some (r, ρ)
       | .brk _ | .cont _ => none) := by
   rw [Eval.callLocal]
+  simp only [Eval.applyCallbackBody]
   cases hb : Eval.bindArgs ps vs with
   | none => simp
   | some bound =>

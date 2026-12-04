@@ -1061,6 +1061,27 @@ theorem evalTop_ok {e : Expr} {ρ : Eval.Env N} {w : Val N} (h : Eval.eval m fue
   all_goals simp [h]
 
 omit [IR.Constants N] in
+/-- The implicit return of a concise arrow uses the statement evaluator. -/
+theorem callbackReturn_ok {body : Expr} {ρ : Eval.Env N} {v : Val N}
+    (h : Eval.eval m fuel ρ body = some v) :
+    Eval.execStmt m fuel ρ (Eval.callbackReturn body) = some (.ret (.ok v)) := by
+  have ht := evalTop_ok m fuel h
+  simp [Eval.callbackReturn, Eval.execStmt, Eval.exec, Stmt.constAssignedIn_nil, ht]
+
+omit [IR.Constants N] in
+theorem evalCallback_of_eval {ρ : Eval.Env N} {params : List (Nat × Param)}
+    {body : Expr} {args : List (Val N)} {v : Val N}
+    (h : (do let bindings ← Eval.bindCallbackArgs params args
+             Eval.eval m fuel (bindings ++ ρ) body) = some v) :
+    Eval.evalCallback m fuel ρ params body args = some v := by
+  cases hb : Eval.bindCallbackArgs params args with
+  | none => simp [hb] at h
+  | some bindings =>
+    simp only [hb, Option.bind_eq_bind, Option.bind_some] at h
+    simp [Eval.evalCallback, Eval.applyCallback, Eval.applyCallbackBody, hb,
+      callbackReturn_ok m fuel h]
+
+omit [IR.Constants N] in
 /-- Bigint `**` at the top of a declaration or a `return` gives what
 `powTop` gives on the values of its operands. -/
 theorem evalTop_pow (sp : Span) (l r : Expr) (ρ : Eval.Env N) :
@@ -2448,6 +2469,27 @@ def outMethodVal (method : IR.ListMethod) (ρ : Eval.Env N) (name : String) (bod
   | .findLast => do return (← IR.Expr.evalFind fs fuel ρ name body true items.reverse).getD .undefined
   | .sortWith other => do return .list (← Eval.sortValues (IR.Expr.evalCompare fs fuel ρ name other body) items)
 
+omit [JSNumber N] [IR.Constants N] in
+theorem option_bind_map {α β : Type} (a : Option α) (f : α → β) :
+    a.bind (fun x => some (f x)) = f <$> a := by
+  cases a <;> rfl
+
+theorem outMethodVal_run (method : IR.ListMethod) (ρ : Eval.Env N) (param : String)
+    (body : IR.Expr) (xs : List (Val N)) :
+    outMethodVal fs fuel method ρ param body xs =
+      ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
+        (IR.Expr.evalCallback fs fuel ρ (IR.callbackParameters param method) body) xs := by
+  cases method <;>
+    dsimp only [outMethodVal, IR.Expr.evalCompare] <;>
+    simp [ArrayCallback.run, IR.callbackOperation, IR.callbackParameters,
+      IR.Expr.evalMap, IR.Expr.evalFilter, IR.Expr.evalFind, IR.Expr.evalFindIdx,
+      IR.Expr.evalMapIdx, ArrayCallback.map, ArrayCallback.filter,
+      ArrayCallback.any, ArrayCallback.every, ArrayCallback.find, ArrayCallback.findPair,
+      ArrayCallback.findIndex, ArrayCallback.findLast, ArrayCallback.sort,
+      Eval.arrayCallbackModel, IR.Expr.evalCallback, Option.map_map, option_bind_map,
+      Function.comp_def]
+  all_goals first | rfl | (unfold IR.Expr.evalCompare; rfl)
+
 theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr} {name : String} {t : IR.Ty}
     {body : IR.Expr} {ρ : Eval.Env N} {v : Val N}
     {info : IR.CallbackInfo IR.TyExt}
@@ -2461,7 +2503,7 @@ theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr} {name : String
     cases u <;> simp [hx] at h
     rename_i xs
     refine ⟨xs, rfl, ?_⟩
-    cases method <;> exact h
+    rwa [outMethodVal_run]
 
 /-- The body of a callback means what the interpreter gives it, for every value
 of the parameter `x`. -/
@@ -2496,78 +2538,50 @@ theorem bind_callback {o : Option (Eval.Env N)} {f : Eval.Env N → Option (Val 
   | none => cases h
   | some inner => exact ⟨inner, rfl, h⟩
 
+theorem callbackApply_refines {ρs ρo : Eval.Env N} {p : Param} {x : String}
+    {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim m fs fuel ρs ρo p x body code) :
+    Callback.Refines (IR.Expr.evalCallback fs fuel ρo [(0, x)] code)
+      (Eval.evalCallback m fuel ρs [(0, p)] body) := by
+  intro args v hv
+  apply evalCallback_of_eval m fuel
+  have h := hb (args[0]?.getD .undefined) v (by simpa [IR.Expr.evalCallback] using hv)
+  simpa [Eval.bindCallbackArgs, Eval.callbackEnv, List.reverse_append,
+    Option.bind_assoc] using h
+
 theorem evalMap_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
     (hb : CallbackSim m fs fuel ρs ρo p x body code) :
-    ∀ xs vs, IR.Expr.evalMap fs fuel ρo x code xs = some vs → Eval.evalMap m fuel ρs p body xs = some vs
-  | [], vs, h => by simp [IR.Expr.evalMap] at h; subst h; simp [Eval.evalMap]
-  | w :: xs, vs, h => by
-    simp only [IR.Expr.evalMap] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: ρo) code with
-    | none => simp [hw] at h
-    | some u =>
-      cases hr : IR.Expr.evalMap fs fuel ρo x code xs with
-      | none => simp [hw, hr] at h
-      | some us =>
-        simp [hw, hr] at h
-        subst h
-        obtain ⟨inner, hi, he⟩ := bind_callback (hb w u hw)
-        simp [Eval.evalMap, hi, he, evalMap_sim hb xs us hr]
+    ∀ xs vs, IR.Expr.evalMap fs fuel ρo x code xs = some vs →
+      Eval.evalMap m fuel ρs p body xs = some vs := by
+  intro xs
+  simp only [IR.Expr.evalMap, Eval.evalMap]
+  exact ArrayCallback.map_refines (callbackApply_refines m fs fuel hb) _ 0 xs
 
 theorem evalFilter_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
     (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs vs, IR.Expr.evalFilter fs fuel ρo x code xs = some vs →
-      Eval.evalFilter m fuel ρs p body xs = some vs
-  | [], vs, h => by simp [IR.Expr.evalFilter] at h; subst h; simp [Eval.evalFilter]
-  | w :: xs, vs, h => by
-    simp only [IR.Expr.evalFilter] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: ρo) code with
-    | none => simp [hw] at h
-    | some u =>
-      cases u <;> simp [hw] at h
-      rename_i keep
-      cases hr : IR.Expr.evalFilter fs fuel ρo x code xs with
-      | none => simp [hr] at h
-      | some us =>
-        simp [hr] at h
-        subst h
-        obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
-        simp [Eval.evalFilter, hi, he, evalFilter_sim hb xs us hr, Val.truthy]
+      Eval.evalFilter m fuel ρs p body xs = some vs := by
+  intro xs
+  simp only [IR.Expr.evalFilter, Eval.evalFilter]
+  exact ArrayCallback.filter_refines (callbackApply_refines m fs fuel hb) _ _ xs
 
 theorem evalFind_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
     {want : Bool} (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs r, IR.Expr.evalFind fs fuel ρo x code want xs = some r →
-      Eval.evalFind m fuel ρs p body want xs = some r
-  | [], r, h => by simp [IR.Expr.evalFind] at h; subst h; simp [Eval.evalFind]
-  | w :: xs, r, h => by
-    simp only [IR.Expr.evalFind] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: ρo) code with
-    | none => simp [hw] at h
-    | some u =>
-      cases u <;> simp [hw] at h
-      rename_i b
-      obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
-      simp only [Eval.evalFind, hi, he, Option.bind_eq_bind, Option.bind_some, Val.truthy]
-      by_cases hbw : b = want
-      · simp [hbw] at h ⊢; exact h
-      · simp [hbw] at h ⊢; exact evalFind_sim hb xs r h
+      Eval.evalFind m fuel ρs p body want xs = some r := by
+  intro xs
+  simp only [IR.Expr.evalFind, Eval.evalFind]
+  exact ArrayCallback.find_refines (callbackApply_refines m fs fuel hb) _ _ want xs
 
 theorem evalFindIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
     (hb : CallbackSim m fs fuel ρs ρo p x body code) :
     ∀ xs start r, IR.Expr.evalFindIdx fs fuel ρo x code start xs = some r →
-      Eval.evalFindIdx m fuel ρs p body start xs = some r
-  | [], _, r, h => by simp [IR.Expr.evalFindIdx] at h; subst h; simp [Eval.evalFindIdx]
-  | w :: xs, start, r, h => by
-    simp only [IR.Expr.evalFindIdx] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: ρo) code with
-    | none => simp [hw] at h
-    | some u =>
-      cases u <;> simp [hw] at h
-      rename_i b
-      obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ hw)
-      simp only [Eval.evalFindIdx, hi, he, Option.bind_eq_bind, Option.bind_some, Val.truthy]
-      cases b
-      · simp at h ⊢; exact evalFindIdx_sim hb xs (start + 1) r h
-      · simp at h ⊢; exact h
+      Eval.evalFindIdx m fuel ρs p body start xs = some r := by
+  intro xs start
+  simp only [IR.Expr.evalFindIdx, Eval.evalFindIdx]
+  exact (ArrayCallback.search_refines (fun i w =>
+    ((callbackApply_refines m fs fuel hb) [w, .num (JSNumber.ofSafeInt i)]).map Val.truthy)
+    xs start).map (fun found => found.map Prod.fst)
 
 theorem methodVal_sim {ρs ρo : Eval.Env N} {p : Param} {x : String} {body : Expr} {code : IR.Expr}
     (hb : CallbackSim m fs fuel ρs ρo p x body code) (method : IR.ListMethod) (hm : ∀ i, method ≠ .mapIdx i)
@@ -3030,20 +3044,17 @@ theorem callbackSimIdx_named {ρs ρo : Eval.Env N} {p : Param} {i : String} {bo
 theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x i : String} {body : Expr} {code : IR.Expr}
     (hb : CallbackSimIdx m fs fuel ρs ρo p x i body code) :
     ∀ xs start vs, IR.Expr.evalMapIdx fs fuel ρo x i code start xs = some vs →
-      Eval.evalMapIdx m fuel ρs p i body start xs = some vs
-  | [], _, vs, h => by simp [IR.Expr.evalMapIdx] at h; subst h; simp [Eval.evalMapIdx]
-  | w :: xs, start, vs, h => by
-    simp only [IR.Expr.evalMapIdx] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: (i, .num (JSNumber.ofSafeInt start)) :: ρo) code with
-    | none => simp [hw] at h
-    | some u =>
-      cases hr : IR.Expr.evalMapIdx fs fuel ρo x i code (start + 1) xs with
-      | none => simp [hw, hr] at h
-      | some us =>
-        simp [hw, hr] at h
-        subst h
-        obtain ⟨inner, hi, he⟩ := bind_callback (hb w _ u hw)
-        simp [Eval.evalMapIdx, hi, he, evalMapIdx_sim hb xs (start + 1) us hr]
+      Eval.evalMapIdx m fuel ρs p i body start xs = some vs := by
+  intro xs start
+  simp only [IR.Expr.evalMapIdx, Eval.evalMapIdx, ArrayCallback.map]
+  apply ArrayCallback.collect_refines
+  intro index w
+  apply Callback.ResultRefines.map
+  intro v hv
+  apply evalCallback_of_eval m fuel
+  have h := hb w (JSNumber.ofSafeInt index) v (by simpa [IR.Expr.evalCallback] using hv)
+  simpa [Eval.bindCallbackArgs, Eval.callbackName, Eval.callbackBindings, Eval.callbackEnv,
+    List.reverse_append, Option.bind_assoc] using h
 
 /-- The element parameter of a callback, a name or a tuple pattern: its
 names are new in the scope, and the output's parameter with the reads binds
@@ -3233,20 +3244,25 @@ theorem callbackSim2_named {ρs ρo : Eval.Env N} {a : String} {p : Param} {body
   intro u w v hv
   simp [callbackEnv_named hp, hb u w v hv]
 
+theorem callbackApply2_refines {ρs ρo : Eval.Env N} {a x : String} {p : Param}
+    {body : Expr} {code : IR.Expr}
+    (hb : CallbackSim2 m fs fuel ρs ρo a p x body code) :
+    Callback.Refines (IR.Expr.evalCallback fs fuel ρo [(0, a), (1, x)] code)
+      (Eval.evalCallback m fuel ρs [(0, Eval.callbackName a), (1, p)] body) := by
+  intro args v hv
+  apply evalCallback_of_eval m fuel
+  have h := hb (args[0]?.getD .undefined) (args[1]?.getD .undefined) v
+    (by simpa [IR.Expr.evalCallback] using hv)
+  simpa [Eval.bindCallbackArgs, Eval.callbackName, Eval.callbackBindings, Eval.callbackEnv,
+    List.reverse_append, Option.bind_assoc] using h
+
 theorem evalReduce_sim {ρs ρo : Eval.Env N} {a : String} {p : Param} {x : String} {body : Expr}
     {code : IR.Expr} (hb : CallbackSim2 m fs fuel ρs ρo a p x body code) :
     ∀ xs u r, IR.Expr.evalReduce fs fuel ρo a x code u xs = some r →
-      Eval.evalReduce m fuel ρs a p body u xs = some r
-  | [], u, r, h => by simp [IR.Expr.evalReduce] at h; subst h; simp [Eval.evalReduce]
-  | w :: xs, u, r, h => by
-    simp only [IR.Expr.evalReduce] at h
-    cases hw : IR.Expr.eval fs fuel ((x, w) :: (a, u) :: ρo) code with
-    | none => simp [hw] at h
-    | some u' =>
-      simp only [hw, Option.bind_eq_bind, Option.bind_some] at h
-      obtain ⟨inner, hi, he⟩ := bind_callback (hb u w u' hw)
-      simp only [Eval.evalReduce, hi, he, Option.bind_eq_bind, Option.bind_some]
-      exact evalReduce_sim hb xs u' r h
+      Eval.evalReduce m fuel ρs a p body u xs = some r := by
+  intro xs u
+  simp only [IR.Expr.evalReduce, Eval.evalReduce]
+  exact ArrayCallback.reduce_refines (callbackApply2_refines m fs fuel hb) _ u xs
 
 omit [JSNumber N] in
 theorem reducerOf_some {args : List Expr} {a p : Param} {body init : Expr}
@@ -3338,8 +3354,10 @@ theorem translateReduce_sound {F : Nat}
           have hini := ihE _ _ _ _ _ _ hi ρs ρo _ ha hs hinit
           rw [eval_reduce m fuel _ _ _ _ _ _ _ _ _ hpa hap (by simpa using hnn), hrecv]
           simp only [Option.bind_some, hini]
-          exact evalReduce_sim m fs fuel (fun u w v hv => hcb ((a.name, u) :: ρs) ((a.name, u) :: ρo)
-            (agree_cons ha _ _) (scoped_cons m hs a.name .param _ u) w v hv) items u v hv
+          apply evalReduce_sim m fs fuel (fun u w v hv => hcb ((a.name, u) :: ρs) ((a.name, u) :: ρo)
+            (agree_cons ha _ _) (scoped_cons m hs a.name .param _ u) w v hv) items u v
+          simpa [ArrayCallback.run, ArrayCallback.reduce, IR.Expr.evalReduce,
+            IR.Expr.evalCallback, Eval.arrayCallbackModel] using hv
       | _ => simp [hx] at hv
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
 
@@ -3352,19 +3370,17 @@ theorem evalCompare_sim {ρs ρo : Eval.Env N} {a x : String} {body : Expr} {cod
     (hb : BodySim2 m fs fuel ρs ρo a x body code) (w u : Val N) (o : Ordering)
     (h : IR.Expr.evalCompare fs fuel ρo x a code w u = some o) :
     Eval.evalCompare m fuel ρs x a body w u = some o := by
-  -- The comparator's own branch, for any two values.
-  have last : ∀ w u : Val N,
-      (do let .num v ← IR.Expr.eval fs fuel ((x, w) :: (a, u) :: ρo) code | none
-          JSNumber.compareSign v) = some o →
-      (do let .num v ← Eval.eval m fuel ((x, w) :: (a, u) :: ρs) body | none
-          JSNumber.compareSign v) = some o := by
-    intro w u h
-    cases hv : IR.Expr.eval fs fuel ((x, w) :: (a, u) :: ρo) code with
-    | none => rw [hv] at h; cases h
-    | some v => rw [hv] at h; rw [hb u w v hv]; exact h
-  unfold IR.Expr.evalCompare at h
-  unfold Eval.evalCompare
-  cases w <;> cases u <;> simp only at h ⊢ <;> first | exact h | exact last _ _ h
+  have hc : Callback.Refines
+      (IR.Expr.evalCallback fs fuel ρo [(1, a), (0, x)] code)
+      (Eval.evalCallback m fuel ρs [(1, Eval.callbackName a), (0, Eval.callbackName x)] body) := by
+    intro args v hv
+    apply evalCallback_of_eval m fuel
+    have h := hb (args[1]?.getD .undefined) (args[0]?.getD .undefined) v
+      (by simpa [IR.Expr.evalCallback] using hv)
+    simpa [Eval.bindCallbackArgs, Eval.callbackName, Eval.callbackBindings,
+      List.reverse_append, Option.bind_assoc] using h
+  simp only [IR.Expr.evalCompare, Eval.evalCompare] at h ⊢
+  exact ArrayCallback.compare_refines hc _ _ (w, u) o h
 
 omit [JSNumber N] in
 /-- `List.all` reads its test only on the elements. -/

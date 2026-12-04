@@ -30,6 +30,21 @@ def blockMethodName : IR.ListMethod → String
   | .map => "map" | .filter => "filter" | .any => "some"
   | .all => "every" | .find => "find" | _ => ""
 
+theorem callbackBlockApply_refines {ρs ρo : Eval.Env N} {p : Param}
+    {body : Stmt} {code : IR.Expr}
+    (hb : ∀ w v, IR.Expr.eval fs fuel ((p.name, w) :: ρo) code = some v →
+      (do let inner ← Eval.callbackEnv ρs p w
+          Eval.execStmt m fuel inner body) = some (.ret (.ok v))) :
+    Callback.Refines (IR.Expr.evalCallback fs fuel ρo [(0, p.name)] code)
+      (Eval.applyCallback m fuel ρs (Eval.bindCallbackArgs [(0, p)]) body) := by
+  intro args v hv
+  have hh := hb (args[0]?.getD .undefined) v (by simpa [IR.Expr.evalCallback] using hv)
+  have hc : Eval.applyCallbackBody m fuel ρs (Eval.bindCallbackArgs [(0, p)]) body args =
+      some (.ret (.ok v)) := by
+    simpa [Eval.applyCallbackBody, Eval.bindCallbackArgs, Eval.callbackEnv,
+      List.reverse_append, Option.bind_assoc] using hh
+  simp [Eval.applyCallback, hc]
+
 theorem blockMethodVal_sim {ρs ρo : Eval.Env N} {p : Param} {body : Stmt} {code : IR.Expr}
     (hb : ∀ w v, IR.Expr.eval fs fuel ((p.name, w) :: ρo) code = some v →
       (do let inner ← Eval.callbackEnv ρs p w
@@ -38,70 +53,15 @@ theorem blockMethodVal_sim {ρs ρo : Eval.Env N} {p : Param} {body : Stmt} {cod
       (method = .map ∨ method = .filter ∨ method = .any ∨ method = .all ∨ method = .find) →
       outMethodVal fs fuel method ρo p.name code xs = some v →
       Eval.evalBlockArray m fuel ρs p body (blockMethodName method) xs = some v := by
-  intro xs
-  induction xs with
-  | nil =>
-    intro method v hm h
-    cases method <;> simp [outMethodVal, IR.Expr.evalMap, IR.Expr.evalFilter, IR.Expr.evalFind,
-      Eval.evalBlockArray, blockMethodName] at hm h ⊢ <;> exact h
-  | cons w xs ih =>
-    intro method v hm h
-    cases hc : IR.Expr.eval fs fuel ((p.name, w) :: ρo) code with
-    | none =>
-      cases method <;> simp [outMethodVal, IR.Expr.evalMap, IR.Expr.evalFilter, IR.Expr.evalFind, hc] at hm h
-    | some u =>
-      have hs := hb w u hc
-      cases he : Eval.callbackEnv ρs p w with
-      | none => simp [he] at hs
-      | some inner =>
-        simp only [he, Option.bind_eq_bind, Option.bind_some] at hs
-        cases method with
-        | map =>
-          simp only [outMethodVal, IR.Expr.evalMap, hc] at h
-          cases hr : IR.Expr.evalMap fs fuel ρo p.name code xs with
-          | none => simp [hr] at h
-          | some vs =>
-            simp [hr] at h
-            subst v
-            have ht := ih .map (.list vs) (by simp) (by simp [outMethodVal, hr])
-            change Eval.evalBlockArray m fuel ρs p body "map" xs = some (.list vs) at ht
-            simp [Eval.evalBlockArray, he, hs, blockMethodName, ht]
-        | filter =>
-          cases u <;> simp [outMethodVal, IR.Expr.evalFilter, hc] at h
-          rename_i b
-          cases hr : IR.Expr.evalFilter fs fuel ρo p.name code xs with
-          | none => simp [hr] at h
-          | some vs =>
-            simp [hr] at h
-            subst v
-            have ht := ih .filter (.list vs) (by simp) (by simp [outMethodVal, hr])
-            change Eval.evalBlockArray m fuel ρs p body "filter" xs = some (.list vs) at ht
-            cases b <;> simp [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy, ht]
-        | any =>
-          cases u <;> simp [outMethodVal, IR.Expr.evalFind, hc] at h
-          rename_i b
-          cases b with
-          | false =>
-            have ht := ih .any v (by simp) (by simpa [outMethodVal] using h)
-            simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using ht
-          | true => simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using h
-        | all =>
-          cases u <;> simp [outMethodVal, IR.Expr.evalFind, hc] at h
-          rename_i b
-          cases b with
-          | true =>
-            have ht := ih .all v (by simp) (by simpa [outMethodVal] using h)
-            simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using ht
-          | false => simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using h
-        | find =>
-          cases u <;> simp [outMethodVal, IR.Expr.evalFind, hc] at h
-          rename_i b
-          cases b with
-          | false =>
-            have ht := ih .find v (by simp) (by simpa [outMethodVal] using h)
-            simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using ht
-          | true => simpa [Eval.evalBlockArray, he, hs, blockMethodName, Val.truthy] using h
-        | _ => simp at hm
+  intro xs method v hm h
+  have hp : IR.callbackParameters p.name method = [(0, p.name)] := by
+    cases method <;> simp_all [IR.callbackParameters]
+  have hn : Eval.callbackMethod? (blockMethodName method) = some (IR.callbackOperation method) := by
+    cases method <;> simp_all [Eval.callbackMethod?, blockMethodName, IR.callbackOperation]
+  rw [outMethodVal_run, hp] at h
+  simp only [Eval.evalBlockArray, hn, Option.bind_some]
+  exact ArrayCallback.run_refines (callbackBlockApply_refines m fs fuel hb) _ _ xs none
+    (fun hc _ hs => sortValues_sim hc hs) v h
 
 omit [JSNumber N] [IR.Constants N] in
 theorem lookup_isSome_of_mem {β : Type} {k : String} {v : β} :

@@ -1,5 +1,6 @@
 import Lean
 import tolean.TypeScript.Proof.Module
+import tolean.TypeScript.Proof.Array
 import tolean.TypeScript.Spec.Lemmas.Number
 import tolean.Runtime.LoopResult
 import tolean.TypeScript.IR.Equality
@@ -206,15 +207,21 @@ theorem runFold_forIn_on {α σ : Type} (fs : List (DeclRef × List String × IR
   have := key xs (fun _ h => h) (dec ρ)
   rwa [hdec ρ hI] at this
 
+@[simp] theorem truthy_bool (b : Bool) : (Val.bool b : Val N).truthy = b := rfl
+
 /-- A callback of the output and a Lean function agree on the elements of a
 list when they agree on each element. A certificate proves a lemma for each
 call of `map` from this one. -/
 theorem evalMap_map {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
     (f : α → β) (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
-    ∀ xs : List α, IR.Expr.evalMap fs fuel ρ param body (xs.map encX) = some ((xs.map f).map encY)
-  | [] => by simp [IR.Expr.evalMap]
-  | x :: xs => by simp [IR.Expr.evalMap, hb x, evalMap_map fs fuel ρ param body encX encY f hb xs]
+    ∀ xs : List α, IR.Expr.evalMap fs fuel ρ param body (xs.map encX) = some ((xs.map f).map encY) := by
+  simp [IR.Expr.evalMap, ArrayCallback.map, IR.Expr.evalCallback]
+  intro xs
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp [ArrayCallback.collect, hb x, ArrayCallback.collect_const_index (j := 0), ih]
 
 /-- Mapping needs agreement only on the input elements. -/
 theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
@@ -222,11 +229,12 @@ theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.B
     (f : α → β) (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
     IR.Expr.evalMap fs fuel ρ param body (xs.map encX) = some ((xs.map f).map encY) := by
+  simp [IR.Expr.evalMap, ArrayCallback.map, IR.Expr.evalCallback]
   induction xs with
-  | nil => simp [IR.Expr.evalMap]
+  | nil => rfl
   | cons x xs ih =>
     simp only [List.mem_cons, forall_eq_or_imp] at hb
-    simp [IR.Expr.evalMap, hb.1, ih hb.2]
+    simp [ArrayCallback.collect, hb.1, ArrayCallback.collect_const_index (j := 0), ih hb.2]
 
 /-- The same for `List.mapIdx`, whose function also takes the index, where the
 first element is at `start`. -/
@@ -236,13 +244,16 @@ theorem evalMapIdx_from {α β : Type} (fs : List (DeclRef × List String × IR.
     (hb : ∀ (n : Nat) x, IR.Expr.eval fs fuel ((param, encX x) :: (index, .num (JSNumber.ofSafeInt n)) :: ρ) body =
       some (encY (f n x))) :
     ∀ (xs : List α) (start : Nat), IR.Expr.evalMapIdx fs fuel ρ param index body start (xs.map encX) =
-      some ((xs.mapIdx fun k => f (start + k)).map encY)
-  | [], _ => by simp [IR.Expr.evalMapIdx]
-  | x :: xs, start => by
+      some ((xs.mapIdx fun k => f (start + k)).map encY) := by
+  simp [IR.Expr.evalMapIdx, ArrayCallback.map, IR.Expr.evalCallback]
+  intro xs
+  induction xs with
+  | nil => intro start; rfl
+  | cons x xs ih =>
+    intro start
     have key : (fun k => f (start + 1 + k)) = fun k => f (start + (k + 1)) := by
       funext k; congr 1; omega
-    simp [IR.Expr.evalMapIdx, hb start x, evalMapIdx_from fs fuel ρ param index body encX encY f hb xs,
-      List.mapIdx_cons, key]
+    simp [ArrayCallback.collect, hb start x, ih (start + 1), List.mapIdx_cons, key]
 
 /-- A callback of `map` that reads the index and a Lean function agree on the
 elements of a list when they agree on each element at each index. -/
@@ -261,14 +272,18 @@ theorem evalFindIdx_from {α : Type} (fs : List (DeclRef × List String × IR.Bo
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
     ∀ (xs : List α) (start : Nat), IR.Expr.evalFindIdx fs fuel ρ param body start (xs.map encX) =
-      some ((xs.findIdx? p).map (· + start))
-  | [], _ => by simp [IR.Expr.evalFindIdx]
-  | x :: xs, start => by
-    simp only [List.map_cons, IR.Expr.evalFindIdx, hb x, Option.bind_eq_bind, Option.bind_some,
-      List.findIdx?_cons]
+      some ((xs.findIdx? p).map (· + start)) := by
+  simp [IR.Expr.evalFindIdx, IR.Expr.evalCallback, -Option.map_eq_some_iff]
+  intro xs
+  induction xs with
+  | nil => intro start; rfl
+  | cons x xs ih =>
+    intro start
+    simp only [List.map_cons, ArrayCallback.search, hb x, Option.map_some, truthy_bool,
+      Option.bind_eq_bind, Option.bind_some, List.findIdx?_cons]
     cases p x
-    · simp only [Bool.false_eq_true, if_false, evalFindIdx_from fs fuel ρ param body encX p hb xs (start + 1),
-        Option.map_map]
+    · simp only [Bool.false_eq_true, if_false, Option.pure_def, Option.bind_some]
+      rw [ih (start + 1)]
       have key : (fun k => k + (start + 1)) = ((fun k => k + start) ∘ fun i => i + 1) := by
         funext k; simp only [Function.comp_apply]; omega
       simp [key]
@@ -289,10 +304,14 @@ theorem evalReduce_foldl {α β : Type} (fs : List (DeclRef × List String × IR
     (f : β → α → β)
     (hb : ∀ a x, IR.Expr.eval fs fuel ((param, encX x) :: (acc, encA a) :: ρ) body = some (encA (f a x))) :
     ∀ (xs : List α) (a : β), IR.Expr.evalReduce fs fuel ρ acc param body (encA a) (xs.map encX) =
-      some (encA (xs.foldl f a))
-  | [], _ => by simp [IR.Expr.evalReduce]
-  | x :: xs, a => by
-    simp [IR.Expr.evalReduce, hb a x, evalReduce_foldl fs fuel ρ acc param body encA encX f hb xs]
+      some (encA (xs.foldl f a)) := by
+  simp [IR.Expr.evalReduce, ArrayCallback.reduce, IR.Expr.evalCallback]
+  intro xs
+  induction xs with
+  | nil => intro a; rfl
+  | cons x xs ih =>
+    intro a
+    simp [ArrayCallback.fold, hb a x, ArrayCallback.fold_const_index (j := 0), ih]
 
 /-- The same, for any initial value `v` that encodes what `dec` reads back from
 it. A certificate states its lemma for a callback of `reduce` this way: the
@@ -309,41 +328,55 @@ theorem evalReduce_foldl_val {α β : Type} (fs : List (DeclRef × List String �
   have := evalReduce_foldl fs fuel ρ acc param body encA encX f hb xs (dec (some v))
   rwa [hv] at this
 
+/-- The named certificate interface is an instance of generic method
+application; the method's implicit array argument is not a declared binder. -/
+theorem run_reduce_out [IR.Constants N] (fs : List (DeclRef × List String × IR.Body))
+    (fuel : Nat) (ρ : Eval.Env N) (acc param : String) (body : IR.Expr)
+    (init : Val N) (xs : List (Val N)) :
+    ArrayCallback.run Eval.arrayCallbackModel .reduce
+      (IR.Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) xs (some init) =
+      IR.Expr.evalReduce fs fuel ρ acc param body init xs := by
+  simp [ArrayCallback.run, ArrayCallback.reduce, IR.Expr.evalReduce, IR.Expr.evalCallback,
+    Eval.arrayCallbackModel]
+
 /-- Filtering needs agreement only on the input elements. -/
 theorem evalFilter_filter_on {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (xs : List α)
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
     IR.Expr.evalFilter fs fuel ρ param body (xs.map encX) = some ((xs.filter p).map encX) := by
+  simp [IR.Expr.evalFilter, ArrayCallback.filter, IR.Expr.evalCallback]
   induction xs with
-  | nil => simp [IR.Expr.evalFilter]
+  | nil => rfl
   | cons x xs ih =>
     simp only [List.mem_cons, forall_eq_or_imp] at hb
-    cases hp : p x <;> simp [IR.Expr.evalFilter, hb.1, ih hb.2, hp]
+    cases hp : p x <;> simp [ArrayCallback.collect, hb.1, ih hb.2, hp,
+      ArrayCallback.collect_const_index (j := 0)]
 
 /-- The same for `filter`. -/
 theorem evalFilter_filter {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
-    ∀ xs : List α, IR.Expr.evalFilter fs fuel ρ param body (xs.map encX) = some ((xs.filter p).map encX)
-  | [] => by simp [IR.Expr.evalFilter]
-  | x :: xs => by
-    simp only [List.map_cons, IR.Expr.evalFilter, hb x, evalFilter_filter fs fuel ρ param body encX p hb xs,
-      Option.bind_eq_bind, Option.bind_some, List.filter_cons]
-    cases p x <;> simp
+    ∀ xs : List α, IR.Expr.evalFilter fs fuel ρ param body (xs.map encX) = some ((xs.filter p).map encX) := by
+  intro xs
+  exact evalFilter_filter_on fs fuel ρ param body encX p xs (fun x _ => hb x)
 
 /-- The first element for which `body` is `want`, as `List.find?` finds it. -/
 theorem evalFind_find {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (p : α → Bool) (want : Bool)
     (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
     ∀ xs : List α, IR.Expr.evalFind fs fuel ρ param body want (xs.map encX) =
-      some ((xs.find? fun x => p x == want).map encX)
-  | [] => by simp [IR.Expr.evalFind]
-  | x :: xs => by
-    simp only [List.map_cons, IR.Expr.evalFind, hb x, Option.bind_eq_bind, Option.bind_some, List.find?_cons]
-    cases p x == want
-    · simp [evalFind_find fs fuel ρ param body encX p want hb xs]
-    · simp
+      some ((xs.find? fun x => p x == want).map encX) := by
+  simp [IR.Expr.evalFind, ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
+    -Option.map_eq_some_iff]
+  intro xs
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, ArrayCallback.search, hb x, Option.map_some, truthy_bool,
+      Option.bind_eq_bind, Option.bind_some, List.find?_cons]
+    cases p x == want <;>
+      simp [ArrayCallback.search_value_const_index (j := 0), ih, -Option.map_eq_some_iff]
 
 /-- The same for `find` and `some`, which stop at the first element that passes. -/
 theorem evalFind_true {α : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
@@ -367,14 +400,16 @@ theorem evalFind_find_on {α : Type} (fs : List (DeclRef × List String × IR.Bo
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
     IR.Expr.evalFind fs fuel ρ param body want (xs.map encX) =
       some ((xs.find? fun x => p x == want).map encX) := by
+  simp [IR.Expr.evalFind, ArrayCallback.find, ArrayCallback.findPair, IR.Expr.evalCallback,
+    -Option.map_eq_some_iff]
   induction xs with
-  | nil => simp [IR.Expr.evalFind]
+  | nil => rfl
   | cons x xs ih =>
     simp only [List.mem_cons, forall_eq_or_imp] at hb
-    simp only [List.map_cons, IR.Expr.evalFind, hb.1, Option.bind_eq_bind, Option.bind_some,
-      List.find?_cons]
+    simp only [List.map_cons, ArrayCallback.search, hb.1, Option.map_some, truthy_bool,
+      Option.bind_eq_bind, Option.bind_some, List.find?_cons]
     cases p x == want
-    · simp [ih hb.2]
+    · simp [ArrayCallback.search_value_const_index (j := 0), ih hb.2, -Option.map_eq_some_iff]
     · simp
 
 /-- `find` and `some` need agreement only on the input elements. -/
@@ -401,15 +436,17 @@ theorem evalFindIdx_from_on {α : Type} (fs : List (DeclRef × List String × IR
     (hb : ∀ x ∈ xs, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (.bool (p x))) :
     ∀ start : Nat, IR.Expr.evalFindIdx fs fuel ρ param body start (xs.map encX) =
       some ((xs.findIdx? p).map (· + start)) := by
+  simp [IR.Expr.evalFindIdx, IR.Expr.evalCallback, -Option.map_eq_some_iff]
   induction xs with
-  | nil => intro start; simp [IR.Expr.evalFindIdx]
+  | nil => intro start; rfl
   | cons x xs ih =>
     intro start
     simp only [List.mem_cons, forall_eq_or_imp] at hb
-    simp only [List.map_cons, IR.Expr.evalFindIdx, hb.1, Option.bind_eq_bind, Option.bind_some,
-      List.findIdx?_cons]
+    simp only [List.map_cons, ArrayCallback.search, hb.1, Option.map_some, truthy_bool,
+      Option.bind_eq_bind, Option.bind_some, List.findIdx?_cons]
     cases p x
-    · simp only [Bool.false_eq_true, if_false, ih hb.2 (start + 1), Option.map_map]
+    · simp only [Bool.false_eq_true, if_false, Option.pure_def, Option.bind_some]
+      rw [ih hb.2 (start + 1)]
       have key : (fun k => k + (start + 1)) = ((fun k => k + start) ∘ fun i => i + 1) := by
         funext k; simp only [Function.comp_apply]; omega
       simp [key]
@@ -929,12 +966,12 @@ theorem sortValues_sortWith_on {α : Type} (fs : List (DeclRef × List String ×
     intro x y
     have hx := hu x
     have hy := hu y
-    unfold IR.Expr.evalCompare
-    split
-    · contradiction
-    · contradiction
-    · contradiction
-    · rw [hb x y]; rfl
+    have hux : (Eval.arrayCallbackModel (N := N)).isUndefined (encX x) = false := by
+      cases hv : encX x <;> simp_all [Eval.arrayCallbackModel]
+    have huy : (Eval.arrayCallbackModel (N := N)).isUndefined (encX y) = false := by
+      cases hv : encX y <;> simp_all [Eval.arrayCallbackModel]
+    simp only [IR.Expr.evalCompare, ArrayCallback.compare, hux, huy, Bool.false_eq_true, ↓reduceIte]
+    simp [IR.Expr.evalCallback, hb x y, Eval.arrayCallbackModel]
   have hcons : Eval.consistentOn (IR.Expr.evalCompare fs fuel ρ param other body) (xs.map encX) = true := by
     unfold Eval.consistentOn at hc ⊢
     simpa [List.all_map, he] using hc
@@ -1131,7 +1168,8 @@ macro_rules
       try simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
-        Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
+        Expr.evalFields, ← tolean.TypeScript.Proof.outMethodVal_run,
+        tolean.TypeScript.Proof.outMethodVal, tolean.TypeScript.Proof.run_reduce_out,
         bindState, callResult, eqVal, ← List.map_reverse,
         -- `includes` on an array literal compares with `===` once the list
         -- has reduced, so strict equality on primitives must reduce too.
