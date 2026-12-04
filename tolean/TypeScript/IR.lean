@@ -485,7 +485,7 @@ where
 fields that hold. -/
 def regexpFlagsTerm (f : JSRegExp.Flags) : String :=
   let set := [("global", f.global), ("ignoreCase", f.ignoreCase), ("multiline", f.multiline),
-    ("dotAll", f.dotAll), ("sticky", f.sticky)].filterMap fun (name, on) => if on then some s!"{name} := true" else none
+    ("dotAll", f.dotAll), ("sticky", f.sticky), ("unicode", f.unicode)].filterMap fun (name, on) => if on then some s!"{name} := true" else none
   if set.isEmpty then "{}" else "{ " ++ ", ".intercalate set ++ " }"
 
 def regexpPatternTerm : JSRegExp.Pattern → String
@@ -503,6 +503,10 @@ def regexpPatternTerm : JSRegExp.Pattern → String
   | .repeat p minimum maximum =>
     let bound := match maximum with | none => ".none" | some n => s!"(.some {n})"
     s!"(.repeat {regexpPatternTerm p} {minimum} {bound})"
+  | .char c => s!"(.char {c})"
+  | .chars negated ranges =>
+    let ranges := ranges.map fun (lo, hi) => s!"({lo}, {hi})"
+    s!"(.chars {negated} [{", ".intercalate ranges}])"
 
 open tolean.IR (argument) in
 private def printRecordGet (names : Names) (key : DeclRef) (keys : List String)

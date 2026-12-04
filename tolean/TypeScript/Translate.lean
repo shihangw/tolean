@@ -2893,6 +2893,7 @@ def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : Strin
     reject s "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'"
   if Syntax.RegExp.hasFlag flags 'y' then requireFeature s .regexpSticky
   if Syntax.RegExp.hasFlag flags 's' then requireFeature s .regexpDotAll
+  if Syntax.RegExp.hasFlag flags 'u' then requireFeature s .regexpUnicode
   match Syntax.RegExp.literal source target flags with
   | .error msg => reject s msg
   | .ok r => return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩

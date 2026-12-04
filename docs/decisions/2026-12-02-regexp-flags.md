@@ -94,7 +94,8 @@ because it refuses `y` on every literal outside the fresh positions.
 ## u stays refused
 
 `u` changes the pattern grammar and makes matching work on code points, so
-it needs a second parser and matcher.
+it needs a second parser and matcher. The
+[u decision](2026-12-07-regexp-unicode.md) later accepts `u` without `i`.
 
 ## Tests
 

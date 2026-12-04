@@ -2,8 +2,10 @@ import tolean.TypeScript.Spec.String
 
 /-!
 Ordered, greedy matching, following ECMA-262 §22.2.2, with the flags `g`,
-`i`, `m`, `s` and `y` and without `u`. Positions count UTF-16 code
-units. A continuation decides whether the part after a candidate match
+`i`, `m`, `s`, `u` and `y`, but not `u` together with `i`. Positions count
+UTF-16 code units. With `u`, a character is a code point: a surrogate pair
+is one character and a lone surrogate is a character of its own, and every
+position that the matcher reaches lies between two characters. A continuation decides whether the part after a candidate match
 succeeds, so an alternative can backtrack when it fails.
 -/
 namespace tolean.TypeScript.JSRegExp
@@ -47,6 +49,11 @@ inductive Pattern where
   | alt (left right : Pattern)
   | capture (index : Nat) (body : Pattern)
   | repeat (body : Pattern) (minimum : Nat) (maximum : Option Nat)
+  /-- One character with the code point `value`. The parser builds it only
+  with `u`, where a character can be past U+FFFF. -/
+  | char (value : Nat)
+  /-- A character class over code points, from the parser only with `u`. -/
+  | chars (negated : Bool) (ranges : List (Nat × Nat))
 deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- The flags of a literal that the model has: `g` (global), `i`
@@ -58,6 +65,9 @@ structure Flags where
   multiline : Bool := false
   dotAll : Bool := false
   sticky : Bool := false
+  /-- `u` (unicode): the pattern is read as code points and matches whole
+  code points (§22.2.2 with UnicodeMode, ES2015). -/
+  unicode : Bool := false
 deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- With `g` or `y`, `test` and `exec` read `lastIndex` and write it back
@@ -111,6 +121,8 @@ def Pattern.ascii : Pattern → Bool
   | .charClass _ ranges => ranges.all fun (lo, hi) => lo.toNat < 128 && hi.toNat < 128
   | .seq a b | .alt a b => a.ascii && b.ascii
   | .capture _ p | .repeat p _ _ => p.ascii
+  | .char c => c < 128
+  | .chars _ ranges => ranges.all fun (lo, hi) => lo < 128 && hi < 128
   | .empty | .dot | .beginInput | .endInput => true
 
 /-- Canonicalize (§22.2.2.7.3) without `u`, for a comparison in which one
@@ -133,17 +145,61 @@ def inRanges (ignoreCase : Bool) (ranges : List (UInt16 × UInt16)) (u : UInt16)
         canonicalize true a.toUInt16 == canonicalize true u
   else ranges.any fun (lo, hi) => lo ≤ u && u ≤ hi
 
+/-- A lead (high) surrogate code unit. -/
+def isLead (u : UInt16) : Bool := 0xD800 ≤ u && u ≤ 0xDBFF
+
+/-- A trail (low) surrogate code unit. -/
+def isTrail (u : UInt16) : Bool := 0xDC00 ≤ u && u ≤ 0xDFFF
+
+/-- UTF16SurrogatePairToCodePoint (§11.1.3). -/
+def pairCodePoint (lead trail : UInt16) : Nat :=
+  (lead.toNat - 0xD800) * 0x400 + (trail.toNat - 0xDC00) + 0x10000
+
+/-- Like `one`, but on the character at the position with `u`: CodePointAt
+(§11.1.4) reads a lead surrogate followed by a trail surrogate as one code
+point of two code units, and any other code unit, a lone surrogate too, as
+itself. -/
+def oneCode (input : JSString) (accept : Nat → Bool) : Matcher input.units.length :=
+  fun s k =>
+    if h : s.pos.val < input.units.length then
+      let u := input.units[s.pos.val]
+      let single := fun (_ : Unit) =>
+        if accept u.toNat then k { s with pos := ⟨s.pos.val + 1, by omega⟩ } else none
+      if h2 : s.pos.val + 1 < input.units.length then
+        let t := input.units[s.pos.val + 1]
+        if isLead u && isTrail t then
+          if accept (pairCodePoint u t) then k { s with pos := ⟨s.pos.val + 2, by omega⟩ }
+          else none
+        else single ()
+      else single ()
+    else none
+
+/-- A character of the input: a code point with `u`, a code unit without. -/
+def oneChar (unicode : Bool) (input : JSString) (accept : Nat → Bool) : Matcher input.units.length :=
+  if unicode then oneCode input accept else one input fun u => accept u.toNat
+
+/-- CharacterSetMatcher (§22.2.2.7.4) on code point ranges, without `i`. -/
+def inCodeRanges (ranges : List (Nat × Nat)) (c : Nat) : Bool :=
+  ranges.any fun (lo, hi) => lo ≤ c && c ≤ hi
+
 /-- CompilePattern's continuation-passing semantics for the subset. With
 `m`, `^` and `$` also hold next to a line terminator (§22.2.2.6). With
 `s`, dot matches every code unit; without it, dot excludes the four
 line terminators (§22.2.2.7). With `i`, characters compare after
-`canonicalize` (§22.2.2.7.3). -/
+`canonicalize` (§22.2.2.7.3). With `u`, dot and the nodes `char` and
+`chars` read whole code points (§22.2.2.7). The literal reader never sets
+`i` together with `u`, so these nodes compare code points exactly; `unit`
+and `charClass` come only from a pattern without `u`. -/
 def compile (flags : Flags) (input : JSString) : Pattern → Matcher input.units.length
   | .empty => fun s k => k s
   | .unit u => one input fun c => canonicalize flags.ignoreCase c == canonicalize flags.ignoreCase u
   | .charClass negated ranges =>
     one input fun u => inRanges flags.ignoreCase ranges u != negated
-  | .dot => one input fun u => flags.dotAll || !isLineTerminator u
+  | .dot =>
+    if flags.unicode then oneCode input fun c => flags.dotAll || !(c < 65536 && isLineTerminator c.toUInt16)
+    else one input fun u => flags.dotAll || !isLineTerminator u
+  | .char c => oneChar flags.unicode input (· == c)
+  | .chars negated ranges => oneChar flags.unicode input fun c => inCodeRanges ranges c != negated
   | .beginInput => fun s k =>
     if s.pos.val == 0 || (flags.multiline && lineTerminatorAt input (s.pos.val - 1)) then k s
     else none
@@ -158,15 +214,25 @@ def compile (flags : Flags) (input : JSString) : Pattern → Matcher input.units
   | .repeat p minimum maximum =>
     repeatMatch (compile flags input p) (clearCaptures p.captureIndices) minimum maximum
 
+/-- Whether `index` falls between the two code units of a surrogate pair.
+With `u`, AdvanceStringIndex (§22.2.7.3) steps over such a position. -/
+def insidePair (input : JSString) (index : Nat) : Bool :=
+  match input.units[index - 1]?, input.units[index]? with
+  | some a, some b => 0 < index && isLead a && isTrail b
+  | _, _ => false
+
 /-- Search starting positions in order from `start`, including the end of
 the input, as RegExpBuiltinExec does from `lastIndex` (§22.2.7.2). Past the
 end, it finds nothing. With `y`, only `start` itself is tried, because the loop of
-step 13 fails on the first failed match. The caller supplies one capture slot for each
+step 13 fails on the first failed match. With `u`, the loop advances by code
+points, so from a `start` outside a pair it skips each position inside one.
+The subset's `start` is 0 or the end of a match, or one character past an
+empty match, so it is never inside a pair. The caller supplies one capture slot for each
 capturing group. -/
 def searchFrom (flags : Flags) (input : JSString) (p : Pattern) (captureCount : Nat) (start : Nat) :
     Option (Nat × State input.units.length) :=
   (List.finRange (input.units.length + 1)).findSome? fun i =>
-    if i.val < start || (flags.sticky && start < i.val) then none else
+    if i.val < start || (flags.sticky && start < i.val) || (flags.unicode && insidePair input i.val) then none else
     let s : State input.units.length := ⟨i, List.replicate captureCount none⟩
     (compile flags input p s some).map (i.val, ·)
 
@@ -250,11 +316,45 @@ def advance (position matchEnd : Nat) : Nat :=
 theorem advance_le (position matchEnd : Nat) : advance position matchEnd ≤ matchEnd + 1 := by
   unfold advance; split <;> omega
 
+/-- AdvanceStringIndex (§22.2.7.3) with `u` past an empty match: by the two
+code units of a surrogate pair at `matchEnd`, otherwise by one. -/
+def advanceUnicode (input : JSString) (position matchEnd : Nat) : Nat :=
+  if matchEnd = position then
+    match input.units[matchEnd]?, input.units[matchEnd + 1]? with
+    | some a, some b => if isLead a && isTrail b then matchEnd + 2 else matchEnd + 1
+    | _, _ => matchEnd + 1
+  else matchEnd
+
+theorem advanceUnicode_le (input : JSString) (position matchEnd : Nat)
+    (h : matchEnd ≤ input.units.length) :
+    advanceUnicode input position matchEnd ≤ input.units.length + 1 := by
+  unfold advanceUnicode
+  split
+  · split
+    · rename_i hb
+      have := (List.getElem?_eq_some_iff.mp hb).1
+      split <;> omega
+    · omega
+  · omega
+
+/-- The next `lastIndex` after a match from `position` to `matchEnd`:
+`advanceUnicode` with `u`, `advance` without. -/
+def advanceIn (unicode : Bool) (input : JSString) (position matchEnd : Nat) : Nat :=
+  if unicode then advanceUnicode input position matchEnd else advance position matchEnd
+
+theorem advanceIn_le (unicode : Bool) (input : JSString) (position matchEnd : Nat)
+    (h : matchEnd ≤ input.units.length) :
+    advanceIn unicode input position matchEnd ≤ input.units.length + 1 := by
+  unfold advanceIn
+  split
+  · exact advanceUnicode_le input position matchEnd h
+  · have := advance_le position matchEnd; omega
+
 /-- The loop of RegExp.prototype[@@replace] (§22.2.6.11) with `g`, from
 `lastIndex` `start`, after the input up to `last` (nextSourcePosition)
 has been accounted for. Step 11.c.iii advances `lastIndex` by one past an
-empty match, with AdvanceStringIndex (§22.2.7.3) on code units because the
-literal has no `u`. Each match starts at or after `start`, so the
+empty match, with AdvanceStringIndex (§22.2.7.3): by one code unit
+without `u`, and by one code point with it (`advanceIn`). Each match starts at or after `start`, so the
 accumulation of step 14.l always applies, and it ends at or after its start.
 The guard `start < next` makes the recursion total; on a match it always
 holds. -/
@@ -264,13 +364,14 @@ def replaceGlobalFrom (r : Regex) (input replacement : JSString) (start last : N
   | some (position, state) =>
     (input.units.drop last).take (position - last) ++
       getSubstitution input.units position state.pos.val state.captures replacement.units ++
-      (if _h : start < advance position state.pos.val then
-        replaceGlobalFrom r input replacement (advance position state.pos.val) state.pos.val
+      (if _h : start < advanceIn r.flags.unicode input position state.pos.val then
+        replaceGlobalFrom r input replacement (advanceIn r.flags.unicode input position state.pos.val)
+          state.pos.val
        else input.units.drop state.pos.val)
 termination_by input.units.length + 2 - start
 decreasing_by
   have hp := state.pos.isLt
-  have ha := advance_le position state.pos.val
+  have ha := advanceIn_le r.flags.unicode input position state.pos.val (by omega)
   omega
 
 /-- String.prototype.replace and replaceAll with a regular expression
@@ -299,6 +400,32 @@ theorem one_forward (input : JSString) (accept : UInt16 → Bool) :
       omega
     · rfl
   · rfl
+
+theorem oneCode_forward (input : JSString) (accept : Nat → Bool) :
+    Forward (oneCode input accept) := by
+  intro s k₁ k₂ h
+  unfold oneCode
+  simp only
+  split
+  · split
+    · split
+      · split
+        · apply h; change s.pos.val ≤ s.pos.val + 2; omega
+        · rfl
+      · split
+        · apply h; change s.pos.val ≤ s.pos.val + 1; omega
+        · rfl
+    · split
+      · apply h; change s.pos.val ≤ s.pos.val + 1; omega
+      · rfl
+  · rfl
+
+theorem oneChar_forward (unicode : Bool) (input : JSString) (accept : Nat → Bool) :
+    Forward (oneChar unicode input accept) := by
+  unfold oneChar
+  split
+  · exact oneCode_forward input accept
+  · exact one_forward input _
 
 theorem repeat_forward {length : Nat} (atom : Matcher length)
     (clear : State length → State length) (hc : ∀ s, (clear s).pos = s.pos)
@@ -338,7 +465,13 @@ theorem compile_forward (flags : Flags) (input : JSString) (p : Pattern) :
     exact hk s (Nat.le_refl _)
   | unit u => exact one_forward input _
   | charClass negated ranges => exact one_forward input _
-  | dot => exact one_forward input _
+  | dot =>
+    simp only [compile]
+    split
+    · exact oneCode_forward input _
+    · exact one_forward input _
+  | char c => exact oneChar_forward _ input _
+  | chars negated ranges => exact oneChar_forward _ input _
   | beginInput =>
     intro s k₁ k₂ hk
     simp only [compile]
