@@ -4,9 +4,13 @@
 # tests/typescript inside `nix develop`, after `lake build` at the root.
 #
 # The files are independent, so they run in parallel, one job for each CPU.
+# CHECK_OBLIGATIONS=0 separates the shared obligations preflight from a
+# bounded shard; run ./checkObligations.sh separately before using it.
 set -euo pipefail
 cd "$(dirname "$0")"
-bash ./checkObligations.sh
+if [ "${CHECK_OBLIGATIONS:-1}" != 0 ]; then
+  bash ./checkObligations.sh
+fi
 export T=$PWD/../../.lake/build/bin/tolean
 export root=$(cd ../.. && pwd)
 export work=$(mktemp -d)

@@ -2044,7 +2044,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let conditionRewrites := if conditionalLemmas.isEmpty then "" else
       "\n  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
         s!"    | rw [{lemma}]\n") ++
-      s!"  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)" ++
+      s!"  callback_calls [{simpSet}]\n  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)" ++
       -- `simp_all` states a `find` that found nothing as a fact about every
       -- element, so the goal's `List.find?` needs that fact turned back.
       " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"

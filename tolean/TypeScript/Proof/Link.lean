@@ -1234,6 +1234,18 @@ theorem ite_optionBind {α β : Type} {c : Prop} [Decidable c] (a b : Option α)
     (if c then a else b).bind f = if c then a.bind f else b.bind f := by
   split <;> rfl
 
+/-- Normalize callable application after a receiver becomes available,
+including after a conditional callee certificate has rewritten its call. -/
+syntax "callback_calls" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+macro_rules
+  | `(tactic| callback_calls [$defs,*]) =>
+    `(tactic| (
+      all_goals repeat' ((first
+        | rw [tolean.TypeScript.Proof.run_erasedCallback]
+        | rw [tolean.TypeScript.Proof.run_reduce_out]) <;>
+        simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast,
+          ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])))
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/
@@ -1270,8 +1282,7 @@ macro_rules
         JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
         JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
-      all_goals repeat' (rw [tolean.TypeScript.Proof.run_erasedCallback] <;>
-        simp [$defs,*])
+      callback_calls [$defs,*]
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
@@ -1284,14 +1295,14 @@ macro_rules
       -- lemma can rewrite a loop over an array with a spread. Where an
       -- encoded literal stands beside it, the two sides agree once the map
       -- splits again.
-      all_goals (try simp [List.map_append])
+      all_goals (try simp [-List.map_map, List.map_append])
       -- Concrete input lists compute through the same generic traversals.
       -- Leave these opaque until symbolic-input certificate lemmas have run.
       all_goals (try simp [tolean.TypeScript.ArrayCallback.map_nil, tolean.TypeScript.ArrayCallback.map_cons,
         tolean.TypeScript.Proof.evalCallback_args, Expr.eval, Expr.evalList,
         tolean.IR.IntOp.apply, tolean.IR.Order.apply, eqVal, List.lookup,
         -List.map_map, $defs,*])
-      all_goals (try simp_all [JSString.ofString, JSString.utf16])
+      all_goals (try simp_all [-List.map_map, JSString.ofString, JSString.utf16])
       -- A case change of a string that the translator showed is ASCII
       -- leaves a branch where it is not, which a literal refutes.
       all_goals (try exact absurd ‹JSString.isAscii _ = false› (by decide))
