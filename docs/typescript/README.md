@@ -867,9 +867,13 @@ The translator refuses these forms:
   `Map<K, V>`, that reads a constant whose type is readonly. TypeScript
   refuses this too, because a readonly value cannot fill a mutable type.
   The check follows the declared type of each constant, or the type that
-  `as const` or an alias gives it, into elements and fields. A constant
-  with a mutable declared type and a fresh literal may still fill a
-  mutable type.
+  `as const`, parentheses, a conditional or an alias gives it. It also
+  follows type aliases into elements and fields at every level. When it
+  cannot see a type, it refuses the program if the target is mutable. A
+  constant with a mutable declared type and a fresh literal may still fill
+  a mutable type.
+- `as const` on an operand that is not a literal, in a destructuring
+  constant, or on a map or set value (TS1355).
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
   the other value is a list of entries that no alias changes.

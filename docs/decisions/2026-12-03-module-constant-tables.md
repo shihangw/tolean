@@ -40,9 +40,15 @@ accepted program.
   translator's types do not record readonlyness, so `readonlyFlowError`
   works on the source types. It takes each constant's declared type, or
   the type that `as const` or an alias gives it, and follows elements and
-  fields. A constant with a mutable declared type, or a fresh literal, may
-  fill a mutable type, as TypeScript allows. TypeScript refuses the other
-  case too.
+  fields. It unfolds type aliases at every level. The analysis fails
+  closed: a type it cannot see, including when its fuel runs out, counts
+  as a refusal when the target is mutable. The fuel grows with the number
+  of declarations. A constant with a mutable declared type, or a fresh
+  literal, may fill a mutable type, as TypeScript allows. TypeScript
+  refuses the other case too.
+- `as const` on an operand that is not a literal, in a destructuring
+  constant or on a table (TS1355). Main accepts such an operand in a plain
+  constant, and #465 tracks that.
 - A table built from anything other than an array literal, such as
   `new Map(PAIRS)` or a spread. The proof would need to know that the
   other value is a list of entries, which the constant check does not show.
