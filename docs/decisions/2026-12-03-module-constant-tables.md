@@ -52,8 +52,11 @@ accepted program.
   type, as TypeScript allows.
 - An indexed access type in the declared type of a constant, in a module
   with a table or a pattern. The readonly check does not model it.
-- `as const` on an operand that is not a literal, in a module with a
-  table or a pattern (TS1355).
+- `as const` on an operand that is not a literal (TS1355). A sign counts
+  as part of a literal only as TypeScript counts it: `-` on a number or
+  bigint literal, and `+` on a number literal but not on a bigint one. Since #465,
+  every module refuses it, as TypeScript does, and not only one with a
+  table or a pattern.
 
 These checks apply only in a module that main refused, which
 `addsConstForms` finds. The diff enables three forms that main refused: a
@@ -65,8 +68,9 @@ counts only if the initializer then fails main's constant check. A
 constant that ends in `as const` passed that check on main, so it does not
 count. Main refused every such module. Any
 other module keeps main's behavior exactly, so this change cannot refuse a
-program that main accepts. Main's own gaps there are tracked as issues:
-#465 for `as const` and #466 for the readonly check.
+program that main accepts. Issue #466 tracks main's own gap there in the readonly check. The
+`as const` gap of #465 is closed: every module now refuses `as const` on
+an operand that is not a literal.
 - A table built from anything other than an array literal, such as
   `new Map(PAIRS)` or a spread. The proof would need to know that the
   other value is a list of entries, which the constant check does not show.

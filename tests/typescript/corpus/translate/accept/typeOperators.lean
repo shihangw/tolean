@@ -37,7 +37,7 @@ def total (a : Int) (b : Int) : Int :=
   t
 
 def bigger (a : Int) (b : Int) : Bool :=
-  decide (a > b)
+  decide ((a > b) ∧ ((1 : Int) > (0 : Int)))
 
 inductive Value where
   | «string» (value : JSString)
@@ -53,7 +53,7 @@ def nameInParens (s : JSString) : JSString :=
   s
 
 def nameAsConst (s : JSString) : JSString :=
-  s
+  (s ++ JSString.ofString "")
 
 def wrapInParens (s : JSString) : Value :=
   (Value.«string» s)

@@ -2158,6 +2158,9 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
         exact ihX _ _ _ _ _ _ h ρs ρo v ha hs hv
       | asConst sp inner =>
         simp only [translateExprCore] at h
+        split at h
+        rotate_left
+        · exact absurd h (reject_ne_ok _ _ _ _ _)
         intro ρs ρo v ha hs hv
         rw [Eval.eval]
         exact ihX _ _ _ _ _ _ h ρs ρo v ha hs hv
