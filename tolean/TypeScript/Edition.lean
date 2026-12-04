@@ -60,6 +60,12 @@ ES2024 §8.6.3). The callbacks of `map`, `filter`, `find`, `some`, `every` and
 `reduce` accept it on an array of tuples. ES2015 specifies both operations,
 so the form adds no edition gate.
 
+A callback with a block body uses ArrowFunction and ConciseBody
+(ES2015 §14.2; ES2024 §15.3). A FunctionBody runs its statements and
+ReturnStatement supplies the callback's result (ES2015 §13.10;
+ES2024 §14.10). A line break may occur inside the body, but not before
+`=>`. ES2015 specifies these rules, so block callbacks add no edition gate.
+
 Flat object binding patterns use BindingInitialization and
 KeyedBindingInitialization (ES2015 §13.3.3.5 and §13.3.3.7; ES2024 §14.3.3.3
 and §14.3.3.4). They evaluate the source once and read the named properties

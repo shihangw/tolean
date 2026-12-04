@@ -1019,8 +1019,7 @@ def Expr.subst (σ : List (String × Expr)) : Expr → Expr
   | .assign s op t v => .assign s op (Expr.subst σ t) (Expr.subst σ v)
   | .arrow s p ps body =>
     .arrow s p ps (Expr.subst (σ.filter fun (n, _) => !(ps.flatMap Param.boundNames).contains n) body)
-  -- The spec gives no meaning to a body in braces (`eval` has no rule for
-  -- one), so it stays as written.
+  -- Statement bodies are not substituted here.
   | .arrowBlock s p ps body => .arrowBlock s p ps body
   | .asConst s e => .asConst s (Expr.subst σ e)
   | .satisfies s e t => .satisfies s (Expr.subst σ e) t
@@ -2176,6 +2175,10 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
     else if method == "findLast" then
       return (← evalFind m fuel env p body true items.reverse).getD .undefined
     else none
+  | .call _ (.member _ recv method) [.arrowBlock _ _ [p] body] => do
+    let .list items ← eval m fuel env recv | none
+    if changesCaptured env p.boundNames body then none
+    evalBlockArray m fuel env p body method items
   -- `xs.at(k)` (`Array.prototype.at`, ECMA-262 §23.1.3.1). Its argument
   -- becomes an integer by `ToIntegerOrInfinity`. A literal is the integer it
   -- names, whatever the model of numbers. Any other number gives the integer
@@ -2659,6 +2662,40 @@ def evalFind (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (w
   | x :: xs => do
     if (← eval m fuel (← callbackEnv env p x) body).truthy == want then return some x
     evalFind m fuel env p body want xs
+termination_by xs => (fuel, sizeOf body, xs.length + 1)
+
+/-- Run a block callback on array elements in order. Its local variables
+belong to each invocation. `some`, `every` and `find` stop as soon as their
+answer is known. Captured writes are refused by the caller. -/
+def evalBlockArray (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Stmt)
+    (method : String) : List (Val N) → Option (Val N)
+  | [] =>
+    if method == "map" || method == "filter" then some (.list [])
+    else if method == "some" then some (.bool false)
+    else if method == "every" then some (.bool true)
+    else if method == "find" then some .undefined
+    else none
+  | x :: xs => do
+    let value ← match ← execStmt m fuel (← callbackEnv env p x) body with
+      | .ret (.ok v) => some v
+      | .normal _ => some .undefined
+      | _ => none
+    if method == "map" then
+      let .list rest ← evalBlockArray m fuel env p body method xs | none
+      return .list (value :: rest)
+    else if method == "filter" then
+      let .list rest ← evalBlockArray m fuel env p body method xs | none
+      return .list (if value.truthy then x :: rest else rest)
+    else if method == "some" then
+      if value.truthy then return .bool true
+      else evalBlockArray m fuel env p body method xs
+    else if method == "every" then
+      if !value.truthy then return .bool false
+      else evalBlockArray m fuel env p body method xs
+    else if method == "find" then
+      if value.truthy then return x
+      else evalBlockArray m fuel env p body method xs
+    else none
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 /-- Run one statement. A block, and the branch of an `if`, keep the changes

@@ -57,7 +57,9 @@ def mapMethodVal (name : String) : Val N → Val N → Option (Val N)
 
 omit [IR.Constants N] in
 theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : recv.namesGlobal = false)
-    (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
+    (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b)
+    (hkb : ∀ sa par ps b, key ≠ .arrowBlock sa par ps b)
+    (hat : name ≠ "at") (hsl : name ≠ "slice")
     (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv name) [key]) =
       (Eval.eval m fuel ρ recv).bind fun r =>
@@ -101,6 +103,7 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
     | (intro _ h _; exact hrD _ h)
     | (intro sa par p b h; exact hk _ _ _ _ h)
     | (intro sa par p q b h; exact hk _ _ _ _ h)
+    | (intro sa par p b h; exact hkb _ _ _ _ h)
     | (intro h; exact hat h)
     | (intro h; exact hsl h)
 
@@ -134,7 +137,13 @@ theorem collection_call_sim {env : Translate.Env} {s sp : Span} {recv key : Expr
       simp [hx, hy] at hvs
       subst hvs
       have hv := happly _ _ _ happ
-      rw [eval_mapMethod m fuel _ _ _ _ _ hr hk hat hsl, hrecv ρs ρo _ ha hs hx]
+      have hkb : ∀ sa par ps b, key ≠ .arrowBlock sa par ps b := by
+        intro sa par ps b he
+        have hh := hkey ρs ρo _ ha hs hy
+        rw [he] at hh
+        simp only [Eval.eval] at hh
+        contradiction
+      rw [eval_mapMethod m fuel _ _ _ _ _ hr hk hkb hat hsl, hrecv ρs ρo _ ha hs hx]
       cases vr <;> simp only [Option.bind_some] <;>
         first
         | (rw [hkey ρs ρo _ ha hs hy]; exact hv)

@@ -1423,30 +1423,69 @@ theorem Touching.laid_join : ∀ {ls : List (List Word)} {ts : List Token},
         exact ⟨fun y hy => .inl (hn y hy), hb⟩
     exact ⟨a, b, rfl, ha, hg.left, hb'.1, Touching.laid_join hb'.2 hg.right⟩
 
-theorem Stmt.blockWordsEnd : ∀ s : Stmt, WordsEnd s.blockWords
-  | .varDecl _ d => by
-    rcases d with ⟨_, _, _, _ | _⟩ <;> simp only [Stmt.blockWords, List.cons_append, List.append_assoc] <;>
+theorem joinWordLines_cons_nonempty (l : List Word) (ls : List (List Word)) (h : ls ≠ []) :
+    joinWordLines (l :: ls) = l ++ callbackGap l ++ joinWordLines ls := by
+  cases ls with
+  | nil => exact False.elim (h rfl)
+  | cons _ _ => rfl
+
+theorem Stmt.callbackWords_block (sp : Span) (ss : List Stmt) (d : Nat) :
+    joinWordLines (((Stmt.block sp ss).lines d).map Prod.snd) =
+      punctWord "{" :: lineBreak ::
+        joinWordLines (((Stmt.linesOf (d + 1) ss).map Prod.snd) ++ [[punctWord "}"]]) := by
+  simp only [Stmt.lines, List.map_cons, List.map_append, List.map_nil, List.cons_append]
+  rw [joinWordLines_cons_nonempty _ _ (by simp)]
+  rfl
+
+theorem WordsEnd.joinWordLines : ∀ ls : List (List Word),
+    ls ≠ [] → WordsEnd (ls.getLastD []) → WordsEnd (joinWordLines ls)
+  | [], h, _ => False.elim (h rfl)
+  | [l], _, h => by simpa [joinWordLines] using h
+  | l :: m :: ls, _, h => by
+    apply WordsEnd.append
+    apply WordsEnd.joinWordLines (m :: ls) (by simp)
+    simpa only [lastD_cons_nonempty l [] (m :: ls) (by simp)] using h
+
+section
+attribute [local simp] Stmt.lines_ne_nil lastD_cons_nonempty lastD_append_nonempty
+
+theorem Stmt.lastLine_wordsEnd : ∀ (s : Stmt) (d : Nat),
+    WordsEnd (((s.lines d).map Prod.snd).getLastD [])
+  | .varDecl _ ⟨_, _, _, i⟩, _ => by
+    cases i <;> simp [Stmt.lines, VarDecl.words]
+    all_goals
       repeat (first | exact WordsEnd.single (by simp [punctWord]) | apply WordsEnd.cons | apply WordsEnd.append)
-  | .destructure .. | .objectDestructure ..
-  | .exprStmt .. | .returnStmt _ none | .returnStmt _ (some _) | .breakStmt _ | .continueStmt _ | .empty _
-  | .throwStmt .. | .block .. | .switchStmt .. => by
-    simp [WordsEnd, Stmt.blockWords, punctWord, List.getLast?_cons, List.getLast?_append]
-  | .forStmt _ i t u e => by
-    have := Stmt.blockWordsEnd e
-    obtain ⟨x, hx⟩ : ∃ x, e.blockWords.getLast? = some x := Option.ne_none_iff_exists'.mp (by
-      intro h; exact this.1 (List.getLast?_eq_none_iff.mp h))
-    have hx' : x ≠ [] := fun h => this.2 (h ▸ hx)
-    refine ⟨?_, ?_⟩ <;> rcases i with _ | ⟨_, _, _, _ | _⟩ <;> rcases t with _ | _ <;> rcases u with _ | _ <;>
-      simp [Stmt.blockWords, List.getLast?_append, List.getLast?_cons, hx, hx']
-  | .ifStmt _ _ t none => by
-    have := Stmt.blockWordsEnd t
-    simp only [Stmt.blockWords, List.cons_append, List.append_assoc]
-    repeat (first | exact this | apply WordsEnd.cons | apply WordsEnd.append)
-  | .ifStmt _ _ _ (some e) | .forOfStmt _ _ _ _ e | .forOfPattern _ _ _ _ e
-  | .whileStmt _ _ e | .tryCatch _ _ _ e | .funDecl _ _ _ _ _ e => by
-    have := Stmt.blockWordsEnd e
-    simp only [Stmt.blockWords, List.cons_append, List.append_assoc]
-    repeat (first | exact this | apply WordsEnd.cons | apply WordsEnd.append)
+  | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
+  | .returnStmt _ none, _ | .returnStmt _ (some _), _
+  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
+    simp only [Stmt.lines, List.map_cons, List.map_nil, List.getLastD_cons, List.getLastD_nil]
+    all_goals
+      repeat (first | exact WordsEnd.single (by simp [punctWord]) | apply WordsEnd.cons | apply WordsEnd.append)
+  | .ifStmt _ _ t none, d | .forOfStmt _ _ _ _ t, d | .forOfPattern _ _ _ _ t, d
+  | .forStmt _ _ _ _ t, d | .whileStmt _ _ t, d | .funDecl _ _ _ _ _ t, d => by
+    simp only [Stmt.lines, List.map_cons]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.lastLine_wordsEnd t _
+  | .ifStmt _ _ t (some e), d => by
+    simp only [Stmt.lines, List.map_cons, List.map_append]
+    rw [lastD_append_nonempty _ _ _ (by simp)]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.lastLine_wordsEnd e _
+  | .tryCatch _ _ _ e, d => by
+    simp only [Stmt.lines, List.map_cons, List.map_append]
+    rw [lastD_append_nonempty _ _ _ (by simp)]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.lastLine_wordsEnd e _
+  | .block .., _ | .switchStmt .., _ => by
+    simp only [Stmt.lines, List.map_cons, List.map_append, List.map_nil]
+    rw [List.getLastD_concat]
+    exact WordsEnd.single (by simp [punctWord])
+
+end
+
+theorem Stmt.callbackWordsEnd (s : Stmt) (d : Nat) :
+    WordsEnd (joinWordLines ((s.lines d).map Prod.snd)) :=
+  WordsEnd.joinWordLines _ (by simpa using s.lines_ne_nil d) (s.lastLine_wordsEnd d)
 
 theorem Expr.wordsEnd : ∀ e : Expr, WordsEnd e.words
   | .ident .. | .number .. | .bigint .. | .string .. | .regexp .. | .null _ | .this _ => by
@@ -1475,8 +1514,8 @@ theorem Expr.wordsEnd : ∀ e : Expr, WordsEnd e.words
       (WordsEnd.cons (w := punctWord ":") (Expr.wordsEnd b))
   | .arrow _ _ _ b => by simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Expr.wordsEnd b))
   | .arrowBlock _ _ _ b => by
-    simpa only [Expr.words, ← Stmt.blockWords_eq_join] using
-      WordsEnd.append (a := arrowParams _ _) (WordsEnd.cons (w := punctWord "=>") (Stmt.blockWordsEnd b))
+    simpa only [Expr.words] using
+      WordsEnd.append (a := arrowParams _ _) (WordsEnd.cons (w := punctWord "=>") (b.callbackWordsEnd 0))
   | .asConst _ l => by
     simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (WordsEnd.single (by simp [keywordWord])))
   | .satisfies _ l t => by
@@ -5818,7 +5857,7 @@ theorem parseArrowBlock_ok {T : Edition} {g : Nat} {bsp : Span} {bs : List Stmt}
         .ok (.arrowBlock ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
       b'.erase = (Stmt.block bsp bs).erase ∧ Leaves s₁ s₃ rest := by
   obtain ⟨u, bts', rfl, hu, _⟩ := Touching.cons_one (by
-    simpa only [← Stmt.blockWords_eq_join, Stmt.blockWords, punctWord, List.cons_append] using hbt)
+    simpa only [Stmt.callbackWords_block, punctWord, List.cons_append] using hbt)
   let s₂ : ParseState := { s₁ with rest := u :: bts' ++ rest, left := s₁.left - 1, lastStop := ar.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hl₁, hs₁]
   obtain ⟨b', s₃, hpb, heb, hL₃⟩ := hb s₂ (u :: bts') rest hT hP rfl hl₂ hbt hn hr trivial rfl

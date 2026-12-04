@@ -109,7 +109,8 @@ the claimed type. Translation accepts checked tag guards as described below.
   binary operators, including `??`, `**`, `in` and `instanceof`; the
   conditional operator; assignment, with every compound operator; arrow
   functions whose body is an expression, such as `x => x + 1` and
-  `(a: number, b) => a * b`; `e as const` and `e satisfies T`, which
+  `(a: number, b) => a * b`, or a block of statements, such as
+  `x => { const y = x * 2n; return y + 1n; }`; `e as const` and `e satisfies T`, which
   bind as `<` does, as they do in `tsc`; `new C<A, B>(args)`, where `C`
   is a name; and a spread, `...e`, as an element of an array literal or an
   argument of a call or a `new`, such as `[...xs, x]` and `f(...xs)`.
@@ -152,11 +153,16 @@ reading. There are three such cases:
 The parser refuses default parameter values. Remove the default and pass the
 value explicitly at each call.
 
-Except as a local function in a `const`, the parser refuses an arrow function
-with a return type. It also refuses one with an optional parameter:
+An arrow expression cannot declare a return type. A local function in a
+`const` may still declare one, as above. The parser also refuses an arrow
+with an optional parameter:
 `(a?: T) => a` starts like the conditional `(a ? …`.
 The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
+The parser accepts multi-line block bodies, including nested callbacks,
+conditionals, loops and early returns. The translator still refuses block
+callbacks with a diagnostic that suggests an expression body or a local
+function. Parsing a callback does not yet mean that it translates.
 
 Block-bodied arrow expressions are not supported where an enclosing `<` or `<<`
 type-argument probe can scan into the body, even through parentheses, array

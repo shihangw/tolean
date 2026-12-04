@@ -1332,12 +1332,12 @@ theorem localArrowHeadTry_printed {T : Edition} (d : VarDecl) (hw : d.wf T = tru
   have ht' : Touching ts
       ((keywordWord "const" :: identWord name :: punctWord "=" ::
         (enclose "(" ")" (ps.map Param.words) ++ [punctWord "=>"])) ++
-        ((Stmt.block bsp bs).blockWords ++ [punctWord ";"])) := by
+        (joinWordLines (((Stmt.block bsp bs).lines 0).map Prod.snd) ++ [punctWord ";"])) := by
     simpa [VarDecl.words, VarKind.word, typeAnnotation, Expr.words, arrowParams, hpw,
-      List.append_assoc, Stmt.blockWords_eq_join _ 0] using ht
+      List.append_assoc] using ht
   obtain ⟨headts, bts, rfl, hhead, hbody⟩ := Touching.append_split ht'
   obtain ⟨lb, bts', rfl, hlb, _⟩ := Touching.cons_one (by
-    simpa [Stmt.blockWords, punctWord, List.append_assoc] using hbody)
+    simpa [Stmt.callbackWords_block, punctWord, List.append_assoc] using hbody)
   obtain ⟨ps', s', hh, _⟩ := localArrowHeadTry_reads name ps hname hps hopt s headts (bts' ++ rest) lb
     hT hP hfn (by simpa [List.append_assoc] using hs) hl hhead (GtOK.left hn) hlb
   exact ⟨(name, ps', none), s', hh⟩

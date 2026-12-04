@@ -4871,6 +4871,131 @@ export function closure(): bigint {
   expect(mod.closure()).toBe(2n);
 });
 
+test('multi-line block callbacks agree with Node', async () => {
+  const source = readFileSync(new URL('./corpus/parse/accept/scaled.ts', import.meta.url), 'utf8') + `
+export function positives(xs: ReadonlyArray<bigint>): ReadonlyArray<bigint> {
+  return xs.filter((x) => {
+    const positive = x > 0n;
+    return positive;
+  });
+}
+export function anyPositive(xs: ReadonlyArray<bigint>): boolean {
+  return xs.some((x) => {
+    if (x > 0n) {
+      return true;
+    }
+    return false;
+  });
+}
+export function allPositive(xs: ReadonlyArray<bigint>): boolean {
+  return xs.every((x) => {
+    const positive = x > 0n;
+    return positive;
+  });
+}
+export function firstPositive(xs: ReadonlyArray<bigint>): bigint {
+  return xs.find((x) => {
+    const positive = x > 0n;
+    return positive;
+  }) ?? -99n;
+}
+export function nested(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<ReadonlyArray<bigint>> {
+  return xs.map((x) => {
+    const row = xs.filter((y) => {
+      const limit = x + k;
+      return y > limit;
+    });
+    return row.map((y) => {
+      const product = x * y;
+      return product + k;
+    });
+  });
+}
+export function loopReturns(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    if (x < 0n) {
+      return -x;
+    }
+    let total = 0n;
+    for (const n of [x, k]) {
+      if (n === 0n) {
+        continue;
+      }
+      total += n;
+      if (total > 10n) {
+        return total;
+      }
+    }
+    return total + 1n;
+  });
+}
+export function someStops(xs: ReadonlyArray<bigint>): boolean {
+  return xs.some((x) => {
+    const quotient = 10n / x;
+    return quotient > 0n;
+  });
+}
+export function everyStops(xs: ReadonlyArray<bigint>): boolean {
+  return xs.every((x) => {
+    const quotient = 10n / x;
+    return quotient > 0n;
+  });
+}
+export function findStops(xs: ReadonlyArray<bigint>): bigint {
+  return xs.find((x) => {
+    const quotient = 10n / x;
+    return quotient > 0n;
+  }) ?? -99n;
+}
+`;
+  const arrays = [
+    [], [0n], [-3n, -1n], [1n, 2n], [-2n, 0n, 3n, 3n],
+    ...fc.sample(fc.array(fc.bigInt({ min: -12n, max: 12n }), { maxLength: 6 }), { seed, numRuns: 25 }),
+  ];
+  const calls = arrays.flatMap(xs => [
+    ...['positives', 'anyPositive', 'allPositive', 'firstPositive'].map(name => ({
+      function: name, args: [xs] as Array<unknown>,
+    })),
+    ...[-2n, 0n, 3n].flatMap(k => ['scaled', 'nested', 'loopReturns'].map(name => ({
+      function: name, args: [xs, k] as Array<unknown>,
+    }))),
+  ]);
+  // A zero after the decisive element would throw if the method failed to stop.
+  calls.push(
+    { function: 'someStops', args: [[1n, 0n]] },
+    { function: 'everyStops', args: [[-1n, 0n]] },
+    { function: 'findStops', args: [[1n, 0n]] },
+  );
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{
+      files: [], source, calls: calls.map(c => ({ function: c.function, args: c.args.map(encode) })),
+    }] }),
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  expect(run.error, run.stderr).toBeUndefined();
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) throw new Error('the block callback program did not parse');
+  // This parser and interpreter step does not yet translate block callbacks.
+  expect(result.accepted).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-block-callbacks-'));
+  try {
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+    for (const [i, c] of calls.entries()) {
+      expect(result.results[i], `${c.function}(${c.args.map(String).join(', ')})`)
+        .toEqual({ value: encode(mod[c.function]!(...c.args)) });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('callbacks with tuple patterns agree with Node', async () => {
   // `every` is here, not in the fixture, because its certificate fails (#446).
   const source = readFileSync(new URL('./corpus/translate/accept/callbackTuplePattern.ts', import.meta.url), 'utf8') +
