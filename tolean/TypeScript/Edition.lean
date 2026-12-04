@@ -198,12 +198,13 @@ inductive Feature where
   the end of the prototype chain without a match, so the read gives an own
   value or `undefined`. ES2015 specifies all of these. -/
   | recordSafeKeyForms
-  /-- An `Object.hasOwn(r, k)` guard (ES2022 §20.1.2.13) around an array
-  callback covers the callback's reads of `r[k]`. The callback is a closure
-  (§10.2) over the same bindings of `r` and `k`, and `map`, `filter`,
-  `find`, `findIndex`, `findLast`, `some` and `every` (§23.1.3) call it
-  before the function returns, while those bindings still hold the guarded
-  values. -/
+  /-- An `Object.hasOwn(r, k)` guard (ES2022 §20.1.2.13) covers reads
+  inside a loop or array callback when both bindings stay unchanged.
+  ForIn/OfBodyEvaluation (§14.7.5.7) and ForBodyEvaluation (§14.7.4.3)
+  preserve the guard across steps that do not replace either binding.
+  Array callbacks (§23.1.3), including `reduce` (§23.1.3.24), close over
+  those same bindings (§10.2) and run before the array call returns. Block
+  bodies use ordinary statement evaluation (§14.2). -/
   | recordOuterGuard
   | readonlyClasses
   /-- The counted `for` loop: `ForStatement` and `ForBodyEvaluation`
@@ -383,7 +384,7 @@ def Feature.describe : Feature → String
   | .objectHasOwn => "Object.hasOwn"
   | .trustedRecord => "a trusted Record, an object with no prototype"
   | .recordSafeKeyForms => "a Record read of a safe literal key or a const safe-prefix key"
-  | .recordOuterGuard => "an Object.hasOwn guard around an array callback"
+  | .recordOuterGuard => "an Object.hasOwn guard around a loop or array callback"
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"

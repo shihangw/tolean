@@ -29,6 +29,16 @@ open tolean.TypeScript.Eval (Val)
 variable {N : Type} [JSNumber N]
 
 omit [JSNumber N] in
+/-- A field codec that reads its own encoding also reads a whole record. -/
+theorem decRecord_encRecord {V : Type} (enc : V → Val N)
+    (dec : Option (Val N) → V) (h : ∀ value, dec (some (enc value)) = value)
+    (record : JSRecord V) :
+    Eval.decRecord dec (some (.obj (record.fields.map fun (key, value) => (key, enc value)))) =
+      record := by
+  cases record
+  simp [Eval.decRecord, List.map_map, Function.comp_def, h]
+
+omit [JSNumber N] in
 /-- Reading a name distributes over the choice of an environment. A local
 call may bind its result by updating an old slot or adding a fresh one. -/
 theorem lookup_ite (p : Prop) [Decidable p] (yes no : Eval.Env N) (name : String) :
