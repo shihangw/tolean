@@ -4,8 +4,9 @@ import tolean.TypeScript.Spec.Eval
 namespace tolean.TypeScript.Certify
 
 /-- Ownership evidence names both the dictionary and the key variable.
-The analysis forgets evidence across bindings and at callback entry. The generated
-link proof still checks every lookup; this analysis only chooses its statement. -/
+The analysis forgets evidence when a binding can replace either name.
+Body proofs take the surviving facts as premises. The generated link proof
+still checks every lookup; this analysis only chooses its statement. -/
 abbrev RecordOwners := List (String × String)
 
 def dynamicRecordOp : IR.ExprExt → Bool
@@ -170,20 +171,11 @@ def recordKeyOwned (owners : RecordOwners) (record key : IR.Expr) : Bool :=
     | _, .var key => owners.contains ("", key)
     | _, _ => false
 
-/-- The guards that hold inside the callback of `method`. An enclosing
-`Object.hasOwn(r, k)` guard covers a read of `r[k]` in the callback of a
-`map` (with or without an index), `filter`, `find`, `findIndex`,
-`findLast`, `some` or `every`, unless a parameter of the callback is `r` or
-`k`. The callback lemma then takes the
-guard as a premise about its environment, and the function's proof gives it
-from the branch that it is in. Other callbacks start with no guards. -/
-def callbackOwners (owners : RecordOwners) : IR.ListMethod → String → RecordOwners
-  | .map, param | .filter, param | .any, param | .all, param | .find, param
-  | .findIndex, param | .findLast, param =>
-    RecordOwners.forget (owners.filter fun (record, _) => record != "") param
-  | .mapIdx index, param =>
-    RecordOwners.forget (RecordOwners.forget (owners.filter fun (record, _) => record != "") param) index
-  | _, _ => []
+/-- Carry ownership into a separately proved body. Only captured, unchanged
+bindings survive. Safe-key locals need their defining equality, not an
+ownership premise, so they do not cross this boundary. -/
+def bodyOwners (owners : RecordOwners) (bound : List String) : RecordOwners :=
+  bound.foldl RecordOwners.forget (owners.filter fun (record, _) => record != "")
 
 mutual
 
@@ -191,7 +183,7 @@ mutual
 `owners` nor a safe key prefix covers. It visits every child, as
 `recordReadKeys` does, so a read inside an array, an object or a call
 argument is judged by the same rule as a read on its own. Children under a
-binder, such as a callback body, start with no guards. -/
+binder keep only the guards whose bindings the body cannot replace. -/
 def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
   | .const _ => false
   | .ext op args =>
@@ -210,8 +202,9 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
   | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ | .ascribe a _ =>
     unguardedRecordExpr owners a
-  | .matchNull _ whenNull whenValue _ =>
-    unguardedRecordExpr owners whenNull || unguardedRecordExpr [] whenValue
+  | .matchNull name whenNull whenValue _ =>
+    unguardedRecordExpr owners whenNull ||
+      unguardedRecordExpr (owners.forget name) whenValue
   | .letIn name value body =>
     -- A local, such as a projection of a tuple pattern, replaces only the
     -- guards that mention its name.
@@ -219,13 +212,12 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     unguardedRecordExpr owners a || unguardedRecordExpr owners b
-  | .listMethod method items callback _ =>
+  | .listMethod _ items callback _ =>
     unguardedRecordExpr owners items ||
-      (callback.param? 0).elim true (fun (param, _) =>
-        unguardedRecordExpr (callbackOwners owners method param) callback.body)
-  | .listFold items init ⟨_, body⟩ _ =>
+      unguardedRecordExpr (bodyOwners owners (callback.params.map (·.2.1))) callback.body
+  | .listFold items init callback _ =>
     unguardedRecordExpr owners items || unguardedRecordExpr owners init ||
-      unguardedRecordExpr [] body
+      unguardedRecordExpr (bodyOwners owners (callback.params.map (·.2.1))) callback.body
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false
 
 def unguardedRecordExprs (owners : RecordOwners) : List IR.Expr → Bool
@@ -260,18 +252,22 @@ def unguardedRecordBody (owners : RecordOwners := []) (bound : RecordGuardVars :
     unguardedRecordExpr owners value || unguardedRecordBody restOwners bound rest
   | .letTuple _ value rest =>
     unguardedRecordExpr owners value || unguardedRecordBody [] [] rest
-  | .letState _ branch rest =>
-    unguardedRecordBody owners bound branch || unguardedRecordBody [] [] rest
-  | .fold _ _ body items rest _ =>
+  | .letState names branch rest =>
+    unguardedRecordBody owners bound branch ||
+      unguardedRecordBody (names.foldl RecordOwners.forget owners) [] rest
+  | .fold names element body items rest _ =>
+    let stable := bodyOwners owners (element :: names)
     unguardedRecordExpr owners items ||
-      unguardedRecordBody [] [] body || unguardedRecordBody [] [] rest
+      unguardedRecordBody stable [] body ||
+      unguardedRecordBody (names.foldl RecordOwners.forget owners) [] rest
   | .handle attempt _ handler =>
     unguardedRecordBody owners bound attempt || unguardedRecordBody [] [] handler
   | .letArray name _ elems rest =>
     unguardedRecordExprs owners elems ||
       unguardedRecordBody (owners.forget name) (bound.forget name) rest
-  | .matchNull _ _ yes no | .matchTag _ _ _ _ _ yes no =>
-    unguardedRecordBody [] [] yes || unguardedRecordBody [] [] no
+  | .matchNull name _ yes no | .matchTag name _ _ _ _ yes no =>
+    unguardedRecordBody (owners.forget name) (bound.forget name) yes ||
+      unguardedRecordBody (owners.forget name) (bound.forget name) no
   | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
     unguardedRecordExprs owners args || unguardedRecordBody [] [] rest
   | .letCall _ _ _ _ _ _ _ body args rest =>

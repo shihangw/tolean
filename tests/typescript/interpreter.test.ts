@@ -3136,7 +3136,7 @@ export function each(r: Counts, id: string): number[] {
 // Object.hasOwn guard covers. The interpreter agrees with Node on each, and
 // the certificate generator accepts them with no success premise for the
 // first two. Rebinding the key, a prototype-name prefix, a safe local read
-// in a callback, and a guard around a loop or a reduce stay refused.
+// in a callback stay refused.
 test('Record reads of const keys, literal keys and outer guards agree with Node', async () => {
   const source = `type Counts = Record<string, number>;
 
@@ -3216,8 +3216,6 @@ export function shiftPairs(r: Counts, id: string): number[] {
     'export function f(r: Counts, id: string): number {\n  let key = `item:${id}`;\n  key = id;\n  return r[key] ?? 0;\n}',
     'export function f(r: Counts, id: string): number {\n  const key = `to${id}`;\n  return r[key] ?? 0;\n}',
     'export function f(r: Counts, id: string, xs: number[]): number[] {\n  const key = `item:${id}`;\n  return xs.map((x) => (r[key] ?? 0) + x);\n}',
-    'export function f(r: Counts, k: string, xs: number[]): number {\n  let sum = 0;\n  if (Object.hasOwn(r, k)) {\n    for (const x of xs) {\n      sum += (r[k] ?? 0) + x;\n    }\n  }\n  return sum;\n}',
-    'export function f(r: Counts, k: string, xs: number[]): number {\n  if (Object.hasOwn(r, k)) {\n    return xs.reduce((a, x) => a + (r[k] ?? 0) + x, 0);\n  }\n  return 0;\n}',
   ];
   for (const [i, body] of refused.entries()) {
     const file = join(dir, `refused${i}.ts`);
@@ -3227,6 +3225,68 @@ export function shiftPairs(r: Counts, id: string): number[] {
     const c = spawnSync(tolean, ['certify', file, `Refused${i}`, `Refused${i}`, join(dir, `Refused${i}Cert.lean`), `Refused${i}Cert`], { encoding: 'utf8' });
     expect(c.status, body).not.toBe(0);
     expect(c.stderr + c.stdout, body).toMatch(/an unguarded Record<string, V> read can find an inherited Object\.prototype property/);
+  }
+});
+
+test('outer Record guards survive unchanged loop and callback captures', async () => {
+  const fixture = join(root, 'tests/typescript/corpus/certify/accept/recordOuterBodies.ts');
+  const narrowing = join(root, 'tests/typescript/corpus/certify/accept/recordOuterNarrowing.ts');
+  const source = readFileSync(fixture, 'utf8') + '\n' + readFileSync(narrowing, 'utf8');
+  const functions = ['forOf', 'counted', 'block', 'reduce', 'nested', 'loopCallback',
+    'nestedCallbacks', 'optional', 'exits', 'reduceExpression', 'narrowed'];
+  const keys = ['apple', 'missing', 'toString', 'constructor', '__proto__', 'hasOwnProperty', ''];
+  const records = [
+    {},
+    { apple: 4, toString: 7, constructor: -2, ['__proto__']: 3, '': 1 },
+    { apple: undefined, toString: undefined },
+  ];
+  const arrays = [[], [1, 2], [-1, 0, 4, 11]];
+  const calls = records.flatMap(record => keys.flatMap(key => arrays.flatMap(xs =>
+    functions.filter(f => f === 'optional' || !Object.values(record).includes(undefined))
+      .map(f => ({ function: f, args: [record, key, xs] })))));
+  calls.push(...keys.map(key => ({
+    function: 'narrowed', args: [records[1], key, [null, 2, null, -1]],
+  })));
+  calls.push(...keys.map(key => ({
+    function: 'tagged', args: [records[1], key,
+      [{ kind: 'left', value: 2 }, { kind: 'right', other: -1 }]],
+  })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) throw new Error('Record fixture did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-outer-bodies-'));
+  try {
+    const path = join(dir, 'index.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: unknown[]) => unknown>;
+    for (const [i, call] of calls.entries()) {
+      const node = mod[call.function]!(...call.args);
+      const value = result.results[i];
+      expect(value !== null && 'value' in value ? canonical(value.value) : 'no value',
+        `${call.function}(${String(call.args[1])})`).toBe(canonical(encode(node)));
+    }
+    const translated = spawnSync(tolean, ['translate', fixture, join(dir, 'Bodies.lean'), 'Bodies'], { encoding: 'utf8' });
+    expect(translated.status, translated.stderr).toBe(0);
+    const certificate = spawnSync(tolean, ['certify', fixture, 'Bodies', 'Bodies',
+      join(dir, 'BodiesCert.lean'), 'BodiesCert'], { encoding: 'utf8' });
+    expect(certificate.status, certificate.stderr).toBe(0);
+    const narrowedTranslation = spawnSync(tolean, ['translate', narrowing,
+      join(dir, 'Narrowed.lean'), 'Narrowed'], { encoding: 'utf8' });
+    expect(narrowedTranslation.status, narrowedTranslation.stderr).toBe(0);
+    const narrowedCertificate = spawnSync(tolean, ['certify', narrowing, 'Narrowed', 'Narrowed',
+      join(dir, 'NarrowedCert.lean'), 'NarrowedCert'], { encoding: 'utf8' });
+    expect(narrowedCertificate.status, narrowedCertificate.stderr).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
