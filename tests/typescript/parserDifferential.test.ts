@@ -73,3 +73,47 @@ test('the gate refuses incomplete snapshots and changed sources', () => {
   expect(() => auditParserSnapshots([baseline, baseline], [baseline])).toThrow('duplicate');
   expect(() => auditParserSnapshots([], [])).toThrow('empty');
 });
+
+test('the translation audit preserves every main output byte', () => {
+  const parsed = invocation('export function f(): bigint { return 1n; }', true);
+  const baseline: ParserSnapshot = { ...parsed, translation: { status: 'ok', lean: 'def f := 1\n' } };
+  const audit = (current: ParserSnapshot) => auditParserSnapshots([baseline], [current], { translations: true });
+  expect(audit(baseline).summary).toMatchObject({ unchangedMainTranslations: 1, failures: 0 });
+  expect(audit({ ...baseline, translation: { status: 'ok', lean: 'def f := 1' } }).failures)
+    .toContainEqual(expect.objectContaining({ reason: 'a successful main translation changed bytes' }));
+  expect(audit({ ...baseline, translation: { status: 'error', message: 'refused' } }).failures)
+    .toContainEqual(expect.objectContaining({ reason: 'a successful main translation is now refused' }));
+});
+
+test('the translation audit counts new translations separately from new parses', () => {
+  const parsed = invocation('export function f(): bigint { return 1n; }', true);
+  const baseline: ParserSnapshot = { ...parsed, translation: { status: 'error', message: 'unsupported' } };
+  const current: ParserSnapshot = { ...parsed, translation: { status: 'ok', lean: 'def f := 1\n' } };
+  expect(auditParserSnapshots([baseline], [current], { translations: true }).summary)
+    .toMatchObject({ unchangedMainAccepts: 1, unchangedMainTranslations: 0, newlyTranslated: 1, failures: 0 });
+});
+
+test('a newly translated parse still has to match diagnostic-free TypeScript', () => {
+  const source = 'function f() { a < (b > (c)); }';
+  const baseline: ParserSnapshot = {
+    ...invocation(source, false), translation: { status: 'error', message: 'unsupported' },
+  };
+  const current: ParserSnapshot = {
+    ...invocation(source, true), translation: { status: 'ok', lean: 'def f := 0\n' },
+  };
+  expect(auditParserSnapshots([baseline], [current], { translations: true }).summary)
+    .toMatchObject({ newlyTranslated: 1, newlyAccepted: 1, withDiagnostics: 1, failures: 1 });
+});
+
+test('the translation audit requires complete results and immutable input text', () => {
+  const parsed = invocation('export function f(): bigint { return 1n; }', true);
+  const valid: ParserSnapshot = { ...parsed, translation: { status: 'ok', lean: 'def f := 1\n' } };
+  const audit = (current: ParserSnapshot) => auditParserSnapshots([valid], [current], { translations: true });
+  expect(() => audit(parsed)).toThrow('translation status');
+  expect(() => audit({ ...valid, source: undefined })).toThrow('archived source');
+  expect(() => audit({ ...valid, source: 'changed' })).toThrow('source changed');
+  expect(() => audit({ ...valid, translation: { status: 'ok' } } as ParserSnapshot)).toThrow('translated Lean');
+  expect(() => audit({ ...valid, translation: { status: 'error' } } as ParserSnapshot)).toThrow('translation refusal');
+  expect(() => audit({ ...valid, result: { status: 'error', message: 'refused' } }))
+    .toThrow('translation succeeded after a parser refusal');
+});

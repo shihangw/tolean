@@ -5,13 +5,17 @@
  *   node parserDifferentialInputs.ts output-directory
  * Run parserDifferential.lean from each worktree on output-directory/manifest:
  *   lake env lean --run /path/to/parserDifferential.lean output-directory/manifest
- * Then audit the two JSONL outputs:
- *   node checkParserDifferential.ts main.jsonl branch.jsonl audit.json
+ * Replay an archived snapshot without reading its original paths:
+ *   lake env lean --run /path/to/parserDifferential.lean --replay previous.jsonl
+ * Then audit the two JSONL outputs, including byte-identical Lean output:
+ *   node checkParserDifferential.ts main.jsonl branch.jsonl audit.json --translations
  *
  * Each snapshot must contain every invocation, not only the differences.
  * The manifest can combine the corpus, seeded programs, generated shapes,
  * and regressions. Older snapshots without source text read their input
- * files again, so keep those inputs unchanged.
+ * files again, so keep those inputs unchanged. The translation audit requires
+ * archived source text and a translation result for every invocation in both
+ * snapshots. It does not reread source files or normalize the emitted Lean.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -25,6 +29,7 @@ export type ParserSnapshot = {
   target: string;
   source?: string;
   result: { status: 'ok'; tree: string } | { status: 'error'; message: string };
+  translation?: { status: 'ok'; lean: string } | { status: 'error'; message: string };
 };
 
 function key(item: ParserSnapshot): string {
@@ -46,7 +51,11 @@ function index(items: ParserSnapshot[]): Map<string, ParserSnapshot> {
   return result;
 }
 
-export function auditParserSnapshots(baseline: ParserSnapshot[], current: ParserSnapshot[]) {
+export function auditParserSnapshots(
+  baseline: ParserSnapshot[],
+  current: ParserSnapshot[],
+  options: { translations?: boolean } = {},
+) {
   if (ts.version !== '6.0.3') throw new Error(`expected TypeScript 6.0.3, found ${ts.version}`);
   if (baseline.length === 0) throw new Error('the parser snapshots are empty');
   const old = index(baseline);
@@ -57,12 +66,42 @@ export function auditParserSnapshots(baseline: ParserSnapshot[], current: Parser
   const failures: Array<{ path: string; target: string; reason: string }> = [];
   const results = [];
   let unchanged = 0;
+  let unchangedTranslations = 0;
+  let newTranslations = 0;
   let sourceFilesRead = 0;
   for (const item of current) {
     const previous = old.get(key(item))!;
     const fail = (reason: string) => failures.push({ path: item.path, target: item.target, reason });
     if (previous.source !== undefined && item.source !== undefined && previous.source !== item.source) {
       throw new Error(`the source changed between snapshots: ${key(item)}`);
+    }
+    if (options.translations) {
+      for (const snapshot of [previous, item]) {
+        if (typeof snapshot.source !== 'string') {
+          throw new Error(`translation audit requires archived source: ${key(item)}`);
+        }
+        const translation = snapshot.translation;
+        if (translation === undefined ||
+            (translation.status !== 'ok' && translation.status !== 'error')) {
+          throw new Error(`missing or invalid translation status: ${key(item)}`);
+        }
+        if (translation.status === 'ok' && typeof translation.lean !== 'string') {
+          throw new Error(`missing translated Lean: ${key(item)}`);
+        }
+        if (translation.status === 'error' && typeof translation.message !== 'string') {
+          throw new Error(`missing translation refusal: ${key(item)}`);
+        }
+        if (translation.status === 'ok' && snapshot.result.status !== 'ok') {
+          throw new Error(`translation succeeded after a parser refusal: ${key(item)}`);
+        }
+      }
+      if (previous.translation!.status === 'ok') {
+        if (item.translation!.status !== 'ok') fail('a successful main translation is now refused');
+        else if (previous.translation!.lean !== item.translation!.lean) fail('a successful main translation changed bytes');
+        else unchangedTranslations++;
+      } else if (item.translation!.status === 'ok') {
+        newTranslations++;
+      }
     }
     if (previous.result.status === 'ok') {
       if (item.result.status !== 'ok') fail('a successful main parse is now refused');
@@ -115,6 +154,10 @@ export function auditParserSnapshots(baseline: ParserSnapshot[], current: Parser
       version: ts.version,
       invocations: current.length,
       unchangedMainAccepts: unchanged,
+      ...(options.translations ? {
+        unchangedMainTranslations: unchangedTranslations,
+        newlyTranslated: newTranslations,
+      } : {}),
       newlyAccepted: results.length,
       withoutDiagnostics: results.filter((r) => r.diagnostics.length === 0).length,
       withDiagnostics: results.filter((r) => r.diagnostics.length !== 0).length,
@@ -134,10 +177,13 @@ function readSnapshot(path: string): ParserSnapshot[] {
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [baseline, current, report, ...extra] = process.argv.slice(2);
-  if (baseline === undefined || current === undefined || report === undefined || extra.length !== 0) {
-    throw new Error('usage: node checkParserDifferential.ts main.jsonl branch.jsonl audit.json');
+  if (baseline === undefined || current === undefined || report === undefined ||
+      (extra.length !== 0 && !(extra.length === 1 && extra[0] === '--translations'))) {
+    throw new Error('usage: node checkParserDifferential.ts main.jsonl branch.jsonl audit.json [--translations]');
   }
-  const audit = auditParserSnapshots(readSnapshot(baseline), readSnapshot(current));
+  const audit = auditParserSnapshots(readSnapshot(baseline), readSnapshot(current), {
+    translations: extra.includes('--translations'),
+  });
   writeFileSync(report, JSON.stringify(audit, null, 2) + '\n');
   console.log(JSON.stringify(audit.summary, null, 2));
   process.exitCode = audit.failures.length === 0 ? 0 : 1;
