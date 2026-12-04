@@ -1,4 +1,4 @@
-import Lean
+import Init
 
 /-!
 Array methods over an abstract callback. This layer knows neither the

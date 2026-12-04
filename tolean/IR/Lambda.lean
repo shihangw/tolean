@@ -1,4 +1,4 @@
-import Lean
+import Init
 
 /-!
 The callable form shared by array methods. Parameter positions refer to the
