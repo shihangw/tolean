@@ -5629,12 +5629,9 @@ test.each([
   ['const assignment',
     'return xs.map(x => { const y = x; y = 0n; return y; });',
     'a callback may not assign a const'],
-  ['index parameter',
-    'return xs.map((x, i) => { return x; });',
-    'an arrow function with a body in braces'],
-  ['search index',
-    'return xs.findIndex(x => { return x > 0n; });',
-    'block callbacks are translated only for map, filter, some, every and find'],
+  ['unsupported third callback parameter',
+    'return xs.map((x, i, all) => { return x; });',
+    'does not support this callback parameter count or array pattern'],
 ])('block callback translation states the remaining boundary: %s', (_name, body, message) => {
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-callback-boundary-'));
   try {
@@ -5664,7 +5661,8 @@ test('translated block callback values agree with Node', async () => {
   const calls = arrays.flatMap(xs => [-2n, 0n, 3n].flatMap(k =>
     ['scaled', 'mapped', 'filtered', 'somePositive', 'everyPositive', 'found', 'nested',
       'branched', 'guarded', 'reassigned', 'assignedIf', 'assignedBoth', 'nestedAssignments',
-      'guardedPredicate']
+      'guardedPredicate', 'indexed', 'foundIndex', 'foundLast', 'accumulated',
+      'sortedCopy', 'sortedNew']
       .map(name => ({ function: name, args: [xs, k] as Array<unknown> }))));
   const dir = mkdtempSync(join(tmpdir(), 'tolean-translated-block-callbacks-'));
   try {
@@ -5681,16 +5679,36 @@ test('translated block callback values agree with Node', async () => {
       compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
     }).outputText);
     const mod = await import(pathToFileURL(js).href) as Record<string, (...args: Array<unknown>) => unknown>;
+    const interpreted = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{
+        files: [], source, calls: calls.map(call => ({
+          function: call.function, args: call.args.map(encode),
+        })),
+      }] }),
+      encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    expect(interpreted.error, interpreted.stderr).toBeUndefined();
+    expect(interpreted.status, interpreted.stderr).toBe(0);
+    const result = (JSON.parse(interpreted.stdout) as { programs: Array<Interpreted> }).programs[0];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error('the all-method block callback fixture did not parse');
+    expect(result.accepted).toBe(true);
+    for (const [i, call] of calls.entries()) {
+      expect(result.results[i], call.function).toEqual({
+        value: encode(mod[call.function]!(...call.args)),
+      });
+    }
     const leanValue = (value: unknown): string => {
       if (Array.isArray(value)) return `[${value.map(leanValue).join(', ')}]`;
       if (typeof value === 'bigint') return `(${value})`;
       if (typeof value === 'boolean') return String(value);
+      if (typeof value === 'number') return `(Float.ofBits ${bitsOf(value)})`;
       throw new Error(`no Lean literal for ${String(value)}`);
     };
     const checks = calls.map(call => {
       const args = call.args.map(leanValue).join(' ');
       const expected = leanValue(mod[call.function]!(...call.args));
-      return `#eval decide (Translated.${call.function} (N := Float) ${args} = ${expected})`;
+      return `#eval (Translated.${call.function} (N := Float) ${args} == ${expected})`;
     });
     writeFileSync(output, 'import tolean.TypeScript.Interpret\n' +
       readFileSync(output, 'utf8') + '\n' + checks.join('\n') + '\n');

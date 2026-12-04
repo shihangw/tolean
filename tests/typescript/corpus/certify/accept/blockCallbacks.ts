@@ -116,3 +116,47 @@ export function guardedPredicate(xs: ReadonlyArray<bigint>, k: bigint): boolean 
     return y > k;
   });
 }
+
+export function indexed(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<number> {
+  return xs.map((x, i) => {
+    if (x < k) return -i;
+    const position = i + 1;
+    return position;
+  });
+}
+
+export function foundIndex(xs: ReadonlyArray<bigint>, k: bigint): number {
+  return xs.findIndex((x) => {
+    let keep = x > k;
+    if (x < 0n) keep = false;
+    return keep;
+  });
+}
+
+export function foundLast(xs: ReadonlyArray<bigint>, k: bigint): bigint {
+  return xs.findLast((x) => {
+    if (x < 0n) return false;
+    else return x > k;
+  }) ?? -99n;
+}
+
+export function accumulated(xs: ReadonlyArray<bigint>, k: bigint): bigint {
+  return xs.reduce((acc, x) => {
+    let total = acc;
+    if (x < 0n) total -= x;
+    else total += x;
+    return total;
+  }, k);
+}
+
+export function sortedCopy(xs: ReadonlyArray<bigint>, _k: bigint): ReadonlyArray<bigint> {
+  return [...xs].sort((a, b) => {
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
+
+export function sortedNew(xs: ReadonlyArray<bigint>, _k: bigint): ReadonlyArray<bigint> {
+  return xs.toSorted((a, b) => {
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}

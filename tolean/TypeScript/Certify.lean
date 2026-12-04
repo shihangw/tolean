@@ -790,9 +790,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   let laws := laws ++ if numericSorts then s!" [tolean.TypeScript.NumberOrderLaws {nv}]" else ""
   let differences := numericSorts && (functionsOf m).any fun (_, _, _, body) =>
     ((stmtsOf body).flatMap stmtExprs).any fun e => (subExprs e).any fun
-      | .call _ (.member _ _ method) [.arrow _ _ [a, b] cb] =>
-        (method == "sort" || method == "toSorted") &&
-          ((Translate.keyComparator? a.name b.name cb).getD []).any (·.2.1)
+      | .call _ (.member _ _ method) [arrow] =>
+        match Eval.arrowClosure? arrow with
+        | some ([a, b], body) =>
+          (method == "sort" || method == "toSorted") &&
+            (((Translate.callbackExpression? body).bind
+              (Translate.keyComparator? a.name b.name)).getD []).any (·.2.1)
+        | _ => false
       | _ => false
   let laws := laws ++ if differences then s!" [tolean.TypeScript.SpecialValueLaws {nv}]" else ""
   let generic := s!"\{{nv} : Type} [tolean.TypeScript.JSNumber {nv}]{laws}"
@@ -1188,7 +1192,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         String.join (scope.map fun (n, _) => s!" {decode n}") ++ ")"
       -- A body with calls needs the fuel of their depth, as a loop's does.
       let depth := match callAt syntaxBody info.span with
-        | some (.call _ _ (.arrow _ _ _ arrowBody :: _)) => callsDepth m (exprCalls arrowBody)
+        | some (.call _ _ (arrow :: _)) =>
+          ((Eval.arrowClosure? arrow).map fun (_, body) => callDepth m body).getD 0
         | _ => 0
       let fuel := if depth == 0 then "fuel" else s!"(fuel + {depth})"
       let hfs := if depth == 0 then "" else s!" (hfs : fs = {outputFs})"
@@ -1237,7 +1242,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         -- set from another list, such as a parameter, Lean would reject the
         -- certificate, so refuse it here.
         let initArgs := match callAt syntaxBody info.span with
-          | some (.call _ _ (.arrow .. :: rest)) => rest
+          | some (.call _ _ (_ :: rest)) => rest
           | _ => []
         let hiddenItems := (initArgs.flatMap subExprs).any fun
           | .new _ c _ [arg] => (c == "Map" || c == "Set") && !(arg matches .array ..)
@@ -1274,16 +1279,19 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- `Std.TransCmp` says is a total preorder. A number key instead uses
       -- consistency on the input and an explicit hypothesis on its keys.
       if let .sortWith other := method then
-        let some (.call _ _ [.arrow _ _ [p, q] arrowBody]) := callAt syntaxBody info.span
+        let some (.call _ _ [arrow]) := callAt syntaxBody info.span
           | throw s!"{file}: no comparator at {info.span.start.line}:{info.span.start.col} in {name}"
+        let some ([p, q], body) := Eval.arrowClosure? arrow
+          | throw s!"{file}: no two-parameter comparator at {info.span.start.line}:{info.span.start.col} in {name}"
+        let arrowBody := Translate.callbackExpression? body
         let elemTy := elem.print names
-        if (Translate.keyComparator? p.name q.name arrowBody).isNone then
+        if (arrowBody.bind (Translate.keyComparator? p.name q.name)).isNone then
           let spec := transNs ++ "." ++ Translate.SortObligation.key info.span
           let statement := transNs ++ "." ++ Translate.SortObligation.name info.span
           let supplied := proofs.filter (·.spec == spec)
           if supplied.length > 1 then
             throw s!"{file}: duplicate proofs for {spec}"
-          if supplied.isEmpty && Eval.intLiteral? arrowBody.stripParens != some 0 then
+          if supplied.isEmpty && arrowBody.bind (fun e => Eval.intLiteral? e.stripParens) != some 0 then
             throw s!"{file}: missing project proof for {spec}"
           if let some proof := supplied.head? then
             proofModules := proofModules ++ [proof.module]
@@ -1317,7 +1325,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             s!"  intro x y\n" ++ substHfs ++ unpack ++
             s!"  {casesOn decls vars}link_tac [{simpSet}]"
           continue
-        let keys := (Translate.keyComparator? p.name q.name arrowBody).getD []
+        let keys := (arrowBody.bind (Translate.keyComparator? p.name q.name)).getD []
         if comparesNumbers cbBody then
           conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
           literalMaps := literalMaps ++ [s!"← List.map_singleton (f := {encX})",
