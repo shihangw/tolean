@@ -2651,6 +2651,28 @@ def Ty.element? : Ty → Option Ty
   | .array t => some t
   | _ => none
 
+/-- `T | undefined` for a `T` that is neither nullable nor optional, as an
+element of a `match` result is. -/
+def Ty.isPlainOptional : Ty → Bool
+  | .optional t => !t.isMaybe
+  | _ => false
+
+/-- The type of `xs[i]` on an array of elements of type `elem`: the element,
+or `undefined` when `i` is not an index. An element that may be `undefined`
+already gives `undefined` there, so its type stays. -/
+def indexType (elem : Ty) : Ty := if elem.isPlainOptional then elem else .optional elem
+
+/-- The code of `xs[i]` from the code of the lookup, whose Lean value is an
+`Option` of the element. When an element may be `undefined`, `undefined`
+in it and past the end are the same JS value, so `join` merges the two
+layers. The value is the same: `nullishFlatten` passes it on. -/
+def flattenIndex (elem : Ty) (code : IR.Expr) : IR.Expr :=
+  if elem.isPlainOptional then
+    .ext .nullishFlatten [match code with
+      | .ascribe .. => code
+      | _ => .ascribe code (Ty.optional elem).lean]
+  else code
+
 /-- `xs[k]` with a number literal `k`, on the array `xs` of elements of type
 `elem`. A number literal is the integer it names, whatever the model of
 numbers. -/
@@ -2659,12 +2681,13 @@ def indexLiteral (s : Span) (text : String) (xs : Code) (elem : Ty) : TM Code :=
   unless 0 ≤ k do reject s "an index must not be negative"
   -- `xs[k]?` needs its type written out: Lean picks the element type from
   -- the context first, which can be wrong, as in `let v := xs[1]?`.
-  return ⟨.ascribe (.ext (.indexLit k.toNat) [xs.value]) (Ty.optional elem).lean, false, .optional elem⟩
+  return ⟨flattenIndex elem (.ascribe (.ext (.indexLit k.toNat) [xs.value]) (Ty.optional elem).lean), false,
+    indexType elem⟩
 
 /-- `xs[i]` with the code `i` of a number. -/
 def indexNumber (s : Span) (xs i : Code) (elem : Ty) : TM Code := do
   unless i.type == .number do reject s "the index of an array must be a number"
-  return ⟨.ext .indexNumber [xs.value, i.value], false, .optional elem⟩
+  return ⟨flattenIndex elem (.ext .indexNumber [xs.value, i.value]), false, indexType elem⟩
 
 /-- The receiver and the method of a call such as `xs.includes(v)`, for a
 method that takes no callback. `Number.isNaN(x)` and the like are calls of the
@@ -2707,7 +2730,7 @@ def _root_.tolean.TypeScript.Syntax.Expr.isArrow : Expr → Bool
 def stringMethods : List IR.StringMethod :=
   [.startsWith, .endsWith, .includes, .indexOf, .trim, .trimStart, .trimEnd, .split, .at, .slice,
    .padStart, .padEnd, .toUpperCase, .toLowerCase, .regexpReplace,
-   .regexpReplaceAll]
+   .regexpReplaceAll, .regexpMatch]
 
 /-- The method of a string that `name` names, among those the subset has. -/
 def stringMethod? (name : String) : Option IR.StringMethod :=
@@ -2725,6 +2748,7 @@ def StringMethod.params : IR.StringMethod → List Ty × List Ty
   | .slice => ([], [.number, .number])
   | .padStart | .padEnd => ([.number], [.string])
   | .regexpReplace | .regexpReplaceAll => ([.regexp, .string], [])
+  | .regexpMatch => ([.regexp], [])
 
 /-- The arguments of a call fit the method: there are at least as many as it
 must take and no more than it can, each has the type of its parameter, and
@@ -2742,6 +2766,7 @@ call. -/
 def StringMethod.usage (method : String) : IR.StringMethod → String
   | .regexpReplace => "'replace' takes a regular expression literal and a literal string"
   | .regexpReplaceAll => "'replaceAll' takes a regular expression literal with the flag 'g' and a literal string"
+  | .regexpMatch => "'match' takes one regular expression"
   | .startsWith | .endsWith | .includes | .indexOf =>
     s!"'{method}' takes a string and perhaps a number position"
   | .split => "'split' takes a string separator and perhaps a number limit"
@@ -2765,6 +2790,9 @@ def StringMethod.padsTooFar : IR.StringMethod → List (Option Int) → Bool
 /-- The type of the value of a method of a string. -/
 def StringMethod.result : IR.StringMethod → Ty
   | .regexpReplace | .regexpReplaceAll => .string
+  -- RegExpMatchArray | null. An element is undefined for a capture that did
+  -- not take part, so the type says so, unlike the `string` of TypeScript.
+  | .regexpMatch => .nullable (.array (.optional .string))
   | .startsWith | .endsWith | .includes => .boolean
   | .indexOf => .number
   | .trim | .trimStart | .trimEnd | .slice | .padStart | .padEnd | .toUpperCase | .toLowerCase => .string
@@ -2776,6 +2804,7 @@ when that is later than ES2015. -/
 def StringMethod.feature : IR.StringMethod → Option Feature
   | .regexpReplace => some .regexpReplace
   | .regexpReplaceAll => some .stringReplaceAll
+  | .regexpMatch => some .regexpMatch
   | .trim => some .trimWhiteSpace
   | .trimStart | .trimEnd => some .trimStartEnd
   | .padStart | .padEnd => some .stringPad
@@ -2884,13 +2913,13 @@ def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
 /-- A regular expression literal. The flags `g` and `y` make `test` and
 `exec` read and write `lastIndex`, so `fresh` admits them only where the
 literal is a new object that nothing else sees: the direct argument of
-`replace` or `replaceAll`, or the direct receiver of `test`. Its
+`replace`, `replaceAll` or `match`, or the direct receiver of `test`. Its
 `lastIndex` is then 0. `s` dates from ES2018. -/
 def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (fresh : Bool) :
     TM Code := do
   requireFeature s .regexp
   if (Syntax.RegExp.hasFlag flags 'g' || Syntax.RegExp.hasFlag flags 'y') && !fresh then
-    reject s "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'"
+    reject s "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace', 'replaceAll' or 'match' or the direct receiver of 'test'"
   if Syntax.RegExp.hasFlag flags 'y' then requireFeature s .regexpSticky
   if Syntax.RegExp.hasFlag flags 's' then requireFeature s .regexpDotAll
   if Syntax.RegExp.hasFlag flags 'u' then requireFeature s .regexpUnicode
@@ -3311,6 +3340,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       | .tagged .., _ => "a field of a tagged union may be read only after a test of its tag"
       | _, some (.literal _) =>
         "a tag field may be read only in a test of its union, such as x.kind === 'circle'"
+      | .array _, _ =>
+        if name == "index" || name == "input" || name == "groups" then
+          s!"the property '{name}' of a 'match' result is not supported; only its elements and its length are"
+        else "only fields of interfaces declared in this file, or exported by the files before it, may be read"
       | _, _ =>
         "only fields of interfaces declared in this file, or exported by the files before it, may be read"
     -- The structure has no tag field, so the output cannot read one.
@@ -3351,16 +3384,18 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
         let elem ← orReject (match o.type with
           | .optional (.array t) | .nullable (.array t) => some t
           | _ => none) s "optional indexing requires a nullable or optional array, tuple or Record"
-        if elem.isMaybe then reject s "an index of an array of nullable values could give null or undefined"
+        if elem.isMaybe && !elem.isPlainOptional then
+          reject s "an index of an array of nullable values could give null or undefined"
         match key with
         | .number _ text =>
           let k ← orReject (safeIntegerValue? text) key.span "a number literal must be a safe integer"
           unless 0 ≤ k do reject key.span "an index must not be negative"
-          return ⟨.ascribe (.ext (.optIndexLit k.toNat none) [receiver]) (Ty.optional elem).lean, false, .optional elem⟩
+          return ⟨flattenIndex elem (.ascribe (.ext (.optIndexLit k.toNat none) [receiver]) (Ty.optional elem).lean),
+            false, indexType elem⟩
         | _ =>
           let i ← translateExpr fuel env none key
           unless i.type == .number do reject key.span "the index of an array must be a number"
-          return ⟨.ext .optIndexNumber [receiver, i.value], false, .optional elem⟩
+          return ⟨flattenIndex elem (.ext .optIndexNumber [receiver, i.value]), false, indexType elem⟩
   | .index s obj key =>
     let o ← translateExpr fuel env none obj
     match o.type.tupleElems? with
@@ -3678,8 +3713,10 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
 def translateArrayIndex (fuel : Nat) (env : Env) (s : Span) (o : Code) (elem : Ty) (key : Expr) :
     TM Code := do
   let fuel + 1 := fuel | tooDeep
-  -- The output has one `none` for `undefined` and `null`.
-  if elem.isMaybe then reject s "an index of an array of nullable values could give null or undefined"
+  -- The output has one `none` for `undefined` and `null`. An element that
+  -- is only optional, as in a `match` result, keeps `undefined` alone.
+  if elem.isMaybe && !elem.isPlainOptional then
+    reject s "an index of an array of nullable values could give null or undefined"
   match key with
   | .number _ text => indexLiteral key.span text o elem
   | _ => indexNumber key.span o (← translateExpr fuel env none key) elem

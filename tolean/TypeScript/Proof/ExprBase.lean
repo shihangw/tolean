@@ -3542,7 +3542,7 @@ omit [JSNumber N] in
 theorem indexLiteral_ok {sp : Span} {text : String} {xs c : Code} {elem : Ty} {ctx ctx' : Ctx}
     (h : indexLiteral sp text xs elem ctx = .ok c ctx') :
     ∃ k, Eval.numberLiteral text = some k ∧ 0 ≤ k ∧
-      c.code = .ascribe (.ext (.indexLit k.toNat) [xs.value]) (Ty.optional elem).lean := by
+      c.code = flattenIndex elem (.ascribe (.ext (.indexLit k.toNat) [xs.value]) (Ty.optional elem).lean) := by
   simp only [indexLiteral, bind_ok, orReject_ok, ite_state] at h
   obtain ⟨k, s₁, ⟨hk, rfl⟩, h⟩ := h
   split at h
@@ -3554,11 +3554,20 @@ theorem indexLiteral_ok {sp : Span} {text : String} {xs c : Code} {elem : Ty} {c
 omit [JSNumber N] in
 theorem indexNumber_ok {sp : Span} {xs i c : Code} {elem : Ty} {ctx ctx' : Ctx}
     (h : indexNumber sp xs i elem ctx = .ok c ctx') :
-    c.code = .ext .indexNumber [xs.value, i.value] := by
+    c.code = flattenIndex elem (.ext .indexNumber [xs.value, i.value]) := by
   simp only [indexNumber, ite_state] at h
   split at h
   · simp only [pure_bind, pure_ok] at h; rw [← h.1]
   · simp at h
+
+/-- `flattenIndex` changes the Lean type of an index, not its value. -/
+theorem eval_flattenIndex {ρ : Eval.Env N} (elem : Ty) (code : IR.Expr) :
+    IR.Expr.eval fs fuel ρ (flattenIndex elem code) = IR.Expr.eval fs fuel ρ code := by
+  unfold flattenIndex
+  split
+  · split <;> simp [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply] <;>
+      cases IR.Expr.eval fs fuel ρ _ <;> simp
+  · rfl
 
 omit [IR.Constants N] in
 /-- `xs[i]` on an array: a number literal is the integer it names, and any
@@ -3621,7 +3630,7 @@ theorem translateArrayIndex_sound {F : Nat}
     rename_i sp' text
     obtain ⟨k, hk, hpos, hc⟩ := indexLiteral_ok h
     intro ρs ρo v ha hs hv
-    rw [hc] at hv
+    rw [hc, eval_flattenIndex] at hv
     simp only [IR.Expr.eval, IR.Expr.evalList] at hv
     cases hx : IR.Expr.eval fs fuel ρo o.value with
     | none => simp [hx] at hv
@@ -3641,7 +3650,7 @@ theorem translateArrayIndex_sound {F : Nat}
     have hnt : Eval.numberText? key = none := by
       cases key <;> simp [Eval.numberText?] at hnot ⊢
     intro ρs ρo v ha hs hv
-    rw [hc] at hv
+    rw [hc, eval_flattenIndex] at hv
     simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv
     cases hx : IR.Expr.eval fs fuel ρo o.code with
     | none => simp [hx] at hv

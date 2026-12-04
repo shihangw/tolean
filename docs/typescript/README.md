@@ -382,8 +382,7 @@ narrow in the catch handler. The protected body still rejects calls.
 #### Regular expressions
 
 The translator accepts `test` on regular expressions with a string
-argument. It also accepts the restricted replacement below.
-It still refuses `match` with a regex argument.
+argument. It also accepts the restricted replacement and `match` below.
 The parser accepts flagless
 literals that start with a non-capturing group, such as `/(?:a|ab)/`.
 Wrap a pattern in `(?:...)`, or prefix it with `(?:)`, to use that spelling.
@@ -406,7 +405,7 @@ repeated flags and flags written as escapes. The translator accepts six flags:
   result is the same on every version, because the spec never lets a
   character from 128 up match an ASCII one.
 - `g` and `y` are accepted only on a literal that is the direct argument of
-  `replace` or `replaceAll`, or the direct receiver of `test`, as in
+  `replace`, `replaceAll` or `match`, or the direct receiver of `test`, as in
   `/(?:a)/g.test(s)`. With these flags, `test` reads and writes `lastIndex`,
   which the model does not keep. Each evaluation of a literal makes a new
   object whose `lastIndex` is 0, so in these positions the result is fixed.
@@ -444,6 +443,22 @@ These forms with `u` stay refused:
 - The escapes that are refused without `u` too, such as `\b`, `\cA`,
   backreferences, lookaround and named groups.
 
+`s.match(r)` (ES2015) takes one regular expression, a literal or an alias
+to one, and gives `Array<string | undefined> | null`. Without `g` it gives
+`null` when nothing matches, or the match followed by one element per
+capture; a capture that did not take part is `undefined`, as in
+`"b".match(/(?:(a)|b)/)`, which gives `["b", undefined]`. With `g` it gives
+every match, or `null` when there is none; then no element is `undefined`,
+but the type is the same, so read elements with `??` or a test. With `y`
+the first match must start at index 0, and with `g` and `y` the matches
+must follow each other from index 0. A result is read by index, by `?.[i]`,
+by `length` and by `for...of`. Its `index`, `input` and `groups`
+properties are refused; the result is modeled as a plain array. The Lean
+output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
+`replace` uses. A string argument, more than one argument, `matchAll` and
+`RegExp.prototype.exec` are refused. See the
+[match decision](../decisions/2026-12-04-regexp-match.md).
+
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
 corpus tests also compare literal syntax with `tsc` and check source round
@@ -453,7 +468,10 @@ With `u`, interpreter tests compare `test`, `replace` and `replaceAll` with
 Node on fixed and random patterns over astral characters and lone
 surrogates, with `g` and `y` and empty matches next to surrogate pairs.
 They also check that every body that the translator accepts with `u` is
-valid in Node with `u`.
+valid in Node with `u`. Interpreter tests compare `match` with Node on fixed
+and random patterns with every accepted flag set, captures, optional groups
+and empty matches, and they read results by index, `?.[i]`, `length` and
+iteration.
 
 The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.

@@ -144,7 +144,7 @@ def sections : List Section := [
     [``Eval.bindArgs_of_length, ``Eval.bindArgs_append_undefined]⟩,
   ⟨"sec-array-exotic-objects", "10.4.2", "Array Exotic Objects",
     [``Proof.eval_length, ``Proof.length_sound, ``Proof.eval_index_list, ``Proof.indexLiteral_ok,
-    ``Proof.indexNumber_ok, ``Proof.translateArrayIndex_sound]⟩,
+    ``Proof.indexNumber_ok, ``Proof.eval_flattenIndex, ``Proof.translateArrayIndex_sound]⟩,
   -- §12 ECMAScript Language: Lexical Grammar {#sec-ecmascript-language-lexical-grammar}
   ⟨"sec-literals-numeric-literals", "12.9.3", "Numeric Literals", []⟩,
   -- §13 ECMAScript Language: Expressions {#sec-ecmascript-language-expressions}
@@ -457,6 +457,9 @@ def sections : List Section := [
     [``JSString.includes_iff, ``JSString.includesFrom_zero]⟩,
   ⟨"sec-string.prototype.indexof", "22.1.3.9", "String.prototype.indexOf",
     [``JSString.indexOfFrom_zero]⟩,
+  ⟨"sec-string.prototype.match", "22.1.3.13", "String.prototype.match",
+    [``Proof.stringCall_sound, ``Proof.stringMethod_of, ``Proof.regexpLiteral_sim,
+    ``JSRegExp.advanceIn_le]⟩,
   ⟨"sec-string.prototype.padend", "22.1.3.16", "String.prototype.padEnd", []⟩,
   ⟨"sec-string.prototype.padstart", "22.1.3.17", "String.prototype.padStart",
     [``JSString.padStart_length]⟩,
