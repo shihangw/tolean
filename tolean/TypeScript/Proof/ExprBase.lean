@@ -1716,6 +1716,8 @@ theorem regexpLiteral_code {s : Span} {source : String} {target : Edition} {flag
   split at h <;> (try simp only [bind_ok, requireFeature_ok] at h) <;>
     (try simp only [pure_bind] at h) <;> (try obtain ⟨_, _, -, h⟩ := h) <;>
     split at h <;> (try simp only [bind_ok, requireFeature_ok] at h) <;>
+    (try obtain ⟨_, _, -, h⟩ := h) <;>
+    split at h <;> (try simp only [bind_ok, requireFeature_ok] at h) <;>
     (try obtain ⟨_, _, -, h⟩ := h) <;> exact last h
 
 /-- The code of an accepted regular expression literal gives the regular

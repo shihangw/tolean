@@ -231,7 +231,7 @@ inductive Feature where
   RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
   flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6), and `g` on the pattern of
   `replace` or the receiver of `test` (`s` is `regexpDotAll` and `y` is
-  `regexpSticky`). The translator accepts these from
+  `regexpSticky`, and `u` is `regexpUnicode`). The translator accepts these from
   ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
@@ -248,6 +248,11 @@ inductive Feature where
   start at `lastIndex`: RegExpInitialize and RegExpBuiltinExec
   (ES2024 §22.2.3.1 and §22.2.7.2). It dates from ES2015. -/
   | regexpSticky
+  /-- The regular expression flag `u` (unicode), without `i`: the pattern
+  grammar with UnicodeMode, including `\u{…}` (ES2024 §22.2.1), matching on
+  the code points of the input (§22.2.2 and CodePointAt, §11.1.4), and
+  AdvanceStringIndex by code points (§22.2.7.3). It dates from ES2015. -/
+  | regexpUnicode
   /-- String.prototype.replaceAll with a global regular expression
   (ES2024 §22.1.3.20), which calls RegExp.prototype[@@replace]
   (§22.2.6.11). It dates from ES2021. -/
@@ -351,6 +356,7 @@ def Feature.since : Feature → Edition
   | .regexpReplace => .es2015
   | .regexpDotAll => .es2018
   | .regexpSticky => .es2015
+  | .regexpUnicode => .es2015
   | .stringReplaceAll => .es2021
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
@@ -382,6 +388,7 @@ def Feature.describe : Feature → String
   | .regexpReplace => "regular expression replacement"
   | .regexpDotAll => "the regular expression flag 's'"
   | .regexpSticky => "the regular expression flag 'y'"
+  | .regexpUnicode => "the regular expression flag 'u'"
   | .stringReplaceAll => "String.prototype.replaceAll"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
