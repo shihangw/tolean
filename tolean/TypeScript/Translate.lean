@@ -3340,6 +3340,25 @@ def translateCallbackStatements (tr : Env → Option Ty → Expr → TM Code)
     (env : Env) (expected : Option Ty) (span : Span) (ss : List Stmt) : TM Code := do
   compileCallbackBody (← fuelLimit) tr env expected span ss
 
+/-- The concise-body optimization examines the normalized statement body,
+not the original arrow syntax. -/
+def callbackExpression? (body : Stmt) : Option Expr :=
+  match blockStatements body with
+  | [.returnStmt _ (some e)] => some e
+  | _ => none
+
+/-- Lower a normalized anonymous function once. A single return retains the
+old expression lambda verbatim; all other bodies use the proved continuation
+compiler. Parameter preparation supplies only its argument layout and reads. -/
+def translateCallback (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (params : List (Nat × String × IR.Ty))
+    (reads : List (String × Ty × IR.Expr)) (body : Stmt) :
+    TM (Code × tolean.IR.Lambda IR.Ty IR.Expr) := do
+  let b ← match callbackExpression? body with
+    | some e => tr env expected e
+    | none => translateCallbackStatements tr env expected body.span (blockStatements body)
+  return (b, ⟨params, letsIn reads b.value⟩)
+
 /-- Recognize a one-parameter block callback without changing the source tree. -/
 def blockCallbackOf : List Expr → Option (Param × Span × List Stmt)
   | [.arrowBlock _ _ [p] (.block s ss)] => some (p, s, ss)
@@ -3359,12 +3378,13 @@ def translateBlockArrayMethod (tr : Env → Option Ty → Expr → TM Code)
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
   let inner ← declare env p.span p.name .param elem
-  let b ← translateCallbackStatements tr inner (callbackExpected method expected) bs ss
+  let (b, callback) ← translateCallback tr inner (callbackExpected method expected)
+    [(0, p.name, elem.lean)] [] (.block bs ss)
   let type ← callbackResult s bs method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value ⟨[(0, p.name, elem.lean)], b.value⟩ info, false, type⟩
+  return ⟨.listMethod method xs.value callback info, false, type⟩
 
 mutual
 
@@ -3843,13 +3863,13 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
     checkIndexType q
     let withIndex ← declare env q.span q.name .param .number
     let (inner, x, reads) ← declareCallbackParam withIndex p elem
-    let b ← translateExpr fuel inner (callbackExpected .map expected) body
+    let (b, callback) ← translateCallback (translateExpr fuel) inner (callbackExpected .map expected)
+      [(1, q.name, Ty.number.lean), (0, x, elem.lean)] reads (Eval.callbackReturn body)
     let type ← callbackResult s body.span .map elem b.type
     let info : IR.CallbackInfo IR.TyExt :=
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value
-      ⟨[(1, q.name, Ty.number.lean), (0, x, elem.lean)], letsIn reads b.value⟩ info, false, type⟩
+    return ⟨.listMethod (.mapIdx q.name) xs.value callback info, false, type⟩
   let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
     (if (patternIndexOf method args).isSome then namedParamReason
     else if args.any (· matches .arrowBlock ..) then blockCallbackReason else
@@ -3862,12 +3882,13 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
   checkParamType p elem
   let (inner, x, reads) ← declareCallbackParam env p elem
-  let b ← translateExpr fuel inner (callbackExpected method expected) body
+  let (b, callback) ← translateCallback (translateExpr fuel) inner (callbackExpected method expected)
+    [(0, x, elem.lean)] reads (Eval.callbackReturn body)
   let type ← callbackResult s body.span method elem b.type
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value ⟨[(0, x, elem.lean)], letsIn reads b.value⟩ info, false, type⟩
+  return ⟨.listMethod method xs.value callback info, false, type⟩
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/
@@ -3960,14 +3981,14 @@ def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (
   checkParamType p elem
   let withAcc ← declare env a.span a.name .param accType
   let (inner, x, reads) ← declareCallbackParam withAcc p elem
-  let b ← translateExpr fuel inner (some accType) body
+  let (b, callback) ← translateCallback (translateExpr fuel) inner (some accType)
+    [(0, a.name, accType.lean), (1, x, elem.lean)] reads (Eval.callbackReturn body)
   unless b.type == accType do
     reject body.span "the callback of 'reduce' must give a value of the type of the initial value"
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := accType.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value
-    ⟨[(0, a.name, accType.lean), (1, x, elem.lean)], letsIn reads b.value⟩ info, false, accType⟩
+  return ⟨.listFold xs.value i.value callback info, false, accType⟩
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/
@@ -4045,7 +4066,8 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
   checkParamType q elem
   let withQ ← declare env q.span q.name .param elem
   let inner ← declare withQ p.span p.name .param elem
-  let b ← translateExpr fuel inner (some .number) body
+  let (b, callback) ← translateCallback (translateExpr fuel) inner (some .number)
+    [(1, q.name, elem.lean), (0, p.name, elem.lean)] [] (Eval.callbackReturn body)
   unless b.type == .number do reject body.span "a comparator must give a number"
   let keys ← sortKeys s p q body elem b.value env
   for (key, difference, _) in keys do
@@ -4059,8 +4081,7 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
     { span := s, result := Ty.number.lean,
       sortObligation := (keyComparator? p.name q.name body).isNone,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod (.sortWith q.name) xs.value
-    ⟨[(1, q.name, elem.lean), (0, p.name, elem.lean)], b.value⟩ info, false, xs.type⟩
+  return ⟨.listMethod (.sortWith q.name) xs.value callback info, false, xs.type⟩
 
 /-- `m.get(k)` and `m.has(k)` on a map. An owned map may be read here, as
 `ownedMap?` says. `get` gives `undefined` for a key that the map does not
