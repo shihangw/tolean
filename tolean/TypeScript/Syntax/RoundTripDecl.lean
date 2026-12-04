@@ -1217,7 +1217,7 @@ theorem Stmt.declStart {T : Edition} (st : Stmt) (hw : st.wf T false false = tru
   | varDecl sp d =>
     simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
     obtain ⟨h1, _⟩ := Laid.one ht
-    simp only [VarDecl.words, VarKind.word_eq] at h1
+    simp only [VarDecl.words_eq, VarKind.word_eq] at h1
     obtain ⟨x, ts', rfl, hx, _⟩ := Touching.cons_one (by simpa using h1)
     refine ⟨x, ts', rfl, ?_, ?_, ?_, ?_, ?_, fun h => ?_⟩
     · rw [hx]; cases d.kind <;> simp [VarKind.token]
@@ -1229,7 +1229,7 @@ theorem Stmt.declStart {T : Edition} (st : Stmt) (hw : st.wf T false false = tru
   | destructure sp kind p type init =>
     simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
     obtain ⟨h1, _⟩ := Laid.one ht
-    simp only [destructureWords, VarKind.word_eq] at h1
+    simp only [VarKind.word_eq] at h1
     obtain ⟨x, ts', rfl, hx, _⟩ := Touching.cons_one (by simpa using h1)
     refine ⟨x, ts', rfl, ?_, ?_, ?_, ?_, ?_, fun h => ?_⟩
     · rw [hx]; cases kind <;> simp [VarKind.token]
@@ -1241,7 +1241,7 @@ theorem Stmt.declStart {T : Edition} (st : Stmt) (hw : st.wf T false false = tru
   | objectDestructure sp kind p type init =>
     simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
     obtain ⟨h1, _⟩ := Laid.one ht
-    simp only [objectDestructureWords, VarKind.word_eq] at h1
+    simp only [VarKind.word_eq] at h1
     obtain ⟨x, ts', rfl, hx, _⟩ := Touching.cons_one (by simpa using h1)
     refine ⟨x, ts', rfl, ?_, ?_, ?_, ?_, ?_, fun h => ?_⟩
     · rw [hx]; cases kind <;> simp [VarKind.token]
@@ -2554,7 +2554,7 @@ theorem parseDecl_exportedVar {T : Edition} (sp : Span) (d : VarDecl)
   obtain ⟨h1, hnl⟩ := Laid.one ht
   obtain ⟨ex, ts₀, rfl, hex, h₀⟩ := Touching.cons_one (by simpa [keywordWord] using h1)
   have h₀' := h₀
-  simp only [VarDecl.words, VarKind.word_eq] at h₀'
+  simp only [VarDecl.words_eq, VarKind.word_eq] at h₀'
   obtain ⟨kw, ts₁, rfl, hkw, h₁⟩ := Touching.cons_one (by simpa using h₀')
   obtain ⟨nm, ts₂, rfl, hnm, _⟩ := Touching.cons_one (by simpa [identWord] using h₁)
   have hs' : s.rest = ex :: kw :: nm :: (ts₂ ++ rest) := by simpa using hs

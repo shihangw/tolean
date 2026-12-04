@@ -5335,7 +5335,7 @@ structure GaveBlock (T : Edition) (s : ParseState) (body : Stmt) (s' : ParseStat
   kept : Kept s s'
   block : body.isBlock = true
   wf : body.wf T true false = true
-  ok : WordsOK T body.blockWords
+  ok : WordsOK T (joinWordLines ((body.lines 0).map Prod.snd))
   tokens : ∃ src, s.rest = src ++ s'.rest ∧ BracketBalanced (src.map (·.kind))
 
 def GivesBlock (T : Edition) (p : ParseM Stmt) : Prop :=
@@ -5958,7 +5958,7 @@ theorem VarDecl.wordsOK {T : Edition} (d : VarDecl) (hn : Word.ok T (identWord d
     cases h : d.init with
     | none => exact WordsOK.nil
     | some e => have := he e h; words_ok
-  unfold VarDecl.words
+  rw [VarDecl.words_eq]
   words_ok
 
 theorem Field.wordsOK {T : Edition} (f : Field) (hn : Word.ok T (propertyName f.name) = true)
@@ -5998,9 +5998,8 @@ theorem WordsOK.joinWordLines {T : Edition} : ∀ lines : List (List Word),
       ((WordsOK.callbackGap_ok ws).append
         (WordsOK.joinWordLines (next :: more) (fun xs hx => h xs (by simp [hx]))))
 
-theorem StmtOK.blockWords {T : Edition} {st : Stmt} (h : StmtOK T st) :
-    WordsOK T st.blockWords := by
-  rw [st.blockWords_eq_join 0]
+theorem StmtOK.callbackWords {T : Edition} {st : Stmt} (h : StmtOK T st) :
+    WordsOK T (joinWordLines ((st.lines 0).map Prod.snd)) := by
   apply WordsOK.joinWordLines
   intro ws hw
   obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hw
@@ -6350,7 +6349,6 @@ theorem parseDestructure_gives {T : Edition} (hCB : GivesBlock T blk)
   · have hk := VarKind.word_ok T (if x.isKeyword "const" = true then VarKind.const else .«let»)
     have h1 := typeAnnotation_ok htok
     have h2 := gv.ok
-    unfold destructureWords
     words_ok
 
 theorem parseObjectDestructure_gives {T : Edition} (hCB : GivesBlock T blk)
@@ -6399,7 +6397,6 @@ theorem parseObjectDestructure_gives {T : Edition} (hCB : GivesBlock T blk)
     have h1 := typeAnnotation_ok htok
     have h2 := gv.ok
     have h3 := gp.ok
-    unfold objectDestructureWords
     words_ok
 
 /-- What a function of the statement parser gives: a statement that `Stmt.wf`
@@ -7138,7 +7135,7 @@ theorem inFunctionBody_givesBlock {T : Edition} {n : Nat}
   obtain ⟨hR₁, hK, hw, _, _, hok⟩ := hS _ _ _ hR' hT hb
   have hsk := hTrace _ _ _ hR' hT hb
   refine ⟨⟨hR₁.1, hR₁.2.1, hR₁.2.2.1, hR₁.2.2.2⟩,
-    ⟨hK.eof_eq, rfl, rfl, hK.target_eq, hK.probes_mono⟩, parseBlock_block hb, hw, hok.blockWords, ?_⟩
+    ⟨hK.eof_eq, rfl, rfl, hK.target_eq, hK.probes_mono⟩, parseBlock_block hb, hw, hok.callbackWords, ?_⟩
   exact hsk.balanced
 
 theorem mem_separated {sep : String} {w : Word} : ∀ {items : List (List Word)} {x : List Word},
@@ -8577,7 +8574,7 @@ theorem parseVarDecl_summary {T : Edition} (hCB : GivesBlock T blk)
   rw [Parse.diagnoseArrowDefault_ok] at he
   rw [Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
-  simpa [VarDecl.words, punctWord, List.append_assoc] using
+  simpa [VarDecl.words_eq, punctWord, List.append_assoc] using
     hsummary.trans (endStatement_summary hR₁ he)
 
 theorem parseDestructure_summary {T : Edition} (hCB : GivesBlock T blk)

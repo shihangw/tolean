@@ -222,7 +222,7 @@ theorem Stmt.lines_nonempty : ∀ (s : Stmt) (d : Nat),
   | .continueStmt _, _, l, hl | .empty _, _, l, hl | .throwStmt .., _, l, hl => by
     simp [Stmt.lines] at hl
     subst hl
-    simp [destructureWords, objectDestructureWords]
+    simp
   | .ifStmt _ _ t none, _, l, hl | .forOfStmt _ _ _ _ t, _, l, hl
   | .forOfPattern _ _ _ _ t, _, l, hl | .forStmt _ _ _ _ t, _, l, hl
   | .whileStmt _ _ t, _, l, hl | .funDecl _ _ _ _ _ t, _, l, hl => by
@@ -330,7 +330,7 @@ theorem Expr.fine : ∀ e : Expr, Fine e.words
     simpa [Expr.words] using (arrowParams_fine parens ps).append
       (Fine.cons (w := punctWord "=>") (by simp [punctWord]) (Expr.fine b))
   | .arrowBlock _ parens ps b => by
-    rw [Expr.words, b.blockWords_eq_join 0]
+    rw [Expr.words]
     apply (arrowParams_fine parens ps).append
     apply Fine.cons (by simp [punctWord])
     apply fine_joinWordLines _ (by simpa using b.lines_ne_nil 0)
@@ -383,7 +383,7 @@ theorem Property.fineAll : ∀ ps : List Property, ∀ x ∈ Property.wordsOf ps
 termination_by ps => sizeOf ps
 
 theorem VarDecl.line (d : VarDecl) : LineOK d.words := by
-  simp only [VarDecl.words]
+  simp only [VarDecl.words_eq]
   refine (((LineOK.cons d.kind.word_ne (LineOK.word (w := identWord d.name) (by simp [identWord]))).append
     (typeAnnotation_line _)).append ?_).append (LineOK.word (w := punctWord ";") (by simp [punctWord]))
   split
@@ -403,14 +403,14 @@ theorem Stmt.lineOK : ∀ (st : Stmt) (d : Nat), ∀ l ∈ st.lines d, LineOK l.
   | .varDecl _ v, d, l, hl => by simp [Stmt.lines] at hl; subst hl; exact v.line
   | .destructure _ k p ty e, d, l, hl => by
     simp [Stmt.lines] at hl; subst hl
-    simp only [destructureWords]
-    exact ((((LineOK.word k.word_ne).append p.line).append (typeAnnotation_line ty)).append
-      (LineOK.cons (by simp [punctWord]) (Expr.fine e).line)).append (LineOK.word (by simp [punctWord]))
+    simpa [List.append_assoc] using ((((LineOK.word k.word_ne).append p.line).append (typeAnnotation_line ty)).append
+      (LineOK.cons (w := punctWord "=") (by simp [punctWord]) (Expr.fine e).line)).append
+        (LineOK.word (w := punctWord ";") (by simp [punctWord]))
   | .objectDestructure _ k p ty e, d, l, hl => by
     simp [Stmt.lines] at hl; subst hl
-    simp only [objectDestructureWords]
-    exact ((((LineOK.word k.word_ne).append (Expr.fine p).line).append (typeAnnotation_line ty)).append
-      (LineOK.cons (by simp [punctWord]) (Expr.fine e).line)).append (LineOK.word (by simp [punctWord]))
+    simpa [List.append_assoc] using ((((LineOK.word k.word_ne).append (Expr.fine p).line).append (typeAnnotation_line ty)).append
+      (LineOK.cons (w := punctWord "=") (by simp [punctWord]) (Expr.fine e).line)).append
+        (LineOK.word (w := punctWord ";") (by simp [punctWord]))
   | .exprStmt _ e, d, l, hl => by
     simp [Stmt.lines] at hl; subst hl
     exact (Expr.fine e).line.append (LineOK.word (w := punctWord ";") (by simp [punctWord]))

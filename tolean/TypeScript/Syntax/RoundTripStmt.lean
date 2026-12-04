@@ -1334,7 +1334,7 @@ theorem localArrowHeadTry_printed {T : Edition} (d : VarDecl) (hw : d.wf T = tru
         (enclose "(" ")" (ps.map Param.words) ++ [punctWord "=>"])) ++
         ((Stmt.block bsp bs).blockWords ++ [punctWord ";"])) := by
     simpa [VarDecl.words, VarKind.word, typeAnnotation, Expr.words, arrowParams, hpw,
-      List.append_assoc] using ht
+      List.append_assoc, Stmt.blockWords_eq_join _ 0] using ht
   obtain ⟨headts, bts, rfl, hhead, hbody⟩ := Touching.append_split ht'
   obtain ⟨lb, bts', rfl, hlb, _⟩ := Touching.cons_one (by
     simpa [Stmt.blockWords, punctWord, List.append_assoc] using hbody)
@@ -1396,7 +1396,7 @@ theorem stmt_varDecl {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRead T
     rw [hF, ← VarDecl.isLocalArrow_erase, hd', VarDecl.isLocalArrow_erase]
     exact hc
   have h1' := h1
-  simp only [VarDecl.words, VarKind.word_eq] at h1'
+  simp only [VarDecl.words_eq, VarKind.word_eq] at h1'
   obtain ⟨kw, ts', rfl, hkw, h2⟩ := Touching.cons_one (by simpa using h1')
   obtain ⟨nm, ts'', rfl, hnm, _⟩ := Touching.cons_one (by simpa [identWord] using h2)
   have hs' : s.rest = kw :: nm :: (ts'' ++ rest) := by simpa using hs
@@ -1514,7 +1514,7 @@ theorem stmt_destructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : BlocksRe
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
   have h1' := h1
-  simp only [destructureWords, VarKind.word_eq] at h1'
+  simp only [VarKind.word_eq] at h1'
   obtain ⟨kw, ts', rfl, hkw, h2⟩ := Touching.cons_one (by simpa using h1')
   obtain ⟨pts, ts'', rfl, hpt, _⟩ := Touching.append_split h2
   rw [ArrayPattern.words_open] at hpt
@@ -1604,7 +1604,7 @@ theorem stmt_objectDestructure {T : Edition} {fn loop : Bool} (f : Nat) (hB : Bl
   simp only [Stmt.wordLines, Stmt.lines, List.map_cons, List.map_nil] at ht
   obtain ⟨h1, hn⟩ := Laid.one ht
   have h1' := h1
-  simp only [objectDestructureWords, VarKind.word_eq] at h1'
+  simp only [VarKind.word_eq] at h1'
   obtain ⟨kw, ts', rfl, hkw, h2⟩ := Touching.cons_one (by simpa using h1')
   obtain ⟨pts, ts'', rfl, hpt, _⟩ := Touching.append_split h2
   have hopen : p.words = punctWord "{" :: p.words.tail := by
@@ -1643,15 +1643,15 @@ theorem Stmt.first {T : Edition} {fn loop : Bool} (st : Stmt) (hw : st.wf T fn l
   cases st with
   | varDecl sp d =>
     refine ⟨d.kind.token, ?_, ?_⟩
-    · simp [Stmt.wordLines, Stmt.lines, VarDecl.words, VarKind.word_eq]
+    · simp [Stmt.wordLines, Stmt.lines, VarDecl.words_eq, VarKind.word_eq]
     · cases d.kind <;> simp [StartsStmt, VarKind.token, Stmt.isDecl]
   | destructure sp kind p type init =>
     refine ⟨kind.token, ?_, ?_⟩
-    · simp [Stmt.wordLines, Stmt.lines, destructureWords, VarKind.word_eq]
+    · simp [Stmt.wordLines, Stmt.lines, VarKind.word_eq]
     · cases kind <;> simp [StartsStmt, VarKind.token, Stmt.isDecl]
   | objectDestructure sp kind p type init =>
     refine ⟨kind.token, ?_, ?_⟩
-    · simp [Stmt.wordLines, Stmt.lines, objectDestructureWords, VarKind.word_eq]
+    · simp [Stmt.wordLines, Stmt.lines, VarKind.word_eq]
     · cases kind <;> simp [StartsStmt, VarKind.token, Stmt.isDecl]
   | exprStmt sp e =>
     simp only [Stmt.wf, Bool.and_eq_true] at hw
@@ -1951,7 +1951,7 @@ theorem ReadsS.inFunctionBody {T : Edition} {p : ParseM Stmt} {b : Stmt}
   have hopen : b.openIf = false := by
     cases b <;> simp_all [Stmt.isBlock, Stmt.openIf]
   obtain ⟨b', s', hp, he, hL⟩ := hb { s with inFunction := true, loopDepth := 0 } ts rest hT hP rfl
-    (by simp) hs hl (ht.laid_blockWords hn) hr (by simp [hopen])
+    (by simp) hs hl (ht.laid_join hn) hr (by simp [hopen])
   exact ⟨b', _, Parse.inFunctionBody_ok hp, he, leaves_inFunctionBody hL⟩
 
 theorem arrowBlocksRead_of_body {T : Edition} {depth : Nat} {p : ParseM Stmt}
@@ -3134,12 +3134,12 @@ theorem Stmt.first_break {T : Edition} {fn loop : Bool} (st : Stmt) (hw : st.wf 
     subst h
     simp [startsExprStmt] at hk'
   | varDecl sp d =>
-    cases hk : d.kind <;> simp [Stmt.wordLines, Stmt.lines, VarDecl.words, hk, VarKind.word, keywordWord,
+    cases hk : d.kind <;> simp [Stmt.wordLines, Stmt.lines, VarDecl.words_eq, hk, VarKind.word, keywordWord,
       identWord] at h
   | destructure sp kind p type init =>
-    cases kind <;> simp [Stmt.wordLines, Stmt.lines, destructureWords, VarKind.word, keywordWord, identWord] at h
+    cases kind <;> simp [Stmt.wordLines, Stmt.lines, VarKind.word, keywordWord, identWord] at h
   | objectDestructure sp kind p type init =>
-    cases kind <;> simp [Stmt.wordLines, Stmt.lines, objectDestructureWords, VarKind.word, keywordWord, identWord] at h
+    cases kind <;> simp [Stmt.wordLines, Stmt.lines, VarKind.word, keywordWord, identWord] at h
   | returnStmt sp v => cases v <;> simp [Stmt.wordLines, Stmt.lines, keywordWord] at h
   | ifStmt sp t a e => cases e <;> simp [Stmt.wordLines, Stmt.lines, keywordWord] at h
   | breakStmt _ => rfl

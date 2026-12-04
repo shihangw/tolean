@@ -597,6 +597,8 @@ theorem Expr.scanSafe : ∀ e : Expr, ScanSafe 1 e.tokens
         (ScanSafe.tokPred.join (xs := ps.map fun p => p.bindingWords.flatten)
           (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact p.bindingWords_scanSafe))).append hb
 
+termination_by e => sizeOf e
+
 theorem Expr.scanSafeAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, ScanSafe 1 x
   | [], _, h => by simp at h
   | e :: es, x, h => by
@@ -604,6 +606,7 @@ theorem Expr.scanSafeAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, Sca
     rcases h with rfl | h
     · exact Expr.scanSafe e
     · exact Expr.scanSafeAll es x (by simpa using h)
+termination_by es _ _ => sizeOf es
 
 theorem Property.scanSafe : ∀ q : Property, ScanSafe 1 q.tokens
   | .shorthand _ n => ScanSafe.all (by simp [Property.tokens, Property.words, identWord])
@@ -619,6 +622,8 @@ theorem Property.scanSafe : ∀ q : Property, ScanSafe 1 q.tokens
     have h := ScanSafe.cons (k := .punct "...") (by simp) (Expr.scanSafe v)
     simpa [Property.tokens, Property.words, punctWord] using h
 
+termination_by p => sizeOf p
+
 theorem Property.scanSafeAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.tokens, ScanSafe 1 x
   | [], _, h => by simp at h
   | p :: ps, x, h => by
@@ -626,52 +631,22 @@ theorem Property.scanSafeAll : ∀ ps : List Property, ∀ x ∈ ps.map Property
     rcases h with rfl | h
     · exact Property.scanSafe p
     · exact Property.scanSafeAll ps x (by simpa using h)
+termination_by ps _ _ => sizeOf ps
 
-theorem Stmt.scanSafe : ∀ s : Stmt, ScanSafe 1 s.blockWords.flatten
-  | .varDecl _ ⟨_, _, _, none⟩ => ScanSafe.tokPred.stmt _ trivial
-  | .varDecl _ ⟨_, _, _, some e⟩ => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
-  | .destructure _ _ _ _ init => ScanSafe.tokPred.stmt _ (Expr.scanSafe init)
-  | .objectDestructure _ _ p _ init => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe p, Expr.scanSafe init⟩
-  | .exprStmt _ e => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
-  | .throwStmt _ e => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
-  | .returnStmt _ none => ScanSafe.tokPred.stmt _ trivial
-  | .returnStmt _ (some e) => ScanSafe.tokPred.stmt _ (Expr.scanSafe e)
-  | .ifStmt _ test t none => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe test, Stmt.scanSafe t⟩
-  | .ifStmt _ test t (some e) => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe test, Stmt.scanSafe t, Stmt.scanSafe e⟩
-  | .forOfStmt _ _ _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
-  | .forOfPattern _ _ _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
-  | .whileStmt _ it body => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe it, Stmt.scanSafe body⟩
-  | .forStmt _ init test update body => ScanSafe.tokPred.stmt _
-    ⟨match init with
-      | some ⟨_, _, _, none⟩ => trivial
-      | some ⟨_, _, _, some e⟩ => Expr.scanSafe e
-      | none => trivial,
-     match test with
-      | none => trivial
-      | some e => Expr.scanSafe e,
-     match update with
-      | none => trivial
-      | some e => Expr.scanSafe e,
-     Stmt.scanSafe body⟩
-  | .block _ body => ScanSafe.tokPred.stmt _ (Stmt.scanSafeOf body)
-  | .breakStmt _ => ScanSafe.tokPred.stmt _ trivial
-  | .continueStmt _ => ScanSafe.tokPred.stmt _ trivial
-  | .empty _ => ScanSafe.tokPred.stmt _ trivial
-  | .switchStmt _ d cs => ScanSafe.tokPred.stmt _ ⟨Expr.scanSafe d, Stmt.scanSafeClauses cs⟩
-  | .tryCatch _ b _ h => ScanSafe.tokPred.stmt _ ⟨Stmt.scanSafe b, Stmt.scanSafe h⟩
-  | .funDecl _ _ _ _ _ body => ScanSafe.tokPred.stmt _ (Stmt.scanSafe body)
-
-theorem Stmt.scanSafeOf : ∀ ss : List Stmt, ScanSafe 1 (Stmt.blockWordsOf ss).flatten
-  | [] => ScanSafe.tokPred.nil
-  | s :: ss => ScanSafe.tokPred.stmtCons (Stmt.scanSafe s) (Stmt.scanSafeOf ss)
-
-theorem Stmt.scanSafeClauses : ∀ cs : List (Option Expr × List Stmt), ScanSafe 1 (Stmt.clauseBlockWords cs).flatten
-  | [] => ScanSafe.tokPred.nil
-  | (test, body) :: cs => ScanSafe.tokPred.clause test body cs
-    (match test with
-      | none => trivial
-      | some e => Expr.scanSafe e) (Stmt.scanSafeOf body) (Stmt.scanSafeClauses cs)
+theorem Stmt.scanSafe (s : Stmt) : ScanSafe 1 s.blockWords.flatten := by
+  rw [s.blockWords_tokens_lines 0]
+  exact ScanSafe.tokPred.stmtLines s 0 (fun e _ => Expr.scanSafe e)
+termination_by sizeOf s
 
 end
+
+theorem Stmt.scanSafeOf (ss : List Stmt) : ScanSafe 1 (Stmt.blockWordsOf ss).flatten := by
+  rw [Stmt.blockWordsOf_tokens_lines ss 0]
+  exact ScanSafe.tokPred.stmtLinesOf ss 0 (fun e _ => Expr.scanSafe e)
+
+theorem Stmt.scanSafeClauses (cs : List (Option Expr × List Stmt)) :
+    ScanSafe 1 (Stmt.clauseBlockWords cs).flatten := by
+  rw [Stmt.clauseBlockWords_tokens_lines cs 0]
+  exact ScanSafe.tokPred.clauseLines cs 0 (fun e _ => Expr.scanSafe e)
 
 end tolean.TypeScript.Syntax

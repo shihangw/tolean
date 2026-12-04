@@ -908,7 +908,8 @@ abbrev ReadsE (T : Edition) (p : ParseM Expr) (e : Expr) (ends : List Token → 
 
 /-- An expression's block callback reads the printed statement body. -/
 abbrev ReadsB (T : Edition) (p : ParseM Stmt) (b : Stmt) : Prop :=
-  ReadsW T Stmt.erase Stmt.blockWords (fun _ _ => true) p b (fun _ => True)
+  ReadsW T Stmt.erase (fun s => joinWordLines ((s.lines 0).map Prod.snd))
+    (fun _ _ => true) p b (fun _ => True)
 
 /-- A token after the first of `a ++ b`, when `a` has tokens. -/
 theorem tail_sub {ts a b : List Token} (h : ts = a ++ b) (ha : a ≠ []) {y : Token}
@@ -1263,6 +1264,12 @@ theorem joinWordLines_trailing : ∀ ls : List (List Word), ls ≠ [] →
     simpa [joinWordLines, List.append_assoc, List.getLastD] using
       congrArg (l ++ callbackGap l ++ ·) (joinWordLines_trailing (m :: ls) (by simp))
 
+theorem VarDecl.words_eq (d : VarDecl) :
+    d.words = [d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
+      (match d.init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"] := by
+  rcases d with ⟨k, n, ty, init⟩
+  cases init <;> simp only [VarDecl.words]
+
 theorem Stmt.lines_ne_nil (s : Stmt) (d : Nat) : s.lines d ≠ [] := by
   cases s <;> simp [Stmt.lines]
   · rename_i _ v; cases v <;> simp [Stmt.lines]
@@ -1292,7 +1299,7 @@ theorem Stmt.callbackGap_last_lines : ∀ (s : Stmt) (d : Nat),
   | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
   | .returnStmt _ none, _ | .returnStmt _ (some _), _
   | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
-    simp [Stmt.lines, destructureWords, objectDestructureWords]
+    simp [Stmt.lines]
   | .ifStmt _ _ t none, d | .forOfStmt _ _ _ _ t, d | .forOfPattern _ _ _ _ t, d
   | .forStmt _ _ _ _ t, d | .whileStmt _ _ t, d | .funDecl _ _ _ _ _ t, d => by
     simp only [Stmt.lines, List.map_cons]
@@ -1323,7 +1330,7 @@ theorem Stmt.blockWords_lines : ∀ (s : Stmt) (d : Nat),
   | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
   | .returnStmt _ none, _ | .returnStmt _ (some _), _
   | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
-    simp [Stmt.blockWords, Stmt.lines, destructureWords, objectDestructureWords]
+    simp [Stmt.blockWords, Stmt.lines]
   | .ifStmt _ _ t none, d => by
     simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines t (d + 1), List.append_assoc]
   | .ifStmt _ _ t (some e), d => by
@@ -1379,6 +1386,27 @@ theorem Stmt.blockWords_eq_join (s : Stmt) (d : Nat) :
   rw [joinWordLines_trailing _ (by simpa using s.lines_ne_nil d)]
   simpa only [s.callbackGap_last_lines d] using s.blockWords_lines d
 
+theorem callbackLines_flatten : ∀ ls : List (List Word),
+    (ls.flatMap (fun line => line ++ callbackGap line)).flatten = ls.flatMap List.flatten
+  | [] => rfl
+  | l :: ls => by
+    simp only [List.flatMap_cons, List.flatten_append, callbackGap_flatten,
+      List.append_nil, callbackLines_flatten]
+
+theorem Stmt.blockWords_tokens_lines (s : Stmt) (d : Nat) :
+    s.blockWords.flatten = (s.lines d).flatMap (fun l => l.2.flatten) := by
+  rw [s.blockWords_eq_join d, joinWordLines_flatten]
+  simp only [List.map_map, Function.comp_def]
+  rfl
+
+theorem Stmt.blockWordsOf_tokens_lines (ss : List Stmt) (d : Nat) :
+    (Stmt.blockWordsOf ss).flatten = (Stmt.linesOf d ss).flatMap (fun l => l.2.flatten) := by
+  rw [Stmt.blockWordsOf_lines ss d, callbackLines_flatten, List.flatMap_map]
+
+theorem Stmt.clauseBlockWords_tokens_lines (cs : List (Option Expr × List Stmt)) (d : Nat) :
+    (Stmt.clauseBlockWords cs).flatten = (Stmt.clauseLines d cs).flatMap (fun l => l.2.flatten) := by
+  rw [Stmt.clauseBlockWords_lines cs d, callbackLines_flatten, List.flatMap_map]
+
 theorem Touching.laid_join : ∀ {ls : List (List Word)} {ts : List Token},
     Touching ts (joinWordLines ls) → GtOK ts → Laid ts ls
   | [], ts, ht, _ => ht
@@ -1394,12 +1422,6 @@ theorem Touching.laid_join : ∀ {ls : List (List Word)} {ts : List Token},
       · obtain ⟨hn, hb⟩ := Touching.after_lineBreak hb
         exact ⟨fun y hy => .inl (hn y hy), hb⟩
     exact ⟨a, b, rfl, ha, hg.left, hb'.1, Touching.laid_join hb'.2 hg.right⟩
-
-theorem Touching.laid_blockWords {s : Stmt} {ts : List Token}
-    (ht : Touching ts s.blockWords) (hg : GtOK ts) :
-    Laid ts ((s.lines 0).map Prod.snd) := by
-  rw [s.blockWords_eq_join 0] at ht
-  exact ht.laid_join hg
 
 theorem Stmt.blockWordsEnd : ∀ s : Stmt, WordsEnd s.blockWords
   | .varDecl _ d => by
@@ -1452,7 +1474,9 @@ theorem Expr.wordsEnd : ∀ e : Expr, WordsEnd e.words
     simpa [List.append_assoc] using WordsEnd.append (a := t.words ++ punctWord "?" :: a.words)
       (WordsEnd.cons (w := punctWord ":") (Expr.wordsEnd b))
   | .arrow _ _ _ b => by simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Expr.wordsEnd b))
-  | .arrowBlock _ _ _ b => by simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (Stmt.blockWordsEnd b))
+  | .arrowBlock _ _ _ b => by
+    simpa only [Expr.words, ← Stmt.blockWords_eq_join] using
+      WordsEnd.append (a := arrowParams _ _) (WordsEnd.cons (w := punctWord "=>") (Stmt.blockWordsEnd b))
   | .asConst _ l => by
     simp only [Expr.words]; exact WordsEnd.append (WordsEnd.cons (WordsEnd.single (by simp [keywordWord])))
   | .satisfies _ l t => by
@@ -4730,7 +4754,7 @@ theorem Expr.tokens_arrow (parens : Bool) (ps : List Param) (b : Expr) :
 
 theorem Expr.tokens_arrowBlock (parens : Bool) (ps : List Param) (b : Stmt) :
     (Expr.arrowBlock sp parens ps b).tokens = (arrowParams parens ps).flatten ++ .punct "=>" :: b.blockWords.flatten := by
-  simp [Expr.tokens, Expr.words, punctWord]
+  simp [Expr.tokens, Expr.words, punctWord, b.blockWords_eq_join 0]
 
 theorem enclose_params_flatten (ps : List Param) :
     (enclose "(" ")" (ps.map Param.bindingWords)).flatten =
@@ -5106,38 +5130,12 @@ def OptP (P : List TokenKind → Prop) : Option Expr → Prop
   | none => True
   | some e => P e.tokens
 
-/-- The property for the parts of a statement that `Stmt.blockWords` prints
-by recursion. -/
-def Stmt.Sub (P : List TokenKind → Prop) : Stmt → Prop
-  | .varDecl _ ⟨_, _, _, init⟩ => OptP P init
-  | .destructure _ _ _ _ init => P init.tokens
-  | .objectDestructure _ _ p _ init => P p.tokens ∧ P init.tokens
-  | .exprStmt _ e | .throwStmt _ e => P e.tokens
-  | .returnStmt _ v => OptP P v
-  | .ifStmt _ test t none => P test.tokens ∧ P t.blockWords.flatten
-  | .ifStmt _ test t (some e) => P test.tokens ∧ P t.blockWords.flatten ∧ P e.blockWords.flatten
-  | .forOfStmt _ _ _ it body | .forOfPattern _ _ _ it body | .whileStmt _ it body =>
-    P it.tokens ∧ P body.blockWords.flatten
-  | .forStmt _ init test update body =>
-    (match init with | some ⟨_, _, _, i⟩ => OptP P i | none => True) ∧ OptP P test ∧ OptP P update ∧
-      P body.blockWords.flatten
-  | .block _ body => P (Stmt.blockWordsOf body).flatten
-  | .breakStmt _ | .continueStmt _ | .empty _ => True
-  | .switchStmt _ d cs => P d.tokens ∧ P (Stmt.clauseBlockWords cs).flatten
-  | .tryCatch _ b _ h => P b.blockWords.flatten ∧ P h.blockWords.flatten
-  | .funDecl _ _ _ _ _ body => P body.blockWords.flatten
-
 theorem TokPred.semi {P : List TokenKind → Prop} (hP : TokPred P) : P [.punct ";"] := hP.one (by simp)
 
 theorem TokPred.opt {P : List TokenKind → Prop} (hP : TokPred P) :
     ∀ (o : Option Expr), OptP P o → P (match o with | some e => e.words | none => []).flatten
   | none, _ => hP.nil
   | some _, h => h
-
-theorem TokPred.optEq {P : List TokenKind → Prop} (hP : TokPred P) :
-    ∀ (o : Option Expr), OptP P o → P (match o with | some e => punctWord "=" :: e.words | none => []).flatten
-  | none, _ => hP.nil
-  | some e, h => by simpa [punctWord] using hP.cons (k := .punct "=") (by simp) h
 
 theorem TokPred.decl {P : List TokenKind → Prop} (hP : TokPred P) (k : VarKind) (n : String)
     (ty : Option TypeExpr) (i : Option Expr) (h : OptP P i) :
@@ -5153,93 +5151,143 @@ theorem TokPred.decl {P : List TokenKind → Prop} (hP : TokPred P) (k : VarKind
       hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeAnn ty)
         (hP.cons (k := .punct "=") (by simp) (hP.append h hP.semi))))
 
-/-- The words of a statement keep the property when its parts do. -/
-theorem TokPred.stmt {P : List TokenKind → Prop} (hP : TokPred P) :
-    ∀ s : Stmt, s.Sub P → P s.blockWords.flatten
-  | .varDecl _ ⟨k, n, ty, i⟩, h => by
-    have := hP.decl k n ty i h
-    cases i <;> simpa [Stmt.blockWords] using this
-  | .destructure _ k p ty init, h => by
+mutual
+
+/-- Statement lines preserve a token property when their expressions do.
+The size bound lets callers recurse on those expressions. -/
+theorem TokPred.stmtLines {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ (s : Stmt) (d : Nat), (∀ e : Expr, sizeOf e < sizeOf s → P e.tokens) →
+      P ((s.lines d).flatMap fun l => l.2.flatten)
+  | .varDecl _ ⟨k, n, ty, i⟩, d, h => by
+    have hi : OptP P i := by
+      cases i with
+      | none => trivial
+      | some e => exact h e (by simp; omega)
+    cases i <;> simpa [Stmt.lines, VarDecl.words] using hP.decl k n ty _ hi
+  | .destructure _ k p ty init, d, h => by
     have := hP.append (hP.kind k) (hP.append (hP.pattern p) (hP.append (hP.typeAnn ty)
-      (hP.cons (k := .punct "=") (by simp) (hP.append h hP.semi))))
-    simpa [Stmt.blockWords, Expr.tokens, punctWord] using this
-  | .objectDestructure _ k p ty init, h => by
-    have := hP.append (hP.kind k) (hP.append h.1 (hP.append (hP.typeAnn ty)
-      (hP.cons (k := .punct "=") (by simp) (hP.append h.2 hP.semi))))
-    simpa [Stmt.blockWords, Expr.tokens, punctWord] using this
-  | .exprStmt _ e, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord] using hP.append h hP.semi
-  | .throwStmt _ e, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "throw") (by simp) (hP.append h hP.semi)
-  | .returnStmt _ none, _ => by
-    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "return") (by simp) hP.semi
-  | .returnStmt _ (some e), h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "return") (by simp) (hP.append h hP.semi)
-  | .ifStmt _ test t none, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "if") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1) h.2)
-  | .ifStmt _ test t (some e), h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "if") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1)
-        (hP.append h.2.1 (hP.cons (k := .keyword "else") (by simp) h.2.2)))
-  | .forOfStmt _ k n it body, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord, identWord] using
+      (hP.cons (k := .punct "=") (by simp) (hP.append (h init (by simp; omega)) hP.semi))))
+    simpa [Stmt.lines, destructureWords, Expr.tokens, punctWord] using this
+  | .objectDestructure _ k p ty init, d, h => by
+    have := hP.append (hP.kind k) (hP.append (h p (by simp; omega)) (hP.append (hP.typeAnn ty)
+      (hP.cons (k := .punct "=") (by simp) (hP.append (h init (by simp; omega)) hP.semi))))
+    simpa [Stmt.lines, objectDestructureWords, Expr.tokens, punctWord] using this
+  | .exprStmt _ e, d, h => by
+    simpa [Stmt.lines, Expr.tokens, punctWord] using hP.append (h e (by simp; omega)) hP.semi
+  | .throwStmt _ e, d, h => by
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "throw") (by simp) (hP.append (h e (by simp; omega)) hP.semi)
+  | .returnStmt _ none, d, _ => by
+    simpa [Stmt.lines, punctWord, keywordWord] using hP.cons (k := .keyword "return") (by simp) hP.semi
+  | .returnStmt _ (some e), d, h => by
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "return") (by simp) (hP.append (h e (by simp; omega)) hP.semi)
+  | .ifStmt _ test t none, d, h => by
+    have ht := hP.stmtLines t (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "if") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (h test (by simp; omega))) ht)
+  | .ifStmt _ test t (some e), d, h => by
+    have ht := hP.stmtLines t (d + 1) (fun x hx => h x (by simp_all; omega))
+    have he := hP.stmtLines e (d + 1) (fun x hx => h x (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "if") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (h test (by simp; omega)))
+          (hP.append ht (hP.cons (k := .keyword "else") (by simp) he)))
+  | .forOfStmt _ k n it body, d, h => by
+    have hb := hP.stmtLines body (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord, identWord] using
       hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
-        (hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp) (hP.cons (k := .ident "of") (by simp) h.1)))) h.2)
-  | .forOfPattern _ k p it body, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord, identWord] using
+        (hP.append (hP.kind k) (hP.cons (k := .ident n) (by simp)
+          (hP.cons (k := .ident "of") (by simp) (h it (by simp; omega)))))) hb)
+  | .forOfPattern _ k p it body, d, h => by
+    have hb := hP.stmtLines body (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord, identWord] using
       hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
-        (hP.append (hP.kind k) (hP.append (hP.pattern p) (hP.cons (k := .ident "of") (by simp) h.1)))) h.2)
-  | .whileStmt _ it body, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "while") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1) h.2)
-  | .forStmt _ init test update body, h => by
-    obtain ⟨hi, ht, hu, hb⟩ := h
+        (hP.append (hP.kind k) (hP.append (hP.pattern p)
+          (hP.cons (k := .ident "of") (by simp) (h it (by simp; omega)))))) hb)
+  | .whileStmt _ it body, d, h => by
+    have hb := hP.stmtLines body (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "while") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (h it (by simp; omega))) hb)
+  | .forStmt _ init test update body, d, h => by
+    have hb := hP.stmtLines body (d + 1) (fun e he => h e (by simp_all; omega))
+    have ht : OptP P test := by
+      cases test with
+      | none => trivial
+      | some e => exact h e (by simp; omega)
+    have hu : OptP P update := by
+      cases update with
+      | none => trivial
+      | some e => exact h e (by simp; omega)
     have hrest := hP.append (hP.opt test ht) (hP.cons (k := .punct ";") (by simp) (hP.opt update hu))
     rcases init with _ | ⟨k, n, ty, i⟩
     · have := hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
         (hP.append hP.semi hrest)) hb)
-      cases test <;> cases update <;> simpa [Stmt.blockWords, punctWord, keywordWord] using this
-    · have := hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
+      cases test <;> cases update <;>
+        simpa [Stmt.lines, forInitWords, optWords, punctWord, keywordWord] using this
+    · have hi : OptP P i := by
+        cases i with
+        | none => trivial
+        | some e => exact h e (by simp; omega)
+      have := hP.cons (k := .keyword "for") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp)
         (hP.append (hP.decl k n ty i hi) hrest)) hb)
-      cases i <;> cases test <;> cases update <;> simpa [Stmt.blockWords, punctWord, keywordWord] using this
-  | .block _ body, h => by
-    simpa [Stmt.blockWords, punctWord] using hP.enclosed (o := "{") (c := "}") (by simp) (by simp) h
-  | .breakStmt _, _ => by
-    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "break") (by simp) hP.semi
-  | .continueStmt _, _ => by
-    simpa [Stmt.blockWords, punctWord, keywordWord] using hP.cons (k := .keyword "continue") (by simp) hP.semi
-  | .empty _, _ => by simpa [Stmt.blockWords, punctWord] using hP.semi
-  | .switchStmt _ d cs, h => by
-    simpa [Stmt.blockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "switch") (by simp) (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) h.1)
-        (hP.enclosed (o := "{") (c := "}") (by simp) (by simp) h.2))
-  | .tryCatch _ b n hd, h => by
-    simpa [Stmt.blockWords, punctWord, keywordWord, identWord] using
-      hP.cons (k := .keyword "try") (by simp) (hP.append h.1 (hP.cons (k := .keyword "catch") (by simp)
-        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (hP.one (k := .ident n) (by simp))) h.2)))
-  | .funDecl _ n tps ps rt body, h => by
-    simpa [Stmt.blockWords, callbackGap_flatten, punctWord, keywordWord, identWord] using
+      cases i <;> cases test <;> cases update <;>
+        simpa [Stmt.lines, forInitWords, VarDecl.words, optWords, punctWord, keywordWord] using this
+  | .block _ body, d, h => by
+    have hb := hP.stmtLinesOf body (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, punctWord] using hP.enclosed (o := "{") (c := "}") (by simp) (by simp) hb
+  | .breakStmt _, d, _ => by
+    simpa [Stmt.lines, punctWord, keywordWord] using hP.cons (k := .keyword "break") (by simp) hP.semi
+  | .continueStmt _, d, _ => by
+    simpa [Stmt.lines, punctWord, keywordWord] using hP.cons (k := .keyword "continue") (by simp) hP.semi
+  | .empty _, d, _ => by simpa [Stmt.lines, punctWord] using hP.semi
+  | .switchStmt _ disc cs, d, h => by
+    have hc := hP.clauseLines cs (d + 1) (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, Expr.tokens, punctWord, keywordWord] using
+      hP.cons (k := .keyword "switch") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (h disc (by simp; omega)))
+          (hP.enclosed (o := "{") (c := "}") (by simp) (by simp) hc))
+  | .tryCatch _ b n hd, d, h => by
+    have hb := hP.stmtLines b d (fun e he => h e (by simp_all; omega))
+    have hh := hP.stmtLines hd d (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, punctWord, keywordWord, identWord] using
+      hP.cons (k := .keyword "try") (by simp) (hP.append hb (hP.cons (k := .keyword "catch") (by simp)
+        (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (hP.one (k := .ident n) (by simp))) hh)))
+  | .funDecl _ n tps ps rt body, d, h => by
+    have hb := hP.stmtLines body d (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.lines, punctWord, keywordWord, identWord] using
       hP.cons (k := .keyword "function") (by simp) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeParams tps)
-        (hP.append (hP.params ps) (hP.append (hP.typeAnn rt) h))))
+        (hP.append (hP.params ps) (hP.append (hP.typeAnn rt) hb))))
 
-theorem TokPred.stmtCons {P : List TokenKind → Prop} (hP : TokPred P) {s : Stmt} {ss : List Stmt}
-    (h : P s.blockWords.flatten) (hs : P (Stmt.blockWordsOf ss).flatten) :
-    P (Stmt.blockWordsOf (s :: ss)).flatten := by
-  simpa [Stmt.blockWordsOf] using hP.append h hs
+theorem TokPred.stmtLinesOf {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ (ss : List Stmt) (d : Nat), (∀ e : Expr, sizeOf e < sizeOf ss → P e.tokens) →
+      P ((Stmt.linesOf d ss).flatMap fun l => l.2.flatten)
+  | [], _, _ => hP.nil
+  | s :: ss, d, h => by
+    have hs := hP.stmtLines s d (fun e he => h e (by simp_all; omega))
+    have ht := hP.stmtLinesOf ss d (fun e he => h e (by simp_all; omega))
+    simpa [Stmt.linesOf] using hP.append hs ht
 
-theorem TokPred.clause {P : List TokenKind → Prop} (hP : TokPred P) (test : Option Expr) (body : List Stmt)
-    (cs : List (Option Expr × List Stmt)) (ht : OptP P test) (hb : P (Stmt.blockWordsOf body).flatten)
-    (hc : P (Stmt.clauseBlockWords cs).flatten) : P (Stmt.clauseBlockWords ((test, body) :: cs)).flatten := by
-  match test, ht with
-  | some e, ht =>
-    simpa [Stmt.clauseBlockWords, Expr.tokens, punctWord, keywordWord] using
-      hP.cons (k := .keyword "case") (by simp) (hP.append ht (hP.cons (k := .punct ":") (by simp) (hP.append hb hc)))
-  | none, _ =>
-    simpa [Stmt.clauseBlockWords, punctWord, keywordWord] using
-      hP.cons (k := .keyword "default") (by simp) (hP.cons (k := .punct ":") (by simp) (hP.append hb hc))
+theorem TokPred.clauseLines {P : List TokenKind → Prop} (hP : TokPred P) :
+    ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
+      (∀ e : Expr, sizeOf e < sizeOf cs → P e.tokens) →
+      P ((Stmt.clauseLines d cs).flatMap fun l => l.2.flatten)
+  | [], _, _ => hP.nil
+  | (test, body) :: cs, d, h => by
+    have hb := hP.stmtLinesOf body (d + 1) (fun e he => h e (by simp_all; omega))
+    have hc := hP.clauseLines cs d (fun e he => h e (by simp_all; omega))
+    cases test with
+    | none =>
+      simpa [Stmt.clauseLines, clauseHead, punctWord, keywordWord] using
+        hP.cons (k := .keyword "default") (by simp) (hP.cons (k := .punct ":") (by simp) (hP.append hb hc))
+    | some e =>
+      simpa [Stmt.clauseLines, clauseHead, punctWord, keywordWord, Expr.tokens] using
+        hP.cons (k := .keyword "case") (by simp) (hP.append (h e (by simp; omega))
+          (hP.cons (k := .punct ":") (by simp) (hP.append hb hc)))
+
+end
 
 theorem ParenBalanced.tokPred : TokPred ParenBalanced where
   nil := ParenBalanced.nil
@@ -5340,6 +5388,8 @@ theorem Expr.parenBalanced : ∀ e : Expr, ParenBalanced e.tokens
           (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_parenBalanced p))) hb
       simpa using h
 
+termination_by e => sizeOf e
+
 theorem Expr.parenBalancedAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, ParenBalanced x
   | [], _, h => by simp at h
   | e :: es, x, h => by
@@ -5347,6 +5397,7 @@ theorem Expr.parenBalancedAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens
     rcases h with rfl | h
     · exact Expr.parenBalanced e
     · exact Expr.parenBalancedAll es x (by simpa using h)
+termination_by es _ _ => sizeOf es
 
 theorem Property.parenBalanced : ∀ q : Property, ParenBalanced q.tokens
   | .shorthand _ n => ParenBalanced.all (by simp [Property.tokens, Property.words, identWord])
@@ -5357,6 +5408,8 @@ theorem Property.parenBalanced : ∀ q : Property, ParenBalanced q.tokens
     have h := ParenBalanced.cons (k := .punct "...") (by simp) (Expr.parenBalanced v)
     simpa [Property.tokens, Property.words, punctWord] using h
 
+termination_by p => sizeOf p
+
 theorem Property.parenBalancedAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.tokens, ParenBalanced x
   | [], _, h => by simp at h
   | p :: ps, x, h => by
@@ -5364,53 +5417,23 @@ theorem Property.parenBalancedAll : ∀ ps : List Property, ∀ x ∈ ps.map Pro
     rcases h with rfl | h
     · exact Property.parenBalanced p
     · exact Property.parenBalancedAll ps x (by simpa using h)
+termination_by ps _ _ => sizeOf ps
 
-theorem Stmt.parenBalanced : ∀ s : Stmt, ParenBalanced s.blockWords.flatten
-  | .varDecl _ ⟨_, _, _, none⟩ => ParenBalanced.tokPred.stmt _ trivial
-  | .varDecl _ ⟨_, _, _, some e⟩ => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
-  | .destructure _ _ _ _ init => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced init)
-  | .objectDestructure _ _ p _ init => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced p, Expr.parenBalanced init⟩
-  | .exprStmt _ e => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
-  | .throwStmt _ e => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
-  | .returnStmt _ none => ParenBalanced.tokPred.stmt _ trivial
-  | .returnStmt _ (some e) => ParenBalanced.tokPred.stmt _ (Expr.parenBalanced e)
-  | .ifStmt _ test t none => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced test, Stmt.parenBalanced t⟩
-  | .ifStmt _ test t (some e) => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced test, Stmt.parenBalanced t, Stmt.parenBalanced e⟩
-  | .forOfStmt _ _ _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
-  | .forOfPattern _ _ _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
-  | .whileStmt _ it body => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced it, Stmt.parenBalanced body⟩
-  | .forStmt _ init test update body => ParenBalanced.tokPred.stmt _
-    ⟨match init with
-      | some ⟨_, _, _, none⟩ => trivial
-      | some ⟨_, _, _, some e⟩ => Expr.parenBalanced e
-      | none => trivial,
-     match test with
-      | none => trivial
-      | some e => Expr.parenBalanced e,
-     match update with
-      | none => trivial
-      | some e => Expr.parenBalanced e,
-     Stmt.parenBalanced body⟩
-  | .block _ body => ParenBalanced.tokPred.stmt _ (Stmt.parenBalancedOf body)
-  | .breakStmt _ => ParenBalanced.tokPred.stmt _ trivial
-  | .continueStmt _ => ParenBalanced.tokPred.stmt _ trivial
-  | .empty _ => ParenBalanced.tokPred.stmt _ trivial
-  | .switchStmt _ d cs => ParenBalanced.tokPred.stmt _ ⟨Expr.parenBalanced d, Stmt.parenBalancedClauses cs⟩
-  | .tryCatch _ b _ h => ParenBalanced.tokPred.stmt _ ⟨Stmt.parenBalanced b, Stmt.parenBalanced h⟩
-  | .funDecl _ _ _ _ _ body => ParenBalanced.tokPred.stmt _ (Stmt.parenBalanced body)
-
-theorem Stmt.parenBalancedOf : ∀ ss : List Stmt, ParenBalanced (Stmt.blockWordsOf ss).flatten
-  | [] => ParenBalanced.tokPred.nil
-  | s :: ss => ParenBalanced.tokPred.stmtCons (Stmt.parenBalanced s) (Stmt.parenBalancedOf ss)
-
-theorem Stmt.parenBalancedClauses : ∀ cs : List (Option Expr × List Stmt), ParenBalanced (Stmt.clauseBlockWords cs).flatten
-  | [] => ParenBalanced.tokPred.nil
-  | (test, body) :: cs => ParenBalanced.tokPred.clause test body cs
-    (match test with
-      | none => trivial
-      | some e => Expr.parenBalanced e) (Stmt.parenBalancedOf body) (Stmt.parenBalancedClauses cs)
+theorem Stmt.parenBalanced (s : Stmt) : ParenBalanced s.blockWords.flatten := by
+  rw [s.blockWords_tokens_lines 0]
+  exact ParenBalanced.tokPred.stmtLines s 0 (fun e _ => Expr.parenBalanced e)
+termination_by sizeOf s
 
 end
+
+theorem Stmt.parenBalancedOf (ss : List Stmt) : ParenBalanced (Stmt.blockWordsOf ss).flatten := by
+  rw [Stmt.blockWordsOf_tokens_lines ss 0]
+  exact ParenBalanced.tokPred.stmtLinesOf ss 0 (fun e _ => Expr.parenBalanced e)
+
+theorem Stmt.parenBalancedClauses (cs : List (Option Expr × List Stmt)) :
+    ParenBalanced (Stmt.clauseBlockWords cs).flatten := by
+  rw [Stmt.clauseBlockWords_tokens_lines cs 0]
+  exact ParenBalanced.tokPred.clauseLines cs 0 (fun e _ => Expr.parenBalanced e)
 
 /-- Once the matching parenthesis and its next token have been seen, the
 pattern probe does not inspect any later token. -/
@@ -5788,13 +5811,14 @@ theorem parseArrowBlock_ok {T : Edition} {g : Nat} {bsp : Span} {bs : List Stmt}
     (hb : ReadsB T blk (.block bsp bs))
     (hT : s₁.target = T) (hs₁ : s₁.rest = ar :: (bts ++ rest)) (hl₁ : s₁.left = s₁.rest.length)
     (har : ar.kind = .punct "=>") (har' : ar.newlineBefore = false)
-    (hbt : Touching bts (Stmt.block bsp bs).blockWords) (hn : GtOK bts) (hr : rest ≠ [])
+    (hbt : Touching bts (joinWordLines (((Stmt.block bsp bs).lines 0).map Prod.snd)))
+    (hn : GtOK bts) (hr : rest ≠ [])
     (hP : s₁.blockArrowProbes = []) :
     ∃ b' s₃, Parse.parseArrow blk (g + 1) s =
         .ok (.arrowBlock ⟨first.span.start, s₃.lastStop⟩ (first.isPunct "(") ps' b') s₃ ∧
       b'.erase = (Stmt.block bsp bs).erase ∧ Leaves s₁ s₃ rest := by
   obtain ⟨u, bts', rfl, hu, _⟩ := Touching.cons_one (by
-    simpa only [Stmt.blockWords, punctWord, List.cons_append] using hbt)
+    simpa only [← Stmt.blockWords_eq_join, Stmt.blockWords, punctWord, List.cons_append] using hbt)
   let s₂ : ParseState := { s₁ with rest := u :: bts' ++ rest, left := s₁.left - 1, lastStop := ar.span.stop }
   have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, hl₁, hs₁]
   obtain ⟨b', s₃, hpb, heb, hL₃⟩ := hb s₂ (u :: bts') rest hT hP rfl hl₂ hbt hn hr trivial rfl
@@ -6859,6 +6883,8 @@ theorem Expr.neutral : ∀ e : Expr, Neutral e.tokens
           (fun x hx => by simp at hx; obtain ⟨p, _, rfl⟩ := hx; exact Param.bindingWords_neutral p))) hb
       simpa using h
 
+termination_by e => sizeOf e
+
 theorem Expr.neutralAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, Neutral x
   | [], _, h => by simp at h
   | e :: es, x, h => by
@@ -6866,6 +6892,7 @@ theorem Expr.neutralAll : ∀ es : List Expr, ∀ x ∈ es.map Expr.tokens, Neut
     rcases h with rfl | h
     · exact Expr.neutral e
     · exact Expr.neutralAll es x (by simpa using h)
+termination_by es _ _ => sizeOf es
 
 theorem Property.neutral : ∀ q : Property, Neutral q.tokens
   | .shorthand _ n => Neutral.all (by simp [Property.tokens, Property.words, identWord])
@@ -6876,6 +6903,8 @@ theorem Property.neutral : ∀ q : Property, Neutral q.tokens
     have h := Neutral.cons (k := .punct "...") (by simp) (Expr.neutral v)
     simpa [Property.tokens, Property.words, punctWord] using h
 
+termination_by p => sizeOf p
+
 theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.tokens, Neutral x
   | [], _, h => by simp at h
   | p :: ps, x, h => by
@@ -6883,55 +6912,23 @@ theorem Property.neutralAll : ∀ ps : List Property, ∀ x ∈ ps.map Property.
     rcases h with rfl | h
     · exact Property.neutral p
     · exact Property.neutralAll ps x (by simpa using h)
+termination_by ps _ _ => sizeOf ps
 
-theorem Stmt.neutral : ∀ s : Stmt, Neutral s.blockWords.flatten
-  | .varDecl _ ⟨_, _, _, none⟩ => Neutral.tokPred.stmt _ trivial
-  | .varDecl _ ⟨_, _, _, some e⟩ => Neutral.tokPred.stmt _ (Expr.neutral e)
-  | .destructure _ _ _ _ init => Neutral.tokPred.stmt _ (Expr.neutral init)
-  | .objectDestructure _ _ p _ init => Neutral.tokPred.stmt _ ⟨Expr.neutral p, Expr.neutral init⟩
-  | .exprStmt _ e => Neutral.tokPred.stmt _ (Expr.neutral e)
-  | .throwStmt _ e => Neutral.tokPred.stmt _ (Expr.neutral e)
-  | .returnStmt _ none => Neutral.tokPred.stmt _ trivial
-  | .returnStmt _ (some e) => Neutral.tokPred.stmt _ (Expr.neutral e)
-  | .ifStmt _ test t none => Neutral.tokPred.stmt _ ⟨Expr.neutral test, Stmt.neutral t⟩
-  | .ifStmt _ test t (some e) => Neutral.tokPred.stmt _ ⟨Expr.neutral test, Stmt.neutral t, Stmt.neutral e⟩
-  | .forOfStmt _ _ _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
-  | .forOfPattern _ _ _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
-  | .whileStmt _ it body => Neutral.tokPred.stmt _ ⟨Expr.neutral it, Stmt.neutral body⟩
-  | .forStmt _ init test update body => Neutral.tokPred.stmt _
-    ⟨match init with
-      | some ⟨_, _, _, none⟩ => trivial
-      | some ⟨_, _, _, some e⟩ => Expr.neutral e
-      | none => trivial,
-     match test with
-      | none => trivial
-      | some e => Expr.neutral e,
-     match update with
-      | none => trivial
-      | some e => Expr.neutral e,
-     Stmt.neutral body⟩
-  | .block _ body => Neutral.tokPred.stmt _ (Stmt.neutralOf body)
-  | .breakStmt _ => Neutral.tokPred.stmt _ trivial
-  | .continueStmt _ => Neutral.tokPred.stmt _ trivial
-  | .empty _ => Neutral.tokPred.stmt _ trivial
-  | .switchStmt _ d cs => Neutral.tokPred.stmt _ ⟨Expr.neutral d, Stmt.neutralClauses cs⟩
-  | .tryCatch _ b _ h => Neutral.tokPred.stmt _ ⟨Stmt.neutral b, Stmt.neutral h⟩
-  | .funDecl _ _ _ _ _ body => Neutral.tokPred.stmt _ (Stmt.neutral body)
-
-theorem Stmt.neutralOf : ∀ ss : List Stmt, Neutral (Stmt.blockWordsOf ss).flatten
-  | [] => Neutral.tokPred.nil
-  | s :: ss => Neutral.tokPred.stmtCons (Stmt.neutral s) (Stmt.neutralOf ss)
-
-theorem Stmt.neutralClauses : ∀ cs : List (Option Expr × List Stmt), Neutral (Stmt.clauseBlockWords cs).flatten
-  | [] => Neutral.tokPred.nil
-  | (test, body) :: cs => Neutral.tokPred.clause test body cs
-    (match test with
-      | none => trivial
-      | some e => Expr.neutral e) (Stmt.neutralOf body) (Stmt.neutralClauses cs)
+theorem Stmt.neutral (s : Stmt) : Neutral s.blockWords.flatten := by
+  rw [s.blockWords_tokens_lines 0]
+  exact Neutral.tokPred.stmtLines s 0 (fun e _ => Expr.neutral e)
+termination_by sizeOf s
 
 end
 
+theorem Stmt.neutralOf (ss : List Stmt) : Neutral (Stmt.blockWordsOf ss).flatten := by
+  rw [Stmt.blockWordsOf_tokens_lines ss 0]
+  exact Neutral.tokPred.stmtLinesOf ss 0 (fun e _ => Expr.neutral e)
 
+theorem Stmt.neutralClauses (cs : List (Option Expr × List Stmt)) :
+    Neutral (Stmt.clauseBlockWords cs).flatten := by
+  rw [Stmt.clauseBlockWords_tokens_lines cs 0]
+  exact Neutral.tokPred.clauseLines cs 0 (fun e _ => Expr.neutral e)
 
 /-- Two lists of tokens after an expression that `afterOK` cannot tell apart:
 they start with the same token kind, TypeScript's follow-token test gives

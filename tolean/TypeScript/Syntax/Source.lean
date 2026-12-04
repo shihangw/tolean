@@ -238,7 +238,8 @@ def Expr.words : Expr → List Word
   | .cond _ test a b => test.words ++ punctWord "?" :: a.words ++ punctWord ":" :: b.words
   | .assign _ op target value => target.words ++ symbol op.symbol :: value.words
   | .arrow _ parens params body => arrowParams parens params ++ punctWord "=>" :: body.words
-  | .arrowBlock _ parens params body => arrowParams parens params ++ punctWord "=>" :: body.blockWords
+  | .arrowBlock _ parens params body =>
+    arrowParams parens params ++ punctWord "=>" :: joinWordLines ((body.lines 0).map Prod.snd)
   | .asConst _ e => e.words ++ [identWord "as", keywordWord "const"]
   | .satisfies _ e type => e.words ++ identWord "satisfies" :: type.words
   | .new _ callee typeArgs args =>
@@ -259,8 +260,8 @@ def Property.wordsOf : List Property → List (List Word)
   | p :: ps => p.words :: Property.wordsOf ps
 
 
-/-- The words of a statement inside an expression. A line break separates
-the lines that `Stmt.lines` gives, except after a closing `>`. -/
+/-- Statement words used by the legacy token-summary proofs. The callback
+printer now joins `Stmt.lines` directly. -/
 def Stmt.blockWords : Stmt → List Word
   | .varDecl _ ⟨kind, name, type, init⟩ =>
     [kind.word, identWord name] ++ typeAnnotation type ++
@@ -322,20 +323,10 @@ def Stmt.clauseBlockWords : List (Option Expr × List Stmt) → List Word
       | none => [keywordWord "default", punctWord ":", lineBreak]) ++
       Stmt.blockWordsOf body ++ Stmt.clauseBlockWords cs
 
-end
-
-def VarDecl.words (d : VarDecl) : List Word :=
-  [d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
-    (match d.init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
-
-/-- `const [a, b]: T = init;`. -/
-def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :
-    List Word :=
-  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
-
-def objectDestructureWords (kind : VarKind) (p : Expr) (type : Option TypeExpr) (init : Expr) :
-    List Word :=
-  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
+def VarDecl.words : VarDecl → List Word
+  | ⟨kind, name, type, init⟩ =>
+    [kind.word, identWord name] ++ typeAnnotation type ++
+      (match init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
 
 /-- The words of `e`, or none when it is absent. -/
 def optWords : Option Expr → List Word
@@ -352,14 +343,13 @@ def clauseHead : Option Expr → List Word
   | some e => keywordWord "case" :: e.words ++ [punctWord ":"]
   | none => [keywordWord "default", punctWord ":"]
 
-mutual
-
 /-- The lines of a statement, `depth` steps in. -/
 def Stmt.lines (depth : Nat) : Stmt → List Line
   | .varDecl _ d => [(depth, d.words)]
-  | .destructure _ kind p type init => [(depth, destructureWords kind p type init)]
+  | .destructure _ kind p type init =>
+    [(depth, [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"])]
   | .objectDestructure _ kind p type init =>
-    [(depth, objectDestructureWords kind p type init)]
+    [(depth, [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"])]
   | .exprStmt _ e => [(depth, e.words ++ [punctWord ";"])]
   | .returnStmt _ none => [(depth, [keywordWord "return", punctWord ";"])]
   | .returnStmt _ (some e) => [(depth, keywordWord "return" :: e.words ++ [punctWord ";"])]
@@ -405,6 +395,15 @@ def Stmt.clauseLines (depth : Nat) : List (Option Expr × List Stmt) → List Li
   | (test, body) :: cs => (depth, clauseHead test) :: Stmt.linesOf (depth + 1) body ++ Stmt.clauseLines depth cs
 
 end
+
+/-- `const [a, b]: T = init;`. -/
+def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :
+    List Word :=
+  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
+
+def objectDestructureWords (kind : VarKind) (p : Expr) (type : Option TypeExpr) (init : Expr) :
+    List Word :=
+  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
 
 def Field.words (f : Field) : List Word :=
   (if f.readonly then [identWord "readonly"] else []) ++ [propertyName f.name] ++
