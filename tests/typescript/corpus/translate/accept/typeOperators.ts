@@ -37,7 +37,7 @@ export function total(a: bigint, b: bigint): bigint {
 }
 
 export function bigger(a: bigint, b: bigint): boolean {
-  return a as const > b;
+  return a > b && 1n as const > 0n;
 }
 
 export type Value = string | bigint;
@@ -59,7 +59,7 @@ export function nameInParens(s: string): string {
 }
 
 export function nameAsConst(s: string): string {
-  return s as const satisfies Value;
+  return s + ('' as const satisfies Value);
 }
 
 export function wrapInParens(s: string): Value {

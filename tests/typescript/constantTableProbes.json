@@ -57,14 +57,14 @@
   "name": "readonlyMapControl",
   "source": "const M: ReadonlyMap<string, number> = new Map([[\"a\", 1]]); export function read(): number { return M.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "nestedReadonlyControl",
   "source": "const T: readonly [ReadonlySet<number>, number] = [new Set([1]), 2]; export function read(): number { return T[1]; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -110,7 +110,7 @@
   "name": "mutableTuplePattern",
   "source": "const P: [number, string] = [4, \"s\"] as const; const [A, B]: [number, string] = P; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -138,7 +138,7 @@
   "name": "readonlyTuplePattern",
   "source": "const P: readonly [number, string] = [4, \"s\"]; const [A, B]: readonly [number, string] = P; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -154,7 +154,7 @@
   "name": "readonlyMapAlias",
   "source": "const M: ReadonlyMap<string, number> = new Map([[\"a\",1]]); const N: ReadonlyMap<string,number> = M; export function read(): number { return N.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -177,21 +177,21 @@
   "name": "computedOriginal",
   "source": "const D = 1n + 1n; const [A, B]: readonly [bigint, bigint] = [6n / D, 0n]; export function read(): bigint { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "computedNegative",
   "source": "const D = 0n - 2n; const [A, B]: readonly [bigint, bigint] = [-7n % D, 8n / D]; export function read(): bigint { return A+B; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "computedCond",
   "source": "const D = 2n; const [A, , B]: readonly [bigint,string,bigint] = [true ? 7n / D : 2n, \"s\", 3n ** (D+1n)]; export function read(): bigint { return A+B; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -212,7 +212,7 @@
   "name": "computedPatternAsConst",
   "source": "const D = 2n; const [A,B]: readonly [bigint,bigint] = [8n/D, 3n ** D] as const; export function read(): bigint { return A+B; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -285,7 +285,7 @@
   "name": "patternFieldMutable",
   "source": "interface Box { readonly p: [number,string]; } type Alias = Box; const X: Alias = { p: [4,\"s\"] } as const; const { p: P } = X; const [A,B]: [number,string] = P; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -376,7 +376,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "inheritedConstIdent",
@@ -385,7 +385,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "inheritedConstConditional",
@@ -394,7 +394,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "inheritedConstNestedConditional",
@@ -403,7 +403,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "condTableAssertion",
@@ -427,14 +427,14 @@
   "name": "newWithConstElements",
   "source": "const M: ReadonlyMap<string,number> = new Map([[\"a\",1] as const]); export function read(): number { return M.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "readonlySourceReadonlyAlias",
   "source": "type P = readonly [number,string]; type Q = P; const X: P = [1,\"s\"]; const [A,B]: Q = X; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -474,7 +474,7 @@
   "name": "readonlySetAliasType",
   "source": "type S = ReadonlySet<number>; const A: S = new Set([1]); const B: S = A; export function read(): number { return B.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -499,7 +499,7 @@
   "name": "chain24Mutable",
   "source": "const P0: [number,string] = [4,\"s\"] as const; const P1 = P0; const P2 = P1; const P3 = P2; const P4 = P3; const P5 = P4; const P6 = P5; const P7 = P6; const P8 = P7; const P9 = P8; const P10 = P9; const P11 = P10; const P12 = P11; const P13 = P12; const P14 = P13; const P15 = P14; const P16 = P15; const P17 = P16; const P18 = P17; const P19 = P18; const P20 = P19; const P21 = P20; const P22 = P21; const P23 = P22; const P24 = P23; const [A,B]: [number,string] = P24; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -515,7 +515,7 @@
   "name": "chain32Mutable",
   "source": "const P0: [number,string] = [4,\"s\"] as const; const P1 = P0; const P2 = P1; const P3 = P2; const P4 = P3; const P5 = P4; const P6 = P5; const P7 = P6; const P8 = P7; const P9 = P8; const P10 = P9; const P11 = P10; const P12 = P11; const P13 = P12; const P14 = P13; const P15 = P14; const P16 = P15; const P17 = P16; const P18 = P17; const P19 = P18; const P20 = P19; const P21 = P20; const P22 = P21; const P23 = P22; const P24 = P23; const P25 = P24; const P26 = P25; const P27 = P26; const P28 = P27; const P29 = P28; const P30 = P29; const P31 = P30; const P32 = P31; const [A,B]: [number,string] = P32; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -531,7 +531,7 @@
   "name": "chain40Mutable",
   "source": "const P0: [number,string] = [4,\"s\"] as const; const P1 = P0; const P2 = P1; const P3 = P2; const P4 = P3; const P5 = P4; const P6 = P5; const P7 = P6; const P8 = P7; const P9 = P8; const P10 = P9; const P11 = P10; const P12 = P11; const P13 = P12; const P14 = P13; const P15 = P14; const P16 = P15; const P17 = P16; const P18 = P17; const P19 = P18; const P20 = P19; const P21 = P20; const P22 = P21; const P23 = P22; const P24 = P23; const P25 = P24; const P26 = P25; const P27 = P26; const P28 = P27; const P29 = P28; const P30 = P29; const P31 = P30; const P32 = P31; const P33 = P32; const P34 = P33; const P35 = P34; const P36 = P35; const P37 = P36; const P38 = P37; const P39 = P38; const P40 = P39; const [A,B]: [number,string] = P40; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -547,7 +547,7 @@
   "name": "chain64Mutable",
   "source": "const P0: [number,string] = [4,\"s\"] as const; const P1 = P0; const P2 = P1; const P3 = P2; const P4 = P3; const P5 = P4; const P6 = P5; const P7 = P6; const P8 = P7; const P9 = P8; const P10 = P9; const P11 = P10; const P12 = P11; const P13 = P12; const P14 = P13; const P15 = P14; const P16 = P15; const P17 = P16; const P18 = P17; const P19 = P18; const P20 = P19; const P21 = P20; const P22 = P21; const P23 = P22; const P24 = P23; const P25 = P24; const P26 = P25; const P27 = P26; const P28 = P27; const P29 = P28; const P30 = P29; const P31 = P30; const P32 = P31; const P33 = P32; const P34 = P33; const P35 = P34; const P36 = P35; const P37 = P36; const P38 = P37; const P39 = P38; const P40 = P39; const P41 = P40; const P42 = P41; const P43 = P42; const P44 = P43; const P45 = P44; const P46 = P45; const P47 = P46; const P48 = P47; const P49 = P48; const P50 = P49; const P51 = P50; const P52 = P51; const P53 = P52; const P54 = P53; const P55 = P54; const P56 = P55; const P57 = P56; const P58 = P57; const P59 = P58; const P60 = P59; const P61 = P60; const P62 = P61; const P63 = P62; const P64 = P63; const [A,B]: [number,string] = P64; export function read(): number { return A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -757,14 +757,14 @@
   "name": "mapEntryLiteralAssertion",
   "source": "const M: ReadonlyMap<string, number> = new Map([[\"a\", 1 as const]]); export function read(): number { return M.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "setEntryLiteralAssertion",
   "source": "const S: ReadonlySet<number> = new Set([1 as const]); export function read(): number { return S.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -801,7 +801,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "inheritedObjectNestedAssertion",
@@ -810,7 +810,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "tableObjectNestedAssertion",
@@ -1056,13 +1056,13 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "acLiteralAfterPattern",
   "source": "const [A, B]: readonly [number, number] = [1, 2]; const C = 3 as const; export function read(): number { return C + A; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1215,7 +1215,7 @@
   "name": "genericPatternReadMutable",
   "source": "interface Box<T>{readonly value:T;} const A:Box<number[]>={value:[1,2]} as const; const {value:X}=A; const Y:number[]=((X)); export function read():number{return Y.length;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1374,28 +1374,28 @@
   "name": "beforeTable-directLiteral",
   "source": "const K=2;const M:ReadonlyMap<string,number>=new Map([[\"a\",1]]); const C=1 as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforePattern-directLiteral",
   "source": "const K=2;const [A,B]:readonly[number,number]=[1,2]; const C=1 as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeObjectPattern-directLiteral",
   "source": "const K=2;interface P{readonly value:number;} const X:P={value:1};const {value:A}=X; const C=1 as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeNestedTable-directLiteral",
   "source": "const K=2;const X:readonly[ReadonlySet<number>,number]=[new Set([1]),2]; const C=1 as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1416,28 +1416,28 @@
   "name": "beforeTable-wrappedLiteral",
   "source": "const K=2;const M:ReadonlyMap<string,number>=new Map([[\"a\",1]]); const C=(((1))) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforePattern-wrappedLiteral",
   "source": "const K=2;const [A,B]:readonly[number,number]=[1,2]; const C=(((1))) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeObjectPattern-wrappedLiteral",
   "source": "const K=2;interface P{readonly value:number;} const X:P={value:1};const {value:A}=X; const C=(((1))) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeNestedTable-wrappedLiteral",
   "source": "const K=2;const X:readonly[ReadonlySet<number>,number]=[new Set([1]),2]; const C=(((1))) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1458,28 +1458,28 @@
   "name": "beforeTable-negativeLiteral",
   "source": "const K=2;const M:ReadonlyMap<string,number>=new Map([[\"a\",1]]); const C=(-1) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforePattern-negativeLiteral",
   "source": "const K=2;const [A,B]:readonly[number,number]=[1,2]; const C=(-1) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeObjectPattern-negativeLiteral",
   "source": "const K=2;interface P{readonly value:number;} const X:P={value:1};const {value:A}=X; const C=(-1) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeNestedTable-negativeLiteral",
   "source": "const K=2;const X:readonly[ReadonlySet<number>,number]=[new Set([1]),2]; const C=(-1) as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1500,28 +1500,28 @@
   "name": "beforeTable-arrayLiteral",
   "source": "const K=2;const M:ReadonlyMap<string,number>=new Map([[\"a\",1]]); const C=[1,2] as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforePattern-arrayLiteral",
   "source": "const K=2;const [A,B]:readonly[number,number]=[1,2]; const C=[1,2] as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeObjectPattern-arrayLiteral",
   "source": "const K=2;interface P{readonly value:number;} const X:P={value:1};const {value:A}=X; const C=[1,2] as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "beforeNestedTable-arrayLiteral",
   "source": "const K=2;const X:readonly[ReadonlySet<number>,number]=[new Set([1]),2]; const C=[1,2] as const; export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -1538,7 +1538,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-identifier",
@@ -1583,7 +1583,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-wrappedIdentifier",
@@ -1592,7 +1592,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-wrappedIdentifier",
@@ -1637,7 +1637,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-computed",
@@ -1646,7 +1646,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-computed",
@@ -1691,7 +1691,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-conditional",
@@ -1700,7 +1700,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-conditional",
@@ -1745,7 +1745,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-nestedInvalid",
@@ -1754,7 +1754,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-nestedInvalid",
@@ -1799,7 +1799,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-objectInvalid",
@@ -1862,7 +1862,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-wrappedNegative",
@@ -1907,7 +1907,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "plain-bigintComputed",
@@ -1916,7 +1916,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "beforeTable-bigintComputed",
@@ -1961,7 +1961,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "chainPlain",
@@ -2066,42 +2066,42 @@
   "name": "chainInPatternModule2",
   "source": "interface Chain { readonly value: number; readonly next: Chain | null; } const A: Chain = { value: 1, next: null } as const; const B: Chain = A; const [X, Y]: readonly [number, number] = [2, 3]; export function read(): number { return B.value + X; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "chainGenericInPatternModule2",
   "source": "interface Chain<T> { readonly value: T; readonly next: Chain<T> | null; } const A: Chain<number> = { value: 1, next: null } as const; const B: Chain<number> = A; const [X, Y]: readonly [number, number] = [2, 3]; export function read(): number { return B.value + X; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "chainMutArgInPatternModule",
   "source": "interface Chain<T> { readonly value: T; readonly next: Chain<T> | null; } const A: Chain<number[]> = { value: [1], next: null } as const; const B: Chain<number[]> = A; const [X, Y]: readonly [number, number] = [2, 3]; export function read(): number { return B.value.length + X; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "chainInTableModule",
   "source": "interface Chain { readonly value: number; readonly next: Chain | null; } const A: Chain = { value: 1, next: null } as const; const B: Chain = A; const S: ReadonlySet<number> = new Set([1]); export function read(): number { return B.value + S.size; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "chainFieldPattern",
   "source": "interface Chain { readonly value: number; readonly next: Chain | null; } const A: Chain = { value: 1, next: null } as const; const { value, next } = A; export function read(): number { return value; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "gateEmptySetArrayValid",
   "source": "const XS:ReadonlyArray<ReadonlySet<number>>=[];export function read():number{return XS.length;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2138,7 +2138,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "gateNestedEmptyTableArrayAssertion",
@@ -2163,7 +2163,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "gateMutableArrayEmptyTables",
@@ -2178,7 +2178,7 @@
   "name": "r6-chain-num-num",
   "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number>={value:1,next:null} as const;const B:Chain<number>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2221,14 +2221,14 @@
   "name": "r6-chain-mut-mut",
   "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "r6-chain-mut-ro",
   "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2262,7 +2262,7 @@
   "name": "r6-chain-ro-ro",
   "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2303,7 +2303,7 @@
   "name": "r6-chain-rotuple-rotuple",
   "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<readonly[number,number]>={value:[1,2],next:null} as const;const B:Chain<readonly[number,number]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2419,7 +2419,7 @@
   "name": "gateEmptySetArrRo",
   "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; const YS: ReadonlyArray<ReadonlySet<number>> = XS; export function read(): number { return YS.length; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
@@ -2447,7 +2447,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "gateAsConstControlAlias",
@@ -2483,7 +2483,7 @@
    1355
   ],
   "mainAccepted": true,
-  "accepted": true
+  "accepted": false
  },
  {
   "name": "gateAliasSetType",
@@ -2543,14 +2543,273 @@
   "name": "formSetEmptyArr",
   "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; export function read(): number { return XS.length; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
  },
  {
   "name": "formMapEmptyArr",
   "source": "const XS: ReadonlyArray<ReadonlyMap<string, number>> = []; export function read(): number { return XS.length; }",
   "tsc": [],
-  "mainAccepted": false,
+  "mainAccepted": true,
   "accepted": true
+ },
+ {
+  "name": "acNum",
+  "source": "const K = 1; const C = 1 as const; export function read(): number { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acNeg",
+  "source": "const K = 1; const C = -1 as const; export function read(): number { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acPlus",
+  "source": "const K = 1; const C = +1 as const; export function read(): number { return C; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acParenNeg",
+  "source": "const K = 1; const C = (-1) as const; export function read(): number { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acNegParen",
+  "source": "const K = 1; const C = -(1) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acNegNeg",
+  "source": "const K = 1; const C = -(-1) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acDoubleParen",
+  "source": "const K = 1; const C = ((1)) as const; export function read(): number { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acIdent",
+  "source": "const K = 1; const C = K as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acParenIdent",
+  "source": "const K = 1; const C = (K) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acSum",
+  "source": "const K = 1; const C = (K + 1) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acCond",
+  "source": "const K = 1; const C = (true ? 1 : 2) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acNot",
+  "source": "const K = 1; const C = (!true ? 1 : 0) as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acTemplate",
+  "source": "const C = `t` as const; export function read(): string { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acTemplateSub",
+  "source": "const K = \"x\"; const C = `t${K}` as const; export function read(): string { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acTemplateSubParen",
+  "source": "const K = \"x\"; const C = (`t${K}u`) as const; export function read(): string { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acStringConcat",
+  "source": "const K = \"x\"; const C = (\"t\" + K) as const; export function read(): string { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acString",
+  "source": "const C = \"t\" as const; export function read(): string { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acBool",
+  "source": "const C = true as const; export function read(): boolean { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acNull",
+  "source": "const C = null as const; export function read(): number { return C === null ? 1 : 0; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acBigNeg",
+  "source": "const C = -1n as const; export function read(): bigint { return C; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acBigIdent",
+  "source": "const K = 1n; const C = K as const; export function read(): bigint { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acArrayIdent",
+  "source": "const K = 1; const C = [K, 2] as const; export function read(): number { return C[0]; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acObjIdent",
+  "source": "const K = 1; const C = { k: K } as const; export function read(): number { return C.k; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acNestedInner",
+  "source": "const K = 1; const C = [(K + 1) as const, 2] as const; export function read(): number { return C[0]; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acEnumMember",
+  "source": "enum E { A = \"a\", B = \"b\" } export function read(): string { const c = E.A as const; return c; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acEnumIndex",
+  "source": "enum E { A = \"a\", B = \"b\" } export function read(): string { const c = E[\"A\"] as const; return c; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acFnLocal",
+  "source": "export function read(x: number): number { const c = x as const; return c; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acFnLiteral",
+  "source": "export function read(): number { const c = [1, 2] as const; return c[0]; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acFnReturn",
+  "source": "export function read(): string { return \"a\" as const; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acFnTemplate",
+  "source": "const K = \"x\";\nexport function read(): string { return `a${K}` as const; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acFnShadowEnum",
+  "source": "enum E { A = \"a\" } export function read(): string { const E = { A: \"z\" }; return E.A as const; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acGuardedBig",
+  "source": "const D = 2n; const C = (6n / (D - 1n)) as const; export function read(): bigint { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": false
+ },
+ {
+  "name": "acGuardedBigLit",
+  "source": "const C = [6n / 2n, 1n] as const; export function read(): bigint { return C[0]; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
  }
 ]

@@ -795,7 +795,13 @@ const SMALL = LIMIT < 30 ? "small" : "large";
 
 The operators are arithmetic, bitwise operators and shifts, `+` on strings,
 the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
-Parentheses and `as const` may wrap any part.
+Parentheses may wrap any part. `as const` may follow only an operand that
+TypeScript allows there (TS1355): a string, number, bigint or boolean
+literal, `-` or `+` right on a number or bigint literal, an array or object
+literal, a template literal, an enum member, or one of these in
+parentheses. So `-1 as const` and `(-1) as const` are fine, but
+`-(1) as const`, `(BASE + 1) as const` and `BASE as const` are refused, in
+any module and in function bodies too.
 On bigints, `/` truncates toward zero, and `%` takes the sign of the
 dividend, as in JS. The divisor of `/` and `%` and the exponent of `**` may
 be computed from bigint literals and earlier bigint constants:
@@ -884,8 +890,6 @@ The translator refuses these forms:
   declared type of a constant. The readonly check does not follow it, so
   it refuses it with its own message. The parser refuses mapped,
   conditional and `keyof` types anywhere.
-- In such a module, `as const` on an operand that is not a literal
-  (TS1355). Issue #465 tracks other modules.
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
   the other value is a list of entries that no alias changes.
@@ -1070,7 +1074,7 @@ interface fields, not new array type syntax.
 | `xs?.[i]`, with any other number expression as the index | `xs.bind (fun ys => JSNumber.elementAt? ys i)`. Negative, fractional and nonfinite indices give `undefined`, as they do for ordinary array indexing. Another optional access may follow, as in `xs?.[i]?.value`. |
 | `pair?.[k]`, on a nullable or optional tuple | Bind the tuple, then read its projection. As for ordinary tuple indexing, `k` must be an in-range integer literal. The selected element may be optional but must not be nullable. |
 | `record?.[key]`, on a nullable or optional `Record<K, V>` | Bind the record, then read the field selected by `key`. The key must have the Record's literal-union type `K`. `V` may be optional but must not be nullable. |
-| `e as const` and `e satisfies T` | `e`. Type stripping removes both, so the value is the value of `e`. Tolean types `e` in the context of `T` and checks that the value has the type `T`, as `tsc` does. The value keeps its own type, which can be wider than the type `tsc` gives it, because the output types a literal by its context, as it does without `as const`. |
+| `e as const` and `e satisfies T` | `e`. `as const` needs an operand that TypeScript allows, such as a literal or an enum member (TS1355); any other operand is refused. Type stripping removes both, so the value is the value of `e`. Tolean types `e` in the context of `T` and checks that the value has the type `T`, as `tsc` does. The value keeps its own type, which can be wider than the type `tsc` gives it, because the output types a literal by its context, as it does without `as const`. |
 | `p?.f.g`, a chain of reads after `?.` | `p.map (·.f.g)`, or `p.bind (·.f.g)` when `g` is optional. The reads after `?.` are a part of the same optional chain, so the whole chain is `undefined` when `p` is `null` or `undefined`. Each field before the last must be a required field of an interface type. |
 | `type T = U`, declared before its uses | `abbrev T := U`. The output writes `U` itself wherever the source names `T`, so the `abbrev` is only for claims. |
 | `type T = 'a' \| 'b'`, a union of string literals | `inductive T` with the constructors `a` and `b`, which derives `DecidableEq`. A literal becomes `T.a` where the context expects a `T`, and `t === 'a'` becomes `t = T.a`. The output writes every constructor in `«»`, such as `T.«open»`, because Lean reads some strings as keywords or modifiers. A claim can still write `T.a`. |
