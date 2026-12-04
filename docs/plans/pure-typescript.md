@@ -159,7 +159,7 @@ empty match work on whole code points. `u` with `i` and property escapes
 such as `\p{L}` remain refused, because both follow the Unicode version of
 the engine. The flags `d` and `v` remain refused. See the
 [flags decision](../decisions/2026-12-02-regexp-flags.md) and the
-[u decision](../decisions/2026-12-07-regexp-unicode.md).
+[u decision](../decisions/2026-12-04-regexp-unicode.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
 constructor calls. The supported grammar includes capturing and

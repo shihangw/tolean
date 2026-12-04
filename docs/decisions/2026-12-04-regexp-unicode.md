@@ -1,6 +1,6 @@
 # Accept the RegExp flag u without i
 
-**Status:** accepted · **Date:** 2026-12-07
+**Status:** accepted · **Date:** 2026-12-04
 
 This is a step of [#218](https://github.com/shihangw/tolean/issues/218). It
 extends the [flags decision](2026-12-02-regexp-flags.md).
@@ -26,6 +26,17 @@ The lexer reads the flags after the body, but it checks the body with the
 same grammar for every literal. It now accepts a body that either grammar
 reads, and with `u` it reports the diagnostic of the grammar with `u`. The
 translator then parses the body with the grammar that the flags select.
+
+This is a decision, not just a detail. The lexer could instead check the
+body against the grammar that the flags select. That would change the
+round-trip proofs of the lexer, which state acceptance in terms of the body
+alone. Accepting either grammar keeps those proofs. A body is still refused
+when it does not fit the grammar of its own flags, by the translator instead
+of the lexer. For example, the flagless `/(?:\u{41})/` now reaches the
+translator, which refuses it with main's message, "invalid hexadecimal
+regular expression escape", at the same position. The diagnostic now also
+names the literal, as every translator refusal does. The fixture
+`regexpBracedEscapeWithoutUnicode.ts` checks this.
 
 ## Matching
 
