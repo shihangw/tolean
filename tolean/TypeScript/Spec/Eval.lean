@@ -2000,9 +2000,6 @@ arguments than the arrow declares; those arguments are ignored here. -/
 def bindCallbackArgs (params : List (Nat × Param)) (vs : List (Val N)) : Option (Env N) := do
   return (← params.mapM fun (i, p) => callbackBindings p (vs[i]?.getD .undefined)).flatten.reverse
 
-def callbackName (name : String) : Param :=
-  { span := ⟨⟨0, 0⟩, ⟨0, 0⟩⟩, name, type := none }
-
 /-- The value model is shared with the output evaluator. -/
 def arrayCallbackModel : ArrayCallback.Model (Val N) :=
   { array := .list, boolean := .bool, number := fun n => .num (JSNumber.ofSafeInt n),
@@ -2579,11 +2576,6 @@ def applyCallback (m : Scope) (fuel : Nat) (captured : Env N)
   | _ => none
 termination_by (fuel, sizeOf body, 2)
 
-/-- ConciseBody normalization occurs here, before callback application. -/
-def evalCallback (m : Scope) (fuel : Nat) (captured : Env N)
-    (params : List (Nat × Param)) (body : Expr) (args : List (Val N)) : Option (Val N) :=
-  applyCallback m fuel captured (bindCallbackArgs params) (callbackReturn body) args
-
 /-- A final return keeps the environment in which its expression runs.
 An earlier return in the prefix gives no result. -/
 def execReturnState (m : Scope) (fuel : Nat) (env : Env N) :
@@ -2774,74 +2766,6 @@ def evalProps (m : Scope) (fuel : Nat) (env : Env N) :
     return (key, ← eval m fuel env v) :: (← evalProps m fuel env ps)
   | _ :: _ => none
 termination_by ps => (fuel, sizeOf ps, 0)
-
-/-- The callback `(name) => body` on each of `items`: the values that
-`Array.prototype.map` puts in its new array. -/
-def evalMap (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
-    List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
-    (evalCallback m fuel env [(0, p)] body) 0
-
-/-- The callback `(name, index) => body` on each of `items`, where the first
-of them is at position `start`: the values that `Array.prototype.map` puts
-in its new array, when the callback reads the index. -/
-def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (index : String) (body : Expr)
-    (start : Nat) : List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
-    (evalCallback m fuel env [(1, callbackName index), (0, p)] body) start
-
-/-- The sign of the comparator `(a, b) => body` on the elements `x` and `y`
-(CompareArrayElements, ECMA-262 §23.1.3.30.2). The sort puts `undefined`
-after every other value without calling the comparator. The comparator must
-give a number, whose sign `JSNumber.compareSign` reads. A bigint would throw
-in `ToNumber`, and the spec reads any other value as a number, which the
-subset does not, so both leave it. -/
-def evalCompare (m : Scope) (fuel : Nat) (env : Env N) (a b : String) (body : Expr) (x y : Val N) :
-    Option Ordering :=
-  ArrayCallback.compare arrayCallbackModel.isUndefined arrayCallbackModel.sign
-    (evalCallback m fuel env [(1, callbackName b), (0, callbackName a)] body) x y
-
-/-- The elements of `items` for which the callback `(name) => body` gives a
-truthy value, in order: what `Array.prototype.filter` keeps. -/
-def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
-    List (Val N) → Option (List (Val N)) :=
-  ArrayCallback.filter Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
-    (evalCallback m fuel env [(0, p)] body)
-
-/-- The callback `(acc, name) => body` on each of `items` in order, where
-`acc` is the value so far, which starts at `v`: the value of
-`Array.prototype.reduce` with an initial value. -/
-def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc : String) (p : Param) (body : Expr) (v : Val N) :
-    List (Val N) → Option (Val N) :=
-  ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
-    (evalCallback m fuel env [(0, callbackName acc), (1, p)] body) v
-
-/-- The position of the first of `items` for which `ToBoolean` of the
-callback `(name) => body` is true, where the first of `items` is at
-`start`, or none. The callback does not run on the elements after it. -/
-def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (start : Nat) :
-    List (Val N) → Option (Option Nat) :=
-  fun xs => (fun found => found.map Prod.fst) <$>
-    ArrayCallback.search (fun i x => Val.truthy <$>
-      evalCallback m fuel env [(0, p)] body [x, .num (JSNumber.ofSafeInt i)]) start xs
-
-/-- The first of `items` for which `ToBoolean` of the callback
-`(name) => body` is `want`, or none. The callback does not run on the
-elements after it. `find` and `some` stop at the first truthy value, and
-`every` at the first falsy one. -/
-def evalFind (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (want : Bool) :
-    List (Val N) → Option (Option (Val N)) :=
-  ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
-    (evalCallback m fuel env [(0, p)] body) want
-
-/-- Run a block callback on array elements in order. Its local variables
-belong to each invocation. `some`, `every` and `find` stop as soon as their
-answer is known. Captured writes are refused by the caller. -/
-def evalBlockArray (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Stmt)
-    (method : String) : List (Val N) → Option (Val N) :=
-  fun xs => (callbackMethod? method).bind fun op =>
-    ArrayCallback.run arrayCallbackModel op
-      (applyCallback m fuel env (bindCallbackArgs [(0, p)]) body) xs
 
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
 they make to outer variables and drop the variables they declare. -/

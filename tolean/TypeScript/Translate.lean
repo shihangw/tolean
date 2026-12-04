@@ -2338,12 +2338,6 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
   | .member _ recv name => (listMethod? name).map (recv, ·)
   | _ => none
 
-/-- The parameter and the body of the one argument of an array method: an
-arrow function with one parameter, a name or an array pattern. -/
-def callbackOf : List Expr → Option (Param × Expr)
-  | [.arrow _ _ [p] body] => some (p, body)
-  | _ => none
-
 /-- The type of the field `key` that a property after a spread sets, where
 `seen` are the keys set before it. JS appends a key that the spread did not
 copy, and Lean keeps the declared order, so the field may not be optional. A
@@ -2355,39 +2349,14 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
   if t.isMaybeField then
     reject span s!"'{key}' is optional or a tag; after a spread only a required field may be set"
   return t
-/-- The element parameter, the index parameter and the body of the one
-argument of `map`, when it is an arrow function with two parameters. -/
-def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => if q.pattern.isNone then some (p, q, body) else none
-  | _, _ => none
-
 /-- The receiver of a call of `reduce`. -/
 def reduceOf : Expr → Option Expr
   | .member _ recv "reduce" => some recv
   | _ => none
 
-/-- The two parameters, the body and the initial value of a call of `reduce`:
-an arrow function with two parameters, then a value. -/
-def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
-  | [.arrow _ _ [a, p] body, init] =>
-    if a.pattern.isNone then some (a, p, body, init) else none
-  | _ => none
-
 /-- Why a parameter that must be a name, such as the index of `map` or the
 accumulator of `reduce`, is refused when it is an array pattern. -/
 def namedParamReason : String := "this parameter must be a name, not an array pattern"
-
-/-- The index parameter of a callback of `map`, when it is an array pattern,
-which `indexedCallbackOf` refuses. -/
-def patternIndexOf : IR.ListMethod → List Expr → Option Param
-  | .map, [.arrow _ _ [_, q] _] => if q.pattern.isSome then some q else none
-  | _, _ => none
-
-/-- The accumulator of a call of `reduce`, when it is an array pattern, which
-`reducerOf` refuses. -/
-def patternAccumulatorOf : List Expr → Option Param
-  | [.arrow _ _ [a, _] _, _] => if a.pattern.isSome then some a else none
-  | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
 their own rules, before the methods of a value: `Number`, `Math`, `Object`,
@@ -3427,33 +3396,6 @@ def translateCallback (tr : Env → Option Ty → Expr → TM Code)
     | some e => tr env expected e
     | none => translateCallbackStatements tr env expected body.span (blockStatements body)
   return (b, ⟨params, letsIn reads b.value⟩)
-
-/-- Recognize a one-parameter block callback without changing the source tree. -/
-def blockCallbackOf : List Expr → Option (Param × Span × List Stmt)
-  | [.arrowBlock _ _ [p] (.block s ss)] => some (p, s, ss)
-  | _ => none
-
-/-- Lower a block callback with the expression translator for its children. -/
-def translateBlockArrayMethod (tr : Env → Option Ty → Expr → TM Code)
-    (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
-    (method : IR.ListMethod) (p : Param) (bs : Span) (ss : List Stmt) : TM Code := do
-  unless method == .map || method == .filter || method == .any || method == .all || method == .find do
-    reject s "block callbacks are translated only for map, filter, some, every and find"
-  checkNamedParam p
-  unless env.locals.all (fun l => !(.block bs ss : Stmt).changesName l.name) do
-    reject bs "a callback may not change captured variables"
-  if recv.namesGlobal then reject recv.span "only an array has this method"
-  let xs ← tr env none recv
-  let elem ← orReject xs.type.element? recv.span "only an array has this method"
-  checkParamType p elem
-  let inner ← declare env p.span p.name .param elem
-  let (b, callback) ← translateCallback tr inner (callbackExpected method expected)
-    [(0, p.name, elem.lean)] [] (.block bs ss)
-  let type ← callbackResult s bs method elem b.type
-  let info : IR.CallbackInfo IR.TyExt :=
-    { span := s, result := b.type.lean,
-      scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value callback info, false, type⟩
 
 mutual
 
