@@ -153,9 +153,13 @@ because only there is case folding the same in every Unicode version. The
 flags `g` and `y` work on a literal that is the direct argument of `replace`
 or `replaceAll` or the direct receiver of `test`. Such a literal is a new
 object whose `lastIndex` is 0. Elsewhere they are refused, because `test`
-with `g` or `y` needs `lastIndex` state. The flags `u`, `d` and `v` remain
-refused. See the
-[flags decision](../decisions/2026-12-02-regexp-flags.md).
+with `g` or `y` needs `lastIndex` state. The flag `u` works without `i`:
+the pattern is read as code points, and matching and the step past an
+empty match work on whole code points. `u` with `i` and property escapes
+such as `\p{L}` remain refused, because both follow the Unicode version of
+the engine. The flags `d` and `v` remain refused. See the
+[flags decision](../decisions/2026-12-02-regexp-flags.md) and the
+[u decision](../decisions/2026-12-04-regexp-unicode.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
 constructor calls. The supported grammar includes capturing and
@@ -424,9 +428,9 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    `g` and `y` on aliases, `i` on non-ASCII patterns, and callback
-    replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
-    and `\p{Any}`, with the required `u` or `v` matching semantics.
+    `g` and `y` on aliases, `i` on non-ASCII patterns, `u` with `i`, and
+    callback replacement. `u` without `i` is done. Add fixed-set Unicode
+    property escapes such as `\p{ASCII}` and `\p{Any}` on top of it.
     Model match results and captures, track `lastIndex` for
     global and sticky matching, and extend the matcher for each flag and
     replacement rule. The interpreter, IR evaluator and translation proof

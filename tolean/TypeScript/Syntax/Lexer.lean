@@ -392,7 +392,13 @@ def lexRegExp (start : Pos) : LexM TokenKind := do
     failFrom start s!"unsupported regular expression flags '{String.ofList flags}'"
   let source := String.ofList body
   match RegExp.validateBody s.target source with
-  | .error message => failFrom start message
+  | .error message =>
+    -- The body parses in neither grammar. With `u`, the diagnostic of the
+    -- grammar with UnicodeMode is the one that applies.
+    failFrom start (if flags.contains 'u' then
+      (match RegExp.parse source s.target true with
+       | .error m => m
+       | .ok _ => message) else message)
   | .ok _ =>
     let consumed := body.length + 2 + flags.length
     modify fun s => { s with rest := after, i := s.i + consumed, col := s.col + consumed }

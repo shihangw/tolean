@@ -101,10 +101,22 @@ def boundaryOK (source : String) : Bool :=
      | .ok (body, []) => body == source.toList
      | _ => false)
 
+/-- The body parses without `u` or with it. The lexer reads the flags after
+the body, so it accepts a body that either grammar reads, and keeps the
+diagnostic of the grammar without `u`. The translator then parses the body
+in the grammar that the flags select. -/
+def parsesInSomeMode (target : Edition) (source : String) : Except String Unit :=
+  match parse source target with
+  | .ok _ => .ok ()
+  | .error message =>
+    match parse source target true with
+    | .ok _ => .ok ()
+    | .error _ => .error message
+
 /-- Validate the pattern once and preserve its diagnostic before checking
 whether its text can be printed between slash delimiters. -/
 def validateBody (target : Edition) (source : String) : Except String Unit :=
-  match parse source target with
+  match parsesInSomeMode target source with
   | .error message => .error message
   | .ok _ =>
     if boundaryOK source then .ok ()
@@ -129,14 +141,14 @@ theorem validateBody_ok {T : Edition} {source : String} :
 theorem bodyOK_eq (T : Edition) (source : String) :
     bodyOK T source =
       (boundaryOK source &&
-        match parse source T with | .ok _ => true | .error _ => false) := by
-  cases hp : parse source T <;>
+        match parsesInSomeMode T source with | .ok _ => true | .error _ => false) := by
+  cases hp : parsesInSomeMode T source <;>
     cases hb : boundaryOK source <;> simp [bodyOK, validateBody, hp, hb]
 
 theorem bodyOK_parts {T : Edition} {source : String} (h : bodyOK T source = true) :
     source.toList.take 3 = ['(', '?', ':'] ∧
     readBody false false [] (source.toList ++ ['/']) = .ok (source.toList, []) ∧
-    ∃ p n, parse source T = .ok (p, n) := by
+    parsesInSomeMode T source = .ok () := by
   simp only [bodyOK_eq, boundaryOK, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨hp, hr⟩, hparse⟩ := h
   refine ⟨hp, ?_, ?_⟩
@@ -150,9 +162,9 @@ theorem bodyOK_parts {T : Edition} {source : String} (h : bodyOK T source = true
         subst body
         rfl
       | cons c cs => simp [he] at hr
-  · cases he : parse source T with
+  · cases he : parsesInSomeMode T source with
     | error e => simp [he] at hparse
-    | ok result => exact ⟨result.1, result.2, rfl⟩
+    | ok result => rfl
 
 theorem bodyOK_prefix {T : Edition} {source : String} (h : bodyOK T source = true) :
     ∃ rest, source.toList = '(' :: '?' :: ':' :: rest := by

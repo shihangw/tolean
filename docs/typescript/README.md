@@ -395,7 +395,7 @@ semicolon; do not rely on a line break to separate them.
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
 each at most once, and the round-trip proof covers them. The parser refuses
 `d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
-repeated flags and flags written as escapes. The translator accepts five flags:
+repeated flags and flags written as escapes. The translator accepts six flags:
 
 - `m` lets `^` and `$` also match next to a line terminator.
 - `s` lets `.` match a line terminator. It needs the target ES2018 or later.
@@ -416,14 +416,44 @@ repeated flags and flags written as escapes. The translator accepts five flags:
   other without a gap, starting at index 0, and it stops at the first place
   where no match starts.
 
-The translator refuses `u`, because it changes the pattern grammar and makes
-matching work on code points.
+- `u` (ES2015) reads the pattern as code points and matches whole code
+  points. It is refused together with `i`; see below.
+
+With `u`, a surrogate pair in the input is one character for `.`, for a
+class such as `[^a]` or `[😀-😏]`, and for a quantifier, so `/(?:^.$)/u`
+matches `"😀"`. A lone surrogate is a character of its own, and a pattern
+character never matches half of a pair: `/(?:\uD83D)/u` matches a lone
+`\uD83D` but not the start of `"😀"`. A character past U+FFFF can be
+written as itself, as `\u{1F600}`, or as the pair `\uD83D\uDE00`, which
+`u` reads as one code point. `\D`, `\S` and `\W` match every code point
+outside their sets. A search tries only the positions between code points,
+and after an empty match, `replace` and `replaceAll` with `g` move on by a
+whole code point, as AdvanceStringIndex does with `u`.
+
+`u` also makes the grammar stricter, as in JS. An identity escape must be a
+syntax character, such as `\.` or `\(`, or `/`, and `\-` is allowed only in a
+class. So `/(?:\a)/u` and `/(?:a\-b)/u` are refused. `\u{…}` needs one or
+more hexadecimal digits and a value of at most `\u{10FFFF}`.
+
+These forms with `u` stay refused:
+
+- `u` together with `i`. Case-insensitive matching with `u` uses simple case
+  folding, whose table changes between Unicode versions.
+- Property escapes such as `\p{L}` and `\P{L}`. Their sets also follow the
+  Unicode version of the engine.
+- The escapes that are refused without `u` too, such as `\b`, `\cA`,
+  backreferences, lookaround and named groups.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
 corpus tests also compare literal syntax with `tsc` and check source round
 trips. Translation corpus tests cover `test`, and interpreter tests compare
 its results with Node, including repeated calls and UTF-16 surrogate inputs.
+With `u`, interpreter tests compare `test`, `replace` and `replaceAll` with
+Node on fixed and random patterns over astral characters and lone
+surrogates, with `g` and `y` and empty matches next to surrogate pairs.
+They also check that every body that the translator accepts with `u` is
+valid in Node with `u`.
 
 The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.
