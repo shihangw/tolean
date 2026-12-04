@@ -467,6 +467,10 @@ def callResult : List String → Val N → Option (Env N)
   | names, .list ws => if names.length == ws.length then some (names.zip ws) else none
   | _, _ => none
 
+abbrev callbackParameters (param : String) : tolean.IR.ListMethod → List (Nat × String)
+  | .mapIdx index | .sortWith index => [(1, index), (0, param)]
+  | _ => [(0, param)]
+
 mutual
 
 /-- The value of `e`. `fuel` bounds the depth of nested calls. -/
@@ -590,29 +594,26 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   -- source's method does, and `List.any`, `List.all` and `List.find?` stop
   -- where it does. `List.find?` gives `none` when no element passes, which is
   -- `undefined`, as in JS.
-  | .listMethod method items param _ body _ => do
+  | .listMethod method items callback _ => do
     let .list xs ← Expr.eval fs fuel ρ items | none
-    match method with
-    | .map => return .list (← Expr.evalMap fs fuel ρ param body xs)
-    | .filter => return .list (← Expr.evalFilter fs fuel ρ param body xs)
-    | .any => return .bool (← Expr.evalFind fs fuel ρ param body true xs).isSome
-    | .all => return .bool (← Expr.evalFind fs fuel ρ param body false xs).isNone
-    | .find => return (← Expr.evalFind fs fuel ρ param body true xs).getD .undefined
-    | .mapIdx index => return .list (← Expr.evalMapIdx fs fuel ρ param index body 0 xs)
-    -- `findIndex` is the position of the first element that passes, as a
-    -- number, or `-1`. `findLast` looks from the end.
-    | .findIndex =>
-      return .num (JSNumber.ofSafeInt (((← Expr.evalFindIdx fs fuel ρ param body 0 xs).map Int.ofNat).getD (-1)))
-    | .findLast => return (← Expr.evalFind fs fuel ρ param body true xs.reverse).getD .undefined
-    -- A sort calls the comparator on every pair of elements and gives the
-    -- order of `Eval.sortValues`, as the interpreter does.
-    | .sortWith other => return .list (← Eval.sortValues (Expr.evalCompare fs fuel ρ param other body) xs)
+    ArrayCallback.run Eval.arrayCallbackModel (callbackOperation method)
+      (callback.applyBound .undefined (fun inner => Expr.eval fs fuel inner callback.body) ρ) xs
   -- `List.foldl` runs the function on each element in order, with the value
   -- so far bound to `acc`, as the callback of `reduce` does.
-  | .listFold items init acc param _ body _ => do
+  | .listFold items init callback _ => do
     let .list xs ← Expr.eval fs fuel ρ items | none
-    Expr.evalReduce fs fuel ρ acc param body (← Expr.eval fs fuel ρ init) xs
+    let initial ← Expr.eval fs fuel ρ init
+    ArrayCallback.run Eval.arrayCallbackModel .reduce
+      (callback.applyBound .undefined (fun inner => Expr.eval fs fuel inner callback.body) ρ) xs (some initial)
 termination_by e => (fuel, sizeOf e, 0)
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (cases callback
+       simp_wf
+       apply Prod.Lex.right
+       apply Prod.Lex.left
+       omega)
 
 /-- A call of the function `ref` of the output with `args`: `.ok` of the
 value it returns, or `.error` of the error it throws. -/
@@ -632,76 +633,12 @@ def Expr.evalCall (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ 
     | .normal _ | .brk _ | .cont _ => none
 termination_by (fuel, sizeOf args, 1)
 
-/-- `List.map (fun param => body)` on `xs`. -/
-def Expr.evalMap (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) : List (Val N) → Option (List (Val N))
-  | [] => some []
-  | x :: xs => do
-    return (← Expr.eval fs fuel ((param, x) :: ρ) body) :: (← Expr.evalMap fs fuel ρ param body xs)
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
-
-/-- The sign of the comparator `fun param other => body` on `x` and `y`, as
-`Eval.evalCompare` reads it: `undefined` comes after every other value, and
-the comparator must give a number. -/
-def Expr.evalCompare (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param other : String) (body : Expr) (x y : Val N) : Option Ordering :=
-  match x, y with
-  | .undefined, .undefined => some .eq
-  | .undefined, _ => some .gt
-  | _, .undefined => some .lt
-  | _, _ => do
-    let .num v ← Expr.eval fs fuel ((param, x) :: (other, y) :: ρ) body | none
-    JSNumber.compareSign v
-termination_by (fuel, sizeOf body, 1)
-
-/-- `List.mapIdx (fun index param => body)` on `xs`, whose first element is at
-position `start`. The body sees the position as a number. -/
-def Expr.evalMapIdx (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param index : String) (body : Expr) (start : Nat) : List (Val N) → Option (List (Val N))
-  | [] => some []
-  | x :: xs => do
-    let v ← Expr.eval fs fuel ((param, x) :: (index, .num (JSNumber.ofSafeInt start)) :: ρ) body
-    return v :: (← Expr.evalMapIdx fs fuel ρ param index body (start + 1) xs)
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
-
-/-- `List.foldl (fun acc param => body) v` on `xs`. -/
-def Expr.evalReduce (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (acc param : String) (body : Expr) (v : Val N) : List (Val N) → Option (Val N)
-  | [] => some v
-  | x :: xs => do
-    Expr.evalReduce fs fuel ρ acc param body (← Expr.eval fs fuel ((param, x) :: (acc, v) :: ρ) body) xs
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
-
-/-- `List.findIdx? (fun param => body)` on `xs`, whose first element is at
-position `start`. -/
-def Expr.evalFindIdx (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) (start : Nat) : List (Val N) → Option (Option Nat)
-  | [] => some none
-  | x :: xs => do
-    let .bool b ← Expr.eval fs fuel ((param, x) :: ρ) body | none
-    if b then return some start
-    Expr.evalFindIdx fs fuel ρ param body (start + 1) xs
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
-
-/-- `List.filter (fun param => body)` on `xs`, where `body` is a `Bool`. -/
-def Expr.evalFilter (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) : List (Val N) → Option (List (Val N))
-  | [] => some []
-  | x :: xs => do
-    let .bool keep ← Expr.eval fs fuel ((param, x) :: ρ) body | none
-    let rest ← Expr.evalFilter fs fuel ρ param body xs
-    return if keep then x :: rest else rest
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
-
-/-- The first of `xs` for which the `Bool` `body` is `want`, or none. -/
-def Expr.evalFind (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
-    (param : String) (body : Expr) (want : Bool) : List (Val N) → Option (Option (Val N))
-  | [] => some none
-  | x :: xs => do
-    let .bool b ← Expr.eval fs fuel ((param, x) :: ρ) body | none
-    if b == want then return some x
-    Expr.evalFind fs fuel ρ param body want xs
-termination_by xs => (fuel, sizeOf body, xs.length + 1)
+/-- Apply a callback after the method has supplied its argument values.
+The binder selects only declared arguments and shares its ordering with
+the source binder. -/
+def Expr.evalCallback (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
+    (params : List (Nat × String)) (body : Expr) (args : List (Val N)) : Option (Val N) :=
+  Expr.eval fs fuel ((params.map fun (i, name) => (name, args[i]?.getD .undefined)).reverse ++ ρ) body
 
 def Expr.evalList (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     List Expr → Option (List (Val N))
@@ -854,6 +791,13 @@ def Body.runFold (fs : List (DeclRef × List String × Body)) (fuel : Nat) (name
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 end
+
+/-- The same callable application used inside expression evaluation. Keeping
+this named interface outside the evaluator mutual avoids an extra recursive
+state containing the callable's type annotations. -/
+def Expr.evalLambda (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
+    (fn : tolean.IR.Lambda Ty Expr) (args : List (Val N)) : Option (Val N) :=
+  fn.applyBound .undefined (fun inner => Expr.eval fs fuel inner fn.body) ρ args
 
 /-- Initialize immutable declarations in program order. A constant is not a
 function, so `functionsOf` does not expose it as a callable declaration.

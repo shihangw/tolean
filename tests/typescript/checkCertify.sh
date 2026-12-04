@@ -4,9 +4,15 @@
 # tests/typescript inside `nix develop`, after `lake build` at the root.
 #
 # The files are independent, so they run in parallel, one job for each CPU.
+# CHECK_OBLIGATIONS=0 separates the shared obligations preflight from a
+# bounded shard; run bash ./checkObligations.sh separately before using it.
+# CERT_SPLIT=1 checks parser, translation and function proofs in separate
+# importing modules, caching only successfully kernel-checked phases.
 set -euo pipefail
 cd "$(dirname "$0")"
-bash ./checkObligations.sh
+if [ "${CHECK_OBLIGATIONS:-1}" != 0 ]; then
+  bash ./checkObligations.sh
+fi
 export T=$PWD/../../.lake/build/bin/tolean
 export root=$(cd ../.. && pwd)
 export work=$(mktemp -d)
@@ -94,13 +100,63 @@ certifyOne() {
     echo proved >"$result"
     return 0
   fi
+  if [ "${CERT_SPLIT:-0}" = 1 ]; then
+    cache="$cache/split-v1"
+    if [ -z "$issue" ] && [ -f "$cache/accepted" ]; then
+      echo proved >"$result"
+      return 0
+    fi
+  fi
   mkdir -p "$cache"
   if ! out=$(cd "$root" && LEAN_PATH=$lean_path lake env lean --root="$work" -o "$work/Corpus/$n.olean" "$work/Corpus/$n.lean" 2>&1); then
     printf 'failed\n%s: Lean refused the translation (not an expected certificate failure):\n%s\n' "$rel" "$out" >"$result"
     return 0
   fi
   status=0
-  out=$(cd "$root" && LEAN_PATH=$lean_path lake env lean --root="$work" -o "$cache/${n}Cert.olean" "$work/Corpus/${n}Cert.lean" 2>&1) || status=$?
+  if [ "${CERT_SPLIT:-0}" = 1 ]; then
+    # Keep every declaration and proof byte-identical. Only module boundaries
+    # change, so a large parser computation can complete in a bounded step.
+    if ! out=$(node --input-type=module - "$work/Corpus/${n}Cert.lean" "$n" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+const [file, name] = process.argv.slice(2);
+const source = readFileSync(file, 'utf8');
+const namespaces = [...source.matchAll(/^namespace (\S+)$/gm)];
+if (namespaces.length !== 1) throw new Error('certificate splitting needs one namespace');
+const namespace = namespaces[0][1];
+const first = source.indexOf('\n/-- The program, as the parser read it. -/\n');
+const second = source.indexOf('\n/-- The Tolean IR, as the translator gives it for the program. -/\n');
+const translated = source.indexOf('\ntheorem program_translated :');
+const third = source.indexOf('\n\n', translated) + 2;
+const last = source.lastIndexOf(`\nend ${namespace}\n`);
+if (!(0 < first && first < second && second < translated && translated < third && third < last))
+  throw new Error('certificate splitting could not locate its three checked phases');
+const header = source.slice(0, first);
+const trailer = source.slice(last);
+const parts = [source.slice(first, second), source.slice(second, third), source.slice(third, last)];
+if (header + parts.join('') + trailer !== source)
+  throw new Error('certificate splitting changed declaration text');
+const suffixes = ['Parsed', 'Translated', ''];
+for (let i = 0; i < parts.length; i++) {
+  const dependency = i === 0 ? '' : `import Corpus.${name}Cert${suffixes[i - 1]}\n`;
+  writeFileSync(file.replace(/Cert\.lean$/, `Cert${suffixes[i]}.lean`),
+    dependency + header + parts[i] + trailer);
+}
+JS
+    ); then
+      printf 'failed\n%s: could not split the certificate:\n%s\n' "$rel" "$out" >"$result"
+      return 0
+    fi
+    out=$(cd "$root" && for phase in Parsed Translated ""; do
+      base="${n}Cert${phase}"
+      if [ ! -f "$cache/$base.olean" ]; then
+        LEAN_PATH=$lean_path lake env lean --root="$work" -o "$cache/$base.olean.part" "$work/Corpus/$base.lean" 2>&1 || exit $?
+        mv "$cache/$base.olean.part" "$cache/$base.olean"
+      fi
+      cp "$cache/$base.olean" "$work/Corpus/$base.olean"
+    done) || status=$?
+  else
+    out=$(cd "$root" && LEAN_PATH=$lean_path lake env lean --root="$work" -o "$cache/${n}Cert.olean" "$work/Corpus/${n}Cert.lean" 2>&1) || status=$?
+  fi
   if [ "$status" -eq 0 ] && ! grep -q "error" <<<"$out"; then
     if [ -n "$issue" ]; then
       printf 'failed\n%s now passes; remove its %s expected-failure entry\n' "$rel" "$issue" >"$result"

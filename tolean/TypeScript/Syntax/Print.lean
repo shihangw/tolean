@@ -52,6 +52,12 @@ def CtorParam.toSexp (p : CtorParam) : Sexp :=
   node "param" p.param.span ([p.param.name] ++ flag p.param.optional "optional" ++ flag p.readonly "readonly")
     (p.param.type.map TypeExpr.toSexp).toList
 
+/-- `[a, , ...r]` as `(array-pattern (name a) (hole) (rest r))`. -/
+def ArrayPattern.toSexp (p : ArrayPattern) : Sexp :=
+  .node "array-pattern" none [] (p.elems.map (fun
+    | some n => .node "name" none [n] []
+    | none => .node "hole" none [] []) ++ p.rest.toList.map fun n => .node "rest" none [n] [])
+
 mutual
 
 partial def Expr.toSexp : Expr → Sexp
@@ -79,6 +85,7 @@ partial def Expr.toSexp : Expr → Sexp
   | .cond s test ifTrue ifFalse => node "cond" s [] [test.toSexp, ifTrue.toSexp, ifFalse.toSexp]
   | .assign s op target value => node "assign" s [op.symbol] [target.toSexp, value.toSexp]
   | .arrow s _ params body => node "arrow" s [] (params.map Param.toSexp ++ [body.toSexp])
+  | .arrowBlock s _ params body => node "arrow-block" s [] (params.map Param.toSexp ++ [body.toSexp])
   | .asConst s e => node "asConst" s [] [e.toSexp]
   | .satisfies s e type => node "satisfies" s [] [e.toSexp, type.toSexp]
   | .new s callee typeArgs args =>
@@ -90,22 +97,8 @@ partial def Property.toSexp : Property → Sexp
   | .keyValue s key value => node "property" s [key.atom] [value.toSexp]
   | .spread s value => node "spread" s [] [value.toSexp]
 
-end
-
-def VarDecl.children (d : VarDecl) : List Sexp :=
-  (d.type.map TypeExpr.toSexp).toList ++ (d.init.map Expr.toSexp).toList
-
-def VarDecl.toSexp (span : Span) (exported : Bool) (d : VarDecl) : Sexp :=
-  node d.kind.keyword span ([d.name] ++ flag exported "export") d.children
-
-/-- `[a, , ...r]` as `(array-pattern (name a) (hole) (rest r))`. -/
-def ArrayPattern.toSexp (p : ArrayPattern) : Sexp :=
-  .node "array-pattern" none [] (p.elems.map (fun
-    | some n => .node "name" none [n] []
-    | none => .node "hole" none [] []) ++ p.rest.toList.map fun n => .node "rest" none [n] [])
-
 partial def Stmt.toSexp : Stmt → Sexp
-  | .varDecl s d => d.toSexp s false
+  | .varDecl s d => node d.kind.keyword s [d.name] ((d.type.map TypeExpr.toSexp).toList ++ (d.init.map Expr.toSexp).toList)
   | .destructure s kind p type init =>
     node kind.keyword s [] ([p.toSexp] ++ (type.map TypeExpr.toSexp).toList ++ [init.toSexp])
   | .objectDestructure s kind p type init =>
@@ -116,7 +109,7 @@ partial def Stmt.toSexp : Stmt → Sexp
   | .throwStmt s value => node "throw" s [] [value.toSexp]
   | .tryCatch s body name handler => node "try" s [name] [body.toSexp, handler.toSexp]
   | .ifStmt s test thenBranch elseBranch =>
-    node "if" s [] ([test.toSexp, thenBranch.toSexp] ++ (elseBranch.map toSexp).toList)
+    node "if" s [] ([test.toSexp, thenBranch.toSexp] ++ (elseBranch.map Stmt.toSexp).toList)
   | .forOfStmt s kind name iterable body =>
     node "for-of" s [kind.keyword, name] [iterable.toSexp, body.toSexp]
   | .forOfPattern s kind p iterable body =>
@@ -125,12 +118,12 @@ partial def Stmt.toSexp : Stmt → Sexp
   -- part, or nothing when the part is absent.
   | .forStmt s init test update body =>
     node "for" s [] [
-      .node "init" none [] (init.map fun d => Sexp.node d.kind.keyword none [d.name] d.children).toList,
+      .node "init" none [] (init.map fun d => Sexp.node d.kind.keyword none [d.name] ((d.type.map TypeExpr.toSexp).toList ++ (d.init.map Expr.toSexp).toList)).toList,
       .node "test" none [] (test.map Expr.toSexp).toList,
       .node "update" none [] (update.map Expr.toSexp).toList,
       body.toSexp]
   | .whileStmt s test body => node "while" s [] [test.toSexp, body.toSexp]
-  | .block s body => node "block" s [] (body.map toSexp)
+  | .block s body => node "block" s [] (body.map Stmt.toSexp)
   | .breakStmt s => node "break" s [] []
   | .continueStmt s => node "continue" s [] []
   | .empty s => node "empty" s [] []
@@ -138,12 +131,22 @@ partial def Stmt.toSexp : Stmt → Sexp
   | .switchStmt s disc clauses =>
     node "switch" s [] (disc.toSexp :: clauses.map fun (test, body) =>
       .node (if test.isSome then "case" else "default") none []
-        ((test.map Expr.toSexp).toList ++ body.map toSexp))
+        ((test.map Expr.toSexp).toList ++ body.map Stmt.toSexp))
   -- As a function at the top level prints, without `export`.
   | .funDecl s name typeParams params returnType body =>
     node "function" s [name]
       (typeParams.map (fun t => .node "type-param" none [t] []) ++ params.map Param.toSexp ++
         (returnType.map TypeExpr.toSexp).toList ++ [body.toSexp])
+
+end
+
+def VarDecl.children (d : VarDecl) : List Sexp :=
+  (d.type.map TypeExpr.toSexp).toList ++ (d.init.map Expr.toSexp).toList
+
+def VarDecl.toSexp (span : Span) (exported : Bool) (d : VarDecl) : Sexp :=
+  node d.kind.keyword span ([d.name] ++ flag exported "export") d.children
+
+
 
 def Field.toSexp (f : Field) : Sexp :=
   node "field" f.span ([f.name] ++ flag f.readonly "readonly" ++ flag f.optional "optional")

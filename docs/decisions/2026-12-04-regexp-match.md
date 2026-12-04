@@ -66,11 +66,14 @@ these certificates.
 
 A split can leave a branch whose evaluator steps have not reduced: when a
 match result is `null`, `m ?? []` feeds `[]` to a callback or a loop. So
-`link_tac` runs its evaluator reduction (`link_reduce`) again after the
-element and result splits, for every consumer, and then splits what that
-exposes. `elementAt_nil` and `elementAt?_nil` read an index of `[]`.
+`link_tac` runs its evaluator reduction (`link_reduce`) and its callback
+normalization (`callback_calls`) again after the element and result splits,
+for every consumer, and then splits what that exposes. Array methods go
+through the generic callback layer of `Spec/Array.lean`, so this holds for
+expression and block-body callbacks alike. `elementAt_nil` and `elementAt?_nil` read an index of `[]`.
 `regexpMatchConsumers.ts` requires certificates for `??`, ternary and `if`
-consumers with `map`, `filter`, `reduce`, `for...of`, `length` and indexing.
+consumers with `map`, `filter`, `reduce`, `for...of`, `length` and indexing,
+including block-body callbacks.
 
 Decoding a nested argument, such as a field of type
 `Array<string | undefined> | null` or an array of optional arrays, needs

@@ -1,6 +1,7 @@
 import tolean.Sexp
 import tolean.Source
 import tolean.Runtime.LoopResult
+import tolean.IR.Lambda
 
 /-!
 The Tolean IR, the Tolean intermediate representation: the Lean code that a
@@ -235,15 +236,14 @@ inductive Expr (T E : Type) where
   function `fun (x : T) => body` on the elements of `items`, where `param` is
   `x` and `elem` is `T`. For `List.mapIdx`, the function also binds the
   position of the element, written as the language writes an index. -/
-  | listMethod (method : ListMethod) (items : Expr T E) (param : String) (elem : Ty T)
-      (body : Expr T E) (info : CallbackInfo T)
+  | listMethod (method : ListMethod) (items : Expr T E)
+      (callback : Lambda (Ty T) (Expr T E)) (info : CallbackInfo T)
   /-- `{ base with f := e, … }`: the structure `base` with the fields `fields`
   set. -/
   | structUpdate (base : Expr T E) (fields : List (String × Expr T E))
   /-- `(List.foldl (fun (acc : A) (x : T) => body) init items)`, where `A` is
   `info.result`, the type of `init` and of `body`, and `elem` is `T`. -/
-  | listFold (items init : Expr T E) (acc param : String) (elem : Ty T) (body : Expr T E)
-      (info : CallbackInfo T)
+  | listFold (items init : Expr T E) (callback : Lambda (Ty T) (Expr T E)) (info : CallbackInfo T)
 deriving Repr, Inhabited
 
 /-- What the printer and a certificate need to know about a loop, besides its
@@ -465,9 +465,11 @@ def Expr.refs : Expr T E → List DeclRef
   | .ascribe e t => e.refs ++ t.refs
   | .tuple es => Expr.refsList es
   | .proj e _ _ => e.refs
-  | .listMethod _ items _ t body _ => items.refs ++ t.refs ++ body.refs
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    items.refs ++ params.flatMap (fun p => p.2.2.refs) ++ body.refs
   | .structUpdate base fields => base.refs ++ Expr.refsFields fields
-  | .listFold items init _ _ t body info => items.refs ++ init.refs ++ t.refs ++ body.refs ++ info.result.refs
+  | .listFold items init ⟨params, body⟩ info =>
+    items.refs ++ init.refs ++ params.flatMap (fun p => p.2.2.refs) ++ body.refs ++ info.result.refs
   | .tagValue _ => []
   | .int _ | .none | .bool _ | .string _ | .var _ => []
 
@@ -566,12 +568,12 @@ def Expr.usesString (opUses : E → Bool) : Expr T E → Bool
   | .ascribe e t => Expr.usesString opUses e || t.usesString
   | .tuple es => Expr.usesStringList opUses es
   | .proj e _ _ => Expr.usesString opUses e
-  | .listMethod _ items _ t body _ =>
-    Expr.usesString opUses items || t.usesString || Expr.usesString opUses body
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    Expr.usesString opUses items || params.any (fun p => p.2.2.usesString) || Expr.usesString opUses body
   | .structUpdate base fields =>
     Expr.usesString opUses base || Expr.usesStringFields opUses fields
-  | .listFold items init _ _ t body info =>
-    Expr.usesString opUses items || Expr.usesString opUses init || t.usesString ||
+  | .listFold items init ⟨params, body⟩ info =>
+    Expr.usesString opUses items || Expr.usesString opUses init || params.any (fun p => p.2.2.usesString) ||
       Expr.usesString opUses body || info.result.usesString
   -- The printer leaves a tag value out, as it leaves the tag field out.
   | .int _ | .none | .bool _ | .var _ | .enumCase .. | .tagValue _ => false
@@ -646,9 +648,10 @@ def Expr.usesMap : Expr T E → Bool
   | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.usesMap || b.usesMap
   | .ascribe e t => e.usesMap || t.usesMap
-  | .listMethod _ items _ t body _ => items.usesMap || t.usesMap || body.usesMap
-  | .listFold items init _ _ t body info =>
-    items.usesMap || init.usesMap || t.usesMap || body.usesMap || info.result.usesMap
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    items.usesMap || params.any (fun p => p.2.2.usesMap) || body.usesMap
+  | .listFold items init ⟨params, body⟩ info =>
+    items.usesMap || init.usesMap || params.any (fun p => p.2.2.usesMap) || body.usesMap || info.result.usesMap
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false
 
 def Expr.usesMapList : List (Expr T E) → Bool
@@ -707,8 +710,8 @@ def Expr.anyOp : Expr T E → Bool
   | .ite a b c => a.anyOp || b.anyOp || c.anyOp
   | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.anyOp || b.anyOp
-  | .listMethod _ items _ _ body _ => items.anyOp || body.anyOp
-  | .listFold items init _ _ _ body _ => items.anyOp || init.anyOp || body.anyOp
+  | .listMethod _ items ⟨_, body⟩ _ => items.anyOp || body.anyOp
+  | .listFold items init ⟨_, body⟩ _ => items.anyOp || init.anyOp || body.anyOp
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false
 
 def Expr.anyOpList : List (Expr T E) → Bool
@@ -780,9 +783,11 @@ def Expr.mentions : Expr T E → Bool
   | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.mentions || b.mentions
   | .ascribe e t => e.mentions || t.anyExt onTy
-  | .listMethod _ items _ t body _ => items.mentions || t.anyExt onTy || body.mentions
-  | .listFold items init _ _ t body info =>
-    items.mentions || init.mentions || t.anyExt onTy || body.mentions || info.result.anyExt onTy
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    items.mentions || params.any (fun p => p.2.2.anyExt onTy) || body.mentions
+  | .listFold items init ⟨params, body⟩ info =>
+    items.mentions || init.mentions || params.any (fun p => p.2.2.anyExt onTy) ||
+      body.mentions || info.result.anyExt onTy
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false
 
 def Expr.mentionsList : List (Expr T E) → Bool
@@ -1174,19 +1179,18 @@ def Expr.callsShrink (self : DeclRef) (i : Nat) (need : Int) (depths : List (Str
   | .call r args =>
     (r != self || (args[i]?.bind fun a => a.unascribed.partOf depths).any (need ≤ ·)) &&
       Expr.callsShrinkList self i need depths args
-  | .listMethod method items param _ body _ =>
+  | .listMethod method items ⟨params, body⟩ _ =>
     let elemPart := (items.partOf depths).map (· + 1)
-    -- A comparator's second parameter is an element too.
-    let inner := match method with
-      | .sortWith other => bindPart (bindPart depths other elemPart) param elemPart
-      | _ => bindPart depths param elemPart
+    let inner := params.foldl (fun inner (position, name, _) =>
+      bindPart inner name (if position == 0 || (method matches .sortWith _) then elemPart else Option.none)) depths
     items.callsShrink self i need depths && body.callsShrink self i need inner
   -- The accumulator is not a part of `p`, and the element is one step below
   -- `items`, as in a `listMethod`.
-  | .listFold items init acc param _ body _ =>
+  | .listFold items init ⟨params, body⟩ _ =>
     items.callsShrink self i need depths && init.callsShrink self i need depths &&
       body.callsShrink self i need
-        (bindPart (bindPart depths acc Option.none) param ((items.partOf depths).map (· + 1)))
+        (params.foldl (fun inner (position, name, _) =>
+          bindPart inner name (if position == 1 then (items.partOf depths).map (· + 1) else Option.none)) depths)
   | .matchNull name whenNull whenValue _ =>
     whenNull.callsShrink self i need depths && whenValue.callsShrink self i need (narrowPart depths name)
   | .letIn name value body =>
@@ -1267,8 +1271,8 @@ mutual
 def Expr.calls (self : DeclRef) : Expr T E → Bool
   | .const _ => false
   | .call r args => r == self || Expr.callsList self args
-  | .listMethod _ items _ _ body _ => items.calls self || body.calls self
-  | .listFold items init _ _ _ body _ => items.calls self || init.calls self || body.calls self
+  | .listMethod _ items ⟨_, body⟩ _ => items.calls self || body.calls self
+  | .listFold items init ⟨_, body⟩ _ => items.calls self || init.calls self || body.calls self
   | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b | .eq a b
   | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.calls self || b.calls self
   | .field e _ _ | .propNot e | .not e | .neg e | .isNone e | .isSome e | .inject _ _ e
@@ -1365,10 +1369,12 @@ def Expr.print (names : Names) : Expr T E → String
   | .int n => s!"({n} : {leanName names "Int"})"
   | .none => leanName names "none"
   | .ascribe e t => s!"({e.print names} : {t.print names})"
-  | .listMethod method items param elem body _ =>
+  | .listMethod method items callback _ => Id.run do
+    let some (param, elem) := callback.param? 0 | return "<invalid callback: missing argument 0>"
+    let body := callback.body
     let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
-    match method with
+    return match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
     | .filter => s!"({leanName names "List.filter"} {fn} {xs})"
     | .any => s!"({leanName names "List.any"} {xs} {fn})"
@@ -1391,9 +1397,12 @@ def Expr.print (names : Names) : Expr T E → String
       let elemTy := elem.print names
       PrintTy.sortCall (T := T) names
         s!"(fun ({param} : {elemTy}) ({other} : {elemTy}) => {body.print names})" xs
-  | .listFold items init acc param elem body info =>
-    let fn := s!"(fun ({acc} : {info.result.print names}) ({param} : {elem.print names}) => {body.print names})"
-    s!"({leanName names "List.foldl"} {fn} {argument (init.print names)} {argument (items.print names)})"
+  | .listFold items init callback _ => Id.run do
+    let some (acc, accType) := callback.param? 0 | return "<invalid callback: missing accumulator>"
+    let some (param, elem) := callback.param? 1 | return "<invalid callback: missing element>"
+    let body := callback.body
+    let fn := s!"(fun ({acc} : {accType.print names}) ({param} : {elem.print names}) => {body.print names})"
+    return s!"({leanName names "List.foldl"} {fn} {argument (init.print names)} {argument (items.print names)})"
   | .structUpdate base fields =>
     if fields.isEmpty then base.print names
     else

@@ -55,6 +55,12 @@ def canFollowTypeArgumentsInExpression : List Token → Bool
     | _ => t.newlineBefore || typeArgumentFollowBinary t.kind ||
         !typeArgumentFollowStartsExpression t.kind (rest.head?.map (·.kind))
 
+/-- A brace begins a block body. The separators cannot begin an expression
+body either; retaining their refusal lets type and argument printers drop
+a leading `|` or trailing `,` without exposing a new block-body refusal. -/
+def blockArrowProbeHead (kind : Option TokenKind) : Bool :=
+  kind == some (.punct "{") || kind == some (.punct "|") || kind == some (.punct ",")
+
 /-- Some possible closing `>` passes TypeScript's follow-token check.
 
 Every `>` before the enclosing group's end is a candidate, including those
@@ -83,5 +89,28 @@ def possibleTypeArgumentClose (depth : Nat) : List Token → Bool
       if depth == 0 then false else possibleTypeArgumentClose depth rest
     | .punct ">" => canFollowTypeArgumentsInExpression rest || possibleTypeArgumentClose depth rest
     | _ => possibleTypeArgumentClose depth rest
+
+/-- Record arrow tokens whose block bodies an enclosing `<` probe reaches.
+Each position is the number of tokens after the arrow, so consuming earlier
+tokens does not change it. The parser checks these positions only when it
+constructs an expression arrow. A local `const` arrow declaration follows a
+different parser path, so it keeps main's behavior across an ASI boundary. -/
+def blockArrowProbePositions (depth : Nat) : List Token → List Nat
+  | [] => []
+  | t :: rest =>
+    match t.kind with
+    | .eof => []
+    | .punct "(" | .punct "[" | .punct "{" => blockArrowProbePositions (depth + 1) rest
+    | .punct ")" | .punct "]" | .punct "}" =>
+      if depth == 0 then [] else blockArrowProbePositions (depth - 1) rest
+    | .punct ";" | .punct "&&" | .punct "||" | .punct "??"
+    | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
+    | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
+      if depth == 0 then [] else blockArrowProbePositions depth rest
+    | .punct "=>" =>
+      if rest.head?.any (·.isPunct "{") then
+        rest.length :: blockArrowProbePositions depth rest
+      else blockArrowProbePositions depth rest
+    | _ => blockArrowProbePositions depth rest
 
 end tolean.TypeScript.Syntax.Parse

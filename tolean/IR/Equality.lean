@@ -119,12 +119,12 @@ def Expr.beq : Expr T E → Expr T E → Bool
   | .proj a0 a1 a2, .proj b0 b1 b2 => Expr.beq a0 b0 && Decidable.decide (a1 = b1) && Decidable.decide (a2 = b2)
   | .letIn a0 a1 a2, .letIn b0 b1 b2 => Decidable.decide (a0 = b0) && Expr.beq a1 b1 && Expr.beq a2 b2
   | .structUpdate a0 a1, .structUpdate b0 b1 => Expr.beq a0 b0 && Expr.beqFields a1 b1
-  | .listMethod a0 a1 a2 a3 a4 a5, .listMethod b0 b1 b2 b3 b4 b5 =>
-    Decidable.decide (a0 = b0) && Expr.beq a1 b1 && Decidable.decide (a2 = b2) &&
-      Decidable.decide (a3 = b3) && Expr.beq a4 b4 && Decidable.decide (a5 = b5)
-  | .listFold a0 a1 a2 a3 a4 a5 a6, .listFold b0 b1 b2 b3 b4 b5 b6 =>
-    Expr.beq a0 b0 && Expr.beq a1 b1 && Decidable.decide (a2 = b2) && Decidable.decide (a3 = b3) &&
-      Decidable.decide (a4 = b4) && Expr.beq a5 b5 && Decidable.decide (a6 = b6)
+  | .listMethod a0 a1 a2 a3, .listMethod b0 b1 b2 b3 =>
+    Decidable.decide (a0 = b0) && Expr.beq a1 b1 && Decidable.decide (a2.params = b2.params) &&
+      Expr.beq a2.body b2.body && Decidable.decide (a3 = b3)
+  | .listFold a0 a1 a2 a3, .listFold b0 b1 b2 b3 =>
+    Expr.beq a0 b0 && Expr.beq a1 b1 && Decidable.decide (a2.params = b2.params) &&
+      Expr.beq a2.body b2.body && Decidable.decide (a3 = b3)
   | _, _ => false
 
 def Expr.beqList : List (Expr T E) → List (Expr T E) → Bool
@@ -220,10 +220,11 @@ theorem Expr.beq_iff : (a b : Expr T E) → Expr.beq a b = true ↔ a = b
     cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a1, Expr.beq_iff a2]
   | .structUpdate a0 a1, b => by
     cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a0, Expr.beqFields_iff a1]
-  | .listMethod a0 a1 a2 a3 a4 a5, b => by
-    cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a1, Expr.beq_iff a4]
-  | .listFold a0 a1 a2 a3 a4 a5 a6, b => by
-    cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a0, Expr.beq_iff a1, Expr.beq_iff a5]
+  | .listMethod a0 a1 a2 a3, b => by
+    cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a1, Expr.beq_iff a2.body, Lambda.eq_iff]
+  | .listFold a0 a1 a2 a3, b => by
+    cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a0, Expr.beq_iff a1, Expr.beq_iff a2.body,
+      Lambda.eq_iff]
 
 theorem Expr.beqList_iff : (xs ys : List (Expr T E)) → Expr.beqList xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [and_assoc, Expr.beqList]

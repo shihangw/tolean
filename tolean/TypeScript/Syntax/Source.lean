@@ -7,9 +7,12 @@ reads the printed source as the same tree (`parseChars_reads`).
 The printer writes one form for each node, so that the proof of the round
 trip follows the tree:
 
-- Every statement and every declaration has a line of its own, and every
-  statement ends in `;`. So no `;` is inserted.
-- A statement breaks across lines in one place only: between the name
+- Ordinary statements and declarations have their own lines. Inside a
+  callback, a local function's body stays on its signature line when its
+  return type ends in `>`. Simple statements have explicit terminators,
+  so the parser need not insert them.
+- An expression breaks across lines between statements in a block arrow
+  body, and between the name
   `async` and the `(` of a call of it. ECMA-262 reads `async (1)` on one line
   as a call. But on one line, `tsc` can read `async (` as the start of an
   async arrow function, such as `async () : T => …`, and so the parser
@@ -18,8 +21,8 @@ trip follows the tree:
   §15.9 lets no line break come between `async` and the parameters of an
   async arrow function, and `tsc` reads none after one either. So `async`,
   then a line break, then `(`, is a call in both, and the parser reads it.
-  The printer puts no line break at any other place inside a statement. So
-  no `[no LineTerminator here]` rule of the standard applies.
+  Other expression boundaries stay on one line, so the printer respects
+  the standard's `[no LineTerminator here]` rules.
 - The printer builds lines of words, and `render` writes them with one space
   between two words. A word is one token, or the `>` and `=` tokens of a
   `>=` or a `>>`, which the parser reads as tokens that touch. So no two
@@ -187,6 +190,28 @@ def PropKey.words : PropKey → List Word
   | .string value => [[.string value]]
   | .number text => [[.number text]]
 
+/-- `const` is a reserved word, and `let` an identifier. -/
+def VarKind.word : VarKind → Word
+  | .const => keywordWord "const"
+  | .«let» => identWord "let"
+
+/-- `<A, B>` after the name of a generic function, or nothing. -/
+def typeParamWords : List String → List Word
+  | [] => []
+  | n :: more => enclose "<" ">" ((n :: more).map fun k => [identWord k])
+
+/-- Inside a callback, do not insert a newline after a closing `>`.
+The type-argument probe observes that boundary. -/
+def callbackGap (line : List Word) : List Word :=
+  if line.getLast?.bind List.getLast? == some (.punct ">") then [] else [lineBreak]
+
+/-- Join statement lines inside an expression. A local function signature
+ending in `>` stays with its body. The other lines have one flat indent. -/
+def joinWordLines : List (List Word) → List Word
+  | [] => []
+  | [line] => line
+  | line :: more => line ++ callbackGap line ++ joinWordLines more
+
 mutual
 
 def Expr.words : Expr → List Word
@@ -213,6 +238,8 @@ def Expr.words : Expr → List Word
   | .cond _ test a b => test.words ++ punctWord "?" :: a.words ++ punctWord ":" :: b.words
   | .assign _ op target value => target.words ++ symbol op.symbol :: value.words
   | .arrow _ parens params body => arrowParams parens params ++ punctWord "=>" :: body.words
+  | .arrowBlock _ parens params body =>
+    arrowParams parens params ++ punctWord "=>" :: joinWordLines ((body.lines 0).map Prod.snd)
   | .asConst _ e => e.words ++ [identWord "as", keywordWord "const"]
   | .satisfies _ e type => e.words ++ identWord "satisfies" :: type.words
   | .new _ callee typeArgs args =>
@@ -232,25 +259,11 @@ def Property.wordsOf : List Property → List (List Word)
   | [] => []
   | p :: ps => p.words :: Property.wordsOf ps
 
-end
 
-/-- `const` is a reserved word, and `let` an identifier. -/
-def VarKind.word : VarKind → Word
-  | .const => keywordWord "const"
-  | .«let» => identWord "let"
-
-def VarDecl.words (d : VarDecl) : List Word :=
-  [d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
-    (match d.init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
-
-/-- `const [a, b]: T = init;`. -/
-def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :
-    List Word :=
-  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
-
-def objectDestructureWords (kind : VarKind) (p : Expr) (type : Option TypeExpr) (init : Expr) :
-    List Word :=
-  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
+def VarDecl.words : VarDecl → List Word
+  | ⟨kind, name, type, init⟩ =>
+    [kind.word, identWord name] ++ typeAnnotation type ++
+      (match init with | some e => punctWord "=" :: e.words | none => []) ++ [punctWord ";"]
 
 /-- The words of `e`, or none when it is absent. -/
 def optWords : Option Expr → List Word
@@ -262,24 +275,18 @@ def forInitWords : Option VarDecl → List Word
   | some d => d.words
   | none => [punctWord ";"]
 
-/-- `<A, B>` after the name of a generic function, or nothing. -/
-def typeParamWords : List String → List Word
-  | [] => []
-  | n :: more => enclose "<" ">" ((n :: more).map fun k => [identWord k])
-
 /-- `case test :`, or `default :`. -/
 def clauseHead : Option Expr → List Word
   | some e => keywordWord "case" :: e.words ++ [punctWord ":"]
   | none => [keywordWord "default", punctWord ":"]
 
-mutual
-
 /-- The lines of a statement, `depth` steps in. -/
 def Stmt.lines (depth : Nat) : Stmt → List Line
   | .varDecl _ d => [(depth, d.words)]
-  | .destructure _ kind p type init => [(depth, destructureWords kind p type init)]
+  | .destructure _ kind p type init =>
+    [(depth, [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"])]
   | .objectDestructure _ kind p type init =>
-    [(depth, objectDestructureWords kind p type init)]
+    [(depth, [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"])]
   | .exprStmt _ e => [(depth, e.words ++ [punctWord ";"])]
   | .returnStmt _ none => [(depth, [keywordWord "return", punctWord ";"])]
   | .returnStmt _ (some e) => [(depth, keywordWord "return" :: e.words ++ [punctWord ";"])]
@@ -325,6 +332,26 @@ def Stmt.clauseLines (depth : Nat) : List (Option Expr × List Stmt) → List Li
   | (test, body) :: cs => (depth, clauseHead test) :: Stmt.linesOf (depth + 1) body ++ Stmt.clauseLines depth cs
 
 end
+
+/-- Proof summaries project the sole statement printer. They have no
+recursive statement cases of their own. -/
+def Stmt.blockWords (s : Stmt) : List Word :=
+  joinWordLines ((s.lines 0).map Prod.snd)
+
+def Stmt.blockWordsOf (ss : List Stmt) : List Word :=
+  ((Stmt.linesOf 0 ss).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
+
+def Stmt.clauseBlockWords (cs : List (Option Expr × List Stmt)) : List Word :=
+  ((Stmt.clauseLines 0 cs).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
+
+/-- `const [a, b]: T = init;`. -/
+def destructureWords (kind : VarKind) (p : ArrayPattern) (type : Option TypeExpr) (init : Expr) :
+    List Word :=
+  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
+
+def objectDestructureWords (kind : VarKind) (p : Expr) (type : Option TypeExpr) (init : Expr) :
+    List Word :=
+  [kind.word] ++ p.words ++ typeAnnotation type ++ punctWord "=" :: init.words ++ [punctWord ";"]
 
 def Field.words (f : Field) : List Word :=
   (if f.readonly then [identWord "readonly"] else []) ++ [propertyName f.name] ++
@@ -502,6 +529,7 @@ def Expr.erase : Expr → Expr
   | .cond _ test a b => .cond noSpan test.erase a.erase b.erase
   | .assign _ op target value => .assign noSpan op target.erase value.erase
   | .arrow _ parens params body => .arrow noSpan parens (params.map Param.erase) body.erase
+  | .arrowBlock _ parens params body => .arrowBlock noSpan parens (params.map Param.erase) body.eraseIn
   | .asConst _ e => .asConst noSpan e.erase
   | .satisfies _ e type => .satisfies noSpan e.erase type.erase
   | .new _ callee typeArgs args => .new noSpan callee (TypeExpr.eraseAll typeArgs) (Expr.eraseAll args)
@@ -519,6 +547,52 @@ def Property.erase : Property → Property
 def Property.eraseAll : List Property → List Property
   | [] => []
   | p :: ps => p.erase :: Property.eraseAll ps
+
+
+/-- `Stmt.erase`, for the body of an arrow function in braces inside an
+expression. -/
+def Stmt.eraseIn : Stmt → Stmt
+  | .varDecl _ ⟨kind, name, type, init⟩ =>
+    .varDecl noSpan ⟨kind, name, type.map TypeExpr.erase, Expr.eraseOpt init⟩
+  | .destructure _ kind p type init => .destructure noSpan kind p (type.map TypeExpr.erase) init.erase
+  | .objectDestructure _ kind p type init => .objectDestructure noSpan kind p.erase (type.map TypeExpr.erase) init.erase
+  | .exprStmt _ e => .exprStmt noSpan e.erase
+  | .returnStmt _ v => .returnStmt noSpan (Expr.eraseOpt v)
+  | .ifStmt _ test t e => .ifStmt noSpan test.erase t.eraseIn (Stmt.eraseInOpt e)
+  | .forOfStmt _ kind name iterable body => .forOfStmt noSpan kind name iterable.erase body.eraseIn
+  | .forOfPattern _ kind p iterable body => .forOfPattern noSpan kind p iterable.erase body.eraseIn
+  | .forStmt _ init test update body =>
+    .forStmt noSpan
+      (match init with
+        | some ⟨kind, name, type, init⟩ => some ⟨kind, name, type.map TypeExpr.erase, Expr.eraseOpt init⟩
+        | none => none)
+      (Expr.eraseOpt test) (Expr.eraseOpt update) body.eraseIn
+  | .whileStmt _ test body => .whileStmt noSpan test.erase body.eraseIn
+  | .block _ body => .block noSpan (Stmt.eraseInAll body)
+  | .breakStmt _ => .breakStmt noSpan
+  | .continueStmt _ => .continueStmt noSpan
+  | .empty _ => .empty noSpan
+  | .switchStmt _ disc clauses => .switchStmt noSpan disc.erase (Stmt.eraseInClauses clauses)
+  | .throwStmt _ e => .throwStmt noSpan e.erase
+  | .tryCatch _ b n h => .tryCatch noSpan b.eraseIn n h.eraseIn
+  | .funDecl _ name typeParams params returnType body =>
+    .funDecl noSpan name typeParams (params.map Param.erase) (returnType.map TypeExpr.erase) body.eraseIn
+
+def Expr.eraseOpt : Option Expr → Option Expr
+  | none => none
+  | some e => some e.erase
+
+def Stmt.eraseInOpt : Option Stmt → Option Stmt
+  | none => none
+  | some s => some s.eraseIn
+
+def Stmt.eraseInAll : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => s.eraseIn :: Stmt.eraseInAll ss
+
+def Stmt.eraseInClauses : List (Option Expr × List Stmt) → List (Option Expr × List Stmt)
+  | [] => []
+  | (test, body) :: cs => (Expr.eraseOpt test, Stmt.eraseInAll body) :: Stmt.eraseInClauses cs
 
 end
 

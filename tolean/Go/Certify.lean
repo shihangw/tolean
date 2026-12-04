@@ -166,8 +166,8 @@ def exprVars : IR.Expr → List String
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     exprVars a ++ exprVars b
-  | .listMethod _ items _ _ body _ => exprVars items ++ exprVars body
-  | .listFold items init _ _ _ body _ => exprVars items ++ exprVars init ++ exprVars body
+  | .listMethod _ items ⟨_, body⟩ _ => exprVars items ++ exprVars body
+  | .listFold items init ⟨_, body⟩ _ => exprVars items ++ exprVars init ++ exprVars body
   | .int _ | .none | .bool _ | .string _ | .enumCase .. | .tagValue _ => []
 
 def exprVarsList : List IR.Expr → List String
@@ -239,8 +239,8 @@ def subExprs (e : IR.Expr) : List IR.Expr :=
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     subExprs a ++ subExprs b
-  | .listMethod _ items _ _ body _ => subExprs items ++ subExprs body
-  | .listFold items init _ _ _ body _ => subExprs items ++ subExprs init ++ subExprs body
+  | .listMethod _ items ⟨_, body⟩ _ => subExprs items ++ subExprs body
+  | .listFold items init ⟨_, body⟩ _ => subExprs items ++ subExprs init ++ subExprs body
 
 def subExprsList : List IR.Expr → List IR.Expr
   | [] => []
