@@ -439,7 +439,7 @@ semicolon; do not rely on a line break to separate them.
 The parser reads the flags `g`, `i`, `m`, `s`, `u` and `y` after a literal,
 each at most once, and the round-trip proof covers them. The parser refuses
 `d`, `v`, any other letter and non-letter flags such as `$`. It also refuses
-repeated flags and flags written as escapes. The translator accepts four flags:
+repeated flags and flags written as escapes. The translator accepts five flags:
 
 - `m` lets `^` and `$` also match next to a line terminator.
 - `s` lets `.` match a line terminator. It needs the target ES2018 or later.
@@ -449,12 +449,19 @@ repeated flags and flags written as escapes. The translator accepts four flags:
   engine, which change between Unicode versions. For an ASCII pattern the
   result is the same on every version, because the spec never lets a
   character from 128 up match an ASCII one.
-- `g` is accepted only on a literal that is the direct argument of `replace`
-  or `replaceAll`. With `g`, `test` reads and writes `lastIndex`, which the
-  model does not keep, so `g` on `test` or on a variable is refused.
+- `g` and `y` are accepted only on a literal that is the direct argument of
+  `replace` or `replaceAll`, or the direct receiver of `test`, as in
+  `/(?:a)/g.test(s)`. With these flags, `test` reads and writes `lastIndex`,
+  which the model does not keep. Each evaluation of a literal makes a new
+  object whose `lastIndex` is 0, so in these positions the result is fixed.
+  On a variable, or on a literal in parentheses, `g` and `y` are refused.
+- With `g`, `test` behaves as without it. With `y` (sticky), a match must
+  start at index 0. With both, `replace` replaces matches that follow each
+  other without a gap, starting at index 0, and it stops at the first place
+  where no match starts.
 
-The translator refuses `u` and `y`. `u` changes the pattern grammar and
-makes matching work on code points, and `y` makes `lastIndex` observable.
+The translator refuses `u`, because it changes the pattern grammar and makes
+matching work on code points.
 
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
@@ -819,25 +826,140 @@ and compile, and projects that it must refuse.
 
 ### Module constants
 
-A file may declare constants at the top level, outside every function, when
-each value is a primitive literal or a negated number or bigint literal:
+A file may declare constants at the top level, outside every function. The
+value must be a constant expression. That is a literal, a constant that the
+same file declares earlier, or an operator applied to them:
 
 ```ts
 const MAX_ITEMS = 10;
-export const LABEL = "items";
+const LIMIT = MAX_ITEMS * 2 + 1;
+export const LABEL = "items-" + LIMIT;
+const SMALL = LIMIT < 30 ? "small" : "large";
+```
+
+The operators are arithmetic, bitwise operators and shifts, `+` on strings,
+the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
+Parentheses and `as const` may wrap any part.
+On bigints, `/` truncates toward zero, and `%` takes the sign of the
+dividend, as in JS. The divisor of `/` and `%` and the exponent of `**` may
+be computed from bigint literals and earlier bigint constants:
+
+```ts
+const TWO = 1n + 1n;
+const HALF = 13n / TWO;
+const CUBE = TWO ** (TWO + 1n);
+```
+
+The translator works out the value of such an operand, and refuses the
+constant when the divisor is `0n` or the exponent is negative. Such an
+operation may sit inside other operators, `?:`, and array and tuple
+literals, as in `const XS: ReadonlyArray<bigint> = [13n / TWO]`, but not
+inside an object literal; declare it as a constant of its own there.
+
+An array or object constant must be one that no alias can change. So its
+declared type must be readonly, or the array must end in `as const`:
+
+```ts
+export interface Tier { readonly name: string; readonly limit: number; }
+export const DEFAULT: Tier = { name: 'small', limit: 10 };
+export const DEFAULT_TIERS: ReadonlyArray<Tier> = [DEFAULT, { name: 'large', limit: 100 }];
+const SIZES = [1, 2, 3] as const;
+const PAIR: readonly [number, string] = [10, 'x'];
+```
+
+A readonly type here is `ReadonlyArray<T>`, a `readonly` tuple,
+`ReadonlyMap<K, V>`, `ReadonlySet<T>`, or an interface of this file whose
+fields are all `readonly` and not optional, where each element or field
+type is readonly too.
+
+A map or set constant is a table built from an array literal of its
+entries. A function may read it with `get`, `has`, `size` and `for...of`:
+
+```ts
+const LIMITS: ReadonlyMap<string, number> = new Map([["low", 1], ["high", 9]]);
+const VOWELS: ReadonlySet<string> = new Set(["a", "e"]);
+export function known(key: string): boolean { return LIMITS.has(key); }
+```
+
+A `const` may also destructure a constant value with an array or object
+pattern. An array pattern needs a tuple type, and an object pattern needs
+an interface. Each name becomes its own constant:
+
+```ts
+const [BASE, , SCALE]: readonly [number, string, number] = [2, "unused", 3];
+const { lo, hi: TOP } = RANGE;
 ```
 
 Each constant becomes a Lean definition, such as `def MAX_ITEMS`, and a
 function reads it by name. Another file may import an exported constant or
-re-export it, with or without a new name. The interpreter resolves the same
-names, so `program_sound` covers these reads, and files with literal
-constants certify.
+re-export it, with or without a new name. The interpreter evaluates each
+initializer once, in source order, as a JS module does. So `program_sound`
+covers these reads, and files with constants certify.
 
 The translator refuses these forms:
 
-- An initializer that is not a literal, such as a call, `new Date()`,
-  `Math.random()`, an array or an object.
-- Top-level `let` and `var`, top-level destructuring, and top-level
+- An initializer that calls a function or uses `new`, such as
+  `Date.now()`, `new Date()` or `Math.random()`. Its value would depend
+  on when the module runs. `new Map` and `new Set` are the exception
+  described above.
+- A map or set constant with a mutable type, such as `Map<K, V>`, or with
+  no declared type. Any code could then call `set`, `add` or `delete` on it.
+  `as const` does not help. TypeScript refuses it on a `new Map(...)`, also
+  inside parentheses or a conditional. On an array, it does not make a
+  table inside the array readonly.
+- In a module that main refused, a
+  constant with a mutable declared type, such as `[number, string]` or
+  `Map<K, V>`, that reads a constant whose type is readonly. TypeScript
+  refuses this too, because a readonly value cannot fill a mutable type.
+  The check follows the declared type of each constant, or the type that
+  `as const`, parentheses, a conditional or an alias gives it. It follows
+  type aliases into elements and fields at every level, and it fills in
+  the type arguments of a generic interface or alias. A type without an
+  array, a tuple, a map or a set never counts, even when it refers to
+  itself. When the check cannot see a type that may hold one, it refuses
+  the program if the target is mutable. A constant with a mutable declared
+  type and a fresh literal may still fill a mutable type. A module without
+  these forms keeps the behavior it had before tables. The forms are a
+  destructuring constant, a `new Map` or `new Set`, and a constant whose
+  initializer needs a readonly declared type that only now counts, such as
+  an empty `ReadonlyArray<ReadonlySet<number>>`. Issue #466
+  tracks the readonly check there.
+- In such a module, an indexed access type, such as `P["value"]`, in the
+  declared type of a constant. The readonly check does not follow it, so
+  it refuses it with its own message. The parser refuses mapped,
+  conditional and `keyof` types anywhere.
+- In such a module, `as const` on an operand that is not a literal
+  (TS1355). Issue #465 tracks other modules.
+- A map or set built from anything other than an array literal, such as
+  `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
+  the other value is a list of entries that no alias changes.
+- A destructuring `const` with a rest element, such as `const [a, ...r]`.
+  The rest would be a new array, which the subset does not build at the
+  top level yet.
+- An array pattern over a value without a tuple type, such as
+  `[1, 2] as const`. A name could then miss its element. An object pattern
+  over a value that is not an interface, such as `const { length } = PAIR`,
+  is refused for the same reason.
+
+- An initializer that reads a constant declared later in the file, the
+  constant itself, or an imported name. The first two throw a
+  ReferenceError in JS. Tolean refuses imported names because an import
+  cycle could make the read happen before the other file sets the value.
+- A bigint division or remainder by `0n`, and a bigint `**` with a negative
+  exponent, whether the operand is a literal or computed. JS throws a
+  RangeError there, and an initializer cannot throw.
+- A computed divisor or exponent that is not bigint arithmetic on literals
+  and earlier constants, such as `N > 1 ? 2n : 3n`. The translator could not
+  check its value.
+- A bigint `/`, `%` or `**` with a computed divisor or exponent inside an
+  object literal.
+- `NaN`, `??`, `instanceof`, `~`, spreads and template literals in an
+  initializer. Template literals are refused everywhere for now.
+- An array or object constant whose type is mutable, such as `number[]`,
+  or an interface with a field that is not `readonly`.
+- An object literal with `as const` and no declared type, because an
+  object literal must build an interface that the file declares.
+- Top-level `let` and `var`, including in a pattern, and top-level
   statements other than declarations.
 - An assignment to a module constant.
 - An import cycle between files.
@@ -848,6 +970,12 @@ The translator refuses these forms:
   Tolean refuses it, because the output cannot throw at a read. The
   [decision record](../decisions/2026-12-02-module-literal-constants.md)
   explains why.
+
+One limit remains. A certificate cannot yet link `Map.get` on a map built
+from an array literal, whether a local or a module constant
+([#458](https://github.com/shihangw/tolean/issues/458)). The translation
+and `program_sound` cover such a call, but a file that uses it does not
+certify yet.
 
 ## The subset
 
@@ -1170,7 +1298,23 @@ function count(counts: Record<string, number>, key: string): number {
 }
 ```
 
-A guard must be in the same callback or loop body as the read.
+A guard around an array callback also covers the reads in the callback,
+as long as the callback reads the same record and key. This works for
+`map`, `filter`, `find`, `findIndex`, `findLast`, `some` and `every`:
+
+```ts
+function shift(counts: Record<string, number>, key: string, xs: number[]): number[] {
+  if (Object.hasOwn(counts, key)) {
+    return xs.map((x) => (counts[key] ?? 0) + x);
+  }
+  return xs;
+}
+```
+
+A guard around a loop, a `reduce` or a sort comparator does not cover the
+reads in its body. Put the guard inside the body instead. The proof of a
+loop step must show that every step keeps each fact that it assumes, and
+the certificate generator does not yet write that part for a guard.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
@@ -1186,8 +1330,20 @@ function count(counts: Record<string, number>, id: string): number {
 ```
 
 The certificate for `count` has no premise. A prefix that starts such a
-name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The
-key must be written in the read itself, not bound to a local first. See the
+name, such as `` `to${id}` `` or `"__" + id`, still needs a guard. The key
+can also be bound to a local first, when nothing assigns the local again.
+A literal key alone needs no guard when it is not a name of
+`Object.prototype`:
+
+```ts
+function count(counts: Record<string, number>, id: string): number {
+  const key = `item:${id}`;
+  return (counts[key] ?? 0) + (counts["apple"] ?? 0);
+}
+```
+
+A safe local read inside a callback still needs a guard, because the
+callback's proof does not see the binding. See the
 [decision on string-keyed records](../decisions/2026-11-16-string-record-keys.md).
 
 #### Trusted Records
@@ -1503,11 +1659,13 @@ Tolean rejects these, among others:
   covers its branch after other bindings. A negated guard that returns or
   continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
   `has` a guard. Required certificates cover each form over number-valued
-  and optional-valued records. A guard outside a callback or loop body
-  does not cover reads inside it.
+  and optional-valued records. A guard around an array callback covers
+  the callback's reads of the same record and key. A guard around a loop,
+  a `reduce` or a sort comparator does not cover reads inside it.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
-  no premise.
+  no premise. Neither does a local bound once to such a key, or a literal
+  key that names no property of `Object.prototype`.
   It also refuses other unguarded reads, even with a fallback. Its message names
   three fixes: use a Map, guard the read with `Object.hasOwn`, or mark the
   alias `/** @tolean trusted */`. See

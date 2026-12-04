@@ -184,6 +184,21 @@ inductive Feature where
   properties, because [[GetPrototypeOf]] gives null. ES2015 specifies both,
   with `Object.create` (§19.1.2.2 in ES2015, §20.1.2.2 in ES2024). -/
   | trustedRecord
+  /-- A Record read with no guard whose key is a literal that names no
+  property of Object.prototype (§20.1.3), such as `r["apple"]`, or a local
+  that a `const` (LexicalDeclaration, §14.3.1) binds once to a key with a
+  safe literal prefix, written as a template literal (§13.2.8) or with `+`
+  (§13.15.3). OrdinaryGet (§10.1.8.1) then finds an own property or reaches
+  the end of the prototype chain without a match, so the read gives an own
+  value or `undefined`. ES2015 specifies all of these. -/
+  | recordSafeKeyForms
+  /-- An `Object.hasOwn(r, k)` guard (ES2022 §20.1.2.13) around an array
+  callback covers the callback's reads of `r[k]`. The callback is a closure
+  (§10.2) over the same bindings of `r` and `k`, and `map`, `filter`,
+  `find`, `findIndex`, `findLast`, `some` and `every` (§23.1.3) call it
+  before the function returns, while those bindings still hold the guarded
+  values. -/
+  | recordOuterGuard
   | readonlyClasses
   /-- The counted `for` loop: `ForStatement` and `ForBodyEvaluation`
   (§14.7.4.2 in ES2024). -/
@@ -214,8 +229,9 @@ inductive Feature where
   | localGuardReturn
   /-- RegExp patterns and `test`: Pattern Semantics, RepeatMatcher and
   RegExpBuiltinExec (ES2024 §22.2.2, §22.2.2.3.1 and §22.2.7.2), with the
-  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6) and `g` on the pattern of
-  `replace` (`s` is `regexpDotAll`). The translator accepts these from
+  flags `i` and `m` (§22.2.2.7.3 and §22.2.2.6), and `g` on the pattern of
+  `replace` or the receiver of `test` (`s` is `regexpDotAll` and `y` is
+  `regexpSticky`). The translator accepts these from
   ES2015. -/
   | regexp
   /-- String.prototype.replace and RegExp.prototype[@@replace],
@@ -228,6 +244,10 @@ inductive Feature where
   a line terminator: RegExpInitialize and CharacterClassEscape
   (ES2024 §22.2.3.1 and §22.2.2.7). It dates from ES2018. -/
   | regexpDotAll
+  /-- The regular expression flag `y` (sticky), with which a match must
+  start at `lastIndex`: RegExpInitialize and RegExpBuiltinExec
+  (ES2024 §22.2.3.1 and §22.2.7.2). It dates from ES2015. -/
+  | regexpSticky
   /-- String.prototype.replaceAll with a global regular expression
   (ES2024 §22.1.3.20), which calls RegExp.prototype[@@replace]
   (§22.2.6.11). It dates from ES2021. -/
@@ -323,11 +343,14 @@ deriving BEq, Repr, Inhabited
 def Feature.since : Feature → Edition
   | .objectHasOwn => .es2022
   | .trustedRecord => .es2015
+  | .recordSafeKeyForms => .es2015
+  | .recordOuterGuard => .es2022
   | .readonlyClasses => .es2022
   | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
   | .regexpDotAll => .es2018
+  | .regexpSticky => .es2015
   | .stringReplaceAll => .es2021
   | .stringNumberArguments => .es2015
   | .dateParseFormat => .es2016
@@ -347,6 +370,8 @@ def Feature.since : Feature → Edition
 def Feature.describe : Feature → String
   | .objectHasOwn => "Object.hasOwn"
   | .trustedRecord => "a trusted Record, an object with no prototype"
+  | .recordSafeKeyForms => "a Record read of a safe literal key or a const safe-prefix key"
+  | .recordOuterGuard => "an Object.hasOwn guard around an array callback"
   | .readonlyClasses => "ordinary readonly classes"
   | .countedFor => "a counted 'for' loop"
   | .localReturnState => "a local function that returns a value and changes captured variables"
@@ -356,6 +381,7 @@ def Feature.describe : Feature → String
   | .regexp => "regular expressions"
   | .regexpReplace => "regular expression replacement"
   | .regexpDotAll => "the regular expression flag 's'"
+  | .regexpSticky => "the regular expression flag 'y'"
   | .stringReplaceAll => "String.prototype.replaceAll"
   | .mapBorrow => "a call that changes exclusively owned Map arguments, also of an imported function, with branches, loops with break and continue, a return in the final loop of a void function, a switch whose clauses end in break or return, also with a default that checks exhaustiveness with never, throws, early returns, also of a value, and nested forwarding calls, and may return a value"
   | .exponent => "'**'"
@@ -413,3 +439,24 @@ end tolean.TypeScript
 -- local binding that shadows it is initialized throws a ReferenceError
 -- (ES2024 §9.1.1.1.6, GetBindingValue), and the translator refuses that body.
 -- Every supported target has these operations, so they add no edition gate.
+
+-- The initializer of a module-level `const` may be a constant expression:
+-- literals, earlier constants of the same file, and the additive,
+-- multiplicative, shift, bitwise, relational and equality operators, `&&`,
+-- `||`, `!`, unary minus and `?:` (ES2015 §12.5 to §12.13, ES2024 §13.5 to
+-- §13.14). BigInt operands need ES2020, and the bigint literal gate already
+-- covers them. An array literal (ES2015 §12.2.5, ES2024 §13.2.4) or object
+-- literal (ES2015 §12.2.6, ES2024 §13.2.5) with a readonly type, or an array
+-- with `as const`, is allowed too. The module evaluates the initializers in
+-- source order (ES2024 §16.2.1.6.4). Every supported target has these
+-- operations, so they add no edition gate beyond the bigint one.
+
+-- A module-level `const` may also be a readonly Map or Set built from an
+-- array literal of its entries, `new Map([...])` or `new Set([...])` (ES2015
+-- §23.1.1.1 and §23.2.1.1, ES2024 §24.1.1.1 and §24.2.1.1). Its reads use
+-- Map.prototype.get, has and size, Set.prototype.has and size, and iteration
+-- (ES2024 §24.1.3 and §24.2.3). A destructuring `const` with an array or
+-- object pattern binds each name by BindingInitialization (ES2015 §13.3.3,
+-- ES2024 §14.3.3): an array pattern iterates the value (§8.6.3), and an object
+-- pattern reads each key (§14.3.3.3). ES2015, the oldest supported target,
+-- has all of these, so they add no edition gate.

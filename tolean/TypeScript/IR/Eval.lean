@@ -213,7 +213,10 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
       | [] => some (.regexp r)
       | _ => none
     | .regexpTest => match args with
-      | [.regexp r, .str s] => if r.flags.global then none else some (.bool (r.test s))
+      | [.regexp r, .str s] => if r.flags.stateful then none else some (.bool (r.test s))
+      | _ => none
+    | .regexpTestFresh => match args with
+      | [.regexp r, .str s] => some (.bool (r.test s))
       | _ => none
     | .numberSameValue => match args with
       | [.num a, .num b] => some (.bool (JSNumber.sameValue a b))

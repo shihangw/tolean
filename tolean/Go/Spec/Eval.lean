@@ -1895,6 +1895,22 @@ def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option
     else none
   | _, _, _ => none
 
+/-- gc materializes arithmetic index values, unary minus and dynamic struct
+values before the assignment's right side. Unary plus is not unary minus:
+gc can erase it. The final target bounds check still follows both operands.
+Other eager source forms remain outside the translator's checked subset. -/
+def indexFirst : Expr → Bool
+  | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
+  | .unary _ "-" _ => true
+  | .selector _ obj _ => composite obj
+  | .paren _ e => indexFirst e
+  | _ => false
+where
+  composite : Expr → Bool
+    | .composite _ _ _ => true
+    | .paren _ e => composite e
+    | _ => false
+
 mutual
 
 /-- The value of `e`. `fuel` bounds the depth of nested calls, so that the
@@ -2093,18 +2109,26 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
-  -- `x[i] = e` on a local slice `x`. The index and then the value are
-  -- evaluated, then the index is tested and the element changes (Go
-  -- specification, "Assignment statements": the operands of the index on
-  -- the left and the right side are evaluated first, in the usual order).
+  -- `x[i] = e` on a local slice `x`. An eager index value comes first;
+  -- otherwise the value precedes the deferred index checks. Go's "Assignment statements"
+  -- and "Order of evaluation" leave this order open for ordinary operands;
+  -- gc evaluates the right side before the left side's deferred checks.
+  -- The translator refuses source forms whose eager or hoisted checks need
+  -- phases that this evaluator does not yet distinguish.
   | .assign _ "=" [.index _ (.ident _ x) i] [e] =>
     match env.lookup x with
     | none => none
     | some old =>
-      withValue ((evalList p fuel env [i, e]).andThen fun
-          | [vi, ve] => setIndex old vi ve
-          | _ => none) fun w =>
-        some (.normal (env.set x w))
+      if indexFirst i then
+        withValue ((evalList p fuel env [i, e]).andThen fun
+            | [vi, ve] => setIndex old vi ve
+            | _ => none) fun w =>
+          some (.normal (env.set x w))
+      else
+        withValue ((evalList p fuel env [e, i]).andThen fun
+            | [ve, vi] => setIndex old vi ve
+            | _ => none) fun w =>
+          some (.normal (env.set x w))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x

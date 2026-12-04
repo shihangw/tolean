@@ -150,9 +150,11 @@ not modeled.
 The flags `m` and `s` work in every position, and `s` needs ES2018.
 The flag `i` works on patterns whose characters and class bounds are ASCII,
 because only there is case folding the same in every Unicode version. The
-flag `g` works on a literal that is the direct argument of `replace` or
-`replaceAll`. Elsewhere it is refused, because `test` with `g` needs
-`lastIndex` state. The flags `u`, `y`, `d` and `v` remain refused. See the
+flags `g` and `y` work on a literal that is the direct argument of `replace`
+or `replaceAll` or the direct receiver of `test`. Such a literal is a new
+object whose `lastIndex` is 0. Elsewhere they are refused, because `test`
+with `g` or `y` needs `lastIndex` state. The flags `u`, `d` and `v` remain
+refused. See the
 [flags decision](../decisions/2026-12-02-regexp-flags.md).
 
 The parser refuses ordinary `/pattern/` literals and regular-expression
@@ -374,13 +376,33 @@ leaves a gap.
     these constants work, and `program_sound` covers the reads. Files with
     such constants certify, because the link tactics unfold the constant
     definitions. See the [decision](../decisions/2026-12-02-module-literal-constants.md).
-    What remains is the rest of this step: initializers other than literals,
-    such as calls, arrays and objects, top-level `let` and `var`, and
-    destructuring at the top level. One refusal stays on purpose for now. A
+    The second part landed too. An initializer may be a constant expression:
+    literals, constants declared earlier in the same file, and operators on
+    them. Arrays and objects are allowed when their type is readonly, such
+    as `ReadonlyArray<Tier>` of an interface with readonly fields, or when
+    an array ends in `as const`. The interpreter evaluates the initializers
+    in source order, and `program_sound` covers them. See the
+    [second decision](../decisions/2026-12-02-module-constant-expressions.md).
+    These forms stay refused. Calls and `new` are refused because the value
+    would depend on when the module runs. Reads of later constants or
+    imported names are refused because of the temporal dead zone and import
+    cycles. Top-level `let` and `var` are refused too. An object with `as const` and no declared type is refused,
+    because an object literal must build a declared interface. Template
+    literals are refused because the lexer does not read them yet. One
+    refusal stays on purpose for now. A
     closure that reads a module constant which a later local binding of the
     same name shadows is refused, although `tsc` accepts it. In JS that read
     throws a ReferenceError while the local is uninitialized, and the IR has
     no way to throw at a read. Lifting it needs that IR support.
+    The third part landed. A constant may be a `ReadonlyMap` or `ReadonlySet`
+    built from an array literal of its entries, and functions read it with
+    `get`, `has`, `size` and `for...of`. A `const` may destructure a constant
+    tuple or interface value, and each name becomes its own constant. The
+    interpreter binds the names as the patterns do in JS, and
+    `program_sound` covers the reads. Mutable map or set types, tables
+    built from other values, rest elements and array patterns over
+    non-tuples stay refused. See the
+    [third decision](../decisions/2026-12-03-module-constant-tables.md).
 27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
@@ -402,7 +424,7 @@ leaves a gap.
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
     ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
-    `g` outside replacement, `i` on non-ASCII patterns, `y`, and callback
+    `g` and `y` on aliases, `i` on non-ASCII patterns, and callback
     replacement. Add fixed-set Unicode property escapes such as `\p{ASCII}`
     and `\p{Any}`, with the required `u` or `v` matching semantics.
     Model match results and captures, track `lastIndex` for
@@ -411,11 +433,13 @@ leaves a gap.
     must cover these results and state changes, and certificates need their
     encoders and decoders. See the [RegExp decision](../decisions/2026-11-14-regexp-subset.md).
 30. **P2.** String-keyed Record reads
-    ([#380](https://github.com/shihangw/tolean/issues/380)): carry an outer
-    own-key guard into callbacks and loops, and recognize safe-prefix keys
-    stored in a local or supplied as a literal key alone. Thread guard
-    evidence through the per-element and per-step proofs, and preserve the
-    proof that each key cannot name an inherited member. See the
+    ([#380](https://github.com/shihangw/tolean/issues/380)): a safe-prefix
+    key stored in a local, a literal key alone and an outer guard around an
+    array callback are certified. A guard around a loop, a `reduce` or a
+    sort comparator still does not cover reads inside it, because the loop
+    lemma's invariant would have to carry the guard through every step.
+    Unguarded reads of a plain Record, `trusted` on a non-alias and
+    prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 
 ## Refactors from review

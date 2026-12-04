@@ -199,14 +199,14 @@ def hasFlag (flags : String) (c : Char) : Bool :=
   (JSString.ofString flags).units.contains c.toNat.toUInt16
 
 /-- The flags that the model has, from a flag string that the lexer has
-already checked (each of g, i, m, s, u and y at most once). `u` and `y`
-stay outside: `u` changes the pattern grammar and matching on code points,
-and `y` makes `lastIndex` observable. -/
+already checked (each of g, i, m, s, u and y at most once). `u` stays
+outside, because it changes the pattern grammar and makes matching work on
+code points. -/
 def flagsOf (flags : String) : Except String Flags :=
   let has := hasFlag flags
   if has 'u' then throw "the regular expression flag 'u' is not supported"
-  else if has 'y' then throw "the regular expression flag 'y' is not supported"
-  else pure { global := has 'g', ignoreCase := has 'i', multiline := has 'm', dotAll := has 's' }
+  else pure { global := has 'g', ignoreCase := has 'i', multiline := has 'm', dotAll := has 's',
+              sticky := has 'y' }
 
 /-- A literal with its flags. With `i`, the pattern must be ASCII, so that
 Canonicalize gives the same result on every Unicode version

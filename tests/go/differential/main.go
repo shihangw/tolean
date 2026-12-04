@@ -1848,10 +1848,13 @@ func run(dir, name string, args ...string) (string, error) {
 }
 
 // regression is a program whose Go behavior once disagreed with the proved
-// translation. Go must print want for F(), and the proved path must refuse F.
+// translation. Go must print want. Accepted cases must also agree with the
+// interpreter, IR and printed Lean. The proved path must refuse the rest.
 type regression struct {
 	name   string
 	source string
+// condition calls F and returns a bool; an empty value means F().
+condition string
 	// files are more files of the module, by path, such as a package of
 	// its own named errors.
 	files map[string]string
@@ -1859,9 +1862,102 @@ type regression struct {
 	// which the proved path reads with gen.go.
 	others []string
 	want   string
+accepted bool
 }
 
+const safePrefixSource = "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}\nv := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}\nreturn v.I\n}\n"
+
 var regressionCases = []regression{
+{name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
+{name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "hoisted prefix first check fails", source: safePrefixSource, condition: "F(13,677) == 0", want: "index out of range [13] with length 2", accepted: true},
+{name: "hoisted prefix success", source: safePrefixSource, condition: "F(0,1) == 1", want: "true", accepted: true},
+{name: "hoisted prefix second check fails", source: safePrefixSource, condition: "F(0,677) == 0", want: "index out of range [677] with length 2", accepted: true},
+{name: "hoisted prefix alternate success", source: safePrefixSource, condition: "F(1,0) == 0", want: "true", accepted: true},
+{
+name: "review 460 struct equality operands precede an earlier field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct inequality operands precede an earlier field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct comparison with reversed field order",
+accepted: true,
+source: "type Atom struct { V int }\ntype Target struct { B bool; I int }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{Atom{ys[13]} == Atom{0}, ys[12]}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 nested struct comparison in a field",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], !(Atom{ys[13]} != Atom{0}) == true}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 struct comparison outside index assignments",
+source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\tys := []int{0, 1}\n\tt := Target{ys[12], Atom{ys[13]} == Atom{0}}\n\treturn t.I + j\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "computed nested index needs an early arithmetic phase",
+source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, -1) == 0",
+want: "integer divide by zero",
+},
+{
+name: "computed nested index needs a deferred element check",
+source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, 20) == 0",
+want: "index out of range [677] with length 2",
+},
+{
+name: "review 460 erased conversion index",
+source: "func F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[int64(ys[13])] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 assignment left index has a checked logical and",
+accepted: true,
+source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, true) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "review 460 assignment left index has a checked logical or",
+accepted: true,
+source: "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]\n\treturn xs[0]\n}\n",
+condition: "F(677, false) == 0",
+want: "index out of range [13] with length 2",
+},
+{
+name: "assignment left index has a check inside len",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\tx := 3\n\txs[len(ys[13])] = xs[x]\n\treturn true\n}\n",
+want: "index out of range [13] with length 0",
+},
+{
+name: "assignment has checks inside len in both operands",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\txs[len(ys[13])] = len(ys[3])\n\treturn true\n}\n",
+want: "index out of range [13] with length 0",
+},
+{
+name: "assignment left index has a slice before a checked value",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tx := 3\n\txs[ys[2:][0]] = xs[x]\n\treturn true\n}\n",
+want: "slice bounds out of range [2:0]",
+},
+{
+name: "assignment has slices in both operands",
+source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tzs := []int{}\n\txs[ys[2:][0]] = zs[3:][0]\n\treturn true\n}\n",
+want: "slice bounds out of range [2:0]",
+},
 	{
 		// Go evaluates the argument of errors.New before the other index
 		// of the comparison, so it panics at index 2.
@@ -1994,8 +2090,8 @@ var regressionCases = []regression{
 	},
 }
 
-// regressions runs each regression in Go and checks that the proved path
-// refuses it.
+// regressions runs each regression in Go, then checks its required refusal
+// or its accepted result on all three implementations.
 func regressions() error {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -2006,16 +2102,28 @@ func regressions() error {
 		if err != nil {
 			return err
 		}
+condition := r.condition
+if condition == "" {
+condition = "F()"
+}
+source := r.source
+if r.accepted {
+call, expected, ok := strings.Cut(condition, " == ")
+if !ok {
+return fmt.Errorf("%s: accepted condition must compare a call", r.name)
+}
+source += "\nfunc Regression() bool { value := " + call + "; return value == " + expected + " }\n"
+}
 		files := map[string]string{
 			"go.mod":  "module example.com/reg\n\ngo 1.22\n",
-			"gen.go":  "package main\n\n" + r.source,
-			"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif F() {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
+"gen.go":  "package main\n\n" + source,
+"main.go": "package main\n\nimport \"os\"\n\nfunc main() {\n\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tos.Stdout.WriteString(\"panic: \" + r.(error).Error())\n\t\t}\n\t}()\n\tif " + condition + " {\n\t\tos.Stdout.WriteString(\"true\")\n\t} else {\n\t\tos.Stdout.WriteString(\"false\")\n\t}\n}\n",
 		}
 		for path, text := range r.files {
 			files[path] = text
 		}
 		parses := "Syntax.parse source"
-		defs := "def source : String := " + leanString("package main\n\n"+r.source) + "\n"
+defs := "def source : String := " + leanString("package main\n\n"+source) + "\n"
 		for i, text := range r.others {
 			files[fmt.Sprintf("other%d.go", i)] = "package main\n\n" + text
 			defs += fmt.Sprintf("def other%d : String := %s\n", i, leanString("package main\n\n"+text))
@@ -2045,6 +2153,35 @@ func regressions() error {
 			"  let .ok files := [" + parses + "].mapM id | throw (IO.userError \"parse\")\n" +
 			"  unless (Pure.translateFuncs (files.flatMap (·.decls)) [\"F\"]).isEmpty do\n" +
 			"    throw (IO.userError \"the proved path translates F\")\n"
+if r.accepted {
+translated := filepath.Join(dir, "Recovery.lean")
+if _, err := run(dir, filepath.Join(root, ".lake/build/bin/tolean"), "translate-go",
+"--root", "F", "--root", "Regression", translated, "Recovery", "gen.go"); err != nil {
+return fmt.Errorf("%s: %v", r.name, err)
+}
+printed, err := os.ReadFile(translated)
+if err != nil {
+return err
+}
+expected := ".ok (.bool " + strings.TrimSpace(out) + ")"
+if msg, ok := strings.CutPrefix(out, "panic: "); ok {
+expected = ".error (.str " + leanString(msg) + ")"
+}
+check = "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\n" +
+strings.Replace(string(printed), "import tolean.Go.Spec.Basic\n", "", 1) +
+"\nopen tolean.Go\n" + defs + "\n#eval show IO Unit from do\n" +
+"  let .ok file := Syntax.parse source | throw (IO.userError \"parse\")\n" +
+"  let translated := Pure.translateFuncs file.decls [\"F\", \"Regression\"]\n" +
+"  unless translated.length == 2 do throw (IO.userError \"accepted regression refused\")\n" +
+"  let expected : Except Eval.Val Eval.Val := " + expected + "\n" +
+"  let ev := Eval.runIn (Eval.program file.decls) \"Regression\" []\n" +
+"  let ir := IR.runIn (IR.functions (translated.map (·.1))) ⟨\"\", \"Regression\"⟩ []\n" +
+"  unless reprStr ev == reprStr (some expected) && reprStr ir == reprStr (some expected) do\n" +
+"    throw (IO.userError s!\"expected {reprStr expected}, Eval={reprStr ev}, IR={reprStr ir}\")\n" +
+"  let printed : Except Eval.Val Eval.Val := match Recovery.Regression with\n" +
+"    | .ok b => .ok (.bool b)\n    | .error e => .error (.str e)\n" +
+"  unless reprStr printed == reprStr expected do throw (IO.userError \"printed Lean disagrees\")\n"
+}
 		checkPath := filepath.Join(dir, "Check.lean")
 		if err := os.WriteFile(checkPath, []byte(check), 0o644); err != nil {
 			return err
@@ -2174,6 +2311,81 @@ func check(seed int64, programs int) (err error) {
 		fmt.Printf("differential: checked every claimed-covered function in %d programs (expected failures listed above)\n", programs)
 		return nil
 	}
+// Keep the minimized index-order and call-argument regressions in the parser
+// corpus and run the same runtime, interpreter, IR and printed-code checks.
+for _, path := range []string{"corpus/parse/accept/call_field_order.go", "corpus/parse/accept/index_assign_order.go"} {
+fixture, err := os.ReadFile(path)
+if err != nil {
+return err
+}
+g.out.WriteString(strings.TrimPrefix(string(fixture), "package main\n"))
+}
+order = append(order, "IndexAssignOrder")
+for _, pair := range [][2]int{{13, -776}, {13, 677}, {13, 0}, {0, 13}, {1, 0}, {0, 1}} {
+c := call{fn: "IndexAssignOrder", results: []ty{tInt}, panics: true}
+for _, n := range pair {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
+}
+for _, name := range []string{"LogicalAndAssignOrder", "LogicalOrAssignOrder", "ArithmeticIndexOrder"} {
+order = append(order, name)
+for _, n := range []int{0, 1, 13, 677} {
+s := strconv.Itoa(n)
+calls = append(calls, call{fn: name, results: []ty{tInt}, panics: true,
+goArgs: []string{s}, leanVals: []string{"(.int ("+s+"))"}, leanArgs: []string{"("+s+" : Int)"}})
+}
+}
+order = append(order, "DivideIndexOrder")
+for _, pair := range [][2]int{{677, 0}, {0, 0}, {0, 13}, {677, 13}} {
+c := call{fn: "DivideIndexOrder", results: []ty{tInt}, panics: true}
+for _, n := range pair {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
+}
+order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder")
+for _, test := range []struct {
+name string
+args []int
+}{
+{"CallFieldOrder", []int{13, 677}},
+{"CallFieldOrder", []int{0, 1}},
+{"CallFieldOrder", []int{0, 677}},
+{"CallFieldOrder", []int{1, 0}},
+{"NegateIndexOrder", []int{13, 677}},
+{"NegateIndexOrder", []int{1, 677}},
+{"NegateIndexOrder", []int{1, 0}},
+{"NegateIndexOrder", []int{0, 1}},
+{"StructIndexOrder", []int{13, 677, 0}},
+{"StructIndexOrder", []int{0, 677, 13}},
+{"StructIndexOrder", []int{0, 0, 13}},
+{"StructIndexOrder", []int{0, 1, 0}},
+{"LogicalStructIndexOrder", []int{13, 677, 0}},
+{"LogicalStructIndexOrder", []int{0, 677, 13}},
+{"LogicalStructIndexOrder", []int{0, 0, 13}},
+{"LogicalStructIndexOrder", []int{0, 1, 0}},
+} {
+c := call{fn: test.name, results: []ty{tInt}, panics: true}
+if test.name == "CallFieldOrder" {
+c.goArgs = []string{"[]int{0, 1}"}
+c.leanVals = []string{"(.slice [.int 0, .int 1])"}
+c.leanArgs = []string{"([0, 1] : List Int)"}
+}
+for _, n := range test.args {
+s := strconv.Itoa(n)
+c.goArgs = append(c.goArgs, s)
+c.leanVals = append(c.leanVals, "(.int ("+s+"))")
+c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
+}
+calls = append(calls, c)
+}
 	source := g.out.String()
 	if err := os.WriteFile(filepath.Join(dir, "gen.go"), []byte(source), 0o644); err != nil {
 		return err

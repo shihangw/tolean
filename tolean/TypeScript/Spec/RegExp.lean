@@ -2,7 +2,7 @@ import tolean.TypeScript.Spec.String
 
 /-!
 Ordered, greedy matching, following ECMA-262 §22.2.2, with the flags `g`,
-`i`, `m` and `s` and without `u` and `y`. Positions count UTF-16 code
+`i`, `m`, `s` and `y` and without `u`. Positions count UTF-16 code
 units. A continuation decides whether the part after a candidate match
 succeeds, so an alternative can backtrack when it fails.
 -/
@@ -50,18 +50,25 @@ inductive Pattern where
 deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- The flags of a literal that the model has: `g` (global), `i`
-(ignoreCase), `m` (multiline) and `s` (dotAll), as RegExpInitialize reads
-them (ES2024 §22.2.3.1). -/
+(ignoreCase), `m` (multiline), `s` (dotAll) and `y` (sticky), as
+RegExpInitialize reads them (ES2024 §22.2.3.1). -/
 structure Flags where
   global : Bool := false
   ignoreCase : Bool := false
   multiline : Bool := false
   dotAll : Bool := false
+  sticky : Bool := false
 deriving Repr, Inhabited, BEq, DecidableEq
 
+/-- With `g` or `y`, `test` and `exec` read `lastIndex` and write it back
+(§22.2.7.2), so a second call on the same object can give another answer. -/
+@[simp] def Flags.stateful (f : Flags) : Bool := f.global || f.sticky
+
 /-- A compiled literal. The subset never reads `lastIndex` after a match or
-observes identity: `test` needs a literal without `g`, and `replace`
-with `g` starts from index 0 (§22.2.6.11, step 8). -/
+observes identity. A literal with `g` or `y` appears only where it is a
+fresh object whose `lastIndex` is 0: the receiver of `test` and the
+pattern of `replace`, which with `g` also sets it to 0 (§22.2.6.11,
+step 8). -/
 structure Regex where
   pattern : Pattern
   captureCount : Nat
@@ -153,12 +160,13 @@ def compile (flags : Flags) (input : JSString) : Pattern → Matcher input.units
 
 /-- Search starting positions in order from `start`, including the end of
 the input, as RegExpBuiltinExec does from `lastIndex` (§22.2.7.2). Past the
-end, it finds nothing. The caller supplies one capture slot for each
+end, it finds nothing. With `y`, only `start` itself is tried, because the loop of
+step 13 fails on the first failed match. The caller supplies one capture slot for each
 capturing group. -/
 def searchFrom (flags : Flags) (input : JSString) (p : Pattern) (captureCount : Nat) (start : Nat) :
     Option (Nat × State input.units.length) :=
   (List.finRange (input.units.length + 1)).findSome? fun i =>
-    if i.val < start then none else
+    if i.val < start || (flags.sticky && start < i.val) then none else
     let s : State input.units.length := ⟨i, List.replicate captureCount none⟩
     (compile flags input p s some).map (i.val, ·)
 
@@ -166,8 +174,9 @@ def search (flags : Flags) (input : JSString) (p : Pattern) (captureCount : Nat)
     Option (Nat × State input.units.length) :=
   searchFrom flags input p captureCount 0
 
-/-- RegExp.prototype.test (§22.2.6.16) on a literal without `g`, so with
-no `lastIndex` state. Captures cannot affect success in the fragment
+/-- RegExp.prototype.test (§22.2.6.16) from `lastIndex` 0: on a literal
+without `g` and `y`, or on a fresh literal. With `g` it searches from 0
+as without it, and with `y` it tries only position 0. Captures cannot affect success in the fragment
 without backreferences. -/
 def test (flags : Flags) (input : JSString) (p : Pattern) : Bool :=
   (search flags input p 0).isSome

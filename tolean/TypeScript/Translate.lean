@@ -1911,6 +1911,80 @@ def bigintLiteralNat? : Expr → Option Nat
   | .bigint _ text => (bigintValue? text).map Int.toNat
   | _ => none
 
+
+/-- `op` on two bigints, when JS gives a value. `/` and `%` throw a
+RangeError on `0n`, and `**` throws one on a negative exponent
+(ECMA-262 §6.1.6.2). -/
+def bigintBinary : BinOp → Int → Int → Option Int
+  | .add, a, b => some (a + b)
+  | .sub, a, b => some (a - b)
+  | .mul, a, b => some (a * b)
+  | .div, a, b => if b == 0 then none else some (a.tdiv b)
+  | .mod, a, b => if b == 0 then none else some (a.tmod b)
+  | .exp, a, b => if b < 0 then none else some (a ^ b.toNat)
+  | .bitAnd, a, b => some (JSBigInt.bitAnd a b)
+  | .bitOr, a, b => some (JSBigInt.bitOr a b)
+  | .bitXor, a, b => some (JSBigInt.bitXor a b)
+  | .shl, a, b => some (JSBigInt.shiftLeft a b)
+  | .shr, a, b => some (JSBigInt.shiftRight a b)
+  | _, _, _ => none
+
+/-- The value of `e` when it is bigint arithmetic on bigint literals and on
+names whose values `read` gives. It is none for every other expression, and
+when the arithmetic would throw. -/
+def bigintValueOf (read : String → Option Int) : Expr → Option Int
+  | .bigint _ text => Eval.bigintLiteral text
+  | .ident _ name => read name
+  | .paren _ e | .asConst _ e => bigintValueOf read e
+  | .unary _ .neg e => (bigintValueOf read e).map (- ·)
+  | .binary _ op l r => do bigintBinary op (← bigintValueOf read l) (← bigintValueOf read r)
+  | _ => none
+
+/-- The bigint value of each module constant that a declaration makes, as
+`Eval.declValues` gives the values. A name of a pattern has none. -/
+def bigintDeclValues (read : String → Option Int) (d : Decl) : List (String × Option Int) :=
+  match d with
+  | .exportedVar _ c | .stmt (.varDecl _ c) =>
+    if c.kind == .const then [(c.name, c.init.bind (bigintValueOf read))] else []
+  | _ => (Eval.declNames d).map (·, none)
+
+/-- The bigint value of each module constant of `decls`, in order, as
+`Eval.constantTable` builds the values of all constants. -/
+def bigintTable (decls : List Decl) : List (String × Option Int) :=
+  decls.foldl (fun table d => table ++ bigintDeclValues (fun n => (table.lookup n).join) d) []
+
+mutual
+
+/-- `e` has a `/` or `%` whose divisor is not a nonzero bigint literal, or a
+`**` whose exponent is not a bigint literal, where `p` holds of that operand,
+inside parentheses, unary operators, binary operators, `?:`, array literals
+and object literals. -/
+def guardIn (p : Expr → Bool) : Expr → Bool
+  | .paren _ e | .asConst _ e | .unary _ _ e => guardIn p e
+  | .binary _ op l r =>
+    ((((op == .div || op == .mod) && !isNonzeroBigintLiteral r) ||
+        (op == .exp && (bigintLiteralNat? r).isNone)) && p r) ||
+      guardIn p l || guardIn p r
+  | .cond _ t a b => guardIn p t || guardIn p a || guardIn p b
+  | .array _ elems => guardInList p elems
+  | .object _ props => guardInProps p props
+  | _ => false
+
+def guardInList (p : Expr → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => guardIn p e || guardInList p es
+
+def guardInProps (p : Expr → Bool) : List Property → Bool
+  | [] => false
+  | .keyValue _ _ v :: ps => guardIn p v || guardInProps p ps
+  | _ :: ps => guardInProps p ps
+
+end
+
+/-- A module constant needs the value of a divisor or exponent that is not a
+literal, when it is a bigint (see `guardIn`). -/
+def computedGuard (e : Expr) : Bool := guardIn (fun _ => true) e
+
 def numberTest? : String → Option IR.NumberTest
   | "isSafeInteger" => some .isSafeInteger
   | "isNaN" => some .isNaN
@@ -2784,19 +2858,29 @@ def unsafeReplacement (method : IR.StringMethod) (args : List Code) : Bool :=
     | _ => true
   else false
 
-/-- A regular expression literal. The flag `g` makes `test` and `exec` read
-and write `lastIndex`, so `global` admits it only where the literal is
-the direct argument of `replace` or `replaceAll`, which start from index 0.
-`s` dates from ES2018. -/
-def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (global : Bool) :
+/-- A regular expression literal. The flags `g` and `y` make `test` and
+`exec` read and write `lastIndex`, so `fresh` admits them only where the
+literal is a new object that nothing else sees: the direct argument of
+`replace` or `replaceAll`, or the direct receiver of `test`. Its
+`lastIndex` is then 0. `s` dates from ES2018. -/
+def regexpLiteral (s : Span) (source : String) (target : Edition) (flags : String) (fresh : Bool) :
     TM Code := do
   requireFeature s .regexp
-  if Syntax.RegExp.hasFlag flags 'g' && !global then
-    reject s "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'"
+  if (Syntax.RegExp.hasFlag flags 'g' || Syntax.RegExp.hasFlag flags 'y') && !fresh then
+    reject s "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'"
+  if Syntax.RegExp.hasFlag flags 'y' then requireFeature s .regexpSticky
   if Syntax.RegExp.hasFlag flags 's' then requireFeature s .regexpDotAll
   match Syntax.RegExp.literal source target flags with
   | .error msg => reject s msg
   | .ok r => return ⟨.ext (.regexpLiteral r) [], false, .regexp⟩
+
+/-- The receiver of a method call, where `other` translates any receiver
+but a regular expression literal. Such a literal is a fresh object, so it
+may have `g` or `y`; only `test` is accepted on it. -/
+def callRecv (recv : Expr) (other : TM Code) : TM Code :=
+  match recv with
+  | .regexp s source target flags => regexpLiteral s source target flags true
+  | _ => other
 
 /-- The code for `str.method(args)`, a method of a string, where `str` is the
 code of the receiver, `args` are the codes of the arguments, and `lits` are
@@ -3730,9 +3814,9 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
   if args.any (·.isArrow) then reject s s!"'{method}' does not take a callback here"
-  let xs ← translateExpr fuel env none recv
+  let xs ← callRecv recv (translateExpr fuel env none recv)
   if xs.type == .string then
-    -- A regular expression literal may have the flag `g` here; `stringCall`
+    -- A regular expression literal may have `g` or `y` here; `stringCall`
     -- admits one only as the pattern of `replace` or `replaceAll`.
     let codes ← args.mapM fun
       | .regexp s source target flags => regexpLiteral s source target flags true
@@ -3746,6 +3830,7 @@ def translateArrayCall (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method
     let [arg] := args | reject s "'test' takes one string argument"
     let input ← translateExpr fuel env (some .string) arg
     unless input.type == .string do reject arg.span "the argument of 'test' must be a string"
+    if recv.isRegexpLiteral then return ⟨.ext .regexpTestFresh [xs.value, input.value], false, .boolean⟩
     return ⟨.ext .regexpTest [xs.value, input.value], false, .boolean⟩
   else
   let elem ← orReject xs.type.element? recv.span "only an array or a string has this method"
@@ -5771,9 +5856,8 @@ def moduleConstantRef (ifaces : List (String × Interface)) (file : String) (m :
 declarations and the names that its imports bind. -/
 def constantCandidates (m : Module) : List String :=
   m.decls.flatMap fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) => [d.name]
     | .import _ names _ => names.map (·.binding)
-    | _ => []
+    | d => Eval.declNames d
 
 /-- The constants `constants` of a function's scope are exactly the module
 constants of `m`, each with the declaration that it names, and none of them
@@ -6384,22 +6468,690 @@ def prepareInline (decl : Decl) : TM Unit := do
     return (← get).inlineStructs
   modify fun c => { c with inlineStructs := shapes }
 
-/-- The initializers that a module constant may have: a primitive literal, or a
-negated number or bigint literal. -/
-def literalInit : Expr → Bool
-  | .number .. | .bigint .. | .string .. | .bool .. | .null _
+/-- No alias can change a value of the type `t`: a primitive, or a
+`ReadonlyArray` or a `readonly` tuple whose parts are of such types, or an interface or object type of the module whose fields
+are all `readonly` and of such types. `fuel` bounds the aliases and
+interfaces that it unfolds. The recursion is on `fuel` alone, so that the
+kernel can run the check in a certificate. -/
+def readonlyType (m : Module) : Nat → TypeExpr → Bool
+  | 0, _ => false
+  | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
+  | _, .null _ | _, .literal .. => true
+  | fuel + 1, .paren _ t => readonlyType m fuel t
+  | fuel + 1, .union _ ts => ts.all (readonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m fuel)
+  | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlySet" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlyMap" [k, v] => readonlyType m fuel k && readonlyType m fuel v
+  | fuel + 1, .ref _ name [] =>
+    m.decls.any fun
+      | .interface _ _ n [] fields => n == name && fields.all fun f =>
+        f.readonly && !f.optional && readonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && readonlyType m fuel t
+      | .enum _ _ n _ => n == name
+      | _ => false
+  | fuel + 1, .object _ fields => fields.all fun
+    | .field _ ro _ optional t => ro && !optional && readonlyType m fuel t
+  | _, _ => false
+
+
+/-- Why the initializer of a module constant leaves the subset, or none when
+it is a constant expression: literals, the constants that `earlier` names,
+and operators on them. A call or `new` has no place there, because the
+value would depend on when the module runs, as `Date.now()` and
+`Math.random()` do. A read of any other name could see a later constant in
+its temporal dead zone, or an import cycle. An array or object literal is
+allowed only when `literals` says that no alias can change it. -/
+def constantInitError (earlier : List String) (literals : Bool) : Expr → Option (Span × String)
+  | .ident s name =>
+    if earlier.contains name then none
+    else some (s, s!"a top-level const initializer may read only literals and the constants declared before it in the same file, and '{name}' is not one")
+  | .number .. | .bigint .. | .string .. | .bool .. | .null _ => none
+  | .paren _ e | .asConst _ e | .unary _ .neg e | .unary _ .not e => constantInitError earlier literals e
+  | .binary s op l r =>
+    if op == .coalesce || op == .instanceof then
+      some (s, s!"'{op.symbol}' is not supported in a top-level const initializer")
+    else (constantInitError earlier literals l).orElse fun _ => constantInitError earlier literals r
+  | .cond _ t a b =>
+    ((constantInitError earlier literals t).orElse fun _ => constantInitError earlier literals a).orElse
+      fun _ => constantInitError earlier literals b
+  | .call s .. =>
+    some (s, "a top-level const initializer may not call a function, because the value would depend on when the module runs")
+  | .new s c _ args =>
+    if c == "Map" || c == "Set" then
+      if !literals then some (s, readonlyMessage)
+      else match args with
+        | [] => none
+        | [.array _ elems] => constantElemsError earlier elems
+        | _ => some (s, s!"a top-level {c} constant must be built from an array literal of its entries, such as new {c}([...])")
+    else
+      some (s, "a top-level const initializer may not construct an object with new, such as a Date, because the value would depend on when the module runs")
+  | .array s elems =>
+    if !literals then some (s, readonlyMessage)
+    else constantElemsError earlier elems
+  | .object s props =>
+    if !literals then some (s, readonlyMessage)
+    else constantPropsError earlier props
+  | e => some (e.span, "a top-level const initializer must be a constant expression of literals, operators and earlier constants")
+where
+  readonlyMessage : String :=
+    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields or ReadonlyMap<K, V>, or an array must end in 'as const', so that no alias can change it"
+  constantElemsError (earlier : List String) : List Expr → Option (Span × String)
+    | [] => none
+    | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
+    | e :: es => (constantInitError earlier literals e).orElse fun _ => constantElemsError earlier es
+  constantPropsError (earlier : List String) : List Property → Option (Span × String)
+    | [] => none
+    | .shorthand s name :: ps =>
+      if earlier.contains name then constantPropsError earlier ps
+      else some (s, s!"a top-level const initializer may read only literals and the constants declared before it in the same file, and '{name}' is not one")
+    | .keyValue s (.ident key) v :: ps =>
+      if key == "__proto__" then some (s, "__proto__ is not supported as a key")
+      else (constantInitError earlier literals v).orElse fun _ => constantPropsError earlier ps
+    | .keyValue s _ _ :: _ => some (s, "a key of a top-level constant object must be a name")
+    | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
+
+/-- `e`, inside any parentheses, is a literal that TypeScript lets
+`as const` apply to: an array, an object, a string, a number, a bigint or a
+boolean. -/
+def constOperand (e : Expr) : Bool :=
+  match e.stripParens with
+  | .number .. | .bigint .. | .string .. | .bool .. | .array .. | .object ..
   | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..) => true
   | _ => false
 
-/-- Translate the primitive literal slice of immutable module declarations.
-The first pass records their types; the second writes their named values. -/
-def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
+/-- `e` evaluates a table itself, rather than as an element of a literal:
+a `new Map` or `new Set`, or a constant that `isTable` names, through
+parentheses, a conditional or an operator. -/
+def buildsTable (isTable : String → Bool) : Expr → Bool
+  | .new _ c _ _ => c == "Map" || c == "Set"
+  | .ident _ n => isTable n
+  | .paren _ e | .unary _ _ e | .asConst _ e => buildsTable isTable e
+  | .binary _ _ l r => buildsTable isTable l || buildsTable isTable r
+  | .cond _ _ a b => buildsTable isTable a || buildsTable isTable b
+  | _ => false
+
+/-- Why a table or an `as const` in the initializer of a module constant
+leaves the subset, or none. A table needs a readonly annotation, such as
+`ReadonlyMap<K, V>`, because `as const` does not make a table readonly.
+TypeScript refuses `as const` on anything but a literal (TS1355). With
+`strict`, for a destructuring constant, this refuses every such operand.
+Otherwise it refuses an operand that is a table, as `isTable` says for a
+constant. Main accepts some other operands of a plain constant, such as
+`(BASE + 1) as const`, and this does not change them. -/
+def tableInitError (readonlyAnn strict : Bool) (isTable : String → Bool) : Expr → Option (Span × String)
+  | .paren _ e | .unary _ _ e => tableInitError readonlyAnn strict isTable e
+  | .asConst s e =>
+    if constOperand e then tableInitError readonlyAnn strict isTable e
+    else if strict || buildsTable isTable e.stripParens then
+      some (s, "'as const' applies only to a literal, such as an array, an object, a string or a number, as TypeScript requires")
+    else tableInitError readonlyAnn strict isTable e
+  | .binary _ _ l r => (tableInitError readonlyAnn strict isTable l).orElse fun _ =>
+      tableInitError readonlyAnn strict isTable r
+  | .cond _ t a b => ((tableInitError readonlyAnn strict isTable t).orElse fun _ =>
+      tableInitError readonlyAnn strict isTable a).orElse fun _ => tableInitError readonlyAnn strict isTable b
+  | .new s c _ args =>
+    if (c == "Map" || c == "Set") && !readonlyAnn then
+      some (s, s!"a top-level {c} constant must have a readonly declared type, such as ReadonlyMap<K, V> or ReadonlySet<T>, because 'as const' does not stop an alias from changing a table")
+    else elemsError args
+  | .array _ elems => elemsError elems
+  | .object _ props => propsError props
+  | .spread _ e => tableInitError readonlyAnn strict isTable e
+  | _ => none
+where
+  elemsError : List Expr → Option (Span × String)
+    | [] => none
+    | e :: es => (tableInitError readonlyAnn strict isTable e).orElse fun _ => elemsError es
+  propsError : List Property → Option (Span × String)
+    | [] => none
+    | .keyValue _ _ v :: ps => (tableInitError readonlyAnn strict isTable v).orElse fun _ => propsError ps
+    | .spread _ v :: ps => (tableInitError readonlyAnn strict isTable v).orElse fun _ => propsError ps
+    | _ :: ps => propsError ps
+
+/-- `e` constructs a map or a set somewhere, through the forms that a
+constant initializer allows. -/
+def newTableIn : Expr → Bool
+  | .new _ c _ args => c == "Map" || c == "Set" || elemsIn args
+  | .paren _ e | .unary _ _ e | .asConst _ e | .spread _ e => newTableIn e
+  | .binary _ _ l r => newTableIn l || newTableIn r
+  | .cond _ t a b => newTableIn t || newTableIn a || newTableIn b
+  | .array _ elems => elemsIn elems
+  | .object _ props => propsIn props
+  | _ => false
+where
+  elemsIn : List Expr → Bool
+    | [] => false
+    | e :: es => newTableIn e || elemsIn es
+  propsIn : List Property → Bool
+    | [] => false
+    | .keyValue _ _ v :: ps => newTableIn v || propsIn ps
+    | .spread _ v :: ps => newTableIn v || propsIn ps
+    | _ :: ps => propsIn ps
+
+/-- `readonlyType` as main had it, before `ReadonlySet` and `ReadonlyMap`
+counted as readonly types. -/
+def mainReadonlyType (m : Module) : Nat → TypeExpr → Bool
+  | 0, _ => false
+  | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
+  | _, .null _ | _, .literal .. => true
+  | fuel + 1, .paren _ t => mainReadonlyType m fuel t
+  | fuel + 1, .union _ ts => ts.all (mainReadonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (mainReadonlyType m fuel)
+  | fuel + 1, .ref _ "ReadonlyArray" [t] => mainReadonlyType m fuel t
+  | fuel + 1, .ref _ name [] =>
+    m.decls.any fun
+      | .interface _ _ n [] fields => n == name && fields.all fun f =>
+        f.readonly && !f.optional && mainReadonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && mainReadonlyType m fuel t
+      | .enum _ _ n _ => n == name
+      | _ => false
+  | fuel + 1, .object _ fields => fields.all fun
+    | .field _ ro _ optional t => ro && !optional && mainReadonlyType m fuel t
+  | _, _ => false
+
+/-- The names of the plain module constants among `decls`. -/
+def plainConstNames (decls : List Decl) : List String :=
+  decls.filterMap fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) => if d.kind == .const then some d.name else none
+    | _ => none
+
+/-- Main refused the plain constant `d` of `m`, after the constants that
+`earlier` names, only because this change counts its declared type as
+readonly: the type uses `ReadonlySet` or `ReadonlyMap`, and without that
+the initializer is not a constant expression. -/
+def newReadonlyConst (m : Module) (earlier : List String) (d : VarDecl) : Bool :=
+  match d.type, d.init with
+  | some t, some init =>
+    !(init matches .asConst ..) && readonlyType m 16 t && !mainReadonlyType m 16 t &&
+      (constantInitError earlier false init).isSome
+  | _, _ => false
+
+/-- `m` uses a form of module constant that main refused, so main refused
+the whole module. The forms are a destructuring constant, a constant that
+constructs a map or a set, and a constant that is a constant expression
+only because its declared type uses `ReadonlySet` or `ReadonlyMap`. In such
+a module every constant must refuse `as const` on an operand that is not a
+literal, as TypeScript does (TS1355), and the readonly check runs. Any
+other module keeps main's behavior. -/
+def addsConstForms (m : Module) : Bool :=
+  (List.range m.decls.length).any fun i => match m.decls[i]? with
+    | some (.stmt (.destructure ..)) | some (.stmt (.objectDestructure ..)) => true
+    | some (.exportedVar _ d) | some (.stmt (.varDecl _ d)) =>
+      d.init.any newTableIn || (d.kind == .const && newReadonlyConst m (plainConstNames (m.decls.take i)) d)
+    | _ => false
+
+/-- What the translator knows of the TypeScript type of a module constant
+that another constant reads. It is a declared type, a type that `as const`
+made readonly all the way down, a type without collections, either of two
+types for a conditional, or nothing. Each check below treats nothing as
+the worst case, so that a gap in the analysis refuses rather than
+accepts. -/
+inductive SourceType where
+  | ty (t : TypeExpr)
+  | deep
+  | scalar
+  | either (a b : SourceType)
+  | unknown
+
+mutual
+/-- `t` with each type parameter that `σ` names replaced by its argument. -/
+def substType (σ : List (String × TypeExpr)) : TypeExpr → TypeExpr
+  | .ref s n [] => (σ.lookup n).getD (.ref s n [])
+  | .ref s n args => .ref s n (substTypes σ args)
+  | .array s t => .array s (substType σ t)
+  | .indexed s t k => .indexed s (substType σ t) k
+  | .union s ts => .union s (substTypes σ ts)
+  | .paren s t => .paren s (substType σ t)
+  | .tuple s ro ts => .tuple s ro (substTypes σ ts)
+  | .object s fs => .object s (substFields σ fs)
+  | .predicate s x t => .predicate s x (substType σ t)
+  | t => t
+/-- `substType` on each type of a list. -/
+def substTypes (σ : List (String × TypeExpr)) : List TypeExpr → List TypeExpr
+  | [] => []
+  | t :: ts => substType σ t :: substTypes σ ts
+/-- `substType` on the type of each field. -/
+def substFields (σ : List (String × TypeExpr)) : List TypeField → List TypeField
+  | [] => []
+  | .field s ro n o t :: fs => .field s ro n o (substType σ t) :: substFields σ fs
+end
+
+/-- The type that the alias `name` of `m` stands for with the type
+arguments `args`, if it is one. -/
+def aliasOf (m : Module) (name : String) (args : List TypeExpr) : Option TypeExpr :=
+  m.decls.findSome? fun
+    | .typeAlias _ _ n ps t =>
+      if n == name && ps.length == args.length then some (substType (ps.zip args) t) else none
+    | _ => none
+
+/-- The fields of the interface `name` of `m` with the type arguments
+`args`, if it declares one. -/
+def interfaceFields (m : Module) (name : String) (args : List TypeExpr) : Option (List TypeField) :=
+  m.decls.findSome? fun
+    | .interface _ _ n ps fs => if n == name && ps.length == args.length then
+        some (substFields (ps.zip args) (fs.map fun f => .field f.span f.readonly f.name f.optional f.type))
+      else none
+    | _ => none
+
+/-- `t` without parentheses and type aliases, or none when `fuel` runs
+out. -/
+def resolveType (m : Module) : Nat → TypeExpr → Option TypeExpr
+  | 0, _ => none
+  | fuel + 1, t => match t with
+    | .paren _ t => resolveType m fuel t
+    | .ref _ name args => match aliasOf m name args with
+      | some t => resolveType m fuel t
+      | none => some t
+    | t => some t
+
+/-- The fields of the object type or interface `t`, or none when the
+translator cannot see them. -/
+def fieldsOf (m : Module) (fuel : Nat) (t : TypeExpr) : Option (List TypeField) :=
+  match resolveType m fuel t with
+  | some (.object _ fs) => some fs
+  | some (.ref _ name args) => interfaceFields m name args
+  | _ => none
+
+/-- The type of the field `key` among `fs`. -/
+def fieldType (fs : List TypeField) (key : String) : Option TypeExpr :=
+  fs.findSome? fun | .field _ _ n _ t => if n == key then some t else none
+
+/-- The type of the field `key` of a value of type `t`. -/
+def fieldOf (m : Module) : Nat → SourceType → String → SourceType
+  | 0, _, _ => .unknown
+  | fuel + 1, t, key => match t with
+    | .deep => .deep
+    | .scalar | .unknown => .unknown
+    | .either a b => .either (fieldOf m fuel a key) (fieldOf m fuel b key)
+    | .ty t => match (fieldsOf m fuel t).bind (fieldType · key) with
+      | some ft => .ty ft
+      | none => .unknown
+
+/-- The type of the element `j` of a value of type `t`, or of any element
+when `j` is none. -/
+def elemAt (m : Module) : Nat → SourceType → Option Nat → SourceType
+  | 0, _, _ => .unknown
+  | fuel + 1, t, j => match t with
+    | .deep => .deep
+    | .scalar | .unknown => .unknown
+    | .either a b => .either (elemAt m fuel a j) (elemAt m fuel b j)
+    | .ty t => match resolveType m fuel t with
+      | some (.tuple _ _ ts) => match j with
+        | some j => (ts[j]?.map .ty).getD .unknown
+        | none => ts.foldr (fun t acc => .either (.ty t) acc) .scalar
+      | some (.array _ t) | some (.ref _ "ReadonlyArray" [t]) | some (.ref _ "Array" [t]) => .ty t
+      | _ => .unknown
+
+/-- The type of the value of `e`, an initializer without a declared type,
+where `look` gives the type of a constant. -/
+def exprSource (look : String → SourceType) : Expr → SourceType
+  | .paren _ e => exprSource look e
+  | .asConst _ e =>
+    if constOperand e then
+      match e.stripParens with
+      | .array .. | .object .. => .deep
+      | _ => .scalar
+    else exprSource look e
+  | .ident _ n => look n
+  | .cond _ _ a b => .either (exprSource look a) (exprSource look b)
+  | .number .. | .bigint .. | .string .. | .bool .. | .null _ | .unary .. | .binary .. => .scalar
+  | _ => .unknown
+
+/-- The TypeScript type of the module constant `name` of `m`, as a source
+of another constant. A declared type wins. Without one, the initializer
+gives it, through `exprSource`. A name of a pattern has its part of the
+pattern's type. -/
+def sourceOf (m : Module) : Nat → String → SourceType
+  | 0, _ => .unknown
+  | fuel + 1, name =>
+    let initSource := exprSource (sourceOf m fuel)
+    (m.decls.findSome? fun
+      | .exportedVar _ d | .stmt (.varDecl _ d) =>
+        if d.name != name then none
+        else some (match d.type, d.init with
+          | some t, _ => .ty t
+          | none, some e => initSource e
+          | none, none => .unknown)
+      | .stmt (.destructure _ _ p ty init) =>
+        match p.elems.idxOf? (some name) with
+        | none => none
+        | some j =>
+          let whole := match ty with
+            | some t => SourceType.ty t
+            | none => initSource init
+          some (elemAt m fuel whole (some j))
+      | .stmt (.objectDestructure _ _ p ty init) =>
+        match p.objectBindings.find? (·.2 == name) with
+        | none => none
+        | some (key, _) =>
+          let whole := match ty with
+            | some t => SourceType.ty t
+            | none => initSource init
+          some (fieldOf m fuel whole key)
+      | _ => none).getD .unknown
+
+/-- `t` has a mutable array, tuple, map or set at some level, or a part
+that the translator cannot see, which counts as mutable. `visited` holds
+the aliases and interfaces that enclose `t`. On a cycle, only the type
+arguments can bring a collection that the first visit did not see, so a
+recursive type without a collection has none. -/
+def mayMutable (m : Module) : Nat → List String → TypeExpr → Bool
+  | 0, _, _ => true
+  | fuel + 1, visited, t => match t with
+    | .paren _ t => mayMutable m fuel visited t
+    | .tuple _ ro ts => !ro || ts.any (mayMutable m fuel visited)
+    | .array .. => true
+    | .union _ ts => ts.any (mayMutable m fuel visited)
+    | .object _ fs => fs.any fun | .field _ _ _ _ t => mayMutable m fuel visited t
+    | .ref _ name args =>
+      if visited.contains name then args.any (mayMutable m fuel visited)
+      else match aliasOf m name args with
+      | some u => mayMutable m fuel (name :: visited) u
+      | none => match name, args with
+        | "Array", [_] | "Map", [_, _] | "Set", [_] => true
+        | "ReadonlyArray", [e] | "ReadonlySet", [e] => mayMutable m fuel visited e
+        | "ReadonlyMap", [k, v] => mayMutable m fuel visited k || mayMutable m fuel visited v
+        | _, _ => match interfaceFields m name args with
+          | some fs => fs.any fun | .field _ _ _ _ t => mayMutable m fuel (name :: visited) t
+          | none => !(args.isEmpty && m.decls.any fun
+            | .enum _ _ n _ => n == name
+            | _ => false)
+    | .keyword .. | .null _ | .literal .. => false
+    | _ => true
+
+/-- `mayMutable` from the top of a type. -/
+def mutableSomewhere (m : Module) (fuel : Nat) (t : TypeExpr) : Bool := mayMutable m fuel [] t
+
+/-- The readonly check does not model `t`, after aliases: an indexed access
+type, a predicate, or a name that is not a collection, an alias, an
+interface or an enum of the module. -/
+def opaqueType (m : Module) : TypeExpr → Bool
+  | .indexed .. | .predicate .. => true
+  | .ref _ name args =>
+    !(["Array", "ReadonlyArray", "Map", "ReadonlyMap", "Set", "ReadonlySet"].contains name) &&
+    (aliasOf m name args).isNone && (interfaceFields m name args).isNone &&
+    !(args.isEmpty && m.decls.any fun
+      | .enum _ _ n _ => n == name
+      | _ => false)
+  | _ => false
+
+/-- `t` uses an indexed access type, such as `P["value"]`, at some level,
+through aliases and interfaces. -/
+def hasIndexed (m : Module) : Nat → List String → TypeExpr → Bool
+  | 0, _, _ => true
+  | fuel + 1, visited, t => match t with
+    | .indexed .. => true
+    | .paren _ t | .array _ t | .predicate _ _ t => hasIndexed m fuel visited t
+    | .union _ ts | .tuple _ _ ts => ts.any (hasIndexed m fuel visited)
+    | .object _ fs => fs.any fun | .field _ _ _ _ t => hasIndexed m fuel visited t
+    | .ref _ name args =>
+      args.any (hasIndexed m fuel visited) || (!visited.contains name &&
+        (((aliasOf m name args).map (hasIndexed m fuel (name :: visited))).getD false ||
+         ((interfaceFields m name args).map fun fs =>
+            fs.any fun | .field _ _ _ _ t => hasIndexed m fuel (name :: visited) t).getD false))
+    | _ => false
+
+/-- `t` is a readonly array, tuple, map or set at its top. -/
+def readonlyTop : TypeExpr → Bool
+  | .tuple _ ro _ => ro
+  | .ref _ "ReadonlyArray" [_] | .ref _ "ReadonlyMap" [_, _] | .ref _ "ReadonlySet" [_] => true
+  | _ => false
+
+/-- The key and value types of the map or set type `t`. -/
+def tableArgs : TypeExpr → Option (List TypeExpr)
+  | .ref _ "Map" args | .ref _ "ReadonlyMap" args | .ref _ "Set" args | .ref _ "ReadonlySet" args => some args
+  | _ => none
+
+/-- TypeScript may refuse a value of type `src` where `tgt` is expected,
+because a readonly collection would fill a mutable one at some level. A
+`tgt` of none is a place whose type the translator cannot see. Whatever the
+analysis cannot follow counts as a refusal. -/
+def readonlyIntoMutable (m : Module) : Nat → SourceType → Option TypeExpr → Bool
+  | 0, _, _ => true
+  | fuel + 1, src, tgt =>
+    -- Field by field, when both sides have fields the translator can see. A
+    -- target field that the source lacks counts if it may hold a mutable
+    -- collection.
+    let fieldsInto (s t : TypeExpr) : Bool :=
+      match fieldsOf m fuel s, fieldsOf m fuel t with
+      | some sfs, some tfs => tfs.any fun | .field _ _ n _ ft => match fieldType sfs n with
+        | some st => readonlyIntoMutable m fuel (.ty st) (some ft)
+        | none => mutableSomewhere m fuel ft
+      | _, _ => mutableSomewhere m fuel t
+    -- The same alias or interface on both sides differs only in its type
+    -- arguments, so they alone can bring a readonly collection.
+    let sameRef (s t : TypeExpr) : Option Bool :=
+      match s, t with
+      | .ref _ sn sargs, .ref _ tn targs =>
+        if sn == tn && sargs.length == targs.length &&
+            ((aliasOf m sn sargs).isSome || (interfaceFields m sn sargs).isSome) then
+          some ((sargs.zip targs).any fun (a, b) => readonlyIntoMutable m fuel (.ty a) (some b))
+        else none
+      | _, _ => none
+    match src with
+    | .either a b => readonlyIntoMutable m fuel a tgt || readonlyIntoMutable m fuel b tgt
+    | .scalar => false
+    | .deep | .unknown => tgt.all (mutableSomewhere m fuel)
+    | .ty s => match tgt with
+      | none => true
+      | some tgt =>
+        -- A target without a mutable collection takes any source.
+        if !mutableSomewhere m fuel tgt then false else
+        match sameRef s tgt with
+        | some r => r
+        | none => match resolveType m fuel s, resolveType m fuel tgt with
+        | none, _ | _, none => true
+        | some (.union _ ss), _ => ss.any fun s => match s with
+          | .null _ => false
+          | s => readonlyIntoMutable m fuel (.ty s) (some tgt)
+        | some s, some (.union _ ts) =>
+          let ts := ts.filter fun | .null _ => false | _ => true
+          !ts.isEmpty && ts.all fun t => readonlyIntoMutable m fuel (.ty s) (some t)
+        | some s, some t =>
+          -- A source form that the check does not model refuses.
+          if opaqueType m s then true else
+          match sameRef s t with
+          | some r => r
+          | none => match t with
+          | .tuple _ ro ts =>
+            (!ro && readonlyTop s) || ts.zipIdx.any fun (t, j) =>
+              readonlyIntoMutable m fuel (elemAt m fuel (.ty s) (some j)) (some t)
+          | .array _ e | .ref _ "Array" [e] =>
+            readonlyTop s || readonlyIntoMutable m fuel (elemAt m fuel (.ty s) none) (some e)
+          | .ref _ "ReadonlyArray" [e] => readonlyIntoMutable m fuel (elemAt m fuel (.ty s) none) (some e)
+          | .ref _ c targs =>
+            if c == "Map" || c == "Set" || c == "ReadonlyMap" || c == "ReadonlySet" then
+              ((c == "Map" || c == "Set") && readonlyTop s) || match tableArgs s with
+                | some sargs => (sargs.zip targs).any fun (a, b) => readonlyIntoMutable m fuel (.ty a) (some b)
+                | none => mutableSomewhere m fuel t
+            else fieldsInto s t
+          | .keyword .. | .null _ | .literal .. => false
+          | t => fieldsInto s t
+
+/-- TypeScript refuses `e` as a value of the declared type `tgt`, or may,
+because a constant that `e` reads has a readonly collection type where
+`tgt` needs a mutable one. A fresh literal takes its type from `tgt`, even
+with `as const`, so only the constants it reads count. A `tgt` of none is
+a place whose type the translator cannot see, where any collection
+counts. -/
+def readonlyFlowError (m : Module) : Nat → Option TypeExpr → Expr → Bool
+  | 0, _, _ => true
+  | fuel + 1, tgt, e =>
+    let target := tgt.bind (resolveType m fuel)
+    -- A literal into a union may take any member but `null`.
+    let members : Option (List TypeExpr) := match target with
+      | some (.union _ ts) => some (ts.filter fun | .null _ => false | _ => true)
+      | _ => none
+    match e with
+    | .paren _ e | .asConst _ e => readonlyFlowError m fuel tgt e
+    | .cond _ _ a b => readonlyFlowError m fuel tgt a || readonlyFlowError m fuel tgt b
+    | .ident _ n => readonlyIntoMutable m fuel (sourceOf m fuel n) tgt
+    | .array _ elems => match members with
+      | some ts => !ts.isEmpty && ts.all fun t => readonlyFlowError m fuel (some t) e
+      | none => elems.zipIdx.any fun (x, j) =>
+        let t := match target with
+          | some (.tuple _ _ ts) => ts[j]?
+          | some (.array _ t) | some (.ref _ "ReadonlyArray" [t]) | some (.ref _ "Array" [t]) => some t
+          | _ => none
+        readonlyFlowError m fuel t x
+    | .object _ props => match members with
+      | some ts => !ts.isEmpty && ts.all fun t => readonlyFlowError m fuel (some t) e
+      | none =>
+        let fs := tgt.bind (fieldsOf m fuel)
+        props.any fun
+          | .shorthand s n => readonlyFlowError m fuel (fs.bind (fieldType · n)) (.ident s n)
+          | .keyValue _ (.ident k) v => readonlyFlowError m fuel (fs.bind (fieldType · k)) v
+          | .keyValue _ _ v | .spread _ v => readonlyFlowError m fuel none v
+    | .new s _ _ args =>
+      let entries : Option TypeExpr := match target with
+        | some (.ref _ "Map" [k, v]) | some (.ref _ "ReadonlyMap" [k, v]) =>
+          some (.ref s "ReadonlyArray" [.tuple s true [k, v]])
+        | some (.ref _ "Set" [t]) | some (.ref _ "ReadonlySet" [t]) => some (.ref s "ReadonlyArray" [t])
+        | _ => none
+      args.any (readonlyFlowError m fuel entries)
+    | _ => false
+
+/-- The fuel for `readonlyFlowError` on `m`: enough for a chain of aliases
+through every declaration, and for deep types at each step. When it runs
+out, the check refuses. -/
+def flowFuel (m : Module) : Nat := (m.decls.length + 1) * 64
+
+/-- Why the initializer `init` of a module constant with the declared type
+`type` leaves the subset, for the table and `as const` rules, or none.
+They apply only in a module that `addsConstForms` marks, because main
+refused every such module. In any other module the translator behaves as
+main does. The readonly check there does not follow an indexed access
+type, so such a module refuses one. -/
+def constTableError (m : Module) (readonlyAnn : Bool) (type : Option TypeExpr) (s : Span) (init : Expr) :
+    Option (Span × String) :=
+  if addsConstForms m then
+    if type.any (hasIndexed m (flowFuel m) []) then
+      some (s, "an indexed access type, such as P[\"value\"], is not supported in a module with a destructuring constant or a map or set constant, because the readonly check cannot follow it")
+    else tableInitError readonlyAnn true (fun _ => false) init
+  else none
+
+/-- `e` has a `/`, `%` or `**` whose right operand is bigint arithmetic that
+`bigintValueOf` can work out, but that is not a literal. -/
+def bigintGuardIn (values : String → Option Int) (e : Expr) : Bool :=
+  guardIn (fun r => (bigintValueOf values r).isSome) e
+
+/-- A module constant's initializer with a computed divisor or exponent (see
+`computedGuard`), where the context expects `expected`. The translator works
+out the value of a bigint divisor or exponent from literals and earlier
+constants, through `values`, and refuses the initializer when JS would
+throw: on a divisor of `0n`, or on a negative exponent. Parentheses, unary
+operators, binary operators, `?:` and array and tuple literals around such
+an operand translate as `translateExprCore` writes them; the other parts
+translate as in a function body. -/
+def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (expected : Option Ty)
+    (e : Expr) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  if !computedGuard e then return ← translateExpr fuel env expected e
+  let code ← match e with
+  | .paren _ a | .asConst _ a => translateGuarded fuel env values expected a
+  | .unary s op a =>
+    let x ← translateGuarded fuel env values none a
+    match op with
+    | .not =>
+      unless x.type == .boolean do reject s "'!' needs a boolean"
+      pure (if x.prop then ⟨.propNot x.code, true, .boolean⟩ else ⟨.not x.code, false, .boolean⟩)
+    | .neg =>
+      match x.type with
+      | .bigint => pure ⟨.neg x.value, false, .bigint⟩
+      | .number => pure ⟨.numberNeg x.value, false, .number⟩
+      | _ => reject s "unsupported unary operator"
+    | _ => reject s "unsupported unary operator"
+  | .binary s op l r =>
+    let a ← translateGuarded fuel env values none l
+    let b ← translateGuarded fuel env values none r
+    -- On other operands, the operator is written as in a function body,
+    -- which refuses a `/`, `%` or `**` on bigints without a literal.
+    if !(a.type == .bigint && b.type == .bigint) then translateOperator s op r a b
+    else
+    let value := bigintValueOf values r
+    match op with
+    | .div | .mod =>
+      match value with
+      | some 0 => reject r.span s!"the divisor of '{op.symbol}' is 0n, where JS throws a RangeError"
+      | some _ =>
+        requireFeature s .bigintDivision
+        pure ⟨.division (if op == .div then .tdiv else .tmod) a.value b.value, false, .bigint⟩
+      | none => reject r.span (s!"the divisor of '{op.symbol}' in a module constant must be bigint " ++
+          "arithmetic on literals and earlier bigint constants, so that the translator can check that it is not 0n")
+    | .exp =>
+      match value with
+      | some k =>
+        if k < 0 then
+          reject r.span "the exponent of '**' is negative, where JS throws a RangeError"
+        requireFeature s .bigintBitwise
+        pure ⟨.ext .bigintPowInt [a.value, b.value], false, .bigint⟩
+      | none => reject r.span ("the exponent of '**' in a module constant must be bigint arithmetic " ++
+          "on literals and earlier bigint constants, so that the translator can check that it is not negative")
+    | _ => translateOperator s op r a b
+  | .cond s test ifTrue ifFalse =>
+    let c ← translateGuarded fuel env values none test
+    unless c.type == .boolean do reject test.span "a condition must be a boolean"
+    let a ← translateGuarded fuel env values expected ifTrue
+    let b ← translateGuarded fuel env values expected ifFalse
+    let message := match a.type.join b.type with
+      | some (.literal _) => "a tag field must be its string literal itself, not the value of '?:'"
+      | _ => "the branches of '?:' have different types"
+    let type ← orReject ((a.type.join b.type).filter fun t => !(t matches .literal _)) s message
+    let code := IR.Expr.ite c.code (a.into env.unions (some type)).value
+      (b.into env.unions (some type)).value
+    let needsAscription := type.isNullable && a.type != .null && b.type != .null
+    pure ⟨if needsAscription then .ascribe code type.lean else code, false, type⟩
+  | .array s elems =>
+    if elems.any (·.spreadArg?.isSome) then
+      reject s "a spread is not supported in a top-level const initializer"
+    match expected with
+    | some (.tuple tys) =>
+      unless elems.length == tys.length do reject s s!"the tuple needs {tys.length} elements"
+      let codes ← (elems.zip tys).mapM fun (elem, t) => do
+        let a ← translateGuarded fuel env values (some t) elem
+        unless a.type.assignableTo t do
+          reject elem.span "the element does not have the tuple's element type"
+        pure a
+      pure ⟨.tuple (codes.map (·.value)), false, .tuple tys⟩
+    | _ =>
+      let expectedElem := match expected with
+        | some (.array t) => some t
+        | _ => none
+      let codes ← elems.mapM (translateGuarded fuel env values expectedElem)
+      let elem ← elementType s expectedElem codes
+      for (c, e) in codes.zip elems do
+        unless c.type.assignableTo elem do reject e.span "the element does not have the array's element type"
+      let unions := (← get).unions
+      pure ⟨.list (codes.map fun c => (c.into unions (some elem)).value) elem.lean, false, .array elem⟩
+  | .object s _ =>
+    if !bigintGuardIn values e then translateExpr fuel env expected e else
+    reject s ("a bigint '/', '%' or '**' whose divisor or exponent is not a literal is not " ++
+      "supported inside an object literal of a module constant; declare it as a constant of its own")
+  | _ => translateExpr fuel env expected e
+  return code.into env.unions expected
+
+/-- Why a module constant cannot read a readonly collection constant where
+its declared type needs a mutable one. -/
+def mutableAnnotationMessage : String :=
+  "a readonly array, tuple, map or set constant cannot fill a mutable declared type, such as [number, string] or Map<K, V>; TypeScript refuses this too, so declare the type readonly"
+
+/-- Translate an immutable module declaration whose initializer is a
+constant expression. The first pass records the types; the second writes
+the named values. -/
+def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl := do
   unless d.kind == .const do
     reject s "top-level let and var are not supported; a module binding must be const"
   let init ← orReject d.init s "a top-level const must have an initializer"
-  unless literalInit init do
-    reject init.span "a top-level const initializer must be a primitive literal or a negated number or bigint literal"
   let ctx ← get
+  let earlier := (ctx.constants.filter (·.file == ctx.file)).takeWhile (·.name != d.name)
+  -- An array or object literal must be one that no alias can change.
+  let asConst := match init with
+    | .asConst .. => true
+    | _ => false
+  let readonlyAnn := d.type.any (readonlyType m 16)
+  let literals := asConst || readonlyAnn
+  if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
+  if let some (sp, message) := constTableError m readonlyAnn d.type s init then reject sp message
   if ctx.preparingConstants then
     declareTopLevel s d.name
   else
@@ -6407,14 +7159,20 @@ def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl :=
       modify fun c => { c with constants := [] }
       declareTopLevel s d.name
   let name ← checkName s d.name
-  -- The value is a literal, so its translation leaves nothing in the state.
+  -- The value reads only literals and earlier constants, so its translation
+  -- leaves nothing in the state.
   let (type, code) ← isolated do
     let declared ← translateAnnotation d.type
-    let code ← translateExpr (← fuelLimit) {} declared init
+    let env : Env := { constants := earlier }
+    let values := fun n => ((bigintTable m.decls).lookup n).join
+    let code ← if computedGuard init then translateGuarded (← fuelLimit) env values declared init
+      else translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some type =>
-        if code.type.assignableTo type then pure type
-        else reject s "the constant value does not have the declared type"
+        if !code.type.assignableTo type then reject s "the constant value does not have the declared type"
+        else if addsConstForms m && d.type.any fun ann => readonlyFlowError m (flowFuel m) (some ann) init then
+          reject s mutableAnnotationMessage
+        else pure type
       | none => pure code.type
     return (type, code)
   if ctx.preparingConstants then
@@ -6422,37 +7180,108 @@ def translateConstant (s : Span) (exported : Bool) (d : VarDecl) : TM IR.Decl :=
       constants := c.constants ++ [{ file := c.file, name, type, exported }] }
   return .const name type.lean (withType code.value type code.type)
 
+/-- The output constants of `const [a, b] = init` or `const { a, b: c } = init
+at the top level: one for each name, which reads its part of the value
+of `init`. An array pattern needs a tuple, so that each place has an
+element, and has no rest. An object pattern needs an interface. `init` is a
+constant expression, as for `translateConstant`, and none of the pattern's
+names is in scope there. -/
+def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : ArrayPattern ⊕ Expr)
+    (type : Option TypeExpr) (init : Expr) : TM (List (String × Ty × IR.Expr)) := do
+  unless kind == .const do
+    reject s "top-level let and var are not supported; a module binding must be const"
+  let names := match pattern with
+    | .inl p => p.names
+    | .inr p => p.objectBindingNames
+  unless names.Nodup do reject s "a name is declared twice in the pattern"
+  let ctx ← get
+  let earlier := (ctx.constants.filter (·.file == ctx.file)).takeWhile (!names.contains ·.name)
+  let asConst := match init with
+    | .asConst .. => true
+    | _ => false
+  let readonlyAnn := type.any (readonlyType m 16)
+  let literals := asConst || readonlyAnn
+  if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
+  if let some (sp, message) := constTableError m readonlyAnn type s init then reject sp message
+  isolated do
+    unless ctx.preparingConstants do modify fun c => { c with constants := [] }
+    names.forM fun name => declareTopLevel s name
+    let declared ← translateAnnotation type
+    let env : Env := { constants := earlier }
+    let values := fun n => ((bigintTable m.decls).lookup n).join
+    let code ← if computedGuard init then translateGuarded (← fuelLimit) env values declared init
+      else translateExpr (← fuelLimit) env declared init
+    let t ← match declared with
+      | some t =>
+        if !code.type.assignableTo t then reject s "the constant value does not have the declared type"
+        else if type.any fun ann => readonlyFlowError m (flowFuel m) (some ann) init then
+          reject s mutableAnnotationMessage
+        else pure t
+      | none => pure code.type
+    let value := withType code.value t code.type
+    match pattern with
+    | .inl p =>
+      if p.rest.isSome then reject s "a rest element is not supported in a top-level pattern"
+      let tys ← orReject t.tupleElems? init.span
+        "a top-level array pattern must destructure a tuple, such as a constant of type readonly [number, string]"
+      p.elems.zipIdx.filterMapM fun (place, j) => do
+        let some name := place | return none
+        let elem ← orReject tys[j]? s s!"the tuple has no element {j} for '{name}'"
+        return some (← checkName s name, elem, IR.Expr.proj value j tys.length)
+    | .inr p =>
+      unless p.isObjectPattern do reject s "invalid object binding pattern"
+      unless t matches .struct .. do
+        reject s "a destructured constant's object pattern must read the fields of an interface-typed value"
+      p.objectBindings.mapM fun (key, name) => do
+        let field ← objectField s ⟨value, false, t⟩ key
+        return (← checkName s name, field.type, field.value)
+
+/-- Translate `const [a, b] = init` or `const { a, b: c } = init` at the top
+level, by `destructConstantParts`. The pass that gathers the constants
+records each name. -/
+def translateDestructConstant (m : Module) (s : Span) (kind : VarKind) (pattern : ArrayPattern ⊕ Expr)
+    (type : Option TypeExpr) (init : Expr) : TM (List IR.Decl) := do
+  let outs ← isolated (destructConstantParts m s kind pattern type init)
+  let ctx ← get
+  if ctx.preparingConstants then
+    modify fun c => { c with
+      constants := c.constants ++ outs.map fun (name, type, _) => { file := c.file, name, type, exported := false } }
+  return outs.map fun (name, type, value) => .const name type.lean value
+
 /-- One declaration: an output declaration, or none for an import, an
-export list or an error class. -/
+export list or an error class, and one for each name of a destructuring
+`const`. -/
 def translateDecl (m : Module) (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × Eval.GuardTest))
-    (classes : List ClassInfo) : Decl → TM (Option IR.Decl)
-  | .import s names source => do translateImport s names source; return none
+    (classes : List ClassInfo) : Decl → TM (List IR.Decl)
+  | .import s names source => do translateImport s names source; return []
   | .exports s names source => do
     let ctx ← get
     if let some (sp, msg) := exportListError? ctx s names source then reject sp msg
-    return none
-  | .interface s exported name typeParams fields => some <$> translateInterface s exported name typeParams fields
-  | .typeAlias s exported name typeParams type => some <$> translateAlias s exported name typeParams type
+    return []
+  | .interface s exported name typeParams fields => List.singleton <$> translateInterface s exported name typeParams fields
+  | .typeAlias s exported name typeParams type => List.singleton <$> translateAlias s exported name typeParams type
   | .function s exported name typeParams params ret body =>
-    some <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
-  | .enum s exported name members => some <$> translateStringEnum s exported name members
-  | .exportedVar s d => some <$> translateConstant s true d
-  | .stmt (.varDecl s d) => some <$> translateConstant s false d
-  | .stmt (.destructure s _ _ _ _) | .stmt (.objectDestructure s _ _ _ _) =>
-    reject s "top-level destructuring is not supported"
+    List.singleton <$> translateFunction m thr cls guards classes s exported name typeParams params ret body
+  | .enum s exported name members => List.singleton <$> translateStringEnum s exported name members
+  | .exportedVar s d => List.singleton <$> translateConstant m s true d
+  | .stmt (.varDecl s d) => List.singleton <$> translateConstant m s false d
+  | .stmt (.destructure s kind p type init) =>
+    translateDestructConstant m s kind (.inl p) type init
+  | .stmt (.objectDestructure s kind p type init) =>
+    translateDestructConstant m s kind (.inr p) type init
   -- `translateErrorTypes` has checked the class and written its constructor
   -- of `Thrown`. From here on, a `throw` may make an error of it.
   | .errorClass _ _ name _ => do
     modify fun c => { c with declaredClasses := c.declaredClasses ++ [name] }
-    return none
+    return []
   | d => reject d.span "top-level statements other than declarations are not supported"
 
 /-- The new structures precede the declaration that first needs them. Type
 preparation does not change the declaration that the semantic proof reads. -/
 def translateDeclWithInline (m : Module) (thr : String → Bool) (cls : String → Option (Option
     ErrorCtor)) (guards : List (String × Eval.GuardTest)) (classes : List ClassInfo)
-    (decl : Decl) : TM (Option IR.Decl) := do
+    (decl : Decl) : TM (List IR.Decl) := do
   let before := (← get).inlineStructs.length
   prepareInline decl
   let result ← translateDecl m thr cls guards classes decl
@@ -6466,7 +7295,7 @@ imports into the real declaration traversal. -/
 def prepareConstants (m : Module) (classes : List ClassInfo) : TM Unit := do
   let start ← get
   let hasOwn := m.decls.any fun
-      | .exportedVar .. | .stmt (.varDecl ..) => true
+      | .exportedVar .. | .stmt (.varDecl ..) | .stmt (.destructure ..) | .stmt (.objectDestructure ..) => true
       | _ => false
   let hasImported := m.decls.any fun
     | .import _ names source =>
@@ -6491,11 +7320,11 @@ def StructInfo.inlineDecl (info : StructInfo) : IR.Decl :=
 
 /-- Interleave the prepared structures without changing any function. The
 empty-prefix case also retains every declaration. -/
-def insertInlineDecls : List (Option IR.Decl) → List (List StructInfo) → List IR.Decl
+def insertInlineDecls : List (List IR.Decl) → List (List StructInfo) → List IR.Decl
   | [], _ => []
-  | decl :: decls, [] => decl.toList ++ insertInlineDecls decls []
+  | decl :: decls, [] => decl ++ insertInlineDecls decls []
   | decl :: decls, prefixDecls :: prefixes =>
-    prefixDecls.map StructInfo.inlineDecl ++ decl.toList ++ insertInlineDecls decls prefixes
+    prefixDecls.map StructInfo.inlineDecl ++ decl ++ insertInlineDecls decls prefixes
 
 /-- The names of the export lists of `m` that name declarations of the file:
 `export { a, type B }`. -/
@@ -6657,24 +7486,161 @@ def exportsFaithful (c : Ctx) (m : Module) : Bool :=
   ((reexportValueNames m).all fun n => ((Eval.enumsOf m true).lookup n).isNone) &&
   (constantExportsFaithful c m && constantExportsResolve c m)
 
-/-- The expression under its type ascriptions. -/
+/-- The expression under its type ascriptions and the `decide` that turns a
+proposition into a boolean. Neither changes the value. -/
 def stripAscribe : IR.Expr → IR.Expr
   | .ascribe x _ => stripAscribe x
+  | .decide x => stripAscribe x
   | x => x
 
+/-- The number operation that `applyOperator` writes for `op`, and whether it
+swaps the operands, as `a > b` is `b < a`. -/
+def numberOpOf : BinOp → Option (IR.NumberOp × Bool)
+  | .add => some (.add, false) | .sub => some (.sub, false)
+  | .mul => some (.mul, false) | .div => some (.div, false)
+  | .bitAnd => some (.bitAnd, false) | .bitOr => some (.bitOr, false)
+  | .bitXor => some (.bitXor, false) | .shl => some (.shiftLeft, false)
+  | .shr => some (.shiftRight, false) | .ushr => some (.unsignedShiftRight, false)
+  | .lt => some (.lt, false) | .le => some (.le, false)
+  | .gt => some (.lt, true) | .ge => some (.le, true)
+  | .strictEq => some (.eq, false)
+  | _ => none
+
+/-- `applyOperator` writes the bigint operation `iop` for `op`. -/
+def intOpIs : BinOp → IR.IntOp → Bool
+  | .add, .add | .sub, .sub | .mul, .mul => true
+  | _, _ => false
+
+/-- `applyOperator` writes the bigint order `o` for `op`. -/
+def orderIs : BinOp → IR.Order → Bool
+  | .lt, .lt | .le, .le | .gt, .gt | .ge, .ge => true
+  | _, _ => false
+
+/-- The bitwise bigint operation that `applyOperator` writes for `op`. -/
+def bigintOpOf : BinOp → Option IR.BigintOp
+  | .bitAnd => some .bitAnd | .bitOr => some .bitOr | .bitXor => some .bitXor
+  | .shl => some .shiftLeft | .shr => some .shiftRight
+  | _ => none
+
+/-- `applyOperator` writes the bigint division `d` for `op`. -/
+def divisionIs : BinOp → IR.Division → Bool
+  | .div, .tdiv | .mod, .tmod => true
+  | _, _ => false
+
+/-- The string order that `applyOperator` writes for `op`: whether it is
+`<=`, and whether it swaps the operands. -/
+def stringOrderOf : BinOp → Option (Bool × Bool)
+  | .lt => some (false, false) | .le => some (true, false)
+  | .gt => some (false, true) | .ge => some (true, true)
+  | _ => none
+
+/-- The conversions that `concatParts?` picks for `+` on a string. -/
+def concatPair : IR.StringPart → IR.StringPart → Bool
+  | .string, _ | _, .string => true
+  | _, _ => false
+
+/-- `new Map()` or `new Set()` writes the empty table. -/
+def tableEmptyOp : String → IR.ExprExt → Bool
+  | "Map", .mapEmpty | "Set", .setEmpty => true
+  | _, _ => false
+
+/-- `new Map([...])` or `new Set([...])` writes the table of the list. -/
+def tableListOp : String → IR.ExprExt → Bool
+  | "Map", .mapOfList | "Set", .setOfList => true
+  | _, _ => false
+
+mutual
+
 /-- The output expression is one that `translateConstant` writes for the
-primitive literal `e`, under a type ascription when the declared type asks
-for one. The check is syntactic, so it holds for every number model. -/
-def literalAgrees (e : Expr) (x : IR.Expr) : Bool :=
+initializer `e` of a constant of `file`, where `earlier` names the
+constants that the file declares before it, and `big` gives the bigint
+values of those constants, so that a computed divisor or exponent can be
+checked. The check does not depend on the number model. -/
+def constAgrees (file : String) (earlier : List String)
+    (big : List (String × Option Int)) (e : Expr) (x : IR.Expr) : Bool :=
   match e, stripAscribe x with
-    | .number _ text, .number v => Eval.numberLiteral text == some v
-    | .unary _ .neg (.number _ text), .numberNeg (.number v) => Eval.numberLiteral text == some v
-    | .bigint _ text, .int v => Eval.bigintLiteral text == some v
-    | .unary _ .neg (.bigint _ text), .neg (.int v) => Eval.bigintLiteral text == some v
-    | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
-    | .bool _ b, .bool b' => b == b'
-    | .null _, .none => true
+  | .number _ text, .number v => Eval.numberLiteral text == some v
+  | .bigint _ text, .int v => Eval.bigintLiteral text == some v
+  | .string _ s, .string s' | .string _ s, .enumCase _ s' | .string _ s, .tagValue s' => s == s'
+  | .bool _ b, .bool b' => b == b'
+  | .null _, .none => true
+  | .ident _ name, .const ref => ref == ⟨file, name⟩ && earlier.contains name
+  | .paren _ a, _ | .asConst _ a, _ => constAgrees file earlier big a x
+  | .unary _ .neg a, .numberNeg y | .unary _ .neg a, .neg y => constAgrees file earlier big a y
+  | .unary _ .not a, .not y | .unary _ .not a, .propNot y => constAgrees file earlier big a y
+  | .binary _ op l r, .numberOp nop y z =>
+    match numberOpOf op with
+    | some (nop', false) => decide (nop = nop') && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (nop', true) => decide (nop = nop') && constAgrees file earlier big l z && constAgrees file earlier big r y
+    | none => false
+  | .binary _ .strictNe l r, .numberNe y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .intOp iop y z =>
+    intOpIs op iop && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .order o y z =>
+    orderIs op o && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .ext (.bigintOp b) [y, z] =>
+    decide (bigintOpOf op = some b) && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .division d y z =>
+    divisionIs op d &&
+      (isNonzeroBigintLiteral r || (bigintValueOf (fun n => (big.lookup n).join) r).any (· != 0)) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .exp l r, .ext (.bigintPow k) [y] =>
+    bigintLiteralNat? r == some k && constAgrees file earlier big l y
+  | .binary _ .exp l r, .ext .bigintPowInt [y, z] =>
+    (bigintValueOf (fun n => (big.lookup n).join) r).any (0 ≤ ·) &&
+      constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ op l r, .ext (.stringOrder le) [y, z] =>
+    match stringOrderOf op with
+    | some (le', false) => le == le' && constAgrees file earlier big l y && constAgrees file earlier big r z
+    | some (le', true) => le == le' && constAgrees file earlier big l z && constAgrees file earlier big r y
+    | none => false
+  | .binary _ .add l r, .ext (.stringAppend left right) [y, z] =>
+    concatPair left right && constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .strictEq l r, .eq y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .strictNe l r, .ne y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .and l r, .and y z | .binary _ .and l r, .propAnd y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .binary _ .or l r, .or y z | .binary _ .or l r, .propOr y z =>
+    constAgrees file earlier big l y && constAgrees file earlier big r z
+  | .cond _ t a b, .ite c y z =>
+    constAgrees file earlier big t c && constAgrees file earlier big a y && constAgrees file earlier big b z
+  | .array _ elems, .list ys _ | .array _ elems, .tuple ys => constAgreesList file earlier big elems ys
+  | .object _ props, .struct fields _ _ => constAgreesProps file earlier big props fields
+  | .new _ ctor _ args, .ext op ys =>
+    match args, ys with
+    | [], [] => tableEmptyOp ctor op
+    | [.array _ elems], [y] =>
+      tableListOp ctor op && match stripAscribe y with
+        | .list zs _ => constAgreesList file earlier big elems zs
+        | _ => false
     | _, _ => false
+  | _, _ => false
+
+/-- `constAgrees` on each element of an array literal without spreads. -/
+def constAgreesList (file : String) (earlier : List String) (big : List (String × Option Int)) : List Expr → List IR.Expr → Bool
+  | [], [] => true
+  | .spread .. :: _, _ => false
+  | e :: es, y :: ys => constAgrees file earlier big e y && constAgreesList file earlier big es ys
+  | _, _ => false
+
+/-- `constAgrees` on each property of an object literal, with the field of
+the same name in the same place. `{ a }` reads the earlier constant `a`. -/
+def constAgreesProps (file : String) (earlier : List String) (big : List (String × Option Int)) : List Property → List (String × IR.Expr) → Bool
+  | [], [] => true
+  | .shorthand _ name :: ps, (k, y) :: fs =>
+    k == name && earlier.contains name &&
+      (match stripAscribe y with
+        | .const ref => ref == ⟨file, name⟩
+        | _ => false) &&
+      constAgreesProps file earlier big ps fs
+  | .keyValue _ (.ident key) v :: ps, (k, y) :: fs =>
+    k == key && key != "__proto__" && constAgrees file earlier big v y && constAgreesProps file earlier big ps fs
+  | _, _ => false
+
+end
 
 /-- The value of the first output constant named `name`. -/
 def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
@@ -6682,20 +7648,56 @@ def constValue? (ds : List IR.Decl) (name : String) : Option IR.Expr :=
     | .const n _ x => if n == name then some x else none
     | _ => none
 
-/-- Each module binding of the file has an output constant of its name, and
-the first such constant holds the value of the binding's literal. -/
-def constantsFaithful (m : Module) (ds : List IR.Decl) : Bool :=
-  m.decls.all fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) =>
-      match Eval.constantOf m d.name, constValue? ds d.name with
-      | some c, some x => c.init.any (literalAgrees · x)
-      | _, _ => false
-    | _ => true
+/-- The names of the constants that `decls` declare, in order. -/
+def constantNames (decls : List Decl) : List String :=
+  decls.flatMap Eval.declNames
+
+/-- The place of the first binding of `n` in the places of an array
+pattern. -/
+def placeIndex (n : String) : List (Option String) → Option Nat
+  | [] => none
+  | x :: xs => if x == some n then some 0 else (placeIndex n xs).map (· + 1)
+
+/-- The output value `x` of the constant `n` that the declaration `d` makes is
+the one that `translateConstant` or `translateDestructConstant` writes: the
+initializer of a `const`, the element of its place in the value of an array
+pattern's initializer, or the field of its key in the value of an object
+pattern's initializer. -/
+def bindingAgrees (file : String) (earlier : List String) (big : List (String × Option Int)) (n : String)
+    (x : IR.Expr) : Decl → Bool
+  | .exportedVar _ c | .stmt (.varDecl _ c) =>
+    match c.init with
+    | some e => constAgrees file earlier big e x
+    | none => false
+  | .stmt (.destructure _ _ p _ init) =>
+    match stripAscribe x with
+    | .proj y j _ => placeIndex n p.elems == some j && constAgrees file earlier big init y
+    | _ => false
+  | .stmt (.objectDestructure _ _ p _ init) =>
+    match stripAscribe x with
+    | .field y _ key =>
+      (p.objectBindings.find? (·.2 == n)).map (·.1) == some key && constAgrees file earlier big init y
+    | _ => false
+  | _ => false
+
+/-- Each module binding of the file `file` has an output constant of its
+name, and the first such constant holds the value of the binding's
+initializer, which reads only the constants before it. -/
+def constantsFaithful (file : String) (m : Module) (ds : List IR.Decl) : Bool :=
+  (List.range m.decls.length).all fun i =>
+    match m.decls[i]? with
+    | some d => (Eval.declNames d).all fun n =>
+      (constantNames (m.decls.take i)).contains n ||
+        match constValue? ds n with
+        | some x => bindingAgrees file (constantNames (m.decls.take i)) (bigintTable (m.decls.take i)) n x d
+        | none => false
+    | none => true
 
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
 prints the result after it. -/
 def translateDecls (m : Module) : TM (List IR.Decl) := do
+  let file := (← get).file
   let reserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
     | .ident name => some name
     | _ => none
@@ -6718,8 +7720,8 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
   let out := errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
-  unless constantsFaithful m out do
-    reject default "a module constant has no output value that matches its literal"
+  unless constantsFaithful file m out do
+    reject default "a module constant has no output value that matches its initializer"
   return out
 
 mutual

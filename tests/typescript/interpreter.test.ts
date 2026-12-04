@@ -335,6 +335,278 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   }
 });
 
+test('top-level constant expressions and readonly values agree with Node', async () => {
+  const keys = ['low', 'high', 'mid', 'a', 'e', ''];
+  const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [
+    {
+      file: 'topLevelNumberExpressions.ts',
+      calls: [
+        ...['numbers', 'negativeZero']
+          .map(name => ({ function: name, args: [] as Array<unknown> })),
+        ...fc.sample(fc.integer({ min: -1000, max: 1000 }), { seed, numRuns: 20 })
+          .map(n => ({ function: 'scaled', args: [n] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelTextExpressions.ts',
+      calls: ['label', 'bigints'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintArithmetic.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedGuards.ts',
+      calls: ['quotient', 'negQuotient', 'negDivisor', 'remainder', 'negRemainder', 'remainderNegDivisor', 'powers']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBigintComputedNested.ts',
+      calls: ['notEqual', 'ordered', 'chosen', 'chosenLate', 'maybe', 'list', 'nullableList', 'pair', 'nested']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelNumberNegatedDivision.ts',
+      calls: ['half', 'negZero', 'negZeroIsZero', 'negZeroInverse', 'negZeroDividend', 'negInfinity', 'notANumber', 'chosen']
+        .map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelBooleanExpressions.ts',
+      calls: ['flags', 'pick'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelReadonlyValues.ts',
+      calls: ['defaultLimit', 'total', 'names'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelMapTable.ts',
+      calls: [
+        { function: 'total', args: [] },
+        ...keys.map(key => ({ function: 'known', args: [key] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelSetTable.ts',
+      calls: [
+        { function: 'count', args: [] },
+        ...keys.map(key => ({ function: 'isVowel', args: [key] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelDestructuring.ts',
+      calls: fc.sample(fc.integer({ min: -10, max: 10 }), { seed, numRuns: 20 })
+        .map(n => ({ function: 'clamp', args: [n] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelDestructuringComputedBigint.ts',
+      calls: ['quotient', 'power', 'remainder', 'nested'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      // TypeScript types a const-asserted literal by the mutable annotation
+      // that it fills, and a readonly annotation may receive a constant.
+      file: 'readonly controls',
+      source: [
+        'const XS: number[] = [1, 2] as const;',
+        'const T: readonly [ReadonlySet<number>, number] = [new Set([1, 2]), 3];',
+        'const P: readonly [number, string] = [4, "s"];',
+        'const [A]: readonly [number, string] = P;',
+        'const [B] = P;',
+        'export function read(): number { return XS.length + T[1] + A + B; }',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
+      // Main accepts these, and tsc does too: a source with a mutable
+      // declared type, or a fresh literal, may fill a mutable type.
+      file: 'mutable sources',
+      source: [
+        'interface Box { readonly xs: number[]; readonly n: number; }',
+        'interface Pair { readonly xs: ReadonlyArray<number>; n: number; }',
+        'const XS: number[] = [1, 2] as const;',
+        'const YS: number[] = XS;',
+        'const ZS = XS;',
+        'const WS: number[] = ZS;',
+        'const P: [number, string] = [4, "s"] as const;',
+        'const Q: [number, string] = P;',
+        'const [A, B]: [number, string] = P;',
+        'const R: [number, string] = [5, "t"] as const;',
+        'const C: [number, string] = false ? P : R;',
+        'const RO: ReadonlyArray<number> = [7];',
+        'const BOX: Box = { xs: XS, n: 1 } as const;',
+        'const FRESH: Box = { xs: [1, 2, 3], n: 2 } as const;',
+        'const PAIR: Pair = { xs: RO, n: 3 } as const;',
+        'const N = -1 as const;',
+        'const LIST = ([1, 2]) as const;',
+        'const Q2 = ((P));',
+        'const [D]: [number, string] = Q2;',
+        'const M2 = true ? P : R;',
+        'const [E]: [number, string] = M2;',
+        'type Inner = readonly [readonly [number, number], number];',
+        'const NEST: Inner = [[1, 2], 3];',
+        'const [, F]: Inner = NEST;',
+        'const [G, H]: readonly [number, string] = [4, "s"] as const;',
+        'export function read(): number {',
+        '  return YS.length + WS.length + Q[0] + A + C[0] + BOX.xs.length + FRESH.xs.length + PAIR.n + N + LIST.length +',
+        '    D + E + F + G + H.length;',
+        '}',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
+      // The certificate cannot yet link `Map.get` (as for a local map), so
+      // this one has no fixture file.
+      file: 'map get',
+      source: [
+        'const LIMITS: ReadonlyMap<string, number> = new Map([["low", 1], ["high", 9], ["low", 3]]);',
+        'const EMPTY: ReadonlySet<number> = new Set();',
+        'const [FOUR]: readonly [number, string] = [4, "four"];',
+        'export function limit(key: string): number { return (LIMITS.get(key) ?? 0) + EMPTY.size + FOUR; }',
+      ].join('\n'),
+      calls: keys.map(key => ({ function: 'limit', args: [key] as Array<unknown> })),
+    },
+  ];
+  for (const fixture of fixtures) {
+    const source = fixture.source ??
+      readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
+    const run = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{ source, calls: fixture.calls.map(call => ({
+        function: call.function, args: call.args.map(encode),
+      })) }] }), encoding: 'utf8',
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${fixture.file} did not parse`);
+    expect(result.accepted).toBe(true);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-constant-expressions-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+    for (const [index, call] of fixture.calls.entries()) {
+      expect(result.results[index]).toEqual({ value: encode(mod[call.function]!(...call.args)) });
+    }
+  }
+});
+
+test('the translator refuses constant initializers that depend on time, order or aliasing', () => {
+  // Main accepts a readonly constant in a mutable place when the module has
+  // no table and no pattern, and such a module keeps main's behavior. So
+  // these refusals put a pattern in the module.
+  const PATTERN = 'const [Z0, Z1]: readonly [number, number] = [0, 1];\n';
+  const sources = [
+    'const A = Date.now();\nexport function read(): number { return A; }',
+    'const A = Math.random();\nexport function read(): number { return A; }',
+    'const A = B + 1;\nconst B = 2;\nexport function read(): number { return A; }',
+    'const A = A + 1;\nexport function read(): number { return A; }',
+    'const A = NaN;\nexport function read(): number { return A; }',
+    'const A: number | null = null;\nconst B = A ?? 1;\nexport function read(): number { return B; }',
+    'const XS: Array<number> = [1, 2];\nexport function read(): number { return XS.length; }',
+    'const XS = [1, 2];\nexport function read(): number { return XS.length; }',
+    'const XS = [...[1]] as const;\nexport function read(): number { return XS.length; }',
+    'interface T { name: string; }\nconst V: T = { name: "a" };\nexport function read(): string { return V.name; }',
+    'const M: Map<string, number> = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const M = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const PAIRS = [["a", 1]] as const;\nconst M: ReadonlyMap<string, number> = new Map(PAIRS);\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = new Set([...[1]]);\nexport function read(): number { return S.size; }',
+    'let [A] = [1] as const;\nexport function read(): number { return A; }',
+    'const [A, ...R]: readonly [number, number] = [1, 2];\nexport function read(): number { return A; }',
+    'const [A] = [1, 2] as const;\nexport function read(): number { return A; }',
+    'const { a } = { a: [1] };\nexport function read(): number { return a.length; }',
+    'const PAIR: readonly [number, string] = [4, "four"];\nconst { length } = PAIR;\nexport function read(): number { return length; }',
+    // TypeScript refuses `as const` on a `new` expression (TS1355), and
+    // `as const` on an array does not make a table inside it readonly.
+    'const M: Map<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const S = new Set<number>([1]) as const;\nexport function read(): number { return S.size; }',
+    'const T = [new Set<number>([1])] as const;\nexport function read(): number { return T.length; }',
+    // A readonly constant cannot fill a mutable annotation (TS4104, TS2740).
+    'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: [number, string] = P;\nexport function read(): number { return A; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: Map<string, number> = M;\nexport function read(): number { return N.size; }',
+    // Parentheses do not hide the operand of `as const` (TS1355).
+    'const M: ReadonlyMap<string, number> = (new Map([["a", 1]])) as const;\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = ((new Set([1]))) as const;\nexport function read(): number { return S.size; }',
+    'const T: readonly [ReadonlySet<number>, number] = [(new Set([1])) as const, 2];\nexport function read(): number { return T[1]; }',
+    'const S: ReadonlySet<number> = (true ? new Set([1]) : new Set([2])) as const;\nexport function read(): number { return S.size; }',
+    // A source whose declared or inferred type is readonly cannot fill a
+    // mutable type (TS4104), also through an alias, a field or a pattern.
+    PATTERN + 'const P = [1, 2] as const;\nconst Q: number[] = P;\nexport function read(): number { return Q.length; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst Q = P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q: [number, string] = true ? R : P;\nexport function read(): number { return Q[0]; }',
+    PATTERN + 'interface Box { readonly xs: number[]; readonly n: number; }\nconst XS: ReadonlyArray<number> = [1, 2];\nconst B: Box = { xs: XS, n: 1 } as const;\nexport function read(): number { return B.n; }',
+    'const [P, N]: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst Q: [number, number] = P;\nexport function read(): number { return Q[0] + N; }',
+    PATTERN + 'type Pair = [number, string];\nconst P: readonly [number, string] = [4, "s"];\nconst Q: Pair = P;\nexport function read(): number { return Q[0]; }',
+    // The source analysis fails closed: parentheses, conditionals, field
+    // aliases, long alias chains and target aliases keep a readonly source.
+    'const P: readonly [number, string] = [4, "s"];\nconst Q = ((P));\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q = true ? R : P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    'interface Box { readonly xs: readonly [number, number]; readonly n: number; }\ntype B2 = Box;\nconst B: B2 = { xs: [1, 2], n: 1 };\nconst { xs } = B;\nconst YS: [number, number] = xs;\nexport function read(): number { return YS[0]; }',
+    ['const P: readonly [number, string] = [4, "s"];', 'const A0 = P;',
+      ...Array.from({ length: 40 }, (_, i) => `const A${i + 1} = A${i};`),
+      'const [X, Y]: [number, string] = A40;', 'export function read(): number { return X; }'].join('\n'),
+    'type T = readonly [[number, number], number];\nconst P: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst [A, B]: T = P;\nexport function read(): number { return B; }',
+    'const P: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst [A, B]: readonly [[number, number], number] = P;\nexport function read(): number { return B; }',
+    // `as const` on an operand that is not a literal, in a new table or
+    // pattern form (TS1355).
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: ReadonlyMap<string, number> = M as const;\nexport function read(): number { return N.size; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: readonly [number, string] = P as const;\nexport function read(): number { return A; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: ReadonlyMap<string, number> = (true ? M : M) as const;\nexport function read(): number { return N.size; }',
+    // A computed bigint divisor of zero or a negative exponent throws in JS.
+    'const D = 1n - 1n;\nconst [A, B]: readonly [bigint, bigint] = [6n / D, 0n];\nexport function read(): number { return 0; }',
+    'const D = 2n - 3n;\nconst [A, B]: readonly [bigint, bigint] = [2n ** D, 1n];\nexport function read(): number { return 0; }',
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, result] of results.entries()) {
+    expect(result?.parsed, sources[index]).toBe(true);
+    if (!result?.parsed) continue;
+    expect(result.accepted, sources[index]).toBe(false);
+  }
+});
+
+// The review probes of the module constant tables, with tsc's diagnostics,
+// main's verdict and the translator's verdict. A probe that tsc refuses
+// stays refused, unless main accepted the same program, because a module
+// that main accepts keeps main's behavior. Each accepted probe returns what
+// Node returns.
+test('the review probes of module constant tables keep their verdicts and agree with Node', async () => {
+  const probes = JSON.parse(readFileSync(new URL('./constantTableProbes.json', import.meta.url), 'utf8')) as
+    Array<{ name: string; source: string; tsc: Array<number>; mainAccepted: boolean; accepted: boolean }>;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: probes.map(probe => ({
+      source: probe.source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, probe] of probes.entries()) {
+    const result = results[index];
+    if (probe.tsc.length > 0 && probe.accepted) expect(probe.mainAccepted, probe.name).toBe(true);
+    if (probe.mainAccepted && probe.tsc.length === 0) expect(probe.accepted, probe.name).toBe(true);
+    if (!result?.parsed) {
+      expect(probe.accepted, probe.name).toBe(false);
+      continue;
+    }
+    expect(result.accepted, probe.name).toBe(probe.accepted);
+    if (!result.accepted) continue;
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-table-probe-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(probe.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as { read: () => unknown };
+    expect(result.results, probe.name).toEqual([{ value: encode(mod.read()) }]);
+  }
+});
+
 test('a module binding named undefined still resolves as Node does', async () => {
   const source = `
 const undefined = 1n;
@@ -359,6 +631,34 @@ export function value(): bigint { return undefined; }
   const mod = await import(pathToFileURL(path).href) as { value: () => bigint };
   expect(mod.value()).toBe(1n);
   expect(result.results).toEqual([{ value: encode(mod.value()) }]);
+});
+
+test('top-level bigint divisions by 0n and negative powers stay refused, literal or computed, where Node throws', async () => {
+  const sources = [
+    '6n / 0n', '6n % 0n', '2n ** -1n', '-(6n) % -(0n)',
+    'D / (D - D)', '7n % (D - 2n)', '2n ** (D - 3n)', '(D ** 2n) / (D * D - 4n)',
+    '!(6n / (D - D) === 1n)', 'D > 1n ? 6n % (D - D) : 1n', '6n / D > 2n && 2n ** -D === 1n',
+  ].map(value => `const D = 2n;\nconst A = ${value};\nexport function read(): bigint { return A; }\n`);
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: sources.map(source => ({
+      source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const programs = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, source] of sources.entries()) {
+    const result = programs[index];
+    expect(result?.parsed).toBe(true);
+    if (!result?.parsed) throw new Error(`${source} did not parse`);
+    expect(result.accepted).toBe(false);
+    expect(result.results).toEqual([null]);
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-bigint-throws-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    await expect(import(pathToFileURL(path).href)).rejects.toThrow(RangeError);
+  }
 });
 
 test('module constants do not bypass a local temporal dead zone or permit assignment', async () => {
@@ -2812,6 +3112,106 @@ export function each(r: Counts, id: string): number[] {
   }
 });
 
+// Three more read forms need no guard of their own: a local that a const
+// binds to a safe-prefix key, a literal key that names no Object.prototype
+// property, and a read in an array callback that an enclosing
+// Object.hasOwn guard covers. The interpreter agrees with Node on each, and
+// the certificate generator accepts them with no success premise for the
+// first two. Rebinding the key, a prototype-name prefix, a safe local read
+// in a callback, and a guard around a loop or a reduce stay refused.
+test('Record reads of const keys, literal keys and outer guards agree with Node', async () => {
+  const source = `type Counts = Record<string, number>;
+
+export function viaLocal(r: Counts, id: string): number {
+  const key = \`item:\${id}\`;
+  return r[key] ?? 0;
+}
+
+export function literal(r: Counts, id: string): number {
+  return (r["apple"] ?? 0) + id.length;
+}
+
+export function shift(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x) => (r[id] ?? 0) + x);
+  }
+  return [];
+}
+
+export function shiftIndexed(r: Counts, id: string): number[] {
+  if (Object.hasOwn(r, id)) {
+    return [1, 2].map((x, i) => (r[id] ?? 0) + x + i);
+  }
+  return [];
+}
+
+export function shiftPairs(r: Counts, id: string): number[] {
+  const pairs: [number, number][] = [[1, 2], [3, 4]];
+  if (Object.hasOwn(r, id)) {
+    return pairs.map(([x, y]) => (r[id] ?? 0) + x + y);
+  }
+  return [];
+}
+`;
+  const record = { 'item:apple': 3, 'item:toString': 5, apple: 4, toString: 6 };
+  const ids = ['apple', 'toString', 'missing', 'constructor', 'valueOf', '__proto__', 'hasOwnProperty', ''];
+  const functions = ['viaLocal', 'literal', 'shift', 'shiftIndexed', 'shiftPairs'];
+  const calls = ids.flatMap(id => functions.map(f => ({ function: f, args: [record, id] })));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(c => ({
+      function: c.function, args: c.args.map(encode),
+    })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (result === undefined || !result.parsed) return;
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-key-forms-'));
+  const path = join(dir, 'index.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = (await import(pathToFileURL(path).href)) as Record<string, (...xs: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const fn = mod[call.function];
+    if (fn === undefined) throw new Error(`missing export ${call.function}`);
+    const node = fn(...call.args);
+    const value = result.results[i];
+    expect(value !== null && 'value' in value ? canonical(value.value) : 'no value', `${call.function}(${String(call.args[1])})`)
+      .toBe(canonical(encode(node)));
+  }
+
+  const fixture = join(dir, 'forms.ts');
+  writeFileSync(fixture, source);
+  const translated = spawnSync(tolean, ['translate', fixture, join(dir, 'Forms.lean'), 'Forms'], { encoding: 'utf8' });
+  expect(translated.status, translated.stderr).toBe(0);
+  const certificate = join(dir, 'FormsCert.lean');
+  const certified = spawnSync(tolean, ['certify', fixture, 'Forms', 'Forms', certificate, 'FormsCert'], { encoding: 'utf8' });
+  expect(certified.status, certified.stderr).toBe(0);
+  const text = readFileSync(certificate, 'utf8');
+  expect(text).not.toMatch(/viaLocal_record_success/);
+  expect(text).not.toMatch(/literal_record_success/);
+  expect(text).toMatch(/hown0 : tolean\.TypeScript\.JSRecord\.hasOwn/);
+
+  const refused = [
+    'export function f(r: Counts, id: string): number {\n  let key = `item:${id}`;\n  key = id;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string): number {\n  const key = `to${id}`;\n  return r[key] ?? 0;\n}',
+    'export function f(r: Counts, id: string, xs: number[]): number[] {\n  const key = `item:${id}`;\n  return xs.map((x) => (r[key] ?? 0) + x);\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  let sum = 0;\n  if (Object.hasOwn(r, k)) {\n    for (const x of xs) {\n      sum += (r[k] ?? 0) + x;\n    }\n  }\n  return sum;\n}',
+    'export function f(r: Counts, k: string, xs: number[]): number {\n  if (Object.hasOwn(r, k)) {\n    return xs.reduce((a, x) => a + (r[k] ?? 0) + x, 0);\n  }\n  return 0;\n}',
+  ];
+  for (const [i, body] of refused.entries()) {
+    const file = join(dir, `refused${i}.ts`);
+    writeFileSync(file, `type Counts = Record<string, number>;\n${body}\n`);
+    const t = spawnSync(tolean, ['translate', file, join(dir, `Refused${i}.lean`), `Refused${i}`], { encoding: 'utf8' });
+    expect(t.status, t.stderr).toBe(0);
+    const c = spawnSync(tolean, ['certify', file, `Refused${i}`, `Refused${i}`, join(dir, `Refused${i}Cert.lean`), `Refused${i}Cert`], { encoding: 'utf8' });
+    expect(c.status, body).not.toBe(0);
+    expect(c.stderr + c.stdout, body).toMatch(/an unguarded Record<string, V> read can find an inherited Object\.prototype property/);
+  }
+});
+
 // JS binds every function declaration of a block when the block starts, so a
 // second declaration of `g` replaces the first for both calls, and Node gives
 // 20n. The interpreter binds each where it stands, so it must give no value.
@@ -3280,15 +3680,20 @@ test('RegExp replacement refuses unstable substitutions and dynamic replacements
 });
 
 test('RegExp flags that the model leaves out are refused', () => {
-  // The parser reads g, i, m, s, u and y. The translator refuses `g` on
-  // `test`, `u` and `y` everywhere, and `i` on a pattern that is not ASCII.
-  const flags = ['g', 'u', 'y', 'gi', 'gg', 'd', 'v', 'x', '$', 'iu', 'my'];
-  const parsedFlags = ['g', 'u', 'y', 'gi', 'iu', 'my'];
-  const bodies = flags.map(flags => `/(?:a)/${flags}.test(s)`)
-    .concat(['/(?:é)/i.test(s)', '/(?:\\s)/i.test(s)', '/(?:[a-é])/i.test(s)',
-      's.replace(/(?:a)/y, "x") === s', 's.replaceAll(/(?:a)/u, "x") === s']);
+  // The parser reads g, i, m, s, u and y. The translator refuses `u`
+  // everywhere, `g` and `y` on a literal that is not a fresh object (the
+  // direct receiver of `test` or the direct pattern of `replace` or
+  // `replaceAll`), and `i` on a pattern that is not ASCII.
+  const flags = ['u', 'gg', 'd', 'v', 'x', '$', 'iu', 'yu'];
+  const parsedFlags = ['u', 'iu', 'yu'];
+  const bodies = flags.map(flags => `return /(?:a)/${flags}.test(s);`)
+    .concat(['return /(?:é)/i.test(s);', 'return /(?:\\s)/i.test(s);', 'return /(?:[a-é])/i.test(s);',
+      'return s.replaceAll(/(?:a)/u, "x") === s;', 'return s.replaceAll(/(?:a)/y, "x") === s;',
+      'const r = /(?:a)/g; return r.test(s);', 'const r = /(?:a)/y; return r.test(s);',
+      'const r = /(?:a)/gy; return s.replace(r, "x") === s;', 'return (/(?:a)/g).test(s);',
+      'return (/(?:a)/y).test(s);', 'return [/(?:a)/y][0].test(s);']);
   const programs = bodies.map(body => ({
-    source: `export function f(s: string): boolean { return ${body}; }`,
+    source: `export function f(s: string): boolean { ${body} }`,
     calls: [],
   }));
   const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
@@ -3301,24 +3706,80 @@ test('RegExp flags that the model leaves out are refused', () => {
     expect(results[i]?.accepted, body).not.toBe(true);
   }
   // The exact diagnostic, with its position, for one case of each refusal.
-  const gMessage = "the regular expression flag 'g' is supported only on a literal that is the direct argument of 'replace' or 'replaceAll'";
-  const diagnostics: Array<[string, string]> = [
-    ['/(?:a)/u', "the regular expression flag 'u' is not supported"],
-    ['/(?:a)/y', "the regular expression flag 'y' is not supported"],
-    ['/(?:a)/g', gMessage],
-    ['/(?:é)/i', "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"],
+  const fresh = "the regular expression flags 'g' and 'y' are supported only on a literal that is the direct argument of 'replace' or 'replaceAll' or the direct receiver of 'test'";
+  const diagnostics: Array<[string, string, string]> = [
+    ['/(?:a)/u', 'return /(?:a)/u.test(s);', "the regular expression flag 'u' is not supported"],
+    ['/(?:a)/g', 'const r = /(?:a)/g; return r.test(s);', fresh],
+    ['/(?:a)/y', 'const r = /(?:a)/y; return r.test(s);', fresh],
+    ['/(?:a)/gy', 'return (/(?:a)/gy).test(s);', fresh],
+    ['/(?:é)/i', 'return /(?:é)/i.test(s);', "the regular expression flag 'i' needs a pattern of ASCII characters and classes; on other characters, case-insensitive matching follows the Unicode version of the engine"],
   ];
-  const parseErrors = ['gg', 'd', 'v', 'x', '$']
-    .map(flag => [`/(?:a)/${flag}`, `unsupported regular expression flags '${flag}'`] as [string, string]);
+  const parseErrors = ['gg', 'd', 'v', 'x', '$'].map(flag =>
+    [`/(?:a)/${flag}`, `return /(?:a)/${flag}.test(s);`, `unsupported regular expression flags '${flag}'`] as [string, string, string]);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-regexp-flags-'));
-  for (const [i, [literal, message]] of [...diagnostics, ...parseErrors].entries()) {
+  for (const [i, [literal, body, message]] of [...diagnostics, ...parseErrors].entries()) {
     const path = join(dir, `${i}.ts`);
-    writeFileSync(path, `export function f(s: string): boolean { return ${literal}.test(s); }`);
+    const source = `export function f(s: string): boolean { ${body} }`;
+    writeFileSync(path, source);
     const translated = spawnSync(tolean, ['translate', path, join(dir, `${i}.lean`), 'Test'],
       { encoding: 'utf8' });
-    expect(translated.status, literal).toBe(1);
+    expect(translated.status, body).toBe(1);
     const diagnostic = i < diagnostics.length ? `${message}: ${literal}` : message;
-    expect(translated.stderr.trim(), literal).toBe(`${path}:1:48: ${diagnostic}`);
+    const column = source.indexOf(literal) + 1;
+    expect(translated.stderr.trim(), body).toBe(`${path}:1:${column}: ${diagnostic}`);
+  }
+});
+
+test('RegExp g and y on a literal receiver of test agree with Node', () => {
+  // Each evaluation makes a new object whose lastIndex is 0, so `g` changes
+  // nothing and `y` matches only at index 0.
+  const patterns = ['a', 'b', '^a', 'a$', '', 'a*', 'b|$', '[a-c]+', '.'];
+  const flagSets = ['g', 'y', 'gy', 'gi', 'iy', 'my', 'gmsy'];
+  const inputs = ['', 'a', 'b', 'ab', 'ba', 'bba', 'A', '\na', 'a\nb'];
+  const cases = patterns.flatMap(pattern => flagSets.map(flags => ({ pattern, flags })));
+  const programs = cases.map(({ pattern, flags }) => ({
+    source: `export function f(s: string): boolean { return /(?:${pattern})/${flags}.test(s); }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags }] of cases.entries()) {
+    expect(results[i]?.accepted, `/${pattern}/${flags}`).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      expect(results[i]?.results[j]?.value, `/${pattern}/${flags}: ${JSON.stringify(s)}`)
+        .toEqual(new RegExp(pattern, flags).test(s));
+    }
+  }
+});
+
+test('RegExp replace with y and gy agrees with Node, also after empty matches', () => {
+  // `y` alone replaces a match at index 0. `gy` replaces matches that follow
+  // each other without a gap and stops at the first failure.
+  const patterns = ['', 'a', 'a*', 'a?', 'a|', 'b', '^', '$', '(a)(b)?', '.', 'A'];
+  const cases = [
+    ...patterns.flatMap(pattern => ['y', 'gy', 'iy', 'giy', 'gmy'].map(flags => ({ pattern, flags, method: 'replace' }))),
+    ...patterns.flatMap(pattern => ['gy', 'giy'].map(flags => ({ pattern, flags, method: 'replaceAll' }))),
+  ];
+  const template = '[$&]';
+  const inputs = ['', 'a', 'ab', 'aab', 'bab', 'aaba', 'a\nab', 'AaB', 'ba'];
+  const programs = cases.map(({ pattern, flags, method }) => ({
+    source: `export function f(s: string): string {
+      return s.${method}(/(?:${pattern})/${flags}, ${JSON.stringify(template)});
+    }`,
+    calls: inputs.map(s => ({ function: 'f', args: [encode(s)] })),
+  }));
+  const run = spawnSync(tolean, ['interpret'], { input: JSON.stringify({ programs }), encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [i, { pattern, flags, method }] of cases.entries()) {
+    const label = `${method} /${pattern}/${flags}`;
+    expect(results[i]?.accepted, label).toBe(true);
+    for (const [j, s] of inputs.entries()) {
+      const regex = new RegExp(pattern, flags);
+      const expected = method === 'replace' ? s.replace(regex, template) : s.replaceAll(regex, template);
+      expect(results[i]?.results[j]?.value, `${label}: ${JSON.stringify(s)}`).toEqual(encode(expected));
+    }
   }
 });
 

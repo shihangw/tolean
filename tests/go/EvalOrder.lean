@@ -4,9 +4,9 @@ import tolean.Go.Proof.Package
 /-! The order of an expression's checks. Go fixes the order of calls only,
 and gc evaluates the calls of an expression, and `len` and `append`, before
 its other operands: in `("é" + s[1])[len(s[3])]` gc panics on the index `3`
-first. The translator refuses a statement that mixes an index check inside
-such an argument with a check outside one, and keeps those where every
-order gives the same panic or gc's order is the interpreter's. Seed
+first. The translator refuses an ordinary check before a later hoisted
+check. It keeps a hoisted prefix followed by ordinary checks, as well as
+those where every order gives the same panic. Seed
 589164818 of the differential test found the case.
 
 gc also tests the bound of each `xs[a:]` before the other checks: with `s`
@@ -57,7 +57,8 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := []string{}; if int(s[1][len(s[3])]) > 0 { return 1 }; return 0")
 #guard refused (fn "s := []string{}; v := int((\"é\" + s[1])[len(s[3])]); return v")
 #guard refused (fn "s := []int{}; t := []string{}; return s[1] + len(t[3])")
-#guard refused (fn "s := []int{}; t := []string{}; return len(t[3]) + s[1]")
+#guard panics "s := []int{}; t := []string{}; return len(t[3]) + s[1]" 0
+  "runtime error: index out of range [3] with length 0"
 -- The checks all inside such arguments, or all outside: gc's order is the interpreter's.
 #guard panics "t := []string{}; return len(t[1]) + len(t[3])" 0
   "runtime error: index out of range [1] with length 0"

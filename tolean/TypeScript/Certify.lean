@@ -1043,7 +1043,19 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"theorem {safeProofName i} : {r.full "tolean.TypeScript.Eval.safeKeyPrefix"} {(repr p).pretty} = true := by decide"
   let safeProof := fun (p : String) =>
     r.cert (safeProofName ((safePrefixes.idxOf? p).getD safePrefixes.length))
-  let safeKeyLemmas := safeKeyLemmas safeProof
+  -- Each safe literal key, such as "apple" in `r["apple"]`, proved once.
+  let safeLiterals := (decls.flatMap fun d => match d with
+    | .function _ _ _ body => (recordBodyReadKeys body).filterMap safeRecordLiteral
+    | _ => []).eraseDups
+  let safeLiteralName := fun (i : Nat) => s!"safe_key_literal_{i}"
+  for (p, i) in safeLiterals.zipIdx do
+    if r.idents.contains (safeLiteralName i) then
+      throw s!"{file}: reserved certificate theorem name {safeLiteralName i}"
+    thms := thms.push <|
+      s!"theorem {safeLiteralName i} : {r.full "tolean.TypeScript.Eval.safeKeyLiteral"} {(repr p).pretty} = true := by decide"
+  let safeLiteralProof := fun (p : String) =>
+    r.cert (safeLiteralName ((safeLiterals.idxOf? p).getD safeLiterals.length))
+  let safeKeyLemmas := safeKeyLemmas safeProof safeLiteralProof
   let mut proofModules : List String := []
   let mut provedSortObligations : List String := []
   -- The translator requires a callee before its caller, so the condition
@@ -1188,7 +1200,24 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           "  try simp only []\n" ++
           String.join (coded.zipIdx.map fun ((n, _, dec), i) =>
             s!"  generalize {dec} (ρ.lookup {str n}) = v{i} at h{i} ⊢\n")
-      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames)
+      -- An `Object.hasOwn(r, k)` guard around the callback covers its reads
+      -- of `r[k]` when `r` and `k` are captured. The lemma takes each such
+      -- guard as a premise about `ρ`, and the function's proof gives it from
+      -- the branch that the callback is in. Only the guards that a read
+      -- needs become premises, so a callback that guards its own reads keeps
+      -- a lemma with no premise.
+      let capturedNames := coded.map (·.1)
+      let candidates : RecordOwners := capturedNames.flatMap fun record =>
+        capturedNames.filterMap fun key => if record != key then some (record, key) else none
+      let outerOwners := if unguardedRecordExpr [] cbBody && !unguardedRecordExpr candidates cbBody then
+          candidates.filter fun owner => unguardedRecordExpr (candidates.erase owner) cbBody
+        else []
+      let ownNames := (List.range outerOwners.length).map (s!"hown{·}")
+      let ownHyps := String.join (outerOwners.zipIdx.map fun ((record, key), i) =>
+        s!"\n    (hown{i} : tolean.TypeScript.JSRecord.hasOwn {decode record} {decode key} = true)")
+      let unpack := coded.zipIdx.foldl (fun text (_, i) =>
+        text.replace s!" at h{i} ⊢" (" at " ++ " ".intercalate (s!"h{i}" :: ownNames) ++ " ⊢")) unpack
+      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames ++ ownNames)
       let itemsTy := (IR.Ty.list elem).print names
       -- A callback of `reduce`: the lemma holds for every value so far `a`,
       -- which the body reads under the name of the first parameter. It holds
@@ -1492,7 +1521,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           | .all => s!"evalFind_false_on fs {fuel} ρ {str param} _ {encX} {fn}"
           | .findIndex => s!"evalFindIdx_findIdx_on fs {fuel} ρ {str param} _ {encX} {fn}"
           | _ => s!"evalFilter_filter_on fs {fuel} ρ {str param} _ {encX} {fn}"
-        let unpackKeys := hypNames.foldl (fun text h => text.replace s!"at {h} ⊢" s!"at {h} hkeys ⊢") unpack
+        let unpackKeys := hypNames.foldl (fun text h => text.replace s!" at {h} " s!" at {h} hkeys ") unpack
         let vars := ("x", elem) :: scope.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
         let rewrites := if conditionalLemmas.isEmpty then "" else
           "  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
@@ -1501,7 +1530,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
-          s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}) :\n" ++
+          s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}){ownHyps} :\n" ++
           s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody}){want}{start}\n" ++
           s!"      (List.map {encX} items) = some ({result}) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
@@ -1524,7 +1553,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       loopLemmas := loopLemmas.push (r.cert lemmaName)
       thms := thms.push <|
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
-        s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
+        s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}){ownHyps} :\n" ++
         s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
@@ -1946,7 +1975,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let some_ := r.write "some" "Option.some"
     -- A read of a key with a safe literal prefix succeeds, so only the
     -- other reads need the success premise.
-    let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => (safeRecordKey key).isNone) ||
+    let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => !safeKey key) ||
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
@@ -1969,7 +1998,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     -- reads need no premise. The theorem names the assumption instead.
     let hasTrusted := allRefs.contains IR.trustedDictionaryRef
     let hasDictionary := dynamicLookup || hasTrusted || allRefs.contains IR.dictionaryRef ||
-      readKeys.any (fun key => (safeRecordKey key).isSome)
+      readKeys.any safeKey
     let recordSimpSet := if dynamicLookup then
       ", tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.recordOwn_encRecord"
       else
