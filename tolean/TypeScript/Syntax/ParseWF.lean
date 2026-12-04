@@ -8925,6 +8925,700 @@ theorem parseStatement_decl_traces {T : Edition} {f : Nat}
     rw [if_neg ho] at h
     exact parseDeclStatement_summary hCB hBlk hTrace hR hT hs hk h
 
+theorem typeParamStep_summary {s₀ s s' : ParseState} {a a' : Array String} {b : Bool}
+    (hI : Ready s ∧ Kept s₀ s ∧
+      ∃ src, s₀.rest = src ++ s.rest ∧ ScanSummary 1 false (src.map (·.kind)))
+    (h : Parse.typeParamStep a s = .ok (a', b) s') :
+    Ready s' ∧ Kept s₀ s' ∧
+      ∃ src, s₀.rest = src ++ s'.rest ∧ ScanSummary 1 false (src.map (·.kind)) := by
+  obtain ⟨hR, hK, src, hsrc, hscan⟩ := hI
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.typeParamStep] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨t, s₁, ht, h⟩ := h
+  obtain ⟨rfl, hpast⟩ := advance_inv hR hs ht
+  generalize hk : t.kind = k at h
+  cases k with
+  | ident name =>
+    simp only at h
+    have hx : t.kind ≠ .eof := by rw [hk]; simp
+    obtain ⟨rfl, hR₁⟩ := hpast hx
+    obtain ⟨_, h⟩ := fail_inv h
+    obtain ⟨next, r₁, hs₁⟩ := hR₁.cons
+    rw [Parse.bind_eq (Parse.peek_eq hs₁)] at h
+    obtain ⟨_, h⟩ := fail_inv h
+    obtain ⟨_, h⟩ := fail_inv h
+    have hhead : ScanSummary 1 false ((src ++ [t]).map (·.kind)) := by
+      simpa [hk] using hscan.append ((ScanSummary.ident name).weaken (by decide))
+    have hrest : s₀.rest = (src ++ [t]) ++ (past s t r).rest := by
+      rw [hsrc, hs]; simp
+    by_cases hc : next.isPunct "," = true
+    · have hnk : next.kind = .punct "," := by simpa [Token.isPunct] using hc
+      have hn : next.kind ≠ .eof := by rw [hnk]; simp
+      rw [if_neg (by simp [hc]), Parse.pure_bind,
+        Parse.bind_eq (Parse.discard_eq (advance_past hR₁ hs₁ hn)),
+        Parse.pure_ok] at h
+      obtain ⟨_, rfl⟩ := h
+      exact ⟨hR₁.past hs₁ (hR₁.more hs₁ hn), hK.trans ((Kept.past _ _ _).trans (Kept.past _ _ _)),
+        (src ++ [t]) ++ [next], by rw [hrest, hs₁]; simp,
+        by simpa [hnk] using hhead.append (ScanSummary.comma.weaken (by decide))⟩
+    · rw [if_pos (by simp [hc]), Parse.pure_ok] at h
+      obtain ⟨_, rfl⟩ := h
+      exact ⟨hR₁, hK.trans (Kept.past _ _ _), src ++ [t], hrest, hhead⟩
+  | _ => simp at h
+
+theorem parseTypeParams_summary {s s' : ParseState} {tps : List String}
+    (hR : Ready s) (h : Parse.parseTypeParams s = .ok tps s') :
+    PastSummary 1 s s' (typeParamWords tps).flatten := by
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.parseTypeParams] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+  by_cases hc : x.isPunct "<" = true
+  · have hk : x.kind = .punct "<" := by simpa [Token.isPunct] using hc
+    have hx : x.kind ≠ .eof := by rw [hk]; simp
+    rw [if_pos hc, Parse.pure_bind,
+      Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx)),
+      Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+    obtain ⟨names, s₂, hit, h⟩ := h
+    obtain ⟨hR₂, _, src, hsrc, hscan⟩ := (iterate_inv
+      (I := fun _ st => Ready st ∧ Kept (past s x r) st ∧
+        ∃ src, (past s x r).rest = src ++ st.rest ∧ ScanSummary 1 false (src.map (·.kind)))
+      (fun _ _ _ _ _ hI hst => typeParamStep_summary hI hst) _ #[] _ names s₂
+      ⟨hR.past hs (hR.more hs hx), Kept.refl _, [], rfl, ScanSummary.nil 1⟩ hit).1
+    rw [Parse.bind_ok] at h
+    obtain ⟨gt, s₃, hgt, h⟩ := h
+    obtain ⟨hgk, r₃, hs₃, rfl, _⟩ := expectPunct_inv hR₂ hgt
+    rw [Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨ph, hp⟩ := ScanSafe.tokPred.typeParams names.toList
+    refine ⟨x :: src ++ [gt], true, ?_, ?_, ph, hp, fun _ => rfl⟩
+    · rw [hs, show r = src ++ s₂.rest from hsrc, hs₃]; simp
+    · simpa [hk, hgk] using
+        ((ScanSummary.less.weaken (show 0 ≤ 1 by decide)).append hscan).append
+          (ScanSummary.greater.weaken (show 0 ≤ 1 by decide))
+  · rw [if_neg hc, Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact PastSummary.refl 1 s
+
+theorem parseSignature_summary {T : Edition} {s s' : ParseState} {name : String}
+    {tps : List String} {ps : List Param} {rt : Option TypeExpr}
+    {x : Token} {r : List Token} (hR : Ready s) (hT : s.target = T)
+    (hs : s.rest = x :: r) (hk : x.kind = .keyword "function")
+    (h : Parse.parseSignature s = .ok (name, tps, ps, rt) s') :
+    PastSummary 1 s s'
+      ([keywordWord "function", identWord name] ++ typeParamWords tps ++
+        enclose "(" ")" (ps.map Param.words) ++ typeAnnotation rt).flatten := by
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  simp only [Parse.parseSignature] at h
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx))] at h
+  have hR₁ := hR.past hs (hR.more hs hx)
+  rw [Parse.bind_eq (peek_eq' _)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨nm, s₂, hn, h⟩ := h
+  obtain ⟨tn, r₂, htn, _, hsn, rfl, hR₂⟩ := readName_inv hR₁ hn
+  rw [Parse.bind_ok] at h
+  obtain ⟨tps', s₂', htp, h⟩ := h
+  obtain ⟨hR₂', hK₂', -⟩ := parseTypeParams_wf hR₂ hT htp
+  have htpSum := parseTypeParams_summary hR₂ htp
+  rw [Parse.bind_ok] at h
+  obtain ⟨lp, s₃, hlp, h⟩ := h
+  obtain ⟨hlk, r₃, hsl, rfl, hR₃⟩ := expectPunct_inv hR₂' hlp
+  rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨params, s₄, hps, h⟩ := h
+  have hItem : GivesItem T (fun _ : Param => true) (fun p => p.words.flatten)
+      (fun _ _ => true) (Parse.parseParam true false) := by
+    intro st p st' hReady hTarget hp
+    obtain ⟨hReady', hKept, -⟩ := parseParam_wf st p st' hReady hTarget hp
+    obtain ⟨hSkel, hObs⟩ := parseParam_skel hReady hp
+    exact ⟨hReady', hKept, hSkel, rfl, hObs, fun _ _ => rfl⟩
+  have hL := list_inv hItem (fun _ _ _ h => by
+    simp only [Parse.pure_ok] at h; exact h.2.symm) hR₃ (hK₂'.target_eq.trans hT) hps
+  rw [Parse.bind_ok] at h
+  obtain ⟨rp, s₅, hrp, h⟩ := h
+  obtain ⟨hR₅, hK₅', ⟨src, hrest, hsk, _⟩, -⟩ :=
+    bracketed hsl hlk (.inl rfl) (.inl rfl) hL hrp
+  have hparSkel : PastSkel s₂' s₅ (skel (enclose "(" ")" (params.toList.map Param.words)).flatten) := by
+    refine ⟨src, hrest, ?_⟩
+    simpa [enclose, punctWord, separated_flatten, List.map_map, Function.comp_def] using hsk
+  have hpar := PastSummary.of_skel hparSkel (ScanSafe.tokPred.params params.toList)
+  have hhead := ((((PastSummary.tok hs
+    (by simpa [hk] using (ScanSummary.keyword "function").weaken (show 0 ≤ 1 by decide))).trans
+      (PastSummary.tok hsn
+        (by simpa [htn] using (ScanSummary.ident nm).weaken (show 0 ≤ 1 by decide)))).trans
+          htpSum).trans hpar)
+  have hK₅ : Kept s s₅ :=
+    (Kept.past _ _ _).trans ((Kept.past _ _ _).trans
+      (hK₂'.trans ((Kept.past _ _ _).trans hK₅')))
+  have tail : ∀ (ret : Option TypeExpr) (st : ParseState),
+      Ready st →
+      PastSummary 1 s st
+        ([keywordWord "function", identWord nm] ++ typeParamWords tps' ++
+          enclose "(" ")" (params.toList.map Param.words) ++ typeAnnotation ret).flatten →
+      (Parse.peek >>= fun t =>
+        if t.isPunct "{" = true then pure PUnit.unit >>= fun _ =>
+          pure (nm, tps', params.toList, ret)
+        else Parse.unexpected (A := PUnit) t
+          (if t.isIdent "is" = true then
+            "'{' (type guards are not supported: the tag test and call-site narrowing must be checked)"
+            else "'{' (a function needs a body)") >>= fun _ =>
+        pure (nm, tps', params.toList, ret)) st = .ok (name, tps, ps, rt) s' →
+      PastSummary 1 s s'
+        ([keywordWord "function", identWord name] ++ typeParamWords tps ++
+          enclose "(" ")" (ps.map Param.words) ++ typeAnnotation rt).flatten := by
+    intro ret st _ hsum h
+    rw [Parse.bind_eq (peek_eq' _)] at h
+    obtain ⟨_, h⟩ := pass_err (unexpected_refuses _ _) h
+    simp only [Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩ := h
+    exact hsum
+  obtain ⟨z, r₆, hs₆⟩ := hR₅.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₆)] at h
+  by_cases hc : z.isPunct ":" = true
+  · have hzk : z.kind = .punct ":" := by simpa [Token.isPunct] using hc
+    have hzne : z.kind ≠ .eof := by rw [hzk]; simp
+    rw [if_pos hc, Parse.bind_eq (Parse.discard_eq (advance_past hR₅ hs₆ hzne)),
+      Parse.bind_ok] at h
+    obtain ⟨ty, s₆, hty, h⟩ := h
+    have hReady := hR₅.past hs₆ (hR₅.more hs₆ hzne)
+    obtain ⟨_, hR₆, -⟩ := parseReturnType_gives hReady (hK₅.target_eq.trans hT) hty
+    have htySum := (parseReturnType_summary hReady (hK₅.target_eq.trans hT) hty).weaken
+      (show 0 ≤ 1 by decide)
+    have hcol := PastSummary.tok hs₆
+      (by simpa [hzk] using ScanSummary.colon.weaken (show 0 ≤ 1 by decide))
+    rw [Parse.pure_bind] at h
+    apply tail (some ty) s₆ hR₆ ?_ h
+    simpa [List.flatten_append, keywordWord, identWord, hk, htn, hzk, typeAnnotation,
+      TypeExpr.tokens, punctWord, List.append_assoc] using hhead.trans (hcol.trans htySum)
+  · rw [if_neg hc, Parse.pure_bind] at h
+    apply tail none s₅ hR₅ ?_ h
+    simpa [List.flatten_append, keywordWord, identWord, hk, htn, typeAnnotation,
+      List.append_assoc] using hhead
+
+theorem parseLocalFunction_summary {T : Edition} {f : Nat}
+    (hTrace : TracesS 0 T (Parse.parseBlock f))
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "function")
+    (h : Parse.parseLocalFunction (Parse.parseBlock f) s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  simp only [Parse.parseLocalFunction] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs), get_bind] at h
+  obtain ⟨_, h⟩ := pass_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨⟨name, tps, ps, rt⟩, s₁, hsig, h⟩ := h
+  obtain ⟨hR₁, hK₁, -⟩ := parseSignature_gives hR hT hsig
+  have hsigSum := parseSignature_summary hR hT hs hk hsig
+  rw [Parse.bind_ok] at h
+  obtain ⟨body, s₂, hb, h⟩ := h
+  obtain ⟨s₂', hb', hstate⟩ := inFunctionBody_inv hb
+  have hR₁' : Ready { s₁ with inFunction := true, loopDepth := 0 } :=
+    ⟨hR₁.1, hR₁.2.1, hR₁.2.2.1, hR₁.2.2.2⟩
+  have hbody := hTrace _ _ _ hR₁' (hK₁.target_eq.trans hT) hb'
+  have hbodySum : PastSummary 0 s₁ s₂ body.blockWords.flatten := by
+    simpa only [PastSummary, hstate] using hbody
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  simpa [Stmt.blockWords, List.flatten_append, lineBreak, List.append_assoc] using
+    hsigSum.trans (hbodySum.weaken (show 0 ≤ 1 by decide))
+
+theorem forInit_summary {T : Edition} (hCB : GivesBlock T blk)
+    {s s' : ParseState} {i : Option VarDecl} (hR : Ready s) (hT : s.target = T)
+    (h : Parse.unlessPunct ";" (Parse.parseForDeclaration blk) s = .ok i s') :
+    PastSummary 1 s s' (match i with
+      | none => []
+      | some d => ([d.kind.word, identWord d.name] ++ typeAnnotation d.type ++
+          (match d.init with | some e => punctWord "=" :: e.words | none => [])).flatten) := by
+  simp only [Parse.unlessPunct] at h
+  rw [Parse.bind_eq (peek_eq' _)] at h
+  split at h
+  · rw [Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact PastSummary.refl 1 s
+  · rw [Parse.pure_bind, Parse.bind_ok] at h
+    obtain ⟨d, s₁, hd, h⟩ := h
+    rw [Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨x, r, hs⟩ := hR.cons
+    simp only [Parse.parseForDeclaration] at hd
+    rw [Parse.bind_eq (Parse.peek_eq hs)] at hd
+    obtain ⟨hk, hd⟩ := pass_inv hd
+    have hkind : x.kind = .keyword "const" ∨ x.kind = .ident "let" := by
+      simpa only [Bool.or_eq_true, Token.isKeyword, Token.isIdent, beq_iff_eq] using hk
+    rw [Parse.bind_ok] at hd
+    obtain ⟨d', s₂, hdecl, hd⟩ := hd
+    obtain ⟨_, hd⟩ := fail_inv hd
+    rw [Parse.pure_ok] at hd
+    obtain ⟨rfl, rfl⟩ := hd
+    exact parseDeclaration_summary hCB hR hT hs hkind hdecl
+
+theorem forPart_summary {T : Edition} (hCB : GivesBlock T blk)
+    {stop : String} {s s' : ParseState} {e : Option Expr}
+    (hR : Ready s) (hT : s.target = T)
+    (h : Parse.unlessPunct stop (do Parse.parseExpression blk (← Parse.budget)) s = .ok e s') :
+    PastSummary 1 s s' (e.elim [] Expr.tokens) := by
+  simp only [Parse.unlessPunct] at h
+  rw [Parse.bind_eq (peek_eq' _)] at h
+  split at h
+  · rw [Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact PastSummary.refl 1 s
+  · rw [Parse.pure_bind, Parse.bind_ok] at h
+    obtain ⟨value, s₁, he, h⟩ := h
+    rw [Parse.bind_eq (Parse.budget_eq _)] at he
+    rw [Parse.pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ((exprs_give T hCB _).1 _ _ _ hR hT he).pastSummary
+
+theorem parseFor_summary {T : Edition} {f : Nat}
+    (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
+    (hTrace : TracesS 1 T (Parse.parseBranch f))
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "for")
+    (h : Parse.parseFor (f + 1) s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  simp only [Parse.parseFor] at h
+  rw [Parse.bind_eq (advance_past hR hs hx)] at h
+  have hR₁ := hR.past hs (hR.more hs hx)
+  rw [Parse.bind_ok] at h
+  obtain ⟨lp, s₂, hlp, h⟩ := h
+  obtain ⟨hlk, r₂, hsl, rfl, hR₂⟩ := expectPunct_inv hR₁ hlp
+  rw [Parse.bind_ok] at h
+  obtain ⟨init, s₃, hinit, h⟩ := h
+  obtain ⟨hR₃, hK₃, -⟩ := forInit_inv hCB hR₂ hT hinit
+  have hi := forInit_summary hCB hR₂ hT hinit
+  rw [Parse.bind_ok] at h
+  obtain ⟨sm, s₄, hsm, h⟩ := h
+  obtain ⟨hsmk, r₄, hs₄, rfl, hR₄⟩ := expectPunct_inv hR₃ hsm
+  have hK₄ : Kept s (past s₃ sm r₄) :=
+    (Kept.past _ _ _).trans ((Kept.past _ _ _).trans (hK₃.trans (Kept.past _ _ _)))
+  rw [Parse.bind_ok] at h
+  obtain ⟨test, s₅, htest, h⟩ := h
+  obtain ⟨hR₅, hK₅, -⟩ := forPart_inv hCB (.inl rfl) hR₄ (hK₄.target_eq.trans hT) htest
+  have ht := forPart_summary hCB hR₄ (hK₄.target_eq.trans hT) htest
+  rw [Parse.bind_ok] at h
+  obtain ⟨sm₂, s₆, hsm₂, h⟩ := h
+  obtain ⟨hsmk₂, r₆, hs₆, rfl, hR₆⟩ := expectPunct_inv hR₅ hsm₂
+  have hK₆ : Kept s (past s₅ sm₂ r₆) := hK₄.trans (hK₅.trans (Kept.past _ _ _))
+  rw [Parse.bind_ok] at h
+  obtain ⟨update, s₇, hupdate, h⟩ := h
+  obtain ⟨hR₇, hK₇, -⟩ := forPart_inv hCB (.inr rfl) hR₆ (hK₆.target_eq.trans hT) hupdate
+  have hu := forPart_summary hCB hR₆ (hK₆.target_eq.trans hT) hupdate
+  rw [Parse.bind_ok] at h
+  obtain ⟨rp, s₈, hrp, h⟩ := h
+  obtain ⟨hrk, r₈, hs₈, rfl, hR₈⟩ := expectPunct_inv hR₇ hrp
+  have hK₈ : Kept s (past s₇ rp r₈) := hK₆.trans (hK₇.trans (Kept.past _ _ _))
+  rw [Parse.bind_ok] at h
+  obtain ⟨body, s₉, hb, h⟩ := h
+  have hbody := withLoop_traces hTrace _ _ _ hR₈ (hK₈.target_eq.trans hT) hb
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hsemi := PastSummary.tok hs₄ (by simpa [hsmk] using ScanSummary.semicolon)
+  have hsemi₂ := PastSummary.tok hs₆ (by simpa [hsmk₂] using ScanSummary.semicolon)
+  have hinner := (((hi.trans hsemi).trans ht).trans hsemi₂).trans hu
+  have hparen := hinner.enclosed hsl hs₈ (.inl hlk) (.inl hrk)
+  have hfor := PastSummary.tok hs
+    (by simpa [hk] using (ScanSummary.keyword "for").weaken (show 0 ≤ 1 by decide))
+  have hsum := (hfor.trans (hparen.weaken (show 0 ≤ 1 by decide))).trans hbody
+  cases init with
+  | none =>
+    cases test <;> cases update <;>
+      simpa [Stmt.blockWords, keywordWord, punctWord, Expr.tokens, lineBreak,
+        hk, hlk, hrk, hsmk, hsmk₂, List.append_assoc] using hsum
+  | some d =>
+    obtain ⟨kind, name, ty, value⟩ := d
+    cases value <;> cases test <;> cases update <;>
+      simpa [Stmt.blockWords, keywordWord, punctWord, Expr.tokens, lineBreak,
+        List.flatten_append, hk, hlk, hrk, hsmk, hsmk₂, List.append_assoc] using hsum
+
+theorem forOfTail_summary {T : Edition} {f : Nat}
+    (hCB : GivesBlock T blk) (hTrace : TracesS 1 T (Parse.parseBranch f))
+    {s₀ s₁ s s' : ParseState} {x lp : Token} {r rlp : List Token}
+    {headWords : List TokenKind} {make : Span → Expr → Stmt → Stmt} {start : Pos} {st : Stmt}
+    (hR : Ready s) (hT : s.target = T)
+    (hs : s₀.rest = x :: r) (hk : x.kind = .keyword "for")
+    (hsl : s₁.rest = lp :: rlp) (hlk : lp.kind = .punct "(")
+    (hbetween : s₁ = past s₀ x r)
+    (hprefix : PastSummary 1 (past s₁ lp rlp) s headWords)
+    (hwords : ∀ sp it body, (make sp it body).blockWords.flatten =
+      .keyword "for" :: .punct "(" :: headWords ++ .ident "of" :: it.tokens ++
+        .punct ")" :: body.blockWords.flatten)
+    (h : (do
+      let t ← Parse.peek
+      unless t.isIdent "of" do Parse.failAt t "'for … in' loops are not supported"
+      discard Parse.advance
+      let it ← Parse.parseAssign blk (← Parse.budget)
+      let _ ← Parse.expectPunct ")"
+      let body ← Parse.withLoop (Parse.parseBranch f)
+      pure (make (← Parse.spanFrom start) it body)) s = .ok st s') :
+    PastSummary 1 s₀ s' st.blockWords.flatten := by
+  obtain ⟨o, ro, hso⟩ := hR.cons
+  rw [Parse.bind_eq (Parse.peek_eq hso)] at h
+  obtain ⟨hof, h⟩ := pass_inv h
+  dsimp only at h
+  have hok : o.kind = .ident "of" := by simpa [Token.isIdent] using hof
+  have hone : o.kind ≠ .eof := by rw [hok]; simp
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hso hone)),
+    Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨it, s₂, hit, h⟩ := h
+  have git := (exprs_give T hCB _).2.1 _ _ _
+    (hR.past hso (hR.more hso hone)) hT hit
+  rw [Parse.bind_ok] at h
+  obtain ⟨rp, s₃, hrp, h⟩ := h
+  obtain ⟨hrk, r₃, hs₃, rfl, hR₃⟩ := expectPunct_inv git.ready hrp
+  rw [Parse.bind_ok] at h
+  obtain ⟨body, s₄, hb, h⟩ := h
+  have hbody := withLoop_traces hTrace _ _ _ hR₃ (git.kept.target_eq.trans hT) hb
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have ho := PastSummary.tok hso
+    (by simpa [hok] using (ScanSummary.ident "of").weaken (show 0 ≤ 1 by decide))
+  have hparen := ((hprefix.trans ho).trans git.pastSummary).enclosed hsl hs₃
+    (.inl hlk) (.inl hrk)
+  have hfor := PastSummary.tok hs
+    (by simpa [hk] using (ScanSummary.keyword "for").weaken (show 0 ≤ 1 by decide))
+  subst s₁
+  rw [hwords]
+  simpa [hk, hlk, hrk, hok, List.append_assoc] using
+    (hfor.trans (hparen.weaken (show 0 ≤ 1 by decide))).trans hbody
+
+theorem parseForOf_summary {T : Edition} {f : Nat}
+    (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
+    (hTrace : TracesS 1 T (Parse.parseBranch f))
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "for")
+    (h : Parse.parseForOf (f + 1) s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  simp only [Parse.parseForOf] at h
+  rw [Parse.bind_eq (advance_past hR hs hx)] at h
+  have hR₁ := hR.past hs (hR.more hs hx)
+  rw [Parse.bind_eq (peek_eq' _)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨lp, s₂, hlp, h⟩ := h
+  obtain ⟨hlk, r₂, hsl, rfl, hR₂⟩ := expectPunct_inv hR₁ hlp
+  obtain ⟨kw, r₃, hs₃⟩ := hR₂.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  have choose : ∀ (kind : VarKind),
+      [kw.kind] = kind.word →
+      ((do
+        discard Parse.advance
+        let t ← Parse.peek
+        if t.isPunct "[" then
+          Parse.parseForOfPattern (Parse.inFunctionBody (Parse.parseBlock f)) (Parse.parseBranch f)
+            x.span.start kind
+        else do
+          if t.isPunct "{" then Parse.failAt t "object destructuring is not supported"
+          let name ← Parse.readName
+          let t ← Parse.peek
+          unless t.isIdent "of" do Parse.failAt t "'for … in' loops are not supported"
+          discard Parse.advance
+          let it ← Parse.parseAssign (Parse.inFunctionBody (Parse.parseBlock f)) (← Parse.budget)
+          let _ ← Parse.expectPunct ")"
+          let body ← Parse.withLoop (Parse.parseBranch f)
+          pure (.forOfStmt (← Parse.spanFrom x.span.start) kind name it body)) (past (past s x r) lp r₂) =
+            .ok st s') →
+      PastSummary 1 s s' st.blockWords.flatten := by
+    intro kind hkind h
+    have hkne : kw.kind ≠ .eof := by
+      cases kind <;>
+        simp only [VarKind.word, keywordWord, identWord, List.cons.injEq, and_true] at hkind
+      all_goals rw [hkind]; simp
+    have hkwScan : ScanSummary 1 false [kw.kind] := by
+      cases kind <;>
+        simp only [VarKind.word, keywordWord, identWord, List.cons.injEq, and_true] at hkind
+      · simpa [hkind] using (ScanSummary.keyword "const").weaken (show 0 ≤ 1 by decide)
+      · simpa [hkind] using (ScanSummary.ident "let").weaken (show 0 ≤ 1 by decide)
+    have hkw : PastSummary 1 (past (past s x r) lp r₂)
+        (past (past (past s x r) lp r₂) kw r₃) kind.word := by
+      rw [← hkind]
+      exact PastSummary.tok hs₃ hkwScan
+    rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₂ hs₃ hkne))] at h
+    have hR₃ := hR₂.past hs₃ (hR₂.more hs₃ hkne)
+    obtain ⟨z, r₄, hs₄⟩ := hR₃.cons
+    rw [Parse.bind_eq (Parse.peek_eq hs₄)] at h
+    by_cases hb : z.isPunct "[" = true
+    · rw [if_pos hb] at h
+      simp only [Parse.parseForOfPattern] at h
+      rw [Parse.bind_ok] at h
+      obtain ⟨pat, s₄, hp, h⟩ := h
+      obtain ⟨hR₄, hK₄, -⟩ := readPattern_inv hR₃ hT hp
+      have hzk : z.kind = .punct "[" := by simpa [Token.isPunct] using hb
+      have hpskel : skel pat.words.flatten = [.punct "[", .punct "]"] := by
+        obtain ⟨inner, hin, hik⟩ := pat.words_inner
+        have hq : skel inner = [] := by
+          simp only [skel, List.filter_eq_nil_iff]
+          intro k hk
+          rcases hik k hk with rfl | rfl | ⟨n, rfl⟩ <;> simp [skelKind]
+        rw [hin]
+        rw [show TokenKind.punct "[" :: (inner ++ [.punct "]"]) =
+          [.punct "["] ++ inner ++ [.punct "]"] by simp, skel_append, skel_append, hq]
+        rfl
+      have hpat := PastSummary.of_skel
+        ((readPattern_skel hR₃ hs₄ hzk hp).of_eq hpskel.symm) pat.scanSafe
+      have hhead := hkw.trans hpat
+      have htail := h
+      rw [Parse.bind_eq (peek_eq' _)] at htail
+      obtain ⟨hof, _⟩ := pass_inv htail
+      have heq : (do
+          let t ← Parse.peek
+          unless t.isIdent "of" do Parse.failAt t "'for … in' loops are not supported"
+          discard Parse.advance
+          let it ← Parse.parseAssign (Parse.inFunctionBody (Parse.parseBlock f)) (← Parse.budget)
+          let _ ← Parse.expectPunct ")"
+          let body ← Parse.withLoop (Parse.parseBranch f)
+          pure (Stmt.forOfPattern (← Parse.spanFrom x.span.start) kind pat it body)) s₄ = .ok st s' := by
+        rw [Parse.bind_eq (peek_eq' _), if_pos hof, Parse.pure_bind]
+        rw [Parse.bind_eq (peek_eq' _), if_pos hof, Parse.pure_bind] at h
+        exact h
+      apply forOfTail_summary (make := fun sp it body => .forOfPattern sp kind pat it body)
+        hCB hTrace hR₄ (hK₄.target_eq.trans hT)
+        hs hk hsl hlk rfl hhead ?_ heq
+      intro sp it body
+      simp [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak, Expr.tokens,
+        List.append_assoc]
+    · rw [if_neg hb] at h
+      obtain ⟨_, h⟩ := fail_inv h
+      rw [Parse.bind_ok] at h
+      obtain ⟨name, s₄, hn, h⟩ := h
+      obtain ⟨tn, rn, htn, _, hsn, rfl, hR₄⟩ := readName_inv hR₃ hn
+      have hnSum := PastSummary.tok hsn
+        (by simpa [htn] using (ScanSummary.ident name).weaken (show 0 ≤ 1 by decide))
+      apply forOfTail_summary (make := fun sp it body => .forOfStmt sp kind name it body)
+        hCB hTrace hR₄ hT hs hk hsl hlk rfl
+        (hkw.trans hnSum) ?_ h
+      intro sp it body
+      simp [Stmt.blockWords, keywordWord, punctWord, identWord, lineBreak, Expr.tokens,
+        htn, List.append_assoc]
+  by_cases hc : kw.isKeyword "const" = true
+  · rw [if_pos hc, Parse.pure_bind] at h
+    apply choose .const (by simpa [Token.isKeyword, VarKind.word, keywordWord] using hc) h
+  · rw [if_neg hc] at h
+    by_cases hl : kw.isIdent "let" = true
+    · rw [if_pos hl, Parse.pure_bind] at h
+      apply choose .«let» (by simpa [Token.isIdent, VarKind.word, identWord] using hl) h
+    · rw [if_neg hl] at h
+      exact absurd h (failAt_bind_ne_ok _ _ _ _ _ _)
+
+theorem parseClauseBreak_summary {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hs : s.rest = x :: r) (hk : x.kind = .keyword "break")
+    (h : Parse.parseClauseBreak s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  simp only [Parse.parseClauseBreak] at h
+  rw [Parse.bind_eq (advance_past hR hs hx), Parse.bind_eq (peek_eq' _)] at h
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_ok] at h
+  obtain ⟨_, s₂, hend, h⟩ := h
+  have hsum := endStatement_summary (hR.past hs (hR.more hs hx)) hend
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hkw := PastSummary.tok hs
+    (by simpa [hk] using (ScanSummary.keyword "break").weaken (show 0 ≤ 1 by decide))
+  simpa [Stmt.blockWords, keywordWord, punctWord, hk] using hkw.trans hsum
+
+theorem clauseStep_summary {T : Edition} {p : ParseM Stmt}
+    (hp : GivesS T p) (ht : TracesS 1 T p) {s₀ : ParseState} {items items' : Array Stmt}
+    {b : Bool} {s s' : ParseState} (hT : s₀.target = T)
+    (hI : Ready s ∧ Kept s₀ s ∧
+      PastSummary 1 s₀ s (Stmt.blockWordsOf items.toList).flatten)
+    (h : Parse.clauseStep p items s = .ok (items', b) s') :
+    Ready s' ∧ Kept s₀ s' ∧
+      PastSummary 1 s₀ s' (Stmt.blockWordsOf items'.toList).flatten := by
+  obtain ⟨hR, hK, hsum⟩ := hI
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.clauseStep] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+  by_cases hc : (x.isPunct "}" || x.isKeyword "case" || x.isKeyword "default") = true
+  · rw [if_pos hc, Parse.pure_ok] at h
+    obtain ⟨heq, rfl⟩ := h
+    cases heq
+    exact ⟨hR, hK, hsum⟩
+  rw [if_neg hc, Parse.pure_bind] at h
+  by_cases he : x.isEof = true
+  · rw [if_pos he] at h
+    exact absurd h (unexpected_bind_ne_ok _ _ _ _ _ _)
+  rw [if_neg he, Parse.pure_bind] at h
+  by_cases hb : x.isKeyword "break" = true
+  · rw [if_pos hb, Parse.bind_ok] at h
+    obtain ⟨y, s₁, hy, h⟩ := h
+    have hk : x.kind = .keyword "break" := by simpa [Token.isKeyword] using hb
+    have hx : x.kind ≠ .eof := by rw [hk]; simp
+    obtain ⟨hR₁, hK₁, -⟩ := parseClauseBreak_inv hR hs hx hy
+    have hys := parseClauseBreak_summary hR hs hk hy
+    rw [Parse.pure_ok] at h
+    obtain ⟨heq, rfl⟩ := h
+    cases heq
+    refine ⟨hR₁, hK.trans hK₁, ?_⟩
+    simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak]
+      using hsum.trans hys
+  · rw [if_neg hb, Parse.pure_bind, Parse.bind_ok] at h
+    obtain ⟨y, s₁, hy, h⟩ := h
+    obtain ⟨hR₁, hK₁, -⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hy
+    have hys := ht _ _ _ hR (hK.target_eq.trans hT) hy
+    rw [Parse.pure_ok] at h
+    obtain ⟨heq, rfl⟩ := h
+    cases heq
+    refine ⟨hR₁, hK.trans hK₁, ?_⟩
+    simpa [Stmt.blockWordsOf_append, Stmt.blockWordsOf, List.flatten_append, lineBreak]
+      using hsum.trans hys
+
+theorem clauseTail_summary {T : Edition} {f : Nat}
+    (hS : GivesS T (Parse.parseStatement f)) (hTrace : TracesS 1 T (Parse.parseStatement f))
+    {s s' : ParseState} {test : Option Expr} {c : Option Expr × List Stmt}
+    (hR : Ready s) (hT : s.target = T)
+    (h : (Parse.expectPunct ":" >>= fun _ => Parse.budget >>= fun b =>
+      Parse.iterate b #[] (Parse.clauseStep (Parse.parseStatement f)) >>= fun body =>
+        pure (test, body.toList)) s = .ok c s') :
+    c.1 = test ∧ PastSummary 1 s s' (.punct ":" :: (Stmt.blockWordsOf c.2).flatten) := by
+  rw [Parse.bind_ok] at h
+  obtain ⟨colon, s₁, hc, h⟩ := h
+  obtain ⟨hck, r₁, hs₁, rfl, hR₁⟩ := expectPunct_inv hR hc
+  rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨items, s₂, hit, h⟩ := h
+  obtain ⟨_, _, hbody⟩ := (iterate_inv
+    (I := fun a st => Ready st ∧ Kept (past s colon r₁) st ∧
+      PastSummary 1 (past s colon r₁) st (Stmt.blockWordsOf a.toList).flatten)
+    (fun _ _ _ _ _ hI hst => clauseStep_summary hS hTrace
+      (show (past s colon r₁).target = T from hT) hI hst) _ #[] _ items s₂
+    ⟨hR₁, Kept.refl _, PastSummary.refl 1 _⟩ hit).1
+  rw [Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  exact ⟨rfl, by simpa [hck] using
+    (PastSummary.tok hs₁ (by simpa [hck] using ScanSummary.colon.weaken (show 0 ≤ 1 by decide))).trans hbody⟩
+
+theorem parseClause_summary {T : Edition} {f : Nat}
+    (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
+    (hS : GivesS T (Parse.parseStatement f)) (hTrace : TracesS 1 T (Parse.parseStatement f))
+    {s s' : ParseState} {c : Option Expr × List Stmt}
+    (hR : Ready s) (hT : s.target = T)
+    (h : Parse.parseClause (f + 1) s = .ok c s') :
+    PastSummary 1 s s' (Stmt.clauseBlockWords [c]).flatten := by
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.parseClause] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨t, s₁, ht, h⟩ := h
+  obtain ⟨rfl, hpast⟩ := advance_inv hR hs ht
+  by_cases hx : t.kind = .eof
+  · rw [if_neg (show ¬ t.isKeyword "case" = true by simp [Token.isKeyword, hx]),
+      if_neg (show ¬ t.isKeyword "default" = true by simp [Token.isKeyword, hx])] at h
+    exact absurd h (unexpected_bind_ne_ok _ _ _ _ _ _)
+  obtain ⟨rfl, hR₁⟩ := hpast hx
+  by_cases hc : t.isKeyword "case" = true
+  · have hk : t.kind = .keyword "case" := by simpa [Token.isKeyword] using hc
+    rw [if_pos hc, Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+    obtain ⟨e, s₂, he, h⟩ := h
+    have ge := (exprs_give T hCB _).1 _ _ _ hR₁ hT he
+    obtain ⟨_, h⟩ := pass_inv h
+    rw [Parse.pure_bind] at h
+    obtain ⟨hct, htail⟩ := clauseTail_summary hS hTrace ge.ready (ge.kept.target_eq.trans hT) h
+    have hkw := PastSummary.tok hs
+      (by simpa [hk] using (ScanSummary.keyword "case").weaken (show 0 ≤ 1 by decide))
+    obtain ⟨ct, cb⟩ := c
+    dsimp only at hct
+    subst ct
+    simpa [Stmt.clauseBlockWords, keywordWord, punctWord, lineBreak, Expr.tokens,
+      hk, List.append_assoc] using (hkw.trans ge.pastSummary).trans htail
+  · rw [if_neg hc] at h
+    by_cases hd : t.isKeyword "default" = true
+    · have hk : t.kind = .keyword "default" := by simpa [Token.isKeyword] using hd
+      rw [if_pos hd, Parse.pure_bind] at h
+      obtain ⟨hct, htail⟩ := clauseTail_summary hS hTrace hR₁ hT h
+      have hkw := PastSummary.tok hs
+        (by simpa [hk] using (ScanSummary.keyword "default").weaken (show 0 ≤ 1 by decide))
+      obtain ⟨ct, cb⟩ := c
+      dsimp only at hct
+      subst ct
+      simpa [Stmt.clauseBlockWords, keywordWord, punctWord, lineBreak, hk] using hkw.trans htail
+    · rw [if_neg hd] at h
+      exact absurd h (unexpected_bind_ne_ok _ _ _ _ _ _)
+
+theorem Stmt.clauseBlockWords_append (a b : List (Option Expr × List Stmt)) :
+    Stmt.clauseBlockWords (a ++ b) = Stmt.clauseBlockWords a ++ Stmt.clauseBlockWords b := by
+  induction a with
+  | nil => rfl
+  | cons c cs ih =>
+    obtain ⟨test, body⟩ := c
+    cases test <;> simp [Stmt.clauseBlockWords, ih, List.append_assoc]
+
+theorem clauseBlockStep_summary {T : Edition} {p : ParseM (Option Expr × List Stmt)}
+    (hp : GivesC T p)
+    (ht : ∀ s c s', Ready s → s.target = T → p s = .ok c s' →
+      PastSummary 1 s s' (Stmt.clauseBlockWords [c]).flatten)
+    {s₀ s s' : ParseState} {items items' : Array (Option Expr × List Stmt)} {b : Bool}
+    (hT : s₀.target = T)
+    (hI : Ready s ∧ Kept s₀ s ∧ PastSummary 1 s₀ s (Stmt.clauseBlockWords items.toList).flatten)
+    (h : Parse.blockStep p items s = .ok (items', b) s') :
+    Ready s' ∧ Kept s₀ s' ∧ PastSummary 1 s₀ s' (Stmt.clauseBlockWords items'.toList).flatten := by
+  obtain ⟨hR, hK, hsum⟩ := hI
+  obtain ⟨x, r, hs⟩ := hR.cons
+  simp only [Parse.blockStep] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+  by_cases hc : x.isPunct "}" = true
+  · rw [if_pos hc, Parse.pure_ok] at h
+    obtain ⟨heq, rfl⟩ := h
+    cases heq
+    exact ⟨hR, hK, hsum⟩
+  rw [if_neg hc, Parse.pure_bind] at h
+  by_cases he : x.isEof = true
+  · rw [if_pos he] at h
+    exact absurd h (unexpected_bind_ne_ok _ _ _ _ _ _)
+  rw [if_neg he, Parse.pure_bind, Parse.bind_ok] at h
+  obtain ⟨c, s₁, hc, h⟩ := h
+  obtain ⟨hR₁, hK₁, -⟩ := hp _ _ _ hR (hK.target_eq.trans hT) hc
+  have hcs := ht _ _ _ hR (hK.target_eq.trans hT) hc
+  rw [Parse.pure_ok] at h
+  obtain ⟨heq, rfl⟩ := h
+  cases heq
+  exact ⟨hR₁, hK.trans hK₁, by
+    simpa [Stmt.clauseBlockWords_append, List.flatten_append] using hsum.trans hcs⟩
+
+theorem parseStatement_switch_traces {T : Edition} {f : Nat}
+    (hCB : GivesBlock T (Parse.inFunctionBody (Parse.parseBlock f)))
+    (hC : GivesC T (Parse.parseClause f))
+    (hCTrace : ∀ s c s', Ready s → s.target = T → Parse.parseClause f s = .ok c s' →
+      PastSummary 1 s s' (Stmt.clauseBlockWords [c]).flatten)
+    {s s' : ParseState} {st : Stmt} {x : Token} {r : List Token}
+    (hR : Ready s) (hT : s.target = T) (hs : s.rest = x :: r)
+    (hk : x.kind = .keyword "switch")
+    (h : Parse.parseStatement (f + 1) s = .ok st s') :
+    PastSummary 1 s s' st.blockWords.flatten := by
+  simp only [Parse.parseStatement] at h
+  rw [Parse.bind_eq (Parse.peek_eq hs), hk] at h
+  simp only at h
+  have hx : x.kind ≠ .eof := by rw [hk]; simp
+  rw [Parse.bind_eq (Parse.discard_eq (advance_past hR hs hx))] at h
+  have hR₁ := hR.past hs (hR.more hs hx)
+  obtain ⟨disc, s₂, hR₂, hK₂, hdisc, _, h⟩ := parenTest_traces hCB hR₁ hT h
+  rw [Parse.bind_ok] at h
+  obtain ⟨lb, s₃, hlb, h⟩ := h
+  obtain ⟨hlk, r₃, hs₃, rfl, hR₃⟩ := expectPunct_inv hR₂ hlb
+  rw [Parse.bind_eq (Parse.budget_eq _), Parse.bind_ok] at h
+  obtain ⟨clauses, s₄, hit, h⟩ := h
+  obtain ⟨hR₄, _, hclauses⟩ := (iterate_inv
+    (I := fun a st => Ready st ∧ Kept (past s₂ lb r₃) st ∧
+      PastSummary 1 (past s₂ lb r₃) st (Stmt.clauseBlockWords a.toList).flatten)
+    (fun _ _ _ _ _ hI hst => clauseBlockStep_summary (s₀ := past s₂ lb r₃) hC hCTrace
+      (hK₂.target_eq.trans hT) hI hst) _ #[] _ clauses s₄
+    ⟨hR₃, Kept.refl _, PastSummary.refl 1 _⟩ hit).1
+  rw [Parse.bind_ok] at h
+  obtain ⟨rb, s₅, hrb, h⟩ := h
+  obtain ⟨hrk, r₅, hs₅, rfl, _⟩ := expectPunct_inv hR₄ hrb
+  obtain ⟨_, h⟩ := fail_inv h
+  rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
+  obtain ⟨rfl, rfl⟩ := h
+  have hbrace := hclauses.enclosed hs₃ hs₅ (.inr (.inr hlk)) (.inr (.inr hrk))
+  have hkw := PastSummary.tok hs
+    (by simpa [hk] using (ScanSummary.keyword "switch").weaken (show 0 ≤ 1 by decide))
+  simpa [Stmt.blockWords, keywordWord, punctWord, Expr.tokens, lineBreak,
+    hk, hlk, hrk, List.append_assoc] using
+      (hkw.trans (hdisc.weaken (show 0 ≤ 1 by decide))).trans
+        (hbrace.weaken (show 0 ≤ 1 by decide))
+
 theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement f) := by
   induction f using Nat.strongRecOn with
   | ind f ih =>
@@ -8935,13 +9629,14 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
       exact absurd h (outOfFuel_ne_ok _ _ _)
     | succ f =>
       have outputs := stmts_give_with_traces T f (fun g hg => ih g (by omega))
-      have hBr : TracesS 1 T (Parse.parseBranch f) := by
-        cases f with
+      have branchTrace (g : Nat) (hg : g ≤ f) : TracesS 1 T (Parse.parseBranch g) := by
+        cases g with
         | zero =>
           intro _ _ _ _ _ h
           simp only [Parse.parseBranch] at h
           exact absurd h (outOfFuel_ne_ok _ _ _)
         | succ g => exact parseBranch_traces (ih g (by omega))
+      have hBr := branchTrace f (Nat.le_refl _)
       intro s st s' hR hT h
       have horiginal := h
       obtain ⟨x, r, hs⟩ := hR.cons
@@ -8989,6 +9684,40 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
         · subst htry
           simp only at h
           exact parseTry_traces outputs.block outputs.blockTrace hR hT hs hk h
+        by_cases hfunction : word = "function"
+        · subst hfunction
+          simp only at h
+          exact parseLocalFunction_summary outputs.blockTrace hR hT hs hk h
+        by_cases hfor : word = "for"
+        · subst hfor
+          simp only at h
+          rw [Parse.bind_eq (Parse.countedFor_eq s)] at h
+          cases f with
+          | zero =>
+            split at h <;> simp only [Parse.parseFor, Parse.parseForOf] at h <;>
+              exact absurd h (outOfFuel_ne_ok _ _ _)
+          | succ g =>
+            split at h
+            · exact parseFor_summary (outputs.previousCallback g rfl)
+                (branchTrace g (by omega)) hR hT hs hk h
+            · exact parseForOf_summary (outputs.previousCallback g rfl)
+                (branchTrace g (by omega)) hR hT hs hk h
+        by_cases hswitch : word = "switch"
+        · subst hswitch
+          have hCTrace : ∀ s c s', Ready s → s.target = T →
+              Parse.parseClause f s = .ok c s' →
+              PastSummary 1 s s' (Stmt.clauseBlockWords [c]).flatten := by
+            cases f with
+            | zero =>
+              intro _ _ _ _ _ hc
+              simp only [Parse.parseClause] at hc
+              exact absurd hc (outOfFuel_ne_ok _ _ _)
+            | succ g =>
+              have previous := stmts_give_with_traces T g (fun k _ => ih k (by omega))
+              exact fun _ _ _ hR hT hc =>
+                parseClause_summary previous.callback previous.statement (ih g (by omega)) hR hT hc
+          exact parseStatement_switch_traces outputs.callback outputs.clause hCTrace
+            hR hT hs hk horiginal
         by_cases hret : word = "return"
         · subst hret
           exact (parseStatement_return_traces outputs.callback hR hT hs hk horiginal).1
@@ -8999,6 +9728,8 @@ theorem stmts_traces (T : Edition) (f : Nat) : TracesS 1 T (Parse.parseStatement
         · simp only [List.mem_cons, List.not_mem_nil, or_false] at hexpr
           rcases hexpr with rfl | rfl | rfl | rfl | rfl | rfl | rfl
           all_goals exact outputs.expressionTrace _ _ _ hR hT h
+        simp_all [Parse.failAt]
+        cases h
       | _ =>
         simp only at h
         exact outputs.expressionTrace _ _ _ hR hT h

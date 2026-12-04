@@ -133,16 +133,6 @@ theorem LineOK.ofWords : ∀ ws : List Word, (∀ w ∈ ws, w ≠ []) → LineOK
   | [], _ => LineOK.nil
   | w :: ws, h => LineOK.cons (h w (by simp)) (LineOK.ofWords ws (fun x hx => h x (by simp [hx])))
 
-theorem patternElemWords_ne : ∀ xs : List (Option String), ∀ w ∈ patternElemWords xs, w ≠ []
-  | [], _, hw => by simp [patternElemWords] at hw
-  | [x], w, hw => by cases x <;> simp_all [patternElemWords, identWord]
-  | x :: y :: ys, w, hw => by
-    simp only [patternElemWords, List.mem_append, List.mem_cons] at hw
-    rcases hw with hw | rfl | hw
-    · cases x <;> simp_all [identWord]
-    · simp [punctWord]
-    · exact patternElemWords_ne (y :: ys) w hw
-
 theorem ArrayPattern.line (p : ArrayPattern) : LineOK p.words := by
   have hm : ∀ w ∈ (match p.rest with
       | some r => (if p.elems.isEmpty then [] else [punctWord ","]) ++ [punctWord "...", identWord r]
