@@ -1219,30 +1219,105 @@ theorem WordsEnd.enclosed {a : List Word} (o c : String) (items : List (List Wor
     WordsEnd (a ++ enclose o c items) := by
   simpa [enclose] using WordsEnd.punct (a := a ++ punctWord o :: separated "," items) c
 
+theorem callbackGap_flatten (line : List Word) : (callbackGap line).flatten = [] := by
+  unfold callbackGap
+  split <;> rfl
+
+theorem callbackGap_append_punct (line : List Word) (p : String) (hp : p ≠ ">") :
+    callbackGap (line ++ [punctWord p]) = [lineBreak] := by
+  simp [callbackGap, punctWord, hp]
+
+theorem callbackGap_keyword (k : String) :
+    callbackGap [keywordWord k] = [lineBreak] := by
+  simp [callbackGap, keywordWord]
+
+theorem callbackGap_punct (p : String) (hp : p ≠ ">") :
+    callbackGap [punctWord p] = [lineBreak] :=
+  callbackGap_append_punct [] p hp
+
+theorem callbackGap_append (a b : List Word) (hb : b ≠ []) :
+    callbackGap (a ++ b) = callbackGap b := by
+  cases he : b.getLast? with
+  | none => exact (hb (List.getLast?_eq_none_iff.mp he)).elim
+  | some w =>
+    unfold callbackGap
+    rw [List.getLast?_append, he]
+    rfl
+
+theorem callbackGap_cons_nonempty (w : Word) (ws : List Word) (h : ws ≠ []) :
+    callbackGap (w :: ws) = callbackGap ws :=
+  callbackGap_append [w] ws h
+
 theorem joinWordLines_flatten : ∀ ls : List (List Word),
     (joinWordLines ls).flatten = (ls.map List.flatten).flatten
   | [] => rfl
   | [_] => by simp [joinWordLines]
-  | _ :: _ :: _ => by simp [joinWordLines, lineBreak, joinWordLines_flatten]
+  | _ :: _ :: _ => by simp [joinWordLines, callbackGap_flatten, joinWordLines_flatten]
 
 theorem joinWordLines_trailing : ∀ ls : List (List Word), ls ≠ [] →
-    joinWordLines ls ++ [lineBreak] = ls.flatMap (· ++ [lineBreak])
+    joinWordLines ls ++ callbackGap (ls.getLastD []) =
+      ls.flatMap (fun line => line ++ callbackGap line)
   | [], h => absurd rfl h
   | [_], _ => by simp [joinWordLines]
   | l :: m :: ls, _ => by
-    simpa [joinWordLines, List.append_assoc] using
-      congrArg (l ++ lineBreak :: ·) (joinWordLines_trailing (m :: ls) (by simp))
+    simpa [joinWordLines, List.append_assoc, List.getLastD] using
+      congrArg (l ++ callbackGap l ++ ·) (joinWordLines_trailing (m :: ls) (by simp))
 
 theorem Stmt.lines_ne_nil (s : Stmt) (d : Nat) : s.lines d ≠ [] := by
   cases s <;> simp [Stmt.lines]
   · rename_i _ v; cases v <;> simp [Stmt.lines]
   · rename_i _ _ _ e; cases e <;> simp [Stmt.lines]
 
+theorem lastD_cons_nonempty {α : Type} (x z : α) (xs : List α) (h : xs ≠ []) :
+    (x :: xs).getLastD z = xs.getLastD z := by
+  cases xs <;> simp_all [List.getLastD]
+
+theorem lastD_append_nonempty {α : Type} (xs ys : List α) (z : α) (h : ys ≠ []) :
+    (xs ++ ys).getLastD z = ys.getLastD z := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.cons_append, lastD_cons_nonempty x z (xs ++ ys) (by simp [h])]
+    exact ih
+
+section
+
+attribute [local simp] callbackGap_append callbackGap_cons_nonempty callbackGap_punct
+  callbackGap_keyword Stmt.lines_ne_nil lastD_cons_nonempty lastD_append_nonempty
+
+theorem Stmt.callbackGap_last_lines : ∀ (s : Stmt) (d : Nat),
+    callbackGap (((s.lines d).map Prod.snd).getLastD []) = [lineBreak]
+  | .varDecl _ ⟨_, _, _, i⟩, _ => by
+    cases i <;> simp [Stmt.lines, VarDecl.words]
+  | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
+  | .returnStmt _ none, _ | .returnStmt _ (some _), _
+  | .breakStmt _, _ | .continueStmt _, _ | .empty _, _ | .throwStmt .., _ => by
+    simp [Stmt.lines, destructureWords, objectDestructureWords]
+  | .ifStmt _ _ t none, d | .forOfStmt _ _ _ _ t, d | .forOfPattern _ _ _ _ t, d
+  | .forStmt _ _ _ _ t, d | .whileStmt _ _ t, d | .funDecl _ _ _ _ _ t, d => by
+    simp only [Stmt.lines, List.map_cons]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.callbackGap_last_lines t _
+  | .ifStmt _ _ t (some e), d => by
+    simp only [Stmt.lines, List.map_cons, List.map_append]
+    rw [lastD_append_nonempty _ _ _ (by simp)]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.callbackGap_last_lines e _
+  | .tryCatch _ _ _ e, d => by
+    simp only [Stmt.lines, List.map_cons, List.map_append]
+    rw [lastD_append_nonempty _ _ _ (by simp)]
+    rw [lastD_cons_nonempty _ _ _ (by simp)]
+    exact Stmt.callbackGap_last_lines e _
+  | .block .., _ | .switchStmt .., _ => by
+    simp only [Stmt.lines, List.map_cons, List.map_append, List.map_nil]
+    rw [List.getLastD_concat]
+    exact callbackGap_punct _ (by decide)
+
 mutual
 
 theorem Stmt.blockWords_lines : ∀ (s : Stmt) (d : Nat),
     s.blockWords ++ [lineBreak] =
-      ((s.lines d).map Prod.snd).flatMap (· ++ [lineBreak])
+      ((s.lines d).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
   | .varDecl _ ⟨k, n, t, i⟩, d => by
     cases i <;> simp [Stmt.blockWords, Stmt.lines, VarDecl.words]
   | .destructure .., _ | .objectDestructure .., _ | .exprStmt .., _
@@ -1277,14 +1352,15 @@ theorem Stmt.blockWords_lines : ∀ (s : Stmt) (d : Nat),
     simp [Stmt.blockWords, Stmt.lines, ← Stmt.blockWords_lines b d, List.append_assoc]
 
 theorem Stmt.blockWordsOf_lines : ∀ (ss : List Stmt) (d : Nat),
-    Stmt.blockWordsOf ss = ((Stmt.linesOf d ss).map Prod.snd).flatMap (· ++ [lineBreak])
+    Stmt.blockWordsOf ss = ((Stmt.linesOf d ss).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
   | [], _ => rfl
   | s :: ss, d => by
     simp [Stmt.blockWordsOf, Stmt.linesOf, ← Stmt.blockWords_lines s d,
       ← Stmt.blockWordsOf_lines ss d, List.append_assoc]
 
 theorem Stmt.clauseBlockWords_lines : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
-    Stmt.clauseBlockWords cs = ((Stmt.clauseLines d cs).map Prod.snd).flatMap (· ++ [lineBreak])
+    Stmt.clauseBlockWords cs =
+      ((Stmt.clauseLines d cs).map Prod.snd).flatMap (fun line => line ++ callbackGap line)
   | [], _ => rfl
   | (t, b) :: cs, d => by
     cases t <;>
@@ -1293,21 +1369,31 @@ theorem Stmt.clauseBlockWords_lines : ∀ (cs : List (Option Expr × List Stmt))
 
 end
 
+end
+
 /-- A block arrow prints the same lines as an ordinary statement block. -/
 theorem Stmt.blockWords_eq_join (s : Stmt) (d : Nat) :
     s.blockWords = joinWordLines ((s.lines d).map Prod.snd) := by
   apply List.append_cancel_right (bs := [lineBreak])
+  rw [← s.callbackGap_last_lines d]
   rw [joinWordLines_trailing _ (by simpa using s.lines_ne_nil d)]
-  exact s.blockWords_lines d
+  simpa only [s.callbackGap_last_lines d] using s.blockWords_lines d
 
 theorem Touching.laid_join : ∀ {ls : List (List Word)} {ts : List Token},
     Touching ts (joinWordLines ls) → GtOK ts → Laid ts ls
   | [], ts, ht, _ => ht
-  | [l], ts, ht, hg => ⟨ts, [], by simp, ht, hg, by simp, rfl⟩
+  | [l], ts, ht, hg => ⟨ts, [], by simp, ht, hg, by simp [LineBoundary], rfl⟩
   | l :: m :: ls, ts, ht, hg => by
-    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split ht
-    obtain ⟨hn, hb⟩ := Touching.after_lineBreak hb
-    exact ⟨a, b, rfl, ha, hg.left, hn, Touching.laid_join hb hg.right⟩
+    obtain ⟨a, b, rfl, ha, hb⟩ := Touching.append_split (ws₁ := l)
+      (by simpa only [joinWordLines, List.append_assoc] using ht)
+    have hb' : LineBoundary l b ∧ Touching b (joinWordLines (m :: ls)) := by
+      unfold callbackGap at hb
+      split at hb
+      · rename_i h
+        exact ⟨fun _ _ => .inr (beq_iff_eq.mp h), hb⟩
+      · obtain ⟨hn, hb⟩ := Touching.after_lineBreak hb
+        exact ⟨fun y hy => .inl (hn y hy), hb⟩
+    exact ⟨a, b, rfl, ha, hg.left, hb'.1, Touching.laid_join hb'.2 hg.right⟩
 
 theorem Touching.laid_blockWords {s : Stmt} {ts : List Token}
     (ht : Touching ts s.blockWords) (hg : GtOK ts) :
@@ -5135,7 +5221,7 @@ theorem TokPred.stmt {P : List TokenKind → Prop} (hP : TokPred P) :
       hP.cons (k := .keyword "try") (by simp) (hP.append h.1 (hP.cons (k := .keyword "catch") (by simp)
         (hP.append (hP.enclosed (o := "(") (c := ")") (by simp) (by simp) (hP.one (k := .ident n) (by simp))) h.2)))
   | .funDecl _ n tps ps rt body, h => by
-    simpa [Stmt.blockWords, punctWord, keywordWord, identWord] using
+    simpa [Stmt.blockWords, callbackGap_flatten, punctWord, keywordWord, identWord] using
       hP.cons (k := .keyword "function") (by simp) (hP.cons (k := .ident n) (by simp) (hP.append (hP.typeParams tps)
         (hP.append (hP.params ps) (hP.append (hP.typeAnn rt) h))))
 

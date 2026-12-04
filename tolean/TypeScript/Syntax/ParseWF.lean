@@ -5981,13 +5981,21 @@ theorem ImportName.wordsOK {T : Edition} (n : ImportName) (hn : Word.ok T (ident
 /-- Every line that `st` prints, at every depth, has words that lex back. -/
 def StmtOK (T : Edition) (st : Stmt) : Prop := ∀ d, ∀ l ∈ st.lines d, WordsOK T l.2
 
+theorem WordsOK.callbackGap_ok {T : Edition} (line : List Word) : WordsOK T (callbackGap line) := by
+  unfold callbackGap
+  split
+  · exact WordsOK.nil
+  · exact WordsOK.cons (by simp [lineBreak, Word.ok]) WordsOK.nil
+
 theorem WordsOK.joinWordLines {T : Edition} : ∀ lines : List (List Word),
     (∀ ws ∈ lines, WordsOK T ws) → WordsOK T (joinWordLines lines)
   | [], _ => WordsOK.nil
   | [ws], h => h ws (by simp)
   | ws :: next :: more, h => by
+    change WordsOK T ((ws ++ callbackGap ws) ++ Syntax.joinWordLines (next :: more))
+    rw [List.append_assoc]
     exact (h ws (by simp)).append
-      (WordsOK.cons (by simp [lineBreak, Word.ok])
+      ((WordsOK.callbackGap_ok ws).append
         (WordsOK.joinWordLines (next :: more) (fun xs hx => h xs (by simp [hx]))))
 
 theorem StmtOK.blockWords {T : Edition} {st : Stmt} (h : StmtOK T st) :
@@ -9119,7 +9127,7 @@ theorem parseLocalFunction_summary {T : Edition} {f : Nat}
     simpa only [PastSummary, hstate] using hbody
   rw [Parse.bind_eq (Parse.spanFrom_eq _ _), Parse.pure_ok] at h
   obtain ⟨rfl, rfl⟩ := h
-  simpa [Stmt.blockWords, List.flatten_append, lineBreak, List.append_assoc] using
+  simpa [Stmt.blockWords, List.flatten_append, callbackGap_flatten, List.append_assoc] using
     hsigSum.trans (hbodySum.weaken (show 0 ≤ 1 by decide))
 
 theorem forInit_summary {T : Edition} (hCB : GivesBlock T blk)

@@ -74,6 +74,34 @@ theorem Fine.word {w : Word} (hw : w ≠ []) : Fine [w] := ⟨LineOK.word hw, by
 theorem Fine.cons {w : Word} {ws : List Word} (hw : w ≠ []) (h : Fine ws) : Fine (w :: ws) :=
   ⟨LineOK.cons hw h.1, by simp⟩
 
+/-- Join callback lines without putting a newline after a closing `>`. -/
+theorem Fine.callbackJoin {a b : List Word} (ha : Fine a) (hb : Fine b) :
+    Fine (a ++ callbackGap a ++ b) := by
+  unfold callbackGap
+  split
+  · simpa using ha.append hb
+  · rename_i hgap
+    rw [List.append_assoc]
+    change Fine (a ++ lineBreak :: b)
+    refine ⟨⟨breaksOK_append _ _ ha.1.1 ?_ ?_, ?_⟩, by simp [ha.2]⟩
+    · simpa [breaksOK, lineBreak] using hb.1.1
+    · intro w hw hgt
+      exfalso
+      apply hgap
+      rw [hw]
+      simpa using hgt
+    · cases a with
+      | nil => exact (ha.2 rfl).elim
+      | cons w a => exact ha.1.2
+
+theorem fine_joinWordLines : ∀ lines : List (List Word), lines ≠ [] →
+    (∀ line ∈ lines, Fine line) → Fine (joinWordLines lines)
+  | [], h, _ => (h rfl).elim
+  | [line], _, h => h line (by simp)
+  | line :: next :: more, _, h => by
+    exact (h line (by simp)).callbackJoin
+      (fine_joinWordLines (next :: more) (by simp) (fun xs hx => h xs (by simp [hx])))
+
 theorem fine_separated (sep : String) : ∀ items : List (List Word), (∀ x ∈ items, Fine x) →
     LineOK (separated sep items)
   | [], _ => LineOK.nil
@@ -170,6 +198,81 @@ theorem arrowParams_fine (parens : Bool) (ps : List Param) : Fine (arrowParams p
       obtain ⟨p, _, rfl⟩ := hx
       exact p.bindingWords_fine)
 
+theorem VarKind.word_ne (k : VarKind) : k.word ≠ [] := by cases k <;> simp [VarKind.word, keywordWord, identWord]
+
+theorem typeParamWords_line : ∀ names : List String, LineOK (typeParamWords names)
+  | [] => LineOK.nil
+  | n :: more => by
+    have h : ∀ x ∈ (n :: more).map (fun k => [identWord k]), Fine x := by
+      intro x hx
+      simp only [List.mem_map] at hx
+      obtain ⟨k, _, rfl⟩ := hx
+      exact Fine.word (by simp [identWord])
+    exact (fine_enclose (o := "<") (c := ">") h).line
+
+mutual
+
+theorem Stmt.lines_nonempty : ∀ (s : Stmt) (d : Nat),
+    ∀ l ∈ s.lines d, l.2 ≠ []
+  | .varDecl _ ⟨_, _, _, i⟩, d, l, hl => by
+    cases i <;> simp [Stmt.lines, VarDecl.words] at hl <;> subst hl <;> simp
+  | .destructure .., _, l, hl | .objectDestructure .., _, l, hl
+  | .exprStmt .., _, l, hl | .returnStmt _ none, _, l, hl
+  | .returnStmt _ (some _), _, l, hl | .breakStmt _, _, l, hl
+  | .continueStmt _, _, l, hl | .empty _, _, l, hl | .throwStmt .., _, l, hl => by
+    simp [Stmt.lines] at hl
+    subst hl
+    simp [destructureWords, objectDestructureWords]
+  | .ifStmt _ _ t none, _, l, hl | .forOfStmt _ _ _ _ t, _, l, hl
+  | .forOfPattern _ _ _ _ t, _, l, hl | .forStmt _ _ _ _ t, _, l, hl
+  | .whileStmt _ _ t, _, l, hl | .funDecl _ _ _ _ _ t, _, l, hl => by
+    simp only [Stmt.lines, List.mem_cons] at hl
+    rcases hl with rfl | hl
+    · simp
+    · exact Stmt.lines_nonempty t _ l hl
+  | .ifStmt _ _ t (some e), _, l, hl | .tryCatch _ t _ e, _, l, hl => by
+    simp only [Stmt.lines, List.mem_cons, List.mem_append] at hl
+    rcases hl with (rfl | hl) | (rfl | hl)
+    · simp
+    · exact Stmt.lines_nonempty t _ l hl
+    · simp
+    · exact Stmt.lines_nonempty e _ l hl
+  | .block _ body, _, l, hl => by
+    simp only [Stmt.lines, List.mem_cons, List.mem_append] at hl
+    rcases hl with (rfl | hl) | (rfl | hl)
+    · simp
+    · exact Stmt.linesOf_nonempty body _ l hl
+    · simp
+    · simp at hl
+  | .switchStmt _ _ cs, _, l, hl => by
+    simp only [Stmt.lines, List.mem_cons, List.mem_append] at hl
+    rcases hl with (rfl | hl) | (rfl | hl)
+    · simp
+    · exact Stmt.clauseLines_nonempty cs _ l hl
+    · simp
+    · simp at hl
+
+theorem Stmt.linesOf_nonempty : ∀ (ss : List Stmt) (d : Nat),
+    ∀ l ∈ Stmt.linesOf d ss, l.2 ≠ []
+  | [], _, _, hl => by simp [Stmt.linesOf] at hl
+  | s :: ss, _, l, hl => by
+    simp only [Stmt.linesOf, List.mem_append] at hl
+    rcases hl with hl | hl
+    · exact Stmt.lines_nonempty s _ l hl
+    · exact Stmt.linesOf_nonempty ss _ l hl
+
+theorem Stmt.clauseLines_nonempty : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
+    ∀ l ∈ Stmt.clauseLines d cs, l.2 ≠ []
+  | [], _, _, hl => by simp [Stmt.clauseLines] at hl
+  | (t, body) :: cs, _, l, hl => by
+    simp only [Stmt.clauseLines, List.mem_cons, List.mem_append] at hl
+    rcases hl with (rfl | hl) | hl
+    · cases t <;> simp [clauseHead]
+    · exact Stmt.linesOf_nonempty body _ l hl
+    · exact Stmt.clauseLines_nonempty cs _ l hl
+
+end
+
 theorem propertyName_ne (n : String) : propertyName n ≠ [] := by
   unfold propertyName; split <;> simp [keywordWord, identWord]
 
@@ -226,6 +329,14 @@ theorem Expr.fine : ∀ e : Expr, Fine e.words
   | .arrow _ parens ps b => by
     simpa [Expr.words] using (arrowParams_fine parens ps).append
       (Fine.cons (w := punctWord "=>") (by simp [punctWord]) (Expr.fine b))
+  | .arrowBlock _ parens ps b => by
+    rw [Expr.words, b.blockWords_eq_join 0]
+    apply (arrowParams_fine parens ps).append
+    apply Fine.cons (by simp [punctWord])
+    apply fine_joinWordLines _ (by simpa using b.lines_ne_nil 0)
+    intro ws hws
+    obtain ⟨l, hl, rfl⟩ := List.mem_map.mp hws
+    exact ⟨Stmt.lineOK b 0 l hl, Stmt.lines_nonempty b 0 l hl⟩
   | .asConst _ l => by
     simpa [Expr.words] using (Expr.fine l).append
       (Fine.cons (w := identWord "as") (by simp [identWord]) (Fine.word (w := keywordWord "const") (by simp [keywordWord])))
@@ -238,6 +349,7 @@ theorem Expr.fine : ∀ e : Expr, Fine e.words
       rw [← typeArgWords_ref sp c ts]; rfl]
     exact Fine.ofLine (by simp [keywordWord])
       ((TypeExpr.line (.ref sp c ts)).append (fine_enclose (Expr.fineAll as)).1)
+termination_by e => sizeOf e
 
 theorem Expr.fineAll : ∀ es : List Expr, ∀ x ∈ Expr.wordsOf es, Fine x
   | [], _, hx => by simp [Expr.wordsOf] at hx
@@ -246,6 +358,7 @@ theorem Expr.fineAll : ∀ es : List Expr, ∀ x ∈ Expr.wordsOf es, Fine x
     rcases hx with rfl | hx
     · exact Expr.fine e
     · exact Expr.fineAll es x hx
+termination_by es => sizeOf es
 
 theorem Property.fine : ∀ q : Property, Fine q.words
   | .shorthand _ n => by simpa [Property.words] using Fine.word (w := identWord n) (by simp [identWord])
@@ -258,6 +371,7 @@ theorem Property.fine : ∀ q : Property, Fine q.words
     simpa [Property.words] using hk.append (Fine.cons (w := punctWord ":") (by simp [punctWord]) (Expr.fine v))
   | .spread _ v => by
     simpa [Property.words] using Fine.cons (w := punctWord "...") (by simp [punctWord]) (Expr.fine v)
+termination_by q => sizeOf q
 
 theorem Property.fineAll : ∀ ps : List Property, ∀ x ∈ Property.wordsOf ps, Fine x
   | [], _, hx => by simp [Property.wordsOf] at hx
@@ -266,12 +380,7 @@ theorem Property.fineAll : ∀ ps : List Property, ∀ x ∈ Property.wordsOf ps
     rcases hx with rfl | hx
     · exact Property.fine q
     · exact Property.fineAll ps x hx
-
-end
-
-/-! ### Lines -/
-
-theorem VarKind.word_ne (k : VarKind) : k.word ≠ [] := by cases k <;> simp [VarKind.word, keywordWord, identWord]
+termination_by ps => sizeOf ps
 
 theorem VarDecl.line (d : VarDecl) : LineOK d.words := by
   simp only [VarDecl.words]
@@ -280,18 +389,15 @@ theorem VarDecl.line (d : VarDecl) : LineOK d.words := by
   split
   · exact LineOK.cons (by simp [punctWord]) (Expr.fine _).line
   · exact LineOK.nil
+termination_by sizeOf d
+decreasing_by
+  apply VarDecl.sizeOf_init
+  assumption
 
-theorem typeParamWords_line : ∀ names : List String, LineOK (typeParamWords names)
-  | [] => LineOK.nil
-  | n :: more => by
-    have h : ∀ x ∈ (n :: more).map (fun k => [identWord k]), Fine x := by
-      intro x hx
-      simp only [List.mem_map] at hx
-      obtain ⟨k, _, rfl⟩ := hx
-      exact Fine.word (by simp [identWord])
-    exact (fine_enclose (o := "<") (c := ">") h).line
-
-mutual
+theorem Expr.optLine : ∀ o : Option Expr, LineOK (optWords o)
+  | none => LineOK.nil
+  | some e => (Expr.fine e).line
+termination_by o => sizeOf o
 
 theorem Stmt.lineOK : ∀ (st : Stmt) (d : Nat), ∀ l ∈ st.lines d, LineOK l.2
   | .varDecl _ v, d, l, hl => by simp [Stmt.lines] at hl; subst hl; exact v.line
@@ -362,12 +468,9 @@ theorem Stmt.lineOK : ∀ (st : Stmt) (d : Nat), ∀ l ∈ st.lines d, LineOK l.
         cases init with
         | none => exact LineOK.word (by simp [punctWord])
         | some v => exact v.line
-      have ho : ∀ o : Option Expr, LineOK (optWords o) := fun o => by
-        cases o with
-        | none => exact LineOK.nil
-        | some e => exact (Expr.fine e).line
-      exact (((LineOK.cons (by simp [keywordWord]) (LineOK.cons (by simp [punctWord]) hi)).append (ho test)).append
-        (LineOK.cons (by simp [punctWord]) (ho update))).append (LineOK.word (w := punctWord ")") (by simp [punctWord]))
+      exact (((LineOK.cons (by simp [keywordWord]) (LineOK.cons (by simp [punctWord]) hi)).append (Expr.optLine test)).append
+        (LineOK.cons (by simp [punctWord]) (Expr.optLine update))).append
+          (LineOK.word (w := punctWord ")") (by simp [punctWord]))
     · exact Stmt.lineOK body _ l hl
   | .funDecl _ name tps params rt body, d, l, hl => by
     simp only [Stmt.lines, List.mem_cons] at hl
@@ -409,6 +512,7 @@ theorem Stmt.lineOK : ∀ (st : Stmt) (d : Nat), ∀ l ∈ st.lines d, LineOK l.
     · exact Stmt.lineOKClauses cs _ l hl
     · exact LineOK.word (by simp [punctWord])
     · simp at hl
+termination_by st => sizeOf st
 
 theorem Stmt.lineOKAll : ∀ (ss : List Stmt) (d : Nat), ∀ l ∈ Stmt.linesOf d ss, LineOK l.2
   | [], _, l, hl => by simp [Stmt.linesOf] at hl
@@ -417,6 +521,7 @@ theorem Stmt.lineOKAll : ∀ (ss : List Stmt) (d : Nat), ∀ l ∈ Stmt.linesOf 
     rcases hl with hl | hl
     · exact Stmt.lineOK s d l hl
     · exact Stmt.lineOKAll ss d l hl
+termination_by ss => sizeOf ss
 
 theorem Stmt.lineOKClauses : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat),
     ∀ l ∈ Stmt.clauseLines d cs, LineOK l.2
@@ -431,6 +536,7 @@ theorem Stmt.lineOKClauses : ∀ (cs : List (Option Expr × List Stmt)) (d : Nat
       | none => exact LineOK.cons (by simp [keywordWord]) (LineOK.word (w := punctWord ":") (by simp [punctWord]))
     · exact Stmt.lineOKAll b _ l hl
     · exact Stmt.lineOKClauses cs d l hl
+termination_by cs => sizeOf cs
 
 end
 

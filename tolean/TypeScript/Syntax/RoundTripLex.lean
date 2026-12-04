@@ -1920,7 +1920,7 @@ theorem lexAll_lines {T : Edition} :
         (by simp [k2]) k8 k9 k11
     refine ⟨s', a₁ ++ a₂, g',
       fun f => by rw [List.length_append, Nat.add_comm a₁.length, ← Nat.add_assoc, k1, h1],
-      h2, h3, by simp [h4, k4], ⟨a₁, a₂, rfl, k5, k6, h6 (by simp), h5⟩, ?_, h7, ?_, h9⟩
+      h2, h3, by simp [h4, k4], ⟨a₁, a₂, rfl, k5, k6, fun y hy => .inl (h6 (by simp) y hy), h5⟩, ?_, h7, ?_, h9⟩
     · intro hn y hy
       cases a₁ with
       | cons z a₁ =>

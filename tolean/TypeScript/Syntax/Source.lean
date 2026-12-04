@@ -7,8 +7,10 @@ reads the printed source as the same tree (`parseChars_reads`).
 The printer writes one form for each node, so that the proof of the round
 trip follows the tree:
 
-- Every statement and every declaration has a line of its own, and every
-  statement ends in `;`. So no `;` is inserted.
+- Ordinary statements and declarations have their own lines. Inside a
+  callback, a local function's body stays on its signature line when its
+  return type ends in `>`. Simple statements have explicit terminators,
+  so the parser need not insert them.
 - An expression breaks across lines between statements in a block arrow
   body, and between the name
   `async` and the `(` of a call of it. ECMA-262 reads `async (1)` on one line
@@ -198,12 +200,17 @@ def typeParamWords : List String → List Word
   | [] => []
   | n :: more => enclose "<" ">" ((n :: more).map fun k => [identWord k])
 
-/-- Join statement lines inside an expression, with a line break between
-each pair of lines. The renderer gives these lines one flat indent. -/
+/-- Inside a callback, do not insert a newline after a closing `>`.
+The type-argument probe observes that boundary. -/
+def callbackGap (line : List Word) : List Word :=
+  if line.getLast?.bind List.getLast? == some (.punct ">") then [] else [lineBreak]
+
+/-- Join statement lines inside an expression. A local function signature
+ending in `>` stays with its body. The other lines have one flat indent. -/
 def joinWordLines : List (List Word) → List Word
   | [] => []
   | [line] => line
-  | line :: more => line ++ lineBreak :: joinWordLines more
+  | line :: more => line ++ callbackGap line ++ joinWordLines more
 
 mutual
 
@@ -253,7 +260,7 @@ def Property.wordsOf : List Property → List (List Word)
 
 
 /-- The words of a statement inside an expression. A line break separates
-the lines that `Stmt.lines` gives. -/
+the lines that `Stmt.lines` gives, except after a closing `>`. -/
 def Stmt.blockWords : Stmt → List Word
   | .varDecl _ ⟨kind, name, type, init⟩ =>
     [kind.word, identWord name] ++ typeAnnotation type ++
@@ -299,8 +306,9 @@ def Stmt.blockWords : Stmt → List Word
     keywordWord "try" :: lineBreak :: b.blockWords ++
       [lineBreak, keywordWord "catch", punctWord "(", identWord n, punctWord ")", lineBreak] ++ h.blockWords
   | .funDecl _ name typeParams params returnType body =>
-    keywordWord "function" :: identWord name :: typeParamWords typeParams ++
-      enclose "(" ")" (params.map Param.words) ++ typeAnnotation returnType ++ lineBreak :: body.blockWords
+    let head := keywordWord "function" :: identWord name :: typeParamWords typeParams ++
+      enclose "(" ")" (params.map Param.words) ++ typeAnnotation returnType
+    head ++ callbackGap head ++ body.blockWords
 
 def Stmt.blockWordsOf : List Stmt → List Word
   | [] => []

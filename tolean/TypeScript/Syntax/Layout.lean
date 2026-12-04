@@ -109,7 +109,8 @@ abbrev NoBreak (y : Token) : Prop := y.kind ≠ .punct "(" → y.newlineBefore =
 
 /-- No line break comes right after a `>` in `ts`. The checks after a node
 read whether a line break comes before a token only there and at the first
-token after the node, and the printer never ends a line with a `>`. -/
+token after the node. The callback printer omits a line break after `>`
+inside a printed word list. -/
 def GtOK (ts : List Token) : Prop :=
   ∀ l₁ x y l₂, ts = l₁ ++ x :: y :: l₂ → x.kind = .punct ">" → y.newlineBefore = false
 
@@ -189,15 +190,18 @@ def Touching : List Token → List Word → Prop
   | ts, [] => ts = []
   | ts, w :: ws => ∃ a b, ts = a ++ b ∧ a.map (·.kind) = w ∧ Placed w ws a b ∧ Touching b ws
 
-/-- `ts` are the tokens of the lines of words `ls`, one line after another.
-The tokens of each line touch as `Touching` states, which also states the
-line break before the `(` of a call of `async`. A line break comes before the
- first token of each line after the first. Inside a line, no line break
- comes right after a `>`. -/
+/-- A callback can omit a line boundary after a closing `>`. Other
+statement lines remain separated by a newline. -/
+def LineBoundary (line : List Word) (ts : List Token) : Prop :=
+  ∀ y ∈ ts.head?, y.newlineBefore = true ∨ line.getLast?.bind List.getLast? = some (.punct ">")
+
+/-- `ts` are the tokens of the word lists `ls`, in order. `Touching`
+describes each list internally. `LineBoundary` permits callback printing
+to keep a generic function's body on its signature line. Inside each list,
+no line break comes right after a `>`. -/
 def Laid : List Token → List (List Word) → Prop
   | ts, [] => ts = []
-  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧
-      (∀ y ∈ b.head?, y.newlineBefore = true) ∧ Laid b ls
+  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧ LineBoundary l b ∧ Laid b ls
 
 theorem Touching.kinds : ∀ {ts : List Token} {ws : List Word}, Touching ts ws → ts.map (·.kind) = ws.flatten
   | ts, [], h => by simp [Touching] at h; simp [h]

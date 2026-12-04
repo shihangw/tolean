@@ -5,11 +5,12 @@ The parser's round trip for statements, on tokens: the parser reads the
 tokens that `Syntax/Source.lean` prints for a statement as the same
 statement, apart from spans.
 
-The printer writes a statement as lines of words. `Laid ts lines` states that
-the tokens `ts` are those lines: the tokens of a word touch, and a line break
-comes before the first token of each line after the first. Inside a line, a
-line break comes only where the printer puts one, before the `(` of a call
-of `async`. `Stmt.wf T fn loop st` is the condition under which
+The printer writes a statement as lists of words. `Laid ts lines` states that
+the tokens `ts` are those lists, and the tokens of each word touch.
+`LineBoundary` normally requires a newline between lists, but permits the
+callback printer to omit it after a closing `>`. Inside a list, line breaks
+come only where the printer puts them: between callback statements and before
+the `(` of a call of `async`. `Stmt.wf T fn loop st` is the condition under which
 the proofs here show that `parseStatement` reads `st`: the target edition is
 `T`, and the statement is in a function if `fn` holds and in a loop if `loop`
 holds. An `if` with an `else` needs a branch that does not end with an `if`
@@ -69,7 +70,7 @@ theorem Stmt.clauseLines_words : ∀ (cs : List (Option Expr × List Stmt)) (d :
 end
 
 theorem Laid.append : ∀ {ts : List Token} {l₁ l₂ : List (List Word)}, Laid ts (l₁ ++ l₂) →
-    ∃ a b, ts = a ++ b ∧ Laid a l₁ ∧ Laid b l₂ ∧ (l₁ ≠ [] → ∀ y ∈ b.head?, y.newlineBefore = true)
+    ∃ a b, ts = a ++ b ∧ Laid a l₁ ∧ Laid b l₂ ∧ (l₁ ≠ [] → LineBoundary (l₁.getLastD []) b)
   | ts, [], l₂, h => ⟨[], ts, rfl, rfl, h, fun h => absurd rfl h⟩
   | ts, l :: l₁, l₂, h => by
     obtain ⟨a, b, rfl, ha, hn, hb, h'⟩ := h
@@ -80,7 +81,7 @@ theorem Laid.append : ∀ {ts : List Token} {l₁ l₂ : List (List Word)}, Laid
     · cases l₁ with
       | nil =>
         simp [Laid] at h₁; subst h₁; simpa using hb
-      | cons _ _ => exact h₃ (by simp)
+      | cons _ _ => simpa [List.getLastD] using h₃ (by simp)
 
 /-- One line, which a line break or nothing follows. -/
 theorem Laid.one {ts : List Token} {l : List Word} (h : Laid ts [l]) :
@@ -91,7 +92,7 @@ theorem Laid.one {ts : List Token} {l : List Word} (h : Laid ts [l]) :
 /-- A line, and the lines after it. -/
 theorem Laid.cons {ts : List Token} {l : List Word} {ls : List (List Word)} (h : Laid ts (l :: ls)) :
     ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧
-      (∀ y ∈ b.head?, y.newlineBefore = true) ∧ Laid b ls := h
+      LineBoundary l b ∧ Laid b ls := h
 
 
 
