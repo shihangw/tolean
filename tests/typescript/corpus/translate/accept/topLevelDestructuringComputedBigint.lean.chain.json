@@ -1,0 +1,44 @@
+{"tolean": "0.3.2",
+ "target": "ES2024",
+ "sources":
+ [{"sha256": "7a219442a7c8857ee03a71745a96c7cf55eeff5cae0c37691a00c5c03614f91d",
+   "path": "corpus/translate/accept/topLevelDestructuringComputedBigint.ts"}],
+ "output":
+ {"sha256": "3ad78121213a8e2db7fc5dcb4e0ace20e69ecfb6a06d4483f65faf084b6383d2",
+  "path": "corpus/translate/accept/topLevelDestructuringComputedBigint.lean"},
+ "nodes":
+ [{"status": "tested",
+   "label": "TypeScript parser",
+   "kind": "parser",
+   "id": "parser",
+   "evidence":
+   {"reference": "tsc", "check": "typescript-parse", "by": "tolean"}},
+  {"status": "tested",
+   "label": "TypeScript translator",
+   "kind": "translator",
+   "id": "translator",
+   "evidence":
+   {"reference": "fixed corpus output and random programs",
+    "check": "typescript-translate",
+    "by": "tolean"}},
+  {"status": "tested",
+   "module": "tolean.TypeScript.Spec.Number",
+   "label": "JavaScript number laws",
+   "kind": "spec",
+   "id": "spec",
+   "evidence":
+   {"reference": "Node 22 and 24",
+    "check": "typescript-engines",
+    "by": "tolean"}},
+  {"status": "trusted",
+   "label": "JavaScript engine",
+   "kind": "runtime",
+   "id": "runtime"}],
+ "module": "Test",
+ "language": "typescript",
+ "edges":
+ [["source", "parser"],
+  ["parser", "translator"],
+  ["translator", "output"],
+  ["spec", "output"],
+  ["runtime", "output"]]}

@@ -442,3 +442,13 @@ end tolean.TypeScript
 -- with `as const`, is allowed too. The module evaluates the initializers in
 -- source order (ES2024 §16.2.1.6.4). Every supported target has these
 -- operations, so they add no edition gate beyond the bigint one.
+
+-- A module-level `const` may also be a readonly Map or Set built from an
+-- array literal of its entries, `new Map([...])` or `new Set([...])` (ES2015
+-- §23.1.1.1 and §23.2.1.1, ES2024 §24.1.1.1 and §24.2.1.1). Its reads use
+-- Map.prototype.get, has and size, Set.prototype.has and size, and iteration
+-- (ES2024 §24.1.3 and §24.2.3). A destructuring `const` with an array or
+-- object pattern binds each name by BindingInitialization (ES2015 §13.3.3,
+-- ES2024 §14.3.3): an array pattern iterates the value (§8.6.3), and an object
+-- pattern reads each key (§14.3.3.3). ES2015, the oldest supported target,
+-- has all of these, so they add no edition gate.

@@ -1649,14 +1649,19 @@ def resolve (s : Scope) (name : String) : Option DeclRef := do
     | _ => none
   resolveExport s.program s.program.length target other
 
+/-- The names of the module constants that a declaration makes: the name of
+a `const`, or each name of a `const` array or object pattern. -/
+def declNames : Decl → List String
+  | .exportedVar _ c | .stmt (.varDecl _ c) => if c.kind == .const then [c.name] else []
+  | .stmt (.destructure _ kind p _ _) => if kind == .const then p.names else []
+  | .stmt (.objectDestructure _ kind p _ _) => if kind == .const then p.objectBindingNames else []
+  | _ => []
+
 /-- A module's own lexical constant declaration. Its initializer is checked
 separately, so an unsupported initializer cannot expose an imported binding
 with the same name (ECMA-262 §16.2.1.6, InitializeEnvironment). -/
-def constantOf (m : Module) (name : String) : Option VarDecl :=
-  m.decls.findSome? fun
-    | .exportedVar _ d | .stmt (.varDecl _ d) =>
-      if d.kind == .const && d.name == name then some d else none
-    | _ => none
+def constantOf (m : Module) (name : String) : Option Unit :=
+  if m.decls.any fun d => (declNames d).contains name then some () else none
 
 /-- The local name exported as `name`, either directly or by a local export
 list. A re-export is resolved by `resolveExportConstant`. -/
@@ -1735,6 +1740,14 @@ def constantExpr (read : String → Option (Val N)) : Expr → Option (Val N)
   -- An object literal of `key: value` and `{ a }` properties, without
   -- `__proto__` (§13.2.5.5), as `evalProps` reads it.
   | .object _ props => (constantProps read props).map .obj
+  -- `new Map()` and `new Set()`, or either of them on an array literal
+  -- without spreads (§24.1.1.1 and §24.2.2.1). The constructor iterates the
+  -- array and sets each `[key, value]` entry, or adds each element, in
+  -- order, as `mapOfItems` and `setOfItems` do.
+  | .new _ "Map" _ [] => some (.map [])
+  | .new _ "Set" _ [] => some (.set [])
+  | .new _ "Map" _ [.array _ elems] => do return .map (← mapOfItems (← constantElems read elems))
+  | .new _ "Set" _ [.array _ elems] => do return .set (← setOfItems (← constantElems read elems))
   | _ => none
 
 def constantElems (read : String → Option (Val N)) : List Expr → Option (List (Val N))
@@ -1752,16 +1765,33 @@ def constantProps (read : String → Option (Val N)) : List Property → Option 
 
 end
 
+/-- The module constants that a declaration makes, each with its value when
+the subset has one. `read` gives the constants before the declaration. An
+array pattern iterates the value of its initializer and binds each name to
+the value in its place (§8.6.3, IteratorBindingInitialization). An object
+pattern reads each key of an object (§14.3.3.3, KeyedBindingInitialization).
+Every name of a pattern is in its temporal dead zone while the initializer
+runs, so `read` gives none of them. -/
+def declValues (read : String → Option (Val N)) : Decl → List (String × Option (Val N))
+  | .exportedVar _ c | .stmt (.varDecl _ c) =>
+    if c.kind == .const then [(c.name, c.init.bind (constantExpr read))] else []
+  | .stmt (.destructure _ kind p _ init) =>
+    if kind == .const then
+      p.names.map fun n => (n, (constantExpr read init).bind fun v =>
+        (iterValues v).bind fun vs => (patternBindings p vs).lookup n)
+    else []
+  | .stmt (.objectDestructure _ kind p _ init) =>
+    if kind == .const then
+      p.objectBindingNames.map fun n => (n, match constantExpr read init with
+        | some (.obj fields) => (p.objectBindings.find? (·.2 == n)).bind fun b => getProp fields b.1
+        | _ => none)
+    else []
+  | _ => []
+
 /-- The constants of a module in declaration order, each with its name and
-the value of its initializer when it has one. Each initializer reads the
-constants before it. -/
+its value when it has one. Each declaration reads the constants before it. -/
 def constantTable (decls : List Decl) : List (String × Option (Val N)) :=
-  decls.foldl (fun table d => match d with
-    | .exportedVar _ c | .stmt (.varDecl _ c) =>
-      if c.kind == .const then
-        table ++ [(c.name, c.init.bind (constantExpr fun n => (table.lookup n).join))]
-      else table
-    | _ => table) []
+  decls.foldl (fun table d => table ++ declValues (fun n => (table.lookup n).join) d) []
 
 /-- Read a resolved module constant, independently of a function's locals.
 The program already retains every module's declarations. -/

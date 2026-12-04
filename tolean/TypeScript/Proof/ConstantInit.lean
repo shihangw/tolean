@@ -234,47 +234,65 @@ theorem BigintAgrees.append [JSNumber N] : ∀ {t : List (String × Option Int)}
   | [], _ :: _, _, _, h, _ | _ :: _, [], _, _, h, _ => h.elim
 
 omit [JSNumber N] in
+theorem BigintAgrees.appendList [JSNumber N] : ∀ {t u : List (String × Option Int)}
+    {t' u' : List (String × Option (Val N))},
+    BigintAgrees t t' → BigintAgrees u u' → BigintAgrees (t ++ u) (t' ++ u')
+  | [], _, [], _, _, h => h
+  | _ :: _, _, _ :: _, _, ⟨hp, hv, ht⟩, h => ⟨hp, hv, BigintAgrees.appendList ht h⟩
+  | [], _, _ :: _, _, h, _ | _ :: _, _, [], _, h, _ => h.elim
+
+omit [JSNumber N] in
+theorem BigintAgrees.none_map [JSNumber N] {f : String → Option (Val N)} :
+    ∀ (names : List String), BigintAgrees (names.map (·, none)) (names.map fun n => (n, f n))
+  | [] => trivial
+  | _ :: names => ⟨rfl, fun _ _ h _ => by simp at h, BigintAgrees.none_map names⟩
+
+omit [JSNumber N] in
+theorem bigintDeclValues_agrees [JSNumber N] {readB : String → Option Int} {read : String → Option (Val N)}
+    (hr : ∀ n k, readB n = some k → ∀ w, read n = some w → w = .int k) (d : Decl) :
+    BigintAgrees (bigintDeclValues readB d) (Eval.declValues read d) := by
+  have step : ∀ c : VarDecl, BigintAgrees
+      (if c.kind == .const then [(c.name, c.init.bind (bigintValueOf readB))] else [])
+      (if c.kind == .const then [(c.name, c.init.bind (Eval.constantExpr read))] else []) := by
+    intro c
+    split
+    · refine ⟨rfl, ?_, trivial⟩
+      intro k w hk hw
+      cases hi : c.init with
+      | none => simp [hi] at hk
+      | some e =>
+        simp only [hi, Option.bind_some] at hk hw
+        exact bigintValueOf_eval hr e hk hw
+    · trivial
+  cases d with
+  | exportedVar _ c => exact step c
+  | stmt st =>
+    cases st with
+    | varDecl _ c => exact step c
+    | destructure _ kind p _ _ =>
+      simp only [bigintDeclValues, Eval.declNames, Eval.declValues]
+      split
+      · exact BigintAgrees.none_map _
+      · trivial
+    | objectDestructure _ kind p _ _ =>
+      simp only [bigintDeclValues, Eval.declNames, Eval.declValues]
+      split
+      · exact BigintAgrees.none_map _
+      · trivial
+    | _ => exact trivial
+  | _ => exact trivial
+
+omit [JSNumber N] in
 theorem bigintTable_fold [JSNumber N] : ∀ (ds : List Decl) (t : List (String × Option Int))
     (t' : List (String × Option (Val N))), BigintAgrees t t' →
     BigintAgrees
-      (ds.foldl (fun table d => match d with
-        | .exportedVar _ c | .stmt (.varDecl _ c) =>
-          if c.kind == .const then
-            table ++ [(c.name, c.init.bind (bigintValueOf fun n => (table.lookup n).join))]
-          else table
-        | _ => table) t)
-      (ds.foldl (fun table d => match d with
-        | .exportedVar _ c | .stmt (.varDecl _ c) =>
-          if c.kind == .const then
-            table ++ [(c.name, c.init.bind (Eval.constantExpr fun n => (table.lookup n).join))]
-          else table
-        | _ => table) t')
+      (ds.foldl (fun table d => table ++ bigintDeclValues (fun n => (table.lookup n).join) d) t)
+      (ds.foldl (fun table d => table ++ Eval.declValues (fun n => (table.lookup n).join) d) t')
   | [], _, _, h => h
   | d :: ds, t, t', h => by
     simp only [List.foldl_cons]
-    apply bigintTable_fold ds
-    have step : ∀ c : VarDecl, BigintAgrees
-        (if c.kind == .const then
-          t ++ [(c.name, c.init.bind (bigintValueOf fun n => (t.lookup n).join))] else t)
-        (if c.kind == .const then
-          t' ++ [(c.name, c.init.bind (Eval.constantExpr fun n => (t'.lookup n).join))] else t') := by
-      intro c
-      split
-      · refine BigintAgrees.append h ⟨rfl, ?_, trivial⟩
-        intro k w hk hw
-        cases hi : c.init with
-        | none => simp [hi] at hk
-        | some e =>
-          simp only [hi, Option.bind_some] at hk hw
-          exact bigintValueOf_eval (BigintAgrees.lookup h) e hk hw
-      · exact h
-    cases d with
-    | exportedVar _ c => exact step c
-    | stmt st =>
-      cases st with
-      | varDecl _ c => exact step c
-      | _ => exact h
-    | _ => exact h
+    exact bigintTable_fold ds _ _ (BigintAgrees.appendList h
+      (bigintDeclValues_agrees (BigintAgrees.lookup h) d))
 
 omit [JSNumber N] in
 /-- Each bigint value in `bigintTable` is the interpreter's value of the
@@ -286,9 +304,59 @@ theorem bigintTable_agrees [JSNumber N] (ds : List Decl) :
 
 variable [IR.Constants N]
 
+/-- An operation on one argument whose code is a list literal: the
+operation applies to the values of the list's elements. -/
+theorem out_ofList {op : IR.ExprExt} {y : IR.Expr} {ys : List IR.Expr} {t : IR.Ty} {v : Val N}
+    (hv : IR.Expr.eval [] 0 [] (.ext op [y]) = some v) (hy : stripAscribe y = .list ys t) :
+    ∃ ws, IR.Expr.evalList [] 0 [] ys = some ws ∧ op.apply [.list ws] = some v := by
+  have hy' := eval_stripAscribe (N := N) [] 0 [] y
+  rw [hy] at hy'
+  simp only [IR.Expr.eval, IR.Expr.evalList] at hv hy'
+  cases hw : IR.Expr.evalList (N := N) [] 0 [] ys with
+  | none => simp [hw, ← hy'] at hv
+  | some ws => exact ⟨ws, rfl, by simpa [hw, ← hy'] using hv⟩
+
 section
 variable {file : String} {earlier : List String} {big : List (String × Option Int)}
   {read : String → Option (Val N)}
+
+/-- A table constant's output gives the table that the interpreter builds,
+when each checked list of elements gives the interpreter's values. -/
+theorem table_eval {sp : Span} {ctor : String} {ta : List TypeExpr} {args : List Expr} {op : IR.ExprExt}
+    {ys : List IR.Expr} {v : Val N}
+    (h : (match args, ys with
+      | [], [] => tableEmptyOp ctor op
+      | [.array _ elems], [y] =>
+        tableListOp ctor op && match stripAscribe y with
+          | .list zs _ => constAgreesList file earlier big elems zs
+          | _ => false
+      | _, _ => false) = true)
+    (hv : IR.Expr.eval [] 0 [] (.ext op ys) = some v)
+    (hl : ∀ elems zs ws, constAgreesList file earlier big elems zs = true →
+      IR.Expr.evalList [] 0 [] zs = some ws → sizeOf elems < sizeOf args → Eval.constantElems read elems = some ws) :
+    Eval.constantExpr read (.new sp ctor ta args) = some v := by
+  split at h
+  · unfold tableEmptyOp at h
+    split at h
+    all_goals simp_all [IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.constantExpr]
+  · rename_i sp' elems y
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨hop, h⟩ := h
+    split at h
+    · rename_i zs t hy
+      obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy
+      have he := hl elems zs ws h hws (by simp; omega)
+      unfold tableListOp at hop
+      split at hop
+      · cases hm : Eval.mapOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      · cases hm : Eval.setOfItems ws with
+        | none => simp [hm, IR.ExprExt.apply] at hv'
+        | some es => simp_all [IR.ExprExt.apply, Eval.constantExpr]
+      · cases hop
+    · cases h
+  · cases h
 
 mutual
 
@@ -500,6 +568,12 @@ theorem constAgrees_eval
         simp [hs] at hv
         subst hv
         simp [Eval.constantExpr, constAgreesProps_eval hr hbig props fields ws h hs]
+    -- `new Map(...)` and `new Set(...)`.
+    next sp ctor ta args op ys =>
+      clear ih
+      exact table_eval h hv fun elems zs ws h1 h2 hs =>
+        have : sizeOf elems < sizeOf (Expr.new sp ctor ta args) := by simp; omega
+        constAgreesList_eval hr hbig elems zs ws h1 h2
     all_goals simp at h
 termination_by e => sizeOf e
 
@@ -590,3 +664,142 @@ termination_by ps => sizeOf ps
 end
 
 end
+
+omit [JSNumber N] [IR.Constants N] in
+/-- The first place of `n` in an array pattern binds `n` to the value in that
+place. -/
+theorem placeBindings_lookup {n : String} :
+    ∀ (elems : List (Option String)) (vs : List (Val N)) (j : Nat) (w : Val N),
+      placeIndex n elems = some j → vs[j]? = some w → (Eval.placeBindings elems vs).lookup n = some w
+  | [], _, _, _, h, _ => by simp [placeIndex] at h
+  | x :: xs, vs, j, w, h, hw => by
+    unfold placeIndex at h
+    by_cases hx : x = some n
+    · subst hx
+      simp only [beq_self_eq_true, ite_true, Option.some.injEq] at h
+      subst h
+      cases vs with
+      | nil => simp at hw
+      | cons v vs =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at hw
+        subst hw
+        simp [Eval.placeBindings]
+    · have hx' : (x == some n) = false := by simpa using hx
+      rw [hx'] at h
+      simp only [Bool.false_eq_true, ite_false, Option.map_eq_some_iff] at h
+      obtain ⟨j', hj', rfl⟩ := h
+      have ih := placeBindings_lookup xs vs.tail j' w hj' (by cases vs <;> simp_all)
+      cases x with
+      | none => simpa [Eval.placeBindings] using ih
+      | some m =>
+        have hm : (n == m) = false := by
+          simp only [beq_eq_false_iff_ne]
+          exact fun e => hx (by rw [e])
+        simp [Eval.placeBindings, List.lookup, hm, ih]
+
+theorem lookup_map_self {α : Type} {f : String → α} :
+    ∀ {l : List String} {n : String}, n ∈ l → (l.map fun k => (k, f k)).lookup n = some (f n)
+  | k :: l, n, h => by
+    by_cases hk : n = k
+    · subst hk; simp
+    · have hne : (n == k) = false := beq_eq_false_iff_ne.mpr hk
+      simp only [List.map_cons, List.lookup, hne]
+      exact lookup_map_self (by simpa [hk] using h)
+
+
+section
+variable {file : String} {earlier : List String} {read : String → Option (Val N)}
+
+/-- The output value of a name of a module declaration, which
+`bindingAgrees` checked, gives the value that the interpreter's table gives
+the name. -/
+theorem bindingAgrees_eval
+    (hr : ∀ name, earlier.contains name = true → ∀ w,
+    IR.Constants.values.lookup (⟨file, name⟩ : DeclRef) = some w → read name = some w)
+    {big : List (String × Option Int)}
+    (hbig : ∀ n k, (big.lookup n).join = some k → ∀ w, read n = some w → w = .int k)
+    {n : String} {x : IR.Expr} {v : Val N} {d : Decl}
+    (hn : n ∈ Eval.declNames d) (h : bindingAgrees file earlier big n x d = true)
+    (hv : IR.Expr.eval [] 0 [] x = some v) :
+    ((Eval.declValues read d).lookup n).join = some v := by
+  rw [← eval_stripAscribe] at hv
+  cases d with
+  | exportedVar sp c =>
+    by_cases hk : (c.kind == .const) = true
+    · simp only [Eval.declNames, hk, ite_true, List.mem_singleton] at hn
+      subst hn
+      simp only [bindingAgrees] at h
+      split at h
+      · rename_i e he
+        rw [eval_stripAscribe] at hv
+        simp [Eval.declValues, hk, he, constAgrees_eval hr hbig e x v h hv]
+      · cases h
+    · simp [Eval.declNames, hk] at hn
+  | stmt st =>
+    cases st with
+    | varDecl sp c =>
+      by_cases hk : (c.kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true, List.mem_singleton] at hn
+        subst hn
+        simp only [bindingAgrees] at h
+        split at h
+        · rename_i e he
+          rw [eval_stripAscribe] at hv
+          simp [Eval.declValues, hk, he, constAgrees_eval hr hbig e x v h hv]
+        · cases h
+      · simp [Eval.declNames, hk] at hn
+    | destructure sp kind p ty init =>
+      by_cases hk : (kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true] at hn
+        simp only [Eval.declValues, hk, ite_true]
+        rw [lookup_map_self hn, Option.join_some]
+        simp only [bindingAgrees] at h
+        generalize stripAscribe x = x' at h hv
+        cases x' <;> simp only [Bool.false_eq_true] at h
+        rename_i y j size
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨hj, hy⟩ := h
+        simp only [IR.Expr.eval] at hv
+        cases hyv : IR.Expr.eval (N := N) [] 0 [] y with
+        | none => simp [hyv] at hv
+        | some u =>
+          rw [hyv] at hv
+          cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
+          all_goals try (simp at hv; done)
+          rename_i items
+          have hi := constAgrees_eval hr hbig init y _ hy hyv
+          simp only [hi, Option.bind_some, Eval.iterValues, Eval.patternBindings]
+          rw [List.lookup_append, placeBindings_lookup p.elems items j v hj (by simpa using hv)]
+          rfl
+      · simp [Eval.declNames, hk] at hn
+    | objectDestructure sp kind p ty init =>
+      by_cases hk : (kind == .const) = true
+      · simp only [Eval.declNames, hk, ite_true] at hn
+        simp only [Eval.declValues, hk, ite_true]
+        rw [lookup_map_self hn, Option.join_some]
+        simp only [bindingAgrees] at h
+        generalize stripAscribe x = x' at h hv
+        cases x' <;> simp only [Bool.false_eq_true] at h
+        rename_i y wrap key
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨hkey, hy⟩ := h
+        simp only [IR.Expr.eval] at hv
+        cases hyv : IR.Expr.eval (N := N) [] 0 [] y with
+        | none => simp [hyv] at hv
+        | some u =>
+          rw [hyv] at hv
+          cases u <;> simp only [Option.bind_eq_bind, Option.bind_some, reduceCtorEq] at hv
+          all_goals try (simp at hv; done)
+          rename_i fields
+          have hi := constAgrees_eval hr hbig init y _ hy hyv
+          rw [hi]
+          obtain ⟨b, hb, rfl⟩ := Option.map_eq_some_iff.mp hkey
+          simp only [hb, Option.bind_some]
+          simpa using hv
+      · simp [Eval.declNames, hk] at hn
+    | _ => simp [Eval.declNames] at hn
+  | _ => simp [Eval.declNames] at hn
+
+end
+
+end tolean.TypeScript.Proof

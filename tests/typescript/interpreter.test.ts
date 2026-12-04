@@ -300,7 +300,8 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
 });
 
 test('top-level constant expressions and readonly values agree with Node', async () => {
-  const fixtures = [
+  const keys = ['low', 'high', 'mid', 'a', 'e', ''];
+  const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [
     {
       file: 'topLevelNumberExpressions.ts',
       calls: [
@@ -342,9 +343,96 @@ test('top-level constant expressions and readonly values agree with Node', async
       file: 'topLevelReadonlyValues.ts',
       calls: ['defaultLimit', 'total', 'names'].map(name => ({ function: name, args: [] as Array<unknown> })),
     },
+    {
+      file: 'topLevelMapTable.ts',
+      calls: [
+        { function: 'total', args: [] },
+        ...keys.map(key => ({ function: 'known', args: [key] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelSetTable.ts',
+      calls: [
+        { function: 'count', args: [] },
+        ...keys.map(key => ({ function: 'isVowel', args: [key] as Array<unknown> })),
+      ],
+    },
+    {
+      file: 'topLevelDestructuring.ts',
+      calls: fc.sample(fc.integer({ min: -10, max: 10 }), { seed, numRuns: 20 })
+        .map(n => ({ function: 'clamp', args: [n] as Array<unknown> })),
+    },
+    {
+      file: 'topLevelDestructuringComputedBigint.ts',
+      calls: ['quotient', 'power', 'remainder', 'nested'].map(name => ({ function: name, args: [] as Array<unknown> })),
+    },
+    {
+      // TypeScript types a const-asserted literal by the mutable annotation
+      // that it fills, and a readonly annotation may receive a constant.
+      file: 'readonly controls',
+      source: [
+        'const XS: number[] = [1, 2] as const;',
+        'const T: readonly [ReadonlySet<number>, number] = [new Set([1, 2]), 3];',
+        'const P: readonly [number, string] = [4, "s"];',
+        'const [A]: readonly [number, string] = P;',
+        'const [B] = P;',
+        'export function read(): number { return XS.length + T[1] + A + B; }',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
+      // Main accepts these, and tsc does too: a source with a mutable
+      // declared type, or a fresh literal, may fill a mutable type.
+      file: 'mutable sources',
+      source: [
+        'interface Box { readonly xs: number[]; readonly n: number; }',
+        'interface Pair { readonly xs: ReadonlyArray<number>; n: number; }',
+        'const XS: number[] = [1, 2] as const;',
+        'const YS: number[] = XS;',
+        'const ZS = XS;',
+        'const WS: number[] = ZS;',
+        'const P: [number, string] = [4, "s"] as const;',
+        'const Q: [number, string] = P;',
+        'const [A, B]: [number, string] = P;',
+        'const R: [number, string] = [5, "t"] as const;',
+        'const C: [number, string] = false ? P : R;',
+        'const RO: ReadonlyArray<number> = [7];',
+        'const BOX: Box = { xs: XS, n: 1 } as const;',
+        'const FRESH: Box = { xs: [1, 2, 3], n: 2 } as const;',
+        'const PAIR: Pair = { xs: RO, n: 3 } as const;',
+        'const N = -1 as const;',
+        'const LIST = ([1, 2]) as const;',
+        'const Q2 = ((P));',
+        'const [D]: [number, string] = Q2;',
+        'const M2 = true ? P : R;',
+        'const [E]: [number, string] = M2;',
+        'type Inner = readonly [readonly [number, number], number];',
+        'const NEST: Inner = [[1, 2], 3];',
+        'const [, F]: Inner = NEST;',
+        'const [G, H]: readonly [number, string] = [4, "s"] as const;',
+        'export function read(): number {',
+        '  return YS.length + WS.length + Q[0] + A + C[0] + BOX.xs.length + FRESH.xs.length + PAIR.n + N + LIST.length +',
+        '    D + E + F + G + H.length;',
+        '}',
+      ].join('\n'),
+      calls: [{ function: 'read', args: [] }],
+    },
+    {
+      // The certificate cannot yet link `Map.get` (as for a local map), so
+      // this one has no fixture file.
+      file: 'map get',
+      source: [
+        'const LIMITS: ReadonlyMap<string, number> = new Map([["low", 1], ["high", 9], ["low", 3]]);',
+        'const EMPTY: ReadonlySet<number> = new Set();',
+        'const [FOUR]: readonly [number, string] = [4, "four"];',
+        'export function limit(key: string): number { return (LIMITS.get(key) ?? 0) + EMPTY.size + FOUR; }',
+      ].join('\n'),
+      calls: keys.map(key => ({ function: 'limit', args: [key] as Array<unknown> })),
+    },
   ];
   for (const fixture of fixtures) {
-    const source = readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
+    const source = fixture.source ??
+      readFileSync(new URL(`./corpus/translate/accept/${fixture.file}`, import.meta.url), 'utf8');
     const run = spawnSync(tolean, ['interpret'], {
       input: JSON.stringify({ programs: [{ source, calls: fixture.calls.map(call => ({
         function: call.function, args: call.args.map(encode),
@@ -368,6 +456,10 @@ test('top-level constant expressions and readonly values agree with Node', async
 });
 
 test('the translator refuses constant initializers that depend on time, order or aliasing', () => {
+  // Main accepts a readonly constant in a mutable place when the module has
+  // no table and no pattern, and such a module keeps main's behavior. So
+  // these refusals put a pattern in the module.
+  const PATTERN = 'const [Z0, Z1]: readonly [number, number] = [0, 1];\n';
   const sources = [
     'const A = Date.now();\nexport function read(): number { return A; }',
     'const A = Math.random();\nexport function read(): number { return A; }',
@@ -379,6 +471,56 @@ test('the translator refuses constant initializers that depend on time, order or
     'const XS = [1, 2];\nexport function read(): number { return XS.length; }',
     'const XS = [...[1]] as const;\nexport function read(): number { return XS.length; }',
     'interface T { name: string; }\nconst V: T = { name: "a" };\nexport function read(): string { return V.name; }',
+    'const M: Map<string, number> = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const M = new Map([["a", 1]]);\nexport function read(): number { return M.size; }',
+    'const PAIRS = [["a", 1]] as const;\nconst M: ReadonlyMap<string, number> = new Map(PAIRS);\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = new Set([...[1]]);\nexport function read(): number { return S.size; }',
+    'let [A] = [1] as const;\nexport function read(): number { return A; }',
+    'const [A, ...R]: readonly [number, number] = [1, 2];\nexport function read(): number { return A; }',
+    'const [A] = [1, 2] as const;\nexport function read(): number { return A; }',
+    'const { a } = { a: [1] };\nexport function read(): number { return a.length; }',
+    'const PAIR: readonly [number, string] = [4, "four"];\nconst { length } = PAIR;\nexport function read(): number { return length; }',
+    // TypeScript refuses `as const` on a `new` expression (TS1355), and
+    // `as const` on an array does not make a table inside it readonly.
+    'const M: Map<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]) as const;\nexport function read(): number { return M.size; }',
+    'const S = new Set<number>([1]) as const;\nexport function read(): number { return S.size; }',
+    'const T = [new Set<number>([1])] as const;\nexport function read(): number { return T.length; }',
+    // A readonly constant cannot fill a mutable annotation (TS4104, TS2740).
+    'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: [number, string] = P;\nexport function read(): number { return A; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst Q: [number, string] = P;\nexport function read(): number { return Q[0]; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: Map<string, number> = M;\nexport function read(): number { return N.size; }',
+    // Parentheses do not hide the operand of `as const` (TS1355).
+    'const M: ReadonlyMap<string, number> = (new Map([["a", 1]])) as const;\nexport function read(): number { return M.size; }',
+    'const S: ReadonlySet<number> = ((new Set([1]))) as const;\nexport function read(): number { return S.size; }',
+    'const T: readonly [ReadonlySet<number>, number] = [(new Set([1])) as const, 2];\nexport function read(): number { return T[1]; }',
+    'const S: ReadonlySet<number> = (true ? new Set([1]) : new Set([2])) as const;\nexport function read(): number { return S.size; }',
+    // A source whose declared or inferred type is readonly cannot fill a
+    // mutable type (TS4104), also through an alias, a field or a pattern.
+    PATTERN + 'const P = [1, 2] as const;\nconst Q: number[] = P;\nexport function read(): number { return Q.length; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst Q = P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    PATTERN + 'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q: [number, string] = true ? R : P;\nexport function read(): number { return Q[0]; }',
+    PATTERN + 'interface Box { readonly xs: number[]; readonly n: number; }\nconst XS: ReadonlyArray<number> = [1, 2];\nconst B: Box = { xs: XS, n: 1 } as const;\nexport function read(): number { return B.n; }',
+    'const [P, N]: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst Q: [number, number] = P;\nexport function read(): number { return Q[0] + N; }',
+    PATTERN + 'type Pair = [number, string];\nconst P: readonly [number, string] = [4, "s"];\nconst Q: Pair = P;\nexport function read(): number { return Q[0]; }',
+    // The source analysis fails closed: parentheses, conditionals, field
+    // aliases, long alias chains and target aliases keep a readonly source.
+    'const P: readonly [number, string] = [4, "s"];\nconst Q = ((P));\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst R: [number, string] = [5, "t"] as const;\nconst Q = true ? R : P;\nconst [A, B]: [number, string] = Q;\nexport function read(): number { return A; }',
+    'interface Box { readonly xs: readonly [number, number]; readonly n: number; }\ntype B2 = Box;\nconst B: B2 = { xs: [1, 2], n: 1 };\nconst { xs } = B;\nconst YS: [number, number] = xs;\nexport function read(): number { return YS[0]; }',
+    ['const P: readonly [number, string] = [4, "s"];', 'const A0 = P;',
+      ...Array.from({ length: 40 }, (_, i) => `const A${i + 1} = A${i};`),
+      'const [X, Y]: [number, string] = A40;', 'export function read(): number { return X; }'].join('\n'),
+    'type T = readonly [[number, number], number];\nconst P: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst [A, B]: T = P;\nexport function read(): number { return B; }',
+    'const P: readonly [readonly [number, number], number] = [[1, 2], 3];\nconst [A, B]: readonly [[number, number], number] = P;\nexport function read(): number { return B; }',
+    // `as const` on an operand that is not a literal, in a new table or
+    // pattern form (TS1355).
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: ReadonlyMap<string, number> = M as const;\nexport function read(): number { return N.size; }',
+    'const P: readonly [number, string] = [4, "s"];\nconst [A, B]: readonly [number, string] = P as const;\nexport function read(): number { return A; }',
+    'const M: ReadonlyMap<string, number> = new Map([["a", 1]]);\nconst N: ReadonlyMap<string, number> = (true ? M : M) as const;\nexport function read(): number { return N.size; }',
+    // A computed bigint divisor of zero or a negative exponent throws in JS.
+    'const D = 1n - 1n;\nconst [A, B]: readonly [bigint, bigint] = [6n / D, 0n];\nexport function read(): number { return 0; }',
+    'const D = 2n - 3n;\nconst [A, B]: readonly [bigint, bigint] = [2n ** D, 1n];\nexport function read(): number { return 0; }',
   ];
   const run = spawnSync(tolean, ['interpret'], {
     input: JSON.stringify({ programs: sources.map(source => ({
@@ -391,6 +533,41 @@ test('the translator refuses constant initializers that depend on time, order or
     expect(result?.parsed, sources[index]).toBe(true);
     if (!result?.parsed) continue;
     expect(result.accepted, sources[index]).toBe(false);
+  }
+});
+
+// The review probes of the module constant tables, with tsc's diagnostics,
+// main's verdict and the translator's verdict. A probe that tsc refuses
+// stays refused, unless main accepted the same program, because a module
+// that main accepts keeps main's behavior. Each accepted probe returns what
+// Node returns.
+test('the review probes of module constant tables keep their verdicts and agree with Node', async () => {
+  const probes = JSON.parse(readFileSync(new URL('./constantTableProbes.json', import.meta.url), 'utf8')) as
+    Array<{ name: string; source: string; tsc: Array<number>; mainAccepted: boolean; accepted: boolean }>;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: probes.map(probe => ({
+      source: probe.source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, probe] of probes.entries()) {
+    const result = results[index];
+    if (probe.tsc.length > 0 && probe.accepted) expect(probe.mainAccepted, probe.name).toBe(true);
+    if (probe.mainAccepted && probe.tsc.length === 0) expect(probe.accepted, probe.name).toBe(true);
+    if (!result?.parsed) {
+      expect(probe.accepted, probe.name).toBe(false);
+      continue;
+    }
+    expect(result.accepted, probe.name).toBe(probe.accepted);
+    if (!result.accepted) continue;
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-table-probe-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(probe.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as { read: () => unknown };
+    expect(result.results, probe.name).toEqual([{ value: encode(mod.read()) }]);
   }
 });
 

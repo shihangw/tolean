@@ -386,8 +386,7 @@ leaves a gap.
     These forms stay refused. Calls and `new` are refused because the value
     would depend on when the module runs. Reads of later constants or
     imported names are refused because of the temporal dead zone and import
-    cycles. Top-level `let` and `var` and top-level destructuring are
-    refused too. An object with `as const` and no declared type is refused,
+    cycles. Top-level `let` and `var` are refused too. An object with `as const` and no declared type is refused,
     because an object literal must build a declared interface. Template
     literals are refused because the lexer does not read them yet. One
     refusal stays on purpose for now. A
@@ -395,6 +394,15 @@ leaves a gap.
     same name shadows is refused, although `tsc` accepts it. In JS that read
     throws a ReferenceError while the local is uninitialized, and the IR has
     no way to throw at a read. Lifting it needs that IR support.
+    The third part landed. A constant may be a `ReadonlyMap` or `ReadonlySet`
+    built from an array literal of its entries, and functions read it with
+    `get`, `has`, `size` and `for...of`. A `const` may destructure a constant
+    tuple or interface value, and each name becomes its own constant. The
+    interpreter binds the names as the patterns do in JS, and
+    `program_sound` covers the reads. Mutable map or set types, tables
+    built from other values, rest elements and array patterns over
+    non-tuples stay refused. See the
+    [third decision](../decisions/2026-12-03-module-constant-tables.md).
 27. **P1.** Flat array patterns in callback parameters (narrowed), such as
     `([key, value]) => value`, with names and holes, as in local array
     destructuring ([#427](https://github.com/shihangw/tolean/issues/427)).
