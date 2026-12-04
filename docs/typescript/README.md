@@ -863,7 +863,7 @@ The translator refuses these forms:
   `as const` does not help. TypeScript refuses it on a `new Map(...)`, also
   inside parentheses or a conditional. On an array, it does not make a
   table inside the array readonly.
-- In a module with a destructuring constant or a map or set constant, a
+- In a module that main refused, a
   constant with a mutable declared type, such as `[number, string]` or
   `Map<K, V>`, that reads a constant whose type is readonly. TypeScript
   refuses this too, because a readonly value cannot fill a mutable type.
@@ -875,7 +875,10 @@ The translator refuses these forms:
   itself. When the check cannot see a type that may hold one, it refuses
   the program if the target is mutable. A constant with a mutable declared
   type and a fresh literal may still fill a mutable type. A module without
-  these constants keeps the behavior it had before tables. Issue #466
+  these forms keeps the behavior it had before tables. The forms are a
+  destructuring constant, a `new Map` or `new Set`, and a constant whose
+  initializer needs a readonly declared type that only now counts, such as
+  an empty `ReadonlyArray<ReadonlySet<number>>`. Issue #466
   tracks the readonly check there.
 - In such a module, an indexed access type, such as `P["value"]`, in the
   declared type of a constant. The readonly check does not follow it, so

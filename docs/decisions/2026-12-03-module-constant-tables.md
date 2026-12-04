@@ -55,8 +55,15 @@ accepted program.
 - `as const` on an operand that is not a literal, in a module with a
   table or a pattern (TS1355).
 
-These checks apply only in a module with a destructuring constant or a
-table, which `addsConstForms` finds. Main refused every such module. Any
+These checks apply only in a module that main refused, which
+`addsConstForms` finds. The diff enables three forms that main refused: a
+destructuring constant, a `new Map` or `new Set`, and a constant whose
+declared type is readonly only through `ReadonlySet` or `ReadonlyMap`, such
+as an empty `ReadonlyArray<ReadonlySet<number>>`. For the last form,
+`mainReadonlyType` keeps main's view of readonly types, and the module
+counts only if the initializer then fails main's constant check. A
+constant that ends in `as const` passed that check on main, so it does not
+count. Main refused every such module. Any
 other module keeps main's behavior exactly, so this change cannot refuse a
 program that main accepts. Main's own gaps there are tracked as issues:
 #465 for `as const` and #466 for the readonly check.

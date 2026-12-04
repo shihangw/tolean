@@ -6456,15 +6456,56 @@ where
     | .spread _ v :: ps => newTableIn v || propsIn ps
     | _ :: ps => propsIn ps
 
-/-- `m` uses a form of module constant that main refused: a destructuring
-constant, or a constant that constructs a map or a set. Main refuses the
-whole module then, so every constant of it must refuse `as const` on an
-operand that is not a literal, as TypeScript does (TS1355). Only a module
-without these forms keeps main's leniency for such an operand. -/
+/-- `readonlyType` as main had it, before `ReadonlySet` and `ReadonlyMap`
+counted as readonly types. -/
+def mainReadonlyType (m : Module) : Nat → TypeExpr → Bool
+  | 0, _ => false
+  | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
+  | _, .null _ | _, .literal .. => true
+  | fuel + 1, .paren _ t => mainReadonlyType m fuel t
+  | fuel + 1, .union _ ts => ts.all (mainReadonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (mainReadonlyType m fuel)
+  | fuel + 1, .ref _ "ReadonlyArray" [t] => mainReadonlyType m fuel t
+  | fuel + 1, .ref _ name [] =>
+    m.decls.any fun
+      | .interface _ _ n [] fields => n == name && fields.all fun f =>
+        f.readonly && !f.optional && mainReadonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && mainReadonlyType m fuel t
+      | .enum _ _ n _ => n == name
+      | _ => false
+  | fuel + 1, .object _ fields => fields.all fun
+    | .field _ ro _ optional t => ro && !optional && mainReadonlyType m fuel t
+  | _, _ => false
+
+/-- The names of the plain module constants among `decls`. -/
+def plainConstNames (decls : List Decl) : List String :=
+  decls.filterMap fun
+    | .exportedVar _ d | .stmt (.varDecl _ d) => if d.kind == .const then some d.name else none
+    | _ => none
+
+/-- Main refused the plain constant `d` of `m`, after the constants that
+`earlier` names, only because this change counts its declared type as
+readonly: the type uses `ReadonlySet` or `ReadonlyMap`, and without that
+the initializer is not a constant expression. -/
+def newReadonlyConst (m : Module) (earlier : List String) (d : VarDecl) : Bool :=
+  match d.type, d.init with
+  | some t, some init =>
+    !(init matches .asConst ..) && readonlyType m 16 t && !mainReadonlyType m 16 t &&
+      (constantInitError earlier false init).isSome
+  | _, _ => false
+
+/-- `m` uses a form of module constant that main refused, so main refused
+the whole module. The forms are a destructuring constant, a constant that
+constructs a map or a set, and a constant that is a constant expression
+only because its declared type uses `ReadonlySet` or `ReadonlyMap`. In such
+a module every constant must refuse `as const` on an operand that is not a
+literal, as TypeScript does (TS1355), and the readonly check runs. Any
+other module keeps main's behavior. -/
 def addsConstForms (m : Module) : Bool :=
-  m.decls.any fun
-    | .stmt (.destructure ..) | .stmt (.objectDestructure ..) => true
-    | .exportedVar _ d | .stmt (.varDecl _ d) => d.init.any newTableIn
+  (List.range m.decls.length).any fun i => match m.decls[i]? with
+    | some (.stmt (.destructure ..)) | some (.stmt (.objectDestructure ..)) => true
+    | some (.exportedVar _ d) | some (.stmt (.varDecl _ d)) =>
+      d.init.any newTableIn || (d.kind == .const && newReadonlyConst m (plainConstNames (m.decls.take i)) d)
     | _ => false
 
 /-- What the translator knows of the TypeScript type of a module constant

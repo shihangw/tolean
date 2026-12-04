@@ -2096,5 +2096,461 @@
   "tsc": [],
   "mainAccepted": false,
   "accepted": true
+ },
+ {
+  "name": "gateEmptySetArrayValid",
+  "source": "const XS:ReadonlyArray<ReadonlySet<number>>=[];export function read():number{return XS.length;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "gateEmptySetArrayInvalidAssertion",
+  "source": "const K=1;const XS:ReadonlyArray<ReadonlySet<number>>=[];const C=K as const;export function read():number{return C+XS.length;}",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateEmptyMapArrayInvalidAssertion",
+  "source": "const K=1;const XS:ReadonlyArray<ReadonlyMap<string,number>>=[];const C=K as const;export function read():number{return C+XS.length;}",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateEmptySetArrayReadonlyHole",
+  "source": "const XS:ReadonlyArray<ReadonlySet<number>>=[];const P:readonly[number,string]=[1,\"s\"];const Q:[number,string]=P;export function read():number{return Q[0]+XS.length;}",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateEmptyTableArrayAsConstControl",
+  "source": "const K=1;const XS:ReadonlyArray<ReadonlySet<number>>=[] as const;const C=K as const;export function read():number{return C+XS.length;}",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateNestedEmptyTableArrayAssertion",
+  "source": "interface Box{readonly tables:ReadonlyArray<ReadonlySet<number>>;}const K=1;const X:Box={tables:[]};const C=K as const;export function read():number{return C+X.tables.length;}",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateNullableTableValid",
+  "source": "const X:ReadonlySet<number>|null=null;export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateNullableTableAssertion",
+  "source": "const K=1;const X:ReadonlySet<number>|null=null;const C=K as const;export function read():number{return C;}",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateMutableArrayEmptyTables",
+  "source": "const XS:ReadonlyArray<ReadonlySet<number>>=[];const YS:Array<ReadonlySet<number>>=XS;export function read():number{return YS.length;}",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-num-num",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number>={value:1,next:null} as const;const B:Chain<number>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "r6-chain-num-mut",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number>={value:1,next:null} as const;const B:Chain<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-num-ro",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number>={value:1,next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-num-rotuple",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number>={value:1,next:null} as const;const B:Chain<readonly[number,number]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-mut-num",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<number>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-mut-mut",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "r6-chain-mut-ro",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "r6-chain-mut-rotuple",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<number[]>={value:[1,2],next:null} as const;const B:Chain<readonly[number,number]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-ro-num",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const B:Chain<number>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-ro-mut",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const B:Chain<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-ro-ro",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "r6-chain-ro-rotuple",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const B:Chain<readonly[number,number]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-rotuple-num",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<readonly[number,number]>={value:[1,2],next:null} as const;const B:Chain<number>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-rotuple-mut",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<readonly[number,number]>={value:[1,2],next:null} as const;const B:Chain<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-rotuple-ro",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<readonly[number,number]>={value:[1,2],next:null} as const;const B:Chain<ReadonlyArray<number>>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-chain-rotuple-rotuple",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const A:Chain<readonly[number,number]>={value:[1,2],next:null} as const;const B:Chain<readonly[number,number]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "r6-mapWrongTypeArgs",
+  "source": "const M:ReadonlyMap<string,number>=new Map<number,string>();export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-setWrongTypeArgs",
+  "source": "const M:ReadonlySet<number>=new Set<string>();export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-mapExtraEntry",
+  "source": "const M:ReadonlyMap<string,number>=new Map([[\"a\",1,2]]);export function read():number{return 1;}",
+  "tsc": [
+   2769
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-mapWrongEntry",
+  "source": "const M:ReadonlyMap<string,number>=new Map([[\"a\",\"s\"]]);export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-setWrongEntry",
+  "source": "const M:ReadonlySet<number>=new Set([\"s\"]);export function read():number{return 1;}",
+  "tsc": [
+   2322
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-logicalAndReadonly",
+  "source": "const X:readonly[number,number]=[1,2];const Q=true&&X;const [A,B]:[number,number]=Q;export function read():number{return 1;}",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-logicalOrReadonly",
+  "source": "const X:readonly[number,number]=[1,2];const Q=X||X;const [A,B]:[number,number]=Q;export function read():number{return 1;}",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-phantomRef",
+  "source": "interface Box<T>{readonly value:number[];}const A:Box<ReadonlyArray<number>>={value:[1]} as const;const B:Box<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-nestedPhantomRef",
+  "source": "interface Inner<T>{readonly value:number[];}interface Box<T>{readonly inner:Inner<T>;}const A:Box<ReadonlyArray<number>>={inner:{value:[1]}} as const;const B:Box<number[]>=A;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-opaqueScalarSource",
+  "source": "interface P{readonly value:number;}const X:P[\"value\"]=1;const [A,B]:readonly[number,number]=[1,2];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-cyclicIndexedField",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}interface P{readonly value:number;}const A:Chain<P[\"value\"]>={value:1,next:null} as const;const [Z0,Z1]:readonly[number,number]=[0,1];export function read():number{return 1;}",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "r6-cyclicReadonlyField",
+  "source": "interface Chain<T>{readonly value:T;readonly next:Chain<T>|null;}const X:Chain<ReadonlyArray<number>>={value:[1,2],next:null} as const;const {value:A}=X;const B:number[]=A;export function read():number{return 1;}",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateEmptySetArr",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; const YS: Array<ReadonlySet<number>> = XS; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateEmptySetArrRo",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; const YS: ReadonlyArray<ReadonlySet<number>> = XS; export function read(): number { return YS.length; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "gateEmptyMapArr",
+  "source": "const XS: ReadonlyArray<ReadonlyMap<string, number>> = []; const YS: Array<ReadonlyMap<string, number>> = XS; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateAsConstInherited",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; const K = 1; const C = K as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateAsConstControl",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = [] as const; const K = 1; const C = K as const; export function read(): number { return C + XS.length; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateAsConstControlAlias",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = [] as const; const YS: Array<ReadonlySet<number>> = XS; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateIfaceField",
+  "source": "interface B { readonly xs: ReadonlyArray<ReadonlySet<number>>; } const X: B = { xs: [] }; const YS: Array<ReadonlySet<number>> = X.xs; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateIfaceFieldAsConst",
+  "source": "interface B { readonly xs: ReadonlyArray<ReadonlySet<number>>; } const X: B = { xs: [] }; const K = 1; const C = K as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateTupleOfSets",
+  "source": "const T: readonly [ReadonlySet<number>, number] | null = null; const K = 1; const C = K as const; export function read(): number { return C; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "gateAliasSetType",
+  "source": "type S = ReadonlyArray<ReadonlySet<number>>; const XS: S = []; const YS: Array<ReadonlySet<number>> = XS; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "gateUnionSet",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number> | null> = [null]; const YS: Array<ReadonlySet<number> | null> = XS; export function read(): number { return YS.length; }",
+  "tsc": [
+   4104
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "formNewSet",
+  "source": "const S: ReadonlySet<number> = new Set([1]); const K = 1; const C = K as const; export function read(): number { return C + S.size; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "formNewMap",
+  "source": "const M: ReadonlyMap<string, number> = new Map([[\"a\", 1]]); const K = 1; const C = K as const; export function read(): number { return C + M.size; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "formPattern",
+  "source": "const [A, B]: readonly [number, number] = [1, 2]; const K = 1; const C = K as const; export function read(): number { return C + A; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "formObjPattern",
+  "source": "interface P { readonly x: number; } const O: P = { x: 1 }; const { x } = O; const K = 1; const C = K as const; export function read(): number { return C + x; }",
+  "tsc": [
+   1355
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "formSetEmptyArr",
+  "source": "const XS: ReadonlyArray<ReadonlySet<number>> = []; export function read(): number { return XS.length; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
+ },
+ {
+  "name": "formMapEmptyArr",
+  "source": "const XS: ReadonlyArray<ReadonlyMap<string, number>> = []; export function read(): number { return XS.length; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": true
  }
 ]
