@@ -21,3 +21,16 @@ export function optional(i: number, xs?: ReadonlyArray<number | undefined>): num
 export function deep(xs: ReadonlyArray<ReadonlyArray<ReadonlyArray<bigint | undefined> | undefined> | undefined>, i: number): bigint {
   return xs[i]?.[0]?.[i] ?? 0n;
 }
+
+// A loop over an array of optional arrays decodes its argument with the
+// nested codec, then reads each row with `?.[i]`.
+export function rows(xs: ReadonlyArray<ReadonlyArray<string | undefined> | undefined>, i: number): number {
+  let n = 0;
+  for (const row of xs) {
+    const x = row?.[i];
+    if (x !== undefined) {
+      n += x.length;
+    }
+  }
+  return n;
+}

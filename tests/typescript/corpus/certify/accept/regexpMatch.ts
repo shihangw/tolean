@@ -58,3 +58,17 @@ export function size(m: Array<string | undefined> | null): number {
   }
   return m.length;
 }
+
+// A match result stored in an interface field: its codec is the nullable
+// array of optional strings.
+interface Box {
+  readonly values: Array<string | undefined> | null;
+}
+
+export function boxed(s: string): Box {
+  return { values: s.match(/(?:(a)?b)/u) };
+}
+
+export function unboxed(box: Box, i: number): string {
+  return box.values?.[i] ?? "none";
+}

@@ -686,6 +686,19 @@ a pattern on a literal reads it. -/
   | some k => exact elementAt_map_some enc xs k
 
 omit [JSNumber N] in
+/-- Every index of the empty array, such as the `[]` that `m ?? []` gives when
+a match result is `null`, reads `undefined`. -/
+@[simp] theorem elementAt_nil (k : Option Int) : Eval.elementAt ([] : List (Val N)) k = .undefined := by
+  cases k with
+  | none => rfl
+  | some k => by_cases hk : 0 ≤ k <;> simp [Eval.elementAt, hk]
+
+/-- The output's side of `elementAt_nil`. -/
+@[simp] theorem elementAt?_nil {α : Type} (i : N) : JSNumber.elementAt? ([] : List α) i = none := by
+  unfold JSNumber.elementAt?
+  split <;> simp
+
+omit [JSNumber N] in
 /-- `xs.at(k)` on an encoded list: a negative `k` counts from the end, which
 is an index of the reversed list. -/
 @[simp] theorem atVal_map {α : Type} (enc : α → Val N) (xs : List α) (k : Int) :
@@ -1137,6 +1150,38 @@ theorem ite_optionBind {α β : Type} {c : Prop} [Decidable c] (a b : Option α)
     (if c then a else b).bind f = if c then a.bind f else b.bind f := by
   split <;> rfl
 
+/-- The evaluator reduction of `link_tac`: unfold the IR's evaluator and the
+printed definitions `defs` as far as the values allow. `link_tac` runs it
+first, and again after its splits, so that every branch reduces. -/
+syntax "link_reduce" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+macro_rules
+  | `(tactic| link_reduce [$defs,*]) =>
+    `(tactic| simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
+          pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
+          Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
+          Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
+          bindState, callResult, eqVal, ← List.map_reverse,
+          -- `includes` on an array literal compares with `===` once the list
+          -- has reduced, so strict equality on primitives must reduce too.
+          Eval.includesVal, Eval.sameValueZero, Eval.strictEq, Eval.setProp,
+          tolean.IR.IntOp.apply, tolean.IR.Order.apply,
+          tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
+          NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
+          Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
+          -- A map or set read, such as the initial value of a `reduce`, must
+          -- reach a value before a fold lemma can rewrite the call that uses it.
+          -- So must the map or set that the read looks in, when `new Map(items)`
+          -- or `new Set(items)` makes it.
+          Eval.mapFind, Eval.setHas, Eval.mapOfItems, Eval.setOfItems, Eval.mapSet, Eval.setAdd,
+          Eval.sameKey, Eval.storedKey,
+          -- The output's side of such a read, in the model of `Map.lean`. On a
+          -- key with decidable equality it reduces without these, but not on a
+          -- `number` key, which stays abstract.
+          JSMap.has, JSMap.get?, JSMap.ofList, JSMap.set, JSMap.empty,
+          JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
+          JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
+          -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*])
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/
@@ -1146,32 +1191,13 @@ syntax "link_tac" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 macro_rules
   | `(tactic| link_tac [$defs,*]) =>
     `(tactic| (
-      try simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
-        pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
-        Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
-        Expr.evalFields, Expr.evalMap, Expr.evalMapIdx, Expr.evalFilter, Expr.evalFind, Expr.evalFindIdx, Expr.evalReduce,
-        bindState, callResult, eqVal, ← List.map_reverse,
-        -- `includes` on an array literal compares with `===` once the list
-        -- has reduced, so strict equality on primitives must reduce too.
-        Eval.includesVal, Eval.sameValueZero, Eval.strictEq, Eval.setProp,
-        tolean.IR.IntOp.apply, tolean.IR.Order.apply,
-        tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
-        NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
-        Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
-        -- A map or set read, such as the initial value of a `reduce`, must
-        -- reach a value before a fold lemma can rewrite the call that uses it.
-        -- So must the map or set that the read looks in, when `new Map(items)`
-        -- or `new Set(items)` makes it.
-        Eval.mapFind, Eval.setHas, Eval.mapOfItems, Eval.setOfItems, Eval.mapSet, Eval.setAdd,
-        Eval.sameKey, Eval.storedKey,
-        -- The output's side of such a read, in the model of `Map.lean`. On a
-        -- key with decidable equality it reduces without these, but not on a
-        -- `number` key, which stays abstract.
-        JSMap.has, JSMap.get?, JSMap.ofList, JSMap.set, JSMap.empty,
-        JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
-        JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
-        -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
+      try link_reduce [$defs,*]
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      -- A split above can leave a branch whose evaluator steps have not
+      -- reduced: the `null` branch of a `match` result feeds `[]` to a
+      -- callback or a loop. Reduce again, then split what that exposes.
+      all_goals (try link_reduce [$defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,

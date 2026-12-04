@@ -659,6 +659,72 @@ this lemma for a side condition itself, as in a loop's invariant. -/
     decList (decNull dec) (some (encList (encNull enc) xs)) = xs :=
   decList_list_null dec enc h hn xs
 
+/-! ### Round trips of nested codecs
+
+`decList_list`, `decUndef_encUndef` and `decNull_encNull` state their side
+conditions for each layer, and `simp` discharges them only to a fixed depth.
+So an array of optional arrays of optional strings, or a nullable array of
+optional strings such as a `match` result, would not decode. These classes
+carry the side conditions instead, and instance search builds them for any
+nesting. -/
+
+/-- `dec` decodes what `enc` encodes. -/
+class RoundTrip {α : Type} (dec : Option (Val N) → α) (enc : α → Val N) : Prop where
+  roundTrip : ∀ x, dec (some (enc x)) = x
+
+/-- `enc` never gives `undefined`. -/
+class NeverUndefined {α : Type} (enc : α → Val N) : Prop where
+  ne : ∀ x, enc x ≠ .undefined
+
+/-- `enc` never gives `null`. -/
+class NeverNull {α : Type} (enc : α → Val N) : Prop where
+  ne : ∀ x, enc x ≠ .null
+
+instance : RoundTrip (N := N) decInt Val.int := ⟨fun _ => rfl⟩
+instance : RoundTrip (N := N) decBool Val.bool := ⟨fun _ => rfl⟩
+instance : RoundTrip (N := N) decStr Val.str := ⟨fun _ => rfl⟩
+instance [JSNumber N] : RoundTrip (N := N) decNum Val.num := ⟨fun _ => rfl⟩
+instance : NeverUndefined (N := N) Val.int := ⟨fun _ => by simp⟩
+instance : NeverUndefined (N := N) Val.bool := ⟨fun _ => by simp⟩
+instance : NeverUndefined (N := N) Val.str := ⟨fun _ => by simp⟩
+instance : NeverUndefined (N := N) Val.num := ⟨fun _ => by simp⟩
+instance : NeverNull (N := N) Val.int := ⟨fun _ => by simp⟩
+instance : NeverNull (N := N) Val.bool := ⟨fun _ => by simp⟩
+instance : NeverNull (N := N) Val.str := ⟨fun _ => by simp⟩
+instance : NeverNull (N := N) Val.num := ⟨fun _ => by simp⟩
+instance {α : Type} (enc : α → Val N) : NeverUndefined (encList enc) := ⟨fun _ => by simp [encList]⟩
+instance {α : Type} (enc : α → Val N) : NeverNull (encList enc) := ⟨fun _ => by simp [encList]⟩
+instance {α : Type} (enc : α → Val N) [NeverNull enc] : NeverNull (encUndef enc) :=
+  ⟨fun o => by cases o <;> simp [encUndef, NeverNull.ne]⟩
+instance {α : Type} (enc : α → Val N) [NeverUndefined enc] : NeverUndefined (encNull enc) :=
+  ⟨fun o => by cases o <;> simp [encNull, NeverUndefined.ne]⟩
+
+instance {α : Type} (dec : Option (Val N) → α) (enc : α → Val N) [RoundTrip dec enc] :
+    RoundTrip (decList dec) (encList enc) :=
+  ⟨decList_encList dec enc RoundTrip.roundTrip⟩
+instance {α : Type} (dec : Option (Val N) → α) (enc : α → Val N) [RoundTrip dec enc] [NeverUndefined enc] :
+    RoundTrip (decUndef dec) (encUndef enc) :=
+  ⟨decUndef_encUndef dec enc RoundTrip.roundTrip NeverUndefined.ne⟩
+instance {α : Type} (dec : Option (Val N) → α) (enc : α → Val N) [RoundTrip dec enc] [NeverNull enc] :
+    RoundTrip (decNull dec) (encNull enc) :=
+  ⟨decNull_encNull dec enc RoundTrip.roundTrip NeverNull.ne⟩
+
+@[simp] theorem decList_list_roundTrip {α : Type} (dec : Option (Val N) → α) (enc : α → Val N)
+    [RoundTrip dec enc] (xs : List α) : decList dec (some (.list (xs.map enc))) = xs :=
+  decList_list dec enc RoundTrip.roundTrip xs
+
+@[simp] theorem roundTrip_encList {α : Type} (dec : Option (Val N) → α) (enc : α → Val N)
+    [RoundTrip dec enc] (xs : List α) : decList dec (some (encList enc xs)) = xs :=
+  RoundTrip.roundTrip xs
+
+@[simp] theorem roundTrip_encUndef {α : Type} (dec : Option (Val N) → α) (enc : α → Val N)
+    [RoundTrip dec enc] [NeverUndefined enc] (o : Option α) : decUndef dec (some (encUndef enc o)) = o :=
+  RoundTrip.roundTrip o
+
+@[simp] theorem roundTrip_encNull {α : Type} (dec : Option (Val N) → α) (enc : α → Val N)
+    [RoundTrip dec enc] [NeverNull enc] (o : Option α) : decNull dec (some (encNull enc o)) = o :=
+  RoundTrip.roundTrip o
+
 @[simp] theorem decNull_null {α : Type} (dec : Option (Val N) → α) : decNull dec (some .null) = none := rfl
 
 theorem placeBindings_names (places : List (Option String)) (values : List (Val N)) :

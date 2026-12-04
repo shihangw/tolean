@@ -64,6 +64,21 @@ element, and it splits a flattened read `(xs[i]?).join` and a read of a read
 `corpus/certify/accept/regexpMatch.ts` and `nestedOptionalIndex.ts` require
 these certificates.
 
+A split can leave a branch whose evaluator steps have not reduced: when a
+match result is `null`, `m ?? []` feeds `[]` to a callback or a loop. So
+`link_tac` runs its evaluator reduction (`link_reduce`) again after the
+element and result splits, for every consumer, and then splits what that
+exposes. `elementAt_nil` and `elementAt?_nil` read an index of `[]`.
+`regexpMatchConsumers.ts` requires certificates for `??`, ternary and `if`
+consumers with `map`, `filter`, `reduce`, `for...of`, `length` and indexing.
+
+Decoding a nested argument, such as a field of type
+`Array<string | undefined> | null` or an array of optional arrays, needs
+the round-trip side conditions of each layer. `simp` discharges side
+conditions only to a fixed depth, so the classes `RoundTrip`,
+`NeverUndefined` and `NeverNull` carry them, and instance search builds
+them for any nesting.
+
 ## Not in this step
 
 Callback replacement, `matchAll`, `RegExp.prototype.exec`, `g` and `y` on
