@@ -161,23 +161,33 @@ The translator accepts an arrow function only as the callback of an array
 method, such as `xs.map(x => x + 1n)`, and as a local function.
 The parser accepts multi-line block bodies, including nested callbacks,
 conditionals, loops and early returns. For `map`, `filter`, `some`, `every`
-and `find`, the translator accepts a block callback with one named parameter,
-initialized `const` or `let` declarations, and a final `return` expression.
+and `find`, the translator accepts a block callback with one named parameter
+and initialized `const` or `let` declarations. It also accepts reassignment
+of a `let` local with `=`, `+=`, `-=` or `*=`.
 The callback may read captured variables and contain nested callbacks, but it
-may not change a captured variable. For example:
+may not change a captured variable. Both branches of an `if` may return.
+A guard may return early, and a branch that continues may assign existing
+locals, with or without an `else`. For example:
 
 ```typescript
 return xs.map(x => {
-  const y = x * k;
+  if (x < 0n) return 0n;
+  let y = x * k;
+  if (y > 10n) y = 10n;
   return y + 1n;
 });
 ```
 
-The translator still refuses other callback statements, including assignments,
-conditional returns and loops. It also refuses block callbacks with tuple
-patterns or index parameters. Parsing those forms does not mean that they
-translate. An expression body keeps the broader array-method support
-described below.
+The translator still refuses loops inside callbacks. Its callback proof
+relates expression lets and conditionals to the original statement evaluator.
+A loop needs a separate proof that accounts for loop state and evaluator
+fuel. The translator also refuses declarations inside a branch that continues
+after the `if`, because that branch must drop its new locals before the
+continuation runs. A branch that returns may declare locals.
+
+Block callbacks with tuple patterns or index parameters are still refused.
+Parsing those forms does not mean that they translate. An expression body
+keeps the broader array-method support described below.
 
 Block-bodied arrow expressions are not supported where an enclosing `<` or `<<`
 type-argument probe can scan into the body, even through parentheses, array

@@ -46,3 +46,73 @@ export function nested(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<Read
     });
   });
 }
+
+export function branched(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    if (x < 0n) {
+      const y = -x * k;
+      return y;
+    } else {
+      const y = x + k;
+      return y;
+    }
+  });
+}
+
+export function guarded(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    if (x < 0n) return 0n;
+    return x * k;
+  });
+}
+
+export function reassigned(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    let y = x;
+    y = y * k;
+    y += 1n;
+    return y;
+  });
+}
+
+export function assignedIf(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    let y = x;
+    if (x < 0n) y = 0n;
+    return y * k;
+  });
+}
+
+export function assignedBoth(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    let y = x;
+    if (x < 0n) {
+      y = 0n;
+      y += k;
+    } else {
+      y *= k;
+      y -= 1n;
+    }
+    return y;
+  });
+}
+
+export function nestedAssignments(xs: ReadonlyArray<bigint>, k: bigint): ReadonlyArray<bigint> {
+  return xs.map((x) => {
+    let y = x;
+    if (x < 0n) {
+      if (k > 0n) y = -y;
+      else y = k;
+    }
+    return y;
+  });
+}
+
+export function guardedPredicate(xs: ReadonlyArray<bigint>, k: bigint): boolean {
+  return xs.some((x) => {
+    if (x < 0n) return false;
+    let y = x;
+    if (k < 0n) y = -y;
+    return y > k;
+  });
+}

@@ -1,4 +1,4 @@
-import tolean.TypeScript.Proof.ExprBase
+import tolean.TypeScript.Proof.CallbackBody
 
 /-!
 Expression-valued statement lists in array callbacks. The statement proof
@@ -22,50 +22,9 @@ theorem translateCallbackStatements_sound
       ∀ (ρs ρo : Eval.Env N) (v : Val N), Agree ρs ρo → Scoped m env ρs →
         IR.Expr.eval fs fuel ρo c.value = some v →
         Eval.exec m fuel ρs ss = some (.ret (.ok v)) := by
-  intro ss
-  induction ss with
-  | nil => intro env exp sp ctx c ctx' h; simp [translateCallbackStatements] at h
-  | cons stmt rest ih =>
-    intro env exp sp ctx c ctx' h ρs ρo v ha hs hv
-    cases stmt with
-    | returnStmt rp e =>
-      cases e with
-      | none => simp [translateCallbackStatements] at h
-      | some e =>
-        cases rest with
-        | cons _ _ => simp [translateCallbackStatements] at h
-        | nil =>
-          simp only [translateCallbackStatements] at h
-          have he := htr _ _ _ _ _ _ h ρs ρo v ha hs (by rwa [eval_value] at hv)
-          simp [Eval.exec, Eval.execStmt, evalTop_ok m fuel he, Stmt.constAssignedIn]
-    | varDecl ds d =>
-      simp only [translateCallbackStatements, ite_state] at h
-      split at h
-      · simp at h
-      rename_i hc
-      simp only [pure_bind, bind_ok, orReject_ok] at h
-      obtain ⟨init, s₁, ⟨hi, rfl⟩, declared, s₂, _, a, s₃, hinit, h⟩ := h
-      simp only [ite_state] at h
-      split at h <;> simp only [bind_ok, pure_ok, reject_ne_ok, false_and, exists_false] at h
-      obtain ⟨inner, s₄, hd, b, s₅, hb, rfl, -⟩ := h
-      obtain ⟨-, rfl, -⟩ := declare_ok hd
-      change IR.Expr.eval fs fuel ρo (.letIn d.name a.value b.value) = some v at hv
-      simp only [IR.Expr.eval] at hv
-      cases hw : IR.Expr.eval fs fuel ρo a.value with
-      | none => simp [hw] at hv
-      | some w =>
-        simp only [hw] at hv
-        have he := htr _ _ _ _ _ _ hinit ρs ρo w ha hs (by rwa [eval_value] at hw)
-        have hr := ih _ _ _ _ _ _ hb ((d.name, w) :: ρs) ((d.name, w) :: ρo) v
-          (agree_cons ha _ _) (scoped_cons m hs _ _ _ _) hv
-        have hstep : Eval.execStmt m fuel ρs (.varDecl ds d) =
-            some (.normal ((d.name, w) :: ρs)) := by
-          obtain ⟨kind, name, ty, init?⟩ := d
-          simp only at hi ⊢
-          subst hi
-          simp [Eval.execStmt, evalTop_ok m fuel he]
-        simp [Eval.exec, hc, hstep, hr]
-    | _ => simp [translateCallbackStatements] at h
+  intro ss env exp sp ctx c ctx' h
+  change compileCallbackBody ctx.fuel tr env exp sp ss ctx = .ok c ctx' at h
+  exact (compileCallbackBody_sound m fs fuel htr ctx.fuel).1 ss env exp sp ctx c ctx' h
 
 def blockMethodName : IR.ListMethod → String
   | .map => "map" | .filter => "filter" | .any => "some"

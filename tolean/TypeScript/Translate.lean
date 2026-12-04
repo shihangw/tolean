@@ -3067,22 +3067,123 @@ def translateBooleanMatch (rhs : Env → TM Code) (env : Env) (name : String)
   unless whenSome.type == .boolean do reject span s!"'{op.symbol}' needs two booleans"
   return ⟨.matchNull name (.bool (op == .or)) whenSome.value kind, false, .boolean⟩
 
-/-- Lower expression-valued callback statements without restarting expression
-fuel. The caller supplies the expression translator for the next fuel level. -/
+/-- The value assigned by a simple or arithmetic callback assignment. -/
+def callbackAssignment : Expr → Option (String × Expr)
+  | .assign s op (.ident ns name) rhs =>
+    match op with
+    | .assign => some (name, rhs)
+    | .add => some (name, .binary s .add (.ident ns name) rhs)
+    | .sub => some (name, .binary s .sub (.ident ns name) rhs)
+    | .mul => some (name, .binary s .mul (.ident ns name) rhs)
+    | _ => none
+  | _ => none
+
+def compileCallbackUpdate (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (e : Expr) : TM (String × Code) := do
+  let (name, value) ← orReject (callbackAssignment e) s "a callback statement must assign a let local"
+  let loc ← orReject (env.lookup name) s "the assigned callback local is not declared"
+  unless loc.binding == .«let» do reject s "only a local declared with let may be assigned"
+  let c ← tr env (some loc.type) value
+  unless c.type == loc.type do reject s "the value must have the local's type"
+  return (name, c)
+
+mutual
+
+/-- A branch that updates existing locals and then evaluates `k`. Its source
+environment keeps its length, so leaving a block cannot expose new bindings. -/
+def compileCallbackChanges (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (stmt : Stmt) (k : Code) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match stmt with
+  | .empty _ => return k
+  | .exprStmt sp e =>
+    let (name, c) ← compileCallbackUpdate tr env sp e
+    return ⟨.letIn name c.value k.value, false, k.type⟩
+  | .block _ ss => compileCallbackChangesList fuel tr env s ss k
+  | .ifStmt sp test t f =>
+    let c ← tr env (some .boolean) test
+    unless c.type == .boolean do reject test.span "a condition must be a boolean"
+    let a ← compileCallbackChanges fuel tr env s t k
+    let b ← compileCallbackChanges fuel tr env s (f.getD (.empty sp)) k
+    return ⟨.ite c.value a.value b.value, false, k.type⟩
+  | _ => reject stmt.span "a callback branch that continues may contain assignments, but not declarations, returns or loops"
+
+def compileCallbackChangesList (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (ss : List Stmt) (k : Code) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match ss with
+  | [] => return k
+  | stmt :: rest =>
+    if stmt.constAssignedIn rest then reject stmt.span "a callback may not assign a const"
+    let tail ← compileCallbackChangesList fuel tr env s rest k
+    compileCallbackChanges fuel tr env s stmt tail
+
+end
+
+mutual
+
+/-- Choose standalone return lowering rather than an updating continuation.
+Soundness comes from the selected compiler, not from this syntactic test. -/
+def callbackReturns : Stmt → Bool
+  | .returnStmt _ (some _) => true
+  | .block _ ss => callbackListReturns ss
+  | .ifStmt _ _ t (some f) => callbackReturns t && callbackReturns f
+  | _ => false
+
+def callbackListReturns : List Stmt → Bool
+  | [] => false
+  | stmt :: rest => callbackReturns stmt || callbackListReturns rest
+
+end
+
+mutual
+
+def compileCallbackBody (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) (ss : List Stmt) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match ss with
+  | [] => reject span "a block callback must return a value"
+  | stmt :: rest =>
+    if stmt.constAssignedIn rest then reject stmt.span "a callback may not assign a const"
+    match stmt with
+    | .returnStmt rs (some e) =>
+      unless rest.isEmpty do reject rs "code after a callback return is unreachable"
+      tr env expected e
+    | .varDecl s d =>
+      let init ← orReject d.init s "a callback declaration needs an initializer"
+      let declared ← d.type.mapM translateType
+      let c ← tr env declared init
+      unless declared.all (· == c.type) do reject s "the value must have the declared type"
+      let inner ← declare env s d.name (varBinding d.kind init) c.type
+      let b ← compileCallbackBody fuel tr inner expected span rest
+      return ⟨.letIn d.name c.value b.value, false, b.type⟩
+    | .ifStmt s test t f =>
+      let c ← tr env (some .boolean) test
+      unless c.type == .boolean do reject test.span "a condition must be a boolean"
+      let a ← compileCallbackArm fuel tr env expected span t rest
+      let b ← compileCallbackArm fuel tr env (some a.type) span (f.getD (.empty s)) rest
+      unless b.type == a.type do reject s "the callback branches must return the same type"
+      return ⟨.ite c.value a.value b.value, false, a.type⟩
+    | _ =>
+      let k ← compileCallbackBody fuel tr env expected span rest
+      compileCallbackChanges fuel tr env span stmt k
+
+def compileCallbackArm (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) (stmt : Stmt) (rest : List Stmt) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  if callbackReturns stmt then
+    compileCallbackBody fuel tr env expected span (blockStatements stmt)
+  else
+    let k ← compileCallbackBody fuel tr env expected span rest
+    compileCallbackChanges fuel tr env span stmt k
+
+end
+
+/-- The expression translator decreases its own fuel across nested callbacks.
+This separate statement budget never restarts that expression fuel. -/
 def translateCallbackStatements (tr : Env → Option Ty → Expr → TM Code)
-    (env : Env) (expected : Option Ty) (span : Span) : List Stmt → TM Code
-  | [.returnStmt _ (some e)] => tr env expected e
-  | .varDecl s d :: rest => do
-    if (Stmt.varDecl s d).constAssignedIn rest then
-      reject s s!"'{d.name}' is a const, and a later statement assigns it"
-    let init ← orReject d.init s "a callback declaration needs an initializer"
-    let declared ← d.type.mapM translateType
-    let c ← tr env declared init
-    unless declared.all (· == c.type) do reject s "the value must have the declared type"
-    let inner ← declare env s d.name (varBinding d.kind init) c.type
-    let b ← translateCallbackStatements tr inner expected span rest
-    return ⟨.letIn d.name c.value b.value, false, b.type⟩
-  | _ => reject span "this block callback needs initialized declarations followed by a return; other callback statements are not translated yet (#452)"
+    (env : Env) (expected : Option Ty) (span : Span) (ss : List Stmt) : TM Code := do
+  compileCallbackBody (← fuelLimit) tr env expected span ss
 
 /-- Recognize a one-parameter block callback without changing the source tree. -/
 def blockCallbackOf : List Expr → Option (Param × Span × List Stmt)

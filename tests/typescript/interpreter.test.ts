@@ -4978,8 +4978,8 @@ export function findStops(xs: ReadonlyArray<bigint>): bigint {
   const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
   expect(result?.parsed).toBe(true);
   if (!result?.parsed) throw new Error('the block callback program did not parse');
-  // The suite includes loops and conditional returns, which still need
-  // expression-valued lowering before the translator can accept this module.
+  // The suite includes loops, which still need a callback loop proof before
+  // the translator can accept this module.
   expect(result.accepted).toBe(false);
   const dir = mkdtempSync(join(tmpdir(), 'tolean-block-callbacks-'));
   try {
@@ -5001,15 +5001,18 @@ test.each([
   ['captured assignment',
     'let seen = 0n; return xs.map(x => { seen = x; return x; });',
     'a callback may not change captured variables'],
-  ['conditional return',
-    'return xs.map(x => { if (x > 0n) return x; return 0n; });',
-    'other callback statements are not translated yet'],
   ['loop',
-    'return xs.map(x => { let y = 0n; for (const z of xs) { y += z; } return x + y; });',
-    'other callback statements are not translated yet'],
+    'return xs.map(x => { let y = 0n; while (y < x) { y += 1n; } return y; });',
+    'a callback branch that continues may contain assignments'],
   ['no return',
     'return xs.map(x => { const y = x + 1n; });',
-    'other callback statements are not translated yet'],
+    'a block callback must return a value'],
+  ['continued branch declaration',
+    'return xs.map(x => { let y = x; if (x < 0n) { const z = -x; y = 0n; } return y; });',
+    'a callback branch that continues may contain assignments'],
+  ['const assignment',
+    'return xs.map(x => { const y = x; y = 0n; return y; });',
+    'a callback may not assign a const'],
   ['index parameter',
     'return xs.map((x, i) => { return x; });',
     'an arrow function with a body in braces'],
@@ -5040,7 +5043,9 @@ test('translated block callback values agree with Node', async () => {
     ...fc.sample(fc.array(fc.bigInt({ min: -12n, max: 12n }), { maxLength: 6 }), { seed, numRuns: 20 }),
   ];
   const calls = arrays.flatMap(xs => [-2n, 0n, 3n].flatMap(k =>
-    ['scaled', 'mapped', 'filtered', 'somePositive', 'everyPositive', 'found', 'nested']
+    ['scaled', 'mapped', 'filtered', 'somePositive', 'everyPositive', 'found', 'nested',
+      'branched', 'guarded', 'reassigned', 'assignedIf', 'assignedBoth', 'nestedAssignments',
+      'guardedPredicate']
       .map(name => ({ function: name, args: [xs, k] as Array<unknown> }))));
   const dir = mkdtempSync(join(tmpdir(), 'tolean-translated-block-callbacks-'));
   try {
