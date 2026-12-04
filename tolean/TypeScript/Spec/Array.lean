@@ -246,3 +246,69 @@ theorem sort_refines {f g : Callback.Apply α} (h : Callback.Refines f g)
   exact compare_refines h isUndefined sign (x, y)
 
 end tolean.TypeScript.ArrayCallback
+
+namespace tolean.TypeScript.ArrayCallback
+
+/-- Method names and parameter names are syntax. Only the operation reaches
+this layer; indexed and unindexed map use the same operation. -/
+inductive Method where
+  | map | filter | any | every | find | findIndex | findLast | reduce | sort
+deriving Repr, BEq, DecidableEq
+
+/-- The value operations that an array method needs. The two interpreters
+use the same instance, so method proofs need only callback refinement. -/
+structure Model (α : Type) where
+  array : List α → α
+  boolean : Bool → α
+  number : Int → α
+  undefined : α
+  truthy : α → Bool
+  isUndefined : α → Bool
+  sign : α → Option Ordering
+  sortValues : (α → α → Option Ordering) → List α → Option (List α)
+
+/-- Invoke a method with its implicit callback arguments. Element methods
+pass value, index and the original array; reduce passes accumulator first.
+Comparators receive exactly their two elements. The callback binder, not
+the method, ignores the arguments beyond its declared parameters. -/
+def run (model : Model α) (method : Method) (apply : Callback.Apply α)
+    (xs : List α) (init : Option α := none) : Option α :=
+  let withArray := fun args => apply (args ++ [model.array xs])
+  let index := fun n : Nat => model.number n
+  match method with
+  | .map => model.array <$> map index withArray 0 xs
+  | .filter => model.array <$> filter model.truthy index withArray xs
+  | .any => model.boolean <$> any model.truthy index withArray xs
+  | .every => model.boolean <$> every model.truthy index withArray xs
+  | .find => (·.getD model.undefined) <$> find model.truthy index withArray true xs
+  | .findIndex =>
+    (fun found => model.number ((found.map Int.ofNat).getD (-1))) <$>
+      findIndex model.truthy index withArray xs
+  | .findLast => (·.getD model.undefined) <$> findLast model.truthy index withArray xs
+  | .reduce => init.bind fun acc => reduce index withArray acc xs
+  | .sort => model.array <$> sort model.sortValues model.isUndefined model.sign apply xs
+
+/-- Once application is correct, every array method preserves its result.
+The sort premise is supplied by the consistent-sort refinement theorem. -/
+theorem run_refines {f g : Callback.Apply α} (h : Callback.Refines f g)
+    (model : Model α) (method : Method) (xs : List α) (init : Option α)
+    (hsort : ∀ {c₁ c₂}, (∀ x ∈ xs, ∀ y ∈ xs, Callback.ResultRefines (c₁ x y) (c₂ x y)) →
+      Callback.ResultRefines (model.sortValues c₁ xs) (model.sortValues c₂ xs)) :
+    Callback.ResultRefines (run model method f xs init) (run model method g xs init) := by
+  have ha : Callback.Refines
+      (fun args => f (args ++ [model.array xs]))
+      (fun args => g (args ++ [model.array xs])) := fun args => h _
+  cases method with
+  | map => exact (map_refines ha _ 0 xs).map model.array
+  | filter => exact (filter_refines ha _ _ xs).map model.array
+  | any => exact (any_refines ha _ _ xs).map model.boolean
+  | every => exact (every_refines ha _ _ xs).map model.boolean
+  | find => exact (find_refines ha _ _ true xs).map _
+  | findIndex => exact (findIndex_refines ha _ _ xs).map _
+  | findLast => exact (findLast_refines ha _ _ xs).map _
+  | reduce =>
+    exact (show Callback.ResultRefines init init from fun _ hv => hv).bind
+      fun acc => reduce_refines ha _ acc xs
+  | sort => exact (sort_refines h _ _ _ xs hsort).map model.array
+
+end tolean.TypeScript.ArrayCallback

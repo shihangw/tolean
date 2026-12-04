@@ -355,7 +355,7 @@ def sections : List Section := [
     ``Proof.functionReturnType_ok, ``Proof.borrowLocals_has, ``Proof.checkBorrowResult_ok,
     ``Proof.funDecl_sim, ``Proof.translateFunDecl_sound, ``Proof.translateLocalHead_tail, ``Proof.withLocalBody_ok]⟩,
   ⟨"sec-arrow-function-definitions", "15.3", "Arrow Function Definitions",
-    [``Callback.ResultRefines.bind, ``Callback.ResultRefines.map,
+    [``Callback.ResultRefines.bind, ``Callback.ResultRefines.map, ``ArrayCallback.run_refines,
     ``Proof.callbackOf_some, ``Proof.bodySim_of, ``Proof.eval_arrayMethod, ``Proof.out_listMethod,
     ``Proof.methodVal_sim, ``Proof.translateArrayMethod_sound, ``Proof.translateArrayMethod_expression_sound,
     ``Proof.translateCallbackStatements_sound, ``Proof.blockMethodVal_sim,
