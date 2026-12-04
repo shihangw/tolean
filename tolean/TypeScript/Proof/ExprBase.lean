@@ -312,6 +312,13 @@ def Sim (env : Translate.Env) (e : Expr) (out : IR.Expr) : Prop :=
   ∀ (ρs ρo : Eval.Env N) v, Agree ρs ρo → Scoped m env ρs →
     IR.Expr.eval fs fuel ρo out = some v → Eval.eval m fuel ρs e = some v
 
+/-- Environment refinement for a body runner. Parameter preparation depends
+on its environment interface, not on whether the body began as an expression
+or a statement block. -/
+def RunSim (env : Translate.Env) (run : Eval.Env N → Option (Val N)) (out : IR.Expr) : Prop :=
+  ∀ (ρs ρo : Eval.Env N) v, Agree ρs ρo → Scoped m env ρs →
+    IR.Expr.eval fs fuel ρo out = some v → run ρs = some v
+
 /-- When the output code `out` of a call of `callee` on `args` is a call of a
 function of the output, `callee` is a name, and the output's call returns or
 throws what the source's call returns or throws. A statement that passes on
@@ -2527,17 +2534,25 @@ theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr}
 
 /-- The body of a callback means what the interpreter gives it, for every value
 of the parameter `x`. -/
-def BodySim (ρs ρo : Eval.Env N) (x : String) (body : Expr) (code : IR.Expr) : Prop :=
+def BodyRunSim (ρs ρo : Eval.Env N) (x : String)
+    (run : Eval.Env N → Option (Val N)) (code : IR.Expr) : Prop :=
   ∀ w v, IR.Expr.eval fs fuel ((x, w) :: ρo) code = some v →
-    Eval.eval m fuel ((x, w) :: ρs) body = some v
+    run ((x, w) :: ρs) = some v
+
+abbrev BodySim (ρs ρo : Eval.Env N) (x : String) (body : Expr) (code : IR.Expr) : Prop :=
+  BodyRunSim fs fuel ρs ρo x (fun ρ => Eval.eval m fuel ρ body) code
 
 /-- The body of a callback whose parameter is `p` in the source and `x` in
 the output means what the interpreter gives it, for every argument: the
 interpreter binds the names of `p` from the argument, and the output binds
 `x` to it. -/
-def CallbackSim (ρs ρo : Eval.Env N) (p : Param) (x : String) (body : Expr) (code : IR.Expr) : Prop :=
+def CallbackRunSim (ρs ρo : Eval.Env N) (p : Param) (x : String)
+    (run : Eval.Env N → Option (Val N)) (code : IR.Expr) : Prop :=
   ∀ w v, IR.Expr.eval fs fuel ((x, w) :: ρo) code = some v →
-    (Eval.callbackEnv ρs p w).bind (fun inner => Eval.eval m fuel inner body) = some v
+    (Eval.callbackEnv ρs p w).bind run = some v
+
+abbrev CallbackSim (ρs ρo : Eval.Env N) (p : Param) (x : String) (body : Expr) (code : IR.Expr) : Prop :=
+  CallbackRunSim fs fuel ρs ρo p x (fun ρ => Eval.eval m fuel ρ body) code
 
 omit [JSNumber N] [IR.Constants N] in
 theorem callbackEnv_named {p : Param} (hp : p.pattern = none) (ρ : Eval.Env N) (w : Val N) :
@@ -2545,9 +2560,10 @@ theorem callbackEnv_named {p : Param} (hp : p.pattern = none) (ρ : Eval.Env N) 
   simp [Eval.callbackEnv, Eval.callbackBindings, hp]
 
 /-- A named parameter binds its argument as the output does. -/
-theorem callbackSim_named {ρs ρo : Eval.Env N} {p : Param} {body : Expr} {code : IR.Expr}
-    (hp : p.pattern = none) (hb : BodySim m fs fuel ρs ρo p.name body code) :
-    CallbackSim m fs fuel ρs ρo p p.name body code := by
+theorem callbackSim_named {ρs ρo : Eval.Env N} {p : Param}
+    {run : Eval.Env N → Option (Val N)} {code : IR.Expr}
+    (hp : p.pattern = none) (hb : BodyRunSim fs fuel ρs ρo p.name run code) :
+    CallbackRunSim fs fuel ρs ρo p p.name run code := by
   intro w v hv
   simp [callbackEnv_named hp, hb w v hv]
 
@@ -2699,17 +2715,19 @@ theorem callbackEnv_agree {ρs ρo : Eval.Env N} (ha : Agree ρs ρo)
 
 /-- The output body runs after its projection lets have initialized the
 same names as the callback parameter. -/
-def PatternBodySim (ρs ρo : Eval.Env N) (p : Param) (body : Expr) (code : IR.Expr) : Prop :=
+def PatternBodySim (ρs ρo : Eval.Env N) (p : Param)
+    (body : Eval.Env N → Option (Val N)) (code : IR.Expr) : Prop :=
   ∀ argument bindings v, Eval.callbackBindings p argument = some bindings →
     IR.Expr.eval fs fuel (bindings.reverse ++ ρo) code = some v →
-      (do let inner ← Eval.callbackEnv ρs p argument; Eval.eval m fuel inner body) = some v
+      (Eval.callbackEnv ρs p argument).bind body = some v
 
 theorem patternBodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N}
-    {p : Param} {binding : Binding} {typeOf : String → Ty} {body : Expr} {code : IR.Expr}
-    (hsim : Sim (N := N) m fs fuel
+    {p : Param} {binding : Binding} {typeOf : String → Ty}
+    {body : Eval.Env N → Option (Val N)} {code : IR.Expr}
+    (hsim : RunSim (N := N) m fs fuel
       (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
     (ha : Agree ρs ρo) (hs : Scoped m env ρs) :
-    PatternBodySim m fs fuel ρs ρo p body code := by
+    PatternBodySim fs fuel ρs ρo p body code := by
   intro argument bindings v hb hv
   obtain ⟨output, houtput, hag⟩ := callbackEnv_agree ha (Eval.callbackEnv_of_bindings hb ρs)
   rw [Eval.callbackEnv_of_bindings hb ρo] at houtput
@@ -2723,13 +2741,13 @@ theorem patternBodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N}
 last projection let shadows that argument before the body runs. -/
 theorem patternBodySim_root_of {env : Translate.Env} {ρs ρo : Eval.Env N}
     {p : Param} {root : String} {binding : Binding} {typeOf : String → Ty}
-    {body : Expr} {code : IR.Expr}
-    (hsim : Sim (N := N) m fs fuel
+    {body : Eval.Env N → Option (Val N)} {code : IR.Expr}
+    (hsim : RunSim (N := N) m fs fuel
       (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
     (ha : Agree ρs ρo) (hs : Scoped m env ρs) (hroot : root ∈ p.boundNames) :
     ∀ argument bindings v, Eval.callbackBindings p argument = some bindings →
       IR.Expr.eval fs fuel (bindings.reverse ++ (root, argument) :: ρo) code = some v →
-        (do let inner ← Eval.callbackEnv ρs p argument; Eval.eval m fuel inner body) = some v := by
+        (Eval.callbackEnv ρs p argument).bind body = some v := by
   intro argument bindings v hb hv
   have hnames := Eval.callbackBindings_names hb
   have hag := agree_bindings_shadow ha bindings root argument (by rwa [hnames])
@@ -2774,19 +2792,19 @@ theorem callbackTuplePlaces_sim {root : IR.Expr} {size : Nat} {ρo : Eval.Env N}
 pattern. The body is checked in the environment after the projection lets. -/
 theorem tuplePatternBodySim_of {env : Translate.Env} {ρs ρo ρread : Eval.Env N}
     {p : Param} {pattern : ArrayPattern} {root : IR.Expr} {types : List Ty} {size : Nat}
-    {items values : List (Val N)} {body : Expr} {code : IR.Expr} {v : Val N}
+    {items values : List (Val N)} {body : Eval.Env N → Option (Val N)} {code : IR.Expr} {v : Val N}
     {binding : Binding} {typeOf : String → Ty}
     (hp : p.pattern = some pattern) (hr : pattern.rest = none)
     (hlen : pattern.elems.length ≤ types.length)
     (hroot : IR.Expr.eval fs fuel ρread root = some (.list items))
     (hreads : IR.Expr.evalList fs fuel ρread
       ((tuplePlaces root size pattern.elems types 0).map (·.2.2)) = some values)
-    (hsim : Sim (N := N) m fs fuel
+    (hsim : RunSim (N := N) m fs fuel
       (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
     (ha : Agree ρs ρo) (hs : Scoped m env ρs)
     (hbody : IR.Expr.eval fs fuel
       ((((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values).reverse ++ ρo) code = some v) :
-    (do let inner ← Eval.callbackEnv ρs p (.list items); Eval.eval m fuel inner body) = some v := by
+    (Eval.callbackEnv ρs p (.list items)).bind body = some v := by
   have hplaces := callbackTuplePlaces_sim fs fuel hroot pattern.elems types 0 values hlen hreads
   have hb : Eval.callbackBindings p (.list items) =
       some (((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values) := by
@@ -2798,19 +2816,19 @@ the last pattern name shadows it in the body. -/
 theorem tuplePatternBodySim_root_of {env : Translate.Env} {ρs ρo ρread : Eval.Env N}
     {p : Param} {pattern : ArrayPattern} {root : IR.Expr} {argName : String}
     {types : List Ty} {size : Nat} {items values : List (Val N)}
-    {body : Expr} {code : IR.Expr} {v : Val N} {binding : Binding} {typeOf : String → Ty}
+    {body : Eval.Env N → Option (Val N)} {code : IR.Expr} {v : Val N} {binding : Binding} {typeOf : String → Ty}
     (hp : p.pattern = some pattern) (hr : pattern.rest = none)
     (hlen : pattern.elems.length ≤ types.length) (hname : argName ∈ p.boundNames)
     (hroot : IR.Expr.eval fs fuel ρread root = some (.list items))
     (hreads : IR.Expr.evalList fs fuel ρread
       ((tuplePlaces root size pattern.elems types 0).map (·.2.2)) = some values)
-    (hsim : Sim (N := N) m fs fuel
+    (hsim : RunSim (N := N) m fs fuel
       (p.boundNames.foldl (fun e n => e.add { name := n, binding, type := typeOf n }) env) body code)
     (ha : Agree ρs ρo) (hs : Scoped m env ρs)
     (hbody : IR.Expr.eval fs fuel
       ((((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values).reverse ++
         (argName, .list items) :: ρo) code = some v) :
-    (do let inner ← Eval.callbackEnv ρs p (.list items); Eval.eval m fuel inner body) = some v := by
+    (Eval.callbackEnv ρs p (.list items)).bind body = some v := by
   have hplaces := callbackTuplePlaces_sim fs fuel hroot pattern.elems types 0 values hlen hreads
   have hb : Eval.callbackBindings p (.list items) =
       some (((tuplePlaces root size pattern.elems types 0).map (·.1)).zip values) := by
@@ -2958,13 +2976,13 @@ let b := x.2; body`, where `x` is the last name of the pattern: the lets bind
 what the interpreter binds from the argument. -/
 theorem callbackSim_tuplePattern {env inner : Translate.Env} {ρs ρo : Eval.Env N}
     {p : Param} {pattern : ArrayPattern} {tys : List Ty} {root : String} {s : Span} {quoted : Bool}
-    {ctx ctx' : Ctx} {body : Expr} {code : IR.Expr}
+    {ctx ctx' : Ctx} {body : Eval.Env N → Option (Val N)} {code : IR.Expr}
     (hp : p.pattern = some pattern) (hr : pattern.rest = none) (hlen : pattern.elems.length ≤ tys.length)
     (hlast : ((tuplePlaces (.var root) tys.length pattern.elems tys 0).map (·.1)).getLast? = some root)
     (hdecl : declarePlaces s .param env (tuplePlaces (.var root) tys.length pattern.elems tys 0) quoted ctx =
       .ok inner ctx')
-    (hsim : Sim (N := N) m fs fuel inner body code) (ha : Agree ρs ρo) (hs : Scoped m env ρs) :
-    CallbackSim m fs fuel ρs ρo p root body
+    (hsim : RunSim (N := N) m fs fuel inner body code) (ha : Agree ρs ρo) (hs : Scoped m env ρs) :
+    CallbackRunSim fs fuel ρs ρo p root body
       (letsIn (tuplePlaces (.var root) tys.length pattern.elems tys 0) code) := by
   intro w v hv
   have hproj : ∀ (xs : List (Option String)) (ts : List Ty) (i : Nat),
@@ -3012,7 +3030,7 @@ theorem callbackSim_tuplePattern {env inner : Translate.Env} {ρs ρo : Eval.Env
     rw [hnames0]
     simp [Param.boundNames, hp, ArrayPattern.names, hr]
   let typeOf : String → Ty := fun n => ((reads.find? (·.1 == n)).map (·.2.1)).getD .number
-  have hsim' : Sim (N := N) m fs fuel
+  have hsim' : RunSim (N := N) m fs fuel
       (p.boundNames.foldl (fun e n => e.add { name := n, binding := .param, type := typeOf n }) env) body code := by
     rw [← hnames, ← foldl_reads_names reads env (fun r hr => by simp [typeOf, find_reads_of_nodup reads hnd r hr])]
     exact hsim
@@ -3025,8 +3043,9 @@ theorem callbackSim_tuplePattern {env inner : Translate.Env} {ρs ρo : Eval.Env
   simpa using this
 
 theorem bodySim_of {env : Translate.Env} {ρs ρo : Eval.Env N} {x : String} {b : Binding} {t : Ty}
-    {body : Expr} {code : IR.Expr} (hsim : Sim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)
-    (ha : Agree ρs ρo) (hs : Scoped m env ρs) : BodySim m fs fuel ρs ρo x body code := by
+    {body : Eval.Env N → Option (Val N)} {code : IR.Expr}
+    (hsim : RunSim (N := N) m fs fuel (env.add { name := x, binding := b, type := t }) body code)
+    (ha : Agree ρs ρo) (hs : Scoped m env ρs) : BodyRunSim fs fuel ρs ρo x body code := by
   let p : Param := { span := noSpan, name := x, type := none }
   have hpattern := patternBodySim_of m fs fuel (p := p) (binding := b)
     (typeOf := fun _ => t) hsim ha hs
@@ -3080,12 +3099,13 @@ theorem evalMapIdx_sim {ρs ρo : Eval.Env N} {p : Param} {x i : String} {body :
 names are new in the scope, and the output's parameter with the reads binds
 what the interpreter binds from the argument. -/
 theorem declareCallbackParam_sound {env inner : Translate.Env} {p : Param} {elem : Ty} {ctx ctx' : Ctx}
-    {x : String} {reads : List (String × Ty × IR.Expr)} {body : Expr} {code : IR.Expr}
+    {x : String} {reads : List (String × Ty × IR.Expr)}
+    {body : Eval.Env N → Option (Val N)} {code : IR.Expr}
     (h : declareCallbackParam env p elem ctx = .ok (inner, x, reads) ctx')
-    (hsim : Sim (N := N) m fs fuel inner body code) :
+    (hsim : RunSim (N := N) m fs fuel inner body code) :
     (∀ n ∈ p.boundNames, env.has n = false) ∧
       ∀ ρs ρo : Eval.Env N, Agree ρs ρo → Scoped m env ρs →
-        CallbackSim m fs fuel ρs ρo p x body (letsIn reads code) := by
+        CallbackRunSim fs fuel ρs ρo p x body (letsIn reads code) := by
   cases hpp : p.pattern with
   | none =>
     simp only [declareCallbackParam, hpp, bind_ok, pure_ok] at h
@@ -3094,7 +3114,7 @@ theorem declareCallbackParam_sound {env inner : Translate.Env} {p : Param} {elem
     obtain ⟨rfl, rfl, rfl⟩ := he
     obtain ⟨hn, rfl, -⟩ := declare_ok hd
     refine ⟨by simp [Param.boundNames, hpp, hn], fun ρs ρo ha hs => ?_⟩
-    simpa [letsIn] using callbackSim_named m fs fuel hpp (bodySim_of m fs fuel hsim ha hs)
+    simpa [letsIn] using callbackSim_named fs fuel hpp (bodySim_of m fs fuel hsim ha hs)
   | some pattern =>
     simp only [declareCallbackParam, hpp, bind_ok, orReject_ok, ite_state] at h
     obtain ⟨tys, s₅, ⟨htys, rfl⟩, h⟩ := h
