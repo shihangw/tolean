@@ -635,8 +635,8 @@ def leftmostOperand : Expr → Expr
   | e => e
 
 /-- `e` is an operand that TypeScript lets `as const` apply to (TS1355): a
-string, number, bigint or boolean literal, `-` or `+` right on a number or
-bigint literal, an array or object literal, a template literal, a member of
+string, number, bigint or boolean literal, `-` right on a number or bigint
+literal, `+` right on a number literal (TypeScript refuses `+1n`), an array or object literal, a template literal, a member of
 an enum that `env` names, or one of these in parentheses. The lexer reads a
 template literal with a substitution as `("a" + (e))`, with a made-up
 `(` at the backtick, so the parentheses start where their first string does,
@@ -648,7 +648,7 @@ def asConstOperand (env : Env) : Expr → Bool
       | _ => false) || asConstOperand env e
   | .number .. | .bigint .. | .string .. | .bool .. | .array .. | .object .. => true
   | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..)
-  | .unary _ .plus (.number ..) | .unary _ .plus (.bigint ..) => true
+  | .unary _ .plus (.number ..) => true
   | .member _ (.ident _ n) _ | .index _ (.ident _ n) (.string ..) =>
     !env.has n && env.enums.any (·.name == n)
   | _ => false

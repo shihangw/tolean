@@ -52,7 +52,9 @@ accepted program.
   type, as TypeScript allows.
 - An indexed access type in the declared type of a constant, in a module
   with a table or a pattern. The readonly check does not model it.
-- `as const` on an operand that is not a literal (TS1355). Since #465,
+- `as const` on an operand that is not a literal (TS1355). A sign counts
+  as part of a literal only as TypeScript counts it: `-` on a number or
+  bigint literal, and `+` on a number literal but not on a bigint one. Since #465,
   every module refuses it, as TypeScript does, and not only one with a
   table or a pattern.
 

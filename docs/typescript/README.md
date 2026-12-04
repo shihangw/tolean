@@ -797,11 +797,12 @@ The operators are arithmetic, bitwise operators and shifts, `+` on strings,
 the comparisons, `===` and `!==`, `&&`, `||`, `!`, unary minus and `?:`.
 Parentheses may wrap any part. `as const` may follow only an operand that
 TypeScript allows there (TS1355): a string, number, bigint or boolean
-literal, `-` or `+` right on a number or bigint literal, an array or object
-literal, a template literal, an enum member, or one of these in
-parentheses. So `-1 as const` and `(-1) as const` are fine, but
-`-(1) as const`, `(BASE + 1) as const` and `BASE as const` are refused, in
-any module and in function bodies too.
+literal, `-` right on a number or bigint literal, `+` right on a number
+literal, an array or object literal, a template literal, an enum member, or
+one of these in parentheses. So `-1 as const`, `+1 as const`, `-1n as const`
+and `(-1) as const` are fine, but `+1n as const`, `-(1) as const`,
+`(BASE + 1) as const` and `BASE as const` are refused, in any module and in
+function bodies too.
 On bigints, `/` truncates toward zero, and `%` takes the sign of the
 dividend, as in JS. The divisor of `/` and `%` and the exponent of `**` may
 be computed from bigint literals and earlier bigint constants:

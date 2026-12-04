@@ -2811,5 +2811,41 @@
   "tsc": [],
   "mainAccepted": false,
   "accepted": false
+ },
+ {
+  "name": "acPlusBig",
+  "source": "const C = +1n as const;\nexport function read(): bigint { return C; }",
+  "tsc": [
+   1355,
+   2322,
+   2736
+  ],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acNegBigLocal",
+  "source": "export function read(): bigint { const c = -1n as const; return c; }",
+  "tsc": [],
+  "mainAccepted": true,
+  "accepted": true
+ },
+ {
+  "name": "acPlusNumLocal",
+  "source": "export function read(): number { const c = +1 as const; return c; }",
+  "tsc": [],
+  "mainAccepted": false,
+  "accepted": false
+ },
+ {
+  "name": "acPlusBigLocal",
+  "source": "export function read(): bigint { const c = +1n as const; return c; }",
+  "tsc": [
+   1355,
+   2322,
+   2736
+  ],
+  "mainAccepted": false,
+  "accepted": false
  }
 ]
