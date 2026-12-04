@@ -466,12 +466,6 @@ def callResult : List String → Val N → Option (Env N)
   | names, .list ws => if names.length == ws.length then some (names.zip ws) else none
   | _, _ => none
 
-def callbackOperation : tolean.IR.ListMethod → ArrayCallback.Method
-  | .map | .mapIdx _ => .map
-  | .filter => .filter | .any => .any | .all => .every
-  | .find => .find | .findIndex => .findIndex | .findLast => .findLast
-  | .sortWith _ => .sort
-
 abbrev callbackParameters (param : String) : tolean.IR.ListMethod → List (Nat × String)
   | .mapIdx index | .sortWith index => [(1, index), (0, param)]
   | _ => [(0, param)]

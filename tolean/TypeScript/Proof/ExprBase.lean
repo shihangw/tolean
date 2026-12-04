@@ -2378,88 +2378,6 @@ def methodVal (method : IR.ListMethod) (ρ : Eval.Env N) (p : Param) (body : Exp
   | .findLast => do return (← Eval.evalFind m fuel ρ p body true items.reverse).getD .undefined
   | .sortWith other => do return .list (← Eval.sortValues (Eval.evalCompare m fuel ρ p.name other body) items)
 
-omit [IR.Constants N] in
-theorem eval_arrayMethod (sp sp' sa : Span) (par : Bool) (recv : Expr) (name : String) (p : Param)
-    (body : Expr) (method : IR.ListMethod) (hm : listMethod? name = some method)
-    (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
-    Eval.eval m fuel ρ (.call sp (.member sp' recv name) [.arrow sa par [p] body]) =
-      (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel method ρ p body items
-        | _ => none := by
-  have key : ∀ items : List (Val N),
-      (if name = "map" then (Eval.evalMap m fuel ρ p body items).bind (fun r => some (Val.list r))
-      else if name = "filter" then (Eval.evalFilter m fuel ρ p body items).bind (fun r => some (Val.list r))
-      else if name = "some" then (Eval.evalFind m fuel ρ p body true items).bind (fun r => some (Val.bool r.isSome))
-      else if name = "every" then (Eval.evalFind m fuel ρ p body false items).bind (fun r => some (Val.bool r.isNone))
-      else if name = "find" then (Eval.evalFind m fuel ρ p body true items).bind (fun r => some (r.getD .undefined))
-      else if name = "findIndex" then (Eval.evalFindIdx m fuel ρ p body 0 items).bind
-        (fun r => some (Val.num (JSNumber.ofSafeInt ((r.map Int.ofNat).getD (-1)))))
-      else if name = "findLast" then
-        (Eval.evalFind m fuel ρ p body true items.reverse).bind (fun r => some (r.getD .undefined))
-      else none) = methodVal m fuel method ρ p body items := by
-    intro items
-    unfold listMethod? at hm
-    by_cases h1 : name = "map" <;> simp [h1] at hm ⊢
-    · subst hm; rfl
-    by_cases h2 : name = "filter" <;> simp [h2] at hm ⊢
-    · subst hm; rfl
-    by_cases h3 : name = "some" <;> simp [h3] at hm ⊢
-    · subst hm; rfl
-    by_cases h4 : name = "every" <;> simp [h4] at hm ⊢
-    · subst hm; rfl
-    by_cases h5 : name = "find" <;> simp [h5] at hm ⊢
-    · subst hm; rfl
-    by_cases h6 : name = "findIndex" <;> simp [h6] at hm ⊢
-    · subst hm; rfl
-    by_cases h7 : name = "findLast" <;> simp [h7] at hm ⊢
-    subst hm; rfl
-  have hr' : ∀ s, recv ≠ .ident s "Number" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrM : ∀ s, recv ≠ .ident s "Math" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrO : ∀ s, recv ≠ .ident s "Object" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrD : ∀ s, recv ≠ .ident s "Date" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hj : ∀ s, recv ≠ .ident s "JSON" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  generalize hR : Eval.eval m fuel ρ recv = r
-  rw [Eval.eval]
-  · rw [hR]
-    cases r with
-    | none => rfl
-    | some v =>
-      cases v <;> simp only [Option.bind_some, Option.bind_eq_bind]
-      all_goals first | rfl | (rw [← key]; simp)
-  all_goals first | exact hr' | exact hrM | exact hrO | exact hrD | (intro _ h _; exact hrD _ h) | (intro s h; intros; exact absurd h (hrO s)) | (intro s h; intros; exact absurd h (hj s))
-
-omit [IR.Constants N] in
-/-- `xs.map((x, i) => e)`, from the value of the array. -/
-theorem eval_mapIdx (sp sp' sa : Span) (par : Bool) (recv : Expr) (p q : Param) (body : Expr)
-    (hr : recv.namesGlobal = false) (hq : q.pattern = none) (hpq : p.boundNames.contains q.name = false)
-    (ρ : Eval.Env N) :
-    Eval.eval m fuel ρ (.call sp (.member sp' recv "map") [.arrow sa par [p, q] body]) =
-      (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel (.mapIdx q.name) ρ p body items
-        | _ => none := by
-  have hr' : ∀ s, recv ≠ .ident s "Number" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrM : ∀ s, recv ≠ .ident s "Math" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrO : ∀ s, recv ≠ .ident s "Object" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrD : ∀ s, recv ≠ .ident s "Date" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hj : ∀ s, recv ≠ .ident s "JSON" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  generalize hR : Eval.eval m fuel ρ recv = r
-  rw [Eval.eval]
-  · simp only [hq, hpq, Option.isSome_none, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hR]
-    cases r with
-    | none => rfl
-    | some v => cases v <;> simp [methodVal]
-  all_goals first | exact hr' | exact hrM | exact hrO | exact hrD | (intro _ h _; exact hrD _ h) | decide | (intro s h; intros; exact absurd h (hrO s)) | (intro s h; intros; exact absurd h (hj s))
-
 /-- The value of a `List` function with a callback in the output, from the
 value of the list. -/
 def outMethodVal (method : IR.ListMethod) (ρ : Eval.Env N) (name : String) (body : IR.Expr)
@@ -3246,33 +3164,6 @@ theorem reducerOf_some {args : List Expr} {a p : Param} {body init : Expr}
     · cases h
   · cases h
 
-omit [IR.Constants N] in
-/-- `xs.reduce((a, x) => e, init)`: the interpreter evaluates the array, then
-the initial value, then the callback on each element. -/
-theorem eval_reduce (sp sp' sa : Span) (par : Bool) (recv : Expr) (a p : Param) (body init : Expr)
-    (hpa : a.pattern = none) (hap : p.boundNames.contains a.name = false) (hr : recv.namesGlobal = false)
-    (ρ : Eval.Env N) :
-    Eval.eval m fuel ρ (.call sp (.member sp' recv "reduce") [.arrow sa par [a, p] body, init]) =
-      (Eval.eval m fuel ρ recv).bind fun
-        | .list items => (Eval.eval m fuel ρ init).bind fun v =>
-            Eval.evalReduce m fuel ρ a.name p body v items
-        | _ => none := by
-  have hrM : ∀ s, recv ≠ .ident s "Math" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrO : ∀ s, recv ≠ .ident s "Object" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrD : ∀ s, recv ≠ .ident s "Date" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hj : ∀ s, recv ≠ .ident s "JSON" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  rw [Eval.eval]
-  · simp only [hpa, hap, Option.isSome_none, Bool.false_or, Bool.false_eq_true, if_false]
-    generalize Eval.eval m fuel ρ recv = r
-    cases r with
-    | none => rfl
-    | some w => cases w <;> simp [Option.bind_eq_bind]
-  all_goals first | exact hrM | exact hrD | exact hj
-
 
 /-! ### Sorting -/
 
@@ -3350,38 +3241,6 @@ theorem sortValues_sim {α : Type} {c₁ c₂ : α → α → Option Ordering} {
     simp only [List.map_id] at hm
     rw [hm]
   · cases h
-
-omit [IR.Constants N] in
-/-- `xs.toSorted((a, b) => e)` and `[...xs].sort((a, b) => e)`, from the value of
-the array. -/
-theorem eval_sort (sp sp' sa : Span) (par : Bool) (recv : Expr) (method : String) (p q : Param)
-    (body : Expr) (hm : method = "toSorted" ∨ (method = "sort" ∧ recv.isArrayLiteral = true))
-    (hr : recv.namesGlobal = false) (hp : p.pattern = none) (hq : q.pattern = none) (hpq : p.name ≠ q.name)
-    (ρ : Eval.Env N) :
-    Eval.eval m fuel ρ (.call sp (.member sp' recv method) [.arrow sa par [p, q] body]) =
-      (Eval.eval m fuel ρ recv).bind fun
-        | .list items => methodVal m fuel (.sortWith q.name) ρ p body items
-        | _ => none := by
-  have hr' : ∀ s, recv ≠ .ident s "Number" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrM : ∀ s, recv ≠ .ident s "Math" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrO : ∀ s, recv ≠ .ident s "Object" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hrD : ∀ s, recv ≠ .ident s "Date" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  have hj : ∀ s, recv ≠ .ident s "JSON" := by
-    intro s h; subst h; simp [Expr.namesGlobal] at hr
-  rcases hm with rfl | ⟨rfl, hlit⟩
-  all_goals
-    generalize hR : Eval.eval m fuel ρ recv = r
-    rw [Eval.eval]
-    · have hc : p.boundNames.contains q.name = false := by simp [Param.boundNames, hp, Ne.symm hpq]
-      simp only [hq, hp, hc, Option.isSome_none, Bool.false_or, Bool.false_eq_true, ↓reduceIte, hR]
-      cases r with
-      | none => simp
-      | some v => cases v <;> simp_all [methodVal]
-    all_goals first | exact hr' | exact hrM | exact hrD | decide | (intro s h; intros; exact absurd h (hrO s)) | (intro s h; intros; exact absurd h (hj s))
 
 omit [JSNumber N] in
 theorem sortOf_some {callee recv : Expr} {method : String} (h : sortOf callee = some (recv, method)) :
@@ -3531,8 +3390,9 @@ omit [IR.Constants N] in
 /-- A method of an array that takes no callback: the interpreter evaluates the
 array, then the arguments, and `arrayMethod` gives the value. -/
 theorem eval_arrayCall (sp sp' : Span) (recv : Expr) (method : String) (args : List Expr)
-    (hr : recv.namesGlobal = false) (harg : args.any (·.isArrow) = false) (hat : method ≠ "at")
-    (hsl : method ≠ "slice") (ρ : Eval.Env N) {items : List (Val N)} (hrecv : Eval.eval m fuel ρ recv = some (.list items)) :
+    (hr : recv.namesGlobal = false) (_harg : args.any (·.isArrow) = false) (hat : method ≠ "at")
+    (hsl : method ≠ "slice") (hcb : Eval.callbackMethod? method = none)
+    (ρ : Eval.Env N) {items : List (Val N)} (hrecv : Eval.eval m fuel ρ recv = some (.list items)) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv method) args) =
       (Eval.evalList m fuel ρ args).bind (Eval.arrayMethod method items) := by
   have hr' : ∀ s, recv ≠ .ident s "Number" := by
@@ -3545,15 +3405,11 @@ theorem eval_arrayCall (sp sp' : Span) (recv : Expr) (method : String) (args : L
     intro s h; subst h; simp [Expr.namesGlobal] at hr
   have hj : ∀ s, recv ≠ .ident s "JSON" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
-  -- One argument goes to the rule of `get` and `has`, which passes an array
-  -- on to `arrayMethod`; any other number to the rule of #94.
+  -- Non-callback methods share the array dispatch regardless of arity.
   rcases args with _ | ⟨a, _ | ⟨b, rest⟩⟩
   all_goals rw [Eval.eval]
   all_goals first
-    | (rw [hrecv]
-       first
-         | rfl
-         | (cases ha : Eval.eval m fuel ρ a <;> simp [Eval.evalList, ha]))
+    | (rw [hrecv]; simp [hcb])
     | exact hr'
     | exact hrM
     | exact hrO
@@ -3676,7 +3532,7 @@ omit [IR.Constants N] in
 /-- `xs.slice(a)` with any argument that is not an arrow function: the
 interpreter evaluates the array, then the integer of `a`, and `sliceList`
 gives the elements. -/
-theorem eval_slice_one (sp sp' : Span) (recv a : Expr) (ha : a.isArrow = false)
+theorem eval_slice_one (sp sp' : Span) (recv a : Expr) (_ha : a.isArrow = false)
     (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv "slice") [a]) =
       (Eval.eval m fuel ρ recv).bind fun
@@ -3767,7 +3623,7 @@ omit [IR.Constants N] in
 interpreter evaluates the array, then the argument, and `atVal` gives the
 element at the integer of the number. -/
 theorem eval_atNumber (sp sp' : Span) (recv arg : Expr) (hk : Eval.intLiteral? arg = none)
-    (harr : arg.isArrow = false) (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
+    (_harr : arg.isArrow = false) (hr : recv.namesGlobal = false) (ρ : Eval.Env N) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv "at") [arg]) =
       (Eval.eval m fuel ρ recv).bind fun
         | .list items => (Eval.eval m fuel ρ arg).bind fun
@@ -4275,7 +4131,16 @@ theorem translateArrayCall_sound {F : Nat}
   have hrecv := hxsim ρs ρo _ ha hs hitems
   have hargs := mapM_sim m fs fuel (fun e ctx c ctx' he => ihE _ _ _ _ _ _ he) args _ codes _ hcodes
     ρs ρo vs ha hs hvs
-  rw [eval_arrayCall m fuel _ _ _ _ _ hr (by simpa using harg) (by simpa using hat) (by simpa using hsl) _ hrecv]
+  have hcb : Eval.callbackMethod? method = none := by
+    have hh := h
+    simp only [arrayCall, ite_state] at hh
+    split at hh
+    · rename_i hm
+      have hn : method = "includes" := by simpa using hm
+      simp [hn, Eval.callbackMethod?]
+    · simp at hh
+  rw [eval_arrayCall m fuel _ _ _ _ _ hr (by simpa using harg) (by simpa using hat)
+    (by simpa using hsl) hcb _ hrecv]
   simp [hargs, hval]
 
 /-! ### Object spread -/

@@ -57,22 +57,11 @@ def mapMethodVal (name : String) : Val N → Val N → Option (Val N)
 
 omit [IR.Constants N] in
 theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : recv.namesGlobal = false)
-    (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b)
-    (hkb : ∀ sa par ps b, key ≠ .arrowBlock sa par ps b)
     (hat : name ≠ "at") (hsl : name ≠ "slice")
-    (ρ : Eval.Env N) :
+    (ρ : Eval.Env N) {r : Val N} (hR : Eval.eval m fuel ρ recv = some r)
+    (hkind : (∃ entries, r = .map entries) ∨ (∃ elems, r = .set elems)) :
     Eval.eval m fuel ρ (.call sp (.member sp' recv name) [key]) =
-      (Eval.eval m fuel ρ recv).bind fun r =>
-        match r with
-        | .regexp re =>
-          if name == "test" && (recv.isRegexpLiteral || !re.flags.stateful) then do
-            let .str input ← Eval.eval m fuel ρ key | none
-            return .bool (re.test input)
-          else none
-        | .map _ | .set _ => (Eval.eval m fuel ρ key).bind (mapMethodVal name r)
-        | .list items => (Eval.eval m fuel ρ key).bind fun k => Eval.arrayMethod name items [k]
-        | .str s => (Eval.eval m fuel ρ key).bind fun k => Eval.stringMethod name s [k] [Eval.intLiteral? key]
-        | _ => none := by
+      (Eval.eval m fuel ρ key).bind (mapMethodVal name r) := by
   have hr' : ∀ s, recv ≠ .ident s "Number" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
   have hrM : ∀ s, recv ≠ .ident s "Math" := by
@@ -83,29 +72,11 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
     intro s h; subst h; simp [Expr.namesGlobal] at hr
   have hj : ∀ s, recv ≠ .ident s "JSON" := by
     intro s h; subst h; simp [Expr.namesGlobal] at hr
-  generalize hR : Eval.eval m fuel ρ recv = r
-  rw [Eval.eval]
+  rcases hkind with ⟨entries, rfl⟩ | ⟨elems, rfl⟩
+  all_goals rw [Eval.eval]
   all_goals first
-    | (rw [hR]
-       cases r with
-       | none => rfl
-       | some v =>
-         cases v <;> simp only [Option.bind_some, Option.bind_eq_bind]
-         all_goals first
-           | rfl
-           | (cases Eval.eval m fuel ρ key <;> simp [mapMethodVal]))
-    | exact hr'
-    | (intro s h; intros; exact absurd h (hrO s))
-    | (intro s h; intros; exact absurd h (hj s))
-    | exact hrM
-    | exact hrO
-    | exact hrD
-    | (intro _ h _; exact hrD _ h)
-    | (intro sa par p b h; exact hk _ _ _ _ h)
-    | (intro sa par p q b h; exact hk _ _ _ _ h)
-    | (intro sa par p b h; exact hkb _ _ _ _ h)
-    | (intro h; exact hat h)
-    | (intro h; exact hsl h)
+    | (rw [hR]; cases he : Eval.eval m fuel ρ key <;> simp [mapMethodVal, he])
+    | (intros; subst_vars; simp_all [Expr.namesGlobal])
 
 /-- What `.ext op args` gives in the output, from the values of its
 arguments. -/
@@ -121,7 +92,7 @@ theorem out_ext {op : IR.ExprExt} {args : List IR.Expr} {ρ : Eval.Env N} {v : V
 `key`, and `op` gives what the interpreter's method gives. -/
 theorem collection_call_sim {env : Translate.Env} {s sp : Span} {recv key : Expr} {name : String}
     {op : IR.ExprExt} {r k : IR.Expr} (hr : recv.namesGlobal = false)
-    (hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
+    (_hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
     (hrecv : Sim (N := N) m fs fuel env recv r) (hkey : Sim (N := N) m fs fuel env key k)
     (happly : ∀ vr vk w : Val N, IR.ExprExt.apply op [vr, vk] = some w → mapMethodVal name vr vk = some w) :
     Sim (N := N) m fs fuel env (.call s (.member sp recv name) [key]) (.ext op [r, k]) := by
@@ -137,17 +108,12 @@ theorem collection_call_sim {env : Translate.Env} {s sp : Span} {recv key : Expr
       simp [hx, hy] at hvs
       subst hvs
       have hv := happly _ _ _ happ
-      have hkb : ∀ sa par ps b, key ≠ .arrowBlock sa par ps b := by
-        intro sa par ps b he
-        have hh := hkey ρs ρo _ ha hs hy
-        rw [he] at hh
-        simp only [Eval.eval] at hh
-        contradiction
-      rw [eval_mapMethod m fuel _ _ _ _ _ hr hk hkb hat hsl, hrecv ρs ρo _ ha hs hx]
-      cases vr <;> simp only [Option.bind_some] <;>
-        first
-        | (rw [hkey ρs ρo _ ha hs hy]; exact hv)
-        | (simp [mapMethodVal] at hv)
+      have hkind : (∃ entries, vr = .map entries) ∨ (∃ elems, vr = .set elems) := by
+        cases vr <;> try (simp [mapMethodVal] at hv)
+        all_goals first | exact .inl ⟨_, rfl⟩ | exact .inr ⟨_, rfl⟩
+      rw [eval_mapMethod m fuel _ _ _ _ _ hr hat hsl _ (hrecv ρs ρo _ ha hs hx) hkind]
+      rw [hkey ρs ρo _ ha hs hy]
+      exact hv
 
 theorem mapMethodOf_some {sp : Span} {recv recv' : Expr} {name : String} {op : IR.ExprExt}
     (h : mapMethodOf (.member sp recv name) = some (recv', op)) :

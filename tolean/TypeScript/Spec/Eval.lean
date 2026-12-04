@@ -1971,6 +1971,30 @@ def callbackReturn (e : Expr) : Stmt :=
     sizeOf (callbackReturn e) = sizeOf e + 11 := by
   simp +arith [callbackReturn]
 
+/-- ConciseBody normalization is shared by the evaluator and translator.
+Every consumer below this boundary receives a statement-bodied callable. -/
+def arrowClosure? : Expr → Option (List Param × Stmt)
+  | .arrow _ _ params body => some (params, callbackReturn body)
+  | .arrowBlock _ _ params body => some (params, body)
+  | _ => none
+
+/-- Argument positions and lexical binding order, independently of the
+callback's body. The final element parameter may destructure its argument. -/
+def callbackLayout? (method : ArrayCallback.Method) : List Param → Option (List (Nat × Param))
+  | [p] =>
+    if method == .reduce || method == .sort then none else some [(0, p)]
+  | [p, q] =>
+    match method with
+    | .map | .sort =>
+      if q.pattern.isSome || p.boundNames.contains q.name ||
+          (method == .sort && p.pattern.isSome) then none
+      else some [(1, q), (0, p)]
+    | .reduce =>
+      if p.pattern.isSome || q.boundNames.contains p.name then none
+      else some [(0, p), (1, q)]
+    | _ => none
+  | _ => none
+
 /-- A binder describes its argument position. Methods may supply more
 arguments than the arrow declares; those arguments are ignored here. -/
 def bindCallbackArgs (params : List (Nat × Param)) (vs : List (Val N)) : Option (Env N) := do
@@ -2009,6 +2033,18 @@ private theorem callback_call_size (cs ms sa : Span) (recv : Expr) (name : Strin
   cases par <;> simp only [Expr.call.sizeOf_spec, Expr.member.sizeOf_spec,
     Expr.arrow.sizeOf_spec, List.cons.sizeOf_spec,
     Bool.false.sizeOf_spec, Bool.true.sizeOf_spec] <;> omega
+
+private theorem arrowClosure_call_size (cs ms : Span) (recv callback : Expr)
+    (name : String) (tail : List Expr) {params : List Param} {body : Stmt}
+    (h : arrowClosure? callback = some (params, body)) :
+    sizeOf body < sizeOf (Expr.call cs (.member ms recv name) (callback :: tail)) := by
+  cases callback <;> simp only [arrowClosure?] at h <;> try contradiction
+  case arrow sa par ps e =>
+    cases h
+    simpa using callback_call_size cs ms sa recv name par _ e tail
+  case arrowBlock sa par ps block =>
+    cases h
+    simp +arith
 
 /-- The numbers among `vs`, when every value is a number. -/
 def numbers? : List (Val N) → Option (List N)
@@ -2305,27 +2341,6 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- parameter ignores.
   -- The parameter may be an array pattern, such as `([k, v]) => e`, and then
   -- `callbackEnv` binds its names from the element.
-  | .call _cs (.member _ms recv method) [.arrow _sa _par [p] body] => do
-    let .list items ← eval m fuel env recv | none
-    if method == "map" then return .list (← evalMap m fuel env p body items)
-    else if method == "filter" then return .list (← evalFilter m fuel env p body items)
-    else if method == "some" then return .bool (← evalFind m fuel env p body true items).isSome
-    else if method == "every" then
-      return .bool (← evalFind m fuel env p body false items).isNone
-    else if method == "find" then return (← evalFind m fuel env p body true items).getD .undefined
-    -- `findIndex` (§23.1.3.10) gives the index of the element that `find`
-    -- finds, or `-1`, and the index is a safe integer. `findLast`
-    -- (§23.1.3.11) calls the callback on the elements from the last to the
-    -- first.
-    else if method == "findIndex" then
-      return .num (JSNumber.ofSafeInt (((← evalFindIdx m fuel env p body 0 items).map Int.ofNat).getD (-1)))
-    else if method == "findLast" then
-      return (← evalFind m fuel env p body true items.reverse).getD .undefined
-    else none
-  | .call _ (.member _ recv method) [.arrowBlock _ _ [p] body] => do
-    let .list items ← eval m fuel env recv | none
-    if changesCaptured env p.boundNames body then none
-    evalBlockArray m fuel env p body method items
   -- `xs.at(k)` (`Array.prototype.at`, ECMA-262 §23.1.3.1). Its argument
   -- becomes an integer by `ToIntegerOrInfinity`. A literal is the integer it
   -- names, whatever the model of numbers. Any other number gives the integer
@@ -2367,16 +2382,6 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- order, and it changes the array that it sorts. So the subset sorts only
   -- an array literal, such as `[...xs].sort((a, b) => e)`, which nothing else
   -- holds, and then the value is all that the call changes.
-  | .call _cs (.member _ms recv method) [.arrow _sa _par [p, q] body] => do
-    if q.pattern.isSome || p.boundNames.contains q.name then none
-    if method == "map" then
-      let .list items ← eval m fuel env recv | none
-      return .list (← evalMapIdx m fuel env p q.name body 0 items)
-    else if p.pattern.isSome then none
-    else if method == "toSorted" || (method == "sort" && recv.isArrayLiteral) then
-      let .list items ← eval m fuel env recv | none
-      return .list (← sortValues (evalCompare m fuel env p.name q.name body) items)
-    else none
   -- `xs.reduce((acc, x) => e, init)` (`Array.prototype.reduce`, ECMA-262
   -- §23.1.3.24) with an initial value: the callback runs on each element in
   -- order, with `acc` bound to the value so far, which starts at `init`.
@@ -2384,16 +2389,31 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- parameters ignores. Two parameters of one arrow function may not have the
   -- same name (§15.3.1). The element may be an array pattern, and the
   -- accumulator is a name.
-  | .call _cs (.member _ms recv "reduce") [.arrow _sa _par [a, p] body, init] => do
-    if a.pattern.isSome || p.boundNames.contains a.name then none
-    let .list items ← eval m fuel env recv | none
-    evalReduce m fuel env a.name p body (← eval m fuel env init) items
   -- `m.get(k)` and `m.has(k)` on a map (ECMA-262 §24.1.3.6 and §24.1.3.7).
   -- `get` gives `undefined` for a key that the map does not have.
   -- `s.has(x)` on a set (ECMA-262 §24.2.4.8).
-  | .call _ (.member _ recv method) [arg] => do
+  | .call _cs (.member _ms recv method) args => do
     match ← eval m fuel env recv with
+    | .list items =>
+      match callbackMethod? method with
+      | some op =>
+        let callback :: tail := args | none
+        match _hclosure : arrowClosure? callback with
+        | none => none
+        | some (params, body) => do
+          let layout ← callbackLayout? op params
+          if changesCaptured env (params.flatMap Param.boundNames) body then none
+          if method == "sort" && !recv.isArrayLiteral then none
+          let init ← match op, tail with
+            | .reduce, [initial] => some <$> eval m fuel env initial
+            | .reduce, _ => none
+            | _, [] => some none
+            | _, _ => none
+          ArrayCallback.run arrayCallbackModel op
+            (applyCallback m fuel env (bindCallbackArgs layout) body) items init
+      | none => arrayMethod method items (← evalList m fuel env args)
     | .regexp r =>
+      let [arg] := args | none
       -- With `g` or `y`, `test` reads and sets `lastIndex` (§22.2.7.2),
       -- which the model does not keep. On a literal receiver it is 0.
       if method == "test" && (recv.isRegexpLiteral || !r.flags.stateful) then
@@ -2401,25 +2421,15 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
         return .bool (r.test input)
       else none
     | .map entries =>
+      let [arg] := args | none
       let found ← mapFind entries (← eval m fuel env arg)
       if method == "get" then return found.getD .undefined
       else if method == "has" then return .bool found.isSome
       else none
     | .set elems =>
+      let [arg] := args | none
       let found ← setHas elems (← eval m fuel env arg)
       if method == "has" then return .bool found else none
-    -- An array or a string, as the next rule takes it.
-    | .list items => arrayMethod method items [← eval m fuel env arg]
-    | .str s => stringMethod method s [← eval m fuel env arg] [intLiteral? arg]
-    | _ => none
-  -- Any other call of a method of an array or a string, such as
-  -- `xs.includes(v)` or `s.trim()`. The receiver comes first, then the
-  -- arguments, as `EvaluateCall` takes them (ECMA-262 §13.3.6.2). Reading the
-  -- method of an array or a string has no effect, so the rule reads it after
-  -- the arguments.
-  | .call _ (.member _ recv method) args => do
-    match ← eval m fuel env recv with
-    | .list items => arrayMethod method items (← evalList m fuel env args)
     | .str s => stringMethod method s (← evalList m fuel env args) (args.map intLiteral?)
     -- `d.getTime()` and the UTC getters of a date, which take no arguments.
     | .date t => dateMethod method t (← evalList m fuel env args)
@@ -2483,9 +2493,9 @@ decreasing_by
        apply Prod.Lex.right
        apply Prod.Lex.left
        first
-       | simpa using callback_call_size _cs _ms _sa recv method _par [p] body []
-       | simpa using callback_call_size _cs _ms _sa recv method _par [p, q] body []
-       | simpa using callback_call_size _cs _ms _sa recv "reduce" _par [a, p] body [init])
+       | simpa only [Expr.call.sizeOf_spec, Expr.member.sizeOf_spec, List.cons.sizeOf_spec]
+           using arrowClosure_call_size _cs _ms recv callback method tail _hclosure
+       | omega)
 
 /-- A call of the function `name` of the program with `args`
 (`EvaluateCall`, ECMA-262 §13.3.6.2): `.ok` of the value it returns, or
@@ -2573,10 +2583,6 @@ termination_by (fuel, sizeOf body, 2)
 def evalCallback (m : Scope) (fuel : Nat) (captured : Env N)
     (params : List (Nat × Param)) (body : Expr) (args : List (Val N)) : Option (Val N) :=
   applyCallback m fuel captured (bindCallbackArgs params) (callbackReturn body) args
-termination_by (fuel, sizeOf body + 11, 3)
-decreasing_by
-  simp_wf
-  exact Prod.Lex.right _ (Prod.Lex.right _ (by decide))
 
 /-- A final return keeps the environment in which its expression runs.
 An earlier return in the prefix gives no result. -/
@@ -2775,7 +2781,6 @@ def evalMap (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) :
     List (Val N) → Option (List (Val N)) :=
   ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
     (evalCallback m fuel env [(0, p)] body) 0
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The callback `(name, index) => body` on each of `items`, where the first
 of them is at position `start`: the values that `Array.prototype.map` puts
@@ -2784,7 +2789,6 @@ def evalMapIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (index : Strin
     (start : Nat) : List (Val N) → Option (List (Val N)) :=
   ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
     (evalCallback m fuel env [(1, callbackName index), (0, p)] body) start
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The sign of the comparator `(a, b) => body` on the elements `x` and `y`
 (CompareArrayElements, ECMA-262 §23.1.3.30.2). The sort puts `undefined`
@@ -2796,7 +2800,6 @@ def evalCompare (m : Scope) (fuel : Nat) (env : Env N) (a b : String) (body : Ex
     Option Ordering :=
   ArrayCallback.compare arrayCallbackModel.isUndefined arrayCallbackModel.sign
     (evalCallback m fuel env [(1, callbackName b), (0, callbackName a)] body) x y
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The elements of `items` for which the callback `(name) => body` gives a
 truthy value, in order: what `Array.prototype.filter` keeps. -/
@@ -2804,7 +2807,6 @@ def evalFilter (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) 
     List (Val N) → Option (List (Val N)) :=
   ArrayCallback.filter Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
     (evalCallback m fuel env [(0, p)] body)
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The callback `(acc, name) => body` on each of `items` in order, where
 `acc` is the value so far, which starts at `v`: the value of
@@ -2813,7 +2815,6 @@ def evalReduce (m : Scope) (fuel : Nat) (env : Env N) (acc : String) (p : Param)
     List (Val N) → Option (Val N) :=
   ArrayCallback.reduce (fun i => .num (JSNumber.ofSafeInt i))
     (evalCallback m fuel env [(0, callbackName acc), (1, p)] body) v
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The position of the first of `items` for which `ToBoolean` of the
 callback `(name) => body` is true, where the first of `items` is at
@@ -2823,7 +2824,6 @@ def evalFindIdx (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr)
   fun xs => (fun found => found.map Prod.fst) <$>
     ArrayCallback.search (fun i x => Val.truthy <$>
       evalCallback m fuel env [(0, p)] body [x, .num (JSNumber.ofSafeInt i)]) start xs
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- The first of `items` for which `ToBoolean` of the callback
 `(name) => body` is `want`, or none. The callback does not run on the
@@ -2833,7 +2833,6 @@ def evalFind (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : Expr) (w
     List (Val N) → Option (Option (Val N)) :=
   ArrayCallback.find Val.truthy (fun i => .num (JSNumber.ofSafeInt i))
     (evalCallback m fuel env [(0, p)] body) want
-termination_by (fuel, sizeOf body + 11, 4)
 
 /-- Run a block callback on array elements in order. Its local variables
 belong to each invocation. `some`, `every` and `find` stop as soon as their
@@ -2843,7 +2842,6 @@ def evalBlockArray (m : Scope) (fuel : Nat) (env : Env N) (p : Param) (body : St
   fun xs => (callbackMethod? method).bind fun op =>
     ArrayCallback.run arrayCallbackModel op
       (applyCallback m fuel env (bindCallbackArgs [(0, p)]) body) xs
-termination_by (fuel, sizeOf body, 3)
 
 /-- Run one statement. A block, and the branch of an `if`, keep the changes
 they make to outer variables and drop the variables they declare. -/
