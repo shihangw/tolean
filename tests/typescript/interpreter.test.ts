@@ -339,7 +339,22 @@ test('top-level constant expressions and readonly values agree with Node', async
   const keys = ['low', 'high', 'mid', 'a', 'e', ''];
   const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [
     {
-      file: 'topLevelNumberExpressions.ts',
+      // corpus/translate/reject/topLevelNumberExpressions.ts without its
+      // 'as const' on (BASE + 1), which TypeScript refuses (TS1355).
+      file: 'number expressions',
+      source: [
+        'const BASE = 10;',
+        'const LIMIT = BASE * 2 + 1;',
+        'const HALF = LIMIT / 2;',
+        'const SHIFTED = BASE << 3 >> 1 >>> 0;',
+        'const MASK = BASE & 6 | 1 ^ 3;',
+        'const NEG = -BASE;',
+        'const NEGATIVE_ZERO = -(BASE - BASE);',
+        'const PAREN = (BASE + 1);',
+        'export function numbers(): number { return LIMIT + HALF + NEG + PAREN + SHIFTED + MASK; }',
+        'export function negativeZero(): number { return NEGATIVE_ZERO; }',
+        'export function scaled(n: number): number { return n * LIMIT - HALF; }',
+      ].join('\n'),
       calls: [
         ...['numbers', 'negativeZero']
           .map(name => ({ function: name, args: [] as Array<unknown> })),
@@ -590,6 +605,9 @@ test('the review probes of module constant tables keep their verdicts and agree 
   for (const [index, probe] of probes.entries()) {
     const result = results[index];
     if (probe.tsc.length > 0 && probe.accepted) expect(probe.mainAccepted, probe.name).toBe(true);
+    // TypeScript refuses 'as const' on an operand that is not a literal
+    // (TS1355), and so does the translator, in every module.
+    if (probe.tsc.includes(1355)) expect(probe.accepted, probe.name).toBe(false);
     if (probe.mainAccepted && probe.tsc.length === 0) expect(probe.accepted, probe.name).toBe(true);
     if (!result?.parsed) {
       expect(probe.accepted, probe.name).toBe(false);

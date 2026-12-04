@@ -629,6 +629,34 @@ def Env.lookup (env : Env) (name : String) : Option Local := env.locals.find? (�
 
 def Env.has (env : Env) (name : String) : Bool := (env.lookup name).isSome
 
+/-- The leftmost operand of a chain of binary operators. -/
+def leftmostOperand : Expr → Expr
+  | .binary _ _ l _ => leftmostOperand l
+  | e => e
+
+/-- `e` is an operand that TypeScript lets `as const` apply to (TS1355): a
+string, number, bigint or boolean literal, `-` right on a number or bigint
+literal, `+` right on a number literal (TypeScript refuses `+1n`), an array or object literal, a template literal, a member of
+an enum that `env` names, or one of these in parentheses. The lexer reads a
+template literal with a substitution as `("a" + (e))`, with a made-up
+`(` at the backtick, so the parentheses start where their first string does,
+which written parentheses cannot. -/
+def asConstOperand (env : Env) : Expr → Bool
+  | .paren sp e =>
+    (match leftmostOperand e with
+      | .string ss _ => ss.start == sp.start
+      | _ => false) || asConstOperand env e
+  | .number .. | .bigint .. | .string .. | .bool .. | .array .. | .object .. => true
+  | .unary _ .neg (.number ..) | .unary _ .neg (.bigint ..)
+  | .unary _ .plus (.number ..) => true
+  | .member _ (.ident _ n) _ | .index _ (.ident _ n) (.string ..) =>
+    !env.has n && env.enums.any (·.name == n)
+  | _ => false
+
+/-- Why `as const` on an operand that is not a literal leaves the subset. -/
+def asConstMessage : String :=
+  "'as const' applies only to a literal, such as an array, an object, a string or a number, or to an enum member, as TypeScript requires (TS1355)"
+
 def Env.add (env : Env) (l : Local) : Env := { env with locals := env.locals ++ [l] }
 
 /-- `name` has the type `type` from here on, as after `x !== null`. -/
@@ -3360,7 +3388,9 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
   | .paren _ inner => translateExprCore fuel env expected inner
   -- Type stripping removes `as const`, which only keeps the literal types of
   -- the value. The output types a literal by its context, as without it.
-  | .asConst _ inner => translateExprCore fuel env expected inner
+  | .asConst s inner =>
+    if asConstOperand env inner then translateExprCore fuel env expected inner
+    else reject s asConstMessage
   -- `satisfies T` checks the value against `T`, and the value keeps its own
   -- type. A member of a union of primitive types is checked as the union's
   -- constructor would be, but it does not become one, so `s satisfies U` and
@@ -7090,7 +7120,10 @@ def translateGuarded (fuel : Nat) (env : Env) (values : String → Option Int) (
   let fuel + 1 := fuel | tooDeep
   if !computedGuard e then return ← translateExpr fuel env expected e
   let code ← match e with
-  | .paren _ a | .asConst _ a => translateGuarded fuel env values expected a
+  | .paren _ a => translateGuarded fuel env values expected a
+  | .asConst s a =>
+    if asConstOperand env a then translateGuarded fuel env values expected a
+    else reject s asConstMessage
   | .unary s op a =>
     let x ← translateGuarded fuel env values none a
     match op with

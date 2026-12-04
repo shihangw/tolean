@@ -1,3 +1,4 @@
+// expect: 9:15 'as const' applies only to a literal
 const BASE = 10;
 const LIMIT = BASE * 2 + 1;
 const HALF = LIMIT / 2;
