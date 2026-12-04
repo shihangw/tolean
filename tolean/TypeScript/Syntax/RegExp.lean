@@ -39,18 +39,18 @@ def readHex : Nat → List Nat → Nat → Except String (Nat × List Nat)
 
 /-- The hexadecimal digits of `\u{…}` up to its `}`, with `u` (CodePoint,
 §22.2.1). The value must be at most 0x10FFFF, with any number of leading
-zeros. The digits are bounded by the input, which `fuel` is. -/
-def readBraced : Nat → List Nat → Nat → Bool → Except String (Nat × List Nat)
-  | 0, _, _, _ => .error "regular expression parser exhausted its budget"
-  | fuel + 1, c :: cs, value, any =>
+zeros. The recursion is structural on the input, so the cost is linear in the
+digits read, and nothing measures the rest of the pattern. -/
+def readBraced : List Nat → Nat → Bool → Except String (Nat × List Nat)
+  | c :: cs, value, any =>
     if c == 125 then
       if any then .ok (value, cs) else .error "invalid regular expression escape '\\u{}'"
     else match hex c with
       | some d =>
         if 16 * value + d > 0x10FFFF then .error "a regular expression escape '\\u{…}' is past U+10FFFF"
-        else readBraced fuel cs (16 * value + d) true
+        else readBraced cs (16 * value + d) true
       | none => .error "invalid hexadecimal regular expression escape"
-  | _ + 1, [], _, _ => .error "unterminated regular expression escape '\\u{…}'"
+  | [], _, _ => .error "unterminated regular expression escape '\\u{…}'"
 
 /-- Complement sorted, disjoint intervals up to `top`, the last code unit
 (65535) or, with `u`, the last code point (0x10FFFF). Only the fixed
@@ -88,7 +88,7 @@ def escape (target : Edition) (unicode inClass : Bool) (rest : List Nat) :
     let ranges := spaces target
     return (⟨if c == 83 then complement top 0 ranges else ranges, none⟩, cs)
   if unicode && c == 117 && cs.head? == some 123 then
-    let (value, after) ← readBraced (cs.length + 1) cs.tail 0 false
+    let (value, after) ← readBraced cs.tail 0 false
     return (singleton value, after)
   if c == 120 || c == 117 then
     let (value, after) ← readHex (if c == 120 then 2 else 4) cs 0
