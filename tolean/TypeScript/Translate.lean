@@ -6436,6 +6436,37 @@ where
     | .spread _ v :: ps => (tableInitError readonlyAnn strict isTable v).orElse fun _ => propsError ps
     | _ :: ps => propsError ps
 
+/-- `e` constructs a map or a set somewhere, through the forms that a
+constant initializer allows. -/
+def newTableIn : Expr → Bool
+  | .new _ c _ args => c == "Map" || c == "Set" || elemsIn args
+  | .paren _ e | .unary _ _ e | .asConst _ e | .spread _ e => newTableIn e
+  | .binary _ _ l r => newTableIn l || newTableIn r
+  | .cond _ t a b => newTableIn t || newTableIn a || newTableIn b
+  | .array _ elems => elemsIn elems
+  | .object _ props => propsIn props
+  | _ => false
+where
+  elemsIn : List Expr → Bool
+    | [] => false
+    | e :: es => newTableIn e || elemsIn es
+  propsIn : List Property → Bool
+    | [] => false
+    | .keyValue _ _ v :: ps => newTableIn v || propsIn ps
+    | .spread _ v :: ps => newTableIn v || propsIn ps
+    | _ :: ps => propsIn ps
+
+/-- `m` uses a form of module constant that main refused: a destructuring
+constant, or a constant that constructs a map or a set. Main refuses the
+whole module then, so every constant of it must refuse `as const` on an
+operand that is not a literal, as TypeScript does (TS1355). Only a module
+without these forms keeps main's leniency for such an operand. -/
+def addsConstForms (m : Module) : Bool :=
+  m.decls.any fun
+    | .stmt (.destructure ..) | .stmt (.objectDestructure ..) => true
+    | .exportedVar _ d | .stmt (.varDecl _ d) => d.init.any newTableIn
+    | _ => false
+
 /-- What the translator knows of the TypeScript type of a module constant
 that another constant reads. It is a declared type, a type that `as const`
 made readonly all the way down, a type without collections, either of two
@@ -6449,17 +6480,44 @@ inductive SourceType where
   | either (a b : SourceType)
   | unknown
 
-/-- The type that the alias `name` of `m` stands for, if it is one. -/
-def aliasOf (m : Module) (name : String) : Option TypeExpr :=
+mutual
+/-- `t` with each type parameter that `σ` names replaced by its argument. -/
+def substType (σ : List (String × TypeExpr)) : TypeExpr → TypeExpr
+  | .ref s n [] => (σ.lookup n).getD (.ref s n [])
+  | .ref s n args => .ref s n (substTypes σ args)
+  | .array s t => .array s (substType σ t)
+  | .indexed s t k => .indexed s (substType σ t) k
+  | .union s ts => .union s (substTypes σ ts)
+  | .paren s t => .paren s (substType σ t)
+  | .tuple s ro ts => .tuple s ro (substTypes σ ts)
+  | .object s fs => .object s (substFields σ fs)
+  | .predicate s x t => .predicate s x (substType σ t)
+  | t => t
+/-- `substType` on each type of a list. -/
+def substTypes (σ : List (String × TypeExpr)) : List TypeExpr → List TypeExpr
+  | [] => []
+  | t :: ts => substType σ t :: substTypes σ ts
+/-- `substType` on the type of each field. -/
+def substFields (σ : List (String × TypeExpr)) : List TypeField → List TypeField
+  | [] => []
+  | .field s ro n o t :: fs => .field s ro n o (substType σ t) :: substFields σ fs
+end
+
+/-- The type that the alias `name` of `m` stands for with the type
+arguments `args`, if it is one. -/
+def aliasOf (m : Module) (name : String) (args : List TypeExpr) : Option TypeExpr :=
   m.decls.findSome? fun
-    | .typeAlias _ _ n [] t => if n == name then some t else none
+    | .typeAlias _ _ n ps t =>
+      if n == name && ps.length == args.length then some (substType (ps.zip args) t) else none
     | _ => none
 
-/-- The fields of the interface `name` of `m`, if it declares one. -/
-def interfaceFields (m : Module) (name : String) : Option (List TypeField) :=
+/-- The fields of the interface `name` of `m` with the type arguments
+`args`, if it declares one. -/
+def interfaceFields (m : Module) (name : String) (args : List TypeExpr) : Option (List TypeField) :=
   m.decls.findSome? fun
-    | .interface _ _ n [] fs => if n == name then
-        some (fs.map fun f => .field f.span f.readonly f.name f.optional f.type) else none
+    | .interface _ _ n ps fs => if n == name && ps.length == args.length then
+        some (substFields (ps.zip args) (fs.map fun f => .field f.span f.readonly f.name f.optional f.type))
+      else none
     | _ => none
 
 /-- `t` without parentheses and type aliases, or none when `fuel` runs
@@ -6468,7 +6526,7 @@ def resolveType (m : Module) : Nat → TypeExpr → Option TypeExpr
   | 0, _ => none
   | fuel + 1, t => match t with
     | .paren _ t => resolveType m fuel t
-    | .ref _ name [] => match aliasOf m name with
+    | .ref _ name args => match aliasOf m name args with
       | some t => resolveType m fuel t
       | none => some t
     | t => some t
@@ -6478,7 +6536,7 @@ translator cannot see them. -/
 def fieldsOf (m : Module) (fuel : Nat) (t : TypeExpr) : Option (List TypeField) :=
   match resolveType m fuel t with
   | some (.object _ fs) => some fs
-  | some (.ref _ name []) => interfaceFields m name
+  | some (.ref _ name args) => interfaceFields m name args
   | _ => none
 
 /-- The type of the field `key` among `fs`. -/
@@ -6572,11 +6630,11 @@ def mutableSomewhere (m : Module) : Nat → TypeExpr → Bool
       | .ref _ "ReadonlyMap" [k, v] => mutableSomewhere m fuel k || mutableSomewhere m fuel v
       | .union _ ts => ts.any (mutableSomewhere m fuel)
       | .object _ fs => fs.any fun | .field _ _ _ _ t => mutableSomewhere m fuel t
-      | .ref _ name [] => match interfaceFields m name with
+      | .ref _ name args => match interfaceFields m name args with
         | some fs => fs.any fun | .field _ _ _ _ t => mutableSomewhere m fuel t
-        | none => !m.decls.any fun
+        | none => !(args.isEmpty && m.decls.any fun
           | .enum _ _ n _ => n == name
-          | _ => false
+          | _ => false)
       | .keyword .. | .null _ | .literal .. => false
       | _ => true
 
@@ -6597,7 +6655,17 @@ because a readonly collection would fill a mutable one at some level. A
 analysis cannot follow counts as a refusal. -/
 def readonlyIntoMutable (m : Module) : Nat → SourceType → Option TypeExpr → Bool
   | 0, _, _ => true
-  | fuel + 1, src, tgt => match src with
+  | fuel + 1, src, tgt =>
+    -- Field by field, when both sides have fields the translator can see. A
+    -- target field that the source lacks counts if it may hold a mutable
+    -- collection.
+    let fieldsInto (s t : TypeExpr) : Bool :=
+      match fieldsOf m fuel s, fieldsOf m fuel t with
+      | some sfs, some tfs => tfs.any fun | .field _ _ n _ ft => match fieldType sfs n with
+        | some st => readonlyIntoMutable m fuel (.ty st) (some ft)
+        | none => mutableSomewhere m fuel ft
+      | _, _ => mutableSomewhere m fuel t
+    match src with
     | .either a b => readonlyIntoMutable m fuel a tgt || readonlyIntoMutable m fuel b tgt
     | .scalar => false
     | .deep | .unknown => tgt.all (mutableSomewhere m fuel)
@@ -6623,11 +6691,9 @@ def readonlyIntoMutable (m : Module) : Nat → SourceType → Option TypeExpr �
               ((c == "Map" || c == "Set") && readonlyTop s) || match tableArgs s with
                 | some sargs => (sargs.zip targs).any fun (a, b) => readonlyIntoMutable m fuel (.ty a) (some b)
                 | none => mutableSomewhere m fuel t
-            else match s with
-              | .ref _ n [] => n != c && mutableSomewhere m fuel t
-              | _ => mutableSomewhere m fuel t
+            else fieldsInto s t
           | .keyword .. | .null _ | .literal .. => false
-          | t => mutableSomewhere m fuel t
+          | t => fieldsInto s t
 
 /-- TypeScript refuses `e` as a value of the declared type `tgt`, or may,
 because a constant that `e` reads has a readonly collection type where
@@ -6695,7 +6761,7 @@ where
         | .ref _ c args =>
           c == "Map" || c == "Set" || c == "ReadonlyMap" || c == "ReadonlySet" ||
           args.any (typeHolds fuel) ||
-          ((interfaceFields m c).map fun fs => fs.any fun | .field _ _ _ _ t => typeHolds fuel t).getD false
+          ((interfaceFields m c args).map fun fs => fs.any fun | .field _ _ _ _ t => typeHolds fuel t).getD false
         | .tuple _ _ ts | .union _ ts => ts.any (typeHolds fuel)
         | .array _ t => typeHolds fuel t
         | .object _ fs => fs.any fun | .field _ _ _ _ t => typeHolds fuel t
@@ -6822,7 +6888,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
   let readonlyAnn := d.type.any (readonlyType m 16)
   let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
-  if let some (sp, message) := tableInitError readonlyAnn false
+  if let some (sp, message) := tableInitError readonlyAnn (addsConstForms m)
       (fun n => holdsTable m (flowFuel m) (sourceOf m (flowFuel m) n)) init then
     reject sp message
   if ctx.preparingConstants then

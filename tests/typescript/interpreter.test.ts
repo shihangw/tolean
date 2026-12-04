@@ -532,6 +532,40 @@ test('the translator refuses constant initializers that depend on time, order or
   }
 });
 
+// The review probes of the module constant tables, with tsc's diagnostics
+// and the translator's verdict. A probe that tsc refuses stays refused,
+// except a plain constant with 'as const' on an operand that is not a
+// literal, which main accepted before tables (issue 465). Each accepted
+// probe returns what Node returns.
+test('the review probes of module constant tables keep their verdicts and agree with Node', async () => {
+  const probes = JSON.parse(readFileSync(new URL('./constantTableProbes.json', import.meta.url), 'utf8')) as
+    Array<{ name: string; source: string; tsc: Array<number>; accepted: boolean }>;
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: probes.map(probe => ({
+      source: probe.source, calls: [{ function: 'read', args: [] }],
+    })) }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const results = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs;
+  for (const [index, probe] of probes.entries()) {
+    const result = results[index];
+    if (probe.tsc.length > 0 && probe.accepted) expect(probe.tsc, probe.name).toEqual([1355]);
+    if (!result?.parsed) {
+      expect(probe.accepted, probe.name).toBe(false);
+      continue;
+    }
+    expect(result.accepted, probe.name).toBe(probe.accepted);
+    if (!result.accepted) continue;
+    const dir = mkdtempSync(join(tmpdir(), 'tolean-table-probe-'));
+    const path = join(dir, 'main.mjs');
+    writeFileSync(path, ts.transpileModule(probe.source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText);
+    const mod = await import(pathToFileURL(path).href) as { read: () => unknown };
+    expect(result.results, probe.name).toEqual([{ value: encode(mod.read()) }]);
+  }
+});
+
 test('a module binding named undefined still resolves as Node does', async () => {
   const source = `
 const undefined = 1n;

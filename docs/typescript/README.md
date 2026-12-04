@@ -868,12 +868,16 @@ The translator refuses these forms:
   refuses this too, because a readonly value cannot fill a mutable type.
   The check follows the declared type of each constant, or the type that
   `as const`, parentheses, a conditional or an alias gives it. It also
-  follows type aliases into elements and fields at every level. When it
-  cannot see a type, it refuses the program if the target is mutable. A
+  follows type aliases into elements and fields at every level, and it
+  fills in the type arguments of a generic interface or alias. A type
+  without an array, a tuple, a map or a set never counts. When it cannot
+  see a type that may hold one, it refuses the program if the target is
+  mutable. A
   constant with a mutable declared type and a fresh literal may still fill
   a mutable type.
-- `as const` on an operand that is not a literal, in a destructuring
-  constant, or on a map or set value (TS1355).
+- `as const` on an operand that is not a literal, in any constant of a
+  module that has a destructuring constant or builds a map or a set
+  (TS1355).
 - A map or set built from anything other than an array literal, such as
   `new Map(PAIRS)` or `new Set([...XS])`. Tolean would have to prove that
   the other value is a list of entries that no alias changes.
