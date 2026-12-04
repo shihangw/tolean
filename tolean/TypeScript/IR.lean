@@ -3,6 +3,7 @@ import tolean.TypeScript.Syntax.Equality
 import tolean.TypeScript.Spec.Date
 import tolean.TypeScript.Spec.Nullish
 import tolean.TypeScript.Spec.RegExp
+import tolean.TypeScript.Spec.Array
 
 /-!
 The TypeScript extension of the Tolean IR: the types and operations that the
@@ -736,5 +737,12 @@ def ExprExt.onRegExp : ExprExt → Bool
 def ExprExt.onBigInt : ExprExt → Bool
   | .bigintOp _ | .bigintNot => true
   | _ => false
+
+/-- The generic operation ignores printing metadata such as an index name. -/
+def callbackOperation : tolean.IR.ListMethod → ArrayCallback.Method
+  | .map | .mapIdx _ => .map
+  | .filter => .filter | .any => .any | .all => .every
+  | .find => .find | .findIndex => .findIndex | .findLast => .findLast
+  | .sortWith _ => .sort
 
 end tolean.TypeScript.IR

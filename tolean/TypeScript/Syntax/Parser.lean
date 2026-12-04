@@ -49,6 +49,10 @@ structure ParseState where
   /-- Only failed parses set this flag, so enclosing diagnostic wrappers do
   not repeat a lookahead for the same error. -/
   arrowDefaultChecked : Bool := false
+  /-- A preceding `<` or `<<` probe reached these arrow tokens. Each entry is
+  `left` just after that arrow. Only the expression-arrow parser refuses
+  them. The local-declaration path does not consult this list. -/
+  blockArrowProbes : List Nat := []
 
 abbrev ParseM := EStateM ParseError ParseState
 
@@ -143,6 +147,10 @@ def readPropertyName : ParseM String := do
   | .ident name | .keyword name => return name
   | _ => unexpected t "a property name"
 
+/-- The refusal of a labelled statement, and of `break` or `continue` with a
+label. -/
+def labelsRefused : String := "JavaScript labels are not supported"
+
 /-- End a statement: read its `;`, or insert one where ECMAScript inserts it,
 before a line break, a `}` or the end of the file. Require a written `;`
 before a regex statement: otherwise its slash could continue the preceding
@@ -153,6 +161,7 @@ def endStatement : ParseM Unit := do
   else if t.kind matches .regexp .. then
     failAt t "a semicolon is required before a regular expression statement"
   else if t.isPunct "}" || t.isEof || t.newlineBefore then return
+  else if t.isPunct ":" then failAt t labelsRefused
   else unexpected t "';'"
 
 def withLoop {A : Type} (body : ParseM A) : ParseM A := do
@@ -361,7 +370,8 @@ that group, a `;` outside every bracket, or the end of the file. A top-level
 expression operator from the stop set below ends the scan too, because none
 can occur in a type argument list in TypeScript 6.0.3. Inside brackets they
 may occur in the computed property name of a type literal, so the scan keeps
-going there. -/
+going there. This kind-only overapproximation also treats every `=>` as a
+hit. The actual guard below distinguishes expression and block bodies. -/
 def closesTypeArguments (depth : Nat) : List Token → Bool
   | [] => false
   | t :: rest =>
@@ -375,20 +385,35 @@ def closesTypeArguments (depth : Nat) : List Token → Bool
     | .punct "===" | .punct "!==" | .punct "==" | .punct "!="
     | .punct "+" | .punct "*" | .punct "/" | .punct "%" | .punct "**" =>
       if depth == 0 then false else closesTypeArguments depth rest
-    | .punct ">" => true
+    | .punct ">" | .punct "=>" => true
     | _ => closesTypeArguments depth rest
 
 /-- `tsc` reads `f < A, B > (x)` as a call with type arguments, where
 JavaScript reads two comparisons, and type stripping keeps `tsc`'s reading.
 Tolean does not translate type arguments in expressions. It refuses a `<`
-or `<<` that a later `>` could close, unless a top-level expression operator
-first rules out a list of types, or unless the token after each such `>` fails
+or `<<` that a later `>` outside balanced groups could close, unless a
+top-level expression operator first rules out a list of types, or unless
+the token after each such `>` fails
 TypeScript 6.0.3's follow-token check, as in `f(a < b, c > d)`, where `d`
-cannot follow type arguments. -/
+cannot follow type arguments. The guard also records block arrows reached
+by this scan. The expression-arrow parser refuses those bodies, because
+printing their statements can change that follow test. The local-arrow
+declaration parser keeps its existing behavior. -/
 def refuseTypeArgumentLookalike (lt : Token) : ParseM Unit := do
-  if possibleTypeArgumentClose 0 ((← get).rest.drop 1) then
+  let rest := (← get).rest.drop 1
+  if possibleTypeArgumentClose 0 rest then
     failAt lt ("tsc may read this '<' as the start of type arguments; " ++
       "add parentheses around the comparison")
+  let positions := blockArrowProbePositions 0 rest
+  modify fun s => { s with blockArrowProbes := positions ++ s.blockArrowProbes }
+
+/-- Refuse a block-bodied expression arrow reached by an earlier `<` probe.
+Call just after reading its `=>`. A local arrow declaration never calls
+this check. -/
+def refuseProbedBlockArrow (arrow : Token) : ParseM Unit := do
+  let state ← get
+  if state.blockArrowProbes.contains state.left then
+    failAt arrow "a block-bodied arrow function inside the right operand of < is not supported; move it into a const"
 
 /-- `tsc` reads `(a)` or `async(a)` followed by `{` as an arrow function that
 lacks its `=>`, even across a line break, and reports an error. JavaScript
@@ -851,19 +876,19 @@ def parseCallbackParams : ParseM (List Param) := do
 mutual
 
 /-- An expression where a `,` would be the comma operator. -/
-def parseExpression (fuel : Nat) : ParseM Expr := do
+def parseExpression (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
-  let expr ← parseAssign fuel
+  let expr ← parseAssign block fuel
   let t ← peek
   if t.isPunct "," then failAt t "the comma operator is not supported"
   return expr
 
-def parseAssign (fuel : Nat) : ParseM Expr := do
+def parseAssign (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let head ← get
-  if ← startsArrow then return ← parseArrow fuel
+  if ← startsArrow then return ← parseArrow block fuel
   let start := (← peek).span.start
-  let lhs ← parseConditional fuel
+  let lhs ← parseConditional block fuel
   let t ← peek
   if t.isPunct "=>" then
     diagnoseArrowDefault (head := some head.rest)
@@ -875,12 +900,12 @@ def parseAssign (fuel : Nat) : ParseM Expr := do
   | .and | .or | .coalesce => requireFeature t .logicalAssignment
   | _ => pure ()
   skip width
-  let value ← parseAssign fuel
+  let value ← parseAssign block fuel
   return .assign (← spanFrom start) op lhs value
 
 /-- An arrow function, where `startsArrow` found one. Its body is an
-expression: a body in braces is refused. -/
-def parseArrow (fuel : Nat) : ParseM Expr := do
+expression, or a block in braces that `block` reads (ECMA-262 §15.3). -/
+def parseArrow (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let first ← peek
   let params ← parseCallbackParams
@@ -892,44 +917,47 @@ def parseArrow (fuel : Nat) : ParseM Expr := do
   -- ECMA-262 allows no line break before `=>` (§15.3).
   if arrow.newlineBefore then failAt arrow "tsc may read this '=>' after a line break as an arrow function, which ECMA-262 does not allow"
   let t ← peek
-  if t.isPunct "{" then failAt t "arrow functions with a body in braces are not supported"
-  let body ← parseAssign fuel
+  if t.isPunct "{" then
+    refuseProbedBlockArrow arrow
+    let body ← block
+    return .arrowBlock (← spanFrom first.span.start) (first.isPunct "(") params body
+  let body ← parseAssign block fuel
   return .arrow (← spanFrom first.span.start) (first.isPunct "(") params body
 
-def parseConditional (fuel : Nat) : ParseM Expr := do
+def parseConditional (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
-  let test ← parseBinary fuel 0
+  let test ← parseBinary block fuel 0
   if !(← peek).isPunct "?" then return test
   discard advance
-  let ifTrue ← parseAssign fuel
+  let ifTrue ← parseAssign block fuel
   let _ ← expectPunct ":"
-  let ifFalse ← parseAssign fuel
+  let ifFalse ← parseAssign block fuel
   return .cond (← spanFrom start) test ifTrue ifFalse
 
-def parseBinary (fuel : Nat) (minPrec : Nat) : ParseM Expr := do
+def parseBinary (block : ParseM Stmt) (fuel : Nat) (minPrec : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
-  iterate (← budget) (← parseUnary fuel) (binaryStep (parseBinary fuel) (parseType (← budget)) start minPrec)
+  iterate (← budget) (← parseUnary block fuel) (binaryStep (parseBinary block fuel) (parseType (← budget)) start minPrec)
 
-def parseUnary (fuel : Nat) : ParseM Expr := do
+def parseUnary (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let t ← peek
   if let some op := unaryOp? t then
     discard advance
-    let arg ← parseUnary fuel
+    let arg ← parseUnary block fuel
     return .unary (← spanFrom t.span.start) op arg
   if let some op := updateOp? t then
     discard advance
-    let arg ← parseLeftHandSide fuel
+    let arg ← parseLeftHandSide block fuel
     unless arg.isSimpleTarget do failAt t s!"'{op.symbol}' needs a name, a property or an element"
     return .prefix (← spanFrom t.span.start) op arg
-  parsePostfix fuel
+  parsePostfix block fuel
 
-def parsePostfix (fuel : Nat) : ParseM Expr := do
+def parsePostfix (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
-  let arg ← parseLeftHandSide fuel
+  let arg ← parseLeftHandSide block fuel
   let t ← peek
   -- No line break may come before a postfix `++` or `--`.
   let some op := updateOp? t | return arg
@@ -938,34 +966,34 @@ def parsePostfix (fuel : Nat) : ParseM Expr := do
   discard advance
   return .postfix (← spanFrom start) op arg
 
-def parseLeftHandSide (fuel : Nat) : ParseM Expr := do
+def parseLeftHandSide (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
-  iterate (← budget) (← parsePrimary fuel)
-    (leftHandSideStep (parseExpression fuel) (parseArguments fuel) start)
+  iterate (← budget) (← parsePrimary block fuel)
+    (leftHandSideStep (parseExpression block fuel) (parseArguments block fuel) start)
 
-def parseArguments (fuel : Nat) : ParseM (List Expr) := do
+def parseArguments (block : ParseM Stmt) (fuel : Nat) : ParseM (List Expr) := do
   let fuel + 1 := fuel | outOfFuel
   let _ ← expectPunct "("
-  let args ← iterate (← budget) #[] (listStep ")" (fun _ => pure ()) (parseElement (parseAssign fuel)))
+  let args ← iterate (← budget) #[] (listStep ")" (fun _ => pure ()) (parseElement (parseAssign block fuel)))
   let _ ← expectPunct ")"
   return args.toList
 
-def parseArrayLiteral (fuel : Nat) : ParseM Expr := do
+def parseArrayLiteral (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← expectPunct "[").span.start
-  let elems ← iterate (← budget) #[] (listStep "]" refuseElement (parseElement (parseAssign fuel)))
+  let elems ← iterate (← budget) #[] (listStep "]" refuseElement (parseElement (parseAssign block fuel)))
   let _ ← expectPunct "]"
   return .array (← spanFrom start) elems.toList
 
-def parseProperty (fuel : Nat) : ParseM Property := do
+def parseProperty (block : ParseM Stmt) (fuel : Nat) : ParseM Property := do
   let fuel + 1 := fuel | outOfFuel
   let t ← advance
   let start := t.span.start
   -- `...e` copies the properties of `e`.
   if t.isPunct "..." then
     requireFeature t .objectSpread
-    let value ← parseAssign fuel
+    let value ← parseAssign block fuel
     return .spread (← spanFrom start) value
   let key : PropKey ← match t.kind with
     | .ident name | .keyword name => pure (.ident name)
@@ -976,7 +1004,7 @@ def parseProperty (fuel : Nat) : ParseM Property := do
   let next ← peek
   if next.isPunct ":" then
     discard advance
-    let value ← parseAssign fuel
+    let value ← parseAssign block fuel
     return .keyValue (← spanFrom start) key value
   if next.isPunct "," || next.isPunct "}" then
     let .ident name := t.kind | unexpected next "':'"
@@ -986,10 +1014,10 @@ def parseProperty (fuel : Nat) : ParseM Property := do
     failAt next (if next.isPunct "=" then "default values are not supported" else "methods are not supported")
   unexpected next "':'"
 
-def parseObjectLiteral (fuel : Nat) : ParseM Expr := do
+def parseObjectLiteral (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← expectPunct "{").span.start
-  let props ← iterate (← budget) #[] (listStep "}" (fun _ => pure ()) (parseProperty fuel))
+  let props ← iterate (← budget) #[] (listStep "}" (fun _ => pure ()) (parseProperty block fuel))
   let _ ← expectPunct "}"
   return .object (← spanFrom start) props.toList
 
@@ -998,7 +1026,7 @@ reference, as `tsc` reads the type arguments of a `new` when a `(` follows
 their `>`. Type stripping keeps that reading, and the parser needs the `(`.
 So `C` must be a name, and the arguments must be in parentheses:
 `new a.b()`, `new.target` and `new C` without arguments are refused. -/
-def parseNew (fuel : Nat) : ParseM Expr := do
+def parseNew (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := do
   let fuel + 1 := fuel | outOfFuel
   let t ← advance
   let name ← peek
@@ -1012,10 +1040,10 @@ def parseNew (fuel : Nat) : ParseM Expr := do
     failAt next (if next.isPunct "<" then
         "tsc may read this '<' as the start of type arguments; put it on the line of the name"
       else "'new' needs its arguments in parentheses, such as new Map()")
-  let args ← parseArguments fuel
+  let args ← parseArguments block fuel
   return .new (← spanFrom t.span.start) callee typeArgs args
 
-def parsePrimary (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
+def parsePrimary (block : ParseM Stmt) (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
   let fuel + 1 := fuel | outOfFuel
   let t ← peek
   match t.kind with
@@ -1048,13 +1076,13 @@ def parsePrimary (fuel : Nat) : ParseM Expr := diagnoseArrowDefault do
     return .this t.span
   | .punct "(" =>
     discard advance
-    let inner ← parseExpression fuel
+    let inner ← parseExpression block fuel
     let _ ← expectPunct ")"
     refuseArrowLookalike
     return .paren (← spanFrom t.span.start) inner
-  | .punct "[" => parseArrayLiteral fuel
-  | .punct "{" => parseObjectLiteral fuel
-  | .keyword "new" => parseNew fuel
+  | .punct "[" => parseArrayLiteral block fuel
+  | .punct "{" => parseObjectLiteral block fuel
+  | .keyword "new" => parseNew block fuel
   | .keyword word => failAt t s!"'{word}' is not supported in an expression"
   | _ => unexpected t "an expression"
 
@@ -1064,7 +1092,7 @@ end
 
 /-- `const` or `let`, a name, and a type, a value, both or neither. The
 `;` after it is left to the caller. -/
-def parseDeclaration : ParseM VarDecl := do
+def parseDeclaration (block : ParseM Stmt) : ParseM VarDecl := do
   let keyword ← advance
   let kind := if keyword.isKeyword "const" then VarKind.const else .«let»
   let t ← peek
@@ -1082,16 +1110,16 @@ def parseDeclaration : ParseM VarDecl := do
   let mut init := none
   if (← peek).isPunct "=" then
     discard advance
-    init := some (← parseAssign (← budget))
+    init := some (← parseAssign block (← budget))
   let t ← peek
   if t.isPunct "," then failAt t "declare one variable per statement"
   if kind == .const && init.isNone then failAt keyword "a 'const' needs a value"
   return { kind, name, type, init }
 
 /-- `const` or `let`, through the end of the statement. -/
-def parseVarDecl : ParseM VarDecl := do
+def parseVarDecl (block : ParseM Stmt) : ParseM VarDecl := do
   let head ← get
-  let decl ← parseDeclaration
+  let decl ← parseDeclaration block
   diagnoseArrowDefault
     (head := some (if decl.init.isSome then defaultArrowInitializer head.rest else [])) endStatement
   return decl
@@ -1106,7 +1134,7 @@ def readAnnotation : ParseM (Option TypeExpr) := do
 (ECMA-262 §14.3.3). Each place is a name or a hole, and the rest element
 comes last. A destructuring needs a value, and a statement declares only one
 pattern. -/
-def parseDestructure (start : Pos) : ParseM Stmt := do
+def parseDestructure (block : ParseM Stmt) (start : Pos) : ParseM Stmt := do
   let keyword ← advance
   let kind := if keyword.isKeyword "const" then VarKind.const else .«let»
   let pattern ← readPattern
@@ -1114,7 +1142,7 @@ def parseDestructure (start : Pos) : ParseM Stmt := do
   let t ← peek
   unless t.isPunct "=" do failAt t "a destructuring declaration needs a value"
   discard advance
-  let init ← parseAssign (← budget)
+  let init ← parseAssign block (← budget)
   let t ← peek
   if t.isPunct "," then failAt t "declare one variable per statement"
   endStatement
@@ -1122,17 +1150,17 @@ def parseDestructure (start : Pos) : ParseM Stmt := do
 
 /-- A flat object binding. The object-literal reader preserves shorthand
 and renamed properties, then the guard excludes expression-only forms. -/
-def parseObjectDestructure (start : Pos) : ParseM Stmt := do
+def parseObjectDestructure (block : ParseM Stmt) (start : Pos) : ParseM Stmt := do
   let keyword ← advance
   let kind := if keyword.isKeyword "const" then VarKind.const else .«let»
-  let pattern ← parsePrimary (← budget)
+  let pattern ← parsePrimary block (← budget)
   unless pattern.isObjectPattern do
     failAt keyword "an object pattern needs identifier fields and names; nested patterns, defaults and rest elements are not supported"
   let type ← readAnnotation
   let t ← peek
   unless t.isPunct "=" do failAt t "a destructuring declaration needs a value"
   discard advance
-  let init ← parseAssign (← budget)
+  let init ← parseAssign block (← budget)
   let t ← peek
   if t.isPunct "," then failAt t "declare one variable per statement"
   endStatement
@@ -1142,14 +1170,14 @@ def parseObjectDestructure (start : Pos) : ParseM Stmt := do
 the keyword `const` or `let` of `kind` comes before. `parseBody` reads the
 body in the loop. A pattern in the first part of a counted `for`, or before
 `in`, leaves the subset. -/
-def parseForOfPattern (parseBody : ParseM Stmt) (start : Pos) (kind : VarKind) : ParseM Stmt := do
+def parseForOfPattern (block : ParseM Stmt) (parseBody : ParseM Stmt) (start : Pos) (kind : VarKind) : ParseM Stmt := do
   let pattern ← readPattern
   let t ← peek
   unless t.isIdent "of" do
     failAt t (if t.isKeyword "in" then "'for … in' loops are not supported"
       else "array destructuring is not supported in a counted 'for'")
   discard advance
-  let iterable ← parseAssign (← budget)
+  let iterable ← parseAssign block (← budget)
   let _ ← expectPunct ")"
   let body ← withLoop parseBody
   return .forOfPattern (← spanFrom start) kind pattern iterable body
@@ -1157,10 +1185,10 @@ def parseForOfPattern (parseBody : ParseM Stmt) (start : Pos) (kind : VarKind) :
 /-- The declaration at the start of a counted `for`. An `in` that
 `Expr.inFree` finds in its value would start a `for … in` loop, so the parser
 refuses it. -/
-def parseForDeclaration : ParseM VarDecl := do
+def parseForDeclaration (block : ParseM Stmt) : ParseM VarDecl := do
   let t ← peek
   unless t.isKeyword "const" || t.isIdent "let" do unexpected t "'const', 'let' or ';'"
-  let decl ← parseDeclaration
+  let decl ← parseDeclaration block
   if !decl.inFree then failAt t "an 'in' in the declaration of a 'for' needs parentheses"
   return decl
 
@@ -1185,7 +1213,7 @@ JavaScript allows it outside a loop. -/
 def parseClauseBreak : ParseM Stmt := do
   let t ← advance
   let next ← peek
-  if next.isAnyIdent && !next.newlineBefore then failAt next "labels are not supported"
+  if next.isAnyIdent && !next.newlineBefore then failAt next labelsRefused
   endStatement
   return .breakStmt (← spanFrom t.span.start)
 
@@ -1270,8 +1298,8 @@ def parseLocalFunction (parseBody : ParseM Stmt) : ParseM Stmt := do
 
 /-- The rest of the head of a local arrow function, after `=`: the
 parameters, the return type and `=>`, when a `{` comes next. It reads what
-`parseArrow` reads up to the `{`, which `parseArrow` refuses, so the two
-never both succeed. -/
+`parseArrow` reads up to the `{`, but keeps the local declaration's named
+parameters and optional return type. -/
 def localArrowRest : ParseM (Option (List Param × Option TypeExpr)) := do
   let params ← parseArrowParams
   let mut returnType := none
@@ -1313,14 +1341,14 @@ a declaration of a variable, or a local function written as
 `const g = (x: T): R => { … }`, whose body `parseBody` reads. The local
 function binds `g` where it stands, as the model binds a function
 declaration, so its tree is a `funDecl`. -/
-def parseDeclStatement (parseBody : ParseM Stmt) (start : Pos) : ParseM Stmt := do
+def parseDeclStatement (block : ParseM Stmt) (parseBody : ParseM Stmt) (start : Pos) : ParseM Stmt := do
   match ← localArrowHead with
   | some (name, params, returnType) =>
     let body ← inFunctionBody parseBody
     endStatement
     return .funDecl (← spanFrom start) name [] params returnType body
   | none =>
-    let decl ← parseVarDecl
+    let decl ← parseVarDecl block
     return .varDecl (← spanFrom start) decl
 
 /-- Statements that JavaScript does not allow without a block around them, in
@@ -1356,14 +1384,14 @@ def parseStatement (fuel : Nat) : ParseM Stmt := do
   -- `let [` always starts a declaration: no expression statement starts
   -- with it (ECMA-262 §14.5).
   | .keyword "const" | .ident "let" =>
-    if (← peekAt 1).isPunct "[" then parseDestructure start
-    else if (← peekAt 1).isPunct "{" then parseObjectDestructure start
+    if (← peekAt 1).isPunct "[" then parseDestructure (inFunctionBody (parseBlock fuel)) start
+    else if (← peekAt 1).isPunct "{" then parseObjectDestructure (inFunctionBody (parseBlock fuel)) start
     else
-      parseDeclStatement (parseBlock fuel) start
+      parseDeclStatement (inFunctionBody (parseBlock fuel)) (parseBlock fuel) start
   | .keyword "if" =>
     discard advance
     let _ ← expectPunct "("
-    let test ← parseExpression (← budget)
+    let test ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
     let _ ← expectPunct ")"
     let thenBranch ← parseBranch fuel
     let mut elseBranch := none
@@ -1375,7 +1403,7 @@ def parseStatement (fuel : Nat) : ParseM Stmt := do
   | .keyword "while" =>
     discard advance
     let _ ← expectPunct "("
-    let test ← parseExpression (← budget)
+    let test ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
     let _ ← expectPunct ")"
     let body ← withLoop (parseBranch fuel)
     return .whileStmt (← spanFrom start) test body
@@ -1385,7 +1413,7 @@ def parseStatement (fuel : Nat) : ParseM Stmt := do
     let next ← peek
     let mut value := none
     if !(next.isPunct ";" || next.isPunct "}" || next.isEof || next.newlineBefore) then
-      value := some (← parseExpression (← budget))
+      value := some (← parseExpression (inFunctionBody (parseBlock fuel)) (← budget))
     endStatement
     return .returnStmt (← spanFrom start) value
   -- No line break may come between `throw` and its value (ECMA-262
@@ -1394,21 +1422,21 @@ def parseStatement (fuel : Nat) : ParseM Stmt := do
     discard advance
     let next ← peek
     if next.newlineBefore then failAt next "a line break after 'throw'"
-    let value ← parseExpression (← budget)
+    let value ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
     endStatement
     return .throwStmt (← spanFrom start) value
   | .keyword "break" | .keyword "continue" =>
     discard advance
     if (← get).loopDepth == 0 then failAt t s!"{t.kind.describe} outside a loop"
     let next ← peek
-    if next.isAnyIdent && !next.newlineBefore then failAt next "labels are not supported"
+    if next.isAnyIdent && !next.newlineBefore then failAt next labelsRefused
     endStatement
     let span ← spanFrom start
     return if t.isKeyword "break" then .breakStmt span else .continueStmt span
   | .keyword "switch" =>
     discard advance
     let _ ← expectPunct "("
-    let disc ← parseExpression (← budget)
+    let disc ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
     let _ ← expectPunct ")"
     let _ ← expectPunct "{"
     let clauses ← iterate (← budget) #[] (blockStep (parseClause fuel))
@@ -1429,9 +1457,9 @@ def parseBranch (fuel : Nat) : ParseM Stmt := do
   parseStatement fuel
 
 def parseExpressionStatement (fuel : Nat) : ParseM Stmt := do
-  let _ + 1 := fuel | outOfFuel
+  let fuel + 1 := fuel | outOfFuel
   let start := (← peek).span.start
-  let expr ← parseExpression (← budget)
+  let expr ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
   endStatement
   return .exprStmt (← spanFrom start) expr
 
@@ -1447,14 +1475,14 @@ def parseForOf (fuel : Nat) : ParseM Stmt := do
     else failAt keyword "tolean supports only a 'const' or 'let' declaration, or nothing, after 'for ('"
   discard advance
   let t ← peek
-  if t.isPunct "[" then parseForOfPattern (parseBranch fuel) start kind
+  if t.isPunct "[" then parseForOfPattern (inFunctionBody (parseBlock fuel)) (parseBranch fuel) start kind
   else
     if t.isPunct "{" then failAt t "object destructuring is not supported"
     let name ← readName
     let t ← peek
     unless t.isIdent "of" do failAt t "'for … in' loops are not supported"
     discard advance
-    let iterable ← parseAssign (← budget)
+    let iterable ← parseAssign (inFunctionBody (parseBlock fuel)) (← budget)
     let _ ← expectPunct ")"
     let body ← withLoop (parseBranch fuel)
     return .forOfStmt (← spanFrom start) kind name iterable body
@@ -1466,11 +1494,11 @@ def parseFor (fuel : Nat) : ParseM Stmt := do
   let fuel + 1 := fuel | outOfFuel
   let start := (← advance).span.start
   let _ ← expectPunct "("
-  let init ← unlessPunct ";" parseForDeclaration
+  let init ← unlessPunct ";" (parseForDeclaration (inFunctionBody (parseBlock fuel)))
   let _ ← expectPunct ";"
-  let test ← unlessPunct ";" (do parseExpression (← budget))
+  let test ← unlessPunct ";" (do parseExpression (inFunctionBody (parseBlock fuel)) (← budget))
   let _ ← expectPunct ";"
-  let update ← unlessPunct ")" (do parseExpression (← budget))
+  let update ← unlessPunct ")" (do parseExpression (inFunctionBody (parseBlock fuel)) (← budget))
   let _ ← expectPunct ")"
   let body ← withLoop (parseBranch fuel)
   return .forStmt (← spanFrom start) init test update body
@@ -1490,7 +1518,7 @@ def parseClause (fuel : Nat) : ParseM (Option Expr × List Stmt) := do
   let fuel + 1 := fuel | outOfFuel
   let t ← advance
   let test ← if t.isKeyword "case" then do
-      let e ← parseExpression (← budget)
+      let e ← parseExpression (inFunctionBody (parseBlock fuel)) (← budget)
       unless e.lessFree do failAt t "a case test may not use '<' or '<<'"
       pure (some e)
     else if t.isKeyword "default" then pure none
@@ -1752,7 +1780,7 @@ def parseClass (start : Pos) (exported : Bool) : ParseM Decl := do
   unless sup.isKeyword "super" do refuseClass sup
   discard advance
   let _ ← expectPunct "("
-  let message ← parseExpression (← budget)
+  let message ← parseExpression (inFunctionBody (parseBlock (← budget))) (← budget)
   let _ ← expectPunct ")"
   endStatement
   let (pending, runtimeName) ← iterate (← budget) (fields.toList.map (·.param.name), none) errorAssignmentStep
@@ -1900,7 +1928,7 @@ def parseDeclBody (start : Pos) (exported : Bool) : ParseM Decl := do
   else if exported then
     unless t.isKeyword "const" || t.isIdent "let" do
       failAt t "tolean supports 'export' only of a function, an interface, a type, an enum, a class or a variable"
-    let decl ← parseVarDecl
+    let decl ← parseVarDecl (inFunctionBody (parseBlock (← budget)))
     return .exportedVar (← spanFrom start) decl
   else return .stmt (← parseStatement (← budget))
 
@@ -1925,13 +1953,26 @@ def parseModule : ParseM Module := do
 
 end Parse
 
+/-- A label as the first statement of an arrow body, as in `(x) => { a: 1 }`,
+is most likely an object literal that was meant to be returned. -/
+def Parse.hintArrowBlock (tokens : List Token) (e : ParseError) : ParseError :=
+  if e.message != Parse.labelsRefused then e else
+  let rec go : List Token → Bool
+    | a :: rest@(b :: c :: d :: _) =>
+      if a.isPunct "=>" && b.isPunct "{" && c.isAnyIdent && d.span.start == e.span.start then true
+      else go rest
+    | _ => false
+  if go tokens then
+    { e with message := e.message ++ "; an arrow body starting with { is a block, so write => ({ a: 1 }) to return an object" }
+  else e
+
 /-- Parse the tokens of a TypeScript module, refusing syntax newer than
 `target`. The last token is `eof`. -/
 def parseTokens (tokens : List Token) (target : Edition := .default) : Except ParseError Module :=
   let eof := tokens.getLastD { kind := .eof, span := ⟨⟨1, 1⟩, ⟨1, 1⟩⟩, newlineBefore := false }
   match Parse.parseModule.run { rest := tokens, left := tokens.length, eof, target } with
   | .ok m _ => .ok m
-  | .error e _ => .error e
+  | .error e _ => .error (Parse.hintArrowBlock tokens e)
 
 /-- Parse the characters of a TypeScript module, refusing syntax newer than
 `target`. The kernel runs this in time linear in the source. -/

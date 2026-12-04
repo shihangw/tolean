@@ -2,7 +2,7 @@
  * Check the Lean TypeScript translator (`tolean translate`) on the corpus and
  * on random programs.
  *
- *   cd tests/typescript && node checkTranslate.ts [--fuzz <count>] [--seed <n>] [--update] [--require-wasm]
+ *   cd tests/typescript && node checkTranslate.ts [--fuzz <count>] [--seed <n>] [--update] [--require-wasm] [--shard k/n]
  *
  * - `corpus/translate/accept/*.ts`: the translation equals the committed
  *   `.lean` file beside it, and Lean compiles it. `--update` rewrites those
@@ -47,6 +47,20 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const tolean = process.env.TOLEAN ?? join(root, '.lake/build/bin/tolean');
 const out = mkdtempSync(join(tmpdir(), 'tolean-translate-'));
 const update = process.argv.includes('--update');
+const shardAt = process.argv.indexOf('--shard');
+const shardText = shardAt < 0 ? '1/1' : process.argv[shardAt + 1];
+const shardMatch = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(shardText ?? '');
+if (shardMatch === null) throw new Error('--shard must be k/n with 1 <= k <= n');
+const shardPart = Number(shardMatch[1]);
+const shardTotal = Number(shardMatch[2]);
+if (!Number.isSafeInteger(shardPart) || !Number.isSafeInteger(shardTotal) || shardPart > shardTotal) {
+  throw new Error('--shard must be k/n with 1 <= k <= n');
+}
+// The small shared workspace scenarios still run in every shard. Corpus
+// fixtures, projects and deterministic fuzz seeds are partitioned, not skipped.
+function selected<T>(items: Array<T>): Array<T> {
+  return items.filter((_, i) => i % shardTotal === shardPart - 1);
+}
 const wasmOut = fileURLToPath(new URL('../../wasm/out/tolean.js', import.meta.url));
 if (process.argv.includes('--require-wasm') && !existsSync(wasmOut)) {
   console.error('wasm/out has no translator; run wasm/build.sh');
@@ -119,7 +133,9 @@ if (leanVersion === undefined || packageVersion === undefined) {
   failures.push(`Lean version ${leanVersion} in tolean/Version.lean differs from npm/package.json version ${packageVersion}`);
 }
 
-const accept = readdirSync('corpus/translate/accept').filter((f) => f.endsWith('.ts')).sort();
+const allAccept = readdirSync('corpus/translate/accept').filter((f) => f.endsWith('.ts')).sort();
+const acceptPaths = new Set(allAccept.map(file => `corpus/translate/accept/${file}`));
+const accept = selected(allAccept);
 const translated = new Map<string, Result>();
 let emittedVersionChecked = false;
 for (const file of accept) {
@@ -171,11 +187,14 @@ for (const file of readdirSync('corpus/translate/accept').filter((f) => f.endsWi
       failures.push(`${manifestPath}: source path ${source.path ?? '(missing)'} does not exist`);
     }
   }
-  const source = sources.find((candidate) => candidate.path !== undefined && translated.has(candidate.path));
+  const source = sources.find((candidate) => candidate.path !== undefined && acceptPaths.has(candidate.path));
   if (source?.path === undefined) {
     failures.push(`${manifestPath}: no source path has a current standalone translation`);
     continue;
   }
+  // Its standalone source determines this manifest's shard, so the hash
+  // check always has exactly the same translation as the unsharded check.
+  if (!translated.has(source.path)) continue;
   const result = translated.get(source.path)!;
   if (result.kind === 'refused') continue;
   const expectedOutput = source.path.replace(/\.ts$/, '.lean');
@@ -188,7 +207,7 @@ for (const file of readdirSync('corpus/translate/accept').filter((f) => f.endsWi
   }
 }
 
-const reject = readdirSync('corpus/translate/reject').filter((f) => f.endsWith('.ts')).sort();
+const reject = selected(readdirSync('corpus/translate/reject').filter((f) => f.endsWith('.ts')).sort());
 for (const file of reject) {
   const path = `corpus/translate/reject/${file}`;
   const text = readFileSync(path, 'utf8');
@@ -340,7 +359,7 @@ function checkWorkspace(dir: string, accepted: boolean, workspaceDir = dir, must
   }
 }
 
-const acceptProjects = readdirSync(`${projectsDir}/accept`).sort();
+const acceptProjects = selected(readdirSync(`${projectsDir}/accept`).sort());
 const leanPath = rootLeanPath();
 const projectLean = rootLean();
 for (const name of acceptProjects) {
@@ -409,7 +428,7 @@ for (const scenario of [
   else checkWorkspace(project, true, workspace);
 }
 
-const rejectProjects = readdirSync(`${projectsDir}/reject`).sort();
+const rejectProjects = selected(readdirSync(`${projectsDir}/reject`).sort());
 for (const name of rejectProjects) {
   const dir = `${projectsDir}/reject/${name}`;
   const expect = readFileSync(join(dir, 'expect.txt'), 'utf8').trim();
@@ -436,6 +455,7 @@ const fuzzDir = mkdtempSync(join(tmpdir(), 'tolean-translate-fuzz-'));
 const tally = { compiled: 0, refused: 0 };
 const reasons = new Map<string, number>();
 for (let i = 0; i < fuzzCount; i++) {
+  if (i % shardTotal !== shardPart - 1) continue;
   const caseSeed = seed + i;
   const path = join(fuzzDir, `case${caseSeed}.ts`);
   writeFileSync(path, new Gen(caseSeed).program());
@@ -460,7 +480,7 @@ for (let i = 0; i < fuzzCount; i++) {
     failures.push(`fuzz seed ${caseSeed} (${path}): the Lean output does not compile:\n${error.slice(0, 600)}`);
   }
 }
-console.log(`fuzz: ${fuzzCount} programs from seed ${seed}: ${tally.compiled} translated and compiled, ${tally.refused} refused`);
+console.log(`fuzz: shard ${shardPart}/${shardTotal} of ${fuzzCount} programs from seed ${seed}: ${tally.compiled} translated and compiled, ${tally.refused} refused`);
 for (const [reason, n] of [...reasons].sort((x, y) => y[1] - x[1])) {
   console.log(`  refused: ${n}× ${reason}`);
 }

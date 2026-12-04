@@ -96,6 +96,10 @@ def param (p : Param) : String :=
       | none => ""
       | some a => s!", pattern := some {pattern a}") ++ " }"
 
+def varKind : VarKind → String
+  | .const => s!"{ns}VarKind.const"
+  | .«let» => s!"{ns}VarKind.«let»"
+
 mutual
 
 def expr : Expr → String
@@ -122,6 +126,7 @@ def expr : Expr → String
   | .cond s t a b => s!"({ns}Expr.cond {span s} {expr t} {expr a} {expr b})"
   | .assign s op t v => s!"({ns}Expr.assign {span s} {assignOp op} {expr t} {expr v})"
   | .arrow s p ps b => s!"({ns}Expr.arrow {span s} {p} {list (ps.map param)} {expr b})"
+  | .arrowBlock s p ps b => s!"({ns}Expr.arrowBlock {span s} {p} {list (ps.map param)} {stmt b})"
   | .asConst s e => s!"({ns}Expr.asConst {span s} {expr e})"
   | .satisfies s e t => s!"({ns}Expr.satisfies {span s} {expr e} {typeExpr t})"
   | .new s c ts as => s!"({ns}Expr.new {span s} {str c} {list (ts.map typeExpr)} {list (exprs as)})"
@@ -137,16 +142,18 @@ def props : List Property → List String
   | .keyValue s k v :: ps => s!"({ns}Property.keyValue {span s} {propKey k} {expr v})" :: props ps
   | .spread s v :: ps => s!"({ns}Property.spread {span s} {expr v})" :: props ps
 
-end
+def optExpr : Option Expr → Option String
+  | some e => some (expr e)
+  | none => none
 
-def varKind : VarKind → String
-  | .const => s!"{ns}VarKind.const"
-  | .«let» => s!"{ns}VarKind.«let»"
-def varDecl (d : VarDecl) : String :=
-  s!"\{ kind := {varKind d.kind}, name := {str d.name}, type := {option (d.type.map typeExpr)}, " ++
-    s!"init := {option (d.init.map expr)} }"
+def varDecl : VarDecl → String
+  | ⟨kind, name, type, init⟩ =>
+    s!"\{ kind := {varKind kind}, name := {str name}, type := {option (type.map typeExpr)}, " ++
+      s!"init := {option (optExpr init)} }"
 
-mutual
+def optVarDecl : Option VarDecl → Option String
+  | some d => some (varDecl d)
+  | none => none
 
 def stmt : Stmt → String
   | .varDecl s d => s!"({ns}Stmt.varDecl {span s} {varDecl d})"
@@ -155,7 +162,7 @@ def stmt : Stmt → String
   | .objectDestructure s k p t e =>
     s!"({ns}Stmt.objectDestructure {span s} {varKind k} {expr p} {option (t.map typeExpr)} {expr e})"
   | .exprStmt s e => s!"({ns}Stmt.exprStmt {span s} {expr e})"
-  | .returnStmt s v => s!"({ns}Stmt.returnStmt {span s} {option (v.map expr)})"
+  | .returnStmt s v => s!"({ns}Stmt.returnStmt {span s} {option (optExpr v)})"
   | .ifStmt s t a b =>
     s!"({ns}Stmt.ifStmt {span s} {expr t} {stmt a} {option (optStmt b)})"
   | .forOfStmt s k n i b =>
@@ -163,7 +170,7 @@ def stmt : Stmt → String
   | .forOfPattern s k p i b =>
     s!"({ns}Stmt.forOfPattern {span s} {varKind k} {pattern p} {expr i} {stmt b})"
   | .forStmt s i t u b =>
-    s!"({ns}Stmt.forStmt {span s} {option (i.map varDecl)} {option (t.map expr)} {option (u.map expr)} {stmt b})"
+    s!"({ns}Stmt.forStmt {span s} {option (optVarDecl i)} {option (optExpr t)} {option (optExpr u)} {stmt b})"
   | .whileStmt s t b => s!"({ns}Stmt.whileStmt {span s} {expr t} {stmt b})"
   | .block s body => s!"({ns}Stmt.block {span s} {list (stmts body)})"
   | .breakStmt s => s!"({ns}Stmt.breakStmt {span s})"
@@ -186,7 +193,7 @@ def stmts : List Stmt → List String
 
 def clauses : List (Option Expr × List Stmt) → List String
   | [] => []
-  | (t, b) :: cs => s!"({option (t.map expr)}, {list (stmts b)})" :: clauses cs
+  | (t, b) :: cs => s!"({option (optExpr t)}, {list (stmts b)})" :: clauses cs
 
 end
 

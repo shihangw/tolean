@@ -107,17 +107,80 @@ need. Where a proof reads it before a `(`, after `async` or after `return`,
 `Touching` states it exactly. -/
 abbrev NoBreak (y : Token) : Prop := y.kind ≠ .punct "(" → y.newlineBefore = false
 
+/-- No line break comes right after a `>` in `ts`. The checks after a node
+read whether a line break comes before a token only there and at the first
+token after the node. The callback printer omits a line break after `>`
+inside a printed word list. -/
+def GtOK (ts : List Token) : Prop :=
+  ∀ l₁ x y l₂, ts = l₁ ++ x :: y :: l₂ → x.kind = .punct ">" → y.newlineBefore = false
+
+theorem GtOK.nil : GtOK [] := fun l₁ _ _ _ h _ => by cases l₁ <;> simp at h
+
+theorem GtOK.of_tail {ts : List Token} (h : ∀ y ∈ ts.tail, y.newlineBefore = false) : GtOK ts := by
+  intro l₁ x y l₂ he _
+  subst he
+  cases l₁ <;> simp_all
+
+theorem GtOK.sub {a b c : List Token} (h : GtOK (a ++ b ++ c)) : GtOK b := by
+  intro l₁ x y l₂ he hx
+  exact h (a ++ l₁) x y (l₂ ++ c) (by simp [he]) hx
+
+theorem GtOK.left {a b : List Token} (h : GtOK (a ++ b)) : GtOK a :=
+  GtOK.sub (a := []) (c := b) (by simpa using h)
+
+theorem GtOK.right {a b : List Token} (h : GtOK (a ++ b)) : GtOK b :=
+  GtOK.sub (a := a) (c := []) (by simpa using h)
+
+theorem GtOK.tail {x : Token} {a : List Token} (h : GtOK (x :: a)) : GtOK a :=
+  GtOK.right (a := [x]) h
+
+theorem GtOK.cons_cons {x y : Token} {r : List Token} (h : GtOK (x :: y :: r)) (hx : x.kind = .punct ">") :
+    y.newlineBefore = false :=
+  h [] x y r rfl hx
+
+theorem GtOK.cons_iff {x : Token} {ts : List Token} :
+    GtOK (x :: ts) ↔ (∀ y ∈ ts.head?, x.kind = .punct ">" → y.newlineBefore = false) ∧ GtOK ts := by
+  constructor
+  · intro h
+    refine ⟨?_, h.tail⟩
+    cases ts with
+    | nil => simp
+    | cons y ts => simpa using h.cons_cons
+  · rintro ⟨hh, ht⟩ l₁ a b l₂ he ha
+    cases l₁ with
+    | nil =>
+      simp only [List.nil_append, List.cons.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      exact hh b rfl ha
+    | cons z l₁ =>
+      simp only [List.cons_append, List.cons.injEq] at he
+      exact ht l₁ a b l₂ he.2 ha
+
+theorem GtOK.append {a b : List Token} (ha : GtOK a) (hb : GtOK b)
+    (hj : ∀ x ∈ a.getLast?, x.kind = .punct ">" → ∀ y ∈ b.head?, y.newlineBefore = false) :
+    GtOK (a ++ b) := by
+  induction a with
+  | nil => exact hb
+  | cons x a ih =>
+    rw [List.cons_append, GtOK.cons_iff]
+    obtain ⟨hh, ht⟩ := GtOK.cons_iff.mp ha
+    cases a with
+    | nil => exact ⟨fun y hy hx => hj x rfl hx y hy, hb⟩
+    | cons z a =>
+      exact ⟨hh, ih ht (by simpa using hj)⟩
+
 /-- Each token of `ts` after the first starts where the one before it stops. -/
 def Chained : List Token → Prop
   | x :: y :: r => y.span.start = x.span.stop ∧ Chained (y :: r)
   | _ => True
 
 /-- How the tokens `a` of the word `w` stand, when the words `ws` and their
-tokens `b` follow: the tokens of a word touch, and the next token starts a new
-line after a `lineBreak` and after no other word. -/
+tokens `b` follow: the tokens of a word touch with no line break between them,
+and the next token starts a new line after a `lineBreak` and after no other word. -/
 def Placed : Word → List Word → List Token → List Token → Prop
   | [], _, _, b => ∀ y ∈ b.head?, y.newlineBefore = true
-  | _ :: _, ws, a, b => Chained a ∧ ∀ v ∈ ws.head?, v ≠ [] → ∀ y ∈ b.head?, y.newlineBefore = false
+  | _ :: _, ws, a, b => Chained a ∧ (∀ y ∈ a.tail, y.newlineBefore = false) ∧
+      ∀ v ∈ ws.head?, v ≠ [] → ∀ y ∈ b.head?, y.newlineBefore = false
 
 /-- `ts` are the tokens of `words`, in order, and the tokens of each word
 touch. The lexer gives that for the printed source: a word such as `>=` has no
@@ -127,20 +190,51 @@ def Touching : List Token → List Word → Prop
   | ts, [] => ts = []
   | ts, w :: ws => ∃ a b, ts = a ++ b ∧ a.map (·.kind) = w ∧ Placed w ws a b ∧ Touching b ws
 
-/-- `ts` are the tokens of the lines of words `ls`, one line after another.
-The tokens of each line touch as `Touching` states, which also states the
-line break before the `(` of a call of `async`. A line break comes before the
-first token of each line after the first, and no other line break comes
-inside a line. -/
+/-- A callback can omit a line boundary after a closing `>`. Other
+statement lines remain separated by a newline. -/
+def LineBoundary (line : List Word) (ts : List Token) : Prop :=
+  ∀ y ∈ ts.head?, y.newlineBefore = true ∨ line.getLast?.bind List.getLast? = some (.punct ">")
+
+/-- `ts` are the tokens of the word lists `ls`, in order. `Touching`
+describes each list internally. `LineBoundary` permits callback printing
+to keep a generic function's body on its signature line. Inside each list,
+no line break comes right after a `>`. -/
 def Laid : List Token → List (List Word) → Prop
   | ts, [] => ts = []
-  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ (∀ y ∈ a.tail, NoBreak y) ∧
-      (∀ y ∈ b.head?, y.newlineBefore = true) ∧ Laid b ls
+  | ts, l :: ls => ∃ a b, ts = a ++ b ∧ Touching a l ∧ GtOK a ∧ LineBoundary l b ∧ Laid b ls
 
 theorem Touching.kinds : ∀ {ts : List Token} {ws : List Word}, Touching ts ws → ts.map (·.kind) = ws.flatten
   | ts, [], h => by simp [Touching] at h; simp [h]
   | ts, w :: ws, h => by
     obtain ⟨a, b, rfl, ha, _, hb⟩ := h
     simp [ha, hb.kinds]
+
+
+/-- When no word is a `lineBreak`, no line break comes before any token
+after the first. -/
+theorem Touching.tail_noBreak : ∀ {ts : List Token} {ws : List Word}, Touching ts ws → (∀ w ∈ ws, w ≠ []) →
+    ∀ y ∈ ts.tail, y.newlineBefore = false
+  | ts, [], h, _ => by simp [Touching] at h; simp [h]
+  | _, w :: ws, h, hne => by
+    obtain ⟨a, b, rfl, ha, hp, hb⟩ := h
+    have ih := Touching.tail_noBreak hb (fun x hx => hne x (by simp [hx]))
+    match w, hne w (by simp), hp with
+    | k :: w', _, ⟨_, hin, hnext⟩ =>
+      intro y hy
+      cases a with
+      | nil => simp at ha
+      | cons x a' =>
+        simp only [List.cons_append, List.tail_cons, List.mem_append] at hy
+        rcases hy with hy | hy
+        · exact hin y (by simpa using hy)
+        · cases b with
+          | nil => simp at hy
+          | cons z b' =>
+            simp only [List.mem_cons] at hy
+            rcases hy with rfl | hy
+            · cases ws with
+              | nil => simp [Touching] at hb
+              | cons v ws => exact hnext v rfl (hne v (by simp)) y rfl
+            · exact ih y (by simpa using hy)
 
 end tolean.TypeScript.Syntax

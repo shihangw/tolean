@@ -356,8 +356,8 @@ def sortInputShape : IR.Expr → Bool
   | .coalesce a b _ => sortInputShape a && sortInputShape b
   | .ext .append es => sortInputShapes es
   | .list _ _ => true
-  | .listMethod .map items _ _ _ _ | .listMethod .filter items _ _ _ _
-  | .listMethod (.mapIdx _) items _ _ _ _ => sortInputShape items
+  | .listMethod .map items _ _ | .listMethod .filter items _ _
+  | .listMethod (.mapIdx _) items _ _ => sortInputShape items
   | .ext (.slice _ _) [items] | .ext .sliceInt (items :: _) => sortInputShape items
   | .call _ _ => true
   | .ite _ a b => sortInputShape a && sortInputShape b
@@ -382,10 +382,15 @@ partial def comparesNumbers : IR.Expr → Bool
 /-- The callbacks in `e`, inner ones first, in the order of the source. -/
 partial def exprCallbacks : IR.Expr → List Callback
   | .const _ => []
-  | .listMethod method items param elem body info =>
-    exprCallbacks items ++ exprCallbacks body ++ [(.list method, param, elem, body, info, items)]
-  | .listFold items init acc param elem body info =>
-    exprCallbacks items ++ exprCallbacks init ++ exprCallbacks body ++ [(.fold acc, param, elem, body, info, items)]
+  | .listMethod method items callback info =>
+    exprCallbacks items ++ exprCallbacks callback.body ++
+      ((callback.param? 0).map fun (param, elem) =>
+        (.list method, param, elem, callback.body, info, items)).toList
+  | .listFold items init callback info =>
+    exprCallbacks items ++ exprCallbacks init ++ exprCallbacks callback.body ++
+      ((callback.param? 0).bind fun (acc, _) =>
+        (callback.param? 1).map fun (param, elem) =>
+          (.fold acc, param, elem, callback.body, info, items)).toList
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ => exprCallbacks a
   | .ite a b c => exprCallbacks a ++ exprCallbacks b ++ exprCallbacks c
@@ -403,8 +408,8 @@ partial def exprCallbacks : IR.Expr → List Callback
 partial def exprNames : IR.Expr → List String
   | .const _ => []
   | .var n => [n]
-  | .listMethod _ items _ _ body _ => exprNames items ++ exprNames body
-  | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
+  | .listMethod _ items ⟨_, body⟩ _ => exprNames items ++ exprNames body
+  | .listFold items init ⟨_, body⟩ _ => exprNames items ++ exprNames init ++ exprNames body
   | .push n a | .update _ n a => n :: exprNames a
   | .matchNull n a b _ => n :: exprNames a ++ exprNames b
   | .letIn _ a b => exprNames a ++ exprNames b
@@ -478,12 +483,12 @@ mutual
 its own binders after visiting nested callbacks. -/
 def sortInputNames : IR.Expr → List String
   | .const _ => []
-  | .listMethod method items param _ cb _ =>
-    let bound := param :: (match method with | .mapIdx index => [index] | _ => [])
-    sortInputNames items ++ (sortInputNames cb).filter (fun n => !bound.contains n)
-  | .listFold items init acc param _ cb _ =>
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    let bound := params.map (·.2.1)
+    sortInputNames items ++ (sortInputNames body).filter (fun n => !bound.contains n)
+  | .listFold items init ⟨params, body⟩ _ =>
     sortInputNames items ++ sortInputNames init ++
-      (sortInputNames cb).filter (fun n => n != acc && n != param)
+      (sortInputNames body).filter (fun n => !(params.map (·.2.1)).contains n)
   | .field e _ _ | .proj e _ _ | .ascribe e _ | .decide e | .not e | .neg e
   | .isNone e | .isSome e | .propNot e | .inject _ _ e => sortInputNames e
   | .push n e | .update _ n e => n :: sortInputNames e
@@ -553,8 +558,8 @@ call which needs a condition was hidden in a callback or another scope. -/
 def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
   | .const _ => []
   | .call ref args => (if ref.name == callee then [([], args)] else []) ++ conditionCallsList callee args
-  | .listMethod _ items _ _ _ _ => conditionCalls callee items
-  | .listFold items init _ _ _ _ _ => conditionCalls callee items ++ conditionCalls callee init
+  | .listMethod _ items _ _ => conditionCalls callee items
+  | .listFold items init _ _ => conditionCalls callee items ++ conditionCalls callee init
   | .field e _ _ | .proj e _ _ | .ascribe e _ | .decide e | .not e | .neg e
   | .isNone e | .isSome e | .propNot e | .inject _ _ e | .push _ e | .update _ _ e =>
     conditionCalls callee e
@@ -785,9 +790,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   let laws := laws ++ if numericSorts then s!" [tolean.TypeScript.NumberOrderLaws {nv}]" else ""
   let differences := numericSorts && (functionsOf m).any fun (_, _, _, body) =>
     ((stmtsOf body).flatMap stmtExprs).any fun e => (subExprs e).any fun
-      | .call _ (.member _ _ method) [.arrow _ _ [a, b] cb] =>
-        (method == "sort" || method == "toSorted") &&
-          ((Translate.keyComparator? a.name b.name cb).getD []).any (·.2.1)
+      | .call _ (.member _ _ method) [arrow] =>
+        match Eval.arrowClosure? arrow with
+        | some ([a, b], body) =>
+          (method == "sort" || method == "toSorted") &&
+            (((Translate.callbackExpression? body).bind
+              (Translate.keyComparator? a.name b.name)).getD []).any (·.2.1)
+        | _ => false
       | _ => false
   let laws := laws ++ if differences then s!" [tolean.TypeScript.SpecialValueLaws {nv}]" else ""
   let generic := s!"\{{nv} : Type} [tolean.TypeScript.JSNumber {nv}]{laws}"
@@ -1183,9 +1192,17 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         String.join (scope.map fun (n, _) => s!" {decode n}") ++ ")"
       -- A body with calls needs the fuel of their depth, as a loop's does.
       let depth := match callAt syntaxBody info.span with
-        | some (.call _ _ (.arrow _ _ _ arrowBody :: _)) => callsDepth m (exprCalls arrowBody)
+        | some (.call _ _ (arrow :: _)) =>
+          ((Eval.arrowClosure? arrow).map fun (_, body) => callDepth m body).getD 0
         | _ => 0
       let fuel := if depth == 0 then "fuel" else s!"(fuel + {depth})"
+      let callbackApply (params : List (Nat × String)) :=
+        s!"(tolean.TypeScript.IR.Expr.evalCallback fs {fuel} ρ [" ++
+          ", ".intercalate (params.map fun (i, n) => s!"({i}, {str n})") ++ s!"] ({term cbBody}))"
+      let indexValue := "(fun (i : _root_.Nat) => tolean.TypeScript.Eval.Val.num (tolean.TypeScript.JSNumber.ofSafeInt i))"
+      let comparator (other : String) :=
+        "(tolean.TypeScript.ArrayCallback.compare tolean.TypeScript.Eval.arrayCallbackModel.isUndefined " ++
+          s!"tolean.TypeScript.Eval.arrayCallbackModel.sign {callbackApply [(1, other), (0, param)]})"
       let hfs := if depth == 0 then "" else s!" (hfs : fs = {outputFs})"
       let substHfs := if depth == 0 then "" else "  subst hfs\n"
       let hfsName := if depth == 0 then [] else [r.cert "decls"]
@@ -1232,7 +1249,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         -- set from another list, such as a parameter, Lean would reject the
         -- certificate, so refuse it here.
         let initArgs := match callAt syntaxBody info.span with
-          | some (.call _ _ (.arrow .. :: rest)) => rest
+          | some (.call _ _ (_ :: rest)) => rest
           | _ => []
         let hiddenItems := (initArgs.flatMap subExprs).any fun
           | .new _ c _ [arg] => (c == "Map" || c == "Set") && !(arg matches .array ..)
@@ -1253,7 +1270,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (v : Val {nv})\n" ++
           s!"    (hv : {encY} ({decY} (some v)) = v) :\n" ++
-          s!"    tolean.TypeScript.IR.Expr.evalReduce fs {fuel} ρ {str acc} {str param} ({term cbBody})\n" ++
+          s!"    tolean.TypeScript.ArrayCallback.reduce {indexValue} {callbackApply [(0, acc), (1, param)]}\n" ++
           s!"      v (List.map {encX} items) = some ({encY} (List.foldl {fn} ({decY} (some v)) items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.evalReduce_foldl_val fs {fuel} ρ {str acc} {str param} _ {encY} {encX} {fn} {decY} ?_ items v hv\n" ++
           s!"  intro a x\n" ++ substHfs ++ unpack ++
@@ -1269,16 +1286,19 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- `Std.TransCmp` says is a total preorder. A number key instead uses
       -- consistency on the input and an explicit hypothesis on its keys.
       if let .sortWith other := method then
-        let some (.call _ _ [.arrow _ _ [p, q] arrowBody]) := callAt syntaxBody info.span
+        let some (.call _ _ [arrow]) := callAt syntaxBody info.span
           | throw s!"{file}: no comparator at {info.span.start.line}:{info.span.start.col} in {name}"
+        let some ([p, q], body) := Eval.arrowClosure? arrow
+          | throw s!"{file}: no two-parameter comparator at {info.span.start.line}:{info.span.start.col} in {name}"
+        let arrowBody := Translate.callbackExpression? body
         let elemTy := elem.print names
-        if (Translate.keyComparator? p.name q.name arrowBody).isNone then
+        if (arrowBody.bind (Translate.keyComparator? p.name q.name)).isNone then
           let spec := transNs ++ "." ++ Translate.SortObligation.key info.span
           let statement := transNs ++ "." ++ Translate.SortObligation.name info.span
           let supplied := proofs.filter (·.spec == spec)
           if supplied.length > 1 then
             throw s!"{file}: duplicate proofs for {spec}"
-          if supplied.isEmpty && Eval.intLiteral? arrowBody.stripParens != some 0 then
+          if supplied.isEmpty && arrowBody.bind (fun e => Eval.intLiteral? e.stripParens) != some 0 then
             throw s!"{file}: missing project proof for {spec}"
           if let some proof := supplied.head? then
             proofModules := proofModules ++ [proof.module]
@@ -1305,14 +1325,14 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           thms := thms.push <|
             s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
             s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
-            s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+            s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
             s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) ({consistencyName} ({nv} := {nv}){String.join arguments}) items\n" ++
             s!"  intro x y\n" ++ substHfs ++ unpack ++
             s!"  {casesOn decls vars}link_tac [{simpSet}]"
           continue
-        let keys := (Translate.keyComparator? p.name q.name arrowBody).getD []
+        let keys := (arrowBody.bind (Translate.keyComparator? p.name q.name)).getD []
         if comparesNumbers cbBody then
           conditionalLemmas := conditionalLemmas ++ [r.cert lemmaName]
           literalMaps := literalMaps ++ [s!"← List.map_singleton (f := {encX})",
@@ -1385,7 +1405,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             thms := thms.push <|
               s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
               s!"    (fuel : Nat) (ρ : Env {nv}) (items : {itemsTy}){hypotheses} :\n" ++
-              s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+              s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
               s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
               s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_ (fun _ => by simp) items ?_\n" ++
               s!"  · intro x y\n    {casesOn decls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
@@ -1435,7 +1455,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           thms := thms.push <|
             s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
             s!"    (fuel : Nat) (ρ : Env {nv}) (items : {itemsTy}) (hkeys : {condition "items"}) :\n" ++
-            s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+            s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
             s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) items ?_\n" ++
@@ -1454,36 +1474,36 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) :\n" ++
-          s!"    tolean.TypeScript.Eval.sortValues (tolean.TypeScript.IR.Expr.evalCompare fs {fuel} ρ {str param} {str other} ({term cbBody}))\n" ++
+          s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
           s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
           s!"    (fun _ => by simp) (tolean.TypeScript.Proof.consistentOn_of_transCmp {o} (by sort_tac)) items\n" ++
           s!"  intro x y\n" ++ substHfs ++ unpack ++
           s!"  {casesOn decls vars}link_tac [{simpSet}]"
         continue
-      let (evalFn, want, result, fromLemma) := match method with
-        | .map => ("evalMap", "", s!"List.map {encY} (List.map {fn} items)",
+      let unary := callbackApply [(0, param)]
+      let (callbackCall, result, fromLemma) := match method with
+        | .map => (s!"tolean.TypeScript.ArrayCallback.map {indexValue} {unary} 0", s!"List.map {encY} (List.map {fn} items)",
             s!"evalMap_map fs {fuel} ρ {str param} _ {encX} {encY} {fn}")
-        | .mapIdx index => ("evalMapIdx", "", s!"List.map {encY} (List.mapIdx {fn} items)",
+        | .mapIdx index => (s!"tolean.TypeScript.ArrayCallback.map {indexValue} {callbackApply [(1, index), (0, param)]} 0", s!"List.map {encY} (List.mapIdx {fn} items)",
             s!"evalMapIdx_mapIdx fs {fuel} ρ {str param} {str index} _ {encX} {encY} {fn}")
-        | .filter => ("evalFilter", "", s!"List.map {encX} (List.filter {fn} items)",
+        | .filter => (s!"tolean.TypeScript.ArrayCallback.filter tolean.TypeScript.Eval.Val.truthy {indexValue} {unary}", s!"List.map {encX} (List.filter {fn} items)",
             s!"evalFilter_filter fs {fuel} ρ {str param} _ {encX} {fn}")
         -- `findLast` is `find` on the reversed list, which `link_tac` writes as
         -- `List.map encX` of the reversed elements, so the same lemma applies.
-        | .any | .find | .findLast => ("evalFind", " true", s!"Option.map {encX} (List.find? {fn} items)",
+        | .any | .find | .findLast => (s!"tolean.TypeScript.ArrayCallback.find tolean.TypeScript.Eval.Val.truthy {indexValue} {unary} true", s!"Option.map {encX} (List.find? {fn} items)",
             s!"evalFind_true fs {fuel} ρ {str param} _ {encX} {fn}")
-        | .findIndex => ("evalFindIdx", "", s!"List.findIdx? {fn} items",
+        | .findIndex => (s!"tolean.TypeScript.ArrayCallback.findIndex tolean.TypeScript.Eval.Val.truthy {indexValue} {unary}", s!"List.findIdx? {fn} items",
             s!"evalFindIdx_findIdx fs {fuel} ρ {str param} _ {encX} {fn}")
-        | .all => ("evalFind", " false", s!"Option.map {encX} (List.find? (fun x => !({fn} x)) items)",
+        | .all => (s!"tolean.TypeScript.ArrayCallback.find tolean.TypeScript.Eval.Val.truthy {indexValue} {unary} false", s!"Option.map {encX} (List.find? (fun x => !({fn} x)) items)",
             s!"evalFind_false fs {fuel} ρ {str param} _ {encX} {fn}")
         -- Written above.
-        | .sortWith _ => ("", "", "", "")
-      let (indexArg, start, intros) := match method with
+        | .sortWith _ => ("", "", "")
+      let intros := match method with
         -- The proof names the index `idx`, not by its name in the source,
         -- which could hide one of the lemma's hypotheses, such as `hI`.
-        | .mapIdx index => (s!" {str index}", " 0", "idx x")
-        | .findIndex => ("", " 0", "x")
-        | _ => ("", "", "x")
+        | .mapIdx _ => "idx x"
+        | _ => "x"
       if !childConditions.isEmpty then
         unless method matches .map | .filter | .any | .find | .all | .findIndex do
           throw s!"{file}: sort conditions in this callback need an element-restricted link lemma in {name}"
@@ -1531,7 +1551,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (hkeys : ∀ x ∈ items, {applied}){ownHyps} :\n" ++
-          s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param} ({term cbBody}){want}{start}\n" ++
+          s!"    {callbackCall}\n" ++
           s!"      (List.map {encX} items) = some ({result}) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
           "  intro x hx\n" ++ substHfs ++ unpackKeys ++
@@ -1554,7 +1574,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       thms := thms.push <|
         s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
         s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}){ownHyps} :\n" ++
-        s!"    tolean.TypeScript.IR.Expr.{evalFn} fs {fuel} ρ {str param}{indexArg} ({term cbBody}){want}{start}\n" ++
+        s!"    {callbackCall}\n" ++
         s!"      (List.map {encX} items) = some ({result}) := by\n" ++
         s!"  refine tolean.TypeScript.Proof.{fromLemma} ?_ items\n" ++
         s!"  intro {intros}\n" ++ substHfs ++ unpack ++
@@ -2024,7 +2044,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let conditionRewrites := if conditionalLemmas.isEmpty then "" else
       "\n  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
         s!"    | rw [{lemma}]\n") ++
-      s!"  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)" ++
+      s!"  callback_calls [{simpSet}]\n  all_goals (try simp_all [{simpSet}])\n  all_goals first | assumption | rfl | (intros; first | rfl | simp_all)" ++
       -- `simp_all` states a `find` that found nothing as a fact about every
       -- element, so the goal's `List.find?` needs that fact turned back.
       " | (rename_i h; rw [List.find?_eq_none.mpr (fun x hx => by simp [h x hx])]; rfl)"

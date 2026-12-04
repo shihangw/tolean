@@ -1064,10 +1064,19 @@ class Printer {
       if (e.type !== undefined) {
         refuse(e, 'return type of an arrow function');
       }
+      const params = e.parameters.map((p) => this.param(p, false));
       if (ts.isBlock(e.body)) {
-        refuse(e, 'arrow function with a body in braces');
+        // ECMA-262 §15.3: a body in braces is a function body, where
+        // `return` may stand and no loop around the arrow is in reach.
+        const outer = { inFunction: this.inFunction, loopDepth: this.loopDepth };
+        this.inFunction = true;
+        this.loopDepth = 0;
+        const body = this.statement(e.body);
+        this.inFunction = outer.inFunction;
+        this.loopDepth = outer.loopDepth;
+        return this.node('arrow-block', e, [], [...params, body]);
       }
-      return this.node('arrow', e, [], [...e.parameters.map((p) => this.param(p, false)), this.expr(e.body)]);
+      return this.node('arrow', e, [], [...params, this.expr(e.body)]);
     }
     refuse(e, 'unsupported expression');
   }
@@ -1255,8 +1264,13 @@ class Printer {
 }
 
 /** Parse `text` with `tsc` and print its tree, or say why it is refused. */
-export function tscAst(fileName: string, text: string): TscResult {
-  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+export function tscAst(
+  fileName: string,
+  text: string,
+  target = ts.ScriptTarget.Latest,
+  eraseSpans = false,
+): TscResult {
+  const sf = ts.createSourceFile(fileName, text, target, true, ts.ScriptKind.TS);
   const diagnostics = (sf as unknown as { parseDiagnostics: Array<ts.Diagnostic> })
     .parseDiagnostics;
   const first = diagnostics[0];
@@ -1267,7 +1281,15 @@ export function tscAst(fileName: string, text: string): TscResult {
     };
   }
   try {
-    return { kind: 'tree', sexp: render(new Printer(sf).module()) };
+    const tree = new Printer(sf).module();
+    function erase(node: Sexp): Sexp {
+      return {
+        ...node,
+        span: node.span === undefined ? undefined : '0:0-0:0',
+        children: node.children.map(erase),
+      };
+    }
+    return { kind: 'tree', sexp: render(eraseSpans ? erase(tree) : tree) };
   } catch (error) {
     if (error instanceof Refused) {
       return { kind: 'refused', reason: error.message };

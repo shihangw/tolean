@@ -68,8 +68,8 @@ def recordReadKeys : IR.Expr → List IR.Expr
   | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     recordReadKeys a ++ recordReadKeys b
-  | .listMethod _ items _ _ body _ => recordReadKeys items ++ recordReadKeys body
-  | .listFold items init _ _ _ body _ =>
+  | .listMethod _ items ⟨_, body⟩ _ => recordReadKeys items ++ recordReadKeys body
+  | .listFold items init ⟨_, body⟩ _ =>
     recordReadKeys items ++ recordReadKeys init ++ recordReadKeys body
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => []
 
@@ -219,10 +219,11 @@ def unguardedRecordExpr (owners : RecordOwners) : IR.Expr → Bool
   | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
   | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
     unguardedRecordExpr owners a || unguardedRecordExpr owners b
-  | .listMethod method items param _ body _ =>
+  | .listMethod method items callback _ =>
     unguardedRecordExpr owners items ||
-      unguardedRecordExpr (callbackOwners owners method param) body
-  | .listFold items init _ _ _ body _ =>
+      (callback.param? 0).elim true (fun (param, _) =>
+        unguardedRecordExpr (callbackOwners owners method param) callback.body)
+  | .listFold items init ⟨_, body⟩ _ =>
     unguardedRecordExpr owners items || unguardedRecordExpr owners init ||
       unguardedRecordExpr [] body
   | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => false

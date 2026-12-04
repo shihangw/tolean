@@ -722,15 +722,16 @@ mutual
 translation restores its temporary state. -/
 def exprSortObligations : IR.Expr → List SortObligation
   | .const _ => []
-  | .listMethod method items param elem body info =>
-    exprSortObligations items ++ exprSortObligations body ++
+  | .listMethod method items callback info =>
+    exprSortObligations items ++ exprSortObligations callback.body ++
       (match method with
        | .sortWith other =>
          if info.sortObligation then
-           [{ span := info.span, param, other, elem, body, scope := info.scope }]
+            ((callback.param? 0).map fun (param, elem) =>
+              { span := info.span, param, other, elem, body := callback.body, scope := info.scope }).toList
          else []
        | _ => [])
-  | .listFold items init _ _ _ body _ =>
+  | .listFold items init ⟨_, body⟩ _ =>
     exprSortObligations items ++ exprSortObligations init ++ exprSortObligations body
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ | .proj a _ _ => exprSortObligations a
@@ -2337,12 +2338,6 @@ def arrayMethodOf : Expr → Option (Expr × IR.ListMethod)
   | .member _ recv name => (listMethod? name).map (recv, ·)
   | _ => none
 
-/-- The parameter and the body of the one argument of an array method: an
-arrow function with one parameter, a name or an array pattern. -/
-def callbackOf : List Expr → Option (Param × Expr)
-  | [.arrow _ _ [p] body] => some (p, body)
-  | _ => none
-
 /-- The type of the field `key` that a property after a spread sets, where
 `seen` are the keys set before it. JS appends a key that the spread did not
 copy, and Lean keeps the declared order, so the field may not be optional. A
@@ -2354,39 +2349,14 @@ def spreadFieldType (structName : String) (fields : List (String × Ty)) (seen :
   if t.isMaybeField then
     reject span s!"'{key}' is optional or a tag; after a spread only a required field may be set"
   return t
-/-- The element parameter, the index parameter and the body of the one
-argument of `map`, when it is an arrow function with two parameters. -/
-def indexedCallbackOf : IR.ListMethod → List Expr → Option (Param × Param × Expr)
-  | .map, [.arrow _ _ [p, q] body] => if q.pattern.isNone then some (p, q, body) else none
-  | _, _ => none
-
 /-- The receiver of a call of `reduce`. -/
 def reduceOf : Expr → Option Expr
   | .member _ recv "reduce" => some recv
   | _ => none
 
-/-- The two parameters, the body and the initial value of a call of `reduce`:
-an arrow function with two parameters, then a value. -/
-def reducerOf : List Expr → Option (Param × Param × Expr × Expr)
-  | [.arrow _ _ [a, p] body, init] =>
-    if a.pattern.isNone then some (a, p, body, init) else none
-  | _ => none
-
 /-- Why a parameter that must be a name, such as the index of `map` or the
 accumulator of `reduce`, is refused when it is an array pattern. -/
 def namedParamReason : String := "this parameter must be a name, not an array pattern"
-
-/-- The index parameter of a callback of `map`, when it is an array pattern,
-which `indexedCallbackOf` refuses. -/
-def patternIndexOf : IR.ListMethod → List Expr → Option Param
-  | .map, [.arrow _ _ [_, q] _] => if q.pattern.isSome then some q else none
-  | _, _ => none
-
-/-- The accumulator of a call of `reduce`, when it is an array pattern, which
-`reducerOf` refuses. -/
-def patternAccumulatorOf : List Expr → Option Param
-  | [.arrow _ _ [a, _] _, _] => if a.pattern.isSome then some a else none
-  | _ => none
 
 /-- `e` is the name of a global object whose calls the interpreter reads by
 their own rules, before the methods of a value: `Number`, `Math`, `Object`,
@@ -2700,8 +2670,13 @@ def sliceBound (tr : Expr → TM Code) (arg : Expr) : TM IR.Expr :=
 
 /-- `e` is an arrow function. -/
 def _root_.tolean.TypeScript.Syntax.Expr.isArrow : Expr → Bool
-  | .arrow .. => true
+  | .arrow .. | .arrowBlock .. => true
   | _ => false
+
+/-- Why an arrow function with a body in braces is refused. -/
+def blockCallbackReason : String :=
+  "an arrow function with a body in braces is not translated yet (#452); " ++
+    "write the body as an expression, or move it into a local function"
 
 /-- The methods of a string that the subset has. -/
 def stringMethods : List IR.StringMethod :=
@@ -2999,11 +2974,11 @@ def declareCallbackParam (env : Env) (p : Param) (elem : Ty) :
     let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
     pure (← declarePlaces p.span .param env reads, root, reads)
 
-/-- A callback's parameter may have a type written out: the element type. -/
+/-- A callback parameter annotation must match the supplied argument type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
     unless (← translateType t) == elem do
-      reject p.span "the parameter must have the element type of the array"
+      reject p.span "the callback parameter must have its expected argument type"
 
 /-- A parameter that the translation binds by its name: not an array
 pattern. -/
@@ -3175,6 +3150,253 @@ def translateBooleanMatch (rhs : Env → TM Code) (env : Env) (name : String)
   unless whenSome.type == .boolean do reject span s!"'{op.symbol}' needs two booleans"
   return ⟨.matchNull name (.bool (op == .or)) whenSome.value kind, false, .boolean⟩
 
+/-- The value assigned by a simple or arithmetic callback assignment. -/
+def callbackAssignment : Expr → Option (String × Expr)
+  | .assign s op (.ident ns name) rhs =>
+    match op with
+    | .assign => some (name, rhs)
+    | .add => some (name, .binary s .add (.ident ns name) rhs)
+    | .sub => some (name, .binary s .sub (.ident ns name) rhs)
+    | .mul => some (name, .binary s .mul (.ident ns name) rhs)
+    | _ => none
+  | _ => none
+
+def compileCallbackUpdate (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (e : Expr) : TM (String × Code) := do
+  let (name, value) ← orReject (callbackAssignment e) s "a callback statement must assign a let local"
+  let loc ← orReject (env.lookup name) s "the assigned callback local is not declared"
+  unless loc.binding == .«let» do reject s "only a local declared with let may be assigned"
+  let c ← tr env (some loc.type) value
+  unless c.type == loc.type do reject s "the value must have the local's type"
+  return (name, c)
+
+mutual
+
+/-- A branch that updates existing locals and then evaluates `k`. Its source
+environment keeps its length, so leaving a block cannot expose new bindings. -/
+def compileCallbackChanges (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (stmt : Stmt) (k : Code) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match stmt with
+  | .empty _ => return k
+  | .exprStmt sp e =>
+    let (name, c) ← compileCallbackUpdate tr env sp e
+    return ⟨.letIn name c.value k.value, false, k.type⟩
+  | .block _ ss => compileCallbackChangesList fuel tr env s ss k
+  | .ifStmt sp test t f =>
+    let c ← tr env (some .boolean) test
+    unless c.type == .boolean do reject test.span "a condition must be a boolean"
+    let a ← compileCallbackChanges fuel tr env s t k
+    let b ← compileCallbackChanges fuel tr env s (f.getD (.empty sp)) k
+    return ⟨.ite c.value a.value b.value, false, k.type⟩
+  | _ => reject stmt.span "a callback branch that continues may contain assignments, but not declarations, returns or loops"
+
+def compileCallbackChangesList (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (s : Span) (ss : List Stmt) (k : Code) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match ss with
+  | [] => return k
+  | stmt :: rest =>
+    if stmt.constAssignedIn rest then reject stmt.span "a callback may not assign a const"
+    let tail ← compileCallbackChangesList fuel tr env s rest k
+    compileCallbackChanges fuel tr env s stmt tail
+
+end
+
+mutual
+
+/-- Check a continuing branch before compiling its continuation. Otherwise a
+later assignment could report a missing local before its declaration refuses. -/
+def callbackChangesUnsupported : Stmt → Option (Span × String)
+  | .empty _ => none
+  | .exprStmt s e =>
+    if (callbackAssignment e).isSome then none
+    else some (s, "a non-assignment expression statement")
+  | .varDecl s _ => some (s, "a declaration")
+  | .destructure s _ _ _ _ | .objectDestructure s _ _ _ _ =>
+    some (s, "a destructuring declaration")
+  | .returnStmt s _ => some (s, "a return")
+  | .forOfStmt s _ _ _ _ | .forOfPattern s _ _ _ _ | .forStmt s _ _ _ _ |
+    .whileStmt s _ _ => some (s, "a loop")
+  | .block _ ss => callbackChangesListUnsupported ss
+  | .ifStmt _ _ t f =>
+    match callbackChangesUnsupported t with
+    | some issue => some issue
+    | none =>
+      match f with
+      | some f => callbackChangesUnsupported f
+      | none => none
+  | stmt => some (stmt.span, "this statement")
+
+def callbackChangesListUnsupported : List Stmt → Option (Span × String)
+  | [] => none
+  | stmt :: rest =>
+    match callbackChangesUnsupported stmt with
+    | some issue => some issue
+    | none => callbackChangesListUnsupported rest
+
+end
+
+mutual
+
+/-- Choose standalone return lowering rather than an updating continuation.
+Soundness comes from the selected compiler, not from this syntactic test. -/
+def callbackReturns : Stmt → Bool
+  | .returnStmt _ (some _) => true
+  | .block _ ss => callbackListReturns ss
+  | .ifStmt _ _ t (some f) => callbackReturns t && callbackReturns f
+  | _ => false
+
+def callbackListReturns : List Stmt → Bool
+  | [] => false
+  | stmt :: rest => callbackReturns stmt || callbackListReturns rest
+
+end
+
+mutual
+
+def compileCallbackBody (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) (ss : List Stmt) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  match ss with
+  | [] => reject span "a block callback must return a value"
+  | stmt :: rest =>
+    if stmt.constAssignedIn rest then reject stmt.span "a callback may not assign a const"
+    match stmt with
+    | .returnStmt rs (some e) =>
+      unless rest.isEmpty do reject rs "code after a callback return is unreachable"
+      tr env expected e
+    | .varDecl s d =>
+      let init ← orReject d.init s "a callback declaration needs an initializer"
+      let declared ← d.type.mapM translateType
+      let c ← tr env declared init
+      unless declared.all (· == c.type) do reject s "the value must have the declared type"
+      let inner ← declare env s d.name (varBinding d.kind init) c.type
+      let b ← compileCallbackBody fuel tr inner expected span rest
+      return ⟨.letIn d.name c.value b.value, false, b.type⟩
+    | .ifStmt s test t f =>
+      let c ← tr env (some .boolean) test
+      unless c.type == .boolean do reject test.span "a condition must be a boolean"
+      let a ← compileCallbackArm fuel tr env expected span t rest
+      let b ← compileCallbackArm fuel tr env (some a.type) span (f.getD (.empty s)) rest
+      unless b.type == a.type do reject s "the callback branches must return the same type"
+      return ⟨.ite c.value a.value b.value, false, a.type⟩
+    | _ =>
+      match callbackChangesUnsupported stmt with
+      | some (sp, construct) =>
+        reject sp s!"{construct} in a callback branch that continues is not supported"
+      | none =>
+        let k ← compileCallbackBody fuel tr env expected span rest
+        compileCallbackChanges fuel tr env span stmt k
+
+def compileCallbackArm (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) (stmt : Stmt) (rest : List Stmt) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  if callbackReturns stmt then
+    compileCallbackBody fuel tr env expected span (blockStatements stmt)
+  else
+    match callbackChangesUnsupported stmt with
+    | some (sp, construct) =>
+      reject sp s!"{construct} in a callback branch that continues is not supported"
+    | none =>
+      let k ← compileCallbackBody fuel tr env expected span rest
+      compileCallbackChanges fuel tr env span stmt k
+
+end
+
+/-- The expression translator decreases its own fuel across nested callbacks.
+This separate statement budget never restarts that expression fuel. -/
+def translateCallbackStatements (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (span : Span) (ss : List Stmt) : TM Code := do
+  compileCallbackBody (← fuelLimit) tr env expected span ss
+
+/-- The concise-body optimization examines the normalized statement body,
+not the original arrow syntax. -/
+def callbackExpression? (body : Stmt) : Option Expr :=
+  match blockStatements body with
+  | [.returnStmt _ (some e)] => some e
+  | _ => none
+
+def callbackSpan (body : Stmt) : Span :=
+  ((callbackExpression? body).map Expr.span).getD body.span
+
+/-- Prepare the lexical binders independently of method and body syntax.
+Only the final binder may destructure: every supported method places its
+element binder last in this lexical order. -/
+def prepareCallbackParams (env : Env) :
+    List (Nat × Param × Ty) → TM (Env × List (Nat × String × IR.Ty) ×
+      List (String × Ty × IR.Expr))
+  | [] => pure (env, [], [])
+  | (position, param, type) :: rest => do
+    unless rest.isEmpty do checkNamedParam param
+    checkParamType param type
+    let (inner, name, reads) ← declareCallbackParam env param type
+    let (last, params, after) ← prepareCallbackParams inner rest
+    return (last, (position, name, type.lean) :: params, reads ++ after)
+
+/-- Array methods supply their argument types; preparation and lowering do
+not distinguish an index parameter from an accumulator or an element. -/
+def callbackArgumentType (method : ArrayCallback.Method) (elem acc : Ty) (position : Nat) : Ty :=
+  match method, position with
+  | .map, 1 => .number
+  | .reduce, 0 => acc
+  | _, _ => elem
+
+/-- Printing metadata is derived from the callable's argument layout, rather
+than another callback implementation for indexed or binary parameters. -/
+def callbackListMethod? (method : ArrayCallback.Method)
+    (callback : tolean.IR.Lambda IR.Ty IR.Expr) : Option IR.ListMethod :=
+  match method with
+  | .map => some (match callback.param? 1 with
+      | some (index, _) => .mapIdx index
+      | none => .map)
+  | .filter => some .filter
+  | .any => some .any
+  | .every => some .all
+  | .find => some .find
+  | .findIndex => some .findIndex
+  | .findLast => some .findLast
+  | .sort => do return .sortWith (← callback.param? 1).1
+  | .reduce => none
+
+def callbackMethodName : IR.ListMethod → String
+  | .map | .mapIdx _ => "map"
+  | .filter => "filter" | .any => "some" | .all => "every"
+  | .find => "find" | .findIndex => "findIndex" | .findLast => "findLast"
+  | .sortWith _ => "toSorted"
+
+/-- A callback's validation steps are kept separate from body lowering. -/
+def callbackCheck (s : Span) (ok : Bool) (message : String) : TM Unit :=
+  if ok then pure () else reject s message
+
+def checkCallbackSort (s : Span) (recv : Expr) (method : ArrayCallback.Method)
+    (name : String) : TM Unit := do
+  if method == .sort then
+    callbackCheck s (!(name == "sort" && !recv.isArrayLiteral))
+      "'sort' changes the array that it sorts, so it may sort only a new array, such as [...xs].sort(cmp); use xs.toSorted(cmp)"
+    requireFeature s (if name == "sort" then .stableSort else .arrayToSorted)
+
+def callbackInitial (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (s : Span) (method : ArrayCallback.Method)
+    (name : String) (tail : List Expr) : TM (Option Code) :=
+  match method, tail with
+  | .reduce, [init] => some <$> tr env expected init
+  | .reduce, _ => reject s "'reduce' needs an initial value"
+  | _, [] => pure none
+  | _, _ => reject s s!"'{name}' takes only its callback here"
+
+/-- Lower a normalized anonymous function once. A single return retains the
+old expression lambda verbatim; all other bodies use the proved continuation
+compiler. Parameter preparation supplies only its argument layout and reads. -/
+def translateCallback (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (params : List (Nat × String × IR.Ty))
+    (reads : List (String × Ty × IR.Expr)) (body : Stmt) :
+    TM (Code × tolean.IR.Lambda IR.Ty IR.Expr) := do
+  let b ← match callbackExpression? body with
+    | some e => tr env expected e
+    | none => translateCallbackStatements tr env expected body.span (blockStatements body)
+  return (b, ⟨params, letsIn reads b.value⟩)
+
 mutual
 
 /-- `expected` is the type the context gives, which an object literal needs:
@@ -3190,6 +3412,7 @@ context expects. -/
 def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
   match e with
+  | .arrowBlock s .. => reject s blockCallbackReason
   -- Parentheses and `as const` pass the operand on before it becomes a member
   -- of a union, so that `(s) satisfies U` keeps the type of `s`, as
   -- `s satisfies U` does. `translateExpr` makes the whole expression a member
@@ -3639,39 +3862,8 @@ callback with one parameter ignores. -/
 def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (method : IR.ListMethod) (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  -- `xs.map((x, i) => e)` becomes `List.mapIdx`, whose function binds the
-  -- index as a number.
-  if let some (p, q, body) := indexedCallbackOf method args then
-    if recv.namesGlobal then reject recv.span "only an array has this method"
-    let xs ← translateExpr fuel env none recv
-    let elem ← orReject xs.type.element? recv.span "only an array has this method"
-    checkParamType p elem
-    checkIndexType q
-    let withIndex ← declare env q.span q.name .param .number
-    let (inner, x, reads) ← declareCallbackParam withIndex p elem
-    let b ← translateExpr fuel inner (callbackExpected .map expected) body
-    let type ← callbackResult s body.span .map elem b.type
-    let info : IR.CallbackInfo IR.TyExt :=
-      { span := s, result := b.type.lean,
-        scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
-  let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
-    (if (patternIndexOf method args).isSome then namedParamReason else
-      "an array method here takes one arrow function with one parameter, such as " ++
-      "xs.map(x => x + 1n). Only the callback of map may also take the index, " ++
-      "and no callback may take the array yet")
-  -- `Number.map` is a property of the global `Number`, not of an array.
-  if recv.namesGlobal then reject recv.span "only an array has this method"
-  let xs ← translateExpr fuel env none recv
-  let elem ← orReject xs.type.element? recv.span "only an array has this method"
-  checkParamType p elem
-  let (inner, x, reads) ← declareCallbackParam env p elem
-  let b ← translateExpr fuel inner (callbackExpected method expected) body
-  let type ← callbackResult s body.span method elem b.type
-  let info : IR.CallbackInfo IR.TyExt :=
-    { span := s, result := b.type.lean,
-      scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
+  translateCallbackMethod (translateExpr fuel) env expected s recv
+    (IR.callbackOperation method) (callbackMethodName method) args
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/
@@ -3749,28 +3941,7 @@ ignores. -/
 def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  let (a, p, body, init) ← orReject (reducerOf args) ((patternAccumulatorOf args).elim s (·.span))
-    (if (patternAccumulatorOf args).isSome then namedParamReason else
-      "'reduce' takes an arrow function with two parameters and an initial value, " ++
-      "such as xs.reduce((sum, x) => sum + x, 0n)")
-  if recv.namesGlobal then reject recv.span "only an array has this method"
-  let xs ← translateExpr fuel env none recv
-  let elem ← orReject xs.type.element? recv.span "only an array has this method"
-  let i ← translateExpr fuel env expected init
-  let accType := i.type
-  if accType == .null || accType.isLiteral then
-    reject init.span "the initial value of 'reduce' needs a type that a local can have"
-  checkAccType a accType
-  checkParamType p elem
-  let withAcc ← declare env a.span a.name .param accType
-  let (inner, x, reads) ← declareCallbackParam withAcc p elem
-  let b ← translateExpr fuel inner (some accType) body
-  unless b.type == accType do
-    reject body.span "the callback of 'reduce' must give a value of the type of the initial value"
-  let info : IR.CallbackInfo IR.TyExt :=
-    { span := s, result := accType.lean,
-      scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value a.name x elem.lean (letsIn reads b.value) info, false, accType⟩
+  translateCallbackMethod (translateExpr fuel) env expected s recv .reduce "reduce" args
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/
@@ -3797,10 +3968,10 @@ def constantSafeNumbers? : List IR.Expr → Option (List Int)
 
 /-- Unknown comparator shapes produce a statement, not an assumption.
 Certificates must prove that statement before they can link the sort. -/
-def sortKeys (s : Span) (p q : Param) (body : Expr) (elem : Ty)
+def sortKeys (s : Span) (p q : Param) (body : Option Expr) (elem : Ty)
     (value : IR.Expr) (env : Env) : TM (List (List String × Bool × Bool)) := do
-  if let some keys := keyComparator? p.name q.name body then return keys
-  if let some n := Eval.intLiteral? body.stripParens then
+  if let some keys := body.bind (keyComparator? p.name q.name) then return keys
+  if let some n := body.bind (fun e => Eval.intLiteral? e.stripParens) then
     unless n == 0 do
       reject s "a constant nonzero comparator is inconsistent: comparing an element with itself must give zero"
   if value matches .numberConstant _ then
@@ -3818,6 +3989,25 @@ def sortKeys (s : Span) (p q : Param) (body : Expr) (elem : Ty)
     [{ span := s, param := p.name, other := q.name, elem := elem.lean, body := value, scope }] }
   return []
 
+/-- Result validation is independent of callback creation and application. -/
+def callbackMethodResult (s : Span) (env : Env) (method : ArrayCallback.Method)
+    (listMethod : IR.ListMethod) (params : List Param) (body : Stmt)
+    (xs b : Code) (elem : Ty) (callback : tolean.IR.Lambda IR.Ty IR.Expr) : TM Ty :=
+  if method == .sort then do
+    callbackCheck (callbackSpan body) (b.type == .number) "a comparator must give a number"
+    let [p, q] := params | reject s "a comparator needs two parameters"
+    let keys ← sortKeys s p q (callbackExpression? body) elem callback.body env
+    for (key, difference, _) in keys do
+      let t ← keyType (callbackSpan body) elem key
+      if difference then
+        callbackCheck (callbackSpan body) (t == .number)
+          "the keys of a difference in a comparator must be numbers"
+      else
+        callbackCheck (callbackSpan body) (t == .bigint || t == .string || t == .number)
+          "a key of a comparator must be a bigint, a string or a number"
+    pure xs.type
+  else callbackResult s (callbackSpan body) (if method == .map then .map else listMethod) elem b.type
+
 /-- `xs.toSorted((a, b) => e)` and `[...xs].sort((a, b) => e)`:
 `JSNumber.sortWith (fun a b => e) xs`. `sort` changes the array it sorts, so
 it may sort only an array literal, which nothing else holds. The comparator
@@ -3830,39 +4020,59 @@ gives no value, and the translation makes no claim. -/
 def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : String)
     (args : List Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
-  let [.arrow _ _ [p, q] body] := args
-    | reject s (s!"'{method}' takes a comparator here, an arrow function with two parameters, such as " ++
-        s!"xs.{method}((a, b) => (a.k < b.k) ? -1 : (a.k > b.k) ? 1 : 0)")
-  checkNamedParam p
-  checkNamedParam q
-  if method == "sort" && !recv.isArrayLiteral then
-    reject s ("'sort' changes the array that it sorts, so it may sort only a new array, " ++
-      "such as [...xs].sort(cmp); use xs.toSorted(cmp)")
-  requireFeature s (if method == "sort" then .stableSort else .arrayToSorted)
-  if recv.namesGlobal then reject recv.span "only an array has this method"
-  let xs ← translateExpr fuel env none recv
+  translateCallbackMethod (translateExpr fuel) env none s recv .sort method args
+
+/-- One syntax adapter for all array callbacks. Methods choose argument
+types and result packaging; normalization, lexical preparation and body
+lowering are shared. -/
+def translateCallbackMethod (tr : Env → Option Ty → Expr → TM Code)
+    (env : Env) (expected : Option Ty) (s : Span) (recv : Expr)
+    (method : ArrayCallback.Method) (name : String) (args : List Expr) : TM Code := do
+  let arrow :: tail := args
+    | reject s s!"'{name}' needs an arrow callback"
+  let (params, body) ← orReject (Eval.arrowClosure? arrow) arrow.span
+    s!"'{name}' needs an arrow callback"
+  let layout ← orReject (Eval.callbackLayout? method params) arrow.span
+    s!"'{name}' does not support this callback parameter count or array pattern; index, accumulator and comparator parameters must be names"
+  callbackCheck (callbackSpan body) (env.locals.all (fun l => !body.changesName l.name))
+    "a callback may not change captured variables"
+  checkCallbackSort s recv method name
+  callbackCheck recv.span (!recv.namesGlobal) "only an array has this method"
+  let xs ← tr env none recv
   let elem ← orReject xs.type.element? recv.span "only an array has this method"
-  -- The spec puts `undefined` last without calling the comparator.
-  if elem.isMaybe then reject s s!"'{method}' on an array of nullable values is not supported"
-  checkParamType p elem
-  checkParamType q elem
-  let withQ ← declare env q.span q.name .param elem
-  let inner ← declare withQ p.span p.name .param elem
-  let b ← translateExpr fuel inner (some .number) body
-  unless b.type == .number do reject body.span "a comparator must give a number"
-  let keys ← sortKeys s p q body elem b.value env
-  for (key, difference, _) in keys do
-    let t ← keyType body.span elem key
-    if difference then
-      unless t == .number do reject body.span "the keys of a difference in a comparator must be numbers"
-    else
-      unless t == .bigint || t == .string || t == .number do
-        reject body.span "a key of a comparator must be a bigint, a string or a number"
-  let info : IR.CallbackInfo IR.TyExt :=
-    { span := s, result := Ty.number.lean,
-      sortObligation := (keyComparator? p.name q.name body).isNone,
-      scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod (.sortWith q.name) xs.value p.name elem.lean b.value info, false, xs.type⟩
+  callbackCheck s (!(method == .sort && elem.isMaybe))
+    s!"'{name}' on an array of nullable values is not supported"
+  let initial ← callbackInitial tr env expected s method name tail
+  let acc := (initial.map Code.type).getD elem
+  callbackCheck s (!(method == .reduce && (acc == .null || acc.isLiteral)))
+    "the initial value of 'reduce' needs a type that a local can have"
+  let specs := layout.map fun (position, param) =>
+    (position, param, callbackArgumentType method elem acc position)
+  let (inner, binders, reads) ← prepareCallbackParams env specs
+  let resultExpected := match method with
+    | .reduce => some acc
+    | .sort => some .number
+    | .map => callbackExpected .map expected
+    | _ => none
+  let (b, callback) ← translateCallback tr inner resultExpected binders reads body
+  let scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean)
+  match method, initial with
+  | .reduce, some init =>
+    callbackCheck (callbackSpan body) (b.type == acc)
+      "the callback of 'reduce' must give a value of the type of the initial value"
+    let info : IR.CallbackInfo IR.TyExt := { span := s, result := acc.lean, scope }
+    return ⟨.listFold xs.value init.value callback info, false, acc⟩
+  | .reduce, none => reject s "'reduce' needs an initial value"
+  | _, _ =>
+    let listMethod ← orReject (callbackListMethod? method callback) s
+      "the callback is missing a required argument binder"
+    let result ← callbackMethodResult s env method listMethod params body xs b elem callback
+    let sortObligation := match method, params with
+      | .sort, [p, q] => ((callbackExpression? body).bind (keyComparator? p.name q.name)).isNone
+      | _, _ => false
+    let info : IR.CallbackInfo IR.TyExt :=
+      { span := s, result := b.type.lean, sortObligation, scope }
+    return ⟨.listMethod listMethod xs.value callback info, false, result⟩
 
 /-- `m.get(k)` and `m.has(k)` on a map. An owned map may be read here, as
 `ownedMap?` says. `get` gives `undefined` for a key that the map does not
@@ -5883,6 +6093,8 @@ def exprUsesNumber : Expr → Bool
     ps.length ≥ 2 ||
     ps.any (fun p => isNumberName p.name || (p.type.map typeUsesNumber).getD false) ||
       exprUsesNumber body
+  -- The translator refuses a body in braces, so the answer only adds an import.
+  | .arrowBlock .. => true
   | .regexp .. | .bigint .. | .string .. | .bool .. | .null .. => false
 
 def exprsUseNumber : List Expr → Bool
@@ -6235,26 +6447,29 @@ def prepareInlineExpr : Expr → TM Unit
   | .call _ callee args => do prepareInlineExpr callee; prepareInlineExprs args
   | .cond _ a b c => do prepareInlineExpr a; prepareInlineExpr b; prepareInlineExpr c
   | .arrow _ _ params body => do prepareInlineParams params; prepareInlineExpr body
+  | .arrowBlock _ _ params body => do prepareInlineParams params; prepareInlineStmt body
   | .satisfies _ expr type => do prepareInlineExpr expr; prepareInlineType type
   | .new _ _ types args => do prepareInlineTypes types; prepareInlineExprs args
+termination_by expr => sizeOf expr
 
 def prepareInlineExprs : List Expr → TM Unit
   | [] => pure ()
   | expr :: exprs => do prepareInlineExpr expr; prepareInlineExprs exprs
+termination_by exprs => sizeOf exprs
 
 def prepareInlineProperties : List Property → TM Unit
   | [] => pure ()
   | .shorthand _ _ :: props => prepareInlineProperties props
   | .keyValue _ _ expr :: props | .spread _ expr :: props => do
     prepareInlineExpr expr; prepareInlineProperties props
+termination_by props => sizeOf props
 
-end
-
-def prepareInlineVar (decl : VarDecl) : TM Unit := do
-  decl.type.forM prepareInlineType
-  decl.init.forM prepareInlineExpr
-
-mutual
+def prepareInlineVar : VarDecl → TM Unit
+  | ⟨_, _, type, none⟩ => type.forM prepareInlineType
+  | ⟨_, _, type, some expr⟩ => do
+    type.forM prepareInlineType
+    prepareInlineExpr expr
+termination_by decl => sizeOf decl
 
 def prepareInlineStmt : Stmt → TM Unit
   | .tryCatch _ b _ h => do prepareInlineStmt b; prepareInlineStmt h
@@ -6262,7 +6477,8 @@ def prepareInlineStmt : Stmt → TM Unit
   | .destructure _ _ _ type expr | .objectDestructure _ _ _ type expr =>
     do type.forM prepareInlineType; prepareInlineExpr expr
   | .exprStmt _ expr | .throwStmt _ expr => prepareInlineExpr expr
-  | .returnStmt _ expr => expr.forM prepareInlineExpr
+  | .returnStmt _ none => pure ()
+  | .returnStmt _ (some expr) => prepareInlineExpr expr
   | .ifStmt _ test yes no => do
     prepareInlineExpr test
     prepareInlineStmt yes
@@ -6272,9 +6488,15 @@ def prepareInlineStmt : Stmt → TM Unit
   | .forOfStmt _ _ _ expr body | .forOfPattern _ _ _ expr body | .whileStmt _ expr body => do
     prepareInlineExpr expr; prepareInlineStmt body
   | .forStmt _ init test update body => do
-    init.forM prepareInlineVar
-    test.forM prepareInlineExpr
-    update.forM prepareInlineExpr
+    match init with
+    | none => pure ()
+    | some decl => prepareInlineVar decl
+    match test with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
+    match update with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
     prepareInlineStmt body
   | .block _ body => prepareInlineStmts body
   | .switchStmt _ expr clauses => do prepareInlineExpr expr; prepareInlineClauses clauses
@@ -6286,15 +6508,22 @@ def prepareInlineStmt : Stmt → TM Unit
     prepareInlineStmt body
     modify fun c => { c with typeParams := outer }
   | .breakStmt _ | .continueStmt _ | .empty _ => pure ()
+termination_by stmt => sizeOf stmt
 
 def prepareInlineStmts : List Stmt → TM Unit
   | [] => pure ()
   | stmt :: stmts => do prepareInlineStmt stmt; prepareInlineStmts stmts
+termination_by stmts => sizeOf stmts
 
 def prepareInlineClauses : List (Option Expr × List Stmt) → TM Unit
   | [] => pure ()
   | (test, body) :: clauses => do
-    test.forM prepareInlineExpr; prepareInlineStmts body; prepareInlineClauses clauses
+    match test with
+    | none => pure ()
+    | some expr => prepareInlineExpr expr
+    prepareInlineStmts body
+    prepareInlineClauses clauses
+termination_by clauses => sizeOf clauses
 
 end
 

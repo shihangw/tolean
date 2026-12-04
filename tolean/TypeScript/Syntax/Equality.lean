@@ -156,6 +156,8 @@ def Expr.beq : Expr → Expr → Bool
   | .assign a0 a1 a2 a3, .assign b0 b1 b2 b3 => decide (a0 = b0) && decide (a1 = b1) && Expr.beq a2 b2 && Expr.beq a3 b3
   | .arrow a0 a1 a2 a3, .arrow b0 b1 b2 b3 =>
     decide (a0 = b0) && decide (a1 = b1) && Param.beqList a2 b2 && Expr.beq a3 b3
+  | .arrowBlock a0 a1 a2 a3, .arrowBlock b0 b1 b2 b3 =>
+    decide (a0 = b0) && decide (a1 = b1) && Param.beqList a2 b2 && Stmt.beq a3 b3
   | .asConst a0 a1, .asConst b0 b1 => decide (a0 = b0) && Expr.beq a1 b1
   | .satisfies a0 a1 a2, .satisfies b0 b1 b2 => decide (a0 = b0) && Expr.beq a1 b1 && TypeExpr.beq a2 b2
   | .new a0 a1 a2 a3, .new b0 b1 b2 b3 =>
@@ -179,12 +181,62 @@ def Property.beqList : List Property → List Property → Bool
   | x :: xs, y :: ys => Property.beq x y && Property.beqList xs ys
   | _, _ => false
 
-end
-
 def Expr.beqOpt : Option Expr → Option Expr → Bool
   | none, none => true
   | some x, some y => Expr.beq x y
   | _, _ => false
+
+def VarDecl.beq : VarDecl → VarDecl → Bool
+  | ⟨kind, name, type, init⟩, ⟨kind', name', type', init'⟩ =>
+    decide (kind = kind') && decide (name = name') && TypeExpr.beqOpt type type' && Expr.beqOpt init init'
+
+def VarDecl.beqOpt : Option VarDecl → Option VarDecl → Bool
+  | none, none => true
+  | some x, some y => VarDecl.beq x y
+  | _, _ => false
+
+def Stmt.beq : Stmt → Stmt → Bool
+  | .varDecl a0 a1, .varDecl b0 b1 => decide (a0 = b0) && VarDecl.beq a1 b1
+  | .destructure a0 a1 a2 a3 a4, .destructure b0 b1 b2 b3 b4 =>
+    decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && TypeExpr.beqOpt a3 b3 && Expr.beq a4 b4
+  | .objectDestructure a0 a1 a2 a3 a4, .objectDestructure b0 b1 b2 b3 b4 =>
+    decide (a0 = b0) && decide (a1 = b1) && Expr.beq a2 b2 && TypeExpr.beqOpt a3 b3 && Expr.beq a4 b4
+  | .exprStmt a0 a1, .exprStmt b0 b1 => decide (a0 = b0) && Expr.beq a1 b1
+  | .returnStmt a0 a1, .returnStmt b0 b1 => decide (a0 = b0) && Expr.beqOpt a1 b1
+  | .ifStmt a0 a1 a2 a3, .ifStmt b0 b1 b2 b3 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beq a2 b2 && Stmt.beqOpt a3 b3
+  | .forOfStmt a0 a1 a2 a3 a4, .forOfStmt b0 b1 b2 b3 b4 => decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Expr.beq a3 b3 && Stmt.beq a4 b4
+  | .forOfPattern a0 a1 a2 a3 a4, .forOfPattern b0 b1 b2 b3 b4 => decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Expr.beq a3 b3 && Stmt.beq a4 b4
+  | .forStmt a0 a1 a2 a3 a4, .forStmt b0 b1 b2 b3 b4 => decide (a0 = b0) && VarDecl.beqOpt a1 b1 && Expr.beqOpt a2 b2 && Expr.beqOpt a3 b3 && Stmt.beq a4 b4
+  | .whileStmt a0 a1 a2, .whileStmt b0 b1 b2 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beq a2 b2
+  | .block a0 a1, .block b0 b1 => decide (a0 = b0) && Stmt.beqList a1 b1
+  | .breakStmt a0, .breakStmt b0 => decide (a0 = b0)
+  | .continueStmt a0, .continueStmt b0 => decide (a0 = b0)
+  | .empty a0, .empty b0 => decide (a0 = b0)
+  | .switchStmt a0 a1 a2, .switchStmt b0 b1 b2 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beqClauses a2 b2
+  | .throwStmt a0 a1, .throwStmt b0 b1 => decide (a0 = b0) && Expr.beq a1 b1
+  | .tryCatch a0 a1 a2 a3, .tryCatch b0 b1 b2 b3 =>
+    decide (a0 = b0) && Stmt.beq a1 b1 && decide (a2 = b2) && Stmt.beq a3 b3
+  | .funDecl a0 a1 a2 a3 a4 a5, .funDecl b0 b1 b2 b3 b4 b5 =>
+    decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Param.beqList a3 b3 && TypeExpr.beqOpt a4 b4 &&
+      Stmt.beq a5 b5
+  | _, _ => false
+
+def Stmt.beqList : List Stmt → List Stmt → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => Stmt.beq x y && Stmt.beqList xs ys
+  | _, _ => false
+
+def Stmt.beqOpt : Option Stmt → Option Stmt → Bool
+  | none, none => true
+  | some x, some y => Stmt.beq x y
+  | _, _ => false
+
+def Stmt.beqClauses : List (Option Expr × List Stmt) → List (Option Expr × List Stmt) → Bool
+  | [], [] => true
+  | (t, b) :: xs, (u, c) :: ys => Expr.beqOpt t u && Stmt.beqList b c && Stmt.beqClauses xs ys
+  | _, _ => false
+
+end
 
 mutual
 
@@ -235,6 +287,8 @@ theorem Expr.beq_iff : (a b : Expr) → Expr.beq a b = true ↔ a = b
     cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a2, Expr.beq_iff a3]
   | .arrow a0 a1 a2 a3, b => by
     cases b <;> simp [and_assoc, Expr.beq, Param.beqList_iff a2, Expr.beq_iff a3]
+  | .arrowBlock a0 a1 a2 a3, b => by
+    cases b <;> simp [and_assoc, Expr.beq, Param.beqList_iff a2, Stmt.beq_iff a3]
   | .asConst a0 a1, b => by
     cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a1]
   | .satisfies a0 a1 a2, b => by
@@ -243,11 +297,13 @@ theorem Expr.beq_iff : (a b : Expr) → Expr.beq a b = true ↔ a = b
     cases b <;> simp [and_assoc, Expr.beq, TypeExpr.beqList_iff a2, Expr.beqList_iff a3]
   | .spread a0 a1, b => by
     cases b <;> simp [and_assoc, Expr.beq, Expr.beq_iff a1]
+  termination_by structural x _ => x
 
 theorem Expr.beqList_iff : (xs ys : List Expr) → Expr.beqList xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [and_assoc, Expr.beqList]
   | x :: xs, ys => by
     cases ys <;> simp [and_assoc, Expr.beqList, Expr.beq_iff x, Expr.beqList_iff xs]
+  termination_by structural x _ => x
 
 theorem Property.beq_iff : (a b : Property) → Property.beq a b = true ↔ a = b
   | .shorthand a0 a1, b => by
@@ -256,82 +312,31 @@ theorem Property.beq_iff : (a b : Property) → Property.beq a b = true ↔ a = 
     cases b <;> simp [and_assoc, Property.beq, Expr.beq_iff a2]
   | .spread a0 a1, b => by
     cases b <;> simp [and_assoc, Property.beq, Expr.beq_iff a1]
+  termination_by structural x _ => x
 
 theorem Property.beqList_iff : (xs ys : List Property) → Property.beqList xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [and_assoc, Property.beqList]
   | x :: xs, ys => by
     cases ys <;> simp [and_assoc, Property.beqList, Property.beq_iff x, Property.beqList_iff xs]
-
-end
+  termination_by structural x _ => x
 
 theorem Expr.beqOpt_iff : (o p : Option Expr) → Expr.beqOpt o p = true ↔ o = p
   | none, p => by cases p <;> simp [and_assoc, Expr.beqOpt]
   | some x, p => by
     cases p <;> simp [and_assoc, Expr.beqOpt, Expr.beq_iff x]
+  termination_by structural x _ => x
 
-def VarDecl.beq (a b : VarDecl) : Bool := decide (a.kind = b.kind) && decide (a.name = b.name) && TypeExpr.beqOpt a.type b.type && Expr.beqOpt a.init b.init
-
-theorem VarDecl.beq_iff (a b : VarDecl) : VarDecl.beq a b = true ↔ a = b := by
-  obtain ⟨kind, name, type, init⟩ := a
-  cases b
-  simp [and_assoc, VarDecl.beq, TypeExpr.beqOpt_iff type, Expr.beqOpt_iff init]
-
-def VarDecl.beqOpt : Option VarDecl → Option VarDecl → Bool
-  | none, none => true
-  | some x, some y => VarDecl.beq x y
-  | _, _ => false
+theorem VarDecl.beq_iff : (a b : VarDecl) → VarDecl.beq a b = true ↔ a = b
+  | ⟨kind, name, type, init⟩, b => by
+    cases b
+    simp [and_assoc, VarDecl.beq, TypeExpr.beqOpt_iff type, Expr.beqOpt_iff init]
+  termination_by structural x _ => x
 
 theorem VarDecl.beqOpt_iff : (o p : Option VarDecl) → VarDecl.beqOpt o p = true ↔ o = p
   | none, p => by cases p <;> simp [VarDecl.beqOpt]
   | some x, p => by
     cases p <;> simp [VarDecl.beqOpt, VarDecl.beq_iff x]
-
-mutual
-
-def Stmt.beq : Stmt → Stmt → Bool
-  | .varDecl a0 a1, .varDecl b0 b1 => decide (a0 = b0) && VarDecl.beq a1 b1
-  | .destructure a0 a1 a2 a3 a4, .destructure b0 b1 b2 b3 b4 =>
-    decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && TypeExpr.beqOpt a3 b3 && Expr.beq a4 b4
-  | .objectDestructure a0 a1 a2 a3 a4, .objectDestructure b0 b1 b2 b3 b4 =>
-    decide (a0 = b0) && decide (a1 = b1) && Expr.beq a2 b2 && TypeExpr.beqOpt a3 b3 && Expr.beq a4 b4
-  | .exprStmt a0 a1, .exprStmt b0 b1 => decide (a0 = b0) && Expr.beq a1 b1
-  | .returnStmt a0 a1, .returnStmt b0 b1 => decide (a0 = b0) && Expr.beqOpt a1 b1
-  | .ifStmt a0 a1 a2 a3, .ifStmt b0 b1 b2 b3 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beq a2 b2 && Stmt.beqOpt a3 b3
-  | .forOfStmt a0 a1 a2 a3 a4, .forOfStmt b0 b1 b2 b3 b4 => decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Expr.beq a3 b3 && Stmt.beq a4 b4
-  | .forOfPattern a0 a1 a2 a3 a4, .forOfPattern b0 b1 b2 b3 b4 => decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Expr.beq a3 b3 && Stmt.beq a4 b4
-  | .forStmt a0 a1 a2 a3 a4, .forStmt b0 b1 b2 b3 b4 => decide (a0 = b0) && VarDecl.beqOpt a1 b1 && Expr.beqOpt a2 b2 && Expr.beqOpt a3 b3 && Stmt.beq a4 b4
-  | .whileStmt a0 a1 a2, .whileStmt b0 b1 b2 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beq a2 b2
-  | .block a0 a1, .block b0 b1 => decide (a0 = b0) && Stmt.beqList a1 b1
-  | .breakStmt a0, .breakStmt b0 => decide (a0 = b0)
-  | .continueStmt a0, .continueStmt b0 => decide (a0 = b0)
-  | .empty a0, .empty b0 => decide (a0 = b0)
-  | .switchStmt a0 a1 a2, .switchStmt b0 b1 b2 => decide (a0 = b0) && Expr.beq a1 b1 && Stmt.beqClauses a2 b2
-  | .throwStmt a0 a1, .throwStmt b0 b1 => decide (a0 = b0) && Expr.beq a1 b1
-  | .tryCatch a0 a1 a2 a3, .tryCatch b0 b1 b2 b3 =>
-    decide (a0 = b0) && Stmt.beq a1 b1 && decide (a2 = b2) && Stmt.beq a3 b3
-  | .funDecl a0 a1 a2 a3 a4 a5, .funDecl b0 b1 b2 b3 b4 b5 =>
-    decide (a0 = b0) && decide (a1 = b1) && decide (a2 = b2) && Param.beqList a3 b3 && TypeExpr.beqOpt a4 b4 &&
-      Stmt.beq a5 b5
-  | _, _ => false
-
-def Stmt.beqList : List Stmt → List Stmt → Bool
-  | [], [] => true
-  | x :: xs, y :: ys => Stmt.beq x y && Stmt.beqList xs ys
-  | _, _ => false
-
-def Stmt.beqOpt : Option Stmt → Option Stmt → Bool
-  | none, none => true
-  | some x, some y => Stmt.beq x y
-  | _, _ => false
-
-def Stmt.beqClauses : List (Option Expr × List Stmt) → List (Option Expr × List Stmt) → Bool
-  | [], [] => true
-  | (t, b) :: xs, (u, c) :: ys => Expr.beqOpt t u && Stmt.beqList b c && Stmt.beqClauses xs ys
-  | _, _ => false
-
-end
-
-mutual
+  termination_by structural x _ => x
 
 theorem Stmt.beq_iff : (a b : Stmt) → Stmt.beq a b = true ↔ a = b
   | .varDecl a0 a1, b => by
@@ -371,16 +376,19 @@ theorem Stmt.beq_iff : (a b : Stmt) → Stmt.beq a b = true ↔ a = b
     cases b <;> simp [and_assoc, Stmt.beq, Stmt.beq_iff a1, Stmt.beq_iff a3]
   | .funDecl a0 a1 a2 a3 a4 a5, b => by
     cases b <;> simp [and_assoc, Stmt.beq, Param.beqList_iff a3, TypeExpr.beqOpt_iff a4, Stmt.beq_iff a5]
+  termination_by structural x _ => x
 
 theorem Stmt.beqList_iff : (xs ys : List Stmt) → Stmt.beqList xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [and_assoc, Stmt.beqList]
   | x :: xs, ys => by
     cases ys <;> simp [and_assoc, Stmt.beqList, Stmt.beq_iff x, Stmt.beqList_iff xs]
+  termination_by structural x _ => x
 
 theorem Stmt.beqOpt_iff : (o p : Option Stmt) → Stmt.beqOpt o p = true ↔ o = p
   | none, p => by cases p <;> simp [and_assoc, Stmt.beqOpt]
   | some x, p => by
     cases p <;> simp [and_assoc, Stmt.beqOpt, Stmt.beq_iff x]
+  termination_by structural x _ => x
 
 theorem Stmt.beqClauses_iff : (xs ys : List (Option Expr × List Stmt)) → Stmt.beqClauses xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [Stmt.beqClauses]
@@ -390,6 +398,7 @@ theorem Stmt.beqClauses_iff : (xs ys : List (Option Expr × List Stmt)) → Stmt
     | cons y ys =>
       obtain ⟨u, c⟩ := y
       simp [and_assoc, Stmt.beqClauses, Expr.beqOpt_iff t, Stmt.beqList_iff b, Stmt.beqClauses_iff xs]
+  termination_by structural x _ => x
 
 end
 
