@@ -156,6 +156,9 @@ theorem translateBlockArrayMethod_sound
     all_goals simp_all [blockMethodName]
   intro ρs ρo v ha hs hv
   obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
+  have hparams : [(0, p.name)] = IR.callbackParameters p.name method := by
+    cases method <;> simp_all [IR.callbackParameters]
+  rw [← outMethodVal_lambda fs fuel method ρo p.name _ items (by simpa using hparams)] at hval
   rw [eval_value] at hitems
   have hrecv := htr _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
   have hc := changesCaptured_false_of_scoped m hs (by simpa using hchanges) p.boundNames

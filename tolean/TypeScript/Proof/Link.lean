@@ -209,6 +209,15 @@ theorem runFold_forIn_on {α σ : Type} (fs : List (DeclRef × List String × IR
 
 @[simp] theorem truthy_bool (b : Bool) : (Val.bool b : Val N).truthy = b := rfl
 
+/-- Erase callable annotations before simplifying its body. In particular,
+the printer link must not evaluate a body in an as-yet unbound environment. -/
+theorem applyBound_erase [IR.Constants N] (fs : List (DeclRef × List String × IR.Body))
+    (fuel : Nat) (ρ : Eval.Env N) (fn : tolean.IR.Lambda IR.Ty IR.Expr) :
+    fn.applyBound .undefined (fun inner => IR.Expr.eval fs fuel inner fn.body) ρ =
+      IR.Expr.evalCallback fs fuel ρ (fn.params.map (fun p => (p.1, p.2.1))) fn.body := by
+  funext args
+  exact evalLambda_erase fs fuel ρ fn args
+
 /-- A callback of the output and a Lean function agree on the elements of a
 list when they agree on each element. A certificate proves a lemma for each
 call of `map` from this one. -/
@@ -1168,7 +1177,8 @@ macro_rules
       try simp [runIn, callIn, initializeConstants, callFunctionsIn, Except.toOption, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
         pure, Except.pure, bind, Except.bind, functionsOf, functions, Body.exec, Body.runFold, Expr.eval,
         Expr.evalCall, Expr.evalList, tolean.IR.Body.returnedState,
-        Expr.evalFields, ← tolean.TypeScript.Proof.outMethodVal_run,
+        Expr.evalFields, ↓tolean.TypeScript.Proof.applyBound_erase,
+        tolean.TypeScript.Proof.evalLambda_erase, ← tolean.TypeScript.Proof.outMethodVal_run,
         tolean.TypeScript.Proof.outMethodVal, tolean.TypeScript.Proof.run_reduce_out,
         bindState, callResult, eqVal, ← List.map_reverse,
         -- `includes` on an array literal compares with `===` once the list
@@ -1191,6 +1201,8 @@ macro_rules
         JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
         JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]
+      all_goals repeat' (rw [← tolean.TypeScript.Proof.outMethodVal_run] <;>
+        simp [tolean.TypeScript.Proof.outMethodVal, $defs,*])
       all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,

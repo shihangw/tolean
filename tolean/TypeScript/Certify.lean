@@ -356,8 +356,8 @@ def sortInputShape : IR.Expr → Bool
   | .coalesce a b _ => sortInputShape a && sortInputShape b
   | .ext .append es => sortInputShapes es
   | .list _ _ => true
-  | .listMethod .map items _ _ _ _ | .listMethod .filter items _ _ _ _
-  | .listMethod (.mapIdx _) items _ _ _ _ => sortInputShape items
+  | .listMethod .map items _ _ | .listMethod .filter items _ _
+  | .listMethod (.mapIdx _) items _ _ => sortInputShape items
   | .ext (.slice _ _) [items] | .ext .sliceInt (items :: _) => sortInputShape items
   | .call _ _ => true
   | .ite _ a b => sortInputShape a && sortInputShape b
@@ -382,10 +382,15 @@ partial def comparesNumbers : IR.Expr → Bool
 /-- The callbacks in `e`, inner ones first, in the order of the source. -/
 partial def exprCallbacks : IR.Expr → List Callback
   | .const _ => []
-  | .listMethod method items param elem body info =>
-    exprCallbacks items ++ exprCallbacks body ++ [(.list method, param, elem, body, info, items)]
-  | .listFold items init acc param elem body info =>
-    exprCallbacks items ++ exprCallbacks init ++ exprCallbacks body ++ [(.fold acc, param, elem, body, info, items)]
+  | .listMethod method items callback info =>
+    exprCallbacks items ++ exprCallbacks callback.body ++
+      ((callback.param? 0).map fun (param, elem) =>
+        (.list method, param, elem, callback.body, info, items)).toList
+  | .listFold items init callback info =>
+    exprCallbacks items ++ exprCallbacks init ++ exprCallbacks callback.body ++
+      ((callback.param? 0).bind fun (acc, _) =>
+        (callback.param? 1).map fun (param, elem) =>
+          (.fold acc, param, elem, callback.body, info, items)).toList
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ => exprCallbacks a
   | .ite a b c => exprCallbacks a ++ exprCallbacks b ++ exprCallbacks c
@@ -403,8 +408,8 @@ partial def exprCallbacks : IR.Expr → List Callback
 partial def exprNames : IR.Expr → List String
   | .const _ => []
   | .var n => [n]
-  | .listMethod _ items _ _ body _ => exprNames items ++ exprNames body
-  | .listFold items init _ _ _ body _ => exprNames items ++ exprNames init ++ exprNames body
+  | .listMethod _ items ⟨_, body⟩ _ => exprNames items ++ exprNames body
+  | .listFold items init ⟨_, body⟩ _ => exprNames items ++ exprNames init ++ exprNames body
   | .push n a | .update _ n a => n :: exprNames a
   | .matchNull n a b _ => n :: exprNames a ++ exprNames b
   | .letIn _ a b => exprNames a ++ exprNames b
@@ -478,12 +483,12 @@ mutual
 its own binders after visiting nested callbacks. -/
 def sortInputNames : IR.Expr → List String
   | .const _ => []
-  | .listMethod method items param _ cb _ =>
-    let bound := param :: (match method with | .mapIdx index => [index] | _ => [])
-    sortInputNames items ++ (sortInputNames cb).filter (fun n => !bound.contains n)
-  | .listFold items init acc param _ cb _ =>
+  | .listMethod _ items ⟨params, body⟩ _ =>
+    let bound := params.map (·.2.1)
+    sortInputNames items ++ (sortInputNames body).filter (fun n => !bound.contains n)
+  | .listFold items init ⟨params, body⟩ _ =>
     sortInputNames items ++ sortInputNames init ++
-      (sortInputNames cb).filter (fun n => n != acc && n != param)
+      (sortInputNames body).filter (fun n => !(params.map (·.2.1)).contains n)
   | .field e _ _ | .proj e _ _ | .ascribe e _ | .decide e | .not e | .neg e
   | .isNone e | .isSome e | .propNot e | .inject _ _ e => sortInputNames e
   | .push n e | .update _ n e => n :: sortInputNames e
@@ -553,8 +558,8 @@ call which needs a condition was hidden in a callback or another scope. -/
 def conditionCalls (callee : String) : IR.Expr → List ConditionalCall
   | .const _ => []
   | .call ref args => (if ref.name == callee then [([], args)] else []) ++ conditionCallsList callee args
-  | .listMethod _ items _ _ _ _ => conditionCalls callee items
-  | .listFold items init _ _ _ _ _ => conditionCalls callee items ++ conditionCalls callee init
+  | .listMethod _ items _ _ => conditionCalls callee items
+  | .listFold items init _ _ => conditionCalls callee items ++ conditionCalls callee init
   | .field e _ _ | .proj e _ _ | .ascribe e _ | .decide e | .not e | .neg e
   | .isNone e | .isSome e | .propNot e | .inject _ _ e | .push _ e | .update _ _ e =>
     conditionCalls callee e

@@ -722,15 +722,16 @@ mutual
 translation restores its temporary state. -/
 def exprSortObligations : IR.Expr → List SortObligation
   | .const _ => []
-  | .listMethod method items param elem body info =>
-    exprSortObligations items ++ exprSortObligations body ++
+  | .listMethod method items callback info =>
+    exprSortObligations items ++ exprSortObligations callback.body ++
       (match method with
        | .sortWith other =>
          if info.sortObligation then
-           [{ span := info.span, param, other, elem, body, scope := info.scope }]
+            ((callback.param? 0).map fun (param, elem) =>
+              { span := info.span, param, other, elem, body := callback.body, scope := info.scope }).toList
          else []
        | _ => [])
-  | .listFold items init _ _ _ body _ =>
+  | .listFold items init ⟨_, body⟩ _ =>
     exprSortObligations items ++ exprSortObligations init ++ exprSortObligations body
   | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a | .decide a | .push _ a
   | .update _ _ a | .inject _ _ a | .ascribe a _ | .proj a _ _ => exprSortObligations a
@@ -3363,7 +3364,7 @@ def translateBlockArrayMethod (tr : Env → Option Ty → Expr → TM Code)
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value p.name elem.lean b.value info, false, type⟩
+  return ⟨.listMethod method xs.value ⟨[(0, p.name, elem.lean)], b.value⟩ info, false, type⟩
 
 mutual
 
@@ -3847,7 +3848,8 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
     let info : IR.CallbackInfo IR.TyExt :=
       { span := s, result := b.type.lean,
         scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-    return ⟨.listMethod (.mapIdx q.name) xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
+    return ⟨.listMethod (.mapIdx q.name) xs.value
+      ⟨[(1, q.name, Ty.number.lean), (0, x, elem.lean)], letsIn reads b.value⟩ info, false, type⟩
   let (p, body) ← orReject (callbackOf args) ((patternIndexOf method args).elim s (·.span))
     (if (patternIndexOf method args).isSome then namedParamReason
     else if args.any (· matches .arrowBlock ..) then blockCallbackReason else
@@ -3865,7 +3867,7 @@ def translateArrayMethod (fuel : Nat) (env : Env) (expected : Option Ty) (s : Sp
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := b.type.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod method xs.value x elem.lean (letsIn reads b.value) info, false, type⟩
+  return ⟨.listMethod method xs.value ⟨[(0, x, elem.lean)], letsIn reads b.value⟩ info, false, type⟩
 
 /-- `xs[i]` on an array whose code is `o` and whose elements have the type
 `elem`: the element, or `undefined` when `i` is not an index of the array. -/
@@ -3964,7 +3966,8 @@ def translateReduce (fuel : Nat) (env : Env) (expected : Option Ty) (s : Span) (
   let info : IR.CallbackInfo IR.TyExt :=
     { span := s, result := accType.lean,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listFold xs.value i.value a.name x elem.lean (letsIn reads b.value) info, false, accType⟩
+  return ⟨.listFold xs.value i.value
+    ⟨[(0, a.name, accType.lean), (1, x, elem.lean)], letsIn reads b.value⟩ info, false, accType⟩
 
 /-- A number expression that the IR can prove is a safe-integer constant.
 `Math.min` and `Math.max` preserve that property when all their arguments do. -/
@@ -4056,7 +4059,8 @@ def translateSort (fuel : Nat) (env : Env) (s : Span) (recv : Expr) (method : St
     { span := s, result := Ty.number.lean,
       sortObligation := (keyComparator? p.name q.name body).isNone,
       scope := (env.locals.filter fun l => l.binding != .fn).map fun l => (l.name, l.type.lean) }
-  return ⟨.listMethod (.sortWith q.name) xs.value p.name elem.lean b.value info, false, xs.type⟩
+  return ⟨.listMethod (.sortWith q.name) xs.value
+    ⟨[(1, q.name, elem.lean), (0, p.name, elem.lean)], b.value⟩ info, false, xs.type⟩
 
 /-- `m.get(k)` and `m.has(k)` on a map. An owned map may be read here, as
 `ownedMap?` says. `get` gives `undefined` for a key that the map does not

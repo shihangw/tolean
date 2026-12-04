@@ -2474,6 +2474,13 @@ theorem option_bind_map {α β : Type} (a : Option α) (f : α → β) :
     a.bind (fun x => some (f x)) = f <$> a := by
   cases a <;> rfl
 
+theorem evalLambda_erase (ρ : Eval.Env N) (fn : tolean.IR.Lambda IR.Ty IR.Expr)
+    (args : List (Val N)) :
+    IR.Expr.evalLambda fs fuel ρ fn args =
+      IR.Expr.evalCallback fs fuel ρ (fn.params.map (fun p => (p.1, p.2.1))) fn.body args := by
+  simp [IR.Expr.evalLambda, IR.Expr.evalCallback, tolean.IR.Lambda.applyBound,
+    tolean.IR.Lambda.bind, List.map_map, Function.comp_def]
+
 theorem outMethodVal_run (method : IR.ListMethod) (ρ : Eval.Env N) (param : String)
     (body : IR.Expr) (xs : List (Val N)) :
     outMethodVal fs fuel method ρ param body xs =
@@ -2490,12 +2497,25 @@ theorem outMethodVal_run (method : IR.ListMethod) (ρ : Eval.Env N) (param : Str
       Function.comp_def]
   all_goals first | rfl | (unfold IR.Expr.evalCompare; rfl)
 
-theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr} {name : String} {t : IR.Ty}
-    {body : IR.Expr} {ρ : Eval.Env N} {v : Val N}
+theorem outMethodVal_lambda (method : IR.ListMethod) (ρ : Eval.Env N) (name : String)
+    (fn : tolean.IR.Lambda IR.Ty IR.Expr) (xs : List (Val N))
+    (hp : fn.params.map (fun p => (p.1, p.2.1)) = IR.callbackParameters name method) :
+    outMethodVal fs fuel method ρ name fn.body xs =
+      ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
+        (IR.Expr.evalLambda fs fuel ρ fn) xs := by
+  rw [outMethodVal_run]
+  apply congrArg (fun apply => ArrayCallback.run Eval.arrayCallbackModel
+    (IR.callbackOperation method) apply xs)
+  funext args
+  simp only [evalLambda_erase, hp]
+
+theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr}
+    {callback : tolean.IR.Lambda IR.Ty IR.Expr} {ρ : Eval.Env N} {v : Val N}
     {info : IR.CallbackInfo IR.TyExt}
-    (h : IR.Expr.eval fs fuel ρ (.listMethod method items name t body info) = some v) :
+    (h : IR.Expr.eval fs fuel ρ (.listMethod method items callback info) = some v) :
     ∃ xs, IR.Expr.eval fs fuel ρ items = some (.list xs) ∧
-      outMethodVal fs fuel method ρ name body xs = some v := by
+      ArrayCallback.run Eval.arrayCallbackModel (IR.callbackOperation method)
+        (IR.Expr.evalLambda fs fuel ρ callback) xs = some v := by
   simp only [IR.Expr.eval] at h
   cases hx : IR.Expr.eval fs fuel ρ items with
   | none => simp [hx] at h
@@ -2503,7 +2523,7 @@ theorem out_listMethod {method : IR.ListMethod} {items : IR.Expr} {name : String
     cases u <;> simp [hx] at h
     rename_i xs
     refine ⟨xs, rfl, ?_⟩
-    rwa [outMethodVal_run]
+    exact h
 
 /-- The body of a callback means what the interpreter gives it, for every value
 of the parameter `x`. -/
@@ -3180,6 +3200,7 @@ theorem translateArrayMethod_expression_sound {F : Nat}
         rw [has_add] at this; simp at this
     intro ρs ρo v ha hs hv
     obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
+    rw [← outMethodVal_lambda fs fuel (.mapIdx q.name) ρo x _ items rfl] at hval
     rw [eval_value] at hitems
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
     rw [eval_mapIdx m fuel _ _ _ _ _ _ _ _ (by simpa using hr) hqp hpq, hrecv]
@@ -3208,6 +3229,11 @@ theorem translateArrayMethod_expression_sound {F : Nat}
     obtain ⟨-, hcb⟩ := declareCallbackParam_sound m fs fuel hd hbody
     intro ρs ρo v ha hs hv
     obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
+    have hparams : [(0, x)] = IR.callbackParameters x method := by
+      have hi := listMethod?_ne_mapIdx hname
+      have hs' := listMethod?_ne_sortWith hname
+      cases method <;> simp_all [IR.callbackParameters]
+    rw [← outMethodVal_lambda fs fuel method ρo x _ items (by simpa using hparams)] at hval
     rw [eval_value] at hitems
     have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
     rw [eval_arrayMethod m fuel _ _ _ _ _ _ _ _ _ hname (by simpa using hr), hrecv]
@@ -3357,7 +3383,8 @@ theorem translateReduce_sound {F : Nat}
           apply evalReduce_sim m fs fuel (fun u w v hv => hcb ((a.name, u) :: ρs) ((a.name, u) :: ρo)
             (agree_cons ha _ _) (scoped_cons m hs a.name .param _ u) w v hv) items u v
           simpa [ArrayCallback.run, ArrayCallback.reduce, IR.Expr.evalReduce,
-            IR.Expr.evalCallback, Eval.arrayCallbackModel] using hv
+            IR.Expr.evalCallback, IR.Expr.evalLambda, tolean.IR.Lambda.applyBound, tolean.IR.Lambda.bind,
+            Eval.arrayCallbackModel] using hv
       | _ => simp [hx] at hv
   · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at h
 
@@ -3536,6 +3563,7 @@ theorem translateSort_sound {F : Nat}
       simpa using hsortlit
   intro ρs ρo v ha hs hv
   obtain ⟨items, hitems, hval⟩ := out_listMethod fs fuel hv
+  rw [← outMethodVal_lambda fs fuel (.sortWith q.name) ρo p.name _ items rfl] at hval
   rw [eval_value] at hitems
   have hrecv := ihE _ _ _ _ _ _ hxs ρs ρo _ ha hs hitems
   have hbody : Sim (N := N) m fs fuel _ body b.value := fun ρs ρo w ha hs hw =>

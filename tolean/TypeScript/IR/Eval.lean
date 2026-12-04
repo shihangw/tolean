@@ -472,7 +472,7 @@ def callbackOperation : tolean.IR.ListMethod → ArrayCallback.Method
   | .find => .find | .findIndex => .findIndex | .findLast => .findLast
   | .sortWith _ => .sort
 
-def callbackParameters (param : String) : tolean.IR.ListMethod → List (Nat × String)
+abbrev callbackParameters (param : String) : tolean.IR.ListMethod → List (Nat × String)
   | .mapIdx index | .sortWith index => [(1, index), (0, param)]
   | _ => [(0, param)]
 
@@ -599,18 +599,26 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   -- source's method does, and `List.any`, `List.all` and `List.find?` stop
   -- where it does. `List.find?` gives `none` when no element passes, which is
   -- `undefined`, as in JS.
-  | .listMethod method items param _ body _ => do
+  | .listMethod method items callback _ => do
     let .list xs ← Expr.eval fs fuel ρ items | none
     ArrayCallback.run Eval.arrayCallbackModel (callbackOperation method)
-      (Expr.evalCallback fs fuel ρ (callbackParameters param method) body) xs
+      (callback.applyBound .undefined (fun inner => Expr.eval fs fuel inner callback.body) ρ) xs
   -- `List.foldl` runs the function on each element in order, with the value
   -- so far bound to `acc`, as the callback of `reduce` does.
-  | .listFold items init acc param _ body _ => do
+  | .listFold items init callback _ => do
     let .list xs ← Expr.eval fs fuel ρ items | none
     let initial ← Expr.eval fs fuel ρ init
     ArrayCallback.run Eval.arrayCallbackModel .reduce
-      (Expr.evalCallback fs fuel ρ [(0, acc), (1, param)] body) xs (some initial)
+      (callback.applyBound .undefined (fun inner => Expr.eval fs fuel inner callback.body) ρ) xs (some initial)
 termination_by e => (fuel, sizeOf e, 0)
+decreasing_by
+  all_goals first
+    | decreasing_tactic
+    | (cases callback
+       simp_wf
+       apply Prod.Lex.right
+       apply Prod.Lex.left
+       omega)
 
 /-- A call of the function `ref` of the output with `args`: `.ok` of the
 value it returns, or `.error` of the error it throws. -/
@@ -636,7 +644,6 @@ the source binder. -/
 def Expr.evalCallback (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
     (params : List (Nat × String)) (body : Expr) (args : List (Val N)) : Option (Val N) :=
   Expr.eval fs fuel ((params.map fun (i, name) => (name, args[i]?.getD .undefined)).reverse ++ ρ) body
-termination_by (fuel, sizeOf body, 1)
 
 def Expr.evalList (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N) :
     List Expr → Option (List (Val N))
@@ -789,6 +796,13 @@ def Body.runFold (fs : List (DeclRef × List String × Body)) (fuel : Nat) (name
 termination_by xs => (fuel, sizeOf body, xs.length + 1)
 
 end
+
+/-- The same callable application used inside expression evaluation. Keeping
+this named interface outside the evaluator mutual avoids an extra recursive
+state containing the callable's type annotations. -/
+def Expr.evalLambda (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
+    (fn : tolean.IR.Lambda Ty Expr) (args : List (Val N)) : Option (Val N) :=
+  fn.applyBound .undefined (fun inner => Expr.eval fs fuel inner fn.body) ρ args
 
 /-- Compatibility instances; the method algorithms live in `Spec/Array`. -/
 def Expr.evalMap (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : Env N)
