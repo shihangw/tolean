@@ -1,4 +1,4 @@
-// expect: 6:10 an array method here takes one arrow function with one parameter
+// expect: 6:20 'filter' needs an arrow callback
 function positive(x: bigint): boolean {
   return x > 0n;
 }

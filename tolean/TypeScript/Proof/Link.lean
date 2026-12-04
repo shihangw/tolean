@@ -248,22 +248,6 @@ theorem run_erasedCallback [IR.Constants N] (method : IR.ListMethod) (fs : List 
       IR.Expr.evalCallback, Option.map_map, Function.comp_def]
   all_goals rfl
 
-/-- A callback of the output and a Lean function agree on the elements of a
-list when they agree on each element. A certificate proves a lemma for each
-call of `map` from this one. -/
-theorem evalMap_map {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
-    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
-    (f : α → β) (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
-    ∀ xs : List α, ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
-      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) 0 (xs.map encX) =
-      some ((xs.map f).map encY) := by
-  simp [ArrayCallback.map, IR.Expr.evalCallback]
-  intro xs
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    simp [ArrayCallback.collect, hb x, ArrayCallback.collect_const_index (j := 0), ih]
-
 /-- Mapping needs agreement only on the input elements. -/
 theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
@@ -272,12 +256,25 @@ theorem evalMap_map_on {α β : Type} (fs : List (DeclRef × List String × IR.B
     ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
       (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) 0 (xs.map encX) =
       some ((xs.map f).map encY) := by
-  simp [ArrayCallback.map, IR.Expr.evalCallback]
-  induction xs with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.mem_cons, forall_eq_or_imp] at hb
-    simp [ArrayCallback.collect, hb.1, ArrayCallback.collect_const_index (j := 0), ih hb.2]
+  let step := fun (i : Nat) x => some <$> IR.Expr.evalCallback fs fuel ρ [(0, param)] body
+    [x, .num (JSNumber.ofSafeInt i)]
+  have h := ArrayCallback.collect_mapIdx_on step encX encY (fun _ x => f x) xs 0
+    (by intro i x hx; simp [step, IR.Expr.evalCallback, hb x hx])
+  have hk : xs.mapIdx (fun _ x => f x) = xs.map f := by
+    apply List.ext_getElem?
+    intro i
+    simp
+  simpa only [ArrayCallback.map, step, hk] using h
+
+/-- Ordinary mapping is the index-ignoring instance of the shared collection
+proof. -/
+theorem evalMap_map {α β : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
+    (ρ : Eval.Env N) (param : String) (body : IR.Expr) (encX : α → Val N) (encY : β → Val N)
+    (f : α → β) (hb : ∀ x, IR.Expr.eval fs fuel ((param, encX x) :: ρ) body = some (encY (f x))) :
+    ∀ xs : List α, ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
+      (IR.Expr.evalCallback fs fuel ρ [(0, param)] body) 0 (xs.map encX) =
+      some ((xs.map f).map encY) :=
+  fun xs => evalMap_map_on fs fuel ρ param body encX encY f xs (fun x _ => hb x)
 
 /-- The same for `List.mapIdx`, whose function also takes the index, where the
 first element is at `start`. -/
@@ -289,15 +286,10 @@ theorem evalMapIdx_from {α β : Type} (fs : List (DeclRef × List String × IR.
     ∀ (xs : List α) (start : Nat), ArrayCallback.map (fun i => .num (JSNumber.ofSafeInt i))
       (IR.Expr.evalCallback fs fuel ρ [(1, index), (0, param)] body) start (xs.map encX) =
       some ((xs.mapIdx fun k => f (start + k)).map encY) := by
-  simp [ArrayCallback.map, IR.Expr.evalCallback]
-  intro xs
-  induction xs with
-  | nil => intro start; rfl
-  | cons x xs ih =>
-    intro start
-    have key : (fun k => f (start + 1 + k)) = fun k => f (start + (k + 1)) := by
-      funext k; congr 1; omega
-    simp [ArrayCallback.collect, hb start x, ih (start + 1), List.mapIdx_cons, key]
+  intro xs start
+  apply ArrayCallback.collect_mapIdx_on
+  intro i x _
+  simp [IR.Expr.evalCallback, hb i x]
 
 /-- A callback of `map` that reads the index and a Lean function agree on the
 elements of a list when they agree on each element at each index. -/

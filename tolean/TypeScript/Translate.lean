@@ -2974,11 +2974,11 @@ def declareCallbackParam (env : Env) (p : Param) (elem : Ty) :
     let reads := tuplePlaces (.var root) tys.length pattern.elems tys 0
     pure (← declarePlaces p.span .param env reads, root, reads)
 
-/-- A callback's parameter may have a type written out: the element type. -/
+/-- A callback parameter annotation must match the supplied argument type. -/
 def checkParamType (p : Param) (elem : Ty) : TM Unit := do
   if let some t := p.type then
     unless (← translateType t) == elem do
-      reject p.span "the parameter must have the element type of the array"
+      reject p.span "the callback parameter must have its expected argument type"
 
 /-- A parameter that the translation binds by its name: not an array
 pattern. -/

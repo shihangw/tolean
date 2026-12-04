@@ -43,4 +43,20 @@ theorem search_value_const_index (test : α → Option Bool) (xs : List α) (i j
       | true => rfl
       | false => simpa using ih (i + 1) (j + 1)
 
+/-- One collection proof covers ordinary and indexed mapping, independently
+of how callback parameters are bound or how the body is represented. -/
+theorem collect_mapIdx_on {χ υ : Type} (step : Nat → χ → Option (Option υ))
+    (encX : α → χ) (encY : β → υ) (f : Nat → α → β) (xs : List α) (start : Nat)
+    (h : ∀ i x, x ∈ xs → step i (encX x) = some (some (encY (f i x)))) :
+    collect step start (xs.map encX) =
+      some ((xs.mapIdx fun k => f (start + k)).map encY) := by
+  induction xs generalizing start with
+  | nil => rfl
+  | cons x xs ih =>
+    have key : (fun k => f (start + 1 + k)) = fun k => f (start + (k + 1)) := by
+      funext k
+      rw [Nat.add_assoc, Nat.add_comm 1 k]
+    simp [collect, h start x (by simp),
+      ih (start + 1) (fun i y hy => h i y (by simp [hy])), List.mapIdx_cons, key]
+
 end tolean.TypeScript.ArrayCallback
