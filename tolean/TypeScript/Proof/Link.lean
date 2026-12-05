@@ -1333,14 +1333,11 @@ macro_rules
     `(tactic| (
       link_reduce [$defs,*]
       callback_calls [$defs,*]
-      all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      -- A split above can leave a branch whose evaluator steps have not
-      -- reduced: the `null` branch of a `match` result feeds `[]` to a
-      -- callback or a loop. Reduce again, then split what that exposes.
-      all_goals (try link_reduce [$defs,*])
-      callback_calls [$defs,*]
-      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      -- Each result split can expose another callback, lookup or search.
+      -- Normalize after every split, then inspect both kinds of results
+      -- again before the generic branch splits.
+      all_goals repeat' ((first | split_find | split_undef) <;>
+        link_reduce [$defs,*] <;> callback_calls [$defs,*])
       all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,

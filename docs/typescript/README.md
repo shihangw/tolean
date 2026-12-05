@@ -504,7 +504,13 @@ must follow each other from index 0. A result is read by index, by `?.[i]`,
 by `length` and by `for...of`. Its `index`, `input` and `groups`
 properties are refused; the result is modeled as a plain array. The Lean
 output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
-`replace` uses. A string argument, more than one argument, `matchAll` and
+`replace` uses. Certificates also cover callback chains on a guarded result
+or on `match(...) ?? []`. For example, a `map` followed by `find` may expose
+a search result only after the certificate splits the match result. The
+linker normalizes and splits search and optional results together until
+neither kind remains. The same rule covers `findLast`, `findIndex`, `some`,
+`every` and `filter` after `map`.
+A string argument, more than one argument, `matchAll` and
 `RegExp.prototype.exec` are refused. See the
 [match decision](../decisions/2026-12-04-regexp-match.md).
 
