@@ -8,8 +8,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '../..');
-const baseline = resolve(process.argv[2] ?? '.lake/ci-profile/main');
-const reference = process.argv[3] ?? '244f4b1';
+const baseline = resolve(process.argv[2] ?? '.lake/ci-profile/main859');
+const reference = process.argv[3] ?? '859378a1d073f27387a81c688adfbb211e4838f6';
 const work = resolve(root, '.lake/main-compatibility');
 mkdirSync(work, { recursive: true });
 const git = (args: string[]) => {

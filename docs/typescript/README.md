@@ -506,66 +506,60 @@ properties are refused; the result is modeled as a plain array. The Lean
 output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
 `replace` uses.
 
-**Certificates admit a narrower syntax than translation.** The certificate
-command checks the actual translated match operation and follows calls to
-functions that use it. Such a function must have one parameter declared as
-`string`, no type parameters, and one of these bodies:
+**The certificate boundary applies only to match-fed callbacks.** A match
+result that never flows into an array callback is outside this rule.
+Indexed reads, optional indexed reads, length, null guards, coalescing,
+iteration, returns and calls through helpers keep their existing behavior.
+There is no new restriction on their parameters, statements or loops.
 
-- A single `return s.match(/pattern/flags);`.
-- One `const r = s.match(/pattern/flags);`, followed by one of the three
-  Boolean consumer forms below.
+After the ordinary translation checks, certificates admit non-nested
+inline chains of supported array callbacks. Predicates may use arbitrary
+supported expressions, captured parameters, block bodies and early returns.
+There is no whitelist of predicate text, parameter count, surrounding
+statements or inline chain length. A match receiver may have aliases.
+A final callback result may be stored if no later callback follows.
 
-The regular expression must be a literal that translation supports. Its
-pattern and flags are parameters of the primitive match linking theorem.
-Bound names may differ from these examples, except that `undefined` cannot
-be bound and a local must not redeclare its parameter. Parentheses do not affect the check.
-The receiver binding and callback parameters must not have type annotations.
+The certificate command refuses these two classes:
 
-The three consumer forms are `return C(r ?? []);`,
-`return r === null ? false : C(r);`, and
-`if (r !== null) { return C(r); } return false;`.
-Here `C` is one terminal consumer, optionally preceded by exactly one
-`map(x => x ?? "")` or `filter(x => x !== undefined)`. The terminal consumer
-is `find`, `findLast`, `findIndex`, `some` or `every`. Its predicate has
-exactly one of these bodies:
+- A match-fed callback result is stored, and another array callback follows.
+  This includes a stored search result that the later callback does not use.
+- An array callback nests inside a callback on a match-fed path. A call to
+  a helper that invokes a callback counts as nesting too.
 
-```ts
-x => E.length > 1
-x => { const y = E.length > 1; return y; }
-x => { if (E === "") return false; return E.length > 1; }
-```
+The check follows the actual translated regexp match operation, not a
+method name. It propagates possible flows through aliases, records,
+coalescing, branches, loops, helper arguments and helper returns. It joins
+uncertain flows conservatively, so an alias or helper cannot hide either
+class. A `for...of` loop is not itself a callback. Compiler temporaries
+do not turn an inline chain into a stored result.
+Refusals begin with `match-fed callback certificate refused` and state
+which class applies. [#482](https://github.com/shihangw/tolean/issues/482)
+tracks widening these two classes. Nullable-array parameter programs with
+no match flow are not subject to this rule.
 
-`E` is `x` after the preprocessing map, and `(x ?? "")` otherwise.
-The Boolean result of `find` and `findLast` must be written
-`(search ?? "") !== ""`. The result of `findIndex` must be `search >= 0`.
-The other two consumers already return a Boolean. Existing translation
-restrictions refuse `find` and `findLast` without the preprocessing map,
-because their elements could be `undefined`.
-
-This grammar has callback nesting depth one and consumer chain length at
-most two. It permits no other statements, stored search results, captured
-variables, arbitrary predicates, nested matches, indexed reads, loops, or
-calls through user helpers. Those forms still translate, but the certificate
-command refuses them with `match-fed certificate outside the checked grammar`
-and points to [#482](https://github.com/shihangw/tolean/issues/482).
-The rule does not inspect nullable-array parameter functions that do not
-use match, or alter any certificate that main emitted before match support.
-
-`tests/typescript/checkMatchConsumers.ts` enumerates every structural schema
-in this grammar, modulo bound names and the literal regular expression.
-It also checks the corresponding nullable-parameter controls. There are
-271 variants: 199 certificates pass Lean and 72 have the inherited
-translation refusal above. Negative fixtures check the grammar boundary.
+`tests/typescript/checkMatchConsumers.ts` restores the full 540-variant
+product: match result or nullable parameter, three preprocessing choices,
+five searches, three callback bodies, nesting depths one and two, and
+three null guards. Another 120 variants add captured parameters,
+comparisons, string methods, Boolean conjunction and disjunction, aliases,
+and other statements. There are 150 explicit refusal variants for stored
+results, nesting and helper boundaries, plus 24 non-callback controls.
+The checker tests every emitted certificate with Lean and requires the
+specific reason for each policy refusal. The old translation restriction
+on optional-element `find` and `findLast` remains separate.
+All 834 variants pass the check: 441 certificates pass Lean, 249 receive
+the explicit callback refusal, and 144 have inherited translation refusals.
 `checkMainCompatibility.ts` compares certificate emission status and exact
-translation bytes for every main-accepted corpus input.
+translation bytes for every accepted corpus input on main.
 
 The linker also normalizes the Boolean decision of a bounded universal
 predicate to `List.all`. Empty searches reduce without evaluating their
 callbacks, including under implications from early returns. These general
 rules apply to nullable-array parameters too. Required nullable controls
-that failed on main now certify, but this does not widen the match grammar.
+that failed on main now certify. The two match-fed refusal classes remain
+explicit even where those lemmas happen to link an individual example.
 A failing certificate is an incomplete proof that Lean rejects, not an
-incorrect theorem. Issue #482 tracks widening the checked grammar and the
+incorrect theorem. Issue #482 tracks widening the callback boundary and the
 inherited nullable-array examples.
 A string argument, more than one argument, `matchAll` and
 `RegExp.prototype.exec` are refused. See the

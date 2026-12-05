@@ -58,7 +58,7 @@ done
 # Certify one file. The result is in $work/results/<name>: proved, skipped, or
 # failed followed by Lean's output.
 certifyOne() {
-  local f=$1 b n out result issue rel cache status input dir expected_refusal
+  local f=$1 b n out result issue rel cache status input dir
   rel=$(realpath --relative-to="$root" "$f")
   input=$f dir=$PWD
   case "$f" in
@@ -71,11 +71,6 @@ certifyOne() {
   b=$(printf '%s' "$rel" | sha256sum | cut -c1-20)
   n="Case$b"
   result="$work/results/$b"
-  expected_refusal=$(sed -n 's|^// certificate-refusal: ||p' "$f" | head -1)
-  if [ -n "$expected_refusal" ] && grep -q '^// certify: required$' "$f"; then
-    printf 'failed\nconflicting certificate expectations\n' >"$result"
-    return 0
-  fi
   issue=$(awk -v p="$rel" '$1 == p {print $2}' "$expectations")
   if ! out=$(cd "$dir" && "$T" translate "$input" "$work/Corpus/$n.lean" "Corpus.$n" 2>&1) ||
       ! out=$(cd "$dir" && "$T" certify "$input" "Corpus.$n" "Corpus.$n" "$work/Corpus/${n}Cert.lean" "Corpus.${n}Cert" 2>&1); then
@@ -83,13 +78,7 @@ certifyOne() {
       printf 'failed\n%s: %s must still generate a certificate, not refuse it:\n%s\n' "$rel" "$issue" "$out" >"$result"
       return 0
     fi
-    if [ -n "$expected_refusal" ]; then
-      if grep -qF "$expected_refusal" <<<"$out"; then
-        echo skipped >"$result"
-      else
-        printf 'failed\nwrong certificate refusal: %s\n' "$out" >"$result"
-      fi
-    elif grep -q '^// certify: required$' "$f"; then
+    if grep -q '^// certify: required$' "$f"; then
       printf 'failed\nrequired certificate was refused\n' >"$result"
     else
       if [[ "$f" == corpus/translate/accept/* ]]; then
@@ -104,10 +93,6 @@ certifyOne() {
       fi
       echo skipped >"$result"
     fi
-    return 0
-  fi
-  if [ -n "$expected_refusal" ]; then
-    printf 'failed\nexpected certificate refusal, but a certificate was emitted\n' >"$result"
     return 0
   fi
   cache="$cache_root/$( { printf '%s\n' "$fingerprint"; cat "$work/Corpus/$n.lean" "$work/Corpus/${n}Cert.lean"; } | sha256sum | cut -d' ' -f1)"

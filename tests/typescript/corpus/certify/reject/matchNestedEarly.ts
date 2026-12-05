@@ -1,4 +1,4 @@
-// expect: match-fed certificate outside the checked grammar
+// expect: nested callback on a match-fed path
 export function nested(s: string, needle: string): string {
   return (s.match(/(?:ab|ac|)/g) ?? []).map(x => {
     const z = x ?? "";

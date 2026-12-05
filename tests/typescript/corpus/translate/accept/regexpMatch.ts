@@ -1,4 +1,4 @@
-// certificate-refusal: match-fed certificate outside the checked grammar
+// certify: required
 // `match` gives null or an array whose elements are `string | undefined`:
 // a capture that does not take part is undefined. With `g` it gives every
 // match. An element is read with `??`, by index or by iteration.
