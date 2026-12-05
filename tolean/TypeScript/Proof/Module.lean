@@ -431,8 +431,9 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
           (blockStatements (Eval.preparedBody thr cls guards params ret body)) c = .ok out c' ∧
           env.functions = s.functions ++ [f] ∧ env.enums = s.enumValues ∧ env.classes = classes ∧
           env.constants = s.constants ∧
-          Eval.moduleTDZ (fun name => s.constants.any (·.name == name))
+          (Eval.moduleTDZ (fun name => s.constants.any (·.name == name))
             (Eval.preparedBody thr cls guards params ret body) = false ∧
+            Lexical.hazard (params.map (·.name)) (Eval.preparedBody thr cls guards params ret body) = false) ∧
           constantsAgree s.interfaces s.file md s.constants s.enumValues = true ∧
           (((∀ x, env.has x = decide (x ∈ params.map (·.name))) ∧
             ((tail = .ret ∧
@@ -532,6 +533,11 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     split at h
     · rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _)
     rename_i hown
+    -- So does the check that each call of a local function finds its names
+    -- in the function's scope.
+    split at h
+    · rw [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hlex
     simp only [bind_ok, modify_ok, pure_ok] at h
     obtain ⟨_, s₉, rfl, rfl, rfl⟩ := h
     obtain rfl := functionReturnType_ok hr
@@ -548,7 +554,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
       rw [hx]; simp
     rcases hloc' with ⟨rfl, rfl⟩ | ⟨v, x, rfl, hx, hfx, rfl⟩
     · refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, by simpa using htdz, by simpa using hagree,
+        by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inl ⟨fun x => hpx x, ?_⟩⟩
       · simpa using hps.2.2
       · rcases hmode with ⟨hnone, hrs⟩ | ⟨i, n, hi, hn, hsig, hstate, -⟩
@@ -561,7 +567,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     · rcases hmode with hnone | ⟨i, n, hi, hn, hsig, hstate, hownf⟩
       · simp [hnone.1] at hbvb
       refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, by simpa using htdz, by simpa using hagree,
+        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inr ⟨x, i, n, fun y => ?_, ?_, by simp [hn], hsig, ?_, by simpa using hstate, hx, hownf⟩⟩
       · simpa using hps.2.2
       · show ((({ env with locals := borrowLocals env.locals param } : Env).add
@@ -2088,7 +2094,8 @@ def FnRelIn (F : List FnInfo) (E : List EnumValue) (C : List ClassInfo) (B : Lis
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
       (∀ g ∈ env.functions, g ∈ F) ∧ (∀ e ∈ env.enums, e ∈ E) ∧ (∀ k ∈ env.classes, k ∈ C) ∧
-      Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
+      (Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
+        Lexical.hazard src.2.1 src.2.2 = false) ∧
       A env.constants env.enums = true ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
         ((tail = .ret ∧ Stmt.ownsChangesBorrow B src.2.1 src.2.2 = true ∧ out.2.2.returnedState = none) ∨
@@ -2704,7 +2711,8 @@ def FnRelP (p : Eval.Program) (src : DeclRef × List String × Stmt)
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
       Resolves ⟨p, src.1.file⟩ env ∧
-      Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
+      (Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
+        Lexical.hazard src.2.1 src.2.2 = false) ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
         ((tail = .ret ∧
             Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, src.1.file⟩) src.2.1 src.2.2 = true ∧
@@ -2963,7 +2971,7 @@ theorem calls_agree_ordinary
                 ⟨x, i, n, -, -, -, -, -, hstate, -⟩
             · have hex := (hsim _ _ (fun _ => rfl) (scoped_params henv hres (ProgramConstants.values hpc _ _) hlen')).1 w hb
               have hst := block_ret ⟨p, key.file⟩ fuel bS hex
-              simp [callS, hlS, hlen', hst, hown, ConstantNames.moduleTDZ hres.2.2.2.2 htdz]
+              simp [callS, hlS, hlen', hst, hown, ConstantNames.moduleTDZ hres.2.2.2.2 htdz.1, Lexical.scopedFn, htdz.2]
             · simp [hstate] at hnostate
             · simp [hstate] at hnostate
 end

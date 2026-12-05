@@ -16,9 +16,11 @@
  *   starts, but the interpreter binds it where the declaration stands, so
  *   the call runs the function of the module. The second is a declaration,
  *   between a local function and a call of it, that hides a name the local
- *   function reads: JS keeps the variable of the declaration, and the
- *   interpreter takes the one in scope at the call. The translator refuses
- *   both. An assignment to a `for (const x of xs)` binding is checked
+ *   function reads, in a function that changes a collection its caller
+ *   passes: JS keeps the variable of the declaration, and the interpreter
+ *   takes the one in scope at the call. Any other function runs with a name
+ *   of its own for each binding in that case (#476), and a test below checks
+ *   it. The translator refuses both. An assignment to a `for (const x of xs)` binding is checked
  *   separately below.
  * - When the interpreter says that a call throws a value, Node throws the
  *   same value. An `Error` compares by its class and its message.
@@ -6017,4 +6019,51 @@ test('callbacks with tuple patterns agree with Node', async () => {
   for (const [i, c] of calls.entries()) {
     expect(result.results[i], c.function).toEqual({ value: encode(mod[c.function]!(...c.args)) });
   }
+});
+
+test('a local function reads the binding of its own scope, as in Node (#476)', async () => {
+  const source = readFileSync(new URL('./corpus/interpret/closureScope.ts', import.meta.url), 'utf8');
+  const xs = [9n];
+  const calls: Array<{ function: string, args: Array<unknown> }> = [
+    { function: 'block', args: [] },
+    { function: 'arrow', args: [] },
+    { function: 'callbackParameter', args: [xs] },
+    { function: 'loop', args: [xs] },
+    { function: 'callbackLocal', args: [xs] },
+    { function: 'nested', args: [] },
+    { function: 'sibling', args: [] },
+    { function: 'moduleConstant', args: [xs] },
+    { function: 'conditional', args: [true] },
+    { function: 'reassigned', args: [] },
+    { function: 'laterDeclaration', args: [] },
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map((c) => ({ ...c, args: c.args.map(encode) })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (!result?.parsed) throw new Error('the closure scope cases did not parse');
+  // The translator refuses each function whose local function would find a
+  // name in another scope.
+  expect(result.accepted).toBe(false);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-closure-scope-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [i, call] of calls.entries()) {
+    const r = result.results[i];
+    const value = r && 'value' in r ? r.value : undefined;
+    // In `sibling`, the caller's frame leaves out the name that the local
+    // function reads, so the interpreter gives no value.
+    if (call.function === 'sibling') {
+      expect(value, call.function).toBeUndefined();
+      continue;
+    }
+    expect(value === undefined ? 'no value' : canonical(value), call.function)
+      .toBe(canonical(encode(mod[call.function]!(...call.args))));
+  }
+  rmSync(dir, { recursive: true, force: true });
 });
