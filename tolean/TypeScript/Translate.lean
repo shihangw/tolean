@@ -237,6 +237,12 @@ def Ty.isObject : Ty → Bool
   | .array _ | .struct .. | .tagged .. | .tuple _ | .map .. | .set _ | .date | .regexp => true
   | _ => false
 
+/-- A value that is or may be an object, which a function that receives it
+could change. -/
+def Ty.holdsObject : Ty → Bool
+  | .nullable t | .optional t => t.holdsObject
+  | t => t.isObject
+
 /-- A function type, `(x: A) => R`. -/
 def Ty.isFn : Ty → Bool
   | .fn .. => true
@@ -5964,7 +5970,15 @@ result have a type of their own, which is not a function type. -/
 def functionParamType (span : Span) (params : List TypeParam) (result : TypeExpr) : TM Ty := do
   if let .keyword _ "void" := result then
     reject span "a function type must give a value; a void result is not supported"
-  let ps ← params.mapM fun (.param _ t) => translateType t
+  let ps ← params.mapM fun (.param _ t) => do
+    let p ← translateType t
+    -- The output types the function as pure. A function that receives an
+    -- object, such as an array, a map, a set or an interface value, could
+    -- change it, and the caller would see the change in JavaScript but not
+    -- in Lean. So each parameter must hold a plain value for now.
+    if p.holdsObject then
+      reject t.span "a parameter of a function type may not hold an object, such as an array, a map, a set or an interface value, because the function could change it; steps 33 and 35 of the plan decide when it may"
+    return p
   let ty := Ty.fn ps (← translateType result)
   if ty.isGeneric then reject span "a function type may not name a type parameter yet"
   return ty

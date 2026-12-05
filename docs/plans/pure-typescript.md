@@ -494,13 +494,20 @@ leaves a gap.
     a parameter of a function type, written `A → B → R` in Lean. The
     function may call the parameter, also in a callback, a loop or a local
     function, and may pass it to another parameter of the same type. Any
-    other read of it is refused. The IR evaluator gives no value for a call
+    other read of it is refused. A parameter of the function type may not
+    hold an object, because the function could change it. The output treats
+    the function as pure, so the translation holds only for one that is
+    deterministic and does not throw. Nothing checks that yet. The IR evaluator gives no value for a call
     of the parameter yet, and such a function gets no certificate. What
     remains: arrow functions that a caller passes, with the admission and
     capture rules, and their Lean output; `Val.fn` in the IR evaluator,
     found by the reference that the decision record's third note names;
     the `program_sound` cases for applications; a local function passed as
     a value; a function type in a type alias; and a function-typed field.
+    The next slice must apply the rule that a function value writes nothing
+    outside itself to the arguments that an arrow function receives, and
+    not only to its captures. Then a parameter of a function type may hold
+    an object again.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.
