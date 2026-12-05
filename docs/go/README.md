@@ -562,10 +562,22 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Its 1,254 shapes have no admitted certificate that
+covers only a helper. Its 1,344 shapes have no admitted certificate that
 Lean rejects. There is no list of tolerated proof failures. The admission
 rules have not expanded: chained indexes and the existing depth limits
 still receive explicit refusal reasons.
+
+The certifier also refuses a loop step with four or more distinct indexed
+Boolean tests whose branch results bind state. It counts `letState` over
+an `ite` with a Boolean slice-read condition, including nested branches,
+but not bounds-check guards or repeated tests. The refusal explains that
+the symbolic step exceeds the default proof budget. The iteration count
+does not reduce that cost: even an empty loop still needs a step lemma.
+The enumerator varies one through six branches and zero, one, two, three
+and eight iterations. Three branches still compile at each count.
+It also checks indexed struct equality and inequality for `int`, `int64`,
+`bool`, `string` and mixed fields, with nested indexes and comparisons
+inside branches and loops.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of

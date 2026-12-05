@@ -45,3 +45,37 @@ example (b : Bool) : b = b := by
 #print axioms sliceSet_map
 #print axioms bindState_cons
 #print axioms encExcept_ite
+
+private def point (n : Int) : Eval.Val := .strct [("X", .int n)]
+private def structIR : List IR.Decl :=
+  [.function "F" [("x", .struct ⟨"", "P"⟩), ("y", .struct ⟨"", "P"⟩)] .bool
+    (.value (.eq (.var "x") (.var "y")))]
+private def wrongCompare (a b : Int) : Bool := decide (a ≠ b)
+
+-- Field comparison must reduce the surrounding operation as well.
+example (xs : List Int) (i b : Int) :
+    IR.runIn (IR.functions structIR) ⟨"", "F"⟩
+        [sliceAt (xs.map point) i (point 0), point b] =
+      some (.ok (.bool (decide (sliceAt xs i 0 = b)))) := by
+  go_link [structIR, point]
+
+example (a b : Int) :
+    IR.runIn (IR.functions structIR) ⟨"", "F"⟩ [point a, point b] =
+      some (.ok (.bool (decide (a = b)))) := by
+  go_link [structIR, point]
+
+example (xs : List Int) (i b : Int) : (xs, i, b) = (xs, i, b) := by
+  fail_if_success
+    have : IR.runIn (IR.functions structIR) ⟨"", "F"⟩
+        [sliceAt (xs.map point) i (point 0), point b] =
+        some (.ok (.bool (wrongCompare (sliceAt xs i 0) b))) := by
+      go_link [structIR, point, wrongCompare]
+  fail_if_success
+    have : IR.runIn (IR.functions structIR) ⟨"", "F"⟩ [point 1, point 2] =
+        some (.ok (.bool true)) := by
+      go_link [structIR, point]
+  fail_if_success
+    have : IR.runIn (IR.functions structIR) ⟨"", "F"⟩ [point 1, point 1] =
+        some (.ok (.bool false)) := by
+      go_link [structIR, point]
+  rfl

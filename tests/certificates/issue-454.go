@@ -5,6 +5,8 @@ package p
 
 type Point struct{ X, Y int }
 
+func IndexedStructEqual(xs []Point, i int, p Point) bool { return xs[i] == p }
+
 func Deep2(g [][]int, i, j int) int { return g[i][j] }
 
 func Lit1(i int) int {

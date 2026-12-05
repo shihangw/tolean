@@ -447,6 +447,68 @@ func branches() []kase {
 	return out
 }
 
+// comparisons covers each comparable field type and both comparison operators.
+func comparisons() []kase {
+	var out []kase
+	for _, field := range []string{"int", "int64", "bool", "string", "mixed"} {
+		fields := "X " + field
+		if field == "mixed" {
+			fields = "X int; B bool; S string"
+		}
+		for _, op := range []string{"==", "!="} {
+			for depth := 1; depth <= 2; depth++ {
+				for _, where := range []string{"Return", "Branch", "Loop"} {
+					read := "xs[i]"
+					if depth == 2 {
+						read += "[j]"
+					}
+					cmp := read + " " + op + " p"
+					body := "return " + cmp
+					ret := "bool"
+					if where == "Branch" {
+						ret = "int"
+						body = "if " + cmp + " { return 1 }; return 0"
+					}
+					if where == "Loop" {
+						ret = "int"
+						body = "s := 0; for i := 0; i < 2; i++ { if " + cmp + " { s++ } }; return s"
+					}
+					name := fmt.Sprintf("Compare%s%sD%d%s", field, map[string]string{"==": "Eq", "!=": "Ne"}[op], depth, where)
+					indices := "i, j int"
+					if where == "Loop" {
+						indices = "j int"
+					}
+					src := fmt.Sprintf("package p\ntype P struct { %s }\nfunc F(xs %sP, %s, p P) %s { %s }\n", fields, strings.Repeat("[]", depth), indices, ret, body)
+					out = append(out, kase{name, src, []string{"F"}})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sequential varies the body cost independently of the number of iterations.
+func sequential() []kase {
+	var out []kase
+	for branches := 1; branches <= 6; branches++ {
+		for _, iterations := range []int{0, 1, 2, 3, 8} {
+			var b strings.Builder
+			b.WriteString("package p\nfunc F(")
+			var params []string
+			for n := 0; n < branches; n++ {
+				params = append(params, fmt.Sprintf("a%d []bool", n))
+			}
+			fmt.Fprintf(&b, "%s) int { s := 0; for i := 0; i < %d; i++ {\n", strings.Join(params, ", "), iterations)
+			for n := 0; n < branches; n++ {
+				fmt.Fprintf(&b, "if a%d[i] { s += %d }\n", n, 1<<n)
+			}
+			b.WriteString("}; return s }\n")
+			out = append(out, kase{fmt.Sprintf("SequentialB%dI%d", branches, iterations), b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -485,7 +547,7 @@ func all() []kase {
 			}
 		}
 	}
-	return append(append(append(out, mixed()...), branches()...), fixed...)
+	return append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...)
 }
 
 type result struct {

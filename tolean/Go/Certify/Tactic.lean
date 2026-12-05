@@ -254,21 +254,30 @@ elab "go_gen" : tactic => withMainContext do
       !e.hasLooseBVars && (
         (e.isAppOfArity ``Option.getD 3 &&
           (e.getArg! 1).isAppOfArity ``GetElem?.getElem? 7 && ((e.getArg! 1).getArg! 5).isFVar) ||
-        (e.isAppOfArity ``tolean.Go.sliceAt 4 && (e.getArg! 1).isFVar))
-    | throwError "go_gen: no element of a list variable in the goal"
+        e.isAppOfArity ``tolean.Go.sliceAt 4)
+    | throwError "go_gen: no native slice read or element of a list variable in the goal"
   -- The printed zero of a struct and its `Inhabited` zero can have
   -- different syntax. Name all definitionally equal reads together.
   let found ← IO.mkRef (#[] : Array Lean.Expr)
   target.forEach fun t => do
     if t.getAppFn == e.getAppFn && !t.hasLooseBVars then found.modify (·.push t)
+  let hyps ← getLocalHyps
+  for h in hyps do
+    (← instantiateMVars (← Meta.inferType h)).forEach fun t => do
+      if t.getAppFn == e.getAppFn && !t.hasLooseBVars then found.modify (·.push t)
   let mut same := #[]
   for t in ← found.get do
     if t != e && (← Meta.withNewMCtxDepth (Meta.withTransparency .default (Meta.isDefEq t e))) then
       same := same.push t
   let target := target.replace fun t => if same.contains t then some e else none
-  replaceMainGoal [← (← getMainGoal).replaceTargetDefEq target]
+  let mut goal ← (← getMainGoal).replaceTargetDefEq target
+  for h in hyps do
+    let ty ← instantiateMVars (← Meta.inferType h)
+    let ty := ty.replace fun t => if same.contains t then some e else none
+    goal ← goal.replaceLocalDeclDefEq h.fvarId! ty
+  replaceMainGoal [goal]
   let stx ← Term.exprToSyntax e
-  evalTactic (← `(tactic| generalize $stx = y))
+  evalTactic (← `(tactic| generalize $stx = y at *))
 
 open Lean Elab Tactic in
 /-- Split on an element `xs[i]?` of a list in the goal or a hypothesis: whether the index is
@@ -297,6 +306,7 @@ macro_rules
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -318,6 +328,7 @@ macro_rules
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -352,11 +363,14 @@ macro_rules
       -- only, which `rfl` unfolds.
       -- A comparison of two structs compares their fields. A goal over
       -- booleans can need a split on each of them.
-      all_goals first
+      -- Every alternative must close all its goals. In particular,
+      -- `omega` can simplify a Boolean equality without proving it.
+      all_goals solve
         | omega
         | rfl
-        | simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
-            tolean.Go.Eval.eqBasic]
+        | (repeat' go_gen; intros; simp_all; done)
+        | (simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
+            tolean.Go.Eval.eqBasic]; done)
         | ((repeat' (go_opt <;> try go_simp_deep [$defs,*])); done)
         -- A read after a write of a list literal: the same index reads the
         -- value written, another one the item of the literal.

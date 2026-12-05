@@ -142,9 +142,17 @@ each operation after its arguments have values. The index and write lemmas
 commute with the encoder, and the branch lemmas preserve the condition.
 The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
-certificate. The enumerator reports 180 compiled roots, 596 refused roots
-and 478 shapes outside the translator. It checks 322 certificates and
+certificate. The expanded enumerator reports 255 compiled roots, 611 refused
+roots and 478 shapes outside the translator. It checks 397 certificates and
 reports zero admitted-but-failing certificates.
+
+Struct comparisons now simplify their fields in the per-construct pass.
+The review also found that four sequential indexed Boolean state branches
+exhaust the budget of a symbolic loop step. Both admission layers now
+refuse a loop step with four or more distinct such tests, even when the
+loop has no iterations. The guide and decision record define the
+syntactic rule. The expanded enumerator checks one through six branches
+at five iteration counts, including three branches just below the limit.
 
 The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists every new auxiliary theorem. It also records the unchanged depth
