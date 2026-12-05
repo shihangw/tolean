@@ -442,6 +442,10 @@ def Feature.refusal (f : Feature) (target : Edition) : String :=
 
 end tolean.TypeScript
 
+-- Function types such as `(x: bigint) => bigint` erase before runtime, so they
+-- add no edition gate. The parser reads them (Syntax/Parser.lean); the
+-- translator refuses them until function values are added (plan step 33).
+
 -- Inline object-type annotations erase before runtime, so they add no edition
 -- gate. Their values use Object Initializer (ES2015 §12.2.6, ES2024 §13.2.5)
 -- and Property Accessors (ES2015 §12.3.2, ES2024 §13.3.2). An omitted optional

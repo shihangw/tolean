@@ -31,6 +31,7 @@ def TypeExpr.beq : TypeExpr → TypeExpr → Bool
   | .tuple a0 a1 a2, .tuple b0 b1 b2 => decide (a0 = b0) && decide (a1 = b1) && TypeExpr.beqList a2 b2
   | .object a0 a1, .object b0 b1 => decide (a0 = b0) && TypeField.beqList a1 b1
   | .predicate a0 a1 a2, .predicate b0 b1 b2 => decide (a0 = b0) && decide (a1 = b1) && TypeExpr.beq a2 b2
+  | .function a0 a1 a2, .function b0 b1 b2 => decide (a0 = b0) && TypeParam.beqList a1 b1 && TypeExpr.beq a2 b2
   | _, _ => false
 
 def TypeExpr.beqList : List TypeExpr → List TypeExpr → Bool
@@ -47,6 +48,11 @@ def TypeField.beq (a b : TypeField) : Bool :=
 def TypeField.beqList : List TypeField → List TypeField → Bool
   | [], [] => true
   | x :: xs, y :: ys => TypeField.beq x y && TypeField.beqList xs ys
+  | _, _ => false
+
+def TypeParam.beqList : List TypeParam → List TypeParam → Bool
+  | [], [] => true
+  | .param n t :: xs, .param n' t' :: ys => decide (n = n') && TypeExpr.beq t t' && TypeParam.beqList xs ys
   | _, _ => false
 
 end
@@ -81,6 +87,8 @@ theorem TypeExpr.beq_iff : (a b : TypeExpr) → TypeExpr.beq a b = true ↔ a = 
     cases b <;> simp [and_assoc, TypeExpr.beq, TypeField.beqList_iff a1]
   | .predicate a0 a1 a2, b => by
     cases b <;> simp [and_assoc, TypeExpr.beq, TypeExpr.beq_iff a2]
+  | .function a0 a1 a2, b => by
+    cases b <;> simp [and_assoc, TypeExpr.beq, TypeParam.beqList_iff a1, TypeExpr.beq_iff a2]
 
 theorem TypeExpr.beqList_iff : (xs ys : List TypeExpr) → TypeExpr.beqList xs ys = true ↔ xs = ys
   | [], ys => by cases ys <;> simp [and_assoc, TypeExpr.beqList]
@@ -101,6 +109,15 @@ theorem TypeField.beqList_iff : (xs ys : List TypeField) → TypeField.beqList x
     | nil => simp [TypeField.beqList]
     | cons y ys =>
       simp [and_assoc, TypeField.beqList, TypeField.beq_iff x, TypeField.beqList_iff xs]
+
+theorem TypeParam.beqList_iff : (xs ys : List TypeParam) → TypeParam.beqList xs ys = true ↔ xs = ys
+  | [], ys => by cases ys <;> simp [TypeParam.beqList]
+  | .param n t :: xs, ys => by
+    cases ys with
+    | nil => simp [TypeParam.beqList]
+    | cons y ys =>
+      cases y
+      simp [and_assoc, TypeParam.beqList, TypeExpr.beq_iff t, TypeParam.beqList_iff xs]
 
 end
 

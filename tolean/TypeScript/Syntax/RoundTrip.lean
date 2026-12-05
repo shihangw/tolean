@@ -152,7 +152,7 @@ def TypeExpr.primaryWF : TypeExpr → Bool
   | .paren _ inner => inner.wf
   | .tuple _ readonly elems => !readonly && !elems.isEmpty && TypeExpr.allWF elems
   | .object _ fields => TypeExpr.objectFieldsWF fields
-  | .array .. | .indexed .. | .union .. | .predicate .. => false
+  | .array .. | .indexed .. | .union .. | .predicate .. | .function .. => false
 
 def TypeExpr.objectFieldsWF : List TypeField → Bool
   | [] => true
@@ -170,7 +170,7 @@ def TypeExpr.arrayWF : TypeExpr → Bool
   | .paren _ inner => inner.wf
   | .tuple _ _ elems => !elems.isEmpty && TypeExpr.allWF elems
   | .object _ fields => TypeExpr.objectFieldsWF fields
-  | .union .. | .predicate .. => false
+  | .union .. | .predicate .. | .function .. => false
 
 /-- `t` is a type that `parseType` reads. A union has two members or more, or
 one after a `|`, and each member is a type that `parseArrayType` reads. -/
@@ -187,6 +187,14 @@ def TypeExpr.wf : TypeExpr → Bool
   | .paren _ inner => inner.wf
   | .tuple _ _ elems => !elems.isEmpty && TypeExpr.allWF elems
   | .object _ fields => TypeExpr.objectFieldsWF fields
+  | .function _ params result => TypeExpr.paramsWF params && result.wf && result.startsPlain
+
+/-- Each parameter of a function type has a name that `readName` reads, and
+a type that `parseType` reads. -/
+def TypeExpr.paramsWF : List TypeParam → Bool
+  | [] => true
+  | .param name type :: params =>
+    !Parse.refusedNames.contains name && type.wf && TypeExpr.paramsWF params
 
 def TypeExpr.allWF : List TypeExpr → Bool
   | [] => true
@@ -229,6 +237,7 @@ def TypeExpr.height : TypeExpr → Nat
   | .paren _ inner => inner.height + 1
   | .tuple _ readonly elems => TypeExpr.heightOf elems + (if readonly then 2 else 1)
   | .object _ fields => TypeExpr.heightFields fields + 1
+  | .function _ params result => max (TypeExpr.heightParams params) result.height + 1
   | .array _ elem => elem.height
   | .indexed _ receiver _ => receiver.height
   | .union _ members => TypeExpr.heightOf members
@@ -241,6 +250,10 @@ def TypeExpr.heightOf : List TypeExpr → Nat
 def TypeExpr.heightFields : List TypeField → Nat
   | [] => 0
   | .field _ _ _ _ type :: fields => max type.height (TypeExpr.heightFields fields)
+
+def TypeExpr.heightParams : List TypeParam → Nat
+  | [] => 0
+  | .param _ type :: params => max type.height (TypeExpr.heightParams params)
 
 end
 
@@ -841,6 +854,7 @@ theorem arrayWF_split : ∀ (t : TypeExpr), t.arrayWF = true → t.isReadonlyTup
         by simp, rfl, rfl⟩
   | .union .., h, _ => by simp [TypeExpr.arrayWF] at h
   | .predicate .., h, _ => by simp [TypeExpr.arrayWF] at h
+  | .function .., h, _ => by simp [TypeExpr.arrayWF] at h
   | .indexed sp receiver key, h, _ => by
     simp only [TypeExpr.arrayWF, Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at h
     obtain ⟨base, keys, hb, ht, he, hh⟩ := arrayWF_split receiver h.1 h.2
@@ -875,6 +889,7 @@ theorem primaryWF_tokens {b : TypeExpr} (hb : b.primaryWF = true) : b.tokens ≠
   cases b with
   | indexed _ _ _ => simp [TypeExpr.primaryWF] at hb
   | predicate _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | function _ _ _ => simp [TypeExpr.primaryWF] at hb
   | keyword sp name => simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord]
   | null sp => simp [TypeExpr.tokens, TypeExpr.words, keywordWord]
   | literal sp lit => cases lit <;> simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord]
@@ -891,6 +906,7 @@ theorem primaryWF_first {b : TypeExpr} (hb : b.primaryWF = true) :
   cases b with
   | indexed _ _ _ => simp [TypeExpr.primaryWF] at hb
   | predicate _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | function _ _ _ => simp [TypeExpr.primaryWF] at hb
   | keyword sp name =>
     simp only [TypeExpr.primaryWF, Bool.or_eq_true, beq_iff_eq] at hb
     simp only [TypeExpr.tokens, TypeExpr.words, keywordWord, identWord]
@@ -1462,6 +1478,7 @@ theorem arrayWF_head (t : TypeExpr) (h : t.arrayWF = true) :
   cases base with
   | indexed _ _ _ => simp [TypeExpr.primaryWF] at hb
   | predicate _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | function _ _ _ => simp [TypeExpr.primaryWF] at hb
   | keyword sp name =>
     simp only [TypeExpr.tokens, TypeExpr.words, keywordWord, identWord]
     split <;> simp
@@ -1511,6 +1528,151 @@ theorem Parse.iterate_false {σ : Type} {step : σ → ParseM (σ × Bool)} {n :
     Parse.iterate (n + 1) acc step s = .ok acc' s' := by
   rw [Parse.iterate_succ]; simp [bind, EStateM.bind, h, pure, EStateM.pure]
 
+theorem allArrayWF_iff (ms : List TypeExpr) : TypeExpr.allArrayWF ms = true ↔ ∀ m ∈ ms, m.arrayWF = true := by
+  induction ms with
+  | nil => simp [TypeExpr.allArrayWF]
+  | cons m ms ih => simp [TypeExpr.allArrayWF, ih]
+
+theorem tokens_union_one (sp : Span) (m : TypeExpr) :
+    (TypeExpr.union sp [m]).tokens = .punct "|" :: m.tokens := by
+  simp [TypeExpr.tokens, TypeExpr.words, punctWord]
+
+theorem tokens_union (sp : Span) (m₁ m₂ : TypeExpr) (ms : List TypeExpr) :
+    (TypeExpr.union sp (m₁ :: m₂ :: ms)).tokens =
+      m₁.tokens ++ ((m₂ :: ms).map fun i => .punct "|" :: i.tokens).flatten := by
+  simp only [TypeExpr.tokens, TypeExpr.words]
+  rw [separated_flatten, wordsOf_eq, List.map_map]
+  simp only [Function.comp_def, List.map_cons]
+  rw [joined_cons]
+  simp [List.map_map, Function.comp_def]
+
+/-- The first token of `ks` is not `)`, and when it is a name, the token after
+it is not `:`. -/
+def HeadOK (ks : List TokenKind) : Prop :=
+  ks ≠ [] ∧ ks.head? ≠ some (.punct ")") ∧ ∀ n, ks.head? = some (.ident n) → ks[1]? ≠ some (.punct ":")
+
+theorem HeadOK.append {a : List TokenKind} (h : HeadOK a) (b : List TokenKind)
+    (hb : b.head? ≠ some (.punct ":")) : HeadOK (a ++ b) := by
+  obtain ⟨hne, hk, hn⟩ := h
+  match a, hne with
+  | [k], _ =>
+    refine ⟨by simp, by simpa using hk, fun n hkn => ?_⟩
+    cases b with
+    | nil => simp
+    | cons c cs => simpa using hb
+  | k :: k' :: ks, _ =>
+    exact ⟨by simp, by simpa using hk, fun n hkn => by simpa using hn n (by simpa using hkn)⟩
+
+theorem primaryWF_headOK {b : TypeExpr} (hb : b.primaryWF = true) : HeadOK b.tokens := by
+  cases b with
+  | indexed _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | predicate _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | function _ _ _ => simp [TypeExpr.primaryWF] at hb
+  | array sp e => simp [TypeExpr.primaryWF] at hb
+  | union sp ms => simp [TypeExpr.primaryWF] at hb
+  | keyword sp name =>
+    simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [HeadOK, keywordWord, identWord]
+  | null sp => simp [HeadOK, TypeExpr.tokens, TypeExpr.words, keywordWord]
+  | literal sp lit => cases lit <;> simp [HeadOK, TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord]
+  | ref sp name args => cases args <;> simp [HeadOK, TypeExpr.tokens, TypeExpr.words, identWord, punctWord]
+  | paren sp inner => simp [HeadOK, TypeExpr.tokens, TypeExpr.words, punctWord]
+  | tuple sp ro elems => cases ro <;> simp [HeadOK, TypeExpr.tokens, TypeExpr.words, punctWord, identWord]
+  | object _ _ => simp [HeadOK, TypeExpr.tokens, TypeExpr.words, punctWord]
+
+theorem arrayWF_headOK (t : TypeExpr) (h : t.arrayWF = true) : HeadOK t.tokens := by
+  by_cases hro : t.isReadonlyTuple = true
+  · cases t with
+    | tuple sp ro elems =>
+      cases ro
+      · simp [TypeExpr.isReadonlyTuple] at hro
+      · rw [tokens_readonly, tokens_tuple]; exact ⟨by simp, by simp, by simp⟩
+    | _ => simp [TypeExpr.isReadonlyTuple] at hro
+  obtain ⟨base, keys, hb, htok, _, _⟩ := arrayWF_split t h (by simpa using hro)
+  rw [htok]
+  refine (primaryWF_headOK hb).append _ ?_
+  cases keys with
+  | nil => simp
+  | cons k ks => cases k <;> simp [suffixWords]
+
+theorem wf_headOK (t : TypeExpr) (h : t.wf = true) : HeadOK t.tokens := by
+  match t, h with
+  | .union sp [], h => simp [TypeExpr.wf] at h
+  | .union sp [m], _ => simp [HeadOK, TypeExpr.tokens, TypeExpr.words, punctWord]
+  | .union sp (m₁ :: m₂ :: ms'), h =>
+    simp only [TypeExpr.wf, Bool.and_eq_true, decide_eq_true_eq] at h
+    rw [tokens_union]
+    exact (arrayWF_headOK m₁ ((allArrayWF_iff _).mp h.2 m₁ (by simp))).append _ (by simp)
+  | .function sp ps r, _ => simp [HeadOK, TypeExpr.tokens, TypeExpr.words, punctWord]
+  | .predicate .., h => simp [TypeExpr.wf] at h
+  | .keyword .., h | .null _, h | .literal .., h | .ref .., h | .array .., h | .indexed .., h | .paren .., h
+  | .tuple .., h | .object .., h => exact arrayWF_headOK _ (by revert h; simp [TypeExpr.wf, TypeExpr.arrayWF])
+
+/-- A type that `parseArrayType` reads and that starts with `(` is a type in
+parentheses, so its second token is not `)`, and when its second token is a
+name, its third is not `:`. -/
+theorem arrayWF_paren (t : TypeExpr) (h : t.arrayWF = true) (hp : t.tokens.head? = some (.punct "(")) :
+    ∃ b c r, t.tokens = .punct "(" :: b :: c :: r ∧ b ≠ .punct ")" ∧ ∀ n, b = .ident n → c ≠ .punct ":" := by
+  by_cases hro : t.isReadonlyTuple = true
+  · cases t with
+    | tuple sp ro elems =>
+      cases ro
+      · simp [TypeExpr.isReadonlyTuple] at hro
+      · rw [tokens_readonly] at hp; simp at hp
+    | _ => simp [TypeExpr.isReadonlyTuple] at hro
+  obtain ⟨base, keys, hb, htok, _, _⟩ := arrayWF_split t h (by simpa using hro)
+  rw [htok] at hp ⊢
+  cases base with
+  | paren sp inner =>
+    have hi : inner.wf = true := by simpa [TypeExpr.primaryWF] using hb
+    obtain ⟨hne, hk, hn⟩ := wf_headOK inner hi
+    have htp : (TypeExpr.paren sp inner).tokens = .punct "(" :: inner.tokens ++ [.punct ")"] := by
+      simp [TypeExpr.tokens, TypeExpr.words, punctWord]
+    rw [htp]
+    obtain ⟨k, ks, hks⟩ := List.exists_cons_of_ne_nil hne
+    rw [hks] at hk hn ⊢
+    cases ks with
+    | nil =>
+      exact ⟨k, .punct ")", List.flatMap suffixWords keys, by simp, by simpa using hk, fun n _ => by simp⟩
+    | cons c cs =>
+      exact ⟨k, c, cs ++ TokenKind.punct ")" :: List.flatMap suffixWords keys, by simp, by simpa using hk,
+        fun n hkn => by simpa using hn n (by simp [hkn])⟩
+  | indexed _ _ _ | predicate _ _ _ | function _ _ _ | array _ _ | union _ _ => simp [TypeExpr.primaryWF] at hb
+  | keyword sp name =>
+    simp only [TypeExpr.tokens, TypeExpr.words] at hp; split at hp <;> simp [keywordWord, identWord] at hp
+  | null sp => simp [TypeExpr.tokens, TypeExpr.words, keywordWord] at hp
+  | literal sp lit => cases lit <;> simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord] at hp
+  | ref sp name args => cases args <;> simp [TypeExpr.tokens, TypeExpr.words, identWord, punctWord] at hp
+  | tuple sp ro elems => cases ro <;> simp [TypeExpr.tokens, TypeExpr.words, punctWord, identWord] at hp
+  | object _ _ => simp [TypeExpr.tokens, TypeExpr.words, punctWord] at hp
+
+/-- `parseType` does not take a type that `parseArrayType` reads for a
+function type. -/
+theorem arrayWF_notFn (t : TypeExpr) (h : t.arrayWF = true) (x0 : Token) (ts₀ rest : List Token) (e : Token)
+    (hk : (x0 :: ts₀).map (·.kind) = t.tokens) :
+    Parse.startsFunctionType x0 ((ts₀ ++ rest)[0]?.getD e) ((ts₀ ++ rest)[1]?.getD e) = false := by
+  by_cases hx : x0.kind = .punct "("
+  · obtain ⟨b, c, r, htok, hb, hc⟩ := arrayWF_paren t h (by rw [← hk]; simp [hx])
+    rw [htok] at hk
+    obtain ⟨y, z, ts₂, rfl⟩ : ∃ y z ts₂, ts₀ = y :: z :: ts₂ := by
+      match ts₀, hk with
+      | y :: z :: ts₂, _ => exact ⟨y, z, ts₂, rfl⟩
+      | [], hk => simp at hk
+      | [_], hk => simp at hk
+    simp only [List.map_cons, List.cons.injEq] at hk
+    obtain ⟨-, hy, hz, -⟩ := hk
+    simp only [Parse.startsFunctionType, List.cons_append, List.getElem?_cons_zero,
+      List.getElem?_cons_succ, Option.getD_some]
+    cases hyk : y.kind with
+    | ident n =>
+      have := hc n (by rw [← hy, hyk])
+      rw [← hz] at this
+      simp [Token.isPunct, hyk, this]
+    | punct p =>
+      have : p ≠ ")" := by rintro rfl; exact hb (by rw [← hy, hyk])
+      simp [Token.isPunct, hyk, this]
+    | _ => simp [Token.isPunct, hyk]
+  · simp [Parse.startsFunctionType, Token.isPunct, hx]
+
 /-- `parseType` reads a type that `parseArrayType` reads, when no `|` follows. -/
 theorem parseType_plain (f : Nat) (t : TypeExpr) (hwf : t.arrayWF = true)
     (harr : Reads (Parse.parseArrayType f) t FollowsArray) :
@@ -1524,13 +1686,15 @@ theorem parseType_plain (f : Nat) (t : TypeExpr) (hwf : t.arrayWF = true)
   have hx0 : x0.kind ≠ .punct "|" := by
     have := hhead x0.kind; rw [← hk] at this; simpa using this
   have hs0 : s.rest = x0 :: (ts₀ ++ rest) := by simpa using hs
+  have hfn : Parse.startsFunctionType x0 (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = false := by
+    rw [hs0]; exact arrayWF_notFn t hwf x0 ts₀ rest s.eof hk
   obtain ⟨first, s₁, hp, he, hL⟩ := harr s (x0 :: ts₀) rest hs hl hk hn hr hf.1
   obtain ⟨u, r, rfl⟩ := List.exists_cons_of_ne_nil hr
   have hs₁ : s₁.rest = u :: r := hL.rest_eq
   have hu : u.kind ≠ .punct "|" := (hf.2 u rfl).1
   have hamp : u.kind ≠ .punct "&" := (hf.2 u rfl).2
   refine ⟨first, s₁, ?_, he, hL⟩
-  simp [Parse.parseType, Parse.peek_eq hs0, Token.isPunct, hx0, hp, Parse.budget_eq,
+  simp [Parse.parseType, Parse.peek_eq hs0, Parse.peekAt_rest, hfn, Token.isPunct, hx0, hp, Parse.budget_eq,
     iterate_stop (fuel := 10 * (s₁.left + 1)) (unionStep_stop _ #[first] s₁ u r hs₁ hu) (by omega),
     Parse.peek_eq hs₁, hamp,
     bind, EStateM.bind, pure, EStateM.pure]
@@ -1549,28 +1713,10 @@ theorem length_sepBefore (sep : String) (items : List TypeExpr) :
   | nil => simp
   | cons i is ih => simp at ih ⊢; omega
 
-theorem allArrayWF_iff (ms : List TypeExpr) : TypeExpr.allArrayWF ms = true ↔ ∀ m ∈ ms, m.arrayWF = true := by
-  induction ms with
-  | nil => simp [TypeExpr.allArrayWF]
-  | cons m ms ih => simp [TypeExpr.allArrayWF, ih]
-
 theorem length_eraseAll (ms : List TypeExpr) : (TypeExpr.eraseAll ms).length = ms.length := by
   induction ms with
   | nil => rfl
   | cons m ms ih => simp [TypeExpr.eraseAll, ih]
-
-theorem tokens_union_one (sp : Span) (m : TypeExpr) :
-    (TypeExpr.union sp [m]).tokens = .punct "|" :: m.tokens := by
-  simp [TypeExpr.tokens, TypeExpr.words, punctWord]
-
-theorem tokens_union (sp : Span) (m₁ m₂ : TypeExpr) (ms : List TypeExpr) :
-    (TypeExpr.union sp (m₁ :: m₂ :: ms)).tokens =
-      m₁.tokens ++ ((m₂ :: ms).map fun i => .punct "|" :: i.tokens).flatten := by
-  simp only [TypeExpr.tokens, TypeExpr.words]
-  rw [separated_flatten, wordsOf_eq, List.map_map]
-  simp only [Function.comp_def, List.map_cons]
-  rw [joined_cons]
-  simp [List.map_map, Function.comp_def]
 
 /-- `parseType` reads a union. -/
 theorem parseType_union (f : Nat) (sp : Span) (ms : List TypeExpr) (hwf : (TypeExpr.union sp ms).wf = true)
@@ -1599,7 +1745,8 @@ theorem parseType_union (f : Nat) (sp : Span) (ms : List TypeExpr) (hwf : (TypeE
     simp only [s₀] at hp
     refine ⟨.union ⟨bar.span.start, s₁.lastStop⟩ [first], s₁, ?_, ?_,
       leaves_trans (leaves_advance hs0 hl) hL⟩
-    · simp [Parse.parseType, Parse.peek_eq hs0, Token.isPunct, hbar, Parse.advance_cons hs0 hne, discard,
+    · simp [Parse.parseType, Parse.peek_eq hs0, Parse.peekAt_rest, Parse.startsFunctionType, Token.isPunct, hbar,
+        Parse.advance_cons hs0 hne, discard,
         Functor.mapConst, EStateM.map, hp, Parse.budget_eq,
         iterate_stop (fuel := 10 * (s₁.left + 1)) (unionStep_stop _ #[first] s₁ u r hs₁ hu) (by omega),
         Parse.peek_eq hs₁, hamp, Parse.spanFrom, get, getThe, MonadStateOf.get, EStateM.get,
@@ -1620,6 +1767,8 @@ theorem parseType_union (f : Nat) (sp : Span) (ms : List TypeExpr) (hwf : (TypeE
     have hx0 : x0.kind ≠ .punct "|" := by
       have := hhead x0.kind; rw [← hk₁] at this; simpa using this
     have hs0 : s.rest = x0 :: (ts₁' ++ (ts₂ ++ u :: r)) := by simpa using hs
+    have hfn : Parse.startsFunctionType x0 (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = false := by
+      rw [hs0]; exact arrayWF_notFn m₁ (hall m₁ (by simp)) x0 ts₁' (ts₂ ++ u :: r) s.eof hk₁
     -- The first member, which a `|` follows.
     obtain ⟨bar, ts₂', rfl, hbar⟩ : ∃ bar ts₂', ts₂ = bar :: ts₂' ∧ bar.kind = .punct "|" := by
       cases ts₂ with
@@ -1648,7 +1797,7 @@ theorem parseType_union (f : Nat) (sp : Span) (ms : List TypeExpr) (hwf : (TypeE
       rw [length_eraseAll, length_eraseAll] at this
       simp at this; omega
     refine ⟨.union ⟨x0.span.start, s₂.lastStop⟩ res.toList, s₂, ?_, ?_, leaves_trans hL hL₂⟩
-    · simp [Parse.parseType, Parse.peek_eq hs0, Token.isPunct, hx0, hp, Parse.budget_eq, hit,
+    · simp [Parse.parseType, Parse.peek_eq hs0, Parse.peekAt_rest, hfn, Token.isPunct, hx0, hp, Parse.budget_eq, hit,
         Parse.peek_eq hs₂, hamp, hsize, Parse.spanFrom, get, getThe, MonadStateOf.get, EStateM.get,
         bind, EStateM.bind, pure, EStateM.pure]
     · simp [TypeExpr.erase, hre, TypeExpr.eraseAll, he]
@@ -2171,6 +2320,293 @@ theorem parsePrimaryType_object (fuelType : Nat) (sp : Span) (fields : List Type
   simp only [TypeExpr.erase, TypeField.eraseAll_eq]
   simpa using herase
 
+theorem readName_ok {s : ParseState} {x u : Token} {r : List Token} {name : String}
+    (hs : s.rest = x :: u :: r) (hx : x.kind = .ident name) (hn : name ∉ Parse.refusedNames) :
+    Parse.readName s = .ok name (past s x (u :: r)) := by
+  simp [Parse.readName, Parse.advance_eq hs, hx, hn, bind, EStateM.bind, pure, EStateM.pure]
+
+/-- A parameter's type ends before `,` or `)`. -/
+theorem followsType_item {u : Token} {r : List Token} (hu : u.kind = .punct "," ∨ u.kind = .punct ")") :
+    FollowsType (u :: r) := by
+  rcases hu with hu | hu <;> exact followsType_punct hu (by simp)
+
+theorem startsPlain_erase : ∀ t : TypeExpr, t.erase.startsPlain = t.startsPlain
+  | .object .. => by simp [TypeExpr.erase, TypeExpr.startsPlain]
+  | .union _ [] => by simp [TypeExpr.erase, TypeExpr.eraseAll, TypeExpr.startsPlain]
+  | .union _ [m] => by simp [TypeExpr.erase, TypeExpr.eraseAll, TypeExpr.startsPlain]
+  | .union _ (m :: m' :: ms) => by
+    simp [TypeExpr.erase, TypeExpr.eraseAll, TypeExpr.startsPlain, startsPlain_erase m]
+  | .array _ e => by simp [TypeExpr.erase, TypeExpr.startsPlain, startsPlain_erase e]
+  | .indexed _ r k => by simp [TypeExpr.erase, TypeExpr.startsPlain, startsPlain_erase r]
+  | .keyword .. | .null _ | .literal .. | .ref .. | .paren .. | .tuple .. | .predicate .. | .function .. => by
+    simp [TypeExpr.erase, TypeExpr.startsPlain]
+termination_by t => sizeOf t
+decreasing_by
+  all_goals simp_wf
+  all_goals omega
+
+/-- A type that `startsPlain` accepts starts with a token after which an arrow
+does not start a block body. -/
+theorem startsPlain_head : ∀ t : TypeExpr, t.startsPlain = true →
+    ∃ k rest, t.tokens = k :: rest ∧ Parse.blockArrowProbeHead (some k) = false
+  | .object .., h => by simp [TypeExpr.startsPlain] at h
+  | .union _ [], h => by simp [TypeExpr.startsPlain] at h
+  | .union _ [m], h => by simp [TypeExpr.startsPlain] at h
+  | .union sp (m :: m' :: ms), h => by
+    simp only [TypeExpr.startsPlain] at h
+    obtain ⟨k, rest, hk, hp⟩ := startsPlain_head m h
+    rw [tokens_union, hk]
+    exact ⟨k, _, rfl, hp⟩
+  | .array sp e, h => by
+    simp only [TypeExpr.startsPlain] at h
+    obtain ⟨k, rest, hk, hp⟩ := startsPlain_head e h
+    refine ⟨k, rest ++ [.punct "[", .punct "]"], ?_, hp⟩
+    simp only [TypeExpr.tokens, TypeExpr.words, List.flatten_append] at hk ⊢
+    rw [hk]; simp [punctWord]
+  | .indexed sp r key, h => by
+    simp only [TypeExpr.startsPlain] at h
+    obtain ⟨k, rest, hk, hp⟩ := startsPlain_head r h
+    simp only [TypeExpr.tokens, TypeExpr.words, List.flatten_append] at hk ⊢
+    rw [hk]; exact ⟨k, _, rfl, hp⟩
+  | .keyword sp name, _ => by
+    simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord, Parse.blockArrowProbeHead]
+  | .null _, _ => by simp [TypeExpr.tokens, TypeExpr.words, keywordWord, Parse.blockArrowProbeHead]
+  | .literal _ lit, _ => by
+    cases lit <;> simp [TypeExpr.tokens, TypeExpr.words, LitType.words, keywordWord, Parse.blockArrowProbeHead]
+  | .ref _ n args, _ => by
+    cases args <;> simp [TypeExpr.tokens, TypeExpr.words, identWord, punctWord, Parse.blockArrowProbeHead]
+  | .paren .., _ => by simp [TypeExpr.tokens, TypeExpr.words, punctWord, Parse.blockArrowProbeHead]
+  | .tuple _ ro _, _ => by
+    cases ro <;> simp [TypeExpr.tokens, TypeExpr.words, punctWord, identWord, Parse.blockArrowProbeHead]
+  | .predicate .., _ => by simp [TypeExpr.tokens, TypeExpr.words, identWord, Parse.blockArrowProbeHead]
+  | .function .., _ => by simp [TypeExpr.tokens, TypeExpr.words, punctWord, Parse.blockArrowProbeHead]
+termination_by t => sizeOf t
+decreasing_by
+  all_goals simp_wf
+  all_goals omega
+
+/-! ### Function types -/
+
+/-- The kinds of the tokens of a parameter of a function type. -/
+def TypeParam.tokens : TypeParam → List TokenKind
+  | .param name type => .ident name :: .punct ":" :: type.tokens
+
+theorem paramWords_flatten : ∀ ps : List TypeParam,
+    (TypeParam.wordsOf ps).map List.flatten = ps.map TypeParam.tokens
+  | [] => rfl
+  | .param n t :: ps => by
+    simp [TypeParam.wordsOf, TypeParam.tokens, identWord, punctWord, TypeExpr.tokens, paramWords_flatten ps]
+
+theorem tokens_function (sp : Span) (ps : List TypeParam) (result : TypeExpr) :
+    (TypeExpr.function sp ps result).tokens =
+      .punct "(" :: joined "," (ps.map TypeParam.tokens) ++ .punct ")" :: .punct "=>" :: result.tokens := by
+  simp [TypeExpr.tokens, TypeExpr.words, punctWord, separated_flatten, paramWords_flatten]
+
+theorem TypeParam.eraseAll_append : ∀ xs ys : List TypeParam,
+    TypeParam.eraseAll (xs ++ ys) = TypeParam.eraseAll xs ++ TypeParam.eraseAll ys
+  | [], ys => rfl
+  | .param n t :: xs, ys => by simp [TypeParam.eraseAll, TypeParam.eraseAll_append xs ys]
+
+/-- One parameter of a function type, and the `,` after it when another
+parameter follows. -/
+theorem fnParamStep_reads (f : Nat) (acc : Array TypeParam) (s : ParseState) (x c u : Token)
+    (tts r : List Token) (n : String) (ty : TypeExpr) (hs : s.rest = x :: c :: (tts ++ u :: r))
+    (hl : s.left = s.rest.length) (hx : x.kind = .ident n) (hn : n ∉ Parse.refusedNames)
+    (hc : c.kind = .punct ":") (htk : tts.map (·.kind) = ty.tokens) (hnb : ∀ y ∈ tts, NoBreak y)
+    (hu : u.kind = .punct "," ∨ u.kind = .punct ")") (hr : r ≠ [])
+    (hty : Reads (Parse.parseType f) ty FollowsType) :
+    ∃ (ty' : TypeExpr) (s' : ParseState), ty'.erase = ty.erase ∧ Leaves s s' (u :: r) ∧
+      Parse.fnParamStep (Parse.parseType f) acc s =
+        if u.isPunct "," then EStateM.Result.ok (acc.push (.param n ty'), true) (past s' u r)
+        else EStateM.Result.ok (acc.push (.param n ty'), false) s' := by
+  let s₁ := past s x (c :: (tts ++ u :: r))
+  let s₂ := past s₁ c (tts ++ u :: r)
+  have hl₂ : s₂.left = s₂.rest.length := by simp [s₂, s₁, hl, hs]
+  obtain ⟨ty', s', hp, he, hL⟩ := hty s₂ tts (u :: r) rfl hl₂ htk hnb (by simp) (followsType_item hu)
+  have hs' : s'.rest = u :: r := hL.rest_eq
+  have hL₀ : Leaves s s' (u :: r) :=
+    leaves_trans (leaves_advance hs hl)
+      (leaves_trans (leaves_advance (s := s₁) rfl (by simp [s₁, hl, hs])) hL)
+  refine ⟨ty', s', he, hL₀, ?_⟩
+  have hname : Parse.readName s = .ok n s₁ := readName_ok hs hx hn
+  have hcolon : Parse.expectPunct ":" s₁ = .ok c s₂ := Parse.expectPunct_ok (s := s₁) rfl (by simp) hc
+  simp only [Parse.fnParamStep, bind, EStateM.bind, hname, hcolon, hp]
+  rcases hu with hu | hu
+  · simp [Parse.peek_eq hs', Token.isPunct, hu, Parse.advance_cons hs' hr, discard, Functor.mapConst,
+      EStateM.map, EStateM.bind, pure, EStateM.pure]
+  · simp [Parse.peek_eq hs', Token.isPunct, hu, pure, EStateM.pure]
+
+/-- The loop over the parameters of a function type reads them, with `,`
+between them, up to the `)` after the last. -/
+theorem iterate_params (f : Nat) :
+    ∀ (ps : List TypeParam) (fuel : Nat) (acc : Array TypeParam) (s : ParseState) (ts rest : List Token),
+      ps ≠ [] →
+      (∀ n ty, TypeParam.param n ty ∈ ps → n ∉ Parse.refusedNames ∧ Reads (Parse.parseType f) ty FollowsType) →
+      ps.length ≤ fuel → s.rest = ts ++ rest → s.left = s.rest.length →
+      ts.map (·.kind) = joined "," (ps.map TypeParam.tokens) → (∀ x ∈ ts, NoBreak x) →
+      (∃ u r, rest = u :: r ∧ u.kind = .punct ")" ∧ r ≠ []) →
+      ∃ res s', Parse.iterate fuel acc (Parse.fnParamStep (Parse.parseType f)) s = .ok res s' ∧
+        TypeParam.eraseAll res.toList = TypeParam.eraseAll (acc.toList ++ ps) ∧ Leaves s s' rest
+  | [], _, _, _, _, _, h, _, _, _, _, _, _, _ => absurd rfl h
+  | .param n ty :: ps, fuel, acc, s, ts, rest, _, hps, hlen, hs, hl, hk, hnb, hrest => by
+    obtain ⟨f', rfl⟩ : ∃ f', fuel = f' + 1 := ⟨fuel - 1, by simp at hlen; omega⟩
+    obtain ⟨hn, hty⟩ := hps n ty (by simp)
+    have hk' : ts.map (·.kind) = (.ident n :: .punct ":" :: ty.tokens) ++
+        (if ps = [] then [] else .punct "," :: joined "," (ps.map TypeParam.tokens)) := by
+      cases ps <;> simpa [joined, TypeParam.tokens] using hk
+    obtain ⟨ats, rest₁, rfl, hak, hrest₁⟩ := List.map_eq_append_iff.mp hk'
+    obtain ⟨x, c, tts, rfl, hx, hc, htk⟩ : ∃ x c tts, ats = x :: c :: tts ∧ x.kind = .ident n ∧
+        c.kind = .punct ":" ∧ tts.map (·.kind) = ty.tokens := by
+      match ats, hak with
+      | x :: c :: tts, h => simp at h; exact ⟨x, c, tts, rfl, h.1, h.2.1, h.2.2⟩
+      | [], h => simp at h
+      | [_], h => simp at h
+    cases ps with
+    | nil =>
+      simp only [↓reduceIte, List.map_eq_nil_iff] at hrest₁
+      subst hrest₁
+      obtain ⟨u, r, rfl, hu, hr⟩ := hrest
+      obtain ⟨ty', s', he, hL, hstep⟩ := fnParamStep_reads f acc s x c u tts r n ty (by simpa using hs) hl hx hn
+        hc htk (fun y hy => hnb y (by simp [hy])) (.inr hu) hr hty
+      refine ⟨acc.push (.param n ty'), s', ?_, ?_, by simpa using hL⟩
+      · rw [Parse.iterate_succ]; simp [bind, EStateM.bind, hstep, Token.isPunct, hu, pure, EStateM.pure]
+      · simp [TypeParam.eraseAll_append, TypeParam.eraseAll, he]
+    | cons p ps' =>
+      obtain ⟨u, ts', rfl, hu, hts'⟩ : ∃ u ts', rest₁ = u :: ts' ∧ u.kind = .punct "," ∧
+          ts'.map (·.kind) = joined "," ((p :: ps').map TypeParam.tokens) := by
+        match rest₁, hrest₁ with
+        | u :: ts', h => simp at h; exact ⟨u, ts', rfl, h.1, h.2⟩
+        | [], h => simp at h
+      have hr : ts' ++ rest ≠ [] := by obtain ⟨u', r', rfl, _, _⟩ := hrest; simp
+      obtain ⟨ty', s', he, hL, hstep⟩ := fnParamStep_reads f acc s x c u tts (ts' ++ rest) n ty
+        (by simpa using hs) hl hx hn hc htk (fun y hy => hnb y (by simp [hy])) (.inl hu) hr hty
+      have hl₂ : (past s' u (ts' ++ rest)).left = (past s' u (ts' ++ rest)).rest.length := by
+        simp [hL.left_eq]
+      obtain ⟨res, s'', hit, he', hL'⟩ := iterate_params f (p :: ps') f' (acc.push (.param n ty'))
+        (past s' u (ts' ++ rest)) ts' rest (by simp) (fun n' ty'' h => hps n' ty'' (List.mem_cons_of_mem _ h))
+        (by simp at hlen ⊢; omega) rfl hl₂ hts' (fun y hy => hnb y (by simp [hy])) hrest
+      refine ⟨res, s'', ?_, ?_, ?_⟩
+      · rw [Parse.iterate_succ]
+        simp only [bind, EStateM.bind, hstep, Token.isPunct, hu, beq_self_eq_true, if_true]
+        exact hit
+      · rw [he']; simp [TypeParam.eraseAll_append, TypeParam.eraseAll, he]
+      · exact leaves_trans hL (leaves_trans (leaves_advance hL.rest_eq (by rw [hL.left_eq, hL.rest_eq])) hL')
+
+/-- `parseType` reads a function type. -/
+theorem parseType_function (f : Nat) (sp : Span) (ps : List TypeParam) (result : TypeExpr)
+    (hps : ∀ n ty, TypeParam.param n ty ∈ ps →
+      n ∉ Parse.refusedNames ∧ Reads (Parse.parseType f) ty FollowsType)
+    (hres : Reads (Parse.parseType f) result FollowsType) (hplain : result.startsPlain = true) :
+    Reads (Parse.parseType (f + 1)) (.function sp ps result) FollowsType := by
+  intro s ts rest hs hl hk hn hr hf
+  rw [tokens_function] at hk
+  obtain ⟨lp, ts₁, rfl, hlp, hk₁⟩ : ∃ lp ts₁, ts = lp :: ts₁ ∧ lp.kind = .punct "(" ∧
+      ts₁.map (·.kind) = joined "," (ps.map TypeParam.tokens) ++ .punct ")" :: .punct "=>" :: result.tokens := by
+    cases ts with
+    | nil => simp at hk
+    | cons lp ts₁ => simp at hk; exact ⟨lp, ts₁, rfl, hk.1, hk.2⟩
+  obtain ⟨pts, rest₁, rfl, hpk, hrest₁⟩ := List.map_eq_append_iff.mp hk₁
+  obtain ⟨rp, ar, rts, rfl, hrp, har, hrk⟩ : ∃ rp ar rts, rest₁ = rp :: ar :: rts ∧ rp.kind = .punct ")" ∧
+      ar.kind = .punct "=>" ∧ rts.map (·.kind) = result.tokens := by
+    match rest₁, hrest₁ with
+    | rp :: ar :: rts, h => simp at h; exact ⟨rp, ar, rts, rfl, h.1, h.2.1, h.2.2⟩
+    | [], h => simp at h
+    | [_], h => simp at h
+  have hs0 : s.rest = lp :: (pts ++ rp :: ar :: (rts ++ rest)) := by simpa using hs
+  let s₁ := past s lp (pts ++ rp :: ar :: (rts ++ rest))
+  have hl₁ : s₁.left = s₁.rest.length := by simp [s₁, hl, hs0]
+  have hadv : Parse.advance s = .ok lp s₁ := Parse.advance_cons hs0 (by simp)
+  -- What follows the parameters: `)`, `=>` and the result type.
+  have htail : ∀ s₂ : ParseState, Leaves s₁ s₂ (rp :: ar :: (rts ++ rest)) →
+      ∃ res' s₅, Parse.expectPunct ")" s₂ = .ok rp (past s₂ rp (ar :: (rts ++ rest))) ∧
+        Parse.expectPunct "=>" (past s₂ rp (ar :: (rts ++ rest))) =
+          .ok ar (past (past s₂ rp (ar :: (rts ++ rest))) ar (rts ++ rest)) ∧
+        Parse.parseType f (past (past s₂ rp (ar :: (rts ++ rest))) ar (rts ++ rest)) = .ok res' s₅ ∧
+        res'.erase = result.erase ∧ Leaves s s₅ rest ∧ res'.startsPlain = true ∧
+        ∃ y ys, rts ++ rest = y :: ys ∧ Parse.blockArrowProbeHead (some y.kind) = false := by
+    intro s₂ hL₂
+    have hs₂ : s₂.rest = rp :: ar :: (rts ++ rest) := hL₂.rest_eq
+    have hl₃ : (past (past s₂ rp (ar :: (rts ++ rest))) ar (rts ++ rest)).left =
+        (past (past s₂ rp (ar :: (rts ++ rest))) ar (rts ++ rest)).rest.length := by
+      simp [hL₂.left_eq]
+    obtain ⟨res', s₅, hp, he, hL⟩ := hres _ rts rest rfl hl₃ hrk (fun x hx => hn x (by simp [hx])) hr hf
+    refine ⟨res', s₅, Parse.expectPunct_ok hs₂ (by simp) hrp,
+      Parse.expectPunct_ok (s := past s₂ rp (ar :: (rts ++ rest))) rfl (by simp [hr]) har, hp, he, ?_,
+      by rw [← startsPlain_erase, he, startsPlain_erase]; exact hplain, ?_⟩
+    rotate_left
+    · obtain ⟨k, ks, hk, hpk⟩ := startsPlain_head result hplain
+      rw [← hrk] at hk
+      cases rts with
+      | nil => simp at hk
+      | cons y ys => simp at hk; exact ⟨y, ys ++ rest, rfl, by rw [hk.1]; exact hpk⟩
+    exact leaves_trans (leaves_advance hs0 hl) (leaves_trans hL₂
+      (leaves_trans (leaves_advance hs₂ (by rw [hL₂.left_eq, hs₂]))
+        (leaves_trans (leaves_advance (s := past s₂ rp (ar :: (rts ++ rest))) rfl (by simp [hL₂.left_eq]))
+          hL)))
+  cases ps with
+  | nil =>
+    have hpts : pts = [] := by simpa [joined] using hpk
+    subst hpts
+    have hstart : Parse.startsFunctionType lp (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = true := by
+      rw [hs0]; simp [Parse.startsFunctionType, Token.isPunct, hlp, hrp]
+    have hs₁ : s₁.rest = rp :: ar :: (rts ++ rest) := rfl
+    obtain ⟨res', s₅, h1, h2, h3, he, hL, hpl, y₀, ys₀, hys₀, hy₀⟩ := htail s₁ (Leaves.refl rfl hl₁)
+    have hpk : ∀ st : ParseState, st.rest = rts ++ rest → Parse.peek st = .ok y₀ st :=
+      fun st h => Parse.peek_eq (h.trans hys₀)
+    refine ⟨.function ⟨lp.span.start, s₅.lastStop⟩ [] res', s₅, ?_, ?_, hL⟩
+    · simp [Parse.parseType, Parse.peek_eq hs0, Parse.peekAt_rest, hstart, hadv, discard, Functor.mapConst,
+        EStateM.map, Parse.fnParams, Parse.peek_eq hs₁, Token.isPunct, hrp, h1, h2, hpk, hy₀, h3, hpl,
+        Parse.spanFrom, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind, pure, EStateM.pure]
+    · simp [TypeExpr.erase, TypeParam.eraseAll, he]
+  | cons p ps' =>
+    obtain ⟨n, ty⟩ := p
+    obtain ⟨x, c, pts', rfl, hx, hc⟩ : ∃ x c pts', pts = x :: c :: pts' ∧ x.kind = .ident n ∧
+        c.kind = .punct ":" := by
+      match pts, hpk with
+      | x :: c :: pts', h => cases ps' <;> simp [joined, TypeParam.tokens] at h <;> exact ⟨x, c, pts', rfl, h.1, h.2.1⟩
+      | [], h => cases ps' <;> simp [joined, TypeParam.tokens] at h
+      | [_], h => cases ps' <;> simp [joined, TypeParam.tokens] at h
+    have hstart : Parse.startsFunctionType lp (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = true := by
+      rw [hs0]; simp [Parse.startsFunctionType, Token.isPunct, hlp, hx, hc]
+    have hcount : (TypeParam.param n ty :: ps').length ≤ 10 * (s₁.left + 1) := by
+      have h1 := congrArg List.length hpk
+      have h2 := length_joined "," ((TypeParam.param n ty :: ps').map TypeParam.tokens)
+      simp only [List.length_map] at h1 h2
+      simp [s₁, hl, hs0] at h1 h2 ⊢
+      omega
+    obtain ⟨params, s₂, hit, hpe, hL₂⟩ := iterate_params f (.param n ty :: ps') (10 * (s₁.left + 1)) #[] s₁
+      (x :: c :: pts') (rp :: ar :: (rts ++ rest)) (by simp) hps hcount (by simp [s₁]) hl₁ hpk
+      (fun y hy => hn y (List.mem_cons_of_mem _ (List.mem_append_left _ hy))) ⟨rp, ar :: (rts ++ rest), rfl, hrp, by simp⟩
+    have hs₁ : s₁.rest = x :: (c :: pts' ++ rp :: ar :: (rts ++ rest)) := rfl
+    obtain ⟨res', s₅, h1, h2, h3, he, hL, hpl, y₀, ys₀, hys₀, hy₀⟩ := htail s₂ hL₂
+    have hpk : ∀ st : ParseState, st.rest = rts ++ rest → Parse.peek st = .ok y₀ st :=
+      fun st h => Parse.peek_eq (h.trans hys₀)
+    refine ⟨.function ⟨lp.span.start, s₅.lastStop⟩ params.toList res', s₅, ?_, ?_, hL⟩
+    · simp [Parse.parseType, Parse.peek_eq hs0, Parse.peekAt_rest, hstart, hadv, discard, Functor.mapConst,
+        EStateM.map, Parse.fnParams, Parse.peek_eq hs₁, Token.isPunct, hx, Parse.budget_eq, hit,
+        h1, h2, hpk, hy₀, h3, hpl, Parse.spanFrom, get, getThe, MonadStateOf.get, EStateM.get, bind, EStateM.bind, pure,
+        EStateM.pure]
+    · simp [TypeExpr.erase, he, hpe]
+
+theorem paramsWF_mem : ∀ {ps : List TypeParam} {n : String} {ty : TypeExpr},
+    TypeExpr.paramsWF ps = true → TypeParam.param n ty ∈ ps → n ∉ Parse.refusedNames ∧ ty.wf = true
+  | [], _, _, _, h => by simp at h
+  | .param n' ty' :: ps, n, ty, hw, hm => by
+    simp only [TypeExpr.paramsWF, Bool.and_eq_true, Bool.not_eq_true', List.mem_cons] at hw hm
+    rcases hm with h | h
+    · cases h; exact ⟨by simpa using hw.1.1, hw.1.2⟩
+    · exact paramsWF_mem hw.2 h
+
+theorem height_le_heightParams : ∀ {ps : List TypeParam} {n : String} {ty : TypeExpr},
+    TypeParam.param n ty ∈ ps → ty.height ≤ TypeExpr.heightParams ps
+  | [], _, _, h => by simp at h
+  | .param n' ty' :: ps, n, ty, hm => by
+    simp only [List.mem_cons] at hm
+    simp only [TypeExpr.heightParams]
+    rcases hm with h | h
+    · cases h; exact Nat.le_max_left _ _
+    · exact Nat.le_trans (height_le_heightParams h) (Nat.le_max_right _ _)
+
 /-- The parser reads the tokens of every well-formed type as that type, given
 fuel for how deep the type nests. `types_give` proves that every type the
 parser gives is well formed. -/
@@ -2190,6 +2626,13 @@ theorem types_reads : ∀ f : Nat,
         exact parseType_plain f _ (by simpa [TypeExpr.wf, TypeExpr.arrayWF] using hwf)
           (ihA _ (by simpa [TypeExpr.wf, TypeExpr.arrayWF] using hwf) (by omega))
       | predicate _ _ _ => simp [TypeExpr.wf] at hwf
+      | function sp ps result =>
+        simp only [TypeExpr.wf, Bool.and_eq_true] at hwf
+        simp only [TypeExpr.height] at hf
+        refine parseType_function f sp ps result (fun n ty hm => ?_) (ihT result hwf.1.2 (by omega)) hwf.2
+        obtain ⟨hn, hty⟩ := paramsWF_mem hwf.1.1 hm
+        have := height_le_heightParams hm
+        exact ⟨hn, ihT ty hty (by omega)⟩
       | union sp ms =>
         refine parseType_union f sp ms hwf fun m hm => ihA m ?_ ?_
         · match ms, hwf, hm with
@@ -2225,6 +2668,7 @@ theorem types_reads : ∀ f : Nat,
       cases t with
       | indexed _ _ _ => simp [TypeExpr.primaryWF] at hwf
       | predicate _ _ _ => simp [TypeExpr.primaryWF] at hwf
+      | function _ _ _ => simp [TypeExpr.primaryWF] at hwf
       | keyword sp name =>
         by_cases hv : name = "void"
         · subst hv

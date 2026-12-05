@@ -257,6 +257,9 @@ theorem ScanSummary.scanEq {hit : Bool} {a b : List TokenKind}
   ScanEq.of_probeEquiv (ha.probeEquiv hb) (fun depth => (ha.2 depth).trans (hb.2 depth).symm)
 
 /-- A fragment with some stable probe summary. -/
+theorem ScanSummary.arrow : ScanSummary 0 true [.punct "=>"] := by
+  exact ⟨fun _ _ _ => rfl, BracketBalanced.one (by simp)⟩
+
 def ScanSafe (floor : Nat) (tokens : List TokenKind) : Prop :=
   ∃ hit, ScanSummary floor hit tokens
 
@@ -386,6 +389,13 @@ theorem TypeExpr.scanSafe : ∀ type : TypeExpr, ScanSafe 0 type.tokens
   | .object sp fields => by
     rw [tokens_object]
     exact (TypeField.scanSafe_all fields).enclose (.inr (.inr rfl)) (.inr (.inr rfl))
+  | .function sp params result => by
+    rw [tokens_function]
+    have hparams := (ScanSafe.joined ScanSummary.comma _ (TypeParam.scanSafe_all params)).weaken
+      (high := 1) (by decide)
+    simpa only [List.cons_append, List.append_assoc, List.singleton_append] using
+      (hparams.enclose (.inl rfl) (.inl rfl)).append
+        ((show ScanSafe 0 [.punct "=>"] from ⟨true, ScanSummary.arrow⟩).append result.scanSafe)
 
 theorem TypeExpr.scanSafe_joined (separator : String)
     (hsep : ScanSummary 0 false [.punct separator]) (types : List TypeExpr) :
@@ -413,6 +423,15 @@ theorem TypeField.scanSafe : ∀ field : TypeField, ScanSafe 1 field.tokens
 theorem TypeField.scanSafe_all : ∀ fields : List TypeField, ScanSafe 1 (TypeField.tokensOf fields)
   | [] => ⟨false, ScanSummary.nil 1⟩
   | field :: fields => field.scanSafe.append (TypeField.scanSafe_all fields)
+
+theorem TypeParam.scanSafe_all : ∀ params : List TypeParam, ∀ item ∈ params.map TypeParam.tokens, ScanSafe 0 item
+  | [], _, h => by simp at h
+  | .param name type :: params, item, h => by
+    simp only [List.map_cons, List.mem_cons] at h
+    rcases h with rfl | h
+    · exact (show ScanSafe 0 [.ident name] from ⟨false, ScanSummary.ident name⟩).append
+        ((show ScanSafe 0 [.punct ":"] from ⟨false, ScanSummary.colon⟩).append type.scanSafe)
+    · exact TypeParam.scanSafe_all params item h
 
 end
 

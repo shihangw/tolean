@@ -472,6 +472,16 @@ theorem TypeExpr.getLast_ne_import : ∀ t : TypeExpr, t.tokens.getLast? ≠ som
     simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
   | .object _ fs => by
     simp [TypeExpr.tokens, TypeExpr.words, punctWord, List.getLast?_cons, List.getLast?_append]
+  | .function sp ps r => by
+    have := TypeExpr.getLast_ne_import r
+    rw [tokens_function]
+    have hsplit : TokenKind.punct "(" :: joined "," (ps.map TypeParam.tokens) ++ .punct ")" :: .punct "=>" :: r.tokens =
+        (TokenKind.punct "(" :: joined "," (ps.map TypeParam.tokens) ++ [.punct ")", .punct "=>"]) ++ r.tokens := by
+      simp
+    rw [hsplit, List.getLast?_append]
+    cases h : r.tokens.getLast? with
+    | none => simp only [Option.none_or]; rw [List.getLast?_append]; simp
+    | some _ => simp_all
   | .union _ [] => by simp [TypeExpr.tokens, TypeExpr.words, separated, TypeExpr.wordsOf]
   | .union _ [m] => by
     have := TypeExpr.getLast_ne_import m

@@ -119,6 +119,14 @@ the claimed type. Translation accepts checked tag guards as described below.
   unions, parentheses and object types such as `{ readonly n: bigint }`.
   Object fields may use semicolons, commas or line breaks as separators.
   Fields may be optional, and an object type may be empty or nested.
+  The parser also reads function types such as `(x: bigint, y: string) => boolean`.
+  Each parameter needs a name and a type, and none may be optional or a rest
+  parameter. When the result type starts with `{` or `|`, it must be in
+  parentheses, as in `() => ({ readonly a: bigint })`, because otherwise the
+  scan for type arguments would read it as the block of an arrow function.
+  A function type in a union member or an array element needs parentheses,
+  as in `((x: bigint) => bigint)[]`. The translator refuses function types for
+  now; step 33 of the plan adds function values.
 
 The translator accepts less than the parser reads; see
 [The TypeScript subset](#the-subset). Sometimes `tsc` and JavaScript read the same tokens in two different

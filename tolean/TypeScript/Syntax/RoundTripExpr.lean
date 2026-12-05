@@ -1114,6 +1114,11 @@ mutual
 theorem TypeExpr.no_lineBreak : ∀ t : TypeExpr, [] ∉ t.words
   | .indexed _ receiver _ => by
     simpa [TypeExpr.words, punctWord] using TypeExpr.no_lineBreak receiver
+  | .function _ ps result => by
+    have hps := nil_not_mem_separated "," _ (TypeParam.no_lineBreakAll ps)
+    have := TypeExpr.no_lineBreak result
+    simp only [TypeExpr.words, List.mem_cons, List.mem_append, not_or]
+    simp [punctWord, hps, this]
   | .predicate _ _ target => by
     simpa [TypeExpr.words, identWord] using TypeExpr.no_lineBreak target
   | .keyword _ name => by simp only [TypeExpr.words]; split <;> simp [keywordWord, identWord]
@@ -1174,6 +1179,16 @@ theorem TypeField.no_lineBreakAll : ∀ fs : List TypeField, [] ∉ TypeField.wo
   | f :: fs => by
     simpa only [TypeField.wordsOf, List.mem_append, not_or] using
       And.intro (TypeField.no_lineBreak f) (TypeField.no_lineBreakAll fs)
+
+
+theorem TypeParam.no_lineBreakAll : ∀ ps : List TypeParam, ∀ x ∈ TypeParam.wordsOf ps, [] ∉ x
+  | [], _, hx => by simp [TypeParam.wordsOf] at hx
+  | .param n t :: ps, x, hx => by
+    simp only [TypeParam.wordsOf, List.mem_cons] at hx
+    rcases hx with rfl | hx
+    · have := TypeExpr.no_lineBreak t
+      simp [identWord, punctWord, this]
+    · exact TypeParam.no_lineBreakAll ps x hx
 
 end
 /-- Words that end in a word with tokens, so that a token follows the last
@@ -2248,6 +2263,11 @@ theorem TypeExpr.height_le : ∀ t : TypeExpr, t.height ≤ t.tokens.length
     have h := TypeExpr.height_le receiver
     simp [TypeExpr.height, TypeExpr.tokens, TypeExpr.words, punctWord] at h ⊢
     omega
+  | .function sp ps result => by
+    have := TypeExpr.heightParams_le ps
+    have := TypeExpr.height_le result
+    rw [tokens_function]
+    simp only [TypeExpr.height, List.length_cons, List.length_append]; omega
   | .predicate _ _ target => by
     have h := TypeExpr.height_le target
     simp [TypeExpr.height, TypeExpr.tokens, TypeExpr.words, identWord] at h ⊢
@@ -2321,6 +2341,18 @@ theorem TypeExpr.heightOf_le_bars : ∀ ts : List TypeExpr,
     simp only [TypeExpr.heightOf, List.map_cons, List.flatten_cons, List.length_append, List.length_cons]
     omega
 
+
+theorem TypeExpr.heightParams_le : ∀ ps : List TypeParam,
+    TypeExpr.heightParams ps ≤ (joined "," (ps.map TypeParam.tokens)).length
+  | [] => by simp [TypeExpr.heightParams, joined]
+  | [.param n t] => by
+    have := TypeExpr.height_le t; simp [TypeExpr.heightParams, TypeParam.tokens, joined]; omega
+  | .param n t :: p :: ps => by
+    have := TypeExpr.height_le t; have := TypeExpr.heightParams_le (p :: ps)
+    show max t.height (TypeExpr.heightParams (p :: ps)) ≤
+      ((TypeParam.param n t).tokens ++ .punct "," :: joined "," ((p :: ps).map TypeParam.tokens)).length
+    simp only [TypeParam.tokens, List.length_append, List.length_cons]; omega
+
 end
 
 /-- `parseType`, with the fuel that `budget` gives, reads every type. -/
@@ -2348,16 +2380,6 @@ theorem parsePrimaryType_budget (t : TypeExpr) (ht : t.primaryWF = true) :
 
 
 /-! ### Parameters -/
-
-theorem readName_ok {s : ParseState} {x u : Token} {r : List Token} {name : String}
-    (hs : s.rest = x :: u :: r) (hx : x.kind = .ident name) (hn : name ∉ Parse.refusedNames) :
-    Parse.readName s = .ok name (past s x (u :: r)) := by
-  simp [Parse.readName, Parse.advance_eq hs, hx, hn, bind, EStateM.bind, pure, EStateM.pure]
-
-/-- A parameter's type ends before `,` or `)`. -/
-theorem followsType_item {u : Token} {r : List Token} (hu : u.kind = .punct "," ∨ u.kind = .punct ")") :
-    FollowsType (u :: r) := by
-  rcases hu with hu | hu <;> exact followsType_punct hu (by simp)
 
 theorem readName_ok' {s : ParseState} {x : Token} {r : List Token} {name : String}
     (hs : s.rest = x :: r) (hr : r ≠ []) (hx : x.kind = .ident name) (hn : name ∉ Parse.refusedNames) :
@@ -5005,6 +5027,13 @@ theorem TypeExpr.parenBalanced : ∀ t : TypeExpr, ParenBalanced t.tokens
       ParenBalanced.append (TypeExpr.parenBalanced receiver)
         (ParenBalanced.enclosed (o := "[") (c := "]") (by simp) (by simp)
           (ParenBalanced.one (k := .string key) (by simp)))
+  | .function sp ps result => by
+    rw [tokens_function]
+    have h := ParenBalanced.append
+      (ParenBalanced.enclosed (o := "(") (c := ")") (by simp) (by simp)
+        (ParenBalanced.join (TypeParam.parenBalancedAll ps)))
+      (ParenBalanced.cons (k := .punct "=>") (by simp) (TypeExpr.parenBalanced result))
+    simpa using h
   | .predicate _ _ target => by
     simpa [TypeExpr.tokens, TypeExpr.words, identWord] using
       ParenBalanced.cons (k := .ident _) (by simp) (ParenBalanced.cons (k := .ident "is") (by simp) (TypeExpr.parenBalanced target))
@@ -5076,6 +5105,15 @@ theorem TypeExpr.parenBalancedBars : ∀ ts : List TypeExpr,
   | t :: ts => by
     simp only [List.map_cons, List.flatten_cons]
     exact ParenBalanced.append (ParenBalanced.cons (by simp) (TypeExpr.parenBalanced t)) (TypeExpr.parenBalancedBars ts)
+
+
+theorem TypeParam.parenBalancedAll : ∀ ps : List TypeParam, ∀ x ∈ ps.map TypeParam.tokens, ParenBalanced x
+  | [], _, h => by simp at h
+  | .param n t :: ps, x, h => by
+    simp only [List.map_cons, List.mem_cons] at h
+    rcases h with rfl | h
+    · exact ParenBalanced.cons (by simp) (ParenBalanced.cons (by simp) (TypeExpr.parenBalanced t))
+    · exact TypeParam.parenBalancedAll ps x h
 
 end
 
@@ -6727,6 +6765,12 @@ theorem TypeExpr.neutral : ∀ t : TypeExpr, Neutral t.tokens
       Neutral.append (TypeExpr.neutral receiver)
         (Neutral.enclosed (o := "[") (c := "]") (by simp) (by simp)
           (Neutral.one (k := .string key) (by simp)))
+  | .function sp ps result => by
+    rw [tokens_function]
+    have h := Neutral.append
+      (Neutral.enclosed (o := "(") (c := ")") (by simp) (by simp) (Neutral.join (TypeParam.neutralAll ps)))
+      (Neutral.cons (k := .punct "=>") (by simp) (TypeExpr.neutral result))
+    simpa using h
   | .predicate _ _ target => by
     simpa [TypeExpr.tokens, TypeExpr.words, identWord] using
       Neutral.cons (k := .ident _) (by simp) (Neutral.cons (k := .ident "is") (by simp) (TypeExpr.neutral target))
@@ -6798,6 +6842,15 @@ theorem TypeExpr.neutralBars : ∀ ts : List TypeExpr,
   | t :: ts => by
     simp only [List.map_cons, List.flatten_cons]
     exact Neutral.append (Neutral.cons (by simp) (TypeExpr.neutral t)) (TypeExpr.neutralBars ts)
+
+
+theorem TypeParam.neutralAll : ∀ ps : List TypeParam, ∀ x ∈ ps.map TypeParam.tokens, Neutral x
+  | [], _, h => by simp at h
+  | .param n t :: ps, x, h => by
+    simp only [List.map_cons, List.mem_cons] at h
+    rcases h with rfl | h
+    · exact Neutral.cons (by simp) (Neutral.cons (by simp) (TypeExpr.neutral t))
+    · exact TypeParam.neutralAll ps x h
 
 end
 
