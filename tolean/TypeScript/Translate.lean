@@ -6068,6 +6068,10 @@ def translateFunction (m : Module) (thr : String → Bool) (cls : String → Opt
   if borrow.isNone && !Stmt.ownsChangesBorrow ctx.borrows (params.map (·.name)) body then
     reject s ("a function may change only an array, a map or a set that it makes in a const, under a " ++
       "name that no other variable of it has, and may hand it on only in its return value")
+  -- The spec runs a renamed body when a call of a local function would
+  -- find a name in another scope than the function's (`Lexical.scopedFn`).
+  if Lexical.hazard (params.map (·.name)) body then
+    reject s "a call of a local function would find a name in another scope than the function's"
   modify fun c => { c with typeParams := [], throws := false, functions := c.functions ++ [self] }
   return .function name leanParams (leanResult ctx.errorType throws ret) out
 

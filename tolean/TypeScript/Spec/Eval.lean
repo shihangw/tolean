@@ -1,6 +1,7 @@
 import tolean.TypeScript.Syntax.Ast
 import tolean.TypeScript.Syntax.RegExp
 import tolean.TypeScript.Spec.Guards
+import tolean.TypeScript.Spec.Lexical
 import tolean.TypeScript.Spec.BigInt
 import tolean.TypeScript.Spec.Date
 import tolean.TypeScript.Spec.Number
@@ -70,8 +71,10 @@ inductive Val (N : Type) where
   its parameters and its body. A call finds the variables it sees in the
   caller's environment, by the names that the body mentions
   (`captures`). That is the variable that JS closes over when no
-  declaration between the function and the call hides the name, and the
-  translator refuses a declaration that hides one. -/
+  declaration between the function and the call hides the name. When one
+  would, a call of the function of the module runs a body in which each
+  binding has a name of its own (`Lexical.scopedFn`), and the translator
+  refuses the function. -/
   | closure (params : List String) (body : Stmt)
 deriving Inhabited
 
@@ -2538,6 +2541,8 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
     -- The model holds a collection as a value, which is exact only when
     -- nothing else holds the object while the function changes it.
     if !Stmt.ownsChangesBorrow (borrowsOf { m with file := key.file }) params body then none
+    -- A local function finds the names it reads in its own scope (#476).
+    let (params, body) := Lexical.scopedFn params body
     -- A `break` or a `continue` outside a loop is an early error
     -- (ECMA-262 §14.8.1 and §14.9.1), so the model gives no value.
     match ← execStmt { m with file := key.file } fuel (← bindArgs params vs) body with
@@ -3080,6 +3085,7 @@ def callIn (p : Program) (key : DeclRef) (args : List (Val N)) (fuel : Nat := 64
   if moduleTDZ (fun name => (resolveConstant ⟨p, key.file⟩ name).isSome) body then none
   -- As in `evalCall`: the function changes only collections that it owns.
   if !Stmt.ownsChangesBorrow (borrowsOf ⟨p, key.file⟩) params body then none
+  let (params, body) := Lexical.scopedFn params body
   match ← execStmt ⟨p, key.file⟩ fuel (← bindArgs params args) body with
   | .ret r => some r
   | .normal _ | .brk _ | .cont _ => none

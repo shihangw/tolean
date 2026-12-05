@@ -216,6 +216,7 @@ def callS (p : Eval.Program) (fuel : Nat) (key : DeclRef) (vs : List (Val N)) :
     let (params, body) ← (Eval.functionsOf p).lookup key
     if Eval.moduleTDZ (fun name => (Eval.resolveConstant ⟨p, key.file⟩ name).isSome) body then none
     if !Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) params body then none
+    let (params, body) := Lexical.scopedFn params body
     match ← Eval.execStmt ⟨p, key.file⟩ fuel (← Eval.bindArgs params vs) body with
     | .ret r => some r
     | .normal _ | .brk _ | .cont _ => none
@@ -953,12 +954,13 @@ theorem callS_append_undefined {p : Eval.Program} {fuel : Nat} {key : DeclRef} {
     cases hl : (Eval.functionsOf p).lookup key with
     | none => simp [hl] at h
     | some pb =>
-      obtain ⟨params, body⟩ := pb
+      obtain ⟨params₀, body₀⟩ := pb
+      rcases hsc : Lexical.scopedFn params₀ body₀ with ⟨params, body⟩
       cases hb : Eval.bindArgs params (vs ++ List.replicate k .undefined) with
-      | none => simp [hl, hb] at h
+      | none => simp [hl, hsc, hb] at h
       | some env =>
-        simp only [hl, hb, Option.bind_eq_bind, Option.bind_some] at h
-        simp only [Eval.bindArgs_append_undefined hb, Option.bind_eq_bind, Option.bind_some]
+        simp only [hl, hsc, hb, Option.bind_eq_bind, Option.bind_some] at h
+        simp only [hsc, Eval.bindArgs_append_undefined hb, Option.bind_eq_bind, Option.bind_some]
         exact h
 
 /-- `zip_sim` for translations that give a `Code`, whose value the output
