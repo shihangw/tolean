@@ -43,6 +43,8 @@ partial def TypeExpr.toSexp : TypeExpr → Sexp
       | .field sp readonly name optional type =>
         node "type-field" sp ([name] ++ flag readonly "readonly" ++ flag optional "optional")
           [type.toSexp])
+  | .function s params result => node "type-function" s [] (params.map (fun
+      | .param name type => .node "type-fn-param" none [name] [type.toSexp]) ++ [result.toSexp])
   | .predicate s parameter target => node "type-predicate" s [parameter] [target.toSexp]
 
 def Param.toSexp (p : Param) : Sexp :=

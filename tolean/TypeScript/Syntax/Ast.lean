@@ -112,9 +112,16 @@ inductive TypeExpr where
   | object (span : Span) (fields : List TypeField)
   /-- A predicate return annotation, `parameter is target`. -/
   | predicate (span : Span) (parameter : String) (target : TypeExpr)
+  /-- A function type, `(x: A, y: B) => R`: its parameters, in source order,
+  and its result type. -/
+  | function (span : Span) (params : List TypeParam) (result : TypeExpr)
 
 inductive TypeField where
   | field (span : Span) (readonly : Bool) (name : String) (optional : Bool) (type : TypeExpr)
+
+/-- A parameter of a function type, `x: A`. -/
+inductive TypeParam where
+  | param (name : String) (type : TypeExpr)
 
 end
 
@@ -1596,7 +1603,7 @@ open tolean
 
 def TypeExpr.span : TypeExpr → Span
   | .keyword s _ | .null s | .literal s _ | .ref s _ _ | .array s _ | .indexed s _ _ | .union s _ | .paren s _
-  | .tuple s _ _ | .object s _ | .predicate s _ _ => s
+  | .tuple s _ _ | .object s _ | .predicate s _ _ | .function s _ _ => s
 
 def Expr.span : Expr → Span
   | .regexp s .. => s

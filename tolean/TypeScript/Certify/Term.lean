@@ -73,11 +73,16 @@ def typeExpr : TypeExpr → String
   | .tuple s ro es => s!"({ns}TypeExpr.tuple {span s} {ro} {list (es.map typeExpr)})"
   | .object s fields => s!"({ns}TypeExpr.object {span s} {list (typeFields fields)})"
   | .predicate s n t => s!"({ns}TypeExpr.predicate {span s} {str n} {typeExpr t})"
+  | .function s ps r => s!"({ns}TypeExpr.function {span s} {list (typeParams ps)} {typeExpr r})"
 
 def typeFields : List TypeField → List String
   | [] => []
   | .field sp ro name optional type :: fields =>
     s!"({ns}TypeField.field {span sp} {ro} {str name} {optional} {typeExpr type})" :: typeFields fields
+
+def typeParams : List TypeParam → List String
+  | [] => []
+  | .param name type :: ps => s!"({ns}TypeParam.param {str name} {typeExpr type})" :: typeParams ps
 
 end
 

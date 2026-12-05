@@ -123,6 +123,9 @@ def TypeExpr.words : TypeExpr → List Word
       punctWord "[" :: separated "," (TypeExpr.wordsOf elems) ++ [punctWord "]"]
   | .object _ fields =>
     punctWord "{" :: TypeField.wordsOf fields ++ [punctWord "}"]
+  | .function _ params result =>
+    punctWord "(" :: separated "," (TypeParam.wordsOf params) ++
+      punctWord ")" :: punctWord "=>" :: result.words
 
 def TypeField.words : TypeField → List Word
   | .field _ readonly name optional type =>
@@ -136,6 +139,10 @@ def TypeField.wordsOf : List TypeField → List Word
 def TypeExpr.wordsOf : List TypeExpr → List (List Word)
   | [] => []
   | t :: ts => t.words :: TypeExpr.wordsOf ts
+
+def TypeParam.wordsOf : List TypeParam → List (List Word)
+  | [] => []
+  | .param name type :: ps => (identWord name :: punctWord ":" :: type.words) :: TypeParam.wordsOf ps
 
 end
 
@@ -484,6 +491,7 @@ def TypeExpr.erase : TypeExpr → TypeExpr
   | .paren _ inner => .paren noSpan inner.erase
   | .tuple _ readonly elems => .tuple noSpan readonly (TypeExpr.eraseAll elems)
   | .object _ fields => .object noSpan (TypeField.eraseAll fields)
+  | .function _ params result => .function noSpan (TypeParam.eraseAll params) result.erase
 
 def TypeExpr.eraseAll : List TypeExpr → List TypeExpr
   | [] => []
@@ -496,6 +504,10 @@ def TypeField.erase (field : TypeField) : TypeField :=
 def TypeField.eraseAll : List TypeField → List TypeField
   | [] => []
   | field :: fields => field.erase :: TypeField.eraseAll fields
+
+def TypeParam.eraseAll : List TypeParam → List TypeParam
+  | [] => []
+  | .param name type :: ps => .param name type.erase :: TypeParam.eraseAll ps
 
 end
 

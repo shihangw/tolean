@@ -237,12 +237,63 @@ def parseFieldWith (parseFieldType : Nat → ParseM TypeExpr) : ParseM Field := 
   else if !(next.isPunct "}" || next.newlineBefore) then unexpected next "';' or ','"
   return { span := ← spanFrom t.span.start, readonly, name, optional, type }
 
+/-- One step of the loop over the parameters of a function type: a name,
+`:`, the type that `parseParamType` reads, and a `,` when another
+parameter follows. -/
+def fnParamStep (parseParamType : ParseM TypeExpr) (params : Array TypeParam) :
+    ParseM (Array TypeParam × Bool) := do
+  let name ← readName
+  let _ ← expectPunct ":"
+  let params := params.push (.param name (← parseParamType))
+  let t ← peek
+  if !t.isPunct "," then return (params, false)
+  discard advance
+  return (params, true)
+
+/-- The parameters of a function type, up to the `)` after them. -/
+def fnParams (parseParamType : ParseM TypeExpr) : ParseM (Array TypeParam) := do
+  if (← peek).isPunct ")" then return #[]
+  iterate (← budget) #[] (fnParamStep parseParamType)
+
+/-- The tokens at the start of a function type: `(` and `)`, or `(`, a name
+and `:`. A parenthesized type never starts this way. -/
+def startsFunctionType (a b c : Token) : Bool :=
+  a.isPunct "(" && (b.isPunct ")" || (b.kind matches .ident _) && c.isPunct ":")
+
+/-- The result type of a function type starts with neither `{` nor `|`. After
+`=>`, those tokens would make the type-argument scan read the arrow as the
+start of a block body, so the parser asks for parentheses there instead. -/
+def _root_.tolean.TypeScript.Syntax.TypeExpr.startsPlain : TypeExpr → Bool
+  | .object .. => false
+  | .union _ [] => false
+  | .union _ [_] => false
+  | .union _ (m :: _ :: _) => m.startsPlain
+  | .array _ e => e.startsPlain
+  | .indexed _ r _ => r.startsPlain
+  | _ => true
+termination_by t => sizeOf t
+decreasing_by
+  all_goals simp_wf
+  all_goals omega
+
 mutual
 
 def parseType (fuel : Nat) : ParseM TypeExpr := do
   let fuel + 1 := fuel | outOfFuel
   let t ← peek
   let start := t.span.start
+  if startsFunctionType t (← peekAt 1) (← peekAt 2) then
+    discard advance
+    let params ← fnParams (parseType fuel)
+    let _ ← expectPunct ")"
+    let _ ← expectPunct "=>"
+    let head ← peek
+    if blockArrowProbeHead (some head.kind) then
+      failAt head "put the result type of a function type in parentheses when it starts with '{' or '|'"
+    let result ← parseType fuel
+    if !result.startsPlain then
+      failAt head "put the result type of a function type in parentheses when it starts with '{' or '|'"
+    return .function (← spanFrom start) params.toList result
   -- `type A = | B` is a union of one member in `tsc`.
   let leading := t.isPunct "|"
   if leading then discard advance

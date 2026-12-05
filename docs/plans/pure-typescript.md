@@ -481,6 +481,11 @@ leaves a gap.
     contents after the function value is created. A function with a
     parameter of a function type gets no certificate yet. See the
     [decision record](../decisions/2026-12-05-function-values.md).
+    Done so far: the parser reads function types, with a round-trip
+    proof, and the translator refuses them with a message that names
+    this step. What remains: `Ty.fn` and the `Val` constructor, the
+    admission and capture rules above, the Lean output, and the
+    `program_sound` cases for function values.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.

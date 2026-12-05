@@ -1214,6 +1214,31 @@ class Printer {
     if (ts.isTypeLiteralNode(t)) {
       return this.node('type-object', t, [], t.members.map((m) => this.typeField(m)));
     }
+    if (ts.isFunctionTypeNode(t)) {
+      if (t.typeParameters !== undefined) {
+        refuse(t, 'a generic function type');
+      }
+      if (t.parameters.hasTrailingComma) {
+        refuse(t, 'a trailing comma after function type parameters');
+      }
+      const params = t.parameters.map((p) => {
+        if (p.modifiers !== undefined || p.dotDotDotToken !== undefined || p.questionToken !== undefined) {
+          refuse(p, 'a modifier, rest or optional parameter in a function type');
+        }
+        if (p.initializer !== undefined || p.type === undefined) {
+          refuse(p, 'a function type parameter needs a type and no default');
+        }
+        return { head: 'type-fn-param', atoms: [this.name(p.name)], children: [this.type(p.type)] };
+      });
+      // After `=>`, a result type that starts with `{` or `|` reads like a
+      // block body to the type-argument scan, so the Lean parser asks for
+      // parentheses there.
+      const head = t.type.getFirstToken(this.sf)?.kind;
+      if (head === ts.SyntaxKind.OpenBraceToken || head === ts.SyntaxKind.BarToken) {
+        refuse(t.type, 'function type result starts with { or |');
+      }
+      return this.node('type-function', t, [], [...params, this.type(t.type)]);
+    }
     // `readonly [A, B]`. `readonly` takes the whole array type after it, so
     // only a tuple may follow.
     if (ts.isTypeOperatorNode(t) && t.operator === ts.SyntaxKind.ReadonlyKeyword && ts.isTupleTypeNode(t.type)) {

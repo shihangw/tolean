@@ -866,6 +866,65 @@ theorem both_right {T : Edition} {b : Bool} {ws : List Word} (h : (b && ws.all (
     WordsOK T ws :=
   wordsOK_iff.mp ((Bool.and_eq_true _ _).mp h).2
 
+/-- A parameter of a function type that the parser gives: an allowed name and
+a well-formed type, whose words lex back for the target `T`. -/
+def ParamOK (T : Edition) : TypeParam → Prop
+  | .param n t => n ∉ Parse.refusedNames ∧ Word.ok T (identWord n) = true ∧ t.wf = true ∧ WordsOK T t.words
+
+/-- The steps of the loop over the parameters of a function type keep every
+parameter `ParamOK`. -/
+theorem fnParamStep_inv {T : Edition} {p : ParseM TypeExpr}
+    (hp : GivesT T (fun t => t.wf && t.words.all (Word.ok T)) p)
+    {a a' : Array TypeParam} {b : Bool} {s s' : ParseState} (hR : Ready s) (hT : s.target = T)
+    (ha : ∀ q ∈ a.toList, ParamOK T q)
+    (h : Parse.fnParamStep p a s = .ok (a', b) s') :
+    (∀ q ∈ a'.toList, ParamOK T q) ∧ Ready s' ∧ Kept s s' := by
+  simp only [Parse.fnParamStep] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨n, s₁, hn, h⟩ := h
+  obtain ⟨t, r, htk, hnr, hs, rfl, hR₁⟩ := readName_inv hR hn
+  have hnw : Word.ok T (identWord n) = true := by
+    have := hT ▸ hR.tok (x := t) (by simp [hs]) (by simp [htk])
+    simpa [identWord, htk] using this
+  rw [Parse.bind_ok] at h
+  obtain ⟨c, s₂, hc, h⟩ := h
+  obtain ⟨-, r₂, hs₂, rfl, hR₂⟩ := expectPunct_inv hR₁ hc
+  rw [Parse.bind_ok] at h
+  obtain ⟨ty, s₃, hty, h⟩ := h
+  obtain ⟨htw, hR₃, hK₃⟩ := hp _ _ _ hR₂ hT hty
+  have hK : Kept s s₃ := (Kept.past _ _ _).trans ((Kept.past _ _ _).trans hK₃)
+  have hall : ∀ q ∈ (a.push (.param n ty)).toList, ParamOK T q := by
+    intro q hq
+    simp only [Array.toList_push, List.mem_append, List.mem_singleton] at hq
+    rcases hq with hq | rfl
+    · exact ha q hq
+    · exact ⟨hnr, hnw, both_left htw, both_right htw⟩
+  obtain ⟨y, r₃, hs₃⟩ := hR₃.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  by_cases hy : y.isPunct "," = true
+  · have hne : y.kind ≠ .eof := by simp [Token.isPunct] at hy; rw [hy]; simp
+    simp only [hy, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind] at h
+    rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₃ hne))] at h
+    simp only [Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, _⟩, rfl⟩ := h
+    exact ⟨hall, hR₃.past hs₃ (hR₃.more hs₃ hne), hK.trans (Kept.past _ _ _)⟩
+  · simp only [hy, Bool.not_false, ↓reduceIte, Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, _⟩, rfl⟩ := h
+    exact ⟨hall, hR₃, hK⟩
+
+theorem paramsWF_of_ok {T : Edition} : ∀ ps : List TypeParam, (∀ q ∈ ps, ParamOK T q) →
+    TypeExpr.paramsWF ps = true ∧ ∀ x ∈ TypeParam.wordsOf ps, WordsOK T x
+  | [], _ => ⟨rfl, by simp [TypeParam.wordsOf]⟩
+  | .param n t :: ps, h => by
+    obtain ⟨hn, hw, htw, hws⟩ := h (.param n t) (by simp)
+    obtain ⟨ih1, ih2⟩ := paramsWF_of_ok ps (fun q hq => h q (by simp [hq]))
+    refine ⟨by simp [TypeExpr.paramsWF, hn, htw, ih1], ?_⟩
+    intro x hx
+    simp only [TypeParam.wordsOf, List.mem_cons] at hx
+    rcases hx with rfl | hx
+    · exact WordsOK.cons hw (WordsOK.cons (ok_punct (by decide)) hws)
+    · exact ih2 x hx
+
 theorem types_give (T : Edition) : ∀ f : Nat,
     GivesT T (fun t => t.wf && t.words.all (Word.ok T)) (Parse.parseType f) ∧
       GivesT T (fun t => t.arrayWF && t.words.all (Word.ok T)) (Parse.parseArrayType f) ∧
@@ -954,7 +1013,59 @@ theorem types_give (T : Edition) : ∀ f : Nat,
     · intro s t s' hR hT h
       obtain ⟨x, r, hs⟩ := hR.cons
       simp only [Parse.parseType] at h
-      rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+      rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq (Parse.peekAt_rest _ _),
+        Parse.bind_eq (Parse.peekAt_rest _ _)] at h
+      by_cases hfn : Parse.startsFunctionType x (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = true
+      · -- A function type.
+        have hx : x.kind = .punct "(" := by
+          simp only [Parse.startsFunctionType, Bool.and_eq_true, Token.isPunct, beq_iff_eq] at hfn; exact hfn.1
+        have hne : x.kind ≠ .eof := by rw [hx]; simp
+        rw [if_pos hfn, Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne))] at h
+        have hR₁ := hR.past hs (hR.more hs hne)
+        obtain ⟨y, r₁, hs₁⟩ := hR₁.cons
+        rw [Parse.bind_ok] at h
+        obtain ⟨params, s₂, hpar, h⟩ := h
+        simp only [Parse.fnParams] at hpar
+        rw [Parse.bind_eq (Parse.peek_eq hs₁)] at hpar
+        have hpok : (∀ q ∈ params.toList, ParamOK T q) ∧ Ready s₂ ∧ Kept s s₂ := by
+          by_cases hy : y.isPunct ")" = true
+          · simp only [hy, ↓reduceIte, Parse.pure_ok] at hpar
+            obtain ⟨rfl, rfl⟩ := hpar
+            exact ⟨by simp, hR₁, Kept.past _ _ _⟩
+          · simp only [hy, Bool.false_eq_true, ↓reduceIte] at hpar
+            rw [Parse.pure_bind, Parse.bind_eq (Parse.budget_eq _)] at hpar
+            obtain ⟨h1, h2, h3⟩ := (iterate_inv (I := fun a st => (∀ q ∈ a.toList, ParamOK T q) ∧ Ready st ∧
+                Kept (past s x r) st)
+              (fun a st a' b st' hI hst => by
+                obtain ⟨h1, h2, h3⟩ := fnParamStep_inv ihT hI.2.1 (hI.2.2.target_eq.trans hT) hI.1 hst
+                exact ⟨h1, h2, hI.2.2.trans h3⟩) _ _ _ _ _ ⟨by simp, hR₁, Kept.refl _⟩ hpar).1
+            exact ⟨h1, h2, (Kept.past _ _ _).trans h3⟩
+        obtain ⟨hpall, hR₂, hK₂⟩ := hpok
+        have hT₂ : s₂.target = T := hK₂.target_eq.trans hT
+        rw [Parse.bind_ok] at h
+        obtain ⟨c₁, s₃, hc₁, h⟩ := h
+        obtain ⟨-, r₃, -, rfl, hR₃⟩ := expectPunct_inv hR₂ hc₁
+        rw [Parse.bind_ok] at h
+        obtain ⟨c₂, s₄, hc₂, h⟩ := h
+        obtain ⟨-, r₄, -, rfl, hR₄⟩ := expectPunct_inv hR₃ hc₂
+        obtain ⟨z, r₅, hs₄⟩ := hR₄.cons
+        rw [Parse.bind_eq (Parse.peek_eq hs₄)] at h
+        obtain ⟨-, h⟩ := fail_inv h
+        rw [Parse.bind_ok] at h
+        obtain ⟨res, s₅, hres, h⟩ := h
+        obtain ⟨hrw, hR₅, hK₅⟩ := ihT _ _ _ hR₄ hT₂ hres
+        obtain ⟨hplain, h⟩ := fail_inv h
+        have hplain : res.startsPlain = true := by simpa using hplain
+        rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
+        simp only [Parse.pure_ok] at h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨hpwf, hpw⟩ := paramsWF_of_ok params.toList hpall
+        refine ⟨both (by simp [TypeExpr.wf, hpwf, both_left hrw, hplain]) ?_, hR₅,
+          hK₂.trans ((Kept.past _ _ _).trans ((Kept.past _ _ _).trans hK₅))⟩
+        simp only [TypeExpr.words]
+        exact WordsOK.cons (ok_punct (by decide)) ((WordsOK.separated (sep := ",") (by decide) _ hpw).append
+          (WordsOK.cons (ok_punct (by decide)) (WordsOK.cons (ok_punct (by decide)) (both_right hrw))))
+      rw [if_neg hfn, Parse.pure_bind] at h
       -- The members after the first, and the token after them.
       have hloop : ∀ (first : TypeExpr) (s₁ : ParseState) (n : Nat) (members : Array TypeExpr) (s₂ : ParseState),
           (first.arrayWF && first.words.all (Word.ok T)) = true → Ready s₁ → s₁.target = T →
@@ -1890,6 +2001,80 @@ theorem typeArgStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array Type
 theorem keywordType_skel (name : String) : skel (TypeExpr.keyword sp name).tokens = [] := by
   simp only [TypeExpr.tokens, TypeExpr.words]; split <;> simp [keywordWord, identWord, skel, skelKind]
 
+/-- `s'` is `s` after tokens with the skeleton of `k`, on which the close scan
+passes no more often than on `k`. -/
+def PastBoth (s s' : ParseState) (k : List TokenKind) : Prop :=
+  PastSkel s s' (skel k) ∧ PastObs s s' k
+
+theorem PastBoth.refl (s : ParseState) : PastBoth s s [] := ⟨PastSkel.refl s, PastObs.refl s⟩
+
+theorem PastBoth.trans {s₁ s₂ s₃ : ParseState} {a b : List TokenKind} (h₁ : PastBoth s₁ s₂ a)
+    (h₂ : PastBoth s₂ s₃ b) : PastBoth s₁ s₃ (a ++ b) :=
+  ⟨(h₁.1.trans h₂.1).of_eq (skel_append a b).symm, h₁.2.trans h₂.2⟩
+
+theorem PastBoth.of_eq {s s' : ParseState} {a b : List TokenKind} (h : PastBoth s s' a) (e : a = b) :
+    PastBoth s s' b := e ▸ h
+
+theorem PastBoth.tok {s : ParseState} {x : Token} {r : List Token} {k : TokenKind} (hs : s.rest = x :: r)
+    (hk : x.kind = k) (ha : k ≠ .punct "=>") : PastBoth s (past s x r) [k] :=
+  hk ▸ ⟨PastSkel.tok hs, PastObs.tok hs (hk ▸ ha)⟩
+
+/-- One parameter of a function type, and the `,` after it when the loop goes
+on. -/
+theorem fnParamStep_skel {p : ParseM TypeExpr} (hp : SkelT p) {a a' : Array TypeParam} {b : Bool}
+    {s s' : ParseState} (hR : Ready s) (h : Parse.fnParamStep p a s = .ok (a', b) s') :
+    Ready s' ∧ ∃ q, a' = a.push q ∧ PastBoth s s' (q.tokens ++ if b then [.punct ","] else []) := by
+  simp only [Parse.fnParamStep] at h
+  rw [Parse.bind_ok] at h
+  obtain ⟨n, s₁, hn, h⟩ := h
+  obtain ⟨t, r, htk, -, hs, rfl, hR₁⟩ := readName_inv hR hn
+  rw [Parse.bind_ok] at h
+  obtain ⟨c, s₂, hc, h⟩ := h
+  obtain ⟨hck, r₂, hs₂, rfl, hR₂⟩ := expectPunct_inv hR₁ hc
+  rw [Parse.bind_ok] at h
+  obtain ⟨ty, s₃, hty, h⟩ := h
+  obtain ⟨hR₃, hP₃, hO₃⟩ := hp _ _ _ hR₂ hty
+  have hB : PastBoth s s₃ (TypeParam.tokens (.param n ty)) :=
+    ((PastBoth.tok hs htk (by simp)).trans ((PastBoth.tok hs₂ hck (by simp)).trans ⟨hP₃, hO₃⟩)).of_eq
+      (by simp [TypeParam.tokens])
+  obtain ⟨y, r₃, hs₃⟩ := hR₃.cons
+  rw [Parse.bind_eq (Parse.peek_eq hs₃)] at h
+  by_cases hy : y.isPunct "," = true
+  · have hyk : y.kind = .punct "," := by simpa [Token.isPunct] using hy
+    have hne : y.kind ≠ .eof := by rw [hyk]; simp
+    simp only [hy, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Parse.pure_bind] at h
+    rw [Parse.bind_eq (Parse.discard_eq (advance_past hR₃ hs₃ hne))] at h
+    simp only [Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact ⟨hR₃.past hs₃ (hR₃.more hs₃ hne), _, rfl, (hB.trans (PastBoth.tok hs₃ hyk (by simp))).of_eq (by simp)⟩
+  · simp only [hy, Bool.not_false, ↓reduceIte, Parse.pure_ok, Prod.mk.injEq] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact ⟨hR₃, _, rfl, hB.of_eq (by simp)⟩
+
+/-- The loop over the parameters of a function type reads them with `,`
+between them. -/
+theorem iterate_fnParams_skel {p : ParseM TypeExpr} (hp : SkelT p) :
+    ∀ (n : Nat) (a : Array TypeParam) (st : ParseState) (res : Array TypeParam) (s' : ParseState), Ready st →
+      Parse.iterate n a (Parse.fnParamStep p) st = .ok res s' →
+      Ready s' ∧ ∃ qs, qs ≠ [] ∧ res.toList = a.toList ++ qs ∧
+        PastBoth st s' (joined "," (qs.map TypeParam.tokens))
+  | 0, _, _, _, _, _, h => by simp only [Parse.iterate] at h; exact absurd h (outOfFuel_ne_ok _ _ _)
+  | n + 1, a, st, res, s', hR, h => by
+    rw [Parse.iterate_succ, Parse.bind_ok] at h
+    obtain ⟨⟨a', b⟩, s₁, h₁, h⟩ := h
+    obtain ⟨hR₁, q, rfl, hB⟩ := fnParamStep_skel hp hR h₁
+    cases b with
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Parse.pure_ok] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨hR₁, [q], by simp, by simp, hB.of_eq (by simp [joined])⟩
+    | true =>
+      obtain ⟨hR₂, qs, hne, hqs, hB₂⟩ := iterate_fnParams_skel hp n _ s₁ res s' hR₁ (by simpa using h)
+      refine ⟨hR₂, q :: qs, by simp, by simp [hqs], (hB.trans hB₂).of_eq ?_⟩
+      cases qs with
+      | nil => exact absurd rfl hne
+      | cons q' qs' => simp [joined]
+
 /-- The type parser reads tokens with the skeleton of the printed type. -/
 theorem types_skel : ∀ f : Nat,
     SkelT (Parse.parseType f) ∧ SkelT (Parse.parseArrayType f) ∧ SkelT (Parse.parsePrimaryType f)
@@ -1902,7 +2087,56 @@ theorem types_skel : ∀ f : Nat,
     · intro s t s' hR h
       obtain ⟨x, r, hs⟩ := hR.cons
       simp only [Parse.parseType] at h
-      rw [Parse.bind_eq (Parse.peek_eq hs)] at h
+      rw [Parse.bind_eq (Parse.peek_eq hs), Parse.bind_eq (Parse.peekAt_rest _ _),
+        Parse.bind_eq (Parse.peekAt_rest _ _)] at h
+      by_cases hfn : Parse.startsFunctionType x (s.rest[1]?.getD s.eof) (s.rest[2]?.getD s.eof) = true
+      · -- A function type.
+        have hx : x.kind = .punct "(" := by
+          simp only [Parse.startsFunctionType, Bool.and_eq_true, Token.isPunct, beq_iff_eq] at hfn; exact hfn.1
+        have hne : x.kind ≠ .eof := by rw [hx]; simp
+        rw [if_pos hfn, Parse.bind_eq (Parse.discard_eq (advance_past hR hs hne))] at h
+        have hR₁ := hR.past hs (hR.more hs hne)
+        have hB₁ : PastBoth s (past s x r) [.punct "("] := PastBoth.tok hs hx (by simp)
+        rw [Parse.bind_ok] at h
+        obtain ⟨params, s₂, hpar, h⟩ := h
+        obtain ⟨y, r₁, hs₁⟩ := hR₁.cons
+        simp only [Parse.fnParams] at hpar
+        rw [Parse.bind_eq (Parse.peek_eq hs₁)] at hpar
+        have hpB : Ready s₂ ∧ PastBoth (past s x r) s₂ (joined "," (params.toList.map TypeParam.tokens)) := by
+          by_cases hy : y.isPunct ")" = true
+          · simp only [hy, ↓reduceIte, Parse.pure_ok] at hpar
+            obtain ⟨rfl, rfl⟩ := hpar
+            exact ⟨hR₁, (PastBoth.refl _).of_eq (by simp [joined])⟩
+          · simp only [hy, Bool.false_eq_true, ↓reduceIte] at hpar
+            rw [Parse.pure_bind, Parse.bind_eq (Parse.budget_eq _)] at hpar
+            obtain ⟨hR₂, qs, -, hqs, hB⟩ := iterate_fnParams_skel ihT _ _ _ _ _ hR₁ hpar
+            exact ⟨hR₂, hB.of_eq (by simp [hqs])⟩
+        obtain ⟨hR₂, hB₂⟩ := hpB
+        rw [Parse.bind_ok] at h
+        obtain ⟨c₁, s₃, hc₁, h⟩ := h
+        obtain ⟨hc₁k, r₃, hs₂, rfl, hR₃⟩ := expectPunct_inv hR₂ hc₁
+        rw [Parse.bind_ok] at h
+        obtain ⟨c₂, s₄, hc₂, h⟩ := h
+        obtain ⟨hc₂k, r₄, hs₃, rfl, hR₄⟩ := expectPunct_inv hR₃ hc₂
+        obtain ⟨z, r₅, hs₄⟩ := hR₄.cons
+        rw [Parse.bind_eq (Parse.peek_eq hs₄)] at h
+        obtain ⟨hhead, h⟩ := fail_inv h
+        rw [Parse.bind_ok] at h
+        obtain ⟨res, s₅, hres, h⟩ := h
+        obtain ⟨hR₅, hP₅, hO₅⟩ := ihT _ _ _ hR₄ hres
+        obtain ⟨-, h⟩ := fail_inv h
+        rw [Parse.bind_eq (Parse.spanFrom_eq _ _)] at h
+        simp only [Parse.pure_ok] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have hr₄ : r₄ = z :: r₅ := by simpa [past] using hs₄
+        have hB₄ : PastBoth (past (past s₂ c₁ r₃) c₂ r₄) s₅ res.tokens := ⟨hP₅, hO₅⟩
+        have hBar : PastBoth (past s₂ c₁ r₃) (past (past s₂ c₁ r₃) c₂ r₄) [.punct "=>"] :=
+          ⟨(PastSkel.tok hs₃).of_eq (by rw [hc₂k]), PastObs.expressionArrow hs₃ hc₂k
+            (by rw [hr₄]; simpa using hhead)⟩
+        refine ⟨hR₅, ?_⟩
+        have hall := hB₁.trans (hB₂.trans ((PastBoth.tok hs₂ hc₁k (by simp)).trans (hBar.trans hB₄)))
+        refine ⟨hall.1.of_eq ?_, hall.2.of_eq ?_⟩ <;> rw [tokens_function] <;> simp
+      rw [if_neg hfn, Parse.pure_bind] at h
       -- The loop over the members after the first.
       have hloop : ∀ (first : TypeExpr) (s₀ s₁ : ParseState) (n : Nat) (members : Array TypeExpr) (s₂ : ParseState),
           Ready s₁ → PastSkel s₀ s₁ (skel first.tokens) → PastObs s₀ s₁ first.tokens →

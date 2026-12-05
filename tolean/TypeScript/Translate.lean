@@ -1336,6 +1336,7 @@ def translateType (t : TypeExpr) : TM Ty := do
         "declare type T = string | bigint and write T | null")
   match t with
   | .predicate s _ _ => reject s "type guards are not supported: the tag test and call-site narrowing must be checked"
+  | .function s _ _ => reject s "function types are not translated yet; step 33 of the plan adds them"
   | .keyword s "bigint" =>
     requireFeature s .bigint
     return .bigint
@@ -5617,7 +5618,12 @@ def typeNames (name : String) : TypeExpr → Bool
   | .array _ e | .indexed _ e _ | .paren _ e | .predicate _ _ e => typeNames name e
   | .union _ members | .tuple _ _ members => typesName name members
   | .object _ fields => typeFieldsName name fields
+  | .function _ params result => typeParamsName name params || typeNames name result
   | .keyword _ _ | .null _ | .literal _ _ => false
+
+def typeParamsName (name : String) : List TypeParam → Bool
+  | [] => false
+  | .param _ t :: ps => typeNames name t || typeParamsName name ps
 
 def typesName (name : String) : List TypeExpr → Bool
   | [] => false
@@ -6414,7 +6420,12 @@ def prepareInlineType : TypeExpr → TM Unit
   | .object span fields => discard (translateType (.object span fields))
   | .array _ type | .indexed _ type _ | .paren _ type | .predicate _ _ type => prepareInlineType type
   | .ref _ _ types | .union _ types | .tuple _ _ types => prepareInlineTypes types
+  | .function _ params result => do prepareInlineParamTypes params; prepareInlineType result
   | .keyword _ _ | .null _ | .literal _ _ => pure ()
+
+def prepareInlineParamTypes : List TypeParam → TM Unit
+  | [] => pure ()
+  | .param _ type :: params => do prepareInlineType type; prepareInlineParamTypes params
 
 def prepareInlineTypes : List TypeExpr → TM Unit
   | [] => pure ()
