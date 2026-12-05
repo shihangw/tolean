@@ -451,8 +451,12 @@ leaves a gap.
     prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
 31. **P2.** Error fields of Records and maps
-    ([#484](https://github.com/shihangw/tolean/issues/484)). This number is
-    reserved for [#485](https://github.com/shihangw/tolean/pull/485).
+    ([#484](https://github.com/shihangw/tolean/issues/484)). Fields of a
+    literal union of strings or a readonly interface landed for
+    [#483](https://github.com/shihangw/tolean/issues/483); see the
+    [decision](../decisions/2026-12-05-error-object-fields.md).
+    `Readonly<Record<K, V>>` and `ReadonlyMap` fields stay refused until the
+    thrown value can carry their key order and the throw can build them.
 32. **P1.** Lexical names in local functions
     ([#476](https://github.com/shihangw/tolean/issues/476)): a call of a
     local function finds each name it reads in the function's own scope,

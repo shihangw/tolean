@@ -1723,12 +1723,45 @@ def errorFieldStep (fields : Array CtorParam) : ParseM (Array CtorParam × Bool)
   endStatement
   return (fields.push field, true)
 
-/-- Separate declarations must have the same primitive annotation as their
-constructor parameter. Spans do not affect this comparison. -/
-def errorFieldType : Option TypeExpr → Option String
-  | some (.keyword _ n) =>
-    if ["number", "bigint", "boolean", "string"].contains n then some n else none
-  | _ => none
+mutual
+
+/-- Two type annotations are written the same way, apart from their spans.
+The parser cannot resolve type names, so the translator checks what the
+parameter's type means. -/
+def sameType : TypeExpr → TypeExpr → Bool
+  | .keyword _ a, .keyword _ b => a == b
+  | .null _, .null _ => true
+  | .literal _ (.string a), .literal _ (.string b) => a == b
+  | .literal _ (.number a), .literal _ (.number b) => a == b
+  | .literal _ (.bigint a), .literal _ (.bigint b) => a == b
+  | .literal _ (.bool a), .literal _ (.bool b) => a == b
+  | .ref _ a as, .ref _ b bs => a == b && sameTypes as bs
+  | .array _ a, .array _ b => sameType a b
+  | .indexed _ a k, .indexed _ b l => k == l && sameType a b
+  | .union _ as, .union _ bs => sameTypes as bs
+  | .paren _ a, .paren _ b => sameType a b
+  | .tuple _ r as, .tuple _ q bs => r == q && sameTypes as bs
+  | .object _ as, .object _ bs => sameFields as bs
+  | _, _ => false
+
+def sameTypes : List TypeExpr → List TypeExpr → Bool
+  | [], [] => true
+  | a :: as, b :: bs => sameType a b && sameTypes as bs
+  | _, _ => false
+
+def sameFields : List TypeField → List TypeField → Bool
+  | [], [] => true
+  | .field _ r n o a :: as, .field _ r' n' o' b :: bs =>
+    r == r' && n == n' && o == o' && sameType a b && sameFields as bs
+  | _, _ => false
+
+end
+
+/-- A separate declaration must have the same annotation as its constructor
+parameter. -/
+def errorFieldType : Option TypeExpr → Option TypeExpr → Bool
+  | some a, some b => sameType a b
+  | _, _ => false
 
 /-- Mark declared fields readonly and retain their declaration spans for
 diagnostics. The constructor checks still check the parameter's type. -/
@@ -1746,8 +1779,7 @@ def errorFieldsOK (fields params : Array CtorParam) : Bool :=
     match ps[0]? with
     | none => false
     | some p => ps.size == 1 && !p.readonly && !p.param.optional &&
-      (errorFieldType f.param.type).isSome &&
-      errorFieldType f.param.type == errorFieldType p.param.type
+      errorFieldType f.param.type p.param.type
 
 /-- TypeScript creates parameter-property fields before separately declared
 fields. The normalized parameters must preserve that order. -/
@@ -1822,7 +1854,7 @@ def parseClass (start : Pos) (exported : Bool) : ParseM Decl := do
   let _ ← expectPunct "("
   let params ← iterate (← budget) #[] (listStep ")" (fun _ => pure ()) parseCtorParam)
   unless errorFieldsOK fields params do
-    failAt t "each error field needs one required same-name parameter with the same primitive type"
+    failAt t "each error field needs one required same-name parameter with the same type annotation"
   unless errorFieldOrderOK fields params do
     failAt t "error field order must match parameter properties followed by separate declarations"
   let _ ← expectPunct ")"
