@@ -123,7 +123,7 @@ calls whose later argument selects a field of a direct literal.
 | Go | Lean | Refused |
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
-| Later: certificates for chained indexes, an index at a value that another index or a call gives | Certificates use two layers ([#406](https://github.com/shihangw/tolean/issues/406), [#425](https://github.com/shihangw/tolean/issues/425); see the [decision record](../decisions/2026-12-02-go-index-link-lemmas.md)). Layer 1 keeps main's legacy admission rule and index certificates byte-identical, including the 56 known failures that `knownMain` lists in tests/go/enumerate ([#454](https://github.com/shihangw/tolean/issues/454)). Only functions that main refuses reach layer 2, which uses the new tactic and never admits a failing proof. Each index rewrites to an encoded list, so an index of any depth through a parameter, a local or a loop element can have a certificate. Layer 2 still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write, and combinations whose proofs exceed the heartbeat limit. A function in layer 2 that branches or loops, itself or through a callee, reads at most two weighted levels: an index of structs or bools counts one more and adds to the deepest other index or callee. tests/go/enumerate covers 1,254 cases, including mixed reads in one loop and branches without a loop, with int, string, bool and struct leaves, struct fields, methods, aliases, helpers, loops and writes. No layer 2 case fails in Lean. Chained indexes need the position of an index to be read back as a value of the printed function, not split on | Layer 2 leaves a function out when its proof exceeds the limit; the corpus package `index3` lists those functions in its `uncovered` file, and `deepIndex` allows only indexes whose slice and position the syntax shows |
+| Later: certificates for chained indexes, an index at a value that another index or a call gives | Both admission layers now use compositional link lemmas ([decision](../decisions/2026-12-04-go-compositional-links.md)). All 322 emitted certificates in the 1,254-shape enumerator compile. No known proof failures are tolerated. Admission still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write. The existing depth caps remain until a separate admission change tests their wider fragment | The corpus package `index3` lists the functions that remain refused in its `uncovered` file. `deepIndex` and `branchIndex` keep their explicit reasons |
 | Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
@@ -134,6 +134,24 @@ calls whose later argument selects a field of a direct literal.
 | Check | What it does |
 |---|---|
 | Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+
+### Compositional Go link lemmas
+
+Done for #454. Both admission layers now use the same proof, which rewrites
+each operation after its arguments have values. The index and write lemmas
+commute with the encoder, and the branch lemmas preserve the condition.
+The former 56 failing certificate packages all compile. Of these, 51 now
+certify the root; five already refused the root and now compile its helper's
+certificate. The enumerator reports 180 compiled roots, 596 refused roots
+and 478 shapes outside the translator. It checks 322 certificates and
+reports zero admitted-but-failing certificates.
+
+The [decision record](../decisions/2026-12-04-go-compositional-links.md)
+lists every new auxiliary theorem. It also records the unchanged depth
+caps. These lemmas have no mathematical depth limit, but this change does
+not broaden admission or claim that all larger combinations fit the proof
+budget. Chained positions, additional writes and broader control flow need
+their own admission tests before those caps can change.
 
 ### Certificate proof budgets
 

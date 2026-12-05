@@ -36,8 +36,6 @@ import (
 	"tolean/tests/go/internal/certcheck"
 )
 
-const tolean = "../../.lake/build/bin/tolean"
-
 // A kase is one package to certify: its name, its source and the
 // functions to root the translation at.
 type kase struct {
@@ -317,70 +315,6 @@ var fixed = []kase{
 	{"NestedLoop", "package p\n\nfunc F(g [][]int) int {\n\tn := 0\n\tfor i := 0; i < len(g); i++ {\n\t\tfor j := 0; j < len(g[i]); j++ {\n\t\t\tn += g[i][j]\n\t\t}\n\t}\n\treturn n\n}\n", []string{"F"}},
 }
 
-// knownMain holds the cases whose certificate main generates at 5a9902d
-// and Lean rejects there too (#454). The certificate keeps main's
-// admission and proof for every function that main admits (#425), so
-// these cases fail the same way here. The run counts them apart and
-// fails when one of them compiles, so that the list stays exact.
-var knownMain = map[string]bool{
-	"BranchBool1HelperD2":       true,
-	"BranchBool1IntD2":          true,
-	"BranchBool1PtD2":           true,
-	"BranchBool2HelperD1":       true,
-	"BranchBool2HelperD2":       true,
-	"BranchBool2IntD1":          true,
-	"BranchBool2IntD2":          true,
-	"BranchBool2PtD1":           true,
-	"BranchBool2PtD2":           true,
-	"BranchParamPtD1":           true,
-	"BranchParamPtD2":           true,
-	"D1BoolLitW0":               true,
-	"D1IntLitCallW0":            true,
-	"D1IntLitW0":                true,
-	"D1PtFieldParamCallLoopW0":  true,
-	"D1PtFieldParamCallRangeW0": true,
-	"D1PtFieldParamCallW0":      true,
-	"D1PtFieldParamLoopW0":      true,
-	"D1PtFieldParamW0":          true,
-	"D2BoolLitCallLoopW0":       true,
-	"D2BoolLitCallRangeW0":      true,
-	"D2BoolLitCallW0":           true,
-	"D2BoolLitW0":               true,
-	"D2BoolParamCallLoopW0":     true,
-	"D2BoolParamCallRangeW0":    true,
-	"D2BoolParamCallW0":         true,
-	"D2BoolParamW0":             true,
-	"D2IntLitW0":                true,
-	"D2PtFieldParamCallLoopW0":  true,
-	"D2PtFieldParamCallRangeW0": true,
-	"D2PtFieldParamCallW0":      true,
-	"D2PtFieldParamLoopW0":      true,
-	"D2PtFieldParamW0":          true,
-	"D2StrLitW0":                true,
-	"MixedBool1HelperD2":        true,
-	"MixedBool1LoopD2":          true,
-	"MixedBool1OuterD2":         true,
-	"MixedBool2HelperD1":        true,
-	"MixedBool2HelperD2":        true,
-	"MixedBool2LoopD1":          true,
-	"MixedBool2LoopD2":          true,
-	"MixedBool2OuterD1":         true,
-	"MixedBool2OuterD2":         true,
-	"MixedPt1HelperD1":          true,
-	"MixedPt1HelperD2":          true,
-	"MixedPt1LoopD1":            true,
-	"MixedPt1LoopD2":            true,
-	"MixedPt1OuterD1":           true,
-	"MixedPt1OuterD2":           true,
-	"MixedPt2HelperD1":          true,
-	"MixedPt2HelperD2":          true,
-	"MixedPt2LoopD1":            true,
-	"MixedPt2LoopD2":            true,
-	"MixedPt2OuterD1":           true,
-	"MixedPt2OuterD2":           true,
-	"TwoBoolLoop":               true,
-}
-
 // keep trims the grid to what each leaf needs, since every case that
 // certifies a function costs a Lean run of half a minute or more. Int and
 // string leaves keep the whole grid, with the parameter alias added
@@ -596,15 +530,6 @@ func main() {
 			defer wg.Done()
 			for i := range work {
 				results[i] = check(root, cases[i])
-				if knownMain[cases[i].name] {
-					switch results[i].status {
-					case "FAILED":
-						results[i].status = "known-main-failure"
-					case "compiled":
-						results[i].status = "INVALID"
-						results[i].detail = "listed in knownMain (#454), but Lean accepts it: " + results[i].detail
-					}
-				}
 				r := results[i]
 				fmt.Printf("%-32s %s %s\n", r.name, r.status, firstLine(r.detail))
 			}
@@ -616,9 +541,13 @@ func main() {
 	close(work)
 	wg.Wait()
 	counts := map[string]int{}
+checked := 0
 	var failed []result
 	for _, r := range results {
 		counts[r.status]++
+if strings.HasPrefix(r.detail, "certified ") {
+checked++
+}
 		if r.status == "FAILED" || r.status == "INVALID" {
 			failed = append(failed, r)
 		}
@@ -633,6 +562,7 @@ func main() {
 		fmt.Printf(" %s %d", k, counts[k])
 	}
 	fmt.Println()
+fmt.Printf("Lean-checked certificates: %d; admitted-but-failing: %d\n", checked, counts["FAILED"])
 	for _, r := range failed {
 		fmt.Printf("\n%s %s\n%s\n", r.status, r.name, r.detail)
 	}
@@ -666,16 +596,23 @@ func check(root string, s kase) result {
 	for _, root := range s.roots {
 		args = append(args, "--root", root)
 	}
-	args = append(args, module, "Repro", src)
+args = append(args, module, "Repro", "p.go")
+// Keep the source path in generated headers stable so certcheck can
+// reuse a kernel-checked certificate, independent of this temporary directory.
+translate := func(prefix ...string) ([]byte, error) {
+cmd := exec.Command(filepath.Join(root, ".lake/build/bin/tolean"), append(prefix, args...)...)
+cmd.Dir = dir
+return cmd.CombinedOutput()
+}
 	// A form that the translation refuses is outside the certificate.
-	out, err := exec.Command(tolean, append([]string{"translate-go"}, args...)...).CombinedOutput()
+out, err := translate("translate-go")
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && !strings.Contains(string(out), "uncaught exception") {
 			return result{r.name, "untranslated", string(out)}
 		}
 		return result{r.name, "INVALID", string(out) + "\n" + text}
 	}
-	out, err = exec.Command(tolean, append([]string{"translate-go", "--certify"}, args...)...).CombinedOutput()
+out, err = translate("translate-go", "--certify")
 	if err != nil {
 		if strings.Contains(string(out), "there is no function to certify") {
 			return result{r.name, "refused", reason(string(out))}

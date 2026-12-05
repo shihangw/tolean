@@ -552,6 +552,21 @@ interpreter returns for the same call, or panics with the same message. The
 parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
 
+The link proof composes equations for the individual Go operations. An
+index of an encoded slice encodes the native element, and a write encodes
+the native write. The index lemma also checks the zero value used outside
+the bounds. Encoding a branch preserves its condition, so a field read or
+a Boolean test can use the result without splitting the index again.
+Both historical tactic names, `go_link` and `go_deep_link`, use this proof.
+The [decision record](../decisions/2026-12-04-go-compositional-links.md)
+lists the lemmas and the remaining admission limits.
+
+The shape enumerator checks every emitted certificate, including one that
+covers only a helper. Its 1,254 shapes have no admitted certificate that
+Lean rejects. There is no list of tolerated proof failures. The admission
+rules have not expanded: chained indexes and the existing depth limits
+still receive explicit refusal reasons.
+
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
 a slice of one, also
