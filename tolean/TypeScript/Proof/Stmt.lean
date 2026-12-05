@@ -6320,20 +6320,42 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel)
   | none =>
     simp only [Bool.false_eq_true, ite_false, ite_self] at h
     simp only [bind_ok, fuelLimit_ok] at h
-    obtain ⟨_, _, ⟨rfl, rfl⟩, code, s₂, hcode, env', s₃, hdecl, rb, s₄, hrb, h⟩ := h
-    simp only [pure_ok] at h
-    obtain ⟨rfl, -⟩ := h
-    obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
+    obtain ⟨_, _, ⟨rfl, rfl⟩, code, s₂, hcode, h⟩ := h
     have hsim := (expr_sound m fs fuel hc _).1 _ _ _ _ _ _ hcode
-    exact decl_sim m fs fuel (d := ⟨kind, name, none, some init⟩) rfl (by simpa using hconst) hfresh rfl
-      (fun ρo o ho => by
-        simp only [IR.Body.exec, eval_withType] at ho
-        cases hw : IR.Expr.eval fs fuel ρo code.value with
-        | none => simp [hw] at ho
-        | some w =>
-          exact ⟨w, fun ρs ha hs => hsim ρs ρo w ha hs (by rwa [eval_value] at hw),
-            by simpa [hw] using ho⟩)
-      (ihS _ _ _ _ _ _ hrb)
+    -- An object literal that hoisting moved out of a `throw` gets the
+    -- parameter's type, as a declared type would give it.
+    cases hdt : objectArgType env name init rest with
+    | some t =>
+      simp only [hdt, ite_state] at h
+      split at h
+      · simp only [bind_ok, pure_ok] at h
+        obtain ⟨env', s₃, hdecl, rb, s₄, hrb, rfl, -⟩ := h
+        obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
+        exact decl_sim m fs fuel (d := ⟨kind, name, none, some init⟩) rfl (by simpa using hconst) hfresh rfl
+          (fun ρo o ho => by
+            simp only [IR.Body.exec, eval_withType] at ho
+            cases hw : IR.Expr.eval fs fuel ρo code.value with
+            | none => simp [hw] at ho
+            | some w =>
+              exact ⟨w, fun ρs ha hs => hsim ρs ρo w ha hs (by rwa [eval_value] at hw),
+                by simpa [hw] using ho⟩)
+          (ihS _ _ _ _ _ _ hrb)
+      · simp at h
+    | none =>
+      simp only [hdt, bind_ok] at h
+      obtain ⟨env', s₃, hdecl, rb, s₄, hrb, h⟩ := h
+      simp only [pure_ok] at h
+      obtain ⟨rfl, -⟩ := h
+      obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
+      exact decl_sim m fs fuel (d := ⟨kind, name, none, some init⟩) rfl (by simpa using hconst) hfresh rfl
+        (fun ρo o ho => by
+          simp only [IR.Body.exec, eval_withType] at ho
+          cases hw : IR.Expr.eval fs fuel ρo code.value with
+          | none => simp [hw] at ho
+          | some w =>
+            exact ⟨w, fun ρs ha hs => hsim ρs ρo w ha hs (by rwa [eval_value] at hw),
+              by simpa [hw] using ho⟩)
+        (ihS _ _ _ _ _ _ hrb)
   | some annotation =>
     simp only at h
     repeat' split at h
