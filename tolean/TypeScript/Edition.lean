@@ -247,6 +247,14 @@ inductive Feature where
   `$0` and a `$n` or `$nn` past the last capture, because ES2015 to ES2022
   leave them to the engine. -/
   | regexpReplace
+  /-- String.prototype.match with a regular expression (ES2024
+  §22.1.3.13), which calls RegExp.prototype[@@match] (§22.2.6.8): without
+  `g`, RegExpExec and the array of RegExpBuiltinExec (§22.2.7.2), the
+  match and then its captures, `undefined` for one that did not take part;
+  with `g`, the loop over every match, which advances past an empty match
+  with AdvanceStringIndex (§22.2.7.3); `null` when nothing matches. The
+  subset leaves out the properties `index`, `input` and `groups`. -/
+  | regexpMatch
   /-- The regular expression flag `s` (dotAll), with which `.` also matches
   a line terminator: RegExpInitialize and CharacterClassEscape
   (ES2024 §22.2.3.1 and §22.2.2.7). It dates from ES2018. -/
@@ -361,6 +369,7 @@ def Feature.since : Feature → Edition
   | .countedFor | .caughtError => .es2015
   | .regexp => .es2015
   | .regexpReplace => .es2015
+  | .regexpMatch => .es2015
   | .regexpDotAll => .es2018
   | .regexpSticky => .es2015
   | .regexpUnicode => .es2015
@@ -393,6 +402,7 @@ def Feature.describe : Feature → String
   | .localGuardReturn => "a local function that changes captured variables and starts with guards, 'if (c) return e;', that return early"
   | .regexp => "regular expressions"
   | .regexpReplace => "regular expression replacement"
+  | .regexpMatch => "String.prototype.match with a regular expression"
   | .regexpDotAll => "the regular expression flag 's'"
   | .regexpSticky => "the regular expression flag 'y'"
   | .regexpUnicode => "the regular expression flag 'u'"

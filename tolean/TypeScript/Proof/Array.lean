@@ -7,7 +7,47 @@ array traversals without keeping separate unindexed algorithms.
 -/
 namespace tolean.TypeScript.ArrayCallback
 
+/-- An empty search never evaluates its callback, even under a branch guard. -/
+@[simp] theorem find_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) (want : Bool) :
+    find truthy indexValue apply want [] = some none := rfl
+
+@[simp] theorem findIndex_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    findIndex truthy indexValue apply [] = some none := rfl
+
+@[simp] theorem any_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    any truthy indexValue apply [] = some false := rfl
+
+@[simp] theorem every_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    every truthy indexValue apply [] = some true := rfl
+
+@[simp] theorem findLast_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    findLast truthy indexValue apply [] = some none := rfl
+
 variable {α β σ : Type}
+
+/-- Concrete folds compute without losing the index passed to later steps.
+Symbolic input lists keep the higher-order linking lemmas applicable. -/
+@[simp] theorem reduce_nil (indexValue : Nat → α) (apply : Callback.Apply α) (init : α) :
+    reduce indexValue apply init [] = some init := rfl
+
+@[simp] theorem reduce_cons (indexValue : Nat → α) (apply : Callback.Apply α)
+    (init x : α) (xs : List α) :
+    reduce indexValue apply init (x :: xs) =
+      (apply [init, x, indexValue 0]).bind (fun acc =>
+        fold (fun i a y => apply [a, y, indexValue i]) 1 acc xs) := rfl
+
+@[simp] theorem fold_nil (step : Nat → σ → α → Option σ) (i : Nat) (a : σ) :
+    fold step i a [] = some a := rfl
+
+@[simp] theorem fold_cons (step : Nat → σ → α → Option σ) (i : Nat) (a : σ)
+    (x : α) (xs : List α) :
+    fold step i a (x :: xs) =
+      (step i a x).bind (fun next => fold step (i + 1) next xs) := rfl
 
 theorem map_nil (indexValue : Nat → α) (apply : Callback.Apply α) (start : Nat) :
     map indexValue apply start [] = some [] := rfl

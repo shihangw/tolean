@@ -1,6 +1,7 @@
 import tolean.TypeScript.Syntax.Parser
 import tolean.TypeScript.Certify.Term
 import tolean.TypeScript.Certify.Record
+import tolean.TypeScript.Certify.Match
 import tolean.TypeScript.Spec.Eval
 import tolean.Runtime.LoopResult
 import tolean.TypeScript.Translate
@@ -745,6 +746,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- own declarations under "".
   let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
   let parsed ← (Syntax.parse source target).mapError (·.render file)
+  if let some why := Match.check decls (sourceIdents source target) then
+    throw s!"{file}: {Match.reason why}"
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
   -- assumption, which every theorem that uses it names.
   let trustedSpans := match Translate.trustedAliases file target source.toList.toArray
