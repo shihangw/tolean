@@ -28,6 +28,12 @@ open tolean.TypeScript.Eval (Val)
 
 variable {N : Type} [JSNumber N]
 
+/-- Keep bounded universal decisions in the same Boolean form as callbacks. -/
+@[simp] theorem list_all_decide {α : Type} (xs : List α) (p : α → Prop) [DecidablePred p] :
+    decide (∀ x ∈ xs, p x) = xs.all (fun x => decide (p x)) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true, decide_eq_true_eq]
+
 omit [JSNumber N] in
 /-- A field codec that reads its own encoding also reads a whole record. -/
 theorem decRecord_encRecord {V : Type} (enc : V → Val N)

@@ -1,6 +1,7 @@
 import tolean.TypeScript.Syntax.Parser
 import tolean.TypeScript.Certify.Term
 import tolean.TypeScript.Certify.Record
+import tolean.TypeScript.Certify.Match
 import tolean.TypeScript.Spec.Eval
 import tolean.Runtime.LoopResult
 import tolean.TypeScript.Translate
@@ -745,6 +746,30 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- own declarations under "".
   let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
   let parsed ← (Syntax.parse source target).mapError (·.render file)
+  -- Follow calls conservatively, so returning a match through a helper
+  -- cannot bypass the syntax boundary at its eventual callback consumer.
+  let mut matchFns := decls.filterMap fun
+    | .function name _ _ body =>
+      if body.mentions (fun _ => false) Match.operation then some name else none
+    | _ => none
+  for _ in [:decls.length] do
+    for d in decls do
+      if let .function name _ _ body := d then
+        if !matchFns.contains name && matchFns.any (fun n => body.calls ⟨"", n⟩) then
+          matchFns := name :: matchFns
+  for name in matchFns do
+    unless parsed.decls.any (fun d =>
+        match d with
+        | .function _ _ n _ _ _ _ => n == name && Match.admitted d
+        | _ => false) do
+      throw s!"{file}: {name}: {Match.reason}"
+  for d in decls do
+    match d with
+    | .function .. => pure ()
+    | _ =>
+      if d.mentions (fun _ => false) Match.operation ||
+          d.refs.any (fun r => r.file == "" && matchFns.contains r.name) then
+        throw s!"{file}: {Match.reason}"
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
   -- assumption, which every theorem that uses it names.
   let trustedSpans := match Translate.trustedAliases file target source.toList.toArray

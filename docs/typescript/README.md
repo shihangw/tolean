@@ -504,27 +504,69 @@ must follow each other from index 0. A result is read by index, by `?.[i]`,
 by `length` and by `for...of`. Its `index`, `input` and `groups`
 properties are refused; the result is modeled as a plain array. The Lean
 output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
-`replace` uses. Certificates also cover callback chains on a guarded result
-or on `match(...) ?? []`. For example, a `map` followed by `find` may expose
-a search result only after the certificate splits the match result. The
-linker resolves optional receivers before searches over them. It repeats
-these steps after generic branch splits too, because a block callback can
-expose another search there. It preserves search equations during the split
-loop. If Lean generates distinct helper functions for the same callback,
-the linker compares their search results by definitional equality.
-Search membership and predicate facts discharge inconsistent
-branches. These rules also cover nested searches and early-return block
-predicates, as well as `findLast`, `findIndex`, `some`, `every` and `filter`
-after `map`.
+`replace` uses.
 
-The variant check in `tests/typescript/checkMatchConsumers.ts` tests both
-computed match results and nullable-array parameters across those callback
-forms and guards. It checks every emitted certificate with Lean and reports
-each translation refusal with its reason. Existing restrictions still
-apply: `find` and `findLast` on arrays with optional elements are refused
-unless a preceding `map` produces non-optional elements. A guard inside a
-callback can also be refused when callback lowering cannot carry its
-narrowed receiver. The linker adds no new certificate refusal.
+**Certificates admit a narrower syntax than translation.** The certificate
+command checks the actual translated match operation and follows calls to
+functions that use it. Such a function must have one parameter declared as
+`string`, no type parameters, and one of these bodies:
+
+- A single `return s.match(/pattern/flags);`.
+- One `const r = s.match(/pattern/flags);`, followed by one of the three
+  Boolean consumer forms below.
+
+The regular expression must be a literal that translation supports. Its
+pattern and flags are parameters of the primitive match linking theorem.
+Bound names may differ from these examples, except that `undefined` cannot
+be bound and a local must not redeclare its parameter. Parentheses do not affect the check.
+The receiver binding and callback parameters must not have type annotations.
+
+The three consumer forms are `return C(r ?? []);`,
+`return r === null ? false : C(r);`, and
+`if (r !== null) { return C(r); } return false;`.
+Here `C` is one terminal consumer, optionally preceded by exactly one
+`map(x => x ?? "")` or `filter(x => x !== undefined)`. The terminal consumer
+is `find`, `findLast`, `findIndex`, `some` or `every`. Its predicate has
+exactly one of these bodies:
+
+```ts
+x => E.length > 1
+x => { const y = E.length > 1; return y; }
+x => { if (E === "") return false; return E.length > 1; }
+```
+
+`E` is `x` after the preprocessing map, and `(x ?? "")` otherwise.
+The Boolean result of `find` and `findLast` must be written
+`(search ?? "") !== ""`. The result of `findIndex` must be `search >= 0`.
+The other two consumers already return a Boolean. Existing translation
+restrictions refuse `find` and `findLast` without the preprocessing map,
+because their elements could be `undefined`.
+
+This grammar has callback nesting depth one and consumer chain length at
+most two. It permits no other statements, stored search results, captured
+variables, arbitrary predicates, nested matches, indexed reads, loops, or
+calls through user helpers. Those forms still translate, but the certificate
+command refuses them with `match-fed certificate outside the checked grammar`
+and points to [#482](https://github.com/shihangw/tolean/issues/482).
+The rule does not inspect nullable-array parameter functions that do not
+use match, or alter any certificate that main emitted before match support.
+
+`tests/typescript/checkMatchConsumers.ts` enumerates every structural schema
+in this grammar, modulo bound names and the literal regular expression.
+It also checks the corresponding nullable-parameter controls. There are
+271 variants: 199 certificates pass Lean and 72 have the inherited
+translation refusal above. Negative fixtures check the grammar boundary.
+`checkMainCompatibility.ts` compares certificate emission status and exact
+translation bytes for every main-accepted corpus input.
+
+The linker also normalizes the Boolean decision of a bounded universal
+predicate to `List.all`. Empty searches reduce without evaluating their
+callbacks, including under implications from early returns. These general
+rules apply to nullable-array parameters too. Required nullable controls
+that failed on main now certify, but this does not widen the match grammar.
+A failing certificate is an incomplete proof that Lean rejects, not an
+incorrect theorem. Issue #482 tracks widening the checked grammar and the
+inherited nullable-array examples.
 A string argument, more than one argument, `matchAll` and
 `RegExp.prototype.exec` are refused. See the
 [match decision](../decisions/2026-12-04-regexp-match.md).

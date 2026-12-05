@@ -7,6 +7,27 @@ array traversals without keeping separate unindexed algorithms.
 -/
 namespace tolean.TypeScript.ArrayCallback
 
+/-- An empty search never evaluates its callback, even under a branch guard. -/
+@[simp] theorem find_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) (want : Bool) :
+    find truthy indexValue apply want [] = some none := rfl
+
+@[simp] theorem findIndex_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    findIndex truthy indexValue apply [] = some none := rfl
+
+@[simp] theorem any_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    any truthy indexValue apply [] = some false := rfl
+
+@[simp] theorem every_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    every truthy indexValue apply [] = some true := rfl
+
+@[simp] theorem findLast_nil (truthy : α → Bool) (indexValue : Nat → α)
+    (apply : Callback.Apply α) :
+    findLast truthy indexValue apply [] = some none := rfl
+
 variable {α β σ : Type}
 
 theorem map_nil (indexValue : Nat → α) (apply : Callback.Apply α) (start : Nat) :

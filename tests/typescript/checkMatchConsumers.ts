@@ -1,5 +1,7 @@
 /**
- * Check the cross product of nullable receivers and callback search forms.
+ * Enumerate the admitted match grammar and its nullable-parameter controls.
+ * The regular expression and bound names are parameters of each syntax
+ * schema. Nested callbacks and stored search results are refusal fixtures.
  * After `lake build`, run `node tests/typescript/checkMatchConsumers.ts 1/36`
  * inside the bounded certificate gate, and repeat for the other shards.
  */
@@ -63,42 +65,36 @@ function search(array: string, pre: string, consumer: Consumer, body: Body,
 }
 
 let index = 0;
-for (const source of ['match', 'parameter']) {
+for (const source of ['match', 'parameter', 'direct']) {
   for (const pre of ['map', 'filter', 'none']) {
     for (const consumer of ['find', 'findLast', 'findIndex', 'some', 'every'] as const) {
       for (const body of ['expression', 'block', 'early'] as const) {
-        for (const depth of [1, 2]) {
+        for (const depth of [1]) {
           for (const guard of ['coalesce', 'ternary', 'if'] as const) {
+            if (source === 'direct' && !(pre === 'map' && consumer === 'find' &&
+              body === 'expression' && guard === 'coalesce')) continue;
             const selected = index++ % total === part - 1;
             if (!selected) continue;
-            const name = `${source}_${pre}_${consumer}_${body}_${depth}_${guard}`;
+            const name = source === 'direct' ? 'direct_match'
+              : `${source}_${pre}_${consumer}_${body}_${depth}_${guard}`;
             const module = `Case${name}`;
             const input = resolve(work, `${module}.ts`);
             const output = resolve(work, `${module}.lean`);
             const cert = resolve(work, `${module}Cert.lean`);
-            const parameter = source === 'match' ? 's: string'
-              : depth === 1 ? 'm: ReadonlyArray<string | undefined> | null'
-              : 'm: ReadonlyArray<ReadonlyArray<string | undefined> | null> | null';
-            const receiver = source === 'match' ? 's.match(/(?:ab)/g)' : 'm';
-            const use = (array: string) => {
-              if (depth === 1) return search(array, pre, consumer, body);
-              const inner = source === 'match' ? '(item ?? "").match(/(?:ab)/g)' : 'item';
-              // The guard axis belongs to the function's outer receiver.
-              // Inner ternaries exercise dependent result equations too.
-              const nested = guarded('n', guard === 'if' ? 'coalesce' : guard,
-                'false', xs => search(xs, pre, consumer, body));
-              const mapped = `${array}.map(item => { const n = ${inner}; ${nested} })`;
-              // Turn the inner result back into strings for the outer search.
-              const strings = `${mapped}.map(x => x ? "ab" + "" : "" + "")`;
-              return search(strings, pre, consumer, body, false);
-            };
+            const parameter = source === 'parameter'
+              ? 'm: ReadonlyArray<string | undefined> | null' : 's: string';
+            const receiver = source === 'parameter' ? 'm' : 's.match(/(?:ab)/g)';
+            const use = (array: string) => search(array, pre, consumer, body);
             const text = `// certify: required\nexport function f(${parameter}): boolean {\n` +
               `const r = ${receiver};\n${guarded('r', guard, 'false', use)}\n}\n`;
-            writeFileSync(input, text);
+            const program = source === 'direct'
+              ? 'export function f(s: string): Array<string | undefined> | null {\n' +
+                'return s.match(/(?:ab)/g);\n}\n' : text;
+            writeFileSync(input, program);
             inputs.push(input);
             try {
               const checked = resolve(work, `${module}.checked`);
-              const key = createHash('sha256').update(fingerprint).update(text).digest('hex');
+              const key = createHash('sha256').update(fingerprint).update(program).digest('hex');
               if (existsSync(checked) && readFileSync(checked, 'utf8') === key) {
                 results.push({ name, status: 'proved' });
                 writeFileSync(resolve(work, 'results.json'), JSON.stringify(results, null, 2));
