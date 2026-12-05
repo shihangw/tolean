@@ -80,7 +80,7 @@ deriving BEq, Repr, Inhabited, DecidableEq
 inductive StringMethod where
   | startsWith | endsWith | includes | indexOf | trim | trimStart | trimEnd | split
   | at | slice | padStart | padEnd | toUpperCase | toLowerCase
-  | regexpReplace | regexpReplaceAll
+  | regexpReplace | regexpReplaceAll | regexpMatch
 deriving BEq, Repr, Inhabited, DecidableEq
 
 def StringMethod.name : StringMethod → String
@@ -89,6 +89,7 @@ def StringMethod.name : StringMethod → String
   | .split => "split" | .at => "at" | .slice => "slice" | .padStart => "padStart"
   | .padEnd => "padEnd" | .toUpperCase => "toUpperCase" | .toLowerCase => "toLowerCase"
   | .regexpReplace => "replace" | .regexpReplaceAll => "replaceAll"
+  | .regexpMatch => "match"
 
 /-- An integer literal as a Lean term, in parentheses when it is negative. -/
 def intTerm (k : Int) : String := if 0 ≤ k then s!"{k}" else s!"({k})"
@@ -606,6 +607,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
     let call := match method, terms with
       | .regexpReplace, [r, replacement] | .regexpReplaceAll, [r, replacement] =>
         s!"{leanName names "JSRegExp.Regex"}.replace {r} {argument s} {replacement}"
+      | .regexpMatch, [r] => s!"{leanName names "JSRegExp.Regex"}.stringMatch {r} {argument s}"
       | _, _ => s!"{str}.{method.leanName args.length} {" ".intercalate (argument s :: terms)}"
     if method == .indexOf then s!"({js}.ofSafeInt (N := {names.typeParam}) ({call}))"
     else s!"({call})"
@@ -730,7 +732,8 @@ def ExprExt.onDate : ExprExt → Bool
 
 def ExprExt.onRegExp : ExprExt → Bool
   | .regexpLiteral _ | .regexpTest | .regexpTestFresh => true
-  | .stringMethod .regexpReplace _ | .stringMethod .regexpReplaceAll _ => true
+  | .stringMethod .regexpReplace _ | .stringMethod .regexpReplaceAll _
+  | .stringMethod .regexpMatch _ => true
   | _ => false
 
 /-- The operation names `JSBigInt`, so the output imports its model. -/

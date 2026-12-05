@@ -1648,6 +1648,7 @@ theorem exprCore_optIndex_sound {F : Nat}
       simp only [pure_ok] at h
       obtain ⟨rfl, _⟩ := h
       intro ρs ρo v ha hs hv
+      rw [eval_flattenIndex] at hv
       simp only [IR.Expr.eval, IR.Expr.evalList] at hv
       rw [nullableConditionalReceiver_eval] at hv
       cases hx : IR.Expr.eval fs fuel ρo o.value with
@@ -1677,6 +1678,7 @@ theorem exprCore_optIndex_sound {F : Nat}
     · simp only [pure_ok] at h
       obtain ⟨rfl, _⟩ := h
       intro ρs ρo v ha hs hv
+      rw [eval_flattenIndex] at hv
       simp only [IR.Expr.eval, IR.Expr.evalList] at hv
       rw [nullableConditionalReceiver_eval] at hv
       cases hx : IR.Expr.eval fs fuel ρo o.value with
