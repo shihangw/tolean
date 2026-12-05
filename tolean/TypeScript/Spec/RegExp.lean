@@ -297,17 +297,6 @@ def getSubstitution (input : List UInt16) (position matchEnd : Nat)
   | u :: rest => u :: getSubstitution input position matchEnd captures rest
 termination_by l => l.length
 
-/-- String.prototype.replace with a regular expression that has no `g`
-flag: RegExp.prototype[@@replace] (ES2024 §22.2.6.11) replaces the first
-match, and GetSubstitution (§22.1.3.19.1) expands the replacement. -/
-def Regex.replaceFirst (r : Regex) (input replacement : JSString) : JSString :=
-  match search r.flags input r.pattern r.captureCount with
-  | none => input
-  | some (start, state) =>
-    ⟨input.units.take start ++
-      getSubstitution input.units start state.pos.val state.captures replacement.units ++
-      input.units.drop state.pos.val⟩
-
 /-- `lastIndex` after a match from `position` to `matchEnd`: its end, or one
 past it when the match is empty. -/
 def advance (position matchEnd : Nat) : Nat :=
@@ -350,37 +339,77 @@ theorem advanceIn_le (unicode : Bool) (input : JSString) (position matchEnd : Na
   · exact advanceUnicode_le input position matchEnd h
   · have := advance_le position matchEnd; omega
 
-/-- The loop of RegExp.prototype[@@replace] (§22.2.6.11) with `g`, from
-`lastIndex` `start`, after the input up to `last` (nextSourcePosition)
-has been accounted for. Step 11.c.iii advances `lastIndex` by one past an
-empty match, with AdvanceStringIndex (§22.2.7.3): by one code unit
-without `u`, and by one code point with it (`advanceIn`). Each match starts at or after `start`, so the
-accumulation of step 14.l always applies, and it ends at or after its start.
-The guard `start < next` makes the recursion total; on a match it always
-holds. -/
-def replaceGlobalFrom (r : Regex) (input replacement : JSString) (start last : Nat) : List UInt16 :=
+/-- The matches of the loop that RegExp.prototype[@@match] (§22.2.6.8) and
+RegExp.prototype[@@replace] (§22.2.6.11) run with `g`, from `lastIndex`
+`start`, each as its start and its final state. After a match, `lastIndex`
+is its end, or one character past it when it is empty: by one code unit
+without `u` and one code point with it (AdvanceStringIndex, §22.2.7.3, as
+`advanceIn`). With `y`, `searchFrom` tries only `lastIndex`, so the loop
+stops at the first failure, as RegExpBuiltinExec does (§22.2.7.2). Each
+match starts at or after `start`, so the guard `start < next` always holds
+on a match; it makes the recursion total. -/
+def matchesFrom (r : Regex) (input : JSString) (start : Nat) : List (Nat × State input.units.length) :=
   match searchFrom r.flags input r.pattern r.captureCount start with
-  | none => input.units.drop last
+  | none => []
   | some (position, state) =>
-    (input.units.drop last).take (position - last) ++
-      getSubstitution input.units position state.pos.val state.captures replacement.units ++
+    (position, state) ::
       (if _h : start < advanceIn r.flags.unicode input position state.pos.val then
-        replaceGlobalFrom r input replacement (advanceIn r.flags.unicode input position state.pos.val)
-          state.pos.val
-       else input.units.drop state.pos.val)
+        matchesFrom r input (advanceIn r.flags.unicode input position state.pos.val)
+       else [])
 termination_by input.units.length + 2 - start
 decreasing_by
   have hp := state.pos.isLt
   have ha := advanceIn_le r.flags.unicode input position state.pos.val (by omega)
   omega
 
+/-- The matches that `match`, `replace` and `replaceAll` use, from
+`lastIndex` 0: every match of the loop with `g`, which sets `lastIndex` to 0
+first (§22.2.6.8 step 6, §22.2.6.11 step 8), and otherwise the one match of
+RegExpExec, if any. The subset admits `g` and `y` only on a fresh literal,
+whose `lastIndex` is 0. -/
+def Regex.matches (r : Regex) (input : JSString) : List (Nat × State input.units.length) :=
+  if r.flags.global then matchesFrom r input 0
+  else (searchFrom r.flags input r.pattern r.captureCount 0).toList
+
+/-- The replaced text from `last` (nextSourcePosition), given the matches
+after it in order: the input between the matches, each match replaced by
+GetSubstitution (§22.1.3.19.1) of the template, as steps 14 and 15 of
+RegExp.prototype[@@replace] (§22.2.6.11) accumulate it. -/
+def substitute (input replacement : JSString) (last : Nat) :
+    List (Nat × State input.units.length) → List UInt16
+  | [] => input.units.drop last
+  | (position, state) :: rest =>
+    (input.units.drop last).take (position - last) ++
+      getSubstitution input.units position state.pos.val state.captures replacement.units ++
+      substitute input replacement state.pos.val rest
+
 /-- String.prototype.replace and replaceAll with a regular expression
 (§22.1.3.19 and §22.1.3.20), which call RegExp.prototype[@@replace]
-(§22.2.6.11). With `g`, it sets `lastIndex` to 0 and replaces every match;
-without it, the first. -/
+(§22.2.6.11): with `g` every match is replaced, without it the first. -/
 def Regex.replace (r : Regex) (input replacement : JSString) : JSString :=
-  if r.flags.global then ⟨replaceGlobalFrom r input replacement 0 0⟩
-  else r.replaceFirst input replacement
+  ⟨substitute input replacement 0 (r.matches input)⟩
+
+/-- The text of the input from `a` to `b`. -/
+def slice (input : JSString) (a b : Nat) : JSString :=
+  ⟨(input.units.drop a).take (b - a)⟩
+
+/-- String.prototype.match with a regular expression (§22.1.3.13), which
+calls RegExp.prototype[@@match] (§22.2.6.8). Without `g` it is RegExpExec:
+`none` (null) when nothing matches, and otherwise the array that
+RegExpBuiltinExec builds (§22.2.7.2 steps 22 to 34), the matched text and
+then each capture, `none` (undefined) for a capture that did not take
+part. With `g` it is `none` when nothing matches, and otherwise the matched
+text of every match. The subset leaves out the properties `index`, `input`
+and `groups` of the array. -/
+def Regex.stringMatch (r : Regex) (input : JSString) : Option (List (Option JSString)) :=
+  match r.matches input with
+  | [] => none
+  | (position, state) :: rest =>
+    if r.flags.global then
+      some (((position, state) :: rest).map fun (p, s) => some (slice input p s.pos.val))
+    else
+      some (some (slice input position state.pos.val) ::
+        state.captures.map (·.map fun (a, b) => slice input a b))
 
 /-- The matcher invokes its continuation only at positions at or after the
 start. The continuation itself may return any state, so a claim about only

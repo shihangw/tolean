@@ -166,10 +166,14 @@ constructor calls. The supported grammar includes capturing and
 non-capturing groups, but refuses lazy quantifiers, backreferences,
 lookaround, named groups and escapes without a specified character set.
 
-`String.match` and `RegExp.exec` remain refused because their results need a
-representation for `null`, unmatched captures as `undefined`, and the
-`index`, `input` and `groups` properties. The interpreter, IR evaluator and
-`program_sound` proof do not yet cover that result shape. Regex values also
+A later change adds `s.match(r)`. It gives `Array<string | undefined> | null`:
+without `g` the match and its captures, with `undefined` for a capture that
+did not take part, and with `g` every match. It accepts `g` and `y` on a
+direct literal argument, as `replace` does. The `index`, `input` and
+`groups` properties are refused, because the result is a plain array. The
+spec function `Regex.stringMatch` uses the same list of matches as
+`replace`. See the [match decision](../decisions/2026-12-04-regexp-match.md).
+`matchAll`, `RegExp.exec` and callback replacement remain refused. Regex values also
 remain outside certificate boundaries because certificates have no encoder
 or decoder for them. The [decision record](../decisions/2026-11-14-regexp-subset.md)
 explains these restrictions and the future work.
@@ -427,11 +431,12 @@ leaves a gap.
     expression needs a context-specific probe. The balanced pattern probe
     recognizes only an immediate `=>` after the matching `)`.
 29. **P2.** RegExp
-    ([#218](https://github.com/shihangw/tolean/issues/218)): add `match`,
+    ([#218](https://github.com/shihangw/tolean/issues/218)): add
     `g` and `y` on aliases, `i` on non-ASCII patterns, `u` with `i`, and
-    callback replacement. `u` without `i` is done. Add fixed-set Unicode
+    callback replacement. `u` without `i` and `match` without `index` and
+    `groups` are done. Add fixed-set Unicode
     property escapes such as `\p{ASCII}` and `\p{Any}` on top of it.
-    Model match results and captures, track `lastIndex` for
+    Model `index` and `groups` on match results, track `lastIndex` for
     global and sticky matching, and extend the matcher for each flag and
     replacement rule. The interpreter, IR evaluator and translation proof
     must cover these results and state changes, and certificates need their

@@ -431,8 +431,7 @@ narrow in the catch handler. The protected body still rejects calls.
 #### Regular expressions
 
 The translator accepts `test` on regular expressions with a string
-argument. It also accepts the restricted replacement below.
-It still refuses `match` with a regex argument.
+argument. It also accepts the restricted replacement and `match` below.
 The parser accepts flagless
 literals that start with a non-capturing group, such as `/(?:a|ab)/`.
 Wrap a pattern in `(?:...)`, or prefix it with `(?:)`, to use that spelling.
@@ -455,7 +454,7 @@ repeated flags and flags written as escapes. The translator accepts six flags:
   result is the same on every version, because the spec never lets a
   character from 128 up match an ASCII one.
 - `g` and `y` are accepted only on a literal that is the direct argument of
-  `replace` or `replaceAll`, or the direct receiver of `test`, as in
+  `replace`, `replaceAll` or `match`, or the direct receiver of `test`, as in
   `/(?:a)/g.test(s)`. With these flags, `test` reads and writes `lastIndex`,
   which the model does not keep. Each evaluation of a literal makes a new
   object whose `lastIndex` is 0, so in these positions the result is fixed.
@@ -493,6 +492,97 @@ These forms with `u` stay refused:
 - The escapes that are refused without `u` too, such as `\b`, `\cA`,
   backreferences, lookaround and named groups.
 
+`s.match(r)` (ES2015) takes one regular expression, a literal or an alias
+to one, and gives `Array<string | undefined> | null`. Without `g` it gives
+`null` when nothing matches, or the match followed by one element per
+capture; a capture that did not take part is `undefined`, as in
+`"b".match(/(?:(a)|b)/)`, which gives `["b", undefined]`. With `g` it gives
+every match, or `null` when there is none; then no element is `undefined`,
+but the type is the same, so read elements with `??` or a test. With `y`
+the first match must start at index 0, and with `g` and `y` the matches
+must follow each other from index 0. A result is read by index, by `?.[i]`,
+by `length` and by `for...of`. Its `index`, `input` and `groups`
+properties are refused; the result is modeled as a plain array. The Lean
+output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
+`replace` uses.
+
+**The certificate boundary applies only to match-fed callbacks.** A match
+result that never flows into an array callback is outside this rule.
+Indexed reads, optional indexed reads, length, null guards, coalescing,
+iteration, returns and calls through helpers keep their existing behavior.
+There is no new restriction on their parameters, statements or loops.
+
+After the ordinary translation checks, certificates admit non-nested
+inline chains of supported array callbacks. Predicates may use arbitrary
+supported expressions, captured parameters, block bodies and early returns.
+There is no whitelist of predicate text, parameter count, surrounding
+statements or inline chain length. A match receiver may have aliases.
+A final callback result may be stored if no later callback follows.
+
+The certificate command refuses these two classes:
+
+- A match-fed callback result is stored, and another array callback follows.
+  This includes a stored search result that the later callback does not use.
+- An array callback nests inside a callback on a match-fed path. A call to
+  a helper that invokes a callback counts as nesting too.
+
+The check follows the actual translated regexp match operation, not a
+method name. It propagates possible flows through aliases, records,
+coalescing, branches, loops, helper arguments and helper returns. It joins
+uncertain data flows conservatively, so an alias or helper cannot hide either
+class. A `for...of` loop is not itself a callback. Compiler temporaries
+do not turn an inline chain into a stored result.
+For `reduce`, both the receiver and initial accumulator feed the callback.
+Refusals begin with `match-fed callback certificate refused` and state
+which class applies. [#482](https://github.com/shihangw/tolean/issues/482)
+tracks widening these two classes. Nullable-array parameter programs with
+no match flow are not subject to this rule.
+
+A match null test is control flow, not array data. For a conditional,
+only the chosen expressions contribute to the returned value's provenance;
+the guard still runs for callback and stored-result effects.
+Thus `m === null ? rows : rows` does not make `rows` match-fed, whereas
+`m === null ? rows : m` does preserve match data from its second arm.
+This distinction also applies to assignments, early returns, Boolean
+short-circuit guards, loop guards and guarded helper calls. Coalescing,
+aliases, narrowed match values, elements, helper returns and reduction
+seeds still carry actual match data.
+
+`tests/typescript/checkMatchConsumers.ts` restores the full 540-variant
+product: match result or nullable parameter, three preprocessing choices,
+five searches, three callback bodies, nesting depths one and two, and
+three null guards. Another 120 variants add captured parameters,
+comparisons, string methods, Boolean conjunction and disjunction, aliases,
+and other statements. There are 150 explicit refusal variants for stored
+results, nesting and helper boundaries, plus 24 non-callback controls.
+Another 36 variants check flat reductions with match or nullable seeds and
+concrete or parameter item arrays. Another 36 require a refusal when a
+callback nests inside a reduction whose initial accumulator comes from match.
+The checker tests every emitted certificate with Lean and requires the
+specific reason for each policy refusal. The old translation restriction
+on optional-element `find` and `findLast` remains separate.
+Another 96 variants pair eight control-only selection forms with matching
+data-flow forms, through direct values, aliases and both helper boundaries:
+32 must certify and 64 must refuse with the stored-result or nesting reason.
+The full product has 1,002 variants.
+`checkMainCompatibility.ts` compares certificate emission status and exact
+translation bytes for every accepted corpus input on main.
+
+The linker also normalizes the Boolean decision of a bounded universal
+predicate to `List.all`. Empty searches reduce without evaluating their
+callbacks, including under implications from early returns. These general
+rules apply to nullable-array parameters too. Structural reductions also
+compute concrete `reduce` inputs without changing symbolic fold calls.
+Required nullable controls
+that failed on main now certify. The two match-fed refusal classes remain
+explicit even where those lemmas happen to link an individual example.
+A failing certificate is an incomplete proof that Lean rejects, not an
+incorrect theorem. Issue #482 tracks widening the callback boundary and the
+inherited nullable-array examples.
+A string argument, more than one argument, `matchAll` and
+`RegExp.prototype.exec` are refused. See the
+[match decision](../decisions/2026-12-04-regexp-match.md).
+
 The pattern parser in `Syntax/RegExp.lean` and matcher in `Spec/RegExp.lean`
 are tested against Node using generated patterns and UTF-16 inputs. Parser
 corpus tests also compare literal syntax with `tsc` and check source round
@@ -502,7 +592,10 @@ With `u`, interpreter tests compare `test`, `replace` and `replaceAll` with
 Node on fixed and random patterns over astral characters and lone
 surrogates, with `g` and `y` and empty matches next to surrogate pairs.
 They also check that every body that the translator accepts with `u` is
-valid in Node with `u`.
+valid in Node with `u`. Interpreter tests compare `match` with Node on fixed
+and random patterns with every accepted flag set, captures, optional groups
+and empty matches, and they read results by index, `?.[i]`, `length` and
+iteration.
 
 The model uses ordered backtracking. It includes character
 classes, alternatives, captures, greedy repetition and the input anchors.
