@@ -1471,86 +1471,8 @@ def inlineStart (m : Module) (s : Ctx) : Ctx :=
     inlinePrefixes := []
     inlineReserved := m.lines.flatMap fun line => line.2.flatten.filterMap fun
       | .ident name => some name
-      | _ => none }
-
-/-- Anonymous structures can change the output's type declarations, but not
-its functions. Each runtime declaration still translates from the original
-source tree. -/
-theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
-    (h : translateDecls m s = .ok ds s') :
-    importsKnown s'.interfaces s'.file m = true ∧ exportsFaithful s' m = true ∧ ∃ shapes pre s₁ ks os,
-      translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
-      m.decls.mapM
-        (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
-        { s₁ with constants := ks } = .ok os s' ∧
-      IR.functions ds = IR.functions (pre ++ os.flatten) := by
-  simp only [translateDecls, bind_ok, get_ok, modify_ok] at h
-  obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, rfl, h⟩ := h
-  cases hd : duplicateExport? m with
-  | some n => simp [hd] at h
-  | none =>
-    simp only [hd, pure_bind, bind_ok, get_ok] at h
-    obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
-      _, _, ⟨rfl, rfl⟩, _, s₃, hprep, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
-    obtain ⟨ks, rfl⟩ := prepareConstants_ok hprep
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    rename_i hk
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    rename_i hx
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    simp only [pure_ok] at h
-    obtain ⟨rfl, rfl⟩ := h
-    obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
-    refine ⟨by simpa using hk, by simpa using hx, shapes, pre, _, ks, os, ?_, hos, ?_⟩
-    · simpa only [hshapes, inlineStart] using hpre
-    · simp only [hshapes, IR.functions, List.filterMap_append]
-      have htypes := functions_inlineStructs shapes
-      have hdecls := functions_insertInlineDecls os
-      simp only [IR.functions] at htypes hdecls
-      rw [htypes, List.nil_append, hdecls]
-
-/-- A translated file passed the check of its module constants. -/
-theorem translateDecls_constants {m : Module} {s s' : Ctx} {ds : List IR.Decl}
-    (h : translateDecls m s = .ok ds s') : constantsFaithful s.file m ds = true := by
-  simp only [translateDecls, bind_ok, get_ok, modify_ok] at h
-  obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, rfl, h⟩ := h
-  cases hd : duplicateExport? m with
-  | some n => simp [hd] at h
-  | none =>
-    simp only [hd, pure_bind, bind_ok, get_ok] at h
-    obtain ⟨_, c, -, _, _, ⟨rfl, rfl⟩, pre, s₁, -,
-      _, _, ⟨rfl, rfl⟩, _, _, -, os, s₂, -, _, _, ⟨rfl, rfl⟩, h⟩ := h
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    split at h
-    rotate_left
-    · rw [bind_ok] at h
-      obtain ⟨_, _, h, -⟩ := h
-      exact absurd h (reject_ne_ok _ _ _ _ _)
-    rename_i hcf
-    simp only [pure_ok] at h
-    obtain ⟨rfl, rfl⟩ := h
-    simpa using hcf
+      | _ => none
+    errorScope := m.decls }
 
 /-- Each parameter of a constructor translates to its name and its type,
 with its `readonly` mark. -/
@@ -1570,8 +1492,10 @@ theorem translateCtorParam_ok {p : CtorParam} {s s' : Ctx} {x : String × Ty × 
     · simp at h
     · simp only [bind_ok] at h
       obtain ⟨ty, s₃, -, h⟩ := h
-      cases ty <;> simp at h <;> obtain ⟨rfl, -⟩ := h <;>
-        refine ⟨rfl, rfl, ?_⟩ <;> simp_all
+      simp only [pure_ok] at h
+      obtain ⟨rfl, -⟩ := h
+      refine ⟨rfl, rfl, ?_⟩
+      simp_all
 
 /-- The parameters of an error class, as translated, are the parameters of
 its constructor: the same names, with the same `readonly` marks. -/
@@ -1591,6 +1515,17 @@ theorem ctorParams_shape : ∀ (ps : List CtorParam) (s s' : Ctx) (params : List
     constructor
     · simp [hshape, h1, h2]
     · simp only [List.all_cons, hsafe, Bool.not_false, hrest, Bool.and_self]
+
+/-- `translateCtorParams` translates each parameter with `translateCtorParam`;
+its other steps only check. -/
+theorem translateCtorParams_shape {sp : Span} {name : String} {ps : List CtorParam} {s s' : Ctx}
+    {params : List (String × Ty × Bool)} (h : translateCtorParams sp name ps s = .ok params s') :
+    params.map (fun x => (x.1, x.2.2)) = ps.map (fun p => (p.param.name, p.readonly)) ∧
+      ps.all (fun p => !(p.readonly && ["message", "stack", "__proto__"].contains p.param.name)) = true := by
+  unfold translateCtorParams at h
+  simp only [bind_ok, pure_ok] at h
+  obtain ⟨_, _, -, params', _, hps, _, _, -, rfl, -⟩ := h
+  exact ctorParams_shape ps _ _ _ hps
 
 /-- What an error class does to the state: it adds itself to the error
 classes and changes nothing else. Its name is new among them and is not a
@@ -1630,7 +1565,7 @@ theorem translateErrorClass_ok {sp : Span} {ex : Bool} {name : String} {ctor : O
         split at hparams
         · simp only [pure_ok] at hparams
           obtain ⟨rfl, -⟩ := hparams
-          obtain ⟨hshape, hsafe⟩ := ctorParams_shape ps _ _ _ hps
+          obtain ⟨hshape, hsafe⟩ := translateCtorParams_shape hps
           exact ⟨hshape.symm, rfl, hsafe⟩
         · simp at hparams
       · simp only [bind_ok, reject_ne_ok, false_and, exists_false] at hparams
@@ -1762,6 +1697,102 @@ theorem translateErrorTypes_ok {m : Module} {s s' : Ctx} {pre : List IR.Decl}
     obtain ⟨_, _, ⟨-, rfl⟩, u, s₂, htop, rfl, rfl⟩ := h
     obtain ⟨rfl, -⟩ := declareTopLevel_ok htop
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h0 c hc' => hc c hc' h0, hNoGlobal⟩
+
+/-- Placing the error types moves no function, because they have none. -/
+theorem functions_placeErrorTypes (names : List String) {types : List IR.Decl}
+    (h : IR.functions types = []) (ds : List IR.Decl) :
+    IR.functions (placeErrorTypes names types ds) = IR.functions ds := by
+  simp only [IR.functions] at h ⊢
+  induction ds with
+  | nil => simpa [placeErrorTypes] using h
+  | cons d ds ih =>
+    simp only [placeErrorTypes]
+    split
+    · simp only [List.filterMap_cons, ih]
+    · split
+      · simp [List.filterMap_cons, List.filterMap_append, h]
+      · simp [List.filterMap_cons, List.filterMap_append, h]
+
+/-- Anonymous structures can change the output's type declarations, but not
+its functions. Each runtime declaration still translates from the original
+source tree. -/
+theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
+    (h : translateDecls m s = .ok ds s') :
+    importsKnown s'.interfaces s'.file m = true ∧ exportsFaithful s' m = true ∧ ∃ shapes pre s₁ ks os,
+      translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
+      m.decls.mapM
+        (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) s₁.errorClasses)
+        { s₁ with constants := ks } = .ok os s' ∧
+      IR.functions ds = IR.functions (pre ++ os.flatten) := by
+  simp only [translateDecls, bind_ok, get_ok, modify_ok] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, rfl, h⟩ := h
+  cases hd : duplicateExport? m with
+  | some n => simp [hd] at h
+  | none =>
+    simp only [hd, pure_bind, bind_ok, get_ok] at h
+    obtain ⟨_, c, herrors, _, _, ⟨rfl, rfl⟩, pre, s₁, hpre,
+      _, _, ⟨rfl, rfl⟩, _, s₃, hprep, os, s₂, hos, _, _, ⟨rfl, rfl⟩, h⟩ := h
+    obtain ⟨ks, rfl⟩ := prepareConstants_ok hprep
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hk
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hx
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    simp only [pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
+    have hnone := (translateErrorTypes_ok hpre).2.2.2.2.2.2.1
+    refine ⟨by simpa using hk, by simpa using hx, shapes, pre, _, ks, os, ?_, hos, ?_⟩
+    · simpa only [hshapes, inlineStart] using hpre
+    · simp only [hshapes, IR.functions, List.filterMap_append]
+      have htypes := functions_inlineStructs shapes
+      have hdecls := functions_insertInlineDecls os
+      have hplace := fun names ds => functions_placeErrorTypes names hnone ds
+      simp only [IR.functions] at htypes hdecls hplace hnone
+      rw [htypes, List.nil_append, hplace, hdecls, hnone, List.nil_append]
+
+/-- A translated file passed the check of its module constants. -/
+theorem translateDecls_constants {m : Module} {s s' : Ctx} {ds : List IR.Decl}
+    (h : translateDecls m s = .ok ds s') : constantsFaithful s.file m ds = true := by
+  simp only [translateDecls, bind_ok, get_ok, modify_ok] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, rfl, h⟩ := h
+  cases hd : duplicateExport? m with
+  | some n => simp [hd] at h
+  | none =>
+    simp only [hd, pure_bind, bind_ok, get_ok] at h
+    obtain ⟨_, c, -, _, _, ⟨rfl, rfl⟩, pre, s₁, -,
+      _, _, ⟨rfl, rfl⟩, _, _, -, os, s₂, -, _, _, ⟨rfl, rfl⟩, h⟩ := h
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
+    rename_i hcf
+    simp only [pure_ok] at h
+    obtain ⟨rfl, rfl⟩ := h
+    simpa using hcf
 
 /-- A function of `c.withExports L` is one of `c`, exported there or named by
 `L` without `type`. -/

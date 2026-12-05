@@ -838,6 +838,10 @@ structure Ctx where
   /-- The error classes of the file, which `translateErrorTypes` records
   before the declarations translate. -/
   errorClasses : List ClassInfo := []
+  /-- The declarations of the file. An error class resolves the types of its
+  fields among the declarations before it, because `translateErrorTypes`
+  runs before the declarations translate. -/
+  errorScope : List Decl := []
   /-- The error classes declared so far, in the order of the declarations. A
   `throw` may make an error only of a class declared before its function, as
   a call may name only a function declared earlier. -/
@@ -5190,6 +5194,27 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       return done
     | _ => reject stmt.span "unsupported statement"
 
+/-- The parameter type of an error class at which a later `throw` passes the
+name `name`, when only declarations come between. `Eval.Stmt.hoisted` moves
+an object literal argument of `new C(…)` to such a name, so the literal gets
+the parameter's type as a declared one would give it. -/
+def hoistedArgType (env : Env) (name : String) : List Stmt → Option Ty
+  | .throwStmt _ (.new _ c [.keyword _ "'"] (_ :: atoms)) :: _ =>
+    (env.classes.find? (·.name == c)).bind fun info =>
+      (atoms.zip info.params).findSome? fun (a, (_, t, _)) =>
+        match a with
+        | .ident _ n => if n == name then some t else none
+        | _ => none
+  | .varDecl _ _ :: rest => hoistedArgType env name rest
+  | _ => none
+
+/-- The type that an object literal `init`, the value of `name`, takes from
+a later `throw` (`hoistedArgType`). -/
+def objectArgType (env : Env) (name : String) (init : Expr) (rest : List Stmt) : Option Ty :=
+  match init with
+  | .object .. => hoistedArgType env name rest
+  | _ => none
+
 def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : List Stmt)
     (tail : Tail) : TM IR.Body := do
   let fuel + 1 := fuel | tooDeep
@@ -5270,7 +5295,7 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
         return .letArray d.name type.lean values (← translateStatements fuel env' tail rest)
     let declared ← match d.type with
       | some annotation => some <$> translateType annotation
-      | none => pure none
+      | none => pure (objectArgType env d.name init rest)
     let code ← translateExpr (← fuelLimit) env declared init
     let type ← match declared with
       | some t =>
@@ -6304,80 +6329,6 @@ def exportsError? (c : Ctx) (names : List ImportName) : Option (Span × String) 
         | none, none =>
           some (n.span, s!"this file declares no function named '{n.name}' before this export list")
 
-/-- A parameter of the constructor of an error class: its name, its type and
-whether it is `readonly`, so a field of the error. -/
-def translateCtorParam (p : CtorParam) : TM (String × Ty × Bool) := do
-  if p.param.optional then reject p.param.span "a parameter of a constructor may not be optional"
-  let type ← orReject p.param.type p.param.span "parameters must be plain, typed identifiers"
-  let pname ← checkLocalName p.param.span p.param.name
-  -- JS assigns a parameter property after `super(…)` returns, so one named
-  -- `message` would replace the message. `Error` owns the others too.
-  -- The inherited `__proto__` setter does not create an own field in
-  -- downlevel output. This check also covers normalized declared fields.
-  if p.readonly && ["message", "name", "stack", "cause", "__proto__"].contains pname then
-    reject p.param.span (if pname == "__proto__" then
-      "an error field may not be named __proto__, whose assignment does not create an own field"
-    else s!"a parameter of an error class may not be named {pname}, which Error owns")
-  let ty ← translateType type
-  unless ty matches .bigint | .number | .boolean | .string do
-    reject p.param.span "a parameter of an error class must be a bigint, a number, a boolean or a string"
-  pure (pname, ty, p.readonly)
-
-/-- An error class: its name is taken, its parameters have primitive types,
-and its message is a string over its parameters. The class is recorded for
-the `throw`s of the file. -/
-def translateErrorClass (s : Span) (exported : Bool) (name : String) (ctor : Option ErrorCtor) :
-    TM ClassInfo := do
-  let name ← checkName s name
-  if name == "error" then
-    reject s "an error class may not be named error, the constructor of Thrown for new Error(message)"
-  declareTopLevel s name
-  -- The checks of the constructor read the state and change nothing.
-  let params ← isolated <| match ctor with
-    | none => pure []
-    | some (ps, message, _) => do
-      let params ← ps.mapM translateCtorParam
-      if (params.map (·.1)).eraseDups.length != params.length then
-        reject s "a parameter of the constructor is declared twice"
-      -- The message is a string over the parameters. A `throw` writes it
-      -- over the arguments, which `Eval.Stmt.hoisted` has moved to names.
-      -- The classes come before the functions of the file, so it may call
-      -- none of them.
-      unless (Eval.Expr.callNames message).isEmpty do
-        reject message.span ("the message of an error class may not call a function; " ++
-          "it is an expression over the parameters of the constructor")
-      let ctx ← get
-      let env : Env := params.foldl (fun env (n, t, _) => env.add { name := n, binding := .param, type := t })
-        { functions := ctx.functions, unions := ctx.knownUnions, enums := ctx.enumValues }
-      let code ← isolated (translateExpr (← fuelLimit) env (some .string) message)
-      unless code.type == .string do reject message.span "the message of an error must be a string"
-      pure params
-  let info : ClassInfo :=
-    { file := (← get).file, name, exported, hasCtor := ctor.isSome, runtimeName := Eval.ctorName ctor, params }
-  modify fun c => { c with errorClasses := c.errorClasses ++ [info] }
-  return info
-
-/-- The error class that `d` declares, translated, or none for another
-declaration. -/
-def translateErrorClass? : Decl → TM (Option ClassInfo)
-  | .errorClass s exported name ctor => some <$> translateErrorClass s exported name ctor
-  | _ => pure none
-
-/-- The error classes of `m`, before its declarations translate. When `m`
-declares one, the output starts with `Thrown`, the inductive of the errors
-that the file's functions can throw: `error` holds a `JSError`, and each
-class has a constructor with the message and its fields. It comes first
-because the functions name it, and it names only `JSError` and primitive
-types. -/
-def translateErrorTypes (m : Module) : TM (List IR.Decl) := do
-  let classes := (← m.decls.mapM translateErrorClass?).filterMap id
-  if classes.isEmpty then return []
-  let span := ((m.decls.find? (· matches .errorClass ..)).map (·.span)).getD default
-  declareTopLevel span "Thrown"
-  let members := ("error", [("value", IR.Ty.error)]) :: classes.map fun c =>
-    (c.name, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
-  return [.errors "Thrown" members]
-
 /-- Check a re-export against the translated source module. A name without
 `type` must be a function or a string enum that the source module exports,
 directly or through its own re-exports. A name with `type` must be an
@@ -6582,6 +6533,204 @@ def readonlyType (m : Module) : Nat → TypeExpr → Bool
     | .field _ ro _ optional t => ro && !optional && readonlyType m fuel t
   | _, _ => false
 
+
+mutual
+
+/-- The declarations that a type names: interfaces, literal unions and
+tagged unions. -/
+def Ty.declRefs : Ty → List DeclRef
+  | .struct r args => r :: Ty.declRefsList args
+  | .enum r | .tagged r _ => [r]
+  | .nullable t | .optional t | .array t => t.declRefs
+  | .tuple ts => Ty.declRefsList ts
+  | .map k v => k.declRefs ++ v.declRefs
+  | .set t => t.declRefs
+  | _ => []
+
+def Ty.declRefsList : List Ty → List DeclRef
+  | [] => []
+  | t :: ts => t.declRefs ++ Ty.declRefsList ts
+
+end
+
+/-- The type of a field of an error may be a primitive, a literal union of
+strings, or a named interface with no type parameters whose field types
+are of these kinds too. A tag field of one string literal counts as well.
+`fuel` bounds the nesting of interfaces. -/
+def errorFieldTy (structs : List StructInfo) : Nat → Ty → Bool
+  | _, .bigint | _, .number | _, .boolean | _, .string | _, .enum _ | _, .literal _ => true
+  | fuel + 1, .struct ref [] =>
+    match structs.find? (·.ref == ref) with
+    | some i => !i.anonymous && i.key.isNone && i.typeParams.isEmpty &&
+      i.fields.all fun f => errorFieldTy structs fuel f.2
+    | none => false
+  | _, _ => false
+
+/-- The type of a parameter of an error class. A field, which is a readonly
+parameter, may also hold an interface of the file whose fields are all
+readonly and required, so that the error holds the argument unchanged. A
+plain parameter only serves the message. -/
+def errorParamType (s : Span) (field : Bool) (type : TypeExpr) : TM Ty := do
+  let ty ← translateType type
+  match ty with
+  | .bigint | .number | .boolean | .string | .enum _ => return ty
+  | .map _ _ =>
+    reject s "an error field may not be a map yet; see https://github.com/shihangw/tolean/issues/484"
+  | .struct ref _ =>
+    let ctx ← get
+    if IR.isDictionaryRef ref || (ctx.knownStructs.find? (·.ref == ref)).any (·.key.isSome) then
+      reject s "an error field may not be a Record yet; see https://github.com/shihangw/tolean/issues/484"
+    unless field do
+      reject s ("a plain parameter of an error class must be a bigint, a number, a boolean, a string " ++
+        "or a literal union of strings")
+    unless errorFieldTy ctx.knownStructs 16 ty && readonlyType ⟨ctx.errorScope⟩ 16 type do
+      reject s ("an error field of an object type must be a named interface of this file whose fields are " ++
+        "readonly, required, and a bigint, a number, a boolean, a string, a literal union of strings " ++
+        "or such an interface")
+    return ty
+  | _ => reject s ("a parameter of an error class must be a bigint, a number, a boolean, a string, " ++
+      "a literal union of strings, or for a readonly field, an interface with readonly fields")
+
+/-- Translate the types, literal unions and imports before the error class
+`name`, so that its parameters can name them. The caller discards the
+state that this changes. -/
+def errorFieldScope (name : String) : TM Unit := do
+  let scope := (← get).errorScope.takeWhile fun
+    | .errorClass _ _ n _ => n != name
+    | _ => true
+  scope.forM fun d => do
+    match d with
+    | .import s names source => translateImport s names source
+    | .interface s exported n typeParams fields => do
+      prepareInline d
+      discard (translateInterface s exported n typeParams fields)
+    | .typeAlias s exported n typeParams type => do
+      prepareInline d
+      discard (translateAlias s exported n typeParams type)
+    | .enum s exported n members => discard (translateStringEnum s exported n members)
+    | _ => pure ()
+
+/-- `errorFieldScope`, when a parameter of `ps` has a type that is not a
+primitive keyword. -/
+def errorFieldScopeFor (name : String) (ps : List CtorParam) : TM Unit := do
+  unless ps.all (fun p => p.param.type matches some (.keyword _ _)) do
+    errorFieldScope name
+
+/-- The declarations before the error class `name` that the output gives
+code: functions and constants. -/
+def codeBeforeClass (scope : List Decl) (name : String) : Bool :=
+  (scope.takeWhile fun
+    | .errorClass _ _ n _ => n != name
+    | _ => true).any fun
+    | .function .. | .exportedVar .. | .stmt _ => true
+    | _ => false
+
+/-- A parameter of the constructor of an error class: its name, its type and
+whether it is `readonly`, so a field of the error. -/
+def translateCtorParam (p : CtorParam) : TM (String × Ty × Bool) := do
+  if p.param.optional then reject p.param.span "a parameter of a constructor may not be optional"
+  let type ← orReject p.param.type p.param.span "parameters must be plain, typed identifiers"
+  let pname ← checkLocalName p.param.span p.param.name
+  -- JS assigns a parameter property after `super(…)` returns, so one named
+  -- `message` would replace the message. `Error` owns the others too.
+  -- The inherited `__proto__` setter does not create an own field in
+  -- downlevel output. This check also covers normalized declared fields.
+  if p.readonly && ["message", "name", "stack", "cause", "__proto__"].contains pname then
+    reject p.param.span (if pname == "__proto__" then
+      "an error field may not be named __proto__, whose assignment does not create an own field"
+    else s!"a parameter of an error class may not be named {pname}, which Error owns")
+  let ty ← errorParamType p.param.span p.readonly type
+  pure (pname, ty, p.readonly)
+
+/-- `Thrown` comes after the types that the fields of the error class `name`
+name. A function or constant before the class could not name `Thrown`. -/
+def checkErrorFieldPlace (s : Span) (name : String) (params : List (String × Ty × Bool)) : TM Unit := do
+  let ctx ← get
+  if (params.flatMap fun (_, t, _) => t.declRefs).any (·.file == ctx.file) &&
+      codeBeforeClass ctx.errorScope name then
+    reject s ("an error class whose fields name a type of this file must come before the file's " ++
+      "functions and constants")
+
+/-- The parameters of the constructor of the error class `name`. A parameter
+whose type is not a primitive keyword may name a type that the file declares
+before the class. -/
+def translateCtorParams (s : Span) (name : String) (ps : List CtorParam) :
+    TM (List (String × Ty × Bool)) := do
+  errorFieldScopeFor name ps
+  let params ← ps.mapM translateCtorParam
+  checkErrorFieldPlace s name params
+  pure params
+
+/-- An error class: its name is taken, its parameters have the types that
+`errorParamType` allows, and its message is a string over its parameters. The class is recorded for
+the `throw`s of the file. -/
+def translateErrorClass (s : Span) (exported : Bool) (name : String) (ctor : Option ErrorCtor) :
+    TM ClassInfo := do
+  let name ← checkName s name
+  if name == "error" then
+    reject s "an error class may not be named error, the constructor of Thrown for new Error(message)"
+  declareTopLevel s name
+  -- The checks of the constructor read the state and change nothing.
+  let params ← isolated <| match ctor with
+    | none => pure []
+    | some (ps, message, _) => do
+      -- A parameter whose type is not a primitive keyword may name a type
+      -- that the file declares before the class.
+      let params ← translateCtorParams s name ps
+      if (params.map (·.1)).eraseDups.length != params.length then
+        reject s "a parameter of the constructor is declared twice"
+      -- The message is a string over the parameters. A `throw` writes it
+      -- over the arguments, which `Eval.Stmt.hoisted` has moved to names.
+      -- The classes come before the functions of the file, so it may call
+      -- none of them.
+      unless (Eval.Expr.callNames message).isEmpty do
+        reject message.span ("the message of an error class may not call a function; " ++
+          "it is an expression over the parameters of the constructor")
+      let ctx ← get
+      let env : Env := params.foldl (fun env (n, t, _) => env.add { name := n, binding := .param, type := t })
+        { functions := ctx.functions, unions := ctx.knownUnions, enums := ctx.enumValues }
+      let code ← isolated (translateExpr (← fuelLimit) env (some .string) message)
+      unless code.type == .string do reject message.span "the message of an error must be a string"
+      pure params
+  let info : ClassInfo :=
+    { file := (← get).file, name, exported, hasCtor := ctor.isSome, runtimeName := Eval.ctorName ctor, params }
+  modify fun c => { c with errorClasses := c.errorClasses ++ [info] }
+  return info
+
+/-- The error class that `d` declares, translated, or none for another
+declaration. -/
+def translateErrorClass? : Decl → TM (Option ClassInfo)
+  | .errorClass s exported name ctor => some <$> translateErrorClass s exported name ctor
+  | _ => pure none
+
+/-- The error classes of `m`, before its declarations translate. When `m`
+declares one, the output starts with `Thrown`, the inductive of the errors
+that the file's functions can throw: `error` holds a `JSError`, and each
+class has a constructor with the message and its fields. It comes first
+because the functions name it, and it names only `JSError` and primitive
+types. -/
+def translateErrorTypes (m : Module) : TM (List IR.Decl) := do
+  let classes := (← m.decls.mapM translateErrorClass?).filterMap id
+  if classes.isEmpty then return []
+  let span := ((m.decls.find? (· matches .errorClass ..)).map (·.span)).getD default
+  declareTopLevel span "Thrown"
+  let members := ("error", [("value", IR.Ty.error)]) :: classes.map fun c =>
+    (c.name, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
+  return [.errors "Thrown" members]
+
+/-- Whether `d` declares one of the types `names`. -/
+def declaresType (names : List String) : IR.Decl → Bool
+  | .struct n .. | .alias n .. | .enum n .. | .tagged n .. => names.contains n
+  | _ => false
+
+/-- Insert the error types `types` after the last declaration of a type in
+`names`, which their fields name, or at the start when there is none. -/
+def placeErrorTypes (names : List String) (types : List IR.Decl) : List IR.Decl → List IR.Decl
+  | [] => types
+  | d :: ds =>
+    if ds.any (declaresType names) then d :: placeErrorTypes names types ds
+    else if declaresType names d then d :: (types ++ ds)
+    else types ++ d :: ds
 
 /-- Why the initializer of a module constant leaves the subset, or none when
 it is a constant expression: literals, the constants that `earlier` names,
@@ -7794,7 +7943,7 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
     | _ => none
   modify fun c => { c with
     borrows := Eval.moduleBorrows m ++ importBorrows c.interfaces c.file m,
-    inlineReserved := reserved, inlinePrefixes := [] }
+    inlineReserved := reserved, inlinePrefixes := [], errorScope := m.decls }
   if let some (n, message) := duplicateExport? m then reject n.span message
   m.decls.forM fun decl => do
     if decl matches .errorClass _ _ _ _ then prepareInline decl else pure ()
@@ -7810,29 +7959,13 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
     reject default "an import names a file or a name that no translated file offers"
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
-  let out := errorShapes ++ types ++ insertInlineDecls decls c.inlinePrefixes
+  -- The types that error fields of this file name, by name.
+  let named := (c.errorClasses.flatMap fun k => k.fields.flatMap (·.2.declRefs)).filterMap fun r =>
+    if r.file == file then some r.name else none
+  let out := errorShapes ++ placeErrorTypes named types (insertInlineDecls decls c.inlinePrefixes)
   unless constantsFaithful file m out do
     reject default "a module constant has no output value that matches its initializer"
   return out
-
-mutual
-
-/-- The declarations that a type names: interfaces, literal unions and
-tagged unions. -/
-def Ty.declRefs : Ty → List DeclRef
-  | .struct r args => r :: Ty.declRefsList args
-  | .enum r | .tagged r _ => [r]
-  | .nullable t | .optional t | .array t => t.declRefs
-  | .tuple ts => Ty.declRefsList ts
-  | .map k v => k.declRefs ++ v.declRefs
-  | .set t => t.declRefs
-  | _ => []
-
-def Ty.declRefsList : List Ty → List DeclRef
-  | [] => []
-  | t :: ts => t.declRefs ++ Ty.declRefsList ts
-
-end
 
 /-- The file's own types that a file importing from it needs: the exported
 ones, and the private ones that an exported alias, interface, union or

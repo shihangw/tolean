@@ -1949,6 +1949,55 @@ test('declared error fields agree with Node after same-name assignments', async 
   }
 });
 
+test('error fields of literal unions and readonly interfaces agree with Node', async () => {
+  const fixtures: Array<{ file: string; name: string; calls: Array<Array<unknown>> }> = [
+    { file: 'errorFieldLiteralUnion.ts', name: 'check',
+      calls: [[-1n, 'too_large'], [101n, 'negative'], [5n, 'negative']] },
+    { file: 'errorFieldInterface.ts', name: 'ship',
+      calls: [
+        [{ sku: 'a-1', count: { value: 3n } }, -2n],
+        [{ sku: 'b', count: { value: 3n } }, 4n],
+        [{ sku: 'c', count: { value: 3n } }, 1n],
+      ] },
+  ];
+  for (const { file, name, calls } of fixtures) {
+    const source = readFileSync(new URL(`./corpus/translate/accept/${file}`, import.meta.url), 'utf8');
+    const run = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{ source,
+        calls: calls.map((args) => ({ function: name, args: args.map(encode) })) }] }),
+      encoding: 'utf8',
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const lean = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+    expect(lean?.parsed).toBe(true);
+    if (lean === undefined || !lean.parsed) continue;
+    expect(lean.accepted).toBe(true);
+    // Downlevel classes assign fields; native ones define them. The
+    // complete thrown values, fields unsorted, must agree at both targets.
+    for (const target of [ts.ScriptTarget.ES2015, ts.ScriptTarget.ESNext]) {
+      const dir = mkdtempSync(join(tmpdir(), 'tolean-error-object-fields-'));
+      const path = join(dir, 'case.mjs');
+      writeFileSync(path, ts.transpileModule(source, {
+        compilerOptions: { target, module: ts.ModuleKind.ESNext },
+      }).outputText);
+      const mod = await import(pathToFileURL(path).href);
+      for (const [i, args] of calls.entries()) {
+        let actual: { value: unknown } | { throws: unknown };
+        try { actual = { value: mod[name](...args) }; } catch (error) { actual = { throws: error }; }
+        const result = lean.results[i];
+        expect(result).not.toBeNull();
+        if ('throws' in actual) {
+          expect(result !== null && result !== undefined && 'throws' in result
+            ? canonical(result.throws) : 'did not throw', `${file} ${i}`).toBe(shownThrow(actual.throws));
+        } else {
+          expect(result !== null && result !== undefined && 'value' in result
+            ? canonical(result.value) : 'did not return', `${file} ${i}`).toBe(canonical(encode(actual.value)));
+        }
+      }
+    }
+  }
+});
+
 test('declared error classes take precedence over built-in constructors in the interpreter', async () => {
   const cases: Array<{ name: string; source: string; accepted: boolean; args?: Array<unknown> }> = [
     { name: 'Set', source: `class Set extends Error {}

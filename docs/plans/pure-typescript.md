@@ -445,6 +445,13 @@ leaves a gap.
     Unguarded reads of a plain Record, `trusted` on a non-alias and
     prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
+31. **P2.** Error fields of Records and maps
+    ([#484](https://github.com/shihangw/tolean/issues/484)). Fields of a
+    literal union of strings or a readonly interface landed for
+    [#483](https://github.com/shihangw/tolean/issues/483); see the
+    [decision](../decisions/2026-12-05-error-object-fields.md).
+    `Readonly<Record<K, V>>` and `ReadonlyMap` fields stay refused until the
+    thrown value can carry their key order and the throw can build them.
 
 ## Refactors from review
 

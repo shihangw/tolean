@@ -153,6 +153,15 @@ supported edition. Before ES2022, the parser requires the name assignment
 after separately declared fields because downlevel field assignments create
 those properties. From ES2022, native field initialization creates them
 before the constructor body resumes after `super`.
+
+An error field may also have a literal union of strings or a readonly
+interface as its type. The annotation erases before execution, so the field
+stores its argument with the same `PutValue` or field definition as a
+primitive field. An object literal argument uses the evaluation of
+ObjectLiteral (ES2015 §12.2.6.8, ES2024 §13.2.5.4). That creates an
+ordinary object whose prototype is %Object.prototype% and defines its own
+properties in source order. These operations exist in every supported
+edition, so neither form needs an edition gate.
 -/
 namespace tolean.TypeScript
 
