@@ -6,6 +6,10 @@ Follows [Go certificates](2026-11-30-go-certificates.md) and the allowlist of
 #418, which left out indexes three levels deep and, with them, six functions
 that had certificates before (#425).
 
+The [compositional-link follow-up](2026-12-04-go-compositional-links.md)
+supersedes the proof split and the tolerated-failure list below. It keeps
+the admission rules, but all emitted certificates in the enumerator compile.
+
 ## The decision
 
 - **Two layers.** The certificate first runs main's admission rule from

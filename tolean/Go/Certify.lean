@@ -832,8 +832,8 @@ structure LoopCalls where
   /-- The structs of the package, with the namespace of the printed code. -/
   structs : Structs := []
   ns : String := ""
-  /-- Whether the function takes the link proof of #425 (`go_deep_link`),
-  not main's. -/
+  /-- Whether admission used the rules of #425. Both tactic names now use
+  the same compositional link proof. -/
   deep : Bool := false
   /-- The encoders of the structs. -/
   encoders : List String := []
@@ -1006,13 +1006,10 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
 
 /-! ### Main's admission (#425)
 
-The rules that main certifies with, unchanged from 5a9902d but for their
-names. A function that they admit keeps main's link proof (`go_link`),
-so its certificate is the one main generates, also where Lean rejects it
-on main (#454). Only a function that they refuse goes through the rules of #406
-and #425 (`deepIndex`, `branchIndex`) and their link proof
-(`go_deep_link`). So no certificate that main generates and Lean accepts
-is lost. -/
+These rules preserve the earlier type and index limits. Only a function
+that the legacy layer refuses goes through the rules of #406 and #425
+(`deepIndex`, `branchIndex`). The historical tactic names remain in the
+generated text, but both now invoke the same compositional proof. -/
 
 /-- How many indexes a value of type `t` takes in a row: one for a slice
 and one for a string, so `2` for `[]string` and `3` for `[][][]int`. -/
