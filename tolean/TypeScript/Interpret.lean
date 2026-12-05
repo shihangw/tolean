@@ -241,7 +241,7 @@ partial def toJson : Val Float → Json
   | .regexp r => Json.mkObj [("regexp", Json.str (reprStr r))]
   -- A function cannot leave the function that declares it, so no result
   -- holds one; the test of the interpreter compares only results.
-  | .closure _ _ => Json.mkObj [("function", Json.bool true)]
+  | .closure _ _ | .fn .. => Json.mkObj [("function", Json.bool true)]
 
 partial def ofJson (j : Json) : Except String (Val Float) :=
   match j with

@@ -483,9 +483,17 @@ leaves a gap.
     [decision record](../decisions/2026-12-05-function-values.md).
     Done so far: the parser reads function types, with a round-trip
     proof, and the translator refuses them with a message that names
-    this step. What remains: `Ty.fn` and the `Val` constructor, the
-    admission and capture rules above, the Lean output, and the
-    `program_sound` cases for function values.
+    this step. The interpreter has `Val.fn` and runs function values: an
+    arrow function that a call of a named function passes copies the
+    primitives and function values it reads. It gives no value when the
+    function around it assigns a binding the copy holds, when the copy
+    would hold a collection, or for a read in the temporal dead zone.
+    `interpreter.test.ts` checks these cases against Node. `Val.fn`
+    holds the arrow function's body, as `Val.closure` does, rather than
+    a reference to its declaration. What remains: `Ty.fn`, the
+    translator's admission and capture rules, the Lean output, the
+    `program_sound` cases, a local function passed as a value, and a
+    function-typed field.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.

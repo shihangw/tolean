@@ -454,6 +454,10 @@ end tolean.TypeScript
 -- Function types such as `(x: bigint) => bigint` erase before runtime, so they
 -- add no edition gate. The parser reads them (Syntax/Parser.lean); the
 -- translator refuses them until function values are added (plan step 33).
+-- The interpreter runs a function value that a call passes (Spec/Eval.lean,
+-- `fnValue`). Its arrow function is an ArrowFunction (ES2015 §14.2, ES2024
+-- §15.3), which the callback gate above already covers, so the translator
+-- needs no new gate when it admits function values.
 
 -- Inline object-type annotations erase before runtime, so they add no edition
 -- gate. Their values use Object Initializer (ES2015 §12.2.6, ES2024 §13.2.5)
