@@ -28,6 +28,12 @@ open tolean.TypeScript.Eval (Val)
 
 variable {N : Type} [JSNumber N]
 
+/-- Keep bounded universal decisions in the same Boolean form as callbacks. -/
+@[simp] theorem list_all_decide {α : Type} (xs : List α) (p : α → Prop) [DecidablePred p] :
+    decide (∀ x ∈ xs, p x) = xs.all (fun x => decide (p x)) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true, decide_eq_true_eq]
+
 omit [JSNumber N] in
 /-- A field codec that reads its own encoding also reads a whole record. -/
 theorem decRecord_encRecord {V : Type} (enc : V → Val N)
@@ -374,7 +380,7 @@ theorem evalReduce_foldl {α β : Type} (fs : List (DeclRef × List String × IR
   | nil => intro a; rfl
   | cons x xs ih =>
     intro a
-    simp [ArrayCallback.fold, hb a x, ArrayCallback.fold_const_index (j := 0), ih]
+    simp [hb a x, ArrayCallback.fold_const_index (j := 0), ih]
 
 /-- The same, for any initial value `v` that encodes what `dec` reads back from
 it. A certificate states its lemma for a callback of `reduce` this way: the
@@ -805,6 +811,19 @@ a pattern on a literal reads it. -/
   | some k => exact elementAt_map_some enc xs k
 
 omit [JSNumber N] in
+/-- Every index of the empty array, such as the `[]` that `m ?? []` gives when
+a match result is `null`, reads `undefined`. -/
+@[simp] theorem elementAt_nil (k : Option Int) : Eval.elementAt ([] : List (Val N)) k = .undefined := by
+  cases k with
+  | none => rfl
+  | some k => by_cases hk : 0 ≤ k <;> simp [Eval.elementAt, hk]
+
+/-- The output's side of `elementAt_nil`. -/
+@[simp] theorem elementAt?_nil {α : Type} (i : N) : JSNumber.elementAt? ([] : List α) i = none := by
+  unfold JSNumber.elementAt?
+  split <;> simp
+
+omit [JSNumber N] in
 /-- `xs.at(k)` on an encoded list: a negative `k` counts from the end, which
 is an index of the reversed list. -/
 @[simp] theorem atVal_map {α : Type} (enc : α → Val N) (xs : List α) (k : Int) :
@@ -1184,7 +1203,19 @@ call of `find`. The evaluator reads that value only through a `match`, which
 `split` cannot take apart until it knows whether the value is `some`. -/
 elab "split_find" : tactic => withMainContext do
   let target ← instantiateMVars (← getMainTarget)
-  let some e := target.find? fun e => e.isAppOfArity ``List.find? 3 && !e.hasLooseBVars
+  let eligible := fun e => e.isAppOfArity ``List.find? 3 && !e.hasLooseBVars
+  let mut found := target.find? eligible
+  -- A generic split can leave an impossible encoding branch whose goal
+  -- is `False`. Its unsplit payload then occurs only in the hypotheses.
+  if found.isNone then
+    for h in ← getLocalHyps do
+      let type ← instantiateMVars (← inferType h)
+      if let some encoded := type.find? fun e =>
+          e.isAppOf ``tolean.TypeScript.Eval.encUndef && !e.hasLooseBVars then
+        if let some e := encoded.find? eligible then
+          found := some e
+          break
+  let some e := found
     | throwError "split_find: no List.find? in the goal"
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
@@ -1192,19 +1223,37 @@ elab "split_find" : tactic => withMainContext do
 open Lean Elab Tactic Meta in
 /-- Split on an element that the goal reads from a list, such as `xs[0]?` or
 `JSNumber.elementAt? xs i` or `JSNumber.atIndex? xs i`, where the evaluator
-encodes it with `encUndef`, or on the code unit that `s.at(k)` reads from a
+encodes it with `encUndef`, on the result of `s.match(r)`, or on the code unit that `s.at(k)` reads from a
 string, `JSString.at? s k`.
 The value is `undefined` when there is no element, so the evaluator and the
 printed definition read it only through a `match`, as for `find`. -/
 elab "split_undef" : tactic => withMainContext do
   let target ← instantiateMVars (← getMainTarget)
-  let element := target.find? fun e =>
-      e.isAppOf ``tolean.TypeScript.Eval.encUndef && e.getAppNumArgs > 0 &&
-        (e.appArg!.isAppOf ``GetElem?.getElem? || e.appArg!.isAppOf ``tolean.TypeScript.JSNumber.elementAt? ||
-          e.appArg!.isAppOf ``tolean.TypeScript.JSNumber.atIndex?) &&
-        !e.hasLooseBVars
+  -- A lookup, or a lookup that later steps flatten or continue: an index of
+  -- an array of `T | undefined` is `(xs[i]?).join`, and an optional read
+  -- `xs[i]?.[j]` binds the first lookup. Their payloads are split the same way.
+  let rec lookup : Nat → Lean.Expr → Bool
+    | 0, _ => false
+    | n + 1, e =>
+      e.isAppOf ``GetElem?.getElem? || e.isAppOf ``tolean.TypeScript.JSNumber.elementAt? ||
+        e.isAppOf ``tolean.TypeScript.JSNumber.atIndex? ||
+        (e.isAppOfArity ``Option.join 2 && lookup n e.appArg!) ||
+        (e.isAppOfArity ``Option.bind 4 && lookup n (e.getArg! 2))
+  let isElement := fun (e : Lean.Expr) =>
+    e.isAppOf ``tolean.TypeScript.Eval.encUndef && e.getAppNumArgs > 0 &&
+      lookup 16 e.appArg! && !e.hasLooseBVars
+  -- Split the innermost payload first: an outer payload that contains an
+  -- inner one would otherwise hide the inner one from the other side.
+  let mut element := target.find? isElement
+  for _ in [0:16] do
+    if let some e := element then
+      if let some inner := e.appArg!.find? isElement then element := some inner
   let unit := target.find? fun e => e.isAppOfArity ``tolean.TypeScript.JSString.at? 2 && !e.hasLooseBVars
-  let some e := (element.map (·.appArg!)).orElse fun _ => unit
+  -- The result of `s.match(r)`, which is `null` or an array: the evaluator
+  -- reads it through a `match` on the encoded value, as for an element.
+  let matched := target.find? fun e =>
+    e.isAppOfArity ``tolean.TypeScript.JSRegExp.Regex.stringMatch 2 && !e.hasLooseBVars
+  let some e := ((element.map (·.appArg!)).orElse fun _ => unit).orElse fun _ => matched
     | throwError "split_undef: no element of a list or code unit of a string in the goal"
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
@@ -1266,7 +1315,7 @@ macro_rules
         -- has reduced, so strict equality on primitives must reduce too.
         Eval.includesVal, Eval.sameValueZero, Eval.strictEq, Eval.setProp,
         tolean.IR.IntOp.apply, tolean.IR.Order.apply,
-        tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
+        tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply, NumberConstant.value,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
         -- A map or set read, such as the initial value of a `reduce`, must
@@ -1281,6 +1330,7 @@ macro_rules
         JSMap.has, JSMap.get?, JSMap.ofList, JSMap.set, JSMap.empty,
         JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
         JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
+        -List.find?_eq_none,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))
 
 /-- Normalize callable application after a receiver becomes available,
@@ -1293,6 +1343,35 @@ macro_rules
         | rw [tolean.TypeScript.Proof.run_erasedCallback]
         | rw [tolean.TypeScript.Proof.run_reduce_out]) <;> link_reduce [$defs,*])))
 
+open Lean Meta Elab Tactic in
+/-- Relate result equations whose left sides agree by unfolding. Distinct
+branches can generate distinct auxiliary functions for the same callback. -/
+elab "search_eqs" : tactic => withMainContext do
+  let hyps ← getLocalHyps
+  let mut facts : Array Lean.Expr := #[]
+  for h in hyps do
+    let some (_, a, b) := (← instantiateMVars (← inferType h)).eq? | continue
+    if a.isAppOf ``List.find? && b.isAppOf ``Option.some then
+      facts := facts.push (← mkAppM ``List.mem_of_find?_eq_some #[h])
+      facts := facts.push (← mkAppM ``List.find?_some #[h])
+  for i in [0:hyps.size] do
+    for j in [i + 1:hyps.size] do
+      let h₁ := hyps[i]!
+      let h₂ := hyps[j]!
+      let some (_, a, _) := (← instantiateMVars (← inferType h₁)).eq? | continue
+      let some (_, a', _) := (← instantiateMVars (← inferType h₂)).eq? | continue
+      if a != a' && a.isAppOf ``List.find? && a'.isAppOf ``List.find? then
+        if ← withNewMCtxDepth (isDefEq a a') then
+          facts := facts.push (← mkEqTrans (← mkEqSymm h₁) h₂)
+  let mut g ← getMainGoal
+  for p in facts do
+    -- Do not shadow an earlier fact: `find_witness` uses the inaccessible
+    -- witness and equation introduced by the search split.
+    let name ← g.withContext do return (← getLCtx).getUnusedName `search_eq
+    let (_, g') ← (← g.assert name (← inferType p) p).intro1P
+    g := g'
+  replaceMainGoal [g]
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/
@@ -1302,14 +1381,21 @@ macro_rules
     `(tactic| (
       link_reduce [$defs,*]
       callback_calls [$defs,*]
-      all_goals repeat' (split_find <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      all_goals repeat' (split_undef <;> simp [-List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
-      all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
-        tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
+      -- Resolve receivers before searches over them. A nullable parameter
+      -- is already split by the generated proof, but a computed receiver
+      -- is not. Splitting its search first can leave two differently
+      -- normalized copies of the same search in separate branches.
+      -- Generic branch splits can expose more results too, so all three
+      -- split rules share this normalization loop.
+      all_goals repeat' ((first | split_undef | split_find | split) <;>
+        link_reduce [$defs,*] <;> callback_calls [$defs,*] <;>
+        (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
+        -List.find?_eq_none,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))
-      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Option.isSome_iff_ne_none, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       -- The steps above keep `List.map enc (xs ++ ys)` whole, so that a fold
       -- lemma can rewrite a loop over an array with a spread. Where an
       -- encoded literal stands beside it, the two sides agree once the map
@@ -1321,7 +1407,19 @@ macro_rules
       all_goals (try exact absurd ‹JSString.isAscii _ = false› (by decide))
       -- Two `match`es that differ only in their auxiliary functions, as a
       -- loop lemma's step and the printed definition can, agree by `rfl`.
-      all_goals (try rfl)))
+      all_goals (try rfl)
+      -- Search equations also carry membership and predicate facts. These
+      -- discharge inconsistent branches even when simplification has
+      -- turned a `none` equation into a universally quantified condition.
+      -- Leave a residual witness goal unchanged if these facts do not
+      -- close it. The generated proof has a separate witness tactic.
+      all_goals (first
+        | (search_eqs
+           all_goals (try simp_all [-List.map_map, Option.isSome_iff_ne_none])
+           all_goals (try grind only [List.mem_of_find?_eq_some, List.find?_some,
+             List.mem_reverse, Option.isSome_iff_ne_none])
+           done)
+        | skip)))
 
 open Lean Meta Elab Tactic in
 /-- Split the variable `v` into its tuple components with `cases`, and split
@@ -1354,7 +1452,10 @@ of a disjunction, and close the rest with `hm` and `hp`. -/
 syntax "find_witness_search " ident ident : tactic
 macro_rules
   | `(tactic| find_witness_search $hm $hp) => `(tactic| first
-    | exact ⟨$hm, by revert $hp; simp_all [Classical.or_iff_not_imp_left]⟩
+    | exact ⟨$hm, by
+        revert $hp
+        simp_all [Classical.or_iff_not_imp_left, Option.isSome_iff_ne_none] <;>
+          grind only [Option.isSome_iff_ne_none]⟩
     | (apply Exists.intro; find_witness_search $hm $hp)
     | (apply Or.inl; find_witness_search $hm $hp)
     | (apply Or.inr; find_witness_search $hm $hp))
@@ -1377,7 +1478,7 @@ macro "find_witness" : tactic => `(tactic| first
      clear h
      split_tuple v
      all_goals find_witness_search hm hp)
-  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not, Int.not_lt, Int.not_le]
+  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not, Int.not_lt, Int.not_le, Option.isSome_iff_ne_none]
      intros
      solve_by_elim))
 

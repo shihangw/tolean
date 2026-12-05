@@ -589,6 +589,17 @@ def regexpReplaceAll (s : JSString) : List (Val N) → Option (Val N)
     if r.flags.global then some (.str (r.replace s replacement)) else none
   | _ => none
 
+/-- `s.match(r)` with a regular expression (§22.1.3.13): `null` when
+nothing matches, and otherwise an array of strings, with `undefined` for a
+capture that did not take part (`JSRegExp.Regex.stringMatch`). -/
+def regexpMatch (s : JSString) : List (Val N) → Option (Val N)
+  | [.regexp r] => some (match r.stringMatch s with
+    | none => .null
+    | some items => .list (items.map fun
+      | some t => .str t
+      | none => .undefined))
+  | _ => none
+
 /-- A method of the string `s` that takes no callback, on the values of its
 arguments `args`, where `lits` holds the integer literal that each argument
 is, if it is one:
@@ -601,7 +612,9 @@ is, if it is one:
 - `toUpperCase` and `toLowerCase` (§22.1.3.30 and §22.1.3.28) on ASCII
   strings;
 - `padStart` and `padEnd` (§22.1.3.17 and §22.1.3.16), with a length and
-  perhaps a string to fill with.
+  perhaps a string to fill with;
+- `replace`, `replaceAll` and `match` (§22.1.3.19, §22.1.3.20 and
+  §22.1.3.13) with a regular expression.
 
 ToString converts a string argument, and the subset has it on strings only.
 ToIntegerOrInfinity converts a number argument (`intArg`). For `split`,
@@ -632,6 +645,7 @@ def stringMethod (method : String) (s : JSString) (args : List (Val N)) (lits : 
   else if method == "toLowerCase" then asciiCase s.toLowerAscii s args
   else if method == "replace" then regexpReplace s args
   else if method == "replaceAll" then regexpReplaceAll s args
+  else if method == "match" then regexpMatch s args
   else none
 
 mutual

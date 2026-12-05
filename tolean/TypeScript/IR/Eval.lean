@@ -147,6 +147,7 @@ def StringMethod.apply : StringMethod → JSString → List (Val N) → List (Op
   | .toLowerCase, s, args, _ => Eval.asciiCase s.toLowerAscii s args
   | .regexpReplace, s, args, _ => Eval.regexpReplace s args
   | .regexpReplaceAll, s, args, _ => Eval.regexpReplaceAll s args
+  | .regexpMatch, s, args, _ => Eval.regexpMatch s args
 
 /-- The elements of a list. -/
 def listItems? : Val N → Option (List (Val N))
