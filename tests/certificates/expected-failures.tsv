@@ -1,1 +1,5 @@
 # Source path or differential seed and index, then the issue that tracks Lean's rejection.
+tests/certificates/issue-481-state.go #481
+tests/certificates/issue-481-panic.go #481
+tests/certificates/issue-481-helper-arm.go #481
+tests/certificates/issue-481-loops.go #481

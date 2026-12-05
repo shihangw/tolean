@@ -53,6 +53,8 @@ value. The two sides then agree statement by statement rather than after
 splitting the product of their successful paths. Bounds failures still
 end the step, but ordinary branch conditions stay inside encoded values.
 This works for any condition syntax, including aliases and negated reads.
+It does not yet join arbitrary state tuples or mixed successful and
+failing results without duplicating their continuations.
 
 `go_gen` recognizes native reads as well as optional list elements. When
 two reads differ only in the syntax of a zero value, it checks definitional
@@ -95,6 +97,47 @@ the ordinary construct simplifier folds their constant conditions.
 The exact `DeadFalse4` and `DeadElse4` reviewer reproductions again receive
 certificates, as they do on main. No function loses a working main
 certificate in the expanded checks.
+
+### Remaining admitted failures
+
+[Issue #481](https://github.com/shihangw/tolean/issues/481) tracks three
+remaining proof-scaling classes. The functions remain admitted, but their
+certificates exhaust the default 200,000-heartbeat budget. A rejected
+certificate is an incomplete proof, not a wrong proof.
+
+The final fix round tried conditional-product normalization and a root
+proof that kept successive folds folded. The product prototype moved the
+multi-local boundary but still failed the requested grid. The root
+prototype still exhausted the budget. Neither partial change is included.
+The proof and admission code remain unchanged from `9a333b6`.
+
+The new enumerator families use two iterations per loop and test every
+branch count from one through ten:
+
+| Shape | Compiles on this head | Emits a failing certificate |
+| --- | --- | --- |
+| One updated local | 1 through 10 branches | None in tested range |
+| Two or three updated locals | 1 and 2 branches | 3 through 10 |
+| Division in a branch arm | 1 through 6 branches | 7 through 10 |
+| Division helper called inside an arm | 1 through 5 branches | 6 through 10 |
+| One loop with successful scalar branches | 1 through 10 branches | None in tested range |
+| Two or three sequential loops | 1 through 4 branches per loop | 5 through 10 |
+
+On the main baseline `244f4b1`, one branch compiles in each family and two
+is the first measured failure. Both versions were checked on all 80
+cases. Main compiles eight and rejects 72 certificates. This head
+compiles 43 and rejects 37. All eight passing baseline controls remain
+compiled.
+
+The intended fix must link the entire changed-state tuple as one typed
+result. It must preserve a joined `Except` result through panic-capable
+arms, so the continuation is proved once for an arbitrary successful
+state. The outcome relation must also preserve early returns. The
+function-level proof must rewrite with each proved loop lemma and name
+the common fold result before opening the next continuation.
+
+There is no new count-based refusal, budget increase or admission change.
+The final round adds no auxiliary lemma or theorem statement.
 
 The admission rules retain all earlier depth caps. The legacy layer keeps
 its two-level type test. The second layer keeps three levels in a loop
@@ -163,12 +206,13 @@ admission helpers `boolStateTests` and `loopBranchRefusal` are removed.
 ## Evidence
 
 The enumerator previously reported 129 compiled roots, 591 refusals,
-478 untranslated shapes and 56 known failing certificate packages. It now
-reports 414 compiled roots, 596 refusals and 478 untranslated shapes across
-1,488 cases. The five extra refusal classifications are the helper-only
-cases above, not a loss of admission. Lean checks all 556 emitted
-certificate packages. There are zero admitted-but-failing certificates
-and zero lost required roots.
+478 untranslated shapes and 56 known failing certificate packages. The
+expanded check now covers 1,568 cases: 457 compiled roots, 596 refusals,
+478 untranslated shapes and 37 admitted-but-failing cases tracked in
+#481. Lean accepts 599 complete certificate packages. The five extra
+refusal classifications are the helper-only cases above, not a loss of
+admission. There are zero unexpected failures and zero lost required
+roots. The complete check runs in two shards under the existing timeout.
 
 The 234 added shapes cover 60 struct comparisons, 30 sequential-branch
 loops at five iteration counts, and 144 condition combinations. The latter
@@ -178,6 +222,22 @@ The condition kinds are direct Boolean reads, negation, equality to true,
 equality to false, integer comparisons, aliases, helper calls and mixed
 conditions. All 234 roots must compile. The enumerator fails if admission
 refuses one of them, so a helper-only certificate cannot hide a regression.
+
+The final review adds 80 scaling cases: one through three updated locals
+at ten branch counts, ten panic-capable cases, ten helper-arm cases, and
+one through three loops at ten branch counts. Of these, 43 compile and
+37 have the measured heartbeat rejection. All 80 must retain a root
+theorem in the manifest. Together with the earlier families, this gives
+314 required roots and zero admission losses.
+
+The finite test allowlist names the 37 failures explicitly. It is not an
+admission rule. A different error, a failed translation, a refusal or a
+newly successful proof fails the check. Unit tests check the family sizes
+and reject unrelated error signatures. The four reviewer reproductions
+are in `issue-481-state.go`, `issue-481-panic.go`,
+`issue-481-helper-arm.go` and `issue-481-loops.go`. Their entries in
+`expected-failures.tsv` require certificate rejection under #481, while
+their manifests must still contain every root theorem.
 
 The enumerator uses a stable relative source path so its generated headers
 can share the existing certificate cache. The cache still fingerprints the
@@ -209,7 +269,8 @@ The tactic's final alternatives must close every goal, so an arithmetic
 simplification cannot prevent the Boolean proof from running.
 
 The gates pass: `lake build --wfail`; the Go parser, translator and Lean
-suites; all Go certificate regressions; and the fixed five-program CI
+suites; the certificate regressions with the four explicit #481 expected
+rejections; the two enumerator shards; and the fixed five-program CI
 certificate sample. The earlier runtime differential with seed 20261130
 checked 100 programs, 307 functions and 1,213 calls. Fresh Go native and
 WebAssembly outputs match for all 33 corpus packages. The TypeScript

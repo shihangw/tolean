@@ -137,24 +137,51 @@ calls whose later argument selects a field of a direct literal.
 
 ### Compositional Go link lemmas
 
-Done for #454. Both admission layers now use the same proof, which rewrites
+Done for the shapes named in #454, but general composition still has the
+gaps tracked in [#481](https://github.com/shihangw/tolean/issues/481).
+Both admission layers now use the same proof, which rewrites
 each operation after its arguments have values. The index and write lemmas
 commute with the encoder, and the branch lemmas preserve the condition.
 The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
-certificate. The expanded enumerator reports 414 compiled roots, 596 refused
-roots and 478 shapes outside the translator. It checks 556 certificate packages and
-reports zero admitted-but-failing certificates.
+certificate. The expanded enumerator covers 1,568 cases: 457 compiled
+roots, 596 refused roots, 478 shapes outside the translator and 37
+admitted-but-failing cases tracked in #481. Lean accepts 599 complete
+certificate packages. All 414 previously compiled enumerator roots remain
+compiled.
 
 Struct comparisons now simplify their fields in the per-construct pass.
 The loop-step proof now composes sequential statements before it opens
 their continuations. It joins successful branch arms inside the encoded
 state, and does the same for a helper's return value. This removes the
-path product that exhausted the default budget. The attempted branch-count
+path product for the successful scalar cases. The attempted branch-count
 refusal is gone, so unreachable arms retain main's working certificates.
 The expanded enumerator checks one through six branches at five iteration
 counts. It also crosses eight condition kinds with live and dead bodies,
 and fails if any of those required roots loses its certificate.
+
+Next, join the whole loop-state tuple, not each local independently.
+Preserve one `Except` result through panic-capable arms and relate early
+returns without copying the continuation. At the function level, rewrite
+with each proved loop lemma and keep its fold result opaque until the
+next continuation opens.
+
+The final review adds 80 cases with one through three locals, fallible
+arms, helper calls inside arms, and one through three loops. Each family
+tests one through ten branches. Forty-three compile. The other 37 exhaust
+the default heartbeat limit: two or three locals at three through ten
+branches, panic arms at seven through ten, helper arms at six through ten,
+and two or three loops at five through ten branches per loop. The main
+baseline compiles one branch in each family and first fails at two.
+Issue #481 records these boundaries and all four reviewer reproductions.
+A failing certificate is an incomplete proof, not a wrong proof.
+
+The time-boxed prototypes did not cover this grid, so the final round
+changes neither the proof nor admission. The finite test allowlist keeps
+the 37 failures visible and rejects a different error or a newly passing
+proof. There are zero unexpected failures and zero admission losses
+among 314 required roots. No branch-count refusal or proof-budget increase
+is part of the follow-up plan.
 
 The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists every new auxiliary theorem. It also records the unchanged depth
