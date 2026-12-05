@@ -5857,7 +5857,9 @@ test.each([
 
 test('translated block callback values agree with Node', async () => {
   const source = readFileSync(new URL('./corpus/translate/accept/scaled.ts', import.meta.url), 'utf8') +
-    readFileSync(new URL('./corpus/certify/accept/blockCallbacks.ts', import.meta.url), 'utf8');
+    ['blockCallbacks', 'blockCallbacksNested', 'blockCallbacksAssignments',
+      'blockCallbacksSearch', 'blockCallbacksReduceSort'].map(name =>
+      readFileSync(new URL(`./corpus/certify/accept/${name}.ts`, import.meta.url), 'utf8')).join('\n');
   const arrays = [
     [], [0n], [-3n, -1n, 0n, 1n, 3n], [2n, 2n, -2n],
     ...fc.sample(fc.array(fc.bigInt({ min: -12n, max: 12n }), { maxLength: 6 }), { seed, numRuns: 20 }),
