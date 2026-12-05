@@ -2,17 +2,17 @@
 
 **Status:** accepted · **Date:** 2026-12-05
 
-Steps 31 and 32 of the [plan](../plans/pure-typescript.md) add function
-values in two stages. Step 31 fixes how a local function finds the names it
-reads ([#476](https://github.com/shihangw/tolean/issues/476)). Step 32 adds
+Steps 32 and 33 of the [plan](../plans/pure-typescript.md) add function
+values in two stages. Step 32 fixes how a local function finds the names it
+reads ([#476](https://github.com/shihangw/tolean/issues/476)). Step 33 adds
 a function type and pure function values: an arrow function or a local
 function that the program passes to a function of the program, and a
-parameter or field of a function type. Steps 33 and 34 cover the rest. This
-record settles the design questions of steps 31 and 32.
+parameter or field of a function type. Steps 34 and 35 cover the rest. This
+record settles the design questions of steps 32 and 33.
 
 ## Captures
 
-Step 31 resolves each name lexically and keeps no copy of a value. The
+Step 32 resolves each name lexically and keeps no copy of a value. The
 interpreter keeps one list of variables, and a call of a local function
 finds the names it reads in the caller's list. When a binding between the
 function and the call hides such a name, the interpreter runs the function
@@ -23,18 +23,39 @@ of the values at creation would be wrong there. The translator refuses a
 function in which a call would find another binding, so the proofs do not
 change.
 
-Step 32 copies the captured values when the program creates a function
-value, and the value carries that copy. A function value captures only
-bindings that never change after it exists: `const` bindings, and `let`
-bindings that the enclosing function never assigns and never changes with
-a method such as `push`. So each later read of a captured name gives the
-value that the copy holds, and the copy is exact. A function value that
+Step 33 copies the captured values when the program creates a function
+value, and the value carries that copy. It admits a capture only when both
+the binding and the value it holds cannot change. The captured value must
+be a supported primitive or an admitted function value whose captures
+recursively meet this rule. The binding must be a `const`, or a `let` or
+parameter that the enclosing function never assigns. A function value that
 reads a binding the program declares after the function value is refused,
 as a read in the temporal dead zone is refused today.
 
-We rejected a store with references for step 32. It would make every value
+Step 33 refuses all captures of arrays, objects, maps and sets, even
+through a `const` binding or a readonly type. A `const` fixes a binding,
+not the contents of its collection. A readonly view alone does not rule
+out a write through another reference or a borrowing call. For example,
+Node returns `1` here, but a copy of `xs` at function creation would give
+`0`:
+
+```ts
+function use(f: () => number): number { return f(); }
+function example(): number {
+  const xs: bigint[] = [];
+  const f = () => xs.length;
+  xs.push(1n);
+  return use(f);
+}
+```
+
+This example stays refused until step 35, even though `f` writes nothing.
+Step 34 keeps the same capture rule for returned and stored functions.
+
+We rejected a store with references for step 33. It would make every value
 of the interpreter carry a heap, and the proofs of every construct would
-change. Step 34 needs a store only for function values that change state.
+change. Step 35 needs a store for shared captured state, including
+collections that change outside the function value's body.
 
 ## The function type
 
@@ -46,7 +67,7 @@ change. Step 34 needs a store only for function values that change state.
   Parameter names do not matter.
 - In Lean, `fn [A, B] R` is `A → B → R`, and `fn [] R` is `Unit → R`. The
   result may not be `void`, and a function type may not be optional or
-  nullable in step 32.
+  nullable in step 33.
 
 `Val` gets `fn (ref : FnRef) (captured : List (String × Val N))`. A `FnRef`
 names the function's declaration in the program and its position there. The
@@ -55,7 +76,8 @@ finds the lifted IR function by the same reference.
 
 ## Which function values are admitted
 
-A function value is admitted when its body writes nothing outside itself.
+A function value is admitted when its captures meet the rule above and
+its body writes nothing outside itself.
 A write is any of these, on a name that the body does not declare:
 
 - an assignment, a compound assignment, `++` or `--`;
@@ -65,9 +87,10 @@ A write is any of these, on a name that the body does not declare:
   not create;
 - a call of a local function that changes captured state.
 
-A captured `let` binding is admitted when `Stmt.assigns` and
-`Stmt.mutates` are false for it over the whole enclosing function, and the
-function value does not change it. Any other captured `let` is refused.
+A captured `let` or parameter must also have `Stmt.assigns` and
+`Stmt.mutates` false for it over the whole enclosing function. These scans
+do not establish that a collection's contents are stable, so they do not
+relax the refusal of collection captures.
 
 A function value may call a function-typed parameter, because the rule
 holds for every value of that parameter. A function value may create a
@@ -76,7 +99,7 @@ captures may include the bindings that the outer value captured. A function
 value may not refer to itself or to the declaration that creates it, so
 the lifted Lean functions need no termination proof.
 
-Step 32 also refuses a function value whose body may throw.
+Step 33 also refuses a function value whose body may throw.
 
 ## program_sound
 
@@ -97,18 +120,19 @@ program keeps its certificate. The certificate states the caller's theorem
 over its own parameters, and the callee's link lemma covers the call.
 
 A function with a parameter of a function type gets no certificate in step
-32. Its theorem would quantify over every Lean function `A → R`, but a codec
+33. Its theorem would quantify over every Lean function `A → R`, but a codec
 for a function type would need to encode an arbitrary Lean function as a
 `Val`, and a `Val.fn` must name a body in the program. No such encoder
 exists, so the round trip that `Codec` requires fails. The certifier
 reports these functions as not certifiable, and the translation and
-`program_sound` still cover them. Step 33 revisits this.
+`program_sound` still cover them. Step 34 revisits this.
 
 ## What stays refused
 
-- A function value that changes state when it is called (step 34).
+- A function value that changes state when it is called, or captures an
+  array, object, map or set even if its body only reads it (step 35).
 - Returning a function value, or storing one in an array, a map or an
-  object that a function returns (step 33). Step 32 admits a function value
+  object that a function returns (step 34). Step 33 admits a function value
   in a field only in an object that the program passes straight to a
   function of the program.
 - A function value whose body may throw.
