@@ -509,6 +509,62 @@ func sequential() []kase {
 	return out
 }
 
+// conditionLoops crosses condition syntax, statement count and reachability.
+func conditionLoops() []kase {
+	var out []kase
+	for _, kind := range []string{"Read", "Not", "EqTrue", "EqFalse", "Int", "Alias", "Helper", "Mixed"} {
+		for count := 1; count <= 6; count++ {
+			for _, reach := range []string{"Live", "DeadFalse", "DeadElse"} {
+				var b strings.Builder
+				b.WriteString("package p\n")
+				roots := []string{"F"}
+				if kind == "Helper" {
+					b.WriteString("func H(a []bool, i int) int { if a[i] { return 1 }; return 0 }\n")
+					roots = append(roots, "H")
+				}
+				b.WriteString("func F(")
+				var params []string
+				for n := 0; n < count; n++ {
+					ty := "[]bool"
+					if kind == "Int" || kind == "Mixed" && n%3 == 1 { ty = "[]int" }
+					if kind == "Mixed" && n%3 == 2 { ty = "bool" }
+					params = append(params, fmt.Sprintf("a%d %s", n, ty))
+				}
+				fmt.Fprintf(&b, "%s) int { s := 0; for i := 0; i < 2; i++ {\n", strings.Join(params, ", "))
+				switch reach {
+				case "DeadFalse": b.WriteString("if false {\n")
+				case "DeadElse": b.WriteString("if true { s++ } else {\n")
+				}
+				for n := 0; n < count; n++ {
+					cond := fmt.Sprintf("a%d[i]", n)
+					switch kind {
+					case "Not": cond = "!" + cond
+					case "EqTrue": cond += " == true"
+					case "EqFalse": cond += " == false"
+					case "Int": cond += " > 0"
+					case "Alias":
+						fmt.Fprintf(&b, "b%d := %s\n", n, cond)
+						cond = fmt.Sprintf("b%d", n)
+					case "Helper":
+						fmt.Fprintf(&b, "x%d := H(a%d, i); s += x%d\n", n, n, n)
+						continue
+					case "Mixed":
+						switch n%3 {
+						case 1: cond += " > 0"
+						case 2: cond = fmt.Sprintf("a%d", n)
+						}
+					}
+					fmt.Fprintf(&b, "if %s { s += %d }\n", cond, 1<<n)
+				}
+				if reach != "Live" { b.WriteString("}\n") }
+				b.WriteString("}; return s }\n")
+				out = append(out, kase{fmt.Sprintf("Conditions%sB%d%s", kind, count, reach), b.String(), roots})
+			}
+		}
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -547,11 +603,18 @@ func all() []kase {
 			}
 		}
 	}
-	return append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...)
+return append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...)
 }
 
 type result struct {
 	name, status, detail string
+}
+
+// These families must keep their roots, not just compile an emitted helper.
+// In particular, a refusal must not hide a loss of main's dead-arm proofs.
+func requiresRoot(name string) bool {
+	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
+		strings.HasPrefix(name, "Conditions")
 }
 
 func main() {
@@ -592,6 +655,10 @@ func main() {
 			defer wg.Done()
 			for i := range work {
 				results[i] = check(root, cases[i])
+if requiresRoot(cases[i].name) && (results[i].status == "refused" || results[i].status == "untranslated") {
+	results[i].status = "LOST"
+	results[i].detail = "required root has no certificate: " + results[i].detail
+}
 				r := results[i]
 				fmt.Printf("%-32s %s %s\n", r.name, r.status, firstLine(r.detail))
 			}
@@ -604,13 +671,17 @@ func main() {
 	wg.Wait()
 	counts := map[string]int{}
 checked := 0
+required := 0
 	var failed []result
 	for _, r := range results {
 		counts[r.status]++
+if requiresRoot(r.name) {
+	required++
+}
 if strings.HasPrefix(r.detail, "certified ") {
 checked++
 }
-		if r.status == "FAILED" || r.status == "INVALID" {
+if r.status == "FAILED" || r.status == "INVALID" || r.status == "LOST" {
 			failed = append(failed, r)
 		}
 	}
@@ -625,6 +696,7 @@ checked++
 	}
 	fmt.Println()
 fmt.Printf("Lean-checked certificates: %d; admitted-but-failing: %d\n", checked, counts["FAILED"])
+fmt.Printf("Required roots: %d; required-root losses: %d\n", required, counts["LOST"])
 	for _, r := range failed {
 		fmt.Printf("\n%s %s\n%s\n", r.status, r.name, r.detail)
 	}

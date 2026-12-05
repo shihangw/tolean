@@ -26,6 +26,30 @@ example (xs : List Bool) (i : Int) : (xs, i) = (xs, i) := by
       go_link []
   rfl
 
+private def branchIR : List IR.Decl :=
+  [.function "F" [("b", .bool), ("s", .int)] .int
+    (.letState ["s"]
+      (.ite (.var "b") (.let "s" (.int 1) (.state ["s"])) (.state ["s"]))
+      (.value (.intOp .add (.var "s") (.int 2))))]
+
+example (b : Bool) (s : Int) :
+    IR.runIn (IR.functions branchIR) ⟨"", "F"⟩ [.bool b, .int s] =
+      some (.ok (.int ((if b then 1 else s) + 2))) := by
+  go_link [branchIR]
+
+-- A branch must keep the old state in its other arm, then run the
+-- continuation with the selected state.
+example (b : Bool) (s : Int) : (b, s) = (b, s) := by
+  fail_if_success
+    have : IR.runIn (IR.functions branchIR) ⟨"", "F"⟩ [.bool b, .int s] =
+        some (.ok (.int ((if b then s else 1) + 2))) := by
+      go_link [branchIR]
+  fail_if_success
+    have : IR.runIn (IR.functions branchIR) ⟨"", "F"⟩ [.bool b, .int s] =
+        some (.ok (.int ((if b then 1 else s) + 3))) := by
+      go_link [branchIR]
+  rfl
+
 example (xs : List Bool) (i : Int) :
     sliceAt (xs.map Eval.Val.bool) i (.bool false) = .bool (sliceAt xs i false) := by
   simp only [linkSliceAt]
@@ -45,6 +69,17 @@ example (b : Bool) : b = b := by
 #print axioms sliceSet_map
 #print axioms bindState_cons
 #print axioms encExcept_ite
+#print axioms exec_letState_link
+#print axioms exec_bind_link
+#print axioms resume_congr
+#print axioms foldRanM_some_ite
+
+example : True := by
+  fail_if_success
+    have : resume [] 0 (.state []) (some (.error (.str "panic"))) =
+        some (.normal []) := by
+      go_link []
+  trivial
 
 private def point (n : Int) : Eval.Val := .strct [("X", .int n)]
 private def structIR : List IR.Decl :=

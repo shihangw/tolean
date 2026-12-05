@@ -13,8 +13,7 @@ Emitting a theorem is not enough: every admitted certificate must compile.
 Both admission layers use one link proof. The generated tactic names stay
 unchanged, so existing certificate text stays unchanged too. `go_link` and
 `go_loop_link` are aliases of the compositional proof, not alternate
-algorithms for particular shapes. Both admission layers also enforce the
-loop branch limit described below.
+algorithms for particular shapes. Neither admission layer adds a refusal.
 
 The proof rewrites each Go operation with its own equation from
 `ExprExt.apply`. The `go_construct` rewrite set contains the 27 successful
@@ -39,6 +38,21 @@ state-binding lemmas compose individual bindings without opening a monadic
 fold. The proof leaves a printed `foldlM` over a literal list folded, so a
 two-iteration loop does not copy its step proof twice. The existing loop
 lemmas connect the folds, and `go_fold` can name their common result.
+
+Sequential statements also compose before the proof opens the next
+statement. `exec_letState_link` projects a completed branch's changed
+locals into an encoded state. Its successful arms join under the value
+constructors. Only then does `resume` apply the continuation.
+`resume_congr` tells the simplifier not to inspect that continuation while
+the branch is still symbolic.
+
+`exec_bind_link` does the same for a helper call. `callState` binds its
+return value, or records its panic, before the next statement runs.
+The proof keeps native `Except.bind` folded until its argument has a
+value. The two sides then agree statement by statement rather than after
+splitting the product of their successful paths. Bounds failures still
+end the step, but ordinary branch conditions stay inside encoded values.
+This works for any condition syntax, including aliases and negated reads.
 
 `go_gen` recognizes native reads as well as optional list elements. When
 two reads differ only in the syntax of a zero value, it checks definitional
@@ -66,26 +80,21 @@ five already refused the root, but their helper's certificate used to fail:
 - `D2BoolParamCallRangeW0` and `D2PtFieldParamCallRangeW0` call a helper
   whose weighted index depth exceeds the existing loop-call limit.
 
-The review found another class outside the old enumerator. Four sequential
-indexed Boolean state branches exhaust the default heartbeat budget in the
-symbolic loop-step proof. The cost grows with the branches in one step,
-not with the number of iterations. Even a loop with zero literal iterations
-still generates that step proof.
+The review found that copying a continuation across sequential successful
+branches exhausted the default heartbeat budget. The number of bare
+Boolean slice reads did not measure this cost. Negation, comparisons,
+aliases and inlined helper calls could all expose the same path product.
+The attempted count-based refusal also removed working certificates when
+the counted branches were unreachable.
 
-Both admission layers now refuse a function if any loop step contains four
-or more distinct indexed Boolean tests whose branch results bind state.
-The rule inspects `letState` over an `ite` with a Boolean `sliceAt` condition.
-It does not count bounds-check guards, and it counts repeated tests once.
-It traverses the whole step, including nested branches. The refusal names
-the proof-budget reason and #454. Callers remain subject to the existing
-rule that every called function must have a certificate.
-
-In the expanded enumerator, the new refusal removes exactly
-`SequentialB{4,5,6}I{0,1,2,3,8}` from main's admission. These 15 roots
-previously received failing certificates. The original 1,254 cases lose
-no certificates. The three-branch cases still compile for all five
-iteration counts. The rule does not attempt to predict Lean's exact cost
-for every possible body; it defines a syntactic limit on this class.
+The compositional statement lemmas replace that refusal. `boolStateTests`
+and `loopBranchRefusal` are gone, and both admission layers have their
+original rules. Four through six sequential branches now compile at all
+five tested iteration counts. Dead arms do not create proof paths because
+the ordinary construct simplifier folds their constant conditions.
+The exact `DeadFalse4` and `DeadElse4` reviewer reproductions again receive
+certificates, as they do on main. No function loses a working main
+certificate in the expanded checks.
 
 The admission rules retain all earlier depth caps. The legacy layer keeps
 its two-level type test. The second layer keeps three levels in a loop
@@ -133,25 +142,42 @@ The new metaprogram helpers are `emptyLiteralAs`, `nativeLiteral` and
 evaluation rules. The tactic aliases and `go_gen` change implementation,
 not theorem statements.
 
-The review fix adds two admission helpers, `boolStateTests` and
-`loopBranchRefusal`. It changes `go_simp_deep`, `go_deep_link_with` and
-`go_gen`. It adds no theorem: the struct-field equations already existed
-and now run in the per-construct simplification pass.
+The statement-composition fix adds the definitions `resume`, `branchState`
+and `callState`. Its auxiliary theorems are:
+
+- `resume_none`, `resume_error`, `resume_ok`, `resume_ite`,
+  `resume_some_ite`, `resume_congr`;
+- `branchState_normal`, `branchState_panic`, `branchState_ite`,
+  `branchState_some_ite`, `exec_letState_link`;
+- `callState_ret`, `callState_panic`, `callState_ite`,
+  `callState_some_ite`, `exec_bind_link`;
+- `ite_ok`, `ite_int`, `ite_ret`, `ite_set`, `ite_bind_except`,
+  `except_bind_ok`, `except_bind_error`, `foldRanM_some_ite`.
+
+The new tactic `go_comp_link` tries this composition before the existing
+index and control-flow normalization. `go_deep_link_with` invokes it for
+both admission layers. The earlier struct fix also changes `go_simp_deep`
+and `go_gen`, but it uses existing struct-field equations. The attempted
+admission helpers `boolStateTests` and `loopBranchRefusal` are removed.
 
 ## Evidence
 
 The enumerator previously reported 129 compiled roots, 591 refusals,
 478 untranslated shapes and 56 known failing certificate packages. It now
-reports 255 compiled roots, 611 refusals and 478 untranslated shapes across
-1,344 cases. The five earlier extra refusal classifications are the
-helper-only cases above, not a loss of admission. Lean checks all 397
-emitted certificates. There are zero admitted-but-failing certificates,
-and the tolerated-failure list is gone.
+reports 414 compiled roots, 596 refusals and 478 untranslated shapes across
+1,488 cases. The five extra refusal classifications are the helper-only
+cases above, not a loss of admission. Lean checks all 556 emitted
+certificate packages. There are zero admitted-but-failing certificates
+and zero lost required roots.
 
-The 90 added shapes cover 60 struct comparisons and 30 sequential-branch
-loops. All 60 comparisons compile, as do all 15 loops below the boundary.
-With the new admission check temporarily disabled, all 15 loops at or
-above the boundary exhaust the unchanged default heartbeat budget.
+The 234 added shapes cover 60 struct comparisons, 30 sequential-branch
+loops at five iteration counts, and 144 condition combinations. The latter
+cross eight condition kinds with one through six branches and three
+reachability forms: a live body, `if false`, and the dead arm of `if true`.
+The condition kinds are direct Boolean reads, negation, equality to true,
+equality to false, integer comparisons, aliases, helper calls and mixed
+conditions. All 234 roots must compile. The enumerator fails if admission
+refuses one of them, so a helper-only certificate cannot hide a regression.
 
 The enumerator uses a stable relative source path so its generated headers
 can share the existing certificate cache. The cache still fingerprints the
@@ -169,19 +195,23 @@ so literal recovery takes that type from another row when it can.
 `sliceAt_eq_zero` handles a literal made entirely of zero values.
 `tests/go/Link.lean` rejects a wrong printed definition, a wrong index
 zero and swapped branch results. It also checks the positive cases.
-The new lemmas use no axioms beyond `propext`.
+The index lemmas use no axioms beyond `propext`. The statement lemmas
+depend at most on `propext` and `Quot.sound`, which the recursive
+interpreter already uses. No axiom is declared.
 
 The indexed struct-equality reproduction is in `issue-454.go`.
-`issue-454-branches.go` contains the four-slice reproduction with a
-required refusal and the three-slice case with a required certificate.
-The Lean tests also reject wrong equality results for equal and unequal
-structs. The tactic's final alternatives must close every goal, so an
-arithmetic simplification cannot prevent the Boolean proof from running.
+`issue-454-branches.go` requires certificates for the original four-slice
+reproduction, all eight admitted-but-failing reviewer variants and both
+dead-arm admission regressions. It also keeps the three-slice case.
+The Lean tests reject wrong equality results for equal and unequal structs,
+swapped state branches, a wrong continuation and a discarded panic.
+The tactic's final alternatives must close every goal, so an arithmetic
+simplification cannot prevent the Boolean proof from running.
 
 The gates pass: `lake build --wfail`; the Go parser, translator and Lean
-suites; all Go certificate regressions; the fixed five-program CI
-certificate sample; and the runtime differential with seed 20261130
-(100 programs, 307 functions and 1,213 calls). Go native and WebAssembly
-outputs match for all 33 corpus packages. The TypeScript vitest suite
-passes all 311 tests. The Go corpus check also requires
+suites; all Go certificate regressions; and the fixed five-program CI
+certificate sample. The earlier runtime differential with seed 20261130
+checked 100 programs, 307 functions and 1,213 calls. Fresh Go native and
+WebAssembly outputs match for all 33 corpus packages. The TypeScript
+vitest suite passes all 311 tests. The Go corpus check also requires
 byte-identical translations and current committed certificates.

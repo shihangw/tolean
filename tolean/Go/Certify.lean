@@ -1006,9 +1006,8 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
 
 /-! ### Main's admission (#425)
 
-These rules preserve the earlier type and index limits. Both layers now
-also enforce `loopBranchRefusal`. Only a function that the legacy layer
-refuses goes through the rules of #406 and #425
+These rules preserve the earlier type and index limits. Only a function
+that the legacy layer refuses goes through the rules of #406 and #425
 (`deepIndex`, `branchIndex`). The historical tactic names remain in the
 generated text, but both now invoke the same compositional proof. -/
 
@@ -1103,37 +1102,12 @@ def legacyIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR
       | _ => false) ||
     !(es.all allowed))
 
-/-- Indexed Boolean branches whose results are bound to state. A fault
-guard is not such a branch. The admission rule deduplicates the tests
-because repeated tests share the same cases in the link proof. -/
-def boolStateTests : IR.Body → List IR.Expr
-  | .letState _ (.ite e@(.ext .sliceAt [_, _, .bool false]) a b) rest =>
-    e :: (boolStateTests a ++ boolStateTests b ++ boolStateTests rest)
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest |
-    .letArray _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ _ rest =>
-    boolStateTests rest
-  | .ite _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
-    .letState _ a b => boolStateTests a ++ boolStateTests b
-  | .letCall _ _ _ _ _ _ _ body _ rest => boolStateTests body ++ boolStateTests rest
-  | .fold _ _ body _ rest _ => boolStateTests body ++ boolStateTests rest
-  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
-
-/-- The loop proof checks a symbolic step even for an empty iteration
-list. Four independent Boolean state branches exceed its current budget,
-so neither admission layer may emit that proof. -/
-def loopBranchRefusal (body : IR.Body) : Option String :=
-  if (loopsOf body).any fun
-      | .fold _ _ step _ _ _ => (boolStateTests step).eraseDups.length ≥ 4
-      | _ => false then
-    some "a loop with four or more distinct indexed Boolean state branches has no certificate yet: its symbolic step exceeds the default proof budget (#454)"
-  else none
-
-/-- The legacy admission layer, with the shared loop branch limit. -/
+/-- Main's reason for leaving out the function `d` (`refusal` on main), or
+`none` when main gives it a theorem. -/
 def legacyRefusal (structs : Structs) (ns : String) (covered free : List String) :
     IR.Decl → Option String
   | .function _ params ret body =>
-    if let some reason := loopBranchRefusal body then some reason
-    else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
+    if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
       some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
@@ -1149,8 +1123,7 @@ the ones that are free of indexes (`indexFree`). -/
 def refusal (structs : Structs) (ns : String) (covered free : List String) (depths : List (String × Nat)) :
     IR.Decl → Option String
   | .function _ params ret body =>
-    if let some reason := loopBranchRefusal body then some reason
-    else if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
+    if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
       some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then

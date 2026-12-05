@@ -49,6 +49,138 @@ theorem encExcept_ok {α : Type} (enc : α → Eval.Val) (v : α) :
 theorem encExcept_error {α : Type} (enc : α → Eval.Val) (m : String) :
     encExcept enc (.error m) = .error (.str m) := rfl
 
+/- A state binding finishes its branch before it starts the continuation.
+Keeping that boundary in the simplifier avoids copying the continuation
+into every successful arm of a branch. -/
+def resume (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat) (rest : IR.Body) :
+    Option (Except Eval.Val Eval.Env) → Option Eval.Outcome
+  | none => none
+  | some (.error e) => some (.panic e)
+  | some (.ok ρ) => IR.Body.exec fs fuel ρ rest
+
+theorem resume_none (fs fuel rest) : resume fs fuel rest none = none := rfl
+theorem resume_error (fs fuel rest e) :
+    resume fs fuel rest (some (.error e)) = some (.panic e) := rfl
+theorem resume_ok (fs fuel rest ρ) :
+    resume fs fuel rest (some (.ok ρ)) = IR.Body.exec fs fuel ρ rest := rfl
+theorem resume_ite (fs fuel rest) (c : Prop) [Decidable c] (a b) :
+    resume fs fuel rest (if c then a else b) =
+      if c then resume fs fuel rest a else resume fs fuel rest b := by
+  split <;> rfl
+theorem resume_some_ite (fs fuel rest) (c : Prop) [Decidable c] (a b) :
+    resume fs fuel rest (some (if c then a else b)) =
+      if c then resume fs fuel rest (some a) else resume fs fuel rest (some b) := by
+  split <;> rfl
+
+/-- Simplify the completed branch, but leave its continuation fixed until
+the branch has a value. -/
+@[congr] theorem resume_congr (fs fuel rest) (a b : Option (Except Eval.Val Eval.Env))
+    (h : a = b) : resume fs fuel rest a = resume fs fuel rest b := by
+  rw [h]
+
+def branchState (names : List String) (ρ : Eval.Env) :
+    Option Eval.Outcome → Option (Except Eval.Val Eval.Env)
+  | none => none
+  | some (.normal inner) => (IR.bindState names inner ρ).map Except.ok
+  | some (.panic e) => some (.error e)
+  | _ => none
+
+theorem branchState_normal (names ρ inner) :
+    branchState names ρ (some (.normal inner)) = (IR.bindState names inner ρ).map Except.ok := rfl
+theorem branchState_panic (names ρ e) :
+    branchState names ρ (some (.panic e)) = some (.error e) := rfl
+theorem branchState_ite (names ρ) (c : Prop) [Decidable c] (a b) :
+    branchState names ρ (if c then a else b) =
+      if c then branchState names ρ a else branchState names ρ b := by
+  split <;> rfl
+theorem branchState_some_ite (names ρ) (c : Prop) [Decidable c] (a b) :
+    branchState names ρ (some (if c then a else b)) =
+      if c then branchState names ρ (some a) else branchState names ρ (some b) := by
+  split <;> rfl
+
+theorem exec_letState_link (fs fuel ρ names branch rest) :
+    IR.Body.exec fs fuel ρ (.letState names branch rest) =
+      resume fs fuel rest (branchState names ρ (IR.Body.exec fs fuel ρ branch)) := by
+  simp only [IR.Body.exec.eq_9]
+  cases IR.Body.exec fs fuel ρ branch with
+  | none => rfl
+  | some out =>
+    cases out <;> try rfl
+    simp only [branchState, bind, Option.bind, Option.map]
+    cases IR.bindState names _ ρ <;> rfl
+
+/-- A call binds its return value before the next statement runs. -/
+def callState (name : String) (ρ : Eval.Env) :
+    Option Eval.Outcome → Option (Except Eval.Val Eval.Env)
+  | none => none
+  | some (.ret v) => some (.ok ((name, v) :: ρ))
+  | some (.panic e) => some (.error e)
+  | _ => none
+
+theorem callState_ret (name ρ v) :
+    callState name ρ (some (.ret v)) = some (.ok ((name, v) :: ρ)) := rfl
+theorem callState_panic (name ρ e) :
+    callState name ρ (some (.panic e)) = some (.error e) := rfl
+theorem callState_ite (name ρ) (c : Prop) [Decidable c] (a b) :
+    callState name ρ (if c then a else b) =
+      if c then callState name ρ a else callState name ρ b := by
+  split <;> rfl
+theorem callState_some_ite (name ρ) (c : Prop) [Decidable c] (a b) :
+    callState name ρ (some (if c then a else b)) =
+      if c then callState name ρ (some a) else callState name ρ (some b) := by
+  split <;> rfl
+
+theorem exec_bind_link (fs fuel ρ name ref args rest) :
+    IR.Body.exec fs (fuel + 1) ρ (.bind name ref args rest) =
+      resume fs (fuel + 1) rest (do
+        let vs ← IR.Expr.evalList fs (fuel + 1) ρ args
+        let (params, body) ← fs.lookup ref
+        if params.length != vs.length then none else
+          callState name ρ (IR.Body.exec fs fuel (params.zip vs).reverse body)) := by
+  simp only [IR.Body.exec.eq_10]
+  cases IR.Expr.evalList fs (fuel + 1) ρ args with
+  | none => rfl
+  | some vs =>
+    cases fs.lookup ref with
+    | none => rfl
+    | some entry =>
+      obtain ⟨params, body⟩ := entry
+      by_cases h : params.length != vs.length
+      · simp [h, bind, Option.bind, resume]
+      · simp only [h, Bool.false_eq_true, ↓reduceIte, bind, Option.bind]
+        cases IR.Body.exec fs fuel (params.zip vs).reverse body with
+        | none => rfl
+        | some out => cases out <;> rfl
+
+theorem ite_ok {α β : Type} (c : Prop) [Decidable c] (a b : α) :
+    (if c then (Except.ok a : Except β α) else .ok b) = .ok (if c then a else b) := by
+  split <;> rfl
+theorem ite_int (c : Prop) [Decidable c] (a b : Int) :
+    (if c then Eval.Val.int a else .int b) = .int (if c then a else b) := by
+  split <;> rfl
+theorem ite_ret (c : Prop) [Decidable c] (a b : Eval.Val) :
+    (if c then Eval.Outcome.ret a else .ret b) = .ret (if c then a else b) := by
+  split <;> rfl
+theorem ite_bind_except {ε α β : Type} (c : Prop) [Decidable c] (a b : Except ε α)
+    (f : α → Except ε β) :
+    Except.bind (if c then a else b) f =
+      if c then Except.bind a f else Except.bind b f := by
+  split <;> rfl
+theorem except_bind_ok {ε α β : Type} (a : α) (f : α → Except ε β) :
+    Except.bind (.ok a) f = f a := rfl
+theorem except_bind_error {ε α β : Type} (e : ε) (f : α → Except ε β) :
+    Except.bind (.error e : Except ε α) f = .error e := rfl
+theorem ite_set (c : Prop) [Decidable c] (ρ σ : Eval.Env) (n : String) (a b : Eval.Val) :
+    (if c then ρ.set n a else σ.set n b) =
+      (if c then ρ else σ).set n (if c then a else b) := by
+  split <;> rfl
+
+theorem foldRanM_some_ite {σ : Type} (names : List String) (encS : σ → List Eval.Val)
+    (c : Prop) [Decidable c] (a b : Eval.Outcome) (x y : Except String σ) :
+    FoldRanM names encS (some (if c then a else b)) (if c then x else y) =
+      (if c then FoldRanM names encS (some a) x else FoldRanM names encS (some b) y) := by
+  split <;> rfl
+
 /- `simp [ExprExt.apply]` needs the equations of its `match`, and Lean
 builds them on first use. This file caches them once so that certificates
 import them instead of rebuilding them in each proof. -/
@@ -320,10 +452,44 @@ macro_rules
 
 /-- The proof of a link theorem, with the equations of `Body.exec` in
 `defs`. -/
+syntax "go_comp_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+/- Successful arms join under the value constructors before `resume`
+opens the next statement. Error arms end the step instead. Keep native
+`Except.bind` folded until its argument is known, for the same reason. -/
+macro_rules
+  | `(tactic| go_comp_link [$defs,*]) => `(tactic| (
+      simp [exec_letState_link, exec_bind_link, resume_none, resume_error, resume_ok,
+        resume_ite, resume_some_ite,
+        branchState_normal, branchState_panic, branchState_ite, branchState_some_ite,
+        callState_ret, callState_panic, callState_ite, callState_some_ite,
+        ← some_ite, ite_ok, ite_set, ite_int, ite_ret,
+        tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
+        linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ite_bind_except,
+        except_bind_ok, except_bind_error,
+        -List.foldlM_cons, $defs,*]
+      all_goals try rfl
+      all_goals try simp [foldRanM_some_ite, lookup_set_self, lookup_set_ne,
+        isSome_lookup_set, List.lookup, set_set_self, $defs,*]))
+
 syntax "go_deep_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
-  | `(tactic| go_deep_link_with [$defs,*]) => `(tactic| (
+  | `(tactic| go_deep_link_with [$defs,*]) => `(tactic| first
+    | (go_comp_link [$defs,*]; done)
+    | (
       simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,

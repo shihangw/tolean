@@ -562,20 +562,24 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Its 1,344 shapes have no admitted certificate that
+covers only a helper. Its 1,488 shapes have no admitted certificate that
 Lean rejects. There is no list of tolerated proof failures. The admission
 rules have not expanded: chained indexes and the existing depth limits
 still receive explicit refusal reasons.
 
-The certifier also refuses a loop step with four or more distinct indexed
-Boolean tests whose branch results bind state. It counts `letState` over
-an `ite` with a Boolean slice-read condition, including nested branches,
-but not bounds-check guards or repeated tests. The refusal explains that
-the symbolic step exceeds the default proof budget. The iteration count
-does not reduce that cost: even an empty loop still needs a step lemma.
+The loop-step proof links each sequential branch before it opens the next
+statement. Successful arms join inside the encoded state, and a helper
+call binds its value before the continuation runs. This avoids splitting
+every combination of successful branches. No branch-count refusal remains,
+and constant conditions still fold away unreachable arms.
+
 The enumerator varies one through six branches and zero, one, two, three
-and eight iterations. Three branches still compile at each count.
-It also checks indexed struct equality and inequality for `int`, `int64`,
+and eight iterations. It also crosses Boolean reads, negation, equality
+to true or false, integer comparisons, aliases, helper calls and mixed
+conditions with live and statically dead bodies. All those roots must keep
+their certificates, so a refusal makes the check fail. There are zero
+admitted-but-failing certificates and zero lost required roots.
+The enumerator also checks indexed struct equality and inequality for `int`, `int64`,
 `bool`, `string` and mixed fields, with nested indexes and comparisons
 inside branches and loops.
 
