@@ -1359,7 +1359,10 @@ elab "search_eqs" : tactic => withMainContext do
           facts := facts.push (← mkEqTrans (← mkEqSymm h₁) h₂)
   let mut g ← getMainGoal
   for p in facts do
-    let (_, g') ← (← g.assert `search_eq (← inferType p) p).intro1P
+    -- Do not shadow an earlier fact: `find_witness` uses the inaccessible
+    -- witness and equation introduced by the search split.
+    let name ← g.withContext do return (← getLCtx).getUnusedName `search_eq
+    let (_, g') ← (← g.assert name (← inferType p) p).intro1P
     g := g'
   replaceMainGoal [g]
 
@@ -1402,10 +1405,15 @@ macro_rules
       -- Search equations also carry membership and predicate facts. These
       -- discharge inconsistent branches even when simplification has
       -- turned a `none` equation into a universally quantified condition.
-      all_goals search_eqs
-      all_goals (try simp_all [-List.map_map, Option.isSome_iff_ne_none])
-      all_goals (try grind only [List.mem_of_find?_eq_some, List.find?_some,
-        List.mem_reverse, Option.isSome_iff_ne_none])))
+      -- Leave a residual witness goal unchanged if these facts do not
+      -- close it. The generated proof has a separate witness tactic.
+      all_goals (first
+        | (search_eqs
+           all_goals (try simp_all [-List.map_map, Option.isSome_iff_ne_none])
+           all_goals (try grind only [List.mem_of_find?_eq_some, List.find?_some,
+             List.mem_reverse, Option.isSome_iff_ne_none])
+           done)
+        | skip)))
 
 open Lean Meta Elab Tactic in
 /-- Split the variable `v` into its tuple components with `cases`, and split
