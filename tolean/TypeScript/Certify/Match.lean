@@ -188,13 +188,12 @@ def expr (decls : List IR.Decl) (sourceNames : List String)
       bind sourceNames ctx n (old.join v)
       return old.join v
     | .ite c a b =>
-      let vc ← expr decls sourceNames ctx c
-      return vc.join (← alternatives
-        (expr decls sourceNames ctx a) (expr decls sourceNames ctx b))
+      -- Evaluate tests for callback/store effects, not as selected data.
+      let _ ← expr decls sourceNames ctx c
+      alternatives (expr decls sourceNames ctx a) (expr decls sourceNames ctx b)
     | .matchNull n a b _ =>
-      let v ← read ctx n
-      return v.join (← alternatives
-        (expr decls sourceNames ctx a) (expr decls sourceNames ctx b))
+      let _ ← read ctx n
+      alternatives (expr decls sourceNames ctx a) (expr decls sourceNames ctx b)
     | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
     | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b =>
       let va ← expr decls sourceNames ctx a
@@ -244,9 +243,8 @@ def body (decls : List IR.Decl) (sourceNames : List String)
     | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
       alternatives (body decls sourceNames ctx a) (body decls sourceNames ctx b)
     | .ite c a b =>
-      let v ← expr decls sourceNames ctx c
-      return v.join (← alternatives
-        (body decls sourceNames ctx a) (body decls sourceNames ctx b))
+      let _ ← expr decls sourceNames ctx c
+      alternatives (body decls sourceNames ctx a) (body decls sourceNames ctx b)
     | .letState ns a rest =>
       let v ← body decls sourceNames ctx a
       for n in ns do bind sourceNames ctx n v

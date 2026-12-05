@@ -529,7 +529,7 @@ The certificate command refuses these two classes:
 The check follows the actual translated regexp match operation, not a
 method name. It propagates possible flows through aliases, records,
 coalescing, branches, loops, helper arguments and helper returns. It joins
-uncertain flows conservatively, so an alias or helper cannot hide either
+uncertain data flows conservatively, so an alias or helper cannot hide either
 class. A `for...of` loop is not itself a callback. Compiler temporaries
 do not turn an inline chain into a stored result.
 For `reduce`, both the receiver and initial accumulator feed the callback.
@@ -537,6 +537,16 @@ Refusals begin with `match-fed callback certificate refused` and state
 which class applies. [#482](https://github.com/shihangw/tolean/issues/482)
 tracks widening these two classes. Nullable-array parameter programs with
 no match flow are not subject to this rule.
+
+A match null test is control flow, not array data. For a conditional,
+only the chosen expressions contribute to the returned value's provenance;
+the guard still runs for callback and stored-result effects.
+Thus `m === null ? rows : rows` does not make `rows` match-fed, whereas
+`m === null ? rows : m` does preserve match data from its second arm.
+This distinction also applies to assignments, early returns, Boolean
+short-circuit guards, loop guards and guarded helper calls. Coalescing,
+aliases, narrowed match values, elements, helper returns and reduction
+seeds still carry actual match data.
 
 `tests/typescript/checkMatchConsumers.ts` restores the full 540-variant
 product: match result or nullable parameter, three preprocessing choices,
@@ -551,7 +561,10 @@ callback nests inside a reduction whose initial accumulator comes from match.
 The checker tests every emitted certificate with Lean and requires the
 specific reason for each policy refusal. The old translation restriction
 on optional-element `find` and `findLast` remains separate.
-The full product has 906 variants.
+Another 96 variants pair eight control-only selection forms with matching
+data-flow forms, through direct values, aliases and both helper boundaries:
+32 must certify and 64 must refuse with the stored-result or nesting reason.
+The full product has 1,002 variants.
 `checkMainCompatibility.ts` compares certificate emission status and exact
 translation bytes for every accepted corpus input on main.
 

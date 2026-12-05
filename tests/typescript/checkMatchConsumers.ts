@@ -265,6 +265,47 @@ for (const kind of flows) for (const body of bodies) for (const guard of guards)
     }\n`, 'nested callback');
 }
 
+// A guard controls evaluation, not the provenance of the selected value.
+// Pair every control-only selector with actual match data in one arm.
+const selections = ['ternary', 'compound', 'assignment', 'early', 'and', 'or', 'loop', 'helper'];
+for (const selection of selections) for (const kind of flows) {
+  for (const mode of ['control', 'nested', 'stored']) {
+    const f = flow(kind);
+    const arm = mode === 'control' ? 'rows' : 'm';
+    const select = selection === 'ternary' ? `return m === null ? rows : ${arm};`
+      : selection === 'compound' ? `return m === null ? rows : (limit > 0 ? ${arm} : rows);`
+      : selection === 'assignment'
+        ? `let xs = rows; if (m !== null) { xs = ${arm}; } else { xs = rows; } return xs;`
+      : selection === 'early' ? `if (m === null) return rows; return ${arm};`
+      : selection === 'and' ? `return m !== null && limit > 0 ? ${arm} : rows;`
+      : selection === 'or' ? `return m === null || limit > 0 ? rows : ${arm};`
+      : selection === 'loop'
+        ? `let xs = rows;
+           for (const item of (m === null ? rows : rows)) {
+             if (m === null) break;
+             xs = ${arm};
+           } return xs;`
+      : `if (m !== null) return passRows(${arm}); return passRows(rows);`;
+    const chain = mode === 'stored'
+      ? `const saved = xs.filter(x => x !== undefined);
+         return rows.filter(x => x !== undefined).length;`
+      : `return xs.map(x => rows.filter(y => y !== undefined).length).length;`;
+    check(`control_${selection}_${kind}_${mode}`, f.helpers +
+      `function passRows(rows: ReadonlyArray<string | undefined>): ReadonlyArray<string | undefined> {
+         return rows;
+       }
+       function choose(m: ${nullable}, rows: ReadonlyArray<string | undefined>,
+         limit: number): ${nullable} { ${select} }
+       export function f(s: string, rows: ReadonlyArray<string | undefined>, limit: number): number {
+         const r = ${f.receiver};
+         ${kind === 'alias' ? 'const firstAlias = r; const receiverAlias = firstAlias;' : ''}
+         const xs = choose(${kind === 'alias' ? 'receiverAlias' : 'r'}, rows, limit) ?? rows;
+         ${chain}
+       }\n`, mode === 'control' ? undefined
+        : mode === 'nested' ? 'nested callback' : 'stored match-fed callback result');
+  }
+}
+
 run('pnpm', ['exec', 'tsc', '--noEmit', '--strict', '--target', 'ES2023',
   '--module', 'esnext', '--moduleResolution', 'bundler', '--skipLibCheck', ...inputs],
 { cwd: resolve(root, 'tests/typescript') });
