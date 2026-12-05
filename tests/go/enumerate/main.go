@@ -4,7 +4,8 @@
 // local alias, helper call, loop and writes, plus mixed reads in one loop
 // (mixed), branches without a loop (branches) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
-// exits non-zero if Lean rejects any of them.
+// exits non-zero on an unexpected rejection. The measured #481 failures
+// remain admitted-but-failing, not checked certificates or refusals.
 //
 // Leaves are int, string (whose byte is the last level), bool, a struct of
 // two ints and a struct that holds one. A struct leaf is read by a field,
@@ -19,6 +20,8 @@
 // and TOLEAN_ENUMERATE_ONLY to a regular expression of case names to run
 // fewer, such as `^D[34]Pt` for a shard,
 // or TOLEAN_ENUMERATE_LIST=1 to print the names only.
+// TOLEAN_ENUMERATE_ROOT selects a separately built baseline checkout;
+// expected failures are disabled when measuring a baseline.
 package main
 
 import (
@@ -35,8 +38,6 @@ import (
 
 	"tolean/tests/go/internal/certcheck"
 )
-
-const tolean = "../../.lake/build/bin/tolean"
 
 // A kase is one package to certify: its name, its source and the
 // functions to root the translation at.
@@ -317,70 +318,6 @@ var fixed = []kase{
 	{"NestedLoop", "package p\n\nfunc F(g [][]int) int {\n\tn := 0\n\tfor i := 0; i < len(g); i++ {\n\t\tfor j := 0; j < len(g[i]); j++ {\n\t\t\tn += g[i][j]\n\t\t}\n\t}\n\treturn n\n}\n", []string{"F"}},
 }
 
-// knownMain holds the cases whose certificate main generates at 5a9902d
-// and Lean rejects there too (#454). The certificate keeps main's
-// admission and proof for every function that main admits (#425), so
-// these cases fail the same way here. The run counts them apart and
-// fails when one of them compiles, so that the list stays exact.
-var knownMain = map[string]bool{
-	"BranchBool1HelperD2":       true,
-	"BranchBool1IntD2":          true,
-	"BranchBool1PtD2":           true,
-	"BranchBool2HelperD1":       true,
-	"BranchBool2HelperD2":       true,
-	"BranchBool2IntD1":          true,
-	"BranchBool2IntD2":          true,
-	"BranchBool2PtD1":           true,
-	"BranchBool2PtD2":           true,
-	"BranchParamPtD1":           true,
-	"BranchParamPtD2":           true,
-	"D1BoolLitW0":               true,
-	"D1IntLitCallW0":            true,
-	"D1IntLitW0":                true,
-	"D1PtFieldParamCallLoopW0":  true,
-	"D1PtFieldParamCallRangeW0": true,
-	"D1PtFieldParamCallW0":      true,
-	"D1PtFieldParamLoopW0":      true,
-	"D1PtFieldParamW0":          true,
-	"D2BoolLitCallLoopW0":       true,
-	"D2BoolLitCallRangeW0":      true,
-	"D2BoolLitCallW0":           true,
-	"D2BoolLitW0":               true,
-	"D2BoolParamCallLoopW0":     true,
-	"D2BoolParamCallRangeW0":    true,
-	"D2BoolParamCallW0":         true,
-	"D2BoolParamW0":             true,
-	"D2IntLitW0":                true,
-	"D2PtFieldParamCallLoopW0":  true,
-	"D2PtFieldParamCallRangeW0": true,
-	"D2PtFieldParamCallW0":      true,
-	"D2PtFieldParamLoopW0":      true,
-	"D2PtFieldParamW0":          true,
-	"D2StrLitW0":                true,
-	"MixedBool1HelperD2":        true,
-	"MixedBool1LoopD2":          true,
-	"MixedBool1OuterD2":         true,
-	"MixedBool2HelperD1":        true,
-	"MixedBool2HelperD2":        true,
-	"MixedBool2LoopD1":          true,
-	"MixedBool2LoopD2":          true,
-	"MixedBool2OuterD1":         true,
-	"MixedBool2OuterD2":         true,
-	"MixedPt1HelperD1":          true,
-	"MixedPt1HelperD2":          true,
-	"MixedPt1LoopD1":            true,
-	"MixedPt1LoopD2":            true,
-	"MixedPt1OuterD1":           true,
-	"MixedPt1OuterD2":           true,
-	"MixedPt2HelperD1":          true,
-	"MixedPt2HelperD2":          true,
-	"MixedPt2LoopD1":            true,
-	"MixedPt2LoopD2":            true,
-	"MixedPt2OuterD1":           true,
-	"MixedPt2OuterD2":           true,
-	"TwoBoolLoop":               true,
-}
-
 // keep trims the grid to what each leaf needs, since every case that
 // certifies a function costs a Lean run of half a minute or more. Int and
 // string leaves keep the whole grid, with the parameter alias added
@@ -513,6 +450,187 @@ func branches() []kase {
 	return out
 }
 
+// comparisons covers each comparable field type and both comparison operators.
+func comparisons() []kase {
+	var out []kase
+	for _, field := range []string{"int", "int64", "bool", "string", "mixed"} {
+		fields := "X " + field
+		if field == "mixed" {
+			fields = "X int; B bool; S string"
+		}
+		for _, op := range []string{"==", "!="} {
+			for depth := 1; depth <= 2; depth++ {
+				for _, where := range []string{"Return", "Branch", "Loop"} {
+					read := "xs[i]"
+					if depth == 2 {
+						read += "[j]"
+					}
+					cmp := read + " " + op + " p"
+					body := "return " + cmp
+					ret := "bool"
+					if where == "Branch" {
+						ret = "int"
+						body = "if " + cmp + " { return 1 }; return 0"
+					}
+					if where == "Loop" {
+						ret = "int"
+						body = "s := 0; for i := 0; i < 2; i++ { if " + cmp + " { s++ } }; return s"
+					}
+					name := fmt.Sprintf("Compare%s%sD%d%s", field, map[string]string{"==": "Eq", "!=": "Ne"}[op], depth, where)
+					indices := "i, j int"
+					if where == "Loop" {
+						indices = "j int"
+					}
+					src := fmt.Sprintf("package p\ntype P struct { %s }\nfunc F(xs %sP, %s, p P) %s { %s }\n", fields, strings.Repeat("[]", depth), indices, ret, body)
+					out = append(out, kase{name, src, []string{"F"}})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// sequential varies the body cost independently of the number of iterations.
+func sequential() []kase {
+	var out []kase
+	for branches := 1; branches <= 6; branches++ {
+		for _, iterations := range []int{0, 1, 2, 3, 8} {
+			var b strings.Builder
+			b.WriteString("package p\nfunc F(")
+			var params []string
+			for n := 0; n < branches; n++ {
+				params = append(params, fmt.Sprintf("a%d []bool", n))
+			}
+			fmt.Fprintf(&b, "%s) int { s := 0; for i := 0; i < %d; i++ {\n", strings.Join(params, ", "), iterations)
+			for n := 0; n < branches; n++ {
+				fmt.Fprintf(&b, "if a%d[i] { s += %d }\n", n, 1<<n)
+			}
+			b.WriteString("}; return s }\n")
+			out = append(out, kase{fmt.Sprintf("SequentialB%dI%d", branches, iterations), b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
+// conditionLoops crosses condition syntax, statement count and reachability.
+func conditionLoops() []kase {
+	var out []kase
+	for _, kind := range []string{"Read", "Not", "EqTrue", "EqFalse", "Int", "Alias", "Helper", "Mixed"} {
+		for count := 1; count <= 6; count++ {
+			for _, reach := range []string{"Live", "DeadFalse", "DeadElse"} {
+				var b strings.Builder
+				b.WriteString("package p\n")
+				roots := []string{"F"}
+				if kind == "Helper" {
+					b.WriteString("func H(a []bool, i int) int { if a[i] { return 1 }; return 0 }\n")
+					roots = append(roots, "H")
+				}
+				b.WriteString("func F(")
+				var params []string
+				for n := 0; n < count; n++ {
+					ty := "[]bool"
+					if kind == "Int" || kind == "Mixed" && n%3 == 1 { ty = "[]int" }
+					if kind == "Mixed" && n%3 == 2 { ty = "bool" }
+					params = append(params, fmt.Sprintf("a%d %s", n, ty))
+				}
+				fmt.Fprintf(&b, "%s) int { s := 0; for i := 0; i < 2; i++ {\n", strings.Join(params, ", "))
+				switch reach {
+				case "DeadFalse": b.WriteString("if false {\n")
+				case "DeadElse": b.WriteString("if true { s++ } else {\n")
+				}
+				for n := 0; n < count; n++ {
+					cond := fmt.Sprintf("a%d[i]", n)
+					switch kind {
+					case "Not": cond = "!" + cond
+					case "EqTrue": cond += " == true"
+					case "EqFalse": cond += " == false"
+					case "Int": cond += " > 0"
+					case "Alias":
+						fmt.Fprintf(&b, "b%d := %s\n", n, cond)
+						cond = fmt.Sprintf("b%d", n)
+					case "Helper":
+						fmt.Fprintf(&b, "x%d := H(a%d, i); s += x%d\n", n, n, n)
+						continue
+					case "Mixed":
+						switch n%3 {
+						case 1: cond += " > 0"
+						case 2: cond = fmt.Sprintf("a%d", n)
+						}
+					}
+					fmt.Fprintf(&b, "if %s { s += %d }\n", cond, 1<<n)
+				}
+				if reach != "Live" { b.WriteString("}\n") }
+				b.WriteString("}; return s }\n")
+				out = append(out, kase{fmt.Sprintf("Conditions%sB%d%s", kind, count, reach), b.String(), roots})
+			}
+		}
+	}
+	return out
+}
+
+// scaling checks state width, fallible branch arms and composed loop lemmas.
+func scaling() []kase {
+	var out []kase
+	for _, family := range []string{"State", "Panic", "HelperArm", "Loops"} {
+		width := 1
+		if family == "State" || family == "Loops" { width = 3 }
+		for size := 1; size <= width; size++ {
+			for count := 1; count <= 10; count++ {
+				var b strings.Builder
+				b.WriteString("package p\n")
+				roots := []string{"F"}
+				if family == "HelperArm" {
+					b.WriteString("func H(x, z int) int { return x/z }\n")
+					roots = append(roots, "H")
+				}
+				var params []string
+				for n := 0; n < count; n++ {
+					params = append(params, fmt.Sprintf("a%d []bool", n))
+				}
+				if family == "Panic" || family == "HelperArm" { params = append(params, "z int") }
+				fmt.Fprintf(&b, "func F(%s) int {\n", strings.Join(params, ", "))
+				locals, loops := 1, 1
+				if family == "State" { locals = size }
+				if family == "Loops" { loops = size }
+				for n := 0; n < locals; n++ { fmt.Fprintf(&b, "s%d := %d\n", n, n) }
+				for loop := 0; loop < loops; loop++ {
+					idx := fmt.Sprintf("i%d", loop)
+					fmt.Fprintf(&b, "for %s := 0; %s < 2; %s++ {\n", idx, idx, idx)
+					for n := 0; n < count; n++ {
+						fmt.Fprintf(&b, "if a%d[%s] {\n", n, idx)
+						if family == "HelperArm" {
+							fmt.Fprintf(&b, "v%d := H(%s,z); s0 += v%d\n", n, idx, n)
+						} else {
+							fmt.Fprintf(&b, "s0 += %d\n", n+1)
+							for local := 1; local < locals; local++ {
+								fmt.Fprintf(&b, "s%d -= %d\n", local, local+1)
+							}
+						}
+						if family != "Loops" {
+							b.WriteString("} else {\n")
+							if family == "Panic" { b.WriteString("s0 += 1/z\n")
+							} else if family == "HelperArm" { b.WriteString("s0 -= 1\n")
+							} else {
+								b.WriteString("s0 -= 3\n")
+								for local := 1; local < locals; local++ {
+									fmt.Fprintf(&b, "s%d += %d\n", local, n+local+1)
+								}
+							}
+						}
+						b.WriteString("}\n")
+					}
+					b.WriteString("}\n")
+				}
+				var sums []string
+				for n := 0; n < locals; n++ { sums = append(sums, fmt.Sprintf("s%d", n)) }
+				fmt.Fprintf(&b, "return %s\n}\n", strings.Join(sums, "+"))
+				out = append(out, kase{fmt.Sprintf("Scale%sL%dB%02d", family, size, count), b.String(), roots})
+			}
+		}
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -551,11 +669,48 @@ func all() []kase {
 			}
 		}
 	}
-	return append(append(append(out, mixed()...), branches()...), fixed...)
+return append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
 }
 
 type result struct {
 	name, status, detail string
+}
+
+// These families must keep their roots, not just compile an emitted helper.
+// In particular, a refusal must not hide a loss of main's dead-arm proofs.
+func requiresRoot(name string) bool {
+	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
+strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")
+}
+
+// This finite test allowlist records measured incomplete proofs, not an
+// admission rule. A refusal, a different error or a newly passing proof fails.
+var trackedScalingFailures = map[string]bool{
+"ScaleStateL2B03": true, "ScaleStateL2B04": true,
+"ScaleStateL2B05": true, "ScaleStateL2B06": true,
+"ScaleStateL2B07": true, "ScaleStateL2B08": true,
+"ScaleStateL2B09": true, "ScaleStateL2B10": true,
+"ScaleStateL3B03": true, "ScaleStateL3B04": true,
+"ScaleStateL3B05": true, "ScaleStateL3B06": true,
+"ScaleStateL3B07": true, "ScaleStateL3B08": true,
+"ScaleStateL3B09": true, "ScaleStateL3B10": true,
+"ScalePanicL1B07": true, "ScalePanicL1B08": true,
+"ScalePanicL1B09": true, "ScalePanicL1B10": true,
+"ScaleHelperArmL1B06": true, "ScaleHelperArmL1B07": true,
+"ScaleHelperArmL1B08": true, "ScaleHelperArmL1B09": true,
+"ScaleHelperArmL1B10": true,
+"ScaleLoopsL2B05": true, "ScaleLoopsL2B06": true,
+"ScaleLoopsL2B07": true, "ScaleLoopsL2B08": true,
+"ScaleLoopsL2B09": true, "ScaleLoopsL2B10": true,
+"ScaleLoopsL3B05": true, "ScaleLoopsL3B06": true,
+"ScaleLoopsL3B07": true, "ScaleLoopsL3B08": true,
+"ScaleLoopsL3B09": true, "ScaleLoopsL3B10": true,
+}
+
+func isCertificateHeartbeat(err error) bool {
+return err != nil &&
+strings.Contains(err.Error(), "ReproCert.lean: exit status 1\n") &&
+strings.Contains(err.Error(), "maximum number of heartbeats (200000)")
 }
 
 func main() {
@@ -583,6 +738,9 @@ func main() {
 		jobs = n
 	}
 	root, err := filepath.Abs("../..")
+if baseline := os.Getenv("TOLEAN_ENUMERATE_ROOT"); baseline != "" {
+	root, err = filepath.Abs(baseline)
+}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -596,15 +754,10 @@ func main() {
 			defer wg.Done()
 			for i := range work {
 				results[i] = check(root, cases[i])
-				if knownMain[cases[i].name] {
-					switch results[i].status {
-					case "FAILED":
-						results[i].status = "known-main-failure"
-					case "compiled":
-						results[i].status = "INVALID"
-						results[i].detail = "listed in knownMain (#454), but Lean accepts it: " + results[i].detail
-					}
-				}
+if requiresRoot(cases[i].name) && (results[i].status == "refused" || results[i].status == "untranslated") {
+	results[i].status = "LOST"
+	results[i].detail = "required root has no certificate: " + results[i].detail
+}
 				r := results[i]
 				fmt.Printf("%-32s %s %s\n", r.name, r.status, firstLine(r.detail))
 			}
@@ -616,10 +769,18 @@ func main() {
 	close(work)
 	wg.Wait()
 	counts := map[string]int{}
+checked := 0
+required := 0
 	var failed []result
 	for _, r := range results {
 		counts[r.status]++
-		if r.status == "FAILED" || r.status == "INVALID" {
+if requiresRoot(r.name) {
+	required++
+}
+if strings.HasPrefix(r.detail, "certified ") {
+checked++
+}
+if r.status == "FAILED" || r.status == "INVALID" || r.status == "LOST" {
 			failed = append(failed, r)
 		}
 	}
@@ -633,6 +794,9 @@ func main() {
 		fmt.Printf(" %s %d", k, counts[k])
 	}
 	fmt.Println()
+fmt.Printf("Lean-checked certificates: %d; admitted-but-failing: %d\n", checked, counts["FAILED"]+counts["TRACKED"])
+fmt.Printf("Tracked failures (#481): %d; unexpected failures: %d\n", counts["TRACKED"], counts["FAILED"])
+fmt.Printf("Required roots: %d; required-root losses: %d\n", required, counts["LOST"])
 	for _, r := range failed {
 		fmt.Printf("\n%s %s\n%s\n", r.status, r.name, r.detail)
 	}
@@ -666,16 +830,23 @@ func check(root string, s kase) result {
 	for _, root := range s.roots {
 		args = append(args, "--root", root)
 	}
-	args = append(args, module, "Repro", src)
+args = append(args, module, "Repro", "p.go")
+// Keep the source path in generated headers stable so certcheck can
+// reuse a kernel-checked certificate, independent of this temporary directory.
+translate := func(prefix ...string) ([]byte, error) {
+cmd := exec.Command(filepath.Join(root, ".lake/build/bin/tolean"), append(prefix, args...)...)
+cmd.Dir = dir
+return cmd.CombinedOutput()
+}
 	// A form that the translation refuses is outside the certificate.
-	out, err := exec.Command(tolean, append([]string{"translate-go"}, args...)...).CombinedOutput()
+out, err := translate("translate-go")
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && !strings.Contains(string(out), "uncaught exception") {
 			return result{r.name, "untranslated", string(out)}
 		}
 		return result{r.name, "INVALID", string(out) + "\n" + text}
 	}
-	out, err = exec.Command(tolean, append([]string{"translate-go", "--certify"}, args...)...).CombinedOutput()
+out, err = translate("translate-go", "--certify")
 	if err != nil {
 		if strings.Contains(string(out), "there is no function to certify") {
 			return result{r.name, "refused", reason(string(out))}
@@ -695,16 +866,28 @@ func check(root string, s kase) result {
 		return result{r.name, "INVALID", err.Error()}
 	}
 	certified := []string{}
+rootCertified := false
 	for _, n := range m.Nodes {
 		if name, ok := strings.CutPrefix(n.ID, "certificate:"); ok {
 			certified = append(certified, name)
+rootCertified = rootCertified || name == "F"
 		}
 	}
-	if err := certcheck.Compile(root, module, filepath.Join(dir, "ReproCert.lean"), ""); err != nil {
+if requiresRoot(r.name) && !rootCertified {
+return result{r.name, "LOST", "required root F has no certificate in the manifest"}
+}
+tracked := os.Getenv("TOLEAN_ENUMERATE_ROOT") == "" && trackedScalingFailures[r.name]
+if err := certcheck.Compile(root, module, filepath.Join(dir, "ReproCert.lean"), ""); err != nil {
+if tracked && isCertificateHeartbeat(err) {
+return result{r.name, "TRACKED", "#481: admitted certificate exhausted the default heartbeat limit"}
+}
 		return result{r.name, "FAILED", err.Error() + "\n" + text}
 	}
+if tracked {
+return result{r.name, "INVALID", "certificate now compiles; remove its #481 tracked-failure entry"}
+}
 	status := "compiled"
-	if !strings.Contains(strings.Join(certified, " "), "F") {
+if !rootCertified {
 		status = "refused"
 	}
 	return result{r.name, status, "certified " + strings.Join(certified, ", ") + "; " + reason(string(out))}
