@@ -1197,7 +1197,19 @@ call of `find`. The evaluator reads that value only through a `match`, which
 `split` cannot take apart until it knows whether the value is `some`. -/
 elab "split_find" : tactic => withMainContext do
   let target ← instantiateMVars (← getMainTarget)
-  let some e := target.find? fun e => e.isAppOfArity ``List.find? 3 && !e.hasLooseBVars
+  let eligible := fun e => e.isAppOfArity ``List.find? 3 && !e.hasLooseBVars
+  let mut found := target.find? eligible
+  -- A generic split can leave an impossible encoding branch whose goal
+  -- is `False`. Its unsplit payload then occurs only in the hypotheses.
+  if found.isNone then
+    for h in ← getLocalHyps do
+      let type ← instantiateMVars (← inferType h)
+      if let some encoded := type.find? fun e =>
+          e.isAppOf ``tolean.TypeScript.Eval.encUndef && !e.hasLooseBVars then
+        if let some e := encoded.find? eligible then
+          found := some e
+          break
+  let some e := found
     | throwError "split_find: no List.find? in the goal"
   let stx ← Term.exprToSyntax e
   evalTactic (← `(tactic| cases _ : $stx))
@@ -1312,6 +1324,7 @@ macro_rules
         JSMap.has, JSMap.get?, JSMap.ofList, JSMap.set, JSMap.empty,
         JSSet.has, JSSet.ofList, JSSet.add, JSSet.empty,
         JSKey.same_ofDecidableEq, JSKey.stored_ofDecidableEq, JSKey.same_ofJSNumber, JSKey.stored_ofJSNumber,
+        -List.find?_eq_none,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))
 
 /-- Normalize callable application after a receiver becomes available,
@@ -1324,6 +1337,32 @@ macro_rules
         | rw [tolean.TypeScript.Proof.run_erasedCallback]
         | rw [tolean.TypeScript.Proof.run_reduce_out]) <;> link_reduce [$defs,*])))
 
+open Lean Meta Elab Tactic in
+/-- Relate result equations whose left sides agree by unfolding. Distinct
+branches can generate distinct auxiliary functions for the same callback. -/
+elab "search_eqs" : tactic => withMainContext do
+  let hyps ← getLocalHyps
+  let mut facts : Array Lean.Expr := #[]
+  for h in hyps do
+    let some (_, a, b) := (← instantiateMVars (← inferType h)).eq? | continue
+    if a.isAppOf ``List.find? && b.isAppOf ``Option.some then
+      facts := facts.push (← mkAppM ``List.mem_of_find?_eq_some #[h])
+      facts := facts.push (← mkAppM ``List.find?_some #[h])
+  for i in [0:hyps.size] do
+    for j in [i + 1:hyps.size] do
+      let h₁ := hyps[i]!
+      let h₂ := hyps[j]!
+      let some (_, a, _) := (← instantiateMVars (← inferType h₁)).eq? | continue
+      let some (_, a', _) := (← instantiateMVars (← inferType h₂)).eq? | continue
+      if a != a' && a.isAppOf ``List.find? && a'.isAppOf ``List.find? then
+        if ← withNewMCtxDepth (isDefEq a a') then
+          facts := facts.push (← mkEqTrans (← mkEqSymm h₁) h₂)
+  let mut g ← getMainGoal
+  for p in facts do
+    let (_, g') ← (← g.assert `search_eq (← inferType p) p).intro1P
+    g := g'
+  replaceMainGoal [g]
+
 /-- The proof of a link theorem: unfold the IR's evaluator on the IR and the
 printed definitions, then split on each branch. `defs` names the IR, the
 encoders, the printed definitions and the loop lemmas. -/
@@ -1333,17 +1372,21 @@ macro_rules
     `(tactic| (
       link_reduce [$defs,*]
       callback_calls [$defs,*]
-      -- Each result split can expose another callback, lookup or search.
-      -- Normalize after every split, then inspect both kinds of results
-      -- again before the generic branch splits.
-      all_goals repeat' ((first | split_find | split_undef) <;>
-        link_reduce [$defs,*] <;> callback_calls [$defs,*])
-      all_goals repeat' (split <;> (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
+      -- Resolve receivers before searches over them. A nullable parameter
+      -- is already split by the generated proof, but a computed receiver
+      -- is not. Splitting its search first can leave two differently
+      -- normalized copies of the same search in separate branches.
+      -- Generic branch splits can expose more results too, so all three
+      -- split rules share this normalization loop.
+      all_goals repeat' ((first | split_undef | split_find | split) <;>
+        link_reduce [$defs,*] <;> callback_calls [$defs,*] <;>
+        (try simp_all [bindState, eqVal, tolean.IR.Body.returnedState, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, ExprExt.apply, listItems?, StringPart.toStr, StringMethod.apply, Eval.regexpReplace, Eval.regexpMatch_regexp, Eval.oneString, Eval.noArgs, Eval.stringAndInt, Eval.oneInt, Eval.sliceArgs, Eval.padArgs, Eval.padArgs.lengthArg, Eval.stringAt, Eval.intArg, Eval.asciiCase, NumberOp.apply,
         NumberTest.apply, tagOf, Eval.Val.typeOf, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath,
         Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Eval.rangeError, Eval.getErrorProp, JSError.name, JSError.isRangeError, JSDate.ofNumber, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append,
+        -List.find?_eq_none,
         -Bool.if_true_left, -Bool.if_false_right, -Bool.if_false_left, -Bool.if_true_right, $defs,*]))
-      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
+      all_goals (try simp_all [bindState, eqVal, Eval.Env.set, Eval.getProp, Eval.getKey_ofString, Eval.getPath, Eval.objectPrototypeNames, List.lookup, DeclRef.beq_def, Option.isSome_iff_ne_none, -List.map_map, -List.map_tail, ← List.map_tail, ← List.map_dropLast, ← List.map_drop, ← List.map_take, ← List.map_reverse, ← List.map_append, $defs,*])
       -- The steps above keep `List.map enc (xs ++ ys)` whole, so that a fold
       -- lemma can rewrite a loop over an array with a spread. Where an
       -- encoded literal stands beside it, the two sides agree once the map
@@ -1355,7 +1398,14 @@ macro_rules
       all_goals (try exact absurd ‹JSString.isAscii _ = false› (by decide))
       -- Two `match`es that differ only in their auxiliary functions, as a
       -- loop lemma's step and the printed definition can, agree by `rfl`.
-      all_goals (try rfl)))
+      all_goals (try rfl)
+      -- Search equations also carry membership and predicate facts. These
+      -- discharge inconsistent branches even when simplification has
+      -- turned a `none` equation into a universally quantified condition.
+      all_goals search_eqs
+      all_goals (try simp_all [-List.map_map, Option.isSome_iff_ne_none])
+      all_goals (try grind only [List.mem_of_find?_eq_some, List.find?_some,
+        List.mem_reverse, Option.isSome_iff_ne_none])))
 
 open Lean Meta Elab Tactic in
 /-- Split the variable `v` into its tuple components with `cases`, and split
@@ -1388,7 +1438,10 @@ of a disjunction, and close the rest with `hm` and `hp`. -/
 syntax "find_witness_search " ident ident : tactic
 macro_rules
   | `(tactic| find_witness_search $hm $hp) => `(tactic| first
-    | exact ⟨$hm, by revert $hp; simp_all [Classical.or_iff_not_imp_left]⟩
+    | exact ⟨$hm, by
+        revert $hp
+        simp_all [Classical.or_iff_not_imp_left, Option.isSome_iff_ne_none] <;>
+          grind only [Option.isSome_iff_ne_none]⟩
     | (apply Exists.intro; find_witness_search $hm $hp)
     | (apply Or.inl; find_witness_search $hm $hp)
     | (apply Or.inr; find_witness_search $hm $hp))
@@ -1411,7 +1464,7 @@ macro "find_witness" : tactic => `(tactic| first
      clear h
      split_tuple v
      all_goals find_witness_search hm hp)
-  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not, Int.not_lt, Int.not_le]
+  | (simp only [Classical.or_iff_not_imp_left, Classical.not_not, Int.not_lt, Int.not_le, Option.isSome_iff_ne_none]
      intros
      solve_by_elim))
 

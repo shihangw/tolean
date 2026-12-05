@@ -507,9 +507,24 @@ output is `JSRegExp.Regex.stringMatch r s`, which reuses the search that
 `replace` uses. Certificates also cover callback chains on a guarded result
 or on `match(...) ?? []`. For example, a `map` followed by `find` may expose
 a search result only after the certificate splits the match result. The
-linker normalizes and splits search and optional results together until
-neither kind remains. The same rule covers `findLast`, `findIndex`, `some`,
-`every` and `filter` after `map`.
+linker resolves optional receivers before searches over them. It repeats
+these steps after generic branch splits too, because a block callback can
+expose another search there. It preserves search equations during the split
+loop. If Lean generates distinct helper functions for the same callback,
+the linker compares their search results by definitional equality.
+Search membership and predicate facts discharge inconsistent
+branches. These rules also cover nested searches and early-return block
+predicates, as well as `findLast`, `findIndex`, `some`, `every` and `filter`
+after `map`.
+
+The variant check in `tests/typescript/checkMatchConsumers.ts` tests both
+computed match results and nullable-array parameters across those callback
+forms and guards. It checks every emitted certificate with Lean and reports
+each translation refusal with its reason. Existing restrictions still
+apply: `find` and `findLast` on arrays with optional elements are refused
+unless a preceding `map` produces non-optional elements. A guard inside a
+callback can also be refused when callback lowering cannot carry its
+narrowed receiver. The linker adds no new certificate refusal.
 A string argument, more than one argument, `matchAll` and
 `RegExp.prototype.exec` are refused. See the
 [match decision](../decisions/2026-12-04-regexp-match.md).
