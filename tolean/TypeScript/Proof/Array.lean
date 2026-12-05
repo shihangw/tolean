@@ -30,6 +30,25 @@ namespace tolean.TypeScript.ArrayCallback
 
 variable {α β σ : Type}
 
+/-- Concrete folds compute without losing the index passed to later steps.
+Symbolic input lists keep the higher-order linking lemmas applicable. -/
+@[simp] theorem reduce_nil (indexValue : Nat → α) (apply : Callback.Apply α) (init : α) :
+    reduce indexValue apply init [] = some init := rfl
+
+@[simp] theorem reduce_cons (indexValue : Nat → α) (apply : Callback.Apply α)
+    (init x : α) (xs : List α) :
+    reduce indexValue apply init (x :: xs) =
+      (apply [init, x, indexValue 0]).bind (fun acc =>
+        fold (fun i a y => apply [a, y, indexValue i]) 1 acc xs) := rfl
+
+@[simp] theorem fold_nil (step : Nat → σ → α → Option σ) (i : Nat) (a : σ) :
+    fold step i a [] = some a := rfl
+
+@[simp] theorem fold_cons (step : Nat → σ → α → Option σ) (i : Nat) (a : σ)
+    (x : α) (xs : List α) :
+    fold step i a (x :: xs) =
+      (step i a x).bind (fun next => fold step (i + 1) next xs) := rfl
+
 theorem map_nil (indexValue : Nat → α) (apply : Callback.Apply α) (start : Nat) :
     map indexValue apply start [] = some [] := rfl
 

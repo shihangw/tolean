@@ -523,6 +523,8 @@ def sections : List Section := [
     [``ArrayCallback.collect_refines, ``ArrayCallback.collect_const_index,
       ``ArrayCallback.collect_mapIdx_on, ``ArrayCallback.map_nil, ``ArrayCallback.map_cons,
       ``ArrayCallback.find_nil, ``ArrayCallback.findIndex_nil, ``ArrayCallback.findLast_nil,
+      ``ArrayCallback.reduce_nil, ``ArrayCallback.reduce_cons,
+      ``ArrayCallback.fold_nil, ``ArrayCallback.fold_cons,
       ``ArrayCallback.any_nil, ``ArrayCallback.every_nil,
       ``ArrayCallback.map_refines]⟩,
   ⟨"sec-array.prototype.push", "23.1.3.23", "Array.prototype.push",

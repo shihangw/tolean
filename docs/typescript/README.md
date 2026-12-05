@@ -532,6 +532,7 @@ coalescing, branches, loops, helper arguments and helper returns. It joins
 uncertain flows conservatively, so an alias or helper cannot hide either
 class. A `for...of` loop is not itself a callback. Compiler temporaries
 do not turn an inline chain into a stored result.
+For `reduce`, both the receiver and initial accumulator feed the callback.
 Refusals begin with `match-fed callback certificate refused` and state
 which class applies. [#482](https://github.com/shihangw/tolean/issues/482)
 tracks widening these two classes. Nullable-array parameter programs with
@@ -544,18 +545,22 @@ three null guards. Another 120 variants add captured parameters,
 comparisons, string methods, Boolean conjunction and disjunction, aliases,
 and other statements. There are 150 explicit refusal variants for stored
 results, nesting and helper boundaries, plus 24 non-callback controls.
+Another 36 variants check flat reductions with match or nullable seeds and
+concrete or parameter item arrays. Another 36 require a refusal when a
+callback nests inside a reduction whose initial accumulator comes from match.
 The checker tests every emitted certificate with Lean and requires the
 specific reason for each policy refusal. The old translation restriction
 on optional-element `find` and `findLast` remains separate.
-All 834 variants pass the check: 441 certificates pass Lean, 249 receive
-the explicit callback refusal, and 144 have inherited translation refusals.
+The full product has 906 variants.
 `checkMainCompatibility.ts` compares certificate emission status and exact
 translation bytes for every accepted corpus input on main.
 
 The linker also normalizes the Boolean decision of a bounded universal
 predicate to `List.all`. Empty searches reduce without evaluating their
 callbacks, including under implications from early returns. These general
-rules apply to nullable-array parameters too. Required nullable controls
+rules apply to nullable-array parameters too. Structural reductions also
+compute concrete `reduce` inputs without changing symbolic fold calls.
+Required nullable controls
 that failed on main now certify. The two match-fed refusal classes remain
 explicit even where those lemmas happen to link an individual example.
 A failing certificate is an incomplete proof that Lean rejects, not an

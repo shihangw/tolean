@@ -380,7 +380,7 @@ theorem evalReduce_foldl {α β : Type} (fs : List (DeclRef × List String × IR
   | nil => intro a; rfl
   | cons x xs ih =>
     intro a
-    simp [ArrayCallback.fold, hb a x, ArrayCallback.fold_const_index (j := 0), ih]
+    simp [hb a x, ArrayCallback.fold_const_index (j := 0), ih]
 
 /-- The same, for any initial value `v` that encodes what `dec` reads back from
 it. A certificate states its lemma for a callback of `reduce` this way: the

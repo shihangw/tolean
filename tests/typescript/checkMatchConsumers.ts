@@ -232,6 +232,39 @@ for (const kind of flows) for (const mode of ['index', 'optional', 'length', 'lo
     }\n`);
 }
 
+// A reduce initializer feeds its accumulator just as its receiver feeds
+// its elements. Concrete and symbolic item lists must both link.
+for (const source of ['match', 'parameter']) for (const items of ['literal', 'parameter']) {
+  for (const body of bodies) for (const guard of guards) {
+    const reducer = body === 'expression' ? '(acc, item) => acc'
+      : body === 'block' ? '(acc, item) => { const result = acc; return result; }'
+      : '(acc, item) => { if (item < 0) return acc; return acc; }';
+    const list = items === 'literal' ? '[1, 2, 3]' : 'items';
+    const use = (seed: string) =>
+      `${list}.reduce(${reducer}, ${seed}).some(x => (x ?? "").length > limit)`;
+    check(`seed_${source}_${items}_${body}_${guard}`,
+      `export function f(${source === 'match' ? 's: string' : `m: ${nullable}`},
+        items: ReadonlyArray<number>, limit: number): boolean {
+        const r = ${source === 'match' ? 's.match(/(?:ab)/g)' : 'm'};
+        ${guarded('r', guard, use)}
+      }\n`);
+  }
+}
+for (const kind of flows) for (const body of bodies) for (const guard of guards) {
+  const f = flow(kind);
+  const reducer = body === 'expression' ? '(acc, item) => acc.filter(x => x !== undefined)'
+    : body === 'block'
+      ? '(acc, item) => { const values = acc; return values.filter(x => x !== undefined); }'
+      : '(acc, item) => { if (item < 0) return acc; return acc.filter(x => x !== undefined); }';
+  check(`seed_nested_${kind}_${body}_${guard}`, f.helpers +
+    `export function f(s: string, limit: number): boolean {
+      const r: ${nullable} = ${f.receiver};
+      ${kind === 'alias' ? 'const firstAlias = r; const receiverAlias = firstAlias;' : ''}
+      ${guarded(kind === 'alias' ? 'receiverAlias' : 'r', guard,
+        seed => `[1, 2].reduce(${reducer}, ${seed}).length > limit`)}
+    }\n`, 'nested callback');
+}
+
 run('pnpm', ['exec', 'tsc', '--noEmit', '--strict', '--target', 'ES2023',
   '--module', 'esnext', '--moduleResolution', 'bundler', '--skipLibCheck', ...inputs],
 { cwd: resolve(root, 'tests/typescript') });

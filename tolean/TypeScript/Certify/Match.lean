@@ -172,8 +172,8 @@ def expr (decls : List IR.Decl) (sourceNames : List String)
     | .listFold items init ⟨params, innerBody⟩ info =>
       let v ← expr decls sourceNames ctx items
       let a ← expr decls sourceNames ctx init
-      callback ctx v.fed
-      let inner ← callbackContext ctx info.span params v.fed
+      callback ctx (v.fed || a.fed)
+      let inner ← callbackContext ctx info.span params (v.fed || a.fed)
       let out ← expr decls sourceNames inner innerBody
       return { fed := v.fed || a.fed || out.fed, callback := true }
     | .letIn n a b =>
