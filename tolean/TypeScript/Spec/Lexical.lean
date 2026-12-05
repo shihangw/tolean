@@ -26,6 +26,14 @@ function's scope, or none, and a name of the module is never hidden. When
 every call agrees, the interpreter runs the function as written. The
 translator refuses a function for which `hazard` holds, so the proof of the
 translator never meets the renamed function.
+
+An arrow function that a call of a named function passes is a function
+value (plan step 33). It holds a copy of the variables it reads
+(`Eval.fnValue`). The walk flags every such arrow function, so the
+interpreter runs the renamed function, in which `markFn` marks it. The copy
+is exact only when no binding that it holds ever changes, so the walk also
+collects the bindings that the function assigns. When a function value reads
+one of them (`unstable`), the interpreter gives no value for the function.
 -/
 namespace tolean.TypeScript.Lexical
 
@@ -56,6 +64,10 @@ structure St where
   funs : List Nat := []
   refs : List (String × Option Nat) := []
   hazard : Bool := false
+  /-- The bindings that a function value reads from outside its body. -/
+  fnReads : List Nat := []
+  /-- The bindings that the function assigns somewhere. -/
+  written : List Nat := []
 
 abbrev M := StateM St
 
@@ -99,6 +111,35 @@ def call (sc dyn : List (String × Nat)) (n : String) : M Unit := do
         | none => pure ()
       | none => pure ()
 
+/-- An assignment to `target`: each binding in `sc` whose name the target
+mentions counts as written. A target such as `o.f` writes no binding, so this
+counts more than JS writes, which only refuses more. -/
+def write (sc : List (String × Nat)) (target : Expr) : M Unit :=
+  modify fun s => { s with written := (sc.filter fun p => target.mayHold (· == p.1)).map (·.2) ++ s.written }
+
+/-- The walk is about to enter an arrow function that the program passes to
+a named function, which makes a function value (`Eval.fnValue`). The
+interpreter runs the renamed function, so the walk flags it. -/
+def enterFn : M (Nat × List (String × Option Nat)) := do
+  flag
+  let s ← get
+  set { s with refs := [] }
+  pure (s.next, s.refs)
+
+/-- The walk has left such an arrow function, which started at the binding
+`start`: the bindings older than `start` that it read are captures. -/
+def leaveFn (start : Nat) (saved : List (String × Option Nat)) : M Unit := do
+  let s ← get
+  let outer := s.refs.filterMap fun r => match r.2 with
+    | some i => if i < start then some i else none
+    | none => none
+  set { s with refs := s.refs ++ saved, fnReads := outer ++ s.fnReads }
+
+/-- An arrow function: its own parameters, then its body. -/
+def isArrow : Expr → Bool
+  | .arrow .. | .arrowBlock .. => true
+  | _ => false
+
 mutual
 
 def expr (sc dyn : List (String × Nat)) : Expr → M Unit
@@ -111,14 +152,14 @@ def expr (sc dyn : List (String × Nat)) : Expr → M Unit
   | .optMember _ e _ => expr sc dyn e
   | .index _ a b => do expr sc dyn a; expr sc dyn b
   | .optIndex _ a b => do expr sc dyn a; expr sc dyn b
-  | .call _ (.ident _ n) args => do exprs sc dyn args; call sc dyn n
+  | .call _ (.ident _ n) args => do fnArgs sc dyn args; call sc dyn n
   | .call _ c args => do expr sc dyn c; exprs sc dyn args
   | .unary _ _ e => expr sc dyn e
-  | .prefix _ _ e => expr sc dyn e
-  | .postfix _ _ e => expr sc dyn e
+  | .prefix _ _ e => do expr sc dyn e; write sc e
+  | .postfix _ _ e => do expr sc dyn e; write sc e
   | .binary _ _ a b => do expr sc dyn a; expr sc dyn b
   | .cond _ a b c => do expr sc dyn a; expr sc dyn b; expr sc dyn c
-  | .assign _ _ a b => do expr sc dyn a; expr sc dyn b
+  | .assign _ _ a b => do expr sc dyn a; expr sc dyn b; write sc a
   -- A callback runs in front of all the variables of its caller.
   | .arrow _ _ params body => do
     let ns := params.flatMap Param.boundNames
@@ -143,6 +184,19 @@ termination_by x => sizeOf x
 def exprs (sc dyn : List (String × Nat)) : List Expr → M Unit
   | [] => pure ()
   | e :: es => do expr sc dyn e; exprs sc dyn es
+termination_by x => sizeOf x
+
+/-- The arguments of a call of a named function. An arrow function among
+them becomes a function value. -/
+def fnArgs (sc dyn : List (String × Nat)) : List Expr → M Unit
+  | [] => pure ()
+  | e :: es => do
+    if isArrow e then
+      let (start, saved) ← enterFn
+      expr sc dyn e
+      leaveFn start saved
+    else expr sc dyn e
+    fnArgs sc dyn es
 termination_by x => sizeOf x
 
 def props (sc dyn : List (String × Nat)) : List Property → M Unit
@@ -269,14 +323,25 @@ termination_by x => sizeOf x
 
 end
 
+/-- The walk over `body`, the body of a function with the parameters `params`. -/
+def walk (params : List String) (body : Stmt) : St :=
+  let run : M Unit := do
+    let sc ← bindAll [] params
+    let _ ← stmt sc (pairs sc params) body
+  (run.run {}).2
+
 /-- Some call of a local function in `body`, the body of a function with the
 parameters `params`, would find a name in another binding than the local
 function's own scope gives it. -/
 def hazard (params : List String) (body : Stmt) : Bool :=
-  let run : M Unit := do
-    let sc ← bindAll [] params
-    let _ ← stmt sc (pairs sc params) body
-  (run.run {}).2.hazard
+  (walk params body).hazard
+
+/-- Some function value in `body` reads a binding that the function assigns
+somewhere. A function value holds a copy of what it reads (`Eval.fnValue`),
+which is exact only when the binding never changes. -/
+def unstable (params : List String) (body : Stmt) : Bool :=
+  let s := walk params body
+  s.fnReads.any s.written.contains
 
 /-! ### The renamed function -/
 
@@ -311,6 +376,19 @@ def renameBindingProps (sc : List (String × String)) : List Property → List P
   | .keyValue s k (.ident s' n) :: ps => .keyValue s k (.ident s' (rename sc n)) :: renameBindingProps sc ps
   | p :: ps => p :: renameBindingProps sc ps
 
+/-- The name of the last parameter that `markFn` adds. No source name can
+be it, because `#` is not part of an identifier. -/
+def fnMark : String := "#fn"
+
+/-- An arrow function that a call of a named function passes, marked by a last
+parameter `fnMark`. The interpreter makes a function value of a marked arrow
+function only (`Eval.fnValue`). -/
+def markFn : Expr → Expr
+  | .arrow s parens params body => .arrow s parens (params ++ [{ span := s, name := fnMark, type := none }]) body
+  | .arrowBlock s parens params body =>
+    .arrowBlock s parens (params ++ [{ span := s, name := fnMark, type := none }]) body
+  | e => e
+
 mutual
 
 def rexpr (sc : List (String × String)) : Expr → R Expr
@@ -323,6 +401,7 @@ def rexpr (sc : List (String × String)) : Expr → R Expr
   | .optMember s e n => do pure (.optMember s (← rexpr sc e) n)
   | .index s a b => do pure (.index s (← rexpr sc a) (← rexpr sc b))
   | .optIndex s a b => do pure (.optIndex s (← rexpr sc a) (← rexpr sc b))
+  | .call s (.ident si n) args => do pure (.call s (.ident si (rename sc n)) ((← rexprs sc args).map markFn))
   | .call s c args => do pure (.call s (← rexpr sc c) (← rexprs sc args))
   | .unary s op e => do pure (.unary s op (← rexpr sc e))
   | .prefix s op e => do pure (.prefix s op (← rexpr sc e))
@@ -465,9 +544,14 @@ def renamed (params : List String) (body : Stmt) : List String × Stmt :=
   (run.run 0).1
 
 /-- The function that the interpreter runs: the renamed one when some call
-of a local function disagrees with the function's scope, and otherwise the
-function as written. -/
+of a local function disagrees with the function's scope or the function
+makes a function value, and otherwise the function as written. When a
+function value could read a stale copy, it runs a body that gives no value. -/
 def scopedFn (params : List String) (body : Stmt) : List String × Stmt :=
-  if hazard params body then renamed params body else (params, body)
+  if hazard params body then
+    -- A `break` outside a loop gives no value, so a function value that
+    -- could read a stale copy gives none either.
+    if unstable params body then (params, .breakStmt default) else renamed params body
+  else (params, body)
 
 end tolean.TypeScript.Lexical

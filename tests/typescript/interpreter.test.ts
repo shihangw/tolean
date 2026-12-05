@@ -337,6 +337,95 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
   }
 });
 
+// Plan step 33: an arrow function that a call of a named function passes is a
+// function value, which copies the primitives and function values it reads.
+// The interpreter gives no value where the copy could differ from what Node
+// reads: a binding that the function assigns, a captured collection, or a
+// read in the temporal dead zone.
+test('function values agree with Node', async () => {
+  const source = `
+function apply(f: (x: bigint) => bigint, x: bigint): bigint { return f(x); }
+function twice(f: (x: bigint) => bigint, x: bigint): bigint { return f(f(x)); }
+function compose(f: (x: bigint) => bigint, g: (x: bigint) => bigint, x: bigint): bigint {
+  return apply((y: bigint) => f(g(y)), x);
+}
+function kind(f: (x: bigint) => bigint): string { return typeof f; }
+export function addK(k: bigint, x: bigint): bigint { return apply((y: bigint) => y + k, x); }
+export function nested(k: bigint, x: bigint): bigint {
+  const j = k * 2n;
+  return compose((y: bigint) => y + j, (y: bigint) => y * k, x);
+}
+export function block(k: bigint, x: bigint): bigint {
+  return twice((y: bigint) => { const z = y - k; return z * z; }, x);
+}
+export function loopCaptures(xs: bigint[]): bigint {
+  let total = 0n;
+  for (const x of xs) { total = total + apply((y: bigint) => y * x, 2n); }
+  return total;
+}
+export function throwsIn(k: bigint): bigint {
+  return apply((y: bigint) => { if (y < 0n) { throw new Error("negative"); } return y; }, k);
+}
+export function typeOf(): string { return kind((y: bigint) => y); }
+export function stale(k: bigint): bigint {
+  let a = k;
+  const r = apply((y: bigint) => y + a, 1n);
+  a = a + 1n;
+  return r;
+}
+function count(f: () => number): number { return f(); }
+export function collection(xs: bigint[]): number { return count(() => xs.length); }
+export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); const w = 2n; return r; }
+`;
+  const ints = fc.sample(fc.bigInt({ min: -50n, max: 50n }), { seed, numRuns: 20 });
+  const given = [
+    ...ints.flatMap((k, i) => {
+      const x = ints[(i + 1) % ints.length]!;
+      return [
+        { function: 'addK', args: [k, x] },
+        { function: 'nested', args: [k, x] },
+        { function: 'block', args: [k, x] },
+        { function: 'throwsIn', args: [k] },
+      ];
+    }),
+    { function: 'loopCaptures', args: [ints] },
+    { function: 'typeOf', args: [] },
+  ];
+  const refused = [
+    { function: 'stale', args: [3n] },
+    { function: 'collection', args: [[1n, 2n]] },
+    { function: 'later', args: [] },
+  ];
+  const calls = [...given, ...refused];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (!result?.parsed) throw new Error('function values did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-function-values-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of given.entries()) {
+    let expected: unknown;
+    try {
+      expected = { value: encode(mod[call.function]!(...call.args)) };
+    } catch (e) {
+      expected = { throws: JSON.parse(shownThrow(e)) as unknown };
+    }
+    expect(result.results[index], call.function).toEqual(expected);
+  }
+  for (const [index, call] of refused.entries()) {
+    expect(result.results[given.length + index], call.function).toBeNull();
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('top-level constant expressions and readonly values agree with Node', async () => {
   const keys = ['low', 'high', 'mid', 'a', 'e', ''];
   const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [

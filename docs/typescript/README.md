@@ -127,6 +127,12 @@ the claimed type. Translation accepts checked tag guards as described below.
   A function type in a union member or an array element needs parentheses,
   as in `((x: bigint) => bigint)[]`. The translator refuses function types for
   now; step 33 of the plan adds function values.
+  The interpreter already runs a function value: an arrow function that a
+  call of a function passes as an argument. The value keeps a copy of each
+  variable that the arrow function reads. That copy is what JavaScript reads
+  only when the value is a primitive or another function value, and when the
+  function around the arrow function never assigns the variable. Otherwise
+  the interpreter gives no value for the call.
 
 The translator accepts less than the parser reads; see
 [The TypeScript subset](#the-subset). Sometimes `tsc` and JavaScript read the same tokens in two different
@@ -1865,8 +1871,8 @@ Tolean rejects these, among others:
   test of a property access, and `'x' in obj`, remain refused.
 - `?.` where the value cannot be `null` or `undefined`, and optional indexing
   outside the array, tuple and Record cases above.
-- Optional calls, `f?.()`. Neither `Syntax.TypeExpr` nor `Translate.Ty` has a
-  function type. No accepted parameter, field or variable declaration gives
+- Optional calls, `f?.()`. `Translate.Ty` has no function type yet. No
+  accepted parameter, field or variable declaration gives
   a possibly `undefined` value a callable type. A generic type parameter
   does not make its value callable, and a local function value cannot
   escape a direct call. There is therefore no accepted program for optional

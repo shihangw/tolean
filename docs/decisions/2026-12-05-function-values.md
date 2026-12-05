@@ -74,6 +74,13 @@ names the function's declaration in the program and its position there. The
 interpreter finds the source body by the reference, and the IR evaluator
 finds the lifted IR function by the same reference.
 
+Update, 2026-12-05: the interpreter's `Val.fn` holds the file, the
+parameter names and the body of the arrow function, as `Val.closure` does,
+instead of a `FnRef`. The interpreter's scope does not know which
+declaration it runs, so it could not build a reference. The IR evaluator
+still needs a way to find the lifted function, which the next slice of
+step 33 settles.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and

@@ -76,6 +76,12 @@ inductive Val (N : Type) where
   binding has a name of its own (`Lexical.scopedFn`), and the translator
   refuses the function. -/
   | closure (params : List String) (body : Stmt)
+  /-- A function value: an arrow function that a call of a function passes
+  (`fnValue`). It holds the file that declares it, the names of its
+  parameters, its body, and a copy of the variables that it reads from
+  outside. Each copy is a primitive or another function value, and the
+  binding never changes (`Lexical.unstable`), so the copy is what JS reads. -/
+  | fn (file : String) (params : List String) (body : Stmt) (captured : List (String × Val N))
 deriving Inhabited
 
 /-- A certificate's encoding of an opaque TypeScript type parameter. The
@@ -98,7 +104,7 @@ def Val.truthy : Val N → Bool
   | .bool b => b
   | .str s => !s.isEmpty
   | .null | .undefined => false
-  | .list _ | .obj _ | .dict _ | .map _ | .set _ | .error _ _ | .date _ | .closure _ _ => true
+  | .list _ | .obj _ | .dict _ | .map _ | .set _ | .error _ _ | .date _ | .closure _ _ | .fn .. => true
 
 /-- The result of `typeof` (ECMA-262 §13.5.3.1) on the values of the
 subset. `null` is `"object"`, and so are an array and an object, which are
@@ -111,7 +117,7 @@ def Val.typeOf : Val N → String
   | .str _ => "string"
   | .undefined => "undefined"
   | .null | .list _ | .obj _ | .dict _ | .map _ | .set _ | .error _ _ | .date _ => "object"
-  | .closure _ _ => "function"
+  | .closure _ _ | .fn .. => "function"
 
 /-- The variables in scope, innermost first. -/
 abbrev Env (N : Type) := List (String × Val N)
@@ -217,16 +223,18 @@ def strictEq : Val N → Val N → Option Bool
   | .regexp _, .null | .null, .regexp _ | .regexp _, .undefined | .undefined, .regexp _ => some false
   | .undefined, .int _ | .undefined, .num _ | .undefined, .bool _ | .undefined, .str _
   | .undefined, .null | .undefined, .list _ | .undefined, .obj _ | .undefined, .dict _ | .undefined, .map _
-  | .undefined, .set _ | .undefined, .error _ _ | .undefined, .date _ | .undefined, .closure _ _ => some false
+  | .undefined, .set _ | .undefined, .error _ _ | .undefined, .date _ | .undefined, .closure _ _
+  | .undefined, .fn .. => some false
   | .int _, .undefined | .num _, .undefined | .bool _, .undefined | .str _, .undefined
   | .null, .undefined | .list _, .undefined | .obj _, .undefined | .dict _, .undefined | .map _, .undefined
-  | .set _, .undefined | .error _ _, .undefined | .date _, .undefined | .closure _ _, .undefined => some false
+  | .set _, .undefined | .error _ _, .undefined | .date _, .undefined | .closure _ _, .undefined
+  | .fn .., .undefined => some false
   | .null, .int _ | .null, .num _ | .null, .bool _ | .null, .str _ | .null, .list _
   | .null, .obj _ | .null, .dict _ | .null, .map _ | .null, .set _ | .null, .error _ _ | .null, .date _
-  | .null, .closure _ _ => some false
+  | .null, .closure _ _ | .null, .fn .. => some false
   | .int _, .null | .num _, .null | .bool _, .null | .str _, .null | .list _, .null
   | .obj _, .null | .dict _, .null | .map _, .null | .set _, .null | .error _ _, .null | .date _, .null
-  | .closure _ _, .null => some false
+  | .closure _ _, .null | .fn .., .null => some false
   | _, _ => none
 
 /-- `IsLooselyEqual` (ECMA-262 §7.2.14) when one operand is `null` or
@@ -659,7 +667,7 @@ a set, which have no own properties. It also holds where `v` reaches a local
 function: JS writes nothing for one, and the model gives no value there. -/
 def Val.jsonThrows : Val N → Bool
   | .int _ => true
-  | .closure _ _ => true
+  | .closure _ _ | .fn .. => true
   | .list items => jsonThrowsList items
   | .obj fields | .dict fields | .error _ fields => jsonThrowsFields fields
   | _ => false
@@ -718,7 +726,7 @@ where
         (ascii ",").intercalate (present.map fun (k, x) => jsonQuote (JSString.ofString k) ++ ascii ":" ++ go x) ++
         ascii "}"
     | .map _ | .set _ => ascii "{}"
-    | .closure _ _ => panic! "the interpreter does not write a function as JSON"
+    | .closure _ _ | .fn .. => panic! "the interpreter does not write a function as JSON"
 
 /-- The text of `JSON.stringify(v)` (ECMA-262 §25.5.2), where `v` is not
 `undefined` and reaches no bigint. The spec defines it fully, but the model
@@ -2091,6 +2099,32 @@ mentions and no parameter hides, in the order of `env`. -/
 def captures (env : Env N) (params : List String) (body : Stmt) : Env N :=
   env.filter fun p => body.mentions p.1 && !params.contains p.1
 
+/-- A value that a function value may hold a copy of: a primitive, which no
+code can change, or another function value. -/
+def Val.stableCapture : Val N → Bool
+  | .int _ | .num _ | .bool _ | .str _ | .null | .undefined | .fn .. => true
+  | _ => false
+
+/-- The value of an arrow function with the parameters `ps` and the body
+`body` (`InstantiateArrowFunctionExpression`, ECMA-262 §15.3.4). Only an
+arrow function that `Lexical.markFn` marked gives one: an argument of a call
+of a named function, in a function whose bindings `Lexical.renamed` gave a
+name of its own each. The value copies the variables that the body reads.
+JS keeps the bindings instead, and the copy reads the same values because
+each is a primitive or a function value, and `Lexical.unstable` checks that
+no binding the copy holds is ever assigned. A name that the body reads and
+that is not bound yet finds no copy, and with its own name it finds nothing
+else either, so a read in the temporal dead zone gives no value. -/
+def fnValue (m : Scope) (env : Env N) (ps : List Param) (body : Stmt) : Option (Val N) := do
+  let last ← ps.getLast?
+  if last.name != Lexical.fnMark then none
+  let ps := ps.dropLast
+  if ps.any (·.pattern.isSome) then none
+  let params := ps.map (·.name)
+  let captured := captures env params body
+  if !captured.all (·.2.stableCapture) then none
+  some (.fn m.file params body captured)
+
 /-- The body may change one of the variables of `env` that it captures: it
 assigns it, changes the collection it holds, or calls it as a statement. A
 local function called as a statement returns nothing, so the call is there
@@ -2452,6 +2486,8 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- is the whole value of a declaration or a `return` passes its throw on
   -- (`evalTop`).
   | .call _ (.ident _ name) args => do (← evalCall m fuel env name args).toOption
+  | .arrow _ _ ps body => fnValue m env ps (callbackReturn body)
+  | .arrowBlock _ _ ps body => fnValue m env ps body
   -- The mark that `Stmt.hoisted` puts on `new C(message, args)` separates an
   -- error class `C` of the file from an unmarked built-in construction. Check
   -- it before the built-in constructors because a declared class may shadow
@@ -2532,6 +2568,13 @@ def evalCall (m : Scope) (fuel : Nat) (env : Env N) (name : String) (args : List
     | some (.closure params body) =>
       if changesCaptured env params body then none
       return (← callLocal m fuel env params body vs).1
+    -- A function value runs its body in its own file, with its parameters
+    -- in front of the variables that it copied (`fnValue`).
+    | some (.fn file params body captured) =>
+      match ← applyCallbackBody { m with file := file } fuel captured (bindArgs params) body vs with
+      | .ret r => some r
+      | .normal _ => some (.ok .undefined)
+      | .brk _ | .cont _ => none
     -- A call of a value that is not a function throws a `TypeError`.
     | some _ => none
     | none =>
