@@ -72,10 +72,10 @@ Node-backed interpreter test cover that case. Optional calls remain refused.
 
 | TypeScript | Lean | Refused |
 |---|---|---|
-| An arrow function passed to a function of the program, which reads only `const` values and parameters | `fun` | A callback that changes a variable outside itself |
+| An arrow function passed to a function of the program, whose captures are stable primitives or admitted function values (steps 32 and 33) | `fun` | A callback that captures an array, object, map or set, or changes a variable outside itself |
 | A state-writing local function whose final return is an expression or names a variable other than a changed captured variable | A Lean function that returns the value and the new values of the captured variables, which the call binds again | A `return` before the last statement of such a function |
 | A sibling call whose callee captures variables or siblings not named by the caller, or a value-returning caller whose only change comes from a value-returning sibling | Lifted functions with transitive capture and state arguments | Recursive local functions |
-| A function-typed field or parameter, such as a comparator in an options object | A field of a function type | A function value that changes state when it is called |
+| A function-typed field or parameter, such as a comparator in an options object (step 33; returned and stored values in step 34) | A field of a function type | A function value that changes state or reads a captured collection that changes elsewhere (step 35) |
 | A destructured parameter, such as `{ a, b }: Options` | A pattern on the structure | Defaults inside the pattern |
 | A default parameter value | `Option` with a default at the call | A default that reads another parameter |
 | `while` and `do … while`, with a `@decreases` tag that names a measure | A recursive function with `termination_by`, as for recursion below | A loop without such a measure |
@@ -450,6 +450,46 @@ leaves a gap.
     Unguarded reads of a plain Record, `trusted` on a non-alias and
     prefixes that start a prototype name stay refused. See the
     [Record decision](../decisions/2026-11-16-string-record-keys.md#keys-with-a-safe-prefix).
+31. **P2.** Error fields of Records and maps
+    ([#484](https://github.com/shihangw/tolean/issues/484)). This number is
+    reserved for [#485](https://github.com/shihangw/tolean/pull/485).
+32. **P1.** Lexical names in local functions
+    ([#476](https://github.com/shihangw/tolean/issues/476)): a call of a
+    local function finds each name it reads in the function's own scope,
+    even when a binding between the function and the call hides the name.
+    The interpreter runs such a function with a name of its own for each
+    binding, and the translator refuses it. A call in a function that
+    changes a collection its caller passes still finds the caller's binding.
+    See the [decision record](../decisions/2026-12-05-function-values.md#captures).
+33. **P1.** The function type and pure function values: add a function type
+    to `TypeExpr` and `Ty`, written `A → B → R` in Lean, and a `Val`
+    constructor that names the lifted function and copies its captured
+    values. Admit an arrow function or a local function that the program
+    passes to a function of the program, a parameter of a function type,
+    and a field of a function type in an object that the program passes
+    straight to a call, when the function value writes nothing outside
+    itself. Each capture must hold a supported primitive or an admitted
+    function value whose captures recursively meet the same rule. The
+    binding must be a `const`, or a `let` or parameter that the enclosing
+    function never assigns or mutates. Refuse all captured arrays, objects,
+    maps and sets, even through a `const` binding or a readonly type.
+    Those captures wait for step 35, because other code can change their
+    contents after the function value is created. A function with a
+    parameter of a function type gets no certificate yet. See the
+    [decision record](../decisions/2026-12-05-function-values.md).
+34. **P2.** Returned and stored pure function values: a function that
+    returns a function value, and a function value in an array, a map or a
+    returned object. The capture rule from step 33 still applies.
+    Certificates need an encoding of a function result:
+    a theorem about each application of the returned value, since a codec
+    cannot encode an arbitrary Lean function as a `Val`.
+35. **P2.** Function values with shared captured state: a function value
+    that assigns a captured `let`, changes a captured collection or reads
+    a captured collection that other code can change. This includes changes
+    through borrowing calls or other references. The output
+    passes the captured state in and out of each call, as a state-writing
+    local function does today, and the interpreter needs a store for the
+    captured bindings.
 
 ## Refactors from review
 
