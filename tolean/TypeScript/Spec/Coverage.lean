@@ -181,7 +181,7 @@ def sections : List Section := [
     ``Coverage.index_lone_surrogate]⟩,
   ⟨"sec-function-calls", "13.3.6", "Function Calls",
     [``Proof.eval_call, ``Proof.eval_stringCall, ``Proof.out_call, ``Proof.evalCall_eq, ``Proof.out_evalCall, ``Proof.bind_toOption,
-    ``Proof.eval_call_toOption, ``Proof.out_call_toOption, ``Proof.translateCall_sound,
+    ``Proof.eval_call_toOption, ``Proof.out_call_toOption, ``Proof.translateCall_sound, ``Proof.translateApply_code, ``Proof.eval_applyFn,
     ``Proof.translateCall_callSim, ``Proof.checkThrowingCall_ok, ``Proof.checkCrossFileThrow_ok,
     ``Proof.throwingCall?_some, ``Proof.zip_sim, ``Proof.zip_sim_value, ``Proof.zip_codes_sim,
     ``Proof.evalList_length, ``Proof.calls_agree, ``Proof.calls_agree_ordinary,

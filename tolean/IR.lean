@@ -86,6 +86,10 @@ inductive Ty (T : Type) where
   /-- `Except E V`: the result of a function that can throw an `E`, and that
   returns a `V` when it does not. -/
   | except (error value : Ty T)
+  /-- `A → B → R`: a function from `params` to `result`, such as
+  TypeScript's `(x: A, y: B) => R`. A function of no parameters takes
+  `Unit`. -/
+  | fn (params : List (Ty T)) (result : Ty T)
   /-- A type that the language adds. -/
   | ext (t : T)
 deriving Repr, Inhabited
@@ -437,6 +441,7 @@ def Ty.refs : Ty T → List DeclRef
   | .map k v => k.refs ++ v.refs
   | .set t => t.refs
   | .except e v => e.refs ++ v.refs
+  | .fn ps r => Ty.refsList ps ++ r.refs
   | _ => []
 
 def Ty.refsList : List (Ty T) → List DeclRef
@@ -539,6 +544,7 @@ def Ty.usesString : Ty T → Bool
   | .map k v => k.usesString || v.usesString
   | .set t => t.usesString
   | .except e v => e.usesString || v.usesString
+  | .fn ps r => Ty.usesStringList ps || r.usesString
   | _ => false
 
 def Ty.usesStringList : List (Ty T) → Bool
@@ -620,6 +626,7 @@ def Ty.usesMap : Ty T → Bool
   | .option t | .optional t | .list t => t.usesMap
   | .tuple ts | .app _ ts => Ty.usesMapList ts
   | .except e v => e.usesMap || v.usesMap
+  | .fn ps r => Ty.usesMapList ps || r.usesMap
   | _ => false
 
 def Ty.usesMapList : List (Ty T) → Bool
@@ -758,6 +765,7 @@ def Ty.anyExt : Ty T → Bool
   | .option t | .optional t | .list t | .set t => t.anyExt
   | .map k v | .except k v => k.anyExt || v.anyExt
   | .tuple ts | .app _ ts => Ty.anyExtList ts
+  | .fn ps r => Ty.anyExtList ps || r.anyExt
   | .int | .bool | .string | .struct _ | .enum _ | .tagged _ | .tag _ | .param _ => false
 
 def Ty.anyExtList : List (Ty T) → Bool
@@ -907,7 +915,7 @@ def leanNames : List (String × String) :=
    ("JSNullish", "tolean.TypeScript.JSNullish"),
    ("some", "Option.some"), ("none", "Option.none"), ("Int", "Int"), ("Nat", "Nat"), ("Bool", "Bool"),
    ("String", "String"), ("DecidableEq", "DecidableEq"), ("Repr", "Repr"), ("Except", "Except"),
-   ("pure", "Pure.pure")]
+   ("pure", "Pure.pure"), ("Unit", "Unit")]
 
 /-- Write the Lean name `name` (or `name.rest`), from the root when the source
 declares the same name. `table` gives the full names. -/
@@ -1037,6 +1045,10 @@ def Ty.print [PrintTy T] (names : Names) : Ty T → String
   | .except e v =>
     let group (a : String) := if a.contains ' ' && !a.startsWith "(" then s!"({a})" else a
     s!"({leanName names "Except"} {group (e.print names)} {group (v.print names)})"
+  | .fn ps r =>
+    let group (a : String) := if a.contains ' ' && !a.startsWith "(" then s!"({a})" else a
+    let domain := if ps.isEmpty then [leanName names "Unit"] else (Ty.printList names ps).map group
+    "(" ++ " → ".intercalate (domain ++ [group (r.print names)]) ++ ")"
   | .ext t => PrintTy.print names t
 
 def Ty.printList [PrintTy T] (names : Names) : List (Ty T) → List String
@@ -1057,6 +1069,7 @@ def Ty.namesParam [PrintTy T] (names : Names) : Ty T → Bool
   | .map k v => k.namesParam names || v.namesParam names
   | .set t => t.namesParam names
   | .except e v => e.namesParam names || v.namesParam names
+  | .fn ps r => Ty.namesParamList names ps || r.namesParam names
   | .ext t => PrintTy.namesParam names t
   | _ => false
 
@@ -1076,6 +1089,7 @@ def Ty.typeVars : Ty T → List String
   | .map k v => k.typeVars ++ v.typeVars
   | .set t => t.typeVars
   | .except e v => e.typeVars ++ v.typeVars
+  | .fn ps r => Ty.typeVarsList ps ++ r.typeVars
   | _ => []
 
 def Ty.typeVarsList : List (Ty T) → List String

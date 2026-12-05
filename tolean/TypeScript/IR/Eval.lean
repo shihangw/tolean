@@ -431,6 +431,12 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .closure params body => match args with
       | [] => some (.closure params body)
       | _ => none
+    -- A call of a function value gives no value yet. The output's function
+    -- value is a Lean function, and this evaluator does not find the lifted
+    -- function that a `Val.fn` stands for until the translator admits
+    -- function values (plan step 33). So `program_sound` says nothing yet
+    -- about a call that applies one.
+    | .applyFn => none
     -- `Thrown.«C» m a b` is the object that `new C(m, a, b)` makes: the
     -- message, then the fields.
     | .errorCase _ cls fields => match args with

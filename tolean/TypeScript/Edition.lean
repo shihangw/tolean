@@ -452,8 +452,11 @@ def Feature.refusal (f : Feature) (target : Edition) : String :=
 end tolean.TypeScript
 
 -- Function types such as `(x: bigint) => bigint` erase before runtime, so they
--- add no edition gate. The parser reads them (Syntax/Parser.lean); the
--- translator refuses them until function values are added (plan step 33).
+-- add no edition gate. The parser reads them (Syntax/Parser.lean). The
+-- translator accepts one as the type of a parameter (Translate.lean,
+-- `functionParamType`), and a call `f(x)` of such a parameter is a Call
+-- (ES2015 §12.3.4, ES2024 §13.3.6), which every edition has, so it adds no
+-- gate either.
 -- The interpreter runs a function value that a call passes (Spec/Eval.lean,
 -- `fnValue`). Its arrow function is an ArrowFunction (ES2015 §14.2, ES2024
 -- §15.3), which the callback gate above already covers, so the translator

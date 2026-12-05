@@ -490,10 +490,17 @@ leaves a gap.
     would hold a collection, or for a read in the temporal dead zone.
     `interpreter.test.ts` checks these cases against Node. `Val.fn`
     holds the arrow function's body, as `Val.closure` does, rather than
-    a reference to its declaration. What remains: `Ty.fn`, the
-    translator's admission and capture rules, the Lean output, the
-    `program_sound` cases, a local function passed as a value, and a
-    function-typed field.
+    a reference to its declaration. The translator has `Ty.fn` and admits
+    a parameter of a function type, written `A → B → R` in Lean. The
+    function may call the parameter, also in a callback, a loop or a local
+    function, and may pass it to another parameter of the same type. Any
+    other read of it is refused. The IR evaluator gives no value for a call
+    of the parameter yet, and such a function gets no certificate. What
+    remains: arrow functions that a caller passes, with the admission and
+    capture rules, and their Lean output; `Val.fn` in the IR evaluator,
+    found by the reference that the decision record's third note names;
+    the `program_sound` cases for applications; a local function passed as
+    a value; a function type in a type alias; and a function-typed field.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.

@@ -361,6 +361,9 @@ inductive ExprExt where
   is none for an argument that only the message used, which the output
   leaves out. -/
   | errorCase (thrown : DeclRef) (cls : String) (fields : List (Option String))
+  /-- `(f a b)` on `f`, `a` and `b`, and `(f ())` on `f` alone: a call of a
+  parameter of a function type, `f(a, b)` or `f()`. -/
+  | applyFn
 deriving BEq, Repr, Inhabited, DecidableEq
 
 /-- An operation on maps or sets, whose output names `JSMap` or `JSSet`. -/
@@ -714,6 +717,8 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .errorCase thrown cls fields, args =>
     let kept := (fields.zip args).filterMap fun (f, a) => if f.isSome then some (tolean.IR.argument a) else none
     s!"({(names.ref thrown).1}.{tolean.IR.memberName cls} {" ".intercalate kept})"
+  | .applyFn, [f] => s!"({argument f} ())"
+  | .applyFn, f :: args => s!"({argument f} {" ".intercalate (args.map argument)})"
   | _, _ => ""
 
 instance : tolean.IR.PrintOp ExprExt := ⟨ExprExt.print⟩

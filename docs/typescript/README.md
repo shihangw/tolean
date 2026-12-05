@@ -125,8 +125,9 @@ the claimed type. Translation accepts checked tag guards as described below.
   parentheses, as in `() => ({ readonly a: bigint })`, because otherwise the
   scan for type arguments would read it as the block of an arrow function.
   A function type in a union member or an array element needs parentheses,
-  as in `((x: bigint) => bigint)[]`. The translator refuses function types for
-  now; step 33 of the plan adds function values.
+  as in `((x: bigint) => bigint)[]`. The translator accepts a function type
+  only as the type of a parameter of a function, and step 33 of the plan
+  adds the rest of function values.
   The interpreter already runs a function value: an arrow function that a
   call of a function passes as an argument. The value keeps a copy of each
   variable that the arrow function reads. That copy is what JavaScript reads
@@ -1277,6 +1278,7 @@ interface fields, not new array type syntax.
 | `type R = Record<K, V>` or `Readonly<Record<K, V>>`, where `K` is a literal union of strings | `structure R` with one field of type `V` for each string of `K`, in the order of `K`. A value has a property for each string, so an object literal must set every key, in that order, as for an interface. `r.a` and `r['a']` read a field. |
 | `r[k]`, where `r` is such a `Record` and `k` has the type `K` | `match k with \| K.a => r.a \| …`, which reads the field that `k` names |
 | `function` with typed parameters and return type | `def` |
+| A parameter of a function type, `f: (x: A, y: B) => R`, of a function at the top level, where no part of the type is a function type, a type parameter or `void` | `(f : A → B → R)`, and `(f : Unit → R)` for `() => R`. A call `f(a, b)` is `(f a b)`, and `f()` is `(f ())`. The function may call `f`, also in an array callback, a loop or a local function, and may pass `f` to a parameter of the same type. Any other read of `f` is refused, so `f` cannot be copied, compared, stored or returned. A caller cannot pass an arrow function yet, and such a function gets no certificate. The IR evaluator gives no value for a call of `f` yet, so `program_sound` holds for it but says nothing about such a call. |
 | `function g(a: A): void { … }`, or `const g = (a: A): void => { … }`, at the top of the body of a function `f`, which changes `let` locals of `f`, and a call `g(a);` as a statement | `def f.g`, before `f`. It takes the locals of `f` that its body names, then its own parameters, and it returns the locals that it changes, as a tuple when there are two or more. A call is `let (x, y) := f.g x y a`, which binds those locals again, so a call in a loop body changes the state of the loop. |
 | A local function that changes captured `let` variables and ends with `return total`, where `total` is one of those changed variables | The lifted function returns the captured state. A call binds that state again and reads `total` from it as the call's value. The tuple need not contain a second copy of the same value. The call can initialize a `const` or `let`, or be the whole value of a `return`. This also works in a loop and with a local arrow function. |
 | A local function that changes captured `let` variables and ends with `return e`, such as `return total * 2n;`, `return before + total;` where `before` is a body local, or `return double(total);` | The lifted body binds the value of `e` to a fresh name, `g'` for a local `g`, then returns the changed variables and that value as one tuple, so the body runs once. `e` can be any expression that a `const` initializer accepts there. A call binds the variables again and takes the last element as its value. The call can initialize a `const` or `let`, or be the whole value of a `return`. The body may not name `g'` itself, and may return earlier only in guards at its start (next row). |
@@ -1871,8 +1873,8 @@ Tolean rejects these, among others:
   test of a property access, and `'x' in obj`, remain refused.
 - `?.` where the value cannot be `null` or `undefined`, and optional indexing
   outside the array, tuple and Record cases above.
-- Optional calls, `f?.()`. `Translate.Ty` has no function type yet. No
-  accepted parameter, field or variable declaration gives
+- Optional calls, `f?.()`. A parameter of a function type may not be
+  optional, and no accepted field or variable declaration gives
   a possibly `undefined` value a callable type. A generic type parameter
   does not make its value callable, and a local function value cannot
   escape a direct call. There is therefore no accepted program for optional

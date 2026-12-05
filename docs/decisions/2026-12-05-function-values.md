@@ -81,6 +81,21 @@ declaration it runs, so it could not build a reference. The IR evaluator
 still needs a way to find the lifted function, which the next slice of
 step 33 settles.
 
+Update, 2026-12-05 (third slice): the translator now admits a parameter of
+a function type and translates a call of it to a Lean application. The IR
+evaluator applies a function value through the function table, as it calls a
+function of the program. The translator will lift each admitted function
+value to a definition of its own, and the interpreter's `Val.fn` will gain
+the source position of its arrow function. The pair of the file and that
+position is the reference: the lifted definition is listed under it, and
+the IR evaluator finds the body there. It binds the copied captures and then
+the arguments, as the interpreter does. `calls_agree` then extends to the
+lifted definitions, because each one is the translation of the body that
+the interpreter runs. Until a caller can pass a function value, the IR
+evaluator gives no value for a call of a parameter of a function type
+(`ExprExt.applyFn`). So `program_sound` holds for such a function, but it
+says nothing about a call of the parameter yet.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and
