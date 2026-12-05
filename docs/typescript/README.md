@@ -1358,7 +1358,9 @@ function count(counts: Record<string, number>, key: string): number {
 
 A guard around an array callback also covers the reads in the callback,
 as long as the callback reads the same record and key. This works for
-`map`, `filter`, `find`, `findIndex`, `findLast`, `some` and `every`:
+`map`, `filter`, `find`, `findIndex`, `findLast`, `some`, `every` and
+`reduce`. The callback may have an expression body or a supported block
+body:
 
 ```ts
 function shift(counts: Record<string, number>, key: string, xs: number[]): number[] {
@@ -1369,10 +1371,19 @@ function shift(counts: Record<string, number>, key: string, xs: number[]): numbe
 }
 ```
 
-A guard around a loop, a `reduce` or a sort comparator does not cover the
-reads in its body. Put the guard inside the body instead. The proof of a
-loop step must show that every step keeps each fact that it assumes, and
-the certificate generator does not yet write that part for a guard.
+A guard also covers reads inside a `for...of` loop or a supported counted
+`for` loop. The record and key must stay unchanged from the guard through
+every loop step. The certificate carries the ownership fact as part of
+the loop invariant. The same rule covers nested loops, nested callbacks
+and callbacks inside loops.
+
+If the body assigns either binding, even after the read, an outer guard
+does not suffice. Another iteration could read a different record or key.
+Put a fresh guard inside the body instead. Property writes to Records
+remain unsupported, so a mutation through an alias cannot bypass this
+rule. `while` loops remain refused because the translator has no supported
+translation for them. A loop inside a callback block and arbitrary sort
+comparators remain outside the supported callback subset.
 
 The certificate generator refuses an unguarded read
 with a message that names three fixes: a Map, an `Object.hasOwn` guard, or a
@@ -1722,8 +1733,11 @@ Tolean rejects these, among others:
   continues covers the rest, and `const has = Object.hasOwn(r, k)` makes
   `has` a guard. Required certificates cover each form over number-valued
   and optional-valued records. A guard around an array callback covers
-  the callback's reads of the same record and key. A guard around a loop,
-  a `reduce` or a sort comparator does not cover reads inside it.
+  the callback's reads of the same record and key, including block bodies
+  and `reduce`. It also covers reads in `for...of` and counted `for`
+  loops when neither binding changes before or during the loop. Nested
+  loops, nested callbacks and callbacks inside loops follow the same rule.
+  A `while` loop or a loop inside a callback block remains refused.
   A read whose key starts with a literal that starts no name of
   `Object.prototype`, such as `` r[`item:${id}`] ``, needs no guard and
   no premise. Neither does a local bound once to such a key, or a literal

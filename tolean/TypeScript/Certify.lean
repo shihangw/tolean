@@ -1234,7 +1234,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"\n    (hown{i} : tolean.TypeScript.JSRecord.hasOwn {decode record} {decode key} = true)")
       let unpack := coded.zipIdx.foldl (fun text (_, i) =>
         text.replace s!" at h{i} ⊢" (" at " ++ " ".intercalate (s!"h{i}" :: ownNames) ++ " ⊢")) unpack
-      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames ++ ownNames)
+      let simpSet := ", ".intercalate (hfsName ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++ loopLemmas.toList ++ defs ++ hypNames ++ ownNames) ++
+        (if outerOwners.isEmpty then "" else
+          ", tolean.TypeScript.Proof.decRecord_encRecord, Option.isSome_iff_ne_none")
       let itemsTy := (IR.Ty.list elem).print names
       -- A callback of `reduce`: the lemma holds for every value so far `a`,
       -- which the body reads under the name of the first parameter. It holds
@@ -1269,7 +1271,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         thms := thms.push <|
           s!"theorem {lemmaName} {functionGeneric} (fs : List (tolean.DeclRef × List String × tolean.TypeScript.IR.Body)){hfs}\n" ++
           s!"    (fuel : Nat) (ρ : Env {nv}){hI} (items : {itemsTy}) (v : Val {nv})\n" ++
-          s!"    (hv : {encY} ({decY} (some v)) = v) :\n" ++
+          s!"    (hv : {encY} ({decY} (some v)) = v){ownHyps} :\n" ++
           s!"    tolean.TypeScript.ArrayCallback.reduce {indexValue} {callbackApply [(0, acc), (1, param)]}\n" ++
           s!"      v (List.map {encX} items) = some ({encY} (List.foldl {fn} ({decY} (some v)) items)) := by\n" ++
           s!"  refine tolean.TypeScript.Proof.evalReduce_foldl_val fs {fuel} ρ {str acc} {str param} _ {encY} {encX} {fn} {decY} ?_ items v hv\n" ++
@@ -1689,6 +1691,19 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         match coded.find? (·.1 == n) with
         | some (_, _, dec) => s!"({dec} ({ρ}.lookup {str n}))"
         | none => "default"
+      -- The same ownership premises as for a callback become part of the
+      -- loop invariant. Neither loop state nor the element may replace them.
+      let capturedNames := (bodyOwners
+        (scope.flatMap fun (record, _) =>
+          scope.filterMap fun (key, _) => if record != key then some (record, key) else none)
+        (element :: stateNames))
+      let outerOwners := if unguardedRecordBody [] [] body &&
+          !unguardedRecordBody capturedNames [] body then
+          capturedNames.filter fun owner => unguardedRecordBody (capturedNames.erase owner) [] body
+        else []
+      let ownNames := (List.range outerOwners.length).map (s!"hown{·}")
+      let ownership (ρ : String) := outerOwners.map fun (record, key) =>
+        s!"tolean.TypeScript.JSRecord.hasOwn {decode ρ record} {decode ρ key} = true"
       let predicate := " ∧ ".intercalate (conditions.map fun c => s!"({c})")
       let keyInvariant (ρ : String) : String :=
         let binders := " ".intercalate (info.scope.map fun (n, t) => s!"({n} : {t.print names})")
@@ -1728,8 +1743,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let inv (ρ : String) : String :=
         let shape := " ∧ ".intercalate ((coded.map fun (n, e, dec) =>
           s!"{ρ}.lookup {str n} = some ({e} ({dec} ({ρ}.lookup {str n})))") ++
-          closures.map fun (n, value) =>
-            s!"{ρ}.lookup {str n} = some ({value})")
+          (closures.map fun (n, value) =>
+            s!"{ρ}.lookup {str n} = some ({value})") ++ ownership ρ)
         if restricted then s!"({shape}) ∧ ({keyInvariant ρ})" else shape
       let scopeNames := scope.map (·.1)
       let stepLines := IR.indentBy "        " (body.lines names)
@@ -1793,12 +1808,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       let itemsTy := (tolean.IR.Ty.list info.elem).print names
       let hypNames := (List.range (coded.length + closures.length)).map (s!"h{·}")
       -- `obtain h0 := hI` would lose the name, so one hypothesis gets a `have`.
-      let bindHyps := if hypNames.length == 1 then "have h0 := hI"
-        else "obtain ⟨" ++ ", ".intercalate hypNames ++ "⟩ := hI"
+      let allHypNames := hypNames ++ ownNames
+      let bindHyps := if allHypNames.length == 1 then s!"have {allHypNames.head!} := hI"
+        else "obtain ⟨" ++ ", ".intercalate allHypNames ++ "⟩ := hI"
       let bindHyps := (if restricted then "obtain ⟨hI, hkeys⟩ := hI\n    " else "") ++ bindHyps
       let generalize (ρ : String) (which : List (String × String × String)) : String :=
         String.join (which.zipIdx.map fun ((n, _, dec), i) =>
-          s!"    generalize {dec} ({ρ}.lookup {str n}) = v{i} at h{i}{if restricted then " hkeys" else ""} ⊢\n")
+          s!"    generalize {dec} ({ρ}.lookup {str n}) = v{i} at h{i}{if ownNames.isEmpty then "" else " " ++ " ".intercalate ownNames}{if restricted then " hkeys" else ""} ⊢\n")
       let stateCoded := coded.take count
       let destruct := if count ≤ 1 then "" else
         s!"    obtain ⟨{", ".intercalate ((List.range count).map (s!"s{·}"))}⟩ := s\n"
@@ -1813,7 +1829,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           some ("(" ++ " ".intercalate (r.cert s!"{name}_loop{i + 1}" :: r.codecs.map (·.2)) ++ ")")
         else none
       let simpSet := ", ".intercalate (hfsName ++ stepNames ++ closureLemmas ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
-        loopLemmas.toList ++ instantiatedLoops ++ defs)
+        loopLemmas.toList ++ instantiatedLoops ++ defs ++ ownNames) ++
+        (if outerOwners.isEmpty then "" else
+          ", tolean.TypeScript.Proof.decRecord_encRecord, Option.isSome_iff_ne_none")
       let bodyCalleeKeys := calleeReadKeys (body.calls ·)
       let simpSet := simpSet ++ if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then
         ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.JSRecord.hasOwn, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.recordOwn_encRecord, Option.getD" ++
@@ -1999,7 +2017,9 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
-      throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, guard the read with Object.hasOwn(record, key), or mark the type alias /** @tolean trusted */ when its keys are own keys only"
+      let note := if (recordBodyGuards outBody).isEmpty then "" else
+        "; an outer guard covers a body only while the record and key stay unchanged"
+      throw s!"{file}: an unguarded Record<string, V> read can find an inherited Object.prototype property such as toString: use a Map, guard the read with Object.hasOwn(record, key), or mark the type alias /** @tolean trusted */ when its keys are own keys only{note}"
     if dynamicLookup then recordConditionalFunctions := name :: recordConditionalFunctions
     let successName := name ++ "_record_success"
     let runName := r.full (if retainsError then "tolean.TypeScript.IR.callIn" else "tolean.TypeScript.IR.runIn")
@@ -2033,7 +2053,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       else if hasDictionary then
       ", tolean.TypeScript.Eval.encRecord, tolean.TypeScript.Eval.decRecord, Function.comp_def, tolean.TypeScript.JSRecord.hasOwn" ++
         (if dynamicLookup || safeOnly then ", Option.getD" else ", tolean.TypeScript.JSRecord.get?, List.find?_map, Function.comp_def, tolean.TypeScript.Eval.encUndef") ++ recordSimpSet ++ safeKeys
-        ++ (if hasTrusted then trustedSimpSet else "")
+        ++ (if hasTrusted then trustedSimpSet else "") ++
+        ", Option.isSome_iff_ne_none"
       else ""
     let rfl := r.full "rfl"
     let sourceCall := if retainsError then
