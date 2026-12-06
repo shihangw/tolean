@@ -1107,6 +1107,12 @@ theorem eval_applyFn (ρ : Eval.Env N) (outs : List IR.Expr) :
   simp only [IR.Expr.eval]
   cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
 
+/-- The IR evaluator gives no value for an arrow function yet. -/
+theorem eval_lam (ρ : Eval.Env N) (params : List String) (outs : List IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext (.lam params) outs) = none := by
+  simp only [IR.Expr.eval]
+  cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
+
 /-- A call of a function of the program: the output's call means what the
 source's call means, and it returns or throws what the source's call returns
 or throws (`CallSim`). -/
@@ -2239,6 +2245,19 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
       | new sp callee typeArgs args =>
         simp only [translateExprCore] at h
         exact translateNew_sound m fs fuel (fun _ _ _ _ _ hx => ihE _ _ _ _ _ _ hx) h
+      -- An arrow function gives no value in the IR evaluator yet.
+      | arrow sp par ps body =>
+        simp [translateExprCore] at h
+        obtain ⟨names, b, ty, -, rfl⟩ := h
+        intro ρs ρo v _ _ hv
+        rw [eval_lam] at hv
+        cases hv
+      | arrowBlock sp par ps body =>
+        simp [translateExprCore] at h
+        obtain ⟨names, b, ty, -, rfl⟩ := h
+        intro ρs ρo v _ _ hv
+        rw [eval_lam] at hv
+        cases hv
       | _ => simp [translateExprCore] at h
     · intro env exp e ctx c ctx' h
       simp only [translateExpr, bind_ok, pure_ok] at h

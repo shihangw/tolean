@@ -29,8 +29,10 @@ translator never meets the renamed function.
 
 An arrow function that a call of a named function passes is a function
 value (plan step 33). It holds a copy of the variables it reads
-(`Eval.fnValue`). The walk flags every such arrow function, so the
-interpreter runs the renamed function, in which `markFn` marks it. The copy
+(`Eval.fnValue`). `markStmt` marks every such arrow function in the body that
+`Eval.preparedBody` gives, and the renamed function keeps the mark. The walk
+flags a function value that reads a name in its temporal dead zone, because
+the copy would miss it and a name of the module could answer instead. The copy
 is exact only when no binding that it holds ever changes, so the walk also
 collects the bindings that the function assigns. When a function value reads
 one of them (`unstable`), the interpreter gives no value for the function.
@@ -68,6 +70,8 @@ structure St where
   fnReads : List Nat := []
   /-- The bindings that the function assigns somewhere. -/
   written : List Nat := []
+  /-- How many function values the walk is inside. -/
+  fnDepth : Nat := 0
 
 abbrev M := StateM St
 
@@ -89,11 +93,20 @@ def isFun (s : St) : Option Nat → Bool
   | some i => s.funs.contains i
   | none => false
 
+/-- Inside a function value, a name whose binding is not among the variables
+yet is in its temporal dead zone where the function value is made. The
+function value holds no copy of it, and a name of the module could answer the
+read instead, so the walk flags it, and the interpreter runs the renamed
+function, where the read gives no value. -/
+def tdz (s : St) (sc dyn : List (String × Nat)) (n : String) : M Unit :=
+  if s.fnDepth > 0 && (sc.lookup n).isSome && sc.lookup n != dyn.lookup n then flag else pure ()
+
 /-- A read of `n` other than a call. It must not find a local function. -/
 def read (sc dyn : List (String × Nat)) (n : String) : M Unit := do
   let s ← get
   set { s with refs := (n, sc.lookup n) :: s.refs }
   if isFun s (sc.lookup n) || isFun s (dyn.lookup n) then flag
+  tdz s sc dyn n
 
 /-- A call of `n`. When either the scope or the variables give a local
 function, both must give the same one, and each name that its body reads
@@ -103,6 +116,7 @@ def call (sc dyn : List (String × Nat)) (n : String) : M Unit := do
   let s ← get
   let lex := sc.lookup n
   set { s with refs := (n, lex) :: s.refs }
+  tdz s sc dyn n
   if isFun s lex || isFun s (dyn.lookup n) then
     if lex != dyn.lookup n then flag
     else match lex with
@@ -119,11 +133,11 @@ def write (sc : List (String × Nat)) (target : Expr) : M Unit :=
 
 /-- The walk is about to enter an arrow function that the program passes to
 a named function, which makes a function value (`Eval.fnValue`). The
-interpreter runs the renamed function, so the walk flags it. -/
+function value copies the variables it reads, so the walk notes the reads
+(`leaveFn`) and the reads in the temporal dead zone (`tdz`). -/
 def enterFn : M (Nat × List (String × Option Nat)) := do
-  flag
   let s ← get
-  set { s with refs := [] }
+  set { s with refs := [], fnDepth := s.fnDepth + 1 }
   pure (s.next, s.refs)
 
 /-- The walk has left such an arrow function, which started at the binding
@@ -133,7 +147,7 @@ def leaveFn (start : Nat) (saved : List (String × Option Nat)) : M Unit := do
   let outer := s.refs.filterMap fun r => match r.2 with
     | some i => if i < start then some i else none
     | none => none
-  set { s with refs := s.refs ++ saved, fnReads := outer ++ s.fnReads }
+  set { s with refs := s.refs ++ saved, fnReads := outer ++ s.fnReads, fnDepth := s.fnDepth - 1 }
 
 /-- An arrow function: its own parameters, then its body. -/
 def isArrow : Expr → Bool
@@ -330,18 +344,20 @@ def walk (params : List String) (body : Stmt) : St :=
     let _ ← stmt sc (pairs sc params) body
   (run.run {}).2
 
-/-- Some call of a local function in `body`, the body of a function with the
-parameters `params`, would find a name in another binding than the local
-function's own scope gives it. -/
-def hazard (params : List String) (body : Stmt) : Bool :=
-  (walk params body).hazard
-
 /-- Some function value in `body` reads a binding that the function assigns
 somewhere. A function value holds a copy of what it reads (`Eval.fnValue`),
 which is exact only when the binding never changes. -/
 def unstable (params : List String) (body : Stmt) : Bool :=
   let s := walk params body
   s.fnReads.any s.written.contains
+
+/-- The interpreter cannot run `body`, the body of a function with the
+parameters `params`, as written: some call of a local function would find a
+name in another binding than the local function's own scope gives it, a
+function value reads a name in its temporal dead zone, or a function value
+reads a binding that the function assigns (`unstable`). -/
+def hazard (params : List String) (body : Stmt) : Bool :=
+  (walk params body).hazard || unstable params body
 
 /-! ### The renamed function -/
 
@@ -389,6 +405,116 @@ def markFn : Expr → Expr
     .arrowBlock s parens (params ++ [{ span := s, name := fnMark, type := none }]) body
   | e => e
 
+/-- `markFn` that leaves an arrow function alone when it has the mark
+already, so marking twice marks once. -/
+def markOnce : Expr → Expr
+  | e@(.arrow _ _ params _) | e@(.arrowBlock _ _ params _) =>
+    if params.getLast?.any (·.name == fnMark) then e else markFn e
+  | e => e
+
+/-! ### Marking without renaming
+
+`markStmt` marks each arrow function that a call of a named function passes
+(`markFn`) and keeps every name. The interpreter and the translator see the
+body that `Eval.preparedBody` gives, which is marked. -/
+
+mutual
+
+def mexpr : Expr → Expr
+  | .new s c ts args => .new s c ts (mexprs args)
+  | .array s es => .array s (mexprs es)
+  | .object s ps => .object s (mprops ps)
+  | .paren s e => .paren s (mexpr e)
+  | .member s e n => .member s (mexpr e) n
+  | .optMember s e n => .optMember s (mexpr e) n
+  | .index s a b => .index s (mexpr a) (mexpr b)
+  | .optIndex s a b => .optIndex s (mexpr a) (mexpr b)
+  | .call s (.ident si n) args => .call s (.ident si n) ((mexprs args).map markOnce)
+  | .call s c args => .call s (mexpr c) (mexprs args)
+  | .unary s op e => .unary s op (mexpr e)
+  | .prefix s op e => .prefix s op (mexpr e)
+  | .postfix s op e => .postfix s op (mexpr e)
+  | .binary s op a b => .binary s op (mexpr a) (mexpr b)
+  | .cond s a b c => .cond s (mexpr a) (mexpr b) (mexpr c)
+  | .assign s op a b => .assign s op (mexpr a) (mexpr b)
+  | .arrow s parens params body => .arrow s parens params (mexpr body)
+  | .arrowBlock s parens params body => .arrowBlock s parens params (mstmt body)
+  | .asConst s e => .asConst s (mexpr e)
+  | .satisfies s e t => .satisfies s (mexpr e) t
+  | .spread s e => .spread s (mexpr e)
+  | e@(.ident ..) => e
+  | e@(.number ..) => e
+  | e@(.bigint ..) => e
+  | e@(.string ..) => e
+  | e@(.regexp ..) => e
+  | e@(.bool ..) => e
+  | e@(.null _) => e
+  | e@(.this _) => e
+termination_by x => sizeOf x
+
+def mexprs : List Expr → List Expr
+  | [] => []
+  | e :: es => mexpr e :: mexprs es
+termination_by x => sizeOf x
+
+def mprops : List Property → List Property
+  | [] => []
+  | .keyValue s k v :: ps => .keyValue s k (mexpr v) :: mprops ps
+  | .spread s v :: ps => .spread s (mexpr v) :: mprops ps
+  | p :: ps => p :: mprops ps
+termination_by x => sizeOf x
+
+def mexpr? : Option Expr → Option Expr
+  | some e => some (mexpr e)
+  | none => none
+termination_by x => sizeOf x
+
+def mstmt : Stmt → Stmt
+  | .varDecl s ⟨k, name, ty, init⟩ => .varDecl s ⟨k, name, ty, mexpr? init⟩
+  | .destructure s k p t e => .destructure s k p t (mexpr e)
+  | .objectDestructure s k p t e => .objectDestructure s k p t (mexpr e)
+  | .exprStmt s e => .exprStmt s (mexpr e)
+  | .throwStmt s e => .throwStmt s (mexpr e)
+  | .returnStmt s e => .returnStmt s (mexpr? e)
+  | .ifStmt s t a b => .ifStmt s (mexpr t) (mstmt a) (mstmt? b)
+  | .forOfStmt s k x it b => .forOfStmt s k x (mexpr it) (mstmt b)
+  | .forOfPattern s k p it b => .forOfPattern s k p (mexpr it) (mstmt b)
+  | .forStmt s init t u b =>
+    let init := match init with
+      | some ⟨k, name, ty, i⟩ => some ⟨k, name, ty, mexpr? i⟩
+      | none => none
+    .forStmt s init (mexpr? t) (mexpr? u) (mstmt b)
+  | .whileStmt s t b => .whileStmt s (mexpr t) (mstmt b)
+  | .block s ss => .block s (mstmts ss)
+  | .switchStmt s d cs => .switchStmt s (mexpr d) (mclauses cs)
+  | .tryCatch s b x h => .tryCatch s (mstmt b) x (mstmt h)
+  | .funDecl s name tps params rt body => .funDecl s name tps params rt (mstmt body)
+  | .breakStmt s => .breakStmt s
+  | .continueStmt s => .continueStmt s
+  | .empty s => .empty s
+termination_by x => sizeOf x
+
+def mstmt? : Option Stmt → Option Stmt
+  | some s => some (mstmt s)
+  | none => none
+termination_by x => sizeOf x
+
+def mstmts : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => mstmt s :: mstmts ss
+termination_by x => sizeOf x
+
+def mclauses : List (Option Expr × List Stmt) → List (Option Expr × List Stmt)
+  | [] => []
+  | (t, ss) :: cs => (mexpr? t, mstmts ss) :: mclauses cs
+termination_by x => sizeOf x
+
+end
+
+/-- The body with each arrow function that a call of a named function passes
+marked as a function value. -/
+@[irreducible] def markStmt (body : Stmt) : Stmt := mstmt body
+
 mutual
 
 def rexpr (sc : List (String × String)) : Expr → R Expr
@@ -401,7 +527,7 @@ def rexpr (sc : List (String × String)) : Expr → R Expr
   | .optMember s e n => do pure (.optMember s (← rexpr sc e) n)
   | .index s a b => do pure (.index s (← rexpr sc a) (← rexpr sc b))
   | .optIndex s a b => do pure (.optIndex s (← rexpr sc a) (← rexpr sc b))
-  | .call s (.ident si n) args => do pure (.call s (.ident si (rename sc n)) ((← rexprs sc args).map markFn))
+  | .call s (.ident si n) args => do pure (.call s (.ident si (rename sc n)) ((← rexprs sc args).map markOnce))
   | .call s c args => do pure (.call s (← rexpr sc c) (← rexprs sc args))
   | .unary s op e => do pure (.unary s op (← rexpr sc e))
   | .prefix s op e => do pure (.prefix s op (← rexpr sc e))
@@ -410,10 +536,10 @@ def rexpr (sc : List (String × String)) : Expr → R Expr
   | .cond s a b c => do pure (.cond s (← rexpr sc a) (← rexpr sc b) (← rexpr sc c))
   | .assign s op a b => do pure (.assign s op (← rexpr sc a) (← rexpr sc b))
   | .arrow s parens params body => do
-    let sc' ← freshAll sc (params.flatMap Param.boundNames)
+    let sc' ← freshAll sc ((params.flatMap Param.boundNames).filter (· != fnMark))
     pure (.arrow s parens (params.map (renameParam sc')) (← rexpr sc' body))
   | .arrowBlock s parens params body => do
-    let sc' ← freshAll sc (params.flatMap Param.boundNames)
+    let sc' ← freshAll sc ((params.flatMap Param.boundNames).filter (· != fnMark))
     pure (.arrowBlock s parens (params.map (renameParam sc')) (← rstmt sc' body))
   | .asConst s e => do pure (.asConst s (← rexpr sc e))
   | .satisfies s e t => do pure (.satisfies s (← rexpr sc e) t)
@@ -544,8 +670,9 @@ def renamed (params : List String) (body : Stmt) : List String × Stmt :=
   (run.run 0).1
 
 /-- The function that the interpreter runs: the renamed one when some call
-of a local function disagrees with the function's scope or the function
-makes a function value, and otherwise the function as written. When a
+of a local function disagrees with the function's scope or a function
+value reads a name in its temporal dead zone, and otherwise the function as
+written. When a
 function value could read a stale copy, it runs a body that gives no value. -/
 def scopedFn (params : List String) (body : Stmt) : List String × Stmt :=
   if hazard params body then

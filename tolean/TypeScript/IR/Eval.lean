@@ -437,6 +437,10 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     -- function values (plan step 33). So `program_sound` says nothing yet
     -- about a call that applies one.
     | .applyFn => none
+    -- An arrow function gives no value yet: the evaluator does not find the
+    -- lifted function that a `Val.fn` stands for (plan step 33). So
+    -- `program_sound` says nothing yet about a call that passes one.
+    | .lam _ => none
     -- `Thrown.«C» m a b` is the object that `new C(m, a, b)` makes: the
     -- message, then the fields.
     | .errorCase _ cls fields => match args with

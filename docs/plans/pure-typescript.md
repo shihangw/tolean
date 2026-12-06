@@ -497,17 +497,29 @@ leaves a gap.
     other read of it is refused. A parameter of the function type may not
     hold an object, because the function could change it. The output treats
     the function as pure, so the translation holds only for one that is
-    deterministic and does not throw. Nothing checks that yet. The IR evaluator gives no value for a call
-    of the parameter yet, and such a function gets no certificate. What
-    remains: arrow functions that a caller passes, with the admission and
-    capture rules, and their Lean output; `Val.fn` in the IR evaluator,
-    found by the reference that the decision record's third note names;
-    the `program_sound` cases for applications; a local function passed as
-    a value; a function type in a type alias; and a function-typed field.
-    The next slice must apply the rule that a function value writes nothing
-    outside itself to the arguments that an arrow function receives, and
-    not only to its captures. Then a parameter of a function type may hold
-    an object again.
+    deterministic and does not throw. The IR evaluator gives no value for a
+    call of the parameter yet, and such a function gets no certificate.
+    The translator also admits an arrow function that a call of a function
+    of the program passes to a parameter of a function type, written
+    `fun x => e` in Lean. Its body may read only variables that hold a
+    primitive or a function value and that the function never assigns. It
+    may change no variable outside itself, may not read a local function,
+    and gives no output that throws, as for a callback. Its arguments hold
+    no object, so it cannot change them. So every function value that a
+    caller can pass is deterministic and does not throw. The interpreter
+    runs such a function as written, with each function value marked, and
+    runs the renamed function only when a function value reads a name in
+    its temporal dead zone. The IR evaluator gives no value for an arrow
+    function yet, so `program_sound` says nothing about a call that passes
+    one, and the certifier refuses its caller. What remains: `Val.fn` in
+    the IR evaluator, found by the reference that the decision record's
+    third note names, with each function value lifted to a definition of
+    its own; the `program_sound` cases for applications, which let the
+    certifier keep the caller's certificate; a local function passed as a
+    value; a function type in a type alias; a function-typed field; and a
+    parameter of a function type that holds an object, which needs the
+    rule that a function value writes nothing outside itself to cover its
+    arguments.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.
