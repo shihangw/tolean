@@ -33,6 +33,77 @@ func hasSlice(e ast.Node) bool {
 	return found
 }
 
+func hasCheck(e ast.Node) bool {
+found := false
+ast.Inspect(e, func(n ast.Node) bool {
+switch n := n.(type) {
+case *ast.IndexExpr, *ast.SliceExpr:
+found = true
+case *ast.BinaryExpr:
+if n.Op == token.QUO || n.Op == token.REM {
+// The generator writes nonzero literal divisors without a panic check.
+if _, literal := n.Y.(*ast.BasicLit); !literal {
+found = true
+}
+}
+}
+return true
+})
+return found
+}
+
+func TestSliceLiteralCheckBudget(t *testing.T) {
+keyed, nested, checked := 0, 0, 0
+for _, seed := range append([]int64{667750276}, sliceGuardSeeds...) {
+t.Run(fmt.Sprint(seed), func(t *testing.T) {
+g := guardGenerator(seed)
+for range 200 {
+mark := len(g.locals)
+g.lineChecks = g.checks
+g.sliceLocal()
+g.locals = g.locals[:mark]
+}
+source := "package main\nfunc F() {\n"+g.out.String()+"}\n"
+file, err := parser.ParseFile(token.NewFileSet(), "gen.go", source, 0)
+if err != nil {
+t.Fatal(err)
+}
+ast.Inspect(file, func(n ast.Node) bool {
+lit, ok := n.(*ast.CompositeLit)
+if !ok {
+return true
+}
+array, ok := lit.Type.(*ast.ArrayType)
+if !ok {
+return true
+}
+if _, ok := array.Elt.(*ast.ArrayType); ok {
+nested++
+}
+checks := 0
+for _, elt := range lit.Elts {
+if _, ok := elt.(*ast.KeyValueExpr); ok {
+keyed++
+}
+if hasCheck(elt) {
+checks++
+}
+}
+if checks > 0 {
+checked++
+}
+if checks > 1 {
+t.Errorf("slice literal has checks in %d elements: %s", checks, source[lit.Pos()-1:lit.End()-1])
+}
+return true
+})
+})
+}
+if keyed == 0 || nested == 0 || checked == 0 {
+t.Fatalf("missing literal coverage: keyed=%d nested=%d checked=%d", keyed, nested, checked)
+}
+}
+
 func TestNestedAppendSliceGuard(t *testing.T) {
 	for _, seed := range sliceGuardSeeds {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
