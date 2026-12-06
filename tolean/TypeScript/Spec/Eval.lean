@@ -1535,10 +1535,10 @@ can throw hoisted out of its statements. -/
 def preparedBody (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × GuardTest))
     (params : List Param) (ret : Option TypeExpr) (body : Stmt) : Stmt :=
-  Stmt.hoisted thr cls (guardedBody guards params ret
+  Lexical.markStmt (Stmt.hoisted thr cls (guardedBody guards params ret
     (match borrowCandidate? params ret body with
       | some _ => body.borrowBody ret (borrowResultName (params.map (·.name)) body)
-      | none => body))
+      | none => body)))
 
 def functionsIn (thr : String → Bool) (cls : String → Option (Option ErrorCtor))
     (guards : List (String × GuardTest))
@@ -2108,13 +2108,13 @@ def Val.stableCapture : Val N → Bool
 /-- The value of an arrow function with the parameters `ps` and the body
 `body` (`InstantiateArrowFunctionExpression`, ECMA-262 §15.3.4). Only an
 arrow function that `Lexical.markFn` marked gives one: an argument of a call
-of a named function, in a function whose bindings `Lexical.renamed` gave a
-name of its own each. The value copies the variables that the body reads.
+of a named function. The value copies the variables that the body reads.
 JS keeps the bindings instead, and the copy reads the same values because
 each is a primitive or a function value, and `Lexical.unstable` checks that
 no binding the copy holds is ever assigned. A name that the body reads and
-that is not bound yet finds no copy, and with its own name it finds nothing
-else either, so a read in the temporal dead zone gives no value. -/
+that is not bound yet finds no copy. `Lexical.hazard` then holds, so the
+function runs with a name of its own for each binding (`Lexical.renamed`),
+where such a read finds nothing else either and gives no value. -/
 def fnValue (m : Scope) (env : Env N) (ps : List Param) (body : Stmt) : Option (Val N) := do
   let last ← ps.getLast?
   if last.name != Lexical.fnMark then none

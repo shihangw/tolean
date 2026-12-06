@@ -114,6 +114,35 @@ must apply the rule that a function value writes nothing outside itself to
 the arguments that an arrow function receives, as well as to its captures.
 It must also check that the arrow function cannot throw.
 
+Update, 2026-12-05 (fourth slice): the translator now admits an arrow
+function that a call of a function of the program passes to a parameter of
+a function type, and writes it as `fun x => e`. It checks the rules of this
+record. A captured variable must hold a primitive or a function value, and
+the function must never assign it (`Lexical.unstable`). The body may change
+no variable outside itself and may not read a local function. It goes
+through the callback translation, which gives no output that throws. The
+arguments that the arrow function receives hold no object, because the
+third slice refuses a function type whose parameters may hold one. So the
+rule that a function value writes nothing outside itself holds for its
+arguments too, and the assumption of the third slice holds for every
+function value that a caller can pass.
+
+This slice departs from the record in three ways. First, the interpreter
+runs a function with function values as written, not renamed.
+`Eval.preparedBody` marks each arrow function that a call of a named
+function passes (`Lexical.markStmt`), so the translator and the interpreter
+see the same body, and the proofs of the translator still apply. The walk
+flags a function value that reads a name in its temporal dead zone, and
+then the interpreter runs the renamed function as before, because the copy
+would miss the name and a name of the module could answer the read instead.
+Second, the translator writes the arrow function in place as a Lean `fun`,
+not as a lifted definition, and the IR evaluator gives no value for it yet
+(`ExprExt.lam`). So `program_sound` holds for the caller but says nothing
+about a call that passes a function value. Third, the certifier refuses a
+function that passes a function value, until the IR evaluator applies
+`Val.fn` and `calls_agree` covers it. The section on certificates below
+still describes the goal.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and

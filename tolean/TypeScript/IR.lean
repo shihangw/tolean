@@ -364,6 +364,9 @@ inductive ExprExt where
   /-- `(f a b)` on `f`, `a` and `b`, and `(f ())` on `f` alone: a call of a
   parameter of a function type, `f(a, b)` or `f()`. -/
   | applyFn
+  /-- `(fun x y => b)` on `b`, and `(fun _ => b)` when `params` is empty: an
+  arrow function that a call passes to a parameter of a function type. -/
+  | lam (params : List String)
 deriving BEq, Repr, Inhabited, DecidableEq
 
 /-- An operation on maps or sets, whose output names `JSMap` or `JSSet`. -/
@@ -719,6 +722,9 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
     s!"({(names.ref thrown).1}.{tolean.IR.memberName cls} {" ".intercalate kept})"
   | .applyFn, [f] => s!"({argument f} ())"
   | .applyFn, f :: args => s!"({argument f} {" ".intercalate (args.map argument)})"
+  | .lam params, [b] =>
+    let binders := if params.isEmpty then "_" else " ".intercalate (params.map tolean.IR.identName)
+    s!"fun {binders} => {b}"
   | _, _ => ""
 
 instance : tolean.IR.PrintOp ExprExt := ⟨ExprExt.print⟩

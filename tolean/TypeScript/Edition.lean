@@ -458,9 +458,11 @@ end tolean.TypeScript
 -- (ES2015 §12.3.4, ES2024 §13.3.6), which every edition has, so it adds no
 -- gate either.
 -- The interpreter runs a function value that a call passes (Spec/Eval.lean,
--- `fnValue`). Its arrow function is an ArrowFunction (ES2015 §14.2, ES2024
--- §15.3), which the callback gate above already covers, so the translator
--- needs no new gate when it admits function values.
+-- `fnValue`), and the translator admits one where a parameter of a function
+-- type expects it (Translate.lean, `fnValueBody`). Its arrow function is an
+-- ArrowFunction (ES2015 §14.2, ES2024 §15.3), and InstantiateArrowFunctionExpression
+-- (ES2015 §14.2.16, ES2024 §15.3.4) makes the value. ES2015 specifies both, as
+-- for the callbacks above, so function values add no edition gate.
 
 -- Inline object-type annotations erase before runtime, so they add no edition
 -- gate. Their values use Object Initializer (ES2015 §12.2.6, ES2024 §13.2.5)

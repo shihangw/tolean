@@ -341,7 +341,9 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
 // function value, which copies the primitives and function values it reads.
 // The interpreter gives no value where the copy could differ from what Node
 // reads: a binding that the function assigns, a captured collection, or a
-// read in the temporal dead zone.
+// read in the temporal dead zone, also of a local that hides a module
+// constant. A function that makes no other trouble runs as written, so a
+// function value finds a module constant and runs inside a local function.
 test('function values agree with Node', async () => {
   const source = `
 function apply(f: (x: bigint) => bigint, x: bigint): bigint { return f(x); }
@@ -376,6 +378,13 @@ export function stale(k: bigint): bigint {
 function count(f: () => number): number { return f(); }
 export function collection(xs: bigint[]): number { return count(() => xs.length); }
 export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); const w = 2n; return r; }
+const m = 10n;
+export function moduleRead(k: bigint): bigint { return apply((y: bigint) => y + m + k, 1n); }
+export function moduleLater(): bigint { const r = apply((y: bigint) => y + m, 1n); const m = 2n; return r; }
+export function inLocal(k: bigint, x: bigint): bigint {
+  function inner(z: bigint): bigint { return apply((y: bigint) => y * k, z); }
+  return inner(x) + 1n;
+}
 `;
   const ints = fc.sample(fc.bigInt({ min: -50n, max: 50n }), { seed, numRuns: 20 });
   const given = [
@@ -386,6 +395,8 @@ export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); con
         { function: 'nested', args: [k, x] },
         { function: 'block', args: [k, x] },
         { function: 'throwsIn', args: [k] },
+        { function: 'moduleRead', args: [k] },
+        { function: 'inLocal', args: [k, x] },
       ];
     }),
     { function: 'loopCaptures', args: [ints] },
@@ -395,6 +406,7 @@ export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); con
     { function: 'stale', args: [3n] },
     { function: 'collection', args: [[1n, 2n]] },
     { function: 'later', args: [] },
+    { function: 'moduleLater', args: [] },
   ];
   const calls = [...given, ...refused];
   const run = spawnSync(tolean, ['interpret'], {
@@ -422,6 +434,45 @@ export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); con
   }
   for (const [index, call] of refused.entries()) {
     expect(result.results[given.length + index], call.function).toBeNull();
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// Plan step 33: the translator admits an arrow function that a call passes to
+// a parameter of a function type. These are the functions of
+// corpus/translate/accept/functionValues.ts that take no function value.
+test('admitted function values agree with Node', async () => {
+  const source = readFileSync(join(import.meta.dirname, 'corpus/translate/accept/functionValues.ts'), 'utf8');
+  const ints = fc.sample(fc.bigInt({ min: -50n, max: 50n }), { seed, numRuns: 20 });
+  const calls = [
+    ...ints.flatMap((k, i) => {
+      const x = ints[(i + 1) % ints.length]!;
+      return [
+        { function: 'inc', args: [x] },
+        { function: 'addTo', args: [k, x] },
+        { function: 'product', args: [k, x] },
+        { function: 'greet', args: [`n${k}`] },
+        { function: 'nested', args: [x] },
+      ];
+    }),
+    { function: 'clamp', args: [ints[0]!, ints] },
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: calls.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (!result?.parsed) throw new Error('function values did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-admitted-function-values-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of calls.entries()) {
+    expect(result.results[index], call.function).toEqual({ value: encode(mod[call.function]!(...call.args)) });
   }
   rmSync(dir, { recursive: true, force: true });
 });

@@ -3456,6 +3456,56 @@ def translateCallback (tr : Env → Option Ty → Expr → TM Code)
     | none => translateCallbackStatements tr env expected body.span (blockStatements body)
   return (b, ⟨params, letsIn reads b.value⟩)
 
+/-- A value that a function value may hold a copy of: a primitive, which no
+code can change, or another function value (`Eval.Val.stableCapture`). A
+value of a type parameter may be an object, so it is not one. -/
+def Ty.stableCapture : Ty → Bool
+  | .bigint | .number | .boolean | .string | .null | .enum _ | .literal _ | .fn .. => true
+  | .nullable t | .optional t => t.stableCapture
+  | _ => false
+
+/-- An arrow function with the parameters `ps` and the body `body`, which a
+call passes where the function type `expected` is expected (plan step 33):
+the names of its parameters, the output of its body, and its type. The
+parser's arrow function carries the mark `Lexical.fnMark` when the interpreter
+makes a function value of it, which is when a call of a named function
+passes it.
+
+The function value must write nothing outside itself and must not throw,
+because the output types it as a pure Lean function. The callback
+translation gives no output that throws, the parameters of a function type
+hold no object (`functionParamType`), and the body may change no variable of
+the scope. It may read a variable of the scope only when the variable holds
+a primitive or a function value. The interpreter copies these when it makes
+the function value, and `Lexical.hazard` refuses the function when it
+assigns one of them. -/
+def fnValueBody (tr : Env → Option Ty → Expr → TM Code) (env : Env) (expected : Option Ty) (s : Span)
+    (ps : List Param) (body : Stmt) : TM (List String × IR.Expr × Ty) := do
+  let some (.fn types result) := expected
+    | reject s "an arrow function may stand only as a callback of an array method, or as an argument of a parameter of a function type"
+  unless ps.getLast?.any (·.name == Lexical.fnMark) do
+    reject s "an arrow function of a function type may only be passed straight to a function of the program"
+  let ps := ps.dropLast
+  unless ps.length == types.length do
+    reject s s!"the function type takes {types.length} parameters, and the arrow function takes {ps.length}"
+  for l in env.locals do
+    if body.mentions l.name then
+      if l.binding == .fn then
+        reject s s!"a function value may not read the local function '{l.name}' yet; step 33 of the plan adds it"
+      unless l.type.stableCapture do
+        reject s s!"a function value may read only variables that hold a primitive or a function value, and '{l.name}' does not; step 35 of the plan adds the rest"
+      if body.changesName l.name then
+        reject s s!"a function value may not change '{l.name}', a variable outside itself"
+  let specs := (List.range ps.length).zip (ps.zip types) |>.map fun (i, p, t) => (i, p, t)
+  for (_, p, t) in specs do
+    checkNamedParam p
+    checkParamType p t
+  let (inner, binders, reads) ← prepareCallbackParams env specs
+  let (b, callback) ← translateCallback tr inner (some result) binders reads body
+  unless b.type.passableTo result do
+    reject (callbackSpan body) "the arrow function does not give a value of the function type's result"
+  return (binders.map (·.2.1), callback.body, .fn types result)
+
 mutual
 
 /-- `expected` is the type the context gives, which an object literal needs:
@@ -3471,7 +3521,13 @@ context expects. -/
 def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr) : TM Code := do
   let fuel + 1 := fuel | tooDeep
   match e with
-  | .arrowBlock s .. => reject s blockCallbackReason
+  -- An arrow function that a call passes to a parameter of a function type.
+  | .arrow s _ ps body => do
+    let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps (Eval.callbackReturn body)
+    return ⟨.ext (.lam names) [b], false, ty⟩
+  | .arrowBlock s _ ps body => do
+    let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps body
+    return ⟨.ext (.lam names) [b], false, ty⟩
   -- Parentheses and `as const` pass the operand on before it becomes a member
   -- of a union, so that `(s) satisfies U` keeps the type of `s`, as
   -- `s satisfies U` does. `translateExpr` makes the whole expression a member
@@ -6173,9 +6229,14 @@ def translateFunction (m : Module) (thr : String → Bool) (cls : String → Opt
     reject s ("a function may change only an array, a map or a set that it makes in a const, under a " ++
       "name that no other variable of it has, and may hand it on only in its return value")
   -- The spec runs a renamed body when a call of a local function would
-  -- find a name in another scope than the function's (`Lexical.scopedFn`).
+  -- find a name in another scope than the function's, or a function value
+  -- reads a name before its declaration (`Lexical.scopedFn`). A function
+  -- value copies the variables it reads, which is exact only when the
+  -- function never assigns them (`Lexical.unstable`).
   if Lexical.hazard (params.map (·.name)) body then
-    reject s "a call of a local function would find a name in another scope than the function's"
+    reject s (if Lexical.unstable (params.map (·.name)) body then
+        "a function value reads a variable that this function assigns; declare it with const"
+      else "a call of a local function would find a name in another scope than the function's, or a function value reads a variable before its declaration")
   modify fun c => { c with typeParams := [], throws := false, functions := c.functions ++ [self] }
   return .function name leanParams (leanResult ctx.errorType throws ret) out
 
