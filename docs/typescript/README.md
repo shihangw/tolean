@@ -1019,7 +1019,8 @@ const PAIR: readonly [number, string] = [10, 'x'];
 ```
 
 A readonly type here is `ReadonlyArray<T>`, a `readonly` tuple,
-`ReadonlyMap<K, V>`, `ReadonlySet<T>`, or an interface of this file whose
+`ReadonlyMap<K, V>`, `ReadonlySet<T>`, an alias of
+`Readonly<Record<K, V>>`, or an interface of this file whose
 fields are all `readonly` and not optional, where each element or field
 type is readonly too.
 
@@ -1544,7 +1545,8 @@ annotation applies only to an alias of `Record<string, V>` or
 
 An object literal builds a `Readonly<Record<string, V>>` wherever the code
 expects one: in a field of an interface or an error, in an array, map or
-tuple element, in an argument, in a return and in an annotated constant.
+tuple element, in an argument, in a return and in an annotated constant, at the top
+level of a module too.
 Such a Record inherits `Object.prototype` like any plain object, so its
 reads follow the same rules as above.
 

@@ -23,9 +23,19 @@ throw. `readonlyType` checks that, as it did for #483, and now counts
 `Readonly<Record<K, V>>` with a literal-union key, `Readonly<Record<string,
 V>>` where `V` may be a union with `null`, `ReadonlyMap`, `ReadonlySet`,
 `ReadonlyArray`, readonly tuples and readonly interfaces that hold any of
-them. A mutable `Record`, `Map`, `Set` or array stays refused. Module
-constants call `readonlyType` without the Record case, so the constants
-that main accepted keep their output.
+them. A mutable `Record`, `Map`, `Set` or array stays refused.
+
+`readonlyType` gives every caller the same answer. A module constant whose
+type is a `Readonly<Record<K, V>>` alias is readonly too, so an object
+literal may build it, and a function may throw it as an error field. An
+earlier draft of this change gave module constants a version without the
+Record case. That made one type readonly for an error field but not for a
+constant, and it refused `export const T: N = { b: 1, a: 2 }` for
+`type N = Readonly<Record<string, number>>`. Main accepted no constant that
+needs the Record case, so the constants that main accepted keep their
+output. `mainReadonlyType` keeps main's answer for the one place that needs
+it: `addsConstForms` marks a module whose constant only the new readonly
+types allow, because main refused that module.
 
 ## The expected type builds the value
 

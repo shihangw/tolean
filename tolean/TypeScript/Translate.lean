@@ -6723,32 +6723,33 @@ def prepareInline (decl : Decl) : TM Unit := do
   modify fun c => { c with inlineStructs := shapes }
 
 /-- No alias can change a value of the type `t`: a primitive, or a
-`ReadonlyArray` or a `readonly` tuple whose parts are of such types, or an interface or object type of the module whose fields
-are all `readonly` and of such types. With `records`, `Readonly<Record<K, V>>`
-counts too; module constants leave it out, as main did. `fuel` bounds the aliases and
+`ReadonlyArray`, a `readonly` tuple, a `ReadonlySet`, a `ReadonlyMap` or a
+`Readonly<Record<K, V>>` whose parts are of such types, or an interface or
+object type of the module whose fields are all `readonly` and of such
+types. Every caller gets the same answer. `fuel` bounds the aliases and
 interfaces that it unfolds. The recursion is on `fuel` alone, so that the
 kernel can run the check in a certificate. -/
-def readonlyType (m : Module) (records : Bool) : Nat → TypeExpr → Bool
+def readonlyType (m : Module) : Nat → TypeExpr → Bool
   | 0, _ => false
   | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
   | _, .null _ | _, .literal .. => true
-  | fuel + 1, .paren _ t => readonlyType m records fuel t
-  | fuel + 1, .union _ ts => ts.all (readonlyType m records fuel)
-  | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m records fuel)
-  | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m records fuel t
-  | fuel + 1, .ref _ "ReadonlySet" [t] => readonlyType m records fuel t
-  | fuel + 1, .ref _ "ReadonlyMap" [k, v] => readonlyType m records fuel k && readonlyType m records fuel v
+  | fuel + 1, .paren _ t => readonlyType m fuel t
+  | fuel + 1, .union _ ts => ts.all (readonlyType m fuel)
+  | fuel + 1, .tuple _ ro ts => ro && ts.all (readonlyType m fuel)
+  | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlySet" [t] => readonlyType m fuel t
+  | fuel + 1, .ref _ "ReadonlyMap" [k, v] => readonlyType m fuel k && readonlyType m fuel v
   | fuel + 1, .ref _ "Readonly" [.ref _ "Record" [k, v]] =>
-    records && readonlyType m records fuel k && readonlyType m records fuel v
+    readonlyType m fuel k && readonlyType m fuel v
   | fuel + 1, .ref _ name [] =>
     m.decls.any fun
       | .interface _ _ n [] fields => n == name && fields.all fun f =>
-        f.readonly && !f.optional && readonlyType m records fuel f.type
-      | .typeAlias _ _ n [] t => n == name && readonlyType m records fuel t
+        f.readonly && !f.optional && readonlyType m fuel f.type
+      | .typeAlias _ _ n [] t => n == name && readonlyType m fuel t
       | .enum _ _ n _ => n == name
       | _ => false
   | fuel + 1, .object _ fields => fields.all fun
-    | .field _ ro _ optional t => ro && !optional && readonlyType m records fuel t
+    | .field _ ro _ optional t => ro && !optional && readonlyType m fuel t
   | _, _ => false
 
 
@@ -6773,7 +6774,7 @@ end
 
 /-- The type of a parameter of an error class. A field, which is a readonly
 parameter, may hold any type that `fieldTy` allows for a field of an
-interface, as long as no alias can change it (`readonlyType` with Records),
+interface, as long as no alias can change it (`readonlyType`),
 so that the error holds the argument unchanged. A plain parameter only
 serves the message. -/
 def errorParamType (s : Span) (field : Bool) (type : TypeExpr) : TM Ty := do
@@ -6784,7 +6785,7 @@ def errorParamType (s : Span) (field : Bool) (type : TypeExpr) : TM Ty := do
       "or a literal union of strings")
   unless fieldTy 16 ty do
     reject s "an error field may not hold a function or a regular expression"
-  unless readonlyType ⟨(← get).errorScope⟩ true 16 type do
+  unless readonlyType ⟨(← get).errorScope⟩ 16 type do
     reject s ("an error field must have a type that no alias can change: a primitive, a literal union, " ++
       "ReadonlyArray, a readonly tuple, ReadonlySet, ReadonlyMap, Readonly<Record<K, V>>, or an " ++
       "interface whose fields are readonly and required, each of these kinds")
@@ -6970,7 +6971,7 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
   | e => some (e.span, "a top-level const initializer must be a constant expression of literals, operators and earlier constants")
 where
   readonlyMessage : String :=
-    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields or ReadonlyMap<K, V>, or an array must end in 'as const', so that no alias can change it"
+    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields, ReadonlyMap<K, V> or Readonly<Record<K, V>>, or an array must end in 'as const', so that no alias can change it"
   constantElemsError (earlier : List String) : List Expr → Option (Span × String)
     | [] => none
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
@@ -7063,8 +7064,8 @@ where
     | .spread _ v :: ps => newTableIn v || propsIn ps
     | _ :: ps => propsIn ps
 
-/-- `readonlyType` as main had it, before `ReadonlySet` and `ReadonlyMap`
-counted as readonly types. -/
+/-- `readonlyType` as main had it, before `ReadonlySet`, `ReadonlyMap` and
+`Readonly<Record<K, V>>` counted as readonly types. -/
 def mainReadonlyType (m : Module) : Nat → TypeExpr → Bool
   | 0, _ => false
   | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
@@ -7092,19 +7093,21 @@ def plainConstNames (decls : List Decl) : List String :=
 
 /-- Main refused the plain constant `d` of `m`, after the constants that
 `earlier` names, only because this change counts its declared type as
-readonly: the type uses `ReadonlySet` or `ReadonlyMap`, and without that
+readonly: the type uses `ReadonlySet`, `ReadonlyMap` or
+`Readonly<Record<K, V>>`, and without that
 the initializer is not a constant expression. -/
 def newReadonlyConst (m : Module) (earlier : List String) (d : VarDecl) : Bool :=
   match d.type, d.init with
   | some t, some init =>
-    !(init matches .asConst ..) && readonlyType m false 16 t && !mainReadonlyType m 16 t &&
+    !(init matches .asConst ..) && readonlyType m 16 t && !mainReadonlyType m 16 t &&
       (constantInitError earlier false init).isSome
   | _, _ => false
 
 /-- `m` uses a form of module constant that main refused, so main refused
 the whole module. The forms are a destructuring constant, a constant that
 constructs a map or a set, and a constant that is a constant expression
-only because its declared type uses `ReadonlySet` or `ReadonlyMap`. In such
+only because its declared type uses `ReadonlySet`, `ReadonlyMap` or
+`Readonly<Record<K, V>>`. In such
 a module every constant must refuse `as const` on an operand that is not a
 literal, as TypeScript does (TS1355), and the readonly check runs. Any
 other module keeps main's behavior. -/
@@ -7586,7 +7589,7 @@ def translateConstant (m : Module) (s : Span) (exported : Bool) (d : VarDecl) : 
   let asConst := match init with
     | .asConst .. => true
     | _ => false
-  let readonlyAnn := d.type.any (readonlyType m false 16)
+  let readonlyAnn := d.type.any (readonlyType m 16)
   let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
   if let some (sp, message) := constTableError m readonlyAnn d.type s init then reject sp message
@@ -7637,7 +7640,7 @@ def destructConstantParts (m : Module) (s : Span) (kind : VarKind) (pattern : Ar
   let asConst := match init with
     | .asConst .. => true
     | _ => false
-  let readonlyAnn := type.any (readonlyType m false 16)
+  let readonlyAnn := type.any (readonlyType m 16)
   let literals := asConst || readonlyAnn
   if let some (sp, message) := constantInitError (earlier.map (·.name)) literals init then reject sp message
   if let some (sp, message) := constTableError m readonlyAnn type s init then reject sp message

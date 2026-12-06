@@ -459,7 +459,8 @@ leaves a gap.
     refused: optional fields of an interface that an error holds, an inline
     `Readonly<Record<K, V>>` without an alias (as everywhere), quoted or
     numeric keys in a Record object literal, and reads of the fields in a
-    handler. Certificates for functions that throw a custom error stay
+    handler. A module constant of a `Readonly<Record<K, V>>` alias is
+    readonly too, so a function can throw it as an error field. Certificates for functions that throw a custom error stay
     refused.
 32. **P1.** Lexical names in local functions
     ([#476](https://github.com/shihangw/tolean/issues/476)): a call of a

@@ -2240,6 +2240,9 @@ test('error fields and values of Records, maps and sets agree with Node', async 
     { file: 'recordFieldPositions.ts', name: 'inline', calls: [['s']] },
     { file: 'recordFieldPositions.ts', name: 'named', calls: [['s']] },
     { file: 'recordFieldPositions.ts', name: 'pair', calls: [['s']] },
+    { file: 'moduleConstRecord.ts', name: 'weightCount', calls: [[]] },
+    { file: 'moduleConstRecord.ts', name: 'limit', calls: [['small'], ['large']] },
+    { file: 'moduleConstRecord.ts', name: 'ship', calls: [[5n], [101n]] },
   ];
   for (const { file, name, calls } of fixtures) {
     const source = readFileSync(new URL(`./corpus/translate/accept/${file}`, import.meta.url), 'utf8');
@@ -2319,6 +2322,36 @@ export { ship } from './detail.mjs';
     if (detail === undefined) throw new Error('no detail');
     expect(describe(decode(detail) as object)).toBe(expected[i]);
   }
+});
+
+test('a module constant thrown as an error detail lists its entries in Node order (#484)', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/moduleConstRecord.ts', import.meta.url), 'utf8');
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: [{ function: 'ship', args: [encode(101n)] }] }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const lean = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (lean === undefined || !lean.parsed) throw new Error('not parsed');
+  expect(lean.accepted).toBe(true);
+  const describe = (detail: object): string =>
+    Object.entries(detail).map(([key, value]) => `${key}=${String(value)}`).join(' ');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-const-record-'));
+  const path = join(dir, 'case.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href);
+  let expected = 'did not throw';
+  try { mod.ship(101n); } catch (error) { expected = describe((error as { detail: object }).detail); }
+  expect(expected).toBe('zone=3 attempt=1');
+  const result = lean.results[0];
+  if (result === null || result === undefined || !('throws' in result)) throw new Error('Lean did not throw');
+  const thrown = result.throws;
+  if (thrown === null || typeof thrown !== 'object' || !('error' in thrown)) throw new Error('not an error');
+  const detail = thrown.error[1].find(([k]) => k === 'detail')?.[1];
+  if (detail === undefined) throw new Error('no detail');
+  expect(describe(decode(detail) as object)).toBe(expected);
 });
 
 test('declared error classes take precedence over built-in constructors in the interpreter', async () => {

@@ -169,6 +169,8 @@ object literal argument builds the Record with the same ObjectLiteral
 evaluation, so its own keys follow OrdinaryOwnPropertyKeys (ES2015 §9.1.12,
 ES2024 §10.1.11.1). `new Map(iterable)` and `new Set(iterable)` (ES2015
 §23.1.1.1 and §23.2.1.1, ES2024 §24.1.1.1 and §24.2.1.1) build the others.
+A module constant of a `Readonly<Record<K, V>>` type is built by the same
+ObjectLiteral evaluation, once, when the module runs.
 Every supported edition has these operations, so no edition gate applies.
 -/
 namespace tolean.TypeScript
