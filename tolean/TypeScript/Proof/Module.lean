@@ -1,5 +1,6 @@
 import tolean.TypeScript.Proof.Stmt
 import tolean.TypeScript.Proof.ConstantInit
+import tolean.TypeScript.Proof.FnValue
 
 /-!
 The translator is sound: a translated program computes only what the
@@ -416,6 +417,23 @@ theorem checkBorrowResult_ok {sp : Span} {b : Option (List Nat)} {result : Optio
         exact ⟨h.2.symm, .inr ⟨i, n, rfl, rfl, hc.1.1, hc.1.2, hc.2⟩⟩
       · simp at h
 
+/-- Each arrow function in the output `out` of a function's body, whose
+scope is `env`, is what `fnValueCore` gives for one that the translator
+recorded (`checkFnValues`). -/
+def FnValuesOk (env : Translate.Env) (out : IR.Body) : Prop :=
+  ∀ l ∈ out.collectOps IR.lamOf, ∃ ctx, fnValueAgain ctx env l = true
+
+theorem checkedStatements_ok {sp : Span} {F : Nat} {env : Translate.Env} {tail : Tail} {ss : List Stmt}
+    {s s' : Ctx} {out : IR.Body} (h : checkedStatements sp F env tail ss s = .ok out s') :
+    (∃ c', translateStatements F env tail ss s = .ok out c') ∧ FnValuesOk env out := by
+  simp only [checkedStatements, checkFnValues, bind_ok, get_ok, pure_ok] at h
+  obtain ⟨o, _, ht, _, _, ⟨_, _, ⟨rfl, rfl⟩, h⟩, rfl, -⟩ := h
+  simp only [ite_state] at h
+  split at h
+  · rename_i hall
+    exact ⟨⟨_, ht⟩, fun l hl => ⟨_, List.all_eq_true.mp hall l hl⟩⟩
+  · exact absurd h (reject_ne_ok _ _ _ _ _)
+
 theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (Option ErrorCtor)}
     {classes : List ClassInfo} {sp : Span} {ex : Bool} {name : String} {tps : List String}
     {params : List Param} {ret : Option TypeExpr} {body : Stmt} {s s' : Ctx} {o : IR.Decl}
@@ -429,6 +447,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
         (params.map (·.name)).Nodup ∧
         ∃ tail F env c c', translateStatements F env tail
           (blockStatements (Eval.preparedBody thr cls guards params ret body)) c = .ok out c' ∧
+          FnValuesOk env out ∧
           env.functions = s.functions ++ [f] ∧ env.enums = s.enumValues ∧ env.classes = classes ∧
           env.constants = s.constants ∧ env.file = s.file ∧
           (Eval.moduleTDZ (fun name => s.constants.any (·.name == name))
@@ -542,6 +561,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     obtain ⟨_, s₉, rfl, rfl, rfl⟩ := h
     obtain rfl := functionReturnType_ok hr
     obtain ⟨rfl, s₁₀, hbody⟩ := isolated_ok hbody
+    obtain ⟨⟨_, hbody⟩, hfv⟩ := checkedStatements_ok hbody
     have hg := hps.2.1
     simp only [globals, Prod.mk.injEq] at hg
     have hpx : ∀ x, ({ env with locals := borrowLocals env.locals param } : Env).has x =
@@ -553,7 +573,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
       simp only [Env.has, Env.lookup] at hx ⊢
       rw [hx]; simp
     rcases hloc' with ⟨rfl, rfl⟩ | ⟨v, x, rfl, hx, hfx, rfl⟩
-    · refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
+    · refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody, hfv,
         by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2.1, hg.2.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inl ⟨fun x => hpx x, ?_⟩⟩
       · simpa using hps.2.2
@@ -566,7 +586,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
           simpa [hn, List.getElem?_map] using hp
     · rcases hmode with hnone | ⟨i, n, hi, hn, hsig, hstate, hownf⟩
       · simp [hnone.1] at hbvb
-      refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
+      refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody, hfv,
         by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2.1, hg.2.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inr ⟨x, i, n, fun y => ?_, ?_, by simp [hn], hsig, ?_, by simpa using hstate, hx, hownf⟩⟩
       · simpa using hps.2.2
@@ -2093,7 +2113,7 @@ def FnRelIn (F : List FnInfo) (E : List EnumValue) (C : List ClassInfo) (B : Lis
     (out : String × List String × IR.Body) : Prop :=
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
-      (∀ g ∈ env.functions, g ∈ F) ∧ (∀ e ∈ env.enums, e ∈ E) ∧ (∀ k ∈ env.classes, k ∈ C) ∧
+      FnValuesOk env out.2.2 ∧ (∀ g ∈ env.functions, g ∈ F) ∧ (∀ e ∈ env.enums, e ∈ E) ∧ (∀ k ∈ env.classes, k ∈ C) ∧
       (Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
         Lexical.hazard src.2.1 src.2.2 = false) ∧
       A env.constants env.enums = true ∧ env.file = file ∧
@@ -2190,11 +2210,11 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
       | function sp ex name tps params ret body =>
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
-        obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, henv, henvE, henvC,
+        obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, hfvf, henv, henvE, henvC,
           henvK, henvF, htdz, hagr, hmode⟩ := translateFunction_ok h₁
         simp only [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons,
           List.singleton, List.cons_append, List.nil_append] at hrel ⊢
-        refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, fun g hg => ?_, fun e he => ?_,
+        refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, hfvf, fun g hg => ?_, fun e he => ?_,
           fun k hk => by rwa [henvC] at hk, by rw [henvK]; exact htdz, by rw [henvK, henvE]; exact hagr, henvF, hmode⟩⟩, ?_⟩
         · rw [henv] at hg
           exact hsub g (by rw [hfns]; exact hg)
@@ -2710,7 +2730,7 @@ def FnRelP (p : Eval.Program) (src : DeclRef × List String × Stmt)
     (out : DeclRef × List String × IR.Body) : Prop :=
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
     (∃ tail Fu env c c', translateStatements Fu env tail (blockStatements src.2.2) c = .ok out.2.2 c' ∧
-      Resolves ⟨p, src.1.file⟩ env ∧
+      (env.file = src.1.file ∧ FnValuesOk env out.2.2) ∧ Resolves ⟨p, src.1.file⟩ env ∧
       (Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
         Lexical.hazard src.2.1 src.2.2 = false) ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
@@ -2790,12 +2810,40 @@ theorem scoped_params {m : Eval.Scope} {env : Translate.Env} {ps : List String} 
 variable (p : Eval.Program) (fs : List (DeclRef × List String × IR.Body))
 
 mutual
+theorem Forall₂.mem_right {α β : Type} {R : α → β → Prop} :
+    ∀ {as : List α} {bs : List β}, Forall₂ R as bs → ∀ {b : β}, b ∈ bs → ∃ a ∈ as, R a b
+  | [], [], _, _, hb => by simp at hb
+  | a :: as, b' :: bs, ⟨hab, hr⟩, b, hb => by
+    rcases List.mem_cons.mp hb with rfl | hb
+    · exact ⟨a, List.mem_cons_self .., hab⟩
+    · obtain ⟨a', ha', hr'⟩ := Forall₂.mem_right hr hb
+      exact ⟨a', List.mem_cons_of_mem _ ha', hr'⟩
+  | [], _ :: _, h, _, _ | _ :: _, [], h, _, _ => h.elim
+
+/-- A call of a function value of the program gives what the source's call
+gives: the arrow function is in the body of a function of the program, whose
+translation checked its output (`FnValuesOk`). -/
+theorem calls_agree_apply (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
+    (hpc : ProgramConstants (N := N) p) {fuel : Nat} (hc : CallsAgree (N := N) p fs fuel)
+    {l : IR.FnLam} (hl : l ∈ IR.lamsOf fs) {captured : Eval.Env N} {vs : List (Val N)}
+    {ρ : Eval.Env N} {v : Val N} (he : l.env captured vs = some ρ)
+    (hv : IR.Expr.eval fs fuel ρ l.code = some v) :
+    Eval.applyCallback ⟨p, l.file⟩ fuel captured (Eval.bindArgs l.params) l.body vs = some v := by
+  obtain ⟨f, hf, hlf⟩ := List.mem_flatMap.mp hl
+  obtain ⟨src, -, hR⟩ := Forall₂.mem_right hrel hf
+  obtain ⟨-, -, -, tail, Fu, env, c, c', -, ⟨hfile, hok⟩, hres, -⟩ := hR
+  obtain ⟨ctx, hag⟩ := hok l hlf
+  have hlfile : l.file = src.1.file := (fnValueAgain_file hag).trans hfile
+  rw [← hlfile] at hres
+  exact fnValue_apply hc hres (ProgramConstants.values hpc _ _) hag he hv
+
 /-- Every call of the output gives what the same call of the source gives,
 for every fuel. -/
 theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     (hpc : ProgramConstants (N := N) p) :
     ∀ fuel, CallsAgree (N := N) p fs fuel
-  | 0 => ⟨fun key vs v h => by simp [callO] at h, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega⟩
+  | 0 => ⟨fun key vs v h => by simp [callO] at h, fun k hk => by omega, fun k hk => by omega, fun k hk => by omega,
+    fun k hk => by omega, fun k hk => by omega⟩
   | fuel + 1 => by
     have hc : ∀ k ≤ fuel, CallsAgree (N := N) p fs k := fun k hk => calls_agree hrel hpc k
     constructor
@@ -2804,7 +2852,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params vs after hl hp hstate hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, -, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨henv, hmode⟩ | ⟨x, is, qs, -, hx, -, -, -, hreturned, -⟩
       rotate_left
@@ -2849,7 +2897,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params vs t hl hp hstate hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, -, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨henv, ⟨rfl, hown, hnone⟩ | ⟨is, qs, rfl, hsig, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, -, hx, -, -, -, hreturned, -⟩
@@ -2865,7 +2913,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params r vs after hl hp hstate hr hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, -, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨-, ⟨rfl, -, hrs⟩ | ⟨is, qs, rfl, -, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, henv, -, rfl, hsig, hparams, hreturned, hresult, hown⟩
@@ -2920,7 +2968,7 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
     · intro k hk key ps b indices params r vs t hl hp hstate hr hlen hex
       have hsame : k = fuel := by omega
       subst k
-      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, hres, -, hmode⟩ := lookup_rel hrel hl
+      obtain ⟨bS, hlS, -, -, hnd, tail, F, env, ctx, ctx', htr, -, hres, -, hmode⟩ := lookup_rel hrel hl
       have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
       rcases hmode with ⟨-, ⟨rfl, -, hrs⟩ | ⟨is, qs, rfl, -, hparams, hreturned⟩⟩ |
           ⟨x, is, qs, henv, -, rfl, hsig, hparams, hreturned, hresult, hown⟩
@@ -2938,6 +2986,10 @@ theorem calls_agree (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs)
           simp [List.map_reverse, hz], hres, ProgramConstants.values hpc _ _⟩
       have hrun := (hsim _ _ (fun _ => rfl) hsc).1 _ hex
       exact ⟨bS, hlS, hsig, hresult, hown, block_ret ⟨p, key.file⟩ fuel bS hrun⟩
+    · intro k hk l hl captured vs ρ v he hv
+      have hsame : k = fuel := by omega
+      subst k
+      exact calls_agree_apply hrel hpc (hc fuel (Nat.le_refl _)) hl he hv
 
 theorem calls_agree_ordinary
     (hrel : Forall₂ (FnRelP p) (Eval.functionsOf p) fs) (hpc : ProgramConstants (N := N) p) (fuel : Nat)
@@ -2964,7 +3016,7 @@ theorem calls_agree_ordinary
           | ret w =>
             simp [hb] at h
             subst h
-            obtain ⟨bS, hlS, -, -, -, tail, F, env, ctx, ctx', htr, hres, htdz, hmode⟩ := lookup_rel hrel hl
+            obtain ⟨bS, hlS, -, -, -, tail, F, env, ctx, ctx', htr, -, hres, htdz, hmode⟩ := lookup_rel hrel hl
             have hlen' : ps.length = vs.length := by simpa using hlen
             have hsim := (stmts_sound ⟨p, key.file⟩ fs F fuel hc).1 _ _ _ _ _ _ htr
             rcases hmode with ⟨henv, ⟨rfl, hown, -⟩ | ⟨i, n, rfl, hsig, hp, hstate⟩⟩ |
@@ -3371,8 +3423,8 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       rw [hfuncs, functions_append, hpre0, List.nil_append]
       refine hrel.append (Forall₂.map ?_ hrelm)
       intro x y hxy
-      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, htdz, hagr, hfl, hmode⟩ := hxy
-      refine ⟨by simp [hn], hps, hnd, tail, Fu, env, c, c', ht,
+      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hfv, hsub, hsubE, hsubC, htdz, hagr, hfl, hmode⟩ := hxy
+      refine ⟨by simp [hn], hps, hnd, tail, Fu, env, c, c', ht, ⟨by simpa using hfl.trans hfile, hfv⟩,
         ⟨fun g hg => hres g (hsub g hg), fun e he => hresE e (hsubE e he),
           fun k hk => hresC k (hsubC k hk), fun name hg => by
             have hn := hnoClasses hcls0 name hg

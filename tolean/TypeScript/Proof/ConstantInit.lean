@@ -308,11 +308,11 @@ variable [IR.Constants N]
 operation applies to the values of the list's elements. -/
 theorem out_ofList {op : IR.ExprExt} {y : IR.Expr} {ys : List IR.Expr} {t : IR.Ty} {v : Val N}
     (hv : IR.Expr.eval [] 0 [] (.ext op [y]) = some v) (hy : stripAscribe y = .list ys t)
-    (hop : ∀ p f q b, op ≠ .lam p f q b) :
+    (hop : ∀ p f q b c, op ≠ .lam p f q b c) (happ : op ≠ .applyFn) :
     ∃ ws, IR.Expr.evalList [] 0 [] ys = some ws ∧ op.apply [.list ws] = some v := by
   have hy' := eval_stripAscribe (N := N) [] 0 [] y
   rw [hy] at hy'
-  rw [eval_ext_ne hop] at hv
+  rw [eval_ext_ne hop happ] at hv
   simp only [IR.Expr.eval, IR.Expr.evalList] at hv hy'
   cases hw : IR.Expr.evalList (N := N) [] 0 [] ys with
   | none => simp [hw, ← hy'] at hv
@@ -346,7 +346,8 @@ theorem table_eval {sp : Span} {ctor : String} {ta : List TypeExpr} {args : List
     obtain ⟨hop, h⟩ := h
     split at h
     · rename_i zs t hy
-      obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy (by rintro _ _ _ _ rfl; simp [tableListOp] at hop)
+      obtain ⟨ws, hws, hv'⟩ := out_ofList hv hy (by rintro _ _ _ _ _ rfl; simp [tableListOp] at hop)
+        (by rintro rfl; simp [tableListOp] at hop)
       have he := hl elems zs ws h hws (by simp; omega)
       unfold tableListOp at hop
       split at hop

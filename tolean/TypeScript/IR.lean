@@ -369,9 +369,12 @@ inductive ExprExt where
   also holds the arrow function as the source writes it, for the IR's
   meaning: the file that declares it, the names of its parameters
   (`Eval.fnParams`), and its body. The function value that it gives names
-  that body, as the interpreter's does (`Eval.fnValue`), and the output
-  prints none of it. -/
+  that body, as the interpreter's does (`Eval.fnValue`). `captures` names
+  the variables that the function value copies, which the translator
+  checks. A call of the function value runs `b` with them
+  (`ExprExt.applyFn`). The output prints none of this. -/
   | lam (params : List String) (file : String) (sourceParams : Option (List String)) (body : Syntax.Stmt)
+    (captures : List String)
 deriving BEq, Repr, Inhabited, DecidableEq
 
 /-- An operation on maps or sets, whose output names `JSMap` or `JSSet`. -/
@@ -733,6 +736,28 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | _, _ => ""
 
 instance : tolean.IR.PrintOp ExprExt := ⟨ExprExt.print⟩
+
+/-- An arrow function of the output (`ExprExt.lam`): the names of its
+parameters in the output, the file that declares it, the names of its
+parameters and its body in the source, the variables that it copies, and the
+output of its body. -/
+structure FnLam where
+  names : List String
+  file : String
+  params : List String
+  body : Syntax.Stmt
+  captures : List String
+  code : Expr
+
+/-- The arrow function that `.ext op args` writes, if it is one. -/
+def lamOf : ExprExt → List Expr → List FnLam
+  | .lam names file (some params) body captures, [code] => [⟨names, file, params, body, captures, code⟩]
+  | _, _ => []
+
+/-- The arrow functions in the bodies of the functions `fs`. -/
+def lamsOf (fs : List (DeclRef × List String × Body)) : List FnLam :=
+  fs.flatMap fun f => f.2.2.collectOps lamOf
+
 
 /-- The operation names the string type, so the output imports its model.
 An operation on strings may stand where no string type or literal is in
