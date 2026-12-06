@@ -75,7 +75,7 @@ Node-backed interpreter test cover that case. Optional calls remain refused.
 | An arrow function passed to a function of the program, whose captures are stable primitives or admitted function values (steps 32 and 33) | `fun` | A callback that captures an array, object, map or set, or changes a variable outside itself |
 | A state-writing local function whose final return is an expression or names a variable other than a changed captured variable | A Lean function that returns the value and the new values of the captured variables, which the call binds again | A `return` before the last statement of such a function |
 | A sibling call whose callee captures variables or siblings not named by the caller, or a value-returning caller whose only change comes from a value-returning sibling | Lifted functions with transitive capture and state arguments | Recursive local functions |
-| A function-typed field or parameter, such as a comparator in an options object (step 33; returned and stored values in step 34) | A field of a function type | A function value that changes state or reads a captured collection that changes elsewhere (step 35) |
+| A function-typed field or parameter, such as a comparator in an options object (parameters in step 33; fields and certificates in step 36; returned and stored values in step 34) | A field of a function type | A function value that changes state or reads a captured collection that changes elsewhere (step 35) |
 | A destructured parameter, such as `{ a, b }: Options` | A pattern on the structure | Defaults inside the pattern |
 | A default parameter value | `Option` with a default at the call | A default that reads another parameter |
 | `while` and `do … while`, with a `@decreases` tag that names a measure | A recursive function with `termination_by`, as for recursion below | A loop without such a measure |
@@ -470,74 +470,37 @@ leaves a gap.
     binding, and the translator refuses it. A call in a function that
     changes a collection its caller passes still finds the caller's binding.
     See the [decision record](../decisions/2026-12-05-function-values.md#captures).
-33. **P1.** The function type and pure function values: add a function type
-    to `TypeExpr` and `Ty`, written `A → B → R` in Lean, and a `Val`
-    constructor that names the lifted function and copies its captured
-    values. Admit an arrow function or a local function that the program
-    passes to a function of the program, a parameter of a function type,
-    and a field of a function type in an object that the program passes
-    straight to a call, when the function value writes nothing outside
-    itself. Each capture must hold a supported primitive or an admitted
-    function value whose captures recursively meet the same rule. The
-    binding must be a `const`, or a `let` or parameter that the enclosing
-    function never assigns or mutates. Refuse all captured arrays, objects,
-    maps and sets, even through a `const` binding or a readonly type.
-    Those captures wait for step 35, because other code can change their
-    contents after the function value is created. A function with a
-    parameter of a function type gets no certificate yet. See the
-    [decision record](../decisions/2026-12-05-function-values.md).
-    Done so far: the parser reads function types, with a round-trip
-    proof, and the translator refuses them with a message that names
-    this step. The interpreter has `Val.fn` and runs function values: an
-    arrow function that a call of a named function passes copies the
-    primitives and function values it reads. It gives no value when the
-    function around it assigns a binding the copy holds, when the copy
-    would hold a collection, or for a read in the temporal dead zone.
-    `interpreter.test.ts` checks these cases against Node. `Val.fn`
-    holds the arrow function's body, as `Val.closure` does, rather than
-    a reference to its declaration. The translator has `Ty.fn` and admits
-    a parameter of a function type, written `A → B → R` in Lean. The
-    function may call the parameter, also in a callback, a loop or a local
-    function, and may pass it to another parameter of the same type. Any
-    other read of it is refused. A parameter of the function type may not
-    hold an object, because the function could change it. The output treats
-    the function as pure, so the translation holds only for one that is
-    deterministic and does not throw. The IR evaluator gives no value for a
-    call of the parameter yet, and such a function gets no certificate.
-    The translator also admits an arrow function that a call of a function
-    of the program passes to a parameter of a function type, written
-    `fun x => e` in Lean. Its body may read only variables that hold a
-    primitive or a function value and that the function never assigns. It
-    may change no variable outside itself, may not read a local function,
-    and gives no output that throws, as for a callback. Its arguments hold
-    no object, so it cannot change them. So every function value that a
-    caller can pass is deterministic and does not throw. The interpreter
-    runs such a function as written, with each function value marked, and
-    runs the renamed function only when a function value reads a name in
-    its temporal dead zone. The IR evaluator gives no value for an arrow
-    function yet, so `program_sound` says nothing about a call that passes
-    one, and the certifier refuses its caller. Later, the IR evaluator
-    gave an arrow function the same `Val.fn` as the interpreter, made from
-    the source that the output holds. So `program_sound` now covers a
-    call that passes an arrow function, up to the point where the callee
-    applies it. Then the IR evaluator applied `Val.fn`: it finds the
-    output of the arrow function by the file and the source body that the
-    value names (`IR.findLam`), and runs it with the arguments in front of
-    the copied variables. The translator translates the body in a scope of
-    only those variables, and checks at the end of each function that it
-    gives the same output for each arrow function again
-    (`checkFnValues`). `calls_agree` proves the new `CallsAgree.apply`
-    from that check, so `program_sound` covers a call of a function
-    value. The certifier still refuses a function that passes one, and
-    nothing changed which functions get a certificate.
-    What remains: a certificate for a function that passes an arrow
-    function. The callee has a parameter of a function type, which has no
-    codec, so the certifier refuses the whole file. The caller's
-    certificate needs a link lemma that states what the output of the
-    arrow function gives and what the callee does with it.
+33. **P1. Done (narrowed).** The function type and pure function values.
+    The parser reads function types, with a round-trip proof. The
+    translator admits a parameter of a function type, written `A → B → R`
+    in Lean, and an arrow function passed to such a parameter, written
+    `fun x => e`. A function may call the parameter, also in a callback,
+    a loop or a local function, and may pass it to another parameter of
+    the same type. Any other read of it is refused.
+    Each capture must hold a supported primitive or an admitted function
+    value whose captures recursively meet the same rule. The binding must
+    be a `const`, or a `let` or parameter that the enclosing function never
+    assigns or mutates. Captured arrays, objects, maps and sets wait for
+    step 35, because other code can change their contents after the
+    function value is created. The arrow function may change no variable
+    outside itself, may not read a local function, and gives no output
+    that throws. Its arguments hold no object, so it cannot change them.
+    The interpreter and the IR evaluator give the arrow function the same
+    `Val.fn`, which holds its source body and copies its captures.
+    The IR evaluator applies it by finding the output of that body
+    (`IR.findLam`) and running it with the arguments before the copied
+    variables. The translator checks each arrow function's output again
+    in a scope of only its captures (`checkFnValues`). `calls_agree`
+    proves `CallsAgree.apply` from that check, so `program_sound` covers
+    a call of a function value.
+    Certificates moved to step 36: a function-typed parameter has no
+    codec, so the certifier still refuses the whole file. Certification
+    needs a codec and a link lemma, not another evaluator proof.
     A local function passed as a value, a function type in a type alias,
     a function-typed field, and a parameter of a function type that holds
-    an object moved to step 36.
+    an object also moved to step 36. These extensions are separable from
+    the pure parameters and arrows delivered here. See the
+    [decision record](../decisions/2026-12-05-function-values.md).
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.
@@ -559,6 +522,12 @@ leaves a gap.
     and it depends on step 35. These items moved here from step 33,
     because step 33 delivered pure function values for parameters and
     arrows; these extend it and are separable.
+    Certificates for function-valued parameters also moved here from
+    step 33. The certifier refuses the whole file when a callee has such
+    a parameter, because a function type has no codec. This work needs
+    a codec and a link lemma that relates the arrow function's output
+    to what the callee does with it. It is separate from the evaluator
+    agreement that `program_sound` now proves.
 
 ## Refactors from review
 

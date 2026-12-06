@@ -5,10 +5,13 @@
 Steps 32 and 33 of the [plan](../plans/pure-typescript.md) add function
 values in two stages. Step 32 fixes how a local function finds the names it
 reads ([#476](https://github.com/shihangw/tolean/issues/476)). Step 33 adds
-a function type and pure function values: an arrow function or a local
-function that the program passes to a function of the program, and a
-parameter or field of a function type. Steps 34 and 35 cover the rest. This
-record settles the design questions of steps 32 and 33.
+a function type and pure function values: an arrow function that the
+program passes to a function of the program, and a parameter of a function
+type. Step 33 is done with this narrower scope. Steps 34 and 35 cover
+returned and stored values and shared captured state. Step 36 holds the
+other extensions and certificates for function-valued parameters, which
+need a codec and a link lemma. This record settles the design questions of
+steps 32 and 33.
 
 ## Captures
 
@@ -221,26 +224,30 @@ either evaluator.
 
 ## Certificates
 
-A function that only passes function values to other functions of the
-program keeps its certificate. The certificate states the caller's theorem
-over its own parameters, and the callee's link lemma covers the call.
+Certificates for function-valued parameters are deferred to step 36.
+The certifier still refuses the whole file when a function has such a
+parameter, so a caller that only passes an arrow function gets no
+certificate either. The translation and `program_sound` cover both the
+caller and the application, but certification needs a codec and a link
+lemma that relates the arrow function's output to what the callee does
+with it. This work is separate from the evaluator agreement proved in
+step 33, so step 33 is done with this narrower scope.
 
-A function with a parameter of a function type gets no certificate in step
-33. Its theorem would quantify over every Lean function `A → R`, but a codec
-for a function type would need to encode an arbitrary Lean function as a
-`Val`, and a `Val.fn` must name a body in the program. No such encoder
-exists, so the round trip that `Codec` requires fails. The certifier
-reports these functions as not certifiable, and the translation and
-`program_sound` still cover them. Step 34 revisits this.
+The current codec cannot encode a function type. A theorem over every Lean
+function `A → R` would need to encode an arbitrary Lean function as a `Val`,
+but a `Val.fn` must name a body in the program. No such encoder exists, so
+the round trip that `Codec` requires fails. Step 36 must address this
+restriction rather than assume an encoder exists.
 
 ## What stays refused
 
 - A function value that changes state when it is called, or captures an
   array, object, map or set even if its body only reads it (step 35).
 - Returning a function value, or storing one in an array, a map or an
-  object that a function returns (step 34). Step 33 admits a function value
-  in a field only in an object that the program passes straight to a
-  function of the program.
+  object that a function returns (step 34). A function-typed field in an
+  object passed straight to a function of the program waits for step 36,
+  as do a local function passed as a value, a function type in a type
+  alias, and a parameter of a function type that holds an object.
 - A function value whose body may throw.
 - A generic function type, an overloaded function type, an optional or
   nullable function parameter, and a function type with a `void` result.
