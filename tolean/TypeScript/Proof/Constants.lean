@@ -17,6 +17,8 @@ structure ConstantNames (m : Eval.Scope) (env : Translate.Env) : Prop where
     (env.constants.find? (·.name == name)).map ConstantInfo.ref
   globals : ∀ name, isGlobalName name = true → Eval.resolveConstant m name = none
   enums : ∀ e ∈ env.enums, Eval.resolveConstant m e.name = none
+  /-- The translator knows the file of the scope, which a function value names. -/
+  file : env.file = m.file
 
 variable {N : Type} [JSNumber N] [IR.Constants N]
 
@@ -28,9 +30,9 @@ def ConstantValues (m : Eval.Scope) (env : Translate.Env) : Prop :=
 
 theorem ConstantNames.congr {m : Eval.Scope} {env env' : Translate.Env}
     (h : ConstantNames m env) (hc : env'.constants = env.constants)
-    (he : env'.enums = env.enums) : ConstantNames m env' := by
+    (he : env'.enums = env.enums) (hf : env'.file = env.file) : ConstantNames m env' := by
   exact ⟨fun name => by simpa [hc] using h.lookup name,
-    h.globals, fun e hmem => h.enums e (he ▸ hmem)⟩
+    h.globals, fun e hmem => h.enums e (he ▸ hmem), hf.trans h.file⟩
 
 theorem ConstantValues.congr {m : Eval.Scope} {env env' : Translate.Env}
     (h : ConstantValues (N := N) m env) (hc : env'.constants = env.constants) :

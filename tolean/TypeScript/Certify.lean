@@ -1091,9 +1091,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       functionReadKeys.flatMap fun (callee, keys) => if calls ⟨"", callee⟩ then keys else []
     if (outRet matches .except ..) && !(loopsOf outBody).isEmpty then
       throw s!"{file}: certificates for loops in functions that can throw need an exception-aware loop invariant"
-    -- The IR evaluator gives no value for an arrow function yet (plan step
-    -- 33), so no link lemma covers a call that passes one.
-    if outBody.anyOp (· matches .lam _) then
+    -- The IR evaluator makes an arrow function's value, but it does not
+    -- apply one yet, and a callee with a parameter of a function type has no
+    -- link lemma (plan step 33). So no link lemma covers a call that passes
+    -- one.
+    if outBody.anyOp (· matches .lam ..) then
       throw s!"{file}: {name} passes a function value, which certificates do not cover yet"
     let r := r.withCodecs typeParams
     let functionGeneric := generic ++ r.codecBinders nv

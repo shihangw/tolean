@@ -81,9 +81,10 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
 /-- What `.ext op args` gives in the output, from the values of its
 arguments. -/
 theorem out_ext {op : IR.ExprExt} {args : List IR.Expr} {ρ : Eval.Env N} {v : Val N}
-    (h : IR.Expr.eval fs fuel ρ (.ext op args) = some v) :
+    (h : IR.Expr.eval fs fuel ρ (.ext op args) = some v)
+    (hop : ∀ p f q b, op ≠ .lam p f q b := by intros; simp) :
     ∃ vs, IR.Expr.evalList fs fuel ρ args = some vs ∧ IR.ExprExt.apply op vs = some v := by
-  simp only [IR.Expr.eval] at h
+  rw [eval_ext_ne hop] at h
   cases hl : IR.Expr.evalList fs fuel ρ args with
   | none => simp [hl] at h
   | some vs => simp [hl] at h; exact ⟨vs, rfl, h⟩
@@ -94,10 +95,11 @@ theorem collection_call_sim {env : Translate.Env} {s sp : Span} {recv key : Expr
     {op : IR.ExprExt} {r k : IR.Expr} (hr : recv.namesGlobal = false)
     (_hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
     (hrecv : Sim (N := N) m fs fuel env recv r) (hkey : Sim (N := N) m fs fuel env key k)
-    (happly : ∀ vr vk w : Val N, IR.ExprExt.apply op [vr, vk] = some w → mapMethodVal name vr vk = some w) :
+    (happly : ∀ vr vk w : Val N, IR.ExprExt.apply op [vr, vk] = some w → mapMethodVal name vr vk = some w)
+    (hop : ∀ p f q b, op ≠ .lam p f q b := by intros; simp) :
     Sim (N := N) m fs fuel env (.call s (.member sp recv name) [key]) (.ext op [r, k]) := by
   intro ρs ρo w ha hs hw
-  obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw
+  obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw hop
   simp only [IR.Expr.evalList] at hvs
   cases hx : IR.Expr.eval fs fuel ρo r with
   | none => simp [hx] at hvs
@@ -1107,11 +1109,124 @@ theorem eval_applyFn (ρ : Eval.Env N) (outs : List IR.Expr) :
   simp only [IR.Expr.eval]
   cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
 
-/-- The IR evaluator gives no value for an arrow function yet. -/
-theorem eval_lam (ρ : Eval.Env N) (params : List String) (outs : List IR.Expr) :
-    IR.Expr.eval fs fuel ρ (.ext (.lam params) outs) = none := by
+/-- The IR evaluator gives an arrow function the function value that the
+interpreter makes of the source it holds. -/
+theorem eval_lam (ρ : Eval.Env N) (params : List String) (file : String) (sourceParams : Option (List String))
+    (body : Stmt) (outs : List IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext (.lam params file sourceParams body) outs) =
+      sourceParams.bind fun ps => Eval.fnCopy file ρ ps body := by
   simp only [IR.Expr.eval]
-  cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
+  rfl
+
+omit [JSNumber N] [IR.Constants N] in
+theorem mem_insertName {n x : String} : ∀ {l : List String}, x ∈ Eval.insertName n l ↔ x = n ∨ x ∈ l
+  | [] => by simp [Eval.insertName]
+  | y :: ys => by
+    unfold Eval.insertName
+    by_cases h1 : n < y
+    · simp [h1]
+    · by_cases h2 : n = y
+      · subst h2
+        simp [h1]
+      · simp only [h1, h2, if_false, List.mem_cons, mem_insertName]
+        constructor <;> intro h <;> rcases h with h | h | h <;> simp [h]
+
+omit [JSNumber N] [IR.Constants N] in
+theorem insertName_sorted {n : String} :
+    ∀ {l : List String}, l.Pairwise (· < ·) → (Eval.insertName n l).Pairwise (· < ·)
+  | [], _ => by simp [Eval.insertName]
+  | y :: ys, h => by
+    rw [List.pairwise_cons] at h
+    unfold Eval.insertName
+    by_cases h1 : n < y
+    · simp only [h1, if_true]
+      refine List.pairwise_cons.2 ⟨fun z hz => ?_, List.pairwise_cons.2 h⟩
+      rcases List.mem_cons.1 hz with rfl | hz
+      · exact h1
+      · exact String.lt_trans h1 (h.1 z hz)
+    · by_cases h2 : n = y
+      · subst h2
+        simpa [h1] using List.pairwise_cons.2 h
+      · simp only [h1, h2, if_false]
+        refine List.pairwise_cons.2 ⟨fun z hz => ?_, insertName_sorted h.2⟩
+        rcases mem_insertName.1 hz with rfl | hz
+        · exact Std.lt_of_le_of_ne h1 (Ne.symm h2)
+        · exact h.1 z hz
+
+omit [JSNumber N] [IR.Constants N] in
+theorem mem_sortedNames {x : String} : ∀ {l : List String}, x ∈ Eval.sortedNames l ↔ x ∈ l
+  | [] => by simp [Eval.sortedNames]
+  | y :: ys => by
+    simp only [Eval.sortedNames, List.foldr_cons] at *
+    rw [mem_insertName, List.mem_cons]
+    exact or_congr Iff.rfl mem_sortedNames
+
+omit [JSNumber N] [IR.Constants N] in
+theorem sortedNames_sorted : ∀ (l : List String), (Eval.sortedNames l).Pairwise (· < ·)
+  | [] => by simp [Eval.sortedNames]
+  | _ :: ys => by
+    simp only [Eval.sortedNames, List.foldr_cons]
+    exact insertName_sorted (sortedNames_sorted ys)
+
+omit [JSNumber N] [IR.Constants N] in
+/-- Two lists of names in strictly increasing order that hold the same names
+are the same list. -/
+theorem eq_of_sorted_mem : ∀ {l₁ l₂ : List String}, l₁.Pairwise (· < ·) → l₂.Pairwise (· < ·) →
+    (∀ x, x ∈ l₁ ↔ x ∈ l₂) → l₁ = l₂
+  | [], [], _, _, _ => rfl
+  | [], y :: _, _, _, h => absurd ((h y).2 (by simp)) (by simp)
+  | x :: _, [], _, _, h => absurd ((h x).1 (by simp)) (by simp)
+  | x :: xs, y :: ys, h1, h2, h => by
+    rw [List.pairwise_cons] at h1 h2
+    have hxy : x = y := by
+      have hx := List.mem_cons.1 ((h x).1 (by simp))
+      have hy := List.mem_cons.1 ((h y).2 (by simp))
+      rcases hx with hx | hx
+      · exact hx
+      rcases hy with hy | hy
+      · exact hy.symm
+      exact absurd (h2.1 x hx) (String.lt_asymm (h1.1 y hy))
+    subst hxy
+    rw [eq_of_sorted_mem h1.2 h2.2 fun z => ?_]
+    constructor
+    · intro hz
+      rcases List.mem_cons.1 ((h z).1 (List.mem_cons_of_mem _ hz)) with rfl | h'
+      · exact absurd (h1.1 _ hz) (String.lt_irrefl _)
+      · exact h'
+    · intro hz
+      rcases List.mem_cons.1 ((h z).2 (List.mem_cons_of_mem _ hz)) with rfl | h'
+      · exact absurd (h2.1 _ hz) (String.lt_irrefl _)
+      · exact h'
+
+omit [JSNumber N] [IR.Constants N] in
+theorem mem_keys_iff {ρ : Eval.Env N} {x : String} : x ∈ ρ.map (·.1) ↔ (ρ.lookup x).isSome := by
+  induction ρ with
+  | nil => simp
+  | cons p ρ ih =>
+    obtain ⟨k, w⟩ := p
+    by_cases hk : x = k
+    · subst hk
+      simp
+    · have hb : (x == k) = false := by simpa using hk
+      simp [List.lookup, hb, hk, ih]
+
+omit [JSNumber N] [IR.Constants N] in
+/-- A function value copies the same variables from two environments in which
+each name reads the same value. -/
+theorem fnCopy_agree {ρs ρo : Eval.Env N} (h : Agree ρs ρo) (file : String) (params : List String)
+    (body : Stmt) : Eval.fnCopy file ρs params body = Eval.fnCopy file ρo params body := by
+  have hc : Eval.copiedVars ρs params body = Eval.copiedVars ρo params body := by
+    unfold Eval.copiedVars
+    have hn : Eval.sortedNames ((ρs.map (·.1)).filter fun n => body.mentions n && !params.contains n) =
+        Eval.sortedNames ((ρo.map (·.1)).filter fun n => body.mentions n && !params.contains n) :=
+      eq_of_sorted_mem (sortedNames_sorted _) (sortedNames_sorted _) fun x => by
+        rw [mem_sortedNames, mem_sortedNames, List.mem_filter, List.mem_filter, mem_keys_iff,
+          mem_keys_iff, h x]
+    rw [hn]
+    congr 1
+    funext n
+    rw [h n]
+  simp only [Eval.fnCopy, hc]
 
 /-- A call of a function of the program: the output's call means what the
 source's call means, and it returns or throws what the source's call returns
@@ -1639,7 +1754,8 @@ theorem exprCore_optIndex_sound {F : Nat}
     · simp only [pure_ok] at h
       obtain ⟨rfl, _⟩ := h
       intro ρs ρo v ha hs hv
-      simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+      rw [eval_ext_ne (fun _ _ _ _ => by split <;> simp)] at hv
+      simp only [IR.Expr.evalList] at hv
       rw [nullableConditionalReceiver_eval] at hv
       cases hx : IR.Expr.eval fs fuel ρo o.value with
       | none => simp [hx] at hv
@@ -1809,7 +1925,8 @@ theorem exprCore_index_sound {F : Nat}
   · simp only [pure_ok] at h
     obtain ⟨rfl, -⟩ := h
     intro ρs ρo v ha hs hv'
-    simp only [IR.Expr.eval, IR.Expr.evalList, eval_value] at hv'
+    rw [eval_ext_ne (fun _ _ _ _ => by split <;> simp)] at hv'
+    simp only [IR.Expr.evalList, eval_value] at hv'
     cases hobj : IR.Expr.eval fs fuel ρo o.code with
     | none => simp [hobj] at hv'
     | some ov =>
@@ -2245,19 +2362,28 @@ theorem expr_sound (hc : CallsAgree (N := N) m.program fs fuel) (F : Nat) :
       | new sp callee typeArgs args =>
         simp only [translateExprCore] at h
         exact translateNew_sound m fs fuel (fun _ _ _ _ _ hx => ihE _ _ _ _ _ _ hx) h
-      -- An arrow function gives no value in the IR evaluator yet.
+      -- An arrow function gives the same function value in both evaluators:
+      -- the output holds its source and the file that declares it.
       | arrow sp par ps body =>
         simp [translateExprCore] at h
         obtain ⟨names, b, ty, -, rfl⟩ := h
-        intro ρs ρo v _ _ hv
+        intro ρs ρo v ha hs hv
         rw [eval_lam] at hv
-        cases hv
+        simp only [Eval.eval, Eval.fnValue, ← hs.2.1.2.2.2.2.file]
+        cases hp : Eval.fnParams ps with
+        | none => simp [hp] at hv
+        | some params =>
+          simpa [hp, fnCopy_agree ha] using hv
       | arrowBlock sp par ps body =>
         simp [translateExprCore] at h
         obtain ⟨names, b, ty, -, rfl⟩ := h
-        intro ρs ρo v _ _ hv
+        intro ρs ρo v ha hs hv
         rw [eval_lam] at hv
-        cases hv
+        simp only [Eval.eval, Eval.fnValue, ← hs.2.1.2.2.2.2.file]
+        cases hp : Eval.fnParams ps with
+        | none => simp [hp] at hv
+        | some params =>
+          simpa [hp, fnCopy_agree ha] using hv
       | _ => simp [translateExprCore] at h
     · intro env exp e ctx c ctx' h
       simp only [translateExpr, bind_ok, pure_ok] at h

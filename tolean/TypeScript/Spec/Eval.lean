@@ -2099,11 +2099,47 @@ mentions and no parameter hides, in the order of `env`. -/
 def captures (env : Env N) (params : List String) (body : Stmt) : Env N :=
   env.filter fun p => body.mentions p.1 && !params.contains p.1
 
+/-- Insert `n` into `names`, a list in strictly increasing order, unless it is
+there already. -/
+def insertName (n : String) : List String → List String
+  | [] => [n]
+  | x :: xs => if n < x then n :: x :: xs else if n = x then x :: xs else x :: insertName n xs
+
+/-- The names of `names` in strictly increasing order, each once. Two lists
+with the same names give the same list, whatever their order. -/
+def sortedNames (names : List String) : List String := names.foldr insertName []
+
+/-- The variables of `env` that a function value with the parameters `params`
+and the body `body` copies: each name that the body mentions and no parameter
+hides, once, with the value that a read of it finds. The names come in
+increasing order, so the copy depends only on what each name reads, not on
+how `env` lists the variables. -/
+def copiedVars (env : Env N) (params : List String) (body : Stmt) : Env N :=
+  (sortedNames ((env.map (·.1)).filter fun n => body.mentions n && !params.contains n)).filterMap
+    fun n => (env.lookup n).map (n, ·)
+
 /-- A value that a function value may hold a copy of: a primitive, which no
 code can change, or another function value. -/
 def Val.stableCapture : Val N → Bool
   | .int _ | .num _ | .bool _ | .str _ | .null | .undefined | .fn .. => true
   | _ => false
+
+/-- The names of the parameters of a marked arrow function (`fnValue`), or
+none when the arrow function has no mark or a parameter is a pattern. -/
+def fnParams (ps : List Param) : Option (List String) := do
+  let last ← ps.getLast?
+  if last.name != Lexical.fnMark then none
+  let ps := ps.dropLast
+  if ps.any (·.pattern.isSome) then none
+  some (ps.map (·.name))
+
+/-- The function value of an arrow function of the file `file` with the
+parameters `params` and the body `body`, which copies the variables of `env`
+that the body reads (`fnValue`). -/
+def fnCopy (file : String) (env : Env N) (params : List String) (body : Stmt) : Option (Val N) :=
+  let captured := copiedVars env params body
+  if !captured.all (·.2.stableCapture) then none
+  else some (.fn file params body captured)
 
 /-- The value of an arrow function with the parameters `ps` and the body
 `body` (`InstantiateArrowFunctionExpression`, ECMA-262 §15.3.4). Only an
@@ -2114,16 +2150,10 @@ each is a primitive or a function value, and `Lexical.unstable` checks that
 no binding the copy holds is ever assigned. A name that the body reads and
 that is not bound yet finds no copy. `Lexical.hazard` then holds, so the
 function runs with a name of its own for each binding (`Lexical.renamed`),
-where such a read finds nothing else either and gives no value. -/
-def fnValue (m : Scope) (env : Env N) (ps : List Param) (body : Stmt) : Option (Val N) := do
-  let last ← ps.getLast?
-  if last.name != Lexical.fnMark then none
-  let ps := ps.dropLast
-  if ps.any (·.pattern.isSome) then none
-  let params := ps.map (·.name)
-  let captured := captures env params body
-  if !captured.all (·.2.stableCapture) then none
-  some (.fn m.file params body captured)
+where such a read finds nothing else either and gives no value. `file` is the
+file that declares the arrow function. -/
+def fnValue (file : String) (env : Env N) (ps : List Param) (body : Stmt) : Option (Val N) := do
+  fnCopy file env (← fnParams ps) body
 
 /-- The body may change one of the variables of `env` that it captures: it
 assigns it, changes the collection it holds, or calls it as a statement. A
@@ -2486,8 +2516,8 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   -- is the whole value of a declaration or a `return` passes its throw on
   -- (`evalTop`).
   | .call _ (.ident _ name) args => do (← evalCall m fuel env name args).toOption
-  | .arrow _ _ ps body => fnValue m env ps (callbackReturn body)
-  | .arrowBlock _ _ ps body => fnValue m env ps body
+  | .arrow _ _ ps body => fnValue m.file env ps (callbackReturn body)
+  | .arrowBlock _ _ ps body => fnValue m.file env ps body
   -- The mark that `Stmt.hoisted` puts on `new C(message, args)` separates an
   -- error class `C` of the file from an unmarked built-in construction. Check
   -- it before the built-in constructors because a declared class may shadow

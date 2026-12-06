@@ -179,7 +179,7 @@ theorem Scoped.globals_congr {m : Eval.Scope} {env env' : Translate.Env} {ρ : E
     Resolves m env' ∧ ConstantValues (N := N) m env' := by
   have hc : env'.constants = env.constants := by
     simp only [globals, Prod.mk.injEq] at hg
-    exact hg.2.2.2.2
+    exact hg.2.2.2.2.1
   exact ⟨h.2.1.congr hg, h.2.2.congr hc⟩
 
 theorem scoped_frame {m : Eval.Scope} {env : Translate.Env} {ρ ρ' : Eval.Env N} {c : List String}
@@ -4933,7 +4933,7 @@ theorem funDecl_sim {env env' : Translate.Env} {s : Span} {name : String} {tps :
     (hfresh : env.has name = false)
     (hhas : ∀ x, env'.has x = (env.has x || x == name)) (hfun : env'.functions = env.functions)
     (henum : env'.enums = env.enums) (hcls : env'.classes = env.classes)
-    (hconstants : env'.constants = env.constants)
+    (hconstants : env'.constants = env.constants) (hfile : env'.file = env.file)
     (hrest : StmtSim (N := N) m fs fuel env' .ret rest rb) :
     StmtSim (N := N) m fs fuel env .ret (.funDecl s name tps params rt body :: rest)
       (.letLifted name (IR.Expr.closure (params.map (·.name)) body) rb) := by
@@ -4954,7 +4954,7 @@ theorem funDecl_sim {env env' : Translate.Env} {s : Span} {name : String} {tps :
     · exact ⟨⟨(fun f hf => by rw [hfun] at hf; exact hs.2.1.1 f hf),
         (fun e he => by rw [henum] at he; exact hs.2.1.2.1 e he),
         (fun c hc => by rw [hcls] at hc; exact hs.2.1.2.2.1 c hc),
-        hs.2.1.2.2.2.1, hs.2.1.2.2.2.2.congr hconstants henum⟩,
+        hs.2.1.2.2.2.1, hs.2.1.2.2.2.2.congr hconstants henum hfile⟩,
         hs.2.2.congr hconstants⟩
   have hexec : ∀ o, IR.Body.exec fs fuel ρo (.letLifted name (IR.Expr.closure (params.map (·.name)) body) rb) =
       some o → IR.Body.exec fs fuel ((name, w) :: ρo) rb = some o := by
@@ -6151,8 +6151,9 @@ theorem translateFunDecl_sound {F : Nat}
   obtain ⟨fn, c₁, hhead, b, c₂, hb, env', c₃, hdecl, rb, c₄, hrb, rfl, -⟩ := h
   obtain rfl := translateLocalHead_tail hhead
   obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
-  refine funDecl_sim m fs fuel hfresh (fun x => ?_) ?_ ?_ ?_ ?_ (ihS _ _ _ _ _ _ hrb)
+  refine funDecl_sim m fs fuel hfresh (fun x => ?_) ?_ ?_ ?_ ?_ ?_ (ihS _ _ _ _ _ _ hrb)
   rotate_left
+  · rfl
   · rfl
   · rfl
   · rfl

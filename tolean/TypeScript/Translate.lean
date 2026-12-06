@@ -639,6 +639,9 @@ structure Env where
   classes : List ClassInfo := []
   /-- The local functions in scope, each also a local with the binding `fn`. -/
   localFns : List LocalFn := []
+  /-- The file of the function being translated, which a function value
+  names. -/
+  file : String := ""
 
 /-- Each local function in scope, with the locals that a call of it changes. -/
 def Env.fnChanges (env : Env) : List (String × List String) := env.localFns.map fun f => (f.name, f.changes)
@@ -3524,10 +3527,10 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
   -- An arrow function that a call passes to a parameter of a function type.
   | .arrow s _ ps body => do
     let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps (Eval.callbackReturn body)
-    return ⟨.ext (.lam names) [b], false, ty⟩
+    return ⟨.ext (.lam names env.file (Eval.fnParams ps) (Eval.callbackReturn body)) [b], false, ty⟩
   | .arrowBlock s _ ps body => do
     let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps body
-    return ⟨.ext (.lam names) [b], false, ty⟩
+    return ⟨.ext (.lam names env.file (Eval.fnParams ps) body) [b], false, ty⟩
   -- Parentheses and `as const` pass the operand on before it becomes a member
   -- of a union, so that `(s) satisfies U` keeps the type of `s`, as
   -- `s satisfies U` does. `translateExpr` makes the whole expression a member
@@ -6184,7 +6187,7 @@ def translateFunction (m : Module) (thr : String → Bool) (cls : String → Opt
   let ctx ← get
   let start : Env :=
     { functions := ctx.functions, constants := ctx.constants,
-      unions := ctx.knownUnions, enums := ctx.enumValues, classes }
+      unions := ctx.knownUnions, enums := ctx.enumValues, classes, file := ctx.file }
   let (env, leanParams, types) ← isolated <| params.foldlM
     (init := (start, ([] : List (String × IR.Ty)), ([] : List Ty)))
     fun (env, leanParams, types) p => do

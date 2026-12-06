@@ -344,6 +344,8 @@ export function shadow(VALUE: bigint): bigint { return VALUE; }
 // read in the temporal dead zone, also of a local that hides a module
 // constant. A function that makes no other trouble runs as written, so a
 // function value finds a module constant and runs inside a local function.
+// The copy lists each name once, in sorted order, so a block that hides a
+// parameter gives the copy the inner binding.
 test('function values agree with Node', async () => {
   const source = `
 function apply(f: (x: bigint) => bigint, x: bigint): bigint { return f(x); }
@@ -385,6 +387,11 @@ export function inLocal(k: bigint, x: bigint): bigint {
   function inner(z: bigint): bigint { return apply((y: bigint) => y * k, z); }
   return inner(x) + 1n;
 }
+export function hidden(k: bigint, x: bigint): bigint {
+  const b = 3n;
+  if (x > 0n) { const k = x * 2n; return apply((y: bigint) => y + k * b, 1n); }
+  return apply((y: bigint) => y + b * k, 1n);
+}
 `;
   const ints = fc.sample(fc.bigInt({ min: -50n, max: 50n }), { seed, numRuns: 20 });
   const given = [
@@ -397,6 +404,7 @@ export function inLocal(k: bigint, x: bigint): bigint {
         { function: 'throwsIn', args: [k] },
         { function: 'moduleRead', args: [k] },
         { function: 'inLocal', args: [k, x] },
+        { function: 'hidden', args: [k, x] },
       ];
     }),
     { function: 'loopCaptures', args: [ints] },

@@ -462,7 +462,9 @@ end tolean.TypeScript
 -- type expects it (Translate.lean, `fnValueBody`). Its arrow function is an
 -- ArrowFunction (ES2015 §14.2, ES2024 §15.3), and InstantiateArrowFunctionExpression
 -- (ES2015 §14.2.16, ES2024 §15.3.4) makes the value. ES2015 specifies both, as
--- for the callbacks above, so function values add no edition gate.
+-- for the callbacks above, so function values add no edition gate. The IR
+-- evaluator makes the same value from the source that the output holds
+-- (IR/Eval.lean, `ExprExt.lam`), which needs no edition either.
 
 -- Inline object-type annotations erase before runtime, so they add no edition
 -- gate. Their values use Object Initializer (ES2015 §12.2.6, ES2024 §13.2.5)

@@ -430,7 +430,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
         ∃ tail F env c c', translateStatements F env tail
           (blockStatements (Eval.preparedBody thr cls guards params ret body)) c = .ok out c' ∧
           env.functions = s.functions ++ [f] ∧ env.enums = s.enumValues ∧ env.classes = classes ∧
-          env.constants = s.constants ∧
+          env.constants = s.constants ∧ env.file = s.file ∧
           (Eval.moduleTDZ (fun name => s.constants.any (·.name == name))
             (Eval.preparedBody thr cls guards params ret body) = false ∧
             Lexical.hazard (params.map (·.name)) (Eval.preparedBody thr cls guards params ret body) = false) ∧
@@ -554,7 +554,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
       rw [hx]; simp
     rcases hloc' with ⟨rfl, rfl⟩ | ⟨v, x, rfl, hx, hfx, rfl⟩
     · refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
+        by simp [hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2.1, hg.2.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inl ⟨fun x => hpx x, ?_⟩⟩
       · simpa using hps.2.2
       · rcases hmode with ⟨hnone, hrs⟩ | ⟨i, n, hi, hn, hsig, hstate, -⟩
@@ -567,7 +567,7 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
     · rcases hmode with hnone | ⟨i, n, hi, hn, hsig, hstate, hownf⟩
       · simp [hnone.1] at hbvb
       refine ⟨rfl, htaken, rfl, rfl, hfresh, _, rfl, ⟨rfl, rfl⟩, rfl, rfl, lp, _, out, rfl, ?_, hnd, _, _, _, _, _, hbody,
-        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
+        by simp [Env.add, hg.1], hg.2.1, hg.2.2.1, hg.2.2.2.2.1, hg.2.2.2.2.2, ⟨by simpa using htdz, by simpa using hlex⟩, by simpa using hagree,
         .inr ⟨x, i, n, fun y => ?_, ?_, by simp [hn], hsig, ?_, by simpa using hstate, hx, hownf⟩⟩
       · simpa using hps.2.2
       · show ((({ env with locals := borrowLocals env.locals param } : Env).add
@@ -2088,7 +2088,7 @@ def Forall₂ {α β : Type} (R : α → β → Prop) : List α → List β → 
 from the source body, in a scope of exactly the parameters, of functions of
 `F` and of enum values of `E`. -/
 def FnRelIn (F : List FnInfo) (E : List EnumValue) (C : List ClassInfo) (B : List (String × List Nat))
-    (A : List ConstantInfo → List EnumValue → Bool)
+    (A : List ConstantInfo → List EnumValue → Bool) (file : String)
     (src : String × List String × Stmt)
     (out : String × List String × IR.Body) : Prop :=
   src.1 = out.1 ∧ src.2.1 = out.2.1 ∧ src.2.1.Nodup ∧
@@ -2096,7 +2096,7 @@ def FnRelIn (F : List FnInfo) (E : List EnumValue) (C : List ClassInfo) (B : Lis
       (∀ g ∈ env.functions, g ∈ F) ∧ (∀ e ∈ env.enums, e ∈ E) ∧ (∀ k ∈ env.classes, k ∈ C) ∧
       (Eval.moduleTDZ (fun name => env.constants.any (·.name == name)) src.2.2 = false ∧
         Lexical.hazard src.2.1 src.2.2 = false) ∧
-      A env.constants env.enums = true ∧
+      A env.constants env.enums = true ∧ env.file = file ∧
       (((∀ x, env.has x = decide (x ∈ src.2.1)) ∧
         ((tail = .ret ∧ Stmt.ownsChangesBorrow B src.2.1 src.2.2 = true ∧ out.2.2.returnedState = none) ∨
           ∃ indices ps, tail = .state ps ∧ B.lookup src.1 = some indices ∧
@@ -2131,7 +2131,7 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
       ((s.functions.map (·.name)).Nodup → (s'.functions.map (·.name)).Nodup) ∧
       DeclsNames P ds s s' ∧
       Forall₂ (FnRelIn s'.functions s'.enumValues classes s.borrows
-        (constantsAgree s.interfaces s.file md)) (Eval.functionsIn thr cls guards ds)
+        (constantsAgree s.interfaces s.file md) s.file) (Eval.functionsIn thr cls guards ds)
         (IR.functions os.flatten)
   | [], s, s', os, _, h => by
     simp only [List.mapM_nil, pure_ok] at h
@@ -2160,7 +2160,7 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
     have hA : constantsAgree s₁.interfaces s₁.file md = constantsAgree s.interfaces s.file md := by
       show constantsAgree state.interfaces state.file md = _
       rw [hi₁, hf₁]
-    rw [hA] at hrel
+    rw [hA, show s₁.file = s.file from hf₁] at hrel
     refine ⟨hf₂.trans hf₁, hi₂.trans hi₁, ⟨more₁ ++ more₂, by rw [hfns₂, hfns₁, List.append_assoc],
       ?_, ?_⟩, fun h => hnd₂ (hnd₁ h), DeclsNames.cons hn₁ hn₂, ?_⟩
     · intro f hf he
@@ -2191,11 +2191,11 @@ theorem decls_ok (P : Eval.Program) (thr : String → Bool) (cls : String → Op
         simp only [translateDecl, map_ok] at h₁
         obtain ⟨o', h₁, rfl⟩ := h₁
         obtain ⟨-, -, -, -, -, f, hfns, -, -, -, lp, r, out, rfl, hlp, hnd, tail, Fu, env, c, c', ht, henv, henvE, henvC,
-          henvK, htdz, hagr, hmode⟩ := translateFunction_ok h₁
+          henvK, henvF, htdz, hagr, hmode⟩ := translateFunction_ok h₁
         simp only [Eval.functionsIn, IR.functions, List.filterMap_cons, List.flatten_cons,
           List.singleton, List.cons_append, List.nil_append] at hrel ⊢
         refine ⟨⟨rfl, hlp.symm, hnd, ⟨tail, Fu, env, c, c', ht, fun g hg => ?_, fun e he => ?_,
-          fun k hk => by rwa [henvC] at hk, by rw [henvK]; exact htdz, by rw [henvK, henvE]; exact hagr, hmode⟩⟩, ?_⟩
+          fun k hk => by rwa [henvC] at hk, by rw [henvK]; exact htdz, by rw [henvK, henvE]; exact hagr, henvF, hmode⟩⟩, ?_⟩
         · rw [henv] at hg
           exact hsub g (by rw [hfns]; exact hg)
         · rw [henvE] at he
@@ -2369,7 +2369,7 @@ theorem resolveConstant_eq {P : Eval.Program} {ifaces : List (String × Interfac
 theorem constantNames_of_agree {P : Eval.Program} {ifaces : List (String × Interface)} {file : String}
     {m : Module} {env : Translate.Env} (hPm : P.lookup file = some m) (hC : FaithfulC P ifaces)
     (hlen : ifaces.length ≤ P.length)
-    (h : constantsAgree ifaces file m env.constants env.enums = true) :
+    (h : constantsAgree ifaces file m env.constants env.enums = true) (hf : env.file = file) :
     ConstantNames ⟨P, file⟩ env := by
   simp only [constantsAgree, List.all_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true,
     Option.isNone_iff_eq_none, Bool.not_eq_true'] at h
@@ -2391,7 +2391,7 @@ theorem constantNames_of_agree {P : Eval.Program} {ifaces : List (String × Inte
         cases hq : importOf file m name with
         | none => rfl
         | some q => exact absurd (importOf_mem hq) hn.2
-  refine ⟨hlookup, fun name hg => ?_, fun e he => ?_⟩
+  refine ⟨hlookup, fun name hg => ?_, fun e he => ?_, hf⟩
   · rw [hlookup]
     cases hf : env.constants.find? (·.name == name) with
     | none => rfl
@@ -3371,14 +3371,14 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
       rw [hfuncs, functions_append, hpre0, List.nil_append]
       refine hrel.append (Forall₂.map ?_ hrelm)
       intro x y hxy
-      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, htdz, hagr, hmode⟩ := hxy
+      obtain ⟨hn, hps, hnd, tail, Fu, env, c, c', ht, hsub, hsubE, hsubC, htdz, hagr, hfl, hmode⟩ := hxy
       refine ⟨by simp [hn], hps, hnd, tail, Fu, env, c, c', ht,
         ⟨fun g hg => hres g (hsub g hg), fun e he => hresE e (hsubE e he),
           fun k hk => hresC k (hsubC k hk), fun name hg => by
             have hn := hnoClasses hcls0 name hg
             simp [Eval.errorClassIn, hPm, hn], ?_⟩, htdz, ?_⟩
       · -- The constants that the function body reads resolve as the interpreter resolves them.
-        exact constantNames_of_agree hPm hfaithC (by omega) (by rwa [hifaces, hfile] at hagr)
+        exact constantNames_of_agree hPm hfaithC (by omega) (by rwa [hifaces, hfile] at hagr) (hfl.trans hfile)
       · have hbs : Eval.borrowsOf ⟨P, file⟩ = s₃.borrows := by
           rw [← hs₃]
           show _ = s₁.borrows

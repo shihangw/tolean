@@ -511,11 +511,15 @@ leaves a gap.
     runs the renamed function only when a function value reads a name in
     its temporal dead zone. The IR evaluator gives no value for an arrow
     function yet, so `program_sound` says nothing about a call that passes
-    one, and the certifier refuses its caller. What remains: `Val.fn` in
-    the IR evaluator, found by the reference that the decision record's
-    third note names, with each function value lifted to a definition of
-    its own; the `program_sound` cases for applications, which let the
-    certifier keep the caller's certificate; a local function passed as a
+    one, and the certifier refuses its caller. Later, the IR evaluator
+    gave an arrow function the same `Val.fn` as the interpreter, made from
+    the source that the output holds. So `program_sound` now covers a
+    call that passes an arrow function, up to the point where the callee
+    applies it. What remains: applying `Val.fn` in the IR evaluator, found
+    by the reference that the decision record's third note names, with
+    each function value lifted to a definition of its own; the
+    `program_sound` cases for applications, which let the certifier keep
+    the caller's certificate; a local function passed as a
     value; a function type in a type alias; a function-typed field; and a
     parameter of a function type that holds an object, which needs the
     rule that a function value writes nothing outside itself to cover its
