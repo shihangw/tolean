@@ -82,9 +82,9 @@ theorem eval_mapMethod (sp sp' : Span) (recv key : Expr) (name : String) (hr : r
 arguments. -/
 theorem out_ext {op : IR.ExprExt} {args : List IR.Expr} {ρ : Eval.Env N} {v : Val N}
     (h : IR.Expr.eval fs fuel ρ (.ext op args) = some v)
-    (hop : ∀ p f q b, op ≠ .lam p f q b := by intros; simp) :
+    (hop : ∀ p f q b c, op ≠ .lam p f q b c := by intros; simp) (happ : op ≠ .applyFn := by simp) :
     ∃ vs, IR.Expr.evalList fs fuel ρ args = some vs ∧ IR.ExprExt.apply op vs = some v := by
-  rw [eval_ext_ne hop] at h
+  rw [eval_ext_ne hop happ] at h
   cases hl : IR.Expr.evalList fs fuel ρ args with
   | none => simp [hl] at h
   | some vs => simp [hl] at h; exact ⟨vs, rfl, h⟩
@@ -96,10 +96,10 @@ theorem collection_call_sim {env : Translate.Env} {s sp : Span} {recv key : Expr
     (_hk : ∀ sa par ps b, key ≠ .arrow sa par ps b) (hat : name ≠ "at") (hsl : name ≠ "slice")
     (hrecv : Sim (N := N) m fs fuel env recv r) (hkey : Sim (N := N) m fs fuel env key k)
     (happly : ∀ vr vk w : Val N, IR.ExprExt.apply op [vr, vk] = some w → mapMethodVal name vr vk = some w)
-    (hop : ∀ p f q b, op ≠ .lam p f q b := by intros; simp) :
+    (hop : ∀ p f q b c, op ≠ .lam p f q b c := by intros; simp) (happ : op ≠ .applyFn := by simp) :
     Sim (N := N) m fs fuel env (.call s (.member sp recv name) [key]) (.ext op [r, k]) := by
   intro ρs ρo w ha hs hw
-  obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw hop
+  obtain ⟨vs, hvs, happ⟩ := out_ext fs fuel hw hop happ
   simp only [IR.Expr.evalList] at hvs
   cases hx : IR.Expr.eval fs fuel ρo r with
   | none => simp [hx] at hvs
@@ -1086,34 +1086,113 @@ theorem translateMathCall_sound {tr : Expr → TM Code} {env : Translate.Env}
       rcases hf with rfl | rfl <;> simp [Eval.mathCall, hxs]
     · simp at h
 
-/-- The translation of a call of a parameter of a function type applies the
-parameter. -/
-theorem translateApply_code {fuel : Nat} {env : Translate.Env} {s : Span} {name : String} {ps : List Ty}
-    {r : Ty} {args : List Expr} {ctx ctx' : Ctx} {c : Code}
-    (h : translateApply fuel env s name ps r args ctx = .ok c ctx') :
-    ∃ outs, c.code = .ext .applyFn (.var name :: outs) := by
-  cases fuel with
-  | zero => simp [translateApply] at h
-  | succ fuel =>
-    simp only [translateApply, ite_state] at h
-    split at h
+theorem out_applyFn {ρ : Eval.Env N} {outs : List IR.Expr} {v : Val N}
+    (h : IR.Expr.eval fs fuel ρ (.ext .applyFn outs) = some v) :
+    ∃ k file params body captured ws l ρ', fuel = k + 1 ∧
+      IR.Expr.evalList fs fuel ρ outs = some (.fn file params body captured :: ws) ∧
+      IR.findLam fs file params body = some l ∧ l.env captured ws = some ρ' ∧
+      IR.Expr.eval fs k ρ' l.code = some v := by
+  simp only [IR.Expr.eval] at h
+  cases hl : IR.Expr.evalList fs fuel ρ outs with
+  | none => simp [hl] at h
+  | some vs =>
+    rw [hl] at h
+    simp only [Option.bind_eq_bind, Option.bind_some] at h
+    rcases vs with _ | ⟨w, ws⟩
     · simp at h
-      obtain ⟨_, _, -, -, rfl⟩ := h
-      exact ⟨_, rfl⟩
-    · simp at h
+    cases w <;> try simp at h
+    rename_i file params body captured
+    cases fuel with
+    | zero => simp at h
+    | succ k =>
+      cases hf : IR.findLam fs file params body with
+      | none => simp [hf] at h
+      | some l =>
+        cases he : l.env captured ws with
+        | none => simp [hf, he] at h
+        | some ρ' =>
+          simp [hf, he] at h
+          exact ⟨k, file, params, body, captured, ws, l, ρ', rfl, rfl, hf, he, h⟩
 
-/-- The IR evaluator applies no function value yet, so a call of a parameter
-of a function type gives no value. -/
-theorem eval_applyFn (ρ : Eval.Env N) (outs : List IR.Expr) :
-    IR.Expr.eval fs fuel ρ (.ext .applyFn outs) = none := by
-  simp only [IR.Expr.eval]
-  cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
+omit [IR.Constants N] in
+theorem evalCall_fn {k : Nat} {name : String} {args : List Expr} {ρ : Eval.Env N}
+    {file : String} {params : List String} {body : Stmt} {captured : Eval.Env N} {ws : List (Val N)} {v : Val N}
+    (hn : name ≠ "Number") (hb : name ≠ "BigInt")
+    (hl : ρ.lookup name = some (.fn file params body captured))
+    (hvs : Eval.evalList m (k + 1) ρ args = some ws)
+    (happ : Eval.applyCallback ⟨m.program, file⟩ k captured (Eval.bindArgs params) body ws = some v) :
+    Eval.evalCall m (k + 1) ρ name args = some (.ok v) := by
+  have hn' : (name == "Number") = false := by simpa using hn
+  have hb' : (name == "BigInt") = false := by simpa using hb
+  rw [Eval.evalCall]
+  simp only [Eval.applyCallback] at happ
+  cases ho : Eval.applyCallbackBody ⟨m.program, file⟩ k captured (Eval.bindArgs params) body ws with
+  | none => simp [ho] at happ
+  | some o =>
+    rw [ho] at happ
+    cases o with
+    | ret r =>
+      cases r with
+      | ok w => simp at happ; subst happ; simp [hvs, hn', hb', hl, ho]
+      | error _ => simp at happ
+    | normal a => simp at happ; subst happ; simp [hvs, hn', hb', hl, ho]
+    | brk _ | cont _ => simp at happ
+
+theorem findLam_some {file : String} {params : List String} {body : Stmt} {l : IR.FnLam}
+    (h : IR.findLam fs file params body = some l) :
+    l ∈ IR.lamsOf fs ∧ l.file = file ∧ l.params = params ∧ l.body = body := by
+  unfold IR.findLam at h
+  have hp := List.find?_some h
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hp
+  exact ⟨List.mem_of_find?_eq_some h, hp.1.1, hp.1.2, hp.2⟩
+
+/-- A call of a parameter of a function type: the output applies the function
+value, which runs the output of the arrow function's body (`CallsAgree.apply`). -/
+theorem translateApply_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fuel)
+    (ihE : ∀ env exp e ctx c ctx', translateExpr F env exp e ctx = .ok c ctx' →
+      Sim (N := N) m fs fuel env e c.code)
+    {env : Translate.Env} {sp sp' : Span} {name : String} {ps : List Ty} {r : Ty} {args : List Expr}
+    {ctx ctx' : Ctx} {c : Code} (hn : name ≠ "Number") (hb : name ≠ "BigInt")
+    (h : translateApply (translateExpr F env) sp name ps r args ctx = .ok c ctx') :
+    Sim (N := N) m fs fuel env (.call sp (.ident sp' name) args) c.code ∧
+      ∀ ref outs, c.code ≠ .call ref outs := by
+  simp only [translateApply, ite_state] at h
+  split at h
+  rotate_left
+  · rw [bind_ok] at h
+    obtain ⟨_, _, h, -⟩ := h
+    exact absurd h (reject_ne_ok _ _ _ _ _)
+  rename_i hlen
+  have hlen' : args.length = ps.length := by simpa using hlen
+  simp only [pure_bind, bind_ok, pure_ok] at h
+  obtain ⟨codes, s₂, hcodes, _, s₃, -, h⟩ := h
+  obtain ⟨rfl, -⟩ := h
+  refine ⟨fun ρs ρo v ha hs hv => ?_, fun ref outs h => by cases h⟩
+  obtain ⟨k, file, params, body, captured, ws, l, ρ', rfl, hvs, hf, he, hcode⟩ := out_applyFn fs _ hv
+  simp only [IR.Expr.evalList, IR.Expr.eval] at hvs
+  cases hx : ρo.lookup name with
+  | none => simp [hx] at hvs
+  | some x =>
+    cases hxs : IR.Expr.evalList fs (k + 1) ρo (codes.map Code.value) with
+    | none => simp [hx, hxs] at hvs
+    | some xs =>
+      simp [hx, hxs] at hvs
+      obtain ⟨rfl, rfl⟩ := hvs
+      have hargs := zip_sim_value m fs (k + 1) (fun x t c₀ o c₁ hgo ρs' ρo' w ha' hs' hw => by
+          rw [eval_value] at hw
+          exact ihE _ _ _ _ _ _ hgo ρs' ρo' w ha' hs' hw)
+        args ps _ codes _ (by omega) hcodes ρs ρo xs ha hs hxs
+      obtain ⟨hmem, hfile, hparams, hbody⟩ := findLam_some fs hf
+      have happ := hc.apply k rfl l hmem captured xs ρ' v he hcode
+      rw [hfile, hparams, hbody] at happ
+      rw [eval_call_toOption, evalCall_fn m hn hb ((ha name).trans hx) hargs happ]
+      rfl
 
 /-- The IR evaluator gives an arrow function the function value that the
 interpreter makes of the source it holds. -/
 theorem eval_lam (ρ : Eval.Env N) (params : List String) (file : String) (sourceParams : Option (List String))
-    (body : Stmt) (outs : List IR.Expr) :
-    IR.Expr.eval fs fuel ρ (.ext (.lam params file sourceParams body) outs) =
+    (body : Stmt) (captures : List String) (outs : List IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext (.lam params file sourceParams body captures) outs) =
       sourceParams.bind fun ps => Eval.fnCopy file ρ ps body := by
   simp only [IR.Expr.eval]
   rfl
@@ -1253,17 +1332,13 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
     · subst hB
       simp at h
     simp only [hB, ite_false] at h
-    -- A call of a parameter of a function type gives no value in the IR
-    -- evaluator yet, and it is not a call of a function of the program.
+    -- A call of a parameter of a function type applies the function value
+    -- that it holds, and it is not a call of a function of the program.
     rcases hp : env.fnParam? name with _ | ⟨ps, r⟩
     rotate_left
     · simp only [hp] at h
-      obtain ⟨outs, hcode⟩ := translateApply_code h
-      refine ⟨fun ρs ρo v _ _ hv => ?_, fun ref outs' hout => ?_⟩
-      · rw [hcode, eval_applyFn] at hv
-        cases hv
-      · rw [hcode] at hout
-        cases hout
+      obtain ⟨hsim, hnc⟩ := translateApply_sound m fs fuel hc ihE hN hB h
+      exact ⟨hsim, fun ref outs' hout => absurd hout (hnc ref outs')⟩
     simp only [hp] at h
     split at h
     · simp at h
@@ -1754,7 +1829,7 @@ theorem exprCore_optIndex_sound {F : Nat}
     · simp only [pure_ok] at h
       obtain ⟨rfl, _⟩ := h
       intro ρs ρo v ha hs hv
-      rw [eval_ext_ne (fun _ _ _ _ => by split <;> simp)] at hv
+      rw [eval_ext_ne (fun _ _ _ _ _ => by split <;> simp) (by split <;> simp)] at hv
       simp only [IR.Expr.evalList] at hv
       rw [nullableConditionalReceiver_eval] at hv
       cases hx : IR.Expr.eval fs fuel ρo o.value with
@@ -1925,7 +2000,7 @@ theorem exprCore_index_sound {F : Nat}
   · simp only [pure_ok] at h
     obtain ⟨rfl, -⟩ := h
     intro ρs ρo v ha hs hv'
-    rw [eval_ext_ne (fun _ _ _ _ => by split <;> simp)] at hv'
+    rw [eval_ext_ne (fun _ _ _ _ _ => by split <;> simp) (by split <;> simp)] at hv'
     simp only [IR.Expr.evalList, eval_value] at hv'
     cases hobj : IR.Expr.eval fs fuel ρo o.code with
     | none => simp [hobj] at hv'

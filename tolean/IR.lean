@@ -744,6 +744,59 @@ def Body.anyOp : Body T E → Bool
   | .letCall _ _ _ _ _ _ _ body args rest => body.anyOp || Expr.anyOpList p args || rest.anyOp
   | .letLifted _ _ rest => rest.anyOp
 
+end
+
+section
+variable {α : Type} (f : E → List (Expr T E) → List α)
+
+mutual
+
+/-- What `f` gives for each operation that `e` runs, with its arguments, in
+the order of `anyOp`. -/
+def Expr.collectOps : Expr T E → List α
+  | .const _ => []
+  | .ext op args => f op args ++ Expr.collectOpsList args
+  | .call _ args | .tuple args | .list args _ => Expr.collectOpsList args
+  | .struct fields _ _ => Expr.collectOpsFields fields
+  | .structUpdate base fields => base.collectOps ++ Expr.collectOpsFields fields
+  | .field a _ _ | .propNot a | .not a | .neg a | .isNone a | .isSome a
+  | .decide a | .push _ a | .update _ _ a | .inject _ _ a | .proj a _ _ | .ascribe a _ => a.collectOps
+  | .ite a b c => a.collectOps ++ b.collectOps ++ c.collectOps
+  | .matchNull _ a b _ | .letIn _ a b | .coalesce a b _ | .intOp _ a b | .order _ a b | .division _ a b
+  | .eq a b | .ne a b | .propAnd a b | .propOr a b | .and a b | .or a b => a.collectOps ++ b.collectOps
+  | .listMethod _ items ⟨_, body⟩ _ => items.collectOps ++ body.collectOps
+  | .listFold items init ⟨_, body⟩ _ => items.collectOps ++ init.collectOps ++ body.collectOps
+  | .int _ | .none | .bool _ | .string _ | .var _ | .enumCase .. | .tagValue _ => []
+
+def Expr.collectOpsList : List (Expr T E) → List α
+  | [] => []
+  | e :: es => e.collectOps ++ Expr.collectOpsList es
+
+def Expr.collectOpsFields : List (String × Expr T E) → List α
+  | [] => []
+  | (_, e) :: fs => e.collectOps ++ Expr.collectOpsFields fs
+
+end
+
+/-- What `f` gives for each operation that `b` runs, as `Expr.collectOps`. -/
+def Body.collectOps : Body T E → List α
+  | .handle a _ b => a.collectOps ++ b.collectOps
+  | .value e | .exit e _ | .throw e => e.collectOps f
+  | .state _ | .yield .. | .done .. => []
+  | .let _ e rest | .letTuple _ e rest => e.collectOps f ++ rest.collectOps
+  | .letArray _ _ elems rest => Expr.collectOpsList f elems ++ rest.collectOps
+  | .ite c a b => c.collectOps f ++ a.collectOps ++ b.collectOps
+  | .matchNull _ _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b => a.collectOps ++ b.collectOps
+  | .fold _ _ body items rest _ => body.collectOps ++ items.collectOps f ++ rest.collectOps
+  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.collectOpsList f args ++ rest.collectOps
+  | .letCall _ _ _ _ _ _ _ body args rest => body.collectOps ++ Expr.collectOpsList f args ++ rest.collectOps
+  | .letLifted _ _ rest => rest.collectOps
+
+end
+
+section
+variable (p : E → Bool)
+
 /-- The output of `d` runs an operation for which `p` holds. A language
 imports the model that defines such operations then. -/
 def Decl.anyOp : Decl T E → Bool

@@ -464,7 +464,9 @@ end tolean.TypeScript
 -- (ES2015 §14.2.16, ES2024 §15.3.4) makes the value. ES2015 specifies both, as
 -- for the callbacks above, so function values add no edition gate. The IR
 -- evaluator makes the same value from the source that the output holds
--- (IR/Eval.lean, `ExprExt.lam`), which needs no edition either.
+-- (IR/Eval.lean, `ExprExt.lam`), and a call of the value runs the output of
+-- the arrow function's body (`ExprExt.applyFn`, `findLam`), which is a
+-- Call as above. Neither needs an edition.
 
 -- Inline object-type annotations erase before runtime, so they add no edition
 -- gate. Their values use Object Initializer (ES2015 §12.2.6, ES2024 §13.2.5)

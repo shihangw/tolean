@@ -624,6 +624,20 @@ structure LocalFn where
   /-- The return type as the source writes it. -/
   retType : Option TypeExpr := none
 
+/-- An arrow function that the translator gave a function value (plan step
+33), as `fnValueBody` translated it: the fuel, the parameter types and the
+result type of its function type, its parameters without the mark, its body,
+and the locals that it copies. A function's translation ends by translating
+each one again from this, so that a proof knows how the output of each arrow
+function was made (`checkFnValues`). -/
+structure FnValueScope where
+  fuel : Nat
+  types : List Ty
+  result : Ty
+  params : List Param
+  body : Stmt
+  locals : List Local
+
 /-- The names in scope, in the order they were declared, and the functions
 that a call may name. -/
 structure Env where
@@ -893,6 +907,9 @@ structure Ctx where
   returning : Bool := false
   /-- True while translating the body of a local function. -/
   inLocal : Bool := false
+  /-- The arrow functions that the function being translated gives function
+  values, for `checkFnValues`. -/
+  fnValueScopes : List FnValueScope := []
 
 abbrev TM := EStateM String Ctx
 
@@ -3482,7 +3499,29 @@ the scope. It may read a variable of the scope only when the variable holds
 a primitive or a function value. The interpreter copies these when it makes
 the function value, and `Lexical.hazard` refuses the function when it
 assigns one of them. -/
-def fnValueBody (tr : Env → Option Ty → Expr → TM Code) (env : Env) (expected : Option Ty) (s : Span)
+def fnValueCore (tr : Env → Option Ty → Expr → TM Code) (env : Env) (types : List Ty) (result : Ty)
+    (ps : List Param) (body : Stmt) : TM (List (Nat × String) × IR.Expr) := do
+  let specs := (List.range ps.length).zip (ps.zip types) |>.map fun (i, p, t) => (i, p, t)
+  for (_, p, t) in specs do
+    checkNamedParam p
+    checkParamType p t
+  let (inner, binders, reads) ← prepareCallbackParams env specs
+  let (b, callback) ← translateCallback tr inner (some result) binders reads body
+  unless b.type.passableTo result do
+    reject (callbackSpan body) "the arrow function does not give a value of the function type's result"
+  return (binders.map fun (i, n, _) => (i, n), callback.body)
+
+/-- The locals of `env` that a function value with the parameters `ps` and
+the body `body` copies: those that the body names and no parameter hides. -/
+def fnValueLocals (env : Env) (ps : List Param) (body : Stmt) : List Local :=
+  env.locals.filter fun l => body.mentions l.name && !(ps.map (·.name)).contains l.name
+
+/-- The scope in which the translator translates the body of a function
+value: the scope of the function `env` with only the locals `locals`, which
+the function value copies, and no local function. -/
+def fnValueEnv (env : Env) (locals : List Local) : Env := { env with locals, localFns := [] }
+
+def fnValueBody (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code) (env : Env) (expected : Option Ty) (s : Span)
     (ps : List Param) (body : Stmt) : TM (List String × IR.Expr × Ty) := do
   let some (.fn types result) := expected
     | reject s "an arrow function may stand only as a callback of an array method, or as an argument of a parameter of a function type"
@@ -3499,15 +3538,23 @@ def fnValueBody (tr : Env → Option Ty → Expr → TM Code) (env : Env) (expec
         reject s s!"a function value may read only variables that hold a primitive or a function value, and '{l.name}' does not; step 35 of the plan adds the rest"
       if body.changesName l.name then
         reject s s!"a function value may not change '{l.name}', a variable outside itself"
-  let specs := (List.range ps.length).zip (ps.zip types) |>.map fun (i, p, t) => (i, p, t)
-  for (_, p, t) in specs do
-    checkNamedParam p
-    checkParamType p t
-  let (inner, binders, reads) ← prepareCallbackParams env specs
-  let (b, callback) ← translateCallback tr inner (some result) binders reads body
-  unless b.type.passableTo result do
-    reject (callbackSpan body) "the arrow function does not give a value of the function type's result"
-  return (binders.map (·.2.1), callback.body, .fn types result)
+  -- The body is translated in a scope with only the locals that the
+  -- function value copies, because a call of it runs with only those.
+  let locals := fnValueLocals env ps body
+  modify fun c => { c with fnValueScopes := c.fnValueScopes ++ [{ fuel, types, result, params := ps, body, locals }] }
+  let (names, b) ← fnValueCore tr (fnValueEnv env locals) types result ps body
+  return (names.map (·.2), b, .fn types result)
+
+/-- `f(a, b)`, where `f` holds a function value of the type `(x: A, y: B) => R`:
+`(f a b)`, or `(f ())` when the function takes no parameters. Each argument
+is translated where its parameter's type is expected. -/
+def translateApply (tr : Option Ty → Expr → TM Code) (s : Span) (name : String) (ps : List Ty) (r : Ty)
+    (args : List Expr) : TM Code := do
+  unless args.length == ps.length do reject s s!"'{name}' takes {ps.length} arguments"
+  let codes ← (args.zip ps).mapM fun (arg, p) => tr (some p) arg
+  (args.zip (codes.zip ps)).forM fun (arg, c, p) => do
+    unless c.type.passableTo p do reject arg.span "the argument does not have the parameter's type"
+  return ⟨.ext .applyFn (.var name :: codes.map (·.value)), false, r⟩
 
 mutual
 
@@ -3526,11 +3573,13 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
   match e with
   -- An arrow function that a call passes to a parameter of a function type.
   | .arrow s _ ps body => do
-    let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps (Eval.callbackReturn body)
-    return ⟨.ext (.lam names env.file (Eval.fnParams ps) (Eval.callbackReturn body)) [b], false, ty⟩
+    let (names, b, ty) ← fnValueBody fuel (translateExpr fuel) env expected s ps (Eval.callbackReturn body)
+    return ⟨.ext (.lam names env.file (Eval.fnParams ps) (Eval.callbackReturn body)
+      ((fnValueLocals env (ps.dropLast) (Eval.callbackReturn body)).map (·.name))) [b], false, ty⟩
   | .arrowBlock s _ ps body => do
-    let (names, b, ty) ← fnValueBody (translateExpr fuel) env expected s ps body
-    return ⟨.ext (.lam names env.file (Eval.fnParams ps) body) [b], false, ty⟩
+    let (names, b, ty) ← fnValueBody fuel (translateExpr fuel) env expected s ps body
+    return ⟨.ext (.lam names env.file (Eval.fnParams ps) body
+      ((fnValueLocals env (ps.dropLast) body).map (·.name))) [b], false, ty⟩
   -- Parentheses and `as const` pass the operand on before it becomes a member
   -- of a union, so that `(s) satisfies U` keeps the type of `s`, as
   -- `s satisfies U` does. `translateExpr` makes the whole expression a member
@@ -3926,7 +3975,7 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
   -- A call of a parameter of a function type applies the function value
   -- that it holds.
   if let some (ps, r) := env.fnParam? name then
-    return ← translateApply fuel env s name ps r args
+    return ← translateApply (translateExpr fuel env) s name ps r args
   if (name == "isNaN" || name == "isFinite") && !env.functions.any (·.name == name) then
     reject s s!"the global {name} converts its argument to a number; use Number.{name}"
   let fn ← orReject (env.functions.find? (·.name == name)) s
@@ -3970,18 +4019,6 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
   let missing := (fn.params.drop args.length).map fun param =>
     if param matches .optional (.nullable _) then IR.Expr.nullishUndefined else IR.Expr.undefined
   return ⟨.call fn.ref (optArgs unions sol codes fn.params ++ missing), false, fn.ret.subst sol⟩
-
-/-- `f(a, b)`, where `f` holds a function value of the type `(x: A, y: B) => R`:
-`(f a b)`, or `(f ())` when the function takes no parameters. Each argument
-is translated where its parameter's type is expected. -/
-def translateApply (fuel : Nat) (env : Env) (s : Span) (name : String) (ps : List Ty) (r : Ty)
-    (args : List Expr) : TM Code := do
-  let fuel + 1 := fuel | tooDeep
-  unless args.length == ps.length do reject s s!"'{name}' takes {ps.length} arguments"
-  let codes ← (args.zip ps).mapM fun (arg, p) => translateExpr fuel env (some p) arg
-  (args.zip (codes.zip ps)).forM fun (arg, c, p) => do
-    unless c.type.passableTo p do reject arg.span "the argument does not have the parameter's type"
-  return ⟨.ext .applyFn (.var name :: codes.map (·.value)), false, r⟩
 
 /-- Arguments of a generic optional parameter need the substituted destination
 type after the source value has been typed. -/
@@ -6147,6 +6184,36 @@ def constantCandidates (m : Module) : List String :=
     | .import _ names _ => names.map (·.binding)
     | d => Eval.declNames d
 
+/-- The output `l` of an arrow function is what `fnValueCore` gives for one of
+the arrow functions in `ctx.fnValueScopes`, in the scope of the function
+`env` with only the locals that it copies. -/
+def fnValueAgain (ctx : Ctx) (env : Env) (l : IR.FnLam) : Bool :=
+  ctx.fnValueScopes.any fun r =>
+    decide (r.body = l.body) && l.file == env.file && l.params == r.params.map (·.name) &&
+      r.params.all (·.pattern.isNone) && r.types.length == r.params.length &&
+      l.names.length == r.params.length && l.captures == r.locals.map (·.name) &&
+      match fnValueCore (translateExpr r.fuel) (fnValueEnv env r.locals) r.types r.result r.params r.body ctx with
+      | .ok (names, code) _ =>
+        names == (List.range l.names.length).zip l.names && decide (code = l.code)
+      | .error .. => false
+
+/-- Check that the output of each arrow function in `out`, the body of a
+function with the scope `env`, is what the translator gives for its source
+again. The IR evaluator runs that output when the program calls the
+function value (`IR.findLam`), so `program_sound` needs to know where it
+came from. -/
+def checkFnValues (s : Span) (env : Env) (out : IR.Body) : TM Unit := do
+  let ctx ← get
+  unless (out.collectOps IR.lamOf).all (fnValueAgain ctx env) do
+    reject s "the translator does not give the same output for a function value twice"
+
+/-- The body of a function, translated, with the check of its function
+values (`checkFnValues`). -/
+def checkedStatements (s : Span) (fuel : Nat) (env : Env) (tail : Tail) (ss : List Stmt) : TM IR.Body := do
+  let out ← translateStatements fuel env tail ss
+  checkFnValues s env out
+  pure out
+
 /-- The constants `constants` of a function's scope are exactly the module
 constants of `m`, each with the declaration that it names, and none of them
 hides a global or a string enum of `enums`. The file that an import of a
@@ -6219,7 +6286,7 @@ def translateFunction (m : Module) (thr : String → Bool) (cls : String → Opt
   let tail := match borrowedNames with
     | some ns => Tail.state (result.toList ++ ns)
     | none => .ret
-  let out ← isolated (translateStatements (← fuelLimit) { env with functions := env.functions ++ [self] } tail
+  let out ← isolated (checkedStatements s (← fuelLimit) { env with functions := env.functions ++ [self] } tail
     (blockStatements body))
   checkBorrowResult s borrow result name ctx.borrows borrowedNames out
     (Stmt.ownsChangesBorrow ctx.borrows (params.map (·.name)) body)

@@ -431,10 +431,8 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .closure params body => match args with
       | [] => some (.closure params body)
       | _ => none
-    -- A call of a function value gives no value yet. A `Val.fn` names the
-    -- source body of its arrow function, and this evaluator does not find
-    -- the output of that body yet (plan step 33). So `program_sound` says
-    -- nothing yet about a call that applies one.
+    -- `Expr.eval` applies a function value, because it runs the output of
+    -- the function's body.
     | .applyFn => none
     -- `Expr.eval` gives the value of an arrow function, from the variables
     -- in scope rather than from the values of its arguments.
@@ -478,6 +476,25 @@ def callResult : List String → Val N → Option (Env N)
 abbrev callbackParameters (param : String) : tolean.IR.ListMethod → List (Nat × String)
   | .mapIdx index | .sortWith index => [(1, index), (0, param)]
   | _ => [(0, param)]
+
+/-- The arrow function of the output whose source is the arrow function of
+the file `file` with the parameters `params` and the body `body`: the one
+that a `Val.fn` names. The body holds the arrow function's position in the
+file. -/
+def findLam (fs : List (DeclRef × List String × Body)) (file : String) (params : List String)
+    (body : Syntax.Stmt) : Option FnLam :=
+  (lamsOf fs).find? fun l => l.file == file && l.params == params && decide (l.body = body)
+
+/-- The variables with which the output of the body of `l` runs on the
+arguments `vs`, when the function value copied `captured`: the parameters
+bound to the arguments, in front of the copy. It gives none when the number
+of arguments differs, or when the copy names other variables than `l` does. -/
+def FnLam.env (l : FnLam) (captured : Env N) (vs : List (Val N)) : Option (Env N) :=
+  if vs.length == l.names.length && l.captures.all (fun n => (captured.lookup n).isSome) &&
+      captured.all (fun c => l.captures.contains c.1) then
+    some ((((List.range l.names.length).zip l.names).map fun (i, x) => (x, vs[i]?.getD .undefined)).reverse ++
+      captured)
+  else none
 
 mutual
 
@@ -599,10 +616,19 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     return .int (op.apply x y)
   -- `fun x => b` is the function value that the interpreter makes of the
   -- arrow function that it stands for (`Eval.fnValue`): it names the source
-  -- body, with a copy of the variables that the body reads. The evaluator
-  -- does not apply it yet (`ExprExt.applyFn`).
+  -- body, with a copy of the variables that the body reads.
+  -- `f a b` applies the function value of `f`: it finds the arrow function
+  -- that the value names (`findLam`), and runs the output of its body with
+  -- the arguments and the copy, as the interpreter runs the source body.
+  -- Like a call, it takes one unit of fuel.
   | .ext op args => match op with
-    | .lam _ file sourceParams body => do Eval.fnCopy file ρ (← sourceParams) body
+    | .lam _ file sourceParams body _ => do Eval.fnCopy file ρ (← sourceParams) body
+    | .applyFn => do
+      match ← Expr.evalList fs fuel ρ args, fuel with
+      | .fn file params body captured :: vs, fuel + 1 => do
+        let l ← findLam fs file params body
+        Expr.eval fs fuel (← l.env captured vs) l.code
+      | _, _ => none
     | op => do op.apply (← Expr.evalList fs fuel ρ args)
   -- `fun x => body` runs on each element in order, as the callback of the
   -- source's method does, and `List.any`, `List.all` and `List.find?` stop

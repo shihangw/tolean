@@ -158,6 +158,28 @@ callee applies it. The IR evaluator still gives no value for an application
 function value needs the lifted definitions and a relation between each one
 and the body that the interpreter runs, which the next slice adds.
 
+Update, 2026-12-06 (sixth slice): the IR evaluator now applies a function
+value. The value names the file and the source body of its arrow function,
+and `IR.findLam` finds the arrow function with that file, those parameters
+and that body among the output's `ExprExt.lam` nodes. The source body holds
+its position in the file, so it identifies the arrow function. The
+evaluator runs the output of the body with the arguments in front of the
+copied variables, at one less unit of fuel. It gives no value when the
+copy names other variables than the `lam` node lists. This departs from
+the record again: no definition is lifted, and the reference is the
+source body. To relate each output to the body that the interpreter runs,
+the translator translates an arrow function's body in a scope of only the
+variables that the value copies, and at the end of each function it
+translates each arrow function again from what it recorded and compares
+(`checkFnValues`). The proof of `CallsAgree.apply` reads that check, so
+`program_sound` now covers a call of a function value. The certifier still
+refuses a function that passes one, because the callee's parameter has no
+codec, and no certificate changed. The plan moves a local function passed
+as a value, a function type in a type alias, a function-typed field, and a
+parameter of a function type that holds an object to step 36: step 33
+delivered pure function values for parameters and arrows; these extend it
+and are separable.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and

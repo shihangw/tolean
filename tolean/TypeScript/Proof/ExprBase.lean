@@ -48,13 +48,15 @@ attribute [simp] EStateM.bind_ok EStateM.map_ok
   simp [tooDeep, get, getThe, MonadStateOf.get, EStateM.get, throw, throwThe, MonadExceptOf.throw,
     EStateM.throw, bind, EStateM.bind]
 
-/-- An operation other than an arrow function gets the values of its
-arguments. -/
+/-- An operation other than an arrow function or an application gets the
+values of its arguments. -/
 theorem eval_ext_ne {fs : List (DeclRef × List String × IR.Body)} {fuel : Nat} {ρ : Eval.Env N}
-    {op : IR.ExprExt} {args : List IR.Expr} (h : ∀ p f q b, op ≠ .lam p f q b) :
+    {op : IR.ExprExt} {args : List IR.Expr} (h : ∀ p f q b c, op ≠ .lam p f q b c)
+    (happ : op ≠ .applyFn) :
     IR.Expr.eval fs fuel ρ (.ext op args) = (IR.Expr.evalList fs fuel ρ args).bind op.apply := by
   cases op
-  case lam p f q b => exact absurd rfl (h p f q b)
+  case lam p f q b c => exact absurd rfl (h p f q b c)
+  case applyFn => exact absurd rfl happ
   all_goals simp only [IR.Expr.eval]; rfl
 
 theorem checkName_ok {sp : Span} {name r : String} {s s' : Ctx} {quoted : Bool} :
@@ -308,6 +310,12 @@ structure CallsAgree (p : Eval.Program) (fs : List (DeclRef × List String × IR
       Stmt.ownsChangesBorrow (Eval.borrowsOf ⟨p, key.file⟩) ps source = false ∧
       Eval.execStmt ⟨p, key.file⟩ k ((r, .undefined) :: (ps.zip vs).reverse) source =
         some (.ret (.error t))
+  /-- A call of a function value: the output of an arrow function of the
+  program gives what the arrow function's body gives, when it runs with the
+  arguments in front of the variables that the function value copied. -/
+  apply : ∀ k, fuel = k + 1 → ∀ l ∈ IR.lamsOf fs, ∀ (captured : Eval.Env N) vs ρ v,
+    l.env captured vs = some ρ → IR.Expr.eval fs k ρ l.code = some v →
+    Eval.applyCallback ⟨p, l.file⟩ k captured (Eval.bindArgs l.params) l.body vs = some v
 
 instance : CoeFun (CallsAgree (N := N) p fs fuel)
     (fun _ => ∀ key vs r, callO (N := N) fs fuel key vs = some r → callS p fuel key vs = some r) :=
@@ -3391,7 +3399,8 @@ theorem arrayCall_sound {s : Span} {method : String} {elem : Ty} {xs : Code} {ar
       split at h
       · simp only [pure_bind, bind_ok, requireFeature_ok, orReject_ok, pure_ok] at h
         obtain ⟨-, s₁, ⟨-, rfl⟩, op, s₂, ⟨hop, rfl⟩, rfl, -⟩ := h
-        rw [eval_ext_ne (by rcases includesOp_some hop with rfl | rfl <;> simp)] at hv
+        rw [eval_ext_ne (by rcases includesOp_some hop with rfl | rfl <;> simp)
+          (by rcases includesOp_some hop with rfl | rfl <;> simp)] at hv
         simp only [IR.Expr.evalList] at hv
         cases hx : IR.Expr.eval fs fuel ρ xs.value with
         | none => simp [hx] at hv

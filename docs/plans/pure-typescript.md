@@ -515,15 +515,24 @@ leaves a gap.
     gave an arrow function the same `Val.fn` as the interpreter, made from
     the source that the output holds. So `program_sound` now covers a
     call that passes an arrow function, up to the point where the callee
-    applies it. What remains: applying `Val.fn` in the IR evaluator, found
-    by the reference that the decision record's third note names, with
-    each function value lifted to a definition of its own; the
-    `program_sound` cases for applications, which let the certifier keep
-    the caller's certificate; a local function passed as a
-    value; a function type in a type alias; a function-typed field; and a
-    parameter of a function type that holds an object, which needs the
-    rule that a function value writes nothing outside itself to cover its
-    arguments.
+    applies it. Then the IR evaluator applied `Val.fn`: it finds the
+    output of the arrow function by the file and the source body that the
+    value names (`IR.findLam`), and runs it with the arguments in front of
+    the copied variables. The translator translates the body in a scope of
+    only those variables, and checks at the end of each function that it
+    gives the same output for each arrow function again
+    (`checkFnValues`). `calls_agree` proves the new `CallsAgree.apply`
+    from that check, so `program_sound` covers a call of a function
+    value. The certifier still refuses a function that passes one, and
+    nothing changed which functions get a certificate.
+    What remains: a certificate for a function that passes an arrow
+    function. The callee has a parameter of a function type, which has no
+    codec, so the certifier refuses the whole file. The caller's
+    certificate needs a link lemma that states what the output of the
+    arrow function gives and what the callee does with it.
+    A local function passed as a value, a function type in a type alias,
+    a function-typed field, and a parameter of a function type that holds
+    an object moved to step 36.
 34. **P2.** Returned and stored pure function values: a function that
     returns a function value, and a function value in an array, a map or a
     returned object. The capture rule from step 33 still applies.
@@ -537,6 +546,14 @@ leaves a gap.
     passes the captured state in and out of each call, as a state-writing
     local function does today, and the interpreter needs a store for the
     captured bindings.
+36. **P2.** More pure function values: a local function passed as a
+    value, a function type in a type alias, a function-typed field in an
+    object that the program passes straight to a call, and a parameter of
+    a function type that holds an object. The last one needs the rule that
+    a function value writes nothing outside itself to cover its arguments,
+    and it depends on step 35. These items moved here from step 33,
+    because step 33 delivered pure function values for parameters and
+    arrows; these extend it and are separable.
 
 ## Refactors from review
 
