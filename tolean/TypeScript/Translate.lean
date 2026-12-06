@@ -1397,7 +1397,7 @@ def translateType (t : TypeExpr) : TM Ty := do
         "declare type T = string | bigint and write T | null")
   match t with
   | .predicate s _ _ => reject s "type guards are not supported: the tag test and call-site narrowing must be checked"
-  | .function s _ _ => reject s "a function type may stand only as the type of a parameter of a function for now; steps 33 and 34 of the plan add the rest"
+  | .function s _ _ => reject s "a function type may stand only as the type of a parameter of a function for now; step 36 of the plan adds the rest"
   | .keyword s "bigint" =>
     requireFeature s .bigint
     return .bigint
@@ -3549,7 +3549,7 @@ def fnValueBody (fuel : Nat) (tr : Env → Option Ty → Expr → TM Code) (env 
   for l in env.locals do
     if body.mentions l.name then
       if l.binding == .fn then
-        reject s s!"a function value may not read the local function '{l.name}' yet; step 33 of the plan adds it"
+        reject s s!"a function value may not read the local function '{l.name}' yet; step 36 of the plan adds it"
       unless l.type.stableCapture do
         reject s s!"a function value may read only variables that hold a primitive or a function value, and '{l.name}' does not; step 35 of the plan adds the rest"
       if body.changesName l.name then
