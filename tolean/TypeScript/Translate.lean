@@ -1346,6 +1346,22 @@ def freshInlineName (span : Span) (stem : String) (forbidden : List String) : TM
   orReject ((List.range (forbidden.length + 1)).map (fun n => s!"{stem}{n + 1}") |>.find?
     (!forbidden.contains ·)) span "could not allocate a fresh inline-object name"
 
+/-- The shared check of a type that a composite value may hold: a field of
+an interface or of an error class, an element of an array, a tuple or a
+set, or a key or value of a map or a Record. Every type that names data
+qualifies, nested in any way; a function value and a regular expression do
+not. A named interface or Record counts by its name, because its own
+declaration checked its fields. `fuel` bounds the nesting. -/
+def fieldTy : Nat → Ty → Bool
+  | 0, _ => false
+  | _, .bigint | _, .number | _, .boolean | _, .string | _, .null | _, .enum _ | _, .literal _
+  | _, .tagged .. | _, .date | _, .param _ => true
+  | fuel + 1, .nullable t | fuel + 1, .optional t | fuel + 1, .array t | fuel + 1, .set t =>
+    fieldTy fuel t
+  | fuel + 1, .map k v => fieldTy fuel k && fieldTy fuel v
+  | fuel + 1, .tuple ts | fuel + 1, .struct _ ts => ts.all (fieldTy fuel)
+  | _, .regexp | _, .fn .. => false
+
 /-- The caller supplies the recursive translation as a monadic value. Keeping
 this wrapper outside the recursive group lets type translation recurse
 structurally, so certificates can compute it in the kernel. -/
@@ -5389,12 +5405,21 @@ def hoistedArgType (env : Env) (name : String) : List Stmt → Option Ty
   | .varDecl _ _ :: rest => hoistedArgType env name rest
   | _ => none
 
-/-- The type that an object literal `init`, the value of `name`, takes from
-a later `throw` (`hoistedArgType`). -/
+/-- The type that a construction `init`, the value of `name`, takes from a
+later `throw` (`hoistedArgType`): an object literal, an array literal or a
+`new`. Such an expression is typed by the type that its place expects, as
+it is in an argument, a return or an annotated constant. -/
 def objectArgType (env : Env) (name : String) (init : Expr) (rest : List Stmt) : Option Ty :=
   match init with
-  | .object .. => hoistedArgType env name rest
+  | .object .. | .array .. | .new .. => hoistedArgType env name rest
   | _ => none
+
+/-- The binding of the local that `d` declares with the value `init`. A map
+or set that moved out of a `throw` to a hoisted name is only the argument
+of the error, so the function owns no map to change. -/
+def declBinding (env : Env) (d : VarDecl) (init : Expr) (rest : List Stmt) : Binding :=
+  if d.type.isNone && (objectArgType env d.name init rest).isSome then .const
+  else varBinding d.kind init
 
 def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : List Stmt)
     (tail : Tail) : TM IR.Body := do
@@ -5483,7 +5508,7 @@ def translateVariable (fuel : Nat) (env : Env) (s : Span) (d : VarDecl) (rest : 
         if code.type.assignableTo t then pure t
         else reject s "the value does not have the declared type"
       | none => pure code.type
-    let env' ← declare env s d.name (varBinding d.kind init) type
+    let env' ← declare env s d.name (declBinding env d init rest) type
     return .let d.name (withType code.value type code.type) (← translateStatements fuel env' tail rest)
 
 def translateIf (fuel : Nat) (env : Env) (s : Span) (test : Expr) (thenBranch : Stmt)
@@ -5826,6 +5851,7 @@ def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams 
       if typeParams.contains field then
         reject f.span s!"'{field}' would hide the type parameter {field} in Lean; choose another name"
       let type ← translateFieldType f.span f.optional field f.type (translateType f.type)
+      unless fieldTy 16 type do reject f.span "a field may not hold a function or a regular expression"
       -- Lean's kernel accepts a structure that refers to itself only with
       -- its own type parameters, in order.
       unless type.namesSelfWith ⟨(← get).file, name⟩ (typeParams.map .param) do
@@ -6764,8 +6790,10 @@ def prepareInline (decl : Decl) : TM Unit := do
   modify fun c => { c with inlineStructs := shapes }
 
 /-- No alias can change a value of the type `t`: a primitive, or a
-`ReadonlyArray` or a `readonly` tuple whose parts are of such types, or an interface or object type of the module whose fields
-are all `readonly` and of such types. `fuel` bounds the aliases and
+`ReadonlyArray`, a `readonly` tuple, a `ReadonlySet`, a `ReadonlyMap` or a
+`Readonly<Record<K, V>>` whose parts are of such types, or an interface or
+object type of the module whose fields are all `readonly` and of such
+types. Every caller gets the same answer. `fuel` bounds the aliases and
 interfaces that it unfolds. The recursion is on `fuel` alone, so that the
 kernel can run the check in a certificate. -/
 def readonlyType (m : Module) : Nat → TypeExpr → Bool
@@ -6778,6 +6806,8 @@ def readonlyType (m : Module) : Nat → TypeExpr → Bool
   | fuel + 1, .ref _ "ReadonlyArray" [t] => readonlyType m fuel t
   | fuel + 1, .ref _ "ReadonlySet" [t] => readonlyType m fuel t
   | fuel + 1, .ref _ "ReadonlyMap" [k, v] => readonlyType m fuel k && readonlyType m fuel v
+  | fuel + 1, .ref _ "Readonly" [.ref _ "Record" [k, v]] =>
+    readonlyType m fuel k && readonlyType m fuel v
   | fuel + 1, .ref _ name [] =>
     m.decls.any fun
       | .interface _ _ n [] fields => n == name && fields.all fun f =>
@@ -6809,43 +6839,24 @@ def Ty.declRefsList : List Ty → List DeclRef
 
 end
 
-/-- The type of a field of an error may be a primitive, a literal union of
-strings, or a named interface with no type parameters whose field types
-are of these kinds too. A tag field of one string literal counts as well.
-`fuel` bounds the nesting of interfaces. -/
-def errorFieldTy (structs : List StructInfo) : Nat → Ty → Bool
-  | _, .bigint | _, .number | _, .boolean | _, .string | _, .enum _ | _, .literal _ => true
-  | fuel + 1, .struct ref [] =>
-    match structs.find? (·.ref == ref) with
-    | some i => !i.anonymous && i.key.isNone && i.typeParams.isEmpty &&
-      i.fields.all fun f => errorFieldTy structs fuel f.2
-    | none => false
-  | _, _ => false
-
 /-- The type of a parameter of an error class. A field, which is a readonly
-parameter, may also hold an interface of the file whose fields are all
-readonly and required, so that the error holds the argument unchanged. A
-plain parameter only serves the message. -/
+parameter, may hold any type that `fieldTy` allows for a field of an
+interface, as long as no alias can change it (`readonlyType`),
+so that the error holds the argument unchanged. A plain parameter only
+serves the message. -/
 def errorParamType (s : Span) (field : Bool) (type : TypeExpr) : TM Ty := do
   let ty ← translateType type
-  match ty with
-  | .bigint | .number | .boolean | .string | .enum _ => return ty
-  | .map _ _ =>
-    reject s "an error field may not be a map yet; see https://github.com/shihangw/tolean/issues/484"
-  | .struct ref _ =>
-    let ctx ← get
-    if IR.isDictionaryRef ref || (ctx.knownStructs.find? (·.ref == ref)).any (·.key.isSome) then
-      reject s "an error field may not be a Record yet; see https://github.com/shihangw/tolean/issues/484"
-    unless field do
-      reject s ("a plain parameter of an error class must be a bigint, a number, a boolean, a string " ++
-        "or a literal union of strings")
-    unless errorFieldTy ctx.knownStructs 16 ty && readonlyType ⟨ctx.errorScope⟩ 16 type do
-      reject s ("an error field of an object type must be a named interface of this file whose fields are " ++
-        "readonly, required, and a bigint, a number, a boolean, a string, a literal union of strings " ++
-        "or such an interface")
-    return ty
-  | _ => reject s ("a parameter of an error class must be a bigint, a number, a boolean, a string, " ++
-      "a literal union of strings, or for a readonly field, an interface with readonly fields")
+  if ty matches .bigint | .number | .boolean | .string | .enum _ then return ty
+  unless field do
+    reject s ("a plain parameter of an error class must be a bigint, a number, a boolean, a string " ++
+      "or a literal union of strings")
+  unless fieldTy 16 ty do
+    reject s "an error field may not hold a function or a regular expression"
+  unless readonlyType ⟨(← get).errorScope⟩ 16 type do
+    reject s ("an error field must have a type that no alias can change: a primitive, a literal union, " ++
+      "ReadonlyArray, a readonly tuple, ReadonlySet, ReadonlyMap, Readonly<Record<K, V>>, or an " ++
+      "interface whose fields are readonly and required, each of these kinds")
+  return ty
 
 /-- Translate the types, literal unions and imports before the error class
 `name`, so that its parameters can name them. The caller discards the
@@ -7027,7 +7038,7 @@ def constantInitError (earlier : List String) (literals : Bool) : Expr → Optio
   | e => some (e.span, "a top-level const initializer must be a constant expression of literals, operators and earlier constants")
 where
   readonlyMessage : String :=
-    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields or ReadonlyMap<K, V>, or an array must end in 'as const', so that no alias can change it"
+    "a top-level array, object, map or set constant must have a readonly type, such as ReadonlyArray<T> of an interface with readonly fields, ReadonlyMap<K, V> or Readonly<Record<K, V>>, or an array must end in 'as const', so that no alias can change it"
   constantElemsError (earlier : List String) : List Expr → Option (Span × String)
     | [] => none
     | .spread s _ :: _ => some (s, "a spread is not supported in a top-level const initializer")
@@ -7120,8 +7131,8 @@ where
     | .spread _ v :: ps => newTableIn v || propsIn ps
     | _ :: ps => propsIn ps
 
-/-- `readonlyType` as main had it, before `ReadonlySet` and `ReadonlyMap`
-counted as readonly types. -/
+/-- `readonlyType` as main had it, before `ReadonlySet`, `ReadonlyMap` and
+`Readonly<Record<K, V>>` counted as readonly types. -/
 def mainReadonlyType (m : Module) : Nat → TypeExpr → Bool
   | 0, _ => false
   | _, .keyword _ name => ["number", "bigint", "boolean", "string"].contains name
@@ -7149,7 +7160,8 @@ def plainConstNames (decls : List Decl) : List String :=
 
 /-- Main refused the plain constant `d` of `m`, after the constants that
 `earlier` names, only because this change counts its declared type as
-readonly: the type uses `ReadonlySet` or `ReadonlyMap`, and without that
+readonly: the type uses `ReadonlySet`, `ReadonlyMap` or
+`Readonly<Record<K, V>>`, and without that
 the initializer is not a constant expression. -/
 def newReadonlyConst (m : Module) (earlier : List String) (d : VarDecl) : Bool :=
   match d.type, d.init with
@@ -7161,7 +7173,8 @@ def newReadonlyConst (m : Module) (earlier : List String) (d : VarDecl) : Bool :
 /-- `m` uses a form of module constant that main refused, so main refused
 the whole module. The forms are a destructuring constant, a constant that
 constructs a map or a set, and a constant that is a constant expression
-only because its declared type uses `ReadonlySet` or `ReadonlyMap`. In such
+only because its declared type uses `ReadonlySet`, `ReadonlyMap` or
+`Readonly<Record<K, V>>`. In such
 a module every constant must refuse `as const` on an operand that is not a
 literal, as TypeScript does (TS1355), and the readonly check runs. Any
 other module keeps main's behavior. -/
