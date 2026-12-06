@@ -161,6 +161,11 @@ type gen struct {
 	// written. gc tests the bound of xs[a:] before the other checks of an
 	// expression, so a slice bound comes first in the checks of a statement.
 	checks, lineChecks int
+	// The statement or hoisted operand being written has an ordinary check:
+	// an index or a division outside calls, len and logical operations. gc
+	// evaluates those operations first, so the subset refuses a check inside
+	// one that follows an ordinary check (Pure.orderScope).
+	ordinary bool
 // The expression being written cannot contain xs[a:], because it is an
 // append argument or its printed position may follow an earlier check.
 	noSlice bool
@@ -176,6 +181,19 @@ func (g *gen) line(format string, args ...any) {
 	fmt.Fprintf(&g.out, format, args...)
 	g.out.WriteString("\n")
 	g.lineChecks = g.checks
+	g.ordinary = false
+}
+
+// hoisted writes the operands of a call, len or a logical operation, which
+// gc evaluates before the other operands of the statement. Their checks
+// would then precede an ordinary check written earlier, so after one they
+// have none. Inside, the order rule starts afresh.
+func (g *gen) hoisted(write func()) {
+	ordinary, noDivide := g.ordinary, g.noDivide
+	g.noDivide = noDivide || ordinary
+	g.ordinary = false
+	write()
+	g.ordinary, g.noDivide = ordinary, noDivide
 }
 
 func (g *gen) fresh() string {
@@ -519,12 +537,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		args := make([]string, len(f.params))
 		// gc evaluates a call before the other operands, so its arguments
 		// neither divide nor index; the subset refuses the mix.
+		g.hoisted(func() {
 		saved := g.noDivide
 		g.noDivide = true
 		for i, p := range f.params {
 			args[i], _ = g.expr(p, depth-1)
 		}
 		g.noDivide = saved
+		})
 		return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), false
 	}
 	switch t {
@@ -536,10 +556,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		}
 		if g.chance(0.1) {
 			// gc evaluates len before the other operands, as a call.
+			var a string
+			var c bool
+			g.hoisted(func() {
 			saved := g.noDivide
 			g.noDivide = true
-			a, c := g.expr(tString, depth-1)
+				a, c = g.expr(tString, depth-1)
 			g.noDivide = saved
+			})
 			if t == tInt {
 				return "len(" + a + ")", c
 			}
@@ -588,11 +612,15 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			return "!(" + a + ")", c
 		case 1:
 			op := []string{"&&", "||"}[g.pick(2)]
-			a, ca := g.expr(tBool, depth-1)
+			var a, b string
+			var ca, cb bool
+			g.hoisted(func() {
+				a, ca = g.expr(tBool, depth-1)
 			saved := g.noDivide
 			g.noDivide = true
-			b, cb := g.expr(tBool, depth-1)
+				b, cb = g.expr(tBool, depth-1)
 			g.noDivide = saved
+			})
 			return "(" + a + " " + op + " " + b + ")", ca && cb
 		case 2:
 			it := []ty{tInt, tInt64}[g.pick(2)]
@@ -780,6 +808,7 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 		l.used = true
 		g.panics = true
 		g.checks++
+		g.ordinary = true
 		return fmt.Sprintf("%s[%d][%d]", l.name, g.pick(3), g.pick(3)), true
 	}
 	ls := g.slices(t)
@@ -816,6 +845,7 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	l.used = true
 	g.panics = true
 	g.checks++
+	g.ordinary = true
 	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
 	// range.
 	return fmt.Sprintf("%s[%s]", base, i), true
@@ -848,7 +878,7 @@ func (g *gen) index(t ty, depth int) (string, bool) {
 	var s, i string
 	if g.chance(0.5) {
 		used := g.usedSet()
-		checks, panics := g.checks, g.panics
+		checks, panics, ordinary := g.checks, g.panics, g.ordinary
 		s, _ = g.expr(tString, depth)
 // Keep slice bounds out of the index, which follows the string's checks.
 saved := g.noSlice
@@ -857,7 +887,7 @@ g.noSlice = true
 g.noSlice = saved
 		if !ok {
 			g.restoreUsed(used)
-			g.checks, g.panics = checks, panics
+			g.checks, g.panics, g.ordinary = checks, panics, ordinary
 			return "", false
 		}
 		i = e
@@ -870,6 +900,7 @@ g.noSlice = saved
 	}
 	g.panics = true
 	g.checks++
+	g.ordinary = true
 	return fmt.Sprintf("%s(%s[%s])", t, s, i), true
 }
 
@@ -917,6 +948,7 @@ func (g *gen) division(t ty, op string, depth int) (string, bool) {
 	}
 	g.panics = true
 	g.checks++
+	g.ordinary = true
 	return "(" + a + " " + op + " " + b + ")", false
 }
 
@@ -935,11 +967,13 @@ func (g *gen) panicking(t ty) (string, bool) {
 	}
 	f := fs[g.pick(len(fs))]
 	args := make([]string, len(f.params))
+	g.hoisted(func() {
 	for i, p := range f.params {
 		g.literalStrings = g.inLoop && p == tString
 		args[i], _ = g.expr(p, 1)
 		g.literalStrings = false
 	}
+	})
 	g.panics = true
 	g.checks++
 	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), true
@@ -1137,9 +1171,11 @@ func (g *gen) multiCall(ts []ty) (string, []ty, bool) {
 	}
 	f := fs[g.pick(len(fs))]
 	args := make([]string, len(f.params))
+	g.hoisted(func() {
 	for i, p := range f.params {
 		args[i], _ = g.expr(p, 1)
 	}
+	})
 	g.panics = g.panics || f.panics
 	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), f.results(), true
 }
