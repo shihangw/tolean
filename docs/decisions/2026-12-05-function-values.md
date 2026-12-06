@@ -143,6 +143,21 @@ function that passes a function value, until the IR evaluator applies
 `Val.fn` and `calls_agree` covers it. The section on certificates below
 still describes the goal.
 
+Update, 2026-12-06 (fifth slice): the IR evaluator now gives an arrow
+function a value. The output's `ExprExt.lam` holds the file, the parameter
+names and the source body of the arrow function, and the IR evaluator makes
+the same `Val.fn` from them that the interpreter makes. This departs from the
+record, because the IR value names the source body, not a lifted
+definition. The copy of the captured variables now lists each name once, in
+sorted order. Before, it followed the order of the interpreter's list of
+variables, and the proofs know only that both evaluators read the same
+value for each name, not that the lists have the same order. So
+`program_sound` now covers a call that passes an arrow function, until the
+callee applies it. The IR evaluator still gives no value for an application
+(`ExprExt.applyFn`), and the certifier still refuses the caller. Applying a
+function value needs the lifted definitions and a relation between each one
+and the body that the interpreter runs, which the next slice adds.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and

@@ -365,8 +365,13 @@ inductive ExprExt where
   parameter of a function type, `f(a, b)` or `f()`. -/
   | applyFn
   /-- `(fun x y => b)` on `b`, and `(fun _ => b)` when `params` is empty: an
-  arrow function that a call passes to a parameter of a function type. -/
-  | lam (params : List String)
+  arrow function that a call passes to a parameter of a function type. It
+  also holds the arrow function as the source writes it, for the IR's
+  meaning: the file that declares it, the names of its parameters
+  (`Eval.fnParams`), and its body. The function value that it gives names
+  that body, as the interpreter's does (`Eval.fnValue`), and the output
+  prints none of it. -/
+  | lam (params : List String) (file : String) (sourceParams : Option (List String)) (body : Syntax.Stmt)
 deriving BEq, Repr, Inhabited, DecidableEq
 
 /-- An operation on maps or sets, whose output names `JSMap` or `JSSet`. -/
@@ -722,7 +727,7 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
     s!"({(names.ref thrown).1}.{tolean.IR.memberName cls} {" ".intercalate kept})"
   | .applyFn, [f] => s!"({argument f} ())"
   | .applyFn, f :: args => s!"({argument f} {" ".intercalate (args.map argument)})"
-  | .lam params, [b] =>
+  | .lam params .., [b] =>
     let binders := if params.isEmpty then "_" else " ".intercalate (params.map tolean.IR.identName)
     s!"fun {binders} => {b}"
   | _, _ => ""

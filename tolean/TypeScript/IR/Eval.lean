@@ -431,16 +431,14 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .closure params body => match args with
       | [] => some (.closure params body)
       | _ => none
-    -- A call of a function value gives no value yet. The output's function
-    -- value is a Lean function, and this evaluator does not find the lifted
-    -- function that a `Val.fn` stands for until the translator admits
-    -- function values (plan step 33). So `program_sound` says nothing yet
-    -- about a call that applies one.
+    -- A call of a function value gives no value yet. A `Val.fn` names the
+    -- source body of its arrow function, and this evaluator does not find
+    -- the output of that body yet (plan step 33). So `program_sound` says
+    -- nothing yet about a call that applies one.
     | .applyFn => none
-    -- An arrow function gives no value yet: the evaluator does not find the
-    -- lifted function that a `Val.fn` stands for (plan step 33). So
-    -- `program_sound` says nothing yet about a call that passes one.
-    | .lam _ => none
+    -- `Expr.eval` gives the value of an arrow function, from the variables
+    -- in scope rather than from the values of its arguments.
+    | .lam .. => none
     -- `Thrown.«C» m a b` is the object that `new C(m, a, b)` makes: the
     -- message, then the fields.
     | .errorCase _ cls fields => match args with
@@ -599,7 +597,13 @@ def Expr.eval (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     let .int x ← ρ.lookup name | none
     let .int y ← Expr.eval fs fuel ρ a | none
     return .int (op.apply x y)
-  | .ext op args => do op.apply (← Expr.evalList fs fuel ρ args)
+  -- `fun x => b` is the function value that the interpreter makes of the
+  -- arrow function that it stands for (`Eval.fnValue`): it names the source
+  -- body, with a copy of the variables that the body reads. The evaluator
+  -- does not apply it yet (`ExprExt.applyFn`).
+  | .ext op args => match op with
+    | .lam _ file sourceParams body => do Eval.fnCopy file ρ (← sourceParams) body
+    | op => do op.apply (← Expr.evalList fs fuel ρ args)
   -- `fun x => body` runs on each element in order, as the callback of the
   -- source's method does, and `List.any`, `List.all` and `List.find?` stop
   -- where it does. `List.find?` gives `none` when no element passes, which is

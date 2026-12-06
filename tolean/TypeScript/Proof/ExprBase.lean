@@ -48,6 +48,15 @@ attribute [simp] EStateM.bind_ok EStateM.map_ok
   simp [tooDeep, get, getThe, MonadStateOf.get, EStateM.get, throw, throwThe, MonadExceptOf.throw,
     EStateM.throw, bind, EStateM.bind]
 
+/-- An operation other than an arrow function gets the values of its
+arguments. -/
+theorem eval_ext_ne {fs : List (DeclRef × List String × IR.Body)} {fuel : Nat} {ρ : Eval.Env N}
+    {op : IR.ExprExt} {args : List IR.Expr} (h : ∀ p f q b, op ≠ .lam p f q b) :
+    IR.Expr.eval fs fuel ρ (.ext op args) = (IR.Expr.evalList fs fuel ρ args).bind op.apply := by
+  cases op
+  case lam p f q b => exact absurd rfl (h p f q b)
+  all_goals simp only [IR.Expr.eval]; rfl
+
 theorem checkName_ok {sp : Span} {name r : String} {s s' : Ctx} {quoted : Bool} :
     checkName sp name quoted s = .ok r s' → r = name ∧ s' = s := by
   simp only [checkName, ite_state]
@@ -154,18 +163,18 @@ def Resolves (m : Eval.Scope) (env : Translate.Env) : Prop :=
     ConstantNames m env
 
 /-- The functions, string enums, error classes, local functions and module
-constants that code may name. A branch or a loop body keeps them, and changes
-only the locals. -/
+constants that code may name, and the file. A branch or a loop body keeps
+them, and changes only the locals. -/
 def globals (env : Translate.Env) :
-    List FnInfo × List EnumValue × List ClassInfo × List LocalFn × List ConstantInfo :=
-  (env.functions, env.enums, env.classes, env.localFns, env.constants)
+    List FnInfo × List EnumValue × List ClassInfo × List LocalFn × List ConstantInfo × String :=
+  (env.functions, env.enums, env.classes, env.localFns, env.constants, env.file)
 
 theorem Resolves.congr {m : Eval.Scope} {env env' : Translate.Env} (h : Resolves m env)
     (hg : globals env' = globals env) : Resolves m env' := by
   simp only [globals, Prod.mk.injEq] at hg
   exact ⟨fun f hf => h.1 f (hg.1 ▸ hf), fun e he => h.2.1 e (hg.2.1 ▸ he),
     fun c hc => h.2.2.1 c (hg.2.2.1 ▸ hc), h.2.2.2.1,
-    h.2.2.2.2.congr hg.2.2.2.2 hg.2.1⟩
+    h.2.2.2.2.congr hg.2.2.2.2.1 hg.2.1 hg.2.2.2.2.2⟩
 
 /-- A scope with the same globals has the same local functions, which change
 the same locals. -/
@@ -186,7 +195,7 @@ theorem Scoped.congr {m : Eval.Scope} {env env' : Translate.Env} {ρ : Eval.Env 
     (hl : ∀ name, env'.has name = env.has name) : Scoped m env' ρ := by
   have hc : env'.constants = env.constants := by
     simp only [globals, Prod.mk.injEq] at hg
-    exact hg.2.2.2.2
+    exact hg.2.2.2.2.1
   exact ⟨fun name => by rw [hl]; exact h.1 name,
     Resolves.congr h.2.1 hg, ConstantValues.congr h.2.2 hc⟩
 
@@ -2208,7 +2217,7 @@ theorem translateNullComparison_sound {F : Nat}
         all_goals
           first
           | exact False.elim (by simpa using hop)
-          | cases isEq <;> simp [nullOp?, IR.Expr.eval, IR.Expr.evalList, hx] at hv
+          | cases isEq <;> simp +decide [IR.Expr.eval, IR.Expr.evalList, hx] at hv
       | some w =>
         have hw' := key w hx
         let kind : IR.MatchNullKind :=
@@ -3382,7 +3391,8 @@ theorem arrayCall_sound {s : Span} {method : String} {elem : Ty} {xs : Code} {ar
       split at h
       · simp only [pure_bind, bind_ok, requireFeature_ok, orReject_ok, pure_ok] at h
         obtain ⟨-, s₁, ⟨-, rfl⟩, op, s₂, ⟨hop, rfl⟩, rfl, -⟩ := h
-        simp only [IR.Expr.eval, IR.Expr.evalList] at hv
+        rw [eval_ext_ne (by rcases includesOp_some hop with rfl | rfl <;> simp)] at hv
+        simp only [IR.Expr.evalList] at hv
         cases hx : IR.Expr.eval fs fuel ρ xs.value with
         | none => simp [hx] at hv
         | some w =>
