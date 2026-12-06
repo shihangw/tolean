@@ -116,6 +116,8 @@ type Value =
   | { utf16: Array<number> }
   | Array<Value>
   | { object: Array<[string, Value]> }
+  | { map: Array<[Value, Value]> }
+  | { set: Array<Value> }
   | { error: [string, Array<[string, Value]>] };
 
 const bitsOf = (x: number): string => {
@@ -145,6 +147,8 @@ function encode(x: unknown): Value {
     case 'object':
       if (x === null) return null;
       if (Array.isArray(x)) return x.map(encode);
+      if (x instanceof Map) return { map: [...x].map(([k, v]): [Value, Value] => [encode(k), encode(v)]) };
+      if (x instanceof Set) return { set: [...x].map(encode) };
       return { object: Object.entries(x).map(([k, v]): [string, Value] => [k, encode(v)]) };
     default:
       throw new Error(`no value of the subset: ${String(x)}`);
@@ -159,6 +163,8 @@ function decode(v: Value): unknown {
   if ('bigint' in v) return BigInt(v.bigint);
   if ('number' in v) return ofBits(v.number);
   if ('error' in v) throw new Error('an error object is never an argument');
+  if ('map' in v) return new Map(v.map.map(([k, x]) => [decode(k), decode(x)]));
+  if ('set' in v) return new Set(v.set.map(decode));
   return Object.fromEntries(v.object.map(([k, x]) => [k, decode(x)]));
 }
 
@@ -170,6 +176,8 @@ function canonical(v: Value): string {
     if ('number' in w) return { number: Number.isNaN(ofBits(w.number)) ? 'NaN' : w.number };
     if ('bigint' in w || 'undefined' in w || 'utf16' in w) return w;
     if ('error' in w) return { error: [w.error[0], w.error[1].map(([k, x]) => [k, strip(x)])] };
+    if ('map' in w) return { map: w.map.map(([k, x]) => [strip(k), strip(x)]) };
+    if ('set' in w) return { set: w.set.map(strip) };
     return { object: w.object.map(([k, x]) => [k, strip(x)]) };
   };
   return JSON.stringify(strip(v));
@@ -2219,6 +2227,97 @@ test('error fields of literal unions and readonly interfaces agree with Node', a
         }
       }
     }
+  }
+});
+
+test('error fields and values of Records, maps and sets agree with Node', async () => {
+  const fixtures: Array<{ file: string; name: string; calls: Array<Array<unknown>> }> = [
+    { file: 'errorFieldRecordDetail.ts', name: 'ship',
+      calls: [['a-1', -2n, 5, 10], ['b', 3n, 11.5, 10], ['c', 3n, 1, 10]] },
+    { file: 'errorFieldCollections.ts', name: 'stock',
+      calls: [['a', -1n, 2.5], ['b', 4n, 0]] },
+    { file: 'recordFieldPositions.ts', name: 'box', calls: [['a', 1], ['', -0]] },
+    { file: 'recordFieldPositions.ts', name: 'inline', calls: [['s']] },
+    { file: 'recordFieldPositions.ts', name: 'named', calls: [['s']] },
+    { file: 'recordFieldPositions.ts', name: 'pair', calls: [['s']] },
+  ];
+  for (const { file, name, calls } of fixtures) {
+    const source = readFileSync(new URL(`./corpus/translate/accept/${file}`, import.meta.url), 'utf8');
+    const run = spawnSync(tolean, ['interpret'], {
+      input: JSON.stringify({ programs: [{ source,
+        calls: calls.map((args) => ({ function: name, args: args.map(encode) })) }] }),
+      encoding: 'utf8',
+    });
+    expect(run.status, run.stderr).toBe(0);
+    const lean = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+    expect(lean?.parsed).toBe(true);
+    if (lean === undefined || !lean.parsed) continue;
+    expect(lean.accepted, file).toBe(true);
+    for (const target of [ts.ScriptTarget.ES2015, ts.ScriptTarget.ESNext]) {
+      const dir = mkdtempSync(join(tmpdir(), 'tolean-record-fields-'));
+      const path = join(dir, 'case.mjs');
+      writeFileSync(path, ts.transpileModule(source, {
+        compilerOptions: { target, module: ts.ModuleKind.ESNext },
+      }).outputText);
+      const mod = await import(pathToFileURL(path).href);
+      for (const [i, args] of calls.entries()) {
+        let actual: { value: unknown } | { throws: unknown };
+        try { actual = { value: mod[name](...args) }; } catch (error) { actual = { throws: error }; }
+        const result = lean.results[i];
+        expect(result).not.toBeNull();
+        if ('throws' in actual) {
+          expect(result !== null && result !== undefined && 'throws' in result
+            ? canonical(result.throws) : 'did not throw', `${file} ${i}`).toBe(shownThrow(actual.throws));
+        } else {
+          expect(result !== null && result !== undefined && 'value' in result
+            ? canonical(result.value) : 'did not return', `${file} ${i}`).toBe(canonical(encode(actual.value)));
+        }
+      }
+    }
+  }
+});
+
+test('a reader outside the translated file lists the error detail with Object.entries (#484)', async () => {
+  const source = readFileSync(new URL('./corpus/translate/accept/errorFieldRecordDetail.ts', import.meta.url), 'utf8');
+  const calls: Array<[string, bigint, number, number]> = [['a-1', -2n, 5, 10], ['b', 3n, 11.5, 10]];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source,
+      calls: calls.map((args) => ({ function: 'ship', args: args.map(encode) })) }] }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const lean = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (lean === undefined || !lean.parsed) throw new Error('not parsed');
+  expect(lean.accepted).toBe(true);
+  // The reader of the issue, outside the translated file.
+  const describe = (detail: object): string =>
+    Object.entries(detail).map(([key, value]) => `${key}=${String(value)}`).join(' ');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-record-reader-'));
+  writeFileSync(join(dir, 'detail.mjs'), ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  writeFileSync(join(dir, 'reader.mjs'), `import { ShipError } from './detail.mjs';
+export function describe(error) {
+  if (error instanceof ShipError) {
+    return Object.entries(error.detail).map(([key, value]) => key + '=' + String(value)).join(' ');
+  }
+  return 'unknown';
+}
+export { ship } from './detail.mjs';
+`);
+  const mod = await import(pathToFileURL(join(dir, 'reader.mjs')).href);
+  const expected = ['sku=a-1 count=-2', 'atMs=11.5 cutoffMs=10 carrier=null'];
+  for (const [i, args] of calls.entries()) {
+    let line = 'did not throw';
+    try { mod.ship(...args); } catch (error) { line = mod.describe(error); }
+    expect(line).toBe(expected[i]);
+    const result = lean.results[i];
+    if (result === null || result === undefined || !('throws' in result)) throw new Error('Lean did not throw');
+    const thrown = result.throws;
+    if (thrown === null || typeof thrown !== 'object' || !('error' in thrown)) throw new Error('not an error');
+    const detail = thrown.error[1].find(([k]) => k === 'detail')?.[1];
+    if (detail === undefined) throw new Error('no detail');
+    expect(describe(decode(detail) as object)).toBe(expected[i]);
   }
 });
 
