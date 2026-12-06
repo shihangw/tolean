@@ -336,3 +336,42 @@ func TestGeneratedCheckOrder(t *testing.T) {
 		t.Fatalf("missing coverage: logical=%d calls=%d", logical, calls)
 	}
 }
+
+// TestElementSetIndex checks that no generated xs[i] = e with a checked e
+// reads xs[a:] in i. The subset refuses that statement, and the string
+// translation then fails on another construct (#498).
+func TestElementSetIndex(t *testing.T) {
+	sets := 0
+	for _, seed := range append([]int64{1597463007, 141, 667750276}, sliceGuardSeeds...) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			source := programSource(seed, 100)
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "gen.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				a, ok := n.(*ast.AssignStmt)
+				if !ok || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
+					return true
+				}
+				ix, ok := a.Lhs[0].(*ast.IndexExpr)
+				if !ok || !hasCheck(a.Rhs[0]) {
+					return true
+				}
+				sets++
+				ast.Inspect(ix.Index, func(m ast.Node) bool {
+					if _, slice := m.(*ast.SliceExpr); slice {
+						t.Errorf("%s: the index reads xs[a:] before a checked value: %s",
+							fset.Position(a.Pos()), source[a.Pos()-1:a.End()-1])
+					}
+					return true
+				})
+				return true
+			})
+		})
+	}
+	if sets == 0 {
+		t.Fatal("no element set with a checked value")
+	}
+}

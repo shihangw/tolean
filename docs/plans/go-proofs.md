@@ -103,7 +103,8 @@ For plain nested indices, `e` precedes their deferred
 checks. The target index is checked last in both cases. Other checked
 indices with a checked `e` stay refused when they need eager or hoisted
 phases, including conversions, unary plus, fields reached through another
-index and computations inside a nested index. The translator retains the source expression to
+index, computations inside a nested index and a slice expression
+`xs[a:]` in the index, such as `ys[xs[0:][k]] = xs[1] > 2` (#498). The translator retains the source expression to
 distinguish conversions that the IR erases
 ([decision](../decisions/2026-12-01-go-slice-assign.md)).
 

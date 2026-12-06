@@ -697,13 +697,18 @@ g.noSlice = saved
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
 	// xs[i] = e sets an element, after the index and the value, and panics
-	// when the index is out of range.
+	// when the index is out of range. The index reads no xs[a:], because gc
+	// tests its bound before a check in e, and the subset refuses that order
+	// (#498).
 	for n := g.pick(3); n > 0; n-- {
 		i := strconv.Itoa(g.pick(4))
 		if g.chance(0.5) {
+			saved := g.noSlice
+			g.noSlice = true
 			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
 				i = e
 			}
+			g.noSlice = saved
 		}
 		v, _ := g.values()(et, 1)
 		g.line("%s[%s] = %s", l.name, i, v)
