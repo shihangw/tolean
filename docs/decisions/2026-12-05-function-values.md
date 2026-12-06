@@ -81,6 +81,39 @@ declaration it runs, so it could not build a reference. The IR evaluator
 still needs a way to find the lifted function, which the next slice of
 step 33 settles.
 
+Update, 2026-12-05 (third slice): the translator now admits a parameter of
+a function type and translates a call of it to a Lean application. The IR
+evaluator applies a function value through the function table, as it calls a
+function of the program. The translator will lift each admitted function
+value to a definition of its own, and the interpreter's `Val.fn` will gain
+the source position of its arrow function. The pair of the file and that
+position is the reference: the lifted definition is listed under it, and
+the IR evaluator finds the body there. It binds the copied captures and then
+the arguments, as the interpreter does. `calls_agree` then extends to the
+lifted definitions, because each one is the translation of the body that
+the interpreter runs. Until a caller can pass a function value, the IR
+evaluator gives no value for a call of a parameter of a function type
+(`ExprExt.applyFn`). So `program_sound` holds for such a function, but it
+says nothing about a call of the parameter yet.
+
+Update, 2026-12-05 (third slice, review): the output types a parameter of a
+function type as a pure Lean function, but the third slice does not check
+that the function is pure. A function that changes its argument breaks the
+translation. For example, in `const n = f(p); return n + p.x;`, an `f` that
+sets `p.x` gives a different result in Node than in Lean. So the translator
+now refuses a function type when a parameter of it may hold an object: an
+array, a tuple, a map, a set, a `Date`, a `RegExp` or an interface value. It
+refuses every interface value, also one with only readonly fields, because
+the translator does not track readonly fields reliably. One assumption
+remains. The translation holds only for an `f` that gives the same result
+for the same arguments and does not throw. Otherwise `f(1n) - f(1n)` could
+be nonzero in Node, and a throw would leave the Lean value meaningless.
+`program_sound` says nothing about calls of `f`, and the certifier refuses
+these functions, so no certificate relies on the assumption. The next slice
+must apply the rule that a function value writes nothing outside itself to
+the arguments that an arrow function receives, as well as to its captures.
+It must also check that the arrow function cannot throw.
+
 ## Which function values are admitted
 
 A function value is admitted when its captures meet the rule above and

@@ -1084,6 +1084,29 @@ theorem translateMathCall_sound {tr : Expr → TM Code} {env : Translate.Env}
       rcases hf with rfl | rfl <;> simp [Eval.mathCall, hxs]
     · simp at h
 
+/-- The translation of a call of a parameter of a function type applies the
+parameter. -/
+theorem translateApply_code {fuel : Nat} {env : Translate.Env} {s : Span} {name : String} {ps : List Ty}
+    {r : Ty} {args : List Expr} {ctx ctx' : Ctx} {c : Code}
+    (h : translateApply fuel env s name ps r args ctx = .ok c ctx') :
+    ∃ outs, c.code = .ext .applyFn (.var name :: outs) := by
+  cases fuel with
+  | zero => simp [translateApply] at h
+  | succ fuel =>
+    simp only [translateApply, ite_state] at h
+    split at h
+    · simp at h
+      obtain ⟨_, _, -, -, rfl⟩ := h
+      exact ⟨_, rfl⟩
+    · simp at h
+
+/-- The IR evaluator applies no function value yet, so a call of a parameter
+of a function type gives no value. -/
+theorem eval_applyFn (ρ : Eval.Env N) (outs : List IR.Expr) :
+    IR.Expr.eval fs fuel ρ (.ext .applyFn outs) = none := by
+  simp only [IR.Expr.eval]
+  cases IR.Expr.evalList fs fuel ρ outs <;> simp [IR.ExprExt.apply]
+
 /-- A call of a function of the program: the output's call means what the
 source's call means, and it returns or throws what the source's call returns
 or throws (`CallSim`). -/
@@ -1109,6 +1132,18 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
     · subst hB
       simp at h
     simp only [hB, ite_false] at h
+    -- A call of a parameter of a function type gives no value in the IR
+    -- evaluator yet, and it is not a call of a function of the program.
+    rcases hp : env.fnParam? name with _ | ⟨ps, r⟩
+    rotate_left
+    · simp only [hp] at h
+      obtain ⟨outs, hcode⟩ := translateApply_code h
+      refine ⟨fun ρs ρo v _ _ hv => ?_, fun ref outs' hout => ?_⟩
+      · rw [hcode, eval_applyFn] at hv
+        cases hv
+      · rw [hcode] at hout
+        cases hout
+    simp only [hp] at h
     split at h
     · simp at h
     · simp at h
@@ -1494,7 +1529,11 @@ theorem exprCore_ident_sound {F : Nat}
         · cases hk
   | some l =>
     simp only [hl] at h
-    -- A local function may only be called.
+    -- A local function may only be called, and a function value may only
+    -- be called or passed where its function type is expected.
+    split at h
+    · simp at h
+    simp at h
     split at h
     · simp at h
     simp at h

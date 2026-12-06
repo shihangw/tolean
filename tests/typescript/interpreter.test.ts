@@ -426,6 +426,80 @@ export function later(): bigint { const r = apply((y: bigint) => y + w, 1n); con
   rmSync(dir, { recursive: true, force: true });
 });
 
+// Plan step 33: the translator admits a parameter of a function type, which
+// the function may call, pass on to another such parameter, or call in an
+// array callback, a loop or a local function. These are the forms of
+// corpus/translate/accept/functionParameters.ts, driven by calls that pass
+// arrow functions.
+test('function-typed parameters agree with Node', async () => {
+  const source = `
+function apply(f: (x: bigint) => bigint, x: bigint): bigint { return f(x); }
+function twice(f: (x: bigint) => bigint, x: bigint): bigint { return apply(f, apply(f, x)); }
+function pick(useFirst: boolean, f: (x: bigint) => bigint, g: (x: bigint) => bigint): bigint {
+  return apply(useFirst ? f : g, 1n);
+}
+function shout(message: () => string): string { return message() + "!"; }
+function sumWith(xs: bigint[], weight: (x: bigint, scale: number) => bigint): bigint {
+  let total = 0n;
+  for (const x of xs) total += weight(x, 2);
+  return total;
+}
+function mapWith(xs: bigint[], f: (x: bigint) => bigint): bigint[] { return xs.map((x) => f(x)); }
+function firstMatch(xs: string[], keep: (s: string) => boolean): string | null {
+  for (const s of xs) { if (keep(s)) return s; }
+  return null;
+}
+function viaLocal(f: (x: bigint) => bigint): bigint {
+  function inner(): bigint { return f(1n); }
+  return inner();
+}
+export function runTwice(k: bigint, x: bigint): bigint { return twice((y: bigint) => y * 2n + k, x); }
+export function runPick(b: boolean, k: bigint): bigint { return pick(b, (y: bigint) => y + k, (y: bigint) => y - k); }
+export function runShout(s: string): string { return shout(() => s); }
+export function runSum(xs: bigint[], k: bigint): bigint {
+  return sumWith(xs, (x: bigint, scale: number) => x * BigInt(scale) + k);
+}
+export function runMap(xs: bigint[], k: bigint): bigint[] { return mapWith(xs, (y: bigint) => y * k); }
+export function runFirst(xs: string[], p: string): string | null { return firstMatch(xs, (s: string) => s.startsWith(p)); }
+export function runLocal(k: bigint): bigint { return viaLocal((y: bigint) => y + k); }
+`;
+  const ints = fc.sample(fc.bigInt({ min: -50n, max: 50n }), { seed, numRuns: 20 });
+  const words = ['apple', 'avocado', 'banana', 'blueberry', ''];
+  const given = [
+    ...ints.flatMap((k, i) => {
+      const x = ints[(i + 1) % ints.length]!;
+      return [
+        { function: 'runTwice', args: [k, x] },
+        { function: 'runPick', args: [i % 2 === 0, k] },
+        { function: 'runSum', args: [ints.slice(0, i % 5), k] },
+        { function: 'runMap', args: [ints.slice(i % 7), k] },
+        { function: 'runLocal', args: [k] },
+      ];
+    }),
+    ...words.map(w => ({ function: 'runShout', args: [w] })),
+    ...['a', 'b', 'c', ''].map(p => ({ function: 'runFirst', args: [words, p] })),
+  ];
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, calls: given.map(call => ({
+      function: call.function, args: call.args.map(encode),
+    })) }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  if (!result?.parsed) throw new Error('function-typed parameters did not parse');
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-function-parameters-'));
+  const path = join(dir, 'main.mjs');
+  writeFileSync(path, ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  }).outputText);
+  const mod = await import(pathToFileURL(path).href) as Record<string, (...args: Array<unknown>) => unknown>;
+  for (const [index, call] of given.entries()) {
+    const expected = { value: encode(mod[call.function]!(...call.args)) };
+    expect(result.results[index], call.function).toEqual(expected);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('top-level constant expressions and readonly values agree with Node', async () => {
   const keys = ['low', 'high', 'mid', 'a', 'e', ''];
   const fixtures: Array<{ file: string; source?: string; calls: Array<{ function: string; args: Array<unknown> }> }> = [

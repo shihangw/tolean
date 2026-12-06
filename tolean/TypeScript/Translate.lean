@@ -70,6 +70,9 @@ inductive Ty where
   | date
   /-- An inferred flagless literal. `RegExp` parameter types stay refused. -/
   | regexp
+  /-- A function type `(x: A, y: B) => R`, the type of a parameter that
+  holds a function value. Parameter names do not matter. -/
+  | fn (params : List Ty) (result : Ty)
 deriving Repr, Inhabited
 
 -- `Ty` holds lists of itself, so Lean's derived `BEq` would not reduce in the
@@ -90,6 +93,7 @@ def Ty.beq : Ty → Ty → Bool
   | .param a, .param b => a == b
   | .map a a', .map b b' => Ty.beq a b && Ty.beq a' b'
   | .set a, .set b => Ty.beq a b
+  | .fn as a, .fn bs b => Ty.beqList as bs && Ty.beq a b
   | _, _ => false
 
 def Ty.beqList : List Ty → List Ty → Bool
@@ -233,6 +237,17 @@ def Ty.isObject : Ty → Bool
   | .array _ | .struct .. | .tagged .. | .tuple _ | .map .. | .set _ | .date | .regexp => true
   | _ => false
 
+/-- A value that is or may be an object, which a function that receives it
+could change. -/
+def Ty.holdsObject : Ty → Bool
+  | .nullable t | .optional t => t.holdsObject
+  | t => t.isObject
+
+/-- A function type, `(x: A) => R`. -/
+def Ty.isFn : Ty → Bool
+  | .fn .. => true
+  | _ => false
+
 /-- The element types of a tuple type. -/
 def Ty.tupleElems? : Ty → Option (List Ty)
   | .tuple ts => some ts
@@ -270,6 +285,7 @@ def Ty.lean : Ty → IR.Ty
   | .set t => .set t.lean
   | .date => .date
   | .regexp => .regexp
+  | .fn ps r => .fn (Ty.leanList ps) r.lean
 
 def Ty.leanList : List Ty → List IR.Ty
   | [] => []
@@ -325,6 +341,7 @@ def Ty.parameters : Ty → List String
   | .nullable t | .optional t | .array t | .set t => t.parameters
   | .tuple ts | .struct _ ts => Ty.parametersList ts
   | .map k v => k.parameters ++ v.parameters
+  | .fn ps r => Ty.parametersList ps ++ r.parameters
   | .bigint | .number | .boolean | .string | .null | .enum _ | .tagged _ _ | .literal _
   | .date | .regexp => []
 
@@ -344,6 +361,7 @@ def Ty.namesDecl (file name : String) : Ty → Bool
   | .nullable t | .optional t | .array t | .set t => t.namesDecl file name
   | .tuple ts => Ty.namesDeclList file name ts
   | .map k v => k.namesDecl file name || v.namesDecl file name
+  | .fn ps r => Ty.namesDeclList file name ps || r.namesDecl file name
   | .bigint | .number | .boolean | .string | .null | .literal _ | .param _ | .date | .regexp => false
 
 def Ty.namesDeclList (file name : String) : List Ty → Bool
@@ -628,6 +646,13 @@ def Env.fnChanges (env : Env) : List (String × List String) := env.localFns.map
 def Env.lookup (env : Env) (name : String) : Option Local := env.locals.find? (·.name == name)
 
 def Env.has (env : Env) (name : String) : Bool := (env.lookup name).isSome
+
+/-- The parameter types and the result type of the local `name`, when it
+holds a function value. -/
+def Env.fnParam? (env : Env) (name : String) : Option (List Ty × Ty) :=
+  match (env.lookup name).map (·.type) with
+  | some (Ty.fn ps r) => some (ps, r)
+  | _ => none
 
 /-- The leftmost operand of a chain of binary operators. -/
 def leftmostOperand : Expr → Expr
@@ -1336,7 +1361,7 @@ def translateType (t : TypeExpr) : TM Ty := do
         "declare type T = string | bigint and write T | null")
   match t with
   | .predicate s _ _ => reject s "type guards are not supported: the tag test and call-site narrowing must be checked"
-  | .function s _ _ => reject s "function types are not translated yet; step 33 of the plan adds them"
+  | .function s _ _ => reject s "a function type may stand only as the type of a parameter of a function for now; steps 33 and 34 of the plan add the rest"
   | .keyword s "bigint" =>
     requireFeature s .bigint
     return .bigint
@@ -3517,6 +3542,12 @@ def translateExprCore (fuel : Nat) (env : Env) (expected : Option Ty) (e : Expr)
       if l.binding == .fn then
         reject s ("a local function may be called only as a statement of its own, or as the whole " ++
           "value of a const, a let or a return")
+      -- A function value may only be called, or passed where the same
+      -- function type is expected, such as to a parameter of a function of
+      -- the program. Any other read would let it reach a value that the
+      -- output cannot hold yet.
+      if l.type.isFn && !expected.any Ty.isFn then
+        reject s "a function value may only be called, or passed to a parameter of a function type"
       if l.binding == .array && !(← get).returning then
         reject s "an owned array may be read only in the return value"
       if l.binding == .map && !(← get).returning then
@@ -3833,6 +3864,10 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
     return ← translateNumberCall (translateExpr fuel env none) s args
   if name == "BigInt" then
     reject s "BigInt(x) must be the whole value of a const, a let or a return, where the output can throw its RangeError"
+  -- A call of a parameter of a function type applies the function value
+  -- that it holds.
+  if let some (ps, r) := env.fnParam? name then
+    return ← translateApply fuel env s name ps r args
   if (name == "isNaN" || name == "isFinite") && !env.functions.any (·.name == name) then
     reject s s!"the global {name} converts its argument to a number; use Number.{name}"
   let fn ← orReject (env.functions.find? (·.name == name)) s
@@ -3876,6 +3911,18 @@ def translateCall (fuel : Nat) (env : Env) (s : Span) (callee : Expr) (args : Li
   let missing := (fn.params.drop args.length).map fun param =>
     if param matches .optional (.nullable _) then IR.Expr.nullishUndefined else IR.Expr.undefined
   return ⟨.call fn.ref (optArgs unions sol codes fn.params ++ missing), false, fn.ret.subst sol⟩
+
+/-- `f(a, b)`, where `f` holds a function value of the type `(x: A, y: B) => R`:
+`(f a b)`, or `(f ())` when the function takes no parameters. Each argument
+is translated where its parameter's type is expected. -/
+def translateApply (fuel : Nat) (env : Env) (s : Span) (name : String) (ps : List Ty) (r : Ty)
+    (args : List Expr) : TM Code := do
+  let fuel + 1 := fuel | tooDeep
+  unless args.length == ps.length do reject s s!"'{name}' takes {ps.length} arguments"
+  let codes ← (args.zip ps).mapM fun (arg, p) => translateExpr fuel env (some p) arg
+  (args.zip (codes.zip ps)).forM fun (arg, c, p) => do
+    unless c.type.passableTo p do reject arg.span "the argument does not have the parameter's type"
+  return ⟨.ext .applyFn (.var name :: codes.map (·.value)), false, r⟩
 
 /-- Arguments of a generic optional parameter need the substituted destination
 type after the source value has been typed. -/
@@ -5917,12 +5964,38 @@ def borrowRefusal (typeParams : List String) (params : List Param) (ret : TypeEx
         | some p => some (ret.span, pre ++ s!"the map parameter '{p}' is never changed")
         | none => none
 
+/-- The type of a parameter `f: (x: A, y: B) => R` that holds a function
+value, which the output writes as `A → B → R`. Each parameter and the
+result have a type of their own, which is not a function type. -/
+def functionParamType (span : Span) (params : List TypeParam) (result : TypeExpr) : TM Ty := do
+  if let .keyword _ "void" := result then
+    reject span "a function type must give a value; a void result is not supported"
+  let ps ← params.mapM fun (.param _ t) => do
+    let p ← translateType t
+    -- The output types the function as pure. A function that receives an
+    -- object, such as an array, a map, a set or an interface value, could
+    -- change it, and the caller would see the change in JavaScript but not
+    -- in Lean. So each parameter must hold a plain value for now.
+    if p.holdsObject then
+      reject t.span "a parameter of a function type may not hold an object, such as an array, a map, a set or an interface value, because the function could change it; steps 33 and 35 of the plan decide when it may"
+    return p
+  let ty := Ty.fn ps (← translateType result)
+  if ty.isGeneric then reject span "a function type may not name a type parameter yet"
+  return ty
+
 /-- The type of a parameter of type `type`, after parameters of the types
 `before`: `T`, or the optional `T` of `x?: T`, which is `undefined` when a
 call leaves it out. TypeScript lets no required parameter follow an optional
 one. A nullable payload retains an inner option, so an omitted argument
 differs from a null argument. -/
 def paramType (span : Span) (optional : Bool) (type : TypeExpr) (before : List Ty) : TM Ty := do
+  -- A parameter of a function type holds a function value. It may not be
+  -- optional, because the output would need an `Option` of a function.
+  if let .function s params result := type then
+    if optional then reject s "an optional parameter of a function type is not supported"
+    if before.any (· matches .optional _) then
+      reject span "a required parameter may not follow an optional one"
+    return ← functionParamType s params result
   let ty ← translateType type
   if !optional then
     if before.any (· matches .optional _) then
