@@ -78,7 +78,7 @@ theorem checkLocalName_not_interface {sp : Span} {name r : String} {s s' : Ctx}
 its own. -/
 theorem translateImport_edition {sp : Span} {names : List ImportName} {source : String}
     {s s' : Ctx} {u : Unit} (h : translateImport sp names source s = .ok u s') :
-    ∀ target i, Eval.resolvePath s.file source = some target → s.interfaces.lookup target = some i →
+    ∀ target i, Eval.resolvePath s.file source = some target → s.fileExports.lookup target = some i →
       i.target.year ≤ s.target.year := by
   unfold translateImport at h
   simp only [bind_ok, get_ok, orReject_ok] at h

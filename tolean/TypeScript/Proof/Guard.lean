@@ -29,7 +29,7 @@ each file comes after the files it imports from, a call of a function of the
 output gives a value only when the interpreter gives the same value for the
 same call of the program. -/
 example {N : Type} [JSNumber N] {p : Eval.Program} {outs : List (String × List IR.Decl)}
-    {ifaces : List (String × Interface)} (h : ProgramTranslation p outs ifaces)
+    {ifaces : List (String × ModuleExports)} (h : ProgramTranslation p outs ifaces)
     (hnd : (p.map (·.1)).Nodup) (key : DeclRef) (args : List (Val N)) (fuel : Nat) (v : Val N)
     (hv : IR.runIn (IR.functionsOf outs) key args fuel = some v) :
     Eval.runIn p key args fuel = some v :=

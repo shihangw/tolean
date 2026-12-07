@@ -200,7 +200,7 @@ def Job.sources : Job → List String
   | .sql _ f ms => ms ++ [f]
 
 /-- A unit's translation: the output path, its Lean module and namespace, and
-the Lean text. For a TypeScript file, `interface` is what it exports, and
+the Lean text. For a TypeScript file, `exports` is what it exports, and
 `imports` are the files that it imports from and the files that those import
 from. Its meaning depends on all of them, so its manifest lists them among its
 sources. -/
@@ -209,7 +209,7 @@ structure Translation where
   module : String
   ns : String
   lean : String
-  interface : Option TypeScript.Translate.Interface := none
+  exports : Option TypeScript.Translate.ModuleExports := none
   imports : List String := []
 
 /-- The names of the sqlc queries in a file: each `-- name: X` line. -/
@@ -261,7 +261,7 @@ def translateUnit (u : Job) (read : String → Except String String)
     let text ← read source
     let resolved ← resolvedImports s files source text target
     let t ← TypeScript.Translate.translateWith source text ns target deps resolved
-    return { output, module, ns, lean := t.lean, interface := some t.interface, imports := t.imports }
+    return { output, module, ns, lean := t.lean, exports := some t.exports, imports := t.imports }
   | .go s files =>
     let sources ← files.mapM fun f => return (f, ← read f)
     let cfg ← goConfig s sources
@@ -341,8 +341,8 @@ def translateAll (jobs : List Job) (read : String → Except String String) (fil
       | some e => .error e
       | none => translateUnit j read deps files
     if let (.typescript _ source, .ok tr) := (j, t) then
-      if let some interface := tr.interface then
-        deps := deps ++ [(source, { module := tr.module, ns := tr.ns, interface, imports := tr.imports })]
+      if let some exports := tr.exports then
+        deps := deps ++ [(source, { module := tr.module, ns := tr.ns, exports, imports := tr.imports })]
     out := out ++ [(j, t)]
   return out ++ cyclic.map fun (j, e) => (j, .error e)
 
