@@ -1596,7 +1596,10 @@ def inlineStart (m : Module) (s : Ctx) : Ctx :=
       | .ident name => some name
       | _ => none
     errorScope := m.decls
-    importedClasses := importedErrorClasses s.fileExports s.file m }
+    importedClasses := importedErrorClasses s.fileExports s.file m
+    liftedClasses := (throwingImports s.fileExports s.file m).flatMap fun f =>
+      ((s.fileExports.lookup f).map (·.thrown)).getD []
+    liftSources := throwingImports s.fileExports s.file m }
 
 /-- Each parameter of a constructor translates to its name and its type,
 with its `readonly` mark. -/
@@ -1822,7 +1825,7 @@ theorem translateErrorTypes_ok {m : Module} {s s' : Ctx} {pre : List IR.Decl}
   · simp only [bind_ok, pure_ok] at h
     obtain ⟨_, _, ⟨-, rfl⟩, u, s₂, htop, rfl, rfl⟩ := h
     obtain ⟨rfl, -⟩ := declareTopLevel_ok htop
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h0 c hc' => hc c hc' h0, hNoGlobal⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, by simp [IR.functions], fun h0 c hc' => hc c hc' h0, hNoGlobal⟩
 
 /-- Placing the error types moves no function, because they have none. -/
 theorem functions_placeErrorTypes (names : List String) {types : List IR.Decl}

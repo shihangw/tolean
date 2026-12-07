@@ -122,6 +122,13 @@ That holds under a renamed import or re-export too, because ResolveExport
 follows the rename to the declaring module's binding.
 ES2015 specifies all of it, so imported error classes add no edition gate.
 
+A call of an imported function that throws propagates the thrown value
+unchanged (ThrowStatement, ES2015 §13.14.1; ES2024 §14.14.1, and
+EvaluateCall, ES2015 §12.3.4.2; ES2024 §13.3.6.2). The value is the instance
+that the callee made, so its class and fields stay those of the declaring
+module. The lift between the two files' Thrown types maps each case to the
+case of the same class with the same fields, so it adds no edition gate.
+
 Optional element access follows OptionalExpression and ChainEvaluation
 (ES2020 §12.3.9; ES2024 §13.3.9). An absent receiver skips the index and
 gives undefined. A present array uses the existing array-index operation.

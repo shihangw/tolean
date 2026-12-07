@@ -192,6 +192,9 @@ theorem exec_ne_cont (fs : Funcs) : ∀ (fuel : Nat) (ρ : Eval.Env) (b : IR.Bod
       · exact exec_ne_cont fs (fuel + 1) _ rest e h
       · simp at h
       · simp at h
+  | _, _, .bindLift .., _, h => by
+    rw [IR.Body.exec.eq_def] at h
+    simp at h
   | fuel, ρ, .fold names el body items rest m, e, h => by
     rw [IR.Body.exec.eq_def] at h
     simp only [bind, Option.bind_eq_some_iff] at h

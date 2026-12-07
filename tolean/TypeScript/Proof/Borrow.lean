@@ -504,6 +504,9 @@ theorem translateBorrowCall_sim (hc : CallsAgree (N := N) m.program fs fuel)
       borrowTargetsAt args is = some ts ∧ names = ts.map (·.2) ∧ names.Nodup ∧
       call = .call fn.ref outs ∧ SimList (N := N) m fs fuel env args outs := by
   unfold translateBorrowCall at h
+  simp only [bind_ok] at h
+  obtain ⟨_, _, hcb, h⟩ := h
+  obtain rfl := checkBorrowLift_ok hcb
   simp only [ite_state] at h
   split at h
   · simp at h

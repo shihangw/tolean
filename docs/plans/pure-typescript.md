@@ -554,13 +554,18 @@ leaves a gap.
     The table holds error classes, and `exportsError?` reads the file's
     own table. `import { type C }` of an error class stays refused, because
     no annotation may name an error class, and TypeScript forbids `new` on
-    a type-only import. The second step does not close #499, because
-    another file still cannot call a function that throws an imported
-    class. #499 closes with the third step. Third, a generated
-    lift from a callee's `Thrown` into its caller's lets a call that throws
-    cross files, with its case in `program_sound`, and retires
-    `checkCrossFileThrow`. Fourth, ordinary classes become importable, with
-    their methods. Certificates for files with imports are a separate gap.
+    a type-only import. The third step has landed and closes #499. A
+    caller's `Thrown` has a case for each case of each callee's `Thrown`
+    that it calls, and a generated total lift, `Thrown.«lift ship.ts»`,
+    maps the callee's errors into the caller's. The IR has one form for a
+    call with a lift, `bindLift`, and `program_sound` covers it. The lift
+    keeps each error's class and fields, and `checkCrossFileThrow` is gone.
+    A map borrow of a function of another file that can throw stays
+    refused in a file with error classes. A local that shares a name with
+    an imported class still counts as a mention of the class, so the file
+    may get a case that it never throws; scope-aware mentions remain.
+    Fourth, ordinary classes become importable, with their methods. Fifth,
+    certificates for files with imports, a separate gap.
     Import cycles, `export *` and declaration merging stay refused. See the
     [decision record](../decisions/2026-12-06-generic-exports.md).
 
