@@ -144,9 +144,11 @@ theorem has_add (env : Translate.Env) (l : Local) (x : String) :
 makes errors of, in the file of `m`: its constructor has the same parameters,
 with the same names and the same `readonly` marks, and the same runtime name.
 Its name is not one that the interpreter reads as a global, such as `Map`.
-Its fields use no reserved names that the interpreter does not model. -/
+Its fields use no reserved names that the interpreter does not model. The
+interpreter makes errors of the name that the class's file declares it
+under, `c.declared`. -/
 def ClassAgrees (m : Eval.Scope) (c : ClassInfo) : Prop :=
-  ∃ ctor, Eval.errorClassIn m c.name = some ctor ∧
+  ∃ ctor, Eval.errorClassIn m c.name = some (c.declared, ctor) ∧
     (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) = c.params.map (fun x => (x.1, x.2.2)) ∧
     Eval.ctorName ctor = c.runtimeName ∧ isGlobalName c.name = false ∧
     Eval.errorCtorSupported ctor = true

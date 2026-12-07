@@ -577,6 +577,22 @@ structure ClassInfo where
   hasCtor : Bool := false
   runtimeName : Option String := none
   params : List (String × Ty × Bool)
+  /-- The constructor as the source declares it, which a file that imports
+  the class hoists a `throw` of it with, as the declaring file does. -/
+  ctor : Option ErrorCtor := none
+  /-- The name that `file` declares the class under. `name` is the name that
+  code uses, which an import or a re-export with `as` changes. The class is
+  the same wherever it goes: `file` and `declared` are its origin. -/
+  declared : String := name
+
+/-- The name of the case of the `Thrown` of the file `file` for the class
+`k`. A class that `file` declares has a case with its own name. An imported
+class has a case named by its origin, the declaring file's path and the
+declared name with a colon between them, such as `errors.ts:ShipError`. No
+name of a class has a colon, so two origins never share a case, and no
+imported case has the name of a class of the file. -/
+def ClassInfo.caseName (file : String) (k : ClassInfo) : String :=
+  if k.file == file then k.declared else s!"{k.file}:{k.declared}"
 
 /-- The fields of an error of the class, with their types: the `readonly`
 parameters, in order. -/
@@ -831,6 +847,7 @@ inductive DeclarationKind where
   | alias (info : AliasInfo)
   | enum (info : EnumInfo)
   | union (info : UnionInfo)
+  | errorClass (info : ClassInfo)
 
 /-- The file that declares a declaration, and the name it declares it under.
 A re-export and an import under another name keep it. -/
@@ -844,6 +861,7 @@ def DeclarationKind.name : DeclarationKind → String
   | .alias info => info.name
   | .enum info => info.name
   | .union info => info.name
+  | .errorClass info => info.name
 
 /-- The word that a message uses for a declaration of this kind. -/
 def DeclarationKind.word : DeclarationKind → String
@@ -853,10 +871,11 @@ def DeclarationKind.word : DeclarationKind → String
   | .alias _ => "type alias"
   | .enum info => if info.named.isSome then "string enum" else "union of string literals"
   | .union _ => "tagged union"
+  | .errorClass _ => "error class"
 
 /-- The article before `word`. -/
 def DeclarationKind.article : DeclarationKind → String
-  | .interface _ => "an"
+  | .interface _ | .errorClass _ => "an"
   | _ => "a"
 
 /-- Which meanings a name of this kind has. -/
@@ -864,6 +883,7 @@ def DeclarationKind.«namespace» : DeclarationKind → Namespace
   | .function _ | .constant _ => .value
   | .interface _ | .alias _ | .union _ => .type
   | .enum info => if info.named.isSome then .both else .type
+  | .errorClass _ => .both
 
 /-- The declaration that a name of this kind stands for. `rename` keeps the
 reference of a function, a constant and an enum. So a re-export keeps the
@@ -876,6 +896,7 @@ def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .alias info => ⟨info.file, info.name⟩
   | .enum info => info.ref
   | .union info => ⟨info.file, info.name⟩
+  | .errorClass info => ⟨info.file, info.declared⟩
 
 /-- Whether another file may import a declaration of this kind by name. The
 table also holds the private interfaces, enums and unions that an exported
@@ -885,6 +906,7 @@ def DeclarationKind.importable : DeclarationKind → Bool
   | .interface info => info.exported
   | .enum info => info.exported
   | .union info => info.exported
+  | .errorClass info => info.exported
   | _ => true
 
 /-- A declaration that a file offers to the files that import from it. Its
@@ -918,18 +940,19 @@ def Namespace.serves : Namespace → Namespace → Bool
   | _, _ => false
 
 /-- The table of a file's exports. Constants come first, then type aliases,
-enums, functions, unions and interfaces. A lookup takes the first entry with
-the name in the namespace it asks for, so this order decides between two
-entries that share a name and a namespace. -/
+enums, functions, unions, interfaces and error classes. A lookup takes the
+first entry with the name in the namespace it asks for, so this order decides
+between two entries that share a name and a namespace. -/
 def exportEntries (constants : List ConstantInfo) (functions : List FnInfo)
     (structs : List StructInfo) (aliases : List AliasInfo) (enums : List EnumInfo)
-    (unions : List UnionInfo) : List Declaration :=
+    (unions : List UnionInfo) (classes : List ClassInfo) : List Declaration :=
   constants.map (fun info => ⟨.constant info⟩) ++
     aliases.map (fun info => ⟨.alias info⟩) ++
     enums.map (fun info => ⟨.enum info⟩) ++
     functions.map (fun info => ⟨.function info⟩) ++
     unions.map (fun info => ⟨.union info⟩) ++
-    structs.map (fun info => ⟨.interface info⟩)
+    structs.map (fun info => ⟨.interface info⟩) ++
+    classes.map (fun info => ⟨.errorClass info⟩)
 
 /-- What a file offers its importers, and the obligations its output states. -/
 structure ModuleExports where
@@ -941,9 +964,9 @@ structure ModuleExports where
   /-- The edition that it is translated for. A file may import from it only
   when the file's own edition is at least as new. -/
   target : Edition := .default
-  /-- The file declares error classes, so its functions that can throw return
-  `Except Thrown R` for its own `Thrown`, which another file cannot pass on
-  yet. -/
+  /-- The file declares error classes or imports one that its code names, so
+  its functions that can throw return `Except Thrown R` for its own `Thrown`. A file that calls one
+  of them cannot pass that error on yet. -/
   errorClasses : Bool := false
   sortObligations : List SortObligation := []
 
@@ -972,6 +995,21 @@ def enums (e : ModuleExports) : List EnumInfo :=
 /-- The unions of the table, in its order. -/
 def unions (e : ModuleExports) : List UnionInfo :=
   e.entries.filterMap fun d => match d.kind with | .union info => some info | _ => none
+
+/-- The error classes of the table, in its order. -/
+def classes (e : ModuleExports) : List ClassInfo :=
+  e.entries.filterMap fun d => match d.kind with | .errorClass info => some info | _ => none
+
+/-- The error class that the table offers as `name`. Only an error class
+answers, whatever else has the name, so that the translator and the
+interpreter (`Eval.resolveExportErrorClass`) look for the same thing. -/
+def errorClass? (e : ModuleExports) (name : String) : Option ClassInfo :=
+  e.classes.find? fun k => k.name == name && k.exported
+
+/-- The error class that the table offers as `name`: the name that its file
+declares it under, and its constructor. -/
+def errorClassCtor? (e : ModuleExports) (name : String) : Option (String × Option ErrorCtor) :=
+  (e.errorClass? name).map fun k => (k.declared, k.ctor)
 
 /-- The first entry of the table whose key is `name`, which has a meaning in
 the namespace `space`, and which another file may name in an import. -/
@@ -1021,31 +1059,38 @@ private theorem filterMap_to_none {α β : Type} (l : List α) : l.filterMap (fu
   induction l <;> simp_all
 
 variable {constants : List ConstantInfo} {functions : List FnInfo} {structs : List StructInfo}
-  {aliases : List AliasInfo} {enums : List EnumInfo} {unions : List UnionInfo} {e : ModuleExports}
+  {aliases : List AliasInfo} {enums : List EnumInfo} {unions : List UnionInfo} {classes : List ClassInfo}
+  {e : ModuleExports}
 
 /-- A table that `exportEntries` builds gives back the constants it was built from. -/
-theorem constants_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions) :
+theorem constants_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
     e.constants = constants := by
   simp [ModuleExports.constants, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- A table that `exportEntries` builds gives back its functions. -/
-theorem functions_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions) :
+theorem functions_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
     e.functions = functions := by
   simp [ModuleExports.functions, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- A table that `exportEntries` builds gives back its enums. -/
-theorem enums_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions) :
+theorem enums_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
     e.enums = enums := by
   simp [ModuleExports.enums, h, exportEntries, List.filterMap_append,
+    List.filterMap_map, Function.comp_def, filterMap_to_none]
+
+/-- A table that `exportEntries` builds gives back its error classes. -/
+theorem classes_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+    e.classes = classes := by
+  simp [ModuleExports.classes, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- In a table that `exportEntries` builds, the constants come first, so the
 constant that a value import of a name finds is the first constant with that
 name. -/
 theorem constant?_of_entries {name : String}
-    (h : e.entries = exportEntries constants functions structs aliases enums unions) :
+    (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
     e.constant? name = constants.find? (·.name == name) := by
   unfold ModuleExports.constant? ModuleExports.resolve ModuleExports.find?
   rw [h]
@@ -1066,7 +1111,7 @@ theorem constant?_of_entries {name : String}
       obtain ⟨d, hd, hk⟩ := Option.map_eq_some_iff.mp heq
       have := List.mem_of_find?_eq_some hd
       simp only [List.mem_append, List.mem_map] at this
-      rcases this with ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ <;> cases hk
+      rcases this with ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ <;> cases hk
     · rfl
 
 /-- What a value lookup finds is an entry of the table with that name. -/
@@ -1084,9 +1129,10 @@ structure Ctx where
   constants : List ConstantInfo := []
   /-- The first pass gathers constants before any function body translates. -/
   preparingConstants : Bool := false
-  /-- The names that imports of constants bind in this pass. `constants` holds
-  every constant of the file already, so these keep a second import of a name
-  from passing. -/
+  /-- The names that imports of constants and error classes bind in this
+  pass. `constants` holds every constant of the file already, and
+  `importedClasses` every imported error class, so these keep a second import
+  of a name from passing. -/
   importedConstants : List String := []
   sortObligations : List SortObligation := []
   /-- All source borrow signatures, including declarations later in the file.
@@ -1126,6 +1172,12 @@ structure Ctx where
   /-- The error classes of the file, which `translateErrorTypes` records
   before the declarations translate. -/
   errorClasses : List ClassInfo := []
+  /-- The error classes that the file imports and that its code names, each
+  under the name that the import binds, with its origin: the file that
+  declares it and its declared name. `translateDecls` records them before
+  the declarations translate. The file's `Thrown` has a case for each
+  origin, after its own classes. -/
+  importedClasses : List ClassInfo := []
   /-- The declarations of the file. An error class resolves the types of its
   fields among the declarations before it, because `translateErrorTypes`
   runs before the declarations translate. -/
@@ -1339,15 +1391,19 @@ def Tail.returnBody (tail : Tail) (code : IR.Expr) : IR.Body :=
 
 def leanReserved : List String := IR.leanReserved
 
+/-- The file declares no error class and imports none that its code names, so
+it has no `Thrown`. -/
+def Ctx.noThrown (c : Ctx) : Bool := c.errorClasses.isEmpty && c.importedClasses.isEmpty
+
 /-- The type of the errors that the file's functions throw: `JSError`, or the
-file's `Thrown` when it declares error classes. -/
+file's `Thrown` when it declares or imports error classes. -/
 def Ctx.errorType (c : Ctx) : IR.Ty :=
-  if c.errorClasses.isEmpty then IR.Ty.error else .tagged ⟨c.file, "Thrown"⟩
+  if c.noThrown then IR.Ty.error else .tagged ⟨c.file, "Thrown"⟩
 
 /-- The error that `new Error(m)` makes, as a value of the file's error type:
-`Thrown.error` of it when the file declares error classes. -/
+`Thrown.error` of it when the file declares or imports error classes. -/
 def Ctx.wrapError (c : Ctx) (e : IR.Expr) : IR.Expr :=
-  if c.errorClasses.isEmpty then e else .inject ⟨c.file, "Thrown"⟩ "error" e
+  if c.noThrown then e else .inject ⟨c.file, "Thrown"⟩ "error" e
 
 /-- The type of the output of a function whose result has the type `ret`:
 `Except E R` when it can throw, for the file's error type `E`. -/
@@ -1443,13 +1499,14 @@ def checkThrowingCall (s : Span) (name : String) (fn : FnInfo) (top : Bool) : TM
   else pure ()
 
 /-- Refuse a call of `fn`, a function of another file that can throw, when
-that file or this one declares error classes: the two files throw values of
-two types then, which `>>=` cannot pass on. -/
+that file or this one declares or imports error classes. Each such file
+throws values of its own `Thrown`, which `>>=` cannot pass on to another
+file's `Thrown` until the translator lifts one into the other. -/
 def checkCrossFileThrow (s : Span) (name : String) (fn : FnInfo) : TM Unit := do
   let ctx ← get
   if fn.throws && fn.file != ctx.file &&
-      (!ctx.errorClasses.isEmpty || (ctx.fileExports.lookup fn.file).any (·.errorClasses)) then
-    reject s s!"'{name}' can throw, and its file or this one declares error classes, whose errors cannot pass between files yet"
+      (!ctx.noThrown || (ctx.fileExports.lookup fn.file).any (·.errorClasses)) then
+    reject s s!"'{name}' can throw, and its file or this one declares or imports error classes, whose errors cannot pass between files yet"
   else pure ()
 
 /-- The program nests deeper than `Ctx.fuel` allows. -/
@@ -1499,6 +1556,16 @@ hide them. -/
 def isGlobalName (name : String) : Bool :=
   isNumberName name || name == "undefined" || name == "Map" || name == "Set" || name == "Error" ||
     name == "Object" || name == "Date" || name == "RangeError" || name == "BigInt"
+
+/-- The names that `isGlobalName` accepts, as a list. -/
+def globalNames : List String :=
+  ["Number", "NaN", "Infinity", "Math", "Date", "undefined", "Map", "Set", "Error", "Object", "RangeError",
+    "BigInt"]
+
+theorem mem_globalNames {name : String} (h : isGlobalName name = true) : name ∈ globalNames := by
+  refine Classical.byContradiction fun hn => ?_
+  simp only [globalNames, List.mem_cons, List.not_mem_nil, or_false, not_or] at hn
+  simp_all [isGlobalName, isNumberName]
 
 def checkName (span : Span) (name : String) (quoted : Bool := false) : TM String := do
   if name == "_root_" || (!quoted && leanReserved.contains name) then
@@ -4892,8 +4959,9 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
   | .new sn c [.keyword _ "'"] (msg :: atoms) =>
     let ctx ← get
     let some info := env.classes.find? (·.name == c)
-      | reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
-    unless ctx.declaredClasses.contains c do reject sn "declare the error class before the function that throws it"
+      | reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C that this file declares or imports"
+    unless ctx.declaredClasses.contains c || ctx.importedClasses.any (·.name == c) do
+      reject sn "declare the error class before the function that throws it"
     if env.has c then reject sn s!"a local named {c} hides the error class"
     unless atoms.length == info.params.length do reject value.span s!"'{c}' takes {info.params.length} arguments"
     -- The arguments first: a wrong one is a fault of the throw, and the
@@ -4904,7 +4972,7 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
       pure ca
     let code ← translateExpr (← fuelLimit) env (some .string) msg
     unless code.type == .string do reject msg.span "the message of an error must be a string"
-    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ c info.errorMarks)
+    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ (info.caseName ctx.file) info.declared info.errorMarks)
       (info.errorArgs code.value (codes.map (·.value))))
   -- A construction of an error class that the hoisting left alone has the
   -- wrong number of arguments.
@@ -4913,8 +4981,8 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
     | some info =>
       let n := if info.hasCtor then info.params.length else 1
       reject value.span s!"'{c}' takes {n} argument{if n == 1 then "" else "s"}"
-    | none => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
-  | _ => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C of this file"
+    | none => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C that this file declares or imports"
+  | _ => reject value.span "tolean supports only 'throw new Error(message)', or 'throw new C(…)' for an error class C that this file declares or imports"
 
 /-- The places of a pattern on the list `li` of the values that iterating
 gives, from the position `i` on: each name, as the optional value at its
@@ -5614,7 +5682,7 @@ def translateStatements (fuel : Nat) (env : Env) (tail : Tail) (statements : Lis
       -- A handler that reads its binding sees the thrown `JSError`, of which
       -- it may read `e.name` and test `e instanceof RangeError`.
       if handler.mentions name then
-        unless (← get).errorClasses.isEmpty do
+        unless (← get).noThrown do
           reject s "a handler may read its binding only in a file without error classes"
         requireFeature s .caughtError
         let env' ← declare env s name .const caughtTy
@@ -6761,6 +6829,10 @@ def importName (source : String) (exports : ModuleExports) (n : ImportName) : TM
       modify fun c => { c with unions := c.unions ++ [{ info with exported := false }] }
     | some (.interface info) =>
       modify fun c => { c with structs := c.structs ++ [{ info with exported := false }] }
+    -- An error class means a value and a type, but code may use only its
+    -- value, in `throw new C(…)`. No annotation may name it.
+    | some (.errorClass _) =>
+      reject n.span s!"'{n.name}' is an error class, which no annotation may name; import it without 'type' to throw it"
     | _ => reject n.span s!"'{source}' exports no interface or type named '{n.name}'"
   else
     match exports.resolve .value n.name with
@@ -6774,6 +6846,11 @@ def importName (source : String) (exports : ModuleExports) (n : ImportName) : TM
       modify fun c => { c with
         enums := c.enums ++ [{ info.rename n.binding with exported := false }],
         enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := info.named.getD [] }] }
+    -- An error class: when the code names it, `translateDecls` recorded it
+    -- in `importedClasses`, under the name that the import binds, so the
+    -- file's `Thrown` has a case for its origin.
+    | some (.errorClass _) => do
+      modify fun c => { c with importedConstants := c.importedConstants ++ [n.binding] }
     | found =>
     if (exports.resolve .type n.name).isSome then
       reject n.span s!"'{n.name}' is a type; import it with 'type {n.name}'"
@@ -6797,14 +6874,33 @@ def translateImport (s : Span) (names : List ImportName) (source : String) : TM 
       s!"file's {ctx.target.name}")
   names.forM (importName source iface)
 
+/-- The file's own declarations, as a table in the order of `exportEntries`:
+what an export list without `from` may name. -/
+def Ctx.ownDeclarations (c : Ctx) : List Declaration :=
+  exportEntries (c.constants.filter (·.file == c.file)) (c.functions.filter (·.file == c.file))
+    (c.structs.filter (·.file == c.file)) (c.aliases.filter (·.file == c.file))
+    (c.enums.filter (·.file == c.file)) (c.unions.filter (·.file == c.file))
+    (c.errorClasses.filter (·.file == c.file))
+
+/-- Whether the own type `kind` is exported, or none when `kind` is not a
+type. -/
+def DeclarationKind.typeExported? : DeclarationKind → Option Bool
+  | .interface info => some info.exported
+  | .alias info => some info.exported
+  | .enum info => some info.exported
+  | .union info => some info.exported
+  | _ => none
+
 /-- Why the export list `names` is wrong in `c`, if it is. Each name must be
-a function, or with `type` an interface or a type, that the file declares
-before the list and does not export already. Node's type stripping removes a
-name with `type`, so a function may not have it, and a type must. A string
-enum is also a value, so only `export enum` exports it. -/
+a function, an error class, or with `type` an interface or a type, that the
+file declares before the list and does not export already. The file's own
+table (`Ctx.ownDeclarations`) says what each name is. Node's type stripping
+removes a name with `type`, so a function may not have it, and a type must.
+A string enum is also a value, so only `export enum` exports it. -/
 def exportsError? (c : Ctx) (names : List ImportName) : Option (Span × String) :=
   names.findSome? fun n =>
-    if let some constant := c.constants.find? fun k => k.file == c.file && k.name == n.name then
+    let own : Option DeclarationKind := (c.ownDeclarations.find? (·.name == n.name)).map (·.kind)
+    if let some (.constant constant) := own then
       if n.typeOnly then some (n.span, s!"'{n.name}' is a constant; export it without 'type'")
       else if n.binding == n.name && constant.exported then
         some (n.span, s!"'{n.name}' is exported already")
@@ -6813,32 +6909,31 @@ def exportsError? (c : Ctx) (names : List ImportName) : Option (Span × String) 
     -- `export { f as g }` exports the function `f` as `g` too, even when `f`
     -- is exported already.
     if n.binding != n.name then
-      if n.typeOnly || !(c.functions.any fun f => f.file == c.file && f.name == n.name) then
+      if n.typeOnly || !(own matches some (.function _)) then
         some (n.span, s!"only a function of this file may be renamed with 'as' in an export list, and '{n.name}' is not one")
       else none
-    else if c.enums.any fun e => e.file == c.file && e.name == n.name && e.named.isSome then
-      some (n.span, s!"'{n.name}' is a string enum; export it with 'export enum {n.name}'")
+    else if let some (.enum e) := own then
+      if e.named.isSome then
+        some (n.span, s!"'{n.name}' is a string enum; export it with 'export enum {n.name}'")
+      else if n.typeOnly then
+        if e.exported then some (n.span, s!"'{n.name}' is exported already") else none
+      else some (n.span, s!"'{n.name}' is a type; export it with 'type {n.name}'")
     else
-      let ownFn := c.functions.find? fun f => f.file == c.file && f.name == n.name
-      let ownType : Option Bool :=
-        ((c.structs.find? fun i => i.file == c.file && i.name == n.name).map (·.exported)).orElse fun _ =>
-        ((c.aliases.find? fun a => a.file == c.file && a.name == n.name).map (·.exported)).orElse fun _ =>
-        ((c.enums.find? fun e => e.file == c.file && e.name == n.name).map (·.exported)).orElse fun _ =>
-        (c.unions.find? fun u => u.file == c.file && u.name == n.name).map (·.exported)
+      let ownType := own.bind (·.typeExported?)
       if n.typeOnly then
         match ownType with
         | some true => some (n.span, s!"'{n.name}' is exported already")
         | some false => none
         | none => some (n.span, s!"this file declares no interface or type named '{n.name}' before this export list")
-      -- An error class may be in an export list, as a function may. No file
-      -- can import one yet, so the list changes nothing for it.
-      else if let some k := c.errorClasses.find? fun k => k.file == c.file && k.name == n.name then
-        if k.exported then some (n.span, s!"'{n.name}' is exported already") else none
       else
-        match ownFn, ownType with
-        | some f, _ => if f.exported then some (n.span, s!"'{n.name}' is exported already") else none
-        | none, some _ => some (n.span, s!"'{n.name}' is a type; export it with 'type {n.name}'")
-        | none, none =>
+        match own, ownType with
+        | some (.function f), _ => if f.exported then some (n.span, s!"'{n.name}' is exported already") else none
+        -- An error class is a value as well as a type, so an export list
+        -- names it without `type`, as it names a function.
+        | some (.errorClass k), _ =>
+          if k.exported then some (n.span, s!"'{n.name}' is exported already") else none
+        | _, some _ => some (n.span, s!"'{n.name}' is a type; export it with 'type {n.name}'")
+        | _, none =>
           some (n.span, s!"this file declares no function named '{n.name}' before this export list")
 
 /-- Check a re-export against the translated source module. A name without
@@ -7194,7 +7289,8 @@ def translateErrorClass (s : Span) (exported : Bool) (name : String) (ctor : Opt
       unless code.type == .string do reject message.span "the message of an error must be a string"
       pure params
   let info : ClassInfo :=
-    { file := (← get).file, name, exported, hasCtor := ctor.isSome, runtimeName := Eval.ctorName ctor, params }
+    { file := (← get).file, name, exported, hasCtor := ctor.isSome, runtimeName := Eval.ctorName ctor, params,
+      ctor }
   modify fun c => { c with errorClasses := c.errorClasses ++ [info] }
   return info
 
@@ -7211,11 +7307,17 @@ a constructor with the message and its fields. `placeErrorTypes` puts it
 after the last type that a field names and before the functions that use it. -/
 def translateErrorTypes (m : Module) : TM (List IR.Decl) := do
   let classes := (← m.decls.mapM translateErrorClass?).filterMap id
-  if classes.isEmpty then return []
-  let span := ((m.decls.find? (· matches .errorClass ..)).map (·.span)).getD default
+  let st ← get
+  let imported := st.importedClasses
+  if classes.isEmpty && imported.isEmpty then return []
+  let span := ((m.decls.find? (· matches .errorClass ..)).orElse (fun _ => m.decls.find? (· matches .import ..))
+    |>.map (·.span)).getD default
   declareTopLevel span "Thrown"
-  let members := ("error", [("value", IR.Ty.error)]) :: classes.map fun c =>
-    (c.name, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
+  -- Two imports of one class, under two names, share its case.
+  let cases := (classes ++ imported).map fun k => (k.caseName st.file, k)
+  let cases := cases.foldl (fun acc (n, k) => if acc.any (·.1 == n) then acc else acc ++ [(n, k)]) []
+  let members := ("error", [("value", IR.Ty.error)]) :: cases.map fun (n, c) =>
+    (n, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
   return [.errors "Thrown" members]
 
 /-- Whether `d` declares one of the types `names`. -/
@@ -8136,6 +8238,55 @@ def importsKnown (ifaces : List (String × ModuleExports)) (file : String) (m : 
       (importTarget ifaces file source n).isSome
     | _ => true
 
+/-- The code of `d` may name `n`: a function body, a statement or the value
+of an exported constant mentions it. A class declaration counts as naming
+every name. -/
+def declMentions (n : String) : Decl → Bool
+  | .function _ _ _ _ _ _ body | .stmt body => body.mentions n
+  | .exportedVar _ v => (v.init.map (·.mayHold (· == n))).getD false
+  | .classDecl _ => true
+  | _ => false
+
+/-- The error classes that `m`, the module of `file`, imports and may throw,
+as the interfaces `ifaces` offer them: for each name of an import without
+`type` that names an error class and that the code of `m` names, the class
+under that name, with its origin. An import that the code never names adds
+no case to the file's `Thrown`, so it does not change what the file may
+call. -/
+def importedErrorClasses (ifaces : List (String × ModuleExports)) (file : String) (m : Module) :
+    List ClassInfo :=
+  m.decls.flatMap fun
+    | .import _ names source => (names.filter (!·.typeOnly)).filterMap fun n => do
+      let target ← Eval.resolvePath file source
+      let i ← ifaces.lookup target
+      let k ← i.errorClass? n.name
+      if m.decls.any (declMentions n.binding) then some { k with name := n.binding } else none
+    | _ => []
+
+/-- The constructor of the error class that the name `name` means in `m`, the
+module of `file`, as `Eval.errorClassAt` finds it, read from the interfaces
+`ifaces` of the files that `m` imports from. The translator hoists the
+`throw`s of the file with it. -/
+def errorClassFrom (ifaces : List (String × ModuleExports)) (file : String) (m : Module) (name : String) :
+    Option (String × Option ErrorCtor) :=
+  ((Eval.errorClassOf m name).map (name, ·)).orElse fun _ =>
+    (Eval.importSource file m name).bind fun (target, other) =>
+      (ifaces.lookup target).bind fun i => i.errorClassCtor? other
+
+/-- Each imported error class `k` of `classes` is the class that its name
+means in `m`, with the same parameters and runtime name, and no global name
+means an error class. `translateImport` and the translation of the declaring
+file make this hold; the check states it where the proof needs it. -/
+def importedClassesAgree (ifaces : List (String × ModuleExports)) (file : String) (m : Module)
+    (classes : List ClassInfo) : Bool :=
+  (classes.all fun k =>
+    match errorClassFrom ifaces file m k.name with
+    | some (cls, ctor) =>
+      cls == k.declared && (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) == k.params.map (fun x => (x.1, x.2.2)) &&
+        Eval.ctorName ctor == k.runtimeName && !isGlobalName k.name && Eval.errorCtorSupported ctor
+    | none => false) &&
+  globalNames.all fun g => (errorClassFrom ifaces file m g).isNone
+
 /-- What the file exports: its own exported functions, interfaces and type
 aliases. The interfaces include the private ones that an exported declaration
 names, so that a file that imports it can read and build their fields. They
@@ -8215,6 +8366,80 @@ def constantExportsResolve (c : Ctx) (m : Module) : Bool :=
     exportedConstantRef c m name == (offered.find? (·.name == name)).map ConstantInfo.ref &&
     ((Eval.exportedConstant m name).isSome ||
       (Eval.reexportSource c.file m name).all fun (t, _) => (c.fileExports.lookup t).isSome)
+
+/-- `c` with the file's own declarations that `listed` names marked as
+exported: functions by the names without `type`, and types by the names with
+it. -/
+def Ctx.withExports (c : Ctx) (listed : List ImportName) : Ctx :=
+  let fns := (listed.filter (!·.typeOnly)).map (·.name)
+  let tys := (listed.filter (·.typeOnly)).map (·.name)
+  let mark (file name : String) (names : List String) : Bool := file == c.file && names.contains name
+  { c with
+    functions := c.functions.map fun f => if mark f.file f.name fns then { f with exported := true } else f
+    structs := c.structs.map fun i => if mark i.file i.name tys then { i with exported := true } else i
+    aliases := c.aliases.map fun a => if mark a.file a.name tys then { a with exported := true } else a
+    enums := c.enums.map fun e =>
+      if e.named.isNone && mark e.file e.name tys then { e with exported := true } else e
+    unions := c.unions.map fun u => if mark u.file u.name tys then { u with exported := true } else u
+    errorClasses := c.errorClasses.map fun k =>
+      if mark k.file k.name fns then { k with exported := true } else k }
+
+/-- The error classes that the file re-exports, each under the name that it
+re-exports it as, with its origin, so that it keeps its identity. -/
+def Ctx.reexportedClasses (c : Ctx) (m : Module) : List ClassInfo :=
+  (reexportValueNames m).filterMap fun name =>
+    if (Eval.exportedErrorClass m name).isSome then none else do
+      let (target, other) ← Eval.reexportSource c.file m name
+      let iface ← c.fileExports.lookup target
+      let k ← iface.errorClass? other
+      some { k with name }
+
+/-- The file's own error classes that it exports. -/
+def Ctx.ownClassExports (c : Ctx) : List ClassInfo :=
+  c.errorClasses.filter fun k => k.exported && k.file == c.file
+
+/-- The constructor of the error class that `m` exports as `name`, as
+`Eval.resolveExportErrorClass` finds it, read from the interfaces of the files
+that `m` re-exports from. -/
+def exportedClassCtor (c : Ctx) (m : Module) (name : String) : Option (String × Option ErrorCtor) :=
+  match Eval.exportedErrorClass m name with
+  | some own => (Eval.errorClassOf m own).map (own, ·)
+  | none => (Eval.reexportSource c.file m name).bind fun (t, o) =>
+    (c.fileExports.lookup t).bind fun i => i.errorClassCtor? o
+
+/-- The names that `m` can export an error class as: its classes with
+`export`, and the bindings of its export lists, with or without `from`. -/
+def classExportNames (m : Module) : List String :=
+  (m.decls.flatMap fun
+    | .errorClass _ true n _ => [n]
+    | _ => []) ++ exportCandidates m
+
+/-- The error classes that the interface of `c`, with the export list of `m`
+applied, offers. -/
+def Ctx.offeredClasses (c : Ctx) (m : Module) : List ClassInfo :=
+  (c.withExports (exportListed m)).ownClassExports ++ c.reexportedClasses m
+
+section
+local instance : DecidableEq Expr := fun a b => decidable_of_iff _ (Expr.beq_iff a b)
+local instance : DecidableEq CtorParam := fun a b => decidable_of_iff _ (CtorParam.beq_iff a b)
+
+/-- The error classes that the interface of `m` offers are exactly the ones
+that `m` exports, each with its constructor, and a re-export of a name names
+a translated file. Each class is not also a function that `m` exports, and a
+re-export of it names an error class of the file it comes from. Each valid
+program passes; the check states the facts where the proof needs them. -/
+def classExportsResolve (c : Ctx) (m : Module) : Bool :=
+  let offered := c.offeredClasses m
+  ((offered.map (·.name) ++ classExportNames m).all fun name =>
+    decide (exportedClassCtor c m name = (offered.find? fun k => k.name == name && k.exported).map fun k => (k.declared, k.ctor)) &&
+    ((Eval.exportedErrorClass m name).isSome ||
+      (Eval.reexportSource c.file m name).all fun (t, _) => (c.fileExports.lookup t).isSome)) &&
+  offered.all fun k =>
+    (Eval.exportedFunction m k.name).isNone &&
+    (Eval.reexportSource c.file m k.name).all fun (t, o) =>
+      (c.fileExports.lookup t).any fun i => (i.errorClass? o).isSome
+
+end
 
 /-- Facts that the interface of `m` passes on to the files that import from
 it. Each function of the file borrows what `Eval.moduleBorrows` says. A name
@@ -8436,6 +8661,16 @@ def constantsFaithful (file : String) (m : Module) (ds : List IR.Decl) : Bool :=
         | none => false
     | none => true
 
+/-- Check the facts about error classes that the proof needs: each class of
+`classes` is the class its name means in `m`, and `c` offers exactly the
+classes that `m` exports. `translateImport` and the translation of the
+declaring file make both hold, so the checks refuse no valid program. -/
+def checkClasses (m : Module) (s₁ c : Ctx) : TM Unit := do
+  unless importedClassesAgree s₁.fileExports s₁.file m (s₁.errorClasses ++ s₁.importedClasses) do
+    reject default "an imported error class does not match the class that its file declares"
+  unless classExportsResolve c m do
+    reject default "an exported error class does not match the class that its file offers"
+
 /-- The declarations of `m`, translated. This is the translator as a function
 from one syntax tree to another: `translate` parses the source before it and
 prints the result after it. -/
@@ -8446,22 +8681,26 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
     | _ => none
   modify fun c => { c with
     borrows := Eval.moduleBorrows m ++ importBorrows c.fileExports c.file m,
-    inlineReserved := reserved, inlinePrefixes := [], errorScope := m.decls }
+    inlineReserved := reserved, inlinePrefixes := [], errorScope := m.decls,
+    importedClasses := importedErrorClasses c.fileExports c.file m }
   if let some (n, message) := duplicateExport? m then reject n.span message
   m.decls.forM fun decl => do
     if decl matches .errorClass _ _ _ _ then prepareInline decl else pure ()
   let errorShapes := (← get).inlineStructs.map StructInfo.inlineDecl
   let types ← translateErrorTypes m
-  let classes := (← get).errorClasses
+  let s₁ ← get
+  let classes := s₁.errorClasses ++ s₁.importedClasses
   prepareConstants m classes
   let decls ← m.decls.mapM
-    (translateDeclWithInline m (Eval.hoistThrows m) (Eval.errorClassOf m) (Eval.guardTests m) classes)
+    (translateDeclWithInline m (Eval.hoistThrows m) (fun n => (errorClassFrom s₁.fileExports s₁.file m n).map (·.2))
+      (Eval.guardTests m) classes)
   let c ← get
   -- `translateImport` has refused each import that this check would.
   unless importsKnown c.fileExports c.file m do
     reject default "an import names a file or a name that no translated file offers"
   unless exportsFaithful c m do
     reject default "an exported function borrows other parameters than its file's borrow list says"
+  checkClasses m s₁ c
   -- The types that error fields of this file name, by name.
   let named := (c.errorClasses.flatMap fun k => k.fields.flatMap (·.2.declRefs)).filterMap fun r =>
     if r.file == file then some r.name else none
@@ -8484,7 +8723,9 @@ def Ctx.reachable (c : Ctx) : List DeclRef :=
     (c.enums.filter fun e => e.exported && e.file == c.file).map (·.ref) ++
     (ownUnions.filter (·.exported)).map (·.ref) ++
     (c.functions.filter fun f => f.exported && f.file == c.file).flatMap
-      fun f => (f.ret :: f.params).flatMap (·.declRefs)
+      fun f => (f.ret :: f.params).flatMap (·.declRefs) ++
+    (c.errorClasses.filter fun k => k.exported && k.file == c.file).flatMap
+      fun k => k.fields.flatMap (·.2.declRefs)
   let step (seen : List DeclRef) : List DeclRef :=
     seen ++ (own.filter fun i => seen.contains i.ref).flatMap (·.fields.flatMap (·.2.declRefs)) ++
       (ownUnions.filter fun u => seen.contains u.ref).flatMap (·.members.flatMap (·.2.declRefs))
@@ -8508,21 +8749,6 @@ of. -/
 def Ctx.reachableUnions (c : Ctx) : List UnionInfo :=
   let reached := c.reachable
   c.unions.filter fun u => u.file == c.file && (u.exported || reached.contains u.ref)
-
-/-- `c` with the file's own declarations that `listed` names marked as
-exported: functions by the names without `type`, and types by the names with
-it. -/
-def Ctx.withExports (c : Ctx) (listed : List ImportName) : Ctx :=
-  let fns := (listed.filter (!·.typeOnly)).map (·.name)
-  let tys := (listed.filter (·.typeOnly)).map (·.name)
-  let mark (file name : String) (names : List String) : Bool := file == c.file && names.contains name
-  { c with
-    functions := c.functions.map fun f => if mark f.file f.name fns then { f with exported := true } else f
-    structs := c.structs.map fun i => if mark i.file i.name tys then { i with exported := true } else i
-    aliases := c.aliases.map fun a => if mark a.file a.name tys then { a with exported := true } else a
-    enums := c.enums.map fun e =>
-      if e.named.isNone && mark e.file e.name tys then { e with exported := true } else e
-    unions := c.unions.map fun u => if mark u.file u.name tys then { u with exported := true } else u }
 
 /-- Type re-exports retain the defining file's type identity. They do not
 bind names in the re-exporting file. -/
@@ -8586,8 +8812,9 @@ def Ctx.moduleExports (c : Ctx) (usesNumber : Bool) (numberVar : String)
           | .alias info => some info
           | _ => none)
       (c.reachableEnums ++ c.reexportedEnums m)
-      c.reachableUnions,
-    usesNumber, numberVar, target := c.target, errorClasses := !c.errorClasses.isEmpty,
+      c.reachableUnions
+      (c.ownClassExports ++ c.reexportedClasses m),
+    usesNumber, numberVar, target := c.target, errorClasses := !c.noThrown,
     sortObligations := c.sortObligations }
 
 section
@@ -8611,6 +8838,11 @@ theorem Ctx.moduleExports_constant? {name : String} :
     (c.moduleExports usesNumber numberVar listed m).constant? name =
       (c.ownConstantExports m ++ c.reexportedConstants m).find? (·.name == name) :=
   constant?_of_entries rfl
+
+/-- The error classes that a file exports: its own, then the ones it re-exports. -/
+theorem Ctx.moduleExports_classes :
+    (c.moduleExports usesNumber numberVar listed m).classes = c.ownClassExports ++ c.reexportedClasses m :=
+  classes_of_entries rfl
 
 /-- The enums that a file exports, with the private ones that its types reach. -/
 theorem Ctx.moduleExports_enums :

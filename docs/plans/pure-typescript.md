@@ -543,7 +543,20 @@ leaves a gap.
     the table in the second step, when error classes join it. Second, a
     file may import an error class and throw it,
     and each file's `Thrown` has a case for every class that it can throw,
-    so one class has one identity. This closes #499. Third, a generated
+    so one class has one identity. The first step has landed. The second
+    step has landed too, except for a handler that tests a caught error
+    with `instanceof`, which stays refused even in one file. Each file's
+    `Thrown` has a case for each class that it declares and each imported
+    class that its code names. A case of an imported class is named by the
+    class's origin, the declaring file's path and the declared name, such
+    as `«errors.ts:ShipError»`. So two classes with one name can share a
+    `Thrown`, and an import or a re-export may rename a class with `as`.
+    The table holds error classes, and `exportsError?` reads the file's
+    own table. `import { type C }` of an error class stays refused, because
+    no annotation may name an error class, and TypeScript forbids `new` on
+    a type-only import. The second step does not close #499, because
+    another file still cannot call a function that throws an imported
+    class. #499 closes with the third step. Third, a generated
     lift from a callee's `Thrown` into its caller's lets a call that throws
     cross files, with its case in `program_sound`, and retires
     `checkCrossFileThrow`. Fourth, ordinary classes become importable, with

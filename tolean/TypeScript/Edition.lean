@@ -111,6 +111,17 @@ and Table 61). ResolveExport follows a renamed re-export to the name before
 `as`. ES2015 specifies all of it, so renames add no edition gate. A string
 literal as a name, `export { a as "b" }`, came in ES2022 and remains refused.
 
+An error class that another module exports is a value like a function. Its
+ClassDeclaration (ES2015 §14.5; ES2024 §15.7) binds the class in the module
+that declares it. An import of it is an indirect binding, which
+CreateImportBinding makes (ES2015 §8.1.1.5.5; ES2024 §9.1.1.5.5), so every
+module that imports the class reads the same constructor. So `new C(…)` in
+the module that imports it makes an instance of that class (EvaluateNew,
+ES2015 §12.3.3.1.1; ES2024 §13.3.5.1.1), whose name is the declared one.
+That holds under a renamed import or re-export too, because ResolveExport
+follows the rename to the declaring module's binding.
+ES2015 specifies all of it, so imported error classes add no edition gate.
+
 Optional element access follows OptionalExpression and ChainEvaluation
 (ES2020 §12.3.9; ES2024 §13.3.9). An absent receiver skips the index and
 gives undefined. A present array uses the existing array-index operation.

@@ -1491,6 +1491,55 @@ test('value re-exports agree with Node through a chain of files', async () => {
   }
 });
 
+// `importedErrorClasses` imports error classes directly and through a
+// re-export. `errorClassRename` renames one with 'as' in an import and in a
+// re-export, next to its own class of the same name. `sameNamedErrorClasses`
+// throws two classes with one name from two files.
+test.each([
+  ['importedErrorClasses', ['errors.ts', 'barrel.ts']],
+  ['errorClassRename', ['errors.ts', 'barrel.ts']],
+  ['sameNamedErrorClasses', ['address.ts', 'count.ts']],
+] as Array<[string, string[]]>)('error classes thrown across files agree with Node: %s', async (name, paths) => {
+  const project = new URL(`./corpus/translate/projects/accept/${name}/`, import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  // `ship.ts` runs as the program's `main.ts`.
+  const files = paths.map(path => ({ path, source: read(path) }));
+  const source = read('ship.ts');
+  const inputs = [
+    ...fc.sample(fc.tuple(fc.string(), fc.bigInt({ min: -200n, max: 200n })), { seed, numRuns: 50 }),
+    ['', 5n], ['box', -1n], ['box', 101n], ['', 101n], ['box', 100n],
+  ] as Array<[string, bigint]>;
+  const calls = inputs.map(([sku, count]) => ({ function: 'ship', args: [encode(sku), encode(count)] }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-error-classes-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as {
+    ship: (sku: string, count: bigint) => bigint;
+  };
+  for (const [i, [sku, count]] of inputs.entries()) {
+    const got = result.results[i];
+    try {
+      const value = mod.ship(sku, count);
+      expect(got).toEqual({ value: encode(value) });
+    } catch (e) {
+      expect(got !== null && got !== undefined && 'throws' in got ? canonical(got.throws) : 'did not throw')
+        .toBe(shownThrow(e));
+    }
+  }
+});
+
 test('renamed imports and exports agree with Node', async () => {
   const project = new URL('./corpus/translate/projects/accept/renamedImports/', import.meta.url);
   const read = (name: string) => readFileSync(new URL(name, project), 'utf8');

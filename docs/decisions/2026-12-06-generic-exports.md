@@ -101,10 +101,21 @@ its callees can throw. The IR gains one form for a call with the lift, and
    state, not against a table, so this step leaves it alone.
 3. Error classes as declarations: a file can import an error class and
    throw it. `exportsError?` moves onto the table, because an export list
-   can then name an error class. This closes #499. A call of another file's function that
-   throws stays refused.
+   can then name an error class. A call of another file's function that
+   throws stays refused, so this step does not close #499. The case of
+   `Thrown` for an imported class is named by its origin: the declaring
+   file's path and the declared name with a colon between them, such as
+   `«errors.ts:ShipError»`. No name in the source has a colon, so a case of
+   an imported class never clashes with another case. The file's own
+   classes keep cases named by their own names, so no accepted output
+   changes. Two classes with one name from two files can then both be
+   thrown in one file, and an import or a re-export may rename a class
+   with `as`, because the local name is only an alias for the origin.
+   A file gets a case only for an imported class that its code names, so
+   an unused import does not change what the file may call.
 4. The lift from a callee's `Thrown` into the caller's, with its proof.
-   This removes `checkCrossFileThrow`.
+   This removes `checkCrossFileThrow`. Another file can then call a
+   function that throws, and this closes #499.
 5. Imports of ordinary classes, with construction and method calls.
 6. Certificates for files with imports. This gap exists today, and this
    work does not change it, so it is a separate step.
@@ -116,3 +127,8 @@ its callees can throw. The IR gains one form for a call with the lift, and
 - `export *`. A wildcard would make the table of one file depend on names
   that the file never lists.
 - Declaration merging. Each exported name has one declaration.
+- `import { type C }` of an error class. No annotation may name an error
+  class, so such an import has no use. TypeScript also forbids `new` on a
+  name that a type-only import binds.
+- A handler that tests a caught error with `instanceof` of an error class.
+  Tolean refuses this in one file too.
