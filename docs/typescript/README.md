@@ -905,8 +905,11 @@ this boundary.
   an exported interface or type alias. The output imports the translated
   source module but adds no declaration. A consumer uses the original
   type's identity, even through several re-exporting files. The re-export
-  does not bind `Point` locally. Type re-exports of enums and tagged unions
-  remain refused.
+  does not bind `Point` locally. A type re-export may name only an
+  interface or a type alias. Tolean refuses one that names a union of string
+  literals, a string enum or a tagged union, and the message says which of
+  them the name is. A string enum can still be re-exported as a value,
+  without `type`.
 - A value re-export, such as `export { clamp, Color } from "./x.ts"`, may
   name a function or a string enum that the source file exports, either
   itself or through its own re-exports. A file that imports the name gets

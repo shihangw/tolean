@@ -19,27 +19,44 @@ error classes, and later ordinary classes, importable.
 
 ## One table of declarations
 
-The summary becomes `ModuleExports`. Its table, `entries`, maps each name
-that the file exports to a `Declaration`. A declaration has three parts:
+The summary becomes `ModuleExports`. Its table, `entries`, is a list of
+`Declaration`s. A declaration holds one thing, its `kind`, a
+`DeclarationKind`: a function, a constant, an interface, a type alias, an
+enum or a union, with what the translator knows about it. Later steps add an
+error class and a class. Three more facts about a declaration are computed
+from its kind, so they cannot disagree with it:
 
-- `kind`, a `DeclarationKind`: a function, a constant, an interface, a type
-  alias, an enum or a union, with what the translator knows about it. Later
-  steps add an error class and a class.
-- `namespace`, a `Namespace`: whether the name means a value, a type or
+- `name` is its key in the table, the name that the file exports it under.
+- `namespace`, a `Namespace`, says whether the name means a value, a type or
   both. TypeScript tells these apart with its `SymbolFlags`, and we follow
   it. A function and a constant are values. An interface, a type alias and a
   union are types. A string enum is both, because code reads its object and
   names its type. A class will be both too.
-- `origin`, a `DeclarationOrigin`: the file that declares the declaration
-  and the name it has there.
+- `origin`, a `DeclarationOrigin`, names the file that declares the
+  declaration and the name it has there.
+
+The table also holds the private interfaces, enums and unions that an
+exported declaration names, because an importer must read and build their
+fields. No file may import these by name.
 
 One resolver, `ModuleExports.resolve`, finds the declaration that an import
 or a re-export names. It takes the namespace that the import asks for: a
 name with `type` asks for a type, and a name without it asks for a value.
-Imports, re-exports and the borrow list of imported functions all go
-through it, so they cannot disagree about what a name means. A message that
-refuses a name of the wrong kind says which kind the file found, such as
-"'Color' is a union of string literals".
+It returns the first entry whose key is the name, which a file may import,
+and whose namespace serves the request. It does not search the kinds in
+turn. The table puts constants first, then type aliases, enums, functions,
+unions and interfaces, so the first match is the one that the old lists found.
+Imports, re-exports, the first pass over imported constants and the borrow
+list of imported functions all go through it, so they cannot disagree about
+what a name means. A read of an imported or re-exported constant takes the
+origin of the declaration that the lookup finds. A message that refuses a
+name of the wrong kind says which kind the file found, such as "'Color' is
+a union of string literals".
+
+The lists of each kind remain, but only as views that filter the table by
+kind. The translator reads them where it needs every declaration of a kind,
+such as the interfaces whose fields a file may read, and the proofs state
+their facts about them.
 
 A re-export copies the declaration with its origin unchanged. So a chain of
 re-exports still names the original declaration, and its identity survives
@@ -80,8 +97,11 @@ its callees can throw. The IR gains one form for a call with the lift, and
 2. The export table: `ModuleExports`, `Declaration` and the one resolver.
    The output of every program that the translator accepts stays
    byte-identical. Messages change only where they named the wrong kind.
+   `exportsError?` checks a file's own export lists against the translator
+   state, not against a table, so this step leaves it alone.
 3. Error classes as declarations: a file can import an error class and
-   throw it. This closes #499. A call of another file's function that
+   throw it. `exportsError?` moves onto the table, because an export list
+   can then name an error class. This closes #499. A call of another file's function that
    throws stays refused.
 4. The lift from a callee's `Thrown` into the caller's, with its proof.
    This removes `checkCrossFileThrow`.

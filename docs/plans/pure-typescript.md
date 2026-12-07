@@ -530,13 +530,18 @@ leaves a gap.
     agreement that `program_sound` now proves.
 37. **P1.** Generic exports and importable classes
     ([#499](https://github.com/shihangw/tolean/issues/499)). Each file
-    exports one table, `ModuleExports.entries`, which maps each exported
-    name to a `Declaration`: its `DeclarationKind`, its `Namespace` (value,
-    type or both) and its `DeclarationOrigin`. One resolver,
-    `ModuleExports.resolve`, serves imports and re-exports, and a re-export
-    keeps the origin, so identity survives a chain. The work comes in
-    steps. First, the table replaces the lists of each kind with no change
-    to any output. Second, a file may import an error class and throw it,
+    exports one table, `ModuleExports.entries`, a list of `Declaration`s.
+    A declaration holds its `DeclarationKind`, and its key, its `Namespace`
+    (value, type or both) and its `DeclarationOrigin` are computed from the
+    kind, so they cannot disagree with it. One resolver,
+    `ModuleExports.resolve`, looks a name up by key and namespace, and it
+    serves imports and re-exports. A re-export keeps the origin, so
+    identity survives a chain. The work comes in steps. First, the table
+    replaces the lists of each kind with no change to any output. The lists
+    remain as views that filter the table. `exportsError?`, which checks
+    the file's own export lists against the translator state, moves onto
+    the table in the second step, when error classes join it. Second, a
+    file may import an error class and throw it,
     and each file's `Thrown` has a case for every class that it can throw,
     so one class has one identity. This closes #499. Third, a generated
     lift from a callee's `Thrown` into its caller's lets a call that throws
