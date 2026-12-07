@@ -603,48 +603,74 @@ theorem translateFunction_ok {thr : String → Bool} {cls : String → Option (O
       · rw [hi] at hp
         simpa [hn, List.getElem?_map] using hp
 
+/-- What a lookup in a namespace finds is an entry of the table, with the
+name it asks for, which another file may import, and which has a meaning in
+that namespace. -/
+theorem resolve_mem {e : ModuleExports} {space : Namespace} {name : String} {k : DeclarationKind}
+    (hs : space ≠ .both) (h : e.resolve space name = some k) :
+    (⟨k⟩ : Declaration) ∈ e.entries ∧ k.name = name ∧ k.importable = true ∧
+      k.«namespace».serves space = true := by
+  cases space with
+  | both => exact absurd rfl hs
+  | value | type =>
+    obtain ⟨d, hd, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact ModuleExports.find?_some hd
+
+/-- The constant that a value import names is a constant of the table with
+that name. -/
+theorem constant?_some {e : ModuleExports} {name : String} {c : ConstantInfo}
+    (h : e.constant? name = some c) : c ∈ e.constants ∧ c.name = name := by
+  unfold ModuleExports.constant? at h
+  split at h
+  · rename_i info hr
+    cases h
+    obtain ⟨hm, hn, -⟩ := resolve_mem (by decide) hr
+    exact ⟨List.mem_filterMap.mpr ⟨_, hm, rfl⟩, hn⟩
+  · cases h
+
+/-- The function that a value import names is a function of the table with
+that name. -/
+theorem function?_some {e : ModuleExports} {name : String} {g : FnInfo}
+    (h : e.function? name = some g) : g ∈ e.functions ∧ g.name = name := by
+  unfold ModuleExports.function? at h
+  split at h
+  · rename_i info hr
+    cases h
+    obtain ⟨hm, hn, -⟩ := resolve_mem (by decide) hr
+    exact ⟨List.mem_filterMap.mpr ⟨_, hm, rfl⟩, hn⟩
+  · cases h
+
+/-- The origin of the constant that a value import names is the reference
+of that constant. -/
+theorem constantOrigin?_eq {e : ModuleExports} {name : String} :
+    e.constantOrigin? name = (e.constant? name).map ConstantInfo.ref := by
+  simp only [ModuleExports.constantOrigin?, ModuleExports.constant?, ModuleExports.resolve]
+  cases e.find? .value name with
+  | none => rfl
+  | some d =>
+    obtain ⟨k⟩ := d
+    cases k <;> rfl
+
 /-- The string enum that an interface exports under a name. -/
 theorem stringEnum_some {iface : ModuleExports} {name : String} {info : EnumInfo}
     {pairs : List (String × String)} (h : iface.stringEnum? name = some (info, pairs)) :
     info ∈ iface.enums ∧ info.name = name ∧ info.exported = true ∧ info.named = some pairs := by
   unfold ModuleExports.stringEnum? at h
-  cases hf : iface.enums.find? (fun e => e.name == name && e.exported) with
-  | none => simp [hf] at h
-  | some i =>
-    cases hn : i.named with
-    | none => simp [hf, hn] at h
+  split at h
+  · rename_i i hr
+    obtain ⟨hm, hn, himp, -⟩ := resolve_mem (by decide) hr
+    cases hnm : i.named with
+    | none => simp [hnm] at h
     | some ps =>
-      simp only [hf, hn, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.some.injEq,
-        Prod.mk.injEq] at h
+      simp only [hnm, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      have := List.find?_some hf
-      simp only [Bool.and_eq_true, beq_iff_eq] at this
-      exact ⟨List.mem_of_find?_eq_some hf, this.1, this.2, hn⟩
+      exact ⟨List.mem_filterMap.mpr ⟨_, hm, rfl⟩, hn, by simpa [DeclarationKind.importable] using himp, hnm⟩
+  · cases h
 
 /-- A type that an import names has the name that the import asks for. -/
 theorem resolve_type_name {e : ModuleExports} {name : String} {k : DeclarationKind}
-    (h : e.resolve .type name = some k) : k.name = name := by
-  simp only [ModuleExports.resolve] at h
-  split at h
-  · rename_i info hf
-    cases h
-    simpa [DeclarationKind.name] using List.find?_some hf
-  · split at h
-    · rename_i info hf
-      cases h
-      have := List.find?_some hf
-      simp only [Bool.and_eq_true, beq_iff_eq] at this
-      exact this.1
-    · split at h
-      · rename_i info hf
-        cases h
-        have := List.find?_some hf
-        simp only [Bool.and_eq_true, beq_iff_eq] at this
-        exact this.1
-      · obtain ⟨info, hf, rfl⟩ := Option.map_eq_some_iff.mp h
-        have := List.find?_some hf
-        simp only [Bool.and_eq_true, beq_iff_eq] at this
-        exact this.1
+    (h : e.resolve .type name = some k) : k.name = name :=
+  (resolve_mem (by decide) h).2.1
 
 /-- A value that an import names is a constant, a string enum or a function
 that the exports offer under that name. -/
@@ -653,17 +679,16 @@ theorem resolve_value_some {e : ModuleExports} {name : String} {k : DeclarationK
     (∃ c, k = .constant c ∧ c ∈ e.constants ∧ c.name = name) ∨
     (∃ info pairs, k = .enum info ∧ e.stringEnum? name = some (info, pairs)) ∨
     (∃ fn, k = .function fn ∧ fn ∈ e.functions ∧ fn.name = name) := by
-  simp only [ModuleExports.resolve] at h
-  split at h
-  · rename_i info hf
-    cases h
-    exact .inl ⟨info, rfl, List.mem_of_find?_eq_some hf, by simpa using List.find?_some hf⟩
-  · split at h
-    · rename_i info pairs hse
-      cases h
-      exact .inr (.inl ⟨info, pairs, rfl, hse⟩)
-    · obtain ⟨fn, hf, rfl⟩ := Option.map_eq_some_iff.mp h
-      exact .inr (.inr ⟨fn, rfl, List.mem_of_find?_eq_some hf, by simpa using List.find?_some hf⟩)
+  obtain ⟨hm, hn, -, hns⟩ := resolve_mem (by decide) h
+  cases k with
+  | constant c => exact .inl ⟨c, rfl, List.mem_filterMap.mpr ⟨_, hm, rfl⟩, hn⟩
+  | function fn => exact .inr (.inr ⟨fn, rfl, List.mem_filterMap.mpr ⟨_, hm, rfl⟩, hn⟩)
+  | enum info =>
+    cases hnm : info.named with
+    | none => simp [DeclarationKind.namespace, hnm, Namespace.serves] at hns
+    | some pairs =>
+      exact .inr (.inl ⟨info, pairs, rfl, by simp [ModuleExports.stringEnum?, h, hnm]⟩)
+  | «interface» _ | alias _ | union _ => simp [DeclarationKind.namespace, Namespace.serves] at hns
 
 /-- A value name of an import stays one when the import names one more. -/
 theorem import_via_cons {n : ImportName} {ns : List ImportName} {q : ImportName → Prop}
@@ -2340,7 +2365,7 @@ def FaithfulK (p : Eval.Program) (ifaces : List (String × ModuleExports)) : Pro
 
 def FaithfulC (p : Eval.Program) (ifaces : List (String × ModuleExports)) : Prop :=
   ∀ t i, ifaces.lookup t = some i → ∀ name k, ifaces.length ≤ k →
-    Eval.resolveExportConstant p k t name = (i.constants.find? (·.name == name)).map ConstantInfo.ref
+    Eval.resolveExportConstant p k t name = i.constantOrigin? name
 
 theorem find?_constant_none {l : List ConstantInfo} {name : String} (h : name ∉ l.map (·.name)) :
     l.find? (·.name == name) = none := by
@@ -3131,9 +3156,9 @@ theorem mem_reexportedFunctions {c : Ctx} {m : Module} {g : FnInfo} (h : g ∈ c
     obtain ⟨⟨t, other⟩, ht, i, hi, g', hfind, hg⟩ := hg
     simp only [Option.some.injEq] at hg
     subst hg
-    have hn : g'.name = other := by simpa using List.find?_some hfind
+    obtain ⟨hmem, hn⟩ := function?_some hfind
     exact ⟨t, other, i, g', by simpa [FnInfo.rename] using hex, by simpa [FnInfo.rename] using ht, hi,
-      List.mem_of_find?_eq_some hfind, hn, by simp, rfl⟩
+      hmem, hn, by simp, rfl⟩
 
 /-- A function that a file exports itself borrows what a function of the
 file's own borrows, under a name of `ownExportNames`. -/
@@ -3162,9 +3187,9 @@ theorem mem_reexportedFunctions_borrow {c : Ctx} {m : Module} {g : FnInfo}
     obtain ⟨⟨t, other⟩, ht, i, hi, g', hfind, hg⟩ := hg
     simp only [Option.some.injEq] at hg
     subst hg
-    have hn : g'.name = other := by simpa using List.find?_some hfind
+    obtain ⟨hmem, hn⟩ := function?_some hfind
     exact ⟨by simpa [FnInfo.rename] using hname, t, other, i, g', by simpa [FnInfo.rename] using ht, hi,
-      List.mem_of_find?_eq_some hfind, hn, rfl, by simp⟩
+      hmem, hn, rfl, by simp⟩
 
 /-- `withExports` marks functions exported and changes nothing else of them. -/
 theorem mem_withExports_borrow {c : Ctx} {L : List ImportName} {f : FnInfo}
@@ -3429,8 +3454,8 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
             simp only [Option.all_some, Option.any_eq_true] at hcr
             obtain ⟨i', hi', hany⟩ := hcr
             rw [hfinishIfaces] at hi'
-            obtain ⟨c', hc', hcn⟩ := List.any_eq_true.mp hany
-            have hcn : c'.name = o := by simpa using hcn
+            obtain ⟨c', hc'⟩ := Option.isSome_iff_exists.mp hany
+            obtain ⟨hc', hcn⟩ := constant?_some hc'
             have := hfaithK t' i' hi' c' hc' k (by omega)
             rw [hcn] at this
             simp [Eval.resolveExport, hPm, hcf, hsrc, this]
@@ -3450,7 +3475,7 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
           have hX := hfaithX
           simp only [exportsFaithful, Bool.and_eq_true] at hX
           obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-          rw [Ctx.moduleExports_constants]
+          rw [constantOrigin?_eq, Ctx.moduleExports_constant?]
           exact faithfulC_new (c := finish.withExports (exportListed m)) hPm hfinishFile hfinishIfaces
             hfaithC hX.2.2 k (by omega) name
         · simp at hti
