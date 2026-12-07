@@ -259,7 +259,7 @@ def body (decls : List IR.Decl) (sourceNames : List String)
         locals := mergeLocals entry.locals first.locals, pending := entry.pending || first.pending }
       let more ← repeatLoop (3 * first.locals.length + 2) (body decls sourceNames ctx inner)
       return out.join (more.join (← body decls sourceNames ctx rest))
-    | .bind n r args rest =>
+    | .bind n r args rest | .bindLift n r args _ rest =>
       let v ← call decls ctx r (← exprs decls sourceNames ctx args)
       bind sourceNames ctx n v
       body decls sourceNames ctx rest

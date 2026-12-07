@@ -925,9 +925,8 @@ this boundary.
   time: its `constructor.name` is the declared name, in whichever file
   `throw` runs and under whichever name. Tolean refuses `type` on an error
   class, because no annotation may name one, and TypeScript forbids `new`
-  on a type-only import. A call of an imported function that can throw is
-  still refused when either file declares or imports error classes that
-  its code names, as the list of refusals below says.
+  on a type-only import. A file may call an imported function that throws error
+  classes, as the next row of the table of forms says.
 - A value re-export, such as `export { clamp, Color } from "./x.ts"`, may
   name a function, a string enum or an error class that the source file exports, either
   itself or through its own re-exports. A file that imports the name gets
@@ -990,6 +989,15 @@ The project resolves imports before translation, without changing the
 source spans of the parsed program. The interpreter runs that resolved
 program of several files, and a call runs the function that its file
 declares or imports under that name. `program_sound` covers such programs.
+For a call that throws across files, it covers the IR call but not the
+printed lift's case map. Lean type checking and the Node tests check that
+map. The generated Lean distinguishes error classes by their declaring
+file and name, but errors in the spec and the IR carry only the class name
+and fields. Accepted programs cannot observe that difference today,
+because `instanceof` of an error class and constructor identity checks
+stay refused. The [decision record](../decisions/2026-12-06-generic-exports.md)
+describes the proof gap and the follow-up needed before handlers can use
+`instanceof` of an error class.
 File selection remains a tested part of loading the project, not a new
 operation in the interpreter. A file with imports has no certificate yet.
 `corpus/translate/projects/` holds projects that the translator must accept
@@ -1325,6 +1333,7 @@ interface fields, not new array type syntax.
 | An `if` or a `switch` that changes locals, where a branch can throw | `(if c then throw e else pure (x, y)) >>= fun (x, y) =>`, so that the statements after it take the state from the branch that did not throw |
 | `class C extends Error { constructor(readonly a: T, b: U) { super(m); } }`, or the same with no constructor | A constructor `C` of `Thrown`, the inductive of the errors that the file's functions throw, with the message and the `readonly` parameters as fields. `Thrown` comes after the last type that a field names, with `error (value : JSError)` for `throw new Error(m)`. Every function of the file that can throw then returns `Except Thrown R`. A plain parameter must have a primitive type or a literal union of strings. A readonly field may also have a named interface of the file whose fields are readonly, required and of these types; see the next rows. A readonly parameter may not be named `message`, `name`, `stack`, `cause` or `__proto__`, because it declares a field. The same restriction applies to separate readonly declarations. Plain parameters may use those names. A class with no constructor may be thrown without arguments and gets an empty message, while JavaScript uses the default message when an optional-message constructor is thrown without arguments, though the translator refuses optional constructor parameters. The message may not call a function, and the class must be declared before the functions that throw it. The class may not be named `error`. [A decision record](../decisions/2026-11-11-thrown-per-file.md) explains the type and the rules. |
 | `import { C } from "./errors.ts"`, then `throw new C(m, a)` for an error class `C` that `errors.ts` exports, itself or through a re-export | A constructor `«errors.ts:C»` of the importing file's `Thrown`, after the constructors of its own classes, with the fields of the class in `errors.ts`. The name of the constructor is the origin of the class, so it never clashes with the file's own classes or with a class of the same name from another file. An import or a re-export may rename the class with `as`; the constructor keeps its name. The thrown error is an instance of that class, so its name is the declared one. A file gets the constructor only when its code names the class. Tolean refuses `type` on the import. A file may export its error class by `export class`, by an export list, or by a re-export with `from`. See [the decision](../decisions/2026-12-06-generic-exports.md). |
+| `const x = f(a)` or `return f(a)`, where `f` of `ship.ts` can throw `ShipError` of `errors.ts` or its own `OutOfStock` | `(Except.mapError (Thrown.«lift ship.ts») (_root_.Ship.f a)) >>= fun x =>`. The calling file's `Thrown` gets a case for each case of the callee's `Thrown`. A class of the callee's file becomes `«ship.ts:OutOfStock»`, an imported class keeps its origin name, such as `«errors.ts:ShipError»`, and `error` stays `error`. The generated total function `Thrown.«lift ship.ts»` maps each case of the callee's `Thrown` to the case of the same class, with the same fields, so the error keeps its class and fields at run time. A callee without error classes throws a `JSError`, which the lift wraps in `error`. A file without its own `Thrown` calls such a function without a lift. See [the decision](../decisions/2026-12-06-generic-exports.md). |
 | `class C extends Error { readonly line: number; constructor(message: string, line: number) { super(message); this.line = line; } }` | The parser normalizes the declared field to a readonly constructor parameter. Each field needs one required same-name parameter whose annotation is written the same as the field's, and exactly one unconditional assignment after `super(message)`. The normalized field order must match parameter properties followed by separate declarations. Assignments must follow declaration order so downlevel output preserves the same own-field order. Assignments from other names or expressions and optional fields remain refused. An alias does not match its union. See [the decision](../decisions/2026-11-16-error-class-fields.md). |
 | `type Reason = 'a' \| 'b'; class C extends Error { constructor(m: string, readonly reason: Reason) { super(m); } }` | A field of the generated inductive `Reason`, named directly or through aliases. `Thrown` comes after the last type that it names. See [the decision](../decisions/2026-12-05-error-object-fields.md). |
 | `interface Detail { readonly sku: string } class C extends Error { constructor(m: string, readonly detail: Detail) { super(m); } }`, thrown as `new C(m, { sku: s })` or `new C(m, d)` | A field of the structure `Detail`. Every field of the interface must be readonly, required and of a supported type, which may be another such interface. An object literal argument must list the fields in declaration order with no extra keys. The class must come before every function and constant, and after the types it names. A computed-key read such as `detail[k]` stays refused, because an object literal inherits from `Object.prototype` and a key such as `toString` would not read a field. A handler still cannot read the fields. |
@@ -1643,9 +1652,9 @@ Tolean rejects these, among others:
   value of a declaration or a `return`, because the hoisting decides which
   functions can throw from the file alone and does not follow imports yet.
   The same holds for a function of the file that can throw only through an
-  imported function. The call is refused when either file declares error
-  classes or imports one that its code names, because the two files throw
-  values of two types.
+  imported function. A map borrow of an imported function that can
+  throw is refused in a file whose `Thrown` has cases of error classes,
+  because the borrow does not lift the callee's errors yet.
 - `new C(args)` for an error class anywhere but in a `throw`, and an error
   class with a parameter whose type is not primitive.
 

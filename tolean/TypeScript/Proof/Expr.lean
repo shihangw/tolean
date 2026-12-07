@@ -1349,9 +1349,6 @@ theorem translateCall_sound {F : Nat} (hc : CallsAgree (N := N) m.program fs fue
       · rename_i hlocal
         have hlocal' : env.has name = false := by simpa using hlocal
         try simp only [bind_ok] at h
-        obtain ⟨_, s₂, hcf, h⟩ := h
-        obtain rfl := checkCrossFileThrow_ok hcf
-        try simp only [bind_ok] at h
         obtain ⟨_, s₂, hck, h⟩ := h
         obtain rfl := checkThrowingCall_ok hck
         split at h

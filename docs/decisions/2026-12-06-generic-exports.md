@@ -74,22 +74,56 @@ An error class becomes a structure that its declaring file owns. Today each
 file has its own `Thrown` type with a case for each error class it
 declares. After the change, a file's `Thrown` has a case for every class
 that it can throw: its own classes, the classes that it imports, and the
-classes that the functions it calls can throw. A class that two files throw
-is then one structure with one identity, which matches what `instanceof`
-tests in JS.
+classes that the functions it calls can throw. The generated Lean uses the
+class's declaring file and name to identify its case. The spec and the IR
+do not yet carry the declaring file, and `instanceof` of an error class
+stays refused.
 
 Ordinary classes come later. The table records each class with its methods,
 so that a file that imports the class can construct it and call its methods.
 
 ## Calls that throw across files
 
-A call of a function of another file that can throw is refused today when
-either file declares error classes, because the callee returns its own
-`Thrown` (`checkCrossFileThrow`). The translator will generate a total lift
+A call of a function of another file that can throw was refused when
+either file declared error classes, because the callee returns its own
+`Thrown` (`checkCrossFileThrow`). The translator now generates a total lift
 from the callee's `Thrown` into the caller's. Every case of the callee has a
-case in the caller, because the caller's `Thrown` includes every class that
-its callees can throw. The IR gains one form for a call with the lift, and
-`program_sound` gains its case. That step retires `checkCrossFileThrow`.
+case in the caller, because the caller's `Thrown` includes every case of
+each callee that it calls. A class of the callee's file becomes a case named
+by its origin, such as `«ship.ts:OutOfStock»`. An imported class keeps its
+origin name, and `error` stays `error`. In the generated Lean, one class has
+one case wherever it travels, and two classes with one name from two files
+stay apart. A callee without error classes returns `JSError`, which the
+lift wraps in `error`. A file without a `Thrown` of its own calls such a
+function as before, with no lift.
+
+```lean
+def Thrown.«lift ship.ts» : _root_.Ship.Thrown → Thrown
+  | .«error» x0 => .«error» x0
+  | .«OutOfStock» x0 x1 => .«ship.ts:OutOfStock» x0 x1
+  | .«errors.ts:ShipError» x0 => .«errors.ts:ShipError» x0
+```
+
+The IR has one form for a call with the lift, `bindLift`, which prints as
+`(Except.mapError (lift) (f a)) >>= fun x =>`. Errors in the spec and the IR
+carry their class name and fields but no declaring file. Two same-named
+classes from different files therefore give equal values when their fields
+agree. The IR evaluator ignores the lift, so `program_sound` covers
+`bindLift` by the proof of a plain call, not by checking the printed lift's
+case map.
+
+The lift's case map remains trusted printer output. Lean type checking and
+the Node tests check it, but `program_sound` does not. Type checking alone
+cannot catch a map to the wrong same-named class when the field types agree.
+Accepted programs cannot observe the missing distinction today, because
+Tolean refuses `instanceof` of an error class and constructor identity
+checks. Before handlers can use `instanceof` of an error class, IR errors
+must carry their declaring file, and `program_sound` must cover the lift's
+case map.
+
+`checkCrossFileThrow` is gone. A map borrow of a function of another file
+that can throw stays refused in a file with error classes, because the
+borrow form has no lift yet.
 
 ## Steps
 
@@ -113,9 +147,10 @@ its callees can throw. The IR gains one form for a call with the lift, and
    with `as`, because the local name is only an alias for the origin.
    A file gets a case only for an imported class that its code names, so
    an unused import does not change what the file may call.
-4. The lift from a callee's `Thrown` into the caller's, with its proof.
+4. The lift from a callee's `Thrown` into the caller's, with a proof for
+   `bindLift` but not the printed case map.
    This removes `checkCrossFileThrow`. Another file can then call a
-   function that throws, and this closes #499.
+   function that throws, and this closes #499. This step has landed.
 5. Imports of ordinary classes, with construction and method calls.
 6. Certificates for files with imports. This gap exists today, and this
    work does not change it, so it is a separate step.
@@ -132,3 +167,8 @@ its callees can throw. The IR gains one form for a call with the lift, and
   name that a type-only import binds.
 - A handler that tests a caught error with `instanceof` of an error class.
   Tolean refuses this in one file too.
+- A map borrow of a function of another file that can throw, in a file
+  with error classes.
+- A local that shares a name with an imported error class counts as a
+  mention of the class, so the file gets a case for it. Mentions are not
+  scope-aware yet.

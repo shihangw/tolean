@@ -1,0 +1,1 @@
+{ "typescript": { "sources": ["errors.ts", "stock.ts", "order.ts", "app.ts"] } }

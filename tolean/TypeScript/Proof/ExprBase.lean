@@ -115,11 +115,23 @@ theorem checkThrowingCall_ok {sp : Span} {name : String} {fn : FnInfo} {top : Bo
     split at h <;> (try split at h) <;> exact absurd h (reject_ne_ok _ _ _ _ _)
   · simp only [pure_ok] at h; exact h.2.symm
 
-/-- The check of a call of a function of another file that can throw changes
-nothing. -/
-theorem checkCrossFileThrow_ok {sp : Span} {name : String} {fn : FnInfo} {s s' : Ctx} {u : Unit}
-    (h : checkCrossFileThrow sp name fn s = .ok u s') : s' = s := by
-  simp only [checkCrossFileThrow, bind_ok, get_ok] at h
+/-- Choosing the lift of a call changes nothing. -/
+theorem liftFor_ok {sp : Span} {ref : DeclRef} {s s' : Ctx} {l : Option DeclRef}
+    (h : liftFor sp ref s = .ok l s') : s' = s := by
+  simp only [liftFor, bind_ok, get_ok] at h
+  obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
+  simp only [ite_state] at h
+  repeat' split at h
+  all_goals first
+    | (simp only [pure_ok, pure_bind] at h; exact h.2.symm)
+    | (simp only [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
+    | (simp only [pure_bind, bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
+
+
+/-- The check of a map borrow of another file's function changes nothing. -/
+theorem checkBorrowLift_ok {sp : Span} {fn : FnInfo} {s s' : Ctx} {u : Unit}
+    (h : checkBorrowLift sp fn s = .ok u s') : s' = s := by
+  simp only [checkBorrowLift, bind_ok, get_ok] at h
   obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
   simp only [ite_state] at h
   split at h

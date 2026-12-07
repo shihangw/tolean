@@ -1,0 +1,48 @@
+{"tolean": "0.3.2",
+ "target": "ES2024",
+ "sources":
+ [{"sha256": "23572ecc54d6bea06a5d9a25366db24a82617b22182c04d362a711777d5bc466",
+   "path": "ship.ts"},
+  {"sha256": "985950157f1a29848f5167a8d352a4efe92efb037b6fd0e302012c1dd60b5ffd",
+   "path": "address.ts"},
+  {"sha256": "4a1595252e84cf0c062fd960a3e62643d7f56922ef19577c222c37d0bb324f29",
+   "path": "count.ts"}],
+ "output":
+ {"sha256": "d5435539cf83b837701092c29d85a13921246a5700dc64410d3738e4f3f02577",
+  "path": "Ship.lean"},
+ "nodes":
+ [{"status": "tested",
+   "label": "TypeScript parser",
+   "kind": "parser",
+   "id": "parser",
+   "evidence":
+   {"reference": "tsc", "check": "typescript-parse", "by": "tolean"}},
+  {"status": "tested",
+   "label": "TypeScript translator",
+   "kind": "translator",
+   "id": "translator",
+   "evidence":
+   {"reference": "fixed corpus output and random programs",
+    "check": "typescript-translate",
+    "by": "tolean"}},
+  {"status": "tested",
+   "module": "tolean.TypeScript.Spec.Number",
+   "label": "JavaScript number laws",
+   "kind": "spec",
+   "id": "spec",
+   "evidence":
+   {"reference": "Node 22 and 24",
+    "check": "typescript-engines",
+    "by": "tolean"}},
+  {"status": "trusted",
+   "label": "JavaScript engine",
+   "kind": "runtime",
+   "id": "runtime"}],
+ "module": "Ship",
+ "language": "typescript",
+ "edges":
+ [["source", "parser"],
+  ["parser", "translator"],
+  ["translator", "output"],
+  ["spec", "output"],
+  ["runtime", "output"]]}

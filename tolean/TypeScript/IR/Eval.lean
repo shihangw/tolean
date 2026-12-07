@@ -48,7 +48,7 @@ body. -/
 def functions (decls : List Decl) : List (String × List String × Body) :=
   decls.filterMap fun
     | .function name params _ body => some (name, params.map (·.1), body)
-    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. | .const .. => none
+    | .struct .. | .alias .. | .enum .. | .tagged .. | .errors .. | .lift .. | .const .. => none
 
 /-- The callable functions and their immutable module initializers. Constants
 stay outside the callable list, but a program call retains their declarations
@@ -708,6 +708,12 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
   | .throw e => do return .ret (.error (← Expr.eval fs fuel ρ e))
   -- `>>=` passes the error of the call on, and runs `rest` on its value.
   | .bind name ref args rest => do
+    match ← Expr.evalCall fs fuel ρ ref args with
+    | .ok v => Body.exec fs fuel ((name, v) :: ρ) rest
+    | .error t => some (.ret (.error t))
+  -- The lift maps the callee's error to the caller's error with the same
+  -- value, so the value passes on as it is.
+  | .bindLift name ref args _ rest => do
     match ← Expr.evalCall fs fuel ρ ref args with
     | .ok v => Body.exec fs fuel ((name, v) :: ρ) rest
     | .error t => some (.ret (.error t))

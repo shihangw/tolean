@@ -206,7 +206,7 @@ def bodyVars : IR.Body → List String × List String
     let (r1, b1) := bodyVars body
     let (r2, b2) := bodyVars rest
     (exprVars items ++ r1 ++ r2, e :: ns ++ b1 ++ b2)
-  | .bind n _ args rest =>
+  | .bind n _ args rest | .bindLift n _ args _ rest =>
     let (r, b) := bodyVars rest
     (exprVarsList args ++ r, n :: b)
   | .letArray n _ elems rest =>
@@ -272,7 +272,7 @@ def bodyParts : IR.Body → List IR.Expr × List IR.Ty
     let (e1, t1) := bodyParts body
     let (e2, t2) := bodyParts rest
     (subExprs items ++ e1 ++ e2, info.elem :: info.stateTypes ++ info.scope.map (·.2) ++ t1 ++ t2)
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest =>
     let (es, ts) := bodyParts rest
     (subExprsList args ++ es, ts)
   | .letArray _ t args rest =>
@@ -302,7 +302,7 @@ def binders : IR.Body → List (String × Option IR.Expr)
   | .handle a bind b => bind.toList.map (·, none) ++ binders a ++ binders b
   | .fold ns x body items rest _ =>
     ns.map (·, none) ++ (x, some items) :: binders body ++ binders rest
-  | .bind n _ _ rest => (n, none) :: binders rest
+  | .bind n _ _ rest | .bindLift n _ _ _ rest => (n, none) :: binders rest
   | .letBorrow _ r ns _ _ _ rest => (r.toList ++ ns).map (·, none) ++ binders rest
   | .letCall ns _ _ _ _ _ _ body _ rest => ns.map (·, none) ++ binders body ++ binders rest
 
@@ -310,7 +310,7 @@ def binders : IR.Body → List (String × Option IR.Expr)
 def loopStates : IR.Body → List String
   | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => []
   | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
-  | .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => loopStates rest
+  | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => loopStates rest
   | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
   | .handle a _ b => loopStates a ++ loopStates b
   | .fold ns _ body _ rest _ => ns ++ loopStates body ++ loopStates rest
@@ -362,7 +362,7 @@ def callArgs : IR.Body → List (String × List IR.Expr)
   | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
   | .handle a _ b => callArgs a ++ callArgs b
   | .fold _ _ body _ rest _ => callArgs body ++ callArgs rest
-  | .bind _ r args rest | .letBorrow _ _ _ r _ args rest => (r.name, args) :: callArgs rest
+  | .bind _ r args rest | .bindLift _ r args _ rest | .letBorrow _ _ _ r _ args rest => (r.name, args) :: callArgs rest
   | .letCall _ r _ _ _ _ _ body args rest => (r.name, args) :: callArgs body ++ callArgs rest
 
 /-- Whether `e` indexes or slices: `xs[i]`, `s[i]`, `xs[i:]`, their tests,
@@ -397,7 +397,7 @@ def indexDepth (binding : String → Option IR.Expr) : Nat → IR.Expr → Nat
 def loopParts : IR.Body → List IR.Expr
   | .ite _ a b | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
     loopParts a ++ loopParts b
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letArray _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => loopParts rest
   | .letCall _ _ _ _ _ _ _ body _ rest => loopParts body ++ loopParts rest
   | .fold _ _ body _ rest _ => (bodyParts body).1 ++ loopParts rest
@@ -413,7 +413,7 @@ def outerParts : IR.Body → List IR.Expr
   | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
     outerParts a ++ outerParts b
   | .fold _ _ _ items rest _ => subExprs items ++ outerParts rest
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest | .letArray _ _ args rest =>
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest | .letArray _ _ args rest =>
     subExprsList args ++ outerParts rest
   | .letCall _ _ _ value _ _ _ body args rest =>
     subExprs value ++ subExprsList args ++ outerParts body ++ outerParts rest
@@ -422,7 +422,7 @@ def outerParts : IR.Body → List IR.Expr
 def loopCallees : IR.Body → List String
   | .ite _ a b | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
     loopCallees a ++ loopCallees b
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letArray _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => loopCallees rest
   | .letCall _ _ _ _ _ _ _ body _ rest => loopCallees body ++ loopCallees rest
   | .fold _ _ body _ rest _ =>
@@ -480,7 +480,7 @@ def hasBranch : IR.Body → Bool
   | .ite _ (.throw _) b => hasBranch b
   | .ite .. | .matchNull .. | .matchTag .. | .fold .. => true
   | .letState _ a b | .handle a _ b => hasBranch a || hasBranch b
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letArray _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => hasBranch rest
   | .letCall _ _ _ _ _ _ _ body _ rest => hasBranch body || hasBranch rest
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
@@ -795,7 +795,7 @@ def structDecoder (structs : Structs) (ns name : String) (fields : List (String 
 def loopsOf : IR.Body → List IR.Body
   | .ite _ a b | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b =>
     loopsOf a ++ loopsOf b
-  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .letArray _ _ _ rest
+  | .let _ _ rest | .letTuple _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letArray _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => loopsOf rest
   | .letCall _ _ _ _ _ _ _ body _ rest => loopsOf body ++ loopsOf rest
   | f@(.fold _ _ body _ rest _) => f :: (loopsOf body ++ loopsOf rest)
@@ -869,7 +869,7 @@ def loopsTyped (env : List (String × IR.Ty)) : IR.Body → List (IR.Body × Lis
   -- `env`, rather than keep a type from an earlier binding.
   | .letState _ a b => loopsTyped env a ++ loopsTyped env b
   | .letTuple ns _ rest => loopsTyped (env.filter (!ns.contains ·.1)) rest
-  | .bind n _ _ rest | .letArray n _ _ rest | .letLifted n _ rest =>
+  | .bind n _ _ rest | .bindLift n _ _ _ rest | .letArray n _ _ rest | .letLifted n _ rest =>
     loopsTyped (env.filter (·.1 != n)) rest
   | .letBorrow _ _ _ _ _ _ rest => loopsTyped env rest
   | .letCall _ _ _ _ _ _ _ body _ rest => loopsTyped env body ++ loopsTyped env rest

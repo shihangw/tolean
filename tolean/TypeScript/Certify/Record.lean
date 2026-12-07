@@ -97,7 +97,7 @@ def recordBodyReadKeys : IR.Body → List IR.Expr
     recordBodyReadKeys a ++ recordBodyReadKeys b
   | .fold _ _ body items rest _ =>
     recordBodyReadKeys body ++ recordReadKeys items ++ recordBodyReadKeys rest
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest =>
     recordReadKeysList args ++ recordBodyReadKeys rest
   | .letCall _ _ _ _ _ _ _ body args rest =>
     recordBodyReadKeys body ++ recordReadKeysList args ++ recordBodyReadKeys rest
@@ -152,7 +152,7 @@ def recordBodyGuards : IR.Body → RecordOwners
       recordBodyGuards yes ++ recordBodyGuards no
   | .let _ value rest => ownRecordGuard [] value ++ recordBodyGuards rest
   | .letArray _ _ _ rest | .letTuple _ _ rest
-  | .letLifted _ _ rest | .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest =>
+  | .letLifted _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest =>
     recordBodyGuards rest
   | .matchNull _ _ yes no | .matchTag _ _ _ _ _ yes no =>
     recordBodyGuards yes ++ recordBodyGuards no
@@ -268,7 +268,7 @@ def unguardedRecordBody (owners : RecordOwners := []) (bound : RecordGuardVars :
   | .matchNull name _ yes no | .matchTag name _ _ _ _ yes no =>
     unguardedRecordBody (owners.forget name) (bound.forget name) yes ||
       unguardedRecordBody (owners.forget name) (bound.forget name) no
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest =>
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest =>
     unguardedRecordExprs owners args || unguardedRecordBody [] [] rest
   | .letCall _ _ _ _ _ _ _ body args rest =>
     unguardedRecordBody [] [] body || unguardedRecordExprs owners args ||

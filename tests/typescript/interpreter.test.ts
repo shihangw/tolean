@@ -1540,6 +1540,67 @@ test.each([
   }
 });
 
+// Calls of functions of other files that throw error classes. Each project
+// runs one file as the program's `main.ts`, with the files it imports.
+// `crossFileThrow` is the program of #499. `crossFileThrowChain` lets an
+// error pass through two files, `crossFileThrowSameName` calls two files
+// whose classes share a name, and `crossFileThrowOwnClasses` mixes its own
+// class with a callee's class and a plain Error of a file without classes.
+const skus = ['', 'box', 'crate'];
+const counts = [-3n, -1n, 0n, 1n, 2n, 3n, 4n, 9n, 10n, 11n, 50n];
+test.each([
+  ['crossFileThrow', 'shipTwice', 'app.ts', ['errors.ts', 'ship.ts'],
+    skus.flatMap(sku => counts.map(count => [sku, count]))],
+  ['crossFileThrow', 'shipOrFail', 'app.ts', ['errors.ts', 'ship.ts'],
+    skus.flatMap(sku => counts.map(count => [sku, count]))],
+  ['crossFileThrowChain', 'checkout', 'app.ts', ['errors.ts', 'stock.ts', 'order.ts'],
+    counts.map(count => [count])],
+  ['crossFileThrowSameName', 'label', 'ship.ts', ['address.ts', 'count.ts'],
+    skus.flatMap(sku => counts.map(count => [sku, count]))],
+  ['crossFileThrowOwnClasses', 'place', 'app.ts', ['errors.ts', 'ship.ts', 'parse.ts'],
+    skus.flatMap(sku => ['one', 'five', 'six', ''].map(text => [sku, text]))],
+  ['calleeErrorClass', 'twice', 'app.ts', ['lib.ts'], counts.map(count => [count])],
+] as Array<[string, string, string, string[], unknown[][]]>)(
+  'calls that throw across files agree with Node: %s %s', async (name, fn, main, paths, inputs) => {
+  const project = new URL(`./corpus/translate/projects/accept/${name}/`, import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  const files = paths.map(path => ({ path, source: read(path) }));
+  const source = read(main);
+  const calls = inputs.map(args => ({ function: fn, args: args.map(encode) }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-cross-file-throw-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as
+    Record<string, (...args: unknown[]) => unknown>;
+  let thrown = 0;
+  for (const [i, args] of inputs.entries()) {
+    const got = result.results[i];
+    try {
+      const value = mod[fn]!(...args);
+      expect(got).toEqual({ value: encode(value) });
+    } catch (e) {
+      thrown++;
+      expect(got !== null && got !== undefined && 'throws' in got ? canonical(got.throws) : 'did not throw')
+        .toBe(shownThrow(e));
+    }
+  }
+  // Each function both returns and throws on these inputs.
+  expect(thrown).toBeGreaterThan(0);
+  expect(thrown).toBeLessThan(inputs.length);
+});
+
 test('renamed imports and exports agree with Node', async () => {
   const project = new URL('./corpus/translate/projects/accept/renamedImports/', import.meta.url);
   const read = (name: string) => readFileSync(new URL(name, project), 'utf8');

@@ -328,6 +328,11 @@ inductive Body (T E : Type) where
   that can throw. The function ends with the error when the call throws, and
   `rest` runs with `x` bound to its value otherwise. -/
   | bind (name : String) (ref : DeclRef) (args : List (Expr T E)) (rest : Body T E)
+  /-- `(Except.mapError lift (f a b)) >>= fun x =>`, then `rest`: a call of a
+  function of another file that can throw. The callee's error type differs
+  from the caller's, so `lift`, a function that `Decl.lift` declares, maps
+  each error of the callee to the caller's error with the same value. -/
+  | bindLift (name : String) (ref : DeclRef) (args : List (Expr T E)) (lift : DeclRef) (rest : Body T E)
   /-- `let (x, y) := f a b`, then `rest`: a global call that copies the
   final value of the parameter at each of `indices` back into the variable
   of `names` at the same position. When `result` is none, the body completes
@@ -359,7 +364,7 @@ def Body.hasReturningLoop : Body T E → Bool
   | .handle a _ b => a.hasReturningLoop || b.hasReturningLoop
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
-      .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => rest.hasReturningLoop
+      .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest => rest.hasReturningLoop
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
       .letState _ a b => a.hasReturningLoop || b.hasReturningLoop
   | .fold _ _ body _ rest info =>
@@ -376,7 +381,7 @@ def Body.valueFree : Body T E → Bool
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
       .letState _ a b => a.valueFree && b.valueFree
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
-      .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest |
+      .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest | .letLifted _ _ rest |
       .letCall _ _ _ _ _ _ _ _ _ rest => rest.valueFree
   | .fold _ _ body _ rest _ => body.valueFree && rest.valueFree
 
@@ -387,7 +392,7 @@ branch decides; when both branches complete normally, they must return the
 same state. A `match` is a branch in the same way. -/
 def Body.returnedState : Body T E → Option (List String)
   | .state names => some names
-  | .let _ _ rest | .letBorrow _ _ _ _ _ _ rest | .bind _ _ _ rest | .letState _ _ rest
+  | .let _ _ rest | .letBorrow _ _ _ _ _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letState _ _ rest
   | .fold _ _ _ _ rest _ => rest.returnedState
   | .ite _ (.throw _) b => b.returnedState
   | .ite _ a (.throw _) => a.returnedState
@@ -421,6 +426,12 @@ inductive Decl (T E : Type) where
   with `error (value : JSError)` for `throw new Error(m)` and a constructor
   with the message and the `readonly` fields for each class. -/
   | errors (name : String) (members : List (String × List (String × Ty T)))
+  /-- `def name : source → target` by cases: the function that maps each
+  error of another file's error type `source` to the error of `target` with
+  the same value. Each of `cases` maps a constructor of `source` to one of
+  `target` with the same number of fields. When `cases` is empty, `source`
+  is not an inductive of errors, and every value maps to `target.error`. -/
+  | lift (name : String) (source target : Ty T) (cases : List (String × String × Nat))
   /-- `def f (x : T) : R :=`, then the body. -/
   | function (name : String) (params : List (String × Ty T)) (ret : Ty T) (body : Body T E)
   /-- `def name : type := value`, with no callable parameter list. -/
@@ -500,7 +511,7 @@ def Body.refs : Body T E → List DeclRef
   | .matchTag _ r _ _ _ a b => r :: (a.refs ++ b.refs)
   | .fold _ _ body items rest _ => body.refs ++ items.refs ++ rest.refs
   | .throw e => e.refs
-  | .bind _ r args rest | .letBorrow _ _ _ r _ args rest => r :: (Expr.refsList args ++ rest.refs)
+  | .bind _ r args rest | .bindLift _ r args _ rest | .letBorrow _ _ _ r _ args rest => r :: (Expr.refsList args ++ rest.refs)
   -- The lifted function is declared with the function around the call, so
   -- only what it names counts.
   | .letCall _ _ _ _ ps rt _ body args rest =>
@@ -511,7 +522,7 @@ def Body.refs : Body T E → List DeclRef
 The printer then writes the branch or the loop in the `Except` monad. -/
 def Body.throws : Body T E → Bool
   | .handle .. => true
-  | .throw _ | .bind .. => true
+  | .throw _ | .bind .. | .bindLift .. => true
   | .value _ | .state _ | .yield .. | .done .. | .exit .. => false
   | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest => rest.throws
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b | .letState _ a b => a.throws || b.throws
@@ -529,6 +540,7 @@ def Decl.refs : Decl T E → List DeclRef
   | .enum .. => []
   | .tagged _ _ members => members.flatMap (·.2.refs)
   | .errors _ members => members.flatMap fun (_, fields) => fields.flatMap (·.2.refs)
+  | .lift _ source target _ => source.refs ++ target.refs
   | .function _ params ret body => params.flatMap (·.2.refs) ++ ret.refs ++ body.refs
 
 /-! ### The declarations that name the string type -/
@@ -609,7 +621,7 @@ def Body.usesString (opUses : E → Bool) : Body T E → Bool
     Body.usesString opUses body || Expr.usesString opUses items || Body.usesString opUses rest ||
       info.stateTypes.any (·.usesString) || info.elem.usesString
   | .throw e => Expr.usesString opUses e
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.usesStringList opUses args || Body.usesString opUses rest
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest => Expr.usesStringList opUses args || Body.usesString opUses rest
   | .letCall _ _ _ _ ps rt _ body args rest =>
     ps.any (·.2.usesString) || rt.usesString || Body.usesString opUses body ||
       Expr.usesStringList opUses args || Body.usesString opUses rest
@@ -683,7 +695,7 @@ def Body.usesMap : Body T E → Bool
     body.usesMap || items.usesMap onMap || rest.usesMap ||
       info.stateTypes.any (·.usesMap) || info.elem.usesMap
   | .throw e => e.usesMap onMap
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.usesMapList onMap args || rest.usesMap
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest => Expr.usesMapList onMap args || rest.usesMap
   | .letCall _ _ _ _ ps rt _ body args rest =>
     ps.any (·.2.usesMap) || rt.usesMap || body.usesMap || Expr.usesMapList onMap args || rest.usesMap
   | .letLifted _ _ rest => rest.usesMap
@@ -694,6 +706,7 @@ def Decl.usesMap : Decl T E → Bool
   | .const _ type value => type.usesMap || value.usesMap onMap
   | .struct _ _ fields | .tagged _ _ fields => fields.any (·.2.usesMap)
   | .errors _ members => members.any fun (_, fields) => fields.any (·.2.usesMap)
+  | .lift .. => false
   | .alias _ _ type => type.usesMap
   | .enum .. => false
   | .function _ params ret body => params.any (·.2.usesMap) || ret.usesMap || body.usesMap onMap
@@ -740,7 +753,7 @@ def Body.anyOp : Body T E → Bool
   | .ite c a b => c.anyOp p || a.anyOp || b.anyOp
   | .matchNull _ _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b => a.anyOp || b.anyOp
   | .fold _ _ body items rest _ => body.anyOp || items.anyOp p || rest.anyOp
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.anyOpList p args || rest.anyOp
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest => Expr.anyOpList p args || rest.anyOp
   | .letCall _ _ _ _ _ _ _ body args rest => body.anyOp || Expr.anyOpList p args || rest.anyOp
   | .letLifted _ _ rest => rest.anyOp
 
@@ -788,7 +801,7 @@ def Body.collectOps : Body T E → List α
   | .ite c a b => c.collectOps f ++ a.collectOps ++ b.collectOps
   | .matchNull _ _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b => a.collectOps ++ b.collectOps
   | .fold _ _ body items rest _ => body.collectOps ++ items.collectOps f ++ rest.collectOps
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.collectOpsList f args ++ rest.collectOps
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest => Expr.collectOpsList f args ++ rest.collectOps
   | .letCall _ _ _ _ _ _ _ body args rest => body.collectOps ++ Expr.collectOpsList f args ++ rest.collectOps
   | .letLifted _ _ rest => rest.collectOps
 
@@ -802,7 +815,7 @@ imports the model that defines such operations then. -/
 def Decl.anyOp : Decl T E → Bool
   | .const _ _ value => value.anyOp p
   | .function _ _ _ body => body.anyOp p
-  | .struct .. | .tagged .. | .alias .. | .enum .. | .errors .. => false
+  | .struct .. | .tagged .. | .alias .. | .enum .. | .errors .. | .lift .. => false
 
 end
 
@@ -872,7 +885,7 @@ def Body.mentions : Body T E → Bool
   | .fold _ _ body items rest info =>
     body.mentions || items.mentions onTy onOp || rest.mentions ||
       info.stateTypes.any (·.anyExt onTy) || info.elem.anyExt onTy
-  | .bind _ _ args rest | .letBorrow _ _ _ _ _ args rest => Expr.mentionsList onTy onOp args || rest.mentions
+  | .bind _ _ args rest | .bindLift _ _ args _ rest | .letBorrow _ _ _ _ _ args rest => Expr.mentionsList onTy onOp args || rest.mentions
   | .letCall _ _ _ _ ps rt _ body args rest =>
     ps.any (·.2.anyExt onTy) || rt.anyExt onTy || body.mentions || Expr.mentionsList onTy onOp args ||
       rest.mentions
@@ -887,6 +900,7 @@ def Decl.mentions : Decl T E → Bool
   | .alias _ _ type => type.anyExt onTy
   | .enum .. => false
   | .errors _ members => members.any fun (_, fields) => fields.any (·.2.anyExt onTy)
+  | .lift _ source target _ => source.anyExt onTy || target.anyExt onTy
   | .function _ params ret body =>
     params.any (·.2.anyExt onTy) || ret.anyExt onTy || body.mentions onTy onOp
 
@@ -901,6 +915,7 @@ def Decl.usesString (opUses : E → Bool) : Decl T E → Bool
   | .enum .. => false
   | .tagged _ _ members => members.any (·.2.usesString)
   | .errors _ members => members.any fun (_, fields) => fields.any (·.2.usesString)
+  | .lift .. => false
   | .function _ params ret body =>
     params.any (·.2.usesString) || ret.usesString || Body.usesString opUses body
 
@@ -1187,7 +1202,7 @@ def Body.testsTag (name : String) : Body T E → Bool
   | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest => rest.testsTag name
   | .ite _ a b | .matchNull _ _ a b | .letState _ a b => a.testsTag name || b.testsTag name
   | .fold _ _ body _ rest _ => body.testsTag name || rest.testsTag name
-  | .bind _ _ _ rest | .letCall _ _ _ _ _ _ _ _ _ rest | .letLifted _ _ rest
+  | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letCall _ _ _ _ _ _ _ _ _ rest | .letLifted _ _ rest
   | .letBorrow _ _ _ _ _ _ rest => rest.testsTag name
   | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
 
@@ -1321,7 +1336,7 @@ def Body.callsShrink (self : DeclRef) (i : Nat) (need : Int) (depths : List (Str
       rest.callsShrink self i need outer
   | .throw e => e.callsShrink self i need depths
   -- The value of a call is not a part of `p`.
-  | .bind name r args rest =>
+  | .bind name r args rest | .bindLift name r args _ rest =>
     (Expr.call r args).callsShrink self i need depths &&
       rest.callsShrink self i need (bindPart depths name Option.none)
   | .letBorrow _ result names r _ args rest =>
@@ -1371,7 +1386,7 @@ def Body.calls (self : DeclRef) : Body T E → Bool
   | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b | .letState _ a b => a.calls self || b.calls self
   | .fold _ _ body items rest _ => body.calls self || items.calls self || rest.calls self
   | .throw e => e.calls self
-  | .bind _ r args rest | .letBorrow _ _ _ r _ args rest => r == self || Expr.callsList self args || rest.calls self
+  | .bind _ r args rest | .bindLift _ r args _ rest | .letBorrow _ _ _ r _ args rest => r == self || Expr.callsList self args || rest.calls self
   | .letCall _ _ _ _ _ _ _ _ args rest => Expr.callsList self args || rest.calls self
   | .letLifted _ _ rest => rest.calls self
 
@@ -1707,6 +1722,9 @@ def Body.lines (names : Names) (monadic : Bool := false) : Body T E → List Str
   | .throw e => [wrapped "throw" (e.print names)]
   | .bind name ref args rest =>
     s!"{(Expr.call ref args).print names} >>= fun {identName name} =>" :: rest.lines names monadic
+  | .bindLift name ref args lift rest =>
+    s!"({leanName names "Except.mapError"} {(Expr.call (T := T) (E := E) lift []).print names} {(Expr.call ref args).print names}) >>= fun {identName name} =>" ::
+      rest.lines names monadic
   | .letBorrow false result ns ref _ args rest =>
     s!"let {tuple (result.toList ++ ns)} := {(Expr.call ref args).print names}" :: rest.lines names monadic
   | .letBorrow true result ns ref _ args rest =>
@@ -1754,7 +1772,7 @@ parameters, result types and bodies. A callee comes before its caller. -/
 def Body.lifted : Body T E → List (DeclRef × List (String × Ty T) × Ty T × Body T E)
   | .handle a _ b => a.lifted ++ b.lifted
   | .letCall _ r _ _ ps rt _ body _ rest => body.lifted ++ (r, ps, rt, body) :: rest.lifted
-  | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest | .letLifted _ _ rest | .bind _ _ _ rest
+  | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest | .letLifted _ _ rest | .bind _ _ _ rest | .bindLift _ _ _ _ rest
   | .letBorrow _ _ _ _ _ _ rest =>
     rest.lifted
   | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b | .letState _ a b => a.lifted ++ b.lifted
@@ -1820,6 +1838,13 @@ def Decl.print (names : Names) : Decl T E → String
     "\n".intercalate (s!"inductive {name}{generic} where" ::
       members.map fun (tag, fields) =>
         s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({f} : {t.print names})"))
+  | .lift name source target cases =>
+    let generic := if names.generic then PrintTy.binders (T := T) names else ""
+    let arms := if cases.isEmpty then ["  | value => .error value"] else
+      cases.map fun (src, dst, arity) =>
+        let vars := String.join ((List.range arity).map (s!" x{·}"))
+        s!"  | .{memberName src}{vars} => .{memberName dst}{vars}"
+    "\n".intercalate (s!"def {identName name}{generic} : {source.print names} → {target.print names}" :: arms)
   | .alias name typeParams type =>
     let generic := if type.namesParam names then s!" ({names.typeParam} : Type)" else ""
     let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))
