@@ -866,9 +866,9 @@ def DeclarationKind.«namespace» : DeclarationKind → Namespace
   | .enum info => if info.named.isSome then .both else .type
 
 /-- The declaration that a name of this kind stands for. `rename` keeps the
-reference of a function, a constant and an enum, so a re-export and an
-import under another name keep the origin, and the identity survives a
-chain. -/
+reference of a function, a constant and an enum. So a re-export keeps the
+origin, and so does an import under another name, and the identity survives
+a chain. -/
 def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .function info => info.ref
   | .constant info => info.ref
@@ -973,8 +973,8 @@ def enums (e : ModuleExports) : List EnumInfo :=
 def unions (e : ModuleExports) : List UnionInfo :=
   e.entries.filterMap fun d => match d.kind with | .union info => some info | _ => none
 
-/-- The first entry of the table whose key is `name`, which another file may
-import and which has a meaning in the namespace `space`. -/
+/-- The first entry of the table whose key is `name`, which has a meaning in
+the namespace `space`, and which another file may name in an import. -/
 def find? (e : ModuleExports) (space : Namespace) (name : String) : Option Declaration :=
   e.entries.find? fun d => d.name == name && d.importable && d.«namespace».serves space
 
