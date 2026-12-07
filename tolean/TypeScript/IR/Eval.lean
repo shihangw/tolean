@@ -439,7 +439,7 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .lam .. => none
     -- `Thrown.«C» m a b` is the object that `new C(m, a, b)` makes: the
     -- message, then the fields.
-    | .errorCase _ cls fields => match args with
+    | .errorCase _ _ cls fields => match args with
       | .str m :: rest =>
         if fields.length == rest.length + 1 then
           some (.error cls ((fields.zip (.str m :: rest)).filterMap fun (f, a) => f.map (·, a)))

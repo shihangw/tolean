@@ -1684,29 +1684,33 @@ def exportedErrorClass (m : Module) (name : String) : Option String :=
       else none
     | _ => none
 
-/-- The constructor of the error class that the file `file` exports as
-`name`, through any re-exports, with the same cycle bound as function
-exports (ECMA-262 §16.2.1.6.3, ResolveExport). -/
-def resolveExportErrorClass (p : Program) : Nat → String → String → Option (Option ErrorCtor)
+/-- The error class that the file `file` exports as `name`, through any
+re-exports, with the same cycle bound as function exports (ECMA-262
+§16.2.1.6.3, ResolveExport): the name that its file declares it under, and
+its constructor. -/
+def resolveExportErrorClass (p : Program) : Nat → String → String → Option (String × Option ErrorCtor)
   | 0, _, _ => none
   | fuel + 1, file, name => do
     let m ← p.lookup file
-    if let some own := exportedErrorClass m name then errorClassOf m own
+    if let some own := exportedErrorClass m name then (errorClassOf m own).map (own, ·)
     else
       let (target, other) ← reexportSource file m name
       resolveExportErrorClass p fuel target other
 
-/-- The constructor of the error class that the name `name` means in `m`, the
-module of `file` in `p`: the file's own class, or else the class that the
-file imports as `name`. The class keeps its identity across files: `new`
-makes an error of its declared name wherever the code runs. -/
-def errorClassAt (p : Program) (file : String) (m : Module) (name : String) : Option (Option ErrorCtor) :=
-  (errorClassOf m name).orElse fun _ =>
+/-- The error class that the name `name` means in `m`, the module of `file`
+in `p`: the file's own class, or else the class that the file imports as
+`name`. The result is the name that the class's file declares it under, and
+its constructor. The class keeps its identity across files: `new` makes an
+error of its declared name wherever the code runs, even when an import
+renames it with `as`. -/
+def errorClassAt (p : Program) (file : String) (m : Module) (name : String) :
+    Option (String × Option ErrorCtor) :=
+  ((errorClassOf m name).map (name, ·)).orElse fun _ =>
     (importSource file m name).bind fun (target, other) => resolveExportErrorClass p p.length target other
 
-/-- The constructor of the error class `name` in the file of `s`: its own, or
-an imported one. -/
-def errorClassIn (s : Scope) (name : String) : Option (Option ErrorCtor) :=
+/-- The error class `name` in the file of `s`, its own or an imported one:
+its declared name and its constructor. -/
+def errorClassIn (s : Scope) (name : String) : Option (String × Option ErrorCtor) :=
   (s.program.lookup s.file).bind fun m => errorClassAt s.program s.file m name
 
 /-- The function that a call of `name` runs, in the file of `s`: the file's
@@ -2022,7 +2026,7 @@ def enumObject (members : List (String × String)) : Val N :=
 /-- The functions of `m`, the module of `file` in `p`, by name. A `new` of an
 error class that `m` imports is hoisted as one of its own. -/
 def functionsAt (p : Program) (file : String) (m : Module) : List (String × List String × Stmt) :=
-  functionsIn (hoistThrows m) (errorClassAt p file m) (guardTests m) m.decls
+  functionsIn (hoistThrows m) (fun n => (errorClassAt p file m n).map (·.2)) (guardTests m) m.decls
 
 /-- Every function of the files `files` of the program `p`, under the file
 that declares it. -/
@@ -2583,12 +2587,12 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
       | msg :: args =>
         match errorClassIn m c with
         | none => none
-        | some ctor =>
+        | some (cls, ctor) =>
           if !errorCtorSupported ctor || (env.lookup c).isSome then none else do
             let .str s ← eval m fuel env msg | none
             let vs ← evalList m fuel env args
             if (ctorParams ctor).length != vs.length then none
-            return .error c (("message", .str s) :: (fieldArgs ctor vs ++ errorNameFields (ctorName ctor)))
+            return .error cls (("message", .str s) :: (fieldArgs ctor vs ++ errorNameFields (ctorName ctor)))
       | [] => none
     else
       if (errorClassIn m c).isSome then none

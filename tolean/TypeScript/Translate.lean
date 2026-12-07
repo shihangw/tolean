@@ -580,6 +580,19 @@ structure ClassInfo where
   /-- The constructor as the source declares it, which a file that imports
   the class hoists a `throw` of it with, as the declaring file does. -/
   ctor : Option ErrorCtor := none
+  /-- The name that `file` declares the class under. `name` is the name that
+  code uses, which an import or a re-export with `as` changes. The class is
+  the same wherever it goes: `file` and `declared` are its origin. -/
+  declared : String := name
+
+/-- The name of the case of the `Thrown` of the file `file` for the class
+`k`. A class that `file` declares has a case with its own name. An imported
+class has a case named by its origin, the declaring file's path and the
+declared name with a colon between them, such as `errors.ts:ShipError`. No
+name of a class has a colon, so two origins never share a case, and no
+imported case has the name of a class of the file. -/
+def ClassInfo.caseName (file : String) (k : ClassInfo) : String :=
+  if k.file == file then k.declared else s!"{k.file}:{k.declared}"
 
 /-- The fields of an error of the class, with their types: the `readonly`
 parameters, in order. -/
@@ -883,7 +896,7 @@ def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .alias info => ⟨info.file, info.name⟩
   | .enum info => info.ref
   | .union info => ⟨info.file, info.name⟩
-  | .errorClass info => ⟨info.file, info.name⟩
+  | .errorClass info => ⟨info.file, info.declared⟩
 
 /-- Whether another file may import a declaration of this kind by name. The
 table also holds the private interfaces, enums and unions that an exported
@@ -951,8 +964,8 @@ structure ModuleExports where
   /-- The edition that it is translated for. A file may import from it only
   when the file's own edition is at least as new. -/
   target : Edition := .default
-  /-- The file declares or imports error classes, so its functions that can
-  throw return `Except Thrown R` for its own `Thrown`. A file that calls one
+  /-- The file declares error classes or imports one that its code names, so
+  its functions that can throw return `Except Thrown R` for its own `Thrown`. A file that calls one
   of them cannot pass that error on yet. -/
   errorClasses : Bool := false
   sortObligations : List SortObligation := []
@@ -993,9 +1006,10 @@ interpreter (`Eval.resolveExportErrorClass`) look for the same thing. -/
 def errorClass? (e : ModuleExports) (name : String) : Option ClassInfo :=
   e.classes.find? fun k => k.name == name && k.exported
 
-/-- The constructor of the error class that the table offers as `name`. -/
-def errorClassCtor? (e : ModuleExports) (name : String) : Option (Option ErrorCtor) :=
-  (e.errorClass? name).map (·.ctor)
+/-- The error class that the table offers as `name`: the name that its file
+declares it under, and its constructor. -/
+def errorClassCtor? (e : ModuleExports) (name : String) : Option (String × Option ErrorCtor) :=
+  (e.errorClass? name).map fun k => (k.declared, k.ctor)
 
 /-- The first entry of the table whose key is `name`, which has a meaning in
 the namespace `space`, and which another file may name in an import. -/
@@ -1158,10 +1172,11 @@ structure Ctx where
   /-- The error classes of the file, which `translateErrorTypes` records
   before the declarations translate. -/
   errorClasses : List ClassInfo := []
-  /-- The error classes that the file imports, each with the file that
-  declares it and its declared name. `translateDecls` records them before the
-  declarations translate. The file's `Thrown` has a case for each, after its
-  own classes. -/
+  /-- The error classes that the file imports and that its code names, each
+  under the name that the import binds, with its origin: the file that
+  declares it and its declared name. `translateDecls` records them before
+  the declarations translate. The file's `Thrown` has a case for each
+  origin, after its own classes. -/
   importedClasses : List ClassInfo := []
   /-- The declarations of the file. An error class resolves the types of its
   fields among the declarations before it, because `translateErrorTypes`
@@ -1376,7 +1391,8 @@ def Tail.returnBody (tail : Tail) (code : IR.Expr) : IR.Body :=
 
 def leanReserved : List String := IR.leanReserved
 
-/-- The file declares or imports no error class, so it has no `Thrown`. -/
+/-- The file declares no error class and imports none that its code names, so
+it has no `Thrown`. -/
 def Ctx.noThrown (c : Ctx) : Bool := c.errorClasses.isEmpty && c.importedClasses.isEmpty
 
 /-- The type of the errors that the file's functions throw: `JSError`, or the
@@ -4956,7 +4972,7 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
       pure ca
     let code ← translateExpr (← fuelLimit) env (some .string) msg
     unless code.type == .string do reject msg.span "the message of an error must be a string"
-    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ c info.errorMarks)
+    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ (info.caseName ctx.file) info.declared info.errorMarks)
       (info.errorArgs code.value (codes.map (·.value))))
   -- A construction of an error class that the hoisting left alone has the
   -- wrong number of arguments.
@@ -6830,11 +6846,10 @@ def importName (source : String) (exports : ModuleExports) (n : ImportName) : TM
       modify fun c => { c with
         enums := c.enums ++ [{ info.rename n.binding with exported := false }],
         enumValues := c.enumValues ++ [{ name := n.binding, ref := info.ref, members := info.named.getD [] }] }
-    -- An error class: `translateDecls` recorded it in `importedClasses`, so
-    -- the file's `Thrown` has a case for it.
+    -- An error class: when the code names it, `translateDecls` recorded it
+    -- in `importedClasses`, under the name that the import binds, so the
+    -- file's `Thrown` has a case for its origin.
     | some (.errorClass _) => do
-      if n.alias.isSome then
-        reject n.span "renaming an error class with 'as' is not supported; import it under its own name"
       modify fun c => { c with importedConstants := c.importedConstants ++ [n.binding] }
     | found =>
     if (exports.resolve .type n.name).isSome then
@@ -6939,9 +6954,7 @@ def reexportsError? (c : Ctx) (s : Span) (names : List ImportName) (source : Str
         if n.typeOnly && n.alias.isSome then
           some (n.span, "renaming a type with 'as' is not supported; re-export it under its own name")
         else if !n.typeOnly then
-          if (iface.resolve .value n.name) matches some (.errorClass _) && n.alias.isSome then
-            some (n.span, "renaming an error class with 'as' is not supported; re-export it under its own name")
-          else if (iface.resolve .value n.name).isSome then none
+          if (iface.resolve .value n.name).isSome then none
           else if (iface.resolve .type n.name).isSome then
             some (n.span, s!"'{n.name}' is a type; re-export it with 'type {n.name}'")
           else some (n.span, s!"'{source}' exports no function or string enum named '{n.name}'")
@@ -7294,13 +7307,17 @@ a constructor with the message and its fields. `placeErrorTypes` puts it
 after the last type that a field names and before the functions that use it. -/
 def translateErrorTypes (m : Module) : TM (List IR.Decl) := do
   let classes := (← m.decls.mapM translateErrorClass?).filterMap id
-  let imported := (← get).importedClasses
+  let st ← get
+  let imported := st.importedClasses
   if classes.isEmpty && imported.isEmpty then return []
   let span := ((m.decls.find? (· matches .errorClass ..)).orElse (fun _ => m.decls.find? (· matches .import ..))
     |>.map (·.span)).getD default
   declareTopLevel span "Thrown"
-  let members := ("error", [("value", IR.Ty.error)]) :: (classes ++ imported).map fun c =>
-    (c.name, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
+  -- Two imports of one class, under two names, share its case.
+  let cases := (classes ++ imported).map fun k => (k.caseName st.file, k)
+  let cases := cases.foldl (fun acc (n, k) => if acc.any (·.1 == n) then acc else acc ++ [(n, k)]) []
+  let members := ("error", [("value", IR.Ty.error)]) :: cases.map fun (n, c) =>
+    (n, ("message", IR.Ty.string) :: c.fields.map fun (n, t) => (n, t.lean))
   return [.errors "Thrown" members]
 
 /-- Whether `d` declares one of the types `names`. -/
@@ -8221,17 +8238,29 @@ def importsKnown (ifaces : List (String × ModuleExports)) (file : String) (m : 
       (importTarget ifaces file source n).isSome
     | _ => true
 
-/-- The error classes that `m`, the module of `file`, imports, as the
-interfaces `ifaces` offer them: for each name of an import without `type`
-that names an error class, the class, with the file that declares it and its
-declared name. -/
+/-- The code of `d` may name `n`: a function body, a statement or the value
+of an exported constant mentions it. A class declaration counts as naming
+every name. -/
+def declMentions (n : String) : Decl → Bool
+  | .function _ _ _ _ _ _ body | .stmt body => body.mentions n
+  | .exportedVar _ v => (v.init.map (·.mayHold (· == n))).getD false
+  | .classDecl _ => true
+  | _ => false
+
+/-- The error classes that `m`, the module of `file`, imports and may throw,
+as the interfaces `ifaces` offer them: for each name of an import without
+`type` that names an error class and that the code of `m` names, the class
+under that name, with its origin. An import that the code never names adds
+no case to the file's `Thrown`, so it does not change what the file may
+call. -/
 def importedErrorClasses (ifaces : List (String × ModuleExports)) (file : String) (m : Module) :
     List ClassInfo :=
   m.decls.flatMap fun
     | .import _ names source => (names.filter (!·.typeOnly)).filterMap fun n => do
       let target ← Eval.resolvePath file source
       let i ← ifaces.lookup target
-      i.errorClass? n.name
+      let k ← i.errorClass? n.name
+      if m.decls.any (declMentions n.binding) then some { k with name := n.binding } else none
     | _ => []
 
 /-- The constructor of the error class that the name `name` means in `m`, the
@@ -8239,8 +8268,8 @@ module of `file`, as `Eval.errorClassAt` finds it, read from the interfaces
 `ifaces` of the files that `m` imports from. The translator hoists the
 `throw`s of the file with it. -/
 def errorClassFrom (ifaces : List (String × ModuleExports)) (file : String) (m : Module) (name : String) :
-    Option (Option ErrorCtor) :=
-  (Eval.errorClassOf m name).orElse fun _ =>
+    Option (String × Option ErrorCtor) :=
+  ((Eval.errorClassOf m name).map (name, ·)).orElse fun _ =>
     (Eval.importSource file m name).bind fun (target, other) =>
       (ifaces.lookup target).bind fun i => i.errorClassCtor? other
 
@@ -8252,8 +8281,8 @@ def importedClassesAgree (ifaces : List (String × ModuleExports)) (file : Strin
     (classes : List ClassInfo) : Bool :=
   (classes.all fun k =>
     match errorClassFrom ifaces file m k.name with
-    | some ctor =>
-      (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) == k.params.map (fun x => (x.1, x.2.2)) &&
+    | some (cls, ctor) =>
+      cls == k.declared && (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) == k.params.map (fun x => (x.1, x.2.2)) &&
         Eval.ctorName ctor == k.runtimeName && !isGlobalName k.name && Eval.errorCtorSupported ctor
     | none => false) &&
   globalNames.all fun g => (errorClassFrom ifaces file m g).isNone
@@ -8355,15 +8384,15 @@ def Ctx.withExports (c : Ctx) (listed : List ImportName) : Ctx :=
     errorClasses := c.errorClasses.map fun k =>
       if mark k.file k.name fns then { k with exported := true } else k }
 
-/-- The error classes that the file re-exports, each under its own name and
-with the file that declares it, so that it keeps its identity. -/
+/-- The error classes that the file re-exports, each under the name that it
+re-exports it as, with its origin, so that it keeps its identity. -/
 def Ctx.reexportedClasses (c : Ctx) (m : Module) : List ClassInfo :=
   (reexportValueNames m).filterMap fun name =>
     if (Eval.exportedErrorClass m name).isSome then none else do
       let (target, other) ← Eval.reexportSource c.file m name
       let iface ← c.fileExports.lookup target
       let k ← iface.errorClass? other
-      if other == name then some k else none
+      some { k with name }
 
 /-- The file's own error classes that it exports. -/
 def Ctx.ownClassExports (c : Ctx) : List ClassInfo :=
@@ -8372,9 +8401,9 @@ def Ctx.ownClassExports (c : Ctx) : List ClassInfo :=
 /-- The constructor of the error class that `m` exports as `name`, as
 `Eval.resolveExportErrorClass` finds it, read from the interfaces of the files
 that `m` re-exports from. -/
-def exportedClassCtor (c : Ctx) (m : Module) (name : String) : Option (Option ErrorCtor) :=
+def exportedClassCtor (c : Ctx) (m : Module) (name : String) : Option (String × Option ErrorCtor) :=
   match Eval.exportedErrorClass m name with
-  | some own => Eval.errorClassOf m own
+  | some own => (Eval.errorClassOf m own).map (own, ·)
   | none => (Eval.reexportSource c.file m name).bind fun (t, o) =>
     (c.fileExports.lookup t).bind fun i => i.errorClassCtor? o
 
@@ -8402,7 +8431,7 @@ program passes; the check states the facts where the proof needs them. -/
 def classExportsResolve (c : Ctx) (m : Module) : Bool :=
   let offered := c.offeredClasses m
   ((offered.map (·.name) ++ classExportNames m).all fun name =>
-    decide (exportedClassCtor c m name = (offered.find? fun k => k.name == name && k.exported).map (·.ctor)) &&
+    decide (exportedClassCtor c m name = (offered.find? fun k => k.name == name && k.exported).map fun k => (k.declared, k.ctor)) &&
     ((Eval.exportedErrorClass m name).isSome ||
       (Eval.reexportSource c.file m name).all fun (t, _) => (c.fileExports.lookup t).isSome)) &&
   offered.all fun k =>
@@ -8663,7 +8692,7 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let classes := s₁.errorClasses ++ s₁.importedClasses
   prepareConstants m classes
   let decls ← m.decls.mapM
-    (translateDeclWithInline m (Eval.hoistThrows m) (errorClassFrom s₁.fileExports s₁.file m)
+    (translateDeclWithInline m (Eval.hoistThrows m) (fun n => (errorClassFrom s₁.fileExports s₁.file m n).map (·.2))
       (Eval.guardTests m) classes)
   let c ← get
   -- `translateImport` has refused each import that this check would.

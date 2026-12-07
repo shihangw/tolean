@@ -827,10 +827,6 @@ theorem translateImport_ok {sp : Span} {names : List ImportName} {source : Strin
         split at hstep
         · simp at hstep
         try simp only [pure_bind] at hstep
-        try simp only [ite_state] at hstep
-        split at hstep
-        · simp at hstep
-        try simp only [pure_bind] at hstep
         simp only [modify_ok] at hstep
         subst hstep
         obtain ⟨hf, hi, more, hfns, hvia, hex, hnd⟩ := ih _ hloop
@@ -1520,10 +1516,6 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
         split at hstep
         · simp at hstep
         try simp only [pure_bind] at hstep
-        try simp only [ite_state] at hstep
-        split at hstep
-        · simp at hstep
-        try simp only [pure_bind] at hstep
         simp only [modify_ok] at hstep
         subst hstep
         have hrest := ih _ (by exact hfe) (by exact htarget) (by exact hiface) hloop
@@ -1879,7 +1871,7 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
       translateErrorTypes m { inlineStart m s with inlineStructs := shapes } = .ok pre s₁ ∧
       importedClassesAgree s₁.fileExports s₁.file m (s₁.errorClasses ++ s₁.importedClasses) = true ∧
       m.decls.mapM
-        (translateDeclWithInline m (Eval.hoistThrows m) (errorClassFrom s₁.fileExports s₁.file m)
+        (translateDeclWithInline m (Eval.hoistThrows m) (fun n => (errorClassFrom s₁.fileExports s₁.file m n).map (·.2))
           (Eval.guardTests m) (s₁.errorClasses ++ s₁.importedClasses))
         { s₁ with constants := ks } = .ok os s' ∧
       IR.functions ds = IR.functions (pre ++ os.flatten) := by
@@ -3395,9 +3387,10 @@ theorem classes_agree {P : Eval.Program} {ifaces : List (String × ModuleExports
   refine ⟨fun c hcm => ?_, fun name hname => ?_⟩
   · have hcc := hc c hcm
     split at hcc
-    · rename_i ctor hctor
+    · rename_i cls ctor hctor
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hcc
-      obtain ⟨⟨⟨hshape, hrt⟩, hng⟩, hsafe⟩ := hcc
+      obtain ⟨⟨⟨⟨hcls, hshape⟩, hrt⟩, hng⟩, hsafe⟩ := hcc
+      subst hcls
       refine ⟨ctor, ?_, hshape, hrt, hng, hsafe⟩
       simp [Eval.errorClassIn, hPm, ← congrFun hfrom c.name, hctor]
     · cases hcc
@@ -3501,7 +3494,7 @@ theorem programTranslation_rel {p : Eval.Program} {outs : List (String × List I
     have hev0 : s₃.enumValues = [] := by rw [← hs₃]; exact hev0
     have hifaces : s₃.fileExports = ifaces := by rw [← hs₃]; exact hifaces
     obtain ⟨hf, hi, ⟨more, hfns', hex, horig⟩, -, hnames, hrelm⟩ :=
-      decls_ok P (Eval.hoistThrows m) (errorClassFrom s₁.fileExports s₁.file m)
+      decls_ok P (Eval.hoistThrows m) (fun n => (errorClassFrom s₁.fileExports s₁.file m n).map (·.2))
         (s₁.errorClasses ++ s₁.importedClasses) m.decls s₃ finish os
         (by rw [hifaces]; exact hEnums) hos
     rw [hfns, List.nil_append] at hfns'

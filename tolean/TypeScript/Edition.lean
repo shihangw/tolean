@@ -118,6 +118,8 @@ CreateImportBinding makes (ES2015 §8.1.1.5.5; ES2024 §9.1.1.5.5), so every
 module that imports the class reads the same constructor. So `new C(…)` in
 the module that imports it makes an instance of that class (EvaluateNew,
 ES2015 §12.3.3.1.1; ES2024 §13.3.5.1.1), whose name is the declared one.
+That holds under a renamed import or re-export too, because ResolveExport
+follows the rename to the declaring module's binding.
 ES2015 specifies all of it, so imported error classes add no edition gate.
 
 Optional element access follows OptionalExpression and ChainEvaluation

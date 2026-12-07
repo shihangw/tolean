@@ -2983,16 +2983,17 @@ theorem zip_codes_sim {env : Translate.Env} {β : Type} {g : Expr × β → TM C
           have h2 := hrest ρs ρo ws ha hs hxs
           simp [Eval.evalList, h1, h2]
 
-/-- `throw new C(m, args)` for an error class `C` of the file: the output
-throws the constructor of `Thrown` for `C`, on the message and the arguments
-that set a field, which is the error that the interpreter makes. -/
+/-- `throw new C(m, args)` for an error class `C` that the file declares or
+imports: the output throws the case `cs` of `Thrown`, on the message and the
+arguments that set a field. That is the error that the interpreter makes,
+of the class's declared name. -/
 theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg : Expr} {atoms : List Expr}
-    {code : IR.Expr} {codes : List IR.Expr} {info : ClassInfo} {thrown : DeclRef} {tail : Tail}
+    {code : IR.Expr} {codes : List IR.Expr} {info : ClassInfo} {thrown : DeclRef} {cs : String} {tail : Tail}
     (hinfo : info ∈ env.classes) (hname : info.name = c) (hlen : codes.length = info.params.length)
     (hsim : Sim (N := N) m fs fuel env msg code) (hsims : SimList (N := N) m fs fuel env atoms codes)
     (hc : env.has c = false) :
     StmtSim (N := N) m fs fuel env tail [.throwStmt s (.new sn c [.keyword tsp "'"] (msg :: atoms))]
-      (.throw (.ext (.errorCase thrown c info.errorMarks) (info.errorArgs code codes))) := by
+      (.throw (.ext (.errorCase thrown cs info.declared info.errorMarks) (info.errorArgs code codes))) := by
   intro ρs ρo ha hs
   obtain ⟨ctor, hctor, hps, hRuntimeName, hglob, hsafe⟩ := hs.2.1.2.2.1 info hinfo
   rw [hname] at hctor hglob
@@ -3020,8 +3021,8 @@ theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg
     rw [← hfields]
     cases hn : info.runtimeName <;> simp [Eval.errorNameFields, hRuntimeName, hn]
   have hout : ∀ o, IR.Body.exec fs fuel ρo
-      (.throw (.ext (.errorCase thrown c info.errorMarks) (info.errorArgs code codes))) = some o →
-      ∃ t vs, o = .ret (.error (.error c
+      (.throw (.ext (.errorCase thrown cs info.declared info.errorMarks) (info.errorArgs code codes))) = some o →
+      ∃ t vs, o = .ret (.error (.error info.declared
         (("message", .str t) :: (Eval.fieldArgs ctor vs ++ Eval.errorNameFields (Eval.ctorName ctor))))) ∧
         IR.Expr.eval fs fuel ρo code = some (.str t) ∧ IR.Expr.evalList fs fuel ρo codes = some vs := by
     intro o ho
@@ -3039,7 +3040,7 @@ theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg
         refine ⟨message, vs, ?_, rfl, rfl⟩
         rw [← ho]
         simpa [ClassInfo.errorMarks] using congrArg
-          (fun fields => Outcome.ret (Except.error (Val.error c fields)))
+          (fun fields => Outcome.ret (Except.error (Val.error info.declared fields)))
           (hfieldsAll message vs (hl.trans hlen))
   constructor
   · intro v hv

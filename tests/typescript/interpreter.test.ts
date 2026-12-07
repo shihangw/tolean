@@ -1491,12 +1491,19 @@ test('value re-exports agree with Node through a chain of files', async () => {
   }
 });
 
-test('error classes thrown across files agree with Node', async () => {
-  const project = new URL('./corpus/translate/projects/accept/importedErrorClasses/', import.meta.url);
+// `importedErrorClasses` imports error classes directly and through a
+// re-export. `errorClassRename` renames one with 'as' in an import and in a
+// re-export, next to its own class of the same name. `sameNamedErrorClasses`
+// throws two classes with one name from two files.
+test.each([
+  ['importedErrorClasses', ['errors.ts', 'barrel.ts']],
+  ['errorClassRename', ['errors.ts', 'barrel.ts']],
+  ['sameNamedErrorClasses', ['address.ts', 'count.ts']],
+] as Array<[string, string[]]>)('error classes thrown across files agree with Node: %s', async (name, paths) => {
+  const project = new URL(`./corpus/translate/projects/accept/${name}/`, import.meta.url);
   const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
-  // `ship.ts` runs as the program's `main.ts`. It throws its own error class,
-  // one that it imports directly, and one that it imports through a re-export.
-  const files = ['errors.ts', 'barrel.ts'].map(path => ({ path, source: read(path) }));
+  // `ship.ts` runs as the program's `main.ts`.
+  const files = paths.map(path => ({ path, source: read(path) }));
   const source = read('ship.ts');
   const inputs = [
     ...fc.sample(fc.tuple(fc.string(), fc.bigInt({ min: -200n, max: 200n })), { seed, numRuns: 50 }),
