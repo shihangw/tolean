@@ -867,8 +867,9 @@ def DeclarationKind.«namespace» : DeclarationKind → Namespace
   | .interface _ | .alias _ | .union _ => .type
   | .enum info => if info.named.isSome then .both else .type
 
-/-- The declaration that a name of this kind stands for. A re-export or an
-import under another name keeps it, so the identity survives a chain. -/
+/-- The declaration that a name of this kind stands for. A re-export keeps
+it, and so does an import under another name, so the identity survives a
+chain. -/
 def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .function info => ⟨info.ref.file, info.ref.name⟩
   | .constant info => ⟨info.ref.file, info.ref.name⟩
