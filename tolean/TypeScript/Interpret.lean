@@ -305,7 +305,7 @@ def otherFiles (p : Json) (target : Edition) :
     | .ok (_, _, _, iface) =>
       let ns := "File" ++ toString deps.length
       let dep : Translate.Dependency :=
-        { module := ns, ns := ns, interface := iface, imports := Translate.importedFiles path m }
+        { module := ns, ns := ns, exports := iface, imports := Translate.importedFiles path m }
       deps := deps ++ [(path, dep)]
     | .error e => if refused.isNone then refused := some e
   return (program, deps, refused)

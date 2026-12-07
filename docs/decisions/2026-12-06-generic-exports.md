@@ -1,0 +1,98 @@
+# One export table for every kind of declaration
+
+**Status:** accepted · **Date:** 2026-12-06
+
+Each translated file gives the files that import from it a summary of what
+it exports. Until now that summary, `Interface` in
+`tolean/TypeScript/Translate.lean`, kept one list for each kind of
+declaration: constants, functions, interfaces, type aliases, enums and
+unions. Error classes appeared only as a flag that says the file has some.
+Every new kind needed a new list, and the import code, the export-list check
+and the re-export check each searched the lists in their own order. Issue
+[#499](https://github.com/shihangw/tolean/issues/499) shows the cost: a file
+cannot import an error class, so programs that declare their errors in one
+file and throw them from others must copy each class, and the copies are
+different classes to `instanceof`.
+
+This record replaces the lists with one table and plans the steps that make
+error classes, and later ordinary classes, importable.
+
+## One table of declarations
+
+The summary becomes `ModuleExports`. Its table, `entries`, maps each name
+that the file exports to a `Declaration`. A declaration has three parts:
+
+- `kind`, a `DeclarationKind`: a function, a constant, an interface, a type
+  alias, an enum or a union, with what the translator knows about it. Later
+  steps add an error class and a class.
+- `namespace`, a `Namespace`: whether the name means a value, a type or
+  both. TypeScript tells these apart with its `SymbolFlags`, and we follow
+  it. A function and a constant are values. An interface, a type alias and a
+  union are types. A string enum is both, because code reads its object and
+  names its type. A class will be both too.
+- `origin`, a `DeclarationOrigin`: the file that declares the declaration
+  and the name it has there.
+
+One resolver, `ModuleExports.resolve`, finds the declaration that an import
+or a re-export names. It takes the namespace that the import asks for: a
+name with `type` asks for a type, and a name without it asks for a value.
+Imports, re-exports and the borrow list of imported functions all go
+through it, so they cannot disagree about what a name means. A message that
+refuses a name of the wrong kind says which kind the file found, such as
+"'Color' is a union of string literals".
+
+A re-export copies the declaration with its origin unchanged. So a chain of
+re-exports still names the original declaration, and its identity survives
+the chain. This is the rule that the
+[value re-export decision](2026-11-26-value-reexports.md) set for functions;
+the table now applies it to every kind.
+
+TypeScript merges some declarations that share a name, such as an interface
+and a namespace. Tolean keeps refusing a second declaration of a name, so
+each name in the table has one meaning.
+
+## Classes as declarations
+
+An error class becomes a structure that its declaring file owns. Today each
+file has its own `Thrown` type with a case for each error class it
+declares. After the change, a file's `Thrown` has a case for every class
+that it can throw: its own classes, the classes that it imports, and the
+classes that the functions it calls can throw. A class that two files throw
+is then one structure with one identity, which matches what `instanceof`
+tests in JS.
+
+Ordinary classes come later. The table records each class with its methods,
+so that a file that imports the class can construct it and call its methods.
+
+## Calls that throw across files
+
+A call of a function of another file that can throw is refused today when
+either file declares error classes, because the callee returns its own
+`Thrown` (`checkCrossFileThrow`). The translator will generate a total lift
+from the callee's `Thrown` into the caller's. Every case of the callee has a
+case in the caller, because the caller's `Thrown` includes every class that
+its callees can throw. The IR gains one form for a call with the lift, and
+`program_sound` gains its case. That step retires `checkCrossFileThrow`.
+
+## Steps
+
+1. This record and the plan step.
+2. The export table: `ModuleExports`, `Declaration` and the one resolver.
+   The output of every program that the translator accepts stays
+   byte-identical. Messages change only where they named the wrong kind.
+3. Error classes as declarations: a file can import an error class and
+   throw it. This closes #499. A call of another file's function that
+   throws stays refused.
+4. The lift from a callee's `Thrown` into the caller's, with its proof.
+   This removes `checkCrossFileThrow`.
+5. Imports of ordinary classes, with construction and method calls.
+6. Certificates for files with imports. This gap exists today, and this
+   work does not change it, so it is a separate step.
+
+## What stays refused
+
+- Import cycles. A file must be translated before the files that import
+  from it.
+- `export *`. A wildcard would make the table of one file depend on names
+  that the file never lists.
+- Declaration merging. Each exported name has one declaration.

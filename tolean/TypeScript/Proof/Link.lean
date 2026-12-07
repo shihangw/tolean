@@ -75,7 +75,7 @@ gives the same value for the same call of `m`. -/
 theorem decls_sound {file : String} {m : Module} {decls : List IR.Decl} {start : Ctx}
     (hfile : start.file = file)
     (hfns : (start.functions, start.enums, start.enumValues, start.errorClasses) = ([], [], [], []))
-    (hifaces : start.interfaces = [])
+    (hifaces : start.fileExports = [])
     (h : translatesTo m start decls = true) (name : String) (args : List (Val N)) (fuel : Nat) (v : Val N)
     (hv : IR.runIn (IR.functionsOf [(file, decls)]) ⟨file, name⟩ args fuel = some v) :
     Eval.runIn [(file, m)] ⟨file, name⟩ args fuel = some v := by
@@ -87,7 +87,7 @@ forgetting the thrown completion through `runIn`. -/
 theorem decls_sound_call {file : String} {m : Module} {decls : List IR.Decl} {start : Ctx}
     (hfile : start.file = file)
     (hfns : (start.functions, start.enums, start.enumValues, start.errorClasses) = ([], [], [], []))
-    (hifaces : start.interfaces = [])
+    (hifaces : start.fileExports = [])
     (h : translatesTo m start decls = true) (name : String) (args : List (Val N)) (fuel : Nat)
     (v : Except (Val N) (Val N))
     (hv : IR.callIn (IR.functionsOf [(file, decls)]) ⟨file, name⟩ args fuel = some v) :

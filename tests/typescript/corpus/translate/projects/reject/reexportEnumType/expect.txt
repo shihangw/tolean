@@ -1,0 +1,1 @@
+'Color' is a union of string literals; re-exporting one with 'type' is not supported

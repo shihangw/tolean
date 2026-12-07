@@ -528,6 +528,23 @@ leaves a gap.
     a codec and a link lemma that relates the arrow function's output
     to what the callee does with it. It is separate from the evaluator
     agreement that `program_sound` now proves.
+37. **P1.** Generic exports and importable classes
+    ([#499](https://github.com/shihangw/tolean/issues/499)). Each file
+    exports one table, `ModuleExports.entries`, which maps each exported
+    name to a `Declaration`: its `DeclarationKind`, its `Namespace` (value,
+    type or both) and its `DeclarationOrigin`. One resolver,
+    `ModuleExports.resolve`, serves imports and re-exports, and a re-export
+    keeps the origin, so identity survives a chain. The work comes in
+    steps. First, the table replaces the lists of each kind with no change
+    to any output. Second, a file may import an error class and throw it,
+    and each file's `Thrown` has a case for every class that it can throw,
+    so one class has one identity. This closes #499. Third, a generated
+    lift from a callee's `Thrown` into its caller's lets a call that throws
+    cross files, with its case in `program_sound`, and retires
+    `checkCrossFileThrow`. Fourth, ordinary classes become importable, with
+    their methods. Certificates for files with imports are a separate gap.
+    Import cycles, `export *` and declaration merging stay refused. See the
+    [decision record](../decisions/2026-12-06-generic-exports.md).
 
 ## Refactors from review
 
