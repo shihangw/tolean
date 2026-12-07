@@ -126,8 +126,14 @@ A call of an imported function that throws propagates the thrown value
 unchanged (ThrowStatement, ES2015 §13.14.1; ES2024 §14.14.1, and
 EvaluateCall, ES2015 §12.3.4.2; ES2024 §13.3.6.2). The value is the instance
 that the callee made, so its class and fields stay those of the declaring
-module. The lift between the two files' Thrown types maps each case to the
-case of the same class with the same fields, so it adds no edition gate.
+module. The generated Lean lift between the two files' Thrown types maps
+each case to the case of the same class with the same fields, so it adds no
+edition gate. Lean type checking and the Node tests check the lift's case
+map, not program_sound. Errors in the spec and the IR carry a class name
+and fields but no declaring file. They cannot distinguish same-named
+classes from different files when the fields agree. Accepted programs
+cannot observe that difference today, because instanceof of an error class
+and constructor identity checks stay refused.
 
 Optional element access follows OptionalExpression and ChainEvaluation
 (ES2020 §12.3.9; ES2024 §13.3.9). An absent receiver skips the index and

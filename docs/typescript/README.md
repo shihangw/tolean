@@ -989,6 +989,15 @@ The project resolves imports before translation, without changing the
 source spans of the parsed program. The interpreter runs that resolved
 program of several files, and a call runs the function that its file
 declares or imports under that name. `program_sound` covers such programs.
+For a call that throws across files, it covers the IR call but not the
+printed lift's case map. Lean type checking and the Node tests check that
+map. The generated Lean distinguishes error classes by their declaring
+file and name, but errors in the spec and the IR carry only the class name
+and fields. Accepted programs cannot observe that difference today,
+because `instanceof` of an error class and constructor identity checks
+stay refused. The [decision record](../decisions/2026-12-06-generic-exports.md)
+describes the proof gap and the follow-up needed before handlers can use
+`instanceof` of an error class.
 File selection remains a tested part of loading the project, not a new
 operation in the interpreter. A file with imports has no certificate yet.
 `corpus/translate/projects/` holds projects that the translator must accept

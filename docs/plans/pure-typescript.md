@@ -543,11 +543,11 @@ leaves a gap.
     the table in the second step, when error classes join it. Second, a
     file may import an error class and throw it,
     and each file's `Thrown` has a case for every class that it can throw,
-    so one class has one identity. The first step has landed. The second
-    step has landed too, except for a handler that tests a caught error
-    with `instanceof`, which stays refused even in one file. Each file's
-    `Thrown` has a case for each class that it declares and each imported
-    class that its code names. A case of an imported class is named by the
+    so one class has one case in the generated Lean. The first step has
+    landed. The second step has landed too, except for a handler that tests
+    a caught error with `instanceof`, which stays refused even in one file.
+    Each file's `Thrown` has a case for each class that it declares and each
+    imported class that its code names. A case of an imported class is named by the
     class's origin, the declaring file's path and the declared name, such
     as `«errors.ts:ShipError»`. So two classes with one name can share a
     `Thrown`, and an import or a re-export may rename a class with `as`.
@@ -558,14 +558,21 @@ leaves a gap.
     caller's `Thrown` has a case for each case of each callee's `Thrown`
     that it calls, and a generated total lift, `Thrown.«lift ship.ts»`,
     maps the callee's errors into the caller's. The IR has one form for a
-    call with a lift, `bindLift`, and `program_sound` covers it. The lift
-    keeps each error's class and fields, and `checkCrossFileThrow` is gone.
+    call with a lift, `bindLift`, and `program_sound` covers it as a plain
+    call. Lean type checking and the Node tests check the lift's case map,
+    but `program_sound` does not. Errors in the spec and the IR carry a
+    class name and fields but no declaring file, so they do not distinguish
+    same-named classes from different files when their fields agree.
+    `checkCrossFileThrow` is gone.
     A map borrow of a function of another file that can throw stays
     refused in a file with error classes. A local that shares a name with
     an imported class still counts as a mention of the class, so the file
     may get a case that it never throws; scope-aware mentions remain.
-    Fourth, ordinary classes become importable, with their methods. Fifth,
-    certificates for files with imports, a separate gap.
+    The remaining work includes ordinary-class imports with their methods
+    and certificates for files with imports, a separate gap. It also
+    includes this follow-up: IR errors carry their declaring file, and
+    `program_sound` covers the lift's case map. That follow-up is required
+    before handlers can support `instanceof` of an error class.
     Import cycles, `export *` and declaration merging stay refused. See the
     [decision record](../decisions/2026-12-06-generic-exports.md).
 
