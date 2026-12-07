@@ -161,6 +161,9 @@ type gen struct {
 	// written. gc tests the bound of xs[a:] before the other checks of an
 	// expression, so a slice bound comes first in the checks of a statement.
 	checks, lineChecks int
+// The number of slice bounds written, to recognize an element-set index
+// that needs eager checks.
+sliceBounds int
 	// The statement or hoisted operand being written has an ordinary check:
 	// an index or a division outside calls, len and logical operations. gc
 	// evaluates those operations first, so the subset refuses a check inside
@@ -697,20 +700,21 @@ g.noSlice = saved
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
 	// xs[i] = e sets an element, after the index and the value, and panics
-	// when the index is out of range. The index reads no xs[a:], because gc
-	// tests its bound before a check in e, and the subset refuses that order
-	// (#498).
+// when the index is out of range. If the index reads xs[a:], the value
+// has no checks, because gc tests the slice bound first and the subset
+// refuses that order with a checked value (#498).
 	for n := g.pick(3); n > 0; n-- {
+sliceBounds := g.sliceBounds
 		i := strconv.Itoa(g.pick(4))
 		if g.chance(0.5) {
-			saved := g.noSlice
-			g.noSlice = true
 			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
 				i = e
 			}
-			g.noSlice = saved
 		}
+saved := g.noDivide
+g.noDivide = saved || g.sliceBounds > sliceBounds
 		v, _ := g.values()(et, 1)
+g.noDivide = saved
 		g.line("%s[%s] = %s", l.name, i, v)
 		g.panics = true
 		g.checks++
@@ -838,6 +842,7 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 		}
 		base = fmt.Sprintf("%s[%s:]", l.name, a)
 		g.checks++
+g.sliceBounds++
 	}
 	// Go refuses a constant index that is negative, so a computed index is
 	// not constant, and a constant one is a small literal.
@@ -883,7 +888,7 @@ func (g *gen) index(t ty, depth int) (string, bool) {
 	var s, i string
 	if g.chance(0.5) {
 		used := g.usedSet()
-		checks, panics, ordinary := g.checks, g.panics, g.ordinary
+checks, sliceBounds, panics, ordinary := g.checks, g.sliceBounds, g.panics, g.ordinary
 		s, _ = g.expr(tString, depth)
 // Keep slice bounds out of the index, which follows the string's checks.
 saved := g.noSlice
@@ -892,7 +897,7 @@ g.noSlice = true
 g.noSlice = saved
 		if !ok {
 			g.restoreUsed(used)
-			g.checks, g.panics, g.ordinary = checks, panics, ordinary
+g.checks, g.sliceBounds, g.panics, g.ordinary = checks, sliceBounds, panics, ordinary
 			return "", false
 		}
 		i = e
