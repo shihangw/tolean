@@ -543,7 +543,12 @@ leaves a gap.
     the table in the second step, when error classes join it. Second, a
     file may import an error class and throw it,
     and each file's `Thrown` has a case for every class that it can throw,
-    so one class has one identity. This closes #499. Third, a generated
+    so one class has one identity. This closes #499. The first step has
+    landed. The second step has landed too, except for a handler that tests
+    a caught error with `instanceof`, which stays refused even in one file.
+    Each file's `Thrown` has a case for each class that it declares and
+    each class that it imports. The table holds error classes, and
+    `exportsError?` reads the file's own table. Third, a generated
     lift from a callee's `Thrown` into its caller's lets a call that throws
     cross files, with its case in `program_sound`, and retires
     `checkCrossFileThrow`. Fourth, ordinary classes become importable, with

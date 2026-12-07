@@ -1491,6 +1491,48 @@ test('value re-exports agree with Node through a chain of files', async () => {
   }
 });
 
+test('error classes thrown across files agree with Node', async () => {
+  const project = new URL('./corpus/translate/projects/accept/importedErrorClasses/', import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  // `ship.ts` runs as the program's `main.ts`. It throws its own error class,
+  // one that it imports directly, and one that it imports through a re-export.
+  const files = ['errors.ts', 'barrel.ts'].map(path => ({ path, source: read(path) }));
+  const source = read('ship.ts');
+  const inputs = [
+    ...fc.sample(fc.tuple(fc.string(), fc.bigInt({ min: -200n, max: 200n })), { seed, numRuns: 50 }),
+    ['', 5n], ['box', -1n], ['box', 101n], ['', 101n], ['box', 100n],
+  ] as Array<[string, bigint]>;
+  const calls = inputs.map(([sku, count]) => ({ function: 'ship', args: [encode(sku), encode(count)] }));
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-error-classes-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as {
+    ship: (sku: string, count: bigint) => bigint;
+  };
+  for (const [i, [sku, count]] of inputs.entries()) {
+    const got = result.results[i];
+    try {
+      const value = mod.ship(sku, count);
+      expect(got).toEqual({ value: encode(value) });
+    } catch (e) {
+      expect(got !== null && got !== undefined && 'throws' in got ? canonical(got.throws) : 'did not throw')
+        .toBe(shownThrow(e));
+    }
+  }
+});
+
 test('renamed imports and exports agree with Node', async () => {
   const project = new URL('./corpus/translate/projects/accept/renamedImports/', import.meta.url);
   const read = (name: string) => readFileSync(new URL(name, project), 'utf8');

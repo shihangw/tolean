@@ -1660,9 +1660,54 @@ def resolveExport (p : Program) : Nat → String → String → Option DeclRef
     let (target, other) ← reexportSource file m name
     resolveExport p fuel target other
 
-/-- The constructor of the error class `name` of the file of `s`. -/
+/-- The file that an import of `m`, the module of `file`, names `name` from,
+and the name that file exports it as: the first import without `type` that
+binds `name`. -/
+def importSource (file : String) (m : Module) (name : String) : Option (String × String) :=
+  m.decls.findSome? fun
+    | .import _ names source =>
+      (names.find? fun n => !n.typeOnly && n.binding == name).bind fun n =>
+        (resolvePath file source).map (·, n.name)
+    | _ => none
+
+/-- The error class of `m` that `m` exports as `name`: a class with `export`
+before it, or else one that an export list without `from` names without
+`as`. -/
+def exportedErrorClass (m : Module) (name : String) : Option String :=
+  if m.decls.any (fun
+    | .errorClass _ true n _ => n == name
+    | _ => false) then some name
+  else m.decls.findSome? fun
+    | .exports _ names none => names.findSome? fun n =>
+      if !n.typeOnly && n.binding == name && n.name == name && (errorClassOf m name).isSome then
+        some name
+      else none
+    | _ => none
+
+/-- The constructor of the error class that the file `file` exports as
+`name`, through any re-exports, with the same cycle bound as function
+exports (ECMA-262 §16.2.1.6.3, ResolveExport). -/
+def resolveExportErrorClass (p : Program) : Nat → String → String → Option (Option ErrorCtor)
+  | 0, _, _ => none
+  | fuel + 1, file, name => do
+    let m ← p.lookup file
+    if let some own := exportedErrorClass m name then errorClassOf m own
+    else
+      let (target, other) ← reexportSource file m name
+      resolveExportErrorClass p fuel target other
+
+/-- The constructor of the error class that the name `name` means in `m`, the
+module of `file` in `p`: the file's own class, or else the class that the
+file imports as `name`. The class keeps its identity across files: `new`
+makes an error of its declared name wherever the code runs. -/
+def errorClassAt (p : Program) (file : String) (m : Module) (name : String) : Option (Option ErrorCtor) :=
+  (errorClassOf m name).orElse fun _ =>
+    (importSource file m name).bind fun (target, other) => resolveExportErrorClass p p.length target other
+
+/-- The constructor of the error class `name` in the file of `s`: its own, or
+an imported one. -/
 def errorClassIn (s : Scope) (name : String) : Option (Option ErrorCtor) :=
-  (s.program.lookup s.file).bind fun m => errorClassOf m name
+  (s.program.lookup s.file).bind fun m => errorClassAt s.program s.file m name
 
 /-- The function that a call of `name` runs, in the file of `s`: the file's
 own function, or else the function that the file it imports `name` from
@@ -1974,9 +2019,19 @@ no other property. -/
 def enumObject (members : List (String × String)) : Val N :=
   .obj (members.map fun (k, v) => (k, .str v))
 
+/-- The functions of `m`, the module of `file` in `p`, by name. A `new` of an
+error class that `m` imports is hoisted as one of its own. -/
+def functionsAt (p : Program) (file : String) (m : Module) : List (String × List String × Stmt) :=
+  functionsIn (hoistThrows m) (errorClassAt p file m) (guardTests m) m.decls
+
+/-- Every function of the files `files` of the program `p`, under the file
+that declares it. -/
+def functionsWith (p files : Program) : List (DeclRef × List String × Stmt) :=
+  files.flatMap fun (file, m) => (functionsAt p file m).map fun (name, params, body) => (⟨file, name⟩, params, body)
+
 /-- Every function of the program, under the file that declares it. -/
 def functionsOf (p : Program) : List (DeclRef × List String × Stmt) :=
-  p.flatMap fun (file, m) => (functions m).map fun (name, params, body) => (⟨file, name⟩, params, body)
+  functionsWith p p
 
 /-- The environment of a call: each parameter bound to its argument
 (`FunctionDeclarationInstantiation`, ECMA-262 §10.2.11). A parameter that
