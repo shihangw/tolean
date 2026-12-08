@@ -115,15 +115,16 @@ theorem checkThrowingCall_ok {sp : Span} {name : String} {fn : FnInfo} {top : Bo
     split at h <;> (try split at h) <;> exact absurd h (reject_ne_ok _ _ _ _ _)
   · simp only [pure_ok] at h; exact h.2.symm
 
-/-- Choosing the lift of a call changes nothing. -/
-theorem liftFor_ok {sp : Span} {ref : DeclRef} {s s' : Ctx} {l : Option DeclRef}
-    (h : liftFor sp ref s = .ok l s') : s' = s := by
+/-- Choosing the lift of a call changes nothing, and the lift maps each
+class to the same class. -/
+theorem liftFor_ok {sp : Span} {ref : DeclRef} {s s' : Ctx} {l : Option IR.Lift}
+    (h : liftFor sp ref s = .ok l s') : s' = s ∧ ∀ x, l = some x → x.faithful = true := by
   simp only [liftFor, bind_ok, get_ok] at h
   obtain ⟨_, _, ⟨rfl, rfl⟩, h⟩ := h
   simp only [ite_state] at h
   repeat' split at h
   all_goals first
-    | (simp only [pure_ok, pure_bind] at h; exact h.2.symm)
+    | (simp only [pure_ok, pure_bind] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨rfl, by simp_all⟩)
     | (simp only [bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
     | (simp only [pure_bind, bind_ok] at h; obtain ⟨_, _, h, -⟩ := h; exact absurd h (reject_ne_ok _ _ _ _ _))
 
@@ -157,10 +158,10 @@ makes errors of, in the file of `m`: its constructor has the same parameters,
 with the same names and the same `readonly` marks, and the same runtime name.
 Its name is not one that the interpreter reads as a global, such as `Map`.
 Its fields use no reserved names that the interpreter does not model. The
-interpreter makes errors of the name that the class's file declares it
-under, `c.declared`. -/
+interpreter makes errors of the class's origin, `c.origin`: the file
+that declares it and the name it has there. -/
 def ClassAgrees (m : Eval.Scope) (c : ClassInfo) : Prop :=
-  ∃ ctor, Eval.errorClassIn m c.name = some (c.declared, ctor) ∧
+  ∃ ctor, Eval.errorClassIn m c.name = some (c.origin, ctor) ∧
     (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) = c.params.map (fun x => (x.1, x.2.2)) ∧
     Eval.ctorName ctor = c.runtimeName ∧ isGlobalName c.name = false ∧
     Eval.errorCtorSupported ctor = true

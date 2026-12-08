@@ -989,15 +989,15 @@ The project resolves imports before translation, without changing the
 source spans of the parsed program. The interpreter runs that resolved
 program of several files, and a call runs the function that its file
 declares or imports under that name. `program_sound` covers such programs.
-For a call that throws across files, it covers the IR call but not the
-printed lift's case map. Lean type checking and the Node tests check that
-map. The generated Lean distinguishes error classes by their declaring
-file and name, but errors in the spec and the IR carry only the class name
-and fields. Accepted programs cannot observe that difference today,
-because `instanceof` of an error class and constructor identity checks
-stay refused. The [decision record](../decisions/2026-12-06-generic-exports.md)
-describes the proof gap and the follow-up needed before handlers can use
-`instanceof` of an error class.
+An error in the spec and the IR carries its class's origin: the file that
+declares the class and the name it has there. So two classes with one name
+from two files make different errors, as they do in the generated Lean.
+For a call that throws across files, `program_sound` covers the lift's
+case map too. The IR call holds the map that the printed lift has, and
+the IR's meaning maps each error through it. The translator checks that
+each call's map is the one that the file's lift prints. The
+[decision record](../decisions/2026-12-06-generic-exports.md) describes
+the design.
 File selection remains a tested part of loading the project, not a new
 operation in the interpreter.
 
@@ -1011,7 +1011,8 @@ file, as in `runIn programs ⟨"raise.ts", "raise"⟩ args`. The certifier
 refuses a call of another file's function that has a loop, a callback, a
 local function, a Record read or a function value, or that calls itself or
 throws an error class. It also refuses a call through the lift of another
-file's errors, and two files that declare a type with one name. A callee
+file's errors, because the certifier cannot encode the caller's `Thrown`
+type, and two files that declare a type with one name. A callee
 that throws a plain `Error` is covered. The
 [decision record](../decisions/2026-12-07-import-certificates.md) gives the
 reasons. `corpus/certify/projects/` holds the projects that must get

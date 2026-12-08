@@ -40,8 +40,32 @@ variable {N : Type} [JSNumber N] [Constants N]
 throws: the object of `new Error(m)`, or the `RangeError` of a built-in
 operation. A certificate encodes the error of an `Except JSError R` with it. -/
 @[simp] def errorVal : JSError → Val N
-  | .mk m => .error "Error" [("message", .str m)]
+  | .mk m => .error (Eval.builtinError "Error") [("message", .str m)]
   | .rangeError => Eval.rangeError
+
+/-- The case of an error's class in a lift: none for a built-in error, which
+the case `error` holds, and the class's origin otherwise. -/
+def liftKey (cls : DeclRef) : Option DeclRef :=
+  if cls.file == "" then none else some cls
+
+/-- What a lift with the cases `cases` gives for the error `v`, as the
+printed `Decl.lift` maps it. The case of `v` maps to the case of the
+caller that `cases` gives, which holds an error of that case's class with
+the same fields. The case `error` holds a built-in error, which passes on
+as it is. A lift without cases maps every built-in error to `error`. There
+is no value for an error that no case maps, or for a map from a class to
+`error` or back. -/
+def liftError (cases : List tolean.IR.LiftCase) : Val N → Option (Val N)
+  | .error cls fields =>
+    if cases.isEmpty then
+      if liftKey cls == none then some (.error cls fields) else none
+    else do
+      let c ← cases.find? (·.source == liftKey cls)
+      match liftKey cls, c.target with
+      | none, none => some (.error cls fields)
+      | some _, some target => some (.error target fields)
+      | _, _ => none
+  | _ => none
 
 /-- The functions of the output of `file`, by name: their parameters and their
 body. -/
@@ -241,7 +265,7 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
       | [.error cls fields] => Eval.getErrorProp cls fields "name"
       | _ => none
     | .errorIsRange => match args with
-      | [.error cls _] => some (.bool (cls == "RangeError"))
+      | [.error cls _] => some (.bool (cls == Eval.builtinError "RangeError"))
       | _ => none
     | .bigintPowInt => match args with
       | [.int a, .int b] => some (.int (a ^ b.toNat))
@@ -422,7 +446,7 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
       | _ => none
     -- `JSError.mk m` is the object that `new Error(m)` makes.
     | .error => match args with
-      | [.str m] => some (.error "Error" [("message", .str m)])
+      | [.str m] => some (.error (Eval.builtinError "Error") [("message", .str m)])
       | _ => none
     -- `JSError.rangeError` is the `RangeError` of a built-in operation.
     | .rangeError => match args with
@@ -439,7 +463,7 @@ def ExprExt.apply : ExprExt → List (Val N) → Option (Val N)
     | .lam .. => none
     -- `Thrown.«C» m a b` is the object that `new C(m, a, b)` makes: the
     -- message, then the fields.
-    | .errorCase _ _ cls fields => match args with
+    | .errorCase _ cls fields => match args with
       | .str m :: rest =>
         if fields.length == rest.length + 1 then
           some (.error cls ((fields.zip (.str m :: rest)).filterMap fun (f, a) => f.map (·, a)))
@@ -711,12 +735,12 @@ def Body.exec (fs : List (DeclRef × List String × Body)) (fuel : Nat) (ρ : En
     match ← Expr.evalCall fs fuel ρ ref args with
     | .ok v => Body.exec fs fuel ((name, v) :: ρ) rest
     | .error t => some (.ret (.error t))
-  -- The lift maps the callee's error to the caller's error with the same
-  -- value, so the value passes on as it is.
-  | .bindLift name ref args _ rest => do
+  -- The lift maps the callee's error to a case of the caller's error
+  -- (`liftError`).
+  | .bindLift name ref args lift rest => do
     match ← Expr.evalCall fs fuel ρ ref args with
     | .ok v => Body.exec fs fuel ((name, v) :: ρ) rest
-    | .error t => some (.ret (.error t))
+    | .error t => return .ret (.error (← liftError lift.cases t))
   | .let name e rest => do Body.exec fs fuel ((name, ← Expr.eval fs fuel ρ e) :: ρ) rest
   -- A tuple is the list of its elements, and each name takes one, in order,
   -- as a `let` would.

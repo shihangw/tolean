@@ -309,7 +309,7 @@ def sections : List Section := [
     ``Proof.Frame.append, ``Proof.Frame.mem, ``Proof.Frame.split]⟩,
   ⟨"sec-let-and-const-declarations", "14.3.1", "Let and Const Declarations",
     [``Proof.decl_sim, ``Proof.declare_ok, ``Proof.has_add, ``declare_not_callable, ``Proof.eval_withType,
-    ``Proof.translateVariable_sound, ``Proof.translateBindHead_ok, ``Proof.bind_sim, ``Proof.exec_bindVia, ``Proof.bindVia_sim,
+    ``Proof.translateVariable_sound, ``Proof.translateBindHead_ok, ``Proof.bind_sim, ``Proof.liftError_faithful, ``Proof.exec_bindVia, ``Proof.bindVia_sim,
     ``Syntax.Stmt.constAssignedIn_nil, ``Syntax.Stmt.constAssignedIn_exprStmt,
     ``Syntax.Stmt.constAssignedIn_returnStmt, ``Syntax.Stmt.constAssignedIn_ifStmt,
     ``Syntax.Stmt.constAssignedIn_forOfStmt, ``Syntax.Stmt.constAssignedIn_forOfPattern, ``Syntax.Stmt.constAssignedIn_forStmt,

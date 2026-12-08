@@ -92,12 +92,15 @@ The certifier refuses these cases, each with its reason:
   for the functions of the file that it certifies. A callee that throws a
   plain `Error` is fine, and the theorem of its caller keeps the thrown
   value, as `callIn` does.
-- A call through the lift of another file's errors (`bindLift`). The
-  program's errors carry no declaring file, so no proof covers the lift's
-  case map yet. The [generic exports record](2026-12-06-generic-exports.md)
-  names this follow-up. A file that throws an error class has no
-  certificate today anyway, because the certifier cannot encode its
-  `Thrown` type.
+- A call through the lift of another file's errors (`bindLift`).
+  `program_sound` covers the lift's case map since errors carry their
+  origin (`liftFor_ok`, `liftError_faithful`, `exec_bindVia`), so the
+  lift itself is not the gap. Two things are. The callee throws an error
+  class, so it needs the lemmas of the first item. And the caller's
+  result is an `Except` over its file's `Thrown` type, which gets a case
+  for each of the callee's classes. The certifier has no codec for a
+  `Thrown` type, so it cannot state the caller's theorem; a file that
+  throws an error class has no certificate for the same reason.
 - A file of the program that declares an ordinary class, or a file that it
   imports from with a trusted type alias.
 - Two files of the program that declare a type with one name. The codecs

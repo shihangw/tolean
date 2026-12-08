@@ -235,7 +235,7 @@ partial def toJson : Val Float → Json
   | .map es => Json.mkObj [("map", Json.arr (es.map fun (k, v) => Json.arr #[toJson k, toJson v]).toArray)]
   | .set xs => Json.mkObj [("set", Json.arr (xs.map toJson).toArray)]
   | .error cls fs =>
-    Json.mkObj [("error", Json.arr #[Json.str cls,
+    Json.mkObj [("error", Json.arr #[Json.str cls.name,
       Json.arr (fs.map fun (k, v) => Json.arr #[Json.str k, toJson v]).toArray])]
   | .date t => Json.mkObj [("date", match t with | some i => Json.str (toString i) | none => Json.null)]
   | .regexp r => Json.mkObj [("regexp", Json.str (reprStr r))]

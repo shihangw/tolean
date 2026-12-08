@@ -558,12 +558,13 @@ leaves a gap.
     caller's `Thrown` has a case for each case of each callee's `Thrown`
     that it calls, and a generated total lift, `Thrown.«lift ship.ts»`,
     maps the callee's errors into the caller's. The IR has one form for a
-    call with a lift, `bindLift`, and `program_sound` covers it as a plain
-    call. Lean type checking and the Node tests check the lift's case map,
-    but `program_sound` does not. Errors in the spec and the IR carry a
-    class name and fields but no declaring file, so they do not distinguish
-    same-named classes from different files when their fields agree.
-    `checkCrossFileThrow` is gone.
+    call with a lift, `bindLift`. `checkCrossFileThrow` is gone. The
+    follow-up has landed too: an error in the spec and the IR carries its
+    class's `DeclarationOrigin`, so same-named classes from two files make
+    different errors. `bindLift` holds the lift's case map, `IR.Lift`, and
+    the IR evaluator maps the callee's error through it, so
+    `program_sound` covers the map. The translator checks that each call's
+    map is the one that the file's printed lift declares.
     A map borrow of a function of another file that can throw stays
     refused in a file with error classes. A local that shares a name with
     an imported class still counts as a mention of the class, so the file
@@ -580,14 +581,16 @@ leaves a gap.
     has a loop, a callback, a local function, a Record read or a function
     value, that calls itself or that throws an error class, because its
     proof needs lemmas that only its own file's certificate states. It
-    also refuses a call through the lift, because `program_sound` does not
-    cover the lift's case map, and two files that declare a type with one
-    name. See the
+    also refuses a call through the lift, and two files that declare a
+    type with one name. `program_sound` covers the lift's case map, but
+    such a call's callee throws an error class, and the caller's result
+    holds its file's `Thrown` type, which the certifier cannot encode.
+    See the
     [import certificates record](../decisions/2026-12-07-import-certificates.md).
-    The remaining work includes ordinary-class imports with their methods.
-    It also includes this follow-up: IR errors carry their declaring file, and
-    `program_sound` covers the lift's case map. That follow-up is required
-    before handlers can support `instanceof` of an error class.
+    The remaining work includes ordinary-class imports with their methods,
+    and certificates for calls through the lift. A handler that tests a
+    caught error with `instanceof` of an error class stays refused, but
+    the proof no longer blocks it: it is unblocked.
     Import cycles, `export *` and declaration merging stay refused. See the
     [decision record](../decisions/2026-12-06-generic-exports.md).
 

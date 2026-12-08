@@ -355,13 +355,14 @@ inductive ExprExt where
   meaning: the output lifts the function out, and prints no value for it. -/
   | closure (params : List String) (body : Syntax.Stmt)
   /-- `(Thrown.«C» m a)`: the error that `new C(m, a, b)` makes, for an
-  error class whose errors the inductive `thrown` holds in its case `case`.
-  The error belongs to the class `cls`, the name that the class's file
-  declares it under. The arguments are the message and then the arguments of the constructor, and
+  error class whose errors the inductive `thrown` holds. The error belongs
+  to the class `cls`, its origin: the file that declares it and the name it
+  has there. Its case of `thrown` is the one that `IR.caseIn` names for
+  `cls` in the file of `thrown`. The arguments are the message and then the arguments of the constructor, and
   `fields` names the field that each one sets, starting with `message`, or
   is none for an argument that only the message used, which the output
   leaves out. -/
-  | errorCase (thrown : DeclRef) («case» cls : String) (fields : List (Option String))
+  | errorCase (thrown : DeclRef) (cls : DeclRef) (fields : List (Option String))
   /-- `(f a b)` on `f`, `a` and `b`, and `(f ())` on `f` alone: a call of a
   parameter of a function type, `f(a, b)` or `f()`. -/
   | applyFn
@@ -726,9 +727,9 @@ def ExprExt.print (names : Names) (op : ExprExt) (args : List String) : String :
   | .pure, [a] => s!"({tolean.IR.wrapped (leanName names "pure") a})"
   | .error, [m] => s!"({tolean.IR.wrapped (leanName names "JSError.mk") m})"
   | .rangeError, [] => leanName names "JSError.rangeError"
-  | .errorCase thrown «case» _ fields, args =>
+  | .errorCase thrown cls fields, args =>
     let kept := (fields.zip args).filterMap fun (f, a) => if f.isSome then some (tolean.IR.argument a) else none
-    s!"({(names.ref thrown).1}.{tolean.IR.memberName «case»} {" ".intercalate kept})"
+    s!"({(names.ref thrown).1}.{tolean.IR.memberName (tolean.IR.caseIn (some cls) thrown.file)} {" ".intercalate kept})"
   | .applyFn, [f] => s!"({argument f} ())"
   | .applyFn, f :: args => s!"({argument f} {" ".intercalate (args.map argument)})"
   | .lam params .., [b] =>
