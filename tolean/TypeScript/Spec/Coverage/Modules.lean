@@ -1,4 +1,5 @@
 import tolean.TypeScript.Proof.Expr
+import tolean.TypeScript.Interpret
 
 /-! # §16 ECMAScript Language: Scripts and Modules {#sec-ecmascript-language-scripts-and-modules} -/
 namespace tolean.TypeScript.Coverage
@@ -73,5 +74,58 @@ theorem resolvePath_last {file source raw : String} (hraw : (source.splitOn "/")
 #guard Eval.resolvePath "x.ts" "./y%2Ets" == none
 #guard Eval.resolvePath "x.ts" "./sub\\y.ts" == none
 #guard Eval.resolvePath "x.ts" "y.ts" == none
+
+/-! ### Error classes keep their origin across files
+
+Two files may each declare an error class named `ValidationError`. JavaScript
+makes them two classes, and so do the interpreter and the IR: an error holds
+its class's origin, the file that declares the class and the name it has
+there. Each call below throws an error with the message `"bad"` and no
+other field, so only the origin tells the two errors apart. The IR's lift
+of each call's error keeps the origin. -/
+
+private def originFiles : List (String × String) :=
+  [("address.ts", "export class ValidationError extends Error {}\n" ++
+      "export function checkAddress(): string { throw new ValidationError('bad'); }\n"),
+   ("count.ts", "export class ValidationError extends Error {}\n" ++
+      "export function checkCount(): string { throw new ValidationError('bad'); }\n"),
+   ("app.ts", "import { checkAddress } from './address.ts';\n" ++
+      "import { checkCount } from './count.ts';\n" ++
+      "export function address(): string { const s = checkAddress(); return s; }\n" ++
+      "export function count(): string { return checkCount(); }\n")]
+
+/-- Translate the files in order, each with the ones before it: the
+interpreter's program and the output of each file. -/
+private def translateOrigins : Except String (Eval.Program × List (String × List IR.Decl)) := do
+  let (p, outs, _) ← originFiles.foldlM (init := ([], [], [])) fun
+      ((p, outs, deps) : Eval.Program × List (String × List IR.Decl) × List (String × Translate.Dependency))
+      (path, source) => do
+    let (m, _, decls, iface) ← Translate.translateFile path source .default deps
+    let ns := "File" ++ toString deps.length
+    let dep : Translate.Dependency :=
+      { module := ns, ns, exports := iface, imports := Translate.importedFiles path m }
+    pure (p ++ [(path, m)], outs ++ [(path, decls)], deps ++ [(path, dep)])
+  pure (p, outs)
+
+/-- The origin and the fields of the error that a call of `name` of `app.ts`
+throws, in the interpreter and in the IR. -/
+private def thrownBy (name : String) : Option ((DeclRef × List (String × String)) × (DeclRef × List (String × String))) :=
+  let fields : List (String × Eval.Val Float) → List (String × String) :=
+    List.map fun (k, v) => (k, match v with | .str s => s.toString | _ => "?")
+  match translateOrigins with
+  | .ok (p, outs) =>
+    match Eval.callIn (N := Float) p ⟨"app.ts", name⟩ [],
+        IR.callProgramIn (N := Float) outs ⟨"app.ts", name⟩ [] with
+    | some (.error (.error c fs)), some (.error (.error c' fs')) => some ((c, fields fs), (c', fields fs'))
+    | _, _ => none
+  | .error _ => none
+
+#guard thrownBy "address" == some ((⟨"address.ts", "ValidationError"⟩, [("message", "bad")]),
+  (⟨"address.ts", "ValidationError"⟩, [("message", "bad")]))
+#guard thrownBy "count" == some ((⟨"count.ts", "ValidationError"⟩, [("message", "bad")]),
+  (⟨"count.ts", "ValidationError"⟩, [("message", "bad")]))
+-- The two errors have the same class name and the same fields, but they
+-- are different values, because their origins differ.
+#guard (thrownBy "address").map (·.1.1) != (thrownBy "count").map (·.1.1)
 
 end tolean.TypeScript.Coverage

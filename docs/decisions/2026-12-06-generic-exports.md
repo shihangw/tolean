@@ -75,9 +75,9 @@ file has its own `Thrown` type with a case for each error class it
 declares. After the change, a file's `Thrown` has a case for every class
 that it can throw: its own classes, the classes that it imports, and the
 classes that the functions it calls can throw. The generated Lean uses the
-class's declaring file and name to identify its case. The spec and the IR
-do not yet carry the declaring file, and `instanceof` of an error class
-stays refused.
+class's declaring file and name to identify its case. Since step 5 below,
+the spec and the IR carry them too. `instanceof` of an error class stays
+refused.
 
 Ordinary classes come later. The table records each class with its methods,
 so that a file that imports the class can construct it and call its methods.
@@ -105,21 +105,49 @@ def Thrown.«lift ship.ts» : _root_.Ship.Thrown → Thrown
 ```
 
 The IR has one form for a call with the lift, `bindLift`, which prints as
-`(Except.mapError (lift) (f a)) >>= fun x =>`. Errors in the spec and the IR
-carry their class name and fields but no declaring file. Two same-named
-classes from different files therefore give equal values when their fields
-agree. The IR evaluator ignores the lift, so `program_sound` covers
-`bindLift` by the proof of a plain call, not by checking the printed lift's
-case map.
+`(Except.mapError (lift) (f a)) >>= fun x =>`.
 
-The lift's case map remains trusted printer output. Lean type checking and
-the Node tests check it, but `program_sound` does not. Type checking alone
-cannot catch a map to the wrong same-named class when the field types agree.
-Accepted programs cannot observe the missing distinction today, because
-Tolean refuses `instanceof` of an error class and constructor identity
-checks. Before handlers can use `instanceof` of an error class, IR errors
-must carry their declaring file, and `program_sound` must cover the lift's
-case map.
+## Errors carry their origin
+
+Step 4 left the lift's case map as trusted printer output. Errors in the
+spec and the IR carried a class name and fields but no declaring file, so
+two classes with one name from two files gave equal values. The IR
+evaluator ignored the lift. A map to the wrong class of the same name
+would type check when the field types agree, and `program_sound` would
+still hold. Step 5 closes this gap.
+
+An error value now holds its class's origin, a `DeclarationOrigin`: the
+file that declares the class and the name it has there. The interpreter
+makes `new C(m)` an error of the origin of `C`, which an import with `as`
+does not change. A built-in class, `Error` or `RangeError`, has the empty
+file, which no file of a program has. JavaScript cannot see the file, so
+`e.name`, `message`, the fields and the class name that the Node tests
+compare stay the same.
+
+The lift is now a map in the IR. `IR.Lift` lists its cases, and each case
+pairs the origin of a callee's case with the origin of a caller's case,
+or none for `error`. One function, `IR.caseIn`, names the case of an
+origin in a file's `Thrown`. The printer uses it for the constructors that
+`throw` builds, for the lift's arms on both sides, and through
+`ClassInfo.caseName` for the cases of `Thrown`. `bindLift` holds the whole
+`Lift`, and the IR evaluator maps the callee's error through it
+(`IR.liftError`): the error of a class goes to the class of its case's
+target, with the same fields. So a map to the wrong class gives an error
+of the wrong origin, and `program_sound` would fail for it.
+
+The proof needs each case to map a class to itself. The translator builds
+the lift so (`Ctx.liftOf`), and `liftFor` checks it (`Lift.faithful`).
+`exec_bindVia` then shows that the lift gives the callee's error
+unchanged. The printed call names the lift's definition, so the
+translator also checks that each call's lift is one that the file
+declares with the same cases (`IR.liftsDeclared`). This check plays the
+part that the equal-print check plays for local functions: it is not
+proved, but it makes the printed definition the map that the proof
+relates. The statement of `program_sound` does not change.
+
+The output of every accepted program stays byte-identical. Tolean still
+refuses `instanceof` of an error class in a handler, but nothing in the
+proof blocks it now.
 
 `checkCrossFileThrow` is gone. A map borrow of a function of another file
 that can throw stays refused in a file with error classes, because the
@@ -151,8 +179,10 @@ borrow form has no lift yet.
    `bindLift` but not the printed case map.
    This removes `checkCrossFileThrow`. Another file can then call a
    function that throws, and this closes #499. This step has landed.
-5. Imports of ordinary classes, with construction and method calls.
-6. Certificates for files with imports. This gap exists today, and this
+5. Errors carry their origin, and `program_sound` covers the lift's case
+   map. See "Errors carry their origin" above.
+6. Imports of ordinary classes, with construction and method calls.
+7. Certificates for files with imports. This gap exists today, and this
    work does not change it, so it is a separate step.
 
 ## What stays refused
@@ -166,7 +196,8 @@ borrow form has no lift yet.
   class, so such an import has no use. TypeScript also forbids `new` on a
   name that a type-only import binds.
 - A handler that tests a caught error with `instanceof` of an error class.
-  Tolean refuses this in one file too.
+  Tolean refuses this in one file too. Step 5 removed the proof gap that
+  blocked it, so it is a candidate for the next step.
 - A map borrow of a function of another file that can throw, in a file
   with error classes.
 - A local that shares a name with an imported error class counts as a

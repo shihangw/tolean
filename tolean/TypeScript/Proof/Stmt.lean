@@ -2288,11 +2288,12 @@ theorem throwingCall?_some {fns : List FnInfo} {e : Expr} {cs sp : Span} {name :
 and the scope after it has the declared name. -/
 theorem translateBindHead_ok {env env' : Translate.Env} {s cs sp : Span} {d : VarDecl}
     {name : String} {args : List Expr} {ctx ctx' : Ctx} {ref : DeclRef} {outs : List IR.Expr}
-    {lift : Option DeclRef}
+    {lift : Option IR.Lift}
     (h : translateBindHead env s d cs sp name args ctx = .ok (ref, outs, lift, env') ctx') :
     ∃ F c ctx₁ ctx₂, translateCall F env cs (.ident sp name) args true ctx₁ = .ok c ctx₂ ∧
       c.code = .call ref outs ∧ env.has d.name = false ∧
-      env' = env.add { name := d.name, binding := (if d.kind == .const then .const else .«let»), type := c.type } := by
+      env' = env.add { name := d.name, binding := (if d.kind == .const then .const else .«let»), type := c.type } ∧
+      ∀ l, lift = some l → l.faithful = true := by
   unfold translateBindHead at h
   simp only [pure_bind, bind_ok, fuelLimit_ok] at h
   obtain ⟨_, _, ⟨rfl, rfl⟩, c, s₁, hc, declared, s₂, -, h⟩ := h
@@ -2303,18 +2304,18 @@ theorem translateBindHead_ok {env env' : Translate.Env} {s cs sp : Span} {d : Va
     all_goals try (simp at h; done)
     simp only [bind_ok, pure_ok, Prod.mk.injEq] at h
     obtain ⟨lift', s₄, hlift, env'', s₃, hdecl, ⟨rfl, rfl, rfl, rfl⟩, -⟩ := h
-    obtain rfl := liftFor_ok hlift
+    obtain ⟨rfl, hfaith⟩ := liftFor_ok hlift
     obtain ⟨hfresh, rfl, -⟩ := declare_ok hdecl
-    exact ⟨_, c, _, _, hc, hcode, hfresh, rfl⟩
+    exact ⟨_, c, _, _, hc, hcode, hfresh, rfl, hfaith⟩
   · simp at h
 
 /-- What `translateReturnCall` checks and gives: the call is a translated
 call. -/
 theorem translateReturnCall_ok {env : Translate.Env} {s cs sp : Span}
     {name : String} {args : List Expr} {ctx ctx' : Ctx} {ref : DeclRef} {outs : List IR.Expr}
-    {lift : Option DeclRef} (h : translateReturnCall env s cs sp name args ctx = .ok (ref, outs, lift) ctx') :
+    {lift : Option IR.Lift} (h : translateReturnCall env s cs sp name args ctx = .ok (ref, outs, lift) ctx') :
     ∃ F c ctx₁ ctx₂, translateCall F env cs (.ident sp name) args true ctx₁ = .ok c ctx₂ ∧
-      c.code = .call ref outs := by
+      c.code = .call ref outs ∧ ∀ l, lift = some l → l.faithful = true := by
   unfold translateReturnCall at h
   simp only [pure_bind, bind_ok, get_ok, fuelLimit_ok] at h
   obtain ⟨_, _, ⟨rfl, rfl⟩, _, _, ⟨rfl, rfl⟩, c, s₁, hc, h⟩ := h
@@ -2324,8 +2325,8 @@ theorem translateReturnCall_ok {env : Translate.Env} {s cs sp : Span}
     all_goals simp only [hcode] at h
     all_goals try (simp at h; done)
     simp only [bind_ok, pure_ok, Prod.mk.injEq] at h
-    obtain ⟨_, _, -, ⟨rfl, rfl, -⟩, -⟩ := h
-    exact ⟨_, c, _, _, hc, hcode⟩
+    obtain ⟨_, _, hlift, ⟨rfl, rfl, rfl⟩, -⟩ := h
+    exact ⟨_, c, _, _, hc, hcode, (liftFor_ok hlift).2⟩
   · simp at h
 
 /-- What `translateRangePow` gives: the power and the test of the codes of
@@ -2485,23 +2486,76 @@ theorem returnCall_sim {env : Translate.Env} {s cs sp : Span} {name : String} {a
     obtain ⟨r, hr, -⟩ := hout _ hv
     cases brk <;> simp [endOf] at hr
 
-/-- A lift of the error of a call does not change what the call does: the
-lift maps each error to one with the same value. -/
-theorem exec_bindVia (lift : Option DeclRef) (name : String) (ref : DeclRef) (args : List IR.Expr)
-    (rest : IR.Body) (ρ : Eval.Env N) :
-    IR.Body.exec fs fuel ρ (bindVia lift name ref args rest) = IR.Body.exec fs fuel ρ (.bind name ref args rest) := by
-  cases lift with
-  | none => rfl
-  | some l => simp only [bindVia]; rw [IR.Body.exec, IR.Body.exec]
+omit [JSNumber N] [IR.Constants N] in
+/-- A lift whose cases each map a class to the same class gives each error
+that it maps back unchanged: the caller's case holds the callee's error. -/
+theorem liftError_faithful {l : IR.Lift} (hl : l.faithful = true) {v v' : Val N}
+    (h : IR.liftError l.cases v = some v') : v' = v := by
+  simp only [IR.Lift.faithful, List.all_eq_true, beq_iff_eq] at hl
+  cases v with
+  | error cls fields =>
+    simp only [IR.liftError] at h
+    split at h
+    · split at h
+      · simp at h; exact h.symm
+      · simp at h
+    · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+      obtain ⟨c, hc, h⟩ := h
+      have ht := hl c (List.mem_of_find?_eq_some hc)
+      have hs := List.find?_some hc
+      simp only [beq_iff_eq] at hs
+      split at h
+      · simp at h; exact h.symm
+      · rename_i k target hk htarget
+        simp only [Option.some.injEq] at h
+        subst h
+        rw [ht, hs, hk] at htarget
+        simp only [IR.liftKey] at hk
+        split at hk
+        · simp at hk
+        · simp only [Option.some.injEq] at hk htarget
+          rw [← htarget, ← hk]
+      · simp at h
+  | _ => simp [IR.liftError] at h
 
-/-- A call that lifts its error means what the call without the lift means. -/
-theorem bindVia_sim {env : Translate.Env} {tail : Tail} {ss : List Stmt} {lift : Option DeclRef}
+/-- A lift of the error of a call whose cases each map a class to the same
+class does not change what the call gives, when the lift gives a value: the
+lift maps each error to one with the same value. -/
+theorem exec_bindVia (lift : Option IR.Lift) (hl : ∀ l, lift = some l → l.faithful = true)
+    (name : String) (ref : DeclRef) (args : List IR.Expr)
+    (rest : IR.Body) (ρ : Eval.Env N) (o : Outcome N)
+    (h : IR.Body.exec fs fuel ρ (bindVia lift name ref args rest) = some o) :
+    IR.Body.exec fs fuel ρ (.bind name ref args rest) = some o := by
+  cases lift with
+  | none => exact h
+  | some l =>
+    simp only [bindVia] at h
+    rw [IR.Body.exec] at h
+    rw [IR.Body.exec]
+    cases hc : IR.Expr.evalCall fs fuel ρ ref args with
+    | none => simp [hc] at h
+    | some r =>
+      cases r with
+      | ok v => simpa [hc] using h
+      | error t =>
+        simp only [hc, Option.bind_eq_bind, Option.bind_some] at h ⊢
+        cases hle : IR.liftError l.cases t with
+        | none => simp [hle] at h
+        | some t' =>
+          rw [liftError_faithful (hl l rfl) hle] at hle
+          simpa [hle] using h
+
+/-- A call that lifts its error, with a lift whose cases each map a class to
+the same class, means what the call without the lift means. -/
+theorem bindVia_sim {env : Translate.Env} {tail : Tail} {ss : List Stmt} {lift : Option IR.Lift}
+    (hl : ∀ l, lift = some l → l.faithful = true)
     {name : String} {ref : DeclRef} {args : List IR.Expr} {rest : IR.Body}
     (h : StmtSim (N := N) m fs fuel env tail ss (.bind name ref args rest)) :
     StmtSim (N := N) m fs fuel env tail ss (bindVia lift name ref args rest) := by
   intro ρs ρo ha hs
-  simp only [exec_bindVia]
-  exact h ρs ρo ha hs
+  obtain ⟨hret, hend⟩ := h ρs ρo ha hs
+  exact ⟨fun v hv => hret v (exec_bindVia fs fuel lift hl name ref args rest ρo _ hv),
+    fun brk ρo' hv => hend brk ρo' (exec_bindVia fs fuel lift hl name ref args rest ρo _ hv)⟩
 
 /-- Wrapping an error in the file's `Thrown` does not change its value. -/
 theorem eval_wrapError (c : Ctx) (e : IR.Expr) (ρ : Eval.Env N) :
@@ -2884,7 +2938,7 @@ theorem throw_sim {env : Translate.Env} {s sn : Span} {msg : Expr} {code : IR.Ex
       (.throw (c.wrapError (IR.Expr.error code))) := by
   intro ρs ρo ha hs
   have hout : ∀ o, IR.Body.exec fs fuel ρo (.throw (c.wrapError (IR.Expr.error code))) = some o →
-      ∃ t, o = .ret (.error (.error "Error" [("message", .str t)])) ∧
+      ∃ t, o = .ret (.error (.error (Eval.builtinError "Error") [("message", .str t)])) ∧
         IR.Expr.eval fs fuel ρo code = some (.str t) := by
     intro o ho
     simp only [IR.Body.exec] at ho
@@ -3004,16 +3058,16 @@ theorem zip_codes_sim {env : Translate.Env} {β : Type} {g : Expr × β → TM C
           simp [Eval.evalList, h1, h2]
 
 /-- `throw new C(m, args)` for an error class `C` that the file declares or
-imports: the output throws the case `cs` of `Thrown`, on the message and the
-arguments that set a field. That is the error that the interpreter makes,
-of the class's declared name. -/
+imports: the output throws the case of `Thrown` for the class's origin, on
+the message and the arguments that set a field. That is the error that the
+interpreter makes, of the class's origin. -/
 theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg : Expr} {atoms : List Expr}
-    {code : IR.Expr} {codes : List IR.Expr} {info : ClassInfo} {thrown : DeclRef} {cs : String} {tail : Tail}
+    {code : IR.Expr} {codes : List IR.Expr} {info : ClassInfo} {thrown : DeclRef} {tail : Tail}
     (hinfo : info ∈ env.classes) (hname : info.name = c) (hlen : codes.length = info.params.length)
     (hsim : Sim (N := N) m fs fuel env msg code) (hsims : SimList (N := N) m fs fuel env atoms codes)
     (hc : env.has c = false) :
     StmtSim (N := N) m fs fuel env tail [.throwStmt s (.new sn c [.keyword tsp "'"] (msg :: atoms))]
-      (.throw (.ext (.errorCase thrown cs info.declared info.errorMarks) (info.errorArgs code codes))) := by
+      (.throw (.ext (.errorCase thrown info.origin info.errorMarks) (info.errorArgs code codes))) := by
   intro ρs ρo ha hs
   obtain ⟨ctor, hctor, hps, hRuntimeName, hglob, hsafe⟩ := hs.2.1.2.2.1 info hinfo
   rw [hname] at hctor hglob
@@ -3041,8 +3095,8 @@ theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg
     rw [← hfields]
     cases hn : info.runtimeName <;> simp [Eval.errorNameFields, hRuntimeName, hn]
   have hout : ∀ o, IR.Body.exec fs fuel ρo
-      (.throw (.ext (.errorCase thrown cs info.declared info.errorMarks) (info.errorArgs code codes))) = some o →
-      ∃ t vs, o = .ret (.error (.error info.declared
+      (.throw (.ext (.errorCase thrown info.origin info.errorMarks) (info.errorArgs code codes))) = some o →
+      ∃ t vs, o = .ret (.error (.error info.origin
         (("message", .str t) :: (Eval.fieldArgs ctor vs ++ Eval.errorNameFields (Eval.ctorName ctor))))) ∧
         IR.Expr.eval fs fuel ρo code = some (.str t) ∧ IR.Expr.evalList fs fuel ρo codes = some vs := by
     intro o ho
@@ -3060,7 +3114,7 @@ theorem throwClass_sim {env : Translate.Env} {s sn tsp : Span} {c : String} {msg
         refine ⟨message, vs, ?_, rfl, rfl⟩
         rw [← ho]
         simpa [ClassInfo.errorMarks] using congrArg
-          (fun fields => Outcome.ret (Except.error (Val.error info.declared fields)))
+          (fun fields => Outcome.ret (Except.error (Val.error info.origin fields)))
           (hfieldsAll message vs (hl.trans hlen))
   constructor
   · intro v hv
@@ -3744,7 +3798,7 @@ theorem valueFree_exec : ∀ (b : IR.Body) (fuel : Nat) (ρ : Eval.Env N) (w : V
       cases r with
       | ok v => simp only [he, Option.bind_eq_bind, Option.bind_some] at hx; exact valueFree_exec rest _ _ w h hx
       | error t => simp [he] at hx
-  | .bindLift name ref args _ rest, fuel, ρ, w, h => by
+  | .bindLift name ref args l rest, fuel, ρ, w, h => by
     simp only [IR.Body.valueFree] at h
     intro hx
     rw [IR.Body.exec] at hx
@@ -3753,7 +3807,9 @@ theorem valueFree_exec : ∀ (b : IR.Body) (fuel : Nat) (ρ : Eval.Env N) (w : V
     | some r =>
       cases r with
       | ok v => simp only [he, Option.bind_eq_bind, Option.bind_some] at hx; exact valueFree_exec rest _ _ w h hx
-      | error t => simp [he] at hx
+      | error t =>
+        simp only [he, Option.bind_eq_bind, Option.bind_some] at hx
+        cases hl : IR.liftError l.cases t <;> simp [hl] at hx
   | .ite c a b, fuel, ρ, w, h => by
     simp only [IR.Body.valueFree, Bool.and_eq_true] at h
     intro hx
@@ -6325,8 +6381,8 @@ theorem translateVariable_sound (hc : CallsAgree (N := N) m.program fs fuel)
     obtain ⟨⟨ref, outs, lift, env'⟩, s₂, hbh, h⟩ := h
     simp only [pure_ok] at h
     obtain ⟨rb, s₃, hrb, rfl, -⟩ := h
-    obtain ⟨F', c, ctx₁, ctx₂, htr, hcode, hfresh, rfl⟩ := translateBindHead_ok hbh
-    exact bindVia_sim m fs fuel <| bind_sim m fs fuel (d := ⟨kind, name, type, some _⟩) rfl (by simpa using hconst) hfresh rfl
+    obtain ⟨F', c, ctx₁, ctx₂, htr, hcode, hfresh, rfl, hfaith⟩ := translateBindHead_ok hbh
+    exact bindVia_sim m fs fuel hfaith <| bind_sim m fs fuel (d := ⟨kind, name, type, some _⟩) rfl (by simpa using hconst) hfresh rfl
       (translateCall_callSim m fs fuel hc htr hcode) (ihS _ _ _ _ _ _ hrb)
   simp only [htc] at h
   cases hmr : Eval.Expr.mayRangeError init
@@ -7560,8 +7616,8 @@ theorem stmts_sound (F : Nat) : ∀ fuel, (∀ k ≤ fuel, CallsAgree (N := N) m
             obtain rfl := throwingCall?_some htc
             simp only [bind_ok, pure_ok] at h
             obtain ⟨⟨ref, outs, lift⟩, s₁, hrc, rfl, -⟩ := h
-            obtain ⟨F', c, ctx₁, ctx₂, htr, hcode⟩ := translateReturnCall_ok hrc
-            exact bindVia_sim m fs fuel <| returnCall_sim m fs fuel (translateCall_callSim m fs fuel hc htr hcode)
+            obtain ⟨F', c, ctx₁, ctx₂, htr, hcode, hfaith⟩ := translateReturnCall_ok hrc
+            exact bindVia_sim m fs fuel hfaith <| returnCall_sim m fs fuel (translateCall_callSim m fs fuel hc htr hcode)
           simp only [htc] at h
           cases hmr : Eval.Expr.mayRangeError v
           rotate_left
