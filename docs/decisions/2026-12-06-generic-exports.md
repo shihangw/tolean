@@ -185,8 +185,10 @@ borrow form has no lift yet.
 5. Errors carry their origin, and `program_sound` covers the lift's case
    map. See "Errors carry their origin" above.
 6. Imports of ordinary classes, with construction and method calls.
-7. Certificates for files with imports. This gap exists today, and this
-   work does not change it, so it is a separate step.
+7. Certificates for files with imports. This step has landed, except for
+   the cases that the
+   [import certificates record](2026-12-07-import-certificates.md) keeps
+   refused, such as a call through the lift.
 
 ## What stays refused
 

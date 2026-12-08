@@ -357,7 +357,8 @@ def Job.chainLanguage : Job → String × Option String
 file or a Go package with `certify`, its certificate. -/
 def unitWrites (u : Job) (read : String → Except String String) (result : Except String Translation)
     (proofs : List Chain.Obligation := [])
-    (configInputs : List (String × String) := []) :
+    (configInputs : List (String × String) := [])
+    (results : List (Job × Except String Translation) := []) :
     IO (List Write) := do
   let t ← ok result
   let (language, target) := u.chainLanguage
@@ -394,11 +395,20 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
   let text ← ok (read source)
   let cert := certPath t.output
   let certNs := t.ns ++ "Cert"
-  let certText ← ok (TypeScript.Certify.certify source text t.module t.ns certNs u.edition proofs)
+  -- A file with imports: its certificate holds each file that it imports
+  -- from, directly or through other files, in the order of translation.
+  let deps ← results.filterMapM fun
+    | (.typescript _ dep, .ok d) =>
+      if t.imports.contains dep then do
+        return some { file := dep, source := ← ok (read dep), ns := d.ns : TypeScript.Certify.Dependency }
+      else pure none
+    | _ => pure none
+  let certText ← ok (TypeScript.Certify.certify source text t.module t.ns certNs u.edition proofs deps)
   let certModule ← ok (moduleOf u.moduleRoot cert)
   let (fns, all, classElaboration) ← ok (TypeScript.Certify.certifiedFunctions text u.edition)
   let m := Chain.withCertificate m cert certText certModule certNs
     (fns.map fun f => (f, s!"{certNs}.{f}_cert")) all classElaboration
+    (importedFiles := deps.map (·.file))
   return [.file t.output t.lean, .file cert certText, manifest m]
 
 /-- What the project file asks for: every file to write or to remove. Paths
@@ -434,8 +444,9 @@ def plan (config : Json) : IO (List Write) := do
     match texts.lookup f with
     | some t => .ok t
     | none => .error s!"{f}: not read"
-  return (← (translateAll jobs read files).mapM fun (u, t) =>
-    unitWrites u read t proofs (if u matches .typescript .. then configs else [])).flatten
+  let results := translateAll jobs read files
+  return (← results.mapM fun (u, t) =>
+    unitWrites u read t proofs (if u matches .typescript .. then configs else []) results).flatten
 
 /-! ### Workspaces as JSON
 

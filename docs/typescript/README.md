@@ -999,7 +999,24 @@ each call's map is the one that the file's lift prints. The
 [decision record](../decisions/2026-12-06-generic-exports.md) describes
 the design.
 File selection remains a tested part of loading the project, not a new
-operation in the interpreter. A file with imports has no certificate yet.
+operation in the interpreter.
+
+A file with imports can have a certificate in a project. Its program holds
+the file and every file that it imports from, directly or through other
+files, each under its path in the project. The certificate parses each of
+those files again and runs the translator on each in turn, so it trusts the
+parser and the interpreter for them, as for its own file. It does not use
+the certificate of an imported file. Its theorems name the function by its
+file, as in `runIn programs ⟨"raise.ts", "raise"⟩ args`. The certifier
+refuses a call of another file's function that has a loop, a callback, a
+local function, a Record read or a function value, or that calls itself or
+throws an error class. It also refuses a call through the lift of another
+file's errors, because the certifier cannot encode the caller's `Thrown`
+type, and two files that declare a type with one name. A callee
+that throws a plain `Error` is covered. The
+[decision record](../decisions/2026-12-07-import-certificates.md) gives the
+reasons. `corpus/certify/projects/` holds the projects that must get
+certificates and the ones that the certifier must refuse.
 `corpus/translate/projects/` holds projects that the translator must accept
 and compile, and projects that it must refuse.
 
