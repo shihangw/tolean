@@ -152,8 +152,10 @@ borrow form has no lift yet.
    This removes `checkCrossFileThrow`. Another file can then call a
    function that throws, and this closes #499. This step has landed.
 5. Imports of ordinary classes, with construction and method calls.
-6. Certificates for files with imports. This gap exists today, and this
-   work does not change it, so it is a separate step.
+6. Certificates for files with imports. This step has landed, except for
+   the cases that the
+   [import certificates record](2026-12-07-import-certificates.md) keeps
+   refused, such as a call through the lift.
 
 ## What stays refused
 

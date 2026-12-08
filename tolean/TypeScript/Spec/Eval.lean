@@ -1598,6 +1598,19 @@ def normalizeSegments : List String → List String → Option (List String)
   | acc, ".." :: rest => if acc.isEmpty then none else normalizeSegments acc.dropLast rest
   | acc, s :: rest => if s.isEmpty then none else normalizeSegments (acc ++ [s]) rest
 
+/-- The pieces of `chars` between the slashes, each reversed onto `acc`
+first. -/
+def splitPathChars : List Char → List Char → List (List Char)
+  | [], acc => [acc.reverse]
+  | c :: rest, acc => if c == '/' then acc.reverse :: splitPathChars rest [] else splitPathChars rest (c :: acc)
+
+/-- The segments of a path, the pieces between its slashes, as
+`path.splitOn "/"` gives them. The certificate of a file with imports runs
+the translator in the kernel, which evaluates lists of characters but not
+`String.splitOn`. -/
+def splitPath (path : String) : List String :=
+  (splitPathChars path.toList []).map String.ofList
+
 /-- The file that `import … from source` in `file` names: `source` relative to
 the directory of `file`. The source must name the `.ts` file itself, as
 Node's type stripping requires and a bundler accepts, so that the import
@@ -1607,12 +1620,12 @@ query, a fragment and a backslash mean something else there. So does a source
 whose last segment is not the file's name, such as `"./b.ts/."`, which names
 a directory there. Any other source names no file of the program. -/
 def resolvePath (file source : String) : Option String := do
-  if source.any fun c => c == '%' || c == '?' || c == '#' || c == '\\' then none
-  let segments := source.splitOn "/"
+  if source.toList.any fun c => c == '%' || c == '?' || c == '#' || c == '\\' then none
+  let segments := splitPath source
   unless segments.head? == some "." || segments.head? == some ".." do none
   let raw ← segments.getLast?
   unless raw.endsWith ".ts" && raw != ".ts" do none
-  let dir ← normalizeSegments [] (file.splitOn "/").dropLast
+  let dir ← normalizeSegments [] (splitPath file).dropLast
   let path ← normalizeSegments dir segments
   return "/".intercalate path
 

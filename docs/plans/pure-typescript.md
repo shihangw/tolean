@@ -568,9 +568,24 @@ leaves a gap.
     refused in a file with error classes. A local that shares a name with
     an imported class still counts as a mention of the class, so the file
     may get a case that it never throws; scope-aware mentions remain.
-    The remaining work includes ordinary-class imports with their methods
-    and certificates for files with imports, a separate gap. It also
-    includes this follow-up: IR errors carry their declaring file, and
+    Certificates for files with imports have landed too. The certificate
+    of an importing file holds every file that it imports from, directly
+    or through other files. The kernel parses each of them again and runs
+    the translator on each in turn, and `Proof.files_sound` carries the
+    result to `program_sound` for the whole program. The theorems state
+    `runIn programs ⟨file, name⟩`, the program of all these files. They
+    assume nothing about the imported declarations beyond the parser and
+    the interpreter, and they need no certificate of the imported file.
+    The certifier still refuses a call of another file's function that
+    has a loop, a callback, a local function, a Record read or a function
+    value, that calls itself or that throws an error class, because its
+    proof needs lemmas that only its own file's certificate states. It
+    also refuses a call through the lift, because `program_sound` does not
+    cover the lift's case map, and two files that declare a type with one
+    name. See the
+    [import certificates record](../decisions/2026-12-07-import-certificates.md).
+    The remaining work includes ordinary-class imports with their methods.
+    It also includes this follow-up: IR errors carry their declaring file, and
     `program_sound` covers the lift's case map. That follow-up is required
     before handlers can support `instanceof` of an error class.
     Import cycles, `export *` and declaration merging stay refused. See the

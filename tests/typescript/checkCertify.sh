@@ -55,6 +55,49 @@ for f in corpus/certify/reject/*.ts; do
   grep -qF "$expected" <<<"$out" || { echo "FAIL: wrong refusal for $f: $out"; exit 1; }
 done
 
+# Projects whose files import each other. Each certificate of a file with
+# imports holds the files that it imports from. An accepted project must
+# translate with every certificate, and Lean must accept each output and each
+# certificate. A refused project must fail with the reason in expect.txt.
+checkProject() {
+  local dir=$1 name copy out pending progress f module
+  name=$(basename "$dir")
+  copy="$work/projects/$name"
+  rm -rf "$copy" && mkdir -p "$work/projects" && cp -r "$dir" "$copy"
+  if [ -f "$dir/expect.txt" ]; then
+    if out=$(cd "$copy" && "$T" translate 2>&1); then
+      echo "FAIL: certificate unexpectedly accepted for project $name"; return 1
+    fi
+    grep -qF "$(cat "$dir/expect.txt")" <<<"$out" || { echo "FAIL: wrong refusal for project $name: $out"; return 1; }
+    return 0
+  fi
+  out=$(cd "$copy" && "$T" translate 2>&1) || { echo "FAIL: project $name: $out"; return 1; }
+  [ -n "$(cd "$copy" && find . -name '*Cert.lean')" ] || { echo "FAIL: project $name wrote no certificate"; return 1; }
+  # A module compiles once the modules that it imports have.
+  pending=$(cd "$copy" && find . -name '*.lean' | sed 's|^\./||' | sort)
+  while [ -n "$pending" ]; do
+    progress=
+    for f in $pending; do
+      module=${f%.lean}
+      if (cd "$root" && LEAN_PATH="$lean_path:$copy" lake env lean --root="$copy" -o "$copy/$module.olean" "$copy/$f") >"$copy/$module.log" 2>&1; then
+        pending=$(grep -vxF "$f" <<<"$pending" || true)
+        progress=1
+      fi
+    done
+    if [ -z "$progress" ]; then
+      echo "FAIL: project $name: Lean refused"
+      for f in $pending; do cat "$copy/${f%.lean}.log"; done
+      return 1
+    fi
+  done
+}
+# The first shard checks the projects, so that the others do not repeat them.
+if [ -z "${SHARD:-}" ] || [ "${SHARD%/*}" = 1 ]; then
+  for dir in corpus/certify/projects/accept/*/ corpus/certify/projects/reject/*/; do
+    checkProject "${dir%/}" || exit 1
+  done
+fi
+
 # Certify one file. The result is in $work/results/<name>: proved, skipped, or
 # failed followed by Lean's output.
 certifyOne() {

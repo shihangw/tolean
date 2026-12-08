@@ -116,7 +116,8 @@ def everySection : Group :=
     ``Proof.exprCore_optMember_sound, ``Proof.exprCore_optIndex_sound, ``Proof.exprCore_index_sound,
     ``Proof.exprCore_unary_sound, ``Proof.exprCore_call_sound, ``Proof.exprCore_object_sound,
     ``Proof.exprCore_array_sound, ``Proof.exprCore_cond_sound, ``Proof.stmts_sound,
-    ``Proof.decls_sound, ``Proof.decls_sound_call]⟩
+    ``Proof.decls_sound, ``Proof.decls_sound_call,
+    ``Proof.translatesFiles_translation, ``Proof.files_sound, ``Proof.files_sound_call]⟩
 
 /-- The sections of ECMA-262 that the interpreter follows, in the order of
 the spec, with the theorems about each. -/

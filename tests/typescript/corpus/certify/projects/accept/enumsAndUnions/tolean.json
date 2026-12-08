@@ -1,0 +1,1 @@
+{ "typescript": { "sources": ["**/*.ts"], "overrides": [{ "sources": ["describe.ts"], "certify": true }] } }

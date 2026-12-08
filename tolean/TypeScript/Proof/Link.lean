@@ -95,6 +95,75 @@ theorem decls_sound_call {file : String} {m : Module} {decls : List IR.Decl} {st
   obtain ⟨finish, hrun⟩ := translatesTo_ok h
   exact program_sound_call (.snoc false "N" .nil hfile hfns hifaces hrun) (by simp) _ args fuel v hv
 
+/-- One file of a certified program: its name, its module, the state that the
+translator starts from without the exports of the files before it, and the
+two facts about its numbers that its export table records. -/
+structure FileStart where
+  file : String
+  module : Module
+  start : Ctx
+  usesNumber : Bool
+  numberVar : String
+
+/-- The translator gives `outs` for `files`, in order. Each file starts from
+its state with the export tables `ifaces` of the files before it, as a
+project translates them. The kernel can decide this, and the certificate of a
+file with imports does. -/
+def translatesFiles : List FileStart → List (String × ModuleExports) → List (String × List IR.Decl) → Bool
+  | [], _, [] => true
+  | f :: rest, ifaces, (file, decls) :: outs =>
+    file == f.file && f.start.file == f.file && f.start.functions.isEmpty && f.start.enums.isEmpty &&
+      f.start.enumValues.isEmpty && f.start.errorClasses.isEmpty &&
+      match translateDecls f.module { f.start with fileExports := ifaces } with
+      | .ok d finish => decide (d = decls) &&
+        translatesFiles rest (ifaces ++ [(f.file, (finish.withExports (exportListed f.module)).moduleExports
+          f.usesNumber f.numberVar (reexportListed f.module) f.module)]) outs
+      | .error _ _ => false
+  | _, _, _ => false
+
+theorem translatesFiles_translation : ∀ (files : List FileStart) (outs : List (String × List IR.Decl))
+    {p : Eval.Program} {outs₀ : List (String × List IR.Decl)} {ifaces : List (String × ModuleExports)},
+    ProgramTranslation p outs₀ ifaces → translatesFiles files ifaces outs = true →
+    ∃ ifaces', ProgramTranslation (p ++ files.map fun f => (f.file, f.module)) (outs₀ ++ outs) ifaces'
+  | [], [], _, _, _, h, _ => ⟨_, by simpa using h⟩
+  | [], _ :: _, _, _, _, _, hf => by simp [translatesFiles] at hf
+  | _ :: _, [], _, _, _, _, hf => by simp [translatesFiles] at hf
+  | f :: rest, (file, decls) :: outs, p, outs₀, ifaces, h, hf => by
+    simp only [translatesFiles, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hf
+    obtain ⟨⟨⟨⟨⟨⟨hfile, hstart⟩, hfns⟩, henums⟩, hvalues⟩, hclasses⟩, hrest⟩ := hf
+    split at hrest
+    · next d finish hrun =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hrest
+      obtain ⟨rfl, hrest⟩ := hrest
+      subst hfile
+      have hstep := ProgramTranslation.snoc f.usesNumber f.numberVar h (start := { f.start with fileExports := ifaces })
+        hstart (by simp [hfns, henums, hvalues, hclasses]) rfl hrun
+      obtain ⟨ifaces', h'⟩ := translatesFiles_translation rest outs hstep hrest
+      exact ⟨ifaces', by simpa using h'⟩
+    · simp at hrest
+
+/-- The translator is sound for a program of several files. When it gives
+`outs` for `files`, a call of a function of the output gives a value only when
+the interpreter gives the same value for the same call of the program. -/
+theorem files_sound {files : List FileStart} {outs : List (String × List IR.Decl)}
+    (h : translatesFiles files [] outs = true) (hnd : (files.map (·.file)).Nodup)
+    (key : DeclRef) (args : List (Val N)) (fuel : Nat) (v : Val N)
+    (hv : IR.runIn (IR.functionsOf outs) key args fuel = some v) :
+    Eval.runIn (files.map fun f => (f.file, f.module)) key args fuel = some v := by
+  obtain ⟨ifaces, ht⟩ := translatesFiles_translation files outs .nil h
+  simp only [List.nil_append] at ht
+  exact program_sound ht (by simpa [List.map_map, Function.comp_def] using hnd) key args fuel v hv
+
+/-- The same, for a call that returns or throws. -/
+theorem files_sound_call {files : List FileStart} {outs : List (String × List IR.Decl)}
+    (h : translatesFiles files [] outs = true) (hnd : (files.map (·.file)).Nodup)
+    (key : DeclRef) (args : List (Val N)) (fuel : Nat) (v : Except (Val N) (Val N))
+    (hv : IR.callIn (IR.functionsOf outs) key args fuel = some v) :
+    Eval.callIn (files.map fun f => (f.file, f.module)) key args fuel = some v := by
+  obtain ⟨ifaces, ht⟩ := translatesFiles_translation files outs .nil h
+  simp only [List.nil_append] at ht
+  exact program_sound_call ht (by simpa [List.map_map, Function.comp_def] using hnd) key args fuel v hv
+
 /-- A fold of the output and `List.foldl` agree when one run of the body and
 one step of the fold agree. A certificate proves a lemma for each loop from
 this one. -/

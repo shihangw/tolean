@@ -36,13 +36,13 @@ interpreter refuse a specifier that Node would read another way. -/
 /-- A source with `%`, `?`, `#` or `\` names no file: Node reads a percent
 escape, a query, a fragment and a backslash otherwise. -/
 theorem resolvePath_url {file source : String}
-    (h : (source.any fun c => c == '%' || c == '?' || c == '#' || c == '\\') = true) :
+    (h : (source.toList.any fun c => c == '%' || c == '?' || c == '#' || c == '\\') = true) :
     Eval.resolvePath file source = none := by
   simp [Eval.resolvePath, h]
 
 /-- A source that does not start with `./` or `../` names no file. -/
 theorem resolvePath_relative {file source : String}
-    (h₁ : (source.splitOn "/").head? ≠ some ".") (h₂ : (source.splitOn "/").head? ≠ some "..") :
+    (h₁ : (Eval.splitPath source).head? ≠ some ".") (h₂ : (Eval.splitPath source).head? ≠ some "..") :
     Eval.resolvePath file source = none := by
   unfold Eval.resolvePath
   split
@@ -51,7 +51,7 @@ theorem resolvePath_relative {file source : String}
 
 /-- A source whose last segment is not a `.ts` file's name names no file, such
 as `"./b.js"`, `"./b"` and `"./b.ts/."`, which names a directory in Node. -/
-theorem resolvePath_last {file source raw : String} (hraw : (source.splitOn "/").getLast? = some raw)
+theorem resolvePath_last {file source raw : String} (hraw : (Eval.splitPath source).getLast? = some raw)
     (h : raw.endsWith ".ts" = false ∨ raw = ".ts") :
     Eval.resolvePath file source = none := by
   rcases h with h | h
@@ -68,6 +68,9 @@ theorem resolvePath_last {file source raw : String} (hraw : (source.splitOn "/")
 #guard Eval.resolvePath "x.ts" "./y.js" == none
 #guard Eval.resolvePath "x.ts" "./y" == none
 #guard Eval.resolvePath "x.ts" "./y.ts/." == none
+#guard Eval.splitPath "./a//b.ts" == "./a//b.ts".splitOn "/"
+#guard Eval.splitPath "" == "".splitOn "/"
+#guard Eval.splitPath "a/" == "a/".splitOn "/"
 #guard Eval.resolvePath "x.ts" "./y.ts?v=1" == none
 #guard Eval.resolvePath "x.ts" "./y.ts#a" == none
 #guard Eval.resolvePath "x.ts" "./y%2Ets" == none
