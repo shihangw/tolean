@@ -90,7 +90,7 @@ deriving Inhabited
 /-- The origin of the built-in error class `name`, such as `Error`. No
 file of a program has the empty path, so no declared class has this
 origin. -/
-def builtinError (name : String) : DeclRef := ⟨"", name⟩
+@[simp] def builtinError (name : String) : DeclRef := ⟨"", name⟩
 
 /-- A certificate's encoding of an opaque TypeScript type parameter. The
 round-trip law lets the evaluator read values back from its environment. The
