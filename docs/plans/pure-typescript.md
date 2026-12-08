@@ -583,9 +583,9 @@ leaves a gap.
     proof needs lemmas that only its own file's certificate states. It
     also refuses a call through the lift, and two files that declare a
     type with one name. `program_sound` covers the lift's case map, but
-    such a call's callee throws an error class, and the caller's result
-    holds its file's `Thrown` type, which the certifier cannot encode.
-    See the
+    the caller's result holds its file's `Thrown` type, which the
+    certifier cannot encode. Callees that throw an error class are
+    separately refused. See the
     [import certificates record](../decisions/2026-12-07-import-certificates.md).
     The remaining work includes ordinary-class imports with their methods,
     and certificates for calls through the lift. A handler that tests a

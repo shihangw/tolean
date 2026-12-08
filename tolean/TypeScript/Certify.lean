@@ -863,8 +863,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     if parsed.decls.any (· matches .classDecl _) then
       throw s!"{file}: a file with imports that declares a class has no certificate yet"
     -- `program_sound` covers a lift's case map, but the caller's result
-    -- holds its file's `Thrown` type, which has no codec, and the callee
-    -- throws an error class (decision record of 2026-12-07).
+    -- holds its file's `Thrown` type, which has no codec (decision record
+    -- of 2026-12-07). Callees that throw an error class are refused below.
     for d in decls do
       if let .function name _ _ body := d then
         if liftsErrors body then

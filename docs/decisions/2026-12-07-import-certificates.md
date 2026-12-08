@@ -95,12 +95,14 @@ The certifier refuses these cases, each with its reason:
 - A call through the lift of another file's errors (`bindLift`).
   `program_sound` covers the lift's case map since errors carry their
   origin (`liftFor_ok`, `liftError_faithful`, `exec_bindVia`), so the
-  lift itself is not the gap. Two things are. The callee throws an error
-  class, so it needs the lemmas of the first item. And the caller's
-  result is an `Except` over its file's `Thrown` type, which gets a case
-  for each of the callee's classes. The certifier has no codec for a
-  `Thrown` type, so it cannot state the caller's theorem; a file that
-  throws an error class has no certificate for the same reason.
+  lift itself is not the gap. The translator uses `bindLift` whenever the
+  caller's file has a `Thrown` type and calls a throwing function of
+  another file, even if the callee throws only a plain `Error`. The
+  caller's result is then an `Except` over its file's `Thrown` type. The
+  certifier has no codec for a `Thrown` type, so it cannot state the
+  caller's theorem. A file that throws an error class has no certificate
+  for the same reason. A callee that throws an error class is separately
+  refused under the first item.
 - A file of the program that declares an ordinary class, or a file that it
   imports from with a trusted type alias.
 - Two files of the program that declare a type with one name. The codecs
