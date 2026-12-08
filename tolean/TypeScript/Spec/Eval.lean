@@ -87,9 +87,11 @@ inductive Val (N : Type) where
   | fn (file : String) (params : List String) (body : Stmt) (captured : List (String × Val N))
 deriving Inhabited
 
-/-- The origin of the built-in error class `name`, such as `Error`. No
-file of a program has the empty path, so no declared class has this
-origin. -/
+/-- The origin of the built-in error class `name`, such as `Error`.
+Built-in errors use the empty-file origin. `Eval.run` also runs a
+one-file program under the empty path `""`, but nothing observes that
+overlap because the translator refuses classes named `Error` or
+`RangeError` and a one-file program never lifts. -/
 @[simp] def builtinError (name : String) : DeclRef := ⟨"", name⟩
 
 /-- A certificate's encoding of an opaque TypeScript type parameter. The

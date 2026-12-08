@@ -132,17 +132,20 @@ origin in a file's `Thrown`. The printer uses it for the constructors that
 `ClassInfo.caseName` for the cases of `Thrown`. `bindLift` holds the whole
 `Lift`, and the IR evaluator maps the callee's error through it
 (`IR.liftError`): the error of a class goes to the class of its case's
-target, with the same fields. So a map to the wrong class gives an error
-of the wrong origin, and `program_sound` would fail for it.
+target, with the same fields. The translator refuses a lift that maps a
+class to another class, because `liftFor` checks `Lift.faithful`. The
+proof relies on that check.
 
 The proof needs each case to map a class to itself. The translator builds
-the lift so (`Ctx.liftOf`), and `liftFor` checks it (`Lift.faithful`).
-`exec_bindVia` then shows that the lift gives the callee's error
-unchanged. The printed call names the lift's definition, so the
-translator also checks that each call's lift is one that the file
-declares with the same cases (`IR.liftsDeclared`). This check plays the
-part that the equal-print check plays for local functions: it is not
-proved, but it makes the printed definition the map that the proof
+the lift so (`Ctx.liftOf`), and `liftFor` checks `Lift.faithful`.
+`liftFor_ok` gives that fact to `liftError_faithful`, and `exec_bindVia`
+then shows that the lift returns the callee's error unchanged. A wrong
+printed arm is covered only by the trusted printer link, though the
+unproved `IR.liftsDeclared` runtime check narrows that gap. The printed
+call names the lift's definition, so the translator checks that each
+call's lift is one that the file declares with the same cases. This check
+plays the part that the equal-print check plays for local functions: it is
+not proved, but it makes the printed definition the map that the proof
 relates. The statement of `program_sound` does not change.
 
 The output of every accepted program stays byte-identical. Tolean still
