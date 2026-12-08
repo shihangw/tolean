@@ -1,0 +1,1 @@
+'__tolean_class_5_Point_new' is a generated part of the class 'Point'

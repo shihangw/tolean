@@ -103,8 +103,12 @@ The certifier refuses these cases, each with its reason:
   caller's theorem. A file that throws an error class has no certificate
   for the same reason. A callee that throws an error class is separately
   refused under the first item.
-- A file of the program that declares an ordinary class, or a file that it
-  imports from with a trusted type alias.
+- A file of the program that declares an ordinary class, whether the
+  importing file itself or a file that it imports from. A file may import
+  an ordinary class in translation, but the certifier refuses it because
+  the kernel checks each file before cross-file class elaboration.
+- A file that the importing file imports from when that file has a trusted
+  type alias.
 - Two files of the program that declare a type with one name. The codecs
   are named by the type's name, so they would clash.
 - An import that only the project's module resolution maps to a `.ts`

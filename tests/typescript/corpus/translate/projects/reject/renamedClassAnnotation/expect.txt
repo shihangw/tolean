@@ -1,0 +1,1 @@
+'Spot' is a class that an import or a re-export renamed with 'as', and Tolean cannot rename its type

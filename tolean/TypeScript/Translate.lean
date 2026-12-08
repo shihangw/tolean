@@ -852,6 +852,11 @@ inductive DeclarationKind where
   | enum (info : EnumInfo)
   | union (info : UnionInfo)
   | errorClass (info : ClassInfo)
+  /-- An ordinary class. The file offers its parts as declarations of their
+  own: its interface, its constructor function and its method functions. This
+  entry tells an importer which of them make up the class, and the elaboration
+  of the importing file replaces the class's name with them. -/
+  | «class» (info : Elaborate.ClassExport)
 
 /-- The file that declares a declaration, and the name it declares it under.
 A re-export and an import under another name keep it. -/
@@ -866,6 +871,7 @@ def DeclarationKind.name : DeclarationKind → String
   | .enum info => info.name
   | .union info => info.name
   | .errorClass info => info.name
+  | .class info => info.name
 
 /-- The word that a message uses for a declaration of this kind. -/
 def DeclarationKind.word : DeclarationKind → String
@@ -876,6 +882,7 @@ def DeclarationKind.word : DeclarationKind → String
   | .enum info => if info.named.isSome then "string enum" else "union of string literals"
   | .union _ => "tagged union"
   | .errorClass _ => "error class"
+  | .class _ => "class"
 
 /-- The article before `word`. -/
 def DeclarationKind.article : DeclarationKind → String
@@ -888,6 +895,7 @@ def DeclarationKind.«namespace» : DeclarationKind → Namespace
   | .interface _ | .alias _ | .union _ => .type
   | .enum info => if info.named.isSome then .both else .type
   | .errorClass _ => .both
+  | .class _ => .both
 
 /-- The declaration that a name of this kind stands for. `rename` keeps the
 reference of a function, a constant and an enum. So a re-export keeps the
@@ -901,6 +909,7 @@ def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .enum info => info.ref
   | .union info => ⟨info.file, info.name⟩
   | .errorClass info => info.origin
+  | .class info => info.origin
 
 /-- Whether another file may import a declaration of this kind by name. The
 table also holds the private interfaces, enums and unions that an exported
@@ -911,6 +920,9 @@ def DeclarationKind.importable : DeclarationKind → Bool
   | .enum info => info.exported
   | .union info => info.exported
   | .errorClass info => info.exported
+  -- The translator never resolves the class itself: the elaboration has
+  -- replaced each import of it with its parts, which the table offers.
+  | .class _ => false
   | _ => true
 
 /-- A declaration that a file offers to the files that import from it. Its
@@ -949,14 +961,16 @@ first entry with the name in the namespace it asks for, so this order decides
 between two entries that share a name and a namespace. -/
 def exportEntries (constants : List ConstantInfo) (functions : List FnInfo)
     (structs : List StructInfo) (aliases : List AliasInfo) (enums : List EnumInfo)
-    (unions : List UnionInfo) (classes : List ClassInfo) : List Declaration :=
+    (unions : List UnionInfo) (classes : List ClassInfo) (ordinary : List Elaborate.ClassExport := []) :
+    List Declaration :=
   constants.map (fun info => ⟨.constant info⟩) ++
     aliases.map (fun info => ⟨.alias info⟩) ++
     enums.map (fun info => ⟨.enum info⟩) ++
     functions.map (fun info => ⟨.function info⟩) ++
     unions.map (fun info => ⟨.union info⟩) ++
     structs.map (fun info => ⟨.interface info⟩) ++
-    classes.map (fun info => ⟨.errorClass info⟩)
+    classes.map (fun info => ⟨.errorClass info⟩) ++
+    ordinary.map (fun info => ⟨.class info⟩)
 
 /-- What a file offers its importers, and the obligations its output states. -/
 structure ModuleExports where
@@ -1020,6 +1034,12 @@ declares it under, and its constructor. -/
 def errorClassCtor? (e : ModuleExports) (name : String) : Option (DeclRef × Option ErrorCtor) :=
   (e.errorClass? name).map fun k => (k.origin, k.ctor)
 
+/-- The ordinary class that the table offers as `name`. -/
+def classExport? (e : ModuleExports) (name : String) : Option Elaborate.ClassExport :=
+  e.entries.findSome? fun d => match d.kind with
+    | .class info => if info.name == name then some info else none
+    | _ => none
+
 /-- The first entry of the table whose key is `name`, which has a meaning in
 the namespace `space`, and which another file may name in an import. -/
 def find? (e : ModuleExports) (space : Namespace) (name : String) : Option Declaration :=
@@ -1069,28 +1089,28 @@ private theorem filterMap_to_none {α β : Type} (l : List α) : l.filterMap (fu
 
 variable {constants : List ConstantInfo} {functions : List FnInfo} {structs : List StructInfo}
   {aliases : List AliasInfo} {enums : List EnumInfo} {unions : List UnionInfo} {classes : List ClassInfo}
-  {e : ModuleExports}
+  {ordinary : List Elaborate.ClassExport} {e : ModuleExports}
 
 /-- A table that `exportEntries` builds gives back the constants it was built from. -/
-theorem constants_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+theorem constants_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes ordinary) :
     e.constants = constants := by
   simp [ModuleExports.constants, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- A table that `exportEntries` builds gives back its functions. -/
-theorem functions_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+theorem functions_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes ordinary) :
     e.functions = functions := by
   simp [ModuleExports.functions, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- A table that `exportEntries` builds gives back its enums. -/
-theorem enums_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+theorem enums_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes ordinary) :
     e.enums = enums := by
   simp [ModuleExports.enums, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
 
 /-- A table that `exportEntries` builds gives back its error classes. -/
-theorem classes_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+theorem classes_of_entries (h : e.entries = exportEntries constants functions structs aliases enums unions classes ordinary) :
     e.classes = classes := by
   simp [ModuleExports.classes, h, exportEntries, List.filterMap_append,
     List.filterMap_map, Function.comp_def, filterMap_to_none]
@@ -1099,7 +1119,7 @@ theorem classes_of_entries (h : e.entries = exportEntries constants functions st
 constant that a value import of a name finds is the first constant with that
 name. -/
 theorem constant?_of_entries {name : String}
-    (h : e.entries = exportEntries constants functions structs aliases enums unions classes) :
+    (h : e.entries = exportEntries constants functions structs aliases enums unions classes ordinary) :
     e.constant? name = constants.find? (·.name == name) := by
   unfold ModuleExports.constant? ModuleExports.resolve ModuleExports.find?
   rw [h]
@@ -1120,7 +1140,8 @@ theorem constant?_of_entries {name : String}
       obtain ⟨d, hd, hk⟩ := Option.map_eq_some_iff.mp heq
       have := List.mem_of_find?_eq_some hd
       simp only [List.mem_append, List.mem_map] at this
-      rcases this with ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ <;> cases hk
+      rcases this with ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ | ⟨i, -, rfl⟩ |
+        ⟨i, -, rfl⟩ <;> cases hk
     · rfl
 
 /-- What a value lookup finds is an entry of the table with that name. -/
@@ -1178,6 +1199,9 @@ structure Ctx where
   enumValues : List EnumValue := []
   /-- The files that this file may import from, by path. -/
   fileExports : List (String × ModuleExports) := []
+  /-- The ordinary classes that the file offers, which `classExportsOf`
+  finds before the elaboration erases them. -/
+  classExports : List Elaborate.ClassExport := []
   /-- The error classes of the file, which `translateErrorTypes` records
   before the declarations translate. -/
   errorClasses : List ClassInfo := []
@@ -8253,35 +8277,6 @@ def exportListed (m : Module) : List ImportName :=
     | .exports _ names none => names
     | _ => []
 
-/-- The name that a declaration of `m` exports with `export` before it. -/
-def Decl.exportedName? : Decl → Option String
-  | .function _ true name _ _ _ _ | .interface _ true name _ _ | .typeAlias _ true name _ _
-  | .enum _ true name _ | .errorClass _ true name _ => some name
-  | .classDecl d => if d.exported then some d.name else none
-  | .exportedVar _ d => some d.name
-  | _ => none
-
-/-- A name that two export lists of `m` name, or one list twice, with the
-error. A module may export a name only once (ECMA-262 §16.2.1.1), so a
-re-exported name may not be a name that a declaration of the file exports
-either. -/
-def duplicateExport? (m : Module) : Option (ImportName × String) :=
-  let listed := m.decls.flatMap fun
-    | .exports _ names _ => names
-    | _ => []
-  let declared := m.decls.filterMap Decl.exportedName?
-  let reexported := (m.decls.flatMap fun
-    | .exports _ names (some _) => names
-    | _ => [])
-  let renamed := listed.filter fun n => n.binding != n.name
-  (listed.zipIdx.findSome? fun (n, i) =>
-    if (listed.take i).any (·.binding == n.binding) then some (n, s!"'{n.binding}' is in two export lists")
-    else none).orElse
-  fun _ => (reexported ++ renamed).findSome? fun n =>
-    if declared.contains n.binding then
-      some (n, s!"'{n.binding}' is exported twice: a declaration of this file exports it too")
-    else none
-
 /-- What an import of `n` from `source` in `file` names, as the interfaces
 `ifaces` offer it: `.inl` of a string enum, `.inr` of a function, or none when
 the file or the name is unknown, which `translateImport` refuses. -/
@@ -8909,7 +8904,7 @@ def Ctx.moduleExports (c : Ctx) (usesNumber : Bool) (numberVar : String)
           | _ => none)
       (c.reachableEnums ++ c.reexportedEnums m)
       c.reachableUnions
-      (c.ownClassExports ++ c.reexportedClasses m),
+      (c.ownClassExports ++ c.reexportedClasses m) c.classExports,
     usesNumber, numberVar, target := c.target, errorClasses := !c.noThrown,
     thrown := c.thrownCases,
     sortObligations := c.sortObligations }
@@ -8978,6 +8973,60 @@ def importedFiles (file : String) (m : Module) : List String :=
   (m.decls.filterMap fun
     | .import _ _ source | .exports _ _ (some source) => Eval.resolvePath file source
     | _ => none).eraseDups
+
+/-- The file that an import or a re-export of `source` in `file` reaches, with
+the specifiers that the project resolved, `resolved`, applied first. -/
+def importTargetFile (file : String) (resolved : List (String × String)) (source : String) :
+    Option String :=
+  Eval.resolvePath file ((resolved.lookup source).getD source)
+
+/-- The ordinary classes that the imports and re-exports of `m`, the parsed
+module of `file`, name, as the files `deps` offer them. The elaboration of `m`
+replaces each with the class's parts. -/
+def classImports (deps : List (String × Dependency)) (file : String)
+    (resolved : List (String × String)) (m : Module) : List Elaborate.ImportedClass :=
+  m.decls.flatMap fun
+    | .import _ names source | .exports _ names (some source) => names.filterMap fun n => do
+      let dep ← deps.lookup (← importTargetFile file resolved source)
+      let info ← dep.exports.classExport? n.name
+      pure ⟨source, info⟩
+    | _ => []
+
+/-- Refuse an import or a re-export from another file of the project that
+names the constructor or a method of a class that the file exports. The file
+exports these parts only so that the translation of an import of the class can
+use them: the source exports the class, not its parts. -/
+def checkClassParts (deps : List (String × Dependency)) (file : String)
+    (resolved : List (String × String)) (m : Module) : Except String Unit := do
+  for decl in m.decls do
+    let (names, source) := match decl with
+      | .import _ names source | .exports _ names (some source) => (names, source)
+      | _ => ([], "")
+    for n in names do
+      let some dep := (importTargetFile file resolved source).bind (deps.lookup ·) | continue
+      let classes := dep.exports.entries.filterMap fun d => match d.kind with
+        | .class info => some info
+        | _ => none
+      if let some info := classes.find? fun info =>
+          (info.parts n.span info.name).any fun p => !p.typeOnly && p.name == n.name then
+        throw s!"{file}:{n.span.start.line}:{n.span.start.col}: '{n.name}' is a generated part of the class '{info.name}' that '{source}' exports; import the class '{info.name}' instead"
+
+/-- The ordinary classes that `m`, the parsed module of `file`, offers: its
+classes with `export`, the ones that its export lists name, and the ones that
+it re-exports from the files `deps`. A rename with `as` keeps the class's
+origin, but the class then has no type under the new name. -/
+def classExportsOf (deps : List (String × Dependency)) (file : String)
+    (resolved : List (String × String)) (m : Module) : List Elaborate.ClassExport :=
+  let own := m.decls.filterMap fun | .classDecl d => some d | _ => none
+  m.decls.flatMap fun
+    | .classDecl d => if d.exported then [Elaborate.ClassExport.ofDecl file d d.name] else []
+    | .exports _ names none => (names.filter (!·.typeOnly)).filterMap fun n =>
+      (own.find? (·.name == n.name)).map fun d => Elaborate.ClassExport.ofDecl file d n.binding
+    | .exports _ names (some source) => (names.filter (!·.typeOnly)).filterMap fun n => do
+      let dep ← deps.lookup (← importTargetFile file resolved source)
+      let info ← dep.exports.classExport? n.name
+      pure { info with name := n.binding, typed := info.typed && n.binding == n.name }
+    | _ => []
 
 /-! ### Trust annotations
 
@@ -9092,10 +9141,14 @@ def trustNote (name : String) : String := s!"assumes trusted {name} (own keys on
 from the files `deps`: the parsed module, the names that the printer needs,
 the Tolean IR, and what the file exports. -/
 def translateFile (file source : String) (target : Edition := .default)
-    (deps : List (String × Dependency) := []) (resolved : List (String × String) := []) :
+    (deps : List (String × Dependency) := []) (resolved : List (String × String) := [])
+    (project : Bool := false) :
     Except String (Module × IR.Names × List IR.Decl × ModuleExports) := do
-  let m ← (parse source target).mapError (·.render file)
-  let m ← (Elaborate.run source target m).mapError (fun message => file ++ ":" ++ message)
+  let parsed ← (parse source target).mapError (·.render file)
+  -- A file with no dependencies imports no class parts.
+  unless deps.isEmpty do checkClassParts deps file resolved parsed
+  let m ← (Elaborate.run source target parsed (classImports deps file resolved parsed) project).mapError
+    (fun message => file ++ ":" ++ message)
   let m := if resolved.isEmpty then m else
     { m with decls := m.decls.map fun
       | .import s names path => .import s names ((resolved.lookup path).getD path)
@@ -9126,7 +9179,8 @@ def translateFile (file source : String) (target : Edition := .default)
     { file, target, src, lineStarts := lineStarts src, fuel := 4 * src.size + 4,
       trusted := trusted.map (·.2),
       inlineFiles := imported.flatMap fun (f, d) => f :: d.imports,
-      fileExports := deps.map fun (f, d) => (f, d.exports) }
+      fileExports := deps.map fun (f, d) => (f, d.exports),
+      classExports := classExportsOf deps file resolved parsed }
   match (translateDecls m).run ctx with
   | .error e _ => .error e
   | .ok decls ctx' =>
@@ -9165,9 +9219,10 @@ structure Translated where
 definitions are in namespace `ns`, for code that runs on the edition
 `target`. `deps` are the files it may import from. -/
 def translateWith (file source ns : String) (target : Edition := .default)
-    (deps : List (String × Dependency) := []) (resolved : List (String × String) := []) :
+    (deps : List (String × Dependency) := []) (resolved : List (String × String) := [])
+    (project : Bool := false) :
     Except String Translated := do
-  let (m, names, decls, iface) ← translateFile file source target deps resolved
+  let (m, names, decls, iface) ← translateFile file source target deps resolved project
   let src := source.toList.toArray
   let notes := match trustedAliases file target src (lineStarts src) m with
     | .ok aliases => aliases.map (trustNote ·.1)

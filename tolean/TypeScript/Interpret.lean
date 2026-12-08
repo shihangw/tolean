@@ -299,9 +299,9 @@ def otherFiles (p : Json) (target : Edition) :
     let path ← f.getObjValAs? String "path"
     let source ← f.getObjValAs? String "source"
     let m ← (Syntax.parse source target).mapError (·.render path)
-    let m ← (Elaborate.run source target m).mapError (path ++ ":" ++ ·)
+    let m ← (Elaborate.run source target m (Translate.classImports deps path [] m) true).mapError (path ++ ":" ++ ·)
     program := program ++ [(path, m)]
-    match Translate.translateFile path source target deps with
+    match Translate.translateFile path source target deps (project := true) with
     | .ok (_, _, _, iface) =>
       let ns := "File" ++ toString deps.length
       let dep : Translate.Dependency :=
@@ -325,14 +325,14 @@ def runProgram (p : Json) : Except String Json := do
   match Syntax.parse source target with
   | .error _ => return Json.mkObj [("parsed", false)]
   | .ok m =>
-    let lowered := Elaborate.run source target m
+    let lowered := Elaborate.run source target m (Translate.classImports deps file [] m) true
     if let .error message := lowered then
       return Json.mkObj [("parsed", true), ("accepted", false),
           ("error", message), ("results", Json.arr (Array.replicate calls.size Json.null))]
     let m ← lowered
     let translated := match refused with
       | some e => Except.error e
-      | none => Translate.translateFile file source target deps
+      | none => Translate.translateFile file source target deps (project := true)
     let accepted := translated.toBool
     let sortObligations := match translated with
       | .ok (_, _, _, iface) => !iface.sortObligations.isEmpty

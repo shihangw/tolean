@@ -1642,6 +1642,57 @@ test('renamed imports and exports agree with Node', async () => {
   }
 });
 
+// `importedClasses` constructs the classes of point.ts and calls their methods
+// through an import, a re-export, a renamed import and a renamed re-export.
+// `sameNamedClasses` uses two classes named Length from two files. Each call
+// must reach the methods of the class that built its receiver.
+test.each([
+  ['importedClasses', ['point.ts', 'barrel.ts']],
+  ['sameNamedClasses', ['feet.ts', 'yards.ts']],
+] as Array<[string, string[]]>)('imported ordinary classes agree with Node: %s', async (name, paths) => {
+  const project = new URL(`./corpus/translate/projects/accept/${name}/`, import.meta.url);
+  const read = (name: string) => readFileSync(new URL(name, project), 'utf8');
+  // `app.ts` runs as the program's `main.ts`.
+  const files = paths.map(path => ({ path, source: read(path) }));
+  const source = read('app.ts');
+  const inputs = fc.sample(fc.tuple(fc.bigInt({ min: -1000n, max: 1000n }), fc.bigInt(),
+    fc.integer(), fc.integer()), { seed, numRuns: 50 });
+  const calls: Array<{ function: string, args: unknown[] }> = [];
+  const expected: Array<() => unknown> = [];
+  const dir = mkdtempSync(join(tmpdir(), 'tolean-imported-classes-'));
+  for (const { path, source: text } of [...files, { path: 'main.ts', source }]) {
+    const js = ts.transpileModule(text, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    }).outputText.replace(/(from\s+["'][^"']*)\.ts(["'])/g, '$1.mjs$2');
+    writeFileSync(join(dir, path.replace(/\.ts$/, '.mjs')), js);
+  }
+  const mod = await import(pathToFileURL(join(dir, 'main.mjs')).href) as Record<string, (...args: never[]) => unknown>;
+  const call = (fn: string, ...args: Array<bigint | number>) => {
+    calls.push({ function: fn, args: args.map(encode) });
+    expected.push(() => (mod[fn] as (...a: Array<bigint | number>) => unknown)(...args));
+  };
+  for (const [a, b, n, m] of inputs) {
+    if (name === 'importedClasses') {
+      call('total', a, b);
+      call('describe', a);
+      call('count', n, m);
+    } else {
+      call('sum', n, m);
+    }
+  }
+  const run = spawnSync(tolean, ['interpret'], {
+    input: JSON.stringify({ programs: [{ source, files, calls }] }), encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(0);
+  const result = (JSON.parse(run.stdout) as { programs: Array<Interpreted> }).programs[0];
+  expect(result?.parsed).toBe(true);
+  if (!result?.parsed) return;
+  expect(result.accepted).toBe(true);
+  for (const [i, value] of expected.entries()) {
+    expect(result.results[i]).toEqual({ value: encode(value()) });
+  }
+});
+
 test('imported map borrows agree with Node', async () => {
   const project = new URL('./corpus/translate/projects/accept/importedMapBorrow/', import.meta.url);
   const read = (name: string) => readFileSync(new URL(name, project), 'utf8');

@@ -1,0 +1,1 @@
+the class 'Spot' was renamed with 'as' on its way here, and Tolean cannot rename its type

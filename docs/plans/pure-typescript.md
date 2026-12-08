@@ -569,6 +569,16 @@ leaves a gap.
     refused in a file with error classes. A local that shares a name with
     an imported class still counts as a mention of the class, so the file
     may get a case that it never throws; scope-aware mentions remain.
+    Ordinary classes can be imported too. Each class becomes its parts
+    before translation, and an import of the class becomes an import of
+    its interface, its constructor function and its method functions. The
+    table records each class as a `DeclarationKind.class`, which only the
+    elaboration of the importing file reads. A re-export, an export list
+    and `as` work as for functions. A class renamed with `as` has no type
+    under its new name, because a type cannot be renamed yet, so no
+    annotation may name it. A method call on a class instance that an
+    imported class's field or method gives back stays refused, because its
+    type names a declaration of the other file.
     Certificates for files with imports have landed too. The certificate
     of an importing file holds every file that it imports from, directly
     or through other files. The kernel parses each of them again and runs
@@ -581,16 +591,16 @@ leaves a gap.
     has a loop, a callback, a local function, a Record read or a function
     value, that calls itself or that throws an error class, because its
     proof needs lemmas that only its own file's certificate states. It
-    also refuses a call through the lift, and two files that declare a
-    type with one name. `program_sound` covers the lift's case map, but
-    the caller's result holds its file's `Thrown` type, which the
-    certifier cannot encode. Callees that throw an error class are
-    separately refused. See the
+    also refuses a call through the lift, a file whose program declares
+    an ordinary class, and two files that declare a type with one name.
+    `program_sound` covers the lift's case map, but the caller's result
+    holds its file's `Thrown` type, which the certifier cannot encode.
+    Callees that throw an error class are separately refused. See the
     [import certificates record](../decisions/2026-12-07-import-certificates.md).
-    The remaining work includes ordinary-class imports with their methods,
-    and certificates for calls through the lift. A handler that tests a
-    caught error with `instanceof` of an error class stays refused, but
-    the proof no longer blocks it: it is unblocked.
+    The remaining work includes certificates for calls through the lift
+    and for files whose program declares an ordinary class. A handler
+    that tests a caught error with `instanceof` of an error class stays
+    refused, but the proof no longer blocks it: it is unblocked.
     Import cycles, `export *` and declaration merging stay refused. See the
     [decision record](../decisions/2026-12-06-generic-exports.md).
 

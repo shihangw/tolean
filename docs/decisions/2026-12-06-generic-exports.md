@@ -81,6 +81,7 @@ refused.
 
 Ordinary classes come later. The table records each class with its methods,
 so that a file that imports the class can construct it and call its methods.
+Step 6 below does this.
 
 ## Calls that throw across files
 
@@ -156,6 +157,51 @@ proof blocks it now.
 that can throw stays refused in a file with error classes, because the
 borrow form has no lift yet.
 
+## Ordinary classes across files
+
+Tolean elaborates an ordinary class before it interprets or translates a
+file, as the [class decision](2026-11-17-readonly-classes.md) describes. The
+class becomes its parts: an interface, a constructor function and one
+function for each method. So an import of a class can become an import of
+its parts, and the translator and the interpreter need no new form. Each
+part is a declaration that they already import, re-export and prove.
+
+In a project, an exported class exports its parts too. A file on its own
+leaves them private, because nothing imports from it. Its certificate states
+the elaboration of the file, and so its text does not change. The parts are
+functions either way, so their meaning does not depend on this.
+
+The table gets a new kind, `DeclarationKind.class`, whose entry names the
+class, its origin, its fields and the result types of its methods. The
+translator never resolves this entry, so it is not importable. The
+elaboration of an importing file reads it instead: it replaces each import of
+the class with an import of the parts, under names made from the local name
+of the class. A re-export and an export list do the same. A rename with `as`
+renames the constructor and the method functions in the same way, so two
+classes with one name from two files stay apart. The elaboration of the
+importing file then dispatches a method call on the imported class as it
+does for its own class, and the call names the method function of the
+declaring file.
+
+A type cannot be renamed yet, so a class renamed with `as` has no type under
+its new name. The importing file may construct it and call its methods, but
+no annotation may name it. The entry records this as `typed`. Under its own
+name, the class is a type too, and the rules for a class's own file apply:
+a local of the class's type must come from `new`, and a parameter may not
+have it.
+
+The fields and method results of an imported class keep their types only
+when the types name no declaration. A name means what it means in the
+declaring file, and it could mean another class in the importing file. Such
+a type becomes `unknown`, so a method call on the value is refused, while
+the translator still checks a read of a field.
+
+`program_sound` covers this without a change, because the importing file
+contains only imports of interfaces and functions after the elaboration.
+The elaboration itself is checked against Node, as it is in one file: the
+interpreter test runs the importing programs in Node and in the
+interpreter.
+
 ## Steps
 
 1. This record and the plan step.
@@ -184,11 +230,13 @@ borrow form has no lift yet.
    function that throws, and this closes #499. This step has landed.
 5. Errors carry their origin, and `program_sound` covers the lift's case
    map. See "Errors carry their origin" above.
-6. Imports of ordinary classes, with construction and method calls.
+6. Imports of ordinary classes, with construction and method calls. This
+   step has landed. See "Ordinary classes across files" above.
 7. Certificates for files with imports. This step has landed, except for
    the cases that the
    [import certificates record](2026-12-07-import-certificates.md) keeps
-   refused, such as a call through the lift.
+   refused, such as a call through the lift and files whose program
+   declares an ordinary class.
 
 ## What stays refused
 
@@ -208,3 +256,13 @@ borrow form has no lift yet.
 - A local that shares a name with an imported error class counts as a
   mention of the class, so the file gets a case for it. Mentions are not
   scope-aware yet.
+- An annotation that names an ordinary class renamed with `as`, and an
+  import with `type` of such a class, because Tolean cannot rename a type.
+- `new` on a class imported with `type`, which TypeScript forbids too.
+- An export list that names an imported class. An export list names only
+  declarations of the file, as for functions, so the file re-exports the
+  class with `from`.
+- A method call on a class instance that a field or a method of an imported
+  class gives back, because its type names a declaration of the other file.
+- Everything that the class decision refuses in one file, such as a
+  parameter of a class type, `instanceof` and inheritance.
