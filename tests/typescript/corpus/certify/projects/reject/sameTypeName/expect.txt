@@ -1,0 +1,1 @@
+two files of its program declare the type Box

@@ -90,7 +90,9 @@ class-elaboration boundary remains, the translator is proved for this file.
 The interpreter is then the link the proof trusts. A class certificate proves
 the structural elaboration result, but it keeps semantic preservation tested.
 The certificate also proves that the parser gives the program its theorems
-are about, so the printer that wrote the program is not trusted. A Go
+are about, so the printer that wrote the program is not trusted. The
+certificate of a file with imports also proves the parse of each file in
+`importedFiles`, in the order of its program. A Go
 certificate cannot prove that, because the Go parser is a `partial def`:
 with `parserProved` false, the parser stays a trusted link of each theorem,
 and `semantics` names the interpreter that the theorems are about. -/
@@ -98,7 +100,8 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
     (theorems : List (String × String)) (allFunctions : Bool)
     (classElaboration : Bool := false) (parserProved : Bool := true)
     (semantics : String × String :=
-      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval")) : FileManifest :=
+      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval"))
+    (importedFiles : List String := []) : FileManifest :=
   let axioms := ["propext", "Classical.choice", "Quot.sound"]
   let certNodes := theorems.map fun (fn, thm) =>
     ({ id := s!"certificate:{fn}", kind := "proof", status := .proved
@@ -110,7 +113,12 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
     (if parserProved then [
       { id := "parsed", kind := "proof", status := .proved
         label := "the parser gives the program of the certificate", module := some certModule
-        «theorem» := some s!"{certNs}.program_parsed", axioms }]
+        «theorem» := some s!"{certNs}.program_parsed", axioms }] ++
+      importedFiles.zipIdx.map fun (f, i) =>
+        { id := s!"parsed:{f}", kind := "proof", status := .proved
+          label := s!"the parser gives {f}, which the certificate's program imports"
+          module := some certModule
+          «theorem» := some s!"{certNs}.importedProgram{i + 1}_parsed", axioms }
     else []) ++
     (if classElaboration then [
       { id := "elaborated", kind := "proof", status := .proved
@@ -121,7 +129,8 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
         evidence := toleanCheck "typescript-class-semantics" "Node 22 and 24" }]
     else [])
   let nodes := (m.nodes.filter fun n => !(n.id.startsWith "certificate:") && n.id != "semantics" &&
-      n.id != "parsed" && n.id != "elaborated" && n.id != "class-elaboration").map fun n =>
+      n.id != "parsed" && !(n.id.startsWith "parsed:") && n.id != "elaborated" &&
+      n.id != "class-elaboration").map fun n =>
     if n.id == "translator" && allFunctions && !classElaboration then
       { n with status := .proved, label := n.label ++ " (certified for this file)"
                evidence := none }
@@ -133,15 +142,19 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
   -- Without a proof of the parse, the certificate's theorems are about the
   -- tree that the trusted parser gave, so they rest on the parser itself.
   let parsed := if parserProved then "parsed" else "parser"
-  let certEdges := (if parserProved then [("parser", "parsed")] else []) ++ classEdges ++
+  let importedParses := if parserProved then importedFiles.map (s!"parsed:{·}") else []
+  let certEdges := (if parserProved then [("parser", "parsed")] else []) ++
+    importedParses.map (("parser", ·)) ++ classEdges ++
     theorems.flatMap fun (fn, _) =>
     [(if classElaboration then ("elaborated", s!"certificate:{fn}") else
         (parsed, s!"certificate:{fn}")),
-     ("semantics", s!"certificate:{fn}"), (s!"certificate:{fn}", "translator")]
+     ("semantics", s!"certificate:{fn}"), (s!"certificate:{fn}", "translator")] ++
+    importedParses.map (·, s!"certificate:{fn}")
   { m with
     nodes := nodes ++ extra ++ certNodes
     edges := (m.edges.filter fun ((a, b) : String × String) =>
-      !(a.startsWith "certificate:" || b.startsWith "certificate:")) ++ certEdges
+      !(a.startsWith "certificate:" || b.startsWith "certificate:" ||
+        b.startsWith "parsed:")) ++ certEdges
     certificate := some (textRef certFile certText)
     classElaboration }
 

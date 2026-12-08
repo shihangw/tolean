@@ -37,13 +37,13 @@ interpreter refuse a specifier that Node would read another way. -/
 /-- A source with `%`, `?`, `#` or `\` names no file: Node reads a percent
 escape, a query, a fragment and a backslash otherwise. -/
 theorem resolvePath_url {file source : String}
-    (h : (source.any fun c => c == '%' || c == '?' || c == '#' || c == '\\') = true) :
+    (h : (source.toList.any fun c => c == '%' || c == '?' || c == '#' || c == '\\') = true) :
     Eval.resolvePath file source = none := by
   simp [Eval.resolvePath, h]
 
 /-- A source that does not start with `./` or `../` names no file. -/
 theorem resolvePath_relative {file source : String}
-    (h₁ : (source.splitOn "/").head? ≠ some ".") (h₂ : (source.splitOn "/").head? ≠ some "..") :
+    (h₁ : (Eval.splitPath source).head? ≠ some ".") (h₂ : (Eval.splitPath source).head? ≠ some "..") :
     Eval.resolvePath file source = none := by
   unfold Eval.resolvePath
   split
@@ -52,7 +52,7 @@ theorem resolvePath_relative {file source : String}
 
 /-- A source whose last segment is not a `.ts` file's name names no file, such
 as `"./b.js"`, `"./b"` and `"./b.ts/."`, which names a directory in Node. -/
-theorem resolvePath_last {file source raw : String} (hraw : (source.splitOn "/").getLast? = some raw)
+theorem resolvePath_last {file source raw : String} (hraw : (Eval.splitPath source).getLast? = some raw)
     (h : raw.endsWith ".ts" = false ∨ raw = ".ts") :
     Eval.resolvePath file source = none := by
   rcases h with h | h
@@ -69,11 +69,154 @@ theorem resolvePath_last {file source raw : String} (hraw : (source.splitOn "/")
 #guard Eval.resolvePath "x.ts" "./y.js" == none
 #guard Eval.resolvePath "x.ts" "./y" == none
 #guard Eval.resolvePath "x.ts" "./y.ts/." == none
+#guard Eval.splitPath "./a//b.ts" == "./a//b.ts".splitOn "/"
+#guard Eval.splitPath "" == "".splitOn "/"
+#guard Eval.splitPath "a/" == "a/".splitOn "/"
 #guard Eval.resolvePath "x.ts" "./y.ts?v=1" == none
 #guard Eval.resolvePath "x.ts" "./y.ts#a" == none
 #guard Eval.resolvePath "x.ts" "./y%2Ets" == none
 #guard Eval.resolvePath "x.ts" "./sub\\y.ts" == none
 #guard Eval.resolvePath "x.ts" "y.ts" == none
+
+namespace SplitPath
+
+/-- The number of bytes in the UTF-8 encoding of `l`. -/
+private def bytes : List Char → Nat
+  | [] => 0
+  | c :: l => c.utf8Size + bytes l
+
+/-- The bytes of `l ++ l'` are those of `l` and then those of `l'`. -/
+private theorem bytes_append (l l' : List Char) : bytes (l ++ l') = bytes l + bytes l' := by
+  induction l with
+  | nil => simp [bytes]
+  | cons c l ih => simp [bytes, ih]; omega
+
+/-- A string has as many bytes as its characters encode to. -/
+private theorem bytes_toList (s : String) : s.utf8ByteSize = bytes s.toList := by
+  induction s using String.push_induction with
+  | empty => simp [bytes]
+  | push s c ih => simp [ih, bytes_append, bytes, String.utf8ByteSize_push]
+
+/-- `Pos.Raw.get` finds the character after the bytes of `pre`. -/
+private theorem getAux (pre rest : List Char) (c : Char) (i : Nat) :
+    String.Pos.Raw.utf8GetAux (pre ++ c :: rest) ⟨i⟩ ⟨i + bytes pre⟩ = c := by
+  induction pre generalizing i with
+  | nil => simp [String.Pos.Raw.utf8GetAux, bytes]
+  | cons d pre ih =>
+    have := d.utf8Size_pos
+    have h := ih (i + d.utf8Size)
+    simp only [List.cons_append, String.Pos.Raw.utf8GetAux, bytes]
+    rw [if_neg (by intro hh; have := congrArg String.Pos.Raw.byteIdx hh; dsimp at this; omega)]
+    have e : (String.Pos.Raw.mk i + d) = String.Pos.Raw.mk (i + d.utf8Size) := rfl
+    rw [e, show i + (d.utf8Size + bytes pre) = i + d.utf8Size + bytes pre by omega]; exact h
+
+/-- The second loop of `Pos.Raw.extract` takes the characters before the end position. -/
+private theorem go₂ (mid rest : List Char) (i : Nat) :
+    String.Pos.Raw.extract.go₂ (mid ++ rest) ⟨i⟩ ⟨i + bytes mid⟩ = mid := by
+  induction mid generalizing i with
+  | nil => cases rest <;> simp [String.Pos.Raw.extract.go₂, bytes]
+  | cons d mid ih =>
+    have := d.utf8Size_pos
+    have h := ih (i + d.utf8Size)
+    simp only [List.cons_append, String.Pos.Raw.extract.go₂, bytes]
+    rw [if_neg (by intro hh; have := congrArg String.Pos.Raw.byteIdx hh; dsimp at this; omega)]
+    have e : (String.Pos.Raw.mk i + d) = String.Pos.Raw.mk (i + d.utf8Size) := rfl
+    rw [e, show i + (d.utf8Size + bytes mid) = i + d.utf8Size + bytes mid by omega, h]
+
+/-- The first loop of `Pos.Raw.extract` skips the characters before the start position. -/
+private theorem go₁ (pre mid rest : List Char) (i : Nat) (h : mid ≠ []) :
+    String.Pos.Raw.extract.go₁ (pre ++ mid ++ rest) ⟨i⟩ ⟨i + bytes pre⟩ ⟨i + bytes pre + bytes mid⟩
+      = mid := by
+  induction pre generalizing i with
+  | nil =>
+    obtain ⟨d, mid', rfl⟩ := List.exists_cons_of_ne_nil h
+    simp only [List.nil_append, bytes, Nat.add_zero, List.cons_append, String.Pos.Raw.extract.go₁]
+    rw [if_pos trivial, ← List.cons_append]
+    exact go₂ (d :: mid') rest i
+  | cons d pre ih =>
+    have := d.utf8Size_pos
+    simp only [List.cons_append, List.append_assoc, String.Pos.Raw.extract.go₁, bytes] at ih ⊢
+    rw [if_neg (by intro hh; have := congrArg String.Pos.Raw.byteIdx hh; dsimp at this; omega)]
+    have e : (String.Pos.Raw.mk i + d) = String.Pos.Raw.mk (i + d.utf8Size) := rfl
+    rw [e, show i + (d.utf8Size + bytes pre) = i + d.utf8Size + bytes pre by omega]
+    exact ih (i + d.utf8Size)
+
+/-- `Pos.Raw.extract` gives the characters between two positions that a split of
+the string marks. -/
+private theorem extract (s : String) (pre mid rest : List Char) (hs : s.toList = pre ++ mid ++ rest) :
+    String.Pos.Raw.extract s ⟨bytes pre⟩ ⟨bytes pre + bytes mid⟩ = String.ofList mid := by
+  simp only [String.Pos.Raw.extract]
+  by_cases hm : mid = []
+  · subst hm; simp [bytes]
+  · have : 0 < bytes mid := by
+      obtain ⟨d, mid', rfl⟩ := List.exists_cons_of_ne_nil hm
+      have := d.utf8Size_pos; simp [bytes]; omega
+    rw [if_neg (by omega), hs]
+    have := go₁ pre mid rest 0 hm
+    simp only [Nat.zero_add] at this
+    rw [show (0 : String.Pos.Raw) = ⟨0⟩ from rfl, this]
+
+/-- `splitOnAux` with the separator `"/"`, part way through: `pre` comes before the
+current piece, `cur` is the current piece so far, and `r` holds the finished
+pieces in reverse. -/
+private theorem aux (s : String) (pre cur rest : List Char) (r : List String)
+    (hs : s.toList = pre ++ cur ++ rest) :
+    String.splitOnAux s "/" ⟨bytes pre⟩ ⟨bytes pre + bytes cur⟩ 0 r
+      = r.reverse ++ (Eval.splitPathChars rest cur.reverse).map String.ofList := by
+  induction rest generalizing pre cur r with
+  | nil =>
+    rw [String.splitOnAux, if_pos]
+    · simp [Eval.splitPathChars, extract s pre cur [] hs]
+    · simp [String.Pos.Raw.atEnd, bytes_toList, hs, bytes_append]
+  | cons c rest ih =>
+    have hc := c.utf8Size_pos
+    rw [String.splitOnAux, if_neg (by simp [String.Pos.Raw.atEnd, bytes_toList, hs, bytes_append, bytes]; omega)]
+    have hget : String.Pos.Raw.get s ⟨bytes pre + bytes cur⟩ = c := by
+      unfold String.Pos.Raw.get
+      rw [hs, List.append_assoc, ← List.append_assoc]
+      have := getAux (pre ++ cur) rest c 0
+      simpa [bytes_append] using this
+    have hsep : String.Pos.Raw.get "/" 0 = '/' := by decide
+    have hnext : String.Pos.Raw.next s ⟨bytes pre + bytes cur⟩ = ⟨bytes pre + bytes cur + c.utf8Size⟩ := by
+      simp [String.Pos.Raw.next, hget, String.Pos.Raw.ext_iff, String.Pos.Raw.byteIdx_add_char]
+    rw [hget, hsep]
+    by_cases h : c = '/'
+    · subst h
+      have h1 : String.Pos.Raw.next "/" 0 = ⟨1⟩ := by decide
+      have h2 : String.Pos.Raw.atEnd "/" ⟨1⟩ = true := by decide
+      have hsl : '/'.utf8Size = 1 := by decide
+      simp only [beq_self_eq_true, if_true, hnext, h1, h2]
+      have hu : (String.Pos.Raw.unoffsetBy ⟨bytes pre + bytes cur + '/'.utf8Size⟩ ⟨1⟩)
+          = ⟨bytes pre + bytes cur⟩ := by
+        simp [String.Pos.Raw.unoffsetBy, hsl]
+      rw [hu, extract s pre cur ('/' :: rest) hs]
+      have := ih (pre ++ cur ++ ['/']) [] (String.ofList cur :: r) (by simp [hs])
+      simp only [bytes_append, bytes, Nat.add_zero, hsl] at this
+      simp only [hsl]
+      rw [this]
+      simp [Eval.splitPathChars]
+    · have hb : (c == '/') = false := by simpa using h
+      simp only [hb]
+      have hu : (String.Pos.Raw.unoffsetBy ⟨bytes pre + bytes cur⟩ 0) = ⟨bytes pre + bytes cur⟩ := by
+        simp [String.Pos.Raw.unoffsetBy]
+      rw [hu, hnext]
+      have := ih pre (cur ++ [c]) r (by simp [hs])
+      simp only [bytes_append, bytes, Nat.add_zero] at this
+      rw [show bytes pre + bytes cur + c.utf8Size = bytes pre + (bytes cur + c.utf8Size) by omega, this]
+      simp [Eval.splitPathChars, hb]
+
+end SplitPath
+
+/-- `Eval.splitPath` splits a string at its slashes exactly as `String.splitOn "/"`
+does, so the interpreter can use it in place of `splitOn`. -/
+theorem splitPath_eq_splitOn (s : String) : Eval.splitPath s = s.splitOn "/" := by
+  have := SplitPath.aux s [] [] s.toList [] (by simp)
+  simp only [SplitPath.bytes, Nat.add_zero] at this
+  simp only [String.splitOn, Eval.splitPath]
+  rw [if_neg (by decide)]
+  have := this.symm
+  simp only [List.reverse_nil, List.nil_append] at this
+  exact this
 
 /-! ### Error classes keep their origin across files
 

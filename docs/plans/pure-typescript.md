@@ -579,8 +579,26 @@ leaves a gap.
     annotation may name it. A method call on a class instance that an
     imported class's field or method gives back stays refused, because its
     type names a declaration of the other file.
-    The remaining work includes certificates for files with imports, a
-    separate gap. A handler
+    Certificates for files with imports have landed too. The certificate
+    of an importing file holds every file that it imports from, directly
+    or through other files. The kernel parses each of them again and runs
+    the translator on each in turn, and `Proof.files_sound` carries the
+    result to `program_sound` for the whole program. The theorems state
+    `runIn programs ⟨file, name⟩`, the program of all these files. They
+    assume nothing about the imported declarations beyond the parser and
+    the interpreter, and they need no certificate of the imported file.
+    The certifier still refuses a call of another file's function that
+    has a loop, a callback, a local function, a Record read or a function
+    value, that calls itself or that throws an error class, because its
+    proof needs lemmas that only its own file's certificate states. It
+    also refuses a call through the lift, a file whose program declares
+    an ordinary class, and two files that declare a type with one name.
+    `program_sound` covers the lift's case map, but the caller's result
+    holds its file's `Thrown` type, which the certifier cannot encode.
+    Callees that throw an error class are separately refused. See the
+    [import certificates record](../decisions/2026-12-07-import-certificates.md).
+    The remaining work includes certificates for calls through the lift
+    and for files whose program declares an ordinary class. A handler
     that tests a caught error with `instanceof` of an error class stays
     refused, but the proof no longer blocks it: it is unblocked.
     Import cycles, `export *` and declaration merging stay refused. See the

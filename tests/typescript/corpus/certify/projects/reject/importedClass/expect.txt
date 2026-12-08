@@ -1,0 +1,1 @@
+point.ts, which it imports from, declares a class, and certificates do not cover imported classes yet

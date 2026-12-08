@@ -1,0 +1,1 @@
+imports './base.js', which only the project's module resolution maps to a .ts file

@@ -712,6 +712,19 @@ def closureReads : IR.Body → List (String × IR.Expr)
   | .letCall _ _ name value _ _ _ body _ rest =>
     (name, value) :: closureReads body ++ closureReads rest
 
+/-- Whether a body calls a function of another file through the lift of that
+file's errors into its own. -/
+def liftsErrors : IR.Body → Bool
+  | .handle a _ b => liftsErrors a || liftsErrors b
+  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => false
+  | .bindLift .. => true
+  | .let _ _ rest | .letArray _ _ _ rest | .letTuple _ _ rest |
+    .bind _ _ _ rest | .letLifted _ _ rest | .letBorrow _ _ _ _ _ _ rest => liftsErrors rest
+  | .ite _ a b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b |
+    .letState _ a b => liftsErrors a || liftsErrors b
+  | .fold _ _ body _ rest _ => liftsErrors body || liftsErrors rest
+  | .letCall _ _ _ _ _ _ _ body _ rest => liftsErrors body || liftsErrors rest
+
 /-- `s`, the state of a loop with the locals `names`, as the path to one of
 them: `s`, `s.1`, `s.2.1`, and so on. -/
 def project (s : String) (count index : Nat) : String :=
@@ -734,18 +747,139 @@ local instance : Repr IR.ExprExt := ⟨exprExtTerm⟩
 output, so this printer need not be trusted. -/
 def term {α : Type} [Repr α] (x : α) : String := (repr x).pretty 100
 
+/-- A file that a certified file imports from, directly or through other
+files: its path in the project, its source, and the namespace of its
+translation. -/
+structure Dependency where
+  file : String
+  source : String
+  ns : String
+
+/-- A dependency, translated as the project translates it. -/
+structure DependencyTranslation where
+  dep : Dependency
+  /-- The module that the parser gives for its source. -/
+  module : Module
+  decls : List IR.Decl
+  translated : Translate.Dependency
+  /-- The files whose constants its translation may inline. -/
+  inlineFiles : List String
+
+/-- Refuse the certificate of `file` when `m`, the module of `path` in its
+program, names a file of an import or a re-export through the project's
+module resolution: with a `.js` extension for the `.ts` file, or with no
+extension. The project translates such a file, because it rewrites the path
+first. The certificate does not, because the kernel resolves the path as
+the source writes it. -/
+def checkImportPaths (file path : String) (m : Module) : Except String Unit := do
+  for d in m.decls do
+    let source? := match d with
+      | .import _ _ source | .exports _ _ (some source) => some source
+      | _ => none
+    if let some source := source? then
+      if (Eval.resolvePath path source).isNone then
+        let whose := if path == file then "" else s!"{path}, which it imports from, "
+        throw (s!"{file}: {whose}imports '{source}', which only the project's module resolution " ++
+          "maps to a .ts file, as it maps a .js extension or no extension; certificates do not " ++
+          "cover that mapping, so the import must name the .ts file itself, such as './x.ts'")
+
+/-- Translate the files that `file` imports from, in the order of `deps`, which
+puts each file after the files that it imports from. -/
+def translateDependencies (file : String) (target : Edition) (deps : List Dependency) :
+    Except String (List DependencyTranslation) := do
+  let mut done : List DependencyTranslation := []
+  for d in deps do
+    let parsed ← (Syntax.parse d.source target).mapError (·.render d.file)
+    checkImportPaths file d.file parsed
+    if parsed.decls.any (· matches .classDecl _) then
+      throw s!"{file}: {d.file}, which it imports from, declares a class, and certificates do not cover imported classes yet"
+    let src := d.source.toList.toArray
+    unless (Translate.trustedAliases d.file target src (Translate.lineStarts src) parsed) matches .ok [] do
+      throw s!"{file}: {d.file}, which it imports from, has a trusted type alias, which the certificate of an importing file does not cover yet"
+    let prior := done.map fun c => (c.dep.file, c.translated)
+    let (m, _, decls, exports) ← Translate.translateFile d.file d.source target prior
+    let imported := (Translate.importedFiles d.file m).filterMap fun f => (prior.lookup f).map (f, ·)
+    let chain := ((Translate.importedFiles d.file m).flatMap fun f =>
+      f :: ((prior.lookup f).map (·.imports)).getD []).eraseDups
+    let translated : Translate.Dependency :=
+      { module := "", ns := d.ns, exports := exports, imports := chain }
+    let entry : DependencyTranslation :=
+      { dep := d, module := m, decls := decls, translated := translated,
+        inlineFiles := imported.flatMap fun (f, x) => f :: x.imports }
+    done := done ++ [entry]
+  return done
+
+/-- Refuse the certificate of a file with imports when a function that it
+calls from another file, directly or through other functions, needs a lemma
+that only the certificate of its own file would state: a loop, a callback, a
+local function, a Record read, a function value, a throw or a call of itself.
+The link proof unfolds every function that it calls, so the others need no
+lemma. -/
+def checkCalledDependencies (file : String) (decls : List IR.Decl)
+    (closure : List DependencyTranslation) : Except String Unit := do
+  let fns : List (DeclRef × IR.Ty × IR.Body) := closure.flatMap fun c => c.decls.filterMap fun
+    | .function n _ ret body => some (⟨c.dep.file, n⟩, ret, body)
+    | _ => none
+  let ownBodies := decls.filterMap fun
+    | .function _ _ _ body => some body
+    | _ => none
+  let mut reached := fns.filter fun (ref, _) => ownBodies.any (·.calls ref)
+  for _ in fns do
+    reached := reached ++ fns.filter fun (ref, _) =>
+      !(reached.any (·.1 == ref)) && reached.any fun (_, _, body) => body.calls ref
+  for (ref, ret, body) in reached do
+    let why? : Option String :=
+      if ret matches .except .. && !(ret matches .except (.ext .error) _) then some "throws an error class"
+      else if body.calls ref then some "calls itself"
+      else if !(loopsOf body).isEmpty then some "has a loop"
+      else if !(bodyCallbacks body).isEmpty then some "has a callback"
+      else if !body.lifted.isEmpty then some "has a local function"
+      else if !(recordBodyReadKeys body).isEmpty then some "reads a Record"
+      else if body.anyOp (· matches .lam ..) then some "passes a function value"
+      else none
+    if let some why := why? then
+      throw s!"{file}: it calls {ref.name} of {ref.file}, which {why}; the certificate of an importing file does not cover such a function yet"
+
 /-- The certificate file for `source`, translated as the Lean module `leanModule`
 with namespace `transNs`. -/
 def certify (file source leanModule transNs certNs : String) (target : Edition := .default)
-    (proofs : List tolean.Chain.Obligation := []) :
+    (proofs : List tolean.Chain.Obligation := []) (deps : List Dependency := []) :
     Except String String := do
   if let .ok m := Syntax.parse source target then
-    if m.decls.any (· matches .import ..) then
-      throw s!"{file}: a file with imports has no certificate yet"
-  -- The certificate's program is the file "", so the tree names the file's
-  -- own declarations under "".
-  let (m, names, decls) ← (Translate.translateTree "" source target).mapError (file ++ ·)
+    if deps.isEmpty && m.decls.any (· matches .import ..) then
+      throw s!"{file}: a file with imports has a certificate only in a project"
+  -- A file without imports is the file "" of its certificate's program, so
+  -- the tree names its own declarations under "". A file with imports keeps
+  -- its path, and so does each file that it imports from.
+  let own := if deps.isEmpty then "" else file
+  unless deps.isEmpty do
+    if let .ok m := Syntax.parse source target then checkImportPaths file file m
+  let closure ← translateDependencies file target deps
+  let (m, names, decls, _) ← (Translate.translateFile own source target
+    (closure.map fun c => (c.dep.file, c.translated))).mapError
+    (fun e => if deps.isEmpty then file ++ e else e)
   let parsed ← (Syntax.parse source target).mapError (·.render file)
+  unless deps.isEmpty do
+    if parsed.decls.any (· matches .classDecl _) then
+      throw s!"{file}: a file with imports that declares a class has no certificate yet"
+    -- `program_sound` covers a lift's case map, but the caller's result
+    -- holds its file's `Thrown` type, which has no codec (decision record
+    -- of 2026-12-07). Callees that throw an error class are refused below.
+    for d in decls do
+      if let .function name _ _ body := d then
+        if liftsErrors body then
+          throw s!"{file}: {name} calls a function of another file through the lift of its errors, which certificates do not cover yet"
+    checkCalledDependencies file decls closure
+  -- The declarations of every file of the program, each with its file. A
+  -- type of another file has the codecs of the importing file's certificate.
+  let allDecls : List (String × IR.Decl) :=
+    closure.flatMap (fun c => c.decls.map (c.dep.file, ·)) ++ decls.map (own, ·)
+  let typeDecls := allDecls.map (·.2)
+  let typeNames := typeDecls.filterMap fun
+    | .struct n .. | .enum n _ | .tagged n .. => some n
+    | _ => none
+  if let some n := typeNames.find? fun n => typeNames.count n > 1 then
+    throw s!"{file}: two files of its program declare the type {n}, which certificates do not tell apart yet"
   if let some why := Match.check decls (sourceIdents source target) then
     throw s!"{file}: {Match.reason why}"
   -- The type aliases that `/** @tolean trusted */` marks. Each is an
@@ -756,7 +890,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     | .error _ => []
   let trustedNames := trustedSpans.map (·.1)
   let hasClasses := parsed.decls.any (· matches .classDecl _)
-  if !(Eval.borrowsOf ⟨[("", m)], ""⟩).isEmpty then
+  if !(Eval.borrowsOf ⟨closure.map (fun c => (c.dep.file, c.module)) ++ [(own, m)], own⟩).isEmpty then
     throw s!"{file}: a map borrow has no certificate yet"
   let r : Refs := { idents := sourceIdents source target, certNs }
   -- A loop lemma's step function binds the loop's locals, so the printer
@@ -768,7 +902,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- needs, and a function that calls itself has no such depth.
   for d in decls do
     if let .function name _ _ body := d then
-      if body.calls ⟨"", name⟩ then throw s!"{file}: the recursive function {name} has no certificate yet"
+      if body.calls ⟨own, name⟩ then throw s!"{file}: the recursive function {name} has no certificate yet"
   -- `JSON.stringify` is opaque in the output and in the interpreter, so no
   -- proof links one to the other.
   if m.decls.any fun d => match d with
@@ -806,17 +940,17 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- A generic translated definition takes the model by name, as the
   -- translation's own calls do.
   let callN := if names.generic then s!" ({nv} := {nv})" else ""
-  let structTy (name : String) : String := (IR.Ty.struct ⟨"", name⟩ : IR.Ty).print names
+  let structTy (df name : String) : String := (IR.Ty.struct ⟨df, name⟩ : IR.Ty).print names
   let mut encs : Array String := #[]
   let mut lemmaNames : Array String :=
     #["encList", "decInt", "decBool", "decStr", "decNum"].map r.eval
   -- The codecs of the declarations, in their order: a type names only the
   -- types before it, so each codec comes after the codecs it uses.
-  for d in decls do
+  for (df, d) in allDecls do
     -- A literal union: each constructor is its string.
     if let .enum name members := d then
-      let ty := (IR.Ty.enum ⟨"", name⟩ : IR.Ty).print names
-      let ctor (m : String) : String := (IR.Expr.enumCase ⟨"", name⟩ m : IR.Expr).print names
+      let ty := (IR.Ty.enum ⟨df, name⟩ : IR.Ty).print names
+      let ctor (m : String) : String := (IR.Expr.enumCase ⟨df, name⟩ m : IR.Expr).print names
       let first := members.head?.getD ""
       encs := encs.push <|
         s!"def encode{name} {generic} : {ty} → Val {nv}\n" ++
@@ -865,8 +999,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     if let .struct name typeParams allFields := d then
       let structRefs := r.withCodecs typeParams
       let structGeneric := generic ++ structRefs.codecBinders nv
-      let structType := if typeParams.isEmpty then structTy name else
-        (IR.Ty.app ⟨"", name⟩ (typeParams.map IR.Ty.param) : IR.Ty).print names
+      let structType := if typeParams.isEmpty then structTy df name else
+        (IR.Ty.app ⟨df, name⟩ (typeParams.map IR.Ty.param) : IR.Ty).print names
       let codecArgs := String.join (structRefs.codecs.map fun (_, codec) => s!" ({codec})")
       let decodeCall := if typeParams.isEmpty then s!"decode{name}"
         else s!"(decode{name}{codecArgs})"
@@ -929,7 +1063,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"@[simp] theorem decList_decNull_decode{name} {structGeneric} (xs : List (Option {structType})) : decList (decNull {decodeCall}) (some (Val.list (List.map (encNull (encode{name} ({nv} := {nv}){codecArgs})) xs))) = xs :=\n" ++
         s!"  decList_list_null _ _ {decodeEncodeLaw} {encodeNeNullLaw} xs"
       unless typeParams.isEmpty do
-        let genericTy := (IR.Ty.app ⟨"", name⟩ (typeParams.map IR.Ty.param) : IR.Ty).print names
+        let genericTy := (IR.Ty.app ⟨df, name⟩ (typeParams.map IR.Ty.param) : IR.Ty).print names
         encs := encs.push <|
           s!"def codec{name} {structGeneric} : tolean.TypeScript.Eval.Codec {nv} ({genericTy}) where\n" ++
           s!"  encode x := .list [encode{name}{codecArgs} x]\n" ++
@@ -942,8 +1076,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     -- A union of primitive types: each member is its value, and the decoder
     -- reads the kind of the value to pick the member.
     if let .tagged name none members := d then
-      let ty := (IR.Ty.tagged ⟨"", name⟩ : IR.Ty).print names
-      let ctor (t : String) : String := s!"{(names.ref ⟨"", name⟩).1}.{IR.memberName t}"
+      let ty := (IR.Ty.tagged ⟨df, name⟩ : IR.Ty).print names
+      let ctor (t : String) : String := s!"{(names.ref ⟨df, name⟩).1}.{IR.memberName t}"
       let some (firstTag, firstTy) := members.head? | throw s!"{file}: the union {name} has no members"
       let some firstDec := decoderOf r firstTy | throw s!"{file}: cannot decode the union {name}"
       let codecs ← members.mapM fun (t, mt) => do
@@ -971,8 +1105,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     -- structure, which holds the tag, and the decoder reads the tag to pick
     -- the member.
     if let .tagged name (some field) members := d then
-      let ty := (IR.Ty.tagged ⟨"", name⟩ : IR.Ty).print names
-      let ctor (t : String) : String := s!"{(names.ref ⟨"", name⟩).1}.{IR.memberName t}"
+      let ty := (IR.Ty.tagged ⟨df, name⟩ : IR.Ty).print names
+      let ctor (t : String) : String := s!"{(names.ref ⟨df, name⟩).1}.{IR.memberName t}"
       let members := members.filterMap fun
         | (t, .struct m) => some (t, m)
         | _ => none
@@ -993,7 +1127,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- One arm for each member. As for an interface, the proof splits each
       -- optional field of the member's structure into its two cases.
       let memberFields (ref : DeclRef) : List (String × IR.Ty) :=
-        ((decls.findSome? fun
+        ((typeDecls.findSome? fun
           | .struct n _ fs => if n == ref.name then some fs else none
           | _ => none).getD []).filter fun (_, t) => !(t matches .tag _)
       let arms := members.map fun (t, m) =>
@@ -1037,7 +1171,15 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     | .function _ _ _ body => body.lifted.any (fun (_, _, _, b) => b matches .ite ..)
     | _ => false
   let defs := defs ++ (if guarded then [r.full "tolean.TypeScript.IR.ite_optionBind"] else [])
-  let outputFs := s!"({r.full "tolean.TypeScript.IR.functionsOf"} [(\"\", {r.cert "decls"})])"
+  -- The IR of each file that the file imports from, and the printed
+  -- definitions that the proof unfolds where the file calls them.
+  let depDecls := closure.zipIdx.map fun (c, i) => (c, s!"importedDecls{i + 1}")
+  let declsNames := depDecls.map (fun (_, n) => r.cert n) ++ [r.cert "decls"]
+  let defs := defs ++ depDecls.flatMap fun (c, n) => r.cert n :: c.decls.flatMap fun
+    | .function name .. | .const name .. => [(names.ref ⟨c.dep.file, name⟩).1]
+    | _ => []
+  let outputFs := s!"({r.full "tolean.TypeScript.IR.functionsOf"} [" ++
+    ", ".intercalate (depDecls.map (fun (c, n) => s!"({str c.dep.file}, {r.cert n})") ++ [s!"({str own}, {r.cert "decls"})"]) ++ "])"
   let envLemmas := ["Env.set_cons", "Env.lookup_cons", "Env.lookup_set_same", "Env.lookup_set_ne",
     "Env.set_set", "Env.length_set"].map r.eval
   let mut loopLemmas : Array String := #[]
@@ -1088,7 +1230,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     -- The Record read keys of the functions that `calls` names. Each entry
     -- of `functionReadKeys` is already transitive and free of duplicates.
     let calleeReadKeys := fun (calls : tolean.DeclRef → Bool) =>
-      functionReadKeys.flatMap fun (callee, keys) => if calls ⟨"", callee⟩ then keys else []
+      functionReadKeys.flatMap fun (callee, keys) => if calls ⟨own, callee⟩ then keys else []
     if (outRet matches .except ..) && !(loopsOf outBody).isEmpty then
       throw s!"{file}: certificates for loops in functions that can throw need an exception-aware loop invariant"
     -- `program_sound` covers a call that passes a function value, but no
@@ -1214,7 +1356,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"tolean.TypeScript.Eval.arrayCallbackModel.sign {callbackApply [(1, other), (0, param)]})"
       let hfs := if depth == 0 then "" else s!" (hfs : fs = {outputFs})"
       let substHfs := if depth == 0 then "" else "  subst hfs\n"
-      let hfsName := if depth == 0 then [] else [r.cert "decls"]
+      let hfsName := if depth == 0 then [] else declsNames
       let inv := " ∧ ".intercalate (coded.map fun (n, e, dec) =>
         s!"ρ.lookup {str n} = some ({e} ({dec} (ρ.lookup {str n})))")
       let hI := if coded.isEmpty then "" else s!" (hI : {inv})"
@@ -1286,7 +1428,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"  refine tolean.TypeScript.Proof.evalReduce_foldl_val fs {fuel} ρ {str acc} {str param} _ {encY} {encX} {fn} {decY} ?_ items v hv\n" ++
           s!"  intro a x\n" ++ substHfs ++ unpack ++
           (if record then "  try clear hI\n" else "") ++
-          s!"  {casesOn decls vars}link_tac [{recordSimpSet}]" ++
+          s!"  {casesOn typeDecls vars}link_tac [{recordSimpSet}]" ++
           (if record then
             s!"\n  all_goals (try (split_record <;> simp_all [{recordSimpSet}]))" else "")
         continue
@@ -1341,7 +1483,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) ({consistencyName} ({nv} := {nv}){String.join arguments}) items\n" ++
             s!"  intro x y\n" ++ substHfs ++ unpack ++
-            s!"  {casesOn decls vars}link_tac [{simpSet}]"
+            s!"  {casesOn typeDecls vars}link_tac [{simpSet}]"
           continue
         let keys := (arrowBody.bind (Translate.keyComparator? p.name q.name)).getD []
         if comparesNumbers cbBody then
@@ -1378,7 +1520,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             let mut facts := ""
             let mut comparisons : List String := []
             for ((path, difference, up), ki) in keys.zipIdx do
-              let some ty := keyPathType decls elem path
+              let some ty := keyPathType typeDecls elem path
                 | throw s!"{file}: cannot read a comparator key type in {name}"
               let key := s!"(fun ({param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
               let numeric := ty matches .number
@@ -1419,7 +1561,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
               s!"    tolean.TypeScript.Eval.sortValues {comparator other}\n" ++
               s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
               s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_ (fun _ => by simp) items ?_\n" ++
-              s!"  · intro x y\n    {casesOn decls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
+              s!"  · intro x y\n    {casesOn typeDecls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
               "  ·\n" ++ instances ++
               s!"    apply tolean.TypeScript.Proof.consistentOn_of_transCmp_on items {o}\n" ++
               "    intro a b\n" ++ facts ++
@@ -1470,7 +1612,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             s!"      (List.map {encX} items) = some (List.map {encX} (tolean.TypeScript.JSNumber.sortWith {fn} items)) := by\n" ++
             s!"  refine tolean.TypeScript.Proof.sortValues_sortWith_on fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
             s!"    (fun _ => by simp) items ?_\n" ++
-            s!"  · intro x y\n    {casesOn decls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
+            s!"  · intro x y\n    {casesOn typeDecls [("x", elem), ("y", elem)]}link_tac [{simpSet}]\n" ++
             consistency
           continue
         let keyCmp : List String × Bool × Bool → String := fun (path, _, up) =>
@@ -1490,7 +1632,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"  refine tolean.TypeScript.Proof.sortValues_sortWith fs {fuel} ρ {str param} {str other} _ {encX} {fn} ?_\n" ++
           s!"    (fun _ => by simp) (tolean.TypeScript.Proof.consistentOn_of_transCmp {o} (by sort_tac)) items\n" ++
           s!"  intro x y\n" ++ substHfs ++ unpack ++
-          s!"  {casesOn decls vars}link_tac [{simpSet}]"
+          s!"  {casesOn typeDecls vars}link_tac [{simpSet}]"
         continue
       let unary := callbackApply [(0, param)]
       let (callbackCall, result, fromLemma) := match method with
@@ -1567,7 +1709,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"  refine tolean.TypeScript.Proof.{restricted} items ?_\n" ++
           "  intro x hx\n" ++ substHfs ++ unpackKeys ++
           "  have hs := hkeys x hx\n" ++
-          s!"  {casesOn decls vars}link_tac [{simpSet}, hs]\n" ++
+          s!"  {casesOn typeDecls vars}link_tac [{simpSet}, hs]\n" ++
           (if literalMaps.isEmpty then "" else s!"  all_goals (try simp only [{", ".intercalate literalMaps}, ← List.map_append])\n") ++
           rewrites ++
           s!"  all_goals (try simp_all [{simpSet}, hs])\n" ++
@@ -1593,7 +1735,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         -- itself, and `simp_all` would rewrite with it until it runs out of
         -- recursion depth. The generalized copy is enough.
         (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty || trustedBody then "  try clear hI\n" else "") ++
-        s!"  {casesOn decls vars}link_tac [{simpSet}]" ++
+        s!"  {casesOn typeDecls vars}link_tac [{simpSet}]" ++
         (if cbBody.anyOp dynamicRecordOp || !cbCalleeKeys.isEmpty then
           s!"\n  all_goals (try (split_record <;> simp_all [{simpSet}]))" else "") ++
         (if trustedBody then "\n" ++ trustedFinish "  " simpSet else "")
@@ -1812,7 +1954,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- is about the output's functions.
       let hfs := if depth == 0 then "" else s!" (hfs : fs = {outputFs})"
       let substHfs := if depth == 0 then "" else "    subst hfs\n"
-      let hfsName := if depth == 0 then [] else [r.cert "decls"]
+      let hfsName := if depth == 0 then [] else declsNames
       -- `List (Option Int)`, with the parentheses that an element type needs.
       let itemsTy := (tolean.IR.Ty.list info.elem).print names
       let hypNames := (List.range (coded.length + closures.length)).map (s!"h{·}")
@@ -1861,7 +2003,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         else (List.range count).map (s!"s{·}") |>.zip info.stateTypes
       let loopVars := ("x", info.elem) :: stateVars ++ vars.zipIdx.map fun ((_, t), i) => (s!"v{i}", t)
       let childSteps := if instantiatedLoops.isEmpty then "" else
-        s!"    {casesOn decls loopVars}loop_prepare [{childSimpSet}]\n" ++
+        s!"    {casesOn typeDecls loopVars}loop_prepare [{childSimpSet}]\n" ++
         loopSteps "    " childSimpSet instantiatedLoops
       let rewrites := if !restricted || conditionalLemmas.isEmpty then "" else
         "    all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
@@ -1889,7 +2031,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         (if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then "    try clear hI\n" else "") ++
         (if restricted then "    have hs := hkeys x hx\n" else "") ++
         childSteps ++
-        s!"    {if instantiatedLoops.isEmpty then casesOn decls loopVars else "all_goals "}link_tac [{simpSet}, {", ".intercalate hypNames}{if restricted then ", hs" else ""}]\n" ++
+        s!"    {if instantiatedLoops.isEmpty then casesOn typeDecls loopVars else "all_goals "}link_tac [{simpSet}, {", ".intercalate hypNames}{if restricted then ", hs" else ""}]\n" ++
         (if body.anyOp dynamicRecordOp || !bodyCalleeKeys.isEmpty then
           s!"    all_goals (try (split_record <;> simp_all [{simpSet}]))\n" else "") ++
         (if trustedBody then trustedFinish "    " simpSet ++ "\n" else "") ++
@@ -1953,7 +2095,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           s!"  · intro ρ s x hI\n" ++
           s!"    {untypedBindHyps}\n    try simp only []\n" ++
           generalize "ρ" untypedCoded ++ destruct ++
-          s!"    {casesOn decls stateVars}link_tac [{untypedSimpSet}, {", ".intercalate untypedHypNames}]\n" ++
+          s!"    {casesOn typeDecls stateVars}link_tac [{untypedSimpSet}, {", ".intercalate untypedHypNames}]\n" ++
           s!"  · intro ρ hI\n" ++
           s!"    {untypedBindHyps}\n    try simp only []\n" ++
           generalize "ρ" untypedCoded ++
@@ -2017,13 +2159,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       ["tolean.Runtime.LoopResult.runOption", "tolean.Runtime.LoopResult.runPair",
         "tolean.Runtime.LoopResult.run", "tolean.Runtime.LoopResult.ofParts"] else []
     let simpSet := ", ".intercalate
-      ([r.cert "decls"] ++ retNames ++ resultCarrierNames ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
+      (declsNames ++ retNames ++ resultCarrierNames ++ envLemmas ++ lemmaNames.toList ++ codecLemmas ++
         loopLemmas.toList ++ defs ++ obligations.map (·.1))
     let some_ := r.write "some" "Option.some"
     -- A read of a key with a safe literal prefix succeeds, so only the
     -- other reads need the success premise.
     let dynamicLookup := (recordBodyReadKeys outBody).any (fun key => !safeKey key) ||
-      recordConditionalFunctions.any (fun callee => outBody.calls ⟨"", callee⟩)
+      recordConditionalFunctions.any (fun callee => outBody.calls ⟨own, callee⟩)
     if unguardedRecordBody [] [] outBody &&
         (outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs).contains IR.dictionaryRef then
       let note := if (recordBodyGuards outBody).isEmpty then "" else
@@ -2035,7 +2177,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     if dynamicLookup && r.idents.contains successName then
       throw s!"{file}: reserved certificate hypothesis name {successName}"
     let successBinder := if dynamicLookup then
-      s!" ({successName} : ({runName} (N := {nv}) {outputFs} ⟨\"\", {str name}⟩ {list args}).isSome = true)"
+      s!" ({successName} : ({runName} (N := {nv}) {outputFs} ⟨{str own}, {str name}⟩ {list args}).isSome = true)"
       else ""
     let binders := binders ++ successBinder
     let allRefs := outRet.refs ++ outParams.flatMap (fun p => p.2.refs) ++ outBody.refs
@@ -2066,11 +2208,18 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         ", Option.isSome_iff_ne_none"
       else ""
     let rfl := r.full "rfl"
-    let sourceCall := if retainsError then
+    let sourceCall := if !deps.isEmpty then
+        s!"{r.eval (if retainsError then "callIn" else "runIn")} (N := {nv}) {r.cert "programs"} ⟨{str own}, {str name}⟩"
+      else if retainsError then
         s!"{r.eval "callIn"} (N := {nv}) [(\"\", {r.cert "program"})] ⟨\"\", {str name}⟩"
       else s!"{r.eval "run"} (N := {nv}) {r.cert "program"} {str name}"
-    let soundName := r.full (if retainsError then "tolean.TypeScript.Proof.decls_sound_call"
+    let soundName := r.full (if !deps.isEmpty then
+        (if retainsError then "tolean.TypeScript.Proof.files_sound_call" else "tolean.TypeScript.Proof.files_sound")
+      else if retainsError then "tolean.TypeScript.Proof.decls_sound_call"
       else "tolean.TypeScript.Proof.decls_sound")
+    let soundArgs := if deps.isEmpty then
+        s!"{rfl} {rfl} {rfl} {r.cert "program_translated"} {str name} _ 64 _"
+      else s!"{r.cert "program_translated"} (by decide +kernel) ⟨{str own}, {str name}⟩ _ 64 _"
     let conditionRewrites := if conditionalLemmas.isEmpty then "" else
       "\n  all_goals repeat' first\n" ++ String.join (conditionalLemmas.map fun lemma =>
         s!"    | rw [{lemma}]\n") ++
@@ -2083,7 +2232,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     let functionLoopLemmas := loopLemmas.toList.drop functionLoopLemmasStart
     let functionPostLoopLemmas := functionLoopLemmas
     let stagedSimpSet := ", ".intercalate
-      ([r.cert "decls", "tolean.TypeScript.Proof.retResult",
+      (declsNames ++ ["tolean.TypeScript.Proof.retResult",
         "tolean.Runtime.LoopResult.runOption", "tolean.Runtime.LoopResult.runPair"] ++
         envLemmas ++ lemmaNames.toList ++ codecLemmas ++ defs ++ obligations.map (·.1))
     let topLoops := (loopsOf outBody).zipIdx.filterMap fun ((_, _, _, info, _), i) =>
@@ -2091,7 +2240,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         some ("(" ++ " ".intercalate (r.cert s!"{name}_loop{i + 1}" :: r.codecs.map (·.2)) ++ ")")
       else none
     let stagedLoops := if !returnsLoop then "" else
-      s!"  {casesOn decls outParams}loop_prepare [{stagedSimpSet}]\n" ++
+      s!"  {casesOn typeDecls outParams}loop_prepare [{stagedSimpSet}]\n" ++
       loopSteps "  " stagedSimpSet topLoops
     let loopRewrites := String.join (functionPostLoopLemmas.map fun lemma =>
       s!"\n  all_goals (try rw [{lemma}])\n  all_goals (try simp_all [{simpSet}])")
@@ -2107,11 +2256,11 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         "/-- This link assumes that the IR run returns a result. -/\n"
         else "") ++
       s!"theorem {name}_link {functionGeneric} {binders} :\n" ++
-      s!"    {runName} (N := {nv}) {outputFs} ⟨\"\", {str name}⟩ {list args} =\n" ++
+      s!"    {runName} (N := {nv}) {outputFs} ⟨{str own}, {str name}⟩ {list args} =\n" ++
       s!"      {some_} ({retEnc} ({call})) := by\n" ++
       stagedLoops ++
       (if dynamicLookup then s!"  revert {successName}\n" else "") ++
-      s!"  {if returnsLoop then "all_goals " else casesOn decls outParams}link_tac [{simpSet}]" ++
+      s!"  {if returnsLoop then "all_goals " else casesOn typeDecls outParams}link_tac [{simpSet}]" ++
       (if hasDictionary then
         "\n  all_goals (try simp_all [List.find?_isSome, beq_iff_eq, tolean.TypeScript.Eval.recordFind_isSome_of_mem, tolean.TypeScript.Eval.findMap_snd_getD_of_some, tolean.TypeScript.Eval.recordFind_num_ne_null, tolean.TypeScript.Eval.recordFind_num_ne_undefined, tolean.TypeScript.Eval.recordFind_num_ne_null_of_found, tolean.TypeScript.Eval.recordFind_num_ne_undefined_of_found, tolean.TypeScript.Eval.getKey_encRecord_of_success, tolean.TypeScript.Eval.getKey_encRecord_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_own, tolean.TypeScript.Eval.getKey_encRecord_join_of_get, tolean.TypeScript.Eval.getKey_encRecord_of_get, tolean.TypeScript.Eval.recordOwn_encRecord_none, tolean.TypeScript.Eval.encUndef_join])" ++
         "\n  all_goals (try simp_all)" ++
@@ -2147,9 +2296,64 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     thms := thms.push <|
       s!"theorem {name}_cert {functionGeneric} {binders} :\n" ++
       s!"    {sourceCall} {list args} = {some_} ({retEnc} ({call})) :=\n" ++
-      s!"  {soundName} {rfl} {rfl} {rfl} {r.cert "program_translated"} {str name} _ 64 _\n" ++
+      s!"  {soundName} {soundArgs}\n" ++
       s!"    ({" ".intercalate ([r.cert s!"{name}_link"] ++ r.codecs.map (·.2) ++ params.map (·.name) ++ obligations.map (·.1) ++
         (if dynamicLookup then [successName] else []))})"
+  let inlineField (files : List String) : String :=
+    if files.isEmpty then "" else s!", inlineFiles := {list (files.map str)}"
+  let ownInline := ((Translate.importedFiles own m).filterMap fun f =>
+    (closure.find? (·.dep.file == f)).map fun c => f :: c.translated.imports).flatten
+  let importedBlocks := closure.zipIdx.flatMap fun (c, i) =>
+    let n := i + 1
+    [s!"/-- {c.dep.file}, a file that {file} imports from, as the parser read it. -/",
+      s!"def importedProgram{n} : tolean.TypeScript.Syntax.Module :=\n  {module c.module}",
+      "",
+      s!"def importedSourceLines{n} : List (List Char) := [\n  " ++
+        ",\n  ".intercalate ((c.dep.source.splitOn "\n").map fun line => s!"chars!{str line}") ++ "]",
+      "",
+      s!"def importedSourceChars{n} : List Char := tolean.TypeScript.Syntax.joinLines importedSourceLines{n}",
+      "",
+      s!"theorem importedProgram{n}_parsed : tolean.TypeScript.Syntax.parseChars importedSourceChars{n} .{target.name.toLower} = Except.ok importedProgram{n} :=",
+      "  tolean.TypeScript.Syntax.parseChars_eq_of_parsesTo (by decide +kernel)",
+      "",
+      s!"/-- The Tolean IR, as the translator gives it for {c.dep.file}. -/",
+      s!"def importedDecls{n} : List tolean.TypeScript.IR.Decl :=\n  {term c.decls}",
+      ""]
+  let fileStart (c : DependencyTranslation) (n : Nat) : String :=
+    s!"\{ file := {str c.dep.file}, module := importedProgram{n},\n" ++
+    s!"    start := \{ file := {str c.dep.file}, target := .{target.name.toLower}, src := #[], lineStarts := #[], " ++
+    s!"fuel := 4 * importedSourceChars{n}.length + 4{inlineField c.inlineFiles} },\n" ++
+    s!"    usesNumber := {c.translated.exports.usesNumber}, numberVar := {str c.translated.exports.numberVar} }"
+  let translatedBlock := if deps.isEmpty then [
+      "/-- The translator gives `decls` for the program: the kernel runs it and",
+      "compares the trees. With a `link` theorem for each function, the theorems",
+      "below then trust neither the translator nor the printer. -/",
+      "theorem program_translated : tolean.TypeScript.Proof.translatesTo program start decls = true := by",
+      "  decide +kernel",
+      ""]
+    else [
+      "/-- The files of the program, each after the files that it imports from, as",
+      "the project translates them. -/",
+      "def files : List tolean.TypeScript.Proof.FileStart := [\n  " ++
+        ",\n  ".intercalate (closure.zipIdx.map (fun (c, i) => fileStart c (i + 1)) ++
+          [s!"\{ file := {str own}, module := program, start := start,\n" ++
+            s!"    usesNumber := {names.generic}, numberVar := {str nv} }"]) ++ "]",
+      "",
+      "/-- The program that the theorems run: the file and every file that it",
+      "imports from, directly or through other files. -/",
+      "def programs : tolean.TypeScript.Eval.Program := [" ++
+        ", ".intercalate (closure.zipIdx.map (fun (c, i) => s!"({str c.dep.file}, importedProgram{i + 1})") ++
+          [s!"({str own}, program)"]) ++ "]",
+      "",
+      "/-- The translator gives the IR of each file of the program, each from the",
+      "export tables of the files before it: the kernel runs it and compares the",
+      "trees. The theorems below then trust neither the translator nor the printer,",
+      "for this file and for each function of another file that it calls. -/",
+      "theorem program_translated : tolean.TypeScript.Proof.translatesFiles files [] [" ++
+        ", ".intercalate (closure.zipIdx.map (fun (c, i) => s!"({str c.dep.file}, importedDecls{i + 1})") ++
+          [s!"({str own}, decls)"]) ++ "] = true := by",
+      "  decide +kernel",
+      ""]
   return "\n".intercalate ([
     s!"-- Certificate written by tolean for {file}. Do not edit.",
     "import tolean.TypeScript.Spec.Lemmas.Eval",
@@ -2168,7 +2372,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "-- Records and wide tuples unfold deeper than the default allows (#438).",
     "-- A sort obligation can contain a deeply nested comparator expression.",
     "set_option maxRecDepth 10000",
-    "",
+    ""] ++ importedBlocks ++ [
     (if hasClasses then "/-- The program after ordinary-class elaboration. -/"
       else "/-- The program, as the parser read it. -/"),
     s!"def program : tolean.TypeScript.Syntax.Module :=\n  {module m}" ++ (if hasClasses then
@@ -2202,19 +2406,14 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
     "/-- The state that the translator starts from. The source text serves only in",
     "the message of a refusal, so the start leaves it out. -/",
     "def start : tolean.TypeScript.Translate.Ctx :=",
-    s!"  \{ file := \"\", target := .{target.name.toLower}, src := #[], lineStarts := #[], fuel := 4 * sourceChars.length + 4" ++
+    s!"  \{ file := {str own}, target := .{target.name.toLower}, src := #[], lineStarts := #[], fuel := 4 * sourceChars.length + 4" ++
+      inlineField ownInline ++
       (if trustedSpans.isEmpty then "" else
         -- The aliases that `/** @tolean trusted */` marks: the assumption is
         -- part of the translator's start, so the reader sees it here too.
         ",\n    trusted := [" ++ ", ".intercalate (trustedSpans.map fun (_, s) =>
           s!"⟨⟨{s.start.line}, {s.start.col}⟩, ⟨{s.stop.line}, {s.stop.col}⟩⟩") ++ "]") ++ " }",
-    "",
-    "/-- The translator gives `decls` for the program: the kernel runs it and",
-    "compares the trees. With a `link` theorem for each function, the theorems",
-    "below then trust neither the translator nor the printer. -/",
-    "theorem program_translated : tolean.TypeScript.Proof.translatesTo program start decls = true := by",
-    "  decide +kernel",
-    ""] ++ encs.toList.map (· ++ "\n") ++ thms.toList.map (· ++ "\n") ++ [s!"end {certNs}", ""])
+    ""] ++ translatedBlock ++ encs.toList.map (· ++ "\n") ++ thms.toList.map (· ++ "\n") ++ [s!"end {certNs}", ""])
 
 /-- The functions of `source` that get a certificate, and whether that is all
 of them. -/
