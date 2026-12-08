@@ -1,0 +1,1 @@
+an export list names only declarations of this file; re-export the class with 'export { Point } from'

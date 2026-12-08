@@ -260,7 +260,7 @@ def translateUnit (u : Job) (read : String → Except String String)
       | throw s!"{source}: unknown target '{targetName}'"
     let text ← read source
     let resolved ← resolvedImports s files source text target
-    let t ← TypeScript.Translate.translateWith source text ns target deps resolved
+    let t ← TypeScript.Translate.translateWith source text ns target deps resolved (project := true)
     return { output, module, ns, lean := t.lean, exports := some t.exports, imports := t.imports }
   | .go s files =>
     let sources ← files.mapM fun f => return (f, ← read f)

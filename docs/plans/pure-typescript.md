@@ -569,8 +569,18 @@ leaves a gap.
     refused in a file with error classes. A local that shares a name with
     an imported class still counts as a mention of the class, so the file
     may get a case that it never throws; scope-aware mentions remain.
-    The remaining work includes ordinary-class imports with their methods
-    and certificates for files with imports, a separate gap. A handler
+    Ordinary classes can be imported too. Each class becomes its parts
+    before translation, and an import of the class becomes an import of
+    its interface, its constructor function and its method functions. The
+    table records each class as a `DeclarationKind.class`, which only the
+    elaboration of the importing file reads. A re-export, an export list
+    and `as` work as for functions. A class renamed with `as` has no type
+    under its new name, because a type cannot be renamed yet, so no
+    annotation may name it. A method call on a class instance that an
+    imported class's field or method gives back stays refused, because its
+    type names a declaration of the other file.
+    The remaining work includes certificates for files with imports, a
+    separate gap. A handler
     that tests a caught error with `instanceof` of an error class stays
     refused, but the proof no longer blocks it: it is unblocked.
     Import cycles, `export *` and declaration merging stay refused. See the

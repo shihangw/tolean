@@ -1,0 +1,1 @@
+'Point' is imported with 'type', so this file cannot construct it

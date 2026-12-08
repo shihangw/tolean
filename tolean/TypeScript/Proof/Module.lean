@@ -691,6 +691,7 @@ theorem resolve_value_some {e : ModuleExports} {name : String} {k : DeclarationK
     | some pairs =>
       exact .inr (.inl ⟨info, pairs, rfl, by simp [ModuleExports.stringEnum?, h, hnm]⟩)
   | «interface» _ | alias _ | union _ => simp [DeclarationKind.namespace, Namespace.serves] at hns
+  | «class» _ => exact absurd (resolve_mem (by decide) h).2.2.1 (by simp [DeclarationKind.importable])
 
 /-- A value name of an import stays one when the import names one more. -/
 theorem import_via_cons {n : ImportName} {ns : List ImportName} {q : ImportName → Prop}
@@ -1452,6 +1453,7 @@ theorem translateImport_names {P : Eval.Program} {sp : Span} {names : List Impor
       | function info => simp [hr] at hstep
       | constant info => simp [hr] at hstep
       | errorClass info => simp [hr] at hstep
+      | «class» _ => exact absurd (resolve_mem (by decide) hr).2.2.1 (by simp [DeclarationKind.importable])
     · rename_i htype
       cases hr : iface.resolve .value n.name with
       | none =>
@@ -4182,7 +4184,7 @@ theorem translate_sound_call {file source : String} {target : Edition} {m : Modu
   cases hp : parse source target with
   | error e => simp [hp, Except.mapError] at h; cases h
   | ok parsed =>
-    cases helab : Elaborate.run source target parsed with
+    cases helab : Elaborate.run source target parsed (classImports [] file [] parsed) false with
     | error message => simp [hp, helab, Except.mapError, bind, Except.bind] at h
     | ok m =>
       simp only [hp, helab, Except.mapError, bind, Except.bind] at h

@@ -122,6 +122,19 @@ That holds under a renamed import or re-export too, because ResolveExport
 follows the rename to the declaring module's binding.
 ES2015 specifies all of it, so imported error classes add no edition gate.
 
+An ordinary class that another module exports is imported the same way. Its
+ClassDeclaration binds the class in the declaring module, and an import binds
+the same constructor indirectly, under any name that a renamed import or
+re-export gives it. So `new C(…)` in the importing module runs the declaring
+module's constructor, and a method call finds the method on that class's
+prototype (EvaluateNew and EvaluateCall, ES2015 §12.3.3.1.1 and §12.3.4.1;
+ES2024 §13.3.5.1.1 and §13.3.6.1). Tolean elaborates the class into its parts,
+which the declaring module exports: an interface, a constructor function and
+one function for each method. The importing module imports the parts in place
+of the class. Ordinary classes already need ES2022 for their fields, and a
+module may import only from a module of an edition no newer than its own, so
+imported classes add no gate of their own.
+
 A call of an imported function that throws propagates the thrown value
 unchanged (ThrowStatement, ES2015 §13.14.1; ES2024 §14.14.1, and
 EvaluateCall, ES2015 §12.3.4.2; ES2024 §13.3.6.2). The value is the instance

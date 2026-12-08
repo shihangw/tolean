@@ -927,6 +927,35 @@ this boundary.
   class, because no annotation may name one, and TypeScript forbids `new`
   on a type-only import. A file may call an imported function that throws error
   classes, as the next row of the table of forms says.
+- An ordinary class is a value too, so a file imports it without `type`, as in
+  `import { Point } from "./point.ts"`. The file may then construct it with
+  `new Point(…)`, read its fields and call its methods, as it does with its
+  own classes. Tolean elaborates each class into its parts: an interface, a
+  constructor function and one function for each method. An exported class
+  exports its parts too, and an import of the class imports them. So the
+  output of the importing file calls the constructor and the methods of the
+  file that declares the class. A class may be exported by `export class`, by
+  an export list or by a re-export with `from`, and an import, a re-export or
+  an export list may rename it with `as`. Two classes with one name from two
+  files may meet in one file when one of them is renamed.
+
+  A rename has one limit. Tolean cannot rename a type, so a class that an
+  import or a re-export renames has no type under its new name. The file may
+  construct it and call its methods, but no annotation may name it, and an
+  import with `type` of the new name is refused. Under its own name the class
+  is also a type, so `const p: Point = new Point(1n, 2n)` and a function that
+  returns `Point` work. `import { type Point }` imports only that type, and
+  the file may not construct the class, as TypeScript forbids `new` on a
+  type-only import.
+
+  The rules of the class slice below apply in the importing file too, so a
+  function parameter may not have the class's type. A method of an imported
+  class selects its method only by its own name, so a method call on what a
+  field or a method of an imported class gives back is refused when that
+  value is itself a class instance: its type names a declaration of the
+  other file. An export list names only declarations of the file, so a file
+  re-exports an imported class with `export { Point } from "./point.ts"`.
+  See [the decision](../decisions/2026-12-06-generic-exports.md).
 - A value re-export, such as `export { clamp, Color } from "./x.ts"`, may
   name a function, a string enum or an error class that the source file exports, either
   itself or through its own re-exports. A file that imports the name gets
@@ -944,7 +973,7 @@ this boundary.
   decision](../decisions/2026-11-26-renamed-imports.md) the renames.
 - An export list, such as `export { clamp, type Range }`, exports
   declarations of the file, as `export` before each of them would. It may
-  name only functions, error classes, interfaces and types that the file
+  name only functions, error classes, ordinary classes, interfaces and types that the file
   declares before the list and does not export already, and no name twice.
   An error class needs no `type`, because it is a value. An interface or a type
   needs `type`, and a function may not have it, because Node's type stripping
@@ -952,8 +981,9 @@ this boundary.
   because the names stay in scope. `export { scale as resize }` exports the
   function `scale` under the name `resize` too, even when `scale` is
   exported already, and an importer of `resize` calls `scale`. Only a
-  function of the file may be renamed in an export list, and the new name
-  may not be one that the file exports otherwise. Tolean refuses
+  function or an ordinary class of the file may be renamed in an export list,
+  and the new name may not be one that the file exports otherwise. A renamed
+  class has no type under the new name. Tolean refuses
   `export *`.
 - A function or an interface may not be named `NaN`, `Infinity` or `Number`,
   because it would hide the global that the subset reads under that name.
@@ -1340,6 +1370,7 @@ interface fields, not new array type syntax.
 | `type Detail = Readonly<Record<string, string \| null>>; class C extends Error { constructor(m: string, readonly detail: Detail) { super(m); } }`, thrown as `new C(m, { sku: s, carrier: null })` | A field of type `JSRecord`. An error field may have any type that an interface field may have, as long as no alias can change the value after the throw: `Readonly<Record<K, V>>`, `ReadonlyMap`, `ReadonlySet`, `ReadonlyArray`, a readonly tuple, or a readonly interface, nested in any way. A mutable `Record`, `Map`, `Set` or array stays refused. The argument is built from the expression that the field type expects: an object literal builds a Record, and `new Map([...])` or `new Set([...])` builds a map or a set. An object literal keeps its own keys in insertion order, so `Object.entries(error.detail)` outside the translated file lists them as Node does. The Record inherits `Object.prototype`, so the rules of [Dictionaries with string keys](#dictionaries-with-string-keys) apply to its reads, and an object literal cannot build a trusted Record. See [the decision](../decisions/2026-12-06-readonly-field-types.md). |
 | `this.name = "ParseError";` in an error constructor after `super(message)` | One unconditional string-literal assignment sets the error's own runtime name. The generated error constructor carries that string separately from its class tag. An omitted assignment leaves the inherited name `"Error"`. The literal may be empty or differ from the class name. Before ES2022, assign the name after all separately declared fields so downlevel output preserves own-field order. Repeated, conditional, and computed name assignments remain refused. |
 | `class C { readonly a: A; constructor(a: A) { this.a = a; } m(x: A): A { return this.a; } }` | Before interpretation and translation, the class becomes an interface, an object-constructor function and a free function for each method. `new C(a)` calls the constructor. `c.m(x)` calls the free function with `c` as its first argument, but only when `c` has exactly the static type `C`. Ordinary fields require ES2022. The [class decision record](../decisions/2026-11-17-readonly-classes.md) separates the proved parser and lowered-program theorems from the Node comparisons that test elaboration. |
+| `import { C } from "./c.ts"`, then `new C(a)` and `c.m(x)`, for an ordinary class `C` that `c.ts` exports, itself or through a re-export | `_root_.C.__tolean_class_1_C_new a` and `_root_.C.__tolean_class_1_C_method_m c x`: the constructor and the method of the file that declares the class. The import becomes an import of the class's parts, the interface `C` with `type` and the constructor and method functions, which an exported class exports in a project. An import or a re-export may rename the class with `as`, and then the class has no type under the new name, so no annotation may name it. See [the decision](../decisions/2026-12-06-generic-exports.md). |
 | `throw new C(args)`, in the places where `throw new Error(m)` may stand | `throw (Thrown.«C» m a)`, with the constructor's message written over the arguments, which first move to names unless they are literals, and the `readonly` arguments as the fields. The substitution stops at the parameters of an arrow function in the message. |
 | `const x = e`, `let x = e` | `let x := e` |
 | `x = e`, `x += e`, `x -= e`, `x *= e` on a `let` local | `let x := …` (shadowing) |
