@@ -1607,7 +1607,7 @@ def splitPathChars : List Char → List Char → List (List Char)
 /-- The segments of a path, the pieces between its slashes, as
 `path.splitOn "/"` gives them. The certificate of a file with imports runs
 the translator in the kernel, which evaluates lists of characters but not
-`String.splitOn`. -/
+`String.splitOn`. `Coverage.splitPath_eq_splitOn` proves that the two agree. -/
 def splitPath (path : String) : List String :=
   (splitPathChars path.toList []).map String.ofList
 

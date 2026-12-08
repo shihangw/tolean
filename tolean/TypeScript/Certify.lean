@@ -765,6 +765,24 @@ structure DependencyTranslation where
   /-- The files whose constants its translation may inline. -/
   inlineFiles : List String
 
+/-- Refuse the certificate of `file` when `m`, the module of `path` in its
+program, names a file of an import or a re-export through the project's
+module resolution: with a `.js` extension for the `.ts` file, or with no
+extension. The project translates such a file, because it rewrites the path
+first. The certificate does not, because the kernel resolves the path as
+the source writes it. -/
+def checkImportPaths (file path : String) (m : Module) : Except String Unit := do
+  for d in m.decls do
+    let source? := match d with
+      | .import _ _ source | .exports _ _ (some source) => some source
+      | _ => none
+    if let some source := source? then
+      if (Eval.resolvePath path source).isNone then
+        let whose := if path == file then "" else s!"{path}, which it imports from, "
+        throw (s!"{file}: {whose}imports '{source}', which only the project's module resolution " ++
+          "maps to a .ts file, as it maps a .js extension or no extension; certificates do not " ++
+          "cover that mapping, so the import must name the .ts file itself, such as './x.ts'")
+
 /-- Translate the files that `file` imports from, in the order of `deps`, which
 puts each file after the files that it imports from. -/
 def translateDependencies (file : String) (target : Edition) (deps : List Dependency) :
@@ -772,6 +790,7 @@ def translateDependencies (file : String) (target : Edition) (deps : List Depend
   let mut done : List DependencyTranslation := []
   for d in deps do
     let parsed ← (Syntax.parse d.source target).mapError (·.render d.file)
+    checkImportPaths file d.file parsed
     if parsed.decls.any (· matches .classDecl _) then
       throw s!"{file}: {d.file}, which it imports from, declares a class, and certificates do not cover imported classes yet"
     let src := d.source.toList.toArray
@@ -833,6 +852,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
   -- the tree names its own declarations under "". A file with imports keeps
   -- its path, and so does each file that it imports from.
   let own := if deps.isEmpty then "" else file
+  unless deps.isEmpty do
+    if let .ok m := Syntax.parse source target then checkImportPaths file file m
   let closure ← translateDependencies file target deps
   let (m, names, decls, _) ← (Translate.translateFile own source target
     (closure.map fun c => (c.dep.file, c.translated))).mapError

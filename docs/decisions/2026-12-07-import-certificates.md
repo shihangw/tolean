@@ -60,6 +60,11 @@ imported declaration by the name that the printer gives it, such as
 interface, enum or union, the certificate writes its own codec, as it does
 for the file's own types.
 
+The chain manifest of an importing file has a proved parse node for each
+file of the program, with the theorem `importedProgram{n}_parsed` of the
+certificate. So `tolean chain trust` and the graph show each parse that the
+certificate proves.
+
 We chose to check each imported file again, not to reuse its certificate,
 for three reasons:
 
@@ -97,16 +102,19 @@ The certifier refuses these cases, each with its reason:
   imports from with a trusted type alias.
 - Two files of the program that declare a type with one name. The codecs
   are named by the type's name, so they would clash.
-- An import that the project resolves to another path, such as an
-  extensionless import under `bundler` resolution. The kernel translates the
-  file with the paths that its source names, so such a file fails the
-  translator check.
+- An import that only the project's module resolution maps to a `.ts`
+  file: `"./base.js"` under `bundler` or `node16` resolution, or an
+  extensionless import under `bundler`. The project rewrites such a path before it translates
+  the file. The kernel translates the file with the paths that its source
+  writes, and the interpreter does not map a `.js` path to a `.ts` file. So
+  the certifier refuses the file and names the import.
 
 ## Changes to the interpreter
 
 `Eval.resolvePath` split paths with `String.splitOn`, which the kernel does
 not evaluate. The kernel must evaluate it, because the translator resolves
 each import with it. It now splits through lists of characters, with the
-new `Eval.splitPath`. The result is the same for every path, so no output
-changes. The coverage theorems about `resolvePath` now state their
+new `Eval.splitPath`. The theorem `Coverage.splitPath_eq_splitOn` proves
+that it gives the same result as `String.splitOn "/"` for every string, so no
+output changes. The coverage theorems about `resolvePath` now state their
 hypotheses with `splitPath`.

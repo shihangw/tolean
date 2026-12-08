@@ -436,7 +436,7 @@ def sections : List Section := [
     ``Proof.translateConstant_ok, ``Proof.prepareConstants_ok, ``Proof.resolveConstant_eq,
     ``Proof.constantNames_of_agree, ``Proof.findSome?_isSome_of_mem]⟩,
   ⟨"sec-HostLoadImportedModule", "16.2.1.8", "HostLoadImportedModule",
-    [``resolvePath_url, ``resolvePath_relative, ``resolvePath_last]⟩,
+    [``resolvePath_url, ``resolvePath_relative, ``resolvePath_last, ``splitPath_eq_splitOn]⟩,
   ⟨"sec-imports", "16.2.2", "Imports",
     [``Proof.translateImport_ok, ``Proof.import_via_cons, ``Proof.translateImport_names,
     ``Proof.importNames_cons, ``Proof.enumBinding_import_cons,

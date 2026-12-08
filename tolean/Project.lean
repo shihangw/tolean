@@ -408,6 +408,7 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
   let (fns, all, classElaboration) ← ok (TypeScript.Certify.certifiedFunctions text u.edition)
   let m := Chain.withCertificate m cert certText certModule certNs
     (fns.map fun f => (f, s!"{certNs}.{f}_cert")) all classElaboration
+    (importedFiles := deps.map (·.file))
   return [.file t.output t.lean, .file cert certText, manifest m]
 
 /-- What the project file asks for: every file to write or to remove. Paths
