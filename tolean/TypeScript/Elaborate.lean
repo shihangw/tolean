@@ -6,6 +6,42 @@ them with interfaces, object constructors and free functions before the
 interpreter or the IR translator sees a module. It refuses operations that
 could observe the class prototype.
 -/
+namespace tolean.TypeScript.Translate
+
+open tolean tolean.TypeScript.Syntax
+
+/-- The name that a declaration of `m` exports with `export` before it. -/
+def Decl.exportedName? : Decl → Option String
+  | .function _ true name _ _ _ _ | .interface _ true name _ _ | .typeAlias _ true name _ _
+  | .enum _ true name _ | .errorClass _ true name _ => some name
+  | .classDecl d => if d.exported then some d.name else none
+  | .exportedVar _ d => some d.name
+  | _ => none
+
+/-- A name that two export lists of `m` name, or one list twice, with the
+error. A module may export a name only once (ECMA-262 §16.2.1.1), so a
+re-exported name may not be a name that a declaration of the file exports
+either. -/
+def duplicateExport? (m : Module) : Option (ImportName × String) :=
+  let listed := m.decls.flatMap fun
+    | .exports _ names _ => names
+    | _ => []
+  let declared := m.decls.filterMap Decl.exportedName?
+  let reexported := (m.decls.flatMap fun
+    | .exports _ names (some _) => names
+    | _ => [])
+  let renamed := listed.filter fun n => n.binding != n.name
+  (listed.zipIdx.findSome? fun (n, i) =>
+    if (listed.take i).any (·.binding == n.binding) then some (n, s!"'{n.binding}' is in two export lists")
+    else none).orElse
+  fun _ => (reexported ++ renamed).findSome? fun n =>
+    if declared.contains n.binding then
+      some (n, s!"'{n.binding}' is exported twice: a declaration of this file exports it too")
+    else none
+
+
+end tolean.TypeScript.Translate
+
 namespace tolean.TypeScript.Elaborate
 
 open tolean Syntax
@@ -453,6 +489,27 @@ def elaborateClass (ctx : Context) (d : ClassDecl) (offer : Bool := false) : Res
       (selfParam :: m.params) m.returnType body')
   pure (.interface d.span d.exported d.name [] fs :: ctor :: methodDecls)
 
+/-- The offset in `chars` where line `target` starts, counting lines from
+`line` at offset `i`, with the line breaks of `Translate.lineStarts`. -/
+def lineOffset : List Char → Nat → Nat → Nat → Nat
+  | cs, i, line, target =>
+    if line == target then i else
+    match cs with
+    | [] => 0
+    | '\r' :: '\n' :: rest => lineOffset rest (i + 2) (line + 1) target
+    | c :: rest =>
+      if c == '\n' || c == '\r' || c.toNat == 0x2028 || c.toNat == 0x2029 then
+        lineOffset rest (i + 1) (line + 1) target
+      else lineOffset rest (i + 1) line target
+
+/-- The source text of `s`, at most 80 characters, as the translator quotes it
+when it refuses a construct. -/
+def spanText (chars : List Char) (s : Span) : String :=
+  let index (p : Pos) : Nat := lineOffset chars 0 1 p.line + p.col - 1
+  let first := index s.start
+  let last := min (index s.stop) (first + 80)
+  (String.ofList ((chars.drop first).take (last - first))).trimAsciiEnd.toString
+
 /-- Check hygiene separately so certificates can reduce this small computation
 without reducing the elaboration of all class bodies at the same time. -/
 def checkSource (chars : List Char) (target : Edition) : Result Unit := do
@@ -512,8 +569,22 @@ functions either way, so `offer` changes no function's meaning. -/
 def runChars (chars : List Char) (target : Edition) (m : Module)
     (imported : List ImportedClass := []) (offer : Bool := false) : Result Module := do
   let own := m.decls.filterMap fun | .classDecl d => some d | _ => none
-  if own.isEmpty && imported.isEmpty then return m
+  if own.isEmpty && imported.isEmpty then
+    -- An exported class of another file exports its parts under reserved
+    -- names, which no source may name, even a file without classes.
+    for decl in m.decls do
+      let names := match decl with
+        | .import _ names _ | .exports _ names _ => names
+        | _ => []
+      if let some n := names.find? fun n =>
+          n.name.startsWith generatedPrefix || n.binding.startsWith generatedPrefix then
+        refuse n.span s!"source names beginning with '{generatedPrefix}' are reserved"
+    return m
   checkSource chars target
+  -- The export lists below become the parts of the classes they name, so the
+  -- check for names exported twice runs on the names the source exports.
+  if let some (n, message) := Translate.duplicateExport? m then
+    throw s!"{n.span.start.line}:{n.span.start.col}: {message}: {spanText chars n.span}"
   let foreign := importedDecls imported m
   let classes := own ++ foreign
   -- A file may only re-export classes, and then it has none of its own.

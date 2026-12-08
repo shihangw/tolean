@@ -8277,35 +8277,6 @@ def exportListed (m : Module) : List ImportName :=
     | .exports _ names none => names
     | _ => []
 
-/-- The name that a declaration of `m` exports with `export` before it. -/
-def Decl.exportedName? : Decl → Option String
-  | .function _ true name _ _ _ _ | .interface _ true name _ _ | .typeAlias _ true name _ _
-  | .enum _ true name _ | .errorClass _ true name _ => some name
-  | .classDecl d => if d.exported then some d.name else none
-  | .exportedVar _ d => some d.name
-  | _ => none
-
-/-- A name that two export lists of `m` name, or one list twice, with the
-error. A module may export a name only once (ECMA-262 §16.2.1.1), so a
-re-exported name may not be a name that a declaration of the file exports
-either. -/
-def duplicateExport? (m : Module) : Option (ImportName × String) :=
-  let listed := m.decls.flatMap fun
-    | .exports _ names _ => names
-    | _ => []
-  let declared := m.decls.filterMap Decl.exportedName?
-  let reexported := (m.decls.flatMap fun
-    | .exports _ names (some _) => names
-    | _ => [])
-  let renamed := listed.filter fun n => n.binding != n.name
-  (listed.zipIdx.findSome? fun (n, i) =>
-    if (listed.take i).any (·.binding == n.binding) then some (n, s!"'{n.binding}' is in two export lists")
-    else none).orElse
-  fun _ => (reexported ++ renamed).findSome? fun n =>
-    if declared.contains n.binding then
-      some (n, s!"'{n.binding}' is exported twice: a declaration of this file exports it too")
-    else none
-
 /-- What an import of `n` from `source` in `file` names, as the interfaces
 `ifaces` offer it: `.inl` of a string enum, `.inr` of a function, or none when
 the file or the name is unknown, which `translateImport` refuses. -/
