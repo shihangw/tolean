@@ -1907,6 +1907,11 @@ theorem translateDecls_ok {m : Module} {s s' : Ctx} {ds : List IR.Decl}
     · rw [bind_ok] at h
       obtain ⟨_, _, h, -⟩ := h
       exact absurd h (reject_ne_ok _ _ _ _ _)
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
     simp only [pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     obtain ⟨shapes, hshapes⟩ := prepareInlineErrors_ok m.decls herrors
@@ -1951,6 +1956,11 @@ theorem translateDecls_constants {m : Module} {s s' : Ctx} {ds : List IR.Decl}
       obtain ⟨_, _, h, -⟩ := h
       exact absurd h (reject_ne_ok _ _ _ _ _)
     rename_i hcf
+    split at h
+    rotate_left
+    · rw [bind_ok] at h
+      obtain ⟨_, _, h, -⟩ := h
+      exact absurd h (reject_ne_ok _ _ _ _ _)
     simp only [pure_ok] at h
     obtain ⟨rfl, rfl⟩ := h
     simpa using hcf
@@ -3419,7 +3429,7 @@ theorem faithfulX_new {P : Eval.Program} {ifaces : List (String × ModuleExports
     rw [← hctor]
     unfold exportedClassCtor
     cases ho : Eval.exportedErrorClass m name with
-    | some own => simp [Eval.resolveExportErrorClass, hPm, ho]
+    | some own => simp [Eval.resolveExportErrorClass, hPm, ho, hfile]
     | none =>
       simp only [ho, Option.isSome_none, Bool.false_eq_true, false_or] at hsrc
       rw [hfile] at hsrc ⊢

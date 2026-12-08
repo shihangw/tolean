@@ -270,6 +270,40 @@ structure LoopInfo (T : Type) where
   returns : Option (Ty T) := none
 deriving Repr, Inhabited
 
+/-- The name of the case for the class `origin` in the error type of
+`file`: `error` for none, which stands for a built-in error. A class
+that `file` declares has a case with its own name. A class of another
+file has a case named by its origin, the declaring file's path and the
+declared name with a colon between them, such as `errors.ts:ShipError`. -/
+def caseIn (origin : Option DeclRef) (file : String) : String :=
+  match origin with
+  | none => "error"
+  | some o => if o.file == file then o.name else s!"{o.file}:{o.name}"
+
+/-- One case of a lift: the class of the callee's case, and the class of the
+caller's case that it maps to, each none for the case `error` of a built-in
+error, and the number of fields that the case holds. -/
+structure LiftCase where
+  source : Option DeclRef
+  target : Option DeclRef
+  arity : Nat
+deriving Repr, Inhabited, DecidableEq
+
+/-- A lift from the error type of the file `source` to the error type of
+the file `ref.file`. `ref` names the function that `Decl.lift` declares
+with these cases. Each case maps a case of `source` to a case of the
+caller, both named by `caseIn`. When `cases` is empty, the callee throws
+only built-in errors, and every value maps to the caller's `error`. -/
+structure Lift where
+  ref : DeclRef
+  source : String
+  cases : List LiftCase
+deriving Repr, Inhabited, DecidableEq
+
+/-- Each case of the lift maps a class to the same class. -/
+def Lift.faithful (l : Lift) : Bool :=
+  l.cases.all fun c => c.target == c.source
+
 /-- The body of a function: `let`s that end in a value. -/
 inductive Body (T E : Type) where
   /-- Run `handler` when `attempt` throws. Both bodies run from the same
@@ -330,9 +364,11 @@ inductive Body (T E : Type) where
   | bind (name : String) (ref : DeclRef) (args : List (Expr T E)) (rest : Body T E)
   /-- `(Except.mapError lift (f a b)) >>= fun x =>`, then `rest`: a call of a
   function of another file that can throw. The callee's error type differs
-  from the caller's, so `lift`, a function that `Decl.lift` declares, maps
-  each error of the callee to the caller's error with the same value. -/
-  | bindLift (name : String) (ref : DeclRef) (args : List (Expr T E)) (lift : DeclRef) (rest : Body T E)
+  from the caller's, so `lift`, a function that `Decl.lift` declares with
+  the same cases, maps each error of the callee to a case of the caller's
+  error. The translator checks that the declaration has these cases
+  (`liftsDeclared`). -/
+  | bindLift (name : String) (ref : DeclRef) (args : List (Expr T E)) (lift : Lift) (rest : Body T E)
   /-- `let (x, y) := f a b`, then `rest`: a global call that copies the
   final value of the parameter at each of `indices` back into the variable
   of `names` at the same position. When `result` is none, the body completes
@@ -426,12 +462,13 @@ inductive Decl (T E : Type) where
   with `error (value : JSError)` for `throw new Error(m)` and a constructor
   with the message and the `readonly` fields for each class. -/
   | errors (name : String) (members : List (String × List (String × Ty T)))
-  /-- `def name : source → target` by cases: the function that maps each
-  error of another file's error type `source` to the error of `target` with
-  the same value. Each of `cases` maps a constructor of `source` to one of
-  `target` with the same number of fields. When `cases` is empty, `source`
-  is not an inductive of errors, and every value maps to `target.error`. -/
-  | lift (name : String) (source target : Ty T) (cases : List (String × String × Nat))
+  /-- `def name : source → target` by cases, where `name` is `lift.ref.name`:
+  the function that maps each error of another file's error type `source`
+  to an error of `target`. Each case of `lift` maps a constructor of
+  `source` to one of `target` with the same number of fields. When it has
+  no cases, `source` is not an inductive of errors, and every value maps
+  to `target.error`. -/
+  | lift (source target : Ty T) (lift : Lift)
   /-- `def f (x : T) : R :=`, then the body. -/
   | function (name : String) (params : List (String × Ty T)) (ret : Ty T) (body : Body T E)
   /-- `def name : type := value`, with no callable parameter list. -/
@@ -518,6 +555,26 @@ def Body.refs : Body T E → List DeclRef
     Ty.refsList (ps.map (·.2)) ++ rt.refs ++ body.refs ++ Expr.refsList args ++ rest.refs
   | .letLifted _ e rest => e.refs ++ rest.refs
 
+/-- The lifts that the calls of `b` use, in order. -/
+def Body.lifts : Body T E → List Lift
+  | .handle a _ b => a.lifts ++ b.lifts
+  | .value _ | .state _ | .yield .. | .done .. | .exit .. | .throw _ => []
+  | .let _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest | .letLifted _ _ rest
+  | .bind _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => rest.lifts
+  | .bindLift _ _ _ l rest => l :: rest.lifts
+  | .ite _ a b | .matchNull _ _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b => a.lifts ++ b.lifts
+  | .fold _ _ body _ rest _ => body.lifts ++ rest.lifts
+  | .letCall _ _ _ _ _ _ _ body _ rest => body.lifts ++ rest.lifts
+
+/-- Each call of `decls` that lifts its error uses a lift that `decls`
+declares with the same cases, so the printed lift is the one that the call's
+meaning uses. -/
+def liftsDeclared (decls : List (Decl T E)) : Bool :=
+  let declared := decls.filterMap fun | .lift _ _ l => some l | _ => none
+  decls.all fun
+    | .function _ _ _ body => body.lifts.all fun l => declared.contains l
+    | _ => true
+
 /-- `b` can throw: it holds a `throw`, or a `bind` of a call that can throw.
 The printer then writes the branch or the loop in the `Except` monad. -/
 def Body.throws : Body T E → Bool
@@ -540,7 +597,7 @@ def Decl.refs : Decl T E → List DeclRef
   | .enum .. => []
   | .tagged _ _ members => members.flatMap (·.2.refs)
   | .errors _ members => members.flatMap fun (_, fields) => fields.flatMap (·.2.refs)
-  | .lift _ source target _ => source.refs ++ target.refs
+  | .lift source target _ => source.refs ++ target.refs
   | .function _ params ret body => params.flatMap (·.2.refs) ++ ret.refs ++ body.refs
 
 /-! ### The declarations that name the string type -/
@@ -900,7 +957,7 @@ def Decl.mentions : Decl T E → Bool
   | .alias _ _ type => type.anyExt onTy
   | .enum .. => false
   | .errors _ members => members.any fun (_, fields) => fields.any (·.2.anyExt onTy)
-  | .lift _ source target _ => source.anyExt onTy || target.anyExt onTy
+  | .lift source target _ => source.anyExt onTy || target.anyExt onTy
   | .function _ params ret body =>
     params.any (·.2.anyExt onTy) || ret.anyExt onTy || body.mentions onTy onOp
 
@@ -1723,7 +1780,7 @@ def Body.lines (names : Names) (monadic : Bool := false) : Body T E → List Str
   | .bind name ref args rest =>
     s!"{(Expr.call ref args).print names} >>= fun {identName name} =>" :: rest.lines names monadic
   | .bindLift name ref args lift rest =>
-    s!"({leanName names "Except.mapError"} {(Expr.call (T := T) (E := E) lift []).print names} {(Expr.call ref args).print names}) >>= fun {identName name} =>" ::
+    s!"({leanName names "Except.mapError"} {(Expr.call (T := T) (E := E) lift.ref []).print names} {(Expr.call ref args).print names}) >>= fun {identName name} =>" ::
       rest.lines names monadic
   | .letBorrow false result ns ref _ args rest =>
     s!"let {tuple (result.toList ++ ns)} := {(Expr.call ref args).print names}" :: rest.lines names monadic
@@ -1838,13 +1895,13 @@ def Decl.print (names : Names) : Decl T E → String
     "\n".intercalate (s!"inductive {name}{generic} where" ::
       members.map fun (tag, fields) =>
         s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({f} : {t.print names})"))
-  | .lift name source target cases =>
+  | .lift source target l =>
     let generic := if names.generic then PrintTy.binders (T := T) names else ""
-    let arms := if cases.isEmpty then ["  | value => .error value"] else
-      cases.map fun (src, dst, arity) =>
-        let vars := String.join ((List.range arity).map (s!" x{·}"))
-        s!"  | .{memberName src}{vars} => .{memberName dst}{vars}"
-    "\n".intercalate (s!"def {identName name}{generic} : {source.print names} → {target.print names}" :: arms)
+    let arms := if l.cases.isEmpty then ["  | value => .error value"] else
+      l.cases.map fun c =>
+        let vars := String.join ((List.range c.arity).map (s!" x{·}"))
+        s!"  | .{memberName (caseIn c.source l.source)}{vars} => .{memberName (caseIn c.target l.ref.file)}{vars}"
+    "\n".intercalate (s!"def {identName l.ref.name}{generic} : {source.print names} → {target.print names}" :: arms)
   | .alias name typeParams type =>
     let generic := if type.namesParam names then s!" ({names.typeParam} : Type)" else ""
     let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))

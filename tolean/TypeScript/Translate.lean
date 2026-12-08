@@ -592,7 +592,11 @@ declared name with a colon between them, such as `errors.ts:ShipError`. No
 name of a class has a colon, so two origins never share a case, and no
 imported case has the name of a class of the file. -/
 def ClassInfo.caseName (file : String) (k : ClassInfo) : String :=
-  if k.file == file then k.declared else s!"{k.file}:{k.declared}"
+  IR.caseIn (some ⟨k.file, k.declared⟩) file
+
+/-- The class's origin: the file that declares it and the name it has there.
+The interpreter's errors of the class carry it. -/
+def ClassInfo.origin (k : ClassInfo) : DeclRef := ⟨k.file, k.declared⟩
 
 /-- The fields of an error of the class, with their types: the `readonly`
 parameters, in order. -/
@@ -896,7 +900,7 @@ def DeclarationKind.origin : DeclarationKind → DeclarationOrigin
   | .alias info => ⟨info.file, info.name⟩
   | .enum info => info.ref
   | .union info => ⟨info.file, info.name⟩
-  | .errorClass info => ⟨info.file, info.declared⟩
+  | .errorClass info => info.origin
 
 /-- Whether another file may import a declaration of this kind by name. The
 table also holds the private interfaces, enums and unions that an exported
@@ -1013,8 +1017,8 @@ def errorClass? (e : ModuleExports) (name : String) : Option ClassInfo :=
 
 /-- The error class that the table offers as `name`: the name that its file
 declares it under, and its constructor. -/
-def errorClassCtor? (e : ModuleExports) (name : String) : Option (String × Option ErrorCtor) :=
-  (e.errorClass? name).map fun k => (k.declared, k.ctor)
+def errorClassCtor? (e : ModuleExports) (name : String) : Option (DeclRef × Option ErrorCtor) :=
+  (e.errorClass? name).map fun k => (k.origin, k.ctor)
 
 /-- The first entry of the table whose key is `name`, which has a meaning in
 the namespace `space`, and which another file may name in an import. -/
@@ -1424,6 +1428,16 @@ the `Thrown` of the file that calls it. No case of `Thrown` has a space in
 its name, so the lift never clashes with one. -/
 def liftName (source : String) : String := s!"Thrown.«lift {source}»"
 
+/-- The lift of an error of the file `source` into the `Thrown` of the file
+of `c`. Each case of the callee's `Thrown` maps to the case of this one for
+the same class, and `error` maps to `error`. When the callee has no
+`Thrown`, the lift has no cases, and it wraps each `JSError` in `error`. -/
+def Ctx.liftOf (c : Ctx) (source : String) : IR.Lift :=
+  let callee := (c.fileExports.lookup source).filter (·.errorClasses)
+  { ref := ⟨c.file, liftName source⟩, source,
+    cases := (callee.map fun e => ⟨none, none, 1⟩ :: e.thrown.map fun k =>
+      ⟨some k.origin, some k.origin, 1 + k.fields.length⟩).getD [] }
+
 /-- The type of the errors that the file's functions throw: `JSError`, or the
 file's `Thrown` when it declares or imports error classes. -/
 def Ctx.errorType (c : Ctx) : IR.Ty :=
@@ -1532,7 +1546,7 @@ function of this file needs none, and neither does a call from a file
 without a `Thrown`, because the callee then throws a `JSError` too. Otherwise
 the call lifts the callee's error with the function that
 `translateErrorTypes` declares for the callee's file. -/
-def liftFor (s : Span) (ref : DeclRef) : TM (Option DeclRef) := do
+def liftFor (s : Span) (ref : DeclRef) : TM (Option IR.Lift) := do
   let c ← get
   if ref.file == c.file then return none
   if c.noThrown then
@@ -1541,7 +1555,11 @@ def liftFor (s : Span) (ref : DeclRef) : TM (Option DeclRef) := do
     return none
   unless c.liftSources.contains ref.file do
     reject s "the called function can throw, but this file declares no lift of its errors"
-  return some ⟨c.file, liftName ref.file⟩
+  let l := c.liftOf ref.file
+  -- Each case maps to the case of the same class, which `exec_bindVia`
+  -- needs. `Ctx.liftOf` makes only such cases.
+  unless l.faithful do reject s "the lift maps an error to a case of another class"
+  return some l
 
 /-- Refuse a map borrow of `fn`, a function of another file that can throw,
 from a file with a `Thrown`. `Body.letBorrow` has no lift of the error yet. -/
@@ -1553,7 +1571,7 @@ def checkBorrowLift (s : Span) (fn : FnInfo) : TM Unit := do
 
 /-- `(f a b) >>= fun x =>`, then `rest`, with the error of the call lifted
 by `lift` when it has one. -/
-def bindVia (lift : Option DeclRef) (name : String) (ref : DeclRef) (args : List IR.Expr)
+def bindVia (lift : Option IR.Lift) (name : String) (ref : DeclRef) (args : List IR.Expr)
     (rest : IR.Body) : IR.Body :=
   match lift with
   | none => .bind name ref args rest
@@ -4917,7 +4935,7 @@ def translateAnnotation : Option TypeExpr → TM (Option Ty)
 output, and the scope after the declaration. The output passes the error of
 the call on. -/
 def translateBindHead (env : Env) (s : Span) (d : VarDecl) (cs sp : Span) (name : String)
-    (args : List Expr) : TM (DeclRef × List IR.Expr × Option DeclRef × Env) := do
+    (args : List Expr) : TM (DeclRef × List IR.Expr × Option IR.Lift × Env) := do
   let code ← translateCall (← fuelLimit) env cs (.ident sp name) args true
   let declared ← translateAnnotation d.type
   unless declared.all (· == code.type) do reject s "the call must have the declared type"
@@ -4929,7 +4947,7 @@ def translateBindHead (env : Env) (s : Span) (d : VarDecl) (cs sp : Span) (name 
 /-- `return f(a)`, where `f` can throw: the call of the output. The output
 passes the error of the call on. -/
 def translateReturnCall (env : Env) (s : Span) (cs sp : Span) (name : String)
-    (args : List Expr) : TM (DeclRef × List IR.Expr × Option DeclRef) := do
+    (args : List Expr) : TM (DeclRef × List IR.Expr × Option IR.Lift) := do
   let returnType := (← get).returnType
   let code ← translateCall (← fuelLimit) env cs (.ident sp name) args true
   unless code.type == returnType do reject s "the call must have the function's return type"
@@ -5022,7 +5040,7 @@ def translateThrow (env : Env) (value : Expr) : TM IR.Body := do
       pure ca
     let code ← translateExpr (← fuelLimit) env (some .string) msg
     unless code.type == .string do reject msg.span "the message of an error must be a string"
-    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ (info.caseName ctx.file) info.declared info.errorMarks)
+    return .throw (.ext (.errorCase ⟨ctx.file, "Thrown"⟩ info.origin info.errorMarks)
       (info.errorArgs code.value (codes.map (·.value))))
   -- A construction of an error class that the hoisting left alone has the
   -- wrong number of arguments.
@@ -7375,9 +7393,7 @@ def translateErrorTypes (m : Module) : TM (List IR.Decl) := do
   let thrown : IR.Ty := .tagged ⟨st.file, "Thrown"⟩
   let lifts := st.liftSources.map fun source =>
     let callee := (st.fileExports.lookup source).filter (·.errorClasses)
-    IR.Decl.lift (liftName source) (if callee.isSome then .tagged ⟨source, "Thrown"⟩ else IR.Ty.error) thrown
-      ((callee.map fun e => ("error", "error", 1) :: e.thrown.map fun k =>
-        (k.caseName source, k.caseName st.file, 1 + k.fields.length)).getD [])
+    IR.Decl.lift (if callee.isSome then .tagged ⟨source, "Thrown"⟩ else IR.Ty.error) thrown (st.liftOf source)
   return .errors "Thrown" members :: lifts
 
 /-- Whether `d` declares one of the types `names`. -/
@@ -8341,8 +8357,8 @@ module of `file`, as `Eval.errorClassAt` finds it, read from the interfaces
 `ifaces` of the files that `m` imports from. The translator hoists the
 `throw`s of the file with it. -/
 def errorClassFrom (ifaces : List (String × ModuleExports)) (file : String) (m : Module) (name : String) :
-    Option (String × Option ErrorCtor) :=
-  ((Eval.errorClassOf m name).map (name, ·)).orElse fun _ =>
+    Option (DeclRef × Option ErrorCtor) :=
+  ((Eval.errorClassOf m name).map (⟨file, name⟩, ·)).orElse fun _ =>
     (Eval.importSource file m name).bind fun (target, other) =>
       (ifaces.lookup target).bind fun i => i.errorClassCtor? other
 
@@ -8355,7 +8371,7 @@ def importedClassesAgree (ifaces : List (String × ModuleExports)) (file : Strin
   (classes.all fun k =>
     match errorClassFrom ifaces file m k.name with
     | some (cls, ctor) =>
-      cls == k.declared && (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) == k.params.map (fun x => (x.1, x.2.2)) &&
+      cls == k.origin && (Eval.ctorParams ctor).map (fun p => (p.param.name, p.readonly)) == k.params.map (fun x => (x.1, x.2.2)) &&
         Eval.ctorName ctor == k.runtimeName && !isGlobalName k.name && Eval.errorCtorSupported ctor
     | none => false) &&
   globalNames.all fun g => (errorClassFrom ifaces file m g).isNone
@@ -8474,9 +8490,9 @@ def Ctx.ownClassExports (c : Ctx) : List ClassInfo :=
 /-- The constructor of the error class that `m` exports as `name`, as
 `Eval.resolveExportErrorClass` finds it, read from the interfaces of the files
 that `m` re-exports from. -/
-def exportedClassCtor (c : Ctx) (m : Module) (name : String) : Option (String × Option ErrorCtor) :=
+def exportedClassCtor (c : Ctx) (m : Module) (name : String) : Option (DeclRef × Option ErrorCtor) :=
   match Eval.exportedErrorClass m name with
-  | some own => (Eval.errorClassOf m own).map (own, ·)
+  | some own => (Eval.errorClassOf m own).map (⟨c.file, own⟩, ·)
   | none => (Eval.reexportSource c.file m name).bind fun (t, o) =>
     (c.fileExports.lookup t).bind fun i => i.errorClassCtor? o
 
@@ -8504,7 +8520,7 @@ program passes; the check states the facts where the proof needs them. -/
 def classExportsResolve (c : Ctx) (m : Module) : Bool :=
   let offered := c.offeredClasses m
   ((offered.map (·.name) ++ classExportNames m).all fun name =>
-    decide (exportedClassCtor c m name = (offered.find? fun k => k.name == name && k.exported).map fun k => (k.declared, k.ctor)) &&
+    decide (exportedClassCtor c m name = (offered.find? fun k => k.name == name && k.exported).map fun k => (k.origin, k.ctor)) &&
     ((Eval.exportedErrorClass m name).isSome ||
       (Eval.reexportSource c.file m name).all fun (t, _) => (c.fileExports.lookup t).isSome)) &&
   offered.all fun k =>
@@ -8783,6 +8799,10 @@ def translateDecls (m : Module) : TM (List IR.Decl) := do
   let out := errorShapes ++ placeErrorTypes named types (insertInlineDecls decls c.inlinePrefixes)
   unless constantsFaithful file m out do
     reject default "a module constant has no output value that matches its initializer"
+  -- Each call prints the name of its lift, so the printed lift must have the
+  -- cases that the call's meaning uses.
+  unless IR.liftsDeclared out do
+    reject default "a call lifts its error with cases that the file's lift does not declare"
   return out
 
 /-- The file's own types that a file importing from it needs: the exported

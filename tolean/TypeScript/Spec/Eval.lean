@@ -60,9 +60,12 @@ inductive Val (N : Type) where
   /-- A `Set`: its elements, in the order that `add` first added each one
   (ECMA-262 §24.2). -/
   | set (elems : List (Val N))
-  /-- An error object: the name of the class that made it, such as
-  `"Error"`, and its own properties. `new Error(m)` has one, `message`. -/
-  | error (cls : String) (fields : List (String × Val N))
+  /-- An error object: the class that made it, and its own properties.
+  The class is its origin, the file that declares it and the name it has
+  there, so two classes with one name from two files make different
+  errors. A built-in class, such as `Error`, has the empty file
+  (`builtinError`). `new Error(m)` has one property, `message`. -/
+  | error (cls : DeclRef) (fields : List (String × Val N))
   /-- A `Date`: its time value, or `none` when it is invalid (`JSDate`). -/
   | date (time : Option Int)
   /-- A flagless literal. No operation of the subset observes its identity. -/
@@ -83,6 +86,13 @@ inductive Val (N : Type) where
   binding never changes (`Lexical.unstable`), so the copy is what JS reads. -/
   | fn (file : String) (params : List String) (body : Stmt) (captured : List (String × Val N))
 deriving Inhabited
+
+/-- The origin of the built-in error class `name`, such as `Error`.
+Built-in errors use the empty-file origin. `Eval.run` also runs a
+one-file program under the empty path `""`, but nothing observes that
+overlap because the translator refuses classes named `Error` or
+`RangeError` and a one-file program never lifts. -/
+@[simp] def builtinError (name : String) : DeclRef := ⟨"", name⟩
 
 /-- A certificate's encoding of an opaque TypeScript type parameter. The
 round-trip law lets the evaluator read values back from its environment. The
@@ -283,12 +293,12 @@ def getProp (fields : List (String × Val N)) (name : String) : Option (Val N) :
 /-- Error.prototype supplies the name when the instance has no own name.
 The constructor tag is independent of this ordinary property. Other reads
 require a modeled own field: errors omit stack and the prototype chain. -/
-def getErrorProp (cls : String) (fields : List (String × Val N)) (name : String) : Option (Val N) :=
+def getErrorProp (cls : DeclRef) (fields : List (String × Val N)) (name : String) : Option (Val N) :=
   if name == "name" then
     -- RangeError.prototype has its own name (NativeError.prototype.name,
     -- ECMA-262 §20.5.6.3.3). The translator refuses a class named
     -- `RangeError`, so only a built-in operation makes this class.
-    some ((fields.lookup name).getD (.str (JSString.ofString (if cls == "RangeError" then cls else "Error"))))
+    some ((fields.lookup name).getD (.str (JSString.ofString (if cls == builtinError "RangeError" then "RangeError" else "Error"))))
   else fields.lookup name
 
 /-- `obj[key]` with a string key: the property whose name is `key`, as
@@ -410,7 +420,7 @@ def binary : BinOp → Val N → Val N → Option (Val N)
 /-- The `RangeError` that a built-in operation throws (NativeError objects,
 ECMA-262 §20.5.5.2). The engine chooses its message, so the value has no
 `message` property and a program that reads one has no value. -/
-def rangeError : Val N := .error "RangeError" []
+def rangeError : Val N := .error (builtinError "RangeError") []
 
 /-- `a ** b` as the whole value of a declaration or a `return`: on bigints, it
 throws a `RangeError` when `b` is negative (BigInt::exponentiate,
@@ -1686,31 +1696,31 @@ def exportedErrorClass (m : Module) (name : String) : Option String :=
 
 /-- The error class that the file `file` exports as `name`, through any
 re-exports, with the same cycle bound as function exports (ECMA-262
-§16.2.1.6.3, ResolveExport): the name that its file declares it under, and
-its constructor. -/
-def resolveExportErrorClass (p : Program) : Nat → String → String → Option (String × Option ErrorCtor)
+§16.2.1.6.3, ResolveExport): its origin, the file that declares it and the
+name it has there, and its constructor. -/
+def resolveExportErrorClass (p : Program) : Nat → String → String → Option (DeclRef × Option ErrorCtor)
   | 0, _, _ => none
   | fuel + 1, file, name => do
     let m ← p.lookup file
-    if let some own := exportedErrorClass m name then (errorClassOf m own).map (own, ·)
+    if let some own := exportedErrorClass m name then (errorClassOf m own).map (⟨file, own⟩, ·)
     else
       let (target, other) ← reexportSource file m name
       resolveExportErrorClass p fuel target other
 
 /-- The error class that the name `name` means in `m`, the module of `file`
 in `p`: the file's own class, or else the class that the file imports as
-`name`. The result is the name that the class's file declares it under, and
-its constructor. The class keeps its identity across files: `new` makes an
-error of its declared name wherever the code runs, even when an import
-renames it with `as`. -/
+`name`. The result is the class's origin, the file that declares it and
+the name it has there, and its constructor. The class keeps its identity
+across files: `new` makes an error of its origin wherever the code runs,
+even when an import renames it with `as`. -/
 def errorClassAt (p : Program) (file : String) (m : Module) (name : String) :
-    Option (String × Option ErrorCtor) :=
-  ((errorClassOf m name).map (name, ·)).orElse fun _ =>
+    Option (DeclRef × Option ErrorCtor) :=
+  ((errorClassOf m name).map (⟨file, name⟩, ·)).orElse fun _ =>
     (importSource file m name).bind fun (target, other) => resolveExportErrorClass p p.length target other
 
 /-- The error class `name` in the file of `s`, its own or an imported one:
-its declared name and its constructor. -/
-def errorClassIn (s : Scope) (name : String) : Option (String × Option ErrorCtor) :=
+its origin and its constructor. -/
+def errorClassIn (s : Scope) (name : String) : Option (DeclRef × Option ErrorCtor) :=
   (s.program.lookup s.file).bind fun m => errorClassAt s.program s.file m name
 
 /-- The function that a call of `name` runs, in the file of `s`: the file's
@@ -2415,7 +2425,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
   | .binary _ .instanceof l (.ident _ "RangeError") => do
     if (env.lookup "RangeError").isSome then none
     match ← eval m fuel env l with
-    | .error cls _ => some (.bool (cls == "RangeError"))
+    | .error cls _ => some (.bool (cls == builtinError "RangeError"))
     | _ => none
   | .binary _ op l r => do binary op (← eval m fuel env l) (← eval m fuel env r)
   | .cond _ test t f => do
@@ -2621,7 +2631,7 @@ def eval (m : Scope) (fuel : Nat) (env : Env N) : Expr → Option (Val N)
       | "Error", [], [msg] => do
         if (env.lookup "Error").isSome then none
         let .str s ← eval m fuel env msg | none
-        return .error "Error" [("message", .str s)]
+        return .error (builtinError "Error") [("message", .str s)]
       | _, _, _ => none
   | _ => none
 termination_by e => (fuel, sizeOf e, 0)
