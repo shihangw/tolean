@@ -1,1 +1,1 @@
-source names beginning with '__tolean_class_' are reserved
+'__tolean_class_5_Point_new' is a generated part of the class 'Point'

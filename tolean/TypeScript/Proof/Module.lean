@@ -4185,9 +4185,10 @@ theorem translate_sound_call {file source : String} {target : Edition} {m : Modu
   | error e => simp [hp, Except.mapError] at h; cases h
   | ok parsed =>
     cases helab : Elaborate.run source target parsed (classImports [] file [] parsed) false with
-    | error message => simp [hp, helab, Except.mapError, bind, Except.bind] at h
+    | error message => simp [hp, helab, Except.mapError, bind, Except.bind, pure, Except.pure] at h
     | ok m =>
-      simp only [hp, helab, Except.mapError, bind, Except.bind] at h
+      simp only [hp, helab, Except.mapError, bind, Except.bind, List.isEmpty_nil, if_true] at h
+      simp only [show (pure () : Except String Unit) = .ok () from rfl] at h
       -- `trustedAliases` either refuses the file or gives the spans of the
       -- trusted aliases, which only the translator's start holds.
       split at h

@@ -569,17 +569,7 @@ functions either way, so `offer` changes no function's meaning. -/
 def runChars (chars : List Char) (target : Edition) (m : Module)
     (imported : List ImportedClass := []) (offer : Bool := false) : Result Module := do
   let own := m.decls.filterMap fun | .classDecl d => some d | _ => none
-  if own.isEmpty && imported.isEmpty then
-    -- An exported class of another file exports its parts under reserved
-    -- names, which no source may name, even a file without classes.
-    for decl in m.decls do
-      let names := match decl with
-        | .import _ names _ | .exports _ names _ => names
-        | _ => []
-      if let some n := names.find? fun n =>
-          n.name.startsWith generatedPrefix || n.binding.startsWith generatedPrefix then
-        refuse n.span s!"source names beginning with '{generatedPrefix}' are reserved"
-    return m
+  if own.isEmpty && imported.isEmpty then return m
   checkSource chars target
   -- The export lists below become the parts of the classes they name, so the
   -- check for names exported twice runs on the names the source exports.

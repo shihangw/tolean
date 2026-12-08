@@ -8992,6 +8992,25 @@ def classImports (deps : List (String × Dependency)) (file : String)
       pure ⟨source, info⟩
     | _ => []
 
+/-- Refuse an import or a re-export from another file of the project that
+names the constructor or a method of a class that the file exports. The file
+exports these parts only so that the translation of an import of the class can
+use them: the source exports the class, not its parts. -/
+def checkClassParts (deps : List (String × Dependency)) (file : String)
+    (resolved : List (String × String)) (m : Module) : Except String Unit := do
+  for decl in m.decls do
+    let (names, source) := match decl with
+      | .import _ names source | .exports _ names (some source) => (names, source)
+      | _ => ([], "")
+    for n in names do
+      let some dep := (importTargetFile file resolved source).bind (deps.lookup ·) | continue
+      let classes := dep.exports.entries.filterMap fun d => match d.kind with
+        | .class info => some info
+        | _ => none
+      if let some info := classes.find? fun info =>
+          (info.parts n.span info.name).any fun p => !p.typeOnly && p.name == n.name then
+        throw s!"{file}:{n.span.start.line}:{n.span.start.col}: '{n.name}' is a generated part of the class '{info.name}' that '{source}' exports; import the class '{info.name}' instead"
+
 /-- The ordinary classes that `m`, the parsed module of `file`, offers: its
 classes with `export`, the ones that its export lists name, and the ones that
 it re-exports from the files `deps`. A rename with `as` keeps the class's
@@ -9126,6 +9145,8 @@ def translateFile (file source : String) (target : Edition := .default)
     (project : Bool := false) :
     Except String (Module × IR.Names × List IR.Decl × ModuleExports) := do
   let parsed ← (parse source target).mapError (·.render file)
+  -- A file with no dependencies imports no class parts.
+  unless deps.isEmpty do checkClassParts deps file resolved parsed
   let m ← (Elaborate.run source target parsed (classImports deps file resolved parsed) project).mapError
     (fun message => file ++ ":" ++ message)
   let m := if resolved.isEmpty then m else
