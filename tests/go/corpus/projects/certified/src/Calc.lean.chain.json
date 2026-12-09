@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "9a80b82d9bddb633e0bdd24f840e90eea7303496750054163df1bc5afafeb511",
    "path": "src/calc.go"}],

@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "a8ae798956dc7cf5023b113c163d9ecb2923b4007dd87857ce59e84149bec2f8",
    "path": "corpus/translate/panics/panics.go"}],

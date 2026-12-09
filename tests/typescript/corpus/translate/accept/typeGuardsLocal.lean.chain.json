@@ -1,10 +1,10 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "97db0f4433ec550d82b252b9ca1d2d012ce00928172aa0eddf88abae3681f023",
    "path": "corpus/translate/accept/typeGuardsLocal.ts"}],
  "output":
- {"sha256": "5ac58381a88e6a172c7f254518b56f19931cd94de2a517e7da96d0d4536999a1",
+ {"sha256": "33a4dbb8c0ca961d49ea43595178813f16b19dbcade0562a1ecb2b65357e1d44",
   "path": "corpus/translate/accept/typeGuardsLocal.lean"},
  "nodes":
  [{"status": "tested",

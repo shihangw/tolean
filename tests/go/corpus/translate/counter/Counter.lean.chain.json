@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "f955efdb6eae3e1235b36c2fee165597b5a364d72f0aadb3314f26b15e7338b9",
    "path": "corpus/translate/counter/counter.go"}],

@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "0a5e90bba7af80abf4220aa46df3935947a8405b1a37e2ea0befb64c08699f6f",
    "path": "corpus/translate/divide/divide.go"}],

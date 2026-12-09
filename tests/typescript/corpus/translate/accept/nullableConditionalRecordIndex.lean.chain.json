@@ -1,10 +1,10 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "f518a806a170431bf74edadc89e5b64f0b97b8b099796609e859c1ddee9c81e4",
    "path": "corpus/translate/accept/nullableConditionalRecordIndex.ts"}],
  "output":
- {"sha256": "0db45d6096456fec4cf3b512dca6c11e4cacb1c38a3cd338f14b1e638954223f",
+ {"sha256": "85c91ca2fdbedc4102d5665a0107bd216b434413e1cab89cbf2812fafc26baab",
   "path": "corpus/translate/accept/nullableConditionalRecordIndex.lean"},
  "nodes":
  [{"status": "tested",
