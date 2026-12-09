@@ -63,13 +63,15 @@ capture generic types. Known key comparisons retain their existing support.
 
 - **Declarations:** functions, with optional parameters such as `x?: T`,
   interfaces and type aliases, each of which may have type parameters such as
-  `<A, B>`, enums whose members are strings, error classes, and `const` and
+  `<A, B>`, enums whose members are strings, classes, and `const` and
   `let`. Each of them may be exported, by `export` before it or by an export
   list such as `export { a, type B }`. An error class is
   `class Name extends Error { constructor(params) { super(message); } }`, with
-  `readonly` allowed before a parameter, or the same with no constructor. The
-  parser refuses every other class: one that does not extend `Error`, a field,
-  a method, or any other statement in the constructor.
+  `readonly` allowed before a parameter, or the same with no constructor. An
+  ordinary class has `readonly` fields, exactly one constructor and methods.
+  The parser refuses a field that is not `readonly` or is optional, a
+  `static` or private member, a generic method, and inheritance from
+  anything but `Error`.
 
 A function return annotation may be a predicate, as in `shape is Circle`.
 The parser preserves its parameter and target type, including on local
@@ -85,7 +87,8 @@ the claimed type. Translation accepts checked tag guards as described below.
   `for`, such as `for (let i = 0; i < n; i++)`, starts with a `const` or `let`
   declaration or with nothing. The value of a `throw` must start on the same
   line, because ECMA-262 allows no line break after `throw`. The translator
-  accepts only `throw new Error(message)`. A `break` at the top of a `switch`
+  accepts only `throw new Error(message)` and `throw new C(…)` for an error
+  class `C`. A `break` at the top of a `switch`
   clause ends the `switch`, so it may stand outside a loop. The parser
   refuses a `case` test that uses `<` or `<<`, because a `:` does not end its
   search for a `>` after one, and a `switch` with two `default` clauses.
@@ -698,8 +701,9 @@ covers those definitions. Recursive tagged unions remain refused because the
 translator does not emit their member interfaces and union as one mutual type
 block. User-supplied `@decreases` measures, mutual recursion and `while` loops
 also remain refused because the translator has no checked termination
-obligation for them. A file with a function that can throw also has no
-certificate yet, because the certifier has no encoder for `Except`.
+obligation for them. A function that can throw a plain `Error` gets a certificate, but not one
+with a loop. A function that can throw an error class has none yet, because
+the certifier cannot encode its result.
 A local function can get a certificate, including one that contains a loop
 or is called from a loop. This covers calls that return a value and calls
 that write back captured `let` variables. A call can do both when its final
@@ -818,8 +822,9 @@ it by the name in the source. The number type parameter is `N`, or `N1`,
 
 ### Imports
 
-A file may import the exported functions, interfaces, type aliases and error
-classes of other files of the project:
+A file may import the exported functions, constants, string enums,
+interfaces, type aliases, error classes and ordinary classes of other files
+of the project:
 
 ```ts
 import { clamp, type Gauge } from "./lib/util.ts";
@@ -896,7 +901,8 @@ this boundary.
   import, an import with no names or for its side effects, and an import
   cycle.
 - `import { clamp as limit } from "./x.ts"` binds `limit` in the file to
-  the function or string enum that `x.ts` exports as `clamp`, and the output
+  the function, constant, string enum or class that `x.ts` exports as
+  `clamp`, and the output
   names the original declaration. The new name must be free in the file. A
   type may not be renamed: `import { type Range as Span }` is refused, since
   the output names a type by its own declaration and a second name would
@@ -957,7 +963,8 @@ this boundary.
   re-exports an imported class with `export { Point } from "./point.ts"`.
   See [the decision](../decisions/2026-12-06-generic-exports.md).
 - A value re-export, such as `export { clamp, Color } from "./x.ts"`, may
-  name a function, a string enum or an error class that the source file exports, either
+  name a function, a constant, a string enum or a class that the source file
+  exports, either
   itself or through its own re-exports. A file that imports the name gets
   the original declaration, so its output calls the function of the file
   that declares it. The re-exporting file's output adds no declaration.
@@ -1043,7 +1050,9 @@ local function, a Record read or a function value, or that calls itself or
 throws an error class. It also refuses a call through the lift of another
 file's errors, because the certifier cannot encode the caller's `Thrown`
 type, a file whose program declares an ordinary class, and two files that
-declare a type with one name. A callee
+declare a type with one name. It refuses an import path that ends in `.js`
+or has no extension, because the kernel resolves the path as the source
+writes it, so the import must name the `.ts` file. A callee
 that throws a plain `Error` is covered. The
 [decision record](../decisions/2026-12-07-import-certificates.md) gives the
 reasons. `corpus/certify/projects/` holds the projects that must get
@@ -1766,8 +1775,9 @@ Tolean rejects these, among others:
   variable of the same name in a different block. Rename one of them.
 - An arrow function anywhere except as the callback of `map`, `filter`,
   `some`, `every`, `find`, `findIndex`, `findLast`, `reduce`, `sort` or
-  `toSorted`, or as a local function in a `const`, and a
-  named function as a callback. A callback
+  `toSorted`, as a local function in a `const`, or as the argument of a
+  parameter of a function type. Tolean also refuses a named function as a
+  callback. A callback
   of `map` may take the index as its second parameter. A reducer binds its
   accumulator and element; a comparator binds two elements. Other callbacks
   take one parameter, and no callback may take the array, which JS passes
