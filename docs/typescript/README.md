@@ -64,14 +64,17 @@ capture generic types. Known key comparisons retain their existing support.
 - **Declarations:** functions, with optional parameters such as `x?: T`,
   interfaces and type aliases, each of which may have type parameters such as
   `<A, B>`, enums whose members are strings, classes, and `const` and
-  `let`. Each of them may be exported, by `export` before it or by an export
-  list such as `export { a, type B }`. An error class is
-  `class Name extends Error { constructor(params) { super(message); } }`, with
-  `readonly` allowed before a parameter, or the same with no constructor. An
-  ordinary class has `readonly` fields, exactly one constructor and methods.
-  The parser refuses a field that is not `readonly` or is optional, a
-  `static` or private member, a generic method, and inheritance from
-  anything but `Error`.
+  `let`. Each of them may be exported by `export` before it, and every kind
+  except a string enum may also be exported by an export list such as
+  `export { a, type B }`. An error class is `class Name extends Error { … }`
+  with no constructor, or with a constructor that calls `super(message)`. It
+  may declare `readonly` fields either as constructor parameters or as class
+  fields that the constructor assigns from same-name parameters after
+  `super(message)`. An ordinary class has `readonly` fields, at most one
+  constructor and methods. The parser refuses a second constructor, and the
+  translator requires one. The parser also refuses a field that is not
+  `readonly` or is optional, a `static` or private member, a getter or setter,
+  a generic class or method, and inheritance from anything but `Error`.
 
 A function return annotation may be a predicate, as in `shape is Circle`.
 The parser preserves its parameter and target type, including on local
@@ -980,11 +983,12 @@ this boundary.
   decision](../decisions/2026-11-26-renamed-imports.md) the renames.
 - An export list, such as `export { clamp, type Range }`, exports
   declarations of the file, as `export` before each of them would. It may
-  name only functions, error classes, ordinary classes, interfaces and types that the file
-  declares before the list and does not export already, and no name twice.
-  An error class needs no `type`, because it is a value. An interface or a type
-  needs `type`, and a function may not have it, because Node's type stripping
-  removes exactly the names that say `type`. The output does not change,
+  name only functions, constants, error classes, ordinary classes, interfaces
+  and types that the file declares before the list and does not export
+  already, and no name twice. A string enum must use `export enum` instead.
+  A constant or an error class needs no `type`, because it is a value. An
+  interface or a type needs `type`, and a function or a constant may not have
+  it, because Node's type stripping removes exactly the names that say `type`. The output does not change,
   because the names stay in scope. `export { scale as resize }` exports the
   function `scale` under the name `resize` too, even when `scale` is
   exported already, and an importer of `resize` calls `scale`. Only a
