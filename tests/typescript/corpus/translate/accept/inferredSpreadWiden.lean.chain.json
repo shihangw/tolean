@@ -1,10 +1,10 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "7a0d5a9d818d57882be4c64949354ee1dc79ac74f6a592b0b315ba3c51eaceef",
    "path": "corpus/translate/accept/inferredSpreadWiden.ts"}],
  "output":
- {"sha256": "4cad0151f598942fdcbe5348643a99647ac09e87af1f0dcd678257994982a0cb",
+ {"sha256": "05add2dd19d893424e5749fbff65e65170a24c6f0ea201222237617ce9e90d09",
   "path": "corpus/translate/accept/inferredSpreadWiden.lean"},
  "nodes":
  [{"status": "tested",

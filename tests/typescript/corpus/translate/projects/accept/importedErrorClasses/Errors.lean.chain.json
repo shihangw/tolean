@@ -1,10 +1,10 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "298ff4695f6a70740d5cb37e9bf247ea8a69f6b2024e155d1b4fd250aa276cfa",
    "path": "errors.ts"}],
  "output":
- {"sha256": "abc886abe8555fa0d6915e6ee2510fc86553ad3896161243cafba98e0d62d8b9",
+ {"sha256": "6f6955a5a54c27b4d723c96f0ebdf4ca1a8c6028c07fed4c61467284c4784e64",
   "path": "Errors.lean"},
  "nodes":
  [{"status": "tested",

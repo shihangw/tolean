@@ -21,7 +21,9 @@ again and fails if the result differs from the committed copy. Then
 
 Tolean reads three languages:
 
-- **TypeScript**: pure functions become plain Lean functions.
+- **TypeScript**: pure functions become plain Lean functions. A project may
+  spread them over several files that import functions, types, constants and
+  classes from each other, and each file becomes its own Lean module.
 - **Go**: code with effects is supported too. A function that calls methods on
   an interface, such as a database store, becomes a function in a state
   monad, so a proof can plug in a model of what the interface does.
@@ -176,6 +178,9 @@ A certificate changes what one TypeScript file trusts. The file no longer
 trusts the translator. It trusts the parser and the interpreter that defines
 what the subset means (`tolean/TypeScript/Spec/Eval.lean`) instead. The
 kernel checks that the parser gives the certificate's program for the file.
+When the file imports from other files of its project, the certificate parses
+and translates those files too, so it trusts the parser and the interpreter
+for them as well.
 `tests/typescript/interpreter.test.ts` tests the interpreter against Node on
 random programs, and a certificate also proves the printer link for its file.
 Tolean also proves that the parser reads its own printed source back as the

@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "499688897160e4ee9e461ccfc6b76e1a292f0c328a38ab4bcc81913acd49303d",
    "path": "corpus/translate/structeq/structeq.go"}],

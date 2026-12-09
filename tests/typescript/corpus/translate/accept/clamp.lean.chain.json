@@ -1,10 +1,10 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "5a2dd2690c408df739f7bfd17c3c292e235bf86bbf401eb6f399bb060400c2f0",
    "path": "corpus/translate/accept/clamp.ts"}],
  "output":
- {"sha256": "67c3077fc3825337e1df7f3d0ad84eb5556009562a9b8826b3628f66a48ed286",
+ {"sha256": "f0e53509b6522ae57d19ee258fdcf37cb089b362cc70e00d850586209ba3a310",
   "path": "corpus/translate/accept/clamp.lean"},
  "nodes":
  [{"status": "tested",

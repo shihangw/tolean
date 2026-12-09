@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "target": "ES2024",
  "sources":
  [{"sha256": "0f748021302b578503b8667606ca3216cf654c9bf0e86fe7807cc269b9bd8466",
@@ -6,7 +6,7 @@
   {"sha256": "baadc096f1fb021757130f52019d3fdce376bb7747a47304b46066aeb35c0cf8",
    "path": "lib/util.ts"}],
  "output":
- {"sha256": "ab6d1906b28715c0679e8309a60cf6806d811ef8e9e70865a53c91683091b048",
+ {"sha256": "7d7876968636c8f99896e3c0e600e129225e40446e665b32e7cf768b8608f296",
   "path": "Gauge.lean"},
  "nodes":
  [{"status": "tested",

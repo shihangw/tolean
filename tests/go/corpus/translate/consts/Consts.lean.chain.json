@@ -1,4 +1,4 @@
-{"tolean": "0.3.2",
+{"tolean": "0.3.3",
  "sources":
  [{"sha256": "19c8d12a93684a480e62f10a8f7423fe97a86ef18894bf1f3eb9c0c603e54be3",
    "path": "corpus/translate/consts/consts.go"}],
