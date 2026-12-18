@@ -61,6 +61,24 @@ tolean translate-go --root Post --erase-type Log --erase-package time \
   Ledger.lean Ledger ledger.go
 ```
 
+Ordinary translation can leave a generic function out when no root reaches
+it. The parser still needs to read its parameters, results and body. A direct
+or indirect dependency on a generic function stops translation. The `parse`
+command and certificates still refuse type parameters.
+
+Two forms of local mutation work in ordinary translation, without certificates:
+
+- A local such as `c := &Counter{N: n}` can call a pointer method that has no
+  results. The Lean method returns the updated struct, so `c.Inc()` replaces
+  `c` with that result. The method can assign its fields. It cannot update
+  the pointer inside a `range` loop.
+- A local `m := make(map[int]int)` supports `m[k] = v` and `v, ok := m[q]`.
+  The newest write wins. A missing key gives the zero value and `false`,
+  while a stored zero gives zero and `true`. Keys and values can be `int`,
+  `int64`, `bool` or `string`. Map iteration is not supported.
+
+Neither the pointer nor the map can be copied or escape the function.
+
 The generated code imports `tolean/Go/Spec/Basic.lean`, the trusted model of
 Go values. Review it with care.
 
@@ -419,7 +437,7 @@ and the corpus package `errs` shows the output.
 
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
-`x.M(…)` as `T.M x …`. Pointer receivers, methods on other types, a method
+`x.M(…)` as `T.M x …`. On the proved path, pointer receivers, methods on other types, a method
 name that several types declare and calls of methods that can panic stay
 refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
 the reasons, and the corpus package `methods` shows the output. A

@@ -22,6 +22,8 @@ open tolean
 structure ParseState where
   tokens : Array Token
   i : Nat := 0
+  /-- Only ordinary translation can defer this refusal until it knows the roots. -/
+  genericFunctions : Option (List (String × Span)) := none
   /-- The end of the last token read. -/
   lastStop : Pos := ⟨1, 1⟩
   /-- Below zero in the header of `if`, `for` and `switch`; see the module
@@ -685,7 +687,18 @@ def parseFuncDecl : ParseM Decl := do
   let kw ← expectKeyword "func"
   let recv ← if (← peek).isPunct "(" then some <$> parseParams else pure none
   let (name, _) ← readIdent
-  if (← peek).isPunct "[" then failAt (← peek) "type parameters are not supported"
+  if (← peek).isPunct "[" then
+    let bracket ← peek
+    let some names := (← get).genericFunctions | failAt bracket "type parameters are not supported"
+    if recv.isSome then failAt bracket "methods cannot have type parameters"
+    modify fun st => { st with genericFunctions := some ((name, bracket.span) :: names) }
+    discard advance
+    let mut depth := 1
+    while depth > 0 do
+      let token ← advance
+      if token.isEof then unexpected token "']'"
+      if token.isPunct "[" then depth := depth + 1
+      if token.isPunct "]" then depth := depth - 1
   let params ← parseParams
   let results ← parseResults
   if !(← peek).isPunct "{" then failAt (← peek) "a function without a body is not supported"

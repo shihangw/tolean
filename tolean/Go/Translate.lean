@@ -41,6 +41,7 @@ inductive Ty where
   | erased
   | nil
   | tuple (items : List Ty)
+  | localMap (key value : Ty)
 deriving BEq, Inhabited, Repr
 
 structure Config where
@@ -55,6 +56,7 @@ structure FuncDef where
   name : String
   /-- The receiver's name and type name, for a method. -/
   recv : Option (String × String)
+  pointerReceiver : Bool := false
   params : List (String × Expr)
   results : List Expr
   body : Stmt
@@ -78,6 +80,7 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
+  preciseReferences : Bool := false
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -86,6 +89,8 @@ structure Local where
   go : String
   lean : String
   ty : Ty
+  ownedPointer : Bool := false
+  rangeBinder : Bool := false
 deriving Inhabited
 
 /-- What `return`, `break` and `continue` mean where a statement stands. -/
@@ -118,6 +123,7 @@ structure TState where
   name when the package uses `State`. -/
   stateVar : String := "State"
   results : List Ty := []
+  receiver : Option Local := none
 
 abbrev TM := StateT TState (Except String)
 
@@ -171,6 +177,7 @@ def readPkg (files : List (String × File)) : Except String Pkg := do
           | none => name
         pkg := { pkg with funcs := pkg.funcs ++ [{
           file := path, name := fname, recv := recv?, params := fieldNames params,
+          pointerReceiver := recv matches some [.mk _ _ (.star ..) _],
           results := ((results.getD []).flatMap fun
             | .mk _ [] ty _ => [ty]
             | .mk _ names ty _ => names.map fun _ => ty),
@@ -258,6 +265,90 @@ def typeIdents (mentioned : List String) (td : TypeDef) : List String :=
       | f => fieldIdents f
   | ty => exprIdents ty
 
+/-- A binding records the declared type when we can recover it without a
+Go type checker. A local of unknown type still hides the package name. -/
+private abbrev Bindings := List (String × Option String)
+
+private def literalType : Expr → Option String
+  | .composite _ (some ty) _ => typeNameOf ty
+  | .paren _ e | .unary _ "&" e => literalType e
+  | _ => none
+
+private def receiverType (env : Bindings) : Expr → Option String
+  | .paren _ e => receiverType env e
+  | .ident _ name => (env.lookup name).join
+  | e => literalType e
+
+private def bindingsAfter (env : Bindings) : Stmt → Bindings
+  | .assign _ ":=" lhs rhs => lhs.zipIdx.foldl (fun acc (e, i) => match e with
+    | .ident _ n => (n, rhs[i]?.bind (receiverType env)) :: acc
+    | _ => acc) env
+  | .decl _ (.mk _ _ specs) => specs.foldl (fun acc spec => match spec with
+    | .value _ ns ty _ => ns.map (·, ty.bind typeNameOf) ++ acc
+    | _ => acc) env
+  | _ => env
+
+private def referenceNames (env : Bindings) : Expr → List String
+  | .ident _ n => if env.lookup n |>.isSome then [] else [n]
+  | .selector _ obj _ => referenceNames env obj
+  | .composite _ _ elts => elements elts
+  | .keyValue _ _ v => referenceNames env v
+  | .paren _ e | .star _ e | .unary _ _ e => referenceNames env e
+  | .index _ a b | .binary _ _ a b => referenceNames env a ++ referenceNames env b
+  | .sliceExpr _ e lo hi => referenceNames env e ++ optional lo ++ optional hi
+  | .call _ f args _ =>
+    let names := referenceNames env f ++ elements args
+    match f with
+    | .selector _ obj n => ((receiverType env obj).getD "" ++ "." ++ n) :: names
+    | _ => names
+  | .typeAssert _ e _ => referenceNames env e
+  | _ => []
+where
+  optional : Option Expr → List String
+    | none => []
+    | some e => referenceNames env e
+  elements : List Expr → List String
+    | [] => []
+    | e :: es => referenceNames env e ++ elements es
+
+private def references (env : Bindings) : Stmt → List String
+  | .block _ ss => statements env ss
+  | .expr _ e | .deferStmt _ e | .incDec _ _ e => referenceNames env e
+  | .ret _ es => es.flatMap (referenceNames env)
+  | .assign _ op lhs rhs =>
+    (if op == ":=" then [] else lhs.flatMap (referenceNames env)) ++ rhs.flatMap (referenceNames env)
+  | .decl _ (.mk _ _ specs) => specs.flatMap fun
+    | .value _ _ _ vs => vs.flatMap (referenceNames env)
+    | _ => []
+  | .ifStmt _ i c b e =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ referenceNames inner c ++ references inner b ++ optional inner e
+  | .range _ op k v xs b =>
+    let inner := if op == some ":=" then bindingsAfter env (.assign default ":=" (k.toList ++ v.toList) []) else env
+    referenceNames env xs ++ references inner b
+  | .forStmt _ i c p b =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ c.toList.flatMap (referenceNames inner) ++ optional inner p ++ references inner b
+  | .switchStmt _ i t _ cs =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ t.toList.flatMap (referenceNames inner) ++ clauses inner cs
+  | .typeSwitch .. | .brk .. | .cont .. => []
+where
+  optional (scope : Bindings) : Option Stmt → List String
+    | none => []
+    | some s => references scope s
+  statements (scope : Bindings) : List Stmt → List String
+    | [] => []
+    | s :: ss => references scope s ++ statements (bindingsAfter scope s) ss
+  clauses (scope : Bindings) : List CaseClause → List String
+    | [] => []
+    | .mk _ es body :: cs => (es.getD []).flatMap (referenceNames scope) ++ statements scope body ++ clauses scope cs
+
+private def FuncDef.referencesInBody (f : FuncDef) : List String :=
+  let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
+    f.recv.toList.map (fun (n, t) => (n, some t))
+  references bindings f.body
+
 /-- The roots and every package-level declaration they reach. A method is
 reached when its receiver type is reached and its name is mentioned. -/
 def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
@@ -273,14 +364,22 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
       (v.type.map exprIdents).getD [] ++ (v.value.map exprIdents).getD []
     let mentioned := funcIdents ++ valueIdents
     let typeIds := (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
+    let refs := if !pkg.preciseReferences then none else some <|
+      (pkg.funcs.filter (reached.contains ·.name)).flatMap FuncDef.referencesInBody ++
+      (pkg.values.filter (reached.contains ·.name)).flatMap (fun v =>
+        v.value.toList.flatMap (referenceNames [])) ++ typeIds
     let methods := pkg.funcs.filterMap fun f =>
       match f.recv with
       | some (_, t) =>
-        if reached.contains t && mentioned.contains (f.name.drop (t.length + 1)).toString then
+        let method := (f.name.drop (t.length + 1)).toString
+        if reached.contains t && mentioned.contains method && refs.all (fun rs => rs.contains ("." ++ method) || rs.contains f.name) then
           some f.name
         else none
       | none => none
-    for m in (mentioned ++ typeIds).filter known.contains ++ methods do
+    let dependencies := (mentioned ++ typeIds).filter known.contains
+    let dependencies := dependencies.filter fun n =>
+      refs.all (·.contains n) || pkg.types.any (·.name == n)
+    for m in dependencies ++ methods do
       if !reached.contains m then
         reached := reached ++ [m]
         changed := true
@@ -331,6 +430,7 @@ partial def leanType (t : Ty) : TM String := do
   | .context => return "Go.Context"
   | .slice e => return s!"(List {← leanType e})"
   | .array n e => return s!"(Vector {← leanType e} {n})"
+  | .localMap k v => return s!"(_root_.List (_root_.{← leanType k} × _root_.{← leanType v}))"
   | .tuple [] => return "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
@@ -414,9 +514,9 @@ def freshName (base : String) : TM String := do
   modify fun s => { s with used := name :: s.used }
   return name
 
-def declare (go : String) (ty : Ty) : TM Local := do
+def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false) : TM Local := do
   let lean ← if go == "_" then pure "_" else freshName go
-  let l : Local := { go, lean, ty }
+  let l : Local := { go, lean, ty, ownedPointer, rangeBinder }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
     | [] => { s with scopes := [[l]] }
@@ -490,34 +590,35 @@ statements bind them first. -/
 partial def transExpr (e : Expr) : TM (String × Ty) := do
   match e with
   | .ident s n =>
+    if let some l ← lookupLocal n then
+      if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
+      if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
+      if l.ty matches .localMap .. then fail s "a local map cannot be copied or escape"
+      return (l.lean, l.ty)
+    let pkg := (← get).pkg
+    if let some v := pkg.values.find? (·.name == n) then
+      let ty ← match v.type with
+        | some t => resolveType t
+        | none => match v.value with
+          | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
+            if pkg.importsAs v.file q "errors" then pure .error
+            else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
+          | some val => do
+            -- The initializer belongs to the package scope of its own
+            -- file, not to the caller: no local of the caller hides an
+            -- import, and the file's imports are the ones that count.
+            let saved ← get
+            modify fun st => { st with file := v.file, scopes := [[]] }
+            let (_, t) ← transExpr val
+            modify fun st => { st with file := saved.file, scopes := saved.scopes }
+            pure t
+          | none => fail s s!"'{n}' has no type"
+      return (leanName n, ty)
     match n with
     | "true" => return ("true", .bool)
     | "false" => return ("false", .bool)
     | "nil" => return ("none", .nil)
-    | _ =>
-      if let some l ← lookupLocal n then
-        if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
-        return (l.lean, l.ty)
-      let pkg := (← get).pkg
-      if let some v := pkg.values.find? (·.name == n) then
-        let ty ← match v.type with
-          | some t => resolveType t
-          | none => match v.value with
-            | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
-              if pkg.importsAs v.file q "errors" then pure .error
-              else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
-            | some val => do
-              -- The initializer belongs to the package scope of its own
-              -- file, not to the caller: no local of the caller hides an
-              -- import, and the file's imports are the ones that count.
-              let saved ← get
-              modify fun st => { st with file := v.file, scopes := [[]] }
-              let (_, t) ← transExpr val
-              modify fun st => { st with file := saved.file, scopes := saved.scopes }
-              pure t
-            | none => fail s s!"'{n}' has no type"
-        return (leanName n, ty)
-      fail s s!"unknown name '{n}'"
+    | _ => fail s s!"unknown name '{n}'"
   | .lit s .int raw => return (← intLiteral s raw, .int)
   | .lit s .string raw => return ((← stringValue s raw).quote, .string)
   | .lit s _ _ => fail s "this literal is not supported"
@@ -525,7 +626,12 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let (x, t) ← transExpr inner
     return (s!"({x})", t)
   | .selector s obj name =>
-    let (x, t) ← transExpr obj
+    let (x, t) ← match obj with
+      | .ident _ n => do
+        if let some l ← lookupLocal n then
+          if l.ownedPointer then pure (l.lean, l.ty) else transExpr obj
+        else transExpr obj
+      | _ => transExpr obj
     match ← underlying t with
     | .named tn =>
       let fields ← structFields tn
@@ -568,7 +674,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
 the right zero value: `none` for an error, `[]` for a slice. -/
 partial def transExprAs (e : Expr) (expected : Ty) : TM String := do
   match e with
-  | .ident _ "nil" => zeroOf expected
+  | .ident _ "nil" =>
+    if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then return (← transExpr e).1
+    zeroOf expected
   | _ => return (← transExpr e).1
 
 partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (String × Ty) := do
@@ -595,18 +703,6 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
   match ← stdCallee callee, callee with
-  | _, .ident _ "len" =>
-    let (x, _) ← transExpr args.head!
-    return (s!"(Int.ofNat ({x}).length)", .int)
-  | _, .ident _ "append" =>
-    let (xs, t) ← transExpr args.head!
-    let items ← args.tail.mapM fun a => do return (← transExpr a).1
-    return (s!"({xs} ++ [{", ".intercalate items}])", t)
-  | _, .ident _ "make" =>
-    let ty ← resolveType args.head!
-    match args[1]? with
-    | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
-    | _ => fail s "only make([]T, 0, …) is supported"
   | some "fmt.Errorf", _ =>
     match args with
     | .lit fs .string raw :: inner :: _ =>
@@ -636,13 +732,28 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       if (← get).panicking.contains name then
         return (s!"(← {leanName name}{argStrs})", resultTy results)
       return (s!"({leanName name}{argStrs})", resultTy results)
-    | none => fail s s!"unknown function '{name}'"
+    | none =>
+      if name == "append" then
+        let (xs, t) ← transExpr args.head!
+        let items ← args.tail.mapM fun a => do return (← transExpr a).1
+        return (s!"({xs} ++ [{", ".intercalate items}])", t)
+      if name == "make" then
+        let ty ← resolveType args.head!
+        return ← match args[1]? with
+        | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
+        | _ => fail s "only make([]T, 0, …) is supported"
+      if name == "len" then
+        let (x, ty) ← transExpr args.head!
+        if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
+        return (s!"(Int.ofNat ({x}).length)", .int)
+      fail s s!"unknown function '{name}'"
   | _, .selector _ obj method =>
     let (x, t) ← transExpr obj
     match ← underlying t with
     | .named tn =>
       match (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}") with
       | some f =>
+        if f.pointerReceiver && f.results.isEmpty then fail s "a pointer update needs an owned local"
         let argStrs ← transArgs f args
         let results ← f.results.mapM resolveType
         if (← get).panicking.contains f.name then
@@ -775,19 +886,41 @@ partial def checkErasable (st : Stmt) : TM Unit := do
 def indent (n : Nat) (line : String) : String := "".pushn ' ' (2 * n) ++ line
 
 /-- Locals declared outside `body` that it assigns with `=`, `op=` or `++`. -/
-partial def assignedNames : Stmt → List String
-  | .assign _ op lhs _ =>
-    if op == ":=" then [] else lhs.filterMap targetRoot
-  | .incDec _ _ t => (targetRoot t).toList
-  | .block _ ss => ss.flatMap assignedNames
+partial def assignedNames (fieldsOnly : Bool) : Stmt → List String
+  | .assign _ ":=" [a, b] [.index ..] => if fieldsOnly then [] else [a, b].filterMap targetRoot
+  | .assign _ op lhs _ => if op == ":=" then [] else lhs.filterMap assigned
+  | .incDec _ _ t => (assigned t).toList
+  | .block _ ss => ss.flatMap (assignedNames fieldsOnly)
   | .ifStmt _ i _ b e =>
-    ((i.map assignedNames).getD []) ++ assignedNames b ++ ((e.map assignedNames).getD [])
+    (i.toList ++ [b] ++ e.toList).flatMap (assignedNames fieldsOnly)
   | .forStmt _ i _ p b =>
-    ((i.map assignedNames).getD []) ++ ((p.map assignedNames).getD []) ++ assignedNames b
-  | .range _ _ _ _ _ b => assignedNames b
+    (i.toList ++ p.toList ++ [b]).flatMap (assignedNames fieldsOnly)
+  | .range _ _ _ _ _ b => assignedNames fieldsOnly b
   | .switchStmt _ i _ _ cs =>
-    ((i.map assignedNames).getD []) ++ cs.flatMap fun (.mk _ _ body) => body.flatMap assignedNames
+    (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames fieldsOnly)
   | _ => []
+where
+  assigned (e : Expr) := if fieldsOnly && !(e matches .selector ..) then none else targetRoot e
+
+def FuncDef.updatesReceiver (f : FuncDef) : Bool :=
+  f.pointerReceiver && f.results.isEmpty && f.recv.any fun (r, _) => (assignedNames true f.body).contains r
+
+def exits : Stmt → Bool
+  | .ret .. | .brk _ | .cont _ => true
+  | .block _ body => blockExits body
+  | .ifStmt _ _ _ yes (some no) => exits yes && exits no
+  | .switchStmt _ _ _ _ clauses =>
+    clauses.any (fun (.mk _ es _) => es.isNone) &&
+      allExit clauses
+  | _ => false
+where
+  allExit : List CaseClause → Bool
+    | [] => true
+    | .mk _ _ body :: rest => blockExits body && allExit rest
+  blockExits : List Stmt → Bool
+    | [] => false
+    | [last] => exits last
+    | _ :: rest => blockExits rest
 
 /-- The last statement always leaves the block. -/
 def endsBlock : List Stmt → Bool
@@ -837,10 +970,24 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
   match st with
   | .block _ _ => transBlock mode depth st
   | .expr s e =>
+    if let .call _ (.selector _ (.ident _ n) method) args _ := e then
+      if let some l ← lookupLocal n then
+        if l.ownedPointer then
+          let .named tn := l.ty | fail s "expected a struct pointer"
+          let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}")
+            | fail s "unknown pointer method"
+          unless f.updatesReceiver && args.length == f.params.length do
+            fail s "only pointer methods without results can update a local"
+          if mode matches .loop .. then fail s "pointer updates in a range are not supported"
+          let call := s!"{l.lean}.{leanName method}{← transArgs f args}"
+          return [indent depth s!"{l.lean} := {call}"]
     match ← transEffectCall? e with
     | some (action, _) => return [indent depth s!"let _ ← {action}"]
     | none => fail s "only calls with effects can stand alone"
   | .ret s results =>
+    if let some l := (← get).receiver then
+      unless results.isEmpty do fail s "pointer updates cannot return other values"
+      return [indent depth s!"return {l.lean}"]
     -- `return f(…)` where `f` has effects.
     if let [r] := results then
       if let some (action, _) ← transEffectCall? r then
@@ -862,6 +1009,9 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     | .top => fail s "'continue' outside a loop"
   | .assign s op lhs rhs => transAssign depth s op lhs rhs
   | .incDec s op target =>
+    if let .selector _ (.ident _ _) _ := target then
+      let sym := if op == "++" then "+" else "-"
+      return ← transAssign depth s "=" [target] [.binary s sym target (.lit s .int "1")]
     match target with
     | .ident _ n =>
       let some l ← lookupLocal n | fail s s!"unknown name '{n}'"
@@ -924,11 +1074,72 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     | none => lines := lines ++ [indent d "pure ()"]
     popScope
     return lines
-  | .range s op key value iterable body => transRange mode depth s op key value iterable body
+  | .range s op key value iterable body =>
+    if (← get).receiver.isSome then fail s "range in a pointer update is not supported"
+    transRange mode depth s op key value iterable body
   | other => fail other.span "this statement is not supported"
 
 partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List Expr) :
     TM (List String) := do
+  for target in lhs do
+    if let .ident _ n := target then
+      let dst ← if op == ":=" then inCurrentScope n else lookupLocal n
+      if let some l := dst then
+        if l.rangeBinder then fail s "cannot assign to a range variable"
+        if l.ownedPointer || (l.ty matches .localMap ..) then fail s "cannot reassign a local pointer or map"
+  match op, lhs, rhs with
+  | ":=", [.ident _ n], [.unary _ "&" (.composite cs (some ty) elts)] =>
+    let (v, t) ← transComposite cs ty elts
+    unless n != "_" && (← inCurrentScope n).isNone do
+      fail s "expected a fresh local struct pointer"
+    let .named _ := t | fail s "expected a struct"
+    let l ← declare n t true
+    return [indent depth s!"let mut {l.lean} := {v}"]
+  | "+=", [target@(.selector ..)], [value]
+  | "-=", [target@(.selector ..)], [value]
+  | "*=", [target@(.selector ..)], [value] =>
+    return ← transAssign depth s "=" [target] [.binary s (op.dropEnd 1).toString target value]
+  | "=", [.selector _ (.ident _ n) field], [value] =>
+    let some l ← lookupLocal n | fail s "unknown receiver"
+    unless (← get).receiver.any (·.lean == l.lean) do fail s "only the pointer receiver can be updated"
+    let .named tn := l.ty | fail s "expected a struct"
+    let some (_, ft) := (← structFields tn).find? (·.1 == field) | fail s "unknown field"
+    return [indent depth s!"{l.lean} := \{ {l.lean} with {leanName field} := {← transExprAs value ft} }"]
+  | ":=", [.ident _ n], [.call _ (.ident _ "make") [.mapType _ k v] _] =>
+    if (← lookupLocal "make").isSome then fail s "expected the built-in make"
+    let kt ← resolveType k
+    let vt ← resolveType v
+    unless [kt, vt].all (fun t => [Ty.int, .bool, .string].contains t) do
+      fail s "local maps need int, bool or string keys and values"
+    let l ← declare n (.localMap kt vt)
+    return [indent depth s!"let mut {l.lean} : {← leanType l.ty} := []"]
+  | "=", [.index _ (.ident _ n) key], [value] =>
+    let some l ← lookupLocal n | fail s "unknown local map"
+    let .localMap kt vt := l.ty | fail s "only local map writes are supported here"
+    return [indent depth s!"{l.lean} := ({← transExprAs key kt}, {← transExprAs value vt}) :: {l.lean}"]
+  | _, [a, b], [.index _ (.ident _ n) key] =>
+    if let some l ← lookupLocal n then
+      if let .localMap kt vt := l.ty then
+        unless op == ":=" || op == "=" do fail s "expected a map lookup assignment"
+        let pkg := (← get).pkg
+        let reserved := pkg.values.map (leanName ·.name) ++ pkg.funcs.map (leanName ·.name) ++
+          pkg.types.map (leanName ·.name)
+        modify fun st => { st with used := reserved ++ st.used }
+        let tmp ← freshName "entry"
+        let zero ← if vt == .bool then pure ".false" else zeroOf vt
+        let mut lines := [indent depth s!"let {tmp} := _root_.List.lookup {← transExprAs key kt} {l.lean}"]
+        for (target, ty, value) in [(a, vt, s!"{tmp}.getD {zero}"), (b, Ty.bool, s!"{tmp}.isSome")] do
+          let .ident _ name := target | fail s "map lookup results need local names"
+          if name == "_" then continue
+          let existing ← if op == ":=" then inCurrentScope name else lookupLocal name
+          if let some dst := existing then
+            lines := lines ++ [indent depth s!"{dst.lean} := {value}"]
+          else
+            if op == "=" then fail s "unknown map lookup destination"
+            let dst ← declare name ty
+            lines := lines ++ [indent depth s!"{← bindMut name}{dst.lean} := {value}"]
+        return lines
+  | _, _, _ => pure ()
   -- `a, b := f(…)` or `a, b = f(…)` where `f` has effects.
   if let [r] := rhs then
     if let some (action, results) ← transEffectCall? r then
@@ -996,7 +1207,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
-  let assigned := assignedNames body
+  let assigned := assignedNames false body
   let visible := st.scopes.flatten
   let mut seen : List String := []
   let mut fixed : Array Local := #[]
@@ -1016,13 +1227,13 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- Erased locals stay known as erased, so that statements reading them are
   -- erased inside the loop too.
   let erasedLocals := visible.filter (·.ty == .erased)
-  modify fun st => { st with scopes := [fixed.toList ++ written.toList ++ erasedLocals] }
+  modify fun st => { st with scopes := [[], fixed.toList ++ written.toList ++ erasedLocals] }
   modify fun st => { st with used := (fixed.toList ++ written.toList).map (·.lean) }
   let idx ← match key with
-    | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int) >>= fun l => pure l.lean
+    | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int (rangeBinder := true)) >>= fun l => pure l.lean
     | _ => freshName "i"
   let elem ← match value with
-    | some (.ident _ v) => if v == "_" then freshName "x" else (declare v elemTy) >>= fun l => pure l.lean
+    | some (.ident _ v) => if v == "_" then freshName "x" else (declare v elemTy (rangeBinder := true)) >>= fun l => pure l.lean
     | _ => freshName "x"
   let restName ← freshName "rest"
   let fixedNames := fixed.toList.map (·.lean)
@@ -1031,7 +1242,9 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   let bodyStmts := match body with
     | .block _ ss => ss
     | other => [other]
+  pushScope
   let bodyLines ← transStmts loopMode 2 bodyStmts
+  popScope
   let tail := if endsBlock bodyStmts then []
     else [indent 2 s!"{loopName} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
   let sigmaBinder := if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
@@ -1130,8 +1343,9 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
 
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
-  let assigned := assignedNames f.body
-  modify fun s => { s with file := f.file, scopes := [[]], used := [] }
+  let update := f.updatesReceiver
+  let assigned := assignedNames false f.body ++ (if update then (f.recv.map (·.1)).toList else [])
+  modify fun s => { s with file := f.file, scopes := [[]], used := [], receiver := none }
   modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
   let isPanic := (← get).panicking.contains f.name
   modify fun s => { s with inEffectful := isEff, inPanicking := isPanic, mutNames := assigned }
@@ -1139,7 +1353,10 @@ def transFunc (f : FuncDef) : TM String := do
   modify fun s => { s with results }
   let mut params := #[]
   if let some (r, t) := f.recv then
-    let l ← declare r (.named t)
+    let l ← declare r (.named t) update
+    if update then
+      if isEff || isPanic || r == "_" then fail f.span "unsupported pointer receiver update"
+      modify fun st => { st with receiver := some l }
     params := params.push s!"({l.lean} : {leanName t})"
   for (n, ty) in f.params do
     let t ← resolveType ty
@@ -1148,7 +1365,7 @@ def transFunc (f : FuncDef) : TM String := do
       continue
     let l ← declare n t
     params := params.push s!"({l.lean} : {← leanType t})"
-  let resTy ← leanType (resultTy results)
+  let resTy ← leanType ((← get).receiver.map (·.ty) |>.getD (resultTy results))
   let stateVar := (← get).stateVar
   let m ← monadText
   let monad := if isEff || isPanic then s!"{m} {resTy}" else resTy
@@ -1161,7 +1378,9 @@ def transFunc (f : FuncDef) : TM String := do
     if assigned.contains l.go && l.ty != .erased then
       some (indent 1 s!"let mut {l.lean} := {l.lean}")
     else none
-  let lines ← transStmts .top 1 body
+  let mut lines ← transStmts .top 1 body
+  if let some l := (← get).receiver then
+    unless exits f.body do lines := lines ++ [indent 1 s!"return {l.lean}"]
   let open_ := if isEff || isPanic then "do" else "Id.run do"
   let name := match f.recv with
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
@@ -1215,9 +1434,14 @@ def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
   let reached := closure pkg cfg.roots
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
   topoOrder (funcs.map (·.name)) fun n =>
-    declDeps pkg n ++ (match n.splitOn "." with
-      | [_, m] => funcs.filter (fun f => (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
-      | _ => [])
+    let deps := declDeps pkg n
+    let refs := (funcs.find? (·.name == n)).toList.flatMap FuncDef.referencesInBody
+    let methods := funcs.filterMap fun f => do
+      let (_, t) ← f.recv
+      let suffix := (f.name.drop t.length).toString
+      guard (refs.contains f.name || refs.contains suffix)
+      return f.name
+    deps ++ methods
 
 /-- The order in which `Pure` translates the functions that it may accept:
 those without effects, each after the functions it calls. A certificate
@@ -1314,11 +1538,31 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
 
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
-  let parsed ← files.mapM fun (path, src) =>
-    match parse src with
-    | .ok f => .ok (path, f)
-    | .error e => .error (e.render path)
-  let pkg ← readPkg parsed
+  let mut parsed := []
+  let mut generics := []
+  for (path, src) in files do
+    let tokens ← (lex src).mapError (·.render path)
+    match Parse.parseFile.run { tokens, genericFunctions := some [] } with
+    | .ok f st =>
+      parsed := parsed ++ [(path, f)]
+      for (name, span) in st.genericFunctions.getD [] do
+        generics := (name, path, span) :: generics
+    | .error e _ => throw (e.render path)
+  let allDeclarations ← readPkg parsed
+  let names := generics.map (·.1)
+  let mut pkg := allDeclarations
+  unless names.isEmpty do
+    pkg := { pkg with preciseReferences := true }
+    let reached := closure pkg cfg.roots
+    for (name, path, span) in generics do
+      if reached.contains name then
+        throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
+    pkg := { pkg with funcs := pkg.funcs.filter (!names.contains ·.name) }
+  -- A field or parameter can share the name of a generic function. Do not
+  -- let the conservative name closure send that function to either translator.
+  parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun
+    | .func _ none n .. => !names.contains n
+    | _ => true })
   -- Every identifier in the package, so the state type parameter avoids them.
   let idents := files.flatMap fun (_, src) => match lex src with
     | .ok tokens => tokens.toList.filterMap fun (t : Token) => match t.kind with
