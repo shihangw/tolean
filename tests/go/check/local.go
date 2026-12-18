@@ -74,6 +74,15 @@ func(c C) G()int{return Identity(c.N)}
 func F()int{c:=C{N:1}; return c.G()}`, "", "type parameters"},
 		{"F", `func append(xs []int,x int)[]int{return xs}
 func F()(int,bool){m:=make(map[int]int);m[len(append([]int{},1))]=3;v,ok:=m[0];return v,ok}`, `Example.F == (3,true)`, ""},
+		{"F", generic + `type C struct{N int}
+type D struct{N int}
+func(c C) G()int{return Identity(c.N)}
+func(d *D) G(){d.N++}
+func F()int{c:=C{N:1}; d:=&D{N:2};d.G(); return c.N+d.N}`, `Example.F == 4`, ""},
+		{"F", generic + `var G=Identity(1)
+func F()int{G:=2;return G+1}`, `Example.F == 3`, ""},
+		{"F", generic + `var G=Identity(1)
+func F()int{return G+1}`, "", "type parameters"},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}

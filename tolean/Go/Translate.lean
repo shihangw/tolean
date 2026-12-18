@@ -80,9 +80,7 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
-  /-- In packages with generic functions, follow calls rather than matching a
-  function name against every field and local in the package. -/
-  callEdges : Option (List (String × String)) := none
+  preciseReferences : Bool := false
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -267,6 +265,80 @@ def typeIdents (mentioned : List String) (td : TypeDef) : List String :=
       | f => fieldIdents f
   | ty => exprIdents ty
 
+/-- A binding records the declared type when we can recover it without a
+Go type checker. A local of unknown type still hides the package name. -/
+private abbrev Bindings := List (String × Option String)
+
+private def literalType : Expr → Option String
+  | .composite _ (some ty) _ => typeNameOf ty
+  | .paren _ e | .unary _ "&" e => literalType e
+  | _ => none
+
+private def bindingsAfter (env : Bindings) : Stmt → Bindings
+  | .assign _ ":=" lhs rhs => lhs.zipIdx.foldl (fun acc (e, i) => match e with
+    | .ident _ n => (n, rhs[i]?.bind literalType) :: acc
+    | _ => acc) env
+  | .decl _ (.mk _ _ specs) => specs.foldl (fun acc spec => match spec with
+    | .value _ ns ty _ => ns.map (·, ty.bind typeNameOf) ++ acc
+    | _ => acc) env
+  | _ => env
+
+private def referenceNames (env : Bindings) : Expr → List String
+  | .ident _ n => if env.lookup n |>.isSome then [] else [n]
+  | .selector _ obj n =>
+    let ty := match obj with
+      | .ident _ name => (env.lookup name).join
+      | _ => literalType obj
+    (ty.getD "" ++ "." ++ n) :: referenceNames env obj
+  | .composite _ _ elts => elements elts
+  | .keyValue _ _ v => referenceNames env v
+  | .paren _ e | .star _ e | .unary _ _ e => referenceNames env e
+  | .index _ a b | .binary _ _ a b => referenceNames env a ++ referenceNames env b
+  | .sliceExpr _ e lo hi => referenceNames env e ++ optional lo ++ optional hi
+  | .call _ f args _ => referenceNames env f ++ elements args
+  | .typeAssert _ e _ => referenceNames env e
+  | _ => []
+where
+  optional : Option Expr → List String
+    | none => []
+    | some e => referenceNames env e
+  elements : List Expr → List String
+    | [] => []
+    | e :: es => referenceNames env e ++ elements es
+
+private def references (env : Bindings) : Stmt → List String
+  | .block _ ss => statements env ss
+  | .expr _ e | .deferStmt _ e | .incDec _ _ e => referenceNames env e
+  | .ret _ es => es.flatMap (referenceNames env)
+  | .assign _ op lhs rhs =>
+    (if op == ":=" then [] else lhs.flatMap (referenceNames env)) ++ rhs.flatMap (referenceNames env)
+  | .decl _ (.mk _ _ specs) => specs.flatMap fun
+    | .value _ _ _ vs => vs.flatMap (referenceNames env)
+    | _ => []
+  | .ifStmt _ i c b e =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ referenceNames inner c ++ references inner b ++ optional inner e
+  | .range _ op k v xs b =>
+    let inner := if op == some ":=" then bindingsAfter env (.assign default ":=" (k.toList ++ v.toList) []) else env
+    referenceNames env xs ++ references inner b
+  | .forStmt _ i c p b =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ c.toList.flatMap (referenceNames inner) ++ optional inner p ++ references inner b
+  | .switchStmt _ i t _ cs =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optional env i ++ t.toList.flatMap (referenceNames inner) ++ clauses inner cs
+  | .typeSwitch .. | .brk .. | .cont .. => []
+where
+  optional (scope : Bindings) : Option Stmt → List String
+    | none => []
+    | some s => references scope s
+  statements (scope : Bindings) : List Stmt → List String
+    | [] => []
+    | s :: ss => references scope s ++ statements (bindingsAfter scope s) ss
+  clauses (scope : Bindings) : List CaseClause → List String
+    | [] => []
+    | .mk _ es body :: cs => (es.getD []).flatMap (referenceNames scope) ++ statements scope body ++ clauses scope cs
+
 /-- The roots and every package-level declaration they reach. A method is
 reached when its receiver type is reached and its name is mentioned. -/
 def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
@@ -282,19 +354,22 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
       (v.type.map exprIdents).getD [] ++ (v.value.map exprIdents).getD []
     let mentioned := funcIdents ++ valueIdents
     let typeIds := (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
-    let calls := pkg.callEdges.map fun edges => edges.filterMap fun (owner, callee) =>
-      if reached.contains owner then some callee else none
+    let refs := if !pkg.preciseReferences then none else some <|
+      (pkg.funcs.filter (reached.contains ·.name)).flatMap (fun f =>
+        let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
+          f.recv.toList.map (fun (n, t) => (n, some t))
+        references bindings f.body) ++ valueIdents ++ typeIds
     let methods := pkg.funcs.filterMap fun f =>
       match f.recv with
       | some (_, t) =>
         let method := (f.name.drop (t.length + 1)).toString
-        if reached.contains t && mentioned.contains method && calls.all (·.contains ("." ++ method)) then
+        if reached.contains t && mentioned.contains method && refs.all (fun rs => rs.contains ("." ++ method) || rs.contains f.name) then
           some f.name
         else none
       | none => none
     let dependencies := (mentioned ++ typeIds).filter known.contains
     let dependencies := dependencies.filter fun n =>
-      calls.all (·.contains n) || !pkg.funcs.any (·.name == n)
+      refs.all (·.contains n) || pkg.types.any (·.name == n)
     for m in dependencies ++ methods do
       if !reached.contains m then
         reached := reached ++ [m]
@@ -1455,12 +1530,10 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
   let mut parsed := []
   let mut generics := []
-  let mut calls := []
   for (path, src) in files do
     let tokens ← (lex src).mapError (·.render path)
     match Parse.parseFile.run { tokens, genericFunctions := some [] } with
     | .ok f st =>
-      calls := (path, st.calls) :: calls
       parsed := parsed ++ [(path, f)]
       for (name, span) in st.genericFunctions.getD [] do
         generics := (name, path, span) :: generics
@@ -1469,18 +1542,7 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
   let names := generics.map (·.1)
   let mut pkg := allDeclarations
   unless names.isEmpty do
-    let mut edges := []
-    let before := fun (a b : Pos) => a.line < b.line || (a.line == b.line && a.col <= b.col)
-    for (file, sites) in calls do
-      for (callee, site) in sites do
-        let encloses := fun (sp : Span) => before sp.start site.start && before site.stop sp.stop
-        let owner := pkg.funcs.find? fun f => f.file == file && encloses f.span
-        if let some f := owner then
-          edges := (f.name, callee) :: edges
-        else
-          for v in pkg.values do
-            if v.file == file && encloses v.span then edges := (v.name, callee) :: edges
-    pkg := { pkg with callEdges := some edges }
+    pkg := { pkg with preciseReferences := true }
     let reached := closure pkg cfg.roots
     for (name, path, span) in generics do
       if reached.contains name then
