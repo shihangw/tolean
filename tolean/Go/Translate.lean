@@ -89,6 +89,7 @@ structure Local where
   lean : String
   ty : Ty
   ownedPointer : Bool := false
+  rangeBinder : Bool := false
 deriving Inhabited
 
 /-- What `return`, `break` and `continue` mean where a statement stands. -/
@@ -420,9 +421,9 @@ def freshName (base : String) : TM String := do
   modify fun s => { s with used := name :: s.used }
   return name
 
-def declare (go : String) (ty : Ty) (ownedPointer := false) : TM Local := do
+def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false) : TM Local := do
   let lean ← if go == "_" then pure "_" else freshName go
-  let l : Local := { go, lean, ty, ownedPointer }
+  let l : Local := { go, lean, ty, ownedPointer, rangeBinder }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
     | [] => { s with scopes := [[l]] }
@@ -991,6 +992,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     if let .ident _ n := target then
       let dst ← if op == ":=" then inCurrentScope n else lookupLocal n
       if let some l := dst then
+        if l.rangeBinder then fail s "cannot assign to a range variable"
         if l.ownedPointer || (l.ty matches .localMap ..) then fail s "cannot reassign a local pointer or map"
   match op, lhs, rhs with
   | ":=", [.ident _ n], [.unary _ "&" (.composite cs (some ty) elts)] =>
@@ -1135,10 +1137,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   modify fun st => { st with scopes := [[], fixed.toList ++ written.toList ++ erasedLocals] }
   modify fun st => { st with used := (fixed.toList ++ written.toList).map (·.lean) }
   let idx ← match key with
-    | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int) >>= fun l => pure l.lean
+    | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int (rangeBinder := true)) >>= fun l => pure l.lean
     | _ => freshName "i"
   let elem ← match value with
-    | some (.ident _ v) => if v == "_" then freshName "x" else (declare v elemTy) >>= fun l => pure l.lean
+    | some (.ident _ v) => if v == "_" then freshName "x" else (declare v elemTy (rangeBinder := true)) >>= fun l => pure l.lean
     | _ => freshName "x"
   let restName ← freshName "rest"
   let fixedNames := fixed.toList.map (·.lean)
@@ -1147,7 +1149,9 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   let bodyStmts := match body with
     | .block _ ss => ss
     | other => [other]
+  pushScope
   let bodyLines ← transStmts loopMode 2 bodyStmts
+  popScope
   let tail := if endsBlock bodyStmts then []
     else [indent 2 s!"{loopName} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
   let sigmaBinder := if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
@@ -1454,7 +1458,11 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     | .error e _ => throw (e.render path)
   let allDeclarations ← readPkg parsed
   let names := generics.map (·.1)
-  let pkg := { allDeclarations with funcs := allDeclarations.funcs.filter (!names.contains ·.name) }
+  let called := calls.flatMap fun (_, sites) => sites.map (·.1)
+  let selected := allDeclarations.funcs.filter fun f =>
+    !names.contains f.name && (names.isEmpty || f.recv.isSome || cfg.roots.contains f.name ||
+      called.contains f.name)
+  let pkg := { allDeclarations with funcs := selected }
   let reached := if names.isEmpty then [] else closure pkg cfg.roots
   for (name, path, span) in generics do
     if cfg.roots.contains name then
