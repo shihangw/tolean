@@ -51,6 +51,11 @@ func(c *C) Print(l Logger){if c.N==0 { c:=1; c++; l.Log(c) } }`, `true`, ""},
 		{"F", `type C struct{N int}
 func(c *C) Inc(){switch c.N {case 0: c.N++; return; default: c.N+=2; return}}
 func F()int {c:=&C{}; c.Inc();return c.N}`, `Example.F == 1`, ""},
+		{"F", generic + `func G[T any](x T)T{return Identity(x)}
+func F(G int)int{return G+1}`, `Example.F 2 == 3`, ""},
+		{"F", `func F(s string)(int,bool){m:=make(map[int]int);m[len(s)]=1;v,ok:=m[2];return v,ok}`, `Example.F "é" == (1,true)`, ""},
+		{"F", `func F(nil int)(int,bool){m:=make(map[int]int);m[nil]=1;v,ok:=m[2];return v,ok}`, `Example.F 2 == (1,true)`, ""},
+		{"F", `func F(List int)(int,bool){m:=make(map[int]int);m[List]=3;v,ok:=m[List];return v,ok}`, `Example.F 2 == (3,true)`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}

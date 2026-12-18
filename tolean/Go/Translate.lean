@@ -336,7 +336,7 @@ partial def leanType (t : Ty) : TM String := do
   | .context => return "Go.Context"
   | .slice e => return s!"(List {← leanType e})"
   | .array n e => return s!"(Vector {← leanType e} {n})"
-  | .localMap k v => return s!"(List ({← leanType k} × {← leanType v}))"
+  | .localMap k v => return s!"(_root_.List (_root_.{← leanType k} × _root_.{← leanType v}))"
   | .tuple [] => return "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
@@ -496,16 +496,16 @@ statements bind them first. -/
 partial def transExpr (e : Expr) : TM (String × Ty) := do
   match e with
   | .ident s n =>
+    if let some l ← lookupLocal n then
+      if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
+      if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
+      if l.ty matches .localMap .. then fail s "a local map cannot be copied or escape"
+      return (l.lean, l.ty)
     match n with
     | "true" => return ("true", .bool)
     | "false" => return ("false", .bool)
     | "nil" => return ("none", .nil)
     | _ =>
-      if let some l ← lookupLocal n then
-        if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
-        if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
-        if l.ty matches .localMap .. then fail s "a local map cannot be copied or escape"
-        return (l.lean, l.ty)
       let pkg := (← get).pkg
       if let some v := pkg.values.find? (·.name == n) then
         let ty ← match v.type with
@@ -581,7 +581,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
 the right zero value: `none` for an error, `[]` for a slice. -/
 partial def transExprAs (e : Expr) (expected : Ty) : TM String := do
   match e with
-  | .ident _ "nil" => zeroOf expected
+  | .ident _ "nil" =>
+    if (← lookupLocal "nil").isSome then return (← transExpr e).1
+    zeroOf expected
   | _ => return (← transExpr e).1
 
 partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (String × Ty) := do
@@ -609,7 +611,8 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
   match ← stdCallee callee, callee with
   | _, .ident _ "len" =>
-    let (x, _) ← transExpr args.head!
+    let (x, ty) ← transExpr args.head!
+    if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
     return (s!"(Int.ofNat ({x}).length)", .int)
   | _, .ident _ "append" =>
     let (xs, t) ← transExpr args.head!
@@ -1449,8 +1452,10 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
       for (name, span) in st.genericFunctions.getD [] do
         generics := (name, path, span) :: generics
     | .error e _ => throw (e.render path)
-  let pkg ← readPkg parsed
-  let reached := closure pkg cfg.roots
+  let allDeclarations ← readPkg parsed
+  let names := generics.map (·.1)
+  let pkg := { allDeclarations with funcs := allDeclarations.funcs.filter (!names.contains ·.name) }
+  let reached := if names.isEmpty then [] else closure pkg cfg.roots
   for (name, path, span) in generics do
     if cfg.roots.contains name then
       throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
@@ -1459,15 +1464,13 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
         if callee != name then continue
         let before := fun (a b : Pos) => a.line < b.line || (a.line == b.line && a.col <= b.col)
         let encloses := fun (sp : Span) => before sp.start site.start && before site.stop sp.stop
-        let owner := pkg.funcs.find? fun f => f.file == file && encloses f.span
+        let owner := allDeclarations.funcs.find? fun f => f.file == file && encloses f.span
         let value := pkg.values.find? fun v => v.file == file && encloses v.span
         let enclosingName := (owner.map (·.name)) <|> (value.map (·.name))
         if enclosingName.all reached.contains then
           throw s!"{file}:{site.start.line}:{site.start.col}: type parameters are not supported"
   -- A field or parameter can share the name of a generic function. Do not
   -- let the conservative name closure send that function to either translator.
-  let names := generics.map (·.1)
-  let pkg := { pkg with funcs := pkg.funcs.filter (!names.contains ·.name) }
   parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun
     | .func _ none n .. => !names.contains n
     | _ => true })
