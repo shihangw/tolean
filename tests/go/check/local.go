@@ -90,6 +90,16 @@ func F()int{c:=C{N:1};d:=D{G:2};return c.N+(d).G}`, `Example.F == 3`, ""},
 		{"F", generic + `type S struct{Identity int}
 var s=S{Identity:1}
 func F()int{return s.Identity}`, `Example.F == 1`, ""},
+		{"F", generic + `type C struct{N int}
+type D struct{N int}
+func(d D) G()int{return d.N}
+func(c *C) G(){c.N=Identity(c.N)}
+func F(x D)int{c:=C{N:1}; d:=x; return c.N+d.G()}`, `Example.F {N:=2} == 3`, ""},
+		{"F", `type C struct{N int}
+type D struct{N int}
+func(c *C) Add(x D){c.N+=x.Value()}
+func(x D)Value()int{return x.N}
+func F()int{c:=&C{};c.Add(D{N:2});return c.N}`, `Example.F == 2`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}

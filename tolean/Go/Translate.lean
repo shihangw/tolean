@@ -274,19 +274,19 @@ private def literalType : Expr → Option String
   | .paren _ e | .unary _ "&" e => literalType e
   | _ => none
 
+private def receiverType (env : Bindings) : Expr → Option String
+  | .paren _ e => receiverType env e
+  | .ident _ name => (env.lookup name).join
+  | e => literalType e
+
 private def bindingsAfter (env : Bindings) : Stmt → Bindings
   | .assign _ ":=" lhs rhs => lhs.zipIdx.foldl (fun acc (e, i) => match e with
-    | .ident _ n => (n, rhs[i]?.bind literalType) :: acc
+    | .ident _ n => (n, rhs[i]?.bind (receiverType env)) :: acc
     | _ => acc) env
   | .decl _ (.mk _ _ specs) => specs.foldl (fun acc spec => match spec with
     | .value _ ns ty _ => ns.map (·, ty.bind typeNameOf) ++ acc
     | _ => acc) env
   | _ => env
-
-private def receiverType (env : Bindings) : Expr → Option String
-  | .paren _ e => receiverType env e
-  | .ident _ name => (env.lookup name).join
-  | e => literalType e
 
 private def referenceNames (env : Bindings) : Expr → List String
   | .ident _ n => if env.lookup n |>.isSome then [] else [n]
@@ -344,6 +344,11 @@ where
     | [] => []
     | .mk _ es body :: cs => (es.getD []).flatMap (referenceNames scope) ++ statements scope body ++ clauses scope cs
 
+private def FuncDef.referencesInBody (f : FuncDef) : List String :=
+  let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
+    f.recv.toList.map (fun (n, t) => (n, some t))
+  references bindings f.body
+
 /-- The roots and every package-level declaration they reach. A method is
 reached when its receiver type is reached and its name is mentioned. -/
 def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
@@ -360,10 +365,7 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
     let mentioned := funcIdents ++ valueIdents
     let typeIds := (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
     let refs := if !pkg.preciseReferences then none else some <|
-      (pkg.funcs.filter (reached.contains ·.name)).flatMap (fun f =>
-        let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
-          f.recv.toList.map (fun (n, t) => (n, some t))
-        references bindings f.body) ++
+      (pkg.funcs.filter (reached.contains ·.name)).flatMap FuncDef.referencesInBody ++
       (pkg.values.filter (reached.contains ·.name)).flatMap (fun v =>
         v.value.toList.flatMap (referenceNames [])) ++ typeIds
     let methods := pkg.funcs.filterMap fun f =>
@@ -1433,12 +1435,13 @@ def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
   topoOrder (funcs.map (·.name)) fun n =>
     let deps := declDeps pkg n
-    let updates := funcs.filterMap fun f =>
-      if f.updatesReceiver && deps.contains ((f.name.splitOn ".").getLast?.getD "")
-      then some f.name else none
-    deps ++ updates ++ (match n.splitOn "." with
-      | [_, m] => funcs.filter (fun f => !f.updatesReceiver && (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
-      | _ => [])
+    let refs := (funcs.find? (·.name == n)).toList.flatMap FuncDef.referencesInBody
+    let methods := funcs.filterMap fun f => do
+      let (_, t) ← f.recv
+      let suffix := (f.name.drop t.length).toString
+      guard (refs.contains f.name || refs.contains suffix)
+      return f.name
+    deps ++ methods
 
 /-- The order in which `Pure` translates the functions that it may accept:
 those without effects, each after the functions it calls. A certificate
