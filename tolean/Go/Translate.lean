@@ -283,19 +283,24 @@ private def bindingsAfter (env : Bindings) : Stmt → Bindings
     | _ => acc) env
   | _ => env
 
+private def receiverType (env : Bindings) : Expr → Option String
+  | .paren _ e => receiverType env e
+  | .ident _ name => (env.lookup name).join
+  | e => literalType e
+
 private def referenceNames (env : Bindings) : Expr → List String
   | .ident _ n => if env.lookup n |>.isSome then [] else [n]
-  | .selector _ obj n =>
-    let ty := match obj with
-      | .ident _ name => (env.lookup name).join
-      | _ => literalType obj
-    (ty.getD "" ++ "." ++ n) :: referenceNames env obj
+  | .selector _ obj _ => referenceNames env obj
   | .composite _ _ elts => elements elts
   | .keyValue _ _ v => referenceNames env v
   | .paren _ e | .star _ e | .unary _ _ e => referenceNames env e
   | .index _ a b | .binary _ _ a b => referenceNames env a ++ referenceNames env b
   | .sliceExpr _ e lo hi => referenceNames env e ++ optional lo ++ optional hi
-  | .call _ f args _ => referenceNames env f ++ elements args
+  | .call _ f args _ =>
+    let names := referenceNames env f ++ elements args
+    match f with
+    | .selector _ obj n => ((receiverType env obj).getD "" ++ "." ++ n) :: names
+    | _ => names
   | .typeAssert _ e _ => referenceNames env e
   | _ => []
 where
@@ -358,7 +363,9 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
       (pkg.funcs.filter (reached.contains ·.name)).flatMap (fun f =>
         let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
           f.recv.toList.map (fun (n, t) => (n, some t))
-        references bindings f.body) ++ valueIdents ++ typeIds
+        references bindings f.body) ++
+      (pkg.values.filter (reached.contains ·.name)).flatMap (fun v =>
+        v.value.toList.flatMap (referenceNames [])) ++ typeIds
     let methods := pkg.funcs.filterMap fun f =>
       match f.recv with
       | some (_, t) =>
