@@ -24,6 +24,23 @@ func (c *Counter) Inc() { c.N = c.N + 1 }
 `
 	for _, tc := range []struct{ root, body, guard, refusal string }{
 		{"AddOne", generic + `func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
+		{"F", generic + `func F(Identity int) int { return Identity+1 }`, `Example.F 4 == 5`, ""},
+		{"F", generic + `type S struct{Identity int}
+func F() int { s:=S{Identity:1}; return s.Identity }`, `Example.F == 1`, ""},
+		{"F", `func F(false bool) (bool,bool) { m:=make(map[int]bool); v,ok:=m[1]; return v,ok }`, `Example.F true == (false,false)`, ""},
+		{"F", `const entry = 3
+func F() int {m:=make(map[int]int); m[1]=4; v,_:=m[1]; return v+entry}`, `Example.F == 7`, ""},
+		{"F", `type A struct{N int}
+type B struct{N int}
+func F()int{a:=&A{}; b:=&B{}; a.Inc(); b.Inc();return a.N+b.N}
+func(a *A)Inc(){a.N++}
+func(b *B)Inc(){b.N++}`, `Example.F == 2`, ""},
+		{"F", `type C struct{N int}
+func(c *C) Inc(){if c.N==0 {c.N++;return} else {c.N+=2;return}}
+func F()int {C:=&C{}; C.Inc();return C.N}`, `Example.F == 1`, ""},
+		{"C.Print", `type C struct{ N int }
+type Logger interface{ Log(n int) }
+func(c *C) Print(l Logger){ l.Log(c.N) }`, `true`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}

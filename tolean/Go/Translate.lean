@@ -80,6 +80,7 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
+  genericFunctions : List String := []
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -607,6 +608,10 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
+  let generic := match callee with
+    | .ident _ n | .index _ (.ident _ n) _ => some n
+    | _ => none
+  if generic.any (← get).pkg.genericFunctions.contains then fail s "type parameters are not supported"
   match ← stdCallee callee, callee with
   | _, .ident _ "len" =>
     let (x, _) ← transExpr args.head!
@@ -804,6 +809,20 @@ partial def assignedNames : Stmt → List String
     ((i.map assignedNames).getD []) ++ cs.flatMap fun (.mk _ _ body) => body.flatMap assignedNames
   | _ => []
 
+def FuncDef.updatesReceiver (f : FuncDef) : Bool :=
+  f.pointerReceiver && f.results.isEmpty && f.recv.any fun (r, _) => (assignedNames f.body).contains r
+
+def exits : Stmt → Bool
+  | .ret .. | .brk _ | .cont _ => true
+  | .block _ body => blockExits body
+  | .ifStmt _ _ _ yes (some no) => exits yes && exits no
+  | _ => false
+where
+  blockExits : List Stmt → Bool
+    | [] => false
+    | [last] => exits last
+    | _ :: rest => blockExits rest
+
 /-- The last statement always leaves the block. -/
 def endsBlock : List Stmt → Bool
   | [] => false
@@ -858,10 +877,10 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
           let .named tn := l.ty | fail s "expected a struct pointer"
           let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}")
             | fail s "unknown pointer method"
-          unless f.pointerReceiver && f.results.isEmpty && args.length == f.params.length do
+          unless f.updatesReceiver && args.length == f.params.length do
             fail s "only pointer methods without results can update a local"
           if mode matches .loop .. then fail s "pointer updates in a range are not supported"
-          let call := s!"{leanName tn}.{leanName method} {l.lean}{← transArgs f args}"
+          let call := s!"{l.lean}.{leanName method}{← transArgs f args}"
           return [indent depth s!"{l.lean} := {call}"]
     match ← transEffectCall? e with
     | some (action, _) => return [indent depth s!"let _ ← {action}"]
@@ -1002,9 +1021,14 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     if let some l ← lookupLocal n then
       if let .localMap kt vt := l.ty then
         unless op == ":=" || op == "=" do fail s "expected a map lookup assignment"
+        let pkg := (← get).pkg
+        let reserved := pkg.values.map (leanName ·.name) ++ pkg.funcs.map (leanName ·.name) ++
+          pkg.types.map (leanName ·.name)
+        modify fun st => { st with used := reserved ++ st.used }
         let tmp ← freshName "entry"
-        let mut lines := [indent depth s!"let {tmp} := List.lookup {← transExprAs key kt} {l.lean}"]
-        for (target, ty, value) in [(a, vt, s!"{tmp}.getD {← zeroOf vt}"), (b, Ty.bool, s!"{tmp}.isSome")] do
+        let zero ← if vt == .bool then pure ".false" else zeroOf vt
+        let mut lines := [indent depth s!"let {tmp} := _root_.List.lookup {← transExprAs key kt} {l.lean}"]
+        for (target, ty, value) in [(a, vt, s!"{tmp}.getD {zero}"), (b, Ty.bool, s!"{tmp}.isSome")] do
           let .ident _ name := target | fail s "map lookup results need local names"
           if name == "_" then continue
           let existing ← if op == ":=" then inCurrentScope name else lookupLocal name
@@ -1217,7 +1241,7 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
 
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
-  let update := f.pointerReceiver && f.results.isEmpty
+  let update := f.updatesReceiver
   let assigned := assignedNames f.body ++ (if update then (f.recv.map (·.1)).toList else [])
   modify fun s => { s with file := f.file, scopes := [[]], used := [], receiver := none }
   modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
@@ -1254,7 +1278,7 @@ def transFunc (f : FuncDef) : TM String := do
     else none
   let mut lines ← transStmts .top 1 body
   if let some l := (← get).receiver then
-    unless endsBlock body do lines := lines ++ [indent 1 s!"return {l.lean}"]
+    unless exits f.body do lines := lines ++ [indent 1 s!"return {l.lean}"]
   let open_ := if isEff || isPanic then "do" else "Id.run do"
   let name := match f.recv with
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
@@ -1310,10 +1334,10 @@ def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
   topoOrder (funcs.map (·.name)) fun n =>
     let deps := declDeps pkg n
     let updates := funcs.filterMap fun f =>
-      if f.pointerReceiver && f.results.isEmpty && deps.contains ((f.name.splitOn ".").getLast?.getD "")
+      if f.updatesReceiver && deps.contains ((f.name.splitOn ".").getLast?.getD "")
       then some f.name else none
     deps ++ updates ++ (match n.splitOn "." with
-      | [_, m] => funcs.filter (fun f => (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
+      | [_, m] => funcs.filter (fun f => !f.updatesReceiver && (f.name.splitOn ".").getLast? == some m) |>.map (·.name)
       | _ => [])
 
 /-- The order in which `Pure` translates the functions that it may accept:
@@ -1417,16 +1441,21 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     let tokens ← (lex src).mapError (·.render path)
     match Parse.parseFile.run { tokens, genericFunctions := some [] } with
     | .ok f st =>
-      parsed := parsed ++ [(path, f)]
+      -- A field or parameter can have the same name as a generic function.
+      -- Keep the name for diagnostics, but never give its body to either translator.
+      let names := (st.genericFunctions.getD []).map (·.1)
+      let decls := f.decls.filter fun
+        | .func _ none n .. => !names.contains n
+        | _ => true
+      parsed := parsed ++ [(path, { f with decls })]
       for (name, span) in st.genericFunctions.getD [] do
         generics := (name, path, span) :: generics
     | .error e _ => throw (e.render path)
   let pkg ← readPkg parsed
-  unless generics.isEmpty do
-    let reached := closure pkg cfg.roots
-    for (name, path, span) in generics do
-      if reached.contains name then
-        throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
+  let pkg := { pkg with genericFunctions := generics.map (·.1) }
+  for (name, path, span) in generics do
+    if cfg.roots.contains name then
+      throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
   -- Every identifier in the package, so the state type parameter avoids them.
   let idents := files.flatMap fun (_, src) => match lex src with
     | .ok tokens => tokens.toList.filterMap fun (t : Token) => match t.kind with
