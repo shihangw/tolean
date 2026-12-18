@@ -66,6 +66,14 @@ func Unused()int{return G()}
 func F()int{G:=2;return G}`, `Example.F == 2`, ""},
 		{"F", `func F() int {m:=make(map[int]int);m[2]=1;for _,k:=range []int{2}{k,ok:=m[k];if ok{return k}};return 0}`, `Example.F == 1`, ""},
 		{"F", `func F() int {m:=make(map[int]int);m[2]=1;var ok bool;for _,k:=range []int{2}{k,ok=m[k];if ok{return k}};return 0}`, "", "cannot assign to a range variable"},
+		{"F", generic + `type C struct{N int}
+func(c C) G()int{return Identity(c.N)}
+func F()int{c:=C{N:1}; G:=2; return c.N+G}`, `Example.F == 3`, ""},
+		{"F", generic + `type C struct{N int}
+func(c C) G()int{return Identity(c.N)}
+func F()int{c:=C{N:1}; return c.G()}`, "", "type parameters"},
+		{"F", `func append(xs []int,x int)[]int{return xs}
+func F()(int,bool){m:=make(map[int]int);m[len(append([]int{},1))]=3;v,ok:=m[0];return v,ok}`, `Example.F == (3,true)`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}

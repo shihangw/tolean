@@ -282,20 +282,19 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
       (v.type.map exprIdents).getD [] ++ (v.value.map exprIdents).getD []
     let mentioned := funcIdents ++ valueIdents
     let typeIds := (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
+    let calls := pkg.callEdges.map fun edges => edges.filterMap fun (owner, callee) =>
+      if reached.contains owner then some callee else none
     let methods := pkg.funcs.filterMap fun f =>
       match f.recv with
       | some (_, t) =>
-        if reached.contains t && mentioned.contains (f.name.drop (t.length + 1)).toString then
+        let method := (f.name.drop (t.length + 1)).toString
+        if reached.contains t && mentioned.contains method && calls.all (·.contains ("." ++ method)) then
           some f.name
         else none
       | none => none
     let dependencies := (mentioned ++ typeIds).filter known.contains
-    let dependencies := match pkg.callEdges with
-      | none => dependencies
-      | some edges =>
-        let calls := edges.filterMap fun (owner, callee) =>
-          if reached.contains owner then some callee else none
-        dependencies.filter fun n => calls.contains n || !pkg.funcs.any (·.name == n)
+    let dependencies := dependencies.filter fun n =>
+      calls.all (·.contains n) || !pkg.funcs.any (·.name == n)
     for m in dependencies ++ methods do
       if !reached.contains m then
         reached := reached ++ [m]
@@ -620,15 +619,6 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
   match ← stdCallee callee, callee with
-  | _, .ident _ "append" =>
-    let (xs, t) ← transExpr args.head!
-    let items ← args.tail.mapM fun a => do return (← transExpr a).1
-    return (s!"({xs} ++ [{", ".intercalate items}])", t)
-  | _, .ident _ "make" =>
-    let ty ← resolveType args.head!
-    match args[1]? with
-    | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
-    | _ => fail s "only make([]T, 0, …) is supported"
   | some "fmt.Errorf", _ =>
     match args with
     | .lit fs .string raw :: inner :: _ =>
@@ -659,6 +649,15 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"(← {leanName name}{argStrs})", resultTy results)
       return (s!"({leanName name}{argStrs})", resultTy results)
     | none =>
+      if name == "append" then
+        let (xs, t) ← transExpr args.head!
+        let items ← args.tail.mapM fun a => do return (← transExpr a).1
+        return (s!"({xs} ++ [{", ".intercalate items}])", t)
+      if name == "make" then
+        let ty ← resolveType args.head!
+        return ← match args[1]? with
+        | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
+        | _ => fail s "only make([]T, 0, …) is supported"
       if name == "len" then
         let (x, ty) ← transExpr args.head!
         if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)

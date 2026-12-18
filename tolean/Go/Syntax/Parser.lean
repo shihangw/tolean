@@ -37,6 +37,7 @@ namespace Parse
 
 def calledName : Expr → Option (String × Span)
   | .ident sp n => some (n, sp)
+  | .selector sp _ n => some ("." ++ n, sp)
   | .paren _ e | .index _ e _ => calledName e
   | _ => none
 
