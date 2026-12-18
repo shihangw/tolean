@@ -501,31 +501,30 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
       if l.ty matches .localMap .. then fail s "a local map cannot be copied or escape"
       return (l.lean, l.ty)
+    let pkg := (← get).pkg
+    if let some v := pkg.values.find? (·.name == n) then
+      let ty ← match v.type with
+        | some t => resolveType t
+        | none => match v.value with
+          | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
+            if pkg.importsAs v.file q "errors" then pure .error
+            else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
+          | some val => do
+            -- The initializer belongs to the package scope of its own
+            -- file, not to the caller: no local of the caller hides an
+            -- import, and the file's imports are the ones that count.
+            let saved ← get
+            modify fun st => { st with file := v.file, scopes := [[]] }
+            let (_, t) ← transExpr val
+            modify fun st => { st with file := saved.file, scopes := saved.scopes }
+            pure t
+          | none => fail s s!"'{n}' has no type"
+      return (leanName n, ty)
     match n with
     | "true" => return ("true", .bool)
     | "false" => return ("false", .bool)
     | "nil" => return ("none", .nil)
-    | _ =>
-      let pkg := (← get).pkg
-      if let some v := pkg.values.find? (·.name == n) then
-        let ty ← match v.type with
-          | some t => resolveType t
-          | none => match v.value with
-            | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
-              if pkg.importsAs v.file q "errors" then pure .error
-              else fail s s!"'{n}' calls {q}.New, which is not errors.New of the standard library"
-            | some val => do
-              -- The initializer belongs to the package scope of its own
-              -- file, not to the caller: no local of the caller hides an
-              -- import, and the file's imports are the ones that count.
-              let saved ← get
-              modify fun st => { st with file := v.file, scopes := [[]] }
-              let (_, t) ← transExpr val
-              modify fun st => { st with file := saved.file, scopes := saved.scopes }
-              pure t
-            | none => fail s s!"'{n}' has no type"
-        return (leanName n, ty)
-      fail s s!"unknown name '{n}'"
+    | _ => fail s s!"unknown name '{n}'"
   | .lit s .int raw => return (← intLiteral s raw, .int)
   | .lit s .string raw => return ((← stringValue s raw).quote, .string)
   | .lit s _ _ => fail s "this literal is not supported"
@@ -582,7 +581,7 @@ the right zero value: `none` for an error, `[]` for a slice. -/
 partial def transExprAs (e : Expr) (expected : Ty) : TM String := do
   match e with
   | .ident _ "nil" =>
-    if (← lookupLocal "nil").isSome then return (← transExpr e).1
+    if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then return (← transExpr e).1
     zeroOf expected
   | _ => return (← transExpr e).1
 
@@ -610,10 +609,6 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
   match ← stdCallee callee, callee with
-  | _, .ident _ "len" =>
-    let (x, ty) ← transExpr args.head!
-    if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
-    return (s!"(Int.ofNat ({x}).length)", .int)
   | _, .ident _ "append" =>
     let (xs, t) ← transExpr args.head!
     let items ← args.tail.mapM fun a => do return (← transExpr a).1
@@ -652,7 +647,12 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       if (← get).panicking.contains name then
         return (s!"(← {leanName name}{argStrs})", resultTy results)
       return (s!"({leanName name}{argStrs})", resultTy results)
-    | none => fail s s!"unknown function '{name}'"
+    | none =>
+      if name == "len" then
+        let (x, ty) ← transExpr args.head!
+        if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
+        return (s!"(Int.ofNat ({x}).length)", .int)
+      fail s s!"unknown function '{name}'"
   | _, .selector _ obj method =>
     let (x, t) ← transExpr obj
     match ← underlying t with
@@ -1132,7 +1132,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- Erased locals stay known as erased, so that statements reading them are
   -- erased inside the loop too.
   let erasedLocals := visible.filter (·.ty == .erased)
-  modify fun st => { st with scopes := [fixed.toList ++ written.toList ++ erasedLocals] }
+  modify fun st => { st with scopes := [[], fixed.toList ++ written.toList ++ erasedLocals] }
   modify fun st => { st with used := (fixed.toList ++ written.toList).map (·.lean) }
   let idx ← match key with
     | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int) >>= fun l => pure l.lean
