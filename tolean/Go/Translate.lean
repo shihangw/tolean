@@ -80,7 +80,6 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
-  genericFunctions : List String := []
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -608,10 +607,6 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
-  let generic := match callee with
-    | .ident _ n | .index _ (.ident _ n) _ => some n
-    | _ => none
-  if generic.any (← get).pkg.genericFunctions.contains then fail s "type parameters are not supported"
   match ← stdCallee callee, callee with
   | _, .ident _ "len" =>
     let (x, _) ← transExpr args.head!
@@ -794,30 +789,37 @@ partial def checkErasable (st : Stmt) : TM Unit := do
 def indent (n : Nat) (line : String) : String := "".pushn ' ' (2 * n) ++ line
 
 /-- Locals declared outside `body` that it assigns with `=`, `op=` or `++`. -/
-partial def assignedNames : Stmt → List String
-  | .assign _ ":=" [a, b] [.index ..] => [a, b].filterMap targetRoot
-  | .assign _ op lhs _ =>
-    if op == ":=" then [] else lhs.filterMap targetRoot
-  | .incDec _ _ t => (targetRoot t).toList
-  | .block _ ss => ss.flatMap assignedNames
+partial def assignedNames (fieldsOnly : Bool) : Stmt → List String
+  | .assign _ ":=" [a, b] [.index ..] => if fieldsOnly then [] else [a, b].filterMap targetRoot
+  | .assign _ op lhs _ => if op == ":=" then [] else lhs.filterMap assigned
+  | .incDec _ _ t => (assigned t).toList
+  | .block _ ss => ss.flatMap (assignedNames fieldsOnly)
   | .ifStmt _ i _ b e =>
-    ((i.map assignedNames).getD []) ++ assignedNames b ++ ((e.map assignedNames).getD [])
+    (i.toList ++ [b] ++ e.toList).flatMap (assignedNames fieldsOnly)
   | .forStmt _ i _ p b =>
-    ((i.map assignedNames).getD []) ++ ((p.map assignedNames).getD []) ++ assignedNames b
-  | .range _ _ _ _ _ b => assignedNames b
+    (i.toList ++ p.toList ++ [b]).flatMap (assignedNames fieldsOnly)
+  | .range _ _ _ _ _ b => assignedNames fieldsOnly b
   | .switchStmt _ i _ _ cs =>
-    ((i.map assignedNames).getD []) ++ cs.flatMap fun (.mk _ _ body) => body.flatMap assignedNames
+    (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames fieldsOnly)
   | _ => []
+where
+  assigned (e : Expr) := if fieldsOnly && !(e matches .selector ..) then none else targetRoot e
 
 def FuncDef.updatesReceiver (f : FuncDef) : Bool :=
-  f.pointerReceiver && f.results.isEmpty && f.recv.any fun (r, _) => (assignedNames f.body).contains r
+  f.pointerReceiver && f.results.isEmpty && f.recv.any fun (r, _) => (assignedNames true f.body).contains r
 
 def exits : Stmt → Bool
   | .ret .. | .brk _ | .cont _ => true
   | .block _ body => blockExits body
   | .ifStmt _ _ _ yes (some no) => exits yes && exits no
+  | .switchStmt _ _ _ _ clauses =>
+    clauses.any (fun (.mk _ es _) => es.isNone) &&
+      allExit clauses
   | _ => false
 where
+  allExit : List CaseClause → Bool
+    | [] => true
+    | .mk _ _ body :: rest => blockExits body && allExit rest
   blockExits : List Stmt → Bool
     | [] => false
     | [last] => exits last
@@ -1107,7 +1109,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
-  let assigned := assignedNames body
+  let assigned := assignedNames false body
   let visible := st.scopes.flatten
   let mut seen : List String := []
   let mut fixed : Array Local := #[]
@@ -1242,7 +1244,7 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := f.updatesReceiver
-  let assigned := assignedNames f.body ++ (if update then (f.recv.map (·.1)).toList else [])
+  let assigned := assignedNames false f.body ++ (if update then (f.recv.map (·.1)).toList else [])
   modify fun s => { s with file := f.file, scopes := [[]], used := [], receiver := none }
   modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
   let isPanic := (← get).panicking.contains f.name
@@ -1437,25 +1439,38 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
   let mut parsed := []
   let mut generics := []
+  let mut calls := []
   for (path, src) in files do
     let tokens ← (lex src).mapError (·.render path)
     match Parse.parseFile.run { tokens, genericFunctions := some [] } with
     | .ok f st =>
-      -- A field or parameter can have the same name as a generic function.
-      -- Keep the name for diagnostics, but never give its body to either translator.
-      let names := (st.genericFunctions.getD []).map (·.1)
-      let decls := f.decls.filter fun
-        | .func _ none n .. => !names.contains n
-        | _ => true
-      parsed := parsed ++ [(path, { f with decls })]
+      calls := (path, st.calls) :: calls
+      parsed := parsed ++ [(path, f)]
       for (name, span) in st.genericFunctions.getD [] do
         generics := (name, path, span) :: generics
     | .error e _ => throw (e.render path)
   let pkg ← readPkg parsed
-  let pkg := { pkg with genericFunctions := generics.map (·.1) }
+  let reached := closure pkg cfg.roots
   for (name, path, span) in generics do
     if cfg.roots.contains name then
       throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
+    for (file, sites) in calls do
+      for (callee, site) in sites do
+        if callee != name then continue
+        let before := fun (a b : Pos) => a.line < b.line || (a.line == b.line && a.col <= b.col)
+        let encloses := fun (sp : Span) => before sp.start site.start && before site.stop sp.stop
+        let owner := pkg.funcs.find? fun f => f.file == file && encloses f.span
+        let value := pkg.values.find? fun v => v.file == file && encloses v.span
+        let enclosingName := (owner.map (·.name)) <|> (value.map (·.name))
+        if enclosingName.all reached.contains then
+          throw s!"{file}:{site.start.line}:{site.start.col}: type parameters are not supported"
+  -- A field or parameter can share the name of a generic function. Do not
+  -- let the conservative name closure send that function to either translator.
+  let names := generics.map (·.1)
+  let pkg := { pkg with funcs := pkg.funcs.filter (!names.contains ·.name) }
+  parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun
+    | .func _ none n .. => !names.contains n
+    | _ => true })
   -- Every identifier in the package, so the state type parameter avoids them.
   let idents := files.flatMap fun (_, src) => match lex src with
     | .ok tokens => tokens.toList.filterMap fun (t : Token) => match t.kind with

@@ -24,6 +24,7 @@ structure ParseState where
   i : Nat := 0
   /-- Only ordinary translation can defer this refusal until it knows the roots. -/
   genericFunctions : Option (List (String × Span)) := none
+  calls : List (String × Span) := []
   /-- The end of the last token read. -/
   lastStop : Pos := ⟨1, 1⟩
   /-- Below zero in the header of `if`, `for` and `switch`; see the module
@@ -33,6 +34,11 @@ structure ParseState where
 abbrev ParseM := EStateM ParseError ParseState
 
 namespace Parse
+
+def calledName : Expr → Option (String × Span)
+  | .ident sp n => some (n, sp)
+  | .paren _ e | .index _ e _ => calledName e
+  | _ => none
 
 def peekAt (k : Nat) : ParseM Token := do
   let s ← get
@@ -435,6 +441,11 @@ partial def parsePrimary : ParseM Expr := do
       discard advance
       let (args, ellipsis) ← parseArgs
       discard (expectPunct ")")
+      if (← get).genericFunctions.isSome then
+        match calledName x with
+        | some (n, sp) =>
+          modify fun st => { st with calls := (n, sp) :: st.calls }
+        | _ => pure ()
       x := .call ⟨x.span.start, (← get).lastStop⟩ x args ellipsis
     else if t.isPunct "{" && isLiteralType x && ((← get).exprLev ≥ 0 || !isTypeName x) then
       x ← parseLiteralValue (some x)

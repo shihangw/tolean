@@ -41,6 +41,16 @@ func F()int {C:=&C{}; C.Inc();return C.N}`, `Example.F == 1`, ""},
 		{"C.Print", `type C struct{ N int }
 type Logger interface{ Log(n int) }
 func(c *C) Print(l Logger){ l.Log(c.N) }`, `true`, ""},
+		{"F", `func len[T any](x T) int {return 77}
+func F(s string) int {return len(s)}`, "", "type parameters"},
+		{"F", generic + `func G[T any](x T) T {return Identity(x)}
+func F() int {return 2}`, `Example.F == 2`, ""},
+		{"C.Print", `type C struct{N int}
+type Logger interface{Log(n int)}
+func(c *C) Print(l Logger){if c.N==0 { c:=1; c++; l.Log(c) } }`, `true`, ""},
+		{"F", `type C struct{N int}
+func(c *C) Inc(){switch c.N {case 0: c.N++; return; default: c.N+=2; return}}
+func F()int {c:=&C{}; c.Inc();return c.N}`, `Example.F == 1`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}
