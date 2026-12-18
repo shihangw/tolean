@@ -80,6 +80,9 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
+  /-- In packages with generic functions, follow calls rather than matching a
+  function name against every field and local in the package. -/
+  callEdges : Option (List (String × String)) := none
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -286,7 +289,14 @@ def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
           some f.name
         else none
       | none => none
-    for m in (mentioned ++ typeIds).filter known.contains ++ methods do
+    let dependencies := (mentioned ++ typeIds).filter known.contains
+    let dependencies := match pkg.callEdges with
+      | none => dependencies
+      | some edges =>
+        let calls := edges.filterMap fun (owner, callee) =>
+          if reached.contains owner then some callee else none
+        dependencies.filter fun n => calls.contains n || !pkg.funcs.any (·.name == n)
+    for m in dependencies ++ methods do
       if !reached.contains m then
         reached := reached ++ [m]
         changed := true
@@ -1458,25 +1468,25 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     | .error e _ => throw (e.render path)
   let allDeclarations ← readPkg parsed
   let names := generics.map (·.1)
-  let called := calls.flatMap fun (_, sites) => sites.map (·.1)
-  let selected := allDeclarations.funcs.filter fun f =>
-    !names.contains f.name && (names.isEmpty || f.recv.isSome || cfg.roots.contains f.name ||
-      called.contains f.name)
-  let pkg := { allDeclarations with funcs := selected }
-  let reached := if names.isEmpty then [] else closure pkg cfg.roots
-  for (name, path, span) in generics do
-    if cfg.roots.contains name then
-      throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
+  let mut pkg := allDeclarations
+  unless names.isEmpty do
+    let mut edges := []
+    let before := fun (a b : Pos) => a.line < b.line || (a.line == b.line && a.col <= b.col)
     for (file, sites) in calls do
       for (callee, site) in sites do
-        if callee != name then continue
-        let before := fun (a b : Pos) => a.line < b.line || (a.line == b.line && a.col <= b.col)
         let encloses := fun (sp : Span) => before sp.start site.start && before site.stop sp.stop
-        let owner := allDeclarations.funcs.find? fun f => f.file == file && encloses f.span
-        let value := pkg.values.find? fun v => v.file == file && encloses v.span
-        let enclosingName := (owner.map (·.name)) <|> (value.map (·.name))
-        if enclosingName.all reached.contains then
-          throw s!"{file}:{site.start.line}:{site.start.col}: type parameters are not supported"
+        let owner := pkg.funcs.find? fun f => f.file == file && encloses f.span
+        if let some f := owner then
+          edges := (f.name, callee) :: edges
+        else
+          for v in pkg.values do
+            if v.file == file && encloses v.span then edges := (v.name, callee) :: edges
+    pkg := { pkg with callEdges := some edges }
+    let reached := closure pkg cfg.roots
+    for (name, path, span) in generics do
+      if reached.contains name then
+        throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
+    pkg := { pkg with funcs := pkg.funcs.filter (!names.contains ·.name) }
   -- A field or parameter can share the name of a generic function. Do not
   -- let the conservative name closure send that function to either translator.
   parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun

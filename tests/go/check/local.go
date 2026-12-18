@@ -62,6 +62,7 @@ func F()(int,bool){m:=make(map[int]int);m[nil]=1;v,ok:=m[2];return v,ok}`, `Exam
 func F()(int,bool){m:=make(map[int]int);m[len("x")]=1;v,ok:=m[2];return v,ok}`, `Example.F == (1,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int);m[2]=1;v:=3;for _,k:=range []int{2}{v,ok:=m[k];if !ok{return v}};return v}`, `Example.F == 3`, ""},
 		{"F", generic + `func G()int{return Identity(1)}
+func Unused()int{return G()}
 func F()int{G:=2;return G}`, `Example.F == 2`, ""},
 		{"F", `func F() int {m:=make(map[int]int);m[2]=1;for _,k:=range []int{2}{k,ok:=m[k];if ok{return k}};return 0}`, `Example.F == 1`, ""},
 		{"F", `func F() int {m:=make(map[int]int);m[2]=1;var ok bool;for _,k:=range []int{2}{k,ok=m[k];if ok{return k}};return 0}`, "", "cannot assign to a range variable"},
