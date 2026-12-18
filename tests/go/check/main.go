@@ -58,6 +58,10 @@ func main() {
 	reject, _ := filepath.Glob("corpus/parse/reject/*.go")
 	accept = append(accept, os.Args[1:]...)
 	failed := 0
+	if err := checkLocalTranslation(); err != nil {
+		fmt.Printf("FAIL local translation: %v\n", err)
+		failed++
+	}
 	for _, path := range accept {
 		if err := checkAccept(goast, path); err != nil {
 			fmt.Printf("FAIL %s: %v\n", path, err)
