@@ -504,6 +504,7 @@ partial def resolveType (e : Expr) : TM Ty := do
   let cfg := (← get).cfg
   match e with
   | .ident s n =>
+    if (← get).typeParams.contains n then return .param n
     match n with
     | "int" | "int64" => return .int
     | "bool" => return .bool
@@ -939,6 +940,20 @@ def functionArg (a : Expr) (t : Ty) : TM String := do
     fail s s!"'{n}' has another function type"
   return leanName n
 
+/-- Translate an operand that Go evaluates before the other operands of the
+statement: a call, `&&`, `||`, a struct in a comparison or the fields of a
+struct literal. It cannot index a slice after another operand has. -/
+def early {A : Type} (s : Span) (act : TM A) : TM A := do
+  let before := (← get).sawIndex
+  let called := (← get).sawCall
+  modify fun st => { st with sawIndex := false }
+  let result ← act
+  if before && !called && (← get).sawCall then fail s "an index and a call that can panic need separate statements"
+  if before && (← get).sawIndex then
+    fail s "Go checks the index in this operand before an earlier index, so they need separate statements"
+  modify fun st => { st with sawIndex := before || st.sawIndex }
+  return result
+
 def newStatement : TM Unit := modify fun st => { st with sawIndex := false, sawCall := false }
 
 mutual
@@ -984,7 +999,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
   | .paren _ inner =>
     let (x, t) ← transExpr inner
     return (s!"({x})", t)
-  | .selector s obj name =>
+  | .selector s obj name => (if Eval.indexFirst.composite obj then early s else id) do
     let (x, t) ← match obj with
       | .ident _ n => do
         if let some l ← lookupLocal n then
@@ -1013,7 +1028,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     | "!" => return (s!"(!{x})", .bool)
     | "-" => return (s!"(Go.wrap64 (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
-  | .binary s op lhs rhs =>
+  | .binary s op lhs rhs => (if op == "&&" || op == "||" then early s else id) do
     -- `←` would run a call in the right operand of `&&` or `||` before the
     -- left one, even when Go skips it.
     if op == "&&" || op == "||" then
@@ -1030,6 +1045,8 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
     if inRhs && op == "||" then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
     if op == "&&" || op == "||" then return (s!"({a} {op} {b})", .bool)
+    if (← get).sawIndex && ((← underlying ta) matches .named _ | .array ..) then
+      fail s "Go checks an index in a compared struct or array first, so it needs its own statement"
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
     if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
@@ -1043,7 +1060,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     fail s s!"the operator '{op}' is not supported"
   | .composite s (some ty) elts => transComposite s ty elts
   | .call s callee args _ =>
-    let (x, t) ← transPureCall s callee args
+    let (x, t) ← early s (transPureCall s callee args)
     if t matches .pointer .. then fail s "a new pointer needs its own local"
     return (x, t)
   | other => fail other.span "this expression is not supported"
@@ -2168,7 +2185,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   let restName ← freshName "rest"
   let fixedNames := fixed.toList.map (·.lean)
   let next := s!"({idx} + 1) {restName}"
-  let loopMode := Mode.loop loopName fixedNames next written.toList
+  -- Lean cannot infer a type parameter that only the body mentions.
+  let loopCall := loopName ++ String.join (st.typeParams.map fun p =>
+    if mentioned.contains p then s!" ({leanName p} := {leanName p})" else "")
+  let loopMode := Mode.loop loopCall fixedNames next written.toList
   let bodyStmts := match body with
     | .block _ ss => ss
     | other => [other]
@@ -2176,9 +2196,9 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   let bodyLines ← transStmts loopMode 2 bodyStmts
   popScope
   let tail := if endsBlock bodyStmts then []
-    else [indent 2 s!"{loopName} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
+    else [indent 2 s!"{loopCall} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
   let shown := (fixed.toList ++ written.toList).map (·.ty) ++ elemTy :: (← leanResults)
-  let sigmaBinder := String.join ((st.typeParams.filter (shown.flatMap Ty.params).contains).map fun p =>
+  let sigmaBinder := String.join ((st.typeParams.filter fun p => (shown.flatMap Ty.params).contains p || mentioned.contains p).map fun p =>
       s!"\{{leanName p} : Type} ") ++
     if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
@@ -2195,7 +2215,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- The call, and the locals it changed.
   let resultName ← freshName "loop"
   let args := " ".intercalate (fixedNames ++ ["0", xs] ++ ws)
-  let mut lines := [indent depth s!"match (← {loopName} {args}) with",
+  let mut lines := [indent depth s!"match (← {loopCall} {args}) with",
     indent depth s!"| .inr {resultName} => " ++ (match mode with
       | .top => s!"return {resultName}"
       | .loop .. => s!"return .inr {resultName}")]
@@ -2315,7 +2335,7 @@ def transFunc (f : FuncDef) : TM String := do
   for p in f.typeParams do
     if (s.pkg.types.map (·.name) ++ s.pkg.values.map (·.name) ++ s.pkg.funcs.map (·.name)).contains p then
       fail f.span s!"the type parameter '{p}' hides a name of the package"
-    if ["Int", "Bool", "String", "UInt8", "List", "Vector", "Except", "Id", "Unit", "Go", "tolean"].contains p then
+    if ("tolean" :: "_root_" :: outputNames).contains p then
       fail f.span s!"the type parameter '{p}' hides a name that the output uses"
   for ((n, ty), i) in f.params.zipIdx do
     let t ← paramType f ty

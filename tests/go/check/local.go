@@ -706,6 +706,34 @@ func F() int { return id(2)[0] }`, "", "hides a name that the output uses"},
 func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
 		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
 func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; b := []int{1}; return a[7] + id(b[8]) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []string{"x"}; return a[7] + len(b[8]) }`, "", "before an earlier index"},
+		{"F", `type E struct{ N int }
+func F() int { a := []int{1}; b := []int{1}; return a[7] + E{N: b[8]}.N }`, "", "before an earlier index"},
+		{"F", `type E struct{ N int }
+func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (E{N: b[8]} == E{N: 1}) }`, "", "needs its own statement"},
+		{"F", `func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (b[8] == 1 && b[0] == 1) }`, "", "before an earlier index"},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; x, y := a[7], id(a[8]); return x+y }`, "", "before an earlier index"},
+		{"F", `type C struct{ N int }
+func (c C) M(x int) int { return x + c.N }
+func F() int { c := C{N: 1}; a := []int{1}; return a[7] + c.M(a[8]) }`, "", "before an earlier index"},
+		{"F", `func k(a, b int) int { return a+b }
+func id(x int) int { return x }
+func F() int { a := []int{1}; return k(a[7], id(a[8])) }`, "", "before an earlier index"},
+		{"F", `func ap(f func(int) int, a []int) int { return a[7] + f(a[8]) }
+func id(x int) int { return x }
+func F() int { return ap(id, []int{1}) }`, "", "before an earlier index"},
+		{"F", `func G[int any](x int) int { var y int; return y }
+func F() int { return G(2) }`, "", "the zero value of a type parameter"},
+		{"F", `func cnt[Sum any](xs []Sum) int { n := 0; for range xs { n++ }; return n }
+func F() int { return cnt([]int{1, 2, 3}) }`, "", "hides a name that the output uses"},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; b := []int{1}; return id(b[8]) + a[7] }`, `Shown.text Example.F == "panic: runtime error: index out of range [8] with length 1"`, ""},
+		{"F", `func cnt[T any](x T, n int) int { s := 0; for i := 0; i < n; i++ { ys := []T{}; s += len(ys) + 1 }; return s }
+func F() int { return cnt(1, 3) }`, `Shown.text Example.F == "3"`, ""},
+		{"G", `func G[int any](x int) int { var y int; return y }`, "", "the zero value of a type parameter"},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
