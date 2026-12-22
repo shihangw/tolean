@@ -62,8 +62,8 @@ tolean translate-go --root Post --erase-type Log --erase-package time \
 ```
 
 Ordinary translation can leave out a function that Tolean cannot read, as
-long as no root reaches it. This covers a generic function, and a function
-whose body uses Go that the parser refuses, such as `select`. Tolean reports
+long as no root reaches it. This covers a generic function with a constraint
+other than `any`, and a function whose body uses Go that the parser refuses, such as `select`. Tolean reports
 the refusal when a root reaches the function. It also reports it when the
 function might assign a package variable that a root reads, because the output
 would keep the variable's initial value. A syntax error stops translation if
@@ -144,7 +144,8 @@ to an argument. A root cannot take a function.
 A root can also reach a generic function if each type parameter has the
 constraint `any` and the arguments of each call give its type. The Lean
 function then has a type argument. Tolean refuses `f[int](x)`, other
-constraints, and a zero value such as `var x T`.
+constraints, a zero value such as `var x T`, and a generic function that
+mentions a package variable. Certificates do not cover generic functions.
 
 The generated code imports `tolean/Go/Spec/Basic.lean`, the trusted model of
 Go values. Review it with care.

@@ -2469,6 +2469,14 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   let panicking := grow (panicking ++ final.indexes.eraseDups)
   return (← run.run { init with methods, panicking }).1
 
+/-- The names that Go declares outside every package. -/
+def predeclared : List String :=
+  ["any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64",
+   "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32",
+   "uint64", "uintptr", "true", "false", "iota", "nil", "append", "cap", "clear", "close", "complex",
+   "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic", "print", "println", "real",
+   "recover"]
+
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
   let mut parsed := []
@@ -2482,11 +2490,14 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     | .error e _ => throw (e.render path)
   let all ← readPkg parsed
   let reached := closure all cfg.roots
+  -- The proved path does not see a generic function, so it would take a call to
+  -- one named `len` as a call to the built-in function.
   let generic := (deferred.filter fun (_, d) => !d.typeParams.isEmpty &&
-    !(all.types.any (·.name == "any"))).map fun (_, d) => (d.name, d.typeParams)
+    !predeclared.contains d.name && !(all.types.any (·.name == "any"))).map fun (_, d) => (d.name, d.typeParams)
   for (path, d) in deferred do
-    if !d.typeParams.isEmpty && (generic.lookup d.name).isSome then continue
-    if reached.contains d.name then throw (d.error.render path)
+    let initializes := all.values.any fun v =>
+      reached.contains v.name && (v.value.map exprIdents |>.getD []).contains d.name
+    if reached.contains d.name && (initializes || (generic.lookup d.name).isNone) then throw (d.error.render path)
     -- The output of the reached functions would keep the initial value of a
     -- variable that the function left out might assign.
     -- A write can hide in a function literal or a `range` header, so any

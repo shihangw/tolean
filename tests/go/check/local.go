@@ -74,7 +74,7 @@ func(c C) G()int{return Identity(c.N)}
 func F()int{c:=C{N:1}; G:=2; return c.N+G}`, `Example.F == 3`, ""},
 		{"F", generic + `type C struct{N int}
 func(c C) G()int{return Identity(c.N)}
-func F()int{c:=C{N:1}; return c.G()}`, "", "type parameters"},
+func F()int{c:=C{N:1}; return c.G()}`, `Example.F == 1`, ""},
 		{"F", `func append(xs []int,x int)[]int{return xs}
 func F()(int,bool){m:=make(map[int]int);m[len(append([]int{},1))]=3;v,ok:=m[0];return v,ok}`, `Example.F == (3,true)`, ""},
 		{"F", generic + `type C struct{N int}
@@ -132,6 +132,10 @@ func F() int { return g }`, "", "'select' is not supported"},
 func set[T any](x T) { g = 2 }
 func F() int { return g }`, "", "type parameters"},
 		{"F", `var g = 1
+func set[T any](x T) { g = 2 }
+func init() { set(1) }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
 func set[T any](x T) { func() { g = 2 }() }
 func F() int { return g }`, "", "type parameters"},
 		{"F", `var g = 1
@@ -160,10 +164,10 @@ type Key struct{ N int }
 type Mid interface { R }
 type Device interface { Mid }
 func Run(d Device, k Key) int { r := d.Read(k); return r.N }`, `Id.run ((Example.Run ({Read := fun k => pure k} : Example.Device Int) {N:=4}).run 0) == (4, 0)`, ""},
-		{"Identity", generic, "", "type parameters"},
-		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
+		{"Identity", generic, `Example.Identity "a" == "a"`, ""},
+		{"F", generic + `func F() int {return Identity(1)}`, `Example.F == 1`, ""},
 		{"F", generic + `func F() int {return G()}
-func G() int {return Identity[int](1)}`, "", "type parameters"},
+func G() int {return Identity[int](1)}`, "", "this call is not supported"},
 		{"Count", counter + `func Count(n int) int { c := &Counter{N:n}; c.Inc(); return c.N }`, `Example.Count 4 == 5`, ""},
 		{"Count", `func Count(n int) int { c := &Counter{N:n}; c.Inc(); c.Inc(); return c.N }
 ` + counter, `Example.Count 4 == 6`, ""},
