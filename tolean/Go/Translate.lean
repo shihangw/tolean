@@ -570,6 +570,23 @@ partial def underlying (t : Ty) : TM Ty := do
     | none => return t
   | _ => return t
 
+/-- The struct type whose methods a value or pointer of type `t` has. A type
+that is defined as another struct type has none of its methods, and its own
+are not supported. An alias has the methods of its type. -/
+def methodStruct? (t : Ty) : TM (Option String) := do
+  let mut t := t
+  for _ in [0:(← get).pkg.types.length + 1] do
+    let some n := (match t with
+      | .named n | .pointer n => some n
+      | _ => none) | return none
+    match ← lookupType n with
+    | some { type := .structType .., .. } => return some n
+    | some td =>
+      unless td.alias do return none
+      t ← inFile td.file (resolveType td.type)
+    | none => return none
+  return none
+
 partial def zeroOf (t : Ty) : TM String := do
   match ← underlying t with
   | .int => return "0"
@@ -920,7 +937,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     -- left one, even when Go skips it.
     if op == "&&" || op == "||" then
       let panicking := (← get).panicking
-      if (exprIdents rhs).any panicking.contains then
+      if (exprIdents rhs).any fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n) then
         fail s s!"the right operand of {op} may not call a function that can panic"
     let (a, ta) ← transExpr lhs
     let before := (← get).sawIndex
@@ -1025,9 +1042,14 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         let isLen : Expr → Bool := fun e => e matches .call _ (.ident _ "len") [.ident ..] _
         match args.tail with
         | .lit _ .int "0" :: hints =>
-          unless hints.all fun h => Uses.isTotal h || isLen h do
-            fail s "the capacity must not call a function or panic"
-          return (s!"([] : {← leanType ty})", ty)
+          let empty := s!"([] : {← leanType ty})"
+          let [h] := hints | return (empty, ty)
+          if (h matches .lit _ .int _) || (isLen h && (← builtin "len")) then return (empty, ty)
+          -- Go panics when the capacity is negative.
+          let (cap, ct) ← transExpr h
+          unless (← underlying ct) == .int do fail h.span "a capacity must be an int"
+          indexing s
+          return (s!"(← _root_.tolean.Go.makeEmpty {cap} {empty})", ty)
         | [n] =>
           let (len, lt) ← transExpr n
           unless (← underlying lt) == .int do fail n.span "a length must be an int"
@@ -1054,6 +1076,8 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       | none => transExpr obj
     match ← underlying t with
     | .named tn =>
+      unless (← methodStruct? t) == some tn do
+        fail s "a method of a type defined as another struct type is not supported"
       match (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}") with
       | some f =>
         if (← get).updating.contains f.name then
@@ -1343,6 +1367,10 @@ def writableSlice (s : Span) (n : String) : TM (Local × Ty) := do
   let .slice elem ← underlying l.ty | fail s s!"'{n}' is not a local slice"
   unless l.freshSlice && !(← get).shared.contains n do
     fail s s!"another name can share the slice '{n}', so this write is not supported"
+  -- `Uses.shared` takes these names as the built-in functions.
+  for name in ["append", "make"] do
+    if (← get).pkg.funcs.any fun f => f.name == name || f.params.any (·.1 == name) then
+      fail s s!"a write to a slice needs the built-in '{name}'"
   return (l, elem)
 
 /-- The slice, the index and the fields of a target such as `xs[i].V.N`. -/
@@ -1484,7 +1512,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
   match e with
   | .call s (.selector _ (.ident _ n) method) args _ =>
     let some l ← lookupLocal n | return none
-    let .named tn ← underlying l.ty | return none
+    let some tn ← methodStruct? l.ty | return none
     let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}") | return none
     unless (← get).updating.contains f.name do return none
     unless (← isOwnStruct l) && args.length == f.params.length do
@@ -1540,7 +1568,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
         fail a.span "an interface argument must be a pointer to a local struct"
       if target.isSome then fail s "only one interface argument can be a local struct"
       let .named iface := (← paramType f pty) | return none
-      let .named tn ← underlying l.ty | return none
+      let some tn ← methodStruct? l.ty | return none
       target := some (l, tn)
       argStrs := argStrs.push (← adapter a.span iface tn)
     let some (l, _) := target | return none
@@ -1796,7 +1824,8 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     if assigned.contains i then fail s "the body of a counted loop cannot assign its counter"
     let some (names, lens) := boundReads stop | fail stop.span "this loop bound is not supported"
     if names.any (fun n => n == i || assigned.contains n) ||
-        lens.any (assignedNames nameRoot (fun _ => []) body).contains then
+        lens.any (assignedNames nameRoot (fun _ => []) body).contains ||
+        (← lens.anyM fun n => return assigned.contains n && (← mapPlace? (.ident stop.span n)).isSome) then
       fail stop.span "the body of a counted loop cannot change its bound"
     unless lens.isEmpty || (← builtin "len") do fail stop.span "expected the built-in len"
     let (a, ta) ← transExpr start
@@ -1942,7 +1971,9 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do
-          return (← if op == ":=" then inCurrentScope n else lookupLocal n).isSome
+          -- A new local can hide a function or value that a later value names.
+          return (← if op == ":=" then inCurrentScope n else lookupLocal n).isSome ||
+            (rhs.flatMap exprIdents).contains n
         | _ => return false) then
       let temps ← vals.mapM fun _ => freshName "value"
       let lines := (temps.zip vals).map fun (x, v, _) => indent depth s!"let {x} := {v}"
