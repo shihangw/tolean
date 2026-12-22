@@ -43,6 +43,8 @@ inductive Ty where
   | nil
   | tuple (items : List Ty)
   | localMap (key value : Ty)
+  /-- A fresh struct that a function allocates and hands to its caller. -/
+  | pointer (name : String)
 deriving BEq, Inhabited, Repr
 
 structure Config where
@@ -92,6 +94,10 @@ structure Local where
   ownedPointer : Bool := false
   rangeBinder : Bool := false
   mapFields : List (String × Ty) := []
+  /-- A pointer receiver: the caller still owns the struct. -/
+  borrowed : Bool := false
+  /-- A slice that started as `[]T{…}`, `make` or `var`. -/
+  freshSlice : Bool := false
 deriving Inhabited
 
 /-- What `return`, `break` and `continue` mean where a statement stands. -/
@@ -128,8 +134,28 @@ structure TState where
   name when the package uses `State`. -/
   stateVar : String := "State"
   results : List Ty := []
-  receiver : Option Local := none
+  /-- The receiver and the slice parameters that the function being written
+  changes. It returns them after its results. -/
+  changed : List Local := []
   mapOwners : List String := []
+  /-- The pointer methods that change their receiver, as `T.m`. -/
+  updating : List String := []
+  /-- The output passes a local struct as an interface value. -/
+  adapts : Bool := false
+  /-- The functions that write to a slice parameter, and which parameters. -/
+  mutating : List (String × List Nat) := []
+  /-- The functions that keep no slice they are given. -/
+  keepsNone : List String := []
+  /-- The names that can share a slice in the function being written. -/
+  shared : List String := []
+  /-- The Go name of the function being written. -/
+  current : String := ""
+  /-- The functions whose own code reads or writes an element, so that they
+  can panic. -/
+  indexes : List String := []
+  /-- The statement being written holds an index, or a call that can panic. -/
+  sawIndex : Bool := false
+  sawCall : Bool := false
 
 abbrev TM := StateT TState (Except String)
 
@@ -531,6 +557,7 @@ partial def leanType (t : Ty) : TM String := do
     match ← lookupType n with
     | some { type := .interfaceType .., .. } => return s!"({← typeText n} {(← get).stateVar})"
     | _ => typeText n
+  | .pointer n => typeText n
   | .erased | .nil => return "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
@@ -542,6 +569,23 @@ partial def underlying (t : Ty) : TM Ty := do
     | some td => underlying (← inFile td.file (resolveType td.type))
     | none => return t
   | _ => return t
+
+/-- The struct type whose methods a value or pointer of type `t` has. A type
+that is defined as another struct type has none of its methods, and its own
+are not supported. An alias has the methods of its type. -/
+def methodStruct? (t : Ty) : TM (Option String) := do
+  let mut t := t
+  for _ in [0:(← get).pkg.types.length + 1] do
+    let some n := (match t with
+      | .named n | .pointer n => some n
+      | _ => none) | return none
+    match ← lookupType n with
+    | some { type := .structType .., .. } => return some n
+    | some td =>
+      unless td.alias do return none
+      t ← inFile td.file (resolveType td.type)
+    | none => return none
+  return none
 
 partial def zeroOf (t : Ty) : TM String := do
   match ← underlying t with
@@ -621,7 +665,16 @@ def ifaceMethod (iface method : String) : TM (Option (List Ty × List Ty)) := do
 def paramType (f : FuncDef) (ty : Expr) : TM Ty := inFile f.file (resolveType ty)
 
 /-- The result types of `f`. -/
-def resultTypes (f : FuncDef) : TM (List Ty) := inFile f.file (f.results.mapM resolveType)
+def resultTypes (f : FuncDef) : TM (List Ty) := inFile f.file do
+  match f.results with
+  | [.star s (.ident ts n)] =>
+    match ← lookupType n with
+    | some { type := .structType .., .. } =>
+      if (← get).cfg.eraseTypes.contains n then return [.erased]
+      discard (resolveType (.ident ts n))
+      return [.pointer n]
+    | _ => return [← resolveType (.star s (.ident ts n))]
+  | rs => rs.mapM resolveType
 
 def isIface (t : Ty) : TM Bool := do
   match t with
@@ -663,9 +716,9 @@ def freshName (base : String) (added := true) : TM String := do
   return name
 
 def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false)
-    (mapFields : List (String × Ty) := []) : TM Local := do
+    (mapFields : List (String × Ty) := []) (borrowed := false) (freshSlice := false) : TM Local := do
   let lean ← if go == "_" then pure "_" else freshName go (added := false)
-  let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields }
+  let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields, borrowed, freshSlice }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
     | [] => { s with scopes := [[l]] }
@@ -797,6 +850,17 @@ def mapZero (v : Ty) : TM String := do
   if (← underlying v) == .bool then return ".false"
   zeroOf v
 
+/-- Record a step that can panic with a message about an index or a length. Go
+runs the calls of an expression before its indexes, so an expression with both
+is refused: the output would run them from left to right. -/
+def indexing (s : Span) : TM Unit := do
+  let st ← get
+  if st.current.isEmpty then fail s "a package-level value cannot index a slice"
+  if st.sawCall then fail s "an index and a call that can panic need separate statements"
+  modify fun st => { st with sawIndex := true, indexes := st.current :: st.indexes }
+
+def newStatement : TM Unit := modify fun st => { st with sawIndex := false, sawCall := false }
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -853,7 +917,13 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
   | .index s obj key =>
-    let some m ← mapPlace? obj | fail s "this expression is not supported"
+    let some m ← mapPlace? obj | do
+      let (xs, t) ← transExpr obj
+      let .slice elem ← underlying t | fail s "this expression is not supported"
+      let (i, it) ← transExpr key
+      unless (← underlying it) == .int do fail key.span "an index must be an int"
+      indexing s
+      return (s!"(← _root_.tolean.Go.index {xs} {i})", elem)
     let k ← transExprAs key m.key
     return (s!"((_root_.List.lookup {k} {m.read}).getD {← mapZero m.value})", m.value)
   | .unary s op arg =>
@@ -867,10 +937,17 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     -- left one, even when Go skips it.
     if op == "&&" || op == "||" then
       let panicking := (← get).panicking
-      if (exprIdents rhs).any panicking.contains then
+      if (exprIdents rhs).any fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n) then
         fail s s!"the right operand of {op} may not call a function that can panic"
     let (a, ta) ← transExpr lhs
+    let before := (← get).sawIndex
+    if op == "&&" || op == "||" then modify fun st => { st with sawIndex := false }
     let (b, tb) ← transExpr rhs
+    let inRhs := (← get).sawIndex
+    modify fun st => { st with sawIndex := before || inRhs }
+    -- An inner `do` keeps an index in the right operand from running early.
+    if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
+    if inRhs && op == "||" then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
     if op == "&&" || op == "||" then return (s!"({a} {op} {b})", .bool)
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
@@ -884,7 +961,10 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
   | .composite s (some ty) elts => transComposite s ty elts
-  | .call s callee args _ => transPureCall s callee args
+  | .call s callee args _ =>
+    let (x, t) ← transPureCall s callee args
+    if t matches .pointer .. then fail s "a new pointer needs its own local"
+    return (x, t)
   | other => fail other.span "this expression is not supported"
 
 /-- An expression where a value of type `expected` stands, so that `nil` gets
@@ -940,9 +1020,11 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       let _ := td
       return (s!"({x} : {leanName name})", .named name)
     if (← get).effectful.contains name then fail s s!"'{name}' has effects; call it in its own statement"
+    if ((← get).mutating.lookup name).isSome then
+      fail s s!"'{name}' writes to a slice argument; call it in its own statement"
     match pkg.funcs.find? (·.name == name) with
     | some f =>
-      let argStrs ← transArgs f args
+      let argStrs ← transArgs s f args
       let results ← resultTypes f
       -- A function that can panic returns an `Except`: `←` binds its value,
       -- and its panic ends the caller.
@@ -956,9 +1038,27 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"({xs} ++ [{", ".intercalate items}])", t)
       if name == "make" then
         let ty ← resolveType args.head!
-        return ← match args[1]? with
-        | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
-        | _ => fail s "only make([]T, 0, …) is supported"
+        let .slice elem ← underlying ty | fail s "this use of make is not supported"
+        let isLen : Expr → Bool := fun e => e matches .call _ (.ident _ "len") [.ident ..] _
+        match args.tail with
+        | .lit _ .int "0" :: hints =>
+          let empty := s!"([] : {← leanType ty})"
+          let [h] := hints | return (empty, ty)
+          if (h matches .lit _ .int _) || (isLen h && (← builtin "len")) then return (empty, ty)
+          -- Go panics when the capacity is negative.
+          let (cap, ct) ← transExpr h
+          unless (← underlying ct) == .int do fail h.span "a capacity must be an int"
+          indexing s
+          return (s!"(← _root_.tolean.Go.makeEmpty {cap} {empty})", ty)
+        | [n] =>
+          let (len, lt) ← transExpr n
+          unless (← underlying lt) == .int do fail n.span "a length must be an int"
+          let zero := s!"({← zeroOf elem} : {← leanType elem})"
+          if (n matches .lit ..) || (isLen n && (← builtin "len")) then
+            return (s!"(_root_.List.replicate ({len} : Int).toNat {zero})", ty)
+          indexing s
+          return (s!"(← _root_.tolean.Go.makeSlice {len} {zero})", ty)
+        | _ => fail s "only make([]T, n) and make([]T, 0, …) are supported"
       if name == "len" then
         if let some m ← mapPlace? args.head! then
           unless ← builtin name do fail s "expected the built-in len"
@@ -968,13 +1068,21 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"(Int.ofNat ({x}).length)", .int)
       fail s s!"unknown function '{name}'"
   | _, .selector _ obj method =>
-    let (x, t) ← transExpr obj
+    let owned : Option Local ← match obj with
+      | .ident _ n => (·.filter (·.ownedPointer)) <$> lookupLocal n
+      | _ => pure none
+    let (x, t) ← match owned with
+      | some l => pure (l.lean, l.ty)
+      | none => transExpr obj
     match ← underlying t with
     | .named tn =>
+      unless (← methodStruct? t) == some tn do
+        fail s "a method of a type defined as another struct type is not supported"
       match (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}") with
       | some f =>
-        if f.pointerReceiver && f.results.isEmpty then fail s "a pointer update needs an owned local"
-        let argStrs ← transArgs f args
+        if (← get).updating.contains f.name then
+          fail s "a call that updates its receiver needs its own statement"
+        let argStrs ← transArgs s f args
         let results ← resultTypes f
         if (← get).panicking.contains f.name then
           return (s!"(← {x}.{leanName method}{argStrs})", resultTy results)
@@ -983,12 +1091,18 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | _ => fail s "this call is not supported"
   | _, _ => fail s "this call is not supported"
 
-/-- The arguments of a call to `f`, without those of erased types. -/
-partial def transArgs (f : FuncDef) (args : List Expr) : TM String := do
+/-- The arguments of a call to `f`, without those of erased types. When `f` can
+panic, its arguments run first, and no index may stand before the call in the
+statement. -/
+partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) : TM String := do
+  let before := (← get).sawIndex
   let mut out := ""
   for ((_, pty), a) in f.params.zip args do
     if (← paramType f pty) == .erased then continue
     out := out ++ " " ++ (← transExpr a).1
+  if (← get).panicking.contains f.name then
+    if before then fail s "an index and a call that can panic need separate statements"
+    modify fun st => { st with sawCall := true }
   return out
 
 end
@@ -1015,6 +1129,8 @@ def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
     | none => return none
   | .call _ (.ident _ name) args _ =>
     if !(← get).effectful.contains name then return none
+    unless (← get).inEffectful do
+      fail e.span "an interface argument must be a pointer to a local struct"
     let some f := (← get).pkg.funcs.find? (·.name == name) | return none
     let mut argStrs := #[]
     for ((_, pty), a) in f.params.zip args do
@@ -1120,25 +1236,187 @@ partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit :=
 
 def indent (n : Nat) (line : String) : String := "".pushn ' ' (2 * n) ++ line
 
-/-- Locals declared outside `body` that it assigns with `=`, `op=` or `++`. -/
-partial def assignedNames (fieldsOnly : Bool) : Stmt → List String
-  | .assign _ ":=" [a, b] [.index ..] => if fieldsOnly then [] else [a, b].filterMap targetRoot
-  | .assign _ op lhs _ => if op == ":=" then [] else lhs.filterMap assigned
-  | .incDec _ _ t => (assigned t).toList
-  | .block _ ss => ss.flatMap (assignedNames fieldsOnly)
-  | .ifStmt _ i _ b e =>
-    (i.toList ++ [b] ++ e.toList).flatMap (assignedNames fieldsOnly)
-  | .forStmt _ i _ p b =>
-    (i.toList ++ p.toList ++ [b]).flatMap (assignedNames fieldsOnly)
-  | .range _ _ _ _ _ b => assignedNames fieldsOnly b
-  | .switchStmt _ i _ _ cs =>
-    (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames fieldsOnly)
-  | _ => []
-where
-  assigned (e : Expr) := if fieldsOnly && !(e matches .selector ..) then none else targetRoot e
+/-- A target inside an element, such as `xs[i]` or `xs[i].N`. -/
+def inElement : Expr → Bool
+  | .index .. => true
+  | .selector _ e _ | .paren _ e => inElement e
+  | _ => false
 
-def FuncDef.updatesReceiver (f : FuncDef) : Bool :=
-  f.pointerReceiver && f.results.isEmpty && f.recv.any fun (r, _) => (assignedNames true f.body).contains r
+def fieldRoot (e : Expr) : Option String := if e matches .selector .. then targetRoot e else none
+def elementRoot (e : Expr) : Option String := if inElement e then targetRoot e else none
+def nameRoot (e : Expr) : Option String := if e matches .ident .. then targetRoot e else none
+
+/-- Locals declared outside `body` that it assigns with `=`, `op=` or `++`,
+as `target` reads them, and those that `called` finds in a call that is a statement, the only value of
+an assignment, or a result. -/
+partial def assignedNames (target : Expr → Option String) (called : Expr → List String) :
+    Stmt → List String
+  | .assign _ ":=" [a, b] [.index ..] => [a, b].filterMap target
+  | .assign _ op lhs rhs =>
+    (if op == ":=" then [] else lhs.filterMap target) ++ rhs.flatMap called
+  | .incDec _ _ t => (target t).toList
+  | .expr _ e => called e
+  | .ret _ es => es.flatMap called
+  | .block _ ss => ss.flatMap (assignedNames target called)
+  | .ifStmt _ i _ b e =>
+    (i.toList ++ [b] ++ e.toList).flatMap (assignedNames target called)
+  | .forStmt _ i _ p b =>
+    (i.toList ++ p.toList ++ [b]).flatMap (assignedNames target called)
+  | .range _ _ _ _ _ b => assignedNames target called b
+  | .switchStmt _ i _ _ cs =>
+    (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames target called)
+  | _ => []
+
+/-- The parameters of `f` whose type is an interface of the package. -/
+def ifaceParams (pkg : Pkg) (f : FuncDef) : List Bool :=
+  f.params.map fun (_, ty) => match ty with
+    | .ident _ n => pkg.types.any fun t => t.name == n && (t.type matches .interfaceType ..)
+    | _ => false
+
+/-- The locals that a call can change through a pointer: the receiver of a
+method in `updating`, and a local struct that stands for an interface. -/
+def updatedByCall (pkg : Pkg) (updating : List String) : Expr → List String
+  | .call _ (.selector _ (.ident _ n) m) _ _ =>
+    if updating.any (·.endsWith ("." ++ m)) then [n] else []
+  | .call _ (.ident _ name) args _ =>
+    match pkg.funcs.find? (·.name == name) with
+    | some f => (args.zip (ifaceParams pkg f)).filterMap fun
+      | (.ident _ n, true) | (.unary _ "&" (.ident _ n), true) => some n
+      | _ => none
+    | none => []
+  | _ => []
+
+/-- The pointer methods that change their receiver, directly or through a
+method that they call on it. -/
+def findUpdating (pkg : Pkg) : List String := Id.run do
+  let mut updating := []
+  for _ in pkg.funcs do
+    updating := pkg.funcs.filterMap fun f =>
+      if f.pointerReceiver && f.recv.any fun (r, _) =>
+          (assignedNames fieldRoot (updatedByCall pkg updating) f.body).contains r
+      then some f.name else none
+  return updating
+
+/-- The names whose slice a call writes to: `sort.SliceStable(xs, …)`, and an
+argument that a function in `mutating` changes. -/
+def slicesInCall (mutating : List (String × List Nat)) (e : Expr) : List String :=
+  match e with
+  | .call _ (.ident _ f) args _ =>
+    ((mutating.lookup f).getD []).filterMap fun (i : Nat) => match (args[i]? : Option Expr) with
+      | some (.ident _ n) => some n
+      | _ => none
+  | _ => (Uses.stableSort? e).toList
+
+def isSliceSyntax (pkg : Pkg) : Expr → Bool
+  | .sliceType .. => true
+  | .ident _ n => pkg.types.any fun t => t.name == n && (t.type matches .sliceType ..)
+  | _ => false
+
+/-- The functions that write to an element of a slice parameter, directly or
+through another such function, with the positions of those parameters. -/
+def findMutating (pkg : Pkg) : List (String × List Nat) := Id.run do
+  let mut mutating := []
+  for _ in pkg.funcs do
+    mutating := pkg.funcs.filterMap fun f =>
+      if f.recv.isSome then none else
+        let written := assignedNames elementRoot (slicesInCall mutating) f.body
+        let at_ := f.params.zipIdx.filterMap fun ((n, ty), i) =>
+          if isSliceSyntax pkg ty && written.contains n then some i else none
+        if at_.isEmpty then none else some (f.name, at_)
+  return mutating
+
+/-- Whether `callee` keeps no slice that it is given. -/
+def keepsNoneIn (names : List String) : Expr → Bool
+  | .ident _ f => names.contains f
+  | _ => false
+
+/-- The functions that neither store nor return a parameter, and `len`. -/
+def findKeepsNone (pkg : Pkg) : List String := Id.run do
+  let mut names := if pkg.funcs.any (·.name == "len") then [] else ["len"]
+  for _ in pkg.funcs do
+    names := names ++ pkg.funcs.filterMap fun f =>
+      if f.recv.isSome || names.contains f.name then none else
+        let kept := Uses.shared (keepsNoneIn names) f.body ++
+          assignedNames (fun _ => none) (fun e => match e with
+            | .ident _ n => [n]
+            | _ => []) f.body
+        if f.params.any fun (n, ty) => kept.contains n &&
+            !(ty matches .ident _ "int" | .ident _ "int64" | .ident _ "bool" | .ident _ "string" | .ident _ "byte" | .ident _ "error")
+        then none else some f.name
+  return names
+
+/-- Whether a copy of a value of type `t` shares nothing with it. -/
+def isValue (t : Ty) : TM Bool := do
+  let mut pending := [t]
+  for _ in [0:(← get).pkg.types.length + 2] do
+    let mut next := []
+    for t in pending do
+      match ← underlying t with
+      | .int | .bool | .string | .byte | .error => pure ()
+      | .array _ e => next := e :: next
+      | .named n =>
+        unless (← lookupType n).any (·.type matches .structType ..) do return false
+        next := (← structFields n).map (·.2) ++ next
+      | _ => return false
+    pending := next
+  return pending.isEmpty
+
+/-- The local slice `n`, when a write to it changes no other name. -/
+def writableSlice (s : Span) (n : String) : TM (Local × Ty) := do
+  let some l ← lookupLocal n | fail s s!"'{n}' is not a local slice"
+  let .slice elem ← underlying l.ty | fail s s!"'{n}' is not a local slice"
+  unless l.freshSlice && !(← get).shared.contains n do
+    fail s s!"another name can share the slice '{n}', so this write is not supported"
+  -- `Uses.shared` takes these names as the built-in functions.
+  for name in ["append", "make"] do
+    if (← get).pkg.funcs.any fun f => f.name == name || f.params.any (·.1 == name) then
+      fail s s!"a write to a slice needs the built-in '{name}'"
+  return (l, elem)
+
+/-- The slice, the index and the fields of a target such as `xs[i].V.N`. -/
+def elementTarget : Expr → Option (String × Expr × List String)
+  | .index _ (.ident _ n) i => some (n, i, [])
+  | .selector _ e f => (elementTarget e).map fun (n, i, fs) => (n, i, fs ++ [f])
+  | .paren _ e => elementTarget e
+  | _ => none
+
+/-- The names that a loop bound reads, and those whose length it reads. -/
+def boundReads : Expr → Option (List String × List String)
+  | .lit _ .int _ => some ([], [])
+  | .ident _ n => some ([n], [])
+  | .paren _ e => boundReads e
+  | .call _ (.ident _ "len") [.ident _ n] _ => some ([], [n])
+  | .binary _ op a b => do
+    unless arithOps.contains op do none
+    let (x, y) ← boundReads a
+    let (z, w) ← boundReads b
+    return (x ++ z, y ++ w)
+  | _ => none
+
+/-- Whether `l` holds a struct of its own that a statement can change. -/
+def isOwnStruct (l : Local) : TM Bool := do
+  if l.rangeBinder || !l.mapFields.isEmpty then return false
+  let .named n ← underlying l.ty | return false
+  return (← lookupType n).any (·.type matches .structType ..)
+
+/-- The local and the fields of a target such as `b.V.N`. -/
+def fieldTarget : Expr → Option (String × List String)
+  | .selector _ (.ident _ n) field => some (n, [field])
+  | .selector _ e field => (fieldTarget e).map fun (n, fields) => (n, fields ++ [field])
+  | .paren _ e => fieldTarget e
+  | _ => none
+
+/-- The struct `base` with `value` at the end of a path of fields. -/
+def withField (base : String) (path : List String) (value : String) : String :=
+  match path with
+  | [] => value
+  | f :: rest => s!"\{ {base} with {leanName f} := {withField s!"{base}.{leanName f}" rest value} }"
+
+/-- The results of the function being written: those of the Go function, and
+the receiver or slices that it changed. -/
+def leanResults : TM (List Ty) := do
+  let st ← get
+  return st.results ++ st.changed.map (·.ty)
 
 def exits : Stmt → Bool
   | .ret .. | .brk _ | .cont _ => true
@@ -1169,8 +1447,234 @@ def tupleOf : List String → String
   | [x] => x
   | xs => "(" ++ ", ".intercalate xs ++ ")"
 
+/-- An expression for a struct that nothing else can reach: a new one, a call
+that returns one, or a local that the function gives up when it returns. -/
+def transPointer (e : Expr) : TM (String × Ty) := do
+  match e with
+  | .unary _ "&" (.composite s (some ty) elts) =>
+    let (v, t) ← transComposite s ty elts
+    let .named _ := t | fail s "expected a struct"
+    return (v, t)
+  | .call s callee args _ =>
+    let (v, .pointer n) ← transPureCall s callee args | fail s "expected a new pointer"
+    return (v, .named n)
+  | .ident s n =>
+    let some l ← lookupLocal n | fail s "expected a new pointer"
+    unless l.ownedPointer && !l.borrowed do fail s "expected a new pointer"
+    return (l.lean, l.ty)
+  | other => fail other.span "expected a new pointer"
+
+/-- Whether `e` allocates a struct: `&T{…}`, or a call that returns one. -/
+def isNewPointer (e : Expr) : TM Bool := do
+  match e with
+  | .unary _ "&" (.composite ..) => return true
+  | .call _ (.ident _ n) _ _ =>
+    if (← lookupLocal n).isSome || (← get).effectful.contains n then return false
+    let some f := (← get).pkg.funcs.find? (·.name == n) | return false
+    return ((← resultTypes f) matches [.pointer _])
+  | _ => return false
+
+/-- The interface value `iface` whose state is a struct `tn`. Each method that
+the code calls runs the method of `tn` on the state. -/
+def adapter (s : Span) (iface tn : String) : TM String := do
+  let mut fields := #[]
+  for (_, m) in (← get).methods.filter (·.1 == iface) do
+    let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{m}")
+      | fail s s!"'{tn}' has no method '{m}'"
+    let st ← get
+    if st.effectful.contains f.name || st.panicking.contains f.name then
+      fail s s!"'{f.name}' cannot stand for an interface method"
+    let some (params, results) ← ifaceMethod iface m | fail s s!"'{iface}' has no method '{m}'"
+    if params.contains .erased || (← f.params.anyM fun (_, ty) => do
+        return (← paramType f ty) == .erased) then
+      fail s s!"'{f.name}' has an erased parameter"
+    let xs := (List.range params.length).map (s!"x{· + 1}")
+    let rs := (List.range results.length).map (s!"r{· + 1}")
+    let call := " ".intercalate (s!"_root_.{st.ns}.{leanName tn}.{leanName m}" :: "s" :: xs)
+    let body := if !st.updating.contains f.name then
+        if rs.isEmpty then "((), s)" else s!"({call}, s)"
+      else if rs.isEmpty then s!"((), {call})"
+      else s!"let {tupleOf (rs ++ ["t"])} := {call}; ({tupleOf rs}, t)"
+    fields := fields.push s!"{leanName m} := fun {" ".intercalate (xs ++ ["s"])} => {body}"
+  modify fun st => { st with adapts := true }
+  return s!"(\{ {", ".intercalate fields.toList} } : {← typeText iface} {← typeText tn})"
+
+/-- A call that changes a local struct: a method that updates its receiver, or
+a function that takes the struct as an interface. Returns the lines that run
+it, and its results. -/
+def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List (String × Ty))) := do
+  let bind := fun (l : Local) (action : String) (results : List Ty) (nested : Bool) => do
+    let temps ← results.mapM fun _ => freshName "result"
+    let next ← freshName l.go
+    let pattern := if nested then s!"({tupleOf temps}, {next})" else tupleOf (temps ++ [next])
+    return some ([indent depth s!"let {pattern} := {action}", indent depth s!"{l.lean} := {next}"],
+      temps.zip results)
+  match e with
+  | .call s (.selector _ (.ident _ n) method) args _ =>
+    let some l ← lookupLocal n | return none
+    let some tn ← methodStruct? l.ty | return none
+    let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}") | return none
+    unless (← get).updating.contains f.name do return none
+    unless (← isOwnStruct l) && args.length == f.params.length do
+      fail s "a pointer update needs a local struct"
+    if (← get).effectful.contains f.name then fail s "unsupported pointer receiver update"
+    let call := s!"{l.lean}.{leanName method}{← transArgs s f args}"
+    let call := if (← get).panicking.contains f.name then s!"(← {call})" else call
+    let results ← resultTypes f
+    if results.any (fun t => t matches .pointer _) then fail s "a pointer update cannot return a pointer"
+    if results.isEmpty then return some ([indent depth s!"{l.lean} := {call}"], [])
+    bind l call results false
+  | .call s (.ident _ name) args _ =>
+    if (← lookupLocal name).isSome then return none
+    let pkg := (← get).pkg
+    let some f := pkg.funcs.find? (·.name == name) | return none
+    if let some positions := (← get).mutating.lookup name then
+      let before := (← get).sawIndex
+      let mut argStrs := #[]
+      let mut targets := []
+      for (((_, pty), a), i) in (f.params.zip args).zipIdx do
+        if positions.contains i then
+          let .ident _ n := a | fail a.span s!"'{name}' writes to this argument, so it must be a local slice"
+          let (l, _) ← writableSlice a.span n
+          if (args.filter fun | .ident _ m => m == n | _ => false).length != 1 then
+            fail a.span s!"'{name}' writes to '{n}', so another argument cannot be '{n}'"
+          targets := targets ++ [l]
+          argStrs := argStrs.push l.lean
+        else if (← paramType f pty) != .erased then argStrs := argStrs.push (← transExpr a).1
+      let results ← resultTypes f
+      if results.any (fun t => t matches .pointer _) then fail s s!"'{name}' cannot also return a pointer"
+      let call := s!"{leanName name} {" ".intercalate argStrs.toList}"
+      let panics := (← get).panicking.contains name
+      if panics then
+        if before then fail s "an index and a call that can panic need separate statements"
+        modify fun st => { st with sawCall := true }
+      let temps ← results.mapM fun _ => freshName "result"
+      let nexts ← targets.mapM fun l => freshName l.go
+      let line := indent depth s!"let {tupleOf (temps ++ nexts)} {if panics then "←" else ":="} {call}"
+      return some (line :: (targets.zip nexts).map fun (l, n) => indent depth s!"{l.lean} := {n}", temps.zip results)
+    let mut target : Option (Local × String) := none
+    let mut argStrs := #[]
+    for (((_, pty), isIface), a) in (f.params.zip (ifaceParams pkg f)).zip args do
+      let some n := (match a with
+          | .ident _ n | .unary _ "&" (.ident _ n) => if isIface then some n else none
+          | _ => none) | do
+        if isIface then return none
+        if (← paramType f pty) != .erased then argStrs := argStrs.push (← transExpr a).1
+        continue
+      let some l ← lookupLocal n | return none
+      unless ← isOwnStruct l do return none
+      -- A struct value in an interface is a copy, so only a pointer counts.
+      unless l.ownedPointer != (a matches .unary ..) do
+        fail a.span "an interface argument must be a pointer to a local struct"
+      if target.isSome then fail s "only one interface argument can be a local struct"
+      let .named iface := (← paramType f pty) | return none
+      let some tn ← methodStruct? l.ty | return none
+      target := some (l, tn)
+      argStrs := argStrs.push (← adapter a.span iface tn)
+    let some (l, _) := target | return none
+    if ((ifaceParams pkg f).filter id).length != 1 then
+      fail s "only one interface argument can be a local struct"
+    if (← get).panicking.contains name then fail s s!"'{name}' can panic, so it cannot take a local struct"
+    let results ← resultTypes f
+    if ← results.anyM isIface then fail s s!"'{name}' returns an interface value"
+    let action := s!"Id.run ((_root_.{(← get).ns}.{leanName name} {" ".intercalate argStrs.toList}).run {l.lean})"
+    bind l action results true
+  | _ => return none
+
+/-- `sort.SliceStable(xs, less)`, where `less` compares one field of two
+elements, or the elements themselves, with one `<` or `>`. -/
+def transSort? (depth : Nat) (e : Expr) : TM (Option (List String)) := do
+  let some n := Uses.stableSort? e | return none
+  let .call s _ [_, .funcLit fs (.funcType _ ps _) body] _ := e | return none
+  unless ← stdImport "sort" "sort" do return none
+  let (l, elem) ← writableSlice s n
+  let refuse : TM (Option (List String)) := fail fs "the function must return one '<' or '>' between the two elements"
+  let [(i, _), (j, _)] := fieldNames ps | refuse
+  let .block _ [.ret _ [.binary _ op a b]] := body | refuse
+  let some (na, .ident _ ia, pa) := elementTarget a | refuse
+  let some (nb, .ident _ ib, pb) := elementTarget b | refuse
+  unless na == n && nb == n && pa == pb && i != j && i != n && j != n &&
+    ((ia == i && ib == j) || (ia == j && ib == i)) && (op == "<" || op == ">") do return ← refuse
+  let mut path := []
+  let mut ty := elem
+  for field in pa do
+    let .named tn ← underlying ty | return ← refuse
+    let some (steps, t) ← fieldPath tn field | return ← refuse
+    path := path ++ steps
+    ty := t
+  let side := fun x => ".".intercalate ((if x == i then "a" else "b") :: path.map leanName)
+  let less ← match ← underlying ty with
+    | .int | .byte => pure s!"decide ({side ia} {op} {side ib})"
+    | .string =>
+      let (x, y) := if op == "<" then (ia, ib) else (ib, ia)
+      pure s!"_root_.tolean.Go.strLt {side x} {side y}"
+    | _ => return ← refuse
+  return some [indent depth s!"{l.lean} := _root_.tolean.Go.sortStable (fun a b => {less}) {l.lean}"]
+
 def bindMut (name : String) : TM String := do
   return if (← get).mutNames.contains name then "let mut " else "let "
+
+/-- Return `vals`, and after them what the function changes for its caller. -/
+def returnValues (mode : Mode) (depth : Nat) (vals : List String) : TM (List String) := do
+  let v := tupleOf (vals ++ (← get).changed.map (·.lean))
+  match mode with
+  | .top => return [indent depth s!"return {v}"]
+  | .loop .. => return [indent depth s!"return .inr {v}"]
+
+/-- `xs[i] = v` or `xs[i].N = v` on a local slice. Go evaluates `v` before it
+checks the index. In `compound`, `v` already reads the same element. -/
+def writeElement (depth : Nat) (s : Span) (target value : Expr) (compound : Bool) :
+    TM (List String) := do
+  let some (n, i, fields) := elementTarget target | fail s "only local map and slice writes are supported here"
+  let (l, elem) ← writableSlice s n
+  unless ← isValue elem do fail s "only a slice of plain values can be written"
+  let (k, kt) ← transExpr i
+  unless (← underlying kt) == .int do fail i.span "an index must be an int"
+  let before := (← get).sawIndex || (← get).sawCall
+  let mut path := []
+  let mut ty := elem
+  for field in fields do
+    let .named tn ← underlying ty | fail s s!"cannot assign the field '{field}' here"
+    let some (steps, t) ← fieldPath tn field | fail s s!"'{tn}' has no field '{field}'"
+    path := path ++ steps
+    ty := t
+  newStatement
+  let v ← transExprAs value ty
+  if before && !compound && ((← get).sawIndex || (← get).sawCall) then
+    fail s "the index and the value can both panic, so they need separate statements"
+  modify fun st => { st with indexes := st.current :: st.indexes }
+  if path.isEmpty then
+    return [indent depth s!"{l.lean} := (← _root_.tolean.Go.indexSet {l.lean} {k} {v})"]
+  let val ← freshName "value"
+  let index ← freshName "index"
+  let element ← freshName "element"
+  return [indent depth s!"let {val} : {← leanType ty} := {v}",
+    indent depth s!"let {index} : Int := {k}",
+    indent depth s!"let {element} ← _root_.tolean.Go.index {l.lean} {index}",
+    indent depth s!"{l.lean} := (← _root_.tolean.Go.indexSet {l.lean} {index} {withField element path val})"]
+
+/-- Assign or declare the targets `lhs` with values that are already
+evaluated. -/
+def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
+    (vals : List (String × Ty)) : TM (List String) := do
+  unless op == ":=" || op == "=" do fail s "expected an assignment"
+  if lhs.length != vals.length then fail s "the number of values does not match"
+  let mut lines := []
+  for (l, (v, t)) in lhs.zip vals do
+    match l with
+    -- The value can still panic.
+    | .ident _ "_" => lines := lines ++ [indent depth s!"let _ := {v}"]
+    | .ident _ n =>
+      let existing ← if op == ":=" then inCurrentScope n else lookupLocal n
+      match existing with
+      | some loc => lines := lines ++ [indent depth s!"{loc.lean} := {v}"]
+      | none =>
+        if op == "=" then fail s s!"unknown name '{n}'"
+        let ty := if t == .nil then .error else t
+        let loc ← declare n ty
+        lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean} := {v}"]
+    | other => fail other.span "only locals can be assigned"
+  return lines
 
 mutual
 
@@ -1192,37 +1696,30 @@ partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List E
     TM (List String) := do
   let expected := (← get).results
   if results.length != expected.length then fail s "the number of results does not match"
-  let vals ← (results.zip expected).mapM fun (r, t) => transExprAs r t
-  let v := tupleOf vals
-  match mode with
-  | .top => return [indent depth s!"return {v}"]
-  | .loop .. => return [indent depth s!"return .inr {v}"]
+  let vals ← (results.zip expected).mapM fun (r, t) => do
+    match t with
+    | .pointer _ => return (← transPointer r).1
+    | _ => transExprAs r t
+  returnValues mode depth vals
 
 partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String) := do
+  newStatement
   if ← mentionsErased st then
     checkErasable st
     return []
   match st with
   | .block _ _ => transBlock mode depth st
   | .expr s e =>
-    if let .call _ (.selector _ (.ident _ n) method) args _ := e then
-      if let some l ← lookupLocal n then
-        if l.ownedPointer then
-          let .named tn := l.ty | fail s "expected a struct pointer"
-          let some f := (← get).pkg.funcs.find? (·.name == s!"{tn}.{method}")
-            | fail s "unknown pointer method"
-          unless f.updatesReceiver && args.length == f.params.length do
-            fail s "only pointer methods without results can update a local"
-          if mode matches .loop .. then fail s "pointer updates in a range are not supported"
-          let call := s!"{l.lean}.{leanName method}{← transArgs f args}"
-          return [indent depth s!"{l.lean} := {call}"]
+    if let some lines ← transSort? depth e then return lines
+    if let some (lines, _) ← transUpdateCall? depth e then return lines
     match ← transEffectCall? e with
     | some (action, _) => return [indent depth s!"let _ ← {action}"]
     | none => fail s "only calls with effects can stand alone"
   | .ret s results =>
-    if let some l := (← get).receiver then
-      unless results.isEmpty do fail s "pointer updates cannot return other values"
-      return [indent depth s!"return {l.lean}"]
+    if let [r] := results then
+      if let some (lines, vals) ← transUpdateCall? depth r then
+        if vals.length != (← get).results.length then fail s "the number of results does not match"
+        return lines ++ (← returnValues mode depth (vals.map (·.1)))
     -- `return f(…)` where `f` has effects.
     if let [r] := results then
       if let some (action, _) ← transEffectCall? r then
@@ -1246,9 +1743,9 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
   | .incDec s op target =>
     if target matches .index .. then
       return ← transAssign depth s (if op == "++" then "+=" else "-=") [target] [.lit s .int "1"]
-    if let .selector _ (.ident _ _) _ := target then
+    if target matches .selector .. then
       let sym := if op == "++" then "+" else "-"
-      return ← transAssign depth s "=" [target] [.binary s sym target (.lit s .int "1")]
+      return ← transAssign depth s "=" [target] [.binary s sym target (.lit s .int "1")] true
     match target with
     | .ident _ n =>
       let some l ← lookupLocal n | fail s s!"unknown name '{n}'"
@@ -1262,7 +1759,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       | .value _ names (some ty) [] =>
         let t ← resolveType ty
         for n in names do
-          let l ← declare n t
+          let l ← declare n t (freshSlice := (← underlying t) matches .slice _)
           out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType t} := {← zeroOf t}"]
       | _ => fail s "only 'var x T' is supported here"
     return out
@@ -1271,6 +1768,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     let initLines ← match init with
       | some i => transStmt mode depth i
       | none => pure []
+    newStatement
     let (c, _) ← transExpr cond
     let thenLines ← transBlock mode (depth + 1) body
     let elseLines ← match els with
@@ -1285,6 +1783,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     let initLines ← match init with
       | some i => transStmt mode depth i
       | none => pure []
+    newStatement
     let (t, _) ← transExpr tag
     let tagName ← freshName "tag"
     let mut lines := initLines ++ [indent depth s!"let {tagName} := {t}"]
@@ -1294,7 +1793,10 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     for (.mk _ es body) in cases do
       for b in body do
         if b matches .brk _ then fail s "'break' in a switch is not supported"
+      newStatement
       let conds ← (es.getD []).mapM fun e => do return s!"{tagName} == {(← transExpr e).1}"
+      if conds.length > 1 && ((← get).sawIndex || (← get).sawCall) then
+        fail s "a case with several values cannot index or call a function that can panic"
       lines := lines ++ [indent d s!"if {" || ".intercalate conds} then"]
       pushScope
       let bodyLines ← transStmts mode (d + 1) body
@@ -1312,36 +1814,77 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     popScope
     return lines
   | .range s op key value iterable body =>
-    if (← get).receiver.isSome then fail s "range in a pointer update is not supported"
     transRange mode depth s op key value iterable body
+  | .forStmt s (some (.assign _ ":=" [.ident ispan i] [start])) (some (.binary _ op (.ident _ c) stop))
+      (some (.incDec _ step (.ident _ p))) body =>
+    let refuse : TM (List String) := fail s "a counted loop needs the form 'for i := a; i < b; i++' or 'for i := a; i > b; i--'"
+    unless c == i && p == i do return ← refuse
+    let (updating, mutating, pkg) := ((← get).updating, (← get).mutating, (← get).pkg)
+    let assigned := assignedNames targetRoot
+      (fun e => updatedByCall pkg updating e ++ slicesInCall mutating e) body
+    if assigned.contains i then fail s "the body of a counted loop cannot assign its counter"
+    let some (names, lens) := boundReads stop | fail stop.span "this loop bound is not supported"
+    if names.any (fun n => n == i || assigned.contains n) ||
+        lens.any (assignedNames nameRoot (fun _ => []) body).contains ||
+        (← lens.anyM fun n => return assigned.contains n && (← mapPlace? (.ident stop.span n)).isSome) then
+      fail stop.span "the body of a counted loop cannot change its bound"
+    unless lens.isEmpty || (← builtin "len") do fail stop.span "expected the built-in len"
+    let (a, ta) ← transExpr start
+    let (b, tb) ← transExpr stop
+    unless (← underlying ta) == .int && (← underlying tb) == .int do
+      fail s "the counter of a loop must be an int"
+    -- With `<=` and `>=` the counter could wrap and the loop could run forever.
+    let small : Bool := match stop with
+      | .lit _ .int raw => raw.length < 18
+      | .call .. => true
+      | _ => false
+    let items ← match op, step with
+      | "<", "++" => pure s!"(_root_.tolean.Go.upTo {a} {b})"
+      | ">", "--" => pure s!"(_root_.tolean.Go.downTo {a} {b})"
+      | "<=", "++" => if small then pure s!"(_root_.tolean.Go.upTo {a} ({b} + 1))" else
+          fail stop.span "'<=' needs a literal or a length as its bound"
+      | ">=", "--" => if small then pure s!"(_root_.tolean.Go.downTo {a} ({b} - 1))" else
+          fail stop.span "'>=' needs a literal or a length as its bound"
+      | _, _ => return ← refuse
+    transRange mode depth s (some ":=") none (some (.ident ispan i)) stop body (some (items, ta))
   | other => fail other.span "this statement is not supported"
 
-partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List Expr) :
-    TM (List String) := do
+partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List Expr)
+    (compound := false) : TM (List String) := do
   for target in lhs do
     if let .ident _ n := target then
       let dst ← if op == ":=" then inCurrentScope n else lookupLocal n
       if let some l := dst then
         if l.rangeBinder then fail s "cannot assign to a range variable"
         if l.ownedPointer || !l.mapFields.isEmpty || (l.ty matches .localMap ..) then fail s "cannot reassign a local pointer or map"
+  if let (":=", [.ident _ n], [e]) := (op, lhs, rhs) then
+    if ← isNewPointer e then
+      let (v, t) ← transPointer e
+      unless n != "_" && (← inCurrentScope n).isNone do
+        fail s "expected a fresh local struct pointer"
+      let l ← declare n t true
+      return [indent depth s!"let mut {l.lean} := {v}"]
+  if let [e] := rhs then
+    if let some (lines, vals) ← transUpdateCall? depth e then
+      return lines ++ (← assignValues depth s op lhs vals)
   match op, lhs, rhs with
-  | ":=", [.ident _ n], [.unary _ "&" (.composite cs (some ty) elts)] =>
-    let (v, t) ← transComposite cs ty elts
-    unless n != "_" && (← inCurrentScope n).isNone do
-      fail s "expected a fresh local struct pointer"
-    let .named _ := t | fail s "expected a struct"
-    let l ← declare n t true
-    return [indent depth s!"let mut {l.lean} := {v}"]
   | "+=", [target@(.selector ..)], [value]
   | "-=", [target@(.selector ..)], [value]
   | "*=", [target@(.selector ..)], [value] =>
-    return ← transAssign depth s "=" [target] [.binary s (op.dropEnd 1).toString target value]
-  | "=", [.selector _ (.ident _ n) field], [value] =>
-    let some l ← lookupLocal n | fail s "unknown receiver"
-    unless (← get).receiver.any (·.lean == l.lean) do fail s "only the pointer receiver can be updated"
-    let .named tn := l.ty | fail s "expected a struct"
-    let some (_, ft) := (← structFields tn).find? (·.1 == field) | fail s "unknown field"
-    return [indent depth s!"{l.lean} := \{ {l.lean} with {leanName field} := {← transExprAs value ft} }"]
+    return ← transAssign depth s "=" [target] [.binary s (op.dropEnd 1).toString target value] true
+  | "=", [target@(.selector ..)], [value] =>
+    if inElement target then return ← writeElement depth s target value compound
+    let some (n, fields) := fieldTarget target | fail s "only a field of a local can be assigned"
+    let some l ← lookupLocal n | fail s s!"unknown name '{n}'"
+    unless ← isOwnStruct l do fail s "only a field of a local struct can be assigned"
+    let mut path := []
+    let mut ty := l.ty
+    for field in fields do
+      let .named tn ← underlying ty | fail s s!"cannot assign the field '{field}' here"
+      let some (steps, t) ← fieldPath tn field | fail s s!"'{tn}' has no field '{field}'"
+      path := path ++ steps
+      ty := t
+    return [indent depth s!"{l.lean} := {withField l.lean path (← transExprAs value ty)}"]
   | ":=", [.ident _ n], [e@(.call _ (.ident _ "make") (.mapType .. :: _) _)] =>
     let t ← madeMap e
     let l ← declare n t
@@ -1363,7 +1906,11 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
         let l ← declare n (.named tn) (mapFields := maps)
         return [indent depth s!"let mut {l.lean} : {leanName tn} := \{}"]
   | _, [.index _ obj key], [value] =>
-    let some m ← mapPlace? obj | fail s "only local map writes are supported here"
+    let some m ← mapPlace? obj | do
+      let target := Expr.index s obj key
+      if op == "=" then return ← writeElement depth s target value false
+      unless ["+=", "-=", "*="].contains op do fail s s!"the operator '{op}' is not supported"
+      return ← writeElement depth s target (.binary s (op.dropEnd 1).toString target value) true
     let k ← transExprAs key m.key
     let v ← transExprAs value m.value
     if op == "=" then return [indent depth (m.write s!"({k}, {v})")]
@@ -1421,22 +1968,22 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    if lhs.length != rhs.length then fail s "the number of values does not match"
     let vals ← rhs.mapM transExpr
-    let mut lines := []
-    for (l, (v, t)) in lhs.zip vals do
-      match l with
-      | .ident _ "_" => pure ()
-      | .ident _ n =>
-        let existing ← if op == ":=" then inCurrentScope n else lookupLocal n
-        match existing with
-        | some loc => lines := lines ++ [indent depth s!"{loc.lean} := {v}"]
-        | none =>
-          if op == "=" then fail s s!"unknown name '{n}'"
-          let ty := if t == .nil then .error else t
-          let loc ← declare n ty
-          lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean} := {v}"]
-      | other => fail other.span "only locals can be assigned"
+    -- Go evaluates every value before it assigns the first target.
+    if vals.length > 1 && (← lhs.anyM fun
+        | .ident _ n => do
+          -- A new local can hide a function or value that a later value names.
+          return (← if op == ":=" then inCurrentScope n else lookupLocal n).isSome ||
+            (rhs.flatMap exprIdents).contains n
+        | _ => return false) then
+      let temps ← vals.mapM fun _ => freshName "value"
+      let lines := (temps.zip vals).map fun (x, v, _) => indent depth s!"let {x} := {v}"
+      return lines ++ (← assignValues depth s op lhs (temps.zip (vals.map (·.2))))
+    let lines ← assignValues depth s op lhs vals
+    if let (":=", [.ident _ n], [e]) := (op, lhs, rhs) then
+      if Uses.isNewSlice e then
+        let mark := fun (l : Local) => if l.go == n then { l with freshSlice := true } else l
+        modify fun st => { st with scopes := st.scopes.modifyHead (·.map mark) }
     return lines
   | _ =>
     let sym := (op.dropEnd 1).toString
@@ -1450,31 +1997,45 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     | _, _ => fail s s!"'{op}' takes one local"
 
 partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option String)
-    (key value : Option Expr) (iterable : Expr) (body : Stmt) : TM (List String) := do
+    (key value : Option Expr) (iterable : Expr) (body : Stmt)
+    (counted : Option (String × Ty) := none) : TM (List String) := do
   if op == some "=" then fail s "range with '=' is not supported"
-  let (xs, xsTy) ← transExpr iterable
-  let elemTy ← match ← underlying xsTy with
-    | .slice e => pure e
-    | _ => fail iterable.span "only a range over a slice is supported"
+  let called := slicesInCall (← get).mutating
+  let (xs, elemTy) ← match counted with
+    | some items => pure items
+    | none => do
+      let (xs, xsTy) ← transExpr iterable
+      let .slice e ← underlying xsTy | fail iterable.span "only a range over a slice is supported"
+      -- Go reads each element when its turn comes, but the output reads them
+      -- all before the loop.
+      if value.isSome && (Uses.names iterable).any (assignedNames elementRoot called body).contains then
+        fail s "the body writes to the slice of this range"
+      pure (xs, e)
   let st ← get
   let loopName := s!"{st.fnName}.loop{st.loopCount + 1}"
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
-  let assigned := assignedNames false body
+  let assigned := assignedNames targetRoot called body
+  let updated := assignedNames targetRoot (updatedByCall st.pkg st.updating) body
   let visible := st.scopes.flatten
+  -- Each `return` in the body also returns a receiver that changes.
+  for r in st.changed do
+    unless (visible.find? (·.go == r.go)).any (·.lean == r.lean) do
+      fail s s!"a local hides '{r.go}', which the function changes for its caller"
   let mut seen : List String := []
   let mut fixed : Array Local := #[]
   let mut written : Array Local := #[]
   for l in visible do
     if seen.contains l.go || l.ty == .erased then continue
     seen := l.go :: seen
-    if assigned.contains l.go then written := written.push l
-    else if mentioned.contains l.go then fixed := fixed.push l
+    if assigned.contains l.go || (updated.contains l.go && (← isOwnStruct l)) then
+      written := written.push l
+    else if mentioned.contains l.go || st.changed.any (·.go == l.go) then fixed := fixed.push l
   let monad ← monadText
   let writtenTy ← if written.size == 1 then leanType written[0]!.ty
     else leanType (.tuple (written.toList.map (·.ty)))
-  let resTy ← leanType (resultTy st.results)
+  let resTy ← leanType (resultTy (← leanResults))
   -- The loop function.
   let savedScopes := st.scopes
   let savedUsed := st.used
@@ -1577,7 +2138,7 @@ def transType (td : TypeDef) : TM String := do
 
 def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none) :
     TM String := do
-  modify fun s => { s with file := v.file, scopes := [[]] }
+  modify fun s => { s with file := v.file, scopes := [[]], current := "", sawCall := false }
   -- A constant whose value the interpreter computes, such as one with
   -- `iota`, one that repeats the spec before it, or one from other
   -- constants: its value, with the type of its spec.
@@ -1607,30 +2168,43 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
 
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
-  let update := f.updatesReceiver
-  let assigned := assignedNames false f.body ++ (if update then (f.recv.map (·.1)).toList else [])
-  modify fun s => { s with file := f.file, scopes := [[]], used := (s.pkg.values.map (leanName ·.name)), receiver := none }
-  modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
+  let update := (← get).updating.contains f.name
+  let positions := ((← get).mutating.lookup f.name).getD []
+  let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++ (if update then (f.recv.map (·.1)).toList else [])
+  let updated := assignedNames targetRoot (updatedByCall (← get).pkg (← get).updating) f.body
+  modify fun s => { s with file := f.file, scopes := [[]], used := (s.pkg.values.map (leanName ·.name)), changed := [] }
+  modify fun s => { s with
+    fnName := leanName f.name, loopCount := 0, current := f.name,
+    shared := Uses.shared (keepsNoneIn s.keepsNone) f.body }
+  unless positions.isEmpty do
+    if (← get).cfg.roots.contains f.name then
+      fail f.span "a root cannot write to its slice argument, because the result would not show the write"
+    if isEff then fail f.span "a function with an interface parameter cannot write to a slice argument"
   let isPanic := (← get).panicking.contains f.name
-  modify fun s => { s with inEffectful := isEff, inPanicking := isPanic, mutNames := assigned }
+  modify fun s => { s with inEffectful := isEff, inPanicking := isPanic, mutNames := assigned ++ updated }
   let results ← resultTypes f
   modify fun s => { s with results }
   let mut params := #[]
   if let some (r, t) := f.recv then
     let _ ← resolveType (.ident f.span t)
-    let l ← declare r (.named t) update
+    let l ← declare r (.named t) f.pointerReceiver (borrowed := f.pointerReceiver)
     if update then
-      if isEff || isPanic || r == "_" then fail f.span "unsupported pointer receiver update"
-      modify fun st => { st with receiver := some l }
+      if isEff || r == "_" then fail f.span "unsupported pointer receiver update"
+      modify fun st => { st with changed := [l] }
     params := params.push s!"({l.lean} : {leanName t})"
-  for (n, ty) in f.params do
+  for ((n, ty), i) in f.params.zipIdx do
     let t ← resolveType ty
     if t == .erased then
       discard (declare n .erased)
       continue
-    let l ← declare n t
+    let written := positions.contains i
+    let l ← declare n t (freshSlice := written)
+    if written then
+      if (assignedNames nameRoot (fun _ => []) f.body).contains n then
+        fail f.span s!"'{n}' is a slice argument that the function both writes to and replaces"
+      modify fun st => { st with changed := st.changed ++ [l] }
     params := params.push s!"({l.lean} : {← leanType t})"
-  let resTy ← leanType ((← get).receiver.map (·.ty) |>.getD (resultTy results))
+  let resTy ← leanType (resultTy (← leanResults))
   let stateVar := (← get).stateVar
   let m ← monadText
   let monad := if isEff || isPanic then s!"{m} {resTy}" else resTy
@@ -1639,13 +2213,14 @@ def transFunc (f : FuncDef) : TM String := do
     | .block _ ss => ss
     | other => [other]
   -- Parameters that the body assigns need `let mut`.
-  let rebinds := (← get).scopes.head!.reverse.filterMap fun l =>
-    if assigned.contains l.go && l.ty != .erased then
-      some (indent 1 s!"let mut {l.lean} := {l.lean}")
-    else none
+  let rebinds ← (← get).scopes.head!.reverse.filterMapM fun l => do
+    if l.ty != .erased && (assigned.contains l.go || (updated.contains l.go && (← isOwnStruct l))) then
+      return some (indent 1 s!"let mut {l.lean} := {l.lean}")
+    return none
   let mut lines ← transStmts .top 1 body
-  if let some l := (← get).receiver then
-    unless exits f.body do lines := lines ++ [indent 1 s!"return {l.lean}"]
+  let changed := (← get).changed
+  if !changed.isEmpty && results.isEmpty && !exits f.body then
+    lines := lines ++ [indent 1 s!"return {tupleOf (changed.map (·.lean))}"]
   let open_ := if isEff || isPanic then "do" else "Id.run do"
   let name := match f.recv with
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
@@ -1656,26 +2231,11 @@ def transFunc (f : FuncDef) : TM String := do
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
 
-/-- Functions with effects: those that call a method on an interface
-parameter, and those that call a function with effects. -/
-def findEffectful (pkg : Pkg) (names : List String) : List String := Id.run do
-  let funcs := pkg.funcs.filter fun f => names.contains f.name
-  let ifaceTypes := pkg.types.filterMap fun t =>
-    match t.type with
-    | .interfaceType .. => some t.name
-    | _ => none
-  let mut eff := funcs.filterMap fun f =>
-    if f.params.any (fun (_, ty) => match ty with
-        | .ident _ n => ifaceTypes.contains n
-        | _ => false) then some f.name else none
-  let mut changed := true
-  while changed do
-    changed := false
-    for f in funcs do
-      if !eff.contains f.name && (stmtIdents f.body).any eff.contains then
-        eff := eff ++ [f.name]
-        changed := true
-  return eff
+/-- Functions with effects: those with an interface parameter. A function
+without one can call them only with a local struct as the interface, and then
+the state is that struct. -/
+def findEffectful (pkg : Pkg) (names : List String) : List String :=
+  (pkg.funcs.filter fun f => names.contains f.name && (ifaceParams pkg f).any id).map (·.name)
 
 /-- Order declarations so that each comes after those it mentions. -/
 def topoOrder (names : List String) (deps : String → List String) : List String := Id.run do
@@ -1729,15 +2289,15 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- A function that can panic returns an `Except`. Those that the proved
   -- path writes so, then each function here that calls one, until none is
   -- added.
-  let mut panicking := pure.filter (·.2.panics) |>.map (·.2.name)
-  let mut grown := true
-  while grown do
-    grown := false
-    for f in funcs do
-      if !panicking.contains f.name && !(pure.any (·.2.name == f.name)) &&
-          f.idents.any (fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n)) then
-        panicking := panicking ++ [f.name]
-        grown := true
+  let grow := fun (start : List String) => Id.run do
+    let mut panicking := start
+    for _ in funcs do
+      for f in funcs do
+        if !panicking.contains f.name && !(pure.any (·.2.name == f.name)) &&
+            f.idents.any (fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n)) then
+          panicking := panicking ++ [f.name]
+    return panicking
+  let panicking := grow (pure.filter (·.2.panics) |>.map (·.2.name))
   let names : tolean.IR.Names := { clashes := (Eval.program decls).names }
   -- When the proved path passes the package-level variables that change, a
   -- function that it leaves out may not use one, or call a function that does.
@@ -1800,9 +2360,20 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     return header ++ "\n\n".intercalate (typeTexts.toList ++ valueTexts.toList ++ funcTexts.toList) ++
       s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
-  match run.run { pkg, ns, cfg, effectful, panicking, stateVar := stateVar.getD "State" } with
-  | .ok (text, _) => return text
-  | .error e => throw e
+  let init : TState := {
+    pkg, ns, cfg, effectful, panicking
+    updating := findUpdating pkg
+    mutating := findMutating pkg
+    keepsNone := findKeepsNone pkg
+    stateVar := stateVar.getD "State" }
+  let (text, final) ← run.run init
+  -- A struct that stands for an interface needs every method that the code
+  -- calls, and a later function can call more of them.
+  -- A function that indexes a slice can panic, and so can its callers.
+  if !final.adapts && final.indexes.isEmpty then return text
+  let methods := if final.adapts then final.methods else []
+  let panicking := grow (panicking ++ final.indexes.eraseDups)
+  return (← run.run { init with methods, panicking }).1
 
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do

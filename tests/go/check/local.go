@@ -168,7 +168,7 @@ func G() int {return Identity[int](1)}`, "", "type parameters"},
 		{"Count", `func Count(n int) int { c := &Counter{N:n}; c.Inc(); c.Inc(); return c.N }
 ` + counter, `Example.Count 4 == 6`, ""},
 		{"F", counter + `func F() int { c := &Counter{N:1}; d := c; d.Inc(); return c.N }`, "", "cannot be copied"},
-		{"F", counter + `func F() *Counter { c := &Counter{N:1}; return c }`, "", "pointers are not supported"},
+		{"F", counter + `func F() *Counter { c := &Counter{N:1}; return c }`, `(Example.F).N == 1`, ""},
 		{"Read", `type Key struct{ A, B int }
 
 func Read(k, q Key) (int, bool) {
@@ -255,6 +255,285 @@ func F(i I) int {m:=make(map[int]int,i.Size());return len(m)}`, "", "unsupported
 func F(k K) int {m:=make(map[K]int);return m[k]}`, "", "value keys"},
 		{"F", `type V struct{ xs []int }
 func F(k int) V {m:=make(map[int]V);return m[k]}`, "", "value keys"},
+		{"Read", `type Box struct{ N int }
+
+func (b *Box) Value() int { return b.N }
+func Read(n int) int {
+	b := &Box{N: n}
+	return b.Value()
+}`, `Example.Read 4 == 4`, ""},
+		{"Read", `type Box struct{ N int }
+
+func (b *Box) Inc() { b.N += 1 }
+func Read(n int) int {
+	b := Box{N: n}
+	b.Inc()
+	return b.N
+}`, `Example.Read 4 == 5`, ""},
+		{"Read", `type Box struct{ N int }
+
+func Read(n int) int {
+	b := &Box{N: n}
+	b.N = 3
+	return b.N
+}`, `Example.Read 4 == 3`, ""},
+		{"Count", `type Counter struct {
+	N int
+}
+
+func newCounter(n int) *Counter {
+	return &Counter{N: n}
+}
+
+func (c *Counter) Inc() {
+	c.N = c.N + 1
+}
+
+func Count(n int) int {
+	c := newCounter(n)
+	c.Inc()
+	return c.N
+}`, `Example.Count 4 == 5`, ""},
+		{"Run", `type Counter struct {
+	N int
+}
+
+func (c *Counter) Add(delta int) int {
+	c.N = c.N + delta
+	return c.N
+}
+
+func Run(n, delta int) (int, int) {
+	c := &Counter{N: n}
+	got := c.Add(delta)
+	return got, c.N
+}`, `Example.Run 4 3 == (7,7)`, ""},
+		{"Run", `type Adder interface {
+	Add(n int)
+}
+
+type Counter struct {
+	N int
+}
+
+func (c *Counter) Add(n int) {
+	c.N = c.N + n
+}
+
+func apply(a Adder, n int) {
+	a.Add(n)
+}
+
+func Run(n int) int {
+	c := &Counter{}
+	apply(c, n)
+	return c.N
+}`, `Example.Run 4 == 4`, ""},
+		{"CountAll", `type Counter struct {
+	N int
+}
+
+func (c *Counter) Inc() {
+	c.N = c.N + 1
+}
+
+func CountAll(xs []int) int {
+	c := &Counter{}
+	for _, x := range xs {
+	    if x > 0 {
+	        c.Inc()
+	    }
+	}
+	return c.N
+}`, `Example.CountAll [1,0,2] == 2`, ""},
+		{"Update", `type Entry struct{ N int }
+
+func Update(n int) int {
+	e := Entry{N: n}
+	e.N += 1
+	return e.N
+}`, `Example.Update 4 == 5`, ""},
+		{"Update", `type Item struct{ N int }
+type Box struct{ V Item }
+
+func Update(n int) int {
+	b := Box{V: Item{N: n}}
+	b.V.N = b.V.N + 1
+	return b.V.N
+}`, `Example.Update 4 == 5`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(a, b int) (int, int) { c := &C{}; x, y := a, b; x, y = y, x; c.Inc(); return x, y*c.N }`, `Example.F 1 2 == (2,1)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Both(n int) int { c.Inc(); return c.Add(n) }
+func F() (int, int) { c := &C{N: 1}; got := c.Both(2); return got, c.N }`, `Example.F == (4,4)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Find(xs []int) int { for i, x := range xs { c.N++; if x == 3 { return i } }; return -1 }
+func F(xs []int) (int, int) { c := &C{}; i := c.Find(xs); return i, c.N }`, `Example.F [1,3,5] == (1,2) && Example.F [1] == (-1,1)`, ""},
+		{"F", `import "errors"
+type C struct{ N int }
+func (c *C) Put(n int) (int, error) { c.N = n; if n > 3 { return 0, errors.New("big") }; return n, nil }
+func F(n int) (int, int, bool) { c := &C{}; v, err := c.Put(n); return v, c.N, err != nil }`, `Example.F 2 == (2,2,false) && Example.F 5 == (0,5,true)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(xs []int) int { c := C{}; for range xs { for _, y := range xs { if y > 1 { c.Add(y) } } }; return c.N }`, `Example.F [1,2] == 4`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() int { c := &C{}; c.Inc(); if c.N == 1 { c := &C{N: 5}; c.Inc() }; return c.N }`, `Example.F == 1`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() (int, int) { a := C{}; b := a; b.Inc(); return a.N, b.N }`, `Example.F == (0,1)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func mk(n int) *C { c := &C{N: n}; c.Inc(); return c }
+func mk2(n int) *C { return mk(n) }
+func F() int { a := mk2(1); b := mk2(5); a.Inc(); return a.N*10 + b.N }`, `Example.F == 36`, ""},
+		{"F", `type P struct{ X, Y int }
+type D struct{ P; Q P }
+func F() (int, int, int) { d := D{}; d.X = 1; d.Q.Y = 2; d.P.Y += 3; return d.X, d.Q.Y, d.Y }`, `Example.F == (1,2,3)`, ""},
+		{"F", `type R struct{ N int }
+func bump(r R) R { r.N++; return r }
+func F() (int, int) { a := R{N: 1}; b := bump(a); return a.N, b.N }`, `Example.F == (1,2)`, ""},
+		{"F", `type A interface{ Add(n int) int; Get() int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Get() int { return c.N }
+func use(a A, n int) int { x := a.Add(n); y := a.Get(); return x + y }
+func other(a A) { a.Get() }
+func F(n int) (int, int) { c := C{N: 1}; got := use(&c, n); other(&c); return got, c.N }`, `Example.F 2 == (6,3)`, ""},
+		{"F", `type A interface{ Add(n int) int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func use(a A, n int) { a.Add(n) }
+func F(xs []int) int { c := &C{}; for _, x := range xs { use(c, x) }; return c.N }`, `Example.F [1,2,3] == 6`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Self() *C { return c }
+func F() int { c := &C{}; d := c.Self(); d.Inc(); return c.N }`, "", "new pointer"},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() int { c := &C{}; return c.Add(1) + c.N }`, "", "needs its own statement"},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(xs []C) int { n := 0; for _, x := range xs { x.Inc(); n += x.N }; return n }`, "", "needs a local struct"},
+		{"F", `type A interface{ Add(n int) int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func use(a, b A) { a.Add(1); b.Add(2) }
+func F() int { c := &C{}; use(c, c); return c.N }`, "", "only one interface argument"},
+		{"F", `type C struct{ N int }
+func find(ok bool) *C { if ok { return &C{} }; return nil }
+func F() int { c := find(true); return c.N }`, "", "new pointer"},
+		{"Change", `type Row struct{ N int }
+
+func Change(n int) int {
+	xs := []Row{Row{N: n}}
+	xs[0].N = 1
+	return xs[0].N
+}`, `(Example.Change 4).toOption == some 1`, ""},
+		{"Run", `func Run(xs []int) []int {
+    ys := make([]int, len(xs))
+    for i, x := range xs { ys[i] = x + 1 }
+    return ys
+}`, `(Example.Run [1,2]).toOption == some [2,3]`, ""},
+		{"Run", `func Run(xs []int) int {
+    total := 0
+    for i := len(xs) - 1; i >= 0; i-- {
+        total += xs[i]
+    }
+    return total
+}`, `(Example.Run [1,2,3]).toOption == some 6 && (Example.Run []).toOption == some 0`, ""},
+		{"Run", `func Run(xs []int) int {
+    for i := 0; i < len(xs); i++ {
+        if xs[i] > 0 { return xs[i] }
+    }
+    return 0
+}`, `(Example.Run [0,-1,5,6]).toOption == some 5 && (Example.Run [0]).toOption == some 0`, ""},
+		{"Run", `func fill(a []int, x int) error {
+    a[0] = x
+    return nil
+}
+func Run(x int) (int, error) {
+    a := []int{0}
+    err := fill(a, x)
+    return a[0], err
+}`, `(Example.Run 7).toOption == some (7,none)`, ""},
+		{"Ordered", `import "sort"
+
+func Ordered(a, b int) []int {
+	xs := []int{a, b}
+	sort.SliceStable(xs, func(i, j int) bool { return xs[i] < xs[j] })
+	return xs
+}`, `Example.Ordered 4 2 == [2,4]`, ""},
+		{"F", `func F() int { xs := []int{1,2,3}; ys := xs; xs[0] = 9; return ys[0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `func F() int { xs := []int{1,2,3}; xs[0] = 9; ys := []int{4}; ys[0] += xs[0]; return ys[0]*100+xs[0] }`, `Shown.text Example.F == "1309"`, ""},
+		{"F", `func F() int { xs := []int{1,2,3}; n := 0; for i, x := range xs { if i+1 < len(xs) { xs[i+1] = 7 }; n = n*10+x }; return n }`, "", "the body writes to the slice of this range"},
+		{"F", `func F() int { xs := []int{1,2,3}; n := 0; for i := range xs { if i+1 < len(xs) { xs[i+1] += xs[i] }; n = n*10+xs[i] }; return n }`, `Shown.text Example.F == "136"`, ""},
+		{"F", `func F() int { xs := make([]int, 5); for i := 0; i < len(xs); i++ { if i == 3 { continue }; for j := i; j > 0; j-- { if j == 2 { break }; xs[i] += j }; xs[i]++ }; n := 0; for _, x := range xs { n = n*10+x }; return n }`, `Shown.text Example.F == "12108"`, ""},
+		{"F", `func F() int { xs := []int{1}; xs[3] += xs[2]; return 0 }`, `Shown.text Example.F == "panic: runtime error: index out of range [3] with length 1"`, ""},
+		{"F", `func F() int { xs := []int{1}; i := -2; return xs[i] }`, `Shown.text Example.F == "panic: runtime error: index out of range [-2]"`, ""},
+		{"F", `func F() int { n := -1; xs := make([]int, n); return len(xs) }`, `Shown.text Example.F == "panic: runtime error: makeslice: len out of range"`, ""},
+		{"F", `type E struct{ N, K int }
+func F() int { xs := make([]E, 2); xs[1].N = 4; xs[1].K += xs[1].N; xs[0].N++; e := xs[1]; xs[1].N = 0; return e.N*100+xs[1].K*10+xs[0].N }`, `Shown.text Example.F == "441"`, ""},
+		{"F", `import "sort"
+type E struct{ N, K int }
+func F() int { xs := []E{E{N:3,K:1},E{N:1,K:2},E{N:3,K:3},E{N:1,K:4}}; sort.SliceStable(xs, func(i, j int) bool { return xs[i].N > xs[j].N }); n := 0; for _, x := range xs { n = n*10+x.K }; return n }`, `Shown.text Example.F == "1324"`, ""},
+		{"F", `import "sort"
+func F() int { xs := []int{3,1,2}; sort.SliceStable(xs, func(i, j int) bool { return xs[i] <= xs[j] }); return xs[0] }`, "", "the function must return one '<' or '>' between the two elements"},
+		{"F", `import "sort"
+func F() int { xs := []int{3,1,2}; sort.Slice(xs, func(i, j int) bool { return xs[i] < xs[j] }); return xs[0] }`, "", "only calls with effects can stand alone"},
+		{"F", `import "sort"
+func F() string { xs := []string{"b","a","ab"}; sort.SliceStable(xs, func(i, j int) bool { return xs[i] < xs[j] }); return xs[0]+xs[1]+xs[2] }`, `Shown.text Example.F == "aabb"`, ""},
+		{"F", `func set(a []int, i, v int) { a[i] = v }
+func set2(b []int, v int) int { set(b, 0, v); set(b, 1, v+1); return b[0] }
+func F() int { xs := []int{3,1,2}; r := set2(xs, 5); return r*1000+xs[0]*100+xs[1]*10+xs[2] }`, `Shown.text Example.F == "5562"`, ""},
+		{"F", `func cp(a, b []int) { for i, x := range b { a[i] = x+1 } }
+func F() int { xs := []int{3,1,2}; cp(xs, xs); return xs[0] }`, "", "'cp' writes to 'xs', so another argument cannot be 'xs'"},
+		{"F", `func cp(a, b []int) (int, int) { for i, x := range b { a[i] = x+1; if x == 1 { return i, x } }; return 9, 9 }
+func F() int { xs := []int{3,1,2}; ys := make([]int, len(xs)); p, q := cp(ys, xs); return ys[0]*1000+ys[2]*100+p*10+q }`, `Shown.text Example.F == "4011"`, ""},
+		{"F", `func id(a []int) []int { return a }
+func F() int { xs := []int{3}; ys := id(xs); xs[0] = 1; return ys[0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `type S struct{ xs []int }
+func F() int { xs := []int{3}; s := S{xs: xs}; xs[0] = 1; return s.xs[0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `func F() int { xs := []int{3}; all := [][]int{}; all = append(all, xs); xs[0] = 1; return all[0][0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `func F() int { xs := []int{3}; xs = append(xs, 4); xs[1] = 7; xs = append(xs, xs[1]); xs[0] = 1; n := 0; for _, x := range xs { n = n*10+x }; return n }`, `Shown.text Example.F == "177"`, ""},
+		{"F", `func F() int { xs := []int{1,2}; i := 5; if i < len(xs) && xs[i] > 0 { return 1 }; if i >= len(xs) || xs[i] > 0 { return 2 }; return 3 }`, `Shown.text Example.F == "2"`, ""},
+		{"F", `func F() int { n := 0; xs := []int{1,2}; for i := 0; i < len(xs); i++ { if n < 5 { xs = append(xs, 3) }; n++ }; return n }`, "", "the body of a counted loop cannot change its bound"},
+		{"F", `func F() int { n := 0; k := 3; for i := 0; i < k; i++ { k = 2; n++ }; return n }`, "", "the body of a counted loop cannot change its bound"},
+		{"F", `func F() int { n := 0; for i := 5; i >= 2; i-- { n = n*10+i }; for i := 0; i <= 3; i++ { n = n*10+i }; for i := 3; i < 1; i++ { n = 0 }; return n }`, `Shown.text Example.F == "54320123"`, ""},
+		{"F", `func F() int { xs := []int{1,2,3}; if xs[0] == 1 { xs[0] = 5; if xs[1] == 2 { xs[1] = 6 } else { xs[2] = 1 } }; return xs[0]*10+xs[1] }`, `Shown.text Example.F == "56"`, ""},
+		{"F", `import "errors"
+func a(xs []int) error { xs[0] = 2; if xs[1] > 0 { return errors.New("x") }; xs[1] = 1; return nil }
+func F() int { xs := []int{0,0}; if err := a(xs); err != nil { return 1 }; if err := a(xs); err != nil { return xs[0]*10+xs[1] }; return 3 }`, `Shown.text Example.F == "21"`, ""},
+		{"F", `func g(n int) int { xs := []int{1}; return xs[n] }
+func F() int { xs := []int{1}; return xs[7] + g(5) }`, "", "an index and a call that can panic need separate statements"},
+		{"F", `func g(n int) int { xs := []int{1}; return xs[n] }
+func F() int { xs := []int{1}; xs[4] = 1 + g(xs[0]); return 1 }`, `Shown.text Example.F == "panic: runtime error: index out of range [1] with length 1"`, ""},
+		{"F", `func F() int { xs := []int{1,2,3}; for i := 0; i < 3; i++ { if xs[i] == 2 { xs[i] = 9; break }; xs[i] = 0 }; return xs[0]*100+xs[1]*10+xs[2] }`, `Shown.text Example.F == "93"`, ""},
+		{"F", `func fill(xs []int, v int) int { for i := range xs { xs[i] = v; if i == 1 { return i } }; return -1 }
+func F() int { xs := []int{1,2,3}; n := 0; for i := 0; i < 2; i++ { n += 1; k := fill(xs, i); n += k }; return n*1000+xs[0]*100+xs[1]*10+xs[2] }`, `Shown.text Example.F == "4113"`, ""},
+		{"F", `func F() int { a := []int{1,2}; a = make([]int, 1); a[0] = 5; return a[0] }`, `Shown.text Example.F == "5"`, ""},
+		{"F", `func f(xs []int) { xs[0] = 5 }
+func F() int { a := []int{1,2}; n := 0; for _, x := range a { f(a); n += x }; return n }`, "", "the body writes to the slice of this range"},
+		{"F", `type W struct{ xs []int }
+func F() int { a := []W{W{xs: []int{1}}}; a[0].xs = []int{4}; return 1 }`, "", "only a slice of plain values can be written"},
+		{"F", `func f(xs []int) int { xs[0] = 5; return 1 }
+func F() int { a := []int{1,2}; n := a[0] + f(a); return n }`, "", "'f' writes to a slice argument; call it in its own statement"},
+		{"F", `func f(xs []int, k int) int { xs[0] = 5; return k }
+func F() int { a := []int{1,2}; n := f(a, a[0]); return n*10+a[0] }`, `Shown.text Example.F == "15"`, ""},
 		{"F", `func mapKey() int { return 10 }
 func F() int { m := make(map[int]int); m[1] += mapKey(); return m[1] }`, `Example.F == 10`, ""},
 		{"F", `const mapKey = 10
@@ -272,6 +551,61 @@ func F(xs []int) bool {
 	for _, x := range xs { m[x] = 1; false := true; if false { return false_2 } }
 	return len(m) == 0
 }`, `!Example.F [1]`, ""},
+		{"F", `func g(c int) int { xs := make([]int, 0, c); xs = append(xs, 4); return xs[0] }
+func F() int { return g(3) }`, `Shown.text Example.F == "4"`, ""},
+		{"F", `func len(xs []int) int { return xs[99] }
+func F() int { a := make([]int, 1); xs := make([]int, 0, len(a)); return xs[0] + 1 }`, "", "an index and a call"},
+		{"F", `type T struct { xs []int }
+func (t T) m() bool { return t.xs[99] == 0 }
+func F() int { t := T{xs: make([]int, 1)}; if false && t.m() { return 1 }; return 0 }`, "", "the right operand of &&"},
+		{"F", `func F() int { m := make(map[int]int); m[0] = 1; c := 0; for i := 0; i < len(m); i++ { c++; if i == 0 { m[1] = 2 } }; return c }`, "", "cannot change its bound"},
+		{"F", `func append(a []int, b []int) []int { return b }
+func F() int { xs := make([]int, 2); ys := []int{3, 4}; xs = append(xs, ys); xs[0] = 99; return ys[0] }`, "", "needs the built-in 'append'"},
+		{"F", `type S struct{ N int }
+func (s *S) Inc() { s.N += 1 }
+type MyS S
+func (m *MyS) Inc() { m.N += 100 }
+func F() (int, int) { s := &S{N: 0}; s.Inc(); m := &MyS{N: 0}; m.Inc(); return s.N, m.N }`, "", "only calls with effects"},
+		{"F", `type Adder interface { Add(n int) }
+type S struct{ N int }
+func (s *S) Add(n int) { s.N += n }
+type MyS S
+func (m *MyS) Add(n int) { m.N += n * 100 }
+func apply(a Adder, n int) { a.Add(n) }
+func F() (int, int) { s := &S{N: 0}; apply(s, 1); m := &MyS{N: 0}; apply(m, 1); return s.N, m.N }`, "", "an interface argument must be"},
+		{"F", `type C struct{ N int }
+func f() int { return 1 }
+func F() int { c := &C{N: 0}; f, g := 10, f() + c.N; return (f)*1000 + g }`, `Example.F == 10001`, ""},
+		{"F", `const a = 1
+const b = 2
+func F() int { x, y := 0, 0; for i := 0; i < 1; i++ { a, b := b, a; x, y = a, b }; return (x)*1000 + y }`, `Example.F == 2001`, ""},
+		{"F", `type S struct{ N int }
+func (s S) G() int { return s.N }
+type MyS S
+func (m MyS) G() int { return m.N + 100 }
+func F() int { s := S{N: 1}; m := MyS{N: 1}; return (s.G())*1000 + m.G() }`, "", "a type defined as another struct type"},
+		{"F", `type S struct{ N int }
+func (s S) G() int { return s.N }
+type MyS S
+func (m MyS) G() int { return m.N + 100 }
+func F() int { s := &S{N: 1}; m := &MyS{N: 1}; s.N = 2; m.N = 3; return (s.G())*1000 + m.G() }`, "", "a type defined as another struct type"},
+		{"F", `type A = B
+type B struct{ N int }
+func (b *B) Inc() { b.N++ }
+func F() int { a := &A{N: 1}; a.Inc(); return a.N }`, `Example.F == 2`, ""},
+		{"F", `type I interface { Add(n int) int }
+type A = B
+type B struct{ N int }
+func (b *B) Add(n int) int { b.N += n; return b.N }
+func ap(i I) int { return i.Add(2) }
+func F() int { a := &A{N: 1}; k := ap(a); return a.N*10+k }`, `Example.F == 33`, ""},
+		{"F", `func F() int { xs := make([]int, 1); _ = xs[99]; return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [99] with length 1"`, ""},
+		{"F", `func F() int { c := -1; _ = make([]int, 0, c); return 42 }`, `Shown.text Example.F == "panic: runtime error: makeslice: cap out of range"`, ""},
+		{"F", `func F() int { a, _ := 1, make([]int, 2)[0]; xs := make([]int, 1); b, _ := 1, xs[9]; return a+b }`, `Shown.text Example.F == "panic: runtime error: index out of range [9] with length 1"`, ""},
+		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
+func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
+func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
@@ -385,6 +719,16 @@ func Run(p Printer, n int, s *Stats) error {
 	return nil
 }
 
+// Shown.text gives one text for the result of a function that can panic and for
+// that of one that cannot.
+const shown = `
+class Shown (a : Type) where text : a → String
+instance : Shown Int := ⟨toString⟩
+instance : Shown String := ⟨id⟩
+instance {a} [Shown a] : Shown (Except String a) :=
+  ⟨fun | .ok v => Shown.text v | .error e => "panic: " ++ e⟩
+`
+
 func checkLocalCase(args, srcs []string, guard, refusal string) error {
 	_, stderr, err := run(tolean, append(append([]string{"translate-go"}, args...), srcs...)...)
 	if refusal != "" {
@@ -401,7 +745,7 @@ func checkLocalCase(args, srcs []string, guard, refusal string) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(f, "\n#guard "+guard)
+	_, err = fmt.Fprint(f, shown, "#guard ", guard, "\n")
 	f.Close()
 	if err != nil {
 		return err

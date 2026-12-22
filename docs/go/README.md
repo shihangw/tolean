@@ -73,21 +73,25 @@ of these.
 
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
-as `d.Point.X`. Promoted methods and assignments to promoted fields are not
-supported. An interface parameter can call a method that its interface gets
-from an embedded interface of the same package.
+as `d.Point.X`. Promoted methods are not supported. An interface parameter can
+call a method that its interface gets from an embedded interface of the same
+package.
 
-Two forms of local mutation work in ordinary translation, without certificates:
+Three forms of local mutation work in ordinary translation, without certificates:
 
-- A local such as `c := &Counter{N: n}` can call a pointer method that has no
-  results. The Lean method returns the updated struct, so `c.Inc()` replaces
-  `c` with that result. The method can assign its fields. It cannot update
-  the pointer inside a `range` loop.
+- A local struct can change. `b.N = 1`, `b.V.N += 2` and `b.N++` assign its
+  fields, also through an embedded struct. A local such as
+  `c := &Counter{N: n}` or `c := newCounter(n)` points to a struct of its own,
+  and Tolean treats it in the same way.
 - A local `m := make(map[int]int)` supports `m[k] = v`, `m[q]` and
   `v, ok := m[q]`. The newest write wins. A missing key gives the zero
   value and `false`, while a stored zero gives zero and `true`. An integer
   update such as `m[k] += 1` evaluates the key once. `len(m)` counts distinct
   keys. A size hint can be a name or a literal, and it changes nothing.
+- A local slice that starts as `[]T{…}`, `make([]T, n)` or `var xs []T`
+  supports `xs[i] = v`, `xs[i] += v` and `xs[i].N = v` when its elements are
+  plain values. `sort.SliceStable` works with a function that returns one `<`
+  or `>` between the same field of two elements.
 
 Map keys and values can be integers (`int`, `int64` or `byte`), booleans or
 strings. They can also be arrays of these types or flat structs with named
@@ -95,9 +99,42 @@ fields of these types. A local struct such as `s := Store{items: make(map[int]in
 can hold maps if every field starts with its own `make`. Use `s.items[k]` as
 you would `m[k]`.
 
-Neither the pointer nor the map can be copied or escape the function. This
-also rules out copies of the struct that holds the map, because both copies
-would share the map. Map iteration is not supported.
+A method with a pointer receiver can change a local struct. The Lean method
+returns its results and then the updated struct, so `got := c.Add(1)` sets
+both `got` and `c`. Such a call must be a statement, the only value of an
+assignment, or the only result of a `return`. A method that only reads its
+receiver can stand anywhere. Tolean assumes that a receiver is not `nil`.
+
+A function can return a pointer if every `return` gives a new struct: `&T{…}`,
+a local that points to one, or a call to another such function. The caller
+must keep the result in a new local.
+
+A local struct can also stand for an interface parameter, as in `apply(c, n)`
+or `apply(&b, n)`. The Lean call runs `apply` with the struct as its state, and
+then stores the final state in the local. The function can have only one
+interface parameter for this. It cannot panic or return an interface.
+
+Neither the pointer nor the map can be copied, and the map cannot escape the
+function. This also rules out copies of the struct that holds the map, because
+both copies would share the map. Map iteration is not supported.
+
+Tolean refuses a write to a slice if any statement of the function could give
+the slice a second name, such as `ys := xs`, `s := T{xs: xs}` or a call to a
+function that stores or returns its argument. A function can write to its own
+slice parameter if its callers pass such a local slice. The Lean function
+returns the written slice after its results, so a root cannot do this. A
+`range` loop with an element variable cannot write to the slice it reads.
+
+An index out of range panics with Go's message, so the Lean function returns
+an `Except`. When a statement has both an index and a call that can panic, Go
+can run the call first. Tolean refuses this, except when the index is in the
+call's own arguments.
+
+A counted loop can go up, as in `for i := a; i < b; i++`, or down, as in
+`for i := a; i > b; i--`. It can hold `break`, `continue`, `return` and other
+loops. Its body cannot change the counter or the bound `b`. The forms with
+`<=` and `>=` need a literal or `len(xs)` as the bound, because with another
+bound the counter could wrap and the loop could run forever.
 
 The generated code imports `tolean/Go/Spec/Basic.lean`, the trusted model of
 Go values. Review it with care.
