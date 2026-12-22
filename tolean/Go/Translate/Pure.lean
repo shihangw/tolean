@@ -856,14 +856,17 @@ def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
 
 /-- Whether `c` holds hoisted and ordinary checks, after refusing an ordinary
 check before a later hoisted one. With `composites`, selected direct literals
-also hoist their fields, and slice literals their items. Both passes must succeed: materialization must not
+also hoist their fields, and slice literals their items. With `structs`, so do
+the operands of a struct comparison that are not literals; literal operands
+always do. Every pass must succeed: materialization must not
 hide ordinary checks from a later lexical operation. The existing typed
 struct nodes supply this context without another IR marker.
 Unsupported IR forms give `none`. In particular, Go has no conditional
 expression; shared IR conditionals and other short-circuit forms must not
 silently count as check-free if a future translation starts emitting them. -/
-def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
-  | .ext .structOperand args => orderHoist (orderList args)
+def orderScopeAt (composites structs : Bool) : IR.Expr → Option (Bool × Bool)
+  | .ext .structOperand [.struct fields _ _] => orderHoist (orderFields fields)
+  | .ext .structOperand args => if structs then orderHoist (orderList args) else orderList args
   | .call _ args =>
     if composites then orderArguments args else orderHoist (orderList args)
   | .ext .byteLen args => orderHoist (orderList args)
@@ -877,23 +880,23 @@ def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
   | .ext .sliceSetIndexFirst args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
   | .division _ a b =>
-    orderJoin (orderJoin (orderScopeAt composites a) (orderScopeAt composites b)) (some (false, !(tested b).isEmpty))
-  | .not a => orderScopeAt composites a
-  | .neg a => orderScopeAt composites a
-  | .decide a => orderScopeAt composites a
-  | .intOp _ a b => orderJoin (orderScopeAt composites a) (orderScopeAt composites b)
-  | .order _ a b => orderJoin (orderScopeAt composites a) (orderScopeAt composites b)
-  | .eq a b => orderJoin (orderScopeAt composites a) (orderScopeAt composites b)
-  | .ne a b => orderJoin (orderScopeAt composites a) (orderScopeAt composites b)
-  | .and a b => orderHoist (orderJoin (orderScopeAt composites a) (orderScopeAt composites b))
-  | .or a b => orderHoist (orderJoin (orderScopeAt composites a) (orderScopeAt composites b))
+    orderJoin (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)) (some (false, !(tested b).isEmpty))
+  | .not a => orderScopeAt composites structs a
+  | .neg a => orderScopeAt composites structs a
+  | .decide a => orderScopeAt composites structs a
+  | .intOp _ a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
+  | .order _ a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
+  | .eq a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
+  | .ne a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
+  | .and a b => orderHoist (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b))
+  | .or a b => orderHoist (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b))
   | .ext _ args => orderList args
   | .tuple es => orderList es
   | .field (.struct fields _ _) _ _ =>
     if composites then orderHoist (orderFields fields) else orderFields fields
-  | .field a _ _ => orderScopeAt composites a
+  | .field a _ _ => orderScopeAt composites structs a
   | .struct fields _ _ => orderFields fields
-  | .structUpdate base fields => orderJoin (orderScopeAt composites base) (orderFields fields)
+  | .structUpdate base fields => orderJoin (orderScopeAt composites structs base) (orderFields fields)
   | .list items _ => if composites then orderHoist (orderList items) else orderList items
   | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
   | _ => none
@@ -902,16 +905,21 @@ where
   -- compares all arguments, so a later call cannot pass an ordinary check.
   orderArguments : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
-    | e :: es => orderJoin (orderHoist (orderScopeAt composites e)) (orderArguments es)
+    | e :: es => orderJoin (orderHoist (orderScopeAt composites structs e)) (orderArguments es)
   orderList : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
-    | e :: es => orderJoin (orderScopeAt composites e) (orderList es)
+    | e :: es => orderJoin (orderScopeAt composites structs e) (orderList es)
   orderFields : List (String × IR.Expr) → Option (Bool × Bool)
     | [] => some (false, false)
-    | (_, e) :: es => orderJoin (orderScopeAt composites e) (orderFields es)
+    | (_, e) :: es => orderJoin (orderScopeAt composites structs e) (orderFields es)
 
 /-- The lexical-operation checks, before composite materialization. -/
-def orderScope := orderScopeAt false
+def orderScope := orderScopeAt false true
+
+/-- `orderScope`, with the operands of a struct comparison such as `ps[i]`
+counted as ordinary. gc evaluates calls, logical operations and literals before
+them, and them before the other checks. -/
+def orderCalls := orderScopeAt false false
 
 /-- The check is the low bound of `xs[a:]`. -/
 def isSliceFromCheck : IR.Expr → Bool
@@ -1011,9 +1019,8 @@ no index check, so any order gives the same panic. -/
 def orderKnown (c : IR.Expr) : Bool :=
   slicesFirst c && slicesNested c &&
   (!(divisors c).any isIndexCheck ||
-    match orderScope c, orderScopeAt true c with
-    | some _, some _ => true
-    | _, _ => false)
+    ((orderScope c).isSome && (orderScopeAt true true c).isSome &&
+      (orderCalls c).isSome && (orderScopeAt true false c).isSome))
 
 /-- The expression of a statement, when gc tests its checks in the
 interpreter's order. -/
@@ -1045,6 +1052,34 @@ theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
     {r : List (IR.Expr × Ty)}
     (h : translateTopArgs ctx env sp es = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
   unfold translateTopArgs at h
+  cases hr : translateArgs ctx env exprFuel es with
+  | error => simp [hr, bind, Except.bind] at h
+  | ok r' =>
+    simp only [hr, bind, Except.bind] at h
+    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
+
+/-- Every check of `c` is inside a call, `len`, `append`, `&&` or `||`. gc
+runs these in lexical order, and before the other checks. -/
+def allHoisted (c : IR.Expr) : Bool :=
+  match orderCalls c with
+  | some (_, ordinary) => !ordinary
+  | none => false
+
+/-- The index value and the value of `x[i] = e`, when the index comes first.
+An index whose checks are all hoisted comes before any right side, also
+before a slice bound in it. -/
+def translateIndexFirst (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
+    TM (List (IR.Expr × Ty)) := do
+  let codes ← translateArgs ctx env exprFuel es
+  unless orderKnown (.tuple (codes.map (·.1))) || (codes.all (orderKnown ·.1) &&
+      (codes.head?.all (allHoisted ·.1))) do
+    reject sp "gc may test checks of the assigned value before the checks of the index"
+  pure codes
+
+theorem translateIndexFirst_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
+    {r : List (IR.Expr × Ty)}
+    (h : translateIndexFirst ctx env sp es = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
+  unfold translateIndexFirst at h
   cases hr : translateArgs ctx env exprFuel es with
   | error => simp [hr, bind, Except.bind] at h
   | ok r' =>
@@ -1443,7 +1478,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
       let .slice et := l.type | reject sp "the subset sets only elements of slices"
       if Eval.indexFirst ctx.program i e then
-        let codes ← translateTopArgs ctx env sp [i, e]
+        let codes ← translateIndexFirst ctx env sp [i, e]
         let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
         unless ti.isNum do reject sp "an index must be an integer"
         unless te.fits et do reject sp "the value does not have the type of the elements"
@@ -1451,7 +1486,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
       let codes ← translateTopArgs ctx env sp [e, i]
       let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
-      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isCall ctx.program e) &&
+      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isHoisted ctx.program e) &&
           (sliceChecks ci).isEmpty && match orderScope ci with
           | some (hoisted, _) => !hoisted
           | none => false) do

@@ -288,7 +288,8 @@ or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with `xs[i] = e`, written
 `Go.sliceSet xs i e`. As in gc, an index that
-is a call, or a computed value with no call on the right, comes before `e`.
+is a call comes before `e`. So does a computed index, unless `e` is a call,
+`&&` or `||`.
 For nested indices such as `xs[ys[i]] = e`, `e` comes before their checks.
 The target's own bounds check always comes last. When both the index and `e`
 have checks, other forms stay refused. Examples are a conversion, a nested
@@ -402,12 +403,15 @@ gc also materializes the operands of struct `==` and `!=` before ordinary
 checks in the surrounding expression. The translator retains a typed IR
 marker for these operands, even inside a literal field or another
 comparison. Hoisted checks may precede ordinary checks, but the reverse
-order is refused.
+order is refused. An operand that is not a literal, such as `ps[i]`, comes
+after calls, `&&`, `||` and `len`, so a comparison of `ps[i]` before one of
+those is refused too. The same holds before a selected literal, unless the
+comparison is inside one itself.
 
 Selecting a field of a direct literal can also materialize the literal
 before an earlier scalar check. For example, gc checks `[j]` first in
 `ys[13] + Atom{ys[j]}.V`. The same guard checks these fields as hoisted in
-a second pass. Both passes must accept the order, so a materialized literal
+a second pass. Every pass must accept the order, so a materialized literal
 cannot hide a conflict with a later call. This closes another pre-existing
 hole on main without changing the lowering
 ([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).

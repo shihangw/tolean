@@ -2010,6 +2010,16 @@ source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tx := 3\n\txs[ys[2
 want: "slice bounds out of range [2:0]",
 },
 {
+name: "struct comparison before len",
+source: "type P struct{ V int }\ntype E struct {\n\tN int\n\tB bool\n}\n\nfunc F() bool {\n\tps := []P{P{V: 0}}\n\tys := []int{}\n\tzs := []string{}\n\tx := 3\n\treturn (E{B: ps[x] == ps[0]}.N+len(zs[4]) == 0) == (len(ys) == 0)\n}\n",
+want: "index out of range [4] with length 0",
+},
+{
+name: "struct comparison before a selected literal",
+source: "type P struct{ V int }\ntype E struct {\n\tN int\n\tB bool\n}\n\nfunc F() bool {\n\tps := []P{P{V: 0}}\n\tys := []int{}\n\tzs := []string{}\n\tx := 3\n\treturn (ps[x] == ps[0]) == E{B: ps[4] == ps[0]}.B && len(ys) == len(zs)\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
 name: "assignment has slices in both operands",
 source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tzs := []int{}\n\txs[ys[2:][0]] = zs[3:][0]\n\treturn true\n}\n",
 want: "slice bounds out of range [2:0]",
@@ -2407,7 +2417,7 @@ c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 calls = append(calls, c)
 }
 order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder",
-	"CallLeftIndexOrder", "CallRightIndexOrder", "ComputedNestedIndexOrder")
+	"CallLeftIndexOrder", "CallRightIndexOrder", "ComputedNestedIndexOrder", "LogicalRightIndexOrder", "SliceRightIndexOrder")
 for _, test := range []struct {
 name string
 args []int
@@ -2434,6 +2444,18 @@ args []int
 {"ComputedNestedIndexOrder", []int{1, 0}},
 {"ComputedNestedIndexOrder", []int{0, 1}},
 {"ComputedNestedIndexOrder", []int{-1, 1}},
+{"LogicalRightIndexOrder", []int{13, 677}},
+{"LogicalRightIndexOrder", []int{0, 677}},
+{"LogicalRightIndexOrder", []int{13, 0}},
+{"LogicalRightIndexOrder", []int{1, 0}},
+{"LogicalRightIndexOrder", []int{0, 1}},
+{"LogicalRightIndexOrder", []int{-1, 1}},
+{"SliceRightIndexOrder", []int{13, 677}},
+{"SliceRightIndexOrder", []int{0, 677}},
+{"SliceRightIndexOrder", []int{13, 0}},
+{"SliceRightIndexOrder", []int{1, 0}},
+{"SliceRightIndexOrder", []int{0, 1}},
+{"SliceRightIndexOrder", []int{-1, 1}},
 {"NegateIndexOrder", []int{13, 677}},
 {"NegateIndexOrder", []int{1, 677}},
 {"NegateIndexOrder", []int{1, 0}},
@@ -2448,6 +2470,9 @@ args []int
 {"LogicalStructIndexOrder", []int{0, 1, 0}},
 } {
 c := call{fn: test.name, results: []ty{tInt}, panics: true}
+if test.name == "LogicalRightIndexOrder" {
+c.results = []ty{tBool}
+}
 if test.name == "CallFieldOrder" {
 c.goArgs = []string{"[]int{0, 1}"}
 c.leanVals = []string{"(.slice [.int 0, .int 1])"}
