@@ -66,8 +66,10 @@ long as no root reaches it. This covers a generic function, and a function
 whose body uses Go that the parser refuses, such as `select`. Tolean reports
 the refusal when a root reaches the function. It also reports it when the
 function might assign a package variable that a root reads, because the output
-would keep the variable's initial value. A syntax error stops translation if the parser encounters it before
-it skips the rest of the body. Tolean assumes that Go accepts the source. The `parse` command and certificates still refuse all of these.
+would keep the variable's initial value. A syntax error stops translation if
+the parser meets it before it skips the rest of the body. Tolean assumes that
+Go accepts the source. The `parse` command and certificates still refuse all
+of these.
 
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
@@ -85,7 +87,7 @@ Two forms of local mutation work in ordinary translation, without certificates:
   `v, ok := m[q]`. The newest write wins. A missing key gives the zero
   value and `false`, while a stored zero gives zero and `true`. An integer
   update such as `m[k] += 1` evaluates the key once. `len(m)` counts distinct
-  keys. A size hint can be a name or a literal.
+  keys. A size hint can be a name or a literal, and it changes nothing.
 
 Map keys and values can be integers (`int`, `int64` or `byte`), booleans or
 strings. They can also be arrays of these types or flat structs with named
