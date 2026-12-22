@@ -1011,10 +1011,6 @@ def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
     return some (s!"{leanName name} {" ".intercalate argStrs.toList}", results)
   | _ => return none
 
-def erasedPackageCall (e : Expr) : TM Bool := do
-  let pkgs := (← get).cfg.erasePackages
-  return (exprIdents e).any pkgs.contains
-
 /-- The names in an expression, except bare names passed as call arguments:
 an argument of an erased type is dropped from the call, not erased with it. -/
 partial def usedIdents : Expr → List String
@@ -1058,65 +1054,52 @@ def targetRoot : Expr → Option String
   | .selector _ e _ | .index _ e _ | .paren _ e | .star _ e => targetRoot e
   | _ => none
 
-/-- Evaluating `e` changes nothing that the output keeps: it calls no
-interface method, and no function with effects or that can panic. -/
-def hasNoEffect (e : Expr) : TM Bool := do
+/-- Only the named package can supply an erased call. A local with the same
+name, or a call in an argument, must not disappear with it. -/
+def erasedCall (e : Expr) : TM Bool := do
+  let .call _ (.selector _ (.ident _ q) _) args _ := e | return false
   let st ← get
-  for (f, _) in Uses.callsIn e do
-    match f with
-    | .ident _ n => if st.effectful.contains n || st.panicking.contains n then return false
-    | .selector _ (.ident _ o) _ =>
-      if let some l ← lookupLocal o then
-        if ← isIface l.ty then return false
-    | .funcLit .. => return false
-    | _ => pure ()
-  return true
+  return st.cfg.erasePackages.contains q && (← lookupLocal q).isNone &&
+    ((st.pkg.imports.lookup st.file).getD []).any (fun p => p.1 == q) && args.all Uses.isTotal
 
-/-- An erased statement may only assign through erased values or define new
-erased locals, so that dropping it changes nothing else. -/
-partial def checkErasable (st : Stmt) : TM Unit := do
-  let isErasedName (n : String) : TM Bool := do
-    match ← lookupLocal n with
-    | some l => return l.ty == .erased
-    | none => return false
+/-- A write through an erased pointer is safe only inside its nil check.
+Keep the Lean name so a new binding cannot inherit the check. -/
+partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit := do
+  let writable : Expr → TM Bool := fun e => do
+    let .selector _ (.ident _ n) _ := e | return false
+    let some l ← lookupLocal n | return false
+    return l.ty == .erased && guarded.contains l.lean
   match st with
-  | .assign s ":=" lhs rhs =>
-    for r in rhs do
-      if !(← erasedPackageCall r) then fail s "this statement cannot be erased"
-    for l in lhs do
-      match l with
-      | .ident _ n => discard (declare n .erased)
-      | _ => fail s "this statement cannot be erased"
-  | .assign s _ lhs rhs =>
-    for r in rhs do unless ← hasNoEffect r do fail s "this statement cannot be erased"
-    for t in lhs do
-      match targetRoot t with
-      | some n => if !(← isErasedName n) then fail s "this statement cannot be erased"
-      | none => fail s "this statement cannot be erased"
+  | .assign s ":=" [.ident _ n] [rhs] =>
+    unless ← erasedCall rhs do fail s "this statement cannot be erased"
+    discard (declare n .erased)
+  | .assign s op [t] [r] =>
+    unless ["=", "+=", "-=", "*="].contains op && (← writable t) &&
+        (Uses.isTotal r || (← erasedCall r)) do fail s "this statement cannot be erased"
   | .incDec s _ t =>
-    match targetRoot t with
-    | some n => if !(← isErasedName n) then fail s "this statement cannot be erased"
-    | none => fail s "this statement cannot be erased"
+    unless ← writable t do fail s "this statement cannot be erased"
   | .ifStmt s none (.binary _ "!=" (.ident _ n) (.ident _ "nil")) body none =>
-    if !(← isErasedName n) then fail s "this statement cannot be erased"
-    checkErasable body
+    let some l ← lookupLocal n | fail s "this statement cannot be erased"
+    if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then
+      fail s "this statement cannot be erased"
+    checkErasable body (if l.ty == .erased then l.lean :: guarded else guarded)
   | .ifStmt s none cond body els =>
-    unless Uses.isTotal cond && (← hasNoEffect cond) do fail s "this statement cannot be erased"
-    checkErasable body
-    if let some e := els then checkErasable e
+    unless Uses.isTotal cond do fail s "this statement cannot be erased"
+    checkErasable body guarded
+    if let some e := els then checkErasable e guarded
   | .range s op key value iterable body =>
-    unless (op.isNone || op == some ":=") && Uses.isTotal iterable && (← hasNoEffect iterable) do
+    unless (op.isNone || op == some ":=") && Uses.isTotal iterable do
       fail s "this statement cannot be erased"
     let saved := (← get).scopes
     modify fun st => { st with scopes := [] :: saved }
     for v in key.toList ++ value.toList do
       if let .ident _ n := v then discard (declare n .erased)
-    checkErasable body
+    checkErasable body guarded
     modify fun st => { st with scopes := saved }
   | .block _ ss =>
     let saved := (← get).scopes
     modify fun st => { st with scopes := [] :: saved }
-    for x in ss do checkErasable x
+    for x in ss do checkErasable x guarded
     modify fun st => { st with scopes := saved }
   | other => fail other.span "this statement cannot be erased"
 

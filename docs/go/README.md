@@ -66,8 +66,8 @@ long as no root reaches it. This covers a generic function, and a function
 whose body uses Go that the parser refuses, such as `select`. Tolean reports
 the refusal when a root reaches the function. It also reports it when the
 function might assign a package variable that a root reads, because the output
-would keep the variable's initial value. A syntax error always stops
-translation. The `parse` command and certificates still refuse all of these.
+would keep the variable's initial value. A syntax error stops translation if the parser encounters it before
+it skips the rest of the body. Tolean assumes that Go accepts the source. The `parse` command and certificates still refuse all of these.
 
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
@@ -117,7 +117,9 @@ Go values. Review it with care.
   `--erase-package`. Tolean refuses to erase a statement unless it only
   assigns through the erased value, so that erasing it cannot change any
   other value. The statement can hold an `if` or a `range` around such
-  assignments. Their conditions and ranges must not call a function or panic.
+  assignments. A write through a pointer needs a guard such as `if log != nil`.
+  Tolean refuses calls in the condition or range. It also refuses an index
+  or division on the right of an erased assignment because it could panic.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
