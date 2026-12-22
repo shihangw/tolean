@@ -408,6 +408,15 @@ after calls, `&&`, `||` and `len`, so a comparison of `ps[i]` before one of
 those is refused too. The same holds before a selected literal, unless the
 comparison is inside one itself.
 
+gc concatenates and compares strings with calls of its runtime, so these
+also come before ordinary checks to their left. For example, gc checks `[j]`
+first in `G(ys[i], "a"+ss[j])`, unless it inlines `G`, and in
+`ss[i] < "a"+ss[j]`. Both are refused. A comparison with `""` only tests the
+length, so it is not one of these. A concatenation inside another one or
+directly inside `==` keeps its place, and so do the fields of a literal, the
+values of `return a, b` and the operands of `&&`
+([decision](../decisions/2026-11-30-go-check-order.md), follow-up).
+
 Selecting a field of a direct literal can also materialize the literal
 before an earlier scalar check. For example, gc checks `[j]` first in
 `ys[13] + Atom{ys[j]}.V`. The same guard checks these fields as hoisted in
@@ -415,8 +424,11 @@ a second pass. Every pass must accept the order, so a materialized literal
 cannot hide a conflict with a later call. This closes another pre-existing
 hole on main without changing the lowering
 ([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
-For IR function calls, materialization checks stay inside each argument.
-The lexical pass still compares checks across arguments.
+The same holds in the arguments of a call, unless gc inlines the call, so
+`G(ys[i], Atom{ys[j]}.V)` is refused and `G(Atom{ys[i]}.V, ys[j])` is not.
+A literal that is a whole argument follows the same rule. `append` reads a
+plain element after it computes the other values, so
+`append(xs, ys[i], ys[j]+1)` is refused, but the reverse is not.
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
