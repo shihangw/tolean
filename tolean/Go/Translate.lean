@@ -985,6 +985,8 @@ partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit :=
     let .selector _ (.ident _ n) _ := e | return false
     let some l ← lookupLocal n | return false
     return l.ty == .erased && guarded.contains l.lean
+  if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then
+    fail st.span "this statement cannot be erased"
   match st with
   | .assign s ":=" [.ident _ n] [rhs] =>
     unless ← erasedCall rhs do fail s "this statement cannot be erased"
@@ -996,8 +998,6 @@ partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit :=
     unless ← writable t do fail s "this statement cannot be erased"
   | .ifStmt s none (.binary _ "!=" (.ident _ n) (.ident _ "nil")) body none =>
     let some l ← lookupLocal n | fail s "this statement cannot be erased"
-    if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then
-      fail s "this statement cannot be erased"
     checkErasable body (if l.ty == .erased then l.lean :: guarded else guarded)
   | .ifStmt s none cond body els =>
     unless Uses.isTotal cond do fail s "this statement cannot be erased"

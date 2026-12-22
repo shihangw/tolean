@@ -109,8 +109,10 @@ Go values. Review it with care.
   assigns through the erased value, so that erasing it cannot change any
   other value. The statement can hold an `if` or a `range` around such
   assignments. A write through a pointer needs a guard such as `if log != nil`.
-  Tolean refuses calls in the condition or range. It also refuses an index
-  or division on the right of an erased assignment because it could panic.
+  Tolean refuses calls in the condition or range, and an index or division
+  on the right of an erased assignment, because these could panic. It also
+  refuses a condition that compares two variables, because Go can panic when
+  it compares two interface values.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`

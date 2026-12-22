@@ -200,6 +200,10 @@ type Printer interface{ Print(n int) error }
 	}{
 		{"Read", []string{"func Read(x Inner) int { return x.N }", "\n\ntype Inner struct {\n\tN int\n\tData chan2\n}"}, "", "b.go:6:7: the type 'chan2' is not supported"},
 		{"Read", []string{"func Read(x Inner) int { return Get(x) }", "\nfunc Get(x Inner) []func() { return nil }\ntype Inner struct{ N int }"}, "", "b.go:3:21: this type is not supported"},
+		{"Run", []string{stats + `func Run(p, q Printer, s *Stats) int {
+	if s != nil { if p == q { s.Total = 1 } }
+	return 0
+}`}, "", "cannot be erased"},
 		{"Run", []string{stats + `type Helper struct{}
 func (h Helper) count(p Printer) int { p.Print(1); return 2 }
 func Run(p Printer, h Helper, s *Stats) error {
