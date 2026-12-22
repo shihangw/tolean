@@ -1895,17 +1895,38 @@ def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option
     else none
   | _, _, _ => none
 
-/-- gc materializes arithmetic index values, unary minus and dynamic struct
-values before the assignment's right side. Unary plus is not unary minus:
-gc can erase it. The final target bounds check still follows both operands.
-Other eager source forms remain outside the translator's checked subset. -/
-def indexFirst : Expr → Bool
-  | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
-  | .unary _ "-" _ => true
-  | .selector _ obj _ => composite obj
-  | .paren _ e => indexFirst e
+/-- `e` is a call of a function of the package or of `len`, not a conversion.
+All its checks are inside the call. -/
+def isCall (p : Program) : Expr → Bool
+  | .paren _ e => isCall p e
+  | .call _ (.ident _ f) _ _ => f == "len" || (p.funcs.lookup f).isSome
   | _ => false
+
+/-- `e` has no call, slice expression, `&&`, `||`, `==` or `!=`, whose operands
+gc can evaluate before the other operands. -/
+def noLexical : Expr → Bool
+  | .ident _ _ | .lit _ _ _ => true
+  | .paren _ e | .unary _ _ e | .selector _ e _ => noLexical e
+  | .binary _ op a b => !["&&", "||", "==", "!="].contains op && noLexical a && noLexical b
+  | .index _ a b => noLexical a && noLexical b
+  | _ => false
+
+/-- Whether the index value of `x[i] = e` comes before `e`. gc evaluates
+calls first, from left to right, then arithmetic index values, unary minus
+and fields of struct literals, and then the rest of the right side. So an
+index that is a call comes first, and a right side that is a call comes
+before an index with arithmetic only. Unary plus is not unary minus: gc can
+erase it. The final target bounds check still follows both operands. The
+translator refuses other forms when both sides have checks. -/
+def indexFirst (p : Program) (i e : Expr) : Bool :=
+  isCall p i || (eager i && !(isCall p e && noLexical i))
 where
+  eager : Expr → Bool
+    | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
+    | .unary _ "-" _ => true
+    | .selector _ obj _ => composite obj
+    | .paren _ e => eager e
+    | _ => false
   composite : Expr → Bool
     | .composite _ _ _ => true
     | .paren _ e => composite e
@@ -2109,8 +2130,8 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
-  -- `x[i] = e` on a local slice `x`. An eager index value comes first;
-  -- otherwise the value precedes the deferred index checks. Go's "Assignment statements"
+  -- `x[i] = e` on a local slice `x`. `indexFirst` says which operand
+  -- comes first. A deferred index check follows the value. Go's "Assignment statements"
   -- and "Order of evaluation" leave this order open for ordinary operands;
   -- gc evaluates the right side before the left side's deferred checks.
   -- The translator refuses source forms whose eager or hoisted checks need
@@ -2119,7 +2140,7 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     match env.lookup x with
     | none => none
     | some old =>
-      if indexFirst i then
+      if indexFirst p i e then
         withValue ((evalList p fuel env [i, e]).andThen fun
             | [vi, ve] => setIndex old vi ve
             | _ => none) fun w =>

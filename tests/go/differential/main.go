@@ -2400,7 +2400,8 @@ c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 }
 calls = append(calls, c)
 }
-order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder")
+order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder",
+	"CallLeftIndexOrder", "CallRightIndexOrder", "ComputedNestedIndexOrder")
 for _, test := range []struct {
 name string
 args []int
@@ -2409,6 +2410,24 @@ args []int
 {"CallFieldOrder", []int{0, 1}},
 {"CallFieldOrder", []int{0, 677}},
 {"CallFieldOrder", []int{1, 0}},
+{"CallLeftIndexOrder", []int{13, 677}},
+{"CallLeftIndexOrder", []int{0, 677}},
+{"CallLeftIndexOrder", []int{13, 0}},
+{"CallLeftIndexOrder", []int{1, 0}},
+{"CallLeftIndexOrder", []int{0, 1}},
+{"CallLeftIndexOrder", []int{-1, 1}},
+{"CallRightIndexOrder", []int{13, 677}},
+{"CallRightIndexOrder", []int{0, 677}},
+{"CallRightIndexOrder", []int{13, 0}},
+{"CallRightIndexOrder", []int{1, 0}},
+{"CallRightIndexOrder", []int{0, 1}},
+{"CallRightIndexOrder", []int{-1, 1}},
+{"ComputedNestedIndexOrder", []int{13, 677}},
+{"ComputedNestedIndexOrder", []int{0, 677}},
+{"ComputedNestedIndexOrder", []int{13, 0}},
+{"ComputedNestedIndexOrder", []int{1, 0}},
+{"ComputedNestedIndexOrder", []int{0, 1}},
+{"ComputedNestedIndexOrder", []int{-1, 1}},
 {"NegateIndexOrder", []int{13, 677}},
 {"NegateIndexOrder", []int{1, 677}},
 {"NegateIndexOrder", []int{1, 0}},
