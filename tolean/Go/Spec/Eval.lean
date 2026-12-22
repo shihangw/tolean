@@ -1899,7 +1899,7 @@ def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option
 All its checks are inside the call. -/
 def isCall (p : Program) : Expr → Bool
   | .paren _ e => isCall p e
-  | .call _ (.ident _ f) _ _ => f == "len" || (p.funcs.lookup f).isSome
+  | .call _ (.ident _ f) _ _ => (builtin p f matches some .len) || (p.funcs.lookup f).isSome
   | _ => false
 
 /-- `e` has no call, slice expression, `&&`, `||`, `==` or `!=`, whose operands

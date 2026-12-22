@@ -132,6 +132,9 @@ private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) in
 #guard check "xs := []int{7}; ys := []int{0, 1}; xs[-ys[0]] = ys[x]; return xs[0]" 1 1
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[+ys[13]] = ys[x]; return 0")
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0")
+-- A package type named `len` makes `len(...)` a conversion, not a call.
+#guard refused "type len int\nfunc F(j int) int {\nxs := []int{7}; ys := []len{0, 1}; xs[len(ys[13])] = int(ys[j]); return xs[0]\n}\n"
+#guard agree "type len int\nfunc F(j int) int {\nxs := []len{7}; ys := []int{0, 1}; xs[ys[13]+0] = len(ys[j]); return int(xs[0])\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 -- Refused: a slice that the function does not own, or that a loop reads.
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")
