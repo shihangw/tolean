@@ -1990,12 +1990,16 @@ want: "index out of range [13] with length 2",
 },
 {
 name: "assignment left index has a check inside len",
+accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\tx := 3\n\txs[len(ys[13])] = xs[x]\n\treturn true\n}\n",
+condition: "F() == true",
 want: "index out of range [13] with length 0",
 },
 {
 name: "assignment has checks inside len in both operands",
+accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\txs[len(ys[13])] = len(ys[3])\n\treturn true\n}\n",
+condition: "F() == true",
 want: "index out of range [13] with length 0",
 },
 {
