@@ -255,6 +255,188 @@ func F(i I) int {m:=make(map[int]int,i.Size());return len(m)}`, "", "unsupported
 func F(k K) int {m:=make(map[K]int);return m[k]}`, "", "value keys"},
 		{"F", `type V struct{ xs []int }
 func F(k int) V {m:=make(map[int]V);return m[k]}`, "", "value keys"},
+		{"Read", `type Box struct{ N int }
+
+func (b *Box) Value() int { return b.N }
+func Read(n int) int {
+	b := &Box{N: n}
+	return b.Value()
+}`, `Example.Read 4 == 4`, ""},
+		{"Read", `type Box struct{ N int }
+
+func (b *Box) Inc() { b.N += 1 }
+func Read(n int) int {
+	b := Box{N: n}
+	b.Inc()
+	return b.N
+}`, `Example.Read 4 == 5`, ""},
+		{"Read", `type Box struct{ N int }
+
+func Read(n int) int {
+	b := &Box{N: n}
+	b.N = 3
+	return b.N
+}`, `Example.Read 4 == 3`, ""},
+		{"Count", `type Counter struct {
+	N int
+}
+
+func newCounter(n int) *Counter {
+	return &Counter{N: n}
+}
+
+func (c *Counter) Inc() {
+	c.N = c.N + 1
+}
+
+func Count(n int) int {
+	c := newCounter(n)
+	c.Inc()
+	return c.N
+}`, `Example.Count 4 == 5`, ""},
+		{"Run", `type Counter struct {
+	N int
+}
+
+func (c *Counter) Add(delta int) int {
+	c.N = c.N + delta
+	return c.N
+}
+
+func Run(n, delta int) (int, int) {
+	c := &Counter{N: n}
+	got := c.Add(delta)
+	return got, c.N
+}`, `Example.Run 4 3 == (7,7)`, ""},
+		{"Run", `type Adder interface {
+	Add(n int)
+}
+
+type Counter struct {
+	N int
+}
+
+func (c *Counter) Add(n int) {
+	c.N = c.N + n
+}
+
+func apply(a Adder, n int) {
+	a.Add(n)
+}
+
+func Run(n int) int {
+	c := &Counter{}
+	apply(c, n)
+	return c.N
+}`, `Example.Run 4 == 4`, ""},
+		{"CountAll", `type Counter struct {
+	N int
+}
+
+func (c *Counter) Inc() {
+	c.N = c.N + 1
+}
+
+func CountAll(xs []int) int {
+	c := &Counter{}
+	for _, x := range xs {
+	    if x > 0 {
+	        c.Inc()
+	    }
+	}
+	return c.N
+}`, `Example.CountAll [1,0,2] == 2`, ""},
+		{"Update", `type Entry struct{ N int }
+
+func Update(n int) int {
+	e := Entry{N: n}
+	e.N += 1
+	return e.N
+}`, `Example.Update 4 == 5`, ""},
+		{"Update", `type Item struct{ N int }
+type Box struct{ V Item }
+
+func Update(n int) int {
+	b := Box{V: Item{N: n}}
+	b.V.N = b.V.N + 1
+	return b.V.N
+}`, `Example.Update 4 == 5`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(a, b int) (int, int) { c := &C{}; x, y := a, b; x, y = y, x; c.Inc(); return x, y*c.N }`, `Example.F 1 2 == (2,1)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Both(n int) int { c.Inc(); return c.Add(n) }
+func F() (int, int) { c := &C{N: 1}; got := c.Both(2); return got, c.N }`, `Example.F == (4,4)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Find(xs []int) int { for i, x := range xs { c.N++; if x == 3 { return i } }; return -1 }
+func F(xs []int) (int, int) { c := &C{}; i := c.Find(xs); return i, c.N }`, `Example.F [1,3,5] == (1,2) && Example.F [1] == (-1,1)`, ""},
+		{"F", `import "errors"
+type C struct{ N int }
+func (c *C) Put(n int) (int, error) { c.N = n; if n > 3 { return 0, errors.New("big") }; return n, nil }
+func F(n int) (int, int, bool) { c := &C{}; v, err := c.Put(n); return v, c.N, err != nil }`, `Example.F 2 == (2,2,false) && Example.F 5 == (0,5,true)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(xs []int) int { c := C{}; for range xs { for _, y := range xs { if y > 1 { c.Add(y) } } }; return c.N }`, `Example.F [1,2] == 4`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() int { c := &C{}; c.Inc(); if c.N == 1 { c := &C{N: 5}; c.Inc() }; return c.N }`, `Example.F == 1`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() (int, int) { a := C{}; b := a; b.Inc(); return a.N, b.N }`, `Example.F == (0,1)`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func mk(n int) *C { c := &C{N: n}; c.Inc(); return c }
+func mk2(n int) *C { return mk(n) }
+func F() int { a := mk2(1); b := mk2(5); a.Inc(); return a.N*10 + b.N }`, `Example.F == 36`, ""},
+		{"F", `type P struct{ X, Y int }
+type D struct{ P; Q P }
+func F() (int, int, int) { d := D{}; d.X = 1; d.Q.Y = 2; d.P.Y += 3; return d.X, d.Q.Y, d.Y }`, `Example.F == (1,2,3)`, ""},
+		{"F", `type R struct{ N int }
+func bump(r R) R { r.N++; return r }
+func F() (int, int) { a := R{N: 1}; b := bump(a); return a.N, b.N }`, `Example.F == (1,2)`, ""},
+		{"F", `type A interface{ Add(n int) int; Get() int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Get() int { return c.N }
+func use(a A, n int) int { x := a.Add(n); y := a.Get(); return x + y }
+func other(a A) { a.Get() }
+func F(n int) (int, int) { c := C{N: 1}; got := use(&c, n); other(&c); return got, c.N }`, `Example.F 2 == (6,3)`, ""},
+		{"F", `type A interface{ Add(n int) int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func use(a A, n int) { a.Add(n) }
+func F(xs []int) int { c := &C{}; for _, x := range xs { use(c, x) }; return c.N }`, `Example.F [1,2,3] == 6`, ""},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func (c *C) Self() *C { return c }
+func F() int { c := &C{}; d := c.Self(); d.Inc(); return c.N }`, "", "new pointer"},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F() int { c := &C{}; return c.Add(1) + c.N }`, "", "needs its own statement"},
+		{"F", `type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func F(xs []C) int { n := 0; for _, x := range xs { x.Inc(); n += x.N }; return n }`, "", "needs a local struct"},
+		{"F", `type A interface{ Add(n int) int }
+type C struct{ N int }
+func (c *C) Inc() { c.N++ }
+func (c *C) Add(n int) int { c.N += n; return c.N }
+func use(a, b A) { a.Add(1); b.Add(2) }
+func F() int { c := &C{}; use(c, c); return c.N }`, "", "only one interface argument"},
+		{"F", `type C struct{ N int }
+func find(ok bool) *C { if ok { return &C{} }; return nil }
+func F() int { c := find(true); return c.N }`, "", "new pointer"},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},

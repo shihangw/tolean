@@ -73,16 +73,16 @@ of these.
 
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
-as `d.Point.X`. Promoted methods and assignments to promoted fields are not
-supported. An interface parameter can call a method that its interface gets
+as `d.Point.X`. Promoted methods are not supported. An interface parameter can call a method that its interface gets
 from an embedded interface of the same package.
 
 Two forms of local mutation work in ordinary translation, without certificates:
 
-- A local such as `c := &Counter{N: n}` can call a pointer method that has no
-  results. The Lean method returns the updated struct, so `c.Inc()` replaces
-  `c` with that result. The method can assign its fields. It cannot update
-  the pointer inside a `range` loop.
+- A local struct can change. `b.N = 1`, `b.V.N += 2` and `b.N++` assign its
+  fields, also through an embedded struct. A local such as
+  `c := &Counter{N: n}` or `c := newCounter(n)` points to a struct of its own,
+  and Tolean treats it in the same way.
+
 - A local `m := make(map[int]int)` supports `m[k] = v`, `m[q]` and
   `v, ok := m[q]`. The newest write wins. A missing key gives the zero
   value and `false`, while a stored zero gives zero and `true`. An integer
@@ -95,7 +95,23 @@ fields of these types. A local struct such as `s := Store{items: make(map[int]in
 can hold maps if every field starts with its own `make`. Use `s.items[k]` as
 you would `m[k]`.
 
-Neither the pointer nor the map can be copied or escape the function. This
+A method with a pointer receiver can change a local struct. The Lean method
+returns its results and then the updated struct, so `got := c.Add(1)` sets
+both `got` and `c`. Such a call must be a statement, the only value of an
+assignment, or the only result of a `return`. A method that only reads its
+receiver can stand anywhere. Tolean assumes that a receiver is not `nil`.
+
+A function can return a pointer if every `return` gives a new struct: `&T{…}`,
+a local that points to one, or a call to another such function. The caller
+must keep the result in a new local.
+
+A local struct can also stand for an interface parameter, as in `apply(c, n)`
+or `apply(&b, n)`. The Lean call runs `apply` with the struct as its state, and
+then stores the final state in the local. The function can have only one
+interface parameter for this. It cannot panic or return an interface.
+
+Neither the pointer nor the map can be copied, and the map cannot escape the
+function. This
 also rules out copies of the struct that holds the map, because both copies
 would share the map. Map iteration is not supported.
 

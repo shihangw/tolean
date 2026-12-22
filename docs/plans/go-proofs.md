@@ -41,6 +41,16 @@ Iteration stays refused because Go does not specify the order. Certificates
 need a model of lookup and update in the interpreter and a proof that the
 list gives the same result, including the zero value for a missing key.
 
+## Local pointers
+
+Ordinary translation gives each local pointer a struct of its own. A method
+that changes its receiver returns the new struct after its results. This is
+correct because no second name can reach the struct: a copy of the pointer is
+refused, a function can return only a new struct, and an interface argument
+runs with the struct as its whole state. Certificates need an interpreter that
+models addresses, and a proof that a program without copies gives the same
+result as this translation.
+
 ## What to add
 
 A construct leaves these tables when the proved path translates it, and the
