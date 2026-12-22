@@ -131,6 +131,15 @@ func F() int { return g }`, "", "'select' is not supported"},
 		{"F", `var g = 1
 func set[T any](x T) { g = 2 }
 func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { func() { g = 2 }() }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { for g = range []int{1, 2} {} }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { switch any(x).(type) { case int: g = 2 } }
+func F() int { return g }`, "", "type parameters"},
 		{"Run", `type Point struct{ X int }
 type Dot struct{ Point }
 func Run(x int) int { d := Dot{Point: Point{X: x}}; return d.X }`, `Example.Run 7 == 7`, ""},
@@ -277,6 +286,30 @@ type Printer interface{ Print(n int) error }
 	}{
 		{"Read", []string{"func Read(x Inner) int { return x.N }", "\n\ntype Inner struct {\n\tN int\n\tData chan2\n}"}, "", "b.go:6:7: the type 'chan2' is not supported"},
 		{"Read", []string{"func Read(x Inner) int { return Get(x) }", "\nfunc Get(x Inner) []func() { return nil }\ntype Inner struct{ N int }"}, "", "b.go:3:21: this type is not supported"},
+		{"Run", []string{stats + `func Run(p, q Printer, s *Stats) int {
+	if s != nil { if p == q { s.Total = 1 } }
+	return 0
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `type Helper struct{}
+func (h Helper) count(p Printer) int { p.Print(1); return 2 }
+func Run(p Printer, h Helper, s *Stats) error {
+	if s != nil { s.Total += h.count(p) }
+	return nil
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(n int, s *Stats) int {
+	if s.Total > 0 { s.Total += n }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{`type Stats struct{ Items []int }
+func Run(n int, s *Stats) int {
+	if s != nil { s.Items[1/n] = 1 }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{`type Stats struct{ Total int; Items []int }
+func Run(n int, s *Stats) int {
+	for _, x := range s.Items { s.Total += x }
+	return n
+}`}, "", "cannot be erased"},
 		{"Run", []string{stats + `func Run(s *Stats, n int) int {
 	if s != nil { if n > 0 { s.Total = 1/(n-1) } }
 	return n

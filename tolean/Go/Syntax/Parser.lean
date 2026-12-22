@@ -731,7 +731,8 @@ def parseFuncDecl : ParseM Decl := do
   let start ← get
   let body ← if start.deferred.isNone then parseBlock else
     try parseBlock catch error =>
-      -- A syntax error stays an error. Only Go that Tolean refuses can wait.
+      -- Only Go that Tolean refuses can wait. The rest of the body is skipped
+      -- unread, so a syntax error after this point goes unreported.
       unless error.message.endsWith "not supported" do throw error
       set start
       let (body, skipped) ← skipBlock
