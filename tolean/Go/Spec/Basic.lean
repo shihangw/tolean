@@ -135,6 +135,12 @@ def makeSlice {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf Str
   if 0 ≤ n then pure (List.replicate n.toNat z)
   else throw "runtime error: makeslice: len out of range"
 
+/-- `make([]T, 0, n)`, where `xs` is the empty slice. As with `makeSlice`, a
+capacity too large for the memory is not modeled. -/
+def makeEmpty {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+    (n : Int) (xs : List α) : m (List α) :=
+  if 0 ≤ n then pure xs else throw "runtime error: makeslice: cap out of range"
+
 /-- `sort.SliceStable(xs, less)`. Elements that `less` puts in neither order
 keep their places. -/
 def sortStable {α : Type _} (less : α → α → Bool) (xs : List α) : List α :=

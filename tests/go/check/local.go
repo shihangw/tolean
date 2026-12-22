@@ -624,6 +624,81 @@ func F() int { return ap(id) }`, "", "a generic function cannot be passed as a v
 		{"F", `func pr[T any](a, b T) T { return b }
 func F(b byte) byte { return pr(3, b) }`, `Example.F 9 == 9`, ""},
 		{"Ap", `func Ap(f func(int) int) int { return f(1) }`, "", "a root cannot take a function"},
+		{"F", `func g(c int) int { xs := make([]int, 0, c); xs = append(xs, 4); return xs[0] }
+func F() int { return g(3) }`, `Shown.text Example.F == "4"`, ""},
+		{"F", `func len(xs []int) int { return xs[99] }
+func F() int { a := make([]int, 1); xs := make([]int, 0, len(a)); return xs[0] + 1 }`, "", "an index and a call"},
+		{"F", `type T struct { xs []int }
+func (t T) m() bool { return t.xs[99] == 0 }
+func F() int { t := T{xs: make([]int, 1)}; if false && t.m() { return 1 }; return 0 }`, "", "the right operand of &&"},
+		{"F", `func F() int { m := make(map[int]int); m[0] = 1; c := 0; for i := 0; i < len(m); i++ { c++; if i == 0 { m[1] = 2 } }; return c }`, "", "cannot change its bound"},
+		{"F", `func append(a []int, b []int) []int { return b }
+func F() int { xs := make([]int, 2); ys := []int{3, 4}; xs = append(xs, ys); xs[0] = 99; return ys[0] }`, "", "needs the built-in 'append'"},
+		{"F", `type S struct{ N int }
+func (s *S) Inc() { s.N += 1 }
+type MyS S
+func (m *MyS) Inc() { m.N += 100 }
+func F() (int, int) { s := &S{N: 0}; s.Inc(); m := &MyS{N: 0}; m.Inc(); return s.N, m.N }`, "", "only calls with effects"},
+		{"F", `type Adder interface { Add(n int) }
+type S struct{ N int }
+func (s *S) Add(n int) { s.N += n }
+type MyS S
+func (m *MyS) Add(n int) { m.N += n * 100 }
+func apply(a Adder, n int) { a.Add(n) }
+func F() (int, int) { s := &S{N: 0}; apply(s, 1); m := &MyS{N: 0}; apply(m, 1); return s.N, m.N }`, "", "an interface argument must be"},
+		{"F", `type C struct{ N int }
+func f() int { return 1 }
+func F() int { c := &C{N: 0}; f, g := 10, f() + c.N; return (f)*1000 + g }`, `Example.F == 10001`, ""},
+		{"F", `const a = 1
+const b = 2
+func F() int { x, y := 0, 0; for i := 0; i < 1; i++ { a, b := b, a; x, y = a, b }; return (x)*1000 + y }`, `Example.F == 2001`, ""},
+		{"F", `type S struct{ N int }
+func (s S) G() int { return s.N }
+type MyS S
+func (m MyS) G() int { return m.N + 100 }
+func F() int { s := S{N: 1}; m := MyS{N: 1}; return (s.G())*1000 + m.G() }`, "", "a type defined as another struct type"},
+		{"F", `type S struct{ N int }
+func (s S) G() int { return s.N }
+type MyS S
+func (m MyS) G() int { return m.N + 100 }
+func F() int { s := &S{N: 1}; m := &MyS{N: 1}; s.N = 2; m.N = 3; return (s.G())*1000 + m.G() }`, "", "a type defined as another struct type"},
+		{"F", `type A = B
+type B struct{ N int }
+func (b *B) Inc() { b.N++ }
+func F() int { a := &A{N: 1}; a.Inc(); return a.N }`, `Example.F == 2`, ""},
+		{"F", `type I interface { Add(n int) int }
+type A = B
+type B struct{ N int }
+func (b *B) Add(n int) int { b.N += n; return b.N }
+func ap(i I) int { return i.Add(2) }
+func F() int { a := &A{N: 1}; k := ap(a); return a.N*10+k }`, `Example.F == 33`, ""},
+		{"F", `func f(x int) int { return 1 }
+func two(x int) int { return x+x }
+func ap(f func(int) int) int { return f(3) }
+func F() int { return ap(two)*10 + f(1) }`, `Shown.text Example.F == "61"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func ap(xs []int, f func(int) int) int { return f(xs[0]) }
+func F() int { return ap([]int{4}, two) }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func ap(xs []int, f func(int) int) int { return f(xs[0]) }
+func F() int { return ap([]int{}, two) }`, `Shown.text Example.F == "panic: runtime error: index out of range [0] with length 0"`, ""},
+		{"F", `func ln(xs []int) int { return len(xs) }
+func ap(len func([]int) int) int { ys := []int{1,2}; return len(ys)+5 }
+func F() int { return ap(ln) }`, `Shown.text Example.F == "7"`, ""},
+		{"F", `func k(xs []int, x int) []int { return []int{7} }
+func ap(append func([]int, int) []int) int { ys := []int{1,2}; ys = append(ys, 3); return ys[0] }
+func F() int { return ap(k) }`, `Shown.text Example.F == "7"`, ""},
+		{"F", `func ty[T any](x T) []T { return []T{x, x} }
+func F() int { a := ty(3); return a[0] + len(ty("s")) }`, `Shown.text Example.F == "5"`, ""},
+		{"F", `func sum(xs []int, f func(int) int) int { s := 0; for i := 0; i < len(xs); i++ { s += f(xs[i]) }; return s }
+func two(x int) int { return x+x }
+func F() int { return sum([]int{1,2,3}, two) }`, `Shown.text Example.F == "12"`, ""},
+		{"F", `func two(x int) int { return x+x }
+type W struct{ N int }
+func (w *W) ap(f func(int) int) { w.N = f(w.N) }
+func F() int { w := &W{N: 4}; w.ap(two); return w.N }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func id[List any](x List) []List { return []List{x} }
+func F() int { return id(2)[0] }`, "", "hides a name that the output uses"},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
