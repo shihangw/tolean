@@ -60,6 +60,13 @@ slice. A certificate for element writes already covers a fresh local slice in
 the proved subset. To certify the rest, the interpreter needs slices with a
 backing array, and the check needs a proof that no other name reaches it.
 
+## Function parameters and generic functions
+
+Ordinary translation gives a function parameter a pure Lean function type, and
+gives a generic function a type argument. The IR has neither: certificates need
+a function value in the interpreter, limited to named functions at first, and
+type variables or a separate copy of the function for each type.
+
 ## What to add
 
 A construct leaves these tables when the proved path translates it, and the
