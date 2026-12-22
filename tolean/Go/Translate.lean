@@ -965,7 +965,8 @@ def isEmptyString : Expr → Bool
   | _ => false
 
 /-- The operators that gc computes with a call of its runtime on strings. In a
-field or an element of a literal, gc computes them after the values before. -/
+field or an element of a literal, in `return a, b` and in `a, b = c, d`, gc
+computes them after the values before. -/
 def stringOps := ["+", "==", "!=", "<", "<=", ">", ">="]
 
 /-- A struct or slice literal. -/
@@ -1053,7 +1054,7 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
     let k ← transExprAs key m.key
     return (s!"((_root_.List.lookup {k} {m.read}).getD {← mapZero m.value})", m.value)
   | .unary s op arg =>
-    let (x, t) ← transExpr arg
+    let (x, t) ← transExpr arg (if op == "!" then part else [])
     match op with
     | "!" => return (s!"(!{x})", .bool)
     | "-" => return (s!"(Go.wrap64 (-{x}))", t)
@@ -1176,13 +1177,16 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       return (s!"({leanName name}{argStrs})", resultTy results)
     | none =>
       if name == "append" then
+        let count := (← get).indexes.length
         let (xs, t) ← transExpr args.head!
-        -- Go computes the arithmetic of a value before it reads an element
-        -- that is itself an earlier value.
+        -- Go computes every value before it indexes the first argument, and
+        -- the arithmetic of a value before it reads an element that is itself
+        -- an earlier value.
+        let indexed := (← get).indexes.length > count
         let mut items := []
         let mut read := false
         for a in args.tail do
-          items := items ++ [(← (if read && !Eval.isPlainRead a then early a.span else id) (transExpr a)).1]
+          items := items ++ [(← (if indexed || (read && !Eval.isPlainRead a) then early a.span else id) (transExpr a)).1]
           read := read || Eval.isRead a
         return (s!"({xs} ++ [{", ".intercalate items}])", t)
       if name == "make" then
@@ -1876,7 +1880,7 @@ partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List E
   let vals ← (results.zip expected).mapM fun (r, t) => do
     match t with
     | .pointer _ => return (← transPointer r).1
-    | _ => transExprAs r t
+    | _ => transExprAs r t stringOps
   returnValues mode depth vals
 
 partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String) := do
@@ -2151,7 +2155,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    let vals ← rhs.mapM transExpr
+    let vals ← rhs.mapM (transExpr · stringOps)
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do

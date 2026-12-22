@@ -1941,6 +1941,7 @@ accepted bool
 const safePrefixSource = "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}\nv := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}\nreturn v.I\n}\n"
 
 var regressionCases = []regression{
+{name: "append to an indexed slice", source: "func F(x int) int {\nxss := [][]int{[]int{1}}; ys := []int{1}; v := append(xss[13], ys[x]); return len(v)\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 1"},
 {name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
 {name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
 {name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},

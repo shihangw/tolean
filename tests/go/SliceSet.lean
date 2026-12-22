@@ -116,6 +116,10 @@ private def refusedCall (body : String) : Bool :=
 #guard panics "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13]+1, ys[x]); return len(xs)" 677 "runtime error: index out of range [13] with length 1"
 #guard panics "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13], ys[x+1]); return len(xs)" 676 "runtime error: index out of range [13] with length 1"
 #guard panics "ys := []int{1}; xs := []int{ys[13], ys[x]+1}; return len(xs)" 677 "runtime error: index out of range [13] with length 1"
+-- A slice bound comes before a string operation, which comes before the index.
+#guard panics "vs := []string{\"xyz\"}; return len(vs[:][int64((\"a\"+vs[x])[0])-97])" 677 "runtime error: index out of range [677] with length 1"
+#guard check "vs := []string{\"xyz\"}; return len(vs[:][int64((\"a\"+vs[x])[0])-97])" 0 3
+#guard refused (text "if (ys[x:][0] == 0) == (ss[1] == ss[0]) { return 1 }; return 0")
 -- gc compares with `""` by length, in order.
 #guard agree (text "v := (ys[13] == 0) == (ss[x] == \"\"); if v { return 1 }; return 0") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
 #guard refused (text "v := (ys[13] == 0) == (\"a\"+ss[x] == \"\"); if v { return 1 }; return 0")

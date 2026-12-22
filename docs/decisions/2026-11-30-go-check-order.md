@@ -72,8 +72,9 @@ on go1.26:
 - A concatenation inside another one is part of it, and so is one directly
   under `==` or `!=`. `ss[i] + ("a"+ss[j])` and `ss[i] == "a"+ss[j]` check
   `[i]` first.
-- The fields and elements of a literal, the values of `return a, b` and the
-  operands of `&&` and `||` stay in order.
+- The fields and elements of a literal, the values of `return a, b` and
+  `a, b = c, d`, and the operands of `&&` and `||` stay in order.
+- A slice bound comes before the string operations.
 
 `Pure.orderKnown` now also runs two passes with string operations counted as
 calls. The IR has no type on `==`, so it counts as a string comparison unless
@@ -98,6 +99,8 @@ wrong orders on main:
   when both have checks. It looks at the source, because a conversion such
   as `int(ys[j])` also counts as computed and the IR does not keep it. The
   elements of a slice literal stay in order.
+- In `append(xss[i], ys[j])`, gc checks `[j]` first. The first argument may
+  not have an index when a later one does.
 
 `tests/go/SliceSet.lean` and the fixed cases of the differential test hold
 the regressions. The random generator writes no index before a later string

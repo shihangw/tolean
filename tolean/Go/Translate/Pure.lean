@@ -918,7 +918,10 @@ def orderScopeAt (composites structs strings : Bool) (c : IR.Expr)
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSetIndexFirst args => orderJoin (orderList args) (some (false, true))
-  | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
+  -- gc tests a bound before the string operations too. `slicesFirst` orders it.
+  | .ext .sliceFrom args =>
+    let c := orderJoin (orderList args) (some (false, true))
+    if strings then orderHoist c else c
   | .division _ a b =>
     orderJoin (orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)) (some (false, !(tested b).isEmpty))
   | .not a => orderScopeAt composites structs strings a
