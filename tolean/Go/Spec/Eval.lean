@@ -1902,6 +1902,13 @@ def isCall (p : Program) : Expr → Bool
   | .call _ (.ident _ f) _ _ => (builtin p f matches some .len) || (p.funcs.lookup f).isSome
   | _ => false
 
+/-- gc computes the whole value of `e` before the other operands: a call, or
+`&&` or `||`, also below `!` or parentheses. -/
+def isHoisted (p : Program) : Expr → Bool
+  | .paren _ e | .unary _ "!" e => isHoisted p e
+  | .binary _ op _ _ => op == "&&" || op == "||"
+  | e => isCall p e
+
 /-- `e` has no call, slice expression, `&&`, `||`, `==` or `!=`, whose operands
 gc can evaluate before the other operands. -/
 def noLexical : Expr → Bool
@@ -1914,12 +1921,12 @@ def noLexical : Expr → Bool
 /-- Whether the index value of `x[i] = e` comes before `e`. gc evaluates
 calls first, from left to right, then arithmetic index values, unary minus
 and fields of struct literals, and then the rest of the right side. So an
-index that is a call comes first, and a right side that is a call comes
-before an index with arithmetic only. Unary plus is not unary minus: gc can
+index that is a call comes first, and a right side that is a call, `&&` or
+`||` comes before an index with arithmetic only. Unary plus is not unary minus: gc can
 erase it. The final target bounds check still follows both operands. The
 translator refuses other forms when both sides have checks. -/
 def indexFirst (p : Program) (i e : Expr) : Bool :=
-  isCall p i || (eager i && !(isCall p e && noLexical i))
+  isCall p i || (eager i && !(isHoisted p e && noLexical i))
 where
   eager : Expr → Bool
     | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op

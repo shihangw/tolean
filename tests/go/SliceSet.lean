@@ -70,6 +70,27 @@ private def refused (src : String) : Bool :=
 #guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[-ys[13]] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
 #guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs)+ys[13]] = len(zs[x]); return 0")
 #guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[len(zs[13])]] = ys[x]; return 0")
+-- `&&`, `||` and their negation on the right come before an arithmetic index.
+#guard panics "xs := []bool{false}; ys := []int{1}; xs[ys[13]+0] = ys[x] == 0 && x == 0; return 0" 677 "runtime error: index out of range [677] with length 1"
+#guard panics "xs := []bool{false}; ys := []int{1}; xs[-ys[13]] = !(ys[x] == 0 || x == 0); return 0" 677 "runtime error: index out of range [677] with length 1"
+#guard panics "xs := []bool{false}; ys := []int{1}; xs[ys[13]+0] = ys[x] == 0; return 0" 677 "runtime error: index out of range [13] with length 1"
+-- An index that is a call comes before a slice bound on the right, but an
+-- arithmetic index does not.
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs[13])] = ys[x:][0]; return 0" 677 "runtime error: index out of range [13] with length 0"
+#guard refused (fn "xs := []int{1}; ys := []int{1}; xs[ys[13]+0] = ys[x:][0]; return 0")
+#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs[13])+ys[13]] = ys[x:][0]; return 0")
+-- gc evaluates calls, `&&`, `||` and slice bounds before the operands of a
+-- struct comparison, so a comparison before one of them is refused.
+private def compared (body : String) : String :=
+  "type P struct { V int }\ntype E struct { N int; B bool }\nfunc F(x int) int {\nps := []P{P{0}}; ys := []int{1}; zs := []string{}; " ++ body ++ "\n}\n"
+#guard refused (compared "xs := []bool{false}; xs[E{B: ps[13] == ps[0]}.N] = ys[x] == 0 && x == 0; return 0")
+#guard refused (compared "xs := []int{1}; xs[E{B: ps[13] == ps[0]}.N] = ys[x:][0]; return 0")
+#guard refused (compared "xs := []int{1}; xs[E{B: ps[13] == ps[0]}.N+len(zs[14])] = ys[x]; return 0")
+#guard agree (compared "xs := []int{1}; xs[E{B: ps[13] == ps[0]}.N] = ys[x]; return 0") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+-- The same rule in a plain statement. A literal operand is evaluated with the calls.
+#guard refused (compared "return E{B: ps[13] == ps[0]}.N + len(zs[x])")
+#guard refused (compared "v := (ps[13] == ps[0]) == E{B: ps[x] == ps[0]}.B; if v { return 1 }; return 0")
+#guard agree (compared "return E{B: P{ys[13]} == P{0}}.N + len(zs[x])") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
 -- gc computes an index that cannot panic early, and checks it after the value.
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 1"
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 0 "runtime error: index out of range [1] with length 1"

@@ -304,3 +304,45 @@ These families stay refused when both sides have checks:
   arithmetic index. The index comes between them.
 - **Literals reached through an index**, such as `[]P{P{…}}[0].I`, and
   indices that mix calls with ordinary checks.
+
+## Follow-up: logical values and slice bounds on the right (#462)
+
+Two more families are accepted. Neither needs a new order, only a better
+choice between the two that exist:
+
+- **`&&` or `||` on the right of an arithmetic index**, as in
+  `xs[ys[i]+1] = ys[j] == 0 && ok`, also under `!`. gc evaluates these with
+  the calls, so the right side comes first. `Eval.isHoisted` says which
+  values these are.
+- **A slice bound on the right of an index whose checks are all in calls or
+  logical operations**, as in `xs[f(ys[i])] = ys[j:][0]`. gc evaluates the
+  calls of the index before the bound. `translateIndexFirst` accepts this
+  when each operand is in a known order by itself.
+
+An arithmetic index with a slice bound on the right stays refused: gc tests
+the bound, then the index, then the element.
+
+The assignment matrix now accepts 255 of 416, up from 228. The other two
+still accept 200 and 189 of 460. None has a mismatch. The families listed as
+refused above stay refused.
+
+### A wrong order for struct comparisons, found on main
+
+Testing the two families showed that main accepted some programs in the
+wrong order. In `return E{B: ps[i] == ps[0]}.N + f(ys[j])`, gc checks `[j]`
+first, but the interpreter and the output check `[i]` first. The same holds
+for `&&`, `len` or a slice bound after the comparison, in any statement. It
+also holds for a selected literal after a bare comparison, as in
+`(ps[i] == ps[0]) == E{B: ps[j] == ps[0]}.B`.
+
+The cause is that `orderScope` counted every operand of a struct comparison
+as hoisted. gc has a level in between: it evaluates calls, logical
+operations and literals first, then other operands of struct comparisons
+such as `ps[i]`, then the remaining checks. A literal operand such as
+`P{ys[i]}` belongs to the first level.
+
+`orderKnown` now also runs both of its passes with the non-literal operands
+counted as ordinary. All four passes must succeed, so a comparison of `ps[i]`
+is accepted only after every hoisted check and before every ordinary one.
+The translator refuses more programs than before and accepts no new ones
+because of this rule. The three matrices keep the counts above.

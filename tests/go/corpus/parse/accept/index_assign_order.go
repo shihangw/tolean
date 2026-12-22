@@ -83,3 +83,17 @@ func ComputedNestedIndexOrder(i int, j int) int {
 	xs[ys[i+1]] = ys[j]
 	return xs[0]
 }
+
+func LogicalRightIndexOrder(i int, j int) bool {
+	xs := []bool{false}
+	ys := []int{0, 1}
+	xs[ys[i]+0] = ys[j] == 0 && j == 0
+	return xs[0]
+}
+
+func SliceRightIndexOrder(i int, j int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[CallOrderSum(ys[i], 0)] = ys[j:][0]
+	return xs[0]
+}
