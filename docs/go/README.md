@@ -286,15 +286,16 @@ after a test of the index. A local made by a literal, `var xs []int`,
 written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
-check. Such a local can also change an element with `xs[i] = e`, written
-`Go.sliceSet xs i e`. As in gc, an index that
-is a call comes before `e`. So does a computed index, unless `e` is a call,
-`&&` or `||`.
-For nested indices such as `xs[ys[i]] = e`, `e` comes before their checks.
-The target's own bounds check always comes last. When both the index and `e`
-have checks, other forms stay refused. Examples are a conversion, a nested
-index that divides, and `ys[i:][0]`. The translator checks the source syntax
-because conversion to the IR can erase these distinctions. The
+check. Such a local can also change an element with
+`xs[i] = e`, written `Go.sliceSet xs i e`. The checks run in gc's order: calls
+and slice bounds of both sides, then arithmetic in the index, then the rest
+of `e`, then the element checks of the index. The target's own bounds check
+comes last. When a single `let` cannot give that order, the output first names
+the early values, as in `let index'1 := Go.sliceFrom ys i` for
+`xs[ys[i:][0]] = e`. When both sides have checks, some forms stay refused:
+a conversion of an element in the index that keeps its type, as in
+`xs[int(ys[i])]`, a comparison of structs next to other checks, and a literal
+read through an index, as in `[]P{P{ys[i]}}[0].V`. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions with a high bound such as `xs[a:b]`,

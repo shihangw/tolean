@@ -132,7 +132,7 @@ def text : Option (Except Eval.Val Eval.Val) → String
         IO.println s!"MISMATCH {n}: {label}: gc={want}, Eval={ev}, IR={ir}"
   let kind := if ordinaryMatrix then "ordinary" else "assignment"
   IO.println s!"{kind} matrix: {count} accepted of {cases.length}, {mismatches} mismatches"
-  let expected := if ordinaryMatrix then 189 else if structMatrix then 200 else 255
+  let expected := if ordinaryMatrix then 189 else if structMatrix then 316 else 378
   let shapes := if ordinaryMatrix || structMatrix then 460 else 416
   unless cases.length == shapes && count == expected do
     throw (IO.userError s!"expected {expected} accepted of {shapes} shapes, got {count}")

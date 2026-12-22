@@ -1028,7 +1028,7 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
   | .paren _ inner =>
     let (x, t) ← transExpr inner part
     return (s!"({x})", t)
-  | .selector s obj name => (if Eval.indexFirst.composite obj then early s else id) do
+  | .selector s obj name => (if Eval.isComposite obj then early s else id) do
     let (x, t) ← match obj with
       | .ident _ n => do
         if let some l ← lookupLocal n then
@@ -1043,7 +1043,7 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
     | _ => fail s s!"cannot read the field '{name}' here"
   | .index s obj key =>
     let place ← mapPlace? obj
-    (if place.isSome || Eval.indexFirst.composite obj then early s else id) do
+    (if place.isSome || Eval.isComposite obj then early s else id) do
     let some m := place | do
       let (xs, t) ← transExpr obj
       let .slice elem ← underlying t | fail s "this expression is not supported"

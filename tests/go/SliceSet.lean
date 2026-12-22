@@ -68,8 +68,8 @@ private def refused (src : String) : Bool :=
 -- that is or contains a call.
 #guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[13]+0] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
 #guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[-ys[13]] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
-#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs)+ys[13]] = len(zs[x]); return 0")
-#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[len(zs[13])]] = ys[x]; return 0")
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs)+ys[13]] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[len(zs[13])]] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 0"
 -- `&&`, `||` and their negation on the right come before an arithmetic index.
 #guard panics "xs := []bool{false}; ys := []int{1}; xs[ys[13]+0] = ys[x] == 0 && x == 0; return 0" 677 "runtime error: index out of range [677] with length 1"
 #guard panics "xs := []bool{false}; ys := []int{1}; xs[-ys[13]] = !(ys[x] == 0 || x == 0); return 0" 677 "runtime error: index out of range [677] with length 1"
@@ -77,8 +77,10 @@ private def refused (src : String) : Bool :=
 -- An index that is a call comes before a slice bound on the right, but an
 -- arithmetic index does not.
 #guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs[13])] = ys[x:][0]; return 0" 677 "runtime error: index out of range [13] with length 0"
-#guard refused (fn "xs := []int{1}; ys := []int{1}; xs[ys[13]+0] = ys[x:][0]; return 0")
-#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs[13])+ys[13]] = ys[x:][0]; return 0")
+-- The bound, then the index, then the element.
+#guard panics "xs := []int{1}; ys := []int{1}; xs[ys[13]+0] = ys[x:][0]; return 0" 677 "runtime error: slice bounds out of range [677:1]"
+#guard panics "xs := []int{1}; ys := []int{1}; xs[ys[13]+0] = ys[x:][0]; return 0" 1 "runtime error: index out of range [13] with length 1"
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs[13])+ys[13]] = ys[x:][0]; return 0" 677 "runtime error: index out of range [13] with length 0"
 -- gc evaluates calls, `&&`, `||` and slice bounds before the operands of a
 -- struct comparison, so a comparison before one of them is refused.
 private def compared (body : String) : String :=
@@ -131,7 +133,7 @@ private def refusedCall (body : String) : Bool :=
 -- gc computes an index that cannot panic early, and checks it after the value.
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 1"
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 0 "runtime error: index out of range [1] with length 1"
-#guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
+#guard panics "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0" 0 "runtime error: slice bounds out of range [2:0]"
 -- Logical checks are lexical too, even inside an otherwise unused field.
 #guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool true] (.error (.str "runtime error: index out of range [13] with length 2"))
 #guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 || flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool false] (.error (.str "runtime error: index out of range [13] with length 2"))
@@ -183,8 +185,9 @@ private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) in
 #guard panics "xs := []int{7}; ys := []int{0, 1}; xs[13%x] = ys[677]; return 0" 0 "runtime error: integer divide by zero"
 #guard panics "xs := []int{7}; ys := []int{0, 1}; xs[(ys[13]+0)] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
 #guard panics "xs := []int{7}; ys := []int{0, 1}; xs[x+0] = ys[677]; return 0" 13 "runtime error: index out of range [677] with length 2"
--- These sources are not deferred even when translation erases their shape.
-#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int64(ys[13])] = ys[x]; return 0")
+-- A conversion that changes the type is an early step. gc drops one that does
+-- not, so its checks come late, and it is refused.
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[int64(ys[13])] = ys[x]; return 0" 677 "runtime error: index out of range [13] with length 2"
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[int(ys[13])] = ys[x]; return 0")
 #guard agree "type Pair struct { B bool; I int }\nfunc F(j int) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 -- Unary minus uses the eager path; unary plus is not treated as negation.
@@ -193,10 +196,32 @@ private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) in
 #guard panics "xs := []int{7}; ys := []int{0, 1}; xs[-ys[1]] = ys[x]; return 0" 0 "runtime error: index out of range [-1]"
 #guard check "xs := []int{7}; ys := []int{0, 1}; xs[-ys[0]] = ys[x]; return xs[0]" 1 1
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[+ys[13]] = ys[x]; return 0")
-#guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0")
+-- The division comes before the right side, and the element check after it.
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0" (-1) "runtime error: integer divide by zero"
+#guard panics "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0" 20 "runtime error: index out of range [677] with length 2"
 -- A package type named `len` makes `len(...)` a conversion, not a call.
 #guard refused "type len int\nfunc F(j int) int {\nxs := []int{7}; ys := []len{0, 1}; xs[len(ys[13])] = int(ys[j]); return xs[0]\n}\n"
 #guard agree "type len int\nfunc F(j int) int {\nxs := []len{7}; ys := []int{0, 1}; xs[ys[13]+0] = len(ys[j]); return int(xs[0])\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
+-- A function with the name of a predeclared one gets no steps.
+#guard refused "func int(x int64) int64 {\nzs := []int64{}; return zs[x]\n}\nfunc F(x int64) int64 {\nxs := []int64{7}; ys := []int64{0, 1}; xs[ys[x:][0]] = int(x); return xs[0]\n}\n"
+-- A write that one order of its operands gets right has no steps. A step for a
+-- slice would share the slice, and one for a conversion would cost a certificate.
+#guard check "xs := []int{0, 1, 2}; xs[xs[x:][0]] = 9; return xs[0] + xs[1]" 1 9
+#guard check "xs := []int{0, 1, 2}; xs[xs[0]] = xs[x:][0]; return xs[0]" 2 2
+#guard check "xs := []int{0, 1, 2}; ys := []int{0, 1, 2}; xs[ys[x:][0]] = 9; ys[0] = 5; return xs[0] + ys[0]" 0 14
+private def steps (src : String) : Bool := match parseDecls src with
+  | .ok ds => (Eval.funcDecls ds).any fun
+    | .func _ _ _ _ _ (.block _ ss) => ss.any fun
+      | .assign _ ":=" [.ident _ x] _ => Eval.isStep x
+      | _ => false
+    | _ => false
+  | .error _ => false
+#guard !steps "type MyInt int\nfunc F(x int, j int) int {\nxs := []int{0, 1}; ys := []int{0, 1}; xs[MyInt(x)] = ys[j]; return xs[0]\n}\n"
+#guard steps "func F(x int, j int) int {\nxs := []int{0, 1}; ys := []int{0, 1}; xs[ys[x:][0]] = ys[j]; return xs[0]\n}\n"
+-- Steps inside loops and branches, and several in one function.
+#guard check "xs := []int{0, 0, 0}; ys := []int{2, 0, 1}; for i := 0; i < len(ys); i++ { xs[ys[i:][0]] = ys[i] * x }; return xs[0] + xs[1] * 10 + xs[2] * 100" 2 420
+#guard check "xs := []int{0, 0}; ys := []int{1, 0}; if x > 0 { xs[ys[x:][0]] = ys[0] } else { xs[ys[6/(x-1)+6]] = ys[0] }; return xs[0] * 10 + xs[1]" 1 10
+#guard check "xs := []int{0, 0}; ys := []int{1, 0}; switch x { case 1: xs[ys[x:][0]] = ys[0]; default: xs[ys[0:][0]] = ys[0] + 1 }; xs[ys[x:][0]] = ys[0:][0] + xs[1]; return xs[0] * 10 + xs[1]" 0 3
 -- Refused: a slice that the function does not own, or that a loop reads.
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")
