@@ -9,7 +9,8 @@ It reads the part of Go that Tolean supports, and refuses everything else
 with a position and a reason: generics, channels, `go`, `goto`, `select`,
 labels and `fallthrough`. It reads some syntax that the translator refuses,
 such as type switches, function literals and `defer`, so that a file can be
-read when only some of its declarations are translated.
+read when only some of its declarations are translated. Ordinary translation
+sets `deferred`, and then the parser skips a function body that it refuses.
 
 As in `go/parser`, a composite literal whose type is a plain type name cannot
 stand in the header of `if`, `for` or `switch` unless it is in parentheses:
@@ -19,11 +20,20 @@ namespace tolean.Go.Syntax
 
 open tolean
 
+/-- A function that ordinary translation leaves out unless a root reaches it,
+with the reason that it cannot translate it. -/
+structure DeferredFunction where
+  /-- `f`, or `T.m` for a method. -/
+  name : String
+  error : ParseError
+  /-- The names in a body that the parser skipped. -/
+  skipped : List String := []
+
 structure ParseState where
   tokens : Array Token
   i : Nat := 0
-  /-- Only ordinary translation can defer this refusal until it knows the roots. -/
-  genericFunctions : Option (List (String × Span)) := none
+  /-- Only ordinary translation can defer a refusal until it knows the roots. -/
+  deferred : Option (List DeferredFunction) := none
   /-- The end of the last token read. -/
   lastStop : Pos := ⟨1, 1⟩
   /-- Below zero in the header of `if`, `for` and `switch`; see the module
@@ -683,15 +693,31 @@ partial def parseSwitch : ParseM Stmt := do
 
 end
 
+def deferFunction (f : DeferredFunction) : ParseM Unit :=
+  modify fun st => { st with deferred := st.deferred.map (f :: ·) }
+
+/-- Skip a block up to its closing brace, and return the names in it. -/
+def skipBlock : ParseM (Stmt × List String) := do
+  let lb ← expectPunct "{"
+  let mut names := []
+  let mut depth := 1
+  while depth > 0 do
+    let token ← advance
+    if token.isEof then unexpected token "'}'"
+    if token.isPunct "{" then depth := depth + 1
+    if token.isPunct "}" then depth := depth - 1
+    if let .ident name := token.kind then names := name :: names
+  return (.block ⟨lb.span.start, (← get).lastStop⟩ [], names)
+
 def parseFuncDecl : ParseM Decl := do
   let kw ← expectKeyword "func"
   let recv ← if (← peek).isPunct "(" then some <$> parseParams else pure none
   let (name, _) ← readIdent
   if (← peek).isPunct "[" then
     let bracket ← peek
-    let some names := (← get).genericFunctions | failAt bracket "type parameters are not supported"
+    if (← get).deferred.isNone then failAt bracket "type parameters are not supported"
     if recv.isSome then failAt bracket "methods cannot have type parameters"
-    modify fun st => { st with genericFunctions := some ((name, bracket.span) :: names) }
+    deferFunction { name, error := { span := bracket.span, message := "type parameters are not supported" } }
     discard advance
     let mut depth := 1
     while depth > 0 do
@@ -702,7 +728,19 @@ def parseFuncDecl : ParseM Decl := do
   let params ← parseParams
   let results ← parseResults
   if !(← peek).isPunct "{" then failAt (← peek) "a function without a body is not supported"
-  let body ← parseBlock
+  let start ← get
+  let body ← if start.deferred.isNone then parseBlock else
+    try parseBlock catch error =>
+      -- Only Go that Tolean refuses can wait. The rest of the body is skipped
+      -- unread, so a syntax error after this point goes unreported.
+      unless error.message.endsWith "not supported" do throw error
+      set start
+      let (body, skipped) ← skipBlock
+      let owner := match recv with
+        | some [.mk _ _ (.ident _ t) _] | some [.mk _ _ (.star _ (.ident _ t)) _] => t ++ "."
+        | _ => ""
+      deferFunction { name := owner ++ name, error, skipped }
+      pure body
   return .func ⟨kw.span.start, body.span.stop⟩ recv name params results body
 
 def parseFile : ParseM File := do

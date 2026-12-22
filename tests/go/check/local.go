@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -22,6 +24,7 @@ func checkLocalTranslation() error {
 	const counter = `type Counter struct{ N int }
 func (c *Counter) Inc() { c.N = c.N + 1 }
 `
+	var failures []error
 	for _, tc := range []struct{ root, body, guard, refusal string }{
 		{"AddOne", generic + `func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
 		{"F", generic + `func F(Identity int) int { return Identity+1 }`, `Example.F 4 == 5`, ""},
@@ -100,6 +103,63 @@ type D struct{N int}
 func(c *C) Add(x D){c.N+=x.Value()}
 func(x D)Value()int{return x.N}
 func F()int{c:=&C{};c.Add(D{N:2});return c.N}`, `Example.F == 2`, ""},
+		{"Read", `type Row struct{ N int }
+func (r Row) value() *int { return &r.N }
+func Read(r Row) int { value := r.N; return value }`, `Example.Read {N:=3} == 3`, ""},
+		{"Read", `type Row struct{ N int }
+func (r Row) value() *int { return &r.N }
+func Read(r Row) int { return *r.value() }`, "", "pointers are not supported"},
+		{"F", `const K = 1
+func F() int { xs := []int{K: 5}; return xs[1] }`, "", "not supported"},
+		{"F", `type A = B
+type B struct{ N int }
+func (b B) Get() int { return b.N }
+func F(a A) int { return a.Get() }`, `Example.F {N:=3} == 3`, ""},
+		{"AddOne", `func idle() { select {} }
+func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
+		{"AddOne", `type W struct{}
+func (w W) idle(c int) { x := struct{}{}; go func() {}(); _ = x }
+func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
+		{"AddOne", `func idle() { select {} }
+func AddOne(n int) int { idle(); return n + 1 }`, "", "example.go:2:15: 'select' is not supported"},
+		{"idle", `func idle() { select {} }`, "", "'select' is not supported"},
+		{"F", `func idle() { x := ; select {} }
+func F() int { return 1 }`, "", "expected"},
+		{"F", `var g = 1
+func idle() { g = 2; select {} }
+func F() int { return g }`, "", "'select' is not supported"},
+		{"F", `var g = 1
+func set[T any](x T) { g = 2 }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { func() { g = 2 }() }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { for g = range []int{1, 2} {} }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
+func set[T any](x T) { switch any(x).(type) { case int: g = 2 } }
+func F() int { return g }`, "", "type parameters"},
+		{"Run", `type Point struct{ X int }
+type Dot struct{ Point }
+func Run(x int) int { d := Dot{Point: Point{X: x}}; return d.X }`, `Example.Run 7 == 7`, ""},
+		{"Run", `type Point struct{ X, Y int }
+type Dot struct{ Point; X int; Q Point }
+type Deep struct{ Dot }
+func Run(d Deep) (int, int, int) { return d.X, d.Y, d.Dot.Point.X }`,
+			`Example.Run {Dot := {Point := {X:=1,Y:=2}, X:=3}} == (3,2,1)`, ""},
+		{"Run", `type A struct{ X int }
+type B struct{ X int }
+type C struct{ A; B }
+func Run(c C) int { return c.A.X + c.B.X }`, `Example.Run {A := {X:=1}, B := {X:=2}} == 3`, ""},
+		{"Run", `type Reader interface{ Read() int }
+type Device interface { Reader; Reset() error }
+func Run(d Device) int { return d.Read() }`, `Id.run ((Example.Run ({Read := fun s => (s, s+1)} : Example.Device Int)).run 4) == (4, 5)`, ""},
+		{"Run", `type R interface{ Read(k Key) Key }
+type Key struct{ N int }
+type Mid interface { R }
+type Device interface { Mid }
+func Run(d Device, k Key) int { r := d.Read(k); return r.N }`, `Id.run ((Example.Run ({Read := fun k => pure k} : Example.Device Int) {N:=4}).run 0) == (4, 0)`, ""},
 		{"Identity", generic, "", "type parameters"},
 		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
 		{"F", generic + `func F() int {return G()}
@@ -116,30 +176,138 @@ func G() int {return Identity[int](1)}`, "", "type parameters"},
 		if err := os.WriteFile(src, []byte("package example\n"+tc.body+"\n"), 0600); err != nil {
 			return err
 		}
-		_, stderr, err := run(tolean, "translate-go", "--root", tc.root, out, "Example", src)
-		if tc.refusal != "" {
-			if err == nil || !strings.Contains(stderr, tc.refusal) {
-				return fmt.Errorf("%s: expected %q, got %q", tc.body, tc.refusal, stderr)
+		args := []string{"--root", tc.root, out, "Example"}
+		if err := checkLocalCase(args, []string{src}, tc.guard, tc.refusal); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", tc.body, err))
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	return checkLocalFiles(dir)
+}
+
+// Cases with several files or with erased types.
+func checkLocalFiles(dir string) error {
+	const stats = `type Stats struct{ Total int }
+type Printer interface{ Print(n int) error }
+`
+	const printer = `({Print := fun n s => (none, s ++ [n])} : Example.Printer (List Int))`
+	for _, tc := range []struct {
+		root           string
+		files          []string
+		guard, refusal string
+	}{
+		{"Read", []string{"func Read(x Inner) int { return x.N }", "\n\ntype Inner struct {\n\tN int\n\tData chan2\n}"}, "", "b.go:6:7: the type 'chan2' is not supported"},
+		{"Read", []string{"func Read(x Inner) int { return Get(x) }", "\nfunc Get(x Inner) []func() { return nil }\ntype Inner struct{ N int }"}, "", "b.go:3:21: this type is not supported"},
+		{"Run", []string{stats + `func Run(p, q Printer, s *Stats) int {
+	if s != nil { if p == q { s.Total = 1 } }
+	return 0
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `type Helper struct{}
+func (h Helper) count(p Printer) int { p.Print(1); return 2 }
+func Run(p Printer, h Helper, s *Stats) error {
+	if s != nil { s.Total += h.count(p) }
+	return nil
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(n int, s *Stats) int {
+	if s.Total > 0 { s.Total += n }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{`type Stats struct{ Items []int }
+func Run(n int, s *Stats) int {
+	if s != nil { s.Items[1/n] = 1 }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{`type Stats struct{ Total int; Items []int }
+func Run(n int, s *Stats) int {
+	for _, x := range s.Items { s.Total += x }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(s *Stats, n int) int {
+	if s != nil { if n > 0 { s.Total = 1/(n-1) } }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(s, other *Stats, n int) int {
+	if s != nil { if n > 0 { other.Total = n } }
+	return n
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(s *Stats, xs []int) int {
+	if s != nil { for range xs { s.Total += xs[1] } }
+	return 0
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(p Printer, n int, s *Stats) error {
+	err := p.Print(n)
+	if s != nil {
+		if err == nil { s.Total += n } else { s.Total = 0 }
+		for _, x := range []int{n} { s.Total += x }
+	}
+	return err
+}`}, `Id.run ((Example.Run ` + printer + ` 4).run []) == (none, [4])`, ""},
+		{"Run", []string{stats + `func Run(p Printer, n int, s *Stats) error {
+	if s != nil { if n > 0 { return p.Print(n) } }
+	return nil
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(p Printer, n int, s *Stats) error {
+	if s != nil { if p.Print(n) == nil { s.Total += n } }
+	return nil
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func count(p Printer) int { p.Print(1); return 2 }
+func Run(p Printer, n int, s *Stats) error {
+	if s != nil { s.Total += count(p) }
+	return nil
+}`}, "", "cannot be erased"},
+		{"Run", []string{stats + `func Run(p Printer, n int, s *Stats) (int, error) {
+	k := 0
+	if s != nil { for range []int{n} { k++ } }
+	return k, p.Print(n)
+}`}, "", "cannot be erased"},
+	} {
+		var srcs []string
+		for i, body := range tc.files {
+			src := filepath.Join(dir, string(rune('a'+i))+".go")
+			if err := os.WriteFile(src, []byte("package example\n"+body+"\n"), 0600); err != nil {
+				return err
 			}
-			continue
+			srcs = append(srcs, src)
 		}
-		if err != nil {
-			return fmt.Errorf("%s: %s", tc.body, stderr)
+		for range 2 {
+			args := append([]string{"--root", tc.root, "--erase-type", "Stats"}, filepath.Join(dir, "Example.lean"), "Example")
+			if err := checkLocalCase(args, srcs, tc.guard, tc.refusal); err != nil {
+				return fmt.Errorf("%s: %w", strings.Join(tc.files, "\n"), err)
+			}
+			slices.Reverse(srcs)
 		}
-		f, err := os.OpenFile(out, os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			return err
+	}
+	return nil
+}
+
+func checkLocalCase(args, srcs []string, guard, refusal string) error {
+	_, stderr, err := run(tolean, append(append([]string{"translate-go"}, args...), srcs...)...)
+	if refusal != "" {
+		if err == nil || !strings.Contains(stderr, refusal) {
+			return fmt.Errorf("expected %q, got %q", refusal, stderr)
 		}
-		_, err = fmt.Fprintln(f, "\n#guard "+tc.guard)
-		f.Close()
-		if err != nil {
-			return err
-		}
-		cmd := exec.Command("lake", "env", "lean", out)
-		cmd.Dir = "../.."
-		if log, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %s", tc.body, log)
-		}
+		return nil
+	}
+	if err != nil {
+		return errors.New(stderr)
+	}
+	out := args[len(args)-2]
+	f, err := os.OpenFile(out, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(f, "\n#guard "+guard)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("lake", "env", "lean", out)
+	cmd.Dir = "../.."
+	if log, err := cmd.CombinedOutput(); err != nil {
+		text, _ := os.ReadFile(out)
+		return fmt.Errorf("%s\n%s", log, text)
 	}
 	return nil
 }
