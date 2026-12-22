@@ -1692,10 +1692,12 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
   for (path, d) in deferred do
     if reached.contains d.name then throw (d.error.render path)
     -- The output of the reached functions would keep the initial value of a
-    -- variable that the function left out assigns.
-    let assigned := d.skipped ++
-      (all.funcs.filter (·.name == d.name)).flatMap (assignedNames false ·.body)
-    if all.values.any fun v => v.keyword == "var" && reached.contains v.name && assigned.contains v.name then
+    -- variable that the function left out might assign.
+    -- A write can hide in a function literal or a `range` header, so any
+    -- mention of the variable counts.
+    let mentioned := d.skipped ++
+      (all.funcs.filter (·.name == d.name)).flatMap (stmtIdents ·.body)
+    if all.values.any fun v => v.keyword == "var" && reached.contains v.name && mentioned.contains v.name then
       throw (d.error.render path)
   let names := deferred.map (·.2.name)
   let pkg := { all with funcs := all.funcs.filter (!names.contains ·.name) }
