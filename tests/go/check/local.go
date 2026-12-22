@@ -74,7 +74,7 @@ func(c C) G()int{return Identity(c.N)}
 func F()int{c:=C{N:1}; G:=2; return c.N+G}`, `Example.F == 3`, ""},
 		{"F", generic + `type C struct{N int}
 func(c C) G()int{return Identity(c.N)}
-func F()int{c:=C{N:1}; return c.G()}`, "", "type parameters"},
+func F()int{c:=C{N:1}; return c.G()}`, `Example.F == 1`, ""},
 		{"F", `func append(xs []int,x int)[]int{return xs}
 func F()(int,bool){m:=make(map[int]int);m[len(append([]int{},1))]=3;v,ok:=m[0];return v,ok}`, `Example.F == (3,true)`, ""},
 		{"F", generic + `type C struct{N int}
@@ -132,6 +132,10 @@ func F() int { return g }`, "", "'select' is not supported"},
 func set[T any](x T) { g = 2 }
 func F() int { return g }`, "", "type parameters"},
 		{"F", `var g = 1
+func set[T any](x T) { g = 2 }
+func init() { set(1) }
+func F() int { return g }`, "", "type parameters"},
+		{"F", `var g = 1
 func set[T any](x T) { func() { g = 2 }() }
 func F() int { return g }`, "", "type parameters"},
 		{"F", `var g = 1
@@ -160,10 +164,10 @@ type Key struct{ N int }
 type Mid interface { R }
 type Device interface { Mid }
 func Run(d Device, k Key) int { r := d.Read(k); return r.N }`, `Id.run ((Example.Run ({Read := fun k => pure k} : Example.Device Int) {N:=4}).run 0) == (4, 0)`, ""},
-		{"Identity", generic, "", "type parameters"},
-		{"F", generic + `func F() int {return Identity(1)}`, "", "type parameters"},
+		{"Identity", generic, `Example.Identity "a" == "a"`, ""},
+		{"F", generic + `func F() int {return Identity(1)}`, `Example.F == 1`, ""},
 		{"F", generic + `func F() int {return G()}
-func G() int {return Identity[int](1)}`, "", "type parameters"},
+func G() int {return Identity[int](1)}`, "", "this call is not supported"},
 		{"Count", counter + `func Count(n int) int { c := &Counter{N:n}; c.Inc(); return c.N }`, `Example.Count 4 == 5`, ""},
 		{"Count", `func Count(n int) int { c := &Counter{N:n}; c.Inc(); c.Inc(); return c.N }
 ` + counter, `Example.Count 4 == 6`, ""},
@@ -551,6 +555,75 @@ func F(xs []int) bool {
 	for _, x := range xs { m[x] = 1; false := true; if false { return false_2 } }
 	return len(m) == 0
 }`, `!Example.F [1]`, ""},
+		{"Run", `func twice(x int) int { return x + x }
+func apply(x int, f func(int) int) int { return f(x) }
+func Run(x int) int { return apply(x, twice) }`, `Example.Run 4 == 8`, ""},
+		{"Apply", `func identity[T any](x T) T { return x }
+func Apply(n int) int       { return identity(n) }`, `Example.Apply 7 == 7`, ""},
+		{"F", `func id[T any](x T) T { return x }
+func F() string { n := id(3); s := id("x"); if n == 3 { return s }; return "" }`, `Shown.text Example.F == "x"`, ""},
+		{"F", `func id[T any](x T) T { return x }
+type E struct{ N int }
+func F() int { e := id(E{N: 4}); return e.N + id(e).N }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func last[T any](xs []T, d T) T { for i := len(xs)-1; i >= 0; i-- { return xs[i] }; return d }
+func F() int { return last([]int{1,2,3}, 0)*10 + last([]int{}, 5) }`, `Shown.text Example.F == "35"`, ""},
+		{"F", `func fst[T, U any](a T, b U) T { return a }
+func snd[T any, U any](a T, b U) U { return b }
+func F() int { if fst(true, 1) { return snd("a", 6) }; return 0 }`, `Shown.text Example.F == "6"`, ""},
+		{"F", `func mp[T, U any](xs []T, f func(T) U) []U { ys := []U{}; for _, x := range xs { ys = append(ys, f(x)) }; return ys }
+func sz(s string) int { return len(s) }
+func F() int { ys := mp([]string{"a","bbb"}, sz); n := 0; for _, y := range ys { n = n*10+y }; return n }`, "", "cannot infer the type parameter 'U' from the arguments"},
+		{"F", `func mp[T any](xs []T, f func(T) T) []T { ys := []T{}; for _, x := range xs { ys = append(ys, f(x)) }; return ys }
+func inc(n int) int { return n+1 }
+func F() int { ys := mp([]int{1,2}, inc); n := 0; for _, y := range ys { n = n*10+y }; return n }`, `Shown.text Example.F == "23"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func sq(x int) int { return x*x }
+func ap(x int, f func(int) int) int { return f(f(x)) }
+func via(f func(int) int) int { return ap(3, f) }
+func F() int { return via(two)*1000 + ap(2, sq) }`, `Shown.text Example.F == "12016"`, ""},
+		{"F", `func dv(x int) int { return 6/x }
+func ap(x int, f func(int) int) int { return f(x) }
+func F() int { return ap(3, dv) }`, "", "'dv' has effects, can panic or writes to an argument, so it cannot be passed as a value"},
+		{"F", `func ix(x int) int { xs := []int{1}; xs[0] = 2; return xs[x] }
+func ap(x int, f func(int) int) int { return f(x) }
+func F() int { return ap(0, ix) }`, "", "'ix' has effects, can panic or writes to an argument, so it cannot be passed as a value"},
+		{"F", `func ap(x int, f func(int) int) int { if f == nil { return 1 }; return f(x) }
+func F() int { return ap(0, nil) }`, "", "a function parameter can only be called or passed on"},
+		{"F", `func two(x int) int { return x+x }
+func ap(two int, f func(int) int) int { return f(two) }
+func F() int { return ap(3, two) }`, `Shown.text Example.F == "6"`, ""},
+		{"F", `func keep(xs []int) []int { return xs }
+func len2(xs []int) int { return len(xs) }
+func ap(len2 func([]int) []int) int { a := []int{1}; b := len2(a); a[0] = 5; return b[0] }
+func F() int { return ap(keep) + len2([]int{}) }`, "", "another name can share the slice 'a', so this write is not supported"},
+		{"F", `func le(a, b int) bool { return a < b }
+func mx(xs []int, f func(a, b int) bool) int { m := xs[0]; for _, x := range xs { if f(m, x) { m = x } }; return m }
+func F() int { return mx([]int{3,9,4}, le) }`, `Shown.text Example.F == "9"`, ""},
+		{"F", `type N int
+func pr[T any](a, b T) T { return b }
+func F() int { var n N; n = 3; m := pr(n, 4); if m == 4 { return 1 }; return 0 }`, `Shown.text Example.F == "1"`, ""},
+		{"F", `func z[T any](a T) T { var x T; return x }
+func F() int { return z(4) }`, "", "the zero value of a type parameter is not supported"},
+		{"F", `type T int
+func id[T any](a T) T { return a }
+func F() int { var x T; x = 2; if x == 2 { return id(4) }; return 0 }`, "", "the type parameter 'T' hides a name of the package"},
+		{"F", `func id[T comparable](a T) T { return a }
+func F() int { return id(4) }`, "", "type parameters are not supported"},
+		{"F", `func id[T any](a T) T { return a }
+func F() int { return id[int](4) }`, "", "this call is not supported"},
+		{"F", `type St struct{ n int }
+var g = 0
+func bump(x int) int { g = g + x; return g }
+func ap(x int, f func(int) int) int { return f(x) + f(x) }
+func F() int { return ap(2, bump) + g }`, "", "'F' uses a package-level variable that 'bump' assigns, and every function that assigns one must be on the proved path, but it calls a function that the proved path refuses"},
+		{"F", `func set[T any](xs []T, v T) { xs[0] = v }
+func F() int { a := []int{1}; set(a, 5); return a[0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `func id[T any](a T) T { return a }
+func ap(f func(int) int) int { return f(1) }
+func F() int { return ap(id) }`, "", "a generic function cannot be passed as a value"},
+		{"F", `func pr[T any](a, b T) T { return b }
+func F(b byte) byte { return pr(3, b) }`, `Example.F 9 == 9`, ""},
+		{"Ap", `func Ap(f func(int) int) int { return f(1) }`, "", "a root cannot take a function"},
 		{"F", `func g(c int) int { xs := make([]int, 0, c); xs = append(xs, 4); return xs[0] }
 func F() int { return g(3) }`, `Shown.text Example.F == "4"`, ""},
 		{"F", `func len(xs []int) int { return xs[99] }
@@ -599,6 +672,33 @@ type B struct{ N int }
 func (b *B) Add(n int) int { b.N += n; return b.N }
 func ap(i I) int { return i.Add(2) }
 func F() int { a := &A{N: 1}; k := ap(a); return a.N*10+k }`, `Example.F == 33`, ""},
+		{"F", `func f(x int) int { return 1 }
+func two(x int) int { return x+x }
+func ap(f func(int) int) int { return f(3) }
+func F() int { return ap(two)*10 + f(1) }`, `Shown.text Example.F == "61"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func ap(xs []int, f func(int) int) int { return f(xs[0]) }
+func F() int { return ap([]int{4}, two) }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func ap(xs []int, f func(int) int) int { return f(xs[0]) }
+func F() int { return ap([]int{}, two) }`, `Shown.text Example.F == "panic: runtime error: index out of range [0] with length 0"`, ""},
+		{"F", `func ln(xs []int) int { return len(xs) }
+func ap(len func([]int) int) int { ys := []int{1,2}; return len(ys)+5 }
+func F() int { return ap(ln) }`, `Shown.text Example.F == "7"`, ""},
+		{"F", `func k(xs []int, x int) []int { return []int{7} }
+func ap(append func([]int, int) []int) int { ys := []int{1,2}; ys = append(ys, 3); return ys[0] }
+func F() int { return ap(k) }`, `Shown.text Example.F == "7"`, ""},
+		{"F", `func ty[T any](x T) []T { return []T{x, x} }
+func F() int { a := ty(3); return a[0] + len(ty("s")) }`, `Shown.text Example.F == "5"`, ""},
+		{"F", `func sum(xs []int, f func(int) int) int { s := 0; for i := 0; i < len(xs); i++ { s += f(xs[i]) }; return s }
+func two(x int) int { return x+x }
+func F() int { return sum([]int{1,2,3}, two) }`, `Shown.text Example.F == "12"`, ""},
+		{"F", `func two(x int) int { return x+x }
+type W struct{ N int }
+func (w *W) ap(f func(int) int) { w.N = f(w.N) }
+func F() int { w := &W{N: 4}; w.ap(two); return w.N }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func id[List any](x List) []List { return []List{x} }
+func F() int { return id(2)[0] }`, "", "hides a name that the output uses"},
 		{"F", `func F() int { xs := make([]int, 1); _ = xs[99]; return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [99] with length 1"`, ""},
 		{"F", `func F() int { c := -1; _ = make([]int, 0, c); return 42 }`, `Shown.text Example.F == "panic: runtime error: makeslice: cap out of range"`, ""},
 		{"F", `func F() int { a, _ := 1, make([]int, 2)[0]; xs := make([]int, 1); b, _ := 1, xs[9]; return a+b }`, `Shown.text Example.F == "panic: runtime error: index out of range [9] with length 1"`, ""},
@@ -606,6 +706,41 @@ func F() int { a := &A{N: 1}; k := ap(a); return a.N*10+k }`, `Example.F == 33`,
 func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
 		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
 func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; b := []int{1}; return a[7] + id(b[8]) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []string{"x"}; return a[7] + len(b[8]) }`, "", "before an earlier index"},
+		{"F", `type E struct{ N int }
+func F() int { a := []int{1}; b := []int{1}; return a[7] + E{N: b[8]}.N }`, "", "before an earlier index"},
+		{"F", `type E struct{ N int }
+func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (E{N: b[8]} == E{N: 1}) }`, "", "needs its own statement"},
+		{"F", `func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (b[8] == 1 && b[0] == 1) }`, "", "before an earlier index"},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; x, y := a[7], id(a[8]); return x+y }`, "", "before an earlier index"},
+		{"F", `type C struct{ N int }
+func (c C) M(x int) int { return x + c.N }
+func F() int { c := C{N: 1}; a := []int{1}; return a[7] + c.M(a[8]) }`, "", "before an earlier index"},
+		{"F", `func k(a, b int) int { return a+b }
+func id(x int) int { return x }
+func F() int { a := []int{1}; return k(a[7], id(a[8])) }`, "", "before an earlier index"},
+		{"F", `func ap(f func(int) int, a []int) int { return a[7] + f(a[8]) }
+func id(x int) int { return x }
+func F() int { return ap(id, []int{1}) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; return a[7] + []int{b[8]}[0] }`, "", "before an earlier index"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{1}; b := []int{1}; return a[7] + m[b[8]] }`, "", "before an earlier index"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] = b[8]; return 0 }`, "", "the key and the value can both panic"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] += b[8]; return 0 }`, "", "the key and the value can both panic"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]+1); return len(xs) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]); return len(xs) }`, `Shown.text Example.F == "panic: runtime error: index out of range [7] with length 1"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{1}; m[a[0]] = 5; return m[a[0]] }`, `Shown.text Example.F == "5"`, ""},
+		{"F", `func G[int any](x int) int { var y int; return y }
+func F() int { return G(2) }`, "", "the zero value of a type parameter"},
+		{"F", `func cnt[Sum any](xs []Sum) int { n := 0; for range xs { n++ }; return n }
+func F() int { return cnt([]int{1, 2, 3}) }`, "", "hides a name that the output uses"},
+		{"F", `func id(x int) int { return x }
+func F() int { a := []int{1}; b := []int{1}; return id(b[8]) + a[7] }`, `Shown.text Example.F == "panic: runtime error: index out of range [8] with length 1"`, ""},
+		{"F", `func cnt[T any](x T, n int) int { s := 0; for i := 0; i < n; i++ { ys := []T{}; s += len(ys) + 1 }; return s }
+func F() int { return cnt(1, 3) }`, `Shown.text Example.F == "3"`, ""},
+		{"G", `func G[int any](x int) int { var y int; return y }`, "", "the zero value of a type parameter"},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},

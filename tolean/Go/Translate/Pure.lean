@@ -836,8 +836,8 @@ Go fixes the order of calls and binary logical operations (Go specification,
 first: in `s[1][len(s[3])]` gc tests the index `3` before the index `1`. The
 interpreter and the output test the checks left to right. They agree with gc
 when these hoisted checks precede every ordinary check in each scope.
-Selecting a field of a direct literal also materializes its fields. The
-same analysis checks that order separately because later calls can still
+Selecting a field of a direct literal also materializes its fields, and so
+does indexing a slice literal. The same analysis checks that order separately because later calls can still
 precede those materialization checks. -/
 
 /-- Combines what two parts hold: a check inside a call, `len`, `append` or
@@ -856,7 +856,7 @@ def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
 
 /-- Whether `c` holds hoisted and ordinary checks, after refusing an ordinary
 check before a later hoisted one. With `composites`, selected direct literals
-also hoist their fields. Both passes must succeed: materialization must not
+also hoist their fields, and slice literals their items. Both passes must succeed: materialization must not
 hide ordinary checks from a later lexical operation. The existing typed
 struct nodes supply this context without another IR marker.
 Unsupported IR forms give `none`. In particular, Go has no conditional
@@ -894,7 +894,7 @@ def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
   | .field a _ _ => orderScopeAt composites a
   | .struct fields _ _ => orderFields fields
   | .structUpdate base fields => orderJoin (orderScopeAt composites base) (orderFields fields)
-  | .list items _ => orderList items
+  | .list items _ => if composites then orderHoist (orderList items) else orderList items
   | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
   | _ => none
 where
