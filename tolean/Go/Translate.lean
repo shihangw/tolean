@@ -505,6 +505,11 @@ def typeText (n : String) : TM String := do
   let s ← get
   return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
 
+/-- The Lean name `lt` of the type `t`. A type of the package named `Int` cannot
+hide the basic type. -/
+def rootName (t : Ty) (lt : String) : String :=
+  if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
@@ -518,9 +523,7 @@ partial def leanType (t : Ty) : TM String := do
   | .slice e => return s!"(List {← leanType e})"
   | .array n e => return s!"(Vector {← leanType e} {n})"
   | .localMap k v =>
-    let part := fun t => do
-      let lt ← leanType t
-      return if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+    let part := fun t => do return rootName t (← leanType t)
     return s!"(_root_.List ({← part k} × {← part v}))"
   | .tuple [] => return "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
@@ -639,11 +642,21 @@ def lookupLocal (n : String) : TM (Option Local) := do
     if let some l := scope.find? (·.go == n) then return some l
   return none
 
-def freshName (base : String) : TM String := do
+/-- Names that the output uses. A local with such a name gets another one. -/
+def outputNames : List String :=
+  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
+    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
+
+/-- A Lean name that no local uses. A name that the output adds, rather than
+one of the Go function, also avoids each name of the package. -/
+def freshName (base : String) (added := true) : TM String := do
   let s ← get
+  let taken := outputNames ++ s.used ++ if added then
+    s.pkg.values.map (leanName ·.name) ++ s.pkg.funcs.map (leanName ·.name) ++
+      s.pkg.types.map (leanName ·.name) else []
   let mut name := leanName base
   let mut k := 1
-  while s.used.contains name do
+  while taken.contains name do
     k := k + 1
     name := leanName s!"{base}_{k}"
   modify fun s => { s with used := name :: s.used }
@@ -651,7 +664,7 @@ def freshName (base : String) : TM String := do
 
 def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false)
     (mapFields : List (String × Ty) := []) : TM Local := do
-  let lean ← if go == "_" then pure "_" else freshName go
+  let lean ← if go == "_" then pure "_" else freshName go (added := false)
   let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
@@ -1360,16 +1373,12 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     let tmp ← freshName "mapKey"
     let old := s!"((_root_.List.lookup {tmp} {m.read}).getD 0)"
     let pair := s!"({tmp}, _root_.tolean.Go.wrap64 ({old} {sym} {v}))"
-    return [indent depth s!"let {tmp} : {← leanType m.key} := {k}", indent depth (m.write pair)]
+    return [indent depth s!"let {tmp} : {rootName m.key (← leanType m.key)} := {k}", indent depth (m.write pair)]
   | _, [a, b], [.index _ obj key] =>
     if let some m ← mapPlace? obj then
         let kt := m.key
         let vt := m.value
         unless op == ":=" || op == "=" do fail s "expected a map lookup assignment"
-        let pkg := (← get).pkg
-        let reserved := pkg.values.map (leanName ·.name) ++ pkg.funcs.map (leanName ·.name) ++
-          pkg.types.map (leanName ·.name)
-        modify fun st => { st with used := reserved ++ st.used }
         let tmp ← freshName "entry"
         let zero ← mapZero vt
         let mut lines := [indent depth s!"let {tmp} := _root_.List.lookup {← transExprAs key kt} {m.read}"]

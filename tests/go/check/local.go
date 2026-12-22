@@ -255,6 +255,13 @@ func F(i I) int {m:=make(map[int]int,i.Size());return len(m)}`, "", "unsupported
 func F(k K) int {m:=make(map[K]int);return m[k]}`, "", "value keys"},
 		{"F", `type V struct{ xs []int }
 func F(k int) V {m:=make(map[int]V);return m[k]}`, "", "value keys"},
+		{"F", `func mapKey() int { return 10 }
+func F() int { m := make(map[int]int); m[1] += mapKey(); return m[1] }`, `Example.F == 10`, ""},
+		{"F", `const mapKey = 10
+func F(xs []int) int { m := make(map[int]int); for _, x := range xs { m[x] += mapKey }; return m[1] }`, `Example.F [1] == 10`, ""},
+		{"F", `func F() [2]bool { false := true; m := make(map[int][2]bool); if false { return m[1] }; return m[2] }`, `Example.F == #v[false, false]`, ""},
+		{"F", `type Int byte
+func F(x Int) bool { m := make(map[int]int); m[1] = 5; m[1] += 2; return m[1] == 7 }`, `Example.F 1`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
