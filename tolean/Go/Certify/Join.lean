@@ -278,8 +278,6 @@ inductive View where
   | bind (x k : Expr)
   | other (x : Expr)
 
-def exceptType (β : Expr) : Expr := mkApp2 (mkConst ``Except [0, 0]) (mkConst ``String) β
-
 def mkOk (β e : Expr) : Expr := mkApp3 (mkConst ``Except.ok [0, 0]) (mkConst ``String) β e
 
 /-- Read the printed code `e`. With `cut`, a `let` is a join: the bound value
