@@ -61,10 +61,19 @@ tolean translate-go --root Post --erase-type Log --erase-package time \
   Ledger.lean Ledger ledger.go
 ```
 
-Ordinary translation can leave a generic function out when no root reaches
-it. The parser still needs to read its parameters, results and body. A direct
-or indirect dependency on a generic function stops translation. The `parse`
-command and certificates still refuse type parameters.
+Ordinary translation can leave out a function that Tolean cannot read, as
+long as no root reaches it. This covers a generic function, and a function
+whose body uses Go that the parser refuses, such as `select`. Tolean reports
+the refusal when a root reaches the function. It also reports it when the
+function might assign a package variable that a root reads, because the output
+would keep the variable's initial value. A syntax error always stops
+translation. The `parse` command and certificates still refuse all of these.
+
+A struct can embed another struct. The embedded field has the name of its
+type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
+as `d.Point.X`. Promoted methods and assignments to promoted fields are not
+supported. An interface parameter can call a method that its interface gets
+from an embedded interface of the same package.
 
 Two forms of local mutation work in ordinary translation, without certificates:
 
@@ -98,7 +107,8 @@ Go values. Review it with care.
   reads a value of a type named by `--erase-type` or calls a package named by
   `--erase-package`. Tolean refuses to erase a statement unless it only
   assigns through the erased value, so that erasing it cannot change any
-  other value.
+  other value. The statement can hold an `if` or a `range` around such
+  assignments. Their conditions and ranges must not call a function or panic.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
@@ -198,7 +208,7 @@ value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`, and compare two with `==` or `!=`, which compares every
 field. The output declares a `structure`, which derives `DecidableEq` when
 every field has one of the four types, writes `{ p with X := e }` for the
-assignment and `decide (p = q)` for `p == q`. Embedded fields, a field of
+assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
 another type, and a keyed literal that changes the order of the fields keep
 the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.

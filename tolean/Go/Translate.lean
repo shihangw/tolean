@@ -1,5 +1,6 @@
 import tolean.Go.Syntax.Parser
 import tolean.Go.Translate.Pure
+import tolean.Go.Translate.Uses
 
 /-!
 The Go translator. It reads the files of one Go package, keeps the root
@@ -80,7 +81,6 @@ structure Pkg where
   name : String
   types : List TypeDef := []
   funcs : List FuncDef := []
-  preciseReferences : Bool := false
   values : List ValueDef := []
   /-- Each file's imports: the name an import binds, and its full path. -/
   imports : List (String × List (String × String)) := []
@@ -103,6 +103,10 @@ inductive Mode where
 
 structure TState where
   pkg : Pkg
+  /-- The Lean namespace of the output. -/
+  ns : String := ""
+  /-- The type names that a field of the structure being written hides. -/
+  hidden : List String := []
   cfg : Config
   file : String := ""
   scopes : List (List Local) := [[]]
@@ -131,6 +135,14 @@ def fail {A : Type} (span : Span) (message : String) : TM A := do
   let s ← get
   throw s!"{s.file}:{span.start.line}:{span.start.col}: {message}"
 
+/-- Run `act` on syntax from `file`, so that an error names that file. -/
+def inFile {A : Type} (file : String) (act : TM A) : TM A := do
+  let saved := (← get).file
+  modify fun s => { s with file }
+  let result ← act
+  modify fun s => { s with file := saved }
+  return result
+
 /-- The monad of the function being written: `StateM` for effects, and
 `Except String` over it when the function can panic. -/
 def monadText : TM String := do
@@ -153,6 +165,20 @@ def fieldNames (fields : List Field) : List (String × Expr) :=
   fields.flatMap fun
     | .mk _ [] ty _ => [("_", ty)]
     | .mk _ names ty _ => names.map (·, ty)
+
+/-- The fields of a struct. An embedded field has the name of its type. -/
+def structFieldNames (fields : List Field) : List (String × Expr) :=
+  fields.flatMap fun
+    | .mk _ [] ty _ => match ty with
+      | .ident _ n | .star _ (.ident _ n) | .selector _ _ n => [(n, ty)]
+      | _ => [("_", ty)]
+    | .mk _ names ty _ => names.map (·, ty)
+
+/-- The names of the embedded fields of a struct. -/
+def embeddedNames (fields : List Field) : List String :=
+  fields.flatMap fun
+    | .mk _ [] ty _ => (structFieldNames [.mk default [] ty none]).map (·.1)
+    | _ => []
 
 def typeNameOf : Expr → Option String
   | .ident _ n => some n
@@ -288,98 +314,147 @@ private def bindingsAfter (env : Bindings) : Stmt → Bindings
     | _ => acc) env
   | _ => env
 
+/-- The names of the types in `e` that no local of `env` hides. -/
+private def typeNamesIn (env : Bindings) (e : Expr) : List String :=
+  (exprIdents e).filter fun n => (env.lookup n).isNone
+
+mutual
+
+/-- The package-level names an expression mentions. A method call adds
+`T.m` when the receiver's type `T` is known, and `.m` otherwise. The key `k`
+of an element `k: v` adds `:k`, because it can be a constant or a field. -/
 private def referenceNames (env : Bindings) : Expr → List String
-  | .ident _ n => if env.lookup n |>.isSome then [] else [n]
+  | .ident _ n => if (env.lookup n).isSome then [] else [n]
+  | .lit .. => []
   | .selector _ obj _ => referenceNames env obj
-  | .composite _ _ elts => elements elts
-  | .keyValue _ _ v => referenceNames env v
+  | .composite _ ty elts => optTypes env ty ++ referencesIn env elts
+  | .keyValue _ k v => (match k with
+    | .ident _ n => if (env.lookup n).isSome then [] else [":" ++ n]
+    | _ => []) ++ (if k matches .ident .. then [] else referenceNames env k) ++ referenceNames env v
   | .paren _ e | .star _ e | .unary _ _ e => referenceNames env e
   | .index _ a b | .binary _ _ a b => referenceNames env a ++ referenceNames env b
-  | .sliceExpr _ e lo hi => referenceNames env e ++ optional lo ++ optional hi
+  | .sliceExpr _ e lo hi => referenceNames env e ++ optReferences env lo ++ optReferences env hi
   | .call _ f args _ =>
-    let names := referenceNames env f ++ elements args
+    let names := referenceNames env f ++ referencesIn env args
     match f with
     | .selector _ obj n => ((receiverType env obj).getD "" ++ "." ++ n) :: names
     | _ => names
-  | .typeAssert _ e _ => referenceNames env e
-  | _ => []
-where
-  optional : Option Expr → List String
-    | none => []
-    | some e => referenceNames env e
-  elements : List Expr → List String
-    | [] => []
-    | e :: es => referenceNames env e ++ elements es
+  | .typeAssert _ e t => referenceNames env e ++ optTypes env t
+  | .funcLit _ t b =>
+    let params := match t with
+      | .funcType _ ps _ => fieldNames ps
+      | _ => []
+    typeNamesIn env t ++ references (params.map (fun (n, ty) => (n, typeNameOf ty)) ++ env) b
+  | .sliceType s e => typeNamesIn env (.sliceType s e)
+  | .arrayType s n e => typeNamesIn env (.arrayType s n e)
+  | .mapType s k v => typeNamesIn env (.mapType s k v)
+  | .structType s fs => typeNamesIn env (.structType s fs)
+  | .interfaceType s fs => typeNamesIn env (.interfaceType s fs)
+  | .funcType s ps rs => typeNamesIn env (.funcType s ps rs)
+  | .ellipsis s e => typeNamesIn env (.ellipsis s e)
+
+private def optTypes (env : Bindings) : Option Expr → List String
+  | none => []
+  | some e => typeNamesIn env e
+
+private def optReferences (env : Bindings) : Option Expr → List String
+  | none => []
+  | some e => referenceNames env e
+
+private def referencesIn (env : Bindings) : List Expr → List String
+  | [] => []
+  | e :: es => referenceNames env e ++ referencesIn env es
 
 private def references (env : Bindings) : Stmt → List String
-  | .block _ ss => statements env ss
+  | .block _ ss => stmtReferences env ss
   | .expr _ e | .deferStmt _ e | .incDec _ _ e => referenceNames env e
-  | .ret _ es => es.flatMap (referenceNames env)
+  | .ret _ es => referencesIn env es
   | .assign _ op lhs rhs =>
-    (if op == ":=" then [] else lhs.flatMap (referenceNames env)) ++ rhs.flatMap (referenceNames env)
-  | .decl _ (.mk _ _ specs) => specs.flatMap fun
-    | .value _ _ _ vs => vs.flatMap (referenceNames env)
-    | _ => []
+    (if op == ":=" then [] else referencesIn env lhs) ++ referencesIn env rhs
+  | .decl _ (.mk _ _ specs) => specReferences env specs
   | .ifStmt _ i c b e =>
     let inner := (i.map (bindingsAfter env)).getD env
-    optional env i ++ referenceNames inner c ++ references inner b ++ optional inner e
+    optStmtReferences env i ++ referenceNames inner c ++ references inner b ++
+      optStmtReferences inner e
   | .range _ op k v xs b =>
-    let inner := if op == some ":=" then bindingsAfter env (.assign default ":=" (k.toList ++ v.toList) []) else env
-    referenceNames env xs ++ references inner b
+    let inner := if op == some ":=" then
+      bindingsAfter env (.assign default ":=" (k.toList ++ v.toList) []) else env
+    (if op == some ":=" then [] else optReferences env k ++ optReferences env v) ++
+      referenceNames env xs ++ references inner b
   | .forStmt _ i c p b =>
     let inner := (i.map (bindingsAfter env)).getD env
-    optional env i ++ c.toList.flatMap (referenceNames inner) ++ optional inner p ++ references inner b
+    optStmtReferences env i ++ optReferences inner c ++ optStmtReferences inner p ++
+      references inner b
   | .switchStmt _ i t _ cs =>
     let inner := (i.map (bindingsAfter env)).getD env
-    optional env i ++ t.toList.flatMap (referenceNames inner) ++ clauses inner cs
-  | .typeSwitch .. | .brk .. | .cont .. => []
-where
-  optional (scope : Bindings) : Option Stmt → List String
-    | none => []
-    | some s => references scope s
-  statements (scope : Bindings) : List Stmt → List String
-    | [] => []
-    | s :: ss => references scope s ++ statements (bindingsAfter scope s) ss
-  clauses (scope : Bindings) : List CaseClause → List String
-    | [] => []
-    | .mk _ es body :: cs => (es.getD []).flatMap (referenceNames scope) ++ statements scope body ++ clauses scope cs
+    optStmtReferences env i ++ optReferences inner t ++ clauseReferences inner cs
+  | .typeSwitch _ i g _ cs =>
+    let inner := (i.map (bindingsAfter env)).getD env
+    optStmtReferences env i ++ references inner g ++ clauseReferences (bindingsAfter inner g) cs
+  | .brk _ | .cont _ => []
 
-private def FuncDef.referencesInBody (f : FuncDef) : List String :=
+private def optStmtReferences (env : Bindings) : Option Stmt → List String
+  | none => []
+  | some s => references env s
+
+private def stmtReferences (env : Bindings) : List Stmt → List String
+  | [] => []
+  | s :: ss => references env s ++ stmtReferences (bindingsAfter env s) ss
+
+private def specReferences (env : Bindings) : List Spec → List String
+  | [] => []
+  | .value _ _ ty vs :: rest => optTypes env ty ++ referencesIn env vs ++ specReferences env rest
+  | .type _ _ ty _ :: rest => typeNamesIn env ty ++ specReferences env rest
+  | .import .. :: rest => specReferences env rest
+
+private def clauseReferences (env : Bindings) : List CaseClause → List String
+  | [] => []
+  | .mk _ es body :: cs => (match es with
+    | some es => referencesIn env es
+    | none => []) ++ stmtReferences env body ++ clauseReferences env cs
+
+end
+
+/-- The package-level names a function's signature and body mention. -/
+private def FuncDef.references (f : FuncDef) : List String :=
   let bindings := f.params.map (fun (n, ty) => (n, typeNameOf ty)) ++
     f.recv.toList.map (fun (n, t) => (n, some t))
-  references bindings f.body
+  (f.recv.map (·.2)).toList ++ f.params.flatMap (exprIdents ·.2) ++ f.results.flatMap exprIdents ++
+    Translate.references bindings f.body
+
+/-- Whether `refs` can call the method `f`. A name `T.m` that no method has,
+as when `T` is an interface, can stand for any method `m`. -/
+private def callsMethod (pkg : Pkg) (refs : List String) (f : FuncDef) : Bool :=
+  match f.recv with
+  | none => false
+  | some (_, t) =>
+    let suffix := (f.name.drop t.length).toString
+    refs.any fun r => r == f.name ||
+      (r.endsWith suffix && r.length ≥ suffix.length && !pkg.funcs.any (·.name == r))
 
 /-- The roots and every package-level declaration they reach. A method is
-reached when its receiver type is reached and its name is mentioned. -/
+reached when its receiver type is reached and a reached body can call it. -/
 def closure (pkg : Pkg) (roots : List String) : List String := Id.run do
-  let known := pkg.types.map (·.name) ++ pkg.funcs.map (·.name) ++ pkg.values.map (·.name)
   let mut reached : List String := roots
   let mut fuel := 1000
   let mut changed := true
   while changed && fuel > 0 do
     fuel := fuel - 1
     changed := false
-    let funcIdents := (pkg.funcs.filter (reached.contains ·.name)).flatMap FuncDef.idents
-    let valueIdents := (pkg.values.filter (reached.contains ·.name)).flatMap fun v =>
+    let funcs := pkg.funcs.filter (reached.contains ·.name)
+    let values := pkg.values.filter (reached.contains ·.name)
+    let mentioned := funcs.flatMap FuncDef.idents ++ values.flatMap fun v =>
       (v.type.map exprIdents).getD [] ++ (v.value.map exprIdents).getD []
-    let mentioned := funcIdents ++ valueIdents
-    let typeIds := (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
-    let refs := if !pkg.preciseReferences then none else some <|
-      (pkg.funcs.filter (reached.contains ·.name)).flatMap FuncDef.referencesInBody ++
-      (pkg.values.filter (reached.contains ·.name)).flatMap (fun v =>
-        v.value.toList.flatMap (referenceNames [])) ++ typeIds
-    let methods := pkg.funcs.filterMap fun f =>
-      match f.recv with
-      | some (_, t) =>
-        let method := (f.name.drop (t.length + 1)).toString
-        if reached.contains t && mentioned.contains method && refs.all (fun rs => rs.contains ("." ++ method) || rs.contains f.name) then
-          some f.name
-        else none
-      | none => none
-    let dependencies := (mentioned ++ typeIds).filter known.contains
-    let dependencies := dependencies.filter fun n =>
-      refs.all (·.contains n) || pkg.types.any (·.name == n)
-    for m in dependencies ++ methods do
+    let refs := funcs.flatMap FuncDef.references ++
+      values.flatMap (fun v => (v.type.map exprIdents).getD [] ++
+        v.value.toList.flatMap (referenceNames [])) ++
+      (pkg.types.filter (reached.contains ·.name)).flatMap (typeIdents mentioned)
+    let next := (pkg.types.map (·.name)).filter refs.contains ++
+      (pkg.values.map (·.name)).filter (fun n => refs.contains n || refs.contains (":" ++ n)) ++
+      pkg.funcs.filterMap fun f => match f.recv with
+        | none => if refs.contains f.name then some f.name else none
+        | some (_, t) => if reached.contains t && callsMethod pkg refs f then some f.name else none
+    for m in next do
       if !reached.contains m then
         reached := reached ++ [m]
         changed := true
@@ -418,6 +493,11 @@ partial def resolveType (e : Expr) : TM Ty := do
   | .paren _ inner => resolveType inner
   | other => fail other.span "this type is not supported"
 
+/-- The Lean name of the package's type `n`. -/
+def typeText (n : String) : TM String := do
+  let s ← get
+  return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
@@ -435,8 +515,8 @@ partial def leanType (t : Ty) : TM String := do
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
     match ← lookupType n with
-    | some { type := .interfaceType .., .. } => return s!"({leanName n} {(← get).stateVar})"
-    | _ => return leanName n
+    | some { type := .interfaceType .., .. } => return s!"({← typeText n} {(← get).stateVar})"
+    | _ => typeText n
   | .erased | .nil => return "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
@@ -445,7 +525,7 @@ partial def underlying (t : Ty) : TM Ty := do
   | .named n =>
     match ← lookupType n with
     | some { type := .structType .., .. } | some { type := .interfaceType .., .. } => return t
-    | some td => underlying (← resolveType td.type)
+    | some td => underlying (← inFile td.file (resolveType td.type))
     | none => return t
   | _ => return t
 
@@ -458,32 +538,76 @@ partial def zeroOf (t : Ty) : TM String := do
   | .error => return "(none : Go.error)"
   | .slice _ => return "[]"
   | .array n e => return s!"(Vector.replicate {n} {← zeroOf e})"
-  | .named n => return "({} : " ++ leanName n ++ ")"
+  | .named n => return "({} : " ++ (← typeText n) ++ ")"
   | _ => return "default"
 
 /-- The fields of a struct type, by name. -/
 def structFields (n : String) : TM (List (String × Ty)) := do
   match ← lookupType n with
-  | some { type := .structType _ fields, .. } =>
-    (fieldNames fields).mapM fun (fname, ty) => do return (fname, ← resolveType ty)
+  | some { type := .structType _ fields, file, .. } => inFile file do
+    (structFieldNames fields).mapM fun (fname, ty) => do return (fname, ← resolveType ty)
   | _ => return []
 
-/-- An interface's methods: parameter types and result types. -/
+/-- The path of fields from the struct `n` to the field `name`, and its type.
+Go looks for a promoted field at the smallest depth of embedding. A method
+with that name at a smaller depth, or two fields at the same depth, give
+`none`. -/
+def fieldPath (n name : String) : TM (Option (List String × Ty)) := do
+  let mut level : List (List String × String) := [([], n)]
+  -- Each level goes one embedded struct deeper, and Go refuses a cycle.
+  for _ in [0:(← get).pkg.types.length + 1] do
+    let mut found := []
+    let mut next := []
+    for (path, tn) in level do
+      let .named tn ← underlying (.named tn) | continue
+      if (← get).pkg.funcs.any (·.name == s!"{tn}.{name}") then return none
+      let fields ← structFields tn
+      if let some (_, t) := fields.find? (·.1 == name) then found := (path ++ [name], t) :: found
+      if let some { type := .structType _ fs, .. } ← lookupType tn then
+        for e in embeddedNames fs do
+          if let some (_, .named inner) := fields.find? (·.1 == e) then
+            next := next ++ [(path ++ [e], inner)]
+    match found with
+    | [one] => return some one
+    | _ :: _ => return none
+    | [] => level := next
+  return none
+
+/-- A method of an interface or of one that it embeds: its parameter types and
+result types. -/
 def ifaceMethod (iface method : String) : TM (Option (List Ty × List Ty)) := do
-  match ← lookupType iface with
-  | some { type := .interfaceType _ ms, .. } =>
-    for m in ms do
-      match m with
-      | .mk _ [name] (.funcType _ ps rs) _ =>
-        if name == method then
-          let params ← (fieldNames ps).mapM fun (_, t) => resolveType t
-          let results ← ((rs.getD []).flatMap fun
-              | .mk _ [] t _ => [t]
-              | .mk _ ns t _ => ns.map fun _ => t).mapM resolveType
-          return some (params, results)
+  let mut pending := [iface]
+  let mut seen := []
+  for _ in [0:(← get).pkg.types.length + 1] do
+    let mut next := []
+    for n in pending do
+      if seen.contains n then continue
+      seen := n :: seen
+      let some td ← lookupType n | continue
+      match td.type with
+      | .interfaceType _ ms =>
+        for m in ms do
+          match m with
+          | .mk _ [name] (.funcType _ ps rs) _ =>
+            if name == method then
+              return ← inFile td.file do
+                let params ← (fieldNames ps).mapM fun (_, t) => resolveType t
+                let results ← ((rs.getD []).flatMap fun
+                    | .mk _ [] t _ => [t]
+                    | .mk _ ns t _ => ns.map fun _ => t).mapM resolveType
+                return some (params, results)
+          | .mk _ [] (.ident _ inner) _ => next := next ++ [inner]
+          | _ => pure ()
+      | .ident _ inner => next := next ++ [inner]
       | _ => pure ()
-    return none
-  | _ => return none
+    pending := next
+  return none
+
+/-- The type of a parameter of `f`. -/
+def paramType (f : FuncDef) (ty : Expr) : TM Ty := inFile f.file (resolveType ty)
+
+/-- The result types of `f`. -/
+def resultTypes (f : FuncDef) : TM (List Ty) := inFile f.file (f.results.mapM resolveType)
 
 def isIface (t : Ty) : TM Bool := do
   match t with
@@ -598,7 +722,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let pkg := (← get).pkg
     if let some v := pkg.values.find? (·.name == n) then
       let ty ← match v.type with
-        | some t => resolveType t
+        | some t => inFile v.file (resolveType t)
         | none => match v.value with
           | some (.call _ (.selector _ (.ident _ q) "New") _ _) =>
             if pkg.importsAs v.file q "errors" then pure .error
@@ -634,9 +758,8 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | _ => transExpr obj
     match ← underlying t with
     | .named tn =>
-      let fields ← structFields tn
-      match fields.find? (·.1 == name) with
-      | some (_, ft) => return (s!"{x}.{leanName name}", ft)
+      match ← fieldPath tn name with
+      | some (path, ft) => return (".".intercalate (x :: path.map leanName), ft)
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
   | .unary s op arg =>
@@ -726,7 +849,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     match pkg.funcs.find? (·.name == name) with
     | some f =>
       let argStrs ← transArgs f args
-      let results ← f.results.mapM resolveType
+      let results ← resultTypes f
       -- A function that can panic returns an `Except`: `←` binds its value,
       -- and its panic ends the caller.
       if (← get).panicking.contains name then
@@ -755,7 +878,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       | some f =>
         if f.pointerReceiver && f.results.isEmpty then fail s "a pointer update needs an owned local"
         let argStrs ← transArgs f args
-        let results ← f.results.mapM resolveType
+        let results ← resultTypes f
         if (← get).panicking.contains f.name then
           return (s!"(← {x}.{leanName method}{argStrs})", resultTy results)
         return (s!"({x}.{leanName method}{argStrs})", resultTy results)
@@ -767,7 +890,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
 partial def transArgs (f : FuncDef) (args : List Expr) : TM String := do
   let mut out := ""
   for ((_, pty), a) in f.params.zip args do
-    if (← resolveType pty) == .erased then continue
+    if (← paramType f pty) == .erased then continue
     out := out ++ " " ++ (← transExpr a).1
   return out
 
@@ -798,9 +921,9 @@ def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
     let some f := (← get).pkg.funcs.find? (·.name == name) | return none
     let mut argStrs := #[]
     for ((_, pty), a) in f.params.zip args do
-      if (← resolveType pty) == .erased then continue
+      if (← paramType f pty) == .erased then continue
       argStrs := argStrs.push (← transExpr a).1
-    let results ← f.results.mapM resolveType
+    let results ← resultTypes f
     return some (s!"{leanName name} {" ".intercalate argStrs.toList}", results)
   | _ => return none
 
@@ -851,6 +974,20 @@ def targetRoot : Expr → Option String
   | .selector _ e _ | .index _ e _ | .paren _ e | .star _ e => targetRoot e
   | _ => none
 
+/-- Evaluating `e` changes nothing that the output keeps: it calls no
+interface method, and no function with effects or that can panic. -/
+def hasNoEffect (e : Expr) : TM Bool := do
+  let st ← get
+  for (f, _) in Uses.callsIn e do
+    match f with
+    | .ident _ n => if st.effectful.contains n || st.panicking.contains n then return false
+    | .selector _ (.ident _ o) _ =>
+      if let some l ← lookupLocal o then
+        if ← isIface l.ty then return false
+    | .funcLit .. => return false
+    | _ => pure ()
+  return true
+
 /-- An erased statement may only assign through erased values or define new
 erased locals, so that dropping it changes nothing else. -/
 partial def checkErasable (st : Stmt) : TM Unit := do
@@ -866,7 +1003,8 @@ partial def checkErasable (st : Stmt) : TM Unit := do
       match l with
       | .ident _ n => discard (declare n .erased)
       | _ => fail s "this statement cannot be erased"
-  | .assign s _ lhs _ =>
+  | .assign s _ lhs rhs =>
+    for r in rhs do unless ← hasNoEffect r do fail s "this statement cannot be erased"
     for t in lhs do
       match targetRoot t with
       | some n => if !(← isErasedName n) then fail s "this statement cannot be erased"
@@ -878,7 +1016,24 @@ partial def checkErasable (st : Stmt) : TM Unit := do
   | .ifStmt s none (.binary _ "!=" (.ident _ n) (.ident _ "nil")) body none =>
     if !(← isErasedName n) then fail s "this statement cannot be erased"
     checkErasable body
-  | .block _ ss => for x in ss do checkErasable x
+  | .ifStmt s none cond body els =>
+    unless Uses.isTotal cond && (← hasNoEffect cond) do fail s "this statement cannot be erased"
+    checkErasable body
+    if let some e := els then checkErasable e
+  | .range s op key value iterable body =>
+    unless (op.isNone || op == some ":=") && Uses.isTotal iterable && (← hasNoEffect iterable) do
+      fail s "this statement cannot be erased"
+    let saved := (← get).scopes
+    modify fun st => { st with scopes := [] :: saved }
+    for v in key.toList ++ value.toList do
+      if let .ident _ n := v then discard (declare n .erased)
+    checkErasable body
+    modify fun st => { st with scopes := saved }
+  | .block _ ss =>
+    let saved := (← get).scopes
+    modify fun st => { st with scopes := [] :: saved }
+    for x in ss do checkErasable x
+    modify fun st => { st with scopes := saved }
   | other => fail other.span "this statement cannot be erased"
 
 /-! ## Statements -/
@@ -1286,15 +1441,21 @@ def transType (td : TypeDef) : TM String := do
     -- named types over them, also derives
     -- `DecidableEq`, so that the output can compare two of them with `=`.
     let mut basic := true
-    for (fname, ty) in fieldNames fields do
+    let mut names := []
+    for (fname, ty) in structFieldNames fields do
       let t ← resolveType ty
       let lt ← leanType t
+      -- A field hides a type with its name in its own default value and in
+      -- the lines after it.
+      names := fname :: names
+      modify fun s => { s with hidden := names }
       -- A named type over a basic type, such as `type N int`, is an
       -- `abbrev` of it, so it counts as its underlying type.
       match ← underlying t with
       | .int | .bool | .string => pure ()
       | _ => basic := false
       lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
+    modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
       (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
   | .interfaceType .. =>
@@ -1349,7 +1510,7 @@ def transFunc (f : FuncDef) : TM String := do
   modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
   let isPanic := (← get).panicking.contains f.name
   modify fun s => { s with inEffectful := isEff, inPanicking := isPanic, mutNames := assigned }
-  let results ← f.results.mapM resolveType
+  let results ← resultTypes f
   modify fun s => { s with results }
   let mut params := #[]
   if let some (r, t) := f.recv then
@@ -1435,12 +1596,8 @@ def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
   topoOrder (funcs.map (·.name)) fun n =>
     let deps := declDeps pkg n
-    let refs := (funcs.find? (·.name == n)).toList.flatMap FuncDef.referencesInBody
-    let methods := funcs.filterMap fun f => do
-      let (_, t) ← f.recv
-      let suffix := (f.name.drop t.length).toString
-      guard (refs.contains f.name || refs.contains suffix)
-      return f.name
+    let refs := (funcs.find? (·.name == n)).toList.flatMap FuncDef.references
+    let methods := (funcs.filter (callsMethod pkg refs)).map (·.name)
     deps ++ methods
 
 /-- The order in which `Pure` translates the functions that it may accept:
@@ -1532,36 +1689,39 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     return header ++ "\n\n".intercalate (typeTexts.toList ++ valueTexts.toList ++ funcTexts.toList) ++
       s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
-  match run.run { pkg, cfg, effectful, panicking, stateVar := stateVar.getD "State" } with
+  match run.run { pkg, ns, cfg, effectful, panicking, stateVar := stateVar.getD "State" } with
   | .ok (text, _) => return text
   | .error e => throw e
 
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
   let mut parsed := []
-  let mut generics := []
+  let mut deferred := []
   for (path, src) in files do
     let tokens ← (lex src).mapError (·.render path)
-    match Parse.parseFile.run { tokens, genericFunctions := some [] } with
+    match Parse.parseFile.run { tokens, deferred := some [] } with
     | .ok f st =>
       parsed := parsed ++ [(path, f)]
-      for (name, span) in st.genericFunctions.getD [] do
-        generics := (name, path, span) :: generics
+      deferred := deferred ++ (st.deferred.getD []).map (path, ·)
     | .error e _ => throw (e.render path)
-  let allDeclarations ← readPkg parsed
-  let names := generics.map (·.1)
-  let mut pkg := allDeclarations
-  unless names.isEmpty do
-    pkg := { pkg with preciseReferences := true }
-    let reached := closure pkg cfg.roots
-    for (name, path, span) in generics do
-      if reached.contains name then
-        throw s!"{path}:{span.start.line}:{span.start.col}: type parameters are not supported"
-    pkg := { pkg with funcs := pkg.funcs.filter (!names.contains ·.name) }
-  -- A field or parameter can share the name of a generic function. Do not
-  -- let the conservative name closure send that function to either translator.
+  let all ← readPkg parsed
+  let reached := closure all cfg.roots
+  for (path, d) in deferred do
+    if reached.contains d.name then throw (d.error.render path)
+    -- The output of the reached functions would keep the initial value of a
+    -- variable that the function left out assigns.
+    let assigned := d.skipped ++
+      (all.funcs.filter (·.name == d.name)).flatMap (assignedNames false ·.body)
+    if all.values.any fun v => v.keyword == "var" && reached.contains v.name && assigned.contains v.name then
+      throw (d.error.render path)
+  let names := deferred.map (·.2.name)
+  let pkg := { all with funcs := all.funcs.filter (!names.contains ·.name) }
   parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun
-    | .func _ none n .. => !names.contains n
+    | .func _ recv n .. =>
+      let owner := match recv with
+        | some [.mk _ _ ty _] => ((typeNameOf ty).map (· ++ ".")).getD ""
+        | _ => ""
+      !names.contains (owner ++ n)
     | _ => true })
   -- Every identifier in the package, so the state type parameter avoids them.
   let idents := files.flatMap fun (_, src) => match lex src with
