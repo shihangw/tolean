@@ -269,3 +269,38 @@ This follow-up changes no theorem statement. Across the PR, the auxiliary
 uses `[e, i]` instead of `[i, e]`. The public soundness statements remain
 unchanged. The pre-existing slice-literal materialization hole stays in
 #462 and is not changed here.
+
+## Follow-up: calls and computed nested indices (#462)
+
+Three families are accepted again. gc evaluates calls first, then arithmetic
+index values, then the rest of the right side, then the element checks of a
+deferred index. So one of the two complete-operand orders is right when:
+
+- the index is a call of a function or of `len`, as in `xs[Id(ys[i])] = e`.
+  The index comes first.
+- the right side is such a call and the index is arithmetic with no call,
+  slice, logical operation or comparison, as in `xs[ys[i]+1] = Id(ys[j])`.
+  The right side comes first.
+- the index reads an element at a computed index that cannot panic, as in
+  `xs[ys[i+1]] = e`. The right side comes first.
+
+`Eval.indexFirst` now takes the program and both operands. The program tells
+a call from a conversion. No theorem statement changed, because the proofs
+hold for either order. The matrices now accept 228 of 416 and 200 of 460
+assignments, up from 141 and 168, and the ordinary matrix still accepts 189,
+with no mismatches. A separate run of 990 other shapes on nine inputs
+accepted 717 with no mismatches.
+
+These families stay refused when both sides have checks:
+
+- **Conversions.** gc erases `int(ys[i])` when `ys` has `int` elements and
+  computes `int64(ys[i])` early. The interpreter has no types to tell them
+  apart. Unary plus is outside the proved subset.
+- **Computed nested indices that can panic**, such as `ys[13 % (x+1)]`, need
+  an order in which the right side comes between two parts of the index.
+- **A slice in the index with an element check after it**, such as
+  `ys[i:][0]`, needs the same.
+- **A right side with both kinds of checks**, such as `ys[j:][0]`, after an
+  arithmetic index. The index comes between them.
+- **Literals reached through an index**, such as `[]P{P{…}}[0].I`, and
+  indices that mix calls with ordinary checks.

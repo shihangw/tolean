@@ -1992,12 +1992,16 @@ want: "index out of range [13] with length 2",
 },
 {
 name: "assignment left index has a check inside len",
+accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\tx := 3\n\txs[len(ys[13])] = xs[x]\n\treturn true\n}\n",
+condition: "F() == true",
 want: "index out of range [13] with length 0",
 },
 {
 name: "assignment has checks inside len in both operands",
+accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []string{}\n\txs[len(ys[13])] = len(ys[3])\n\treturn true\n}\n",
+condition: "F() == true",
 want: "index out of range [13] with length 0",
 },
 {
@@ -2402,7 +2406,8 @@ c.leanArgs = append(c.leanArgs, "("+s+" : Int)")
 }
 calls = append(calls, c)
 }
-order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder")
+order = append(order, "NegateIndexOrder", "StructIndexOrder", "LogicalStructIndexOrder", "CallOrderSum", "CallFieldOrder",
+	"CallLeftIndexOrder", "CallRightIndexOrder", "ComputedNestedIndexOrder")
 for _, test := range []struct {
 name string
 args []int
@@ -2411,6 +2416,24 @@ args []int
 {"CallFieldOrder", []int{0, 1}},
 {"CallFieldOrder", []int{0, 677}},
 {"CallFieldOrder", []int{1, 0}},
+{"CallLeftIndexOrder", []int{13, 677}},
+{"CallLeftIndexOrder", []int{0, 677}},
+{"CallLeftIndexOrder", []int{13, 0}},
+{"CallLeftIndexOrder", []int{1, 0}},
+{"CallLeftIndexOrder", []int{0, 1}},
+{"CallLeftIndexOrder", []int{-1, 1}},
+{"CallRightIndexOrder", []int{13, 677}},
+{"CallRightIndexOrder", []int{0, 677}},
+{"CallRightIndexOrder", []int{13, 0}},
+{"CallRightIndexOrder", []int{1, 0}},
+{"CallRightIndexOrder", []int{0, 1}},
+{"CallRightIndexOrder", []int{-1, 1}},
+{"ComputedNestedIndexOrder", []int{13, 677}},
+{"ComputedNestedIndexOrder", []int{0, 677}},
+{"ComputedNestedIndexOrder", []int{13, 0}},
+{"ComputedNestedIndexOrder", []int{1, 0}},
+{"ComputedNestedIndexOrder", []int{0, 1}},
+{"ComputedNestedIndexOrder", []int{-1, 1}},
 {"NegateIndexOrder", []int{13, 677}},
 {"NegateIndexOrder", []int{1, 677}},
 {"NegateIndexOrder", []int{1, 0}},
