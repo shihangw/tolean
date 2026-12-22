@@ -63,8 +63,9 @@ tolean translate-go --root Post --erase-type Log --erase-package time \
 
 Ordinary translation can leave out a function that Tolean cannot read, as
 long as no root reaches it. This covers a generic function with a constraint
-other than `any`, and a function whose body uses Go that the parser refuses, such as `select`. Tolean reports
-the refusal when a root reaches the function. It also reports it when the
+other than `any`, and a function whose body uses Go that the parser refuses,
+such as `select`. Tolean reports the refusal when a root reaches the function.
+It also reports it when the
 function might assign a package variable that a root reads, because the output
 would keep the variable's initial value. A syntax error stops translation if
 the parser meets it before it skips the rest of the body. Tolean assumes that
