@@ -652,7 +652,7 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Across 1,568 shapes, Lean accepts @@PKG@@ complete
+covers only a helper. Across 1,568 shapes, Lean accepts 726 complete
 certificate packages and rejects none. The admission rules have
 not changed, so chained indexes and the existing depth limits still
 receive explicit refusal reasons.

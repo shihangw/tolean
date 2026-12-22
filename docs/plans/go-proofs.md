@@ -179,9 +179,9 @@ each operation after its arguments have values. The index and write lemmas
 commute with the encoder, and the branch lemmas preserve the condition.
 The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
-certificate. The enumerator now covers 1,568 cases: @@OK@@ compiled roots,
-@@REF@@ refused roots and @@OUT@@ shapes outside the translator. Lean accepts
-@@PKG@@ complete certificate packages and rejects none.
+certificate. The enumerator now covers 1,568 cases: 494 compiled roots,
+825 refused roots and 249 shapes outside the translator. Lean accepts
+726 complete certificate packages and rejects none.
 
 Struct comparisons now simplify their fields in the per-construct pass.
 The loop-step proof now composes sequential statements before it opens

@@ -63,7 +63,15 @@ in that way can still be slow.
 
 ## Evidence
 
-@@EVIDENCE@@
+The enumerator compiles the certificates of 1,568 shapes. Lean now accepts
+all 726 certificate packages that the certifier emits. The 37 scaling cases
+that #481 tracked are among them, so the list of tracked failures is gone.
+All 314 shapes that must keep a certificate still have one.
+
+`tests/certificates/issue-481-more.go` has eight long functions outside
+those cases. They cover a body with no loop, loops that cannot panic, nested
+branches, `break`, an early return, calls inside branches, `else if` and a
+`range` loop. Lean accepts a certificate for each one.
 
 `tests/go/Join.lean` runs `go_join` without the older proof. It proves the
 right printed code for a body with three joins and a panic. It also checks
