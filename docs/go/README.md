@@ -642,10 +642,8 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Across 1,568 shapes, Lean accepts 599 complete
-certificate packages. There are also 37 admitted-but-failing cases tracked
-in [#481](https://github.com/shihangw/tolean/issues/481). These are incomplete
-proofs, not wrong proofs: the kernel rejects them. The admission rules have
+covers only a helper. Across 1,568 shapes, Lean accepts @@PKG@@ complete
+certificate packages and rejects none. The admission rules have
 not changed, so chained indexes and the existing depth limits still
 receive explicit refusal reasons.
 
@@ -659,30 +657,19 @@ The enumerator varies one through six branches and zero, one, two, three
 and eight iterations. It also crosses Boolean reads, negation, equality
 to true or false, integer comparisons, aliases, helper calls and mixed
 conditions with live and statically dead bodies. All those roots must keep
-their certificates, so a refusal makes the check fail. These original
-1,488 cases still have zero admitted-but-failing certificates.
+their certificates, so a refusal makes the check fail.
 The enumerator also checks indexed struct equality and inequality for `int`, `int64`,
 `bool`, `string` and mixed fields, with nested indexes and comparisons
 inside branches and loops.
 
-The final review adds 80 cases with one through three updated locals,
-panic-capable arms, helper calls inside arms, and one through three
-sequential loops. Every family tests one through ten branches. Of these,
-43 compile and 37 still exhaust the default heartbeat limit. Two or three
-updated locals fail at three through ten branches. Panic-capable arms
-fail at seven through ten, and helper arms at six through ten. Two or
-three loops fail at five through ten branches per loop, although their
-loop lemmas compile.
-
-Issue #481 records the measured main boundary and the intended fix:
-join the complete state and outcome before proving the continuation,
-then compose loop results without re-opening their bodies. A time-boxed
-prototype did not cover these ranges, so this round leaves the proof
-unchanged rather than adding a partial workaround. The enumerator reports
-the 37 failures separately, not as checked certificates or refusals. It
-rejects an unexpected error or a stale failure entry. All 314 required
-roots remain admitted, and no previously working certificate is lost in
-these checks.
+Another 80 cases have one through three updated locals, arms that can
+panic, helper calls inside arms, and one through three sequential loops,
+each with one through ten branches. A long body like these is proved
+[one statement at a time](../decisions/2026-12-21-go-statement-joins.md), so
+the cost of the proof grows with its length and not with its number of
+paths. That proof does not cover a local or a loop element that is a struct.
+A long body with one can still exhaust Lean's default heartbeat limit, and
+then Lean rejects its certificate.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
