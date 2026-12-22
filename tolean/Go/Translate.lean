@@ -1098,6 +1098,8 @@ partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit :=
     let .selector _ (.ident _ n) _ := e | return false
     let some l ← lookupLocal n | return false
     return l.ty == .erased && guarded.contains l.lean
+  if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then
+    fail st.span "this statement cannot be erased"
   match st with
   | .assign s ":=" [.ident _ n] [rhs] =>
     unless ← erasedCall rhs do fail s "this statement cannot be erased"
@@ -1109,8 +1111,6 @@ partial def checkErasable (st : Stmt) (guarded : List String := []) : TM Unit :=
     unless ← writable t do fail s "this statement cannot be erased"
   | .ifStmt s none (.binary _ "!=" (.ident _ n) (.ident _ "nil")) body none =>
     let some l ← lookupLocal n | fail s "this statement cannot be erased"
-    if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then
-      fail s "this statement cannot be erased"
     checkErasable body (if l.ty == .erased then l.lean :: guarded else guarded)
   | .ifStmt s none cond body els =>
     unless Uses.isTotal cond do fail s "this statement cannot be erased"
@@ -2019,10 +2019,12 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
   for (path, d) in deferred do
     if reached.contains d.name then throw (d.error.render path)
     -- The output of the reached functions would keep the initial value of a
-    -- variable that the function left out assigns.
-    let assigned := d.skipped ++
+    -- variable that the function left out might assign.
+    -- A write can hide in a function literal or a `range` header, so any
+    -- mention of the variable counts.
+    let mentioned := d.skipped ++
       (all.funcs.filter (·.name == d.name)).flatMap (stmtIdents ·.body)
-    if all.values.any fun v => v.keyword == "var" && reached.contains v.name && assigned.contains v.name then
+    if all.values.any fun v => v.keyword == "var" && reached.contains v.name && mentioned.contains v.name then
       throw (d.error.render path)
   let names := deferred.map (·.2.name)
   let pkg := { all with funcs := all.funcs.filter (!names.contains ·.name) }
