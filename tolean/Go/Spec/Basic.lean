@@ -114,9 +114,39 @@ theorem sliceFromMessage_ne (a n : Int) : sliceFromMessage a n ≠ "" := by
 def sliceFromFault {α : Type _} (xs : List α) (a : Int) : String :=
   if 0 ≤ a ∧ a ≤ sliceLen xs then "" else sliceFromMessage a (sliceLen xs)
 
+/-- `xs[i]` of a slice, as a step that panics when `i` is out of range. The
+translation uses it outside the proved subset. -/
+def index {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+    (xs : List α) (i : Int) : m α :=
+  match if 0 ≤ i then xs[i.toNat]? else none with
+  | some x => pure x
+  | none => throw (indexMessage i (sliceLen xs))
+
+/-- `xs[i] = v` on a slice, as a step that panics when `i` is out of range. -/
+def indexSet {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+    (xs : List α) (i : Int) (v : α) : m (List α) :=
+  if 0 ≤ i ∧ i < sliceLen xs then pure (xs.set i.toNat v)
+  else throw (indexMessage i (sliceLen xs))
+
+/-- `make([]T, n)`, where `z` is the zero value of `T`. Go also panics when
+the slice is too large for the memory, which this does not model. -/
+def makeSlice {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+    (n : Int) (z : α) : m (List α) :=
+  if 0 ≤ n then pure (List.replicate n.toNat z)
+  else throw "runtime error: makeslice: len out of range"
+
+/-- `sort.SliceStable(xs, less)`. Elements that `less` puts in neither order
+keep their places. -/
+def sortStable {α : Type _} (less : α → α → Bool) (xs : List α) : List α :=
+  xs.mergeSort fun a b => !less b a
+
 /-- The values `a`, `a + 1`, and so on, below `b`: the values that the counter
 of `for i := a; i < b; i++` takes. The list is empty when `b ≤ a`. -/
 def upTo (a b : Int) : List Int := (List.range (b - a).toNat).map fun (k : Nat) => a + k
+
+/-- The values `a`, `a - 1`, and so on, above `b`: the values that the counter
+of `for i := a; i > b; i--` takes. The list is empty when `a ≤ b`. -/
+def downTo (a b : Int) : List Int := (List.range (a - b).toNat).map fun (k : Nat) => a - k
 
 /-- The value `m`. The output of a failed check writes `Go.after c m` so that
 it evaluates `c`, the expression that Go was evaluating, before it panics with

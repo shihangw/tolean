@@ -51,6 +51,15 @@ runs with the struct as its whole state. Certificates need an interpreter that
 models addresses, and a proof that a program without copies gives the same
 result as this translation.
 
+## Local slices
+
+Ordinary translation writes an element with `Go.indexSet`, which returns a new
+list. This is correct because the written slice has one name: a syntactic check
+over the whole function refuses a write when any statement could share the
+slice. A certificate for element writes already covers a fresh local slice in
+the proved subset. To certify the rest, the interpreter needs slices with a
+backing array, and the check needs a proof that no other name reaches it.
+
 ## What to add
 
 A construct leaves these tables when the proved path translates it, and the
