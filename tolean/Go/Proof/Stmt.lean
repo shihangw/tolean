@@ -2416,7 +2416,10 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
             cases hk : AssignKind.ofString? op with
             | none => simp [hk, reject, throw, throwThe, MonadExceptOf.throw] at h
             | some kind =>
-              simp only [hk, bind_ok] at h
+              simp only [hk] at h
+              split at h
+              · tm_simp at h
+              simp only [pure_bind, bind_ok] at h
               obtain ⟨⟨ce, te⟩, hce, h⟩ := h
               cases kind with
               | define =>

@@ -97,3 +97,44 @@ func SliceRightIndexOrder(i int, j int) int {
 	xs[CallOrderSum(ys[i], 0)] = ys[j:][0]
 	return xs[0]
 }
+
+func SliceIndexOrder(i int, j int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[ys[i:][0]] = ys[j]
+	return xs[0]
+}
+
+func DivideNestedIndexOrder(j int, x int) int {
+	xs := []int{7}
+	ys := []int{0, 1}
+	xs[ys[13%(x+1)]] = ys[j]
+	return xs[0]
+}
+
+func MixedIndexOrder(i int, j int, k int) int {
+	xs := []int{7, 8}
+	ys := []int{0, 1}
+	xs[ys[k]+CallOrderSum(ys[i], 0)] = ys[j:][0]
+	return xs[0]
+}
+
+func ConvertIndexOrder(i int, j int) int {
+	xs := []int{7}
+	ys := []int64{0, 1}
+	xs[int(ys[i])] = int(ys[j])
+	return xs[0]
+}
+
+func LoopIndexOrder(j int, x int) int {
+	xs := []int{0, 0, 0}
+	ys := []int{2, 0, 1}
+	for i := 0; i < 3; i++ {
+		if i == x {
+			xs[ys[i:][0]] = ys[j]
+		} else {
+			xs[ys[6/(i+1)-2]] = ys[j:][0]
+		}
+	}
+	return xs[0]*100 + xs[1]*10 + xs[2]
+}

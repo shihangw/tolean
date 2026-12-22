@@ -797,6 +797,24 @@ end
 
 /-! ### Statements -/
 
+/-- `e` is a conversion of an element that does not change its type. gc drops
+it, and checks the element later than a conversion that computes a value. -/
+def keepsType (ctx : Ctx) (env : Env) : Expr → Bool
+  | .paren _ e => keepsType ctx env e
+  | .call sp (.ident fsp f) [a] dots =>
+    (match Eval.builtin ctx.program f with
+      | some .toInt | some .toInt64 | some (.convert _) => true
+      | _ => false) &&
+    match translateExpr ctx env exprFuel (.call sp (.ident fsp f) [a] dots), translateExpr ctx env exprFuel a with
+    | .ok (_, t), .ok (_, u) => t == u && (reads a || keepsType ctx env a)
+    | _, _ => true
+  | _ => false
+where
+  reads : Expr → Bool
+    | .paren _ e | .selector _ e _ => reads e
+    | .index .. => true
+    | _ => false
+
 /-- At most one of the codes has a check that can panic. Go fixes the order
 of calls only (Go specification, "Order of evaluation"), and gc may test a
 later value's divisor before an earlier value's index, so the subset leaves
@@ -1447,6 +1465,8 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       | _ => reject sp s!"the operator '{op}' does not take several values"
     | .assign sp op [.ident _ x] [e] => do
       let some kind := AssignKind.ofString? op | reject sp s!"the operator '{op}' is not supported"
+      if Eval.isStep x && keepsType ctx env e then
+        reject sp "gc may drop a conversion that does not change the type, and check its operand later"
       let (c, t) ← translateStmtExpr ctx env e
       match kind with
       | .define =>

@@ -346,3 +346,51 @@ counted as ordinary. All four passes must succeed, so a comparison of `ps[i]`
 is accepted only after every hoisted check and before every ordinary one.
 The translator refuses more programs than before and accepts no new ones
 because of this rule. The three matrices keep the counts above.
+
+## Follow-up: one statement for each step (#462)
+
+The forms that stayed refused above need an order in which the right side
+comes between two parts of the index. No choice between the two operand
+orders gives that. gc 1.26.5 runs the checks of `xs[i] = e` in four steps:
+
+1. calls, slice bounds, `&&` and `||`, of the index and then of `e`;
+2. arithmetic, and struct or slice literals, in the index;
+3. the rest of `e`;
+4. the element checks left in the index, then the target's own check.
+
+When neither operand order is right, `Eval.splitWrite` now rewrites the write
+as one statement for each step. `xs[ys[a:][0]] = zs[j]` becomes
+`index'1 := ys[a:]; xs[index'1[0]] = zs[j]`. Go names have no `'`, and each
+number is used once in a function, so the new names are never equal to
+others. `Eval.funcDecls` applies the rewrite, so the interpreter and the
+translator read the same statements and the soundness theorems hold as
+stated. The rewrite itself is part of the interpreter's specification of gc,
+so it is tested, not proved, like the order rules before it.
+
+The rewrite gives up on a form whose step is not known. The older guards then
+decide, as before.
+
+**Conversions.** gc drops a conversion that does not change the type. It
+checks `int(ys[i])` in step 4 when `ys` holds `int`, but in step 2 when `ys`
+holds `int64`. The rewrite always puts a conversion in step 2, and the
+translator, which has the types, refuses it when the type stays the same
+(`Pure.keepsType`). The subset translates `type M int` as `int`, so it also
+refuses `int(ms[i])` for a slice of `M`, although gc computes that early.
+
+The matrices now accept 378 of 416 and 304 of 460 assignments, up from 255
+and 200. The ordinary matrix still accepts 189 of 460. Separate runs compared
+other shapes, among them calls that panic, mixed calls and arithmetic, and
+conversions, with Go on nine inputs each. None had a mismatch.
+
+Still refused when both sides have checks:
+
+- a conversion of an element in the index that keeps its type, and unary
+  plus, which is outside the proved subset;
+- a comparison of structs next to other checks, and `==` between two values
+  that are not literals, which may be such a comparison;
+- a literal read through an index, as in `[]P{P{ys[i]}}[0].V`;
+- a right side that no order rule covers by itself, such as
+  `ys[j] + P{ys[k]}.V`.
+
+Each has a simple rewrite in the source: give the index or the value its own
+variable.
