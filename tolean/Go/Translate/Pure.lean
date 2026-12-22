@@ -812,8 +812,21 @@ expression rather than trying to recover this distinction from the IR. -/
 def deferredIndex : Expr → Bool
   | .ident _ _ | .lit _ _ _ => true
   | .paren _ e => deferredIndex e
-  | .index _ base index => deferredIndex base && deferredIndex index
+  | .index _ base index => deferredIndex base && (deferredIndex index || unchecked index)
   | _ => false
+where
+  /-- An index value that gc can compute early, because it cannot panic. A
+  function that can panic is refused in an expression. -/
+  unchecked : Expr → Bool
+    | .ident _ _ | .lit _ _ _ => true
+    | .paren _ e | .unary _ _ e | .selector _ e _ | .keyValue _ _ e => unchecked e
+    | .binary _ op a b => !["/", "%", "<<", ">>"].contains op && unchecked a && unchecked b
+    | .composite _ (some (.ident _ _)) es => uncheckedAll es
+    | .call _ (.ident _ _) args false => uncheckedAll args
+    | _ => false
+  uncheckedAll : List Expr → Bool
+    | [] => true
+    | e :: es => unchecked e && uncheckedAll es
 
 /-! ### The order of the checks
 
@@ -823,8 +836,8 @@ Go fixes the order of calls and binary logical operations (Go specification,
 first: in `s[1][len(s[3])]` gc tests the index `3` before the index `1`. The
 interpreter and the output test the checks left to right. They agree with gc
 when these hoisted checks precede every ordinary check in each scope.
-Selecting a field of a direct literal also materializes its fields. The
-same analysis checks that order separately because later calls can still
+Selecting a field of a direct literal also materializes its fields, and so
+does indexing a slice literal. The same analysis checks that order separately because later calls can still
 precede those materialization checks. -/
 
 /-- Combines what two parts hold: a check inside a call, `len`, `append` or
@@ -843,7 +856,7 @@ def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
 
 /-- Whether `c` holds hoisted and ordinary checks, after refusing an ordinary
 check before a later hoisted one. With `composites`, selected direct literals
-also hoist their fields. Both passes must succeed: materialization must not
+also hoist their fields, and slice literals their items. Both passes must succeed: materialization must not
 hide ordinary checks from a later lexical operation. The existing typed
 struct nodes supply this context without another IR marker.
 Unsupported IR forms give `none`. In particular, Go has no conditional
@@ -881,7 +894,7 @@ def orderScopeAt (composites : Bool) : IR.Expr → Option (Bool × Bool)
   | .field a _ _ => orderScopeAt composites a
   | .struct fields _ _ => orderFields fields
   | .structUpdate base fields => orderJoin (orderScopeAt composites base) (orderFields fields)
-  | .list items _ => orderList items
+  | .list items _ => if composites then orderHoist (orderList items) else orderList items
   | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
   | _ => none
 where
@@ -1423,13 +1436,13 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-    -- Arithmetic, negation and direct struct-field index values are eager.
+    -- `Eval.indexFirst` gives the order of the index value and `e`.
     -- Plain nested index checks can be
     -- deferred, but only the final target check always waits for both sides.
     | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
       let .slice et := l.type | reject sp "the subset sets only elements of slices"
-      if Eval.indexFirst i then
+      if Eval.indexFirst ctx.program i e then
         let codes ← translateTopArgs ctx env sp [i, e]
         let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
         unless ti.isNum do reject sp "an index must be an integer"
@@ -1438,7 +1451,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
       let codes ← translateTopArgs ctx env sp [e, i]
       let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
-      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i) &&
+      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isCall ctx.program e) &&
           (sliceChecks ci).isEmpty && match orderScope ci with
           | some (hoisted, _) => !hoisted
           | none => false) do

@@ -28,6 +28,9 @@ structure DeferredFunction where
   error : ParseError
   /-- The names in a body that the parser skipped. -/
   skipped : List String := []
+  /-- The type parameters, when each has the constraint `any`. Ordinary
+  translation accepts these, so `error` does not apply to them. -/
+  typeParams : List String := []
 
 structure ParseState where
   tokens : Array Token
@@ -709,6 +712,14 @@ def skipBlock : ParseM (Stmt × List String) := do
     if let .ident name := token.kind then names := name :: names
   return (.block ⟨lb.span.start, (← get).lastStop⟩ [], names)
 
+/-- The names in `T any`, `T, U any` or `T any, U any`. -/
+def anyParams (tokens : List TokenKind) : Option (List String) :=
+  match tokens with
+  | [.ident n, .ident "any"] => some [n]
+  | .ident n :: .ident "any" :: .punct "," :: rest | .ident n :: .punct "," :: rest =>
+    (anyParams rest).map (n :: ·)
+  | _ => none
+
 def parseFuncDecl : ParseM Decl := do
   let kw ← expectKeyword "func"
   let recv ← if (← peek).isPunct "(" then some <$> parseParams else pure none
@@ -717,14 +728,17 @@ def parseFuncDecl : ParseM Decl := do
     let bracket ← peek
     if (← get).deferred.isNone then failAt bracket "type parameters are not supported"
     if recv.isSome then failAt bracket "methods cannot have type parameters"
-    deferFunction { name, error := { span := bracket.span, message := "type parameters are not supported" } }
     discard advance
     let mut depth := 1
+    let mut inside := #[]
     while depth > 0 do
       let token ← advance
       if token.isEof then unexpected token "']'"
       if token.isPunct "[" then depth := depth + 1
       if token.isPunct "]" then depth := depth - 1
+      if depth > 0 then inside := inside.push token.kind
+    deferFunction { name, error := { span := bracket.span, message := "type parameters are not supported" },
+                    typeParams := (anyParams inside.toList).getD [] }
   let params ← parseParams
   let results ← parseResults
   if !(← peek).isPunct "{" then failAt (← peek) "a function without a body is not supported"
