@@ -1921,6 +1921,8 @@ var regressionCases = []regression{
 {name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
 {name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
 {name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "slice literal is built before an earlier index", source: "func F(j int) int {\nys := []int{0,1}; return ys[13] + []int{ys[j]}[0]\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "slice literal of structs is built before an earlier index", source: "type E struct { N int }\nfunc F(j int) int {\nys := []int{0,1}; return ys[13] + []E{E{N: ys[j]}}[0].N\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
 {name: "hoisted prefix first check fails", source: safePrefixSource, condition: "F(13,677) == 0", want: "index out of range [13] with length 2", accepted: true},
 {name: "hoisted prefix success", source: safePrefixSource, condition: "F(0,1) == 1", want: "true", accepted: true},
 {name: "hoisted prefix second check fails", source: safePrefixSource, condition: "F(0,677) == 0", want: "index out of range [677] with length 2", accepted: true},
