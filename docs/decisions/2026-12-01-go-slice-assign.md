@@ -246,6 +246,10 @@ for #460; further holes that predate this PR belong to that follow-up.
 
 ### Call-argument boundary correction (#460)
 
+Superseded: the measurement below used a function that gc inlines. See the
+follow-up on string operations in the
+[check-order record](2026-11-30-go-check-order.md).
+
 The materialization pass must not compare the ordinary checks of one
 function argument with selected-literal checks in another. gc evaluates
 `Sum(ys[i], Atom{ys[j]}.V)` in argument order. The previous guard refused

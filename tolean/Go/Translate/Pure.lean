@@ -854,23 +854,63 @@ def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
   | some (h, p) => some (h || p, false)
   | none => none
 
+/-- A comparison with `c` is known not to call gc's runtime: `c` is not a
+string, or it is `""`, which gc compares by length. -/
+def notString : IR.Expr → Bool
+  | .string "" => true
+  | .field (.ext .sliceAt [_, _, .struct fields _ _]) _ name =>
+    match fields.lookup name with
+    | some (.int _) | some (.bool _) => true
+    | _ => false
+  | .int _ | .bool _ | .intOp _ _ _ | .division _ _ _ | .neg _ | .not _ | .decide _ => true
+  | .and _ _ | .or _ _ | .order _ _ _ => true
+  | .ext .byteLen _ | .ext .sliceLen _ | .ext .byteAt _ | .ext .structOperand _ => true
+  | .ext .strLt _ | .ext .strLe _ | .ext .strGt _ | .ext .strGe _ => true
+  | .ext .sliceAt [_, _, .int _] | .ext .sliceAt [_, _, .bool _] => true
+  | _ => false
+
+/-- What holds an expression, where that changes the order of its checks. -/
+inductive OrderPlace where
+  | operand
+  /-- A concatenation, or `==` or `!=` on strings: gc computes a concatenation
+  there as a part of it. -/
+  | text
+  /-- A call: gc evaluates a struct literal there early. -/
+  | argument
+
 /-- Whether `c` holds hoisted and ordinary checks, after refusing an ordinary
 check before a later hoisted one. With `composites`, selected direct literals
 also hoist their fields, and slice literals their items. With `structs`, so do
 the operands of a struct comparison that are not literals; literal operands
-always do. Every pass must succeed: materialization must not
+always do. With `strings`, so do a concatenation and a comparison of strings,
+which gc computes with a call of its runtime. Every pass must succeed: materialization must not
 hide ordinary checks from a later lexical operation. The existing typed
 struct nodes supply this context without another IR marker.
 Unsupported IR forms give `none`. In particular, Go has no conditional
 expression; shared IR conditionals and other short-circuit forms must not
-silently count as check-free if a future translation starts emitting them. -/
-def orderScopeAt (composites structs : Bool) : IR.Expr → Option (Bool × Bool)
+silently count as check-free if a future translation starts emitting them.
+`place` says what holds `c`. -/
+def orderScopeAt (composites structs strings : Bool) (c : IR.Expr)
+    (place : OrderPlace := .operand) : Option (Bool × Bool) :=
+  match c with
+  | .ext .append [a, b] =>
+    let c := orderJoin (orderScopeAt composites structs strings a .text)
+      (orderScopeAt composites structs strings b .text)
+    if strings && !(place matches .text) then orderHoist c else c
+  | .ext .strLt args => if strings then orderHoist (orderList args) else orderList args
+  | .ext .strLe args => if strings then orderHoist (orderList args) else orderList args
+  | .ext .strGt args => if strings then orderHoist (orderList args) else orderList args
+  | .ext .strGe args => if strings then orderHoist (orderList args) else orderList args
   | .ext .structOperand [.struct fields _ _] => orderHoist (orderFields fields)
   | .ext .structOperand args => if structs then orderHoist (orderList args) else orderList args
-  | .call _ args =>
-    if composites then orderArguments args else orderHoist (orderList args)
+  | .call _ args => orderHoist (orderArguments args)
   | .ext .byteLen args => orderHoist (orderList args)
   | .ext .sliceLen args => orderHoist (orderList args)
+  -- `append(xs, a, b)` holds `[a, b]`, but gc orders `a` and `b` as arguments.
+  | .ext .sliceAppend [xs, .list items _] =>
+    let args := orderArguments items
+    orderHoist (orderJoin (orderScopeAt composites structs strings xs)
+      (if composites then orderHoist args else args))
   | .ext .sliceAppend args => orderHoist (orderList args)
   | .ext .errorsNew args => orderHoist (orderList args)
   | .ext .errorf args => orderHoist (orderList args)
@@ -878,48 +918,66 @@ def orderScopeAt (composites structs : Bool) : IR.Expr → Option (Bool × Bool)
   | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
   | .ext .sliceSetIndexFirst args => orderJoin (orderList args) (some (false, true))
-  | .ext .sliceFrom args => orderJoin (orderList args) (some (false, true))
+  -- gc tests a bound before the string operations too. `slicesFirst` orders it.
+  | .ext .sliceFrom args =>
+    let c := orderJoin (orderList args) (some (false, true))
+    if strings then orderHoist c else c
   | .division _ a b =>
-    orderJoin (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)) (some (false, !(tested b).isEmpty))
-  | .not a => orderScopeAt composites structs a
-  | .neg a => orderScopeAt composites structs a
-  | .decide a => orderScopeAt composites structs a
-  | .intOp _ a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
-  | .order _ a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
-  | .eq a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
-  | .ne a b => orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b)
-  | .and a b => orderHoist (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b))
-  | .or a b => orderHoist (orderJoin (orderScopeAt composites structs a) (orderScopeAt composites structs b))
+    orderJoin (orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)) (some (false, !(tested b).isEmpty))
+  | .not a => orderScopeAt composites structs strings a
+  | .neg a => orderScopeAt composites structs strings a
+  | .decide a => orderScopeAt composites structs strings a
+  | .intOp _ a b => orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
+  | .order _ a b => orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
+  | .eq a b =>
+    if strings && !notString a && !notString b then orderHoist
+      (orderJoin (orderScopeAt composites structs strings a .text)
+        (orderScopeAt composites structs strings b .text))
+    else orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
+  | .ne a b =>
+    if strings && !notString a && !notString b then orderHoist
+      (orderJoin (orderScopeAt composites structs strings a .text)
+        (orderScopeAt composites structs strings b .text))
+    else orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
+  | .and a b => orderHoist (orderNext (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b))
+  | .or a b => orderHoist (orderNext (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b))
   | .ext _ args => orderList args
-  | .tuple es => orderList es
+  | .tuple es => orderItems es
   | .field (.struct fields _ _) _ _ =>
     if composites then orderHoist (orderFields fields) else orderFields fields
-  | .field a _ _ => orderScopeAt composites structs a
-  | .struct fields _ _ => orderFields fields
-  | .structUpdate base fields => orderJoin (orderScopeAt composites structs base) (orderFields fields)
-  | .list items _ => if composites then orderHoist (orderList items) else orderList items
+  | .field a _ _ => orderScopeAt composites structs strings a
+  | .struct fields _ _ =>
+    if composites && place matches .argument then orderHoist (orderFields fields) else orderFields fields
+  | .structUpdate base fields => orderJoin (orderScopeAt composites structs strings base) (orderFields fields)
+  | .list items _ => if composites then orderHoist (orderItems items) else orderItems items
   | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
   | _ => none
 where
-  -- Materialization stays within each argument. The lexical pass still
-  -- compares all arguments, so a later call cannot pass an ordinary check.
+  -- A string operation cannot pass the check of an earlier field, element,
+  -- result or operand of `&&`. The other passes compare the parts.
+  orderNext (a b : Option (Bool × Bool)) : Option (Bool × Bool) :=
+    if strings then a.bind fun (h₁, p₁) => b.map fun (h₂, p₂) => (h₁ || h₂, p₁ || p₂)
+    else orderJoin a b
+  orderItems : List IR.Expr → Option (Bool × Bool)
+    | [] => some (false, false)
+    | e :: es => orderNext (orderScopeAt composites structs strings e) (orderItems es)
   orderArguments : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
-    | e :: es => orderJoin (orderHoist (orderScopeAt composites structs e)) (orderArguments es)
+    | e :: es => orderJoin (orderScopeAt composites structs strings e .argument) (orderArguments es)
   orderList : List IR.Expr → Option (Bool × Bool)
     | [] => some (false, false)
-    | e :: es => orderJoin (orderScopeAt composites structs e) (orderList es)
+    | e :: es => orderJoin (orderScopeAt composites structs strings e) (orderList es)
   orderFields : List (String × IR.Expr) → Option (Bool × Bool)
     | [] => some (false, false)
-    | (_, e) :: es => orderJoin (orderScopeAt composites structs e) (orderFields es)
+    | (_, e) :: es => orderNext (orderScopeAt composites structs strings e) (orderFields es)
 
 /-- The lexical-operation checks, before composite materialization. -/
-def orderScope := orderScopeAt false true
+def orderScope := orderScopeAt false true false
 
 /-- `orderScope`, with the operands of a struct comparison such as `ps[i]`
 counted as ordinary. gc evaluates calls, logical operations and literals before
 them, and them before the other checks. -/
-def orderCalls := orderScopeAt false false
+def orderCalls := orderScopeAt false false false
 
 /-- The check is the low bound of `xs[a:]`. -/
 def isSliceFromCheck : IR.Expr → Bool
@@ -1014,19 +1072,36 @@ where
     | [] => true
     | (_, e) :: es => slicesNested e && slicesNestedFields es
 
-/-- gc tests the checks of `c` in the order of the interpreter, or `c` has
-no index check, so any order gives the same panic. -/
+/-- Every pass finds a known order for the checks of `c`, or `c` has no index
+check, so any order gives the same panic. -/
+def passesKnown (c : IR.Expr) : Bool :=
+  !(divisors c).any isIndexCheck ||
+    ((orderScope c).isSome && (orderScopeAt true true false c).isSome &&
+      (orderCalls c).isSome && (orderScopeAt true false false c).isSome &&
+      (orderScopeAt false true true c).isSome && (orderScopeAt false false true c).isSome)
+
+/-- gc tests the checks of `c` in the order of the interpreter, or the order
+does not matter. -/
 def orderKnown (c : IR.Expr) : Bool :=
-  slicesFirst c && slicesNested c &&
-  (!(divisors c).any isIndexCheck ||
-    ((orderScope c).isSome && (orderScopeAt true true c).isSome &&
-      (orderCalls c).isSome && (orderScopeAt true false c).isSome))
+  slicesFirst c && slicesNested c && passesKnown c
+
+/-- `e`, translated to `c`, is not an `append` that reads an element or a field
+with a check before a value with a check that gc computes. gc computes `ys[j]+1` in
+`append(xs, ys[i], ys[j]+1)` first, and reads `ys[i]` when it stores it. -/
+def appendKnown (e : Expr) (c : IR.Expr) : Bool :=
+  match e, c with
+  | .call _ _ (_ :: es) _, .ext .sliceAppend [_, .list items _] =>
+    let checked := (es.zip items).filter fun x => !(divisors x.2).isEmpty
+    ((checked.dropWhile (!Eval.isRead ·.1)).drop 1).all (Eval.isPlainRead ·.1)
+  | .call _ _ _ _, _ => true
+  | _, .ext .sliceAppend _ => false
+  | _, _ => true
 
 /-- The expression of a statement, when gc tests its checks in the
 interpreter's order. -/
 def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
   let r ← translateExpr ctx env exprFuel e
-  unless orderKnown r.1 do
+  unless orderKnown r.1 && appendKnown e r.1 do
     reject e.span "gc may test checks inside a call, len, &&, ||, a struct comparison or a selected struct literal, or the bound of xs[a:], before the other checks"
   pure r
 
@@ -1041,16 +1116,18 @@ theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × 
 
 /-- The arguments of a call bound by a statement, when gc tests their checks
 in the interpreter's order. -/
-def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
+def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) (call : Bool := false) :
     TM (List (IR.Expr × Ty)) := do
   let codes ← translateArgs ctx env exprFuel es
-  unless orderKnown (.tuple (codes.map (·.1))) do
+  -- The passes order the arguments of a call by its node, not by a tuple.
+  unless orderKnown (.tuple (codes.map (·.1))) &&
+      (!call || passesKnown (.call ⟨"", ""⟩ (codes.map (·.1)))) do
     reject sp "gc may test checks inside a call, len, &&, ||, a struct comparison or a selected struct literal, or the bound of xs[a:], before the other checks"
   pure codes
 
-theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
+theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr} {call : Bool}
     {r : List (IR.Expr × Ty)}
-    (h : translateTopArgs ctx env sp es = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
+    (h : translateTopArgs ctx env sp es call = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
   unfold translateTopArgs at h
   cases hr : translateArgs ctx env exprFuel es with
   | error => simp [hr, bind, Except.bind] at h
@@ -1368,7 +1445,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
   | fuel + 1, st :: rest =>
     match bindCall? ctx env st with
     | some (form, sp, f, args, sig) => do
-      let codes ← translateTopArgs ctx env sp args
+      let codes ← translateTopArgs ctx env sp args true
       unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
       let cs := codes.map (·.1)
       let ref : DeclRef := ⟨"", f⟩
