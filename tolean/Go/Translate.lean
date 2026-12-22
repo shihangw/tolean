@@ -647,16 +647,16 @@ def outputNames : List String :=
   ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
     "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
 
-/-- A Lean name that no local uses. A name that the output adds, rather than
-one of the Go function, also avoids each name of the package. -/
+/-- A Lean name that no local uses. Except for the own name of a Go local, it
+also avoids each name of the package. -/
 def freshName (base : String) (added := true) : TM String := do
   let s ← get
-  let taken := outputNames ++ s.used ++ if added then
-    s.pkg.values.map (leanName ·.name) ++ s.pkg.funcs.map (leanName ·.name) ++
-      s.pkg.types.map (leanName ·.name) else []
+  let package := s.pkg.values.map (leanName ·.name) ++ s.pkg.funcs.map (leanName ·.name) ++
+    s.pkg.types.map (leanName ·.name)
   let mut name := leanName base
   let mut k := 1
-  while taken.contains name do
+  while outputNames.contains name || s.used.contains name ||
+      ((added || k > 1) && package.contains name) do
     k := k + 1
     name := leanName s!"{base}_{k}"
   modify fun s => { s with used := name :: s.used }
@@ -1772,6 +1772,13 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     if threaded && !(pure.any (·.2.name == f.name)) &&
         f.idents.any (fun n => prog.vars.any (·.1 == n) || prog.stateful.contains n) then
       throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: '{f.name}' uses a package-level variable that changes, and only the proved path models those; the proved path refuses it"
+  -- A function or a value of the package with one of these names would hide the
+  -- one that the output of the functions below uses.
+  if funcs.any fun f => !pure.any (·.2.name == f.name) then
+    for (file, name, span) in funcs.map (fun f => (f.file, f.name, f.span)) ++
+        values.map (fun v => (v.file, v.name, v.span)) do
+      if outputNames.contains name then
+        throw s!"{file}:{span.start.line}:{span.start.col}: the output uses the name '{name}', so a package-level '{name}' is not supported here"
   let run : TM String := do
     -- Functions first, so the interface methods they call are known.
     let mut funcTexts := #[]
