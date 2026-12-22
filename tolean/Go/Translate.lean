@@ -45,6 +45,10 @@ inductive Ty where
   | localMap (key value : Ty)
   /-- A fresh struct that a function allocates and hands to its caller. -/
   | pointer (name : String)
+  /-- A type parameter of the function being written. -/
+  | param (name : String)
+  /-- A function parameter. -/
+  | func (params results : List Ty)
 deriving BEq, Inhabited, Repr
 
 structure Config where
@@ -64,6 +68,7 @@ structure FuncDef where
   results : List Expr
   body : Stmt
   span : Span
+  typeParams : List String := []
 
 structure TypeDef where
   file : String
@@ -134,6 +139,8 @@ structure TState where
   name when the package uses `State`. -/
   stateVar : String := "State"
   results : List Ty := []
+  /-- The type parameters in scope. -/
+  typeParams : List String := []
   /-- The receiver and the slice parameters that the function being written
   changes. It returns them after its results. -/
   changed : List Local := []
@@ -504,6 +511,7 @@ partial def resolveType (e : Expr) : TM Ty := do
     | "byte" | "uint8" => return .byte
     | "error" => return .error
     | _ =>
+      if (← get).typeParams.contains n then return .param n
       if cfg.eraseTypes.contains n then return .erased
       match ← lookupType n with
       | some { type := .structType _ fields, file, .. } =>
@@ -558,6 +566,12 @@ partial def leanType (t : Ty) : TM String := do
     | some { type := .interfaceType .., .. } => return s!"({← typeText n} {(← get).stateVar})"
     | _ => typeText n
   | .pointer n => typeText n
+  | .param n => return leanName n
+  | .func ps rs => do
+    let r ← leanType (match rs with
+      | [t] => t
+      | ts => .tuple ts)
+    return s!"({" → ".intercalate ((← ps.mapM leanType) ++ [r])})"
   | .erased | .nil => return "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
@@ -644,11 +658,32 @@ def ifaceMethod (iface method : String) : TM (Option (List Ty × List Ty)) := do
     pending := next
   return none
 
+/-- Run `act` with the file and the type parameters of `f` in scope. -/
+def inSignature {A : Type} (f : FuncDef) (act : TM A) : TM A := do
+  let saved := (← get).typeParams
+  modify fun s => { s with typeParams := f.typeParams }
+  let result ← inFile f.file act
+  modify fun s => { s with typeParams := saved }
+  return result
+
+/-- One type for each parameter or result of a function type. -/
+def resultFields (fields : List Field) : List Expr :=
+  fields.flatMap fun
+    | .mk _ [] t _ => [t]
+    | .mk _ ns t _ => ns.map fun _ => t
+
 /-- The type of a parameter of `f`. -/
-def paramType (f : FuncDef) (ty : Expr) : TM Ty := inFile f.file (resolveType ty)
+def paramType (f : FuncDef) (ty : Expr) : TM Ty := inSignature f do
+  match ty with
+  | .funcType s ps (some rs) =>
+    let ts := fun fs => (resultFields fs).mapM resolveType
+    if rs.isEmpty then fail s "a function parameter needs a result"
+    return .func (← ts ps) (← ts rs)
+  | .funcType s _ none => fail s "a function parameter needs a result"
+  | _ => resolveType ty
 
 /-- The result types of `f`. -/
-def resultTypes (f : FuncDef) : TM (List Ty) := inFile f.file do
+def resultTypes (f : FuncDef) : TM (List Ty) := inSignature f do
   match f.results with
   | [.star s (.ident ts n)] =>
     match ← lookupType n with
@@ -666,6 +701,33 @@ def isIface (t : Ty) : TM Bool := do
     | some { type := .interfaceType .., .. } => return true
     | _ => return false
   | _ => return false
+
+/-- `t` with a type for each type parameter. -/
+def Ty.instantiate (types : List (String × Ty)) : Ty → Ty
+  | .param n => (types.lookup n).getD (.param n)
+  | .slice e => .slice (e.instantiate types)
+  | .array n e => .array n (e.instantiate types)
+  | .func ps rs => .func (ps.map (·.instantiate types)) (rs.map (·.instantiate types))
+  | .tuple ts => .tuple (ts.map (·.instantiate types))
+  | t => t
+
+/-- The type parameters in `t`. -/
+def Ty.params : Ty → List String
+  | .param n => [n]
+  | .slice e | .array _ e => e.params
+  | .func ps rs => ps.flatMap Ty.params ++ rs.flatMap Ty.params
+  | .tuple ts => ts.flatMap Ty.params
+  | _ => []
+
+/-- The types that make the parameter type `t` equal to the argument type
+`arg`, added to `types`. -/
+def Ty.infer (types : List (String × Ty)) : Ty → Ty → Option (List (String × Ty))
+  | .param n, arg => match types.lookup n with
+    | some t => if t == arg then some types else none
+    | none => some ((n, arg) :: types)
+  | .slice t, .slice arg => t.infer types arg
+  | .array _ t, .array _ arg => t.infer types arg
+  | _, _ => some types
 
 def resultTy : List Ty → Ty
   | [t] => t
@@ -842,6 +904,24 @@ def indexing (s : Span) : TM Unit := do
   if st.sawCall then fail s "an index and a call that can panic need separate statements"
   modify fun st => { st with sawIndex := true, indexes := st.current :: st.indexes }
 
+/-- A named function, or a function parameter, where a function of type `t`
+stands. The output type is a pure function, so a function that has effects,
+can panic or changes an argument is refused. -/
+def functionArg (a : Expr) (t : Ty) : TM String := do
+  let .ident s n := a | fail a.span "only a named function can be passed here"
+  if let some l ← lookupLocal n then
+    unless l.ty == t do fail s s!"'{n}' has another function type"
+    return l.lean
+  let st ← get
+  let some f := st.pkg.funcs.find? (·.name == n) | fail s "only a named function can be passed here"
+  if st.effectful.contains n || st.panicking.contains n || (st.mutating.lookup n).isSome then
+    fail s s!"'{n}' has effects, can panic or writes to an argument, so it cannot be passed as a value"
+  unless f.typeParams.isEmpty do fail s "a generic function cannot be passed as a value"
+  unless (← f.params.mapM fun (_, ty) => paramType f ty) == (match t with | .func ps _ => ps | _ => []) &&
+      (← resultTypes f) == (match t with | .func _ rs => rs | _ => []) do
+    fail s s!"'{n}' has another function type"
+  return leanName n
+
 def newStatement : TM Unit := modify fun st => { st with sawIndex := false, sawCall := false }
 
 mutual
@@ -853,6 +933,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
   | .ident s n =>
     if let some l ← lookupLocal n then
       if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
+      if l.ty matches .func .. then fail s "a function parameter can only be called or passed on"
       if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
       if !l.mapFields.isEmpty || (l.ty matches .localMap ..) then fail s "a local map cannot be copied or escape"
       return (l.lean, l.ty)
@@ -996,6 +1077,11 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | [.lit ls .string raw] => return (s!"(some (.sentinel {(← stringValue ls raw).quote}))", .error)
     | _ => fail s "errors.New takes a string literal"
   | _, .ident _ name =>
+    if let some l ← lookupLocal name then
+      let .func ps rs := l.ty | fail s s!"'{name}' is not a function here"
+      let xs ← (args.zip ps).mapM fun (a, t) => transExprAs a t
+      if xs.length != ps.length || args.length != ps.length then fail s "the number of arguments does not match"
+      return (s!"({" ".intercalate (l.lean :: xs)})", resultTy rs)
     let pkg := (← get).pkg
     if let some td := pkg.types.find? (·.name == name) then
       -- A conversion to a named type with the same Lean type.
@@ -1007,8 +1093,8 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       fail s s!"'{name}' writes to a slice argument; call it in its own statement"
     match pkg.funcs.find? (·.name == name) with
     | some f =>
-      let argStrs ← transArgs s f args
-      let results ← resultTypes f
+      let (argStrs, types) ← transArgs s f args
+      let results := (← resultTypes f).map (·.instantiate types)
       -- A function that can panic returns an `Except`: `←` binds its value,
       -- and its panic ends the caller.
       if (← get).panicking.contains name then
@@ -1031,6 +1117,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         | [n] =>
           let (len, lt) ← transExpr n
           unless (← underlying lt) == .int do fail n.span "a length must be an int"
+          unless elem.params.isEmpty do fail s "the zero value of a type parameter is not supported"
           let zero := s!"({← zeroOf elem} : {← leanType elem})"
           if (n matches .lit ..) || (isLen n && (← builtin "len")) then
             return (s!"(_root_.List.replicate ({len} : Int).toNat {zero})", ty)
@@ -1058,7 +1145,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       | some f =>
         if (← get).updating.contains f.name then
           fail s "a call that updates its receiver needs its own statement"
-        let argStrs ← transArgs s f args
+        let (argStrs, _) ← transArgs s f args
         let results ← resultTypes f
         if (← get).panicking.contains f.name then
           return (s!"(← {x}.{leanName method}{argStrs})", resultTy results)
@@ -1067,19 +1154,42 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | _ => fail s "this call is not supported"
   | _, _ => fail s "this call is not supported"
 
-/-- The arguments of a call to `f`, without those of erased types. When `f` can
-panic, its arguments run first, and no index may stand before the call in the
-statement. -/
-partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) : TM String := do
+/-- The arguments of a call to `f`, without those of erased types, and the
+type for each type parameter. When `f` can panic, its arguments run first, and
+no index may stand before the call in the statement. -/
+partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
+    TM (String × List (String × Ty)) := do
   let before := (← get).sawIndex
-  let mut out := ""
+  let mut out : Array (String ⊕ (Expr × Ty)) := #[]
+  let mut typed : List (Expr × Ty × Ty) := []
   for ((_, pty), a) in f.params.zip args do
-    if (← paramType f pty) == .erased then continue
-    out := out ++ " " ++ (← transExpr a).1
+    let t ← paramType f pty
+    if t == .erased then continue
+    if t matches .func .. then
+      out := out.push (.inr (a, t))
+      continue
+    let (x, xt) ← transExpr a
+    out := out.push (.inl x)
+    unless t.params.isEmpty do typed := typed ++ [(a, t, xt)]
+  -- An untyped literal takes its type from the other arguments.
+  let isLit := fun (a : Expr) => a matches .lit .. | .unary _ _ (.lit ..)
+  let mut types : List (String × Ty) := []
+  for (a, t, xt) in typed.filter (!isLit ·.1) ++ typed.filter (isLit ·.1) do
+    if xt == .nil then fail a.span "cannot infer a type parameter from nil"
+    match t.infer types xt with
+    | some found => types := found
+    | none => unless isLit a do fail a.span "the arguments give a type parameter two types"
+  for p in f.typeParams do
+    if (types.lookup p).isNone then fail s s!"cannot infer the type parameter '{p}' from the arguments"
+  let mut texts := ""
+  for x in out do
+    texts := texts ++ " " ++ (← match x with
+      | .inl x => pure x
+      | .inr (a, t) => functionArg a (t.instantiate types))
   if (← get).panicking.contains f.name then
     if before then fail s "an index and a call that can panic need separate statements"
     modify fun st => { st with sawCall := true }
-  return out
+  return (texts, types)
 
 end
 
@@ -1088,6 +1198,8 @@ end
 /-- A call with effects: a method on an interface value, or a function with
 effects. Returns the Lean action and its result types. -/
 def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
+  if let .call _ (.ident _ name) _ _ := e then
+    if (← lookupLocal name).isSome then return none
   match e with
   | .call s (.selector _ (.ident _ obj) method) args _ =>
     match ← lookupLocal obj with
@@ -1108,6 +1220,7 @@ def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
     unless (← get).inEffectful do
       fail e.span "an interface argument must be a pointer to a local struct"
     let some f := (← get).pkg.funcs.find? (·.name == name) | return none
+    unless f.typeParams.isEmpty do fail e.span "a generic function with effects is not supported"
     let mut argStrs := #[]
     for ((_, pty), a) in f.params.zip args do
       if (← paramType f pty) == .erased then continue
@@ -1294,7 +1407,7 @@ def findMutating (pkg : Pkg) : List (String × List Nat) := Id.run do
   let mut mutating := []
   for _ in pkg.funcs do
     mutating := pkg.funcs.filterMap fun f =>
-      if f.recv.isSome then none else
+      if f.recv.isSome || !f.typeParams.isEmpty then none else
         let written := assignedNames elementRoot (slicesInCall mutating) f.body
         let at_ := f.params.zipIdx.filterMap fun ((n, ty), i) =>
           if isSliceSyntax pkg ty && written.contains n then some i else none
@@ -1312,7 +1425,7 @@ def findKeepsNone (pkg : Pkg) : List String := Id.run do
   for _ in pkg.funcs do
     names := names ++ pkg.funcs.filterMap fun f =>
       if f.recv.isSome || names.contains f.name then none else
-        let kept := Uses.shared (keepsNoneIn names) f.body ++
+        let kept := Uses.shared (keepsNoneIn (names.filter fun n => !f.params.any (·.1 == n))) f.body ++
           assignedNames (fun _ => none) (fun e => match e with
             | .ident _ n => [n]
             | _ => []) f.body
@@ -1490,7 +1603,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     unless (← isOwnStruct l) && args.length == f.params.length do
       fail s "a pointer update needs a local struct"
     if (← get).effectful.contains f.name then fail s "unsupported pointer receiver update"
-    let call := s!"{l.lean}.{leanName method}{← transArgs s f args}"
+    let call := s!"{l.lean}.{leanName method}{(← transArgs s f args).1}"
     let call := if (← get).panicking.contains f.name then s!"(← {call})" else call
     let results ← resultTypes f
     if results.any (fun t => t matches .pointer _) then fail s "a pointer update cannot return a pointer"
@@ -1524,6 +1637,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
       let nexts ← targets.mapM fun l => freshName l.go
       let line := indent depth s!"let {tupleOf (temps ++ nexts)} {if panics then "←" else ":="} {call}"
       return some (line :: (targets.zip nexts).map fun (l, n) => indent depth s!"{l.lean} := {n}", temps.zip results)
+    unless (ifaceParams pkg f).any id do return none
     let mut target : Option (Local × String) := none
     let mut argStrs := #[]
     for (((_, pty), isIface), a) in (f.params.zip (ifaceParams pkg f)).zip args do
@@ -1729,6 +1843,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       match spec with
       | .value _ names (some ty) [] =>
         let t ← resolveType ty
+        unless t.params.isEmpty do fail s "the zero value of a type parameter is not supported"
         for n in names do
           let l ← declare n t (freshSlice := (← underlying t) matches .slice _)
           out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType t} := {← zeroOf t}"]
@@ -2011,7 +2126,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- erased inside the loop too.
   let erasedLocals := visible.filter (·.ty == .erased)
   modify fun st => { st with scopes := [[], fixed.toList ++ written.toList ++ erasedLocals] }
-  modify fun st => { st with used := (fixed.toList ++ written.toList).map (·.lean) }
+  modify fun st => { st with used := st.typeParams.map leanName ++ (fixed.toList ++ written.toList).map (·.lean) }
   let idx ← match key with
     | some (.ident _ k) => if k == "_" then freshName "i" else (declare k .int (rangeBinder := true)) >>= fun l => pure l.lean
     | _ => freshName "i"
@@ -2030,7 +2145,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   popScope
   let tail := if endsBlock bodyStmts then []
     else [indent 2 s!"{loopName} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
-  let sigmaBinder := if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
+  let shown := (fixed.toList ++ written.toList).map (·.ty) ++ elemTy :: (← leanResults)
+  let sigmaBinder := String.join ((st.typeParams.filter (shown.flatMap Ty.params).contains).map fun p =>
+      s!"\{{leanName p} : Type} ") ++
+    if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
   let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    Int → List {← leanType elemTy} → " ++
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
@@ -2137,13 +2255,15 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := (← get).updating.contains f.name
-  let positions := ((← get).mutating.lookup f.name).getD []
+  let s ← get
+  let positions := (s.mutating.lookup f.name).getD []
   let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++ (if update then (f.recv.map (·.1)).toList else [])
   let updated := assignedNames targetRoot (updatedByCall (← get).pkg (← get).updating) f.body
-  modify fun s => { s with file := f.file, scopes := [[]], used := (s.pkg.values.map (leanName ·.name)), changed := [] }
+  modify fun s => { s with file := f.file, scopes := [[]], used := f.typeParams.map leanName ++ s.pkg.values.map (leanName ·.name), changed := [] }
   modify fun s => { s with
     fnName := leanName f.name, loopCount := 0, current := f.name,
-    shared := Uses.shared (keepsNoneIn s.keepsNone) f.body }
+    shared := Uses.shared (keepsNoneIn (s.keepsNone.filter fun n => !f.params.any (·.1 == n))) f.body,
+    typeParams := f.typeParams }
   unless positions.isEmpty do
     if (← get).cfg.roots.contains f.name then
       fail f.span "a root cannot write to its slice argument, because the result would not show the write"
@@ -2160,8 +2280,13 @@ def transFunc (f : FuncDef) : TM String := do
       if isEff || r == "_" then fail f.span "unsupported pointer receiver update"
       modify fun st => { st with changed := [l] }
     params := params.push s!"({l.lean} : {leanName t})"
+  for p in f.typeParams do
+    if (s.pkg.types.map (·.name) ++ s.pkg.values.map (·.name) ++ s.pkg.funcs.map (·.name)).contains p then
+      fail f.span s!"the type parameter '{p}' hides a name of the package"
   for ((n, ty), i) in f.params.zipIdx do
-    let t ← resolveType ty
+    let t ← paramType f ty
+    if (t matches .func ..) && s.cfg.roots.contains f.name then
+      fail f.span "a root cannot take a function"
     if t == .erased then
       discard (declare n .erased)
       continue
@@ -2176,7 +2301,8 @@ def transFunc (f : FuncDef) : TM String := do
   let stateVar := (← get).stateVar
   let m ← monadText
   let monad := if isEff || isPanic then s!"{m} {resTy}" else resTy
-  let sigma := if isEff then s!"\{{stateVar} : Type} " else ""
+  let sigma := String.join (f.typeParams.map fun p => s!"\{{leanName p} : Type} ") ++
+    if isEff then s!"\{{stateVar} : Type} " else ""
   let body := match f.body with
     | .block _ ss => ss
     | other => [other]
@@ -2356,7 +2482,10 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     | .error e _ => throw (e.render path)
   let all ← readPkg parsed
   let reached := closure all cfg.roots
+  let generic := (deferred.filter fun (_, d) => !d.typeParams.isEmpty &&
+    !(all.types.any (·.name == "any"))).map fun (_, d) => (d.name, d.typeParams)
   for (path, d) in deferred do
+    if !d.typeParams.isEmpty && (generic.lookup d.name).isSome then continue
     if reached.contains d.name then throw (d.error.render path)
     -- The output of the reached functions would keep the initial value of a
     -- variable that the function left out might assign.
@@ -2367,7 +2496,10 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
     if all.values.any fun v => v.keyword == "var" && reached.contains v.name && mentioned.contains v.name then
       throw (d.error.render path)
   let names := deferred.map (·.2.name)
-  let pkg := { all with funcs := all.funcs.filter (!names.contains ·.name) }
+  -- The proved path does not know type parameters, so `parsed` leaves these out.
+  let refused := (deferred.filter fun (_, d) => d.typeParams.isEmpty || (generic.lookup d.name).isNone).map (·.2.name)
+  let pkg := { all with funcs := (all.funcs.filter (!refused.contains ·.name)).map fun f =>
+    { f with typeParams := (generic.lookup f.name).getD [] } }
   parsed := parsed.map fun (path, f) => (path, { f with decls := f.decls.filter fun
     | .func _ recv n .. =>
       let owner := match recv with

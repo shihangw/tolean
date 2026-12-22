@@ -136,6 +136,16 @@ loops. Its body cannot change the counter or the bound `b`. The forms with
 `<=` and `>=` need a literal or `len(xs)` as the bound, because with another
 bound the counter could wrap and the loop could run forever.
 
+A function can take another function, as in `apply(x, twice)`. The parameter
+becomes a pure Lean function. So Tolean accepts only a named function, or
+another such parameter, and refuses one that has effects, can panic or writes
+to an argument. A root cannot take a function.
+
+A root can also reach a generic function if each type parameter has the
+constraint `any` and the arguments of each call give its type. The Lean
+function then has a type argument. Tolean refuses `f[int](x)`, other
+constraints, and a zero value such as `var x T`.
+
 The generated code imports `tolean/Go/Spec/Basic.lean`, the trusted model of
 Go values. Review it with care.
 

@@ -551,6 +551,75 @@ func F(xs []int) bool {
 	for _, x := range xs { m[x] = 1; false := true; if false { return false_2 } }
 	return len(m) == 0
 }`, `!Example.F [1]`, ""},
+		{"Run", `func twice(x int) int { return x + x }
+func apply(x int, f func(int) int) int { return f(x) }
+func Run(x int) int { return apply(x, twice) }`, `Example.Run 4 == 8`, ""},
+		{"Apply", `func identity[T any](x T) T { return x }
+func Apply(n int) int       { return identity(n) }`, `Example.Apply 7 == 7`, ""},
+		{"F", `func id[T any](x T) T { return x }
+func F() string { n := id(3); s := id("x"); if n == 3 { return s }; return "" }`, `Shown.text Example.F == "x"`, ""},
+		{"F", `func id[T any](x T) T { return x }
+type E struct{ N int }
+func F() int { e := id(E{N: 4}); return e.N + id(e).N }`, `Shown.text Example.F == "8"`, ""},
+		{"F", `func last[T any](xs []T, d T) T { for i := len(xs)-1; i >= 0; i-- { return xs[i] }; return d }
+func F() int { return last([]int{1,2,3}, 0)*10 + last([]int{}, 5) }`, `Shown.text Example.F == "35"`, ""},
+		{"F", `func fst[T, U any](a T, b U) T { return a }
+func snd[T any, U any](a T, b U) U { return b }
+func F() int { if fst(true, 1) { return snd("a", 6) }; return 0 }`, `Shown.text Example.F == "6"`, ""},
+		{"F", `func mp[T, U any](xs []T, f func(T) U) []U { ys := []U{}; for _, x := range xs { ys = append(ys, f(x)) }; return ys }
+func sz(s string) int { return len(s) }
+func F() int { ys := mp([]string{"a","bbb"}, sz); n := 0; for _, y := range ys { n = n*10+y }; return n }`, "", "cannot infer the type parameter 'U' from the arguments"},
+		{"F", `func mp[T any](xs []T, f func(T) T) []T { ys := []T{}; for _, x := range xs { ys = append(ys, f(x)) }; return ys }
+func inc(n int) int { return n+1 }
+func F() int { ys := mp([]int{1,2}, inc); n := 0; for _, y := range ys { n = n*10+y }; return n }`, `Shown.text Example.F == "23"`, ""},
+		{"F", `func two(x int) int { return x+x }
+func sq(x int) int { return x*x }
+func ap(x int, f func(int) int) int { return f(f(x)) }
+func via(f func(int) int) int { return ap(3, f) }
+func F() int { return via(two)*1000 + ap(2, sq) }`, `Shown.text Example.F == "12016"`, ""},
+		{"F", `func dv(x int) int { return 6/x }
+func ap(x int, f func(int) int) int { return f(x) }
+func F() int { return ap(3, dv) }`, "", "'dv' has effects, can panic or writes to an argument, so it cannot be passed as a value"},
+		{"F", `func ix(x int) int { xs := []int{1}; xs[0] = 2; return xs[x] }
+func ap(x int, f func(int) int) int { return f(x) }
+func F() int { return ap(0, ix) }`, "", "'ix' has effects, can panic or writes to an argument, so it cannot be passed as a value"},
+		{"F", `func ap(x int, f func(int) int) int { if f == nil { return 1 }; return f(x) }
+func F() int { return ap(0, nil) }`, "", "a function parameter can only be called or passed on"},
+		{"F", `func two(x int) int { return x+x }
+func ap(two int, f func(int) int) int { return f(two) }
+func F() int { return ap(3, two) }`, `Shown.text Example.F == "6"`, ""},
+		{"F", `func keep(xs []int) []int { return xs }
+func len2(xs []int) int { return len(xs) }
+func ap(len2 func([]int) []int) int { a := []int{1}; b := len2(a); a[0] = 5; return b[0] }
+func F() int { return ap(keep) + len2([]int{}) }`, "", "another name can share the slice 'a', so this write is not supported"},
+		{"F", `func le(a, b int) bool { return a < b }
+func mx(xs []int, f func(a, b int) bool) int { m := xs[0]; for _, x := range xs { if f(m, x) { m = x } }; return m }
+func F() int { return mx([]int{3,9,4}, le) }`, `Shown.text Example.F == "9"`, ""},
+		{"F", `type N int
+func pr[T any](a, b T) T { return b }
+func F() int { var n N; n = 3; m := pr(n, 4); if m == 4 { return 1 }; return 0 }`, `Shown.text Example.F == "1"`, ""},
+		{"F", `func z[T any](a T) T { var x T; return x }
+func F() int { return z(4) }`, "", "the zero value of a type parameter is not supported"},
+		{"F", `type T int
+func id[T any](a T) T { return a }
+func F() int { var x T; x = 2; if x == 2 { return id(4) }; return 0 }`, "", "the type parameter 'T' hides a name of the package"},
+		{"F", `func id[T comparable](a T) T { return a }
+func F() int { return id(4) }`, "", "type parameters are not supported"},
+		{"F", `func id[T any](a T) T { return a }
+func F() int { return id[int](4) }`, "", "this call is not supported"},
+		{"F", `type St struct{ n int }
+var g = 0
+func bump(x int) int { g = g + x; return g }
+func ap(x int, f func(int) int) int { return f(x) + f(x) }
+func F() int { return ap(2, bump) + g }`, "", "'F' uses a package-level variable that 'bump' assigns, and every function that assigns one must be on the proved path, but it calls a function that the proved path refuses"},
+		{"F", `func set[T any](xs []T, v T) { xs[0] = v }
+func F() int { a := []int{1}; set(a, 5); return a[0] }`, "", "another name can share the slice 'xs', so this write is not supported"},
+		{"F", `func id[T any](a T) T { return a }
+func ap(f func(int) int) int { return f(1) }
+func F() int { return ap(id) }`, "", "a generic function cannot be passed as a value"},
+		{"F", `func pr[T any](a, b T) T { return b }
+func F(b byte) byte { return pr(3, b) }`, `Example.F 9 == 9`, ""},
+		{"Ap", `func Ap(f func(int) int) int { return f(1) }`, "", "a root cannot take a function"},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
