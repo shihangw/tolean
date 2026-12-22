@@ -4,8 +4,7 @@
 // local alias, helper call, loop and writes, plus mixed reads in one loop
 // (mixed), branches without a loop (branches) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
-// exits non-zero on an unexpected rejection. The measured #481 failures
-// remain admitted-but-failing, not checked certificates or refusals.
+// exits non-zero on an unexpected rejection.
 //
 // Leaves are int, string (whose byte is the last level), bool, a struct of
 // two ints and a struct that holds one. A struct leaf is read by a field,
@@ -683,36 +682,6 @@ func requiresRoot(name string) bool {
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")
 }
 
-// This finite test allowlist records measured incomplete proofs, not an
-// admission rule. A refusal, a different error or a newly passing proof fails.
-var trackedScalingFailures = map[string]bool{
-"ScaleStateL2B03": true, "ScaleStateL2B04": true,
-"ScaleStateL2B05": true, "ScaleStateL2B06": true,
-"ScaleStateL2B07": true, "ScaleStateL2B08": true,
-"ScaleStateL2B09": true, "ScaleStateL2B10": true,
-"ScaleStateL3B03": true, "ScaleStateL3B04": true,
-"ScaleStateL3B05": true, "ScaleStateL3B06": true,
-"ScaleStateL3B07": true, "ScaleStateL3B08": true,
-"ScaleStateL3B09": true, "ScaleStateL3B10": true,
-"ScalePanicL1B07": true, "ScalePanicL1B08": true,
-"ScalePanicL1B09": true, "ScalePanicL1B10": true,
-"ScaleHelperArmL1B06": true, "ScaleHelperArmL1B07": true,
-"ScaleHelperArmL1B08": true, "ScaleHelperArmL1B09": true,
-"ScaleHelperArmL1B10": true,
-"ScaleLoopsL2B05": true, "ScaleLoopsL2B06": true,
-"ScaleLoopsL2B07": true, "ScaleLoopsL2B08": true,
-"ScaleLoopsL2B09": true, "ScaleLoopsL2B10": true,
-"ScaleLoopsL3B05": true, "ScaleLoopsL3B06": true,
-"ScaleLoopsL3B07": true, "ScaleLoopsL3B08": true,
-"ScaleLoopsL3B09": true, "ScaleLoopsL3B10": true,
-}
-
-func isCertificateHeartbeat(err error) bool {
-return err != nil &&
-strings.Contains(err.Error(), "ReproCert.lean: exit status 1\n") &&
-strings.Contains(err.Error(), "maximum number of heartbeats (200000)")
-}
-
 func main() {
 	only, err := regexp.Compile(os.Getenv("TOLEAN_ENUMERATE_ONLY"))
 	if err != nil {
@@ -794,8 +763,7 @@ if r.status == "FAILED" || r.status == "INVALID" || r.status == "LOST" {
 		fmt.Printf(" %s %d", k, counts[k])
 	}
 	fmt.Println()
-fmt.Printf("Lean-checked certificates: %d; admitted-but-failing: %d\n", checked, counts["FAILED"]+counts["TRACKED"])
-fmt.Printf("Tracked failures (#481): %d; unexpected failures: %d\n", counts["TRACKED"], counts["FAILED"])
+fmt.Printf("Lean-checked certificates: %d; admitted-but-failing: %d\n", checked, counts["FAILED"])
 fmt.Printf("Required roots: %d; required-root losses: %d\n", required, counts["LOST"])
 	for _, r := range failed {
 		fmt.Printf("\n%s %s\n%s\n", r.status, r.name, r.detail)
@@ -876,16 +844,9 @@ rootCertified = rootCertified || name == "F"
 if requiresRoot(r.name) && !rootCertified {
 return result{r.name, "LOST", "required root F has no certificate in the manifest"}
 }
-tracked := os.Getenv("TOLEAN_ENUMERATE_ROOT") == "" && trackedScalingFailures[r.name]
 if err := certcheck.Compile(root, module, filepath.Join(dir, "ReproCert.lean"), ""); err != nil {
-if tracked && isCertificateHeartbeat(err) {
-return result{r.name, "TRACKED", "#481: admitted certificate exhausted the default heartbeat limit"}
-}
 		return result{r.name, "FAILED", err.Error() + "\n" + text}
 	}
-if tracked {
-return result{r.name, "INVALID", "certificate now compiles; remove its #481 tracked-failure entry"}
-}
 	status := "compiled"
 if !rootCertified {
 		status = "refused"

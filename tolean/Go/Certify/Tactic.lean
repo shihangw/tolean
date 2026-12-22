@@ -3,6 +3,7 @@ import tolean.Go.Proof.Package
 import tolean.IR.Equality
 import tolean.Go.Certify.Loop
 import tolean.Go.Certify.Link
+import tolean.Go.Certify.Join
 
 attribute [go_construct]
   tolean.Go.IR.ExprExt.apply.eq_1 tolean.Go.IR.ExprExt.apply.eq_2
@@ -29,12 +30,6 @@ translator and the playground do not depend on the proofs.
 namespace tolean.Go.Certify
 
 open tolean tolean.Go.Syntax
-
-/-- The value that the interpreter gives for a result of a function that can
-panic: `.ok` of the encoded value, or `.error` of the panic's message. -/
-def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except Eval.Val Eval.Val
-  | .ok v => .ok (enc v)
-  | .error m => .error (.str m)
 
 /-- Encoding a branch preserves its condition and encodes each result. -/
 theorem encExcept_ite {α : Type} (enc : α → Eval.Val) (c : Prop) [Decidable c]
@@ -488,6 +483,22 @@ syntax "go_deep_link_with" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
 
 macro_rules
   | `(tactic| go_deep_link_with [$defs,*]) => `(tactic| first
+    | go_join [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
+        linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_pairVal, ite_bind_except,
+        except_bind_ok, except_bind_error,
+        $defs,*]
     | (go_comp_link [$defs,*]; done)
     | (
       simp [tolean.Go.IR.runIn, tolean.Go.IR.functions,

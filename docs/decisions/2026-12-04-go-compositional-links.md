@@ -2,6 +2,9 @@
 
 **Status:** accepted · **Date:** 2026-12-04
 
+> The failures that this record lists under "Remaining admitted failures" are
+> fixed. See [Prove a long body one statement at a time](2026-12-21-go-statement-joins.md).
+
 Issue #454 found certificates that the Go certifier emitted but Lean
 rejected. The earlier [index work](2026-12-02-go-index-link-lemmas.md)
 kept these failures under the legacy proof to preserve existing working
