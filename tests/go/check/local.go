@@ -169,6 +169,109 @@ func G() int {return Identity[int](1)}`, "", "type parameters"},
 ` + counter, `Example.Count 4 == 6`, ""},
 		{"F", counter + `func F() int { c := &Counter{N:1}; d := c; d.Inc(); return c.N }`, "", "cannot be copied"},
 		{"F", counter + `func F() *Counter { c := &Counter{N:1}; return c }`, "", "pointers are not supported"},
+		{"Read", `type Key struct{ A, B int }
+
+func Read(k, q Key) (int, bool) {
+	m := make(map[Key]int)
+	m[k] = 3
+	v, ok := m[q]
+	return v, ok
+}`, `Example.Read {A:=1,B:=2} {A:=1,B:=2} == (3,true) && Example.Read {A:=1,B:=2} {A:=1,B:=3} == (0,false) && Example.Read {A:=1,B:=2} {A:=0,B:=2} == (0,false)`, ""},
+		{"Size", `func Size(k, q int) int {
+	m := make(map[int]int)
+	m[k] = 1
+	m[q] = 2
+	return len(m)
+}`, `Example.Size 4 4 == 1 && Example.Size 4 5 == 2`, ""},
+		{"Lookup", `type Item struct {
+	Count int
+}
+
+func Lookup(k, q int) (Item, bool) {
+	m := make(map[int]Item)
+	m[k] = Item{Count: 1}
+	v, ok := m[q]
+	return v, ok
+}`, `Example.Lookup 3 3 == ({Count:=1},true) && Example.Lookup 3 4 == ({Count:=0},false)`, ""},
+		{"Lookup", `type Store struct {
+	items map[int]int
+}
+
+func Lookup(k, q int) (int, bool) {
+	s := Store{items: make(map[int]int)}
+	s.items[k] = 1
+	v, ok := s.items[q]
+	return v, ok
+}`, `Example.Lookup 3 3 == (1,true) && Example.Lookup 3 4 == (0,false)`, ""},
+		{"Lookup", `type Key [4]byte
+
+func Lookup(k, q Key) (int, bool) {
+	m := make(map[Key]int)
+	m[k] = 1
+	v, ok := m[q]
+	return v, ok
+}`, `Example.Lookup #v[1,2,3,4] #v[1,2,3,4] == (1,true) && Example.Lookup #v[1,2,3,4] #v[1,2,3,5] == (0,false)`, ""},
+		{"ReadSingle", `func ReadSingle(k, q int) int {
+	m := make(map[int]int)
+	m[k] = 3
+	return m[q]
+}
+
+func AddEntry(k int) int {
+	m := make(map[int]int)
+	m[k] += 2
+	v, _ := m[k]
+	return v
+}`, `Example.ReadSingle 3 3 == 3 && Example.ReadSingle 3 4 == 0`, ""},
+		{"AddEntry", `func ReadSingle(k, q int) int {
+	m := make(map[int]int)
+	m[k] = 3
+	return m[q]
+}
+
+func AddEntry(k int) int {
+	m := make(map[int]int)
+	m[k] += 2
+	v, _ := m[k]
+	return v
+}`, `Example.AddEntry 7 == 2`, ""},
+		{"Lookup", `func Lookup(k, q, n int) (int, bool) {
+	m := make(map[int]int, n)
+	m[k] = 1
+	v, ok := m[q]
+	return v, ok
+}`, `Example.Lookup 3 3 4 == (1,true) && Example.Lookup 3 4 4 == (0,false)`, ""},
+		{"F", `func F(k [2]byte) int {m:=make(map[[2]byte]int);m[k]=3;m[k]+=2;return m[k]}`, `Example.F #v[1,2] == 5`, ""},
+		{"F", `type Store struct{ m map[int]int }
+func F(k int) int {s:=Store{m:make(map[int]int)};s.m[k]+=2;s.m[k]++;return len(s.m)+s.m[k]}`, `Example.F 3 == 4`, ""},
+		{"F", `type Store struct{ m map[int]int }
+func F() int {s:=Store{m:make(map[int]int)};t:=s;t.m[1]=3;return s.m[1]}`, "", "cannot be copied"},
+		{"F", `type Store struct{ m map[int]int }
+func F() int {s:=Store{};s.m[1]=3;return s.m[1]}`, "", "needs make"},
+		{"F", `func F(n int) int {m:=make(map[int]int, 4/n);return len(m)}`, "", "unsupported map size hint"},
+		{"F", `type I interface{ Size() int }
+func F(i I) int {m:=make(map[int]int,i.Size());return len(m)}`, "", "unsupported map size hint"},
+		{"F", `type K struct{ _ int; I int }
+func F(k K) int {m:=make(map[K]int);return m[k]}`, "", "value keys"},
+		{"F", `type V struct{ xs []int }
+func F(k int) V {m:=make(map[int]V);return m[k]}`, "", "value keys"},
+		{"F", `func mapKey() int { return 10 }
+func F() int { m := make(map[int]int); m[1] += mapKey(); return m[1] }`, `Example.F == 10`, ""},
+		{"F", `const mapKey = 10
+func F(xs []int) int { m := make(map[int]int); for _, x := range xs { m[x] += mapKey }; return m[1] }`, `Example.F [1] == 10`, ""},
+		{"F", `func F() [2]bool { false := true; m := make(map[int][2]bool); if false { return m[1] }; return m[2] }`, `Example.F == #v[false, false]`, ""},
+		{"F", `type Int byte
+func F(x Int) bool { m := make(map[int]int); m[1] = 5; m[1] += 2; return m[1] == 7 }`, `Example.F 1`, ""},
+		{"F", `const false = true
+func F() [2]bool { m := make(map[int][2]bool); if false { return m[1] }; return m[2] }`, "", "the output uses the name 'false'"},
+		{"F", `func false_2() bool { return false }
+func F() bool { m := make(map[int]int); m[1] = 1; false := true; if false { return false_2() }; return len(m) == 1 }`, `!Example.F`, ""},
+		{"F", `const false_2 = false
+func F(xs []int) bool {
+	m := make(map[int]int)
+	for _, x := range xs { m[x] = 1; false := true; if false { return false_2 } }
+	return len(m) == 0
+}`, `!Example.F [1]`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
