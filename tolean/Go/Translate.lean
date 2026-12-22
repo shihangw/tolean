@@ -941,8 +941,8 @@ def functionArg (a : Expr) (t : Ty) : TM String := do
   return leanName n
 
 /-- Translate an operand that Go evaluates before the other operands of the
-statement: a call, `&&`, `||`, a struct in a comparison or the fields of a
-struct literal. It cannot index a slice after another operand has. -/
+statement: a call, `&&`, `||`, a map lookup, a struct in a comparison or the
+values of a struct or slice literal. It cannot index a slice after another operand has. -/
 def early {A : Type} (s : Span) (act : TM A) : TM A := do
   let before := (← get).sawIndex
   let called := (← get).sawCall
@@ -953,6 +953,12 @@ def early {A : Type} (s : Span) (act : TM A) : TM A := do
     fail s "Go checks the index in this operand before an earlier index, so they need separate statements"
   modify fun st => { st with sawIndex := before || st.sawIndex }
   return result
+
+/-- A read of a name, a literal, an element or a field, without arithmetic. -/
+def isRead : Expr → Bool
+  | .paren _ e => isRead e
+  | .ident .. | .lit .. | .index .. | .selector .. => true
+  | _ => false
 
 def newStatement : TM Unit := modify fun st => { st with sawIndex := false, sawCall := false }
 
@@ -1013,7 +1019,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
   | .index s obj key =>
-    let some m ← mapPlace? obj | do
+    let place ← mapPlace? obj
+    (if place.isSome || Eval.indexFirst.composite obj then early s else id) do
+    let some m := place | do
       let (xs, t) ← transExpr obj
       let .slice elem ← underlying t | fail s "this expression is not supported"
       let (i, it) ← transExpr key
@@ -1137,7 +1145,14 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | none =>
       if name == "append" then
         let (xs, t) ← transExpr args.head!
-        let items ← args.tail.mapM fun a => do return (← transExpr a).1
+        -- Go computes the arithmetic of a value before it reads an element
+        -- that is itself an earlier value.
+        let mut items := []
+        let mut read := false
+        for a in args.tail do
+          let bare := isRead a
+          items := items ++ [(← (if read && !bare then early a.span else id) (transExpr a)).1]
+          read := read || bare
         return (s!"({xs} ++ [{", ".intercalate items}])", t)
       if name == "make" then
         let ty ← resolveType args.head!
@@ -2044,7 +2059,12 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       unless ["+=", "-=", "*="].contains op do fail s s!"the operator '{op}' is not supported"
       return ← writeElement depth s target (.binary s (op.dropEnd 1).toString target value) true
     let k ← transExprAs key m.key
+    let before := (← get).sawIndex || (← get).sawCall
+    newStatement
     let v ← transExprAs value m.value
+    -- Go can check the value before the key.
+    if before && ((← get).sawIndex || (← get).sawCall) then
+      fail s "the key and the value can both panic, so they need separate statements"
     if op == "=" then return [indent depth (m.write s!"({k}, {v})")]
     let sym := (op.dropEnd 1).toString
     unless arithOps.contains sym && (← underlying m.value) == .int do

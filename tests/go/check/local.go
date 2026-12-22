@@ -725,6 +725,13 @@ func F() int { a := []int{1}; return k(a[7], id(a[8])) }`, "", "before an earlie
 		{"F", `func ap(f func(int) int, a []int) int { return a[7] + f(a[8]) }
 func id(x int) int { return x }
 func F() int { return ap(id, []int{1}) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; return a[7] + []int{b[8]}[0] }`, "", "before an earlier index"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{1}; b := []int{1}; return a[7] + m[b[8]] }`, "", "before an earlier index"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] = b[8]; return 0 }`, "", "the key and the value can both panic"},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] += b[8]; return 0 }`, "", "the key and the value can both panic"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]+1); return len(xs) }`, "", "before an earlier index"},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]); return len(xs) }`, `Shown.text Example.F == "panic: runtime error: index out of range [7] with length 1"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{1}; m[a[0]] = 5; return m[a[0]] }`, `Shown.text Example.F == "5"`, ""},
 		{"F", `func G[int any](x int) int { var y int; return y }
 func F() int { return G(2) }`, "", "the zero value of a type parameter"},
 		{"F", `func cnt[Sum any](xs []Sum) int { n := 0; for range xs { n++ }; return n }
