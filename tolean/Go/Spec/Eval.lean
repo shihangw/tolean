@@ -874,18 +874,19 @@ specification ("Order of evaluation") fixes only step 1. -/
 
 mutual
 
-/-- Evaluating `e` may panic. A call counts, whatever the function does. -/
-def mayCheck : Expr → Bool
+/-- Evaluating `e` may panic. `calls` holds the names of functions. A call of
+one counts, whatever it does, unless it is `len`. Other calls convert. -/
+def mayCheck (calls : List String) : Expr → Bool
   | .ident _ _ | .lit _ _ _ => false
-  | .paren _ e | .unary _ _ e | .selector _ e _ | .keyValue _ _ e => mayCheck e
-  | .binary _ op a b => ["/", "%", "<<", ">>"].contains op || mayCheck a || mayCheck b
-  | .composite _ _ es => mayCheckAny es
-  | .call _ (.ident _ f) args _ => !["len", "int", "int64", "bool"].contains f || mayCheckAny args
+  | .paren _ e | .unary _ _ e | .selector _ e _ | .keyValue _ _ e => mayCheck calls e
+  | .binary _ op a b => ["/", "%", "<<", ">>"].contains op || mayCheck calls a || mayCheck calls b
+  | .composite _ _ es => mayCheckAny calls es
+  | .call _ (.ident _ f) args _ => (f != "len" && calls.contains f) || mayCheckAny calls args
   | _ => true
 
-def mayCheckAny : List Expr → Bool
+def mayCheckAny (calls : List String) : List Expr → Bool
   | [] => false
-  | e :: es => mayCheck e || mayCheckAny es
+  | e :: es => mayCheck calls e || mayCheckAny calls es
 
 end
 
@@ -926,7 +927,7 @@ def takeCalls (calls types : List String) (n : Nat) : Expr → Option (List Expr
     else none
   | .binary sp op a b =>
     if op == "&&" || op == "||" then
-      if mayCheck a || mayCheck b then takeStep n (.binary sp op a b) else some ([], .binary sp op a b)
+      if mayCheck calls a || mayCheck calls b then takeStep n (.binary sp op a b) else some ([], .binary sp op a b)
     else if ["+", "-", "*", "/", "%", "<", "<=", ">", ">="].contains op ||
         ((op == "==" || op == "!=") && ((a matches .lit ..) || (b matches .lit ..))) then do
       let (ts, a) ← takeCalls calls types n a
@@ -947,7 +948,7 @@ def takeCalls (calls types : List String) (n : Nat) : Expr → Option (List Expr
         let (ts, args) ← takeCallsList calls types n args
         return (ts, .call sp (.ident fsp f) args dots)
       else none
-    else if f == "len" && !mayCheckAny args then some ([], .call sp (.ident fsp f) args dots)
+    else if f == "len" && !mayCheckAny calls args then some ([], .call sp (.ident fsp f) args dots)
     else takeStep n (.call sp (.ident fsp f) args dots)
   | .ident sp x => some ([], .ident sp x)
   | .lit sp k raw => some ([], .lit sp k raw)
@@ -965,43 +966,121 @@ end
 /-- The parts of an index that gc evaluates in step 2, after `takeCalls`. A
 conversion such as `int(ys[i])` belongs to step 2 only when it changes the
 type. The translator knows the types, and refuses it otherwise. -/
-def takeEager (n : Nat) : Expr → Option (List Expr × Expr)
-  | .paren sp e => do let (ts, e) ← takeEager n e; return (ts, .paren sp e)
+def takeEager (calls : List String) (n : Nat) : Expr → Option (List Expr × Expr)
+  | .paren sp e => do let (ts, e) ← takeEager calls n e; return (ts, .paren sp e)
   | .unary sp op e => take (.unary sp op e)
   | .binary sp op a b => take (.binary sp op a b)
   | .composite sp type es => take (.composite sp type es)
   | .call sp f args dots => take (.call sp f args dots)
   | .selector sp e f =>
     if e matches .composite .. then take (.selector sp e f)
-    else do let (ts, e) ← takeEager n e; return (ts, .selector sp e f)
+    else do let (ts, e) ← takeEager calls n e; return (ts, .selector sp e f)
   | .index sp a b => do
-    let (ts, a) ← takeEager n a
-    let (us, b) ← takeEager (n + ts.length) b
+    let (ts, a) ← takeEager calls n a
+    let (us, b) ← takeEager calls (n + ts.length) b
     return (ts ++ us, .index sp a b)
   | .ident sp x => some ([], .ident sp x)
   | .lit sp k raw => some ([], .lit sp k raw)
   | _ => none
 where
   take (e : Expr) : Option (List Expr × Expr) :=
-    if mayCheck e then takeStep n e else some ([], e)
+    if mayCheck calls e then takeStep n e else some ([], e)
 
 /-- `index'n := e` for each `e`, from `n` on. -/
 def stepDefs (sp : Span) (n : Nat) : List Expr → List Stmt
   | [] => []
   | e :: es => .assign sp ":=" [.ident sp (stepName n)] [e] :: stepDefs sp (n + 1) es
 
-/-- The write `xs[i] = e` as one statement for each step, when neither order of
-`i` and `e` is right as a whole, or when the index is a conversion. -/
+/-- `e` is a struct or slice literal. -/
+def isComposite : Expr → Bool
+  | .composite _ _ _ => true
+  | .paren _ e => isComposite e
+  | _ => false
+
+/-- gc computes the whole value of `e` before the other operands: a `call`, or
+`&&` or `||`, also below `!` or parentheses. -/
+def isHoisted (call : Expr → Bool) : Expr → Bool
+  | .paren _ e | .unary _ "!" e => isHoisted call e
+  | .binary _ op _ _ => op == "&&" || op == "||"
+  | e => call e
+
+/-- Whether `xs[i] = e` evaluates `i` before `e`, given whether each is a call
+of a function. `indexFirst` explains the choice. -/
+def indexFirstOf (call : Expr → Bool) (i e : Expr) : Bool :=
+  call i || (eager i && !(isHoisted call e && noLexical i))
+where
+  eager : Expr → Bool
+    | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
+    | .unary _ "-" _ => true
+    | .selector _ obj _ => isComposite obj
+    | .paren _ e => eager e
+    | _ => false
+
+/-- `e` is a call of one of the functions `calls`, as `isCall` says. -/
+def isCallOf (calls : List String) : Expr → Bool
+  | .paren _ e => isCallOf calls e
+  | .call _ (.ident _ f) _ _ => calls.contains f
+  | _ => false
+
+/-- All checks of `e` are those of elements that it reads, as in `ys[zs[i]]`. -/
+def isPlainIndex (calls : List String) : Expr → Bool
+  | .paren _ e => isPlainIndex calls e
+  | .index _ a b => isPlainIndex calls a && isPlainIndex calls b
+  | e => !mayCheck calls e
+
+/-- Two operands in a row: whether they have checks of step 1 or of a literal,
+and whether they have others. It is `none` when one of the first kind follows
+one of the second, so that gc does not go from left to right. -/
+def joinSteps : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
+  | some (h, o), some (h', o') => if o && h' then none else some (h || h', o || o')
+  | _, _ => none
+
+mutual
+
+/-- The checks of `e`, as `joinSteps` describes them. -/
+def stepsOf (calls : List String) : Expr → Option (Bool × Bool)
+  | .ident _ _ | .lit _ _ _ => some (false, false)
+  | .paren _ e | .unary _ _ e | .keyValue _ _ e => stepsOf calls e
+  | .selector _ e _ => do
+    let (h, o) ← stepsOf calls e
+    return (h || (o && isComposite e), o)
+  | .binary _ op a b =>
+    if op == "&&" || op == "||" then some (mayCheck calls a || mayCheck calls b, false)
+    else joinSteps (joinSteps (stepsOf calls a) (stepsOf calls b))
+      (some (false, ["/", "%", "<<", ">>"].contains op))
+  | .index _ a b => joinSteps (joinSteps (stepsOf calls a) (stepsOf calls b)) (some (false, true))
+  | .composite _ _ es => stepsOfList calls es
+  | .call _ (.ident _ f) args _ =>
+    if calls.contains f then some (f != "len" || mayCheckAny calls args, false)
+    else stepsOfList calls args
+  | .sliceExpr .. => some (true, false)
+  | _ => none
+
+def stepsOfList (calls : List String) : List Expr → Option (Bool × Bool)
+  | [] => some (false, false)
+  | e :: es => joinSteps (stepsOf calls e) (stepsOfList calls es)
+
+end
+
+/-- The write `xs[i] = e` as one statement for each step. It is `none` when
+evaluating all of `i` and all of `e` one after the other, as `indexFirst`
+says, is already gc's order. A conversion in the index always gets a step, so
+that the translator can check its type. -/
 def splitWrite (calls types : List String) (n : Nat) (sp tsp xsp : Span) (x : String) (i e : Expr) :
     Option (List Stmt) := do
   let (ci, i') ← takeCalls calls types n i
   let (ce, e') ← takeCalls calls types (n + ci.length) e
   -- When the rest of `e` has no check, steps 2 and 4 are one.
-  let (ai, i') ← if mayCheck e' then takeEager (n + ci.length + ce.length) i' else some ([], i')
-  let rest := mayCheck e'
-  let indexFirst := ce.isEmpty && (ci.isEmpty || (i' matches .ident ..)) && (ai.isEmpty || noLexical e) && !(mayCheck i' && rest)
-  let valueFirst := ci.isEmpty && ai.isEmpty && (ce.isEmpty || !mayCheck i' || (noLexical i && !rest && (e' matches .ident ..)))
-  if (indexFirst || valueFirst) && !ai.any (· matches .call ..) then none
+  let (ai, i') ← if mayCheck calls e' then takeEager calls (n + ci.length + ce.length) i'
+    else some ([], i')
+  let (ri, re) := (mayCheck calls i', mayCheck calls e')
+  let (si, se) := (stepsOf calls i, stepsOf calls e)
+  let whole := if indexFirstOf (isCallOf calls) i e
+    then (ce.isEmpty || (ai.isEmpty && !ri)) && !(ri && re) && (joinSteps si se).isSome
+    else ai.isEmpty && (ci.isEmpty || (ce.isEmpty && !re)) && (joinSteps se si).isSome &&
+      (!mayCheck calls e || isPlainIndex calls i || isHoisted (isCallOf calls) e)
+  if whole && !ai.any (· matches .call ..)
+  then none
   else return stepDefs sp n (ci ++ ce ++ ai) ++ [.assign sp "=" [.index tsp (.ident xsp x) i'] [e']]
 
 mutual
@@ -1070,8 +1149,8 @@ def funcDecls (decls : List Decl) : List Decl :=
   let names := fs.filterMap fun | .func _ _ name .. => some name | _ => none
   let declared := decls.flatMap declNames
   let free := fun n => !declared.contains n
-  -- `mayCheck` takes these names for the predeclared ones.
-  if ["len", "int", "int64", "bool"].any names.contains then fs
+  -- `mayCheck` takes `len` for the predeclared one.
+  if names.contains "len" then fs
   else fs.map (splitFunc (["len"].filter free ++ names)
       (["int", "int64", "bool"].filter free ++ decls.flatMap typeNames))
 
@@ -2116,13 +2195,6 @@ def isCall (p : Program) : Expr → Bool
   | .call _ (.ident _ f) _ _ => (builtin p f matches some .len) || (p.funcs.lookup f).isSome
   | _ => false
 
-/-- gc computes the whole value of `e` before the other operands: a call, or
-`&&` or `||`, also below `!` or parentheses. -/
-def isHoisted (p : Program) : Expr → Bool
-  | .paren _ e | .unary _ "!" e => isHoisted p e
-  | .binary _ op _ _ => op == "&&" || op == "||"
-  | e => isCall p e
-
 /-- Whether the index value of `x[i] = e` comes before `e`. gc evaluates
 calls first, from left to right, then arithmetic index values, unary minus
 and fields of struct literals, and then the rest of the right side. So an
@@ -2130,19 +2202,7 @@ index that is a call comes first, and a right side that is a call, `&&` or
 `||` comes before an index with arithmetic only. Unary plus is not unary minus: gc can
 erase it. The final target bounds check still follows both operands. The
 translator refuses other forms when both sides have checks. -/
-def indexFirst (p : Program) (i e : Expr) : Bool :=
-  isCall p i || (eager i && !(isHoisted p e && noLexical i))
-where
-  eager : Expr → Bool
-    | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
-    | .unary _ "-" _ => true
-    | .selector _ obj _ => composite obj
-    | .paren _ e => eager e
-    | _ => false
-  composite : Expr → Bool
-    | .composite _ _ _ => true
-    | .paren _ e => composite e
-    | _ => false
+def indexFirst (p : Program) (i e : Expr) : Bool := indexFirstOf (isCall p) i e
 
 mutual
 

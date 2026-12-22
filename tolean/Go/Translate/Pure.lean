@@ -1506,7 +1506,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
       let codes ← translateTopArgs ctx env sp [e, i]
       let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
-      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isHoisted ctx.program e) &&
+      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isHoisted (Eval.isCall ctx.program) e) &&
           (sliceChecks ci).isEmpty && match orderScope ci with
           | some (hoisted, _) => !hoisted
           | none => false) do

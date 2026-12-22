@@ -367,6 +367,12 @@ translator read the same statements and the soundness theorems hold as
 stated. The rewrite itself is part of the interpreter's specification of gc,
 so it is tested, not proved, like the order rules before it.
 
+A write keeps its form when evaluating one whole side and then the other is
+already gc's order. This matters for more than readable output. A step such
+as `index'1 := xs[a:]` is a second name for the array of `xs`, so the
+ownership check would refuse `xs[xs[a:][0]] = 9`, and a function with steps
+gets no certificate.
+
 The rewrite gives up on a form whose step is not known. The older guards then
 decide, as before.
 
@@ -377,7 +383,7 @@ translator, which has the types, refuses it when the type stays the same
 (`Pure.keepsType`). The subset translates `type M int` as `int`, so it also
 refuses `int(ms[i])` for a slice of `M`, although gc computes that early.
 
-The matrices now accept 378 of 416 and 304 of 460 assignments, up from 255
+The matrices now accept 378 of 416 and 316 of 460 assignments, up from 255
 and 200. The ordinary matrix still accepts 189 of 460. Separate runs compared
 other shapes, among them calls that panic, mixed calls and arithmetic, and
 conversions, with Go on nine inputs each. None had a mismatch.

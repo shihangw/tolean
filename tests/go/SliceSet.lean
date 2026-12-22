@@ -163,6 +163,20 @@ private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) in
 #guard agree "type len int\nfunc F(j int) int {\nxs := []len{7}; ys := []int{0, 1}; xs[ys[13]+0] = len(ys[j]); return int(xs[0])\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 -- A function with the name of a predeclared one gets no steps.
 #guard refused "func int(x int64) int64 {\nzs := []int64{}; return zs[x]\n}\nfunc F(x int64) int64 {\nxs := []int64{7}; ys := []int64{0, 1}; xs[ys[x:][0]] = int(x); return xs[0]\n}\n"
+-- A write that one order of its operands gets right has no steps. A step for a
+-- slice would share the slice, and one for a conversion would cost a certificate.
+#guard check "xs := []int{0, 1, 2}; xs[xs[x:][0]] = 9; return xs[0] + xs[1]" 1 9
+#guard check "xs := []int{0, 1, 2}; xs[xs[0]] = xs[x:][0]; return xs[0]" 2 2
+#guard check "xs := []int{0, 1, 2}; ys := []int{0, 1, 2}; xs[ys[x:][0]] = 9; ys[0] = 5; return xs[0] + ys[0]" 0 14
+private def steps (src : String) : Bool := match parseDecls src with
+  | .ok ds => (Eval.funcDecls ds).any fun
+    | .func _ _ _ _ _ (.block _ ss) => ss.any fun
+      | .assign _ ":=" [.ident _ x] _ => Eval.isStep x
+      | _ => false
+    | _ => false
+  | .error _ => false
+#guard !steps "type MyInt int\nfunc F(x int, j int) int {\nxs := []int{0, 1}; ys := []int{0, 1}; xs[MyInt(x)] = ys[j]; return xs[0]\n}\n"
+#guard steps "func F(x int, j int) int {\nxs := []int{0, 1}; ys := []int{0, 1}; xs[ys[x:][0]] = ys[j]; return xs[0]\n}\n"
 -- Steps inside loops and branches, and several in one function.
 #guard check "xs := []int{0, 0, 0}; ys := []int{2, 0, 1}; for i := 0; i < len(ys); i++ { xs[ys[i:][0]] = ys[i] * x }; return xs[0] + xs[1] * 10 + xs[2] * 100" 2 420
 #guard check "xs := []int{0, 0}; ys := []int{1, 0}; if x > 0 { xs[ys[x:][0]] = ys[0] } else { xs[ys[6/(x-1)+6]] = ys[0] }; return xs[0] * 10 + xs[1]" 1 10
