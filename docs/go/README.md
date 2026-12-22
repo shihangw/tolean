@@ -275,15 +275,13 @@ written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with `xs[i] = e`, written
-`Go.sliceSet xs i e`. Arithmetic index values, unary minus and fields of
-direct struct literals are evaluated before `e`.
-For plain nested indices, `e` comes before their deferred checks. The
-target's own bounds check always comes last. Other checked indices with a
-checked `e` stay refused when they need eager or hoisted evaluation phases,
-including conversions, unary plus, fields reached through another index,
-and computations inside a nested index. Unary plus stays distinct from
-unary minus because gc can erase it. The translator checks the source syntax because conversion
-to the IR can erase these distinctions. The
+`Go.sliceSet xs i e`. As in gc, an index that
+is a call, or a computed value with no call on the right, comes before `e`.
+For nested indices such as `xs[ys[i]] = e`, `e` comes before their checks.
+The target's own bounds check always comes last. When both the index and `e`
+have checks, other forms stay refused. Examples are a conversion, a nested
+index that divides, and `ys[i:][0]`. The translator checks the source syntax
+because conversion to the IR can erase these distinctions. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions with a high bound such as `xs[a:b]`,

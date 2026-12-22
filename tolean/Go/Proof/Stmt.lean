@@ -2563,6 +2563,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                 simp only [hlt] at h
                 split at h
                 · next hfirst =>
+                  rw [hp] at hfirst
                   tm_simp at h
                   obtain ⟨codes, hcodes, h⟩ := h
                   rcases codes with _ | ⟨⟨ci, ti⟩, _ | ⟨⟨ce, te⟩, _ | ⟨_, _⟩⟩⟩
@@ -2585,6 +2586,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs
                   rw [Eval.execStmt]; simp only [hold, hfirst, ↓reduceIte]
                   exact (congrArg (fun r => Eval.withValue r fun w => some (Outcome.normal (ρs.set x w))) hres).trans rfl
                 · next hfirst =>
+                  rw [hp] at hfirst
                   tm_simp at h
                   obtain ⟨codes, hcodes, h⟩ := h
                   rcases codes with _ | ⟨⟨ce, te⟩, _ | ⟨⟨ci, ti⟩, _ | ⟨_, _⟩⟩⟩

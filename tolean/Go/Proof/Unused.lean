@@ -533,7 +533,7 @@ theorem execStmt_ins {d : Nat} {a b : Env} (h : Ins x d a b) (hs : NoState p x) 
       | none => trivial
       | some old =>
         dsimp only
-        by_cases hf : indexFirst i = true <;> simp only [hf, ↓reduceIte]
+        by_cases hf : indexFirst p i e = true <;> simp only [hf, ↓reduceIte]
         · have hie' : x ∉ exprsIdents [i, e] := by
             simpa [exprsIdents, List.mem_append, or_comm] using hie
           rw [evalList_same p fuel x hS hs _ hie']

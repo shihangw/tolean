@@ -62,8 +62,17 @@ private def refused (src : String) : Bool :=
 #guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 2"
 #guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[13]] = ys[x]; return 0" 0 "runtime error: index out of range [13] with length 2"
 #guard panics "xs := []int{1}; ys := []int{1, 2}; xs[ys[x]] = ys[13]; return 0" 0 "runtime error: index out of range [13] with length 2"
-#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = xs[x]; return 0")
-#guard refused (fn "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0")
+#guard panics "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = xs[x]; return 0" 677 "runtime error: index out of range [13] with length 0"
+#guard panics "xs := []int{1}; ys := []string{}; xs[len(ys[13])] = len(ys[3]); return 0" 0 "runtime error: index out of range [13] with length 0"
+-- A call on the right comes before an arithmetic index, but not before one
+-- that is or contains a call.
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[13]+0] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
+#guard panics "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[-ys[13]] = len(zs[x]); return 0" 677 "runtime error: index out of range [677] with length 0"
+#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[len(zs)+ys[13]] = len(zs[x]); return 0")
+#guard refused (fn "xs := []int{1}; ys := []int{1}; zs := []string{}; xs[ys[len(zs[13])]] = ys[x]; return 0")
+-- gc computes an index that cannot panic early, and checks it after the value.
+#guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 1"
+#guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 0 "runtime error: index out of range [1] with length 1"
 #guard refused (fn "xs := []int{1}; ys := []int{}; zs := []int{}; xs[ys[2:][0]] = zs[3:][0]; return 0")
 -- Logical checks are lexical too, even inside an otherwise unused field.
 #guard agreeInputs "type Pair struct { B bool; I int }\nfunc F(j int, flag bool) int {\nxs := []int{7}; ys := []int{0, 1}; xs[Pair{ys[13] == 0 && flag, 0}.I] = ys[j]; return xs[0]\n}\n" ["F"] [.int 677, .bool true] (.error (.str "runtime error: index out of range [13] with length 2"))
@@ -123,6 +132,9 @@ private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) in
 #guard check "xs := []int{7}; ys := []int{0, 1}; xs[-ys[0]] = ys[x]; return xs[0]" 1 1
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[+ys[13]] = ys[x]; return 0")
 #guard refused (fn "xs := []int{7}; ys := []int{0, 1}; xs[ys[13 % (x+1)]] = ys[677]; return 0")
+-- A package type named `len` makes `len(...)` a conversion, not a call.
+#guard refused "type len int\nfunc F(j int) int {\nxs := []int{7}; ys := []len{0, 1}; xs[len(ys[13])] = int(ys[j]); return xs[0]\n}\n"
+#guard agree "type len int\nfunc F(j int) int {\nxs := []len{7}; ys := []int{0, 1}; xs[ys[13]+0] = len(ys[j]); return int(xs[0])\n}\n" ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 2"))
 -- Refused: a slice that the function does not own, or that a loop reads.
 #guard refused "func F(xs []int) int {\n\txs[0] = 1\n\treturn xs[0]\n}\n"
 #guard refused (fn "xs := []int{1}; ys := xs; xs[0] = x; return ys[0]")
