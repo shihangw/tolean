@@ -534,6 +534,23 @@ func F() int { a := []W{W{xs: []int{1}}}; a[0].xs = []int{4}; return 1 }`, "", "
 func F() int { a := []int{1,2}; n := a[0] + f(a); return n }`, "", "'f' writes to a slice argument; call it in its own statement"},
 		{"F", `func f(xs []int, k int) int { xs[0] = 5; return k }
 func F() int { a := []int{1,2}; n := f(a, a[0]); return n*10+a[0] }`, `Shown.text Example.F == "15"`, ""},
+		{"F", `func mapKey() int { return 10 }
+func F() int { m := make(map[int]int); m[1] += mapKey(); return m[1] }`, `Example.F == 10`, ""},
+		{"F", `const mapKey = 10
+func F(xs []int) int { m := make(map[int]int); for _, x := range xs { m[x] += mapKey }; return m[1] }`, `Example.F [1] == 10`, ""},
+		{"F", `func F() [2]bool { false := true; m := make(map[int][2]bool); if false { return m[1] }; return m[2] }`, `Example.F == #v[false, false]`, ""},
+		{"F", `type Int byte
+func F(x Int) bool { m := make(map[int]int); m[1] = 5; m[1] += 2; return m[1] == 7 }`, `Example.F 1`, ""},
+		{"F", `const false = true
+func F() [2]bool { m := make(map[int][2]bool); if false { return m[1] }; return m[2] }`, "", "the output uses the name 'false'"},
+		{"F", `func false_2() bool { return false }
+func F() bool { m := make(map[int]int); m[1] = 1; false := true; if false { return false_2() }; return len(m) == 1 }`, `!Example.F`, ""},
+		{"F", `const false_2 = false
+func F(xs []int) bool {
+	m := make(map[int]int)
+	for _, x := range xs { m[x] = 1; false := true; if false { return false_2 } }
+	return len(m) == 0
+}`, `!Example.F [1]`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
