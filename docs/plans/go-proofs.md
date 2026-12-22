@@ -32,6 +32,15 @@ Each construct keeps the rules that TypeScript's do.
    its evaluator, and the interpreter, so that `translate_sound` holds for
    programs that use it.
 
+## Local maps
+
+Ordinary translation keeps a list of writes, newest first. It counts each
+key once for `len`. A local struct can hold maps if each field starts with a
+fresh map. Copies stay refused because a copy would share those writes.
+Iteration stays refused because Go does not specify the order. Certificates
+need a model of lookup and update in the interpreter and a proof that the
+list gives the same result, including the zero value for a missing key.
+
 ## What to add
 
 A construct leaves these tables when the proved path translates it, and the

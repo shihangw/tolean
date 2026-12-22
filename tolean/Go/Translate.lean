@@ -91,6 +91,7 @@ structure Local where
   ty : Ty
   ownedPointer : Bool := false
   rangeBinder : Bool := false
+  mapFields : List (String × Ty) := []
 deriving Inhabited
 
 /-- What `return`, `break` and `continue` mean where a statement stands. -/
@@ -128,6 +129,7 @@ structure TState where
   stateVar : String := "State"
   results : List Ty := []
   receiver : Option Local := none
+  mapOwners : List String := []
 
 abbrev TM := StateT TState (Except String)
 
@@ -478,6 +480,11 @@ partial def resolveType (e : Expr) : TM Ty := do
     | _ =>
       if cfg.eraseTypes.contains n then return .erased
       match ← lookupType n with
+      | some { type := .structType _ fields, file, .. } =>
+        for (_, ft) in structFieldNames fields do
+          if ft matches .mapType .. then
+            return ← inFile file (fail ft.span "this type is not supported outside a fresh local map owner")
+        return .named n
       | some _ => return .named n
       | none => fail s s!"the type '{n}' is not supported"
   | .selector _ (.ident _ "context") "Context" => return .context
@@ -510,7 +517,11 @@ partial def leanType (t : Ty) : TM String := do
   | .context => return "Go.Context"
   | .slice e => return s!"(List {← leanType e})"
   | .array n e => return s!"(Vector {← leanType e} {n})"
-  | .localMap k v => return s!"(_root_.List (_root_.{← leanType k} × _root_.{← leanType v}))"
+  | .localMap k v =>
+    let part := fun t => do
+      let lt ← leanType t
+      return if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+    return s!"(_root_.List ({← part k} × {← part v}))"
   | .tuple [] => return "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
@@ -638,9 +649,10 @@ def freshName (base : String) : TM String := do
   modify fun s => { s with used := name :: s.used }
   return name
 
-def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false) : TM Local := do
+def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false)
+    (mapFields : List (String × Ty) := []) : TM Local := do
   let lean ← if go == "_" then pure "_" else freshName go
-  let l : Local := { go, lean, ty, ownedPointer, rangeBinder }
+  let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
     | [] => { s with scopes := [[l]] }
@@ -707,6 +719,71 @@ def stdCallee : Expr → TM (Option String)
     return if ← stdImport q "fmt" then some "fmt.Errorf" else none
   | _ => return none
 
+/-- Keys must compare by value. The fields of a struct key must all count
+in that comparison, so a blank field rules it out. -/
+def mapPart (t : Ty) : TM Bool := do
+  let basic := fun x => [Ty.int, .bool, .string, .byte].contains x
+  match ← underlying t with
+  | .array _ e => return basic (← underlying e)
+  | .named n =>
+    if ← isIface (.named n) then return false
+    for (field, ft) in ← structFields n do
+      if field == "_" || !basic (← underlying ft) then return false
+    return true
+  | x => return basic x
+
+def mapType (s : Span) (k v : Expr) : TM Ty := do
+  let kt ← resolveType k
+  let vt ← resolveType v
+  unless (← mapPart kt) && (← mapPart vt) do fail s "local maps need value keys and values"
+  return .localMap kt vt
+
+def builtin (n : String) : TM Bool := do
+  let pkg := (← get).pkg
+  return (← lookupLocal n).isNone && !pkg.funcs.any (·.name == n) &&
+    !pkg.values.any (·.name == n) && !pkg.types.any (·.name == n)
+
+/-- The hint affects allocation alone. Ignore it only if evaluating it
+cannot change the result or panic. -/
+def madeMap (e : Expr) : TM Ty := do
+  let .call s (.ident _ "make") (.mapType _ k v :: hints) false := e
+    | fail e.span "a local map field needs make"
+  unless ← builtin "make" do fail s "expected the built-in make"
+  for h in hints do
+    unless h matches .ident .. | .lit .. do fail h.span "unsupported map size hint"
+  mapType s k v
+
+structure MapPlace where
+  owner : String
+  field : Option String
+  key : Ty
+  value : Ty
+
+def MapPlace.read (m : MapPlace) : String :=
+  m.owner ++ (m.field.map ("." ++ ·)).getD ""
+
+def MapPlace.write (m : MapPlace) (pair : String) : String :=
+  let entries := s!"{pair} :: {m.read}"
+  match m.field with
+  | none => s!"{m.owner} := {entries}"
+  | some f => s!"{m.owner} := \{ {m.owner} with {f} := {entries} }"
+
+def mapPlace? (e : Expr) : TM (Option MapPlace) := do
+  match e with
+  | .ident _ n =>
+    let some l ← lookupLocal n | return none
+    let .localMap k v := l.ty | return none
+    return some ⟨l.lean, none, k, v⟩
+  | .selector _ (.ident _ n) f =>
+    let some l ← lookupLocal n | return none
+    let some (.localMap k v) := l.mapFields.lookup f | return none
+    return some ⟨l.lean, some (leanName f), k, v⟩
+  | _ => return none
+
+def mapZero (v : Ty) : TM String := do
+  if (← underlying v) == .bool then return ".false"
+  zeroOf v
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -717,7 +794,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     if let some l ← lookupLocal n then
       if l.ty == .erased then fail s s!"'{n}' is erased and cannot be used here"
       if l.ownedPointer then fail s "a local pointer cannot be copied or escape"
-      if l.ty matches .localMap .. then fail s "a local map cannot be copied or escape"
+      if !l.mapFields.isEmpty || (l.ty matches .localMap ..) then fail s "a local map cannot be copied or escape"
       return (l.lean, l.ty)
     let pkg := (← get).pkg
     if let some v := pkg.values.find? (·.name == n) then
@@ -762,6 +839,10 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | some (path, ft) => return (".".intercalate (x :: path.map leanName), ft)
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
+  | .index s obj key =>
+    let some m ← mapPlace? obj | fail s "this expression is not supported"
+    let k ← transExprAs key m.key
+    return (s!"((_root_.List.lookup {k} {m.read}).getD {← mapZero m.value})", m.value)
   | .unary s op arg =>
     let (x, t) ← transExpr arg
     match op with
@@ -866,6 +947,9 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         | some (Expr.lit _ LitKind.int "0") => return (s!"([] : {← leanType ty})", ty)
         | _ => fail s "only make([]T, 0, …) is supported"
       if name == "len" then
+        if let some m ← mapPlace? args.head! then
+          unless ← builtin name do fail s "expected the built-in len"
+          return (s!"(_root_.Int.ofNat (_root_.List.eraseDups (_root_.List.map _root_.Prod.fst {m.read})).length)", .int)
         let (x, ty) ← transExpr args.head!
         if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
         return (s!"(Int.ofNat ({x}).length)", .int)
@@ -1164,6 +1248,8 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     | .top => fail s "'continue' outside a loop"
   | .assign s op lhs rhs => transAssign depth s op lhs rhs
   | .incDec s op target =>
+    if target matches .index .. then
+      return ← transAssign depth s (if op == "++" then "+=" else "-=") [target] [.lit s .int "1"]
     if let .selector _ (.ident _ _) _ := target then
       let sym := if op == "++" then "+" else "-"
       return ← transAssign depth s "=" [target] [.binary s sym target (.lit s .int "1")]
@@ -1241,7 +1327,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       let dst ← if op == ":=" then inCurrentScope n else lookupLocal n
       if let some l := dst then
         if l.rangeBinder then fail s "cannot assign to a range variable"
-        if l.ownedPointer || (l.ty matches .localMap ..) then fail s "cannot reassign a local pointer or map"
+        if l.ownedPointer || !l.mapFields.isEmpty || (l.ty matches .localMap ..) then fail s "cannot reassign a local pointer or map"
   match op, lhs, rhs with
   | ":=", [.ident _ n], [.unary _ "&" (.composite cs (some ty) elts)] =>
     let (v, t) ← transComposite cs ty elts
@@ -1260,29 +1346,50 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     let .named tn := l.ty | fail s "expected a struct"
     let some (_, ft) := (← structFields tn).find? (·.1 == field) | fail s "unknown field"
     return [indent depth s!"{l.lean} := \{ {l.lean} with {leanName field} := {← transExprAs value ft} }"]
-  | ":=", [.ident _ n], [.call _ (.ident _ "make") [.mapType _ k v] _] =>
-    if (← lookupLocal "make").isSome then fail s "expected the built-in make"
-    let kt ← resolveType k
-    let vt ← resolveType v
-    unless [kt, vt].all (fun t => [Ty.int, .bool, .string].contains t) do
-      fail s "local maps need int, bool or string keys and values"
-    let l ← declare n (.localMap kt vt)
+  | ":=", [.ident _ n], [e@(.call _ (.ident _ "make") (.mapType .. :: _) _)] =>
+    let t ← madeMap e
+    let l ← declare n t
     return [indent depth s!"let mut {l.lean} : {← leanType l.ty} := []"]
-  | "=", [.index _ (.ident _ n) key], [value] =>
-    let some l ← lookupLocal n | fail s "unknown local map"
-    let .localMap kt vt := l.ty | fail s "only local map writes are supported here"
-    return [indent depth s!"{l.lean} := ({← transExprAs key kt}, {← transExprAs value vt}) :: {l.lean}"]
-  | _, [a, b], [.index _ (.ident _ n) key] =>
-    if let some l ← lookupLocal n then
-      if let .localMap kt vt := l.ty then
+  | ":=", [.ident _ n], [.composite _ (some (.ident _ tn)) elts] =>
+    if let some { type := .structType _ fs, file, .. } ← lookupType tn then
+      let fields := structFieldNames fs
+      if fields.any (fun f => f.2 matches .mapType ..) then
+        let mut maps := []
+        for (field, ty) in fields do
+          let .mapType pos k v := ty | fail ty.span "only map fields are supported here"
+          let t ← inFile file (mapType pos k v)
+          let some init := elts.findSome? (fun e => match e with
+            | .keyValue _ (.ident _ f) val => if f == field then some val else none
+            | _ => none) | fail s "a local map field needs make"
+          unless (← madeMap init) == t do fail s "expected the declared map type"
+          maps := (field, t) :: maps
+        modify fun st => { st with mapOwners := tn :: st.mapOwners }
+        let l ← declare n (.named tn) (mapFields := maps)
+        return [indent depth s!"let mut {l.lean} : {leanName tn} := \{}"]
+  | _, [.index _ obj key], [value] =>
+    let some m ← mapPlace? obj | fail s "only local map writes are supported here"
+    let k ← transExprAs key m.key
+    let v ← transExprAs value m.value
+    if op == "=" then return [indent depth (m.write s!"({k}, {v})")]
+    let sym := (op.dropEnd 1).toString
+    unless arithOps.contains sym && (← underlying m.value) == .int do
+      fail s "unsupported map update"
+    let tmp ← freshName "mapKey"
+    let old := s!"((_root_.List.lookup {tmp} {m.read}).getD 0)"
+    let pair := s!"({tmp}, _root_.tolean.Go.wrap64 ({old} {sym} {v}))"
+    return [indent depth s!"let {tmp} : {← leanType m.key} := {k}", indent depth (m.write pair)]
+  | _, [a, b], [.index _ obj key] =>
+    if let some m ← mapPlace? obj then
+        let kt := m.key
+        let vt := m.value
         unless op == ":=" || op == "=" do fail s "expected a map lookup assignment"
         let pkg := (← get).pkg
         let reserved := pkg.values.map (leanName ·.name) ++ pkg.funcs.map (leanName ·.name) ++
           pkg.types.map (leanName ·.name)
         modify fun st => { st with used := reserved ++ st.used }
         let tmp ← freshName "entry"
-        let zero ← if vt == .bool then pure ".false" else zeroOf vt
-        let mut lines := [indent depth s!"let {tmp} := _root_.List.lookup {← transExprAs key kt} {l.lean}"]
+        let zero ← mapZero vt
+        let mut lines := [indent depth s!"let {tmp} := _root_.List.lookup {← transExprAs key kt} {m.read}"]
         for (target, ty, value) in [(a, vt, s!"{tmp}.getD {zero}"), (b, Ty.bool, s!"{tmp}.isSome")] do
           let .ident _ name := target | fail s "map lookup results need local names"
           if name == "_" then continue
@@ -1443,7 +1550,11 @@ def transType (td : TypeDef) : TM String := do
     let mut basic := true
     let mut names := []
     for (fname, ty) in structFieldNames fields do
-      let t ← resolveType ty
+      let t ← match ty with
+        | .mapType pos k v => do
+          unless (← get).mapOwners.contains td.name do fail pos "this type is not supported"
+          mapType pos k v
+        | _ => resolveType ty
       let lt ← leanType t
       -- A field hides a type with its name in its own default value and in
       -- the lines after it.
@@ -1452,7 +1563,7 @@ def transType (td : TypeDef) : TM String := do
       -- A named type over a basic type, such as `type N int`, is an
       -- `abbrev` of it, so it counts as its underlying type.
       match ← underlying t with
-      | .int | .bool | .string => pure ()
+      | .int | .bool | .string | .byte => pure ()
       | _ => basic := false
       lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
@@ -1506,7 +1617,7 @@ def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := f.updatesReceiver
   let assigned := assignedNames false f.body ++ (if update then (f.recv.map (·.1)).toList else [])
-  modify fun s => { s with file := f.file, scopes := [[]], used := [], receiver := none }
+  modify fun s => { s with file := f.file, scopes := [[]], used := (s.pkg.values.map (leanName ·.name)), receiver := none }
   modify fun s => { s with fnName := leanName f.name, loopCount := 0 }
   let isPanic := (← get).panicking.contains f.name
   modify fun s => { s with inEffectful := isEff, inPanicking := isPanic, mutNames := assigned }
@@ -1514,6 +1625,7 @@ def transFunc (f : FuncDef) : TM String := do
   modify fun s => { s with results }
   let mut params := #[]
   if let some (r, t) := f.recv then
+    let _ ← resolveType (.ident f.span t)
     let l ← declare r (.named t) update
     if update then
       if isEff || isPanic || r == "_" then fail f.span "unsupported pointer receiver update"

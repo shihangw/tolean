@@ -81,12 +81,21 @@ Two forms of local mutation work in ordinary translation, without certificates:
   results. The Lean method returns the updated struct, so `c.Inc()` replaces
   `c` with that result. The method can assign its fields. It cannot update
   the pointer inside a `range` loop.
-- A local `m := make(map[int]int)` supports `m[k] = v` and `v, ok := m[q]`.
-  The newest write wins. A missing key gives the zero value and `false`,
-  while a stored zero gives zero and `true`. Keys and values can be `int`,
-  `int64`, `bool` or `string`. Map iteration is not supported.
+- A local `m := make(map[int]int)` supports `m[k] = v`, `m[q]` and
+  `v, ok := m[q]`. The newest write wins. A missing key gives the zero
+  value and `false`, while a stored zero gives zero and `true`. An integer
+  update such as `m[k] += 1` evaluates the key once. `len(m)` counts distinct
+  keys. A size hint can be a name or a literal.
 
-Neither the pointer nor the map can be copied or escape the function.
+Map keys and values can be integers (`int`, `int64` or `byte`), booleans or
+strings. They can also be arrays of these types or flat structs with named
+fields of these types. A local struct such as `s := Store{items: make(map[int]int)}`
+can hold maps if every field starts with its own `make`. Use `s.items[k]` as
+you would `m[k]`.
+
+Neither the pointer nor the map can be copied or escape the function. This
+also rules out copies of the struct that holds the map, because both copies
+would share the map. Map iteration is not supported.
 
 The generated code imports `tolean/Go/Spec/Basic.lean`, the trusted model of
 Go values. Review it with care.
