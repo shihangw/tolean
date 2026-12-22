@@ -199,6 +199,16 @@ func (g *gen) hoisted(write func()) {
 	g.ordinary, g.noDivide = ordinary, noDivide
 }
 
+// stringOp writes the operands of a concatenation or a comparison of
+// strings, which gc computes before an ordinary check written earlier. After
+// one they have no check. Their own checks still count as ordinary.
+func (g *gen) stringOp(write func()) {
+	noDivide := g.noDivide
+	g.noDivide = noDivide || g.ordinary
+	write()
+	g.noDivide = noDivide
+}
+
 func (g *gen) fresh() string {
 	g.next++
 	return fmt.Sprintf("v%d", g.next)
@@ -595,8 +605,12 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		}
 		return "(" + a + " " + op + " " + b + ")", false
 	case tString:
-		a, ca := g.expr(t, depth-1)
-		b, cb := g.expr(t, depth-1)
+		var a, b string
+		var ca, cb bool
+		g.stringOp(func() {
+			a, ca = g.expr(t, depth-1)
+			b, cb = g.expr(t, depth-1)
+		})
 		return "(" + a + " + " + b + ")", ca && cb
 	default:
 		// `==` or `!=` on two struct locals, or on one and the zero struct.
@@ -646,8 +660,17 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 				}
 				return "(" + a + " " + op + " " + b + ")", false
 			}
-			a, ca := g.expr(et, depth-1)
-			b, cb := g.expr(et, depth-1)
+			var a, b string
+			var ca, cb bool
+			write := func() {
+				a, ca = g.expr(et, depth-1)
+				b, cb = g.expr(et, depth-1)
+			}
+			if et == tString {
+				g.stringOp(write)
+			} else {
+				write()
+			}
 			return "(" + a + " " + op + " " + b + ")", ca && cb
 		}
 	}
@@ -1918,6 +1941,7 @@ accepted bool
 const safePrefixSource = "type Atom struct { V int }\ntype BoolFirst struct { B bool; I int }\nfunc F(i int, j int) int {\nys := []int{0,1}\nv := BoolFirst{Atom{ys[i]} == Atom{0}, ys[j]}\nreturn v.I\n}\n"
 
 var regressionCases = []regression{
+{name: "append to an indexed slice", source: "func F(x int) int {\nxss := [][]int{[]int{1}}; ys := []int{1}; v := append(xss[13], ys[x]); return len(v)\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 1"},
 {name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
 {name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
 {name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
@@ -2028,6 +2052,36 @@ want: "index out of range [4] with length 0",
 {
 name: "struct comparison before a selected literal",
 source: "type P struct{ V int }\ntype E struct {\n\tN int\n\tB bool\n}\n\nfunc F() bool {\n\tps := []P{P{V: 0}}\n\tys := []int{}\n\tzs := []string{}\n\tx := 3\n\treturn (ps[x] == ps[0]) == E{B: ps[4] == ps[0]}.B && len(ys) == len(zs)\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "concatenation after an index in a call",
+source: "//go:noinline\nfunc G(a int, s string) bool { return a == len(s) }\n\nfunc F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn G(ys[x], \"a\"+ss[4])\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "concatenation in a string order",
+source: "func F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn ss[x] < \"a\"+ss[4] && len(ys) == 0\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "string comparison after an index",
+source: "func F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn (ys[x] == 0) == (ss[4] == ss[0])\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "selected literal after an index in a call",
+source: "type P struct{ V int }\n\n//go:noinline\nfunc G(a int, b int) bool { return a == b }\n\nfunc F() bool {\n\tys := []int{1}\n\tx := 3\n\treturn G(ys[x], P{V: ys[4]}.V)\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "struct literal after an index in a call",
+source: "type P struct{ V int }\n\n//go:noinline\nfunc G(a int, p P) bool { return a == p.V }\n\nfunc F() bool {\n\tys := []int{1}\n\tx := 3\n\treturn G(ys[x], P{V: ys[4]})\n}\n",
+want: "index out of range [4] with length 1",
+},
+{
+name: "computed value after an element in append",
+source: "func F() bool {\n\txs := []int{}\n\tys := []int{1}\n\tx := 3\n\txs = append(xs, ys[x], ys[4]+1)\n\treturn len(xs) == 2\n}\n",
 want: "index out of range [4] with length 1",
 },
 {

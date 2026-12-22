@@ -2195,6 +2195,27 @@ def isCall (p : Program) : Expr → Bool
   | .call _ (.ident _ f) _ _ => (builtin p f matches some .len) || (p.funcs.lookup f).isSome
   | _ => false
 
+/-- An element, a field or a name, whose value gc reads only when it stores
+the arguments of `append`. -/
+def isRead : Expr → Bool
+  | .paren _ e => isRead e
+  | .ident _ _ | .lit _ _ _ | .index _ _ _ | .selector _ _ _ => true
+  | _ => false
+
+/-- `isRead`, where gc reads every index then too. It computes `ys[i]+1` in
+`ys[ys[i]+1]` earlier, but `i+1` in `ys[i+1]` has no check, so that is one. -/
+def isPlainRead : Expr → Bool
+  | .ident _ _ | .lit _ _ _ => true
+  | .paren _ e | .selector _ e _ => isPlainRead e
+  | .index _ a b => isPlainRead a && (isPlainRead b || noCheck b)
+  | _ => false
+where
+  noCheck : Expr → Bool
+    | .ident _ _ | .lit _ _ _ => true
+    | .paren _ e | .unary _ _ e => noCheck e
+    | .binary _ op a b => op != "/" && op != "%" && noCheck a && noCheck b
+    | _ => false
+
 /-- Whether the index value of `x[i] = e` comes before `e`. gc evaluates
 calls first, from left to right, then arithmetic index values, unary minus
 and fields of struct literals, and then the rest of the right side. So an

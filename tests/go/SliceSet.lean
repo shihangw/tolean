@@ -93,6 +93,43 @@ private def compared (body : String) : String :=
 #guard refused (compared "return E{B: ps[13] == ps[0]}.N + len(zs[x])")
 #guard refused (compared "v := (ps[13] == ps[0]) == E{B: ps[x] == ps[0]}.B; if v { return 1 }; return 0")
 #guard agree (compared "return E{B: P{ys[13]} == P{0}}.N + len(zs[x])") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+-- gc concatenates and compares strings with calls of its runtime, so it does
+-- that before the ordinary checks to their left.
+private def text (body : String) : String :=
+  "type S struct { A string; B string }\nfunc Two(a string, b string) int { return len(a) + len(b) }\nfunc G(a int, b string) int { return a + len(b) }\nfunc F(x int) int {\nss := []string{\"a\"}; ys := []int{1}; " ++ body ++ "\n}\n"
+#guard refused (text "v := (ys[13] == 0) == (ss[x] < ss[0]); if v { return 1 }; return 0")
+#guard refused (text "v := (ys[13] == 0) == (ss[x] == ss[0]); if v { return 1 }; return 0")
+#guard refused (text "if ss[13] < \"a\"+ss[x] { return 1 }; return 0")
+#guard refused (text "ss = append(ss, ss[13], \"a\"+ss[x]); return len(ss)")
+private def refusedCall (body : String) : Bool :=
+  match parseDecls (text body) with
+  | .ok ds => (Pure.translateFuncs ds ["Two", "G", "F"]).map (·.2.name) == ["Two", "G"]
+  | .error _ => false
+#guard refusedCall "return Two(ss[13], \"a\"+ss[x])"
+#guard refusedCall "return G(ys[13], \"a\"+ss[x])"
+-- A whole literal comes before the earlier arguments too, also in `append`.
+#guard match parseDecls "type P struct { V int }\nfunc G(a int, p P) int { return a + p.V }\nfunc F(x int) int {\nys := []int{1}; return G(ys[13], P{ys[x]})\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["G", "F"]).map (·.2.name) == ["G"]
+  | .error _ => false
+#guard refused "type P struct { V int }\nfunc F(x int) int {\nps := []P{P{0}}; ys := []int{1}; ps = append(ps, ps[13], P{ys[x]}); return len(ps)\n}\n"
+-- `append` reads a plain element after it computes the other values.
+#guard refused (fn "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13], ys[x]+1); return len(xs)")
+#guard refused (fn "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13], int(ys[x])); return len(xs)")
+#guard panics "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13]+1, ys[x]); return len(xs)" 677 "runtime error: index out of range [13] with length 1"
+#guard panics "xs := []int{1}; ys := []int{1}; xs = append(xs, ys[13], ys[x+1]); return len(xs)" 676 "runtime error: index out of range [13] with length 1"
+#guard panics "ys := []int{1}; xs := []int{ys[13], ys[x]+1}; return len(xs)" 677 "runtime error: index out of range [13] with length 1"
+-- A slice bound comes before a string operation, which comes before the index.
+#guard panics "vs := []string{\"xyz\"}; return len(vs[:][int64((\"a\"+vs[x])[0])-97])" 677 "runtime error: index out of range [677] with length 1"
+#guard check "vs := []string{\"xyz\"}; return len(vs[:][int64((\"a\"+vs[x])[0])-97])" 0 3
+#guard refused (text "if (ys[x:][0] == 0) == (ss[1] == ss[0]) { return 1 }; return 0")
+-- gc compares with `""` by length, in order.
+#guard agree (text "v := (ys[13] == 0) == (ss[x] == \"\"); if v { return 1 }; return 0") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+#guard refused (text "v := (ys[13] == 0) == (\"a\"+ss[x] == \"\"); if v { return 1 }; return 0")
+-- A concatenation inside another or inside `==`, a field and a result stay in order.
+#guard agree (text "if ss[13] == \"a\"+ss[x] { return 1 }; return 0") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+#guard agree (text "return len(ss[13] + (\"a\"+ss[x]))") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+#guard agree (text "v := S{A: ss[13], B: \"a\"+ss[x]}; return len(v.B)") ["F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
+#guard agree (text "return Two(ss[13]+\"a\", ss[x])") ["Two", "F"] 677 (.error (.str "runtime error: index out of range [13] with length 1"))
 -- gc computes an index that cannot panic early, and checks it after the value.
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 677 "runtime error: index out of range [677] with length 1"
 #guard panics "xs := []int{1}; ys := []int{1}; xs[ys[x+1]] = ys[x]; return 0" 0 "runtime error: index out of range [1] with length 1"
@@ -121,12 +158,16 @@ private def hoistedPrefix := "type Atom struct { V int }\ntype BoolFirst struct 
 #guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 1] (.ok (.int 1))
 #guard agreeInputs hoistedPrefix ["F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
 #guard agreeInputs hoistedPrefix ["F"] [.int 1, .int 0] (.ok (.int 0))
--- Materialization is local to a call argument, unlike lexical-call checks.
-private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(i int, j int) int {\nys := []int{0,1}; return Sum(ys[i], Atom{ys[j]}.V)\n}\n"
+-- A selected literal comes before the other arguments of a call, unless gc
+-- inlines the call. Only the order that holds in both cases is accepted.
+private def callFields := "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(i int, j int) int {\nys := []int{0,1}; return Sum(Atom{ys[i]}.V, ys[j])\n}\n"
 #guard agreeInputs callFields ["Sum", "F"] [.int 13, .int 677] (.error (.str "runtime error: index out of range [13] with length 2"))
 #guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 1] (.ok (.int 1))
 #guard agreeInputs callFields ["Sum", "F"] [.int 0, .int 677] (.error (.str "runtime error: index out of range [677] with length 2"))
 #guard agreeInputs callFields ["Sum", "F"] [.int 1, .int 0] (.ok (.int 1))
+#guard match parseDecls "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(ys[13], Atom{ys[j]}.V)\n}\n" with
+  | .ok ds => (Pure.translateFuncs ds ["Sum", "F"]).map (·.2.name) == ["Sum"]
+  | .error _ => false
 #guard match parseDecls "type Atom struct { V int }\nfunc Sum(a int, b int) int { return a+b }\nfunc F(j int) int {\nys := []int{0,1}; return Sum(0, ys[13] + Atom{ys[j]}.V)\n}\n" with
   | .ok ds => (Pure.translateFuncs ds ["Sum", "F"]).map (·.2.name) == ["Sum"]
   | .error _ => false
