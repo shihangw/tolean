@@ -599,6 +599,13 @@ type B struct{ N int }
 func (b *B) Add(n int) int { b.N += n; return b.N }
 func ap(i I) int { return i.Add(2) }
 func F() int { a := &A{N: 1}; k := ap(a); return a.N*10+k }`, `Example.F == 33`, ""},
+		{"F", `func F() int { xs := make([]int, 1); _ = xs[99]; return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [99] with length 1"`, ""},
+		{"F", `func F() int { c := -1; _ = make([]int, 0, c); return 42 }`, `Shown.text Example.F == "panic: runtime error: makeslice: cap out of range"`, ""},
+		{"F", `func F() int { a, _ := 1, make([]int, 2)[0]; xs := make([]int, 1); b, _ := 1, xs[9]; return a+b }`, `Shown.text Example.F == "panic: runtime error: index out of range [9] with length 1"`, ""},
+		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
+func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
+func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},

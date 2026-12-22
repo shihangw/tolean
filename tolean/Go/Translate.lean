@@ -1662,7 +1662,8 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
   let mut lines := []
   for (l, (v, t)) in lhs.zip vals do
     match l with
-    | .ident _ "_" => pure ()
+    -- The value can still panic.
+    | .ident _ "_" => lines := lines ++ [indent depth s!"let _ := {v}"]
     | .ident _ n =>
       let existing ← if op == ":=" then inCurrentScope n else lookupLocal n
       match existing with
