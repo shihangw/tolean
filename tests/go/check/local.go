@@ -71,6 +71,23 @@ const k = 7`, `Example.F == 56`, ""},
 		{"F", `func at(n int) int { xs := []int{1}; return xs[n] }
 var P = at(0)
 func F() int { return P }`, "", "the first value of 'P' can panic"},
+		{"F", `func F(ys []int) []int { return append([]int{}, ys...) }`, "", "passing a slice with '...' is not supported"},
+		// `append` can write to an array that another slice shares (#547).
+		{"F", `func F() int { base := make([]int, 0, 4); a := append(base, 1); b := append(base, 2); return a[0]*10 + b[0] }`, "", "append can write to an array that another slice shares"},
+		{"F", `func F() int { xs := make([]int, 0, 4); ys := xs; ys = append(ys, 1); xs = append(xs, 2); return ys[0] }`, "", "another name can share the slice 'ys'"},
+		{"F", `func F() int { base := make([]int, 0, 4); base = append(base, 1); a := append(base, 2); base = append(base, 3); return a[1] }`, "", "another name can share the slice 'base'"},
+		{"F", `func add(p []int, v int) []int { return append(p, v) }
+func F() int { base := make([]int, 0, 4); a := add(base, 1); b := add(base, 2); return a[0]*10 + b[0] }`, "", "'add' appends to this argument"},
+		{"F", `type S struct{ n int }
+func (s S) Add(p []int, v int) []int { return append(p, v) }
+func F() int { s := S{}; base := make([]int, 0, 4); a := s.Add(base, 1); b := s.Add(base, 2); return a[0]*10 + b[0] }`, "", "'S.Add' appends to this argument"},
+		{"F", `type S struct{ xs []int }
+func F() int { s := S{xs: make([]int, 0, 4)}; t := s; s.xs = append(s.xs, 1); t.xs = append(t.xs, 2); return s.xs[0] }`, "", "append can write to an array that another slice shares"},
+		{"F", `func F() ([]int, []int) { xs := make([]int, 0, 4); return append(xs, 7), append(xs, 8) }`, "", "append can write to an array that another slice shares"},
+		{"F", `func F() []int { xs := []int{}; for i := 0; i < 3; i++ { xs = append(xs, i) }; return append(xs, 9) }`, `Example.F == [0,1,2,9]`, ""},
+		{"F", `func F() ([]int, int) { var xs []int; xs = append(xs, 7); return append(xs, 8), 3 }`, `Example.F == ([7,8],3)`, ""},
+		{"F", `func add(p []int, v int) []int { return append(p, v) }
+func F() []int { return add(append([]int{}, 1), 2) }`, `Example.F == [1,2]`, ""},
 		// Go evaluates an operator on constants exactly (#549).
 		{"F", `func F() bool { return 9223372036854775807+1 > 0 }`, `Example.F == true`, ""},
 		{"F", `const K = 9223372036854775807

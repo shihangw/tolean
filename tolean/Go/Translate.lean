@@ -103,6 +103,8 @@ structure Local where
   borrowed : Bool := false
   /-- A slice that started as `[]T{…}`, `make` or `var`. -/
   freshSlice : Bool := false
+  /-- A parameter of the function being written. -/
+  isParam : Bool := false
 deriving Inhabited
 
 /-- What `return`, `break` and `continue` mean where a statement stands. -/
@@ -174,6 +176,11 @@ structure TState where
   /-- The functions and variables of the package that the output already
   defines. -/
   written : List String := []
+  /-- The functions that append to a slice parameter, with the positions of
+  those parameters. -/
+  appending : List (String × List Nat) := []
+  /-- The local slices that the statement being written may append to. -/
+  appendTo : List String := []
 
 abbrev TM := StateT TState (Except String)
 
@@ -790,9 +797,10 @@ def freshName (base : String) (added := true) : TM String := do
   return name
 
 def declare (go : String) (ty : Ty) (ownedPointer := false) (rangeBinder := false)
-    (mapFields : List (String × Ty) := []) (borrowed := false) (freshSlice := false) : TM Local := do
+    (mapFields : List (String × Ty) := []) (borrowed := false) (freshSlice := false)
+    (isParam := false) : TM Local := do
   let lean ← if go == "_" then pure "_" else freshName go (added := false)
-  let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields, borrowed, freshSlice }
+  let l : Local := { go, lean, ty, ownedPointer, rangeBinder, mapFields, borrowed, freshSlice, isParam }
   modify fun s => match s.scopes with
     | top :: rest => { s with scopes := (l :: top) :: rest }
     | [] => { s with scopes := [[l]] }
@@ -949,6 +957,16 @@ def mustFollow (s : Span) (n : String) : TM Unit := do
   unless (← get).written.contains n do
     fail s s!"the output must define '{n}' before this use, which recursion prevents; a recursive function is not supported"
 
+/-- Fail when a call of `f` can append to an array that another name shares.
+`append` writes past the length of its argument when the capacity allows it
+(Go specification, "Appending to and copying slices"), so the argument must
+be a new slice. -/
+def guardAppending (f : FuncDef) (args : List Expr) : TM Unit := do
+  for i in ((← get).appending.lookup f.name).getD [] do
+    if let some a := args[i]? then
+      unless Uses.isNewSlice a do
+        fail a.span s!"'{f.name}' appends to this argument, and another name can share its array, so the argument must be a new slice"
+
 def builtin (n : String) : TM Bool := do
   let pkg := (← get).pkg
   return (← lookupLocal n).isNone && !pkg.funcs.any (·.name == n) &&
@@ -1014,7 +1032,8 @@ def functionArg (a : Expr) (t : Ty) : TM String := do
     return l.lean
   let st ← get
   let some f := st.pkg.funcs.find? (·.name == n) | fail s "only a named function can be passed here"
-  if st.effectful.contains n || st.panicking.contains n || (st.mutating.lookup n).isSome then
+  if st.effectful.contains n || st.panicking.contains n || (st.mutating.lookup n).isSome ||
+      (st.appending.lookup n).isSome then
     fail s s!"'{n}' has effects, can panic or writes to an argument, so it cannot be passed as a value"
   unless f.typeParams.isEmpty do fail s "a generic function cannot be passed as a value"
   unless (← f.params.mapM fun (_, ty) => paramType f ty) == (match t with | .func ps _ => ps | _ => []) &&
@@ -1206,7 +1225,8 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
   | .composite s (some ty) elts => transComposite s ty elts
-  | .call s callee args _ =>
+  | .call s callee args spread =>
+    if spread then fail s "passing a slice with '...' is not supported"
     let (x, t) ← early s (transPureCall s callee args)
     if t matches .pointer .. then fail s "a new pointer needs its own local"
     return (x, t)
@@ -1283,6 +1303,15 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       return (s!"({leanName name}{argStrs})", resultTy results)
     | none =>
       if name == "append" then
+        unless Uses.isNewSlice args.head! do
+          let allowed ← match args.head! with
+            | .ident _ n => do
+              let st ← get
+              modify fun st => { st with appendTo := st.appendTo.erase n }
+              pure (st.appendTo.contains n)
+            | _ => pure false
+          unless allowed do
+            fail s "append can write to an array that another slice shares, so only a new slice, 'xs = append(xs, …)' and 'return append(xs, …)' on a local slice are supported"
         let count := (← get).indexes.length
         let (xs, t) ← transExpr args.head!
         -- Go computes every value before it indexes the first argument, and
@@ -1357,6 +1386,7 @@ no index may stand before the call in the statement. -/
 partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
     TM (String × List (String × Ty)) := do
   mustFollow s f.name
+  guardAppending f args
   let before := (← get).sawIndex
   let mut out : Array (String ⊕ (Expr × Ty)) := #[]
   let mut typed : List (Expr × Ty × Ty) := []
@@ -1617,12 +1647,24 @@ def keepsNoneIn (names : List String) : Expr → Bool
   | .ident _ f => names.contains f
   | _ => false
 
+/-- The functions that return `append(p, …)` for a slice parameter `p`, with
+the positions of those parameters. Such a call can write to the array of its
+argument, past the argument's length. -/
+def findAppending (pkg : Pkg) : List (String × List Nat) :=
+  pkg.funcs.filterMap fun f =>
+    let grown := assignedNames (fun _ => none) (fun
+      | .call _ (.ident _ "append") (.ident _ n :: _) _ => [n]
+      | _ => []) f.body
+    let at_ := f.params.zipIdx.filterMap fun ((n, _), i) => if grown.contains n then some i else none
+    if at_.isEmpty then none else some (f.name, at_)
+
 /-- The functions that neither store nor return a parameter, and `len`. -/
 def findKeepsNone (pkg : Pkg) : List String := Id.run do
+  let appending := (findAppending pkg).map (·.1)
   let mut names := if pkg.funcs.any (·.name == "len") then [] else ["len"]
   for _ in pkg.funcs do
     names := names ++ pkg.funcs.filterMap fun f =>
-      if f.recv.isSome || names.contains f.name then none else
+      if f.recv.isSome || names.contains f.name || appending.contains f.name then none else
         let kept := Uses.shared (keepsNoneIn (names.filter fun n => !f.params.any (·.1 == n))) f.body ++
           assignedNames (fun _ => none) (fun e => match e with
             | .ident _ n => [n]
@@ -1659,6 +1701,17 @@ def writableSlice (s : Span) (n : String) : TM (Local × Ty) := do
     if (← get).pkg.funcs.any fun f => f.name == name || f.params.any (·.1 == name) then
       fail s s!"a write to a slice needs the built-in '{name}'"
   return (l, elem)
+
+/-- Allows `return append(xs, …)` when no other name of the function can share
+`xs`. A parameter counts, because `guardAppending` checks its callers. -/
+def allowReturnedAppends (results : List Expr) : TM Unit := do
+  let mut names := []
+  if ← builtin "append" then
+    for r in results do
+      if let .call _ (.ident _ "append") (.ident _ n :: _) _ := r then
+        if let some l ← lookupLocal n then
+          if (l.freshSlice || l.isParam) && !(← get).shared.contains n then names := n :: names
+  modify fun st => { st with appendTo := names }
 
 /-- The slice, the index and the fields of a target such as `xs[i].V.N`. -/
 def elementTarget : Expr → Option (String × Expr × List String)
@@ -1817,6 +1870,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     let some f := pkg.funcs.find? (·.name == name) | return none
     if let some positions := (← get).mutating.lookup name then
       mustFollow s name
+      guardAppending f args
       let before := (← get).sawIndex
       let mut argStrs := #[]
       let mut targets := []
@@ -1862,6 +1916,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
       argStrs := argStrs.push (← adapter a.span iface tn)
     let some (l, _) := target | return none
     mustFollow s name
+    guardAppending f args
     if ((ifaceParams pkg f).filter id).length != 1 then
       fail s "only one interface argument can be a local struct"
     if (← get).panicking.contains name then fail s s!"'{name}' can panic, so it cannot take a local struct"
@@ -2006,6 +2061,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     | some (action, _) => return [indent depth s!"let _ ← {action}"]
     | none => fail s "only calls with effects can stand alone"
   | .ret s results =>
+    allowReturnedAppends results
     if let [r] := results then
       if let some (lines, vals) ← transUpdateCall? depth r then
         if vals.length != (← get).results.length then fail s "the number of results does not match"
@@ -2145,6 +2201,11 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
 
 partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List Expr)
     (compound := false) : TM (List String) := do
+  modify fun st => { st with appendTo := [] }
+  if let ("=", [.ident ns n], [.call _ (.ident _ "append") (.ident _ m :: _) _]) := (op, lhs, rhs) then
+    if n == m && (← builtin "append") then
+      discard (writableSlice ns n)
+      modify fun st => { st with appendTo := [n] }
   for target in lhs do
     if let .ident _ n := target then
       let dst ← if op == ":=" then inCurrentScope n else lookupLocal n
@@ -2521,7 +2582,7 @@ def transFunc (f : FuncDef) : TM String := do
       discard (declare n .erased)
       continue
     let written := positions.contains i
-    let l ← declare n t (freshSlice := written)
+    let l ← declare n t (freshSlice := written) (isParam := true)
     if written then
       if (assignedNames nameRoot (fun _ => []) f.body).contains n then
         fail f.span s!"'{n}' is a slice argument that the function both writes to and replaces"
@@ -2724,6 +2785,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     updating := findUpdating pkg
     mutating := findMutating pkg
     keepsNone := findKeepsNone pkg
+    appending := findAppending pkg
     stateVar := stateVar.getD "State" }
   let (text, final) ← run.run init
   -- A struct that stands for an interface needs every method that the code

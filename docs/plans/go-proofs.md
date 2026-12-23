@@ -59,7 +59,7 @@ that the specification gives it. Each one is a bug under the first rule.
 
 | Divergence | Section of the specification | Issue |
 |---|---|---|
-| Two appends to one slice with spare capacity write to separate lists, also after `xs = append(xs, 1)` | Appending to and copying slices | #547 |
+| Fixed: two appends to one slice with spare capacity wrote to separate lists. An `append` is now refused when another slice can share the array that it writes to | Appending to and copying slices | #547 |
 | Fixed: two errors with the same text compared equal. A package-level error now has an [identity](../decisions/2026-12-22-go-error-identity.md), and other comparisons of two errors are refused | Comparison operators, and the documentation of `errors.New` | #548 |
 | Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
 | An `init` function is ignored | Package initialization | #559 |
@@ -81,7 +81,7 @@ translation writes it. A section that the audit did not probe says so.
 | Variables, the zero value | Locals of the supported types | | |
 | Boolean, numeric and string types | `bool`, `int`, `int64`, `string` | | `int8` to `int32`, the unsigned types, `byte`, `rune`, floats, complex numbers; the length of a string in bytes was not probed, because the probe needed `\u` |
 | Array types | | | All of it. Arrays are values, so an assignment copies |
-| Slice types | A list, for a slice with one name | `make` with a length, shared slices, wrong (#547) | Capacity, `cap`, a nil slice as distinct from an empty one |
+| Slice types | A list, for a slice with one name | `make` with a length | Shared slices, capacity, `cap`, a nil slice as distinct from an empty one |
 | Struct types | Structs of supported fields, `==`, zero values | | Embedded fields, a struct that a pointer reaches |
 | Pointer types | | A local pointer with no copy | A copied pointer, a pointer parameter, a nil pointer |
 | Function types | | A function parameter, as a pure Lean function | Function literals and closures |
