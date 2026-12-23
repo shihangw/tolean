@@ -15,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 theorem runCode_mono (R : Env) (c : Code) : Mono (runCode p · R c) := fun le => runCode_le le R c
 
@@ -75,7 +75,7 @@ theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} 
 `Spec/Eval.lean`. `int` has 64 bits, as it does there. -/
 theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     (calls : CallsAgree p q S f) {Γ Γ' : Ctx} {c : Code} (h : BasicCode p q S κ Γ c Γ') :
-    ∀ {b : Base S.start} {m : Store} {E : Eval.Env} {R : Env}, State p b m Γ E R →
+    ∀ {b : Base p S.start} {m : Store} {E : Eval.Env} {R : Env}, State p b m Γ E R →
       ∃ n, Ends p b κ Γ Γ' R (evalCode q f E c) (runCode p n R c m) := by
   induction h with
   | nil =>
@@ -197,7 +197,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨R', m₂, hd, s', he⟩ := s.declare h1 h2 (hv.first hk ht).2 ht
     refine ⟨0, R', m₂, ?_, s', he⟩
     simp [assignAll, s.head hn, hu, (hv.first hk ht).1, ofOption, map_apply, hd]
-  | @assign Γ sp sx x e k k' hx hb hk =>
+  | @assign Γ sp sx x e k k' hx hb hk hwr =>
     intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, _, _, ho, _⟩ := s.find hx sx 0
     simp only [evalCode, runCode]
@@ -211,14 +211,14 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.env hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, u, rfl, hv⟩ := hv
-    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hv hk hR
+    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hwr hv hk hR
     refine ⟨0, Ends.normal ?_ s' hE⟩
     simp [assignAll, map_apply, hm]
-  | @assignField Γ sp sl sx x f e ks k k' hx hd hf hb hk =>
+  | @assignField Γ sp sl sx x f e ks k k' hx hd hf hb hk hwr =>
     intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
-    obtain ⟨vs, a, ts, t, _, _, hR, T, hu, hT, _⟩ := s.assignField (k' := k') hx hd hf
+    obtain ⟨vs, a, ts, t, _, _, hR, T, hu, hT, _⟩ := s.assignField (k' := k') hx hwr hd hf
     have hos : operands p 3 R [.selector sl (.ident sx x) f] m =
         some (.ok [.place { addr := a } [.field f] T], m) := by
       have h1 : x ≠ "_" := (s.vars.find hx).1
@@ -234,7 +234,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, u, rfl, hv⟩ := hv
     obtain ⟨vs', a', ts', t', hE, hs, hR', T', hu', hT', h⟩ :=
-      (s.grow hm).assignField (k' := k') hx hd hf
+      (s.grow hm).assignField (k' := k') hx hwr hd hf
     obtain ⟨rfl, rfl⟩ : a = a' ∧ t = t' := by simpa [hR] using hR'
     obtain rfl : ts = ts' := by simpa [hu] using hu'
     obtain rfl : T = T' := by simpa [hT] using hT'
@@ -242,7 +242,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, ?_⟩
     simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], s', .refl _ _⟩
-  | @compound Γ sp sx op o x e k k' hop hx hb hk =>
+  | @compound Γ sp sx op o x e k k' hop hwr hx hb hk =>
     intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
     obtain ⟨n1, n2, hop'⟩ := compound_op hop
@@ -263,9 +263,9 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value hrun
       (fun le => .bind (eval_mono R e le) fun _ => .refl _) (fun _ => const_mono _)
       fun v w m' hm hv => ?_
-    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hv (.inl rfl) hR
+    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hwr hv (.inl rfl) hR
     exact ⟨0, R, m₂, by simp [map_apply, hm], s', .refl _ _⟩
-  | @incDec Γ sp sx op x hop hx =>
+  | @incDec Γ sp sx op x hop hx hwr =>
     intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
     refine ⟨2, ?_⟩
@@ -284,7 +284,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       have := binary_agrees (m := m) h1 h2 (Has.int ht hi) one
       rw [h3] at this
       obtain ⟨w, u, hv, h⟩ := this
-      obtain ⟨m', hm, s'⟩ := s.assign hx hv (.inl rfl) hR
+      obtain ⟨m', hm, s'⟩ := s.assign hx hwr hv (.inl rfl) hR
       exact ⟨m', by rw [bind_apply, h]; exact hm, s'⟩
     rcases hop with rfl | rfl
     · obtain ⟨m', hm, s'⟩ := key (o := .add) (sym := "+") rfl rfl rfl
@@ -424,9 +424,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact run_error ⟨n₁ + 1, hinit h₁⟩ ⟨e, m₁, rfl⟩
     · obtain ⟨R₁, m₁, h₁, s₁, Δ, D, hlen', hΔ, hD⟩ := h₁
       obtain ⟨lo, rfl⟩ : ∃ i, v = .int i := by
-        have := s₁.vars
-        generalize R₁.flatten = R₂ at this
-        cases this with | cons _ _ _ hv => cases hv; exact ⟨_, rfl⟩
+        obtain ⟨_, _, _, _, _, _, e, _, _, hv, _⟩ := s₁.vars.find (x := x) (k := .int)
+          (by simp)
+        obtain rfl := Option.some.inj ((List.lookup_cons_self ..).symm.trans e)
+        cases hv
+        exact ⟨_, rfl⟩
       obtain ⟨a, t, rfl⟩ : ∃ a t, R₁ = [(x, a, t)] :: R := by
         have hd : Δ.length = 1 := by
           have := congrArg List.length hΔ
@@ -437,8 +439,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         have hy : y = x := by
           have := s₁.vars
           rw [hD] at this
-          cases this
-          rfl
+          obtain ⟨_, _, _, _, _, _, e, _⟩ := this.uncons (by simpa using s.names.globals)
+          exact congrArg Prod.fst e
         subst hy
         exact ⟨a, t, s₁.names.ext (.cons rfl s.names) (by simpa using hD)⟩
       have hcong : Eval.eval q f E stop = Eval.eval q f ((x, .int lo) :: E) stop := by

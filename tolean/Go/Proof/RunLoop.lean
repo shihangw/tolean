@@ -16,7 +16,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 /-- In a bound that reads the names `rs`, `len` is the predeclared function. -/
 def LenBuiltin (q : Eval.Program) (S : Sigs) (rs : List String) : Prop :=
@@ -97,19 +97,21 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
   have hn := h.names
   have hb := h.base
   have ha' := h.above
-  cases h.vars with
-  | cons h1 h2 hl hv ht ha hr =>
-    refine ⟨m.length, _, ?_, hr.declare h1 h2 hv ht, (match hn with
+  obtain ⟨v, w, a, t, E, rfl, he, h1, h2, hl, hv, ht, ha, hr⟩ := h.vars.uncons hn.inner
+  cases he
+  · refine ⟨m.length, _, ?_, hr.declare h1 h2 hv ht, (match hn with
         | .function _ => .function rfl
         | .cons _ hn => .cons rfl hn),
-      hb.grow (List.prefix_append _ _), fun r hr => ?_⟩
+      hb.grow (List.prefix_append _ _), ?_⟩
     · simp [freshCopies, reads, bind_apply, map_apply, hl, ofOption, allocate, alloc]
       rfl
-    · simp only [List.flatten_cons, List.cons_append, List.nil_append, List.length_cons,
-        List.take_succ_cons] at hr
-      rcases List.mem_cons.mp hr with rfl | hr
-      · exact .inl hb.1.length_le
-      · exact ha' r (by simpa using .inr (by simpa using hr))
+    · have hne : R ≠ [] := by rintro rfl; have := hn.ne_nil.2; simp at this
+      rw [List.dropLast_cons_of_ne_nil hne] at ha' ⊢
+      intro d hd r hr
+      rcases List.mem_cons.mp hd with rfl | hd
+      · obtain rfl := List.mem_singleton.mp hr
+        exact hb.1.length_le
+      · exact ha' d (List.mem_cons_of_mem _ hd) r hr
 
 theorem upTo_next {i hi : Int} (h : i < hi) : upTo i hi = i :: upTo (i + 1) hi := by
   unfold upTo
@@ -157,13 +159,14 @@ theorem countedHead_inv {init post : Stmt} {sc sx : Span} {x : String} {start st
 /-- The variables after the loop variable is gone. -/
 theorem State.tail {Γ : Ctx} {R : Env} {x : String} {k : Kind} {r : String × Nat × Ty}
     {d : String × Eval.Val} (h : State p b m ([(x, k)] :: Γ) (d :: E) ([r] :: R))
-    (hn : Blocks p Γ R) :
+    (hn : Blocks p S.start Γ R) :
     State p b m Γ E R := by
   have ha := h.above
   have hb := h.base
-  cases h.vars with
-  | cons _ _ _ _ _ _ hr =>
-    exact ⟨hr, hn, hb, fun r hr => ha r (by simpa using .inr (by simpa using hr))⟩
+  obtain ⟨_, _, _, _, _, he, rfl, _, _, _, _, _, _, hr⟩ := h.vars.uncons hn.globals
+  cases he
+  · exact ⟨hr, hn, hb, fun d hd => ha d (by
+      rw [hn.dropLast]; exact List.mem_cons_of_mem _ hd)⟩
 
 /-- How a statement ends after a loop. -/
 def loopOut : Option (Core.Loop.Outcome Eval.Env (Except Eval.Val Eval.Val)) →
@@ -285,7 +288,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
 theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt}
     {sb sc sx sp sy : Span} (hr : Eval.boundReads stop = some reads) (hx : x ∉ reads)
-    (hlen : LenBuiltin q S reads) (blocks : Blocks p Γ R)
+    (hlen : LenBuiltin q S reads) (blocks : Blocks p S.start Γ R)
     (safe : Eval.countedBodySafe (x :: reads) (.block sb ss))
     (hb : Basic S (([(x, .int)] :: Γ).flatten.lookup ·) stop k)
     (hk : opKind .lt .int k = some .bool)
@@ -358,7 +361,9 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       | cons c E₂ =>
       obtain rfl : E'.drop (E'.length - E.length) = E₂ := drop_one_more he (by simp_all)
       obtain ⟨y, v⟩ := c
-      obtain rfl : y = x := by cases s₁.vars; rfl
+      obtain rfl : y = x := by
+        obtain ⟨_, _, _, _, _, e, _⟩ := s₁.vars.uncons blocks.globals
+        exact congrArg Prod.fst (List.cons.inj e).1
       obtain rfl : v = .int i := by simpa using hv
       generalize E'.drop (E'.length - E.length) = E₂ at *
       have hs₁ : Eval.eval q f ((y, .int i) :: E₂) stop = some (.ok (.int hi)) := by
@@ -368,7 +373,10 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain ⟨a', m₂, hf, s₂⟩ := s₁.fresh
       obtain ⟨n₂, h₂⟩ := post s₂
       have hir : InRange i := by
-        cases s.vars with | cons _ _ _ hv => cases hv; assumption
+        obtain ⟨_, _, _, _, _, e, _, _, _, _, hv, _⟩ := s.vars.uncons blocks.globals
+        cases e
+        cases hv
+        assumption
       have hw : wrap64 (i + 1) = i + 1 := wrap64_eq (by unfold InRange at *; omega)
       have hp : Eval.execStmt q f ((y, .int i) :: E₂) (.incDec sp "++" (.ident sy y)) =
           some (.normal ((y, .int (i + 1)) :: E₂)) := by

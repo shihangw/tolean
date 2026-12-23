@@ -15,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 open tolean.Go.Eval (BinOp)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 /-! ### `continue` -/
 
@@ -154,18 +154,18 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
   | define =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assign h1 h2 h3 =>
+  | assign h1 h2 h3 h4 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assignField h1 h2 h3 h4 h5 =>
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignField h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | compound h1 h2 h3 h4 =>
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | compound h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.compound h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | incDec h1 h2 =>
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.compound h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | incDec h1 h2 h3 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.incDec h1 h2)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.incDec h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | var =>
     intro _ _ E E' h
     simp only [Code.on] at h
@@ -405,9 +405,10 @@ theorem body_next {q : Eval.Program} {f : Nat} {x : String} {as : List Stmt} {s�
   rw [this, List.drop_left, lookup_set hv]
 
 theorem State.unblock {Γ : Ctx} {R : Env} (h : State p b m ([] :: Γ) E ([] :: R))
-    (hn : Blocks p Γ R) :
+    (hn : Blocks p S.start Γ R) :
     State p b m Γ E R :=
-  ⟨h.vars, hn, h.base, h.above⟩
+  ⟨h.vars, hn, h.base, fun d hd => h.above d (by
+    rw [hn.dropLast]; exact List.mem_cons_of_mem _ hd)⟩
 
 theorem fresh_empty (R : Env) : freshCopies ([] :: R) = pure ([] :: R) := by
   simp [freshCopies]
@@ -419,7 +420,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hf : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome)
     (hr : Eval.boundReads stop = some reads)
     (safe : Eval.countedStatementsSafe (Eval.whileIndex x :: reads) ss)
-    (hlen : LenBuiltin q S reads) (blocks : Blocks p Γ R)
+    (hlen : LenBuiltin q S reads) (blocks : Blocks p S.start Γ R)
     (hn : Proof.Unused.NoState q (Eval.whileIndex x))
     (hs : Eval.whileIndex x ∉ Eval.stmtsIdents ss) (hΓ : Γ.flatten.lookup x = some .int)
     (hb : Basic S (Γ.flatten.lookup ·) stop k) (hk : opKind .lt .int k = some .bool)

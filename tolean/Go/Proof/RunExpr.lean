@@ -340,10 +340,17 @@ that the code changes later. -/
 structure Start where
   store : Store := []
   changes : List Nat := []
+  /-- The variables of the package that code changes, when the function at hand uses
+  them, and whether it only reads them. -/
+  shared : List (String × Kind) := []
+  fixed : Bool := false
 
 /-- The store `m` has the objects of the start, up to the values of the variables that the
 code changes. -/
 def Start.In (G : Start) (m : Store) : Prop := Kept G.changes G.store m
+
+/-- The function at hand may assign `x`. -/
+def Start.Writes (G : Start) (x : String) : Prop := G.fixed = false ∨ G.shared.lookup x = none
 
 /-- No variable that the code changes is an array. -/
 def Start.NoArray (G : Start) : Prop :=
@@ -431,6 +438,10 @@ theorem Runs.one {k : Kind} {x : Core.Res Eval.Val Eval.Val} {n : Nat} {fn : Fun
     cases hv with | @cons _ v w t _ _ _ hv h' =>
     cases h'
     exact ⟨(w, t), m', by simp [invokeOne, bind_apply, h], hv, hm⟩
+
+/-- `S` for a function that uses no variable that code changes. -/
+def Sigs.plain (S : Sigs) : Sigs :=
+  { S with start := { S.start with shared := [], fixed := true } }
 
 /-- Each name of `S` has the same value in both, unless a variable of the
 function hides it. Evaluating it changes nothing in the store. -/

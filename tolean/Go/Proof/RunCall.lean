@@ -16,7 +16,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
 
 /-- The parameters have names, and types of the kinds `ks`. -/
 inductive BasicParams (p : Program) : List Param → List Kind → Prop where
@@ -48,7 +48,7 @@ def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : 
     q.funcs.lookup g = some (fn.params.map (·.1), .block sp fn.body) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧
     BasicParams p fn.params ks ∧
-    BasicCode p q S rs (paramCtx [[], []] fn.params ks) (.list fn.body) Γ
+    BasicCode p q S.plain rs (paramCtx [[], []] fn.params ks) (.list fn.body) Γ
 
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
@@ -275,13 +275,13 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     refine ⟨h1, h2, h2', fn, h3, fun vs ws m hm hv => ?_⟩
     have hl := hv.length
     have hp := h9.length
-    have start : Vars p m [] [] p.globals := .nil fun r hr => by
-      exact load_isSome hm (globals r hr)
-    have s : State p ⟨m, [], hm, [], by simp⟩ m [[], []] [] [[], p.globals] :=
-      ⟨by simpa using start, .function rfl,
+    have start : Vars p m [] [] p.globals :=
+      .nil (fun r hr => load_isSome hm (globals r hr)) .empty
+    have s : State p (G := S.plain.start) ⟨m, [], hm, [], by simp, by simp [Sigs.plain]⟩ m [[], []] [] [[], p.globals] :=
+      ⟨by simpa using start, .function (c := []) rfl,
         ⟨.of_prefix (List.prefix_refl _), by simp [Arrays]⟩, by simp⟩
     obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hv s
-    obtain ⟨n, h⟩ := code_agrees hw ih hb s
+    obtain ⟨n, h⟩ := code_agrees (S := S.plain) hw ih hb s
     refine ⟨n + 1, ?_⟩
     simp only [applyFunc, h4, List.length_map, bne_iff_ne, ne_eq,
       show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block]

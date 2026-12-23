@@ -13,7 +13,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m m₀ : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m m₀ : Store} {E : Eval.Env} {κ : List Kind}
 
 /-- The iterations of a `range` loop in `Spec/Eval.lean`. Each binds `y` to an
 item and runs `body`. -/
@@ -98,7 +98,7 @@ theorem leave_drop {E E₁ : Eval.Env} (h : E.length ≤ E₁.length) (x : Optio
   rcases x with _ | ⟨_ | _ | _ | _ | _⟩ <;> simp [leave] <;> omega
 
 /-- The state at the start of the body of an iteration. -/
-structure Round (p : Program) {S : Sigs} (b : Base S.start) (κ : List Kind) (q : Eval.Program) (f : Nat) (Γ : Ctx) (R : Env)
+structure Round (p : Program) {S : Sigs} (b : Base p S.start) (κ : List Kind) (q : Eval.Program) (f : Nat) (Γ : Ctx) (R : Env)
     (head : M Env) (x : Option Eval.Outcome) (sb : Span) (ss : List Stmt) (m : Store)
     (E : Eval.Env) (Δ : List (String × Kind)) (D : List (String × Nat × Ty)) (E₁ : Eval.Env)
     (m₁ : Store) : Prop where
@@ -176,7 +176,12 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
 
 theorem State.block {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
     State p b m ([] :: Γ) E ([] :: R) :=
-  ⟨h.vars, .cons rfl h.names, h.base, h.above⟩
+  ⟨h.vars, .cons rfl h.names, h.base, by
+    rw [h.names.dropLast]
+    intro d hd r hr
+    rcases List.mem_cons.mp hd with rfl | hd
+    · cases hr
+    · exact h.above d hd r hr⟩
 
 /-- A new variable in the innermost block. -/
 theorem State.new {Γ : Ctx} {c : List (String × Kind)} {d : List (String × Nat × Ty)} {R : Env}
@@ -407,9 +412,9 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 there at its start. -/
 theorem Closed.weaken {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic Flow × Store)} (hm : Arrays b.arrays m)
-    (h : Closed p ⟨b.objects, m, b.start, b.changes, b.sub⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
-  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start, b.changes, b.sub⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
-  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start, b.changes, b.sub⟩ m' Γ E R → State p b m' Γ E R := fun h =>
+    (h : Closed p ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
+  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
+  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ m' Γ E R → State p b m' Γ E R := fun h =>
     ⟨h.vars, h.names, grow h.base, h.above⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
@@ -464,12 +469,12 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {items : List Eval.Val → List Eval.Val} (hitems : ∀ vs, (items vs).length = vs.length)
     {Q : List Eval.Val → Eval.Env → Prop} (hQ : ∀ {vs}, Eval.eval q f E e = some (.ok (.slice vs)) → Q vs E)
     (Δ : List (String × Kind))
-    (start : ∀ {b : Base S.start} {u vs ws r}, Source p b.arrays ke u vs ws r → ∀ {i item},
+    (start : ∀ {b : Base p S.start} {u vs ws r}, Source p b.arrays ke u vs ws r → ∀ {i item},
       (items vs)[i]? = some item → ∀ {m E}, State p b m Γ E R → Q vs E →
       ∃ D E₁ m₁, Round p b κ q f Γ R
         (roundHead p R k v (.num "int" true 64) (some (.slice r, u)) i) (body ((y, item) :: E)) sb ss
         m E Δ D E₁ m₁)
-    (run : ∀ {b : Base S.start} {m E R'}, State p b m (Δ :: Γ) E R' → ∃ n, Ends p b κ (Δ :: Γ) (Δ :: Γ) R'
+    (run : ∀ {b : Base p S.start} {m E R'}, State p b m (Δ :: Γ) E R' → ∃ n, Ends p b κ (Δ :: Γ) (Δ :: Γ) R'
       (Eval.execStmt q f E (.block sb ss)) (exec p n R' (.block sb ss) m))
     (keep : ∀ {vs} {i : Nat} {item}, (items vs)[i]? = some item → ∀ {E E'}, Q vs E →
       body ((y, item) :: E) = some (.normal E') ∨ body ((y, item) :: E) = some (.cont E') →
@@ -496,7 +501,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     refine run_step Closed.stable (eval_mono R e) (overSlice_mono R k v _ _) ⟨n, h⟩ ?_
     have src : Source p m' ke u vs ws r := ⟨hk, hb, hr, hes⟩
     have hlen : Memory.sliceLen r = (items vs).length := by rw [hb.length, hitems, hes.get.1]
-    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start, b.changes, b.sub⟩) (κ := κ) body (items vs) (Q vs) Δ
+    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start, b.changes, b.sub, b.write⟩) (κ := κ) body (items vs) (Q vs) Δ
       (start src) run (fun h => keep h) _ (i := 0) rfl
       ⟨s'.vars, s'.names, ⟨s'.base.1, fun _ _ h => h⟩, s'.above⟩ (hQ hx)
     refine ⟨n', ?_⟩
