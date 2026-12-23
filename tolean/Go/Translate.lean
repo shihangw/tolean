@@ -2640,8 +2640,12 @@ def sharersOf (pkg : Pkg) (v : String) : List String := Id.run do
       f.recv.any fun (_, t) =>
         let recv := Expr.ident default t
         if f.pointerReceiver then canShare pkg fuel recv else canReceive pkg fuel recv
-  let names := fun (sources refs : List String) => refs.any fun r =>
-    sources.any fun n => r == n || r == ":" ++ n
+  -- A method can be named without a call, as in `get := t.Get`, so any
+  -- selector with the method's name counts.
+  let names := fun (sources refs idents : List String) =>
+    (refs.any fun r => sources.any fun n => r == n || r == ":" ++ n) ||
+      pkg.funcs.any fun g => sources.contains g.name && g.recv.any fun (_, t) =>
+        idents.contains (g.name.drop (t.length + 1)).toString
   let mut sources := [v]
   let mut found : List String := []
   for _ in [0:pkg.funcs.length + pkg.values.length + 1] do
@@ -2649,14 +2653,12 @@ def sharersOf (pkg : Pkg) (v : String) : List String := Id.run do
     for f in pkg.funcs do
       -- Two `init` functions can share this name, and one entry covers both.
       if !found.contains f.name then
-        let refs := f.references
-        if names sources refs || pkg.funcs.any (fun g => sources.contains g.name && callsMethod pkg refs g) then
+        if names sources f.references f.idents then
           found := f.name :: found
           if handsOn f then sources := f.name :: sources
     for u in pkg.values do
       if u.name != v && !found.contains u.name then
-        let refs := valueRefs u
-        if names sources refs || pkg.funcs.any (fun g => sources.contains g.name && callsMethod pkg refs g) then
+        if names sources (valueRefs u) ((u.value.map exprIdents).getD []) then
           found := u.name :: found
           sources := u.name :: sources
     if found.length == before then break

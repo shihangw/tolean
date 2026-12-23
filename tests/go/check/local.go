@@ -44,6 +44,11 @@ func F() int { return xs[0] }`, "", "'init' can get the value of the package-lev
 		{"F", `var xs = []int{1}
 func F() []int { return xs }
 func init() { ys := F(); ys[0] = 99 }`, "", "'init' can get the value of the package-level variable 'xs'"},
+		{"F", `type T struct{ n int }
+var xs = []int{1}
+func (t T) Get() []int { return xs }
+func init() { var t T; get := t.Get; ys := get(); ys[0] = 99 }
+func F() int { var t T; return t.Get()[0] }`, "", "'init' can get the value of the package-level variable 'xs'"},
 		{"F", `var xs = []int{1}
 var ys = get()
 func get() []int { return xs }
