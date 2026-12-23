@@ -14,13 +14,18 @@ them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first, and `run_writer_agrees` says it for a
 function that changes package variables.
+
+`append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
+which Go cannot do. A package that calls `append` therefore needs
+`Eval.Program.sliceLimit` here (`SlicesAgree`), and these theorems say nothing about a
+run that would make such a slice.
 -/
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
+variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
 
 /-- The parameters have names, and types of the kinds `ks`. -/
 inductive BasicParams (p : Program) : List Param → List Kind → Prop where
@@ -78,7 +83,7 @@ theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p
   | nil => rfl
   | cons _ _ _ _ _ ih => simp [ih]
 
-theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p m ks vs ws) :
+theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p O m ks vs ws) :
     vs.length = ks.length ∧ ws.length = ks.length := by
   induction h with
   | nil => exact ⟨rfl, rfl⟩
@@ -87,9 +92,9 @@ theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : 
 /-- Each parameter is a new variable with the value of its argument. -/
 theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ∀ {vs : List Eval.Val} {ws : List TVal} {m : Store} {Γ : Ctx} {E : Eval.Env} {R : Env},
-      (∀ x ∈ ps, S.start.shared.lookup x.1 = none) → Vals p m ks vs ws → State p b m Γ E R →
+      (∀ x ∈ ps, S.start.shared.lookup x.1 = none) → Vals p O m ks vs ws → State p b O m Γ E R →
       ∃ R' m', bindParams p R (ps.zip (ws.map some)) m = some (.ok R', m') ∧
-        State p b m' (paramCtx Γ ps ks) (((ps.map (·.1)).zip vs).reverse ++ E) R' := by
+        State p b O m' (paramCtx Γ ps ks) (((ps.map (·.1)).zip vs).reverse ++ E) R' := by
   induction h with
   | nil =>
     intro vs ws m Γ E R _ hv s
@@ -117,7 +122,7 @@ theorem BasicResults.bind {rs : List Param} {ks : List Kind} {ts : List Ty}
   induction h with
   | nil => exact ⟨rfl, rfl⟩
   | @cons te t k rs ks ts h1 h2 _ ih =>
-    obtain ⟨z, hz, _⟩ := zero_has (m := m) h2
+    obtain ⟨z, hz, _⟩ := zero_has (O := fun _ => False) (m := m) h2
     refine ⟨?_, by simp [List.mapM_cons, h1, ih.2]⟩
     rw [List.map_cons, bindParams]
     simp only [h1, hz, ofOption, pure_bind, declare, beq_self_eq_true, Bool.true_or, if_true]
@@ -125,10 +130,10 @@ theorem BasicResults.bind {rs : List Param} {ks : List Kind} {ts : List Ty}
 
 /-- The values of a `return` take the types of the results. -/
 theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
-    (h : BasicResults p rs ks ts) : ∀ {vs : List Eval.Val} {ws : List TVal}, Vals p m ks vs ws →
+    (h : BasicResults p rs ks ts) : ∀ {vs : List Eval.Val} {ws : List TVal}, Vals p O m ks vs ws →
       ws.length = ts.length ∧ ∃ us, (ws.zip ts).mapM (fun (v, t) => do
         return (← ofOption (assignable p t v), t) : TVal × Ty → M TVal) m = some (.ok us, m) ∧
-          Results p m ks vs us := by
+          Results p O m ks vs us := by
   induction h with
   | nil => intro vs ws hv; cases hv; exact ⟨rfl, [], rfl, .nil⟩
   | @cons te t k rs ks ts _ h2 _ ih =>
@@ -144,6 +149,24 @@ theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
     rfl
 
 /-- What a call does with the end of the body. -/
+theorem BasicResults.copies {rs : List Param} {ks : List Kind} {ts : List Ty}
+    (h : BasicResults p rs ks ts) : ∀ k ∈ ks, k.copies := by
+  induction h with
+  | nil => simp
+  | cons _ ht _ ih =>
+    intro k hk
+    rcases List.mem_cons.mp hk with rfl | hk
+    · exact ht.copies
+    · exact ih k hk
+
+theorem Results.fewer {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} {ws : List TVal}
+    (h : Results p O' m ks vs ws) (hk : ∀ k ∈ ks, k.copies) (ho : ∀ a, O a → O' a) :
+    Results p O m ks vs ws := by
+  induction h with
+  | nil => exact .nil
+  | cons hv _ ih =>
+    exact .cons (hv.fewer (hk _ List.mem_cons_self) ho) (ih fun k h => hk k (List.mem_cons_of_mem _ h))
+
 theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty}
     (h1 : fn.variadic = false) (h2 : BasicResults p fn.results rs ts) {ws : List TVal}
     (h3 : ws.length = fn.params.length) {R : Env} {m' m₂ : Store}
@@ -153,8 +176,8 @@ theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty}
     (rs = [] → ∀ {R'}, execList p n R fn.body m' = some (.ok (.normal, R'), m₂) →
       invoke p (n + 1) fn ws false m = some (.ok [], m₂)) ∧
     ∀ {us vs R'}, execList p n R fn.body m' = some (.ok (.ret us, R'), m₂) →
-      Vals p m₂ rs vs us → ∃ us', invoke p (n + 1) fn ws false m = some (.ok us', m₂) ∧
-        Results p m₂ rs vs us' := by
+      Vals p O m₂ rs vs us → ∃ us', invoke p (n + 1) fn ws false m = some (.ok us', m₂) ∧
+        Results p O m₂ rs vs us' := by
   have start : invoke p (n + 1) fn ws false m = ((execList p n R fn.body) >>= fun
       | (.normal, _) => if ts.isEmpty then return [] else stuck
       | (.ret [], _) =>
@@ -218,16 +241,16 @@ inductive BasicName (p : Program) (q : Eval.Program) (G : Start) (x : String) : 
       {n : Nat} :
     p.consts.lookup x = some (none, e) → q.consts.lookup x = some (te, v) →
       p.globals.lookup x = none → (∀ m, G.In m → eval p n [p.globals] e m = some (.ok (w, t), m)) →
-      (∀ m, Has p m k v w t) → BasicName p q G x k
+      (∀ O m, Has p O m k v w t) → BasicName p q G x k
   | typed {e te : Expr} {te' : Option Expr} {k k' : Kind} {v : Eval.Val} {w : Memory.Val}
       {t s : Ty} {n : Nat} :
     p.consts.lookup x = some (some te, e) → q.consts.lookup x = some (te', v) →
       p.globals.lookup x = none → (∀ m, G.In m → eval p n [p.globals] e m = some (.ok (w, s), m)) →
-      (∀ m, Has p m k' v w s) → typeOf p te = some t → Holds p k t → Takes k k' →
+      (∀ O m, Has p O m k' v w s) → typeOf p te = some t → Holds p k t → Takes k k' →
       BasicName p q G x k
   | var {te : Option Expr} {k : Kind} {v : Eval.Val} {w : Memory.Val} {a : Nat} {t : Ty} :
     q.consts.lookup x = some (te, v) → p.globals.lookup x = some (a, t) →
-      a ∉ G.changes → load G.store { addr := a } = some w → Has p G.store k v w t →
+      a ∉ G.changes → load G.store { addr := a } = some w → Has p (fun _ => False) G.store k v w t →
         BasicName p q G x k
 
 theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
@@ -243,7 +266,7 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
     rfl
   cases h with
   | @bool d hd h2 h3 h4 h5 hg =>
-    refine ⟨.bool d, .bool d, .untypedBool, 2, ?_, fun m _ => ⟨.bool (.inr rfl), fun s R hR => run ?_⟩⟩
+    refine ⟨.bool d, .bool d, .untypedBool, 2, ?_, fun m _ _ _ => ⟨.bool (.inr rfl), fun s R hR => run ?_⟩⟩
     · simp only [Eval.global, h5, Eval.predeclared, h3]
       cases d <;> subst hd <;> rfl
     · have h2 : ¬x ∈ p.names := by simpa using h2
@@ -257,7 +280,7 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
         simp [hR, h4, h2]
   | nil hd h2 h3 h4 h5 hg =>
     subst hd
-    refine ⟨.err none, .ptr none, .untypedNil, 2, ?_, fun m _ => ⟨.nil, fun s R hR => run ?_⟩⟩
+    refine ⟨.err none, .ptr none, .untypedNil, 2, ?_, fun m _ _ _ => ⟨.nil, fun s R hR => run ?_⟩⟩
     · simp only [Eval.global, h5, Eval.predeclared, h3]
       rfl
     · have h2 : ¬"nil" ∈ p.names := by simpa using h2
@@ -265,24 +288,24 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
       rw [operand]
       simp [hR, h4, h2]
   | @untyped e te _ v w t n h2 h3 hg h4 h5 =>
-    refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], fun m hm => ⟨h5 m, fun s R hR => run ?_⟩⟩
+    refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], fun m O hm hf => ⟨h5 O m, fun s R hR => run ?_⟩⟩
     rw [hg] at hR
     rw [operand.eq_def]
     simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, if_false, hR, h2, pure_bind]
     rw [bind_apply, h4 m hm]
     rfl
   | @typed e te te' _ k' v w t s n h2 h3 hg h4 h5 h6 h7 h8 =>
-    have ha := fun m => (h5 m).assignable h8 h7
-    refine ⟨v, stored (w, s), t, n + 2, by simp [Eval.global, h3], fun m hm =>
-      ⟨(ha m).2, fun s R hR => run ?_⟩⟩
+    have ha := fun O m => (h5 O m).assignable h8 h7
+    refine ⟨v, stored (w, s), t, n + 2, by simp [Eval.global, h3], fun m O hm hf =>
+      ⟨(ha O m).2, fun s R hR => run ?_⟩⟩
     rw [hg] at hR
     rw [operand.eq_def]
     simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, if_false, hR, h2, pure_bind]
     rw [bind_apply, h4 m hm]
-    simp [h6, ofOption, (ha m).1]
+    simp [h6, ofOption, (ha O m).1]
   | @var te _ v w a t h2 h3 hc h4 h5 =>
-    refine ⟨v, w, t, 2, by simp [Eval.global, h2], fun m hm =>
-      ⟨h5.mono (hm.arrays arrays), fun s R hR => ?_⟩⟩
+    refine ⟨v, w, t, 2, by simp [Eval.global, h2], fun m O hm hf =>
+      ⟨(h5.reown fun a ha => ⟨fun h => absurd (hf a h).1 (Nat.not_le.mpr ha), False.elim⟩).mono (hm.arrays arrays), fun s R hR => ?_⟩⟩
     rw [h3] at hR
     rw [eval]
     unfold operand
@@ -310,21 +333,28 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   intro g ks rs hS
   obtain ⟨h1, h2, h2', ⟨hne, hnd⟩, fn, body, last, ts, sp, Γ, h3, h4, hlast, h5, h6, h9, hps, hb⟩ :=
     writers g ks rs hS
-  refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m hm hsh hv => ?_⟩
+  refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m O hm hf hsh hv => ?_⟩
   have hl := hv.length
   have hp := h9.length
-  have start : Vars p m S.state.reverse ss.reverse p.globals :=
+  have start : Vars p O m S.state.reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
   let b : Base p S.inside.start := ⟨m, m, hm, S.start.changes, fun _ h => h, fun _ x r hx hr =>
     state x r (by
       have hx : (S.state.reverse.lookup x).isSome := hx
       rwa [lookup_reverse hnd] at hx) hr, fun _ _ h => h, fun _ a ha =>
-        Nat.lt_of_lt_of_le (valid a ha) (Kept.length_le hm)⟩
-  have s : State p b m [[], S.state.reverse] ss.reverse [[], p.globals] :=
+        Nat.lt_of_lt_of_le (valid a ha) (Kept.length_le hm), O, hf, O⟩
+  have s : State p b O m [[], S.state.reverse] ss.reverse [[], p.globals] :=
     ⟨by simpa using start, .function (c := []) (fun x k hx =>
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
-        ht.ne_nil) .empty,
-      ⟨.of_prefix (List.prefix_refl _), fun _ _ h => h⟩, by simp⟩
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), fun _ _ _ h => h⟩, by simp,
+      .start b rfl rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+  -- A callee changes no array that is there, because those that it owns are new.
+  have arrays : ∀ {m₂}, b.In m₂ → Arrays m m₂ := fun h a es ha => by
+    by_cases ho : O a
+    · obtain ⟨o, h1, h2, _⟩ := h.1 a _ ha
+      rw [h1, h2 fun hc => Nat.not_le.mpr (valid a hc) (hf a ho).1]
+    · exact h.2 a es ho ha
   have hpr : ∀ x ∈ fn.params, S.inside.start.shared.lookup x.1 = none := fun x hx => by
     show S.state.reverse.lookup x.1 = none
     rw [lookup_reverse hnd]
@@ -337,7 +367,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block,
     zip_params hsh.names, exec_append]
   simp only [evalCode, runCode] at h
-  have inv := fun m₂ => invoke_eq (m₂ := m₂) h5 h6 (by omega) hbind (n := n)
+  have inv := fun O' m₂ => invoke_eq (O := O') (m₂ := m₂) h5 h6 (by omega) hbind (n := n)
   rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
     _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
   · trivial
@@ -345,7 +375,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     · dsimp only
       rw [Eval.exec]
       trivial
-    · obtain ⟨R', m₂, h, s', _⟩ := h
+    · obtain ⟨R', m₂, h, ⟨_, s'⟩, _⟩ := h
       obtain ⟨ss', hss, hsh'⟩ := s'.env.state q hnd fun x k hx => by
         show S.state.reverse.lookup x = some k
         rw [lookup_reverse hnd]
@@ -354,13 +384,13 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
       rw [Eval.evalList, List.nil_append] at hret
       dsimp only
       rw [Eval.exec, hret]
-      exact ⟨[], m₂, [], ss', (inv m₂).2.1 rfl h, rfl, .nil, hsh' (List.prefix_refl _), s'.base.1,
-        s'.base.2⟩
-  · obtain ⟨R', m₂, us, h, hm', vs', ss', rfl, hv, hs'⟩ := h
-    obtain ⟨us', h, hr⟩ := (inv m₂).2.2 h hv
-    exact ⟨us', m₂, vs', ss', h, rfl, hr, hs', hm'.1, hm'.2⟩
+      exact ⟨[], m₂, [], ss', (inv O m₂).2.1 rfl h, rfl, .nil, (hsh' (List.prefix_refl _)).fewer s'.own.outer, s'.base.1,
+        arrays s'.base⟩
+  · obtain ⟨R', m₂, us, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain ⟨us', h, hr⟩ := (inv _ m₂).2.2 h hv
+    exact ⟨us', m₂, vs', ss', h, rfl, hr.fewer h6.copies ho, hs'.fewer ho, hm'.1, arrays hm'⟩
   · obtain ⟨e, m₂, h⟩ := h
-    exact ⟨e, m₂, (inv m₂).1 h⟩
+    exact ⟨e, m₂, (inv O m₂).1 h⟩
   · trivial
   · trivial
 
@@ -384,25 +414,26 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
   | zero =>
     refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, h3, _⟩ := writers g ks k hS
-      exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+      exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     obtain ⟨h1, h2, h2', fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
-    exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, slices,
       writer_calls hw distinct globals valid state writers ih, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, h2', fn, body, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hps, hb⟩ := funcs g ks k hS
-    refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m hm hsh hv => ?_⟩
+    refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m O hm hf hsh hv => ?_⟩
     have hl := hv.length
     have hp := h9.length
-    have start : Vars p m (S.passed g).reverse ss.reverse p.globals :=
+    have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
       .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-    have s : State p (G := (S.within g).start) ⟨m, [], hm, [], by simp, by simp [Sigs.within],
-        by simp [Sigs.within], by simp [Sigs.within]⟩ m
-        [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, by simp [Sigs.within],
+      by simp [Sigs.within], by simp [Sigs.within], O, hf, O⟩
+    have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
       ⟨by simpa using start, .function (c := []) (fun x k hx =>
           have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
-          ht.ne_nil) .empty,
-        ⟨.of_prefix (List.prefix_refl _), by simp [Arrays]⟩, by simp⟩
+          ht.copies) .empty,
+        ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+        .start b rfl rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
     have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
       rw [Sigs.within, lookup_reverse hsh.nodup]
       exact hps x hx
@@ -417,13 +448,13 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
       _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
     · trivial
     · trivial
-    · obtain ⟨R', m₂, us, h, hm, vs', ss', rfl, hv, hs'⟩ := h
+    · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
       obtain rfl : ss' = [] := by simpa [Sigs.within] using hs'.names
       rw [List.map_nil, List.append_nil]
       obtain ⟨us', h, hr⟩ := (invoke_eq h5 h6 (by omega) hbind).2.2 h hv
-      exact ⟨us', m₂, h, ⟨vs', rfl, hr⟩, hm.1.prefix⟩
+      exact ⟨us', m₂, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm.1.prefix⟩
     · obtain ⟨e, m₂, h⟩ := h
-      exact ⟨e, m₂, (invoke_eq h5 h6 (by omega) hbind).1 h⟩
+      exact ⟨e, m₂, (invoke_eq (O := O) h5 h6 (by omega) hbind).1 h⟩
     · trivial
     · trivial
 
@@ -546,16 +577,17 @@ values of the variables that code changes. -/
 theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ : Program} {n₀ : Nat}
     (hs : start p₀ n₀ [] = some (.ok p, S.start.store)) {g : String} {ks rs : List Kind}
     (hS : S.funcs g = some (ks, rs)) (hb : BasicFunc p q S g ks rs) {ss : Eval.Env}
-    (hsh : Shared p S.start.store (S.passed g) ss) {vs : List Eval.Val}
-    {ws : List TVal} (hv : Vals p S.start.store ks vs ws) (f : Nat) :
+    (hsh : Shared p (fun _ => False) S.start.store (S.passed g) ss) {vs : List Eval.Val}
+    {ws : List TVal} (hv : Vals p (fun _ => False) S.start.store ks vs ws) (f : Nat) :
     ∃ n, match applyFunc q f g (ss.map (·.2) ++ vs) with
-      | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p rs m v us
+      | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p (fun _ => False) rs m v us
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
   obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2 g ks rs hS
   obtain ⟨_, _, _, fn', _, _, _, _, hfn', _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
-  obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (.of_prefix (List.prefix_refl _)) hsh hv
+  obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (fun _ => False) (.of_prefix (List.prefix_refl _)) (fun _ h => h.elim)
+    hsh hv
   refine ⟨max n₀ n, ?_⟩
   rcases hx : applyFunc q f g (ss.map (·.2) ++ vs) with _ | e | v <;> rw [hx] at h
   · trivial
@@ -569,17 +601,18 @@ with the same values in these variables. -/
 theorem run_writer_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ : Program} {n₀ : Nat}
     (hs : start p₀ n₀ [] = some (.ok p, S.start.store)) {g : String} {ks rs : List Kind}
     (hS : S.writers g = some (ks, rs)) (hb : BasicWriter p q S g ks rs) {ss : Eval.Env}
-    (hsh : Shared p S.start.store S.state ss) {vs : List Eval.Val}
-    {ws : List TVal} (hv : Vals p S.start.store ks vs ws) (f : Nat) :
+    (hsh : Shared p (fun _ => False) S.start.store S.state ss) {vs : List Eval.Val}
+    {ws : List TVal} (hv : Vals p (fun _ => False) S.start.store ks vs ws) (f : Nat) :
     ∃ n, match applyFunc q f g (ss.map (·.2) ++ vs) with
       | some (.ok v) => ∃ us m vs ss, run p₀ n g ws = some (.ok us, m) ∧
-          v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Results p m rs vs us ∧ Shared p m S.state ss
+          v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Results p (fun _ => False) m rs vs us ∧ Shared p (fun _ => False) m S.state ss
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
   obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.1 g ks rs hS
   obtain ⟨_, _, _, _, fn', _, _, _, _, _, hfn', _, _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
-  obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (.of_prefix (List.prefix_refl _)) hsh hv
+  obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (fun _ => False) (.of_prefix (List.prefix_refl _)) (fun _ h => h.elim)
+    hsh hv
   refine ⟨max n₀ n, ?_⟩
   rcases hx : applyFunc q f g (ss.map (·.2) ++ vs) with _ | e | v <;> rw [hx] at h
   · trivial

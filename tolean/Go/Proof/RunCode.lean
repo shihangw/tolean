@@ -7,7 +7,8 @@ Basic statements, and the states in which both interpreters run them.
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, errors, and
 structs and slices of such values. It makes slices with
-literals, `make` and `x[a:]`, but it does not change their elements. It assigns
+literals, `make` and `x[a:]`. It changes a slice with `x = append(x, …)` and
+`x[i] = e` only when no other variable has the array of `x` (`Kind.owned`). It assigns
 to a field, or to several variables at once, tests with `if` and `switch`,
 calls functions, and returns one or more values. Of the loops it has
 `for i := a; i < b; i++ { … }`, `for i < b { …; i++ }` and `range` over a
@@ -19,6 +20,7 @@ has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean`,
 `Proof/RunRange.lean` and `Proof/RunWhile.lean` have those of loops,
 `Proof/RunMulti.lean` has several values at once, `Proof/RunWriter.lean` has calls
 that change package variables,
+`Proof/RunOwned.lean` has changes to slices,
 `Proof/RunStmt.lean` has the theorem for code, and `Proof/RunCall.lean` has
 that for calls.
 -/
@@ -64,24 +66,43 @@ theorem visible_hidden (x : String) (Γ : List (String × Kind)) :
     visible ((x, .nil) :: Γ) = visible Γ := by
   simp [visible, Kind.hidden]
 
-/-- `Vars p m Γ E R`: the variables `R` of the store interpreter have in the
+/-- A variable of the type `t` can have the kind `k`. -/
+def Keeps (p : Program) : Kind → Ty → Prop
+  | .owned k, t => Holds p (.slice k) t
+  | k, t => Holds p k t
+
+theorem Holds.keeps {p : Program} {k : Kind} {t : Ty} (h : Holds p k t) : Keeps p k t := by
+  cases k <;> first | exact h | exact h.elim
+
+theorem Holds.copies {p : Program} {k : Kind} {t : Ty} (h : Holds p k t) : k.copies := by
+  cases k <;> first | rfl | exact h.elim
+
+theorem Keeps.holds {p : Program} {k : Kind} {t : Ty} (h : Keeps p k t) (hk : k.copies) :
+    Holds p k t := by
+  cases k <;> first | exact h | cases hk
+
+theorem Keeps.ne_nil {p : Program} {k : Kind} {t : Ty} (h : Keeps p k t) : k ≠ .nil := by
+  rintro rfl
+  exact h
+
+/-- `Vars p O m Γ E R`: the variables `R` of the store interpreter have in the
 store `m` the values that `E` has, in the same order, and the kinds of `Γ`.
 The variables of the package come after them in `R`, and `Γ` and `E` have those
 that code changes. No two have the same address, so an assignment changes one
 of them. `R` does not have the hidden variables of `Γ`. -/
-inductive Vars (p : Program) (m : Store) :
+inductive Vars (p : Program) (O : Nat → Prop) (m : Store) :
     List (String × Kind) → Eval.Env → List (String × Nat × Ty) → Prop where
   | nil {Γ : List (String × Kind)} {E : Eval.Env} :
-    (∀ r ∈ p.globals, (load m { addr := r.2.1 }).isSome) → Distinct p → Shared p m Γ E → Vars p m Γ E p.globals
+    (∀ r ∈ p.globals, (load m { addr := r.2.1 }).isSome) → Distinct p → Shared p O m Γ E → Vars p O m Γ E p.globals
   | cons {x : String} {k : Kind} {v : Eval.Val} {w : Memory.Val} {a : Nat} {t : Ty}
     {Γ : List (String × Kind)} {E : Eval.Env} {R : List (String × Nat × Ty)} :
-    x ≠ "_" → x ≠ "" → load m { addr := a } = some w → Has p m k v w t → Holds p k t →
-      (∀ r ∈ R, r.2.1 ≠ a) → Vars p m Γ E R → Vars p m ((x, k) :: Γ) ((x, v) :: E) ((x, a, t) :: R)
+    x ≠ "_" → x ≠ "" → load m { addr := a } = some w → Has p O m k v w t → Keeps p k t →
+      (∀ r ∈ R, r.2.1 ≠ a) → Vars p O m Γ E R → Vars p O m ((x, k) :: Γ) ((x, v) :: E) ((x, a, t) :: R)
   | hidden {x : String} {v : Eval.Val} {Γ : List (String × Kind)} {E : Eval.Env}
     {R : List (String × Nat × Ty)} :
-    Vars p m Γ E R → Vars p m ((x, .nil) :: Γ) ((x, v) :: E) R
+    Vars p O m Γ E R → Vars p O m ((x, .nil) :: Γ) ((x, v) :: E) R
 
-variable {p : Program} {m m' : Store} {S : Sigs} {κ : List Kind} {Γ : List (String × Kind)} {E : Eval.Env}
+variable {p : Program} {O : Nat → Prop} {m m' : Store} {S : Sigs} {κ : List Kind} {Γ : List (String × Kind)} {E : Eval.Env}
   {R : List (String × Nat × Ty)}
 
 theorem lookup_names {α β : Type} : ∀ {as : List (String × α)} {bs : List (String × β)},
@@ -97,7 +118,7 @@ theorem lookup_names {α β : Type} : ∀ {as : List (String × α)} {bs : List 
   | [], _ :: _, h, _, _ => by simp at h
   | _ :: _, [], h, _, _ => by simp at h
 
-theorem Shared.empty : Shared p m [] [] := ⟨rfl, by simp, by simp⟩
+theorem Shared.empty : Shared p O m [] [] := ⟨rfl, by simp, by simp⟩
 
 theorem lookup_reverse {β : Type} {as : List (String × β)} (hd : (as.map (·.1)).Nodup) (x : String) :
     as.reverse.lookup x = as.lookup x := by
@@ -116,7 +137,7 @@ theorem lookup_reverse {β : Type} {as : List (String × β)} (hd : (as.map (·.
       simp [this]
     · simp [List.lookup_cons, beq_eq_false_iff_ne.mpr e]
 
-theorem Shared.reverse (h : Shared p m Γ E) : Shared p m Γ.reverse E.reverse := by
+theorem Shared.reverse (h : Shared p O m Γ E) : Shared p O m Γ.reverse E.reverse := by
   have hE : (E.map (·.1)).Nodup := h.names ▸ h.nodup
   refine ⟨by simp [h.names], by
     rw [List.map_reverse]
@@ -125,9 +146,9 @@ theorem Shared.reverse (h : Shared p m Γ E) : Shared p m Γ.reverse E.reverse :
   rw [lookup_reverse hE]
   exact h.value hx
 
-theorem Shared.mono (h : Shared p m Γ E) (ha : Arrays m m')
+theorem Shared.mono (h : Shared p O m Γ E) (ha : Arrays m m')
     (hm : ∀ r ∈ p.globals, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) :
-    Shared p m' Γ E := by
+    Shared p O m' Γ E := by
   refine ⟨h.names, h.nodup, fun hx => ?_⟩
   obtain ⟨h1, h2, v, w, a, t, hv, hr, hl, hh, ht⟩ := h.value hx
   exact ⟨h1, h2, v, w, a, t, hv, hr, by rw [hm _ (mem_of_lookup hr)]; exact hl, hh.mono ha, ht⟩
@@ -140,18 +161,20 @@ theorem find_eq (R : Env) (x : String) : R.find x = R.flatten.lookup x := by
     simp only [List.findSome?_cons, List.flatten_cons, List.lookup_append, ih]
     cases b.lookup x <;> rfl
 
-theorem Vars.length (h : Vars p m Γ E R) : E.length = Γ.length := by
+theorem Vars.length (h : Vars p O m Γ E R) : E.length = Γ.length := by
   induction h with
   | nil _ _ hs => simpa using congrArg List.length hs.names
   | cons _ _ _ _ _ _ _ ih => simp [ih]
   | hidden _ ih => simp [ih]
 
 /-- What `Vars` says about one variable. -/
-theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
+theorem Vars.find (h : Vars p O m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
     (hk : k ≠ .nil) : x ≠ "_" ∧ x ≠ "" ∧ ∃ v w a t, E.lookup x = some v ∧ R.lookup x = some (a, t) ∧
-      load m { addr := a } = some w ∧ Has p m k v w t ∧ Holds p k t := by
+      load m { addr := a } = some w ∧ Has p O m k v w t ∧ Keeps p k t := by
   induction h with
-  | nil _ _ hs => exact hs.value hx
+  | nil _ _ hs =>
+    obtain ⟨h1, h2, v, w, a, t, h3, h4, h5, h6, h7⟩ := hs.value hx
+    exact ⟨h1, h2, v, w, a, t, h3, h4, h5, h6, h7.keeps⟩
   | @cons y k' v w a t _ _ _ h1 h2 hl hv ht _ _ ih =>
     simp only [List.lookup_cons] at hx ⊢
     by_cases e : x = y
@@ -170,7 +193,7 @@ theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup 
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
 
-theorem Vars.none (h : Vars p m Γ E R) {x : String} (hx : Γ.lookup x = none) :
+theorem Vars.none (h : Vars p O m Γ E R) {x : String} (hx : Γ.lookup x = none) :
     E.lookup x = none ∧ R.lookup x = p.globals.lookup x := by
   induction h with
   | nil _ _ hs => exact ⟨lookup_names hs.names x hx, rfl⟩
@@ -189,11 +212,12 @@ theorem Vars.none (h : Vars p m Γ E R) {x : String} (hx : Γ.lookup x = none) :
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
 
-theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) {G : Start} (hG : G.In m)
-    (hs : ∀ x k, G.shared.lookup x = some k → Γ.lookup x = some k ∧ k ≠ .nil ∧
+theorem Vars.env {R : Env} (h : Vars p O m Γ E R.flatten) {G : Start} (hG : G.In m)
+    (hf : G.Fits O m)
+    (hs : ∀ x k, G.shared.lookup x = some k → Γ.lookup x = some k ∧ k.copies ∧
       R.find x = p.globals.lookup x) :
-    EnvAgrees p G (Γ.lookup ·) m E R := by
-  refine ⟨hG, fun x => ?_, fun x k hx => ?_⟩
+    EnvAgrees p O G (Γ.lookup ·) m E R := by
+  refine ⟨⟨hG, hf⟩, fun x => ?_, fun x k hx => ?_⟩
   · dsimp only
     split
     · next k hx =>
@@ -202,15 +226,15 @@ theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) {G : Start} (hG : G.In 
       exact ⟨h1, v, w, a, t, hv, by rw [find_eq, ha], hl, hh⟩
     · next hx => rw [find_eq]; exact h.none hx
   · obtain ⟨h1, hk, h2⟩ := hs x k hx
-    obtain ⟨_, h3, _, _, _, _, _, hr, _, _, ht⟩ := h.find h1 hk
+    obtain ⟨_, h3, _, _, _, _, _, hr, _, _, ht⟩ := h.find h1 (Kind.copies.ne_nil hk)
     rw [← find_eq, h2] at hr
-    exact ⟨h1, hk, h3, h2, fun r hr' => by
+    exact ⟨h1, Kind.copies.ne_nil hk, h3, h2, fun r hr' => by
       obtain rfl := Option.some.inj (hr.symm.trans hr')
-      exact ht⟩
+      exact ht.holds hk⟩
 
 /-- A step that leaves the objects of the variables as they are. -/
-theorem Vars.mono (h : Vars p m Γ E R) (ha' : Arrays m m')
-    (hm : ∀ r ∈ R, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) : Vars p m' Γ E R := by
+theorem Vars.mono (h : Vars p O m Γ E R) (ha' : Arrays m m')
+    (hm : ∀ r ∈ R, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) : Vars p O m' Γ E R := by
   induction h with
   | nil hG hd hs => exact .nil (fun r hr => by rw [hm r hr]; exact hG r hr) hd (hs.mono ha' hm)
   | cons h1 h2 hl hv ht ha _ ih =>
@@ -219,7 +243,7 @@ theorem Vars.mono (h : Vars p m Γ E R) (ha' : Arrays m m')
     exact hl
   | hidden _ ih => exact .hidden (ih hm)
 
-theorem Vars.addr (h : Vars p m Γ E R) : ∀ r ∈ R, r.2.1 < m.length := by
+theorem Vars.addr (h : Vars p O m Γ E R) : ∀ r ∈ R, r.2.1 < m.length := by
   have key : ∀ {a : Nat}, (load m { addr := a }).isSome → a < m.length := by
     intro a hl
     unfold load at hl
@@ -237,10 +261,10 @@ theorem Vars.addr (h : Vars p m Γ E R) : ∀ r ∈ R, r.2.1 < m.length := by
 
 /-- The innermost variable, when `R` has more than those of the package. -/
 theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
-    (h : Vars p m ((x, k) :: Γ) E (r :: R)) (hk : k ≠ .nil) (hg : p.globals.length ≤ R.length) :
+    (h : Vars p O m ((x, k) :: Γ) E (r :: R)) (hk : k ≠ .nil) (hg : p.globals.length ≤ R.length) :
     ∃ v w a t E', E = (x, v) :: E' ∧ r = (x, a, t) ∧ x ≠ "_" ∧ x ≠ "" ∧
-      load m { addr := a } = some w ∧ Has p m k v w t ∧ Holds p k t ∧ (∀ r ∈ R, r.2.1 ≠ a) ∧
-      Vars p m Γ E' R := by
+      load m { addr := a } = some w ∧ Has p O m k v w t ∧ Keeps p k t ∧ (∀ r ∈ R, r.2.1 ≠ a) ∧
+      Vars p O m Γ E' R := by
   generalize he : r :: R = R' at h
   cases h with
   | nil => have := congrArg List.length he; simp at this; omega
@@ -250,10 +274,121 @@ theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
     exact ⟨_, _, _, _, _, rfl, rfl, h1, h2, hl, hv, ht, ha, h⟩
   | hidden => exact absurd rfl hk
 
+/-- The array of a variable that owns it. -/
+def ownRef : Kind → Option Memory.Val → List Nat
+  | .owned _, some (.slice (some s)) => [s.array.addr]
+  | _, _ => []
+
+theorem ownRef_copies {k : Kind} (h : k.copies) (w : Option Memory.Val) : ownRef k w = [] := by
+  cases k <;> first | rfl | cases h
+
+/-- The arrays that belong to the variables of `Γ` and `R`. -/
+def owners (m : Store) : List (String × Kind) → List (String × Nat × Ty) → List Nat
+  | [], _ => []
+  | (_, .nil) :: Γ, R => owners m Γ R
+  | (_, _) :: _, [] => []
+  | (_, k) :: Γ, r :: R => ownRef k (load m { addr := r.2.1 }) ++ owners m Γ R
+
+theorem owners_cons {k : Kind} (h : k ≠ .nil) (m : Store) (x : String) (Γ : List (String × Kind))
+    (r : String × Nat × Ty) (R : List (String × Nat × Ty)) :
+    owners m ((x, k) :: Γ) (r :: R) = ownRef k (load m { addr := r.2.1 }) ++ owners m Γ R := by
+  cases k <;> first | rfl | exact absurd rfl h
+
+theorem owners_congr : ∀ {Γ : List (String × Kind)} {R : List (String × Nat × Ty)},
+    (∀ r ∈ R, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) → owners m' Γ R = owners m Γ R
+  | [], _, _ => by simp [owners]
+  | (x, k) :: Γ, R, h => by
+    by_cases hk : k = .nil
+    · subst hk
+      simp only [owners]
+      exact owners_congr h
+    · cases R with
+      | nil => cases k <;> first | rfl | exact absurd rfl hk
+      | cons r R =>
+        rw [owners_cons hk, owners_cons hk, h r List.mem_cons_self,
+          owners_congr fun r hr => h r (List.mem_cons_of_mem _ hr)]
+
+/-- No variable of the package owns an array. -/
+theorem owners_copies : ∀ {Γ : List (String × Kind)} {R : List (String × Nat × Ty)},
+    (∀ d ∈ Γ, d.2.copies) → owners m Γ R = []
+  | [], _, _ => by simp [owners]
+  | (x, k) :: Γ, R, h => by
+    have hk := h _ List.mem_cons_self
+    cases R with
+    | nil => cases k <;> first | rfl | cases hk
+    | cons r R =>
+      rw [owners_cons (Kind.copies.ne_nil hk), ownRef_copies hk,
+        owners_copies fun d hd => h d (List.mem_cons_of_mem _ hd)]
+      rfl
+
+theorem owners_append (m : Store) (Γ : List (String × Kind)) (R : List (String × Nat × Ty)) :
+    ∀ (Δ : List (String × Kind)) {S : List (String × Nat × Ty)}, S.length = (visible Δ).length →
+      owners m (Δ ++ Γ) (S ++ R) = owners m Δ S ++ owners m Γ R
+  | [], S, h => by
+    obtain rfl : S = [] := List.eq_nil_of_length_eq_zero h
+    simp [owners]
+  | (x, k) :: Δ, S, h => by
+    by_cases hk : k = .nil
+    · subst hk
+      rw [visible_hidden] at h
+      exact owners_append m Γ R Δ h
+    · rw [visible_cons hk] at h
+      cases S with
+      | nil => cases h
+      | cons s S =>
+        rw [List.cons_append, List.cons_append, owners_cons hk, owners_cons hk,
+          owners_append m Γ R Δ (by simpa using h), List.append_assoc]
+
+theorem lookup_of_mem {β : Type} {as : List (String × β)} (hd : (as.map (·.1)).Nodup) {x : String}
+    {b : β} (h : (x, b) ∈ as) : as.lookup x = some b := by
+  induction as with
+  | nil => cases h
+  | cons a as ih =>
+    obtain ⟨y, c⟩ := a
+    simp only [List.map_cons, List.nodup_cons] at hd
+    rcases List.mem_cons.mp h with h' | h'
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj h'
+      simp
+    · have : x ≠ y := by
+        rintro rfl
+        exact hd.1 (List.mem_map.mpr ⟨(x, b), h', rfl⟩)
+      simpa [List.lookup_cons, beq_eq_false_iff_ne.mpr this] using ih hd.2 h'
+
+/-- A value that no variable owns, when fewer arrays are in `O`. -/
+theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat → Prop}
+    (h : Has p O' m k v w t) (hk : k.copies) (ho : ∀ a, O a → O' a) : Has p O m k v w t := by
+  have fields : ∀ {ks vs ws ts}, HasFields p O' m ks vs ws ts → HasFields p O m ks vs ws ts := by
+    intro ks
+    induction ks with
+    | nil => intro _ _ _ h; cases h; exact .nil
+    | cons _ _ ih =>
+      intro _ _ _ h
+      cases h with | cons ht hv h => exact .cons ht (hv.any ht.scalar m) (ih h)
+  cases h with
+  | int h1 h2 => exact .int h1 h2
+  | const h => exact .const h
+  | bool h => exact .bool h
+  | str h => exact .str h
+  | err => exact .err
+  | nil => exact .nil
+  | strct hu h => exact .strct hu (fields h)
+  | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.any ht m) fun s hs hn => ha s hs (ho _ hn)
+  | owned => cases hk
+
+theorem Shared.fewer {O' : Nat → Prop} (h : Shared p O' m Γ E) (ho : ∀ a, O a → O' a) :
+    Shared p O m Γ E := by
+  refine ⟨h.names, h.nodup, fun hx => ?_⟩
+  obtain ⟨h1, h2, v, w, a, t, hv, hr, hl, hh, ht⟩ := h.value hx
+  exact ⟨h1, h2, v, w, a, t, hv, hr, hl, hh.fewer ht.copies ho, ht⟩
+
+theorem Shared.copies (h : Shared p O m Γ E) : ∀ d ∈ Γ, d.2.copies := fun ⟨_, _⟩ hd =>
+  have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := h.value (lookup_of_mem h.nodup hd)
+  ht.copies
+
 /-- Declare a variable. -/
-theorem Vars.declare (h : Vars p m Γ E R) {x : String} {k : Kind} {v : Eval.Val} {w : Memory.Val}
-    {t : Ty} (h1 : x ≠ "_") (h2 : x ≠ "") (hv : Has p m k v w t) (ht : Holds p k t) :
-    Vars p (m ++ [.var w]) ((x, k) :: Γ) ((x, v) :: E) ((x, m.length, t) :: R) := by
+theorem Vars.declare (h : Vars p O m Γ E R) {x : String} {k : Kind} {v : Eval.Val} {w : Memory.Val}
+    {t : Ty} (h1 : x ≠ "_") (h2 : x ≠ "") (hv : Has p O m k v w t) (ht : Keeps p k t) :
+    Vars p O (m ++ [.var w]) ((x, k) :: Γ) ((x, v) :: E) ((x, m.length, t) :: R) := by
   have ha := h.addr
   have hm : Arrays m (m ++ [.var w]) := .of_prefix (List.prefix_append _ _)
   refine .cons h1 h2 (by simp [load, Memory.Val.get]) (hv.mono hm) ht (fun r hr => Nat.ne_of_lt (ha r hr))
@@ -287,10 +422,10 @@ theorem lookup_set_ne {x y : String} {v : Eval.Val} (h : y ≠ x) : ∀ {E : Eva
     · simp [beq_eq_false_iff_ne.mpr e, List.lookup_cons, lookup_set_ne h]
 
 /-- Assign to a variable. -/
-theorem Vars.assign (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
-    (hk : k ≠ .nil) {v : Eval.Val} {w : Memory.Val} (hv : ∀ t, Holds p k t → Has p m k v w t) :
+theorem Vars.assign (h : Vars p O m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
+    (hk : k.copies) {v : Eval.Val} {w : Memory.Val} (hv : ∀ t, Holds p k t → Has p O m k v w t) :
     ∃ a t m', Arrays m m' ∧ R.lookup x = some (a, t) ∧ Holds p k t ∧ store m { addr := a } w = some m' ∧
-      Vars p m' Γ (E.set x v) R := by
+      Vars p O m' Γ (E.set x v) R ∧ owners m' Γ R = owners m Γ R := by
   have key : ∀ {a : Nat} {w₀ : Memory.Val}, load m { addr := a } = some w₀ →
       (∀ es, w₀ ≠ .array es) → Arrays m (m.set a (.var w)) ∧
       store m { addr := a } w = some (m.set a (.var w)) ∧
@@ -315,7 +450,8 @@ theorem Vars.assign (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.looku
   | @nil Γ E hG hd hs =>
     obtain ⟨h1, h2, v₀, w₀, a, t, hE, hr, hl, hh, ht⟩ := hs.value hx
     obtain ⟨har, hst, hl', other⟩ := key hl hh.not_array
-    refine ⟨a, t, _, har, hr, ht, hst, .nil (fun r hr' => ?_) hd ⟨?_, hs.nodup, fun {y k'} hy => ?_⟩⟩
+    refine ⟨a, t, _, har, hr, ht, hst, .nil (fun r hr' => ?_) hd ⟨?_, hs.nodup, fun {y k'} hy => ?_⟩, by
+      rw [owners_copies hs.copies, owners_copies hs.copies]⟩
     · by_cases e : r.2.1 = a
       · rw [e, hl']; rfl
       · rw [other _ e]; exact hG r hr'
@@ -334,37 +470,42 @@ theorem Vars.assign (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.looku
       simp only [beq_self_eq_true, Option.some.injEq] at hx ⊢
       subst hx
       obtain ⟨har, hs, hl', other⟩ := key hl hu.not_array
-      refine ⟨a, t, _, har, rfl, ht, hs, ?_⟩
+      have hot := fun r hr => other _ (ha r hr)
+      refine ⟨a, t, _, har, rfl, ht.holds hk, hs, ?_, by
+        rw [owners_cons (Kind.copies.ne_nil hk), owners_cons (Kind.copies.ne_nil hk), ownRef_copies hk, ownRef_copies hk,
+          owners_congr hot]⟩
       simp only [Eval.Env.set, beq_self_eq_true, if_true]
-      exact .cons h1 h2 hl' ((hv t ht).mono har) ht ha (h.mono har fun r hr => other _ (ha r hr))
+      exact .cons h1 h2 hl' ((hv t (ht.holds hk)).mono har) ht ha (h.mono har hot)
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
-      obtain ⟨b, s, m', har, hb, hs, hm, h'⟩ := ih hx
-      refine ⟨b, s, m', har, hb, hs, hm, ?_⟩
+      obtain ⟨b, s, m', har, hb, hs, hm, h', ho⟩ := ih hx
       have hne : a ≠ b := fun e => ha _ (mem_of_lookup hb) e.symm
-      obtain ⟨_, _, _, w₁, b', s', _, hb', hw₁, hv₁, _⟩ := h.find hx hk
+      obtain ⟨_, _, _, w₁, b', s', _, hb', hw₁, hv₁, _⟩ := h.find hx (Kind.copies.ne_nil hk)
       obtain ⟨rfl, rfl⟩ : b = b' ∧ s = s' := by simpa [hb] using hb'
       obtain ⟨_, hs', _, other⟩ := key hw₁ hv₁.not_array
       have : m' = m.set b (.var w) := by rw [hs'] at hm; exact (Option.some.inj hm).symm
       subst this
+      have hla := other a hne
+      refine ⟨b, s, _, har, hb, hs, hm, ?_, by
+        rw [owners_cons ht.ne_nil, owners_cons ht.ne_nil, hla, ho]⟩
       simp only [Eval.Env.set, beq_eq_false_iff_ne.mpr (Ne.symm e)]
-      exact .cons h1 h2 (by rw [other a hne]; exact hl) (hu.mono har) ht ha h'
+      exact .cons h1 h2 (by rw [hla]; exact hl) (hu.mono har) ht ha h'
   | @hidden y _ _ _ _ _ ih =>
     simp only [List.lookup_cons] at hx
     by_cases e : x = y
     · subst e
       simp at hx
-      exact absurd hx.symm hk
+      exact absurd hx.symm (Kind.copies.ne_nil hk)
     · simp only [beq_eq_false_iff_ne.mpr e] at hx
-      obtain ⟨b, s, m', har, hb, hs, hm, h'⟩ := ih hx
-      refine ⟨b, s, m', har, hb, hs, hm, ?_⟩
+      obtain ⟨b, s, m', har, hb, hs, hm, h', ho⟩ := ih hx
+      refine ⟨b, s, m', har, hb, hs, hm, ?_, ho⟩
       simp only [Eval.Env.set, beq_eq_false_iff_ne.mpr (Ne.symm e)]
       exact .hidden h'
 
 /-- Leave the innermost variables. -/
 theorem Vars.drop {Δ : List (String × Kind)} {S : List (String × Nat × Ty)}
-    (h : Vars p m (Δ ++ Γ) E (S ++ R)) (hl : S.length = (visible Δ).length)
+    (h : Vars p O m (Δ ++ Γ) E (S ++ R)) (hl : S.length = (visible Δ).length)
     (hg : p.globals.length ≤ R.length) :
-    Vars p m Γ (E.drop Δ.length) R := by
+    Vars p O m Γ (E.drop Δ.length) R := by
   induction Δ generalizing E S with
   | nil =>
     obtain rfl : S = [] := List.eq_nil_of_length_eq_zero hl
@@ -403,14 +544,14 @@ theorem ofVar_takes (k : Kind) : Takes k.ofVar k := by
   cases k <;> simp [Takes, Kind.ofVar]
 
 /-- A variable that gets its type from its first value, which is not `nil`. -/
-theorem Has.first {k : Kind} {v : Eval.Val} {w : Memory.Val} {s t : Ty} (h : Has p m k v w s)
+theorem Has.first {k : Kind} {v : Eval.Val} {w : Memory.Val} {s t : Ty} (h : Has p O m k v w s)
     (hk : k ≠ .nil) (ht : Holds p k.ofVar t) :
-    Run.assignable p t (w, s) = some w ∧ Has p m k.ofVar v w t := by
+    Run.assignable p t (w, s) = some w ∧ Has p O m k.ofVar v w t := by
   have := h.assignable (ofVar_takes k) ht
   rwa [h.stored hk] at this
 
 theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
-    (hw : p.impl.width = 64) (h : Has p m k v w s) (hk : k ≠ .nil) :
+    (hw : p.impl.width = 64) (h : Has p O m k v w s) (hk : k.copies) :
     ∃ t, defaultType p s = some t ∧ Holds p k.ofVar t := by
   cases h with
   | int h =>
@@ -431,7 +572,7 @@ theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
       cases s <;> simp_all [Run.defaultType, IsString]
     · exact ⟨.string, rfl, by simp [Kind.ofVar, Holds, HoldsScalar, IsString, under, under.go, typeFuel]⟩
   | err => exact ⟨.error, rfl, rfl⟩
-  | nil => exact absurd rfl hk
+  | nil | owned => cases hk
   | strct h hf =>
     refine ⟨s, ?_, _, h, hf.typed⟩
     cases s <;> simp_all [Run.defaultType]
@@ -473,7 +614,7 @@ def BasicCases (S : Sigs) (K : String → Option Kind) (k : Kind) (es : List Exp
 `true`. -/
 def BasicTag (S : Sigs) (K : String → Option Kind) : Option Expr → Kind → Prop
   | none, k => k = .bool
-  | some e, k => Basic S K e k ∧ k.scalar ∧ k ≠ .nil
+  | some e, k => Basic S K e k ∧ k.scalar ∧ k.copies
 
 /-- An assignment to a variable or a declaration: a statement that can start an
 `if`, and that ends normally or panics. -/
@@ -535,6 +676,28 @@ def Sigs.Hides (S : Sigs) (names ts : List String) : Prop :=
   ts.length = S.state.length ∧ ts.Nodup ∧ "_" ∉ ts ∧ (∀ t ∈ ts, t ∉ names ∧ t ∉ S.state.map (·.1)) ∧
     ∀ x ∈ names, x ∉ S.state.map (·.1)
 
+/-- The kind of a variable in a `return`. No code of the function runs after it, so a
+slice that belonged to one variable is like any other. -/
+def Kind.frozen : Kind → Kind
+  | .owned k => .slice k
+  | k => k
+
+/-- The kinds of the variables in a `return`. -/
+def Ctx.frozen (Γ : Ctx) (x : String) : Option Kind := (Γ.flatten.lookup x).map Kind.frozen
+
+/-- `e` makes an array: it is a literal or a call of `make`. -/
+def makesArray : Expr → Bool
+  | .composite .. | .call _ (.ident _ "make") (.sliceType .. :: _) _ => true
+  | _ => false
+
+/-- `e` has no call, so its evaluation ends. This leaves out some other expressions
+that end too. -/
+def ends : Expr → Bool
+  | .ident _ _ | .lit _ _ _ => true
+  | .paren _ e | .index _ _ e => ends e
+  | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends l && ends r
+  | _ => false
+
 /-- `BasicCode p q S κ Γ c c' Γ'`: the code `c` declares, assigns and tests variables
 of basic types, and it returns values that results of the kinds `κ` take. It
 calls the functions of `S`. The variables are those of `Γ`
@@ -552,7 +715,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   names for their new values. -/
   | defineCall {Γ Γ₂ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names ts : List String}
       {ks : List Kind} {ss ss' : List Stmt} :
-    Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length → .nil ∉ ks →
+    Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length → (∀ k ∈ ks, k.copies) →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
       S.Hides names ts → WriterCall S (Γ.flatten.lookup ·) e ks →
       BasicCode p q S κ ((Γ.declareAll names ks).hide ts) (.list ss) (.list ss') Γ₂ →
@@ -577,17 +740,17 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
     BasicCode p q S κ ([] :: Γ) (.list ss) (.list ss') Γ₁ → BasicCode p q S κ Γ (.stmt (.block sp ss))
         (.stmt (.block sp ss')) Γ
   | ret {Γ : Ctx} {sp : Span} {e : Expr} {k k' : Kind} :
-    S.start.returned = [] → κ = [k'] → Basic S (Γ.flatten.lookup ·) e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e]))
+    S.start.returned = [] → κ = [k'] → Basic S Γ.frozen e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e]))
         (.stmt (.ret sp [e])) Γ
   /-- `return a, b`, or `return f(…)` with several results. -/
   | rets {Γ : Ctx} {sp : Span} {es : List Expr} {ks : List Kind} :
-    S.start.returned = [] → Several S (Γ.flatten.lookup ·) es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es))
+    S.start.returned = [] → Several S Γ.frozen es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es))
         (.stmt (.ret sp es)) Γ
   /-- `return es` in a function that assigns a variable of the package.
   `Spec/Eval.lean` returns the values of these variables too. -/
   | retState {Γ : Ctx} {sp s : Span} {es : List Expr} {ks : List Kind} :
     S.start.returned ≠ [] → S.start.Returns → es.length = ks.length →
-      (∀ i (h : i < es.length) (h' : i < ks.length), Basic S (Γ.flatten.lookup ·) es[i] ks[i]) →
+      (∀ i (h : i < es.length) (h' : i < ks.length), Basic S Γ.frozen es[i] ks[i]) →
       TakesAll κ ks →
       BasicCode p q S κ Γ (.stmt (.ret sp (es ++ (S.start.returned.map (·.1)).map (.ident s))))
         (.stmt (.ret sp es)) Γ
@@ -597,17 +760,17 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   statement when it declares nothing. -/
   | define {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → Basic S (Γ.flatten.lookup ·) e k →
-      k ≠ .nil →
+      k.copies →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e]))
         (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
   | assign {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k k' : Kind} :
-    Γ.flatten.lookup x = some k → k ≠ .nil → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
+    Γ.flatten.lookup x = some k → k.copies → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
       S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e]))
         (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
   /-- `a, b := …`. All names are new, or blank. -/
   | defineAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String} {ks : List Kind} :
-    Eval.lhsNames ls = some names → names.length = ks.length → .nil ∉ ks →
+    Eval.lhsNames ls = some names → names.length = ks.length → (∀ k ∈ ks, k.copies) →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
       Several S (Γ.flatten.lookup ·) es ks →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" ls es)) (.stmt (.assign sp ":=" ls es)) (Γ.declareAll names ks)
@@ -616,7 +779,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       {ks ks' : List Kind} :
     Eval.lhsNames ls = some names → names.length = ks.length →
       (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
-        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i] ≠ .nil ∧ S.start.Writes names[i]) →
+        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i].copies ∧ S.start.Writes names[i]) →
       Several S (Γ.flatten.lookup ·) es ks' → TakesAll ks ks' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" ls es)) (.stmt (.assign sp "=" ls es)) Γ
   /-- `a, b = g(…)` for a function `g` that assigns package variables. The names are not
@@ -626,7 +789,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       {ks ks' : List Kind} :
     Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length →
       (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
-        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i] ≠ .nil ∧ S.start.Writes names[i]) →
+        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i].copies ∧ S.start.Writes names[i]) →
       (∀ x ∈ names, x ∉ S.state.map (·.1)) →
       WriterCall S (Γ.flatten.lookup ·) e ks' → TakesAll ks ks' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" (ls ++ (S.state.map (·.1)).map (.ident s)) [e]))
@@ -643,6 +806,33 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
         (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
+  /-- `x := e` for a new slice that the code changes later. -/
+  | defineNew {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
+    x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → makesArray e →
+      Basic S (Γ.flatten.lookup ·) e (.slice k) →
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e]))
+        (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x (.owned k))
+  /-- `x = e` for a new slice. -/
+  | assignNew {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
+    Γ.flatten.lookup x = some (.owned k) → makesArray e → Basic S (Γ.flatten.lookup ·) e (.slice k) →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e]))
+        (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
+  /-- `x = append(x, e, …)`. -/
+  | append {Γ : Ctx} {sp sx sc sf sx' : Span} {x : String} {es : List Expr} {k : Kind} {ks' : List Kind} :
+    Γ.flatten.lookup x = some (.owned k) → S.append = true → Γ.flatten.lookup "append" = none →
+      ks'.length = es.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S (Γ.flatten.lookup ·) es[i] ks'[i]) →
+      (∀ i (h' : i < ks'.length), Takes k ks'[i]) →
+      BasicCode p q S κ Γ
+        (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false]))
+        (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false])) Γ
+  /-- `x[i] = e`. `Spec/Eval.lean` evaluates `e` first in some statements, and
+  `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends. -/
+  | assignElem {Γ : Ctx} {sp sl sx : Span} {x : String} {i e : Expr} {k ki k' : Kind} :
+    Γ.flatten.lookup x = some (.owned k) → Basic S (Γ.flatten.lookup ·) i ki → Takes .int ki →
+      Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends i = true →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e]))
+        (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
       {k k' : Kind} :
     AssignKind.ofString? op = some (.compound o) → S.start.Writes x → Γ.flatten.lookup x = some k →
@@ -662,6 +852,12 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
     x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p k t → Eval.zeroOf q te = some k.zero →
       BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []])))
         (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x k)
+  /-- `var x []T` for a slice that the code changes later. -/
+  | varOwned {Γ : Ctx} {sp sg sv : Span} {x : String} {te : Expr} {t : Ty} {k : Kind} :
+    x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p (.slice k) t →
+      Eval.zeroOf q te = some (.slice []) →
+      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []])))
+        (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x (.owned k))
   | ite {Γ Γ₁ Γ₂ Γ₃ : Ctx} {sp : Span} {i els els' : Option Stmt} {c : Expr} {body body' : Stmt} :
     simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → Basic S (Γ₁.flatten.lookup ·) c .bool →
       BasicCode p q S κ Γ₁ (.stmt body) (.stmt body') Γ₂ → BasicCode p q S κ Γ₁ (.opt els)
@@ -672,7 +868,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   | switch {Γ Γ₁ : Ctx} {sp bsp : Span} {i : Option Stmt} {tag : Option Expr} {k : Kind}
       {cs cs' : List CaseClause} :
     simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → BasicTag S (Γ₁.flatten.lookup ·) tag k →
-      (∀ v w t, (∀ m, Has p m k.ofVar v w t) → Holds p k.ofVar t →
+      (∀ v w t, (∀ O m, Has p O m k.ofVar v w t) → Holds p k.ofVar t →
         BasicCode p q S κ Γ₁ (.clauses v (w, t) cs none) (.clauses v (w, t) cs' none) Γ₁) →
       BasicCode p q S κ Γ (.stmt (.switchStmt sp i tag bsp cs))
         (.stmt (.switchStmt sp i tag bsp cs')) Γ
@@ -748,7 +944,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
         (.clauses v w (.mk sp none body' :: cs') dflt') Γ
   | case {Γ Γ₁ : Ctx} {v : Eval.Val} {w : Memory.Val} {t : Ty} {k : Kind} {sp : Span}
       {es : List Expr} {body body' : List Stmt} {cs cs' : List CaseClause} {dflt dflt' : Option (List Stmt)} :
-    (∀ m, Has p m k v w t) → BasicCases S (Γ.flatten.lookup ·) k es → BasicCode p q S κ ([] :: Γ) (.list body)
+    (∀ O m, Has p O m k v w t) → BasicCases S (Γ.flatten.lookup ·) k es → BasicCode p q S κ ([] :: Γ) (.list body)
         (.list body') Γ₁ →
       BasicCode p q S κ Γ (.clauses v (w, t) cs dflt) (.clauses v (w, t) cs' dflt') Γ →
       BasicCode p q S κ Γ (.clauses v (w, t) (.mk sp (some es) body :: cs) dflt)
@@ -791,10 +987,15 @@ structure Base (p : Program) (G : Start) where
   write : G.fixed = false → ∀ x r, (G.shared.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ changes
   all : G.fixed = false → ∀ a ∈ G.changes, a ∈ changes
   bound : G.fixed = false → ∀ a ∈ G.changes, a < objects.length
+  /-- The arrays that belong to variables of the callers. -/
+  outer : Nat → Prop
+  fits : ∀ a, outer a → G.store.length ≤ a ∧ a < objects.length
+  /-- The arrays of `arrays` that can change, because they belong to a variable. -/
+  loose : Nat → Prop
 
 /-- The store `m` has what `b` keeps. -/
 def Base.In {G : Start} (b : Base p G) (m : Store) : Prop :=
-  Kept b.changes b.objects m ∧ Arrays b.arrays m
+  Kept b.changes b.objects m ∧ ArraysBut b.loose b.arrays m
 
 variable {G : Start} {b : Base p G}
 
@@ -828,7 +1029,7 @@ variables of the package. That of `Γ` has only those that code changes and that
 the function uses. A function has a block of its own inside it. -/
 inductive Blocks (p : Program) (G : Start) : Ctx → Env → Prop where
   | function {c : List (String × Kind)} {d : List (String × Nat × Ty)} :
-    (∀ x k, G.shared.lookup x = some k → k ≠ .nil) → SameNames G c d →
+    (∀ x k, G.shared.lookup x = some k → k.copies) → SameNames G c d →
       Blocks p G [c, G.shared] [d, p.globals]
   | cons {c : List (String × Kind)} {d : List (String × Nat × Ty)} {Γ : Ctx} {R : Env} :
     SameNames G c d → Blocks p G Γ R → Blocks p G (c :: Γ) (d :: R)
@@ -910,7 +1111,7 @@ theorem Blocks.mem {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) {x : String} {k : 
 theorem Blocks.shared {Γ : Ctx} {R : Env} (h : Blocks p G Γ R)
     (ha : ∀ d ∈ R.dropLast, ∀ r ∈ d, G.shared.lookup r.1 = none) {x : String} {k : Kind}
     (hx : G.shared.lookup x = some k) :
-    Γ.flatten.lookup x = some k ∧ k ≠ .nil ∧ R.flatten.lookup x = p.globals.lookup x := by
+    Γ.flatten.lookup x = some k ∧ k.copies ∧ R.flatten.lookup x = p.globals.lookup x := by
   have key : ∀ {d : List (String × Nat × Ty)}, (∀ r ∈ d, G.shared.lookup r.1 = none) →
       d.lookup x = none := by
     intro d hd
@@ -952,18 +1153,56 @@ theorem Blocks.dropLast {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) (d : List (St
     (d :: R).dropLast = d :: R.dropLast :=
   List.dropLast_cons_of_ne_nil (by rintro rfl; have := h.ne_nil.2; simp at this)
 
+/-- Each array of `O` belongs to one variable of the function or of its callers. No two
+variables have the same one, and the function has made its own. -/
+structure Own {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (Γ : List (String × Kind))
+    (R : List (String × Nat × Ty)) : Prop where
+  outer : ∀ a, b.outer a → O a
+  fits : ∀ a, O a → G.store.length ≤ a ∧ a < m.length
+  loose : ∀ a, O a → a < b.arrays.length → b.loose a
+  grown : b.arrays.length ≤ m.length
+  nodup : (owners m Γ R).Nodup
+  mine : ∀ a ∈ owners m Γ R, O a ∧ b.objects.length ≤ a
+
+/-- A step that keeps the arrays of the variables. -/
+theorem Own.keep {Γ Γ' : List (String × Kind)} {R R' : List (String × Nat × Ty)} (h : Own b O m Γ R)
+    (hl : m.length ≤ m'.length) (he : owners m' Γ' R' = owners m Γ R) : Own b O m' Γ' R' :=
+  ⟨h.outer, fun a ha => ⟨(h.fits a ha).1, Nat.lt_of_lt_of_le (h.fits a ha).2 hl⟩, h.loose,
+    Nat.le_trans h.grown hl, he ▸ h.nodup, he ▸ h.mine⟩
+
+theorem Own.drop {Δ Γ : List (String × Kind)} {S R : List (String × Nat × Ty)}
+    (h : Own b O m (Δ ++ Γ) (S ++ R)) (hs : S.length = (visible Δ).length) : Own b O m Γ R := by
+  have hl := owners_append m Γ R Δ hs
+  have hn := h.nodup
+  have hm := h.mine
+  rw [hl] at hn hm
+  exact ⟨h.outer, h.fits, h.loose, h.grown, (List.nodup_append.mp hn).2.1,
+    fun a ha => hm a (List.mem_append_right _ ha)⟩
+
+/-- What belongs to variables at the start of a function: only what belongs to callers. -/
+theorem Own.start (b : Base p G) {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
+    (ho : b.outer = O) (hl : b.loose = O) (hs : b.arrays.length ≤ m.length)
+    (hb : b.objects.length ≤ m.length) (hc : ∀ d ∈ Γ, d.2.copies) : Own b O m Γ R :=
+  ⟨fun a h => ho ▸ h, fun a h => have h := b.fits a (ho ▸ h); ⟨h.1, Nat.lt_of_lt_of_le h.2 hb⟩,
+    fun a h _ => hl ▸ h, hs, by rw [owners_copies hc]; exact .nil, by rw [owners_copies hc]; simp⟩
+
 /-- The variables of both interpreters at one point of the code. `b` is the
 store at the start of the function. The variables of the function have later
 addresses, so the code changes only those variables of the package that `b`
 names. -/
-structure State (p : Program) {G : Start} (b : Base p G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
-  vars : Vars p m Γ.flatten E R.flatten
+structure State (p : Program) {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
+  vars : Vars p O m Γ.flatten E R.flatten
   names : Blocks p G Γ R
   base : b.In m
   above : ∀ d ∈ R.dropLast, ∀ r ∈ d, b.objects.length ≤ r.2.1 ∧ G.shared.lookup r.1 = none
+  own : Own b O m Γ.flatten R.flatten
+
+/-- `State` for some arrays that belong to one variable. -/
+def Reaches (p : Program) {G : Start} (b : Base p G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
+  ∃ O, State p b O m Γ E R
 
 /-- The address of a variable that the function may assign. -/
-theorem State.place {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
+theorem State.place {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
     (hx : Γ.flatten.lookup x = some k) (hk : k ≠ .nil) (hw : G.Writes x) {r : Nat × Ty}
     (hr : R.flatten.lookup x = some r) : b.objects.length ≤ r.1 ∨ r.1 ∈ b.changes := by
   rcases h.names.mem hx hk hr with ⟨d, h1, h2⟩ | ⟨h1, h2⟩
@@ -972,16 +1211,17 @@ theorem State.place {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {
     · exact .inr (b.write hw x r h1 h2)
     · simp [hw] at h1
 
-theorem State.env {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
-    EnvAgrees p G (Γ.flatten.lookup ·) m E R :=
-  h.vars.env (Kept.trans b.start (h.base.1.mono b.sub)) fun x k hx => by
+theorem State.env {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
+    EnvAgrees p O G (Γ.flatten.lookup ·) m E R :=
+  h.vars.env (Kept.trans b.start (h.base.1.mono b.sub)) h.own.fits fun x k hx => by
     rw [find_eq]
     exact h.names.shared (fun d hd r hr => (h.above d hd r hr).2) hx
 
 /-- The variables `E` have those of `R` at the end, after some of inner
 blocks. -/
 def Inner (p : Program) {G : Start} (b : Base p G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
-  b.In m ∧ ∃ Δ S, S.length = (visible Δ).length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
+  b.In m ∧ ∃ O Δ S, S.length = (visible Δ).length ∧ Vars p O m (Δ ++ Γ.flatten) E (S ++ R.flatten) ∧
+    Own b O m (Δ ++ Γ.flatten) (S ++ R.flatten)
 
 /-- `Γ'` and `R'` add variables to `Γ` and `R`. -/
 def Extends (Γ Γ' : Ctx) (R R' : Env) : Prop :=
@@ -999,8 +1239,9 @@ theorem Extends.trans {Γ Γ₁ Γ₂ : Ctx} {R R₁ R₂ : Env} (h : Extends Γ
 theorem Inner.trans {Γ Γ₁ : Ctx} {R R₁ : Env} (h : Extends Γ Γ₁ R R₁)
     (k : Inner p b m Γ₁ E R₁) : Inner p b m Γ E R := by
   obtain ⟨Δ, S, h1, h2, h3⟩ := h
-  obtain ⟨hb, Δ', S', k1, k2⟩ := k
-  exact ⟨hb, Δ' ++ Δ, S' ++ S, by simp [h1, k1, visible_append], by simpa [h2, h3, List.append_assoc] using k2⟩
+  obtain ⟨hb, O, Δ', S', k1, k2, k3⟩ := k
+  exact ⟨hb, O, Δ' ++ Δ, S' ++ S, by simp [h1, k1, visible_append],
+    by simpa [h2, h3, List.append_assoc] using k2, by simpa [h2, h3, List.append_assoc] using k3⟩
 
 /-- A run from the variables `Γ` and `R` ends in the store interpreter as it
 does in `Spec/Eval.lean`: in the same way, with the same values in the
@@ -1009,12 +1250,13 @@ has no result, because of its fuel, this says nothing. -/
 def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic (Flow × Env) × Store)) : Prop :=
   match x with
-  | some (.normal E) => ∃ R' m, y = some (.ok (.normal, R'), m) ∧ State p b m Γ' E R' ∧
+  | some (.normal E) => ∃ R' m, y = some (.ok (.normal, R'), m) ∧ Reaches p b m Γ' E R' ∧
       Extends Γ Γ' R R'
   | some (.brk E) => ∃ R' m, y = some (.ok (.brk, R'), m) ∧ Inner p b m Γ E R
   | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p b m Γ E R
   | some (.ret v) => ∃ R' m ws, y = some (.ok (.ret ws, R'), m) ∧ b.In m ∧
-      ∃ vs ss, v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p m κ vs ws ∧ Shared p m G.returned ss
+      ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
+        Shared p O m G.returned ss
   | some (.panic _) => ∃ e m, y = some (.error e, m)
   | none => True
 
@@ -1084,9 +1326,9 @@ theorem Ends.value {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val}
 
 /-- The value on the right of an assignment or a `return`. -/
 theorem evalMulti_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    {K : String → Option Kind} {R : Env} (env : EnvAgrees p S.start K m E R) {e : Expr} {k : Kind}
+    {K : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start K m E R) {e : Expr} {k : Kind}
     (h : Basic S K e k) :
-    ∃ n, Runs (fun m v ws => ∃ w t, ws = [(w, t)] ∧ Has p m k v w t) m (Eval.eval q f E e)
+    ∃ n, Runs (fun m v ws => ∃ w t, ws = [(w, t)] ∧ Has p O m k v w t) m (Eval.eval q f E e)
       (evalMulti p n R [e]) := by
   obtain ⟨n, h⟩ := eval_agrees calls h env
   rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
@@ -1100,17 +1342,19 @@ theorem evalMulti_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S 
 
 /-- The state after an expression, which adds objects to the store. -/
 theorem Base.In.grow (h : b.In m) (hm : m <+: m') : b.In m' :=
-  ⟨h.1.trans (.of_prefix hm), h.2.trans (.of_prefix hm)⟩
+  ⟨h.1.trans (.of_prefix hm), h.2.trans (Arrays.of_prefix hm).but⟩
 
-theorem State.grow {Γ : Ctx} {R : Env} (h : State p b m Γ E R) (hm : m <+: m') :
-    State p b m' Γ E R := by
-  refine ⟨h.vars.mono (.of_prefix hm) fun r hr => ?_, h.names, h.base.grow hm, h.above⟩
-  obtain ⟨l, rfl⟩ := hm
-  simp [load, List.getElem?_append_left (h.vars.addr r hr)]
+theorem State.grow {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+: m') :
+    State p b O m' Γ E R := by
+  have hl : ∀ r ∈ R.flatten, load m' { addr := r.2.1 } = load m { addr := r.2.1 } := fun r hr => by
+    obtain ⟨l, rfl⟩ := hm
+    simp [load, List.getElem?_append_left (h.vars.addr r hr)]
+  exact ⟨h.vars.mono (.of_prefix hm) hl, h.names, h.base.grow hm, h.above,
+    h.own.keep hm.length_le (owners_congr hl)⟩
 
-theorem State.find {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
+theorem State.find {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
     (hx : Γ.flatten.lookup x = some k) (hk : k ≠ .nil) (s : Span) (n : Nat) :
-    ∃ v w a t, E.lookup x = some v ∧ R.flatten.lookup x = some (a, t) ∧ Has p m k v w t ∧ Holds p k t ∧
+    ∃ v w a t, E.lookup x = some v ∧ R.flatten.lookup x = some (a, t) ∧ Has p O m k v w t ∧ Keeps p k t ∧
       operand p (n + 1) R (.ident s x) = pure (.place { addr := a } [] t) ∧
       Operand.read p (.place { addr := a } [] t) m = some (.ok (w, t), m) := by
   obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, ht⟩ := h.vars.find hx hk
@@ -1121,7 +1365,7 @@ theorem State.find {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k
 
 theorem store_base {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = some m')
     (har : Arrays m m') (ha : b.objects.length ≤ a ∨ a ∈ b.changes) (hb : b.In m) : b.In m' := by
-  refine ⟨?_, hb.2.trans har⟩
+  refine ⟨?_, hb.2.trans har.but⟩
   unfold store at h
   split at h
   · simp only [Memory.Val.put, Option.map_some, Option.some.injEq] at h
@@ -1139,51 +1383,61 @@ theorem store_base {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = som
     · exact ⟨o', by rw [List.getElem?_set_ne e]; exact ho', he, hv⟩
   · cases h
 
+theorem store_length {l : Memory.Place} {w : Memory.Val} (h : store m l w = some m') :
+    m'.length = m.length := by
+  unfold store at h
+  split at h
+  · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
+    simp
+  · cases h
+
 /-- Assign to a variable in both interpreters. The arrays stay. -/
-theorem State.assign_arrays {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k k' : Kind}
-    (hx : Γ.flatten.lookup x = some k) (hn : k ≠ .nil) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
-    (hv : Has p m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
+theorem State.assign_arrays {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k k' : Kind}
+    (hx : Γ.flatten.lookup x = some k) (hn : k.copies) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
+    (hv : Has p O m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
-      State p b m' Γ (E.set x v) R ∧ Arrays m m' := by
-  obtain ⟨c, u, m', har, hb, hu, hm, h'⟩ := h.vars.assign hx hn (v := v) (w := stored (w, s))
+      State p b O m' Γ (E.set x v) R ∧ Arrays m m' := by
+  obtain ⟨c, u, m', har, hb, hu, hm, h', ho⟩ := h.vars.assign hx hn (v := v) (w := stored (w, s))
     fun t ht => (hv.assignable hk ht).2
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [ha] using hb
-  refine ⟨m', ?_, ⟨h', h.names, store_base hm har (h.place hx hn hw ha) h.base, h.above⟩, har⟩
+  refine ⟨m', ?_, ⟨h', h.names, store_base hm har (h.place hx (Kind.copies.ne_nil hn) hw ha) h.base, h.above,
+    h.own.keep (Nat.le_of_eq (store_length hm).symm) ho⟩, har⟩
   simp [Operand.assign, Operand.locate, partOf, Part.steps, ofRes, writes, ofOption, bind_apply,
     (hv.assignable hk hu).1, hm]
   rfl
 
-theorem State.assign {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k k' : Kind}
-    (hx : Γ.flatten.lookup x = some k) (hn : k ≠ .nil) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
-    (hv : Has p m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
+theorem State.assign {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k k' : Kind}
+    (hx : Γ.flatten.lookup x = some k) (hn : k.copies) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
+    (hv : Has p O m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
-      State p b m' Γ (E.set x v) R :=
+      State p b O m' Γ (E.set x v) R :=
   (h.assign_arrays hx hn hw hv hk ha).imp fun _ h => ⟨h.1, h.2.1⟩
 
 /-- Assign to a field of a variable in both interpreters. -/
-theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : String}
+theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f : String}
     {ks : List (String × Kind)} {k k' : Kind} (hx : Γ.flatten.lookup x = some (.strct ks)) (hwr : G.Writes x)
     (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) :
     ∃ vs a ts t, E.lookup x = some (.strct vs) ∧ (vs.lookup f).isSome ∧
       R.flatten.lookup x = some (a, t) ∧ ∃ T, under p t = some (.strct ts) ∧ ts.lookup f = some T ∧
-      ∀ {v : Eval.Val} {w : Memory.Val} {s : Ty}, Has p m k' v w s → Takes k k' →
+      ∀ {v : Eval.Val} {w : Memory.Val} {s : Ty}, Has p O m k' v w s → Takes k k' →
         ∃ m', Operand.assign p (.place { addr := a } [.field f] T) (w, s) m = some (.ok (), m') ∧
-          State p b m' Γ (E.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
+          State p b O m' Γ (E.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
   obtain ⟨h1, _, v₀, w₀, a, t, hE, hR, hl, hh, ht⟩ := h.vars.find hx (by simp)
   cases hh with | @strct _ vs ws ts _ hu hfs =>
   obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, hTs, _⟩ := hfs.lookup hf
   refine ⟨vs, a, ts, t, hE, by simp [hv₁], hR, T, hu, hT, ?_⟩
   intro v w s hv hk
-  have hset : ∀ t, HoldsScalar p k t → Has p m k v (stored (w, s)) t := fun t ht =>
+  have hset : ∀ t, HoldsScalar p k t → Has p O m k v (stored (w, s)) t := fun t ht =>
     (hv.assignable hk ht.holds).2
   obtain ⟨ws', hw, hfs'⟩ := hfs.set hd hf hset
-  obtain ⟨c, u, m', har, hb, _, hm, h'⟩ := h.vars.assign hx (by simp) (w := .strct ws')
+  obtain ⟨c, u, m', har, hb, _, hm, h', ho⟩ := h.vars.assign hx (by simp) (w := .strct ws')
     (v := .strct (vs.map fun (g, u) => (g, if g == f then v else u)))
     fun t' ht' => (Has.strct hu hfs').typed ht'
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [hR] using hb
-  refine ⟨m', ?_, h', h.names, store_base hm har (h.place hx (by simp) hwr hR) h.base, h.above⟩
+  refine ⟨m', ?_, h', h.names, store_base hm har (h.place hx (by simp) hwr hR) h.base, h.above,
+    h.own.keep (Nat.le_of_eq (store_length hm).symm) ho⟩
   have hs : store m { addr := a, path := [.field f] } (stored (w, s)) = some m' := by
     unfold load at hl
     unfold store at hm ⊢
@@ -1200,12 +1454,14 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : S
     (hv.assignable hk hTs.holds).1, hs, Core.Res.andThen]
   rfl
 
-/-- Declare a variable in both interpreters. -/
-theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
-    (h1 : x ≠ "_") (h2' : G.Fresh x) {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p m k v w t)
-    (ht : Holds p k t) :
+/-- Declare a variable in both interpreters. When it owns an array, no other variable has
+that array. -/
+theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
+    (h1 : x ≠ "_") (h2' : G.Fresh x) {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p O m k v w t)
+    (ht : Keeps p k t)
+    (hown : ∀ c ∈ ownRef k (some w), O c ∧ b.objects.length ≤ c ∧ c ∉ owners m Γ.flatten R.flatten) :
     ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
-      State p b m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
+      State p b O m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
   have h2 := h2'.1
   have hd := h.vars.declare h1 h2 hv ht
   have hb : b.In (m ++ [.var w]) := h.base.grow (List.prefix_append _ _)
@@ -1215,7 +1471,7 @@ theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
   have top : ∀ {c : List (String × Kind)} {d : List (String × Nat × Ty)} {Γ₀ : Ctx} {R₀ : Env},
       Γ = c :: Γ₀ → R = d :: R₀ → Blocks p G (((x, k) :: c) :: Γ₀) (((x, m.length, t) :: d) :: R₀) →
       ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
-        State p b m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
+        State p b O m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
     rintro c d Γ₀ R₀ rfl rfl hn
     exact ⟨((x, m.length, t) :: d) :: R₀, _,
       by simp [Run.declare, h1, h2, allocate, alloc, bind_apply]; rfl,
@@ -1227,14 +1483,41 @@ theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
         · rcases List.mem_cons.mp hr with rfl | hr
           · exact ⟨hl, h2'.2⟩
           · exact ha d List.mem_cons_self r hr
-        · exact ha d' (List.mem_cons_of_mem _ hd') r hr⟩, [(x, k)], [(x, m.length, t)],
+        · exact ha d' (List.mem_cons_of_mem _ hd') r hr,
+        by
+          have hl := h.vars.addr
+          have hk := h.own
+          rw [Ctx.declare_flatten]
+          simp only [List.flatten_cons, List.cons_append] at hl hk hown ⊢
+          have hr : owners (m ++ [.var w]) (c ++ Γ₀.flatten) (d ++ R₀.flatten) =
+              owners m (c ++ Γ₀.flatten) (d ++ R₀.flatten) :=
+            owners_congr fun r hr => by simp [load, List.getElem?_append_left (hl r hr)]
+          have hw : load (m ++ [.var w]) { addr := m.length } = some w := by simp [load, Memory.Val.get]
+          have hn : (ownRef k (some w)).Nodup := by
+            unfold ownRef
+            split <;> simp
+          refine ⟨hk.outer, fun a ha => ⟨(hk.fits a ha).1, by have := (hk.fits a ha).2; simp; omega⟩,
+            hk.loose, by have := hk.grown; simp; omega, ?_, ?_⟩ <;>
+            rw [owners_cons ht.ne_nil, hw, hr]
+          · exact List.nodup_append.mpr ⟨hn, hk.nodup, fun a ha a' ha' e => (hown a ha).2.2 (e ▸ ha')⟩
+          · intro a ha
+            rcases List.mem_append.mp ha with ha | ha
+            · exact ⟨(hown a ha).1, (hown a ha).2.1⟩
+            · exact hk.mine a ha⟩, [(x, k)], [(x, m.length, t)],
         by simp [visible_cons ht.ne_nil], rfl, rfl⟩
   cases hn with
   | function hs e => exact top rfl rfl (.function hs (e.cons ht.ne_nil _))
   | cons e hn => exact top rfl rfl (.cons (e.cons ht.ne_nil _) hn)
 
+theorem State.declare {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
+    (h1 : x ≠ "_") (h2 : G.Fresh x) {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p O m k v w t)
+    (ht : Holds p k t) :
+    ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
+      State p b O m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' :=
+  h.declareAny h1 h2 hv ht.keeps (by simp [ownRef_copies ht.copies])
+
 /-- The innermost block of both has the same names. -/
-theorem State.head {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
+theorem State.head {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String}
     (hx : Γ.head?.bind (·.lookup x) = none) : R.head?.bind (·.lookup x) = none := by
   have key : ∀ {c : List (String × Kind)} {d : List (String × Nat × Ty)}, SameNames G c d →
       c.lookup x = none → d.lookup x = none := by
@@ -1247,20 +1530,23 @@ theorem State.head {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
   | function _ e => exact key e hx
   | cons e => exact key e hx
 
-theorem State.inner {Γ : Ctx} {R : Env} (h : State p b m Γ E R) : Inner p b m Γ E R :=
-  ⟨h.base, [], [], rfl, h.vars⟩
+theorem State.inner {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : Inner p b m Γ E R :=
+  ⟨h.base, O, [], [], rfl, h.vars, h.own⟩
+
+theorem Reaches.inner {Γ : Ctx} {R : Env} (h : Reaches p b m Γ E R) : Inner p b m Γ E R :=
+  h.elim fun _ h => h.inner
 
 /-- Leave a block, after which its variables are gone. -/
 theorem Inner.leave {Γ : Ctx} {R : Env} {E' : Eval.Env} (h : Inner p b m' Γ E' R)
-    (s : State p b m Γ E R) : State p b m' Γ (E'.drop (E'.length - E.length)) R := by
-  obtain ⟨hb, Δ, S, hs, hv⟩ := h
+    (s : State p b O m Γ E R) : Reaches p b m' Γ (E'.drop (E'.length - E.length)) R := by
+  obtain ⟨hb, O', Δ, S, hs, hv, ho⟩ := h
   have : E'.length - E.length = Δ.length := by
     have := hv.length
     have := s.vars.length
     simp only [List.length_append] at *
     omega
   rw [this]
-  exact ⟨hv.drop hs s.names.globals, s.names, hb, s.above⟩
+  exact ⟨O', hv.drop hs s.names.globals, s.names, hb, s.above, ho.drop hs⟩
 
 /-! ### Blocks -/
 
@@ -1268,11 +1554,12 @@ theorem Inner.leave {Γ : Ctx} {R : Env} {E' : Eval.Env} (h : Inner p b m' Γ E'
 def Closed (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic Flow × Store)) : Prop :=
   match x with
-  | some (.normal E) => ∃ m, y = some (.ok .normal, m) ∧ State p b m Γ E R
-  | some (.brk E) => ∃ m, y = some (.ok .brk, m) ∧ State p b m Γ E R
-  | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ State p b m Γ E R
+  | some (.normal E) => ∃ m, y = some (.ok .normal, m) ∧ Reaches p b m Γ E R
+  | some (.brk E) => ∃ m, y = some (.ok .brk, m) ∧ Reaches p b m Γ E R
+  | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ Reaches p b m Γ E R
   | some (.ret v) => ∃ m ws, y = some (.ok (.ret ws), m) ∧ b.In m ∧
-      ∃ vs ss, v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p m κ vs ws ∧ Shared p m G.returned ss
+      ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
+        Shared p O m G.returned ss
   | some (.panic _) => ∃ e m, y = some (.error e, m)
   | none => True
 
@@ -1301,7 +1588,7 @@ theorem Closed.value {Γ : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val} {α :
 
 /-- Leave a block. -/
 theorem Ends.leave {Γ Γ₁ Γ' : Ctx} {R R₁ : Env} {x : Option Eval.Outcome} {y : M (Flow × Env)}
-    (h : Ends p b κ Γ₁ Γ' R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b m Γ E R) :
+    (h : Ends p b κ Γ₁ Γ' R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b O m Γ E R) :
     Closed p b κ Γ R (Run.leave E x) ((y >>= fun r => pure r.1) m) := by
   obtain ⟨m₀, s⟩ := s
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
@@ -1334,7 +1621,7 @@ theorem Closed.ends {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
 
 /-- Leave a second block around the first. -/
 theorem Closed.leave {Γ Γ₁ : Ctx} {R R₁ : Env} {x : Option Eval.Outcome} {y : M Flow}
-    (h : Closed p b κ Γ₁ R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b m Γ E R) :
+    (h : Closed p b κ Γ₁ R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b O m Γ E R) :
     Closed p b κ Γ R (Run.leave E x) (y m) := by
   have := h.ends.leave he s
   simpa [bind_assoc] using this
@@ -1426,12 +1713,12 @@ theorem branch_mono (R : Env) (c : Expr) (body : Stmt) (els : Option Stmt) :
 
 theorem Ends.normal {Γ Γ' : Ctx} {R : Env} {x : String} {v₀ v : Eval.Val}
     {y : Option (Except Panic (Flow × Env) × Store)} {m' : Store}
-    (h : y = some (.ok (.normal, R), m')) (s : State p b m' Γ (E.set x v) R)
+    (h : y = some (.ok (.normal, R), m')) (s : State p b O m' Γ (E.set x v) R)
     (hE : E.lookup x = some v₀) (hΓ : Γ = Γ' := by rfl) :
     Ends p b κ Γ Γ' R (do let _ ← E.lookup x; return .normal (E.set x v)) y := by
   subst hΓ
   rw [hE]
-  exact ⟨R, m', h, s, .refl _ _⟩
+  exact ⟨R, m', h, ⟨_, s⟩, .refl _ _⟩
 
 /-- Code after other code. -/
 theorem Ends.after {Γ Γ₁ Γ₂ : Ctx} {R R₁ : Env} {x : Option Eval.Outcome}
@@ -1608,14 +1895,18 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       refine values (fun v o h => ?_) ho
       obtain ⟨_, _, h⟩ := Option.map_eq_some_iff.mp h
       exact ⟨_, h.symm⟩
-    | define =>
+    | define | defineNew =>
       rw [Eval.execStmt] at ho
       exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
-    | @assign _ _ _ x =>
+    | @assign _ _ _ x | @assignNew _ _ _ x | @append _ _ _ _ _ _ x =>
       rw [Eval.execStmt] at ho
       refine value (fun v o h => ?_) ho
       cases hE : E.lookup x <;> simp [hE] at h
       exact ⟨_, h.symm⟩
+    | @assignElem _ _ _ _ x i e =>
+      rw [Eval.execStmt] at ho
+      cases hE : E.lookup x <;> simp only [hE, reduceCtorEq] at ho
+      split at ho <;> exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
     | @assignField _ _ _ _ x =>
       rw [Eval.execStmt] at ho
       refine value (fun v o h => ?_) ho
@@ -1637,11 +1928,11 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
 /-- Run the init statement of an `if` or a `switch`, then the rest `Y`, which
 does what `X` does in `Spec/Eval.lean`. -/
 theorem init_agrees {q : Eval.Program} {Γ Γ₁ : Ctx} {i : Option Stmt} {f : Nat} {R : Env}
-    (s : State p b m Γ E R) (hs : simple i) {i' : Option Stmt} (hi : BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i') Γ₁)
+    (s : State p b O m Γ E R) (hs : simple i) {i' : Option Stmt} (hi : BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i') Γ₁)
     (h : ∃ n, Ends p b κ ([] :: Γ) Γ₁ ([] :: R) (evalCode q f E (.opt i))
       (runCode p n ([] :: R) (.opt i) m))
     {X : Eval.Env → Option Eval.Outcome} {Y : Nat → Env → M Flow} (hY : ∀ R, Mono (Y · R))
-    (rest : ∀ {m E R}, State p b m Γ₁ E R → ∃ n, Closed p b κ Γ₁ R (X E) (Y n R m)) :
+    (rest : ∀ {O : Nat → Prop} {m E R}, State p b O m Γ₁ E R → ∃ n, Closed p b κ Γ₁ R (X E) (Y n R m)) :
     ∃ n, Closed p b κ Γ R
       (match evalCode q f E (.opt i) with
         | some (.normal E₁) => leave E (X E₁)
@@ -1653,7 +1944,7 @@ theorem init_agrees {q : Eval.Program} {Γ Γ₁ : Ctx} {i : Option Stmt} {f : N
   rcases ho : evalCode q f E (.opt i) with _ | o <;> rw [ho] at h₁
   · exact ⟨0, trivial⟩
   rcases hs _ ho with ⟨E₁, rfl⟩ | ⟨v, rfl⟩
-  · obtain ⟨R₁, m₁, h₁, s₁, he⟩ := h₁
+  · obtain ⟨R₁, m₁, h₁, ⟨_, s₁⟩, he⟩ := h₁
     have he : Extends Γ Γ₁ R R₁ := he
     refine run_step Closed.stable hmono hY (a := R₁) (m' := m₁) ⟨n₁ + 1, ?_⟩ ?_
     · rw [execInit_eq, bind_apply, h₁]
@@ -1751,9 +2042,9 @@ theorem tagValue_mono (R : Env) (tag : Option Expr) : Mono (tagValue p · R tag)
 
 /-- The value of a switch expression, which has its default type. -/
 theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
-    (calls : CallsAgree p q S f) {K : String → Option Kind} {R : Env} (env : EnvAgrees p S.start K m E R)
+    (calls : CallsAgree p q S f) {K : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start K m E R)
     {k : Kind} {tag : Option Expr} (h : BasicTag S K tag k) :
-    ∃ n, Runs (fun m v w => Has p m k.ofVar v w.1 w.2 ∧ Holds p k.ofVar w.2) m (evalTag q f E tag)
+    ∃ n, Runs (fun m v w => Has p O m k.ofVar v w.1 w.2 ∧ Holds p k.ofVar w.2) m (evalTag q f E tag)
       (tagValue p n R tag) := by
   cases tag with
   | none =>
@@ -1770,7 +2061,7 @@ theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact ⟨e, m', by simp [bind_apply, hn]⟩
     · obtain ⟨⟨w, t⟩, m', hn, hv, hm⟩ := hn
       obtain ⟨u, hd, hu⟩ := hv.defaultType hw h.2.2
-      have hv := (hv.first h.2.2 hu).2
+      have hv := (hv.first (Kind.copies.ne_nil h.2.2) hu).2
       refine ⟨(w, u), m', ?_, ⟨hv, hu⟩, hm⟩
       simp [bind_apply, hn, hd, ofOption, (hv.same hu).1]
 
@@ -1798,7 +2089,7 @@ theorem choose_mono (tag : Option Expr) (cs : List CaseClause) (R : Env) :
 
 /-- The comparison of a switch expression with a case expression. -/
 theorem equal_agrees {k k' : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' : Ty}
-    (h : Has p m k v w t) (h' : Has p m k' v' w' t') (hk : opKind .eq k k' = some .bool) :
+    (h : Has p O m k v w t) (h' : Has p O m k' v' w' t') (hk : opKind .eq k k' = some .bool) :
     ∃ b, Eval.eqVal v v' = some b ∧ reads (equal p · (w, t) (w', t')) m = some (.ok b, m) := by
   have := binary_agrees (m := m) (op := "==") (o := .eq) rfl hk h h'
   have hb : binary p "==" (w, t) (w', t') =
@@ -1816,7 +2107,7 @@ theorem equal_agrees {k k' : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' :
 
 theorem matches_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {K : String → Option Kind} {R : Env} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
-    (hv : ∀ m, Has p m k v w t) : ∀ {es : List Expr} {m : Store}, EnvAgrees p S.start K m E R →
+    (hv : ∀ O m, Has p O m k v w t) : ∀ {es : List Expr} {m : Store}, EnvAgrees p O S.start K m E R →
       BasicCases S K k es →
       ∃ n, Runs (fun _ => Eq) m (Eval.matchAny q f E v es) (matches? p n R (w, t) es)
   | [], m, _, _ => ⟨1, by
@@ -1834,7 +2125,7 @@ theorem matches_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       cases b
       · exact Le.of_succ (fun n => (grows p n).matchesAny R (w, t) es) le
       · exact .refl _
-    · obtain ⟨b, he, hr⟩ := equal_agrees (m := m') (hv m') hx hk
+    · obtain ⟨b, he, hr⟩ := equal_agrees (m := m') (hv _ m') hx hk
       rw [he]
       cases b
       · obtain ⟨n, h⟩ := matches_agree calls hv (env.mono hm)

@@ -170,8 +170,14 @@ the checks that this model replaces.
    read and change package variables. It has one or more results, or none
    if it changes a package variable. A run starts the package first, and
    the theorem covers that too. The bodies read slices and make new ones
-   with literals without keys, `make` and `s[a:]`. Changes to slices are
-   next.
+   with literals without keys, `make` and `s[a:]`. They change a slice with
+   `x = append(x, …)` and `x[i] = e` when no other variable has the array of
+   `x`. Such a variable starts with a new slice or without a value, and
+   the code can read its elements and its length and return it. `range` over
+   it, and passing it to a function, are next.
+   `append` in `Spec/Eval.lean` can make a slice that is longer than an
+   `int` counts, which Go cannot do. The theorem leaves out a run that
+   does this.
    The two interpreters differ on `count = bump(1)` when `count` is a
    package variable that `bump` also changes. Go assigns the result to
    `count` after the call, and `Spec/Run.lean` does that.
