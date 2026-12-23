@@ -6,8 +6,9 @@ Basic statements, and the states in which both interpreters run them.
 
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, and structs and
-slices of such values. It does not change the elements of a slice. It assigns to a field, tests with `if` and `switch`, calls
-functions, and returns one value. Of the loops it has
+slices of such values. It does not change the elements of a slice. It assigns
+to a field, tests with `if` and `switch`, calls functions, and returns one
+value. Of the loops it has
 `for i := a; i < b; i++ { … }` and `for i < b { …; i++ }`. The environment of
 `Spec/Eval.lean` holds values, and that of `Spec/Run.lean` holds addresses in
 a store. `State` relates the two: each variable has its own object, with the
