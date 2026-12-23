@@ -6,7 +6,8 @@ The two interpreters agree on calls of basic functions.
 A package constant, a package variable that no code changes, `true`, `false` or
 `nil` has the same value in both (`BasicName`, `names_agree`). A basic function
 (`BasicFunc`) has parameters and one or more results of basic types, and a body
-of basic code. When each function that the package calls is basic, calls of
+of basic code. It can read package variables that other functions change, which
+`Spec/Eval.lean` passes as its first arguments. When each function that the package calls is basic, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first.
@@ -255,8 +256,9 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
     simp [h1, hR, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads,
       ofOption, load_kept hm hc h4]
 
-/-- Calls of basic functions agree, when the store has what the package has
-after it started. The code does not change the variables of the package. -/
+/-- Calls of basic functions agree, in each store that has what the package has
+after it started, up to the values of the variables that code changes. The
+functions of `S` do not change these variables. -/
 theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.start.NoArray)
     (distinct : Distinct p)
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
@@ -411,7 +413,8 @@ theorem start_globals (p : Program) (n : Nat) : SetsGlobals p (start p n) := by
   exact .pure p
 
 /-- A run from the source agrees too: `p₀` is the package before it starts, and
-`p` and `S.start` are the package and the store after that. -/
+`p` and `S.start` are the package and the store after that. `ss` has the first
+values of the variables that code changes. -/
 theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ : Program} {n₀ : Nat}
     (hs : start p₀ n₀ [] = some (.ok p, S.start.store)) {g : String} {ks rs : List Kind}
     (hS : S.funcs g = some (ks, rs)) (hb : BasicFunc p q S g ks rs) {ss : Eval.Env}
