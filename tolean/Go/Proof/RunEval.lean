@@ -118,10 +118,13 @@ inductive Kind where
   /-- A variable with a slice like that whose array no other variable has. The code
   can change the elements and append to it. -/
   | owned (elem : Kind)
+  /-- A variable like that during a loop over it, when it has the slice `ref`. The code
+  can only read it. -/
+  | held (elem : Kind) (ref : Option Memory.SliceRef)
 
 /-- A value of this kind has no parts and does not refer to the store. -/
 def Kind.scalar : Kind → Bool
-  | .strct _ | .slice _ | .owned _ => false
+  | .strct _ | .slice _ | .owned _ | .held .. => false
   | _ => true
 
 /-- `t` is a type of the kind `k`, which is a scalar. -/
@@ -130,7 +133,7 @@ def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .bool, t => IsBool p t
   | .str, t => IsString p t
   | .err, t => t = .error
-  | .const, _ | .nil, _ | .strct _, _ | .slice _, _ | .owned _, _ => False
+  | .const, _ | .nil, _ | .strct _, _ | .slice _, _ | .owned _, _ | .held .., _ => False
 
 /-- The fields of a struct type have the names and the kinds of `ks`. -/
 inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
@@ -179,6 +182,10 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
       {t u : Ty} :
     under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Whole O m r → Has p O m (.owned k) (.slice vs) (.slice r) t
+  | held {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
+      {t u : Ty} :
+    under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
+      HasElems p O m k u vs ws → Whole O m r → Has p O m (.held k r) (.slice vs) (.slice r) t
 
 /-- `Has` for the fields of a struct, in the order of its type. -/
 inductive HasFields (p : Program) (O : Nat → Prop) (m : Store) : List (String × Kind) → List (String × Eval.Val) →
@@ -269,7 +276,7 @@ theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O
   | str h => exact .str h
   | err => exact .err
   | nil => exact .nil
-  | strct | slice | owned => cases hk
+  | strct | slice | owned | held => cases hk
 
 theorem HoldsScalar.scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) : k.scalar := by
   cases k <;> first | rfl | exact h.elim
@@ -305,6 +312,10 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
       ha s hs ((ho _ (lt (hs ▸ hb))).mp hn)
   | owned hu ht hb hr h hw =>
     exact .owned hu ht hb hr (h.any ht m) fun s hs =>
+      let ⟨h1, h2⟩ := hw s hs
+      ⟨(ho _ (lt (hs ▸ hb))).mpr h1, h2⟩
+  | held hu ht hb hr h hw =>
+    exact .held hu ht hb hr (h.any ht m) fun s hs =>
       let ⟨h1, h2⟩ := hw s hs
       ⟨(ho _ (lt (hs ▸ hb))).mpr h1, h2⟩
 
@@ -346,6 +357,10 @@ theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w 
   | .slice hu ht hb hr h ha => exact .slice hu ht (hb.mono hm) hr (h.mono hm) ha
   | .owned hu ht hb hr h hw =>
     exact .owned hu ht (hb.mono hm) hr (h.mono hm) fun s hs =>
+      let ⟨h1, h2, as, h3, h4⟩ := hw s hs
+      ⟨h1, h2, as, hm _ _ h3, h4⟩
+  | .held hu ht hb hr h hw =>
+    exact .held hu ht (hb.mono hm) hr (h.mono hm) fun s hs =>
       let ⟨h1, h2, as, h3, h4⟩ := hw s hs
       ⟨h1, h2, as, hm _ _ h3, h4⟩
 

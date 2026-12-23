@@ -348,7 +348,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), fun _ _ _ h => h⟩, by simp,
-      .start b rfl rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies)⟩
   -- A callee changes no array that is there, because those that it owns are new.
   have arrays : ∀ {m₂}, b.In m₂ → Arrays m m₂ := fun h a es ha => by
     by_cases ho : O a
@@ -433,7 +433,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
           have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
           ht.copies) .empty,
         ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
-        .start b rfl rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+        .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
     have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
       rw [Sigs.within, lookup_reverse hsh.nodup]
       exact hps x hx

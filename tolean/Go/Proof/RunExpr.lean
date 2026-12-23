@@ -146,7 +146,7 @@ theorem Has.typed_scalar {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | bool => exact .bool (.inl ht)
   | str => exact .str (.inl ht)
   | err => obtain rfl : t = .error := ht; exact .err
-  | nil | strct | slice | owned => exact ht.elim
+  | nil | strct | slice | owned | held => exact ht.elim
 
 theorem HasFields.retype {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
     {ws : List (String × Memory.Val)} {ts ts' : List (String × Ty)} (h : HasFields p O m ks vs ws ts)
@@ -178,7 +178,7 @@ theorem Has.typed {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | slice _ _ hb hr h ha =>
     obtain ⟨u, hu, ht⟩ := ht
     exact .slice hu ht hb hr (h.retype ht) ha
-  | owned => exact ht.elim
+  | owned | held => exact ht.elim
 
 /-- A value keeps its form in another type of its kind. -/
 theorem Has.same {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
@@ -200,7 +200,7 @@ theorem Has.same {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | strct h =>
     obtain ⟨ts, ht, _⟩ := ht
     exact assignable_typed ht (by simp) (by rintro rfl; simp at h) (by rintro rfl; simp at h)
-  | owned => exact ht.elim
+  | owned | held => exact ht.elim
   | slice h =>
     obtain ⟨u, ht, _⟩ := ht
     exact assignable_typed ht (by simp) (by rintro rfl; simp at h) (by rintro rfl; simp at h)
@@ -217,7 +217,7 @@ theorem Has.stored {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty} (h : Has 
   · next e =>
     obtain ⟨_, rfl⟩ := Prod.mk.inj e
     cases h with
-    | int h | strct h | slice h | owned h => first | (obtain ⟨_, h⟩ := h; simp at h) | simp at h
+    | int h | strct h | slice h | owned h | held h => first | (obtain ⟨_, h⟩ := h; simp at h) | simp at h
     | bool h | str h => simp [IsBool, IsString] at h
     | nil => exact absurd rfl hk
   · next e => exact (Prod.mk.inj e).1.symm
@@ -280,13 +280,13 @@ def Kind.zeroScalar : Kind → Eval.Val
 /-- The zero value of a kind, in `Spec/Eval.lean`. -/
 def Kind.zero : Kind → Eval.Val
   | .strct ks => .strct (ks.map fun (f, k) => (f, k.zeroScalar))
-  | .slice _ | .owned _ => .slice []
+  | .slice _ | .owned _ | .held .. => .slice []
   | k => k.zeroScalar
 
 theorem zeroAt_scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) (n : Nat) :
     ∃ w, zeroAt p (n + 1) t = some w ∧ Has p O m k k.zeroScalar w t := by
   cases k with
-  | const | nil | strct | slice | owned => exact h.elim
+  | const | nil | strct | slice | owned | held => exact h.elim
   | err => obtain rfl : t = .error := h; exact ⟨.err none, by rw [zeroAt]; simp, .err⟩
   | int =>
     obtain ⟨name, hu⟩ := id h
@@ -311,7 +311,7 @@ theorem zero_fields {ks : List (String × Kind)} {ts : List (String × Ty)} (h :
 theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
     ∃ w, zero p t = some w ∧ Has p O m k k.zero w t := by
   cases k with
-  | const | nil | owned => exact h.elim
+  | const | nil | owned | held => exact h.elim
   | err =>
     obtain rfl : t = .error := h
     exact ⟨.err none, by show zeroAt p 64 .error = _; rw [zeroAt]; simp, .err⟩
@@ -580,7 +580,7 @@ inductive Keyed : List String → List Expr → List Expr → Prop where
 
 /-- A value of this kind can be copied to another variable. -/
 @[simp] def Kind.copies : Kind → Bool
-  | .nil | .owned _ => false
+  | .nil | .owned _ | .held .. => false
   | _ => true
 
 theorem Kind.copies.ne_nil {k : Kind} (h : k.copies) : k ≠ .nil := by
@@ -588,17 +588,18 @@ theorem Kind.copies.ne_nil {k : Kind} (h : k.copies) : k ≠ .nil := by
   cases h
 
 /-- A variable of the kind `s` holds a slice of elements of the kind `k`. -/
-def Kind.Elems (s k : Kind) : Prop := s = .slice k ∨ s = .owned k
+def Kind.Elems (s k : Kind) : Prop := s = .slice k ∨ s = .owned k ∨ ∃ r, s = .held k r
 
 theorem Kind.Elems.ne_nil {s k : Kind} (h : s.Elems k) : s ≠ .nil := by
-  rcases h with rfl | rfl <;> simp
+  rcases h with rfl | rfl | ⟨_, rfl⟩ <;> simp
 
 theorem Has.elems {s k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m s v w t)
     (hs : s.Elems k) : ∃ vs ws r u, v = .slice vs ∧ w = .slice r ∧ under p t = some (.slice u) ∧
       HoldsScalar p k u ∧ Backing m r ws ∧ InRange vs.length ∧ HasElems p O m k u vs ws := by
-  rcases hs with rfl | rfl
+  rcases hs with rfl | rfl | ⟨_, rfl⟩
   · cases h with | slice h1 h2 h3 h4 h5 => exact ⟨_, _, _, _, rfl, rfl, h1, h2, h3, h4, h5⟩
   · cases h with | owned h1 h2 h3 h4 h5 => exact ⟨_, _, _, _, rfl, rfl, h1, h2, h3, h4, h5⟩
+  · cases h with | held h1 h2 h3 h4 h5 => exact ⟨_, _, _, _, rfl, rfl, h1, h2, h3, h4, h5⟩
 
 /-- `Basic S Γ e k`: the expression `e` is basic and has a value of the kind `k`,
 where `Γ` gives the kind of each variable and `S` the functions and constants. An operator on
