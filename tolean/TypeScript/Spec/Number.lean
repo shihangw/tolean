@@ -312,6 +312,31 @@ class SafeIntLaws (N : Type) [JSNumber N] : Prop where
   negative, as for a bigint. `-0` is a safe integer, and it is `"0"`. -/
   toStr : ∀ {x : N} {i : Int}, toSafeInt x = some i → toStr x = JSString.ofInt i
 
+/-! ### Safe integers in claims
+
+A claim can state these about the program's own numbers, without an `Int` copy
+of each. `tolean.TypeScript.Spec.Lemmas.Number` proves how they work together. -/
+
+/-- `x` is a safe integer: `Number.isSafeInteger(x)`. `-0` is one, with the
+value `0`. -/
+def JSNumber.IsSafeInteger {N : Type} [JSNumber N] (x : N) : Prop :=
+  (toSafeInt x).isSome = true
+
+/-- `x` is absent, as `null` or `undefined` is, or a safe integer. -/
+def JSNumber.IsAbsentOrSafeInteger {N : Type} [JSNumber N] (x : Option N) : Prop :=
+  ∀ value, x = some value → IsSafeInteger value
+
+/-- The integer that a safe integer `x` is. It is `0` for any other number, so
+a claim that uses it also needs `IsSafeInteger x`. -/
+def JSNumber.safeIntegerValue {N : Type} [JSNumber N] (x : N) : Int := (toSafeInt x).getD 0
+
+/-- `a < b` holds in JS. `NaN` is not less than any number, and no number is
+less than `NaN`, so `¬ lessThan a b` does not give `lessOrEqual b a`. -/
+@[simp] abbrev JSNumber.lessThan {N : Type} [JSNumber N] (a b : N) : Prop := lt a b = true
+
+/-- `a <= b` holds in JS. It is false when either number is `NaN`. -/
+@[simp] abbrev JSNumber.lessOrEqual {N : Type} [JSNumber N] (a b : N) : Prop := le a b = true
+
 /-- The order of non-NaN numbers and the sign of a finite-key difference.
 These are hypotheses on a number model, not axioms. Equality here is JS
 equality, so positive and negative zero compare equal. ECMA-262 §6.1.6.1.13

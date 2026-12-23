@@ -109,6 +109,21 @@ Three forms of local mutation work in ordinary translation, without certificates
   plain values. `sort.SliceStable` works with a function that returns one `<`
   or `>` between the same field of two elements.
 
+`append` can write to the array of its first argument, past the end of that
+slice, when the array has room. Another slice of the same array would then
+see the write, but the output keeps each slice as a separate list. So Tolean
+accepts these forms only:
+
+- `xs = append(xs, v)`, when `xs` is a local slice that started as in the last
+  item of the list above and that no other name can share.
+- `return append(xs, v)`, for such a local slice or for a parameter.
+- `append` to a new slice, such as `append([]int{}, v)`.
+
+A function of the package that returns `append(p, v)` for its parameter `p`
+must get a new slice for `p` from each caller in the package. The output
+shows only the result of such a function. If you call it from your own Go
+code, the call can also write past the end of the slice that you pass.
+
 Map keys and values can be integers (`int`, `int64` or `byte`), booleans or
 strings. They can also be arrays of these types or flat structs with named
 fields of these types. A local struct such as `s := Store{items: make(map[int]int)}`

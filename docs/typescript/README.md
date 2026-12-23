@@ -2286,7 +2286,8 @@ at three levels:
   its relatives leave a safe integer as it is, and `Math.min` and `Math.max`
   agree with `min` and `max` on `Int`. A
   theorem that needs this takes `[SafeIntLaws N]` and hypotheses such as
-  `toSafeInt x = some i`. Then it reasons over `Int`.
+  `toSafeInt x = some i`. Then it reasons over `Int`. A claim reads better
+  with [the helpers below](#claims-about-safe-integers).
 - **`NaN` and `±Infinity`.** `isNaN`, `isFinite`, `nan`, `posInf` and `negInf`
   model `Number.isNaN`, `Number.isFinite`, `NaN` and `±Infinity`.
   `SpecialValueLaws` states how they behave. `===` is symmetric, and it is
@@ -2324,6 +2325,57 @@ nobody can change a law without also changing its check.
 the laws, and any project can reuse them. Examples are reflexivity on safe
 integers and `eq a a = !isNaN a`. These facts assume nothing new, so they need
 no audit.
+
+### Claims about safe integers
+
+The hypothesis `toSafeInt x = some i` adds an integer `i` that is not in the
+program. These helpers let a claim speak only about the program's own numbers:
+
+| Helper | Meaning |
+|---|---|
+| `IsSafeInteger x` | `Number.isSafeInteger(x)` holds. |
+| `IsAbsentOrSafeInteger x` | `x : Option N` is `none`, or it is a safe integer. |
+| `lessThan a b` | `a < b` holds in JS. |
+| `lessOrEqual a b` | `a <= b` holds in JS. |
+| `safeIntegerValue x` | The `Int` that a safe integer `x` is. It is `0` for any other number, so use it together with `IsSafeInteger x`. |
+
+They are in the namespace `tolean.TypeScript.JSNumber`. Take this function:
+
+```ts
+export function isOpen(start: number, stop: number | null, time: number): boolean {
+  return start <= time && (stop === null || time < stop);
+}
+```
+
+This claim says that it is closed from `close` onward:
+
+```lean
+def closedFromEnd : Prop :=
+  ∀ {N : Type} [JSNumber N] [SafeIntLaws N] {start close time : N},
+    IsSafeInteger close → IsSafeInteger time → lessOrEqual close time →
+    isOpen start (some close) time = false
+
+theorem closedFromEnd_proof : closedFromEnd := by
+  intro N _ _ start close time hclose htime h
+  simp [isOpen, (htime.not_lessThan hclose).mpr h]
+```
+
+The claim needs both `IsSafeInteger` hypotheses. `NaN` makes every comparison
+false, so in JS `!(time < close)` alone does not give `close <= time`.
+
+A claim about arithmetic uses `safeIntegerValue`. The sum must stay in the
+safe range, because JS rounds a larger one:
+
+```lean
+theorem total_value [SafeIntLaws N] {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a + safeIntegerValue b)) :
+    safeIntegerValue (total a b) = safeIntegerValue a + safeIntegerValue b :=
+  safeIntegerValue_add ha hb h
+```
+
+`Spec/Lemmas/Number.lean` has the lemmas for comparison, `add`, `sub`, `mul`,
+`min` and `max`. `tests/typescript/SafeInteger.lean` holds these examples, and
+CI checks their proofs.
 
 ## Versions
 
