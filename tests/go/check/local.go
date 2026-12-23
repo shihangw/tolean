@@ -27,6 +27,35 @@ func (c *Counter) Inc() { c.N = c.N + 1 }
 	var failures []error
 	for _, tc := range []struct{ root, body, guard, refusal string }{
 		{"AddOne", generic + `func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
+		// An `init` function and a function that the roots do not reach can
+		// change a package-level variable before a root reads it (#559).
+		{"F", `var G = 1
+func init() { G = 5 }
+func F() int { return G }`, "", "'init' may assign the package-level variable 'G'"},
+		{"F", `var G = 1
+func Set() { G = 5 }
+func F() int { return G }`, "", "'Set' may assign the package-level variable 'G'"},
+		{"F", `var G = 1
+var side = func() int { G = 9; return 0 }()
+func F() int { return G }`, "", "the first value of 'side' may assign the package-level variable 'G'"},
+		{"F", `var xs = []int{1}
+func init() { ys := xs; ys[0] = 7 }
+func F() int { return xs[0] }`, "", "'init' uses the package-level variable 'xs'"},
+		{"F", `var xs = []int{1}
+var ys = xs
+func F() int { return xs[0] }`, "", "the variable 'ys' can share the value of 'xs'"},
+		{"F", `var G = 1
+var c int
+func init() { c++ }
+func F() int { return G }`, `Example.F == 1`, ""},
+		{"F", `var Max = 10 * 1024
+func Other() int { return Max }
+func F() int { return Max }`, `Example.F == 10240`, ""},
+		{"F", `import "errors"
+var ErrA = errors.New("a")
+func Other() error { return ErrA }
+func F(e error) bool { return e == nil || Max > 1 && ErrA != nil }
+const Max = 2`, `Example.F none == true`, ""},
 		// Go evaluates an operator on constants exactly (#549).
 		{"F", `func F() bool { return 9223372036854775807+1 > 0 }`, `Example.F == true`, ""},
 		{"F", `const K = 9223372036854775807

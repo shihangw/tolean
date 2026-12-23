@@ -2520,6 +2520,31 @@ def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
   let effectful := findEffectful pkg (closure pkg cfg.roots)
   (funcOrderOf pkg cfg).filter (!effectful.contains ·)
 
+/-- Whether an expression gives a value that no other name can change. The
+binary operators and the unary operators other than `&` and `<-` give numbers,
+strings and booleans (Go specification, "Operators"). A constant is one of
+these too, and nothing changes an error after `errors.New` or `fmt.Errorf`
+makes it. -/
+def valueLikeExpr (pkg : Pkg) (file : String) : Expr → Bool
+  | .lit .. | .binary .. => true
+  | .unary _ op _ => op != "&" && op != "<-"
+  | .paren _ e => valueLikeExpr pkg file e
+  | .ident _ n => ["true", "false"].contains n ||
+      pkg.values.any fun u => u.name == n && u.keyword == "const"
+  | .call _ (.selector _ (.ident _ q) "New") _ _ => pkg.importsAs file q "errors"
+  | .call _ (.selector _ (.ident _ q) "Errorf") _ _ => pkg.importsAs file q "fmt"
+  | _ => false
+
+/-- Whether a package-level variable holds a value that no other name can
+change, by its type or, without a type, by its first value. Anything else
+may be a slice, a map or a pointer. -/
+def valueLike (pkg : Pkg) (v : ValueDef) : Bool :=
+  match v.type, v.value with
+  | some (.ident _ t), _ =>
+    ["int", "int64", "bool", "string", "error"].contains t && !pkg.types.any (·.name == t)
+  | none, some e => valueLikeExpr pkg v.file e
+  | _, _ => false
+
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
   let reached := closure pkg cfg.roots
@@ -2554,6 +2579,30 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- keeps them as before.
   let prog := Eval.program decls
   let threaded := pure.any fun r => prog.stateful.contains r.2.name
+  -- The output writes any other package-level variable as a definition with
+  -- its first value. That is the variable's value only if no code of the
+  -- package changes it after its initializer has run. An `init` function
+  -- runs before any other function (Go specification, "Package
+  -- initialization"), and a function that the roots do not reach can run
+  -- before a root does, so their writes count as well.
+  for v in values do
+    if v.keyword != "var" || prog.vars.any (·.1 == v.name) then continue
+    let at_ := s!"{v.file}:{v.span.start.line}:{v.span.start.col}"
+    if let some w := pkg.funcs.find? fun f => (Eval.Stmt.writes f.body).contains v.name then
+      throw s!"{at_}: '{w.name}' may assign the package-level variable '{v.name}' or take its address, and the output would read its first value"
+    if let some w := pkg.values.find? fun u => ((u.value.map Eval.Expr.writes).getD []).contains v.name then
+      throw s!"{at_}: the first value of '{w.name}' may assign the package-level variable '{v.name}' or take its address, and the output would read its first value"
+    -- A slice, a map or a pointer can change through another name, which
+    -- `Stmt.writes` does not see. The translation checks each reached
+    -- function for such a write, so every function that names the variable
+    -- must be reached, and `init` never is.
+    unless valueLike pkg v do
+      if let some w := pkg.funcs.find? fun f =>
+          (f.name == "init" || !reached.contains f.name) && f.idents.contains v.name then
+        throw s!"{at_}: '{w.name}' uses the package-level variable '{v.name}', whose value it could change through another name, and the roots do not reach it"
+      if let some w := pkg.values.find? fun u => !reached.contains u.name &&
+          ((u.value.map exprIdents).getD []).contains v.name then
+        throw s!"{at_}: the variable '{w.name}' can share the value of '{v.name}', and the roots do not reach it"
   -- Every function that assigns one of these variables must be on the proved
   -- path when a reached function uses one; otherwise the output would read
   -- the variable as its initial value.
