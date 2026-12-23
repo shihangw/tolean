@@ -93,18 +93,18 @@ translation writes it. A section that the audit did not probe says so.
 | Type parameter declarations | | A generic function | Constraints beyond `any` (#553) |
 | Method declarations | Value receivers | Pointer receivers on a local | Methods on non-struct types, method values and method expressions |
 | Composite literals | Structs and slices | | Arrays and maps |
-| Index expressions | Slices, with the panic | Maps | Strings were not probed |
+| Index expressions | Slices and the bytes of a string, with the panic | Maps | |
 | Slice expressions | `xs[a:]` and `xs[:]` | | `xs[a:b]`, `xs[a:b:c]`, strings |
 | Calls | Calls of package functions | Recursion, whose output Lean rejects (#560) | Variadic parameters |
 | Arithmetic operators | `+`, `-`, `*`, `/`, `%`, with overflow, division by zero and the most negative value divided by `-1` | | Shifts, `&`, the bitwise or and xor, `&^` |
 | Comparison operators | Integers, strings, booleans, structs | Errors, wrong (#548) | Interface values, arrays, a slice with `nil` (#560) |
 | Logical operators | All three | | |
 | Address operators | | `&T{…}` into a local | Everything else |
-| Conversions | To a named string type | | Between numeric types, and between strings, bytes and runes |
+| Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
 | Order of evaluation | Follows gc, see Divergences | | |
 | Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | | A tuple assignment to elements, `op=` through a pointer |
 | If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
-| For statements | Counted loops and the listed condition loop | | Other condition loops, `for {}`, loops inside loops |
+| For statements | Counted loops and the listed condition loop | A counted loop inside a counted loop | Other condition loops, `for {}` |
 | For statements with range clause | A slice, in all three forms | | An integer, a string, an array, a map, a channel, a function |
 | Return statements | One or several results | | Named results |
 | Break and continue statements | Without a label | | With a label |
@@ -114,7 +114,7 @@ translation writes it. A section that the audit did not probe says so.
 | Built-in functions | `len`, `append` on an owned slice, `make([]T, 0)` | `make([]T, n)` | `cap`, `copy`, `delete`, `min`, `max`; `clear` and `new` were not probed |
 | Packages | One package with imports of `errors` and `fmt` | | Several files and packages were not probed |
 | Package initialization | Constant initial values | | Dependency order (#560), `init` functions (#559) |
-| Errors | `error` as `Option GoError`, compared with `nil` | `errors.New`, `fmt.Errorf` with `%w` | `Error()`, identity (#548) |
+| Errors | `error` as `Option GoError`, compared with `nil`, `errors.New`, `fmt.Errorf` with `%w` | Two errors compared, wrong (#548) | `Error()` |
 | Run-time panics | Index out of range, division by zero, with gc's message | | Nil dereference, nil map write, failed type assertion, negative shift |
 | System considerations | | | Package `unsafe`, by design; the width of `int` is fixed, see Divergences |
 

@@ -3,8 +3,8 @@
 **Status:** accepted · **Date:** 2026-12-22
 
 An [audit against the Go specification](../plans/go-proofs.md#audit-against-the-specification)
-found four accepted programs whose Lean output gives a result that Go does
-not, and five whose output Lean rejects. All nine reach only the unproved
+found five accepted programs whose Lean output gives a result that Go does
+not, and five whose output Lean rejects. All ten reach only the unproved
 string translation. Most of them involve an effect: a write through a shared
 slice, the identity of an error value, or package initialization. The
 translator handled each kind of mutable value with its own syntactic check,
