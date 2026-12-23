@@ -40,7 +40,23 @@ var side = func() int { G = 9; return 0 }()
 func F() int { return G }`, "", "the first value of 'side' may assign the package-level variable 'G'"},
 		{"F", `var xs = []int{1}
 func init() { ys := xs; ys[0] = 7 }
-func F() int { return xs[0] }`, "", "'init' uses the package-level variable 'xs'"},
+func F() int { return xs[0] }`, "", "'init' can get the value of the package-level variable 'xs'"},
+		{"F", `var xs = []int{1}
+func F() []int { return xs }
+func init() { ys := F(); ys[0] = 99 }`, "", "'init' can get the value of the package-level variable 'xs'"},
+		{"F", `var xs = []int{1}
+var ys = get()
+func get() []int { return xs }
+func F() int { return get()[0] }`, "", "the variable 'ys' can share the value of 'xs'"},
+		{"F", `var xs = []int{1}
+func F() int { return xs[0] }
+func main() { println(F()) }`, `Shown.text Example.F == "1"`, ""},
+		{"F", `var g = 1
+var side = func() int { g = 5; return 0 }()
+func F() int { return g }`, "", "the first value of 'side' may assign the package-level variable 'g'"},
+		{"F", `var G = 1
+func Other() int { G := 2; G = 3; return G }
+func F() int { return G }`, `Example.F == 1`, ""},
 		{"F", `var xs = []int{1}
 var ys = xs
 func F() int { return xs[0] }`, "", "the variable 'ys' can share the value of 'xs'"},
