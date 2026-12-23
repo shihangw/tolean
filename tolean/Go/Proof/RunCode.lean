@@ -1,17 +1,19 @@
 import tolean.Go.Proof.RunExpr
+import tolean.Go.Proof.Unused
 
 /-!
 Basic statements, and the states in which both interpreters run them.
 
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, tests them with
-`if` and `switch`, runs counted loops, and returns one value. It has no call,
-and of the loops only `for i := a; i < b; i++` yet. The environment of
+`if` and `switch`, calls functions, and returns one value. Of the loops it has
+`for i := a; i < b; i++ { … }` and `for i < b { …; i++ }`. The environment of
 `Spec/Eval.lean` holds values, and that of `Spec/Run.lean` holds addresses in
 a store. `State` relates the two: each variable has its own object, with the
 same value. `Ends` says that a run ends in the same way in both. This file also
-has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean` has those of
-loops, and `Proof/RunStmt.lean` has the theorem.
+has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean` and
+`Proof/RunWhile.lean` have those of loops, `Proof/RunStmt.lean` has the
+theorem for code, and `Proof/RunCall.lean` has that for calls.
 -/
 namespace tolean.Go.Run
 
@@ -40,7 +42,7 @@ inductive Vars (p : Program) (m : Store) :
     x ≠ "_" → x ≠ "" → load m { addr := a } = some w → Has p k v w t → Holds p k t →
       (∀ r ∈ R, r.2.1 ≠ a) → Vars p m Γ E R → Vars p m ((x, k) :: Γ) ((x, v) :: E) ((x, a, t) :: R)
 
-variable {p : Program} {m m' : Store} {Γ : List (String × Kind)} {E : Eval.Env}
+variable {p : Program} {b m m' : Store} {S : Sigs} {κ : Kind} {Γ : List (String × Kind)} {E : Eval.Env}
   {R : List (String × Nat × Ty)}
 
 theorem mem_of_lookup {R : List (String × Nat × Ty)} {x : String} {q : Nat × Ty}
@@ -86,10 +88,26 @@ theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup 
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
 
+theorem Vars.none (h : Vars p m Γ E R) {x : String} (hx : Γ.lookup x = none) :
+    E.lookup x = none ∧ R.lookup x = none := by
+  induction h with
+  | nil => exact ⟨rfl, rfl⟩
+  | @cons y k' v w a t _ _ _ _ _ _ _ _ _ _ ih =>
+    simp only [List.lookup_cons] at hx ⊢
+    by_cases e : x = y
+    · subst e
+      simp at hx
+    · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
+      exact ih hx
+
 theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) : EnvAgrees p (Γ.lookup ·) m E R := by
-  intro x k hx
-  obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, _⟩ := h.find hx
-  exact ⟨h1, v, w, a, t, hv, by rw [find_eq, ha], hl, hh⟩
+  intro x
+  dsimp only
+  split
+  · next k hx =>
+    obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, _⟩ := h.find hx
+    exact ⟨h1, v, w, a, t, hv, by rw [find_eq, ha], hl, hh⟩
+  · next hx => rw [find_eq]; exact h.none hx
 
 /-- A step that leaves the objects of the variables as they are. -/
 theorem Vars.mono (h : Vars p m Γ E R)
@@ -186,10 +204,6 @@ theorem Vars.drop {Δ : List (String × Kind)} {S : List (String × Nat × Ty)}
 
 /-! ### Values of variables -/
 
-/-- A variable of the kind `k` takes a value of the kind `k'`: one of its own
-kind, or a constant when it is an integer. -/
-def Takes (k k' : Kind) : Prop := k' = k ∨ k = .int ∧ k' = .const
-
 /-- The kind of a variable that gets its type from its first value. -/
 def Kind.ofVar : Kind → Kind
   | .const => .int
@@ -278,13 +292,13 @@ inductive Code where
 
 /-- Each case expression is basic, and `==` compares it with a value of the
 kind `k`. -/
-def BasicCases (K : String → Option Kind) (k : Kind) (es : List Expr) : Prop :=
-  ∀ e ∈ es, ∃ k', Basic K e k' ∧ opKind .eq k k' = some .bool
+def BasicCases (S : Sigs) (K : String → Option Kind) (k : Kind) (es : List Expr) : Prop :=
+  ∀ e ∈ es, ∃ k', Basic S K e k' ∧ opKind .eq k k' = some .bool
 
 /-- The switch expression has the kind `k`. A missing one is `true`. -/
-def BasicTag (K : String → Option Kind) : Option Expr → Kind → Prop
+def BasicTag (S : Sigs) (K : String → Option Kind) : Option Expr → Kind → Prop
   | none, k => k = .bool
-  | some e, k => Basic K e k
+  | some e, k => Basic S K e k
 
 /-- An assignment to a variable or a declaration: a statement that can start an
 `if`, and that ends normally or panics. -/
@@ -298,58 +312,59 @@ def Kind.zero : Kind → Eval.Val
   | .bool => .bool false
   | .str => .str ""
 
-/-- `BasicCode p q Γ c Γ'`: the code `c` declares, assigns and tests variables
-of basic types, and it returns one value. The variables are those of `Γ`
+/-- `BasicCode p q S κ Γ c Γ'`: the code `c` declares, assigns and tests variables
+of basic types, and it returns one value, which a result of the kind `κ`
+takes. It calls the functions of `S`. The variables are those of `Γ`
 before it and those of `Γ'` after it. `p` and `q` are the declarations for
 `Spec/Run.lean` and for `Spec/Eval.lean`. -/
-inductive BasicCode (p : Program) (q : Eval.Program) : Ctx → Code → Ctx → Prop where
-  | nil {Γ : Ctx} : BasicCode p q Γ (.list []) Γ
+inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : Kind) : Ctx → Code → Ctx → Prop where
+  | nil {Γ : Ctx} : BasicCode p q S κ Γ (.list []) Γ
   | cons {Γ Γ₁ Γ₂ : Ctx} {s : Stmt} {ss : List Stmt} :
-    BasicCode p q Γ (.stmt s) Γ₁ → BasicCode p q Γ₁ (.list ss) Γ₂ →
-      BasicCode p q Γ (.list (s :: ss)) Γ₂
-  | none {Γ : Ctx} : BasicCode p q Γ (.opt none) Γ
+    BasicCode p q S κ Γ (.stmt s) Γ₁ → BasicCode p q S κ Γ₁ (.list ss) Γ₂ →
+      BasicCode p q S κ Γ (.list (s :: ss)) Γ₂
+  | none {Γ : Ctx} : BasicCode p q S κ Γ (.opt none) Γ
   | some {Γ Γ₁ : Ctx} {s : Stmt} :
-    BasicCode p q Γ (.stmt s) Γ₁ → BasicCode p q Γ (.opt (some s)) Γ₁
+    BasicCode p q S κ Γ (.stmt s) Γ₁ → BasicCode p q S κ Γ (.opt (some s)) Γ₁
   | block {Γ Γ₁ : Ctx} {sp : Span} {ss : List Stmt} :
-    BasicCode p q ([] :: Γ) (.list ss) Γ₁ → BasicCode p q Γ (.stmt (.block sp ss)) Γ
+    BasicCode p q S κ ([] :: Γ) (.list ss) Γ₁ → BasicCode p q S κ Γ (.stmt (.block sp ss)) Γ
   | ret {Γ : Ctx} {sp : Span} {e : Expr} {k : Kind} :
-    Basic (Γ.flatten.lookup ·) e k → BasicCode p q Γ (.stmt (.ret sp [e])) Γ
-  | brk {Γ : Ctx} {sp : Span} : BasicCode p q Γ (.stmt (.brk sp)) Γ
-  | cont {Γ : Ctx} {sp : Span} : BasicCode p q Γ (.stmt (.cont sp)) Γ
+    Basic S (Γ.flatten.lookup ·) e k → Takes κ k → BasicCode p q S κ Γ (.stmt (.ret sp [e])) Γ
+  | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) Γ
+  | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) Γ
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
   statement when it declares nothing. -/
   | define {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
-    x ≠ "_" → x ≠ "" → Γ.head?.bind (·.lookup x) = none → Basic (Γ.flatten.lookup ·) e k →
-      BasicCode p q Γ (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
+    x ≠ "_" → x ≠ "" → Γ.head?.bind (·.lookup x) = none → Basic S (Γ.flatten.lookup ·) e k →
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
   | assign {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k k' : Kind} :
-    Γ.flatten.lookup x = some k → Basic (Γ.flatten.lookup ·) e k' → Takes k k' →
-      BasicCode p q Γ (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
+    Γ.flatten.lookup x = some k → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
       {k k' : Kind} :
     AssignKind.ofString? op = some (.compound o) → Γ.flatten.lookup x = some k →
-      Basic (Γ.flatten.lookup ·) e k' → opKind o k k' = some k →
-      BasicCode p q Γ (.stmt (.assign sp op [.ident sx x] [e])) Γ
+      Basic S (Γ.flatten.lookup ·) e k' → opKind o k k' = some k →
+      BasicCode p q S κ Γ (.stmt (.assign sp op [.ident sx x] [e])) Γ
   | incDec {Γ : Ctx} {sp sx : Span} {op : String} {x : String} :
     op = "++" ∨ op = "--" → Γ.flatten.lookup x = some .int →
-      BasicCode p q Γ (.stmt (.incDec sp op (.ident sx x))) Γ
+      BasicCode p q S κ Γ (.stmt (.incDec sp op (.ident sx x))) Γ
   | var {Γ : Ctx} {sp sg sv : Span} {x : String} {te e : Expr} {t : Ty} {k k' : Kind} :
-    x ≠ "_" → x ≠ "" → typeOf p te = some t → Holds p k t → Basic (Γ.flatten.lookup ·) e k' →
+    x ≠ "_" → x ≠ "" → typeOf p te = some t → Holds p k t → Basic S (Γ.flatten.lookup ·) e k' →
       Takes k k' →
-      BasicCode p q Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]]))) (Γ.declare x k)
+      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]]))) (Γ.declare x k)
   | varZero {Γ : Ctx} {sp sg sv : Span} {x : String} {te : Expr} {t : Ty} {k : Kind} :
     x ≠ "_" → x ≠ "" → typeOf p te = some t → Holds p k t → Eval.zeroOf q te = some k.zero →
-      BasicCode p q Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x k)
+      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x k)
   | ite {Γ Γ₁ Γ₂ Γ₃ : Ctx} {sp : Span} {i els : Option Stmt} {c : Expr} {body : Stmt} :
-    simple i → BasicCode p q ([] :: Γ) (.opt i) Γ₁ → Basic (Γ₁.flatten.lookup ·) c .bool →
-      BasicCode p q Γ₁ (.stmt body) Γ₂ → BasicCode p q Γ₁ (.opt els) Γ₃ →
-      BasicCode p q Γ (.stmt (.ifStmt sp i c body els)) Γ
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁ → Basic S (Γ₁.flatten.lookup ·) c .bool →
+      BasicCode p q S κ Γ₁ (.stmt body) Γ₂ → BasicCode p q S κ Γ₁ (.opt els) Γ₃ →
+      BasicCode p q S κ Γ (.stmt (.ifStmt sp i c body els)) Γ
   /-- The clauses are basic whatever the value of the switch expression is. -/
   | switch {Γ Γ₁ : Ctx} {sp bsp : Span} {i : Option Stmt} {tag : Option Expr} {k : Kind}
       {cs : List CaseClause} :
-    simple i → BasicCode p q ([] :: Γ) (.opt i) Γ₁ → BasicTag (Γ₁.flatten.lookup ·) tag k →
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁ → BasicTag S (Γ₁.flatten.lookup ·) tag k →
       (∀ v w t, Has p k.ofVar v w t → Holds p k.ofVar t →
-        BasicCode p q Γ₁ (.clauses v (w, t) cs none) Γ₁) →
-      BasicCode p q Γ (.stmt (.switchStmt sp i tag bsp cs)) Γ
+        BasicCode p q S κ Γ₁ (.clauses v (w, t) cs none) Γ₁) →
+      BasicCode p q S κ Γ (.stmt (.switchStmt sp i tag bsp cs)) Γ
   /-- `for x := start; x < stop; x++ { … }`, with the conditions that
   `Spec/Eval.lean` puts on the body: it does not change `x` or what `stop`
   reads. -/
@@ -358,24 +373,39 @@ inductive BasicCode (p : Program) (q : Eval.Program) : Ctx → Code → Ctx → 
     Eval.countedHead (some init) (some (.binary sc "<" (.ident sx x) stop)) (some post) =
         some (x, start, stop, reads) →
       Eval.countedBodySafe (x :: reads) (.block sb ss) → Eval.lenBuiltin q reads →
-      BasicCode p q ([] :: Γ) (.stmt init) ([(x, .int)] :: Γ) →
-      Basic (([(x, .int)] :: Γ).flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
-      BasicCode p q ([(x, .int)] :: Γ) (.stmt post) ([(x, .int)] :: Γ) →
-      BasicCode p q ([(x, .int)] :: Γ) (.stmt (.block sb ss)) ([(x, .int)] :: Γ) →
-      BasicCode p q Γ (.stmt (.forStmt sp (some init) (some (.binary sc "<" (.ident sx x) stop))
+      BasicCode p q S κ ([] :: Γ) (.stmt init) ([(x, .int)] :: Γ) →
+      Basic S (([(x, .int)] :: Γ).flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
+      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt post) ([(x, .int)] :: Γ) →
+      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt (.block sb ss)) ([(x, .int)] :: Γ) →
+      BasicCode p q S κ Γ (.stmt (.forStmt sp (some init) (some (.binary sc "<" (.ident sx x) stop))
         (some post) (.block sb ss))) Γ
-  | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q Γ (.clauses v w [] none) Γ
+  /-- `for x < stop { …; x++ }`, with the conditions of `Spec/Eval.lean`, which
+  runs it as a counted loop over a new variable `whileIndex x`. The code does
+  not use that name, which no Go name can be. -/
+  | while {Γ : Ctx} {sp sb sc sx : Span} {x : String} {stop : Expr} {k : Kind}
+      {reads : List String} {ss : List Stmt} :
+    (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome →
+      Eval.boundReads stop = some reads → Eval.whileIndex x ∉ reads →
+      Eval.countedBodySafe (Eval.whileIndex x :: reads)
+        (.block sb (.assign sp "=" [.ident sx x] [.ident sx (Eval.whileIndex x)] :: ss)) →
+      Eval.lenBuiltin q reads → Proof.Unused.NoState q (Eval.whileIndex x) →
+      Eval.whileIndex x ∉ Eval.stmtsIdents ss → Γ.flatten.lookup x = some .int →
+      Basic S (Γ.flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
+      BasicCode p q S κ ([] :: Γ) (.stmt (.block sb ss)) ([] :: Γ) →
+      BasicCode p q S κ Γ (.stmt (.forStmt sp none (some (.binary sc "<" (.ident sx x) stop)) none
+        (.block sb ss))) Γ
+  | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q S κ Γ (.clauses v w [] none) Γ
   | runDefault {Γ Γ₁ : Ctx} {v : Eval.Val} {w : TVal} {body : List Stmt} :
-    BasicCode p q ([] :: Γ) (.list body) Γ₁ → BasicCode p q Γ (.clauses v w [] (some body)) Γ
+    BasicCode p q S κ ([] :: Γ) (.list body) Γ₁ → BasicCode p q S κ Γ (.clauses v w [] (some body)) Γ
   | default {Γ : Ctx} {v : Eval.Val} {w : TVal} {sp : Span} {body : List Stmt}
       {cs : List CaseClause} {dflt : Option (List Stmt)} :
-    BasicCode p q Γ (.clauses v w cs (some body)) Γ →
-      BasicCode p q Γ (.clauses v w (.mk sp none body :: cs) dflt) Γ
+    BasicCode p q S κ Γ (.clauses v w cs (some body)) Γ →
+      BasicCode p q S κ Γ (.clauses v w (.mk sp none body :: cs) dflt) Γ
   | case {Γ Γ₁ : Ctx} {v : Eval.Val} {w : Memory.Val} {t : Ty} {k : Kind} {sp : Span}
       {es : List Expr} {body : List Stmt} {cs : List CaseClause} {dflt : Option (List Stmt)} :
-    Has p k v w t → BasicCases (Γ.flatten.lookup ·) k es → BasicCode p q ([] :: Γ) (.list body) Γ₁ →
-      BasicCode p q Γ (.clauses v (w, t) cs dflt) Γ →
-      BasicCode p q Γ (.clauses v (w, t) (.mk sp (some es) body :: cs) dflt) Γ
+    Has p k v w t → BasicCases S (Γ.flatten.lookup ·) k es → BasicCode p q S κ ([] :: Γ) (.list body) Γ₁ →
+      BasicCode p q S κ Γ (.clauses v (w, t) cs dflt) Γ →
+      BasicCode p q S κ Γ (.clauses v (w, t) (.mk sp (some es) body :: cs) dflt) Γ
 
 /-- The outcome after a block that starts with the variables `E`: those of the
 block are gone. -/
@@ -401,16 +431,20 @@ def runCode (p : Program) (n : Nat) (R : Env) : Code → M (Flow × Env)
 
 /-! ### Agreement -/
 
-/-- The variables of both interpreters at one point of the code. -/
-structure State (p : Program) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
+/-- The variables of both interpreters at one point of the code. `b` is the
+store at the start of the function. The code changes none of its objects,
+because the variables have later addresses. -/
+structure State (p : Program) (b m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
   vars : Vars p m Γ.flatten E R.flatten
   /-- The blocks of both have the same names. -/
   names : R.map (·.map (·.1)) = Γ.map (·.map (·.1))
+  base : b <+: m
+  above : ∀ r ∈ R.flatten, b.length ≤ r.2.1
 
 /-- The variables `E` have those of `R` at the end, after some of inner
 blocks. -/
-def Inner (p : Program) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
-  ∃ Δ S, S.length = Δ.length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
+def Inner (p : Program) (b m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
+  b <+: m ∧ ∃ Δ S, S.length = Δ.length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
 
 /-- `Γ'` and `R'` add variables to `Γ` and `R`. -/
 def Extends (Γ Γ' : Ctx) (R R' : Env) : Prop :=
@@ -426,30 +460,26 @@ theorem Extends.trans {Γ Γ₁ Γ₂ : Ctx} {R R₁ R₂ : Env} (h : Extends Γ
     by rw [k3, h3, List.append_assoc]⟩
 
 theorem Inner.trans {Γ Γ₁ : Ctx} {R R₁ : Env} (h : Extends Γ Γ₁ R R₁)
-    (k : Inner p m Γ₁ E R₁) : Inner p m Γ E R := by
+    (k : Inner p b m Γ₁ E R₁) : Inner p b m Γ E R := by
   obtain ⟨Δ, S, h1, h2, h3⟩ := h
-  obtain ⟨Δ', S', k1, k2⟩ := k
-  exact ⟨Δ' ++ Δ, S' ++ S, by simp [h1, k1], by simpa [h2, h3, List.append_assoc] using k2⟩
+  obtain ⟨hb, Δ', S', k1, k2⟩ := k
+  exact ⟨hb, Δ' ++ Δ, S' ++ S, by simp [h1, k1], by simpa [h2, h3, List.append_assoc] using k2⟩
 
 /-- A run from the variables `Γ` and `R` ends in the store interpreter as it
 does in `Spec/Eval.lean`: in the same way, with the same values in the
-variables and the same value returned, or both panic. -/
-def Ends (p : Program) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
+variables and the same value returned, or both panic. When `Spec/Eval.lean`
+has no result, because of its fuel, this says nothing. -/
+def Ends (p : Program) (b : Store) (κ : Kind) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic (Flow × Env) × Store)) : Prop :=
   match x with
-  | some (.normal E) => ∃ R' m, y = some (.ok (.normal, R'), m) ∧ State p m Γ' E R' ∧
+  | some (.normal E) => ∃ R' m, y = some (.ok (.normal, R'), m) ∧ State p b m Γ' E R' ∧
       Extends Γ Γ' R R'
-  | some (.brk E) => ∃ R' m, y = some (.ok (.brk, R'), m) ∧ Inner p m Γ E R
-  | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p m Γ E R
-  | some (.ret v) => ∃ R' m k w t, y = some (.ok (.ret [(w, t)], R'), m) ∧ Has p k v w t
+  | some (.brk E) => ∃ R' m, y = some (.ok (.brk, R'), m) ∧ Inner p b m Γ E R
+  | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p b m Γ E R
+  | some (.ret v) => ∃ R' m w t, y = some (.ok (.ret [(w, t)], R'), m) ∧ b <+: m ∧
+      ∃ k, Takes κ k ∧ Has p k v w t
   | some (.panic _) => ∃ e m, y = some (.error e, m)
-  | none => False
-
-theorem Le.of_succ {α : Type} {x : Nat → M α} (h : ∀ n, Le (x n) (x (n + 1))) {n k : Nat}
-    (le : n ≤ k) : Le (x n) (x k) := by
-  induction le with
-  | refl => exact .refl _
-  | step _ ih => exact ih.trans (h _)
+  | none => True
 
 theorem runCode_le {n k : Nat} (le : n ≤ k) (R : Env) (c : Code) :
     Le (runCode p n R c) (runCode p k R c) := by
@@ -463,59 +493,82 @@ theorem runCode_le {n k : Nat} (le : n ≤ k) (R : Env) (c : Code) :
   | clauses _ w cs dflt =>
     exact .bind (Le.of_succ (fun n => (grows p n).execClauses R w cs dflt) le) fun _ => .refl _
 
-theorem Ends.le {Γ Γ' : Ctx} {R : Env} {x : Option Eval.Outcome} {a b : M (Flow × Env)}
-    (h : Ends p Γ Γ' R x (a m)) (le : Le a b) : Ends p Γ Γ' R x (b m) := by
-  cases ha : a m with
+/-- `P` of a result still holds when more fuel gives a result. -/
+def Stable {β : Type} (P : Option (Except Panic β × Store) → Prop) : Prop :=
+  ∀ {r r'}, (∀ q, r = some q → r' = some q) → P r → P r'
+
+theorem Ends.stable {Γ Γ' : Ctx} {R : Env} {x : Option Eval.Outcome} :
+    Stable (Ends p b κ Γ Γ' R x) := by
+  intro r r' h h'
+  cases r with
+  | some q => rw [h q rfl]; exact h'
   | none =>
-    rw [ha] at h
-    unfold Ends at h
-    split at h <;> simp at h
-  | some r => rw [le m r ha, ← ha]; exact h
+    unfold Ends at h' ⊢
+    split at h' <;> simp at h' ⊢
+
+/-- Run `y`, which gives `a`, then `g`. -/
+theorem run_step {α β : Type} {P : Option (Except Panic β × Store) → Prop} (st : Stable P)
+    {y : Nat → M α} {g : Nat → α → M β} (hy : Mono y) (hg : ∀ a, Mono (g · a)) {a : α}
+    (h : ∃ n, y n m = some (.ok a, m')) (k : ∃ n, P (g n a m')) :
+    ∃ n, P ((y n >>= g n) m) := by
+  obtain ⟨n, h⟩ := h
+  obtain ⟨n', k⟩ := k
+  refine ⟨max n n', ?_⟩
+  rw [bind_apply, hy (Nat.le_max_left n n') _ _ h]
+  exact st (fun q => hg a (Nat.le_max_right n n') m' q) k
+
+/-- A run whose first step panics. -/
+theorem run_error {α β : Type} {P : Option (Except Panic β × Store) → Prop} {y : Nat → M α}
+    {g : Nat → α → M β} {e : Panic} (h : ∃ n, y n m = some (.error e, m'))
+    (k : P (some (.error e, m'))) : ∃ n, P ((y n >>= g n) m) := by
+  obtain ⟨n, h⟩ := h
+  exact ⟨n, by rw [bind_apply, h]; exact k⟩
+
+/-- A run with its own fuel gives a run with a larger one. -/
+theorem run_shift {β : Type} {P : Option (Except Panic β × Store) → Prop} {y z : Nat → M β}
+    (h : ∃ n, P (y n m)) (d : Nat) (e : ∀ n, z (n + d) = y n) : ∃ n, P (z n m) := by
+  obtain ⟨n, h⟩ := h
+  exact ⟨n + d, by rw [e]; exact h⟩
 
 /-- Use the value of an expression. -/
-theorem Ends.value {Γ Γ' : Ctx} {R : Env} {k : Kind} {x : Core.Res Eval.Val Eval.Val} {y : M TVal}
-    (h : Agrees p k m x y) {f : Eval.Val → Option Eval.Outcome} {g : TVal → M (Flow × Env)}
-    (hf : ∀ v w t, Has p k v w t → Ends p Γ Γ' R (f v) (g (w, t) m)) :
-    Ends p Γ Γ' R (Eval.withValue x f) ((y >>= g) m) := by
+theorem Ends.value {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val}
+    {α : Type} {Q : Eval.Val → α → Prop} {y : Nat → M α} (h : ∃ n, Runs Q m x (y n))
+    (hy : Mono y) {f : Eval.Val → Option Eval.Outcome} {g : Nat → α → M (Flow × Env)}
+    (hg : ∀ w, Mono (g · w))
+    (hf : ∀ v w m', m <+: m' → Q v w → ∃ n, Ends p b κ Γ Γ' R (f v) (g n w m')) :
+    ∃ n, Ends p b κ Γ Γ' R (Eval.withValue x f) ((y n >>= g n) m) := by
+  obtain ⟨n, h⟩ := h
   rcases x with _ | e | v
-  · exact h.elim
-  · obtain ⟨e, h⟩ := h
-    exact ⟨e, m, by simp [bind_apply, h]⟩
-  · obtain ⟨w, t, hv, h⟩ := h
-    simpa [bind_apply, h] using hf v w t hv
-
-theorem Basic.strip {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basic K e k)
-    (q : Eval.Program) (f : Nat) (E : Eval.Env) :
-    Basic K (stripParens e) k ∧ Eval.eval q f E (stripParens e) = Eval.eval q f E e ∧
-      ∀ sp g args dots, stripParens e ≠ .call sp g args dots := by
-  induction h with
-  | paren _ ih =>
-    refine ⟨ih.1, ?_, ih.2.2⟩
-    rw [stripParens, ih.2.1, Eval.eval]
-  | var h => exact ⟨.var h, rfl, by simp [stripParens]⟩
-  | int h k => exact ⟨.int h k, rfl, by simp [stripParens]⟩
-  | str h => exact ⟨.str h, rfl, by simp [stripParens]⟩
-  | binary h k l r => exact ⟨.binary h k l r, rfl, by simp [stripParens]⟩
-  | and l r => exact ⟨.and l r, rfl, by simp [stripParens]⟩
-  | or l r => exact ⟨.or l r, rfl, by simp [stripParens]⟩
-  | not h => exact ⟨.not h, rfl, by simp [stripParens]⟩
-  | neg h => exact ⟨.neg h, rfl, by simp [stripParens]⟩
+  · exact ⟨0, trivial⟩
+  · obtain ⟨e, m', h⟩ := h
+    exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨w, m', h, hv, hm⟩ := h
+    exact run_step Ends.stable hy hg ⟨n, h⟩ (hf v w m' hm hv)
 
 /-- The value on the right of an assignment or a `return`. -/
-theorem evalMulti_agrees {K : String → Option Kind} {R : Env} (env : EnvAgrees p K m E R)
-    {e : Expr} {k : Kind} (h : Basic K e k) (q : Eval.Program) (f : Nat) :
-    ∃ N, ∀ n, N ≤ n → ∃ y, evalMulti p (n + 1) R [e] = y >>= (fun v => pure [v]) ∧
-      Agrees p k m (Eval.eval q f E e) y := by
-  obtain ⟨hb, he, hc⟩ := h.strip q f E
-  obtain ⟨N, hN⟩ := eval_agrees (q := q) env hb
-  refine ⟨N, fun n hn => ⟨eval p n R (stripParens e), ?_, he ▸ hN n hn f⟩⟩
-  unfold evalMulti
-  dsimp only
-  split
-  · next h => exact absurd h (hc _ _ _ _)
-  · rfl
+theorem evalMulti_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {K : String → Option Kind} {R : Env} (env : EnvAgrees p K m E R) {e : Expr} {k : Kind}
+    (h : Basic S K e k) :
+    ∃ n, Runs (fun v ws => ∃ w t, ws = [(w, t)] ∧ Has p k v w t) m (Eval.eval q f E e)
+      (evalMulti p n R [e]) := by
+  obtain ⟨n, h⟩ := eval_agrees calls h env
+  rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
+  · exact ⟨0, trivial⟩
+  · obtain ⟨e, m', h⟩ := h
+    obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
+    exact ⟨n', e, m', h⟩
+  · obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := h
+    obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
+    exact ⟨n', _, m', h, ⟨w, t, rfl, hv⟩, hm⟩
 
-theorem State.find {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String} {k : Kind}
+/-- The state after an expression, which adds objects to the store. -/
+theorem State.grow {Γ : Ctx} {R : Env} (h : State p b m Γ E R) (hm : m <+: m') :
+    State p b m' Γ E R := by
+  refine ⟨h.vars.mono fun r hr => ?_, h.names, h.base.trans hm, h.above⟩
+  obtain ⟨l, rfl⟩ := hm
+  simp [load, List.getElem?_append_left (h.vars.addr r hr)]
+
+theorem State.find {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
     (hx : Γ.flatten.lookup x = some k) (s : Span) (n : Nat) :
     ∃ v w a t, E.lookup x = some v ∧ R.flatten.lookup x = some (a, t) ∧ Has p k v w t ∧ Holds p k t ∧
       operand p (n + 1) R (.ident s x) = pure (.place { addr := a } [] t) ∧
@@ -526,28 +579,42 @@ theorem State.find {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String} {k :
     simp [h1, find_eq, ha]
   · simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
 
+theorem store_prefix {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = some m')
+    (ha : b.length ≤ a) (hb : b <+: m) : b <+: m' := by
+  unfold store at h
+  split at h
+  · simp only [Memory.Val.put, Option.map_some, Option.some.injEq] at h
+    subst h
+    obtain ⟨l, rfl⟩ := hb
+    rw [List.set_append_right _ _ ha]
+    exact List.prefix_append _ _
+  · cases h
+
 /-- Assign to a variable in both interpreters. -/
-theorem State.assign {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String} {k k' : Kind}
+theorem State.assign {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k k' : Kind}
     (hx : Γ.flatten.lookup x = some k) {v : Eval.Val} {w : Memory.Val} {s : Ty}
     (hv : Has p k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
-      State p m' Γ (E.set x v) R := by
-  obtain ⟨b, u, m', hb, hu, hm, h'⟩ := h.vars.assign hx (v := v) (w := w)
+      State p b m' Γ (E.set x v) R := by
+  obtain ⟨c, u, m', hb, hu, hm, h'⟩ := h.vars.assign hx (v := v) (w := w)
     fun t ht => (hv.assignable hk ht).2
-  obtain ⟨rfl, rfl⟩ : a = b ∧ t = u := by simpa [ha] using hb
-  refine ⟨m', ?_, h', h.names⟩
+  obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [ha] using hb
+  refine ⟨m', ?_, h', h.names, store_prefix hm (h.above _ (mem_of_lookup ha)) h.base, h.above⟩
   simp [Operand.assign, Operand.locate, partOf, Part.steps, ofRes, writes, ofOption, bind_apply,
     (hv.assignable hk hu).1, hm]
   rfl
 
 /-- Declare a variable in both interpreters. -/
-theorem State.declare {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String} {k : Kind}
+theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
     (h1 : x ≠ "_") (h2 : x ≠ "") {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p k v w t)
     (ht : Holds p k t) :
     ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
-      State p m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
+      State p b m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
   have hd := h.vars.declare h1 h2 hv ht
+  have hb : b <+: m ++ [.var w] := h.base.trans (List.prefix_append _ _)
+  have hl := h.base.length_le
+  have ha := h.above
   have hn := h.names
   cases R with
   | nil =>
@@ -555,18 +622,22 @@ theorem State.declare {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String} {
     | cons => simp at hn
     | nil =>
       exact ⟨[[(x, m.length, t)]], _, by simp [Run.declare, h1, h2, allocate, alloc, bind_apply]; rfl,
-        ⟨hd, rfl⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
-  | cons b R =>
+        ⟨hd, rfl, hb, by simpa using hl⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
+  | cons d R =>
     cases Γ with
     | nil => simp at hn
     | cons c Γ =>
       simp only [List.map_cons, List.cons.injEq] at hn
-      exact ⟨((x, m.length, t) :: b) :: R, _,
+      exact ⟨((x, m.length, t) :: d) :: R, _,
         by simp [Run.declare, h1, h2, allocate, alloc, bind_apply]; rfl,
-        ⟨hd, by simp [Ctx.declare, hn.1, hn.2]⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
+        ⟨hd, by simp [Ctx.declare, hn.1, hn.2], hb, by
+          intro r hr
+          rcases List.mem_cons.mp hr with rfl | hr
+          · exact hl
+          · exact ha r hr⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
 
 /-- The innermost block of both has the same names. -/
-theorem State.head {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String}
+theorem State.head {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
     (hx : Γ.head?.bind (·.lookup x) = none) : R.head?.bind (·.lookup x) = none := by
   have key : ∀ {α β : Type} (b : List (String × α)) (c : List (String × β)),
       b.map (·.1) = c.map (·.1) → c.lookup x = none → b.lookup x = none := by
@@ -594,70 +665,84 @@ theorem State.head {Γ : Ctx} {R : Env} (h : State p m Γ E R) {x : String}
     | nil => cases hn
     | cons c Γ => exact key b c (List.cons.inj hn).1 hx
 
-theorem State.inner {Γ : Ctx} {R : Env} (h : State p m Γ E R) : Inner p m Γ E R :=
-  ⟨[], [], rfl, h.vars⟩
+theorem State.inner {Γ : Ctx} {R : Env} (h : State p b m Γ E R) : Inner p b m Γ E R :=
+  ⟨h.base, [], [], rfl, h.vars⟩
 
 /-- Leave a block, after which its variables are gone. -/
-theorem Inner.leave {Γ : Ctx} {R : Env} {E' : Eval.Env} (h : Inner p m Γ E' R)
-    (hl : E.length = Γ.flatten.length) (hn : R.map (·.map (·.1)) = Γ.map (·.map (·.1))) :
-    State p m Γ (E'.drop (E'.length - E.length)) R := by
-  obtain ⟨Δ, S, hs, hv⟩ := h
+theorem Inner.leave {Γ : Ctx} {R : Env} {E' : Eval.Env} (h : Inner p b m' Γ E' R)
+    (s : State p b m Γ E R) : State p b m' Γ (E'.drop (E'.length - E.length)) R := by
+  obtain ⟨hb, Δ, S, hs, hv⟩ := h
   have : E'.length - E.length = Δ.length := by
     have := hv.length.1
-    simp only [List.length_append] at this
+    have := s.vars.length.1
+    simp only [List.length_append] at *
     omega
   rw [this]
-  exact ⟨hv.drop hs, hn⟩
+  exact ⟨hv.drop hs, s.names, hb, s.above⟩
 
 /-! ### Blocks -/
 
 /-- `Ends` for a run after which the variables are those before it. -/
-def Closed (p : Program) (Γ : Ctx) (R : Env) (x : Option Eval.Outcome)
+def Closed (p : Program) (b : Store) (κ : Kind) (Γ : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic Flow × Store)) : Prop :=
   match x with
-  | some (.normal E) => ∃ m, y = some (.ok .normal, m) ∧ State p m Γ E R
-  | some (.brk E) => ∃ m, y = some (.ok .brk, m) ∧ State p m Γ E R
-  | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ State p m Γ E R
-  | some (.ret v) => ∃ m k w t, y = some (.ok (.ret [(w, t)]), m) ∧ Has p k v w t
+  | some (.normal E) => ∃ m, y = some (.ok .normal, m) ∧ State p b m Γ E R
+  | some (.brk E) => ∃ m, y = some (.ok .brk, m) ∧ State p b m Γ E R
+  | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ State p b m Γ E R
+  | some (.ret v) => ∃ m w t, y = some (.ok (.ret [(w, t)]), m) ∧ b <+: m ∧
+      ∃ k, Takes κ k ∧ Has p k v w t
   | some (.panic _) => ∃ e m, y = some (.error e, m)
-  | none => False
+  | none => True
 
-theorem Closed.le {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {a b : M Flow}
-    (h : Closed p Γ R x (a m)) (le : Le a b) : Closed p Γ R x (b m) := by
-  cases ha : a m with
+theorem Closed.stable {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} :
+    Stable (Closed p b κ Γ R x) := by
+  intro r r' h h'
+  cases r with
+  | some q => rw [h q rfl]; exact h'
   | none =>
-    rw [ha] at h
-    unfold Closed at h
-    split at h <;> simp at h
-  | some r => rw [le m r ha, ← ha]; exact h
+    unfold Closed at h' ⊢
+    split at h' <;> simp at h' ⊢
+
+/-- Use the value of an expression. -/
+theorem Closed.value {Γ : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val} {α : Type}
+    {Q : Eval.Val → α → Prop} {y : Nat → M α} (h : ∃ n, Runs Q m x (y n)) (hy : Mono y)
+    {f : Eval.Val → Option Eval.Outcome} {g : Nat → α → M Flow} (hg : ∀ w, Mono (g · w))
+    (hf : ∀ v w m', m <+: m' → Q v w → ∃ n, Closed p b κ Γ R (f v) (g n w m')) :
+    ∃ n, Closed p b κ Γ R (Eval.withValue x f) ((y n >>= g n) m) := by
+  obtain ⟨n, h⟩ := h
+  rcases x with _ | e | v
+  · exact ⟨0, trivial⟩
+  · obtain ⟨e, m', h⟩ := h
+    exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨w, m', h, hv, hm⟩ := h
+    exact run_step Closed.stable hy hg ⟨n, h⟩ (hf v w m' hm hv)
 
 /-- Leave a block. -/
 theorem Ends.leave {Γ Γ₁ Γ' : Ctx} {R R₁ : Env} {x : Option Eval.Outcome} {y : M (Flow × Env)}
-    (h : Ends p Γ₁ Γ' R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p m Γ E R) :
-    Closed p Γ R (Run.leave E x) ((y >>= fun r => pure r.1) m) := by
+    (h : Ends p b κ Γ₁ Γ' R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b m Γ E R) :
+    Closed p b κ Γ R (Run.leave E x) ((y >>= fun r => pure r.1) m) := by
   obtain ⟨m₀, s⟩ := s
-  have hl := s.vars.length.1
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
-  · exact h.elim
+  · trivial
   · obtain ⟨R', m', h, hs, hx⟩ := h
-    exact ⟨m', by simp [bind_apply, h], (hs.inner.trans (he.trans hx)).leave hl s.names⟩
-  · obtain ⟨R', m', k, w, t, h, hv⟩ := h
-    exact ⟨m', k, w, t, by simp [bind_apply, h], hv⟩
+    exact ⟨m', by simp [bind_apply, h], (hs.inner.trans (he.trans hx)).leave s⟩
+  · obtain ⟨R', m', w, t, h, hv⟩ := h
+    exact ⟨m', w, t, by simp [bind_apply, h], hv⟩
   · obtain ⟨e, m', h⟩ := h
     exact ⟨e, m', by simp [bind_apply, h]⟩
   · obtain ⟨R', m', h, hi⟩ := h
-    exact ⟨m', by simp [bind_apply, h], (hi.trans he).leave hl s.names⟩
+    exact ⟨m', by simp [bind_apply, h], (hi.trans he).leave s⟩
   · obtain ⟨R', m', h, hi⟩ := h
-    exact ⟨m', by simp [bind_apply, h], (hi.trans he).leave hl s.names⟩
+    exact ⟨m', by simp [bind_apply, h], (hi.trans he).leave s⟩
 
 theorem Closed.ends {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
-    (h : Closed p Γ R x (y m)) : Ends p Γ Γ R x ((y >>= fun fl => pure (fl, R)) m) := by
+    (h : Closed p b κ Γ R x (y m)) : Ends p b κ Γ Γ R x ((y >>= fun fl => pure (fl, R)) m) := by
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
-  · exact h.elim
+  · trivial
   · obtain ⟨m', h, hs⟩ := h
     exact ⟨R, m', by simp [bind_apply, h], hs, .refl _ _⟩
-  · obtain ⟨m', k, w, t, h, hv⟩ := h
-    exact ⟨R, m', k, w, t, by simp [bind_apply, h], hv⟩
+  · obtain ⟨m', w, t, h, hv⟩ := h
+    exact ⟨R, m', w, t, by simp [bind_apply, h], hv⟩
   · obtain ⟨e, m', h⟩ := h
     exact ⟨e, m', by simp [bind_apply, h]⟩
   · obtain ⟨m', h, hs⟩ := h
@@ -667,8 +752,8 @@ theorem Closed.ends {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
 
 /-- Leave a second block around the first. -/
 theorem Closed.leave {Γ Γ₁ : Ctx} {R R₁ : Env} {x : Option Eval.Outcome} {y : M Flow}
-    (h : Closed p Γ₁ R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p m Γ E R) :
-    Closed p Γ R (Run.leave E x) (y m) := by
+    (h : Closed p b κ Γ₁ R₁ x (y m)) (he : Extends Γ Γ₁ R R₁) (s : ∃ m, State p b m Γ E R) :
+    Closed p b κ Γ R (Run.leave E x) (y m) := by
   have := h.ends.leave he s
   simpa [bind_assoc] using this
 
@@ -746,10 +831,11 @@ theorem eval_if_leave (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp : Span) (c
     | bool b => exact leave_leave _ _
     | _ => rfl
 
-theorem branch_le {n k : Nat} (le : n ≤ k) (R : Env) (c : Expr) (body : Stmt)
-    (els : Option Stmt) : Le (branch p n R c body els) (branch p k R c body els) := by
+theorem branch_mono (R : Env) (c : Expr) (body : Stmt) (els : Option Stmt) :
+    Mono (branch p · R c body els) := by
+  intro n k le
   unfold branch
-  refine .bind (Le.of_succ (fun n => (grows p n).eval R c) le) fun v => ?_
+  refine .bind (eval_mono R c le) fun v => ?_
   split
   · split
     · exact .bind (runCode_le le _ _) fun _ => .refl _
@@ -758,9 +844,9 @@ theorem branch_le {n k : Nat} (le : n ≤ k) (R : Env) (c : Expr) (body : Stmt)
 
 theorem Ends.normal {Γ Γ' : Ctx} {R : Env} {x : String} {v₀ v : Eval.Val}
     {y : Option (Except Panic (Flow × Env) × Store)} {m' : Store}
-    (h : y = some (.ok (.normal, R), m')) (s : State p m' Γ (E.set x v) R)
+    (h : y = some (.ok (.normal, R), m')) (s : State p b m' Γ (E.set x v) R)
     (hE : E.lookup x = some v₀) (hΓ : Γ = Γ' := by rfl) :
-    Ends p Γ Γ' R (do let _ ← E.lookup x; return .normal (E.set x v)) y := by
+    Ends p b κ Γ Γ' R (do let _ ← E.lookup x; return .normal (E.set x v)) y := by
   subst hΓ
   rw [hE]
   exact ⟨R, m', h, s, .refl _ _⟩
@@ -768,7 +854,7 @@ theorem Ends.normal {Γ Γ' : Ctx} {R : Env} {x : String} {v₀ v : Eval.Val}
 /-- Code after other code. -/
 theorem Ends.after {Γ Γ₁ Γ₂ : Ctx} {R R₁ : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic (Flow × Env) × Store)} (he : Extends Γ Γ₁ R R₁)
-    (h : Ends p Γ₁ Γ₂ R₁ x y) : Ends p Γ Γ₂ R x y := by
+    (h : Ends p b κ Γ₁ Γ₂ R₁ x y) : Ends p b κ Γ Γ₂ R x y := by
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · exact h
   · obtain ⟨R', m', h, hs, hx⟩ := h
@@ -811,7 +897,7 @@ theorem compound_op {op : String} {o : BinOp} (h : AssignKind.ofString? op = som
 
 /-- The init statement of an `if` ends normally or panics. -/
 theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : simple i)
-    (h : BasicCode p q Γ (.opt i) Γ') (f : Nat) (E : Eval.Env) {o : Eval.Outcome}
+    (h : BasicCode p q S κ Γ (.opt i) Γ') (f : Nat) (E : Eval.Env) {o : Eval.Outcome}
     (ho : evalCode q f E (.opt i) = some o) : (∃ E', o = .normal E') ∨ ∃ v, o = .panic v := by
   have value : ∀ {x : Core.Res Eval.Val Eval.Val} {K : Eval.Val → Option Eval.Outcome},
       (∀ v o, K v = some o → ∃ E', o = .normal E') → Eval.withValue x K = some o →
@@ -849,34 +935,32 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
 /-- Run the init statement of an `if` or a `switch`, then the rest `Y`, which
 does what `X` does in `Spec/Eval.lean`. -/
 theorem init_agrees {q : Eval.Program} {Γ Γ₁ : Ctx} {i : Option Stmt} {f : Nat} {R : Env}
-    (s : State p m Γ E R) (hs : simple i) (hi : BasicCode p q ([] :: Γ) (.opt i) Γ₁)
-    (h : ∃ n, Ends p ([] :: Γ) Γ₁ ([] :: R) (evalCode q f E (.opt i))
+    (s : State p b m Γ E R) (hs : simple i) (hi : BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁)
+    (h : ∃ n, Ends p b κ ([] :: Γ) Γ₁ ([] :: R) (evalCode q f E (.opt i))
       (runCode p n ([] :: R) (.opt i) m))
-    {X : Eval.Env → Option Eval.Outcome} {Y : Nat → Env → M Flow}
-    (le : ∀ {n k}, n ≤ k → ∀ R, Le (Y n R) (Y k R))
-    (rest : ∀ {m E R}, State p m Γ₁ E R → ∃ n, Closed p Γ₁ R (X E) (Y n R m)) :
-    ∃ n, Closed p Γ R
+    {X : Eval.Env → Option Eval.Outcome} {Y : Nat → Env → M Flow} (hY : ∀ R, Mono (Y · R))
+    (rest : ∀ {m E R}, State p b m Γ₁ E R → ∃ n, Closed p b κ Γ₁ R (X E) (Y n R m)) :
+    ∃ n, Closed p b κ Γ R
       (match evalCode q f E (.opt i) with
         | some (.normal E₁) => leave E (X E₁)
         | x => leave E x)
-      ((execInit p (n + 1) ([] :: R) i >>= fun R' => Y (n + 1) R') m) := by
+      ((execInit p n ([] :: R) i >>= fun R' => Y n R') m) := by
+  have hmono : Mono (execInit p · ([] :: R) i) := Le.of_succ fun n => (grows p n).execInit _ i
   obtain ⟨n₁, h₁⟩ := h
   have hs := fun o => simple_ends (o := o) hs hi f E
   rcases ho : evalCode q f E (.opt i) with _ | o <;> rw [ho] at h₁
-  · exact h₁.elim
+  · exact ⟨0, trivial⟩
   rcases hs _ ho with ⟨E₁, rfl⟩ | ⟨v, rfl⟩
   · obtain ⟨R₁, m₁, h₁, s₁, he⟩ := h₁
-    obtain ⟨n₂, h₂⟩ := rest s₁
-    refine ⟨max n₁ n₂, ?_⟩
-    have h₁' := runCode_le (Nat.le_max_left n₁ n₂) ([] :: R) (.opt i) m _ h₁
-    have h₂' := h₂.le (le (Nat.le_succ_of_le (Nat.le_max_right n₁ n₂)) R₁)
     have he : Extends Γ Γ₁ R R₁ := he
-    rw [execInit_eq, bind_apply, bind_apply, h₁']
-    exact h₂'.leave he ⟨m, s⟩
+    refine run_step Closed.stable hmono hY (a := R₁) (m' := m₁) ⟨n₁ + 1, ?_⟩ ?_
+    · rw [execInit_eq, bind_apply, h₁]
+      rfl
+    · obtain ⟨n₂, h₂⟩ := rest s₁
+      exact ⟨n₂, h₂.leave he ⟨m, s⟩⟩
   · obtain ⟨e, m₁, h₁⟩ := h₁
-    refine ⟨n₁, e, m₁, ?_⟩
-    rw [execInit_eq]
-    simp [bind_apply, map_apply, h₁]
+    refine run_error ⟨n₁ + 1, ?_⟩ ⟨e, m₁, rfl⟩
+    rw [execInit_eq, bind_apply, h₁]
 
 /-! ### `switch` -/
 
@@ -957,51 +1041,47 @@ theorem eval_switch_init (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp bsp : S
     rcases Eval.execStmt q f E₁ (.switchStmt sp none tag bsp cs) with
       _ | ⟨_ | _ | _ | _ | _⟩ <;> rfl
 
-theorem tagValue_le {n k : Nat} (le : n ≤ k) (R : Env) (tag : Option Expr) :
-    Le (tagValue p n R tag) (tagValue p k R tag) := by
+theorem tagValue_mono (R : Env) (tag : Option Expr) : Mono (tagValue p · R tag) := by
+  intro n k le
   cases tag with
   | none => exact .refl _
-  | some e => exact .bind (Le.of_succ (fun n => (grows p n).eval R e) le) fun _ => .refl _
+  | some e => exact .bind (eval_mono R e le) fun _ => .refl _
 
 /-- The value of a switch expression, which has its default type. -/
-theorem tag_agrees (hw : p.impl.width = 64) {K : String → Option Kind} {R : Env}
-    (env : EnvAgrees p K m E R) {k : Kind} {tag : Option Expr} (h : BasicTag K tag k)
-    (q : Eval.Program) (f : Nat) : ∃ n,
-      match evalTag q f E tag with
-      | some (.ok v) => ∃ w t, Has p k.ofVar v w t ∧ Holds p k.ofVar t ∧
-          tagValue p n R tag m = some (.ok (w, t), m)
-      | some (.error _) => ∃ e, tagValue p n R tag m = some (.error e, m)
-      | none => False := by
+theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
+    (calls : CallsAgree p q S f) {K : String → Option Kind} {R : Env} (env : EnvAgrees p K m E R)
+    {k : Kind} {tag : Option Expr} (h : BasicTag S K tag k) :
+    ∃ n, Runs (fun v w => Has p k.ofVar v w.1 w.2 ∧ Holds p k.ofVar w.2) m (evalTag q f E tag)
+      (tagValue p n R tag) := by
   cases tag with
   | none =>
     obtain rfl : k = .bool := h
     have ht : IsBool p .bool := by simp [IsBool, under, under.go, typeFuel]
-    exact ⟨0, .bool true, .bool, .bool (.inl ht), ht, rfl⟩
+    exact ⟨0, (.bool true, .bool), m, rfl, ⟨.bool (.inl ht), ht⟩, List.prefix_refl _⟩
   | some e =>
-    obtain ⟨n, hn⟩ := eval_agrees (q := q) env h
-    have hn := hn n (Nat.le_refl _) f
+    obtain ⟨n, hn⟩ := eval_agrees calls h env
     refine ⟨n, ?_⟩
     simp only [evalTag, tagValue]
     rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hn
-    · exact hn
-    · obtain ⟨e, hn⟩ := hn
-      exact ⟨e, by simp [bind_apply, hn]⟩
-    · obtain ⟨w, t, hv, hn⟩ := hn
+    · trivial
+    · obtain ⟨e, m', hn⟩ := hn
+      exact ⟨e, m', by simp [bind_apply, hn]⟩
+    · obtain ⟨⟨w, t⟩, m', hn, hv, hm⟩ := hn
       obtain ⟨u, hd, hu⟩ := hv.defaultType hw
       have hv := (hv.assignable (ofVar_takes k) hu).2
-      refine ⟨w, u, hv, hu, ?_⟩
+      refine ⟨(w, u), m', ?_, ⟨hv, hu⟩, hm⟩
       simp [bind_apply, hn, hd, ofOption, (hv.assignable (.inl rfl) hu).1]
 
 theorem Closed.catch {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
-    (h : Closed p Γ R x (y m)) : Closed p Γ R (catchBrk x) ((y >>= fun
+    (h : Closed p b κ Γ R x (y m)) : Closed p b κ Γ R (catchBrk x) ((y >>= fun
       | .brk => return .normal
       | f => return f) m) := by
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
-  · exact h.elim
+  · trivial
   · obtain ⟨m', h, hs⟩ := h
     exact ⟨m', by simp [bind_apply, h], hs⟩
-  · obtain ⟨m', k, w, t, h, hv⟩ := h
-    exact ⟨m', k, w, t, by simp [bind_apply, h], hv⟩
+  · obtain ⟨m', w, t, h, hv⟩ := h
+    exact ⟨m', w, t, by simp [bind_apply, h], hv⟩
   · obtain ⟨e, m', h⟩ := h
     exact ⟨e, m', by simp [bind_apply, h]⟩
   · obtain ⟨m', h, hs⟩ := h
@@ -1009,9 +1089,9 @@ theorem Closed.catch {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
   · obtain ⟨m', h, hs⟩ := h
     exact ⟨m', by simp [bind_apply, h], hs⟩
 
-theorem choose_le {n k : Nat} (le : n ≤ k) (tag : Option Expr) (cs : List CaseClause) (R : Env) :
-    Le (choose p n R tag cs) (choose p k R tag cs) := by
-  exact .bind (tagValue_le le R tag) fun v =>
+theorem choose_mono (tag : Option Expr) (cs : List CaseClause) (R : Env) :
+    Mono (choose p · R tag cs) := fun le =>
+  .bind (tagValue_mono R tag le) fun v =>
     .bind (Le.of_succ (fun n => (grows p n).execClauses R v cs none) le) fun _ => .refl _
 
 /-- The comparison of a switch expression with a case expression. -/
@@ -1032,35 +1112,39 @@ theorem equal_agrees {k k' : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' :
     rcases hr : reads (equal p · (w, t) (w', t')) m with _ | ⟨_ | _, _⟩ <;> rw [hr] at this <;>
       simp_all
 
-theorem matches_agree {K : String → Option Kind} {R : Env} (env : EnvAgrees p K m E R) {k : Kind}
-    {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p k v w t) (q : Eval.Program) (f : Nat) :
-    ∀ {es : List Expr}, BasicCases K k es → ∃ N, ∀ n, N ≤ n →
-      match Eval.matchAny q f E v es with
-      | some (.ok b) => matches? p n R (w, t) es m = some (.ok b, m)
-      | some (.error _) => ∃ e, matches? p n R (w, t) es m = some (.error e, m)
-      | none => False
-  | [], _ => ⟨1, fun n hn => by
-      obtain ⟨n, rfl⟩ : ∃ i, n = i + 1 := ⟨n - 1, by omega⟩
+theorem matches_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {K : String → Option Kind} {R : Env} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
+    (hv : Has p k v w t) : ∀ {es : List Expr} {m : Store}, EnvAgrees p K m E R →
+      BasicCases S K k es →
+      ∃ n, Runs Eq m (Eval.matchAny q f E v es) (matches? p n R (w, t) es)
+  | [], m, _, _ => ⟨1, by
       rw [Eval.matchAny]
-      simp [matches?]⟩
-  | e :: es, h => by
+      exact ⟨false, m, rfl, rfl, List.prefix_refl _⟩⟩
+  | e :: es, m, env, h => by
     obtain ⟨k', hb, hk⟩ := h e List.mem_cons_self
-    obtain ⟨N₁, h₁⟩ := eval_agrees (q := q) env hb
-    obtain ⟨N₂, h₂⟩ := matches_agree env hv q f fun e he => h e (List.mem_cons_of_mem _ he)
-    refine ⟨N₁ + N₂ + 1, fun n hn => ?_⟩
-    obtain ⟨n, rfl⟩ : ∃ i, n = i + 1 := ⟨n - 1, by omega⟩
-    have h₁ := h₁ n (by omega) f
-    have h₂ := h₂ n (by omega)
-    rw [Eval.matchAny, matches?]
-    rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at h₁
-    · exact h₁.elim
-    · obtain ⟨e, h₁⟩ := h₁
-      exact ⟨e, by simp [bind_apply, h₁]⟩
-    · obtain ⟨w', t', hx', h₁⟩ := h₁
-      obtain ⟨b, he, hr⟩ := equal_agrees (m := m) hv hx' hk
-      simp only [Core.Res.andThen_ok, he]
+    rw [Eval.matchAny]
+    refine Runs.shift (y := fun n => eval p n R e >>= fun x =>
+      reads (equal p · (w, t) x) >>= fun b =>
+        if b then pure true else matches? p n R (w, t) es) ?_ 1 fun n => by rw [matches?]
+    refine Runs.bind (eval_agrees calls hb env) (eval_mono R e) (fun _ _ _ le => ?_)
+      fun v' x m' hm hx => ?_
+    · refine .bind (.refl _) fun b => ?_
       cases b
-      · simpa [bind_apply, h₁, hr] using h₂
-      · simp [bind_apply, h₁, hr]
+      · exact Le.of_succ (fun n => (grows p n).matchesAny R (w, t) es) le
+      · exact .refl _
+    · obtain ⟨b, he, hr⟩ := equal_agrees (m := m') hv hx hk
+      rw [he]
+      cases b
+      · obtain ⟨n, h⟩ := matches_agree calls hv (env.mono hm)
+          fun e he => h e (List.mem_cons_of_mem _ he)
+        refine ⟨n, ?_⟩
+        dsimp only
+        rcases hx : Eval.matchAny q f E v es with _ | e | b <;> rw [hx] at h
+        · trivial
+        · obtain ⟨e, m₂, h⟩ := h
+          exact ⟨e, m₂, by rw [bind_apply, hr]; exact h⟩
+        · obtain ⟨b', m₂, h, h'⟩ := h
+          exact ⟨b', m₂, by rw [bind_apply, hr]; exact h, h'⟩
+      · exact ⟨0, true, m', by rw [bind_apply, hr]; rfl, rfl, List.prefix_refl _⟩
 
 end tolean.Go.Run
