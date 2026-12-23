@@ -162,6 +162,34 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hv hk hR
     refine ⟨0, Ends.normal ?_ s' hE⟩
     simp [assignAll, map_apply, hm]
+  | @assignField Γ sp sl sx x f e ks k k' hx hd hf hb hk =>
+    intro m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    obtain ⟨vs, a, ts, t, _, _, hR, T, hu, hT, _⟩ := s.assignField (k' := k') hx hd hf
+    have hos : operands p 3 R [.selector sl (.ident sx x) f] m =
+        some (.ok [.place { addr := a } [.field f] T], m) := by
+      have h1 : x ≠ "_" := (s.vars.find hx).1
+      have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] t) := by
+        unfold operand
+        simp [h1, find_eq, hR]
+      rw [operands, operand, hx]
+      simp [Operand.type, Operand.part, hu, hT, ofOption, operands]
+    refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
+    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨3, hos⟩ ?_
+    refine Ends.value (evalMulti_agrees calls s.vars.env hb) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨w, u, rfl, hv⟩ := hv
+    obtain ⟨vs', a', ts', t', hE, hs, hR', T', hu', hT', h⟩ :=
+      (s.grow hm).assignField (k' := k') hx hd hf
+    obtain ⟨rfl, rfl⟩ : a = a' ∧ t = t' := by simpa [hR] using hR'
+    obtain rfl : ts = ts' := by simpa [hu] using hu'
+    obtain rfl : T = T' := by simpa [hT] using hT'
+    obtain ⟨m₂, hm, s'⟩ := h hv hk
+    refine ⟨0, ?_⟩
+    simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
+    exact ⟨R, m₂, by simp [assignAll, map_apply, hm], s', .refl _ _⟩
   | @compound Γ sp sx op o x e k k' hop hx hb hk =>
     intro m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0

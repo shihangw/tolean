@@ -105,6 +105,23 @@ inductive Kind where
   | const
   | bool
   | str
+  /-- A struct with these fields, none of which is a struct. -/
+  | strct (fields : List (String × Kind))
+
+/-- `t` is a type of the kind `k`, which is not a struct. -/
+def HoldsScalar (p : Program) : Kind → Ty → Prop
+  | .int, t => IsInt64 p t
+  | .bool, t => IsBool p t
+  | .str, t => IsString p t
+  | .const, _ | .strct _, _ => False
+
+/-- The fields of a struct type have the names and the kinds of `ks`. -/
+inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
+  | nil : FieldTypes p [] []
+  | cons {f : String} {k : Kind} {t : Ty} {ks : List (String × Kind)} {ts : List (String × Ty)} :
+    HoldsScalar p k t → FieldTypes p ks ts → FieldTypes p ((f, k) :: ks) ((f, t) :: ts)
+
+mutual
 
 /-- `v` in `Spec/Eval.lean` and `w` with the type `t` in `Spec/Run.lean` are the
 same value of a kind. -/
@@ -114,6 +131,38 @@ inductive Has (p : Program) : Kind → Eval.Val → Memory.Val → Ty → Prop w
   | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p .bool (.bool b) (.bool b) t
   | str {s : String} {t : Ty} :
     IsString p t ∨ t = .untypedString → Has p .str (.str s) (.str s) t
+  | strct {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+      {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} :
+    under p t = some (.strct ts) → HasFields p ks vs ws ts → Has p (.strct ks) (.strct vs) (.strct ws) t
+
+/-- `Has` for the fields of a struct, in the order of its type. -/
+inductive HasFields (p : Program) : List (String × Kind) → List (String × Eval.Val) →
+    List (String × Memory.Val) → List (String × Ty) → Prop where
+  | nil : HasFields p [] [] [] []
+  | cons {f : String} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {ks : List (String × Kind)}
+      {vs : List (String × Eval.Val)} {ws : List (String × Memory.Val)} {ts : List (String × Ty)} :
+    HoldsScalar p k t → Has p k v w t → HasFields p ks vs ws ts →
+      HasFields p ((f, k) :: ks) ((f, v) :: vs) ((f, w) :: ws) ((f, t) :: ts)
+
+end
+
+/-- A field has the same value in both. -/
+theorem HasFields.lookup {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p ks vs ws ts)
+    {f : String} {k : Kind} (hf : ks.lookup f = some k) :
+    ∃ v w t, vs.lookup f = some v ∧ ws.lookup f = some w ∧ ts.lookup f = some t ∧
+      HoldsScalar p k t ∧ Has p k v w t := by
+  match h with
+  | .nil => cases hf
+  | .cons (f := g) (k := k') ht hv h =>
+    simp only [List.lookup_cons] at hf ⊢
+    by_cases e : f = g
+    · subst e
+      simp only [beq_self_eq_true, Option.some.injEq] at hf ⊢
+      subst hf
+      exact ⟨_, _, _, rfl, rfl, rfl, ht, hv⟩
+    · simp only [beq_eq_false_iff_ne.mpr e] at hf ⊢
+      exact h.lookup hf
 
 /-- The step `y` of the store interpreter ends as `x` does: with the same value
 of the kind `k`, or with a panic. It keeps the store. -/
