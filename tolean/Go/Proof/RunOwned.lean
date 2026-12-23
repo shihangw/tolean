@@ -29,15 +29,17 @@ theorem load_var {a : Nat} {w : Memory.Val} : load m { addr := a } = some w ↔ 
     · intro h; cases h
     · intro h'; exact absurd h' (h w)
 
-/-- The variable `x` owns the array of its slice. -/
+/-- The array of the variable `x` is one of those that belong to variables. -/
 theorem owners_mem {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R)
-    {x : String} {k : Kind} (hx : Γ.lookup x = some (.owned k)) {a : Nat} {t : Ty}
-    (hr : R.lookup x = some (a, t)) {s : Memory.SliceRef}
-    (hl : load m { addr := a } = some (.slice (some s))) : s.array.addr ∈ owners m Γ R := by
+    {x : String} {k : Kind} (hx : Γ.lookup x = some k) {a : Nat} {t : Ty}
+    (hr : R.lookup x = some (a, t)) {c : Nat × Bool} (hc : c ∈ ownRef k (load m { addr := a })) :
+    c ∈ owners m Γ R := by
+  have hk : k ≠ .nil := by rintro rfl; cases hc
   induction h with
   | nil _ _ hs =>
     obtain ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hs.value hx
-    exact ht.elim
+    rw [ownRef_copies ht.copies] at hc
+    cases hc
   | @cons y k' v w a' t' _ _ _ _ _ hl' _ ht _ _ ih =>
     rw [owners_cons ht.ne_nil]
     simp only [List.lookup_cons] at hx hr
@@ -46,20 +48,21 @@ theorem owners_mem {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
       simp only [beq_self_eq_true, Option.some.injEq, Prod.mk.injEq] at hx hr
       obtain ⟨rfl, rfl⟩ := hr
       subst hx
-      rw [hl]
-      exact List.mem_append_left _ (by simp [ownRef])
+      exact List.mem_append_left _ hc
     · simp only [beq_eq_false_iff_ne.mpr e] at hx hr
       exact List.mem_append_right _ (ih hx hr)
   | @hidden y _ _ _ _ _ ih =>
     simp only [List.lookup_cons] at hx
     by_cases e : x = y
-    · subst e; simp at hx
+    · subst e
+      simp only [beq_self_eq_true, Option.some.injEq] at hx
+      exact absurd hx.symm hk
     · simp only [beq_eq_false_iff_ne.mpr e] at hx
       exact ih hx hr
 
 /-- A value stays the same while its own array and those of no variable do. -/
 theorem Has.transfer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t)
-    (hA : ∀ c es, (O c → c ∈ ownRef k (some w)) → m[c]? = some (.var (.array es)) →
+    (hA : ∀ c es, (O c → c ∈ (ownRef k (some w)).map (·.1)) → m[c]? = some (.var (.array es)) →
       m'[c]? = some (.var (.array es))) : Has p O m' k v w t := by
   have fields : ∀ {ks vs ws ts}, HasFields p O m ks vs ws ts → HasFields p O m' ks vs ws ts := by
     intro ks
@@ -88,13 +91,23 @@ theorem Has.transfer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Ha
     · subst hs
       obtain ⟨h1, h2, as, h3, h4⟩ := hw s rfl
       exact ⟨h1, h2, as, hA _ _ (fun _ => by simp [ownRef]) h3, h4⟩
+  | @held _ _ _ r _ _ hu ht hb hr h hw =>
+    refine .held hu ht ?_ hr (h.any ht m') fun s hs => ?_
+    · cases r with
+      | none => exact hb
+      | some r =>
+        obtain ⟨h1, h2, h2', as, h3, h4⟩ := hb
+        exact ⟨h1, h2, h2', as, hA _ _ (fun _ => by simp [ownRef]) h3, h4⟩
+    · subst hs
+      obtain ⟨h1, h2, as, h3, h4⟩ := hw s rfl
+      exact ⟨h1, h2, as, hA _ _ (fun _ => by simp [ownRef]) h3, h4⟩
 
 /-- Variables keep their values in a step that changes other variables and other arrays. -/
 theorem Vars.other {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R)
     (hs : ∀ r ∈ R, (load m { addr := r.2.1 }).isSome → (load m' { addr := r.2.1 }).isSome)
     (hm : ∀ r ∈ R, ∀ w, load m { addr := r.2.1 } = some w → (∀ es, w ≠ .array es) →
       load m' { addr := r.2.1 } = some w)
-    (hA : ∀ c es, (O c → c ∈ owners m Γ R) → m[c]? = some (.var (.array es)) →
+    (hA : ∀ c es, (O c → c ∈ (owners m Γ R).map (·.1)) → m[c]? = some (.var (.array es)) →
       m'[c]? = some (.var (.array es))) : Vars p O m' Γ E R ∧ owners m' Γ R = owners m Γ R := by
   induction h with
   | nil hG hd hsh =>
@@ -105,7 +118,7 @@ theorem Vars.other {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
       hh.transfer (fun c es hc => hA c es fun h => absurd (hc h) (by simp [ownRef_copies ht.copies])), ht⟩
   | cons h1 h2 hl hv ht ha _ ih =>
     have hl' := hm _ List.mem_cons_self _ hl hv.not_array
-    rw [owners_cons ht.ne_nil, hl] at hA
+    rw [owners_cons ht.ne_nil, hl, List.map_append] at hA
     obtain ⟨h', ho⟩ := ih (fun r hr => hs r (List.mem_cons_of_mem _ hr))
       (fun r hr => hm r (List.mem_cons_of_mem _ hr))
       fun c es hc => hA c es fun h => List.mem_append_right _ (hc h)
@@ -119,7 +132,7 @@ theorem Vars.other {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
 theorem Vars.own {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R)
     {x : String} {k : Kind} (hx : Γ.lookup x = some (.owned k)) {a : Nat} {t : Ty}
     (hr : R.lookup x = some (a, t)) {s s' : Option Memory.SliceRef}
-    (hl : load m { addr := a } = some (.slice s)) (hn : (owners m Γ R).Nodup)
+    (hl : load m { addr := a } = some (.slice s)) (hn : ((owners m Γ R).map (·.1)).Nodup)
     (same : ∀ c o, m[c]? = some o → c ≠ a → (∀ r, s = some r → c ≠ r.array.addr) → m'[c]? = some o)
     (arr : ∀ r, s = some r → (load m' { addr := r.array.addr }).isSome)
     (hl' : load m' { addr := a } = some (.slice s')) {v' : Eval.Val}
@@ -156,7 +169,7 @@ theorem Vars.own {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (
     obtain ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hs.value hx
     exact ht.elim
   | @cons y k' u w₀ a' t' Γ E R h1 h2 hl₀ hu ht ha h ih =>
-    rw [owners_cons ht.ne_nil, hl₀] at hn
+    rw [owners_cons ht.ne_nil, hl₀, List.map_append] at hn
     have hx' := hx
     have hr' := hr
     simp only [List.lookup_cons] at hx hr
@@ -191,7 +204,8 @@ theorem Vars.own {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (
       refine .cons h1 h2 hl₀' (hu.transfer fun c es hc hce => ?_) ht ha h'
       refine same c _ hce (array c es hce) fun r hs e => ?_
       subst hs e
-      exact (List.nodup_append.mp hn).2.2 _ (hc (hw r rfl).1) _ (owners_mem h hx hr hl) rfl
+      exact (List.nodup_append.mp hn).2.2 _ (hc (hw r rfl).1) _
+        (List.mem_map.mpr ⟨(r.array.addr, true), owners_mem h hx hr (by simp [hl, ownRef]), rfl⟩) rfl
   | @hidden y _ _ _ _ h ih =>
     simp only [List.lookup_cons] at hx
     by_cases e : x = y
@@ -208,11 +222,11 @@ theorem State.owned {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String}
       R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.slice s) ∧ x ≠ "_" ∧
       under p t = some (.slice u) ∧ HoldsScalar p k u ∧ Backing m s ws ∧ InRange vs.length ∧
       HasElems p O m k u vs ws ∧ Whole O m s ∧ b.objects.length ≤ a ∧
-      ∀ r, s = some r → r.array.addr ∈ owners m Γ.flatten R.flatten := by
+      ∀ r, s = some r → (r.array.addr, true) ∈ owners m Γ.flatten R.flatten := by
   obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := h.vars.find hx (by simp)
   cases hh with | @owned _ vs ws s _ u hu hk hb hr hes hw =>
   refine ⟨vs, ws, s, a, t, u, hE, hR, hl, h1, hu, hk, hb, hr, hes, hw, ?_, fun r hr => by
-    subst hr; exact owners_mem h.vars hx hR hl⟩
+    subst hr; exact owners_mem h.vars hx hR (by simp [hl, ownRef])⟩
   rcases h.names.mem hx (by simp) hR with ⟨d, h1, h2⟩ | ⟨h1, _⟩
   · exact (h.above d h1 _ h2).1
   · obtain ⟨k', hk'⟩ := Option.isSome_iff_exists.mp h1
@@ -231,7 +245,8 @@ theorem State.change {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
     (hl' : load m' { addr := a } = some (.slice s')) {v' : Eval.Val}
     (hv' : Has p O m' (.owned k) v' (.slice s') t)
     (hs' : ownRef (.owned k) (some (.slice s')) = ownRef (.owned k) (some (.slice s)) ∨
-      ∀ r, s' = some r → r.array.addr ∉ owners m Γ.flatten R.flatten ∧ b.objects.length ≤ r.array.addr) :
+      ∀ r, s' = some r → r.array.addr ∉ (owners m Γ.flatten R.flatten).map (·.1) ∧
+        b.objects.length ≤ r.array.addr ∧ b.arrays.length ≤ r.array.addr) :
     State p b O m' Γ (E.set x v') R := by
   obtain ⟨_, _, s₀, a₀, t₀, _, _, hr₀, hl₀, _, _, _, _, _, _, hw, ha, hmem⟩ := h.owned hx
   obtain ⟨rfl, rfl⟩ : a = a₀ ∧ t = t₀ := by simpa [hr] using hr₀
@@ -244,19 +259,43 @@ theorem State.change {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
     have := (h.own.mine _ (hmem r hs)).2
     omega
   · have h1 := h.base.2 c es hc hce
-    refine same c _ h1 ?_ fun r hs e => hc (h.own.loose c ?_ (List.getElem?_eq_some_iff.mp hce).1)
-    · rintro rfl
-      rw [load_var.mp hl] at h1
-      cases h1
-    · subst e; exact (hw r hs).1
+    refine same c _ h1 ?_ fun r hs e => hc (h.own.loose c (by rw [e]; exact hmem r hs)
+      (List.getElem?_eq_some_iff.mp hce).1)
+    rintro rfl
+    rw [load_var.mp hl] at h1
+    cases h1
   · have hn := h.own.nodup
     have hm := h.own.mine
-    rw [ho] at hn hm
-    have fresh : (ownRef (.owned k) (some (.slice s'))).Nodup := by
+    have hlo := h.own.loose
+    rw [ho] at hn hm hlo hs'
+    simp only [List.map_append] at hn hs'
+    have fresh : ((ownRef (.owned k) (some (.slice s'))).map (·.1)).Nodup := by
       cases s' <;> simp [ownRef]
+    -- Each array is one from before, or the new one.
+    have mem : ∀ c ∈ owners m' Γ.flatten R.flatten, c ∈ L₁ ++ (ownRef (.owned k) (some (.slice s)) ++ L₂) ∨
+        ∃ r, s' = some r ∧ c = (r.array.addr, true) ∧
+          b.objects.length ≤ r.array.addr ∧ b.arrays.length ≤ r.array.addr := by
+      intro c hc
+      rw [ho'] at hc
+      rcases List.mem_append.mp hc with hc | hc
+      · exact .inl (List.mem_append_left _ hc)
+      rcases List.mem_append.mp hc with hc | hc
+      · rcases hs' with e | hs'
+        · exact .inl (by rw [e] at hc; simp [hc])
+        · cases s' with
+          | none => cases hc
+          | some r =>
+            obtain rfl : c = (r.array.addr, true) := by simpa [ownRef] using hc
+            exact .inr ⟨r, rfl, rfl, (hs' r rfl).2⟩
+      · exact .inl (by simp [hc])
     refine ⟨h.own.outer, fun c hc => ⟨(h.own.fits c hc).1, Nat.lt_of_lt_of_le (h.own.fits c hc).2 hlen⟩,
-      h.own.loose, Nat.le_trans h.own.grown hlen, ?_, fun c hc => ?_⟩
+      fun c hc hlt => ?_, Nat.le_trans h.own.grown hlen, ?_, fun c hc => ?_⟩
+    · rcases mem _ hc with hc | ⟨r, _, e, _, h2⟩
+      · exact hlo c hc hlt
+      · obtain rfl : c = r.array.addr := (Prod.mk.inj e).1
+        omega
     · rw [ho']
+      simp only [List.map_append]
       rcases hs' with e | hs'
       · rw [e]; exact hn
       · obtain ⟨n1, n2, n3⟩ := List.nodup_append.mp hn
@@ -267,27 +306,19 @@ theorem State.change {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
           | none => cases hc
           | some r =>
             obtain rfl : c = r.array.addr := by simpa [ownRef] using hc
-            exact (hs' r rfl).1 (by rw [ho, e]; simp [hc'])
+            exact (hs' r rfl).1 (List.mem_append_right _ (List.mem_append_right _ (e ▸ hc')))
         · intro c hc c' hc' e
           rcases List.mem_append.mp hc' with hc' | hc'
           · cases s' with
             | none => cases hc'
             | some r =>
               obtain rfl : c' = r.array.addr := by simpa [ownRef] using hc'
-              exact (hs' r rfl).1 (by rw [ho, ← e]; simp [hc])
+              exact (hs' r rfl).1 (List.mem_append_left _ (e ▸ hc))
           · exact n3 c hc c' (List.mem_append_right _ hc') e
-    · rw [ho'] at hc
-      rcases List.mem_append.mp hc with hc | hc
-      · exact hm c (List.mem_append_left _ hc)
-      rcases List.mem_append.mp hc with hc | hc
-      · rcases hs' with e | hs'
-        · exact hm c (by rw [e] at hc; simp [hc])
-        · cases s' with
-          | none => cases hc
-          | some r =>
-            obtain rfl : c = r.array.addr := by simpa [ownRef] using hc
-            cases hv' with | owned _ _ _ _ _ hw' => exact ⟨(hw' r rfl).1, (hs' r rfl).2⟩
-      · exact hm c (by simp [hc])
+    · rcases mem _ hc with hc | ⟨r, hr, rfl, h1, _⟩
+      · exact hm c hc
+      · subst hr
+        cases hv' with | owned _ _ _ _ _ hw' => exact ⟨(hw' r rfl).1, h1⟩
 
 /-- A new array can belong to a variable. No variable from before has it. -/
 theorem State.adopt {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+: m') {c : Nat}
@@ -310,14 +341,11 @@ theorem State.adopt {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+: 
   have hfit := (Kept.length_le b.start)
   have hbase := h.base.1.length_le
   refine ⟨(hv h.vars).mono (.of_prefix hm) hl, h.names, hg.base, h.above, fun a ha => .inl (h.own.outer a ha),
-    fun a ha => ?_, fun a ha hlt => ?_, hg.own.grown, hg.own.nodup, fun a ha =>
+    fun a ha => ?_, hg.own.loose, hg.own.grown, hg.own.nodup, fun a ha =>
       ⟨.inl (hg.own.mine a ha).1, (hg.own.mine a ha).2⟩⟩
-  · rcases ha with ha | rfl
-    · exact hg.own.fits a ha
-    · exact ⟨by omega, h2⟩
-  · rcases ha with ha | rfl
-    · exact h.own.loose a ha hlt
-    · have := h.own.grown; omega
+  rcases ha with ha | rfl
+  · exact hg.own.fits a ha
+  · exact ⟨by omega, h2⟩
 
 /-- A new slice can be that of a variable that owns its array. -/
 theorem Made.owned {m₀ : Store} {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
@@ -339,13 +367,15 @@ theorem Made.owned {m₀ : Store} {k : Kind} {v : Eval.Val} {w : Memory.Val} {s 
 
 /-- No variable has an array that is newer than the state. -/
 theorem State.unused {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+: m') {c : Nat}
-    (hc : m.length ≤ c) : c ∉ owners m' Γ.flatten R.flatten ∧ b.objects.length ≤ c := by
+    (hc : m.length ≤ c) : c ∉ (owners m' Γ.flatten R.flatten).map (·.1) ∧
+      b.objects.length ≤ c ∧ b.arrays.length ≤ c := by
   have hl : ∀ r ∈ R.flatten, load m' { addr := r.2.1 } = load m { addr := r.2.1 } := fun r hr => by
     obtain ⟨l, rfl⟩ := hm
     simp [load, List.getElem?_append_left (h.vars.addr r hr)]
-  refine ⟨fun hn => ?_, by have := h.base.1.length_le; omega⟩
+  refine ⟨fun hn => ?_, by have := h.base.1.length_le; omega, by have := h.own.grown; omega⟩
   rw [owners_congr hl] at hn
-  have := (h.own.fits _ (h.own.mine _ hn).1).2
+  obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hn
+  have := (h.own.fits _ (h.own.mine _ hd).1).2
   omega
 
 /-- Give a variable that owns its array a new slice. -/
@@ -596,7 +626,15 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
         refine .slice hu ht hb hr (hes.any ht m) fun s hs hn => ?_
         subst hs
         rw [find_eq] at hR
-        have h1 := (h.own.mine _ (owners_mem h.vars hx hR hl)).2
+        have h1 := (h.own.mine (s.array.addr, true) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2
+        have h2 := (b.fits _ hn).2
+        omega
+      | held k r =>
+        cases hh with | held hu ht hb hr hes hw =>
+        refine .slice hu ht hb hr (hes.any ht m) fun s hs hn => ?_
+        subst hs
+        rw [find_eq] at hR
+        have h1 := (h.own.mine (s.array.addr, false) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2
         have h2 := (b.fits _ hn).2
         omega
       | nil => exact absurd rfl hk
@@ -606,6 +644,34 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
     refine ⟨?_, h2, h3, h4, h5⟩
     simp only [Ctx.frozen, h1, Option.map_some]
     cases k <;> first | rfl | cases hk
+
+/-- An expression whose value the code uses. -/
+theorem State.uses {q : Eval.Program} {f : Nat} {b : Base p S.start} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {e : Expr} {k : Kind} (h : Uses S Γ e k) :
+    ∃ n, Evals p O k m (Eval.eval q f E e) (eval p n R e) := by
+  rcases h with h | ⟨hk, h⟩
+  · exact eval_agrees calls h s.env
+  · obtain ⟨n, h⟩ := eval_agrees calls h s.frozen
+    refine ⟨n, ?_⟩
+    rcases hx : Eval.eval q f E e with _ | v | v <;> rw [hx] at h
+    · trivial
+    · exact h
+    · obtain ⟨w, m', h, hv, hm⟩ := h
+      exact ⟨w, m', h, hv.any hk m', hm⟩
+
+theorem State.uses_multi {q : Eval.Program} {f : Nat} {b : Base p S.start} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {e : Expr} {k : Kind} (h : Uses S Γ e k) :
+    ∃ n, Runs (fun m v ws => ∃ w t, ws = [(w, t)] ∧ Has p O m k v w t) m (Eval.eval q f E e)
+      (evalMulti p n R [e]) := by
+  rcases h with h | ⟨hk, h⟩
+  · exact evalMulti_agrees calls s.env h
+  · obtain ⟨n, h⟩ := evalMulti_agrees calls s.frozen h
+    refine ⟨n, ?_⟩
+    rcases hx : Eval.eval q f E e with _ | v | v <;> rw [hx] at h
+    · trivial
+    · exact h
+    · obtain ⟨ws, m', h, ⟨w, t, e, hv⟩, hm⟩ := h
+      exact ⟨ws, m', h, ⟨w, t, e, hv.any hk m'⟩, hm⟩
 
 /-- A literal or a call of `make` gives a new array. -/
 theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)

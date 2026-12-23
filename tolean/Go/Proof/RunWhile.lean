@@ -96,7 +96,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
-    | strct | slice | owned => cases hk
+    | strct | slice | owned | held => cases hk
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has (O := fun _ => False) (m := []) ht
   exact ⟨_, w, t, fun _ m => hv.any (ofVar_scalar hk) m, ht⟩
@@ -315,6 +315,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     split at h
     · exact loopOut_cont h
     · cases h
+  | hold _ hr _ ih => exact ih none
   | noClause => intro _ _ E E' h; simp only [Code.on, evalCode, Eval.execClauses, leave] at h; cases h
   | runDefault _ ih =>
     intro hc _ E E' h

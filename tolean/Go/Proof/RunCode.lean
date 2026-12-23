@@ -8,7 +8,9 @@ Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, errors, and
 structs and slices of such values. It makes slices with
 literals, `make` and `x[a:]`. It changes a slice with `x = append(x, …)` and
-`x[i] = e` only when no other variable has the array of `x` (`Kind.owned`). It assigns
+`x[i] = e` only when no other variable has the array of `x` (`Kind.owned`). A loop
+over such a slice can read it (`Kind.held`), and an expression without a slice as its
+value can pass it to a function (`Uses`). Basic code assigns
 to a field, or to several variables at once, tests with `if` and `switch`,
 calls functions, and returns one or more values. Of the loops it has
 `for i := a; i < b; i++ { … }`, `for i < b { …; i++ }` and `range` over a
@@ -20,7 +22,8 @@ has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean`,
 `Proof/RunRange.lean` and `Proof/RunWhile.lean` have those of loops,
 `Proof/RunMulti.lean` has several values at once, `Proof/RunWriter.lean` has calls
 that change package variables,
-`Proof/RunOwned.lean` has changes to slices,
+`Proof/RunOwned.lean` has changes to slices, `Proof/RunHeld.lean` has loops over a
+slice that changes elsewhere,
 `Proof/RunStmt.lean` has the theorem for code, and `Proof/RunCall.lean` has
 that for calls.
 -/
@@ -68,7 +71,7 @@ theorem visible_hidden (x : String) (Γ : List (String × Kind)) :
 
 /-- A variable of the type `t` can have the kind `k`. -/
 def Keeps (p : Program) : Kind → Ty → Prop
-  | .owned k, t => Holds p (.slice k) t
+  | .owned k, t | .held k _, t => Holds p (.slice k) t
   | k, t => Holds p k t
 
 theorem Holds.keeps {p : Program} {k : Kind} {t : Ty} (h : Holds p k t) : Keeps p k t := by
@@ -274,16 +277,17 @@ theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
     exact ⟨_, _, _, _, _, rfl, rfl, h1, h2, hl, hv, ht, ha, h⟩
   | hidden => exact absurd rfl hk
 
-/-- The array of a variable that owns it. -/
-def ownRef : Kind → Option Memory.Val → List Nat
-  | .owned _, some (.slice (some s)) => [s.array.addr]
+/-- The array of a variable that owns it, and whether the code can change it now. -/
+def ownRef : Kind → Option Memory.Val → List (Nat × Bool)
+  | .owned _, some (.slice (some s)) => [(s.array.addr, true)]
+  | .held .., some (.slice (some s)) => [(s.array.addr, false)]
   | _, _ => []
 
 theorem ownRef_copies {k : Kind} (h : k.copies) (w : Option Memory.Val) : ownRef k w = [] := by
   cases k <;> first | rfl | cases h
 
 /-- The arrays that belong to the variables of `Γ` and `R`. -/
-def owners (m : Store) : List (String × Kind) → List (String × Nat × Ty) → List Nat
+def owners (m : Store) : List (String × Kind) → List (String × Nat × Ty) → List (Nat × Bool)
   | [], _ => []
   | (_, .nil) :: Γ, R => owners m Γ R
   | (_, _) :: _, [] => []
@@ -373,7 +377,7 @@ theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat 
   | nil => exact .nil
   | strct hu h => exact .strct hu (fields h)
   | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.any ht m) fun s hs hn => ha s hs (ho _ hn)
-  | owned => cases hk
+  | owned | held => cases hk
 
 theorem Shared.fewer {O' : Nat → Prop} (h : Shared p O' m Γ E) (ho : ∀ a, O a → O' a) :
     Shared p O m Γ E := by
@@ -572,7 +576,7 @@ theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
       cases s <;> simp_all [Run.defaultType, IsString]
     · exact ⟨.string, rfl, by simp [Kind.ofVar, Holds, HoldsScalar, IsString, under, under.go, typeFuel]⟩
   | err => exact ⟨.error, rfl, rfl⟩
-  | nil | owned => cases hk
+  | nil | owned | held => cases hk
   | strct h hf =>
     refine ⟨s, ?_, _, h, hf.typed⟩
     cases s <;> simp_all [Run.defaultType]
@@ -679,11 +683,19 @@ def Sigs.Hides (S : Sigs) (names ts : List String) : Prop :=
 /-- The kind of a variable in a `return`. No code of the function runs after it, so a
 slice that belonged to one variable is like any other. -/
 def Kind.frozen : Kind → Kind
-  | .owned k => .slice k
+  | .owned k | .held k _ => .slice k
   | k => k
 
 /-- The kinds of the variables in a `return`. -/
 def Ctx.frozen (Γ : Ctx) (x : String) : Option Kind := (Γ.flatten.lookup x).map Kind.frozen
+
+/-- The code can use the value of `e`. When `e` has a value without a slice, it can read
+or pass on the slices that belong to one variable: when it ends, nothing else has them. -/
+def Uses (S : Sigs) (Γ : Ctx) (e : Expr) (k : Kind) : Prop :=
+  Basic S (Γ.flatten.lookup ·) e k ∨ k.scalar ∧ Basic S Γ.frozen e k
+
+theorem Basic.uses {S : Sigs} {Γ : Ctx} {e : Expr} {k : Kind} (h : Basic S (Γ.flatten.lookup ·) e k) :
+    Uses S Γ e k := .inl h
 
 /-- `e` makes an array: it is a literal or a call of `make`. -/
 def makesArray : Expr → Bool
@@ -696,6 +708,38 @@ def ends : Expr → Bool
   | .ident _ _ | .lit _ _ _ => true
   | .paren _ e | .index _ _ e => ends e
   | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends l && ends r
+  | _ => false
+
+/-- `Γ` with the kind `k'` for the variable `x`. -/
+def setKind (x : String) (k' : Kind) : List (String × Kind) → List (String × Kind)
+  | [] => []
+  | (y, k) :: Γ => if x = y then (y, k') :: Γ else (y, k) :: setKind x k' Γ
+
+/-- The same for the innermost variable `x` of some blocks. -/
+def Ctx.hold (x : String) (k' : Kind) : Ctx → Ctx
+  | [] => []
+  | c :: Γ => if (c.lookup x).isSome then setKind x k' c :: Γ else c :: hold x k' Γ
+
+/-- A variable of the kind `s` holds a slice of elements of the kind `k`, and a loop over
+it cannot change them. -/
+def Kind.Fixed (s k : Kind) : Prop := s = .slice k ∨ ∃ r, s = .held k r
+
+/-- A loop can go over the slice `e`. -/
+def Over (S : Sigs) (K : String → Option Kind) (e : Expr) (k : Kind) : Prop :=
+  Basic S K e (.slice k) ∨ ∃ s x r, e = .ident s x ∧ K x = some (.held k r)
+
+theorem Kind.Fixed.over {s k : Kind} (h : s.Fixed k) {K : String → Option Kind} {x : String}
+    (hx : K x = some s) (sp : Span) : Over S K (.ident sp x) k := by
+  rcases h with rfl | ⟨r, rfl⟩
+  · exact .inl (.var hx rfl)
+  · exact .inr ⟨sp, x, r, rfl, hx⟩
+
+theorem Kind.Fixed.elems {s k : Kind} (h : s.Fixed k) : s.Elems k :=
+  h.imp_right .inr
+
+/-- `s` is a `range` loop. -/
+def isRange : Stmt → Bool
+  | .range .. => true
   | _ => false
 
 /-- `BasicCode p q S κ Γ c c' Γ'`: the code `c` declares, assigns and tests variables
@@ -759,12 +803,12 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
   statement when it declares nothing. -/
   | define {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
-    x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → Basic S (Γ.flatten.lookup ·) e k →
+    x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → Uses S Γ e k →
       k.copies →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e]))
         (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
   | assign {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k k' : Kind} :
-    Γ.flatten.lookup x = some k → k.copies → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
+    Γ.flatten.lookup x = some k → k.copies → Uses S Γ e k' → Takes k k' →
       S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e]))
         (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
@@ -803,7 +847,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   | assignField {Γ : Ctx} {sp sl sx : Span} {x f : String} {e : Expr} {ks : List (String × Kind)}
       {k k' : Kind} :
     Γ.flatten.lookup x = some (.strct ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
-      Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → S.start.Writes x →
+      Uses S Γ e k' → Takes k k' → S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
         (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
   /-- `x := e` for a new slice that the code changes later. -/
@@ -830,13 +874,13 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends. -/
   | assignElem {Γ : Ctx} {sp sl sx : Span} {x : String} {i e : Expr} {k ki k' : Kind} :
     Γ.flatten.lookup x = some (.owned k) → Basic S (Γ.flatten.lookup ·) i ki → Takes .int ki →
-      Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends i = true →
+      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends i = true →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e]))
         (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
       {k k' : Kind} :
     AssignKind.ofString? op = some (.compound o) → S.start.Writes x → Γ.flatten.lookup x = some k →
-      Basic S (Γ.flatten.lookup ·) e k' → opKind o k k' = some k →
+      Uses S Γ e k' → opKind o k k' = some k →
       BasicCode p q S κ Γ (.stmt (.assign sp op [.ident sx x] [e]))
         (.stmt (.assign sp op [.ident sx x] [e])) Γ
   | incDec {Γ : Ctx} {sp sx : Span} {op : String} {x : String} :
@@ -844,7 +888,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ (.stmt (.incDec sp op (.ident sx x)))
         (.stmt (.incDec sp op (.ident sx x))) Γ
   | var {Γ : Ctx} {sp sg sv : Span} {x : String} {te e : Expr} {t : Ty} {k k' : Kind} :
-    x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p k t → Basic S (Γ.flatten.lookup ·) e k' →
+    x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p k t → Uses S Γ e k' →
       Takes k k' →
       BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]])))
         (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]]))) (Γ.declare x k)
@@ -859,7 +903,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []])))
         (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x (.owned k))
   | ite {Γ Γ₁ Γ₂ Γ₃ : Ctx} {sp : Span} {i els els' : Option Stmt} {c : Expr} {body body' : Stmt} :
-    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → Basic S (Γ₁.flatten.lookup ·) c .bool →
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → Uses S Γ₁ c .bool →
       BasicCode p q S κ Γ₁ (.stmt body) (.stmt body') Γ₂ → BasicCode p q S κ Γ₁ (.opt els)
         (.opt els') Γ₃ →
       BasicCode p q S κ Γ (.stmt (.ifStmt sp i c body els))
@@ -908,30 +952,36 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   | rangeElem {Γ : Ctx} {sp s₁ sx sb : Span} {x : String} {e : Expr} {k : Kind} {ss ss' : List Stmt} :
     x ≠ "_" → S.start.Fresh x → (Eval.Expr.idents e).contains x = false →
       Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block sb ss) →
-      Basic S (Γ.flatten.lookup ·) e (.slice k) →
+      Over S (Γ.flatten.lookup ·) e k →
       BasicCode p q S κ ([(x, k)] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([(x, k)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident s₁ "_"))
         (some (.ident sx x)) e (.block sb ss)))
         (.stmt (.range sp (some ":=") (some (.ident s₁ "_")) (some (.ident sx x)) e (.block sb ss'))) Γ
   /-- `for i := range s { … }` over a slice variable `s`. -/
-  | rangeIndex {Γ : Ctx} {sp s₁ sy sb : Span} {y s : String} {k : Kind} {ss ss' : List Stmt} :
+  | rangeIndex {Γ : Ctx} {sp s₁ sy sb : Span} {y s : String} {ks k : Kind} {ss ss' : List Stmt} :
     y ≠ "_" → S.start.Fresh y → y ≠ s → Eval.countedBodySafe [y, s] (.block sb ss) →
-      Γ.flatten.lookup s = some (.slice k) →
+      Γ.flatten.lookup s = some ks → ks.Fixed k →
       BasicCode p q S κ ([(y, .int)] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([(y, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident sy y)) none (.ident s₁ s)
         (.block sb ss)))
         (.stmt (.range sp (some ":=") (some (.ident sy y)) none (.ident s₁ s) (.block sb ss'))) Γ
   /-- `for i, x := range s { … }` over a slice variable `s`. -/
-  | rangeBoth {Γ : Ctx} {sp s₁ sy sx sb : Span} {y x s : String} {k : Kind} {st : Stmt}
+  | rangeBoth {Γ : Ctx} {sp s₁ sy sx sb : Span} {y x s : String} {ks k : Kind} {st : Stmt}
       {ss ss' : List Stmt} :
     y ≠ "_" → S.start.Fresh y → x ≠ "_" → S.start.Fresh x → y ≠ s → x ≠ s → y ≠ x →
-      Eval.countedBodySafe [y, s] (.block sb (st :: ss)) → Γ.flatten.lookup s = some (.slice k) →
+      Eval.countedBodySafe [y, s] (.block sb (st :: ss)) → Γ.flatten.lookup s = some ks → ks.Fixed k →
       BasicCode p q S κ ([(x, k), (y, .int)] :: Γ) (.stmt (.block sb (st :: ss)))
         (.stmt (.block sb ss'))
         ([(x, k), (y, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident sy y)) (some (.ident sx x))
         (.ident s₁ s) (.block sb (st :: ss))))
         (.stmt (.range sp (some ":=") (some (.ident sy y)) (some (.ident sx x)) (.ident s₁ s) (.block sb ss'))) Γ
+  /-- A loop that does not change the slice `x`. After it, `x` still owns its array: the
+  code in the loop can read `x`, but it cannot copy it. -/
+  | hold {Γ : Ctx} {s s' : Stmt} {x : String} {k : Kind} :
+    Γ.flatten.lookup x = some (.owned k) → isRange s →
+      (∀ r, BasicCode p q S κ (Γ.hold x (.held k r)) (.stmt s) (.stmt s') (Γ.hold x (.held k r))) →
+      BasicCode p q S κ Γ (.stmt s) (.stmt s') Γ
   | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q S κ Γ (.clauses v w [] none)
         (.clauses v w [] none) Γ
   | runDefault {Γ Γ₁ : Ctx} {v : Eval.Val} {w : TVal} {body body' : List Stmt} :
@@ -1159,15 +1209,15 @@ structure Own {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (Γ : Li
     (R : List (String × Nat × Ty)) : Prop where
   outer : ∀ a, b.outer a → O a
   fits : ∀ a, O a → G.store.length ≤ a ∧ a < m.length
-  loose : ∀ a, O a → a < b.arrays.length → b.loose a
+  loose : ∀ a, (a, true) ∈ owners m Γ R → a < b.arrays.length → b.loose a
   grown : b.arrays.length ≤ m.length
-  nodup : (owners m Γ R).Nodup
-  mine : ∀ a ∈ owners m Γ R, O a ∧ b.objects.length ≤ a
+  nodup : ((owners m Γ R).map (·.1)).Nodup
+  mine : ∀ a ∈ owners m Γ R, O a.1 ∧ b.objects.length ≤ a.1
 
 /-- A step that keeps the arrays of the variables. -/
 theorem Own.keep {Γ Γ' : List (String × Kind)} {R R' : List (String × Nat × Ty)} (h : Own b O m Γ R)
     (hl : m.length ≤ m'.length) (he : owners m' Γ' R' = owners m Γ R) : Own b O m' Γ' R' :=
-  ⟨h.outer, fun a ha => ⟨(h.fits a ha).1, Nat.lt_of_lt_of_le (h.fits a ha).2 hl⟩, h.loose,
+  ⟨h.outer, fun a ha => ⟨(h.fits a ha).1, Nat.lt_of_lt_of_le (h.fits a ha).2 hl⟩, he ▸ h.loose,
     Nat.le_trans h.grown hl, he ▸ h.nodup, he ▸ h.mine⟩
 
 theorem Own.drop {Δ Γ : List (String × Kind)} {S R : List (String × Nat × Ty)}
@@ -1175,16 +1225,18 @@ theorem Own.drop {Δ Γ : List (String × Kind)} {S R : List (String × Nat × T
   have hl := owners_append m Γ R Δ hs
   have hn := h.nodup
   have hm := h.mine
-  rw [hl] at hn hm
-  exact ⟨h.outer, h.fits, h.loose, h.grown, (List.nodup_append.mp hn).2.1,
+  have ho := h.loose
+  rw [hl] at hn hm ho
+  rw [List.map_append] at hn
+  exact ⟨h.outer, h.fits, fun a ha => ho a (List.mem_append_right _ ha), h.grown, (List.nodup_append.mp hn).2.1,
     fun a ha => hm a (List.mem_append_right _ ha)⟩
 
 /-- What belongs to variables at the start of a function: only what belongs to callers. -/
 theorem Own.start (b : Base p G) {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
-    (ho : b.outer = O) (hl : b.loose = O) (hs : b.arrays.length ≤ m.length)
+    (ho : b.outer = O) (hs : b.arrays.length ≤ m.length)
     (hb : b.objects.length ≤ m.length) (hc : ∀ d ∈ Γ, d.2.copies) : Own b O m Γ R :=
   ⟨fun a h => ho ▸ h, fun a h => have h := b.fits a (ho ▸ h); ⟨h.1, Nat.lt_of_lt_of_le h.2 hb⟩,
-    fun a h _ => hl ▸ h, hs, by rw [owners_copies hc]; exact .nil, by rw [owners_copies hc]; simp⟩
+    by rw [owners_copies hc]; simp, hs, by rw [owners_copies hc]; exact .nil, by rw [owners_copies hc]; simp⟩
 
 /-- The variables of both interpreters at one point of the code. `b` is the
 store at the start of the function. The variables of the function have later
@@ -1459,7 +1511,8 @@ that array. -/
 theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
     (h1 : x ≠ "_") (h2' : G.Fresh x) {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p O m k v w t)
     (ht : Keeps p k t)
-    (hown : ∀ c ∈ ownRef k (some w), O c ∧ b.objects.length ≤ c ∧ c ∉ owners m Γ.flatten R.flatten) :
+    (hown : ∀ c ∈ ownRef k (some w), O c.1 ∧ b.objects.length ≤ c.1 ∧ b.arrays.length ≤ c.1 ∧
+      c.1 ∉ (owners m Γ.flatten R.flatten).map (·.1)) :
     ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
       State p b O m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
   have h2 := h2'.1
@@ -1493,13 +1546,20 @@ theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : St
               owners m (c ++ Γ₀.flatten) (d ++ R₀.flatten) :=
             owners_congr fun r hr => by simp [load, List.getElem?_append_left (hl r hr)]
           have hw : load (m ++ [.var w]) { addr := m.length } = some w := by simp [load, Memory.Val.get]
-          have hn : (ownRef k (some w)).Nodup := by
+          have hn : ((ownRef k (some w)).map (·.1)).Nodup := by
             unfold ownRef
             split <;> simp
           refine ⟨hk.outer, fun a ha => ⟨(hk.fits a ha).1, by have := (hk.fits a ha).2; simp; omega⟩,
-            hk.loose, by have := hk.grown; simp; omega, ?_, ?_⟩ <;>
+            ?_, by have := hk.grown; simp; omega, ?_, ?_⟩ <;>
             rw [owners_cons ht.ne_nil, hw, hr]
-          · exact List.nodup_append.mpr ⟨hn, hk.nodup, fun a ha a' ha' e => (hown a ha).2.2 (e ▸ ha')⟩
+          · intro a ha hlt
+            rcases List.mem_append.mp ha with ha | ha
+            · exact absurd (hown _ ha).2.2.1 (Nat.not_le.mpr hlt)
+            · exact hk.loose a ha hlt
+          · rw [List.map_append]
+            refine List.nodup_append.mpr ⟨hn, hk.nodup, fun a ha a' ha' e => ?_⟩
+            obtain ⟨c, hc, rfl⟩ := List.mem_map.mp ha
+            exact (hown c hc).2.2.2 (e ▸ ha')
           · intro a ha
             rcases List.mem_append.mp ha with ha | ha
             · exact ⟨(hown a ha).1, (hown a ha).2.1⟩
@@ -1923,6 +1983,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at ho
       obtain ⟨_, _, _, _, _, _, h⟩ := ho
       exact .inl ⟨_, (Option.some.inj h).symm⟩
+    | hold _ hr => unfold isRange at hr; split at hr <;> first | (cases hr; done) | (cases hs; done)
     | _ => cases hs
 
 /-- Run the init statement of an `if` or a `switch`, then the rest `Y`, which

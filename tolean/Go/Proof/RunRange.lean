@@ -1,4 +1,5 @@
 import tolean.Go.Proof.RunLoop
+import tolean.Go.Proof.RunOwned
 
 /-!
 The two interpreters agree on `range` loops over a slice.
@@ -6,7 +7,8 @@ The two interpreters agree on `range` loops over a slice.
 Both evaluate the slice once and run the body once for each element.
 `Spec/Eval.lean` goes over the list of the elements or of the indexes.
 `Spec/Run.lean` counts, and reads each element from the array when its
-iteration starts. They agree because the body changes no array (`Arrays`).
+iteration starts. They agree because the body does not change the array of the slice
+(`Source.apart`).
 -/
 namespace tolean.Go.Run
 
@@ -355,10 +357,11 @@ theorem eval_slice {q : Eval.Program} {f : Nat} {s₁ : Span} {s : String} {vs :
   rw [hv, h]
 
 theorem State.constLen {Γ : Ctx} {R : Env} (st : State p b O m Γ E R) {s : String} {k : Kind}
-    (hs : Γ.flatten.lookup s = some (.slice k)) (s₁ : Span) :
+    {ks : Kind} (hs : Γ.flatten.lookup s = some ks) (hk : ks.Elems k) (s₁ : Span) :
     Run.constLen p R (.ident s₁ s) = pure none := by
-  obtain ⟨_, _, _, w, a, t, _, hR, _, hh, _⟩ := st.vars.find hs (by simp)
-  cases hh with | slice hu => exact constLen_slice s₁ (by rw [find_eq, hR]) hu
+  obtain ⟨_, _, _, w, a, t, _, hR, _, hh, _⟩ := st.vars.find hs hk.ne_nil
+  obtain ⟨_, _, _, _, _, _, hu, _⟩ := hh.elems hk
+  exact constLen_slice s₁ (by rw [find_eq, hR]) hu
 
 /-! ### The loops -/
 
@@ -410,24 +413,28 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
     exact loopOut_eq _
   · exact fun h => h1 h
 
+/-- The arrays that the code can change: they belong to variables that no loop reads. -/
+def State.Loose (m : Store) (Γ : Ctx) (R : Env) (a : Nat) : Prop :=
+  (a, true) ∈ owners m Γ.flatten R.flatten
+
 /-- `b` with the arrays of the store `m`. Those of `O` can change. -/
 def Base.at (b : Base p S.start) (O : Nat → Prop) (m : Store) : Base p S.start :=
   { b with arrays := m, loose := O }
 
-theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at O m) O m Γ E R :=
+theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at (State.Loose m Γ R) m) O m Γ E R :=
   ⟨h.vars, h.names, ⟨h.base.1, fun _ _ _ h => h⟩, h.above,
     ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine⟩⟩
 
 /-- What a loop keeps in the store, when it also keeps the arrays that were
 there at its start and that belong to no variable. -/
-theorem Closed.weaken {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
+theorem Closed.weaken {L : Nat → Prop} {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic Flow × Store)} (hm : b.In m)
-    (hl : ∀ a, O a → a < b.arrays.length → b.loose a) (hg : b.arrays.length ≤ m.length)
-    (h : Closed p (b.at O m) κ Γ R x y) : Closed p b κ Γ R x y := by
-  have grow : ∀ {m'}, (b.at O m).In m' → b.In m' := fun h =>
+    (hl : ∀ a, L a → a < b.arrays.length → b.loose a) (hg : b.arrays.length ≤ m.length)
+    (h : Closed p (b.at L m) κ Γ R x y) : Closed p b κ Γ R x y := by
+  have grow : ∀ {m'}, (b.at L m).In m' → b.In m' := fun h =>
     ⟨h.1, fun a es ho ha => h.2 a es
       (fun h => ho (hl a h (List.getElem?_eq_some_iff.mp ha).1)) (hm.2 a es ho ha)⟩
-  have st : ∀ {m' E}, Reaches p (b.at O m) m' Γ E R → Reaches p b m' Γ E R := fun ⟨O', h⟩ =>
+  have st : ∀ {m' E}, Reaches p (b.at L m) m' Γ E R → Reaches p b m' Γ E R := fun ⟨O', h⟩ =>
     ⟨O', h.vars, h.names, grow h.base, h.above, h.own.outer, h.own.fits,
       fun a ha hn => hl a (h.own.loose a ha (Nat.lt_of_lt_of_le hn hg)) hn,
       Nat.le_trans hg h.own.grown, h.own.nodup, h.own.mine⟩
@@ -476,10 +483,23 @@ theorem exec_range (hw : p.impl.width = 64) (n : Nat) (R : Env) (sp : Span) (k v
     rfl
   | some v => rfl
 
+/-- The code can change an array, or it cannot. -/
+theorem one_flag {l : List (Nat × Bool)} (hn : (l.map (·.1)).Nodup) {a : Nat} (h1 : (a, true) ∈ l)
+    (h2 : (a, false) ∈ l) : False := by
+  induction l with
+  | nil => cases h1
+  | cons c l ih =>
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp h1 with e1 | h1 <;> rcases List.mem_cons.mp h2 with e2 | h2
+    · rw [← e1] at e2; cases e2
+    · exact hn.1 (List.mem_map.mpr ⟨_, h2, by rw [← e1]⟩)
+    · exact hn.1 (List.mem_map.mpr ⟨_, h1, by rw [← e2]⟩)
+    · exact ih hn.2 h1 h2
+
 /-- A `range` loop agrees when its iterations do. -/
 theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (hw : p.impl.width = 64) {Γ : Ctx} {R : Env} {sp sb : Span} {ss : List Stmt} {body' : Stmt} {k v : Option Expr}
-    {e : Expr} {ke : Kind} (he : Basic S (Γ.flatten.lookup ·) e (.slice ke))
+    {e : Expr} {ke : Kind} (he : Over S (Γ.flatten.lookup ·) e ke)
     (hc : v.isNone → constLen p R e = pure none) {y : String} {body : Eval.Env → Option Eval.Outcome}
     {items : List Eval.Val → List Eval.Val} (hitems : ∀ vs, (items vs).length = vs.length)
     {Q : List Eval.Val → Eval.Env → Prop} (hQ : ∀ {vs}, Eval.eval q f E e = some (.ok (.slice vs)) → Q vs E)
@@ -505,18 +525,47 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       ((eval p n R e >>= overSlice p n R k v body' (.num "int" true 64)) m) by
     obtain ⟨n, h⟩ := h
     exact ⟨n + 2, by rw [exec_range hw n R sp k v e _ hc]; exact h.ends⟩
-  obtain ⟨n, hN⟩ := eval_agrees calls he s.env
+  -- The value of `e`, and what both know of it.
+  have hN : ∃ n, Runs (fun m' v w => m <+: m' → ∃ vs ws r u t, v = .slice vs ∧ w = (.slice r, t) ∧
+      under p t = some (.slice u) ∧ Source p (State.Loose m' Γ R) m' ke u vs ws r) m
+      (Eval.eval q f E e) (eval p n R e) := by
+    rcases he with he | ⟨sx, x, r, rfl, hs⟩
+    · obtain ⟨n, hN⟩ := eval_agrees calls he s.env
+      refine ⟨n, ?_⟩
+      rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hN
+      · trivial
+      · exact hN
+      · obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := hN
+        refine ⟨_, m', h, fun hm => ?_, hm⟩
+        cases hv with | @slice _ vs ws r _ u hu hk hb hr hes hap =>
+        exact ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes.any hk _,
+          fun c hc hl => hap c hc ((s.grow hm).own.mine _ hl).1⟩
+    · obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := s.vars.find hs (by simp)
+      cases hh with | @held _ vs ws _ _ u hu hk hb hr hes hw =>
+      refine ⟨2, ?_⟩
+      rw [Eval.eval]
+      simp only [Eval.evalIdent, hE]
+      refine ⟨(.slice r, t), m, ?_, fun _ => ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes.any hk _, ?_⟩,
+        List.prefix_refl _⟩
+      · rw [eval]
+        unfold operand
+        simp [h1, find_eq, hR, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption,
+          bind_apply, hl]
+      · rintro c rfl hc
+        have h2 : (c.array.addr, false) ∈ owners m Γ.flatten R.flatten :=
+          owners_mem s.vars hs hR (by simp [hl, ownRef])
+        exact one_flag s.own.nodup hc h2
+  obtain ⟨n, hN⟩ := hN
   rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hN
   · exact ⟨0, trivial⟩
   · obtain ⟨x, m', h⟩ := hN
     exact run_error ⟨n, h⟩ ⟨x, m', rfl⟩
-  · obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := hN
+  · obtain ⟨_, m', h, hv, hm⟩ := hN
+    obtain ⟨vs, ws, r, u, t, rfl, rfl, hu, src⟩ := hv hm
     have s' := s.grow hm
-    cases hv with | @slice _ vs ws r _ u hu hk hb hr hes hap =>
     refine run_step Closed.stable (eval_mono R e) (overSlice_mono R k v _ _) ⟨n, h⟩ ?_
-    have src : Source p O m' ke u vs ws r := ⟨hk, hb, hr, hes, hap⟩
-    have hlen : Memory.sliceLen r = (items vs).length := by rw [hb.length, hitems, hes.get.1]
-    obtain ⟨n', h'⟩ := rounds_agree (b := b.at O m') (κ := κ) body (items vs) (Q vs) Δ
+    have hlen : Memory.sliceLen r = (items vs).length := by rw [src.backing.length, hitems, src.elems.get.1]
+    obtain ⟨n', h'⟩ := rounds_agree (b := b.at (State.Loose m' Γ R) m') (κ := κ) body (items vs) (Q vs) Δ
       (start src) run (fun h => keep h) _ (i := 0) rfl
       s'.at (hQ hx)
     refine ⟨n', ?_⟩

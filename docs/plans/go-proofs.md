@@ -173,8 +173,10 @@ the checks that this model replaces.
    with literals without keys, `make` and `s[a:]`. They change a slice with
    `x = append(x, …)` and `x[i] = e` when no other variable has the array of
    `x`. Such a variable starts with a new slice or without a value, and
-   the code can read its elements and its length and return it. `range` over
-   it, and passing it to a function, are next.
+   the code can read its elements and its length and return it. The code can
+   also loop over it with `range` and pass it to a function whose result has
+   no slice, such as `sum(xs)`, and change it again afterwards. It cannot
+   copy it to another variable.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
    `int` counts, which Go cannot do. The theorem leaves out a run that
    does this.
