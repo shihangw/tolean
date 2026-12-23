@@ -15,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 open tolean.Go.Eval (BinOp)
 
-variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 /-! ### `continue` -/
 
@@ -94,6 +94,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
+    | err | nil => exact ⟨.error, rfl⟩
     | strct | slice => cases hk
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has ht
@@ -125,7 +126,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     rw [evalCode, Eval.execStmt] at h
     obtain ⟨_, h⟩ := withValue_cont h
     cases h
-  | @rets _ _ es h =>
+  | @rets _ _ es _ h _ =>
     intro _ _ E E' h'
     simp only [Code.on] at h'
     rw [evalCode] at h'
@@ -144,15 +145,15 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.defineAll h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assignAll h1 h2 h3 h4 =>
+  | assignAll h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
-      (.some (.assignAll h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      (.some (.assignAll h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | assign h1 h2 h3 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -214,7 +215,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         obtain ⟨_, _, _, hv, ht'⟩ := kind_value p (k := k) (by
           cases tag with
           | none => obtain rfl : k = .bool := ht; rfl
-          | some _ => exact ht.2)
+          | some _ => exact ht.2.1)
         exact ihc _ _ _ hv ht' (by simpa [Code.continues] using hc) (congrArg (leave _) h)
       · cases h
   | count hh safe hl =>
@@ -403,9 +404,10 @@ theorem body_next {q : Eval.Program} {f : Nat} {x : String} {as : List Stmt} {s�
     simp [Proof.Unused.set_fst, hlen]
   rw [this, List.drop_left, lookup_set hv]
 
-theorem State.unblock {Γ : Ctx} {R : Env} (h : State p b m ([] :: Γ) E ([] :: R)) :
+theorem State.unblock {Γ : Ctx} {R : Env} (h : State p b m ([] :: Γ) E ([] :: R))
+    (hn : Blocks p Γ R) :
     State p b m Γ E R :=
-  ⟨h.vars, (List.cons.inj h.names).2, h.base, h.above⟩
+  ⟨h.vars, hn, h.base, h.above⟩
 
 theorem fresh_empty (R : Env) : freshCopies ([] :: R) = pure ([] :: R) := by
   simp [freshCopies]
@@ -417,7 +419,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hf : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome)
     (hr : Eval.boundReads stop = some reads)
     (safe : Eval.countedStatementsSafe (Eval.whileIndex x :: reads) ss)
-    (hlen : LenBuiltin q S reads)
+    (hlen : LenBuiltin q S reads) (blocks : Blocks p Γ R)
     (hn : Proof.Unused.NoState q (Eval.whileIndex x))
     (hs : Eval.whileIndex x ∉ Eval.stmtsIdents ss) (hΓ : Γ.flatten.lookup x = some .int)
     (hb : Basic S (Γ.flatten.lookup ·) stop k) (hk : opKind .lt .int k = some .bool)
@@ -443,7 +445,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
       simp only [BinOp.ofString?]
       rw [Eval.eval, hs]
       simp [Eval.evalIdent, hx, Eval.operate, Eval.binary, Core.Res.lift]
-    obtain ⟨n, h⟩ := eval_agrees calls hc s.vars.env
+    obtain ⟨n, h⟩ := eval_agrees calls hc s.env
     rw [he] at h
     obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := h
     cases hv
@@ -458,7 +460,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     refine run_shift ?_ 1 fun n => loop_eq n ..
     refine run_step Closed.stable (eval_mono _ _) (iteration_mono _ _ _ _) hc ⟨0, ?_⟩
     rw [upTo_end hlt]
-    exact ⟨m', rfl, (s.grow hm).unblock⟩
+    exact ⟨m', rfl, (s.grow hm).unblock blocks⟩
   | succ d ih =>
     intro i m E hd s hx hir hst
     have hlt : i < hi := by omega
@@ -508,7 +510,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
       obtain ⟨m₁', hcl, s₁⟩ := hcl
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hcl
-      exact go Closed.stable h₁ ⟨0, m₁, rfl, s₁.unblock⟩
+      exact go Closed.stable h₁ ⟨0, m₁, rfl, s₁.unblock blocks⟩
     · exact absurd hx' hc
 
 end tolean.Go.Run

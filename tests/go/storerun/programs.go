@@ -4,6 +4,11 @@
 // checks it against the interpreter.
 package storerun
 
+import (
+	"errors"
+	"fmt"
+)
+
 type point struct{ x, y int }
 
 type node struct {
@@ -604,4 +609,65 @@ func ShadowsPackage() int {
 		first += kb
 	}
 	return first
+}
+
+func parity(n int) (int, error) {
+	if n < 0 {
+		return 0, errors.New("negative")
+	}
+	return n % 2, nil
+}
+
+func wrapped(n int) (int, error) {
+	r, err := parity(n)
+	if err != nil {
+		return -1, fmt.Errorf("%w in wrapped", err)
+	}
+	return r + 10, err
+}
+
+type failure struct {
+	code int
+	err  error
+}
+
+func Errors() int {
+	a, err := wrapped(3)
+	if err != nil {
+		return 0
+	}
+	b, err := wrapped(-3)
+	if err == nil {
+		return 1
+	}
+	return a*10 + b
+}
+
+func ErrorValues() int {
+	var err error
+	t := 0
+	if nil == err {
+		t++
+	}
+	f := failure{code: 2}
+	if f.err == nil {
+		t += 10
+	}
+	f.err = errors.New("set")
+	g := f
+	f.err = nil
+	if g.err != nil && f.err == nil {
+		t += 100
+	}
+	switch g.err {
+	case nil:
+		return 0
+	default:
+		t += 1000
+	}
+	err = fmt.Errorf("%w", nil)
+	if err != nil {
+		t += 10000
+	}
+	return t
 }

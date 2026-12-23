@@ -82,6 +82,8 @@ def IsBool (p : Program) (t : Ty) : Prop := under p t = some .bool
   simp [under, under.go, typeFuel]
 @[simp] theorem under_untypedString : under p .untypedString = some .untypedString := by
   simp [under, under.go, typeFuel]
+@[simp] theorem under_error : under p .error = some .error := by
+  simp [under, under.go, typeFuel]
 @[simp] theorem under_untypedNil : under p .untypedNil = some .untypedNil := by
   simp [under, under.go, typeFuel]
 
@@ -105,6 +107,10 @@ inductive Kind where
   | const
   | bool
   | str
+  /-- A value of type `error`. -/
+  | err
+  /-- The predeclared `nil`, as an error. -/
+  | nil
   /-- A struct with these fields, none of which is a struct. -/
   | strct (fields : List (String × Kind))
   /-- A slice whose elements have this kind and are not structs or slices. -/
@@ -120,7 +126,8 @@ def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .int, t => IsInt64 p t
   | .bool, t => IsBool p t
   | .str, t => IsString p t
-  | .const, _ | .strct _, _ | .slice _, _ => False
+  | .err, t => t = .error
+  | .const, _ | .nil, _ | .strct _, _ | .slice _, _ => False
 
 /-- The fields of a struct type have the names and the kinds of `ks`. -/
 inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
@@ -146,6 +153,8 @@ inductive Has (p : Program) (m : Store) : Kind → Eval.Val → Memory.Val → T
   | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p m .bool (.bool b) (.bool b) t
   | str {s : String} {t : Ty} :
     IsString p t ∨ t = .untypedString → Has p m .str (.str s) (.str s) t
+  | err {e : error} : Has p m .err (.err e) (.err e) .error
+  | nil : Has p m .nil (.err none) (.ptr none) .untypedNil
   | strct {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
       {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} :
     under p t = some (.strct ts) → HasFields p m ks vs ws ts → Has p m (.strct ks) (.strct vs) (.strct ws) t
@@ -196,6 +205,8 @@ theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p m
   | const h => exact .const h
   | bool h => exact .bool h
   | str h => exact .str h
+  | err => exact .err
+  | nil => exact .nil
   | strct | slice => cases hk
 
 /-- A variable does not hold an array. -/
@@ -221,6 +232,8 @@ theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w 
   | .const h => exact .const h
   | .bool h => exact .bool h
   | .str h => exact .str h
+  | .err => exact .err
+  | .nil => exact .nil
   | .strct hu h => exact .strct hu (h.mono hm)
   | .slice hu ht hb hr h => exact .slice hu ht (hb.mono hm) hr (h.mono hm)
 
@@ -275,6 +288,7 @@ def opKind : BinOp → Kind → Kind → Option Kind
   | .eq, .bool, .bool | .ne, .bool, .bool => some .bool
   | .eq, .str, .str | .ne, .str, .str | .lt, .str, .str | .le, .str, .str | .gt, .str, .str
   | .ge, .str, .str => some .bool
+  | .eq, .err, .nil | .eq, .nil, .err | .ne, .err, .nil | .ne, .nil, .err => some .bool
   | .eq, a, b | .ne, a, b | .lt, a, b | .le, a, b | .gt, a, b | .ge, a, b => ints a b .bool
   | .land, _, _ | .lor, _, _ => none
 where
@@ -416,11 +430,33 @@ theorem binary_bools {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o
       reads, equal, bind_apply, map_apply, Core.Res.lift] <;>
     refine has_bool ?_ <;> cases a <;> cases b <;> rfl
 
+/-- An error compared with `nil`. -/
+theorem binary_errors {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o) {k₁ k₂ k : Kind}
+    (he : k₁ = .err ∧ k₂ = .nil ∨ k₁ = .nil ∧ k₂ = .err) (hk : opKind o k₁ k₂ = some k)
+    {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} (h₁ : Has p m k₁ v₁ w₁ s₁)
+    (h₂ : Has p m k₂ v₂ w₂ s₂) :
+    Agrees p k m (Eval.operate o v₁ v₂) (binary p op (w₁, s₁) (w₂, s₂)) := by
+  have hz : zero p .error = some (.err none) := by
+    show zeroAt p 64 .error = _
+    rw [zeroAt]
+    simp
+  have ha : assignable p .error (.ptr none, .untypedNil) = some (.err none) := by
+    simp [assignable, hz]
+  unfold BinOp.ofString? at ho
+  rcases he with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases h₁ <;> cases h₂ <;>
+    split at ho <;> simp only [Option.some.injEq, reduceCtorEq] at ho <;> subst ho <;>
+    simp only [opKind, opKind.ints, Option.some.injEq, reduceCtorEq] at hk <;> subst hk <;>
+    simp [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption,
+      reads, equal, unify, ha, bind_apply, map_apply, Core.Res.lift] <;>
+    exact has_bool rfl
+
 /-- The operators other than `&&` and `||` agree. -/
 theorem binary_agrees {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o)
     {k₁ k₂ k : Kind} (hk : opKind o k₁ k₂ = some k) {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val}
     {s₁ s₂ : Ty} (h₁ : Has p m k₁ v₁ w₁ s₁) (h₂ : Has p m k₂ v₂ w₂ s₂) :
     Agrees p k m (Eval.operate o v₁ v₂) (binary p op (w₁, s₁) (w₂, s₂)) := by
+  by_cases he : k₁ = .err ∧ k₂ = .nil ∨ k₁ = .nil ∧ k₂ = .err
+  · exact binary_errors ho he hk h₁ h₂
   by_cases hb : k₁ = .bool ∧ k₂ = .bool
   · obtain ⟨rfl, rfl⟩ := hb
     obtain ⟨t, _, hu⟩ := unify_same (.inl rfl) h₁ h₂
