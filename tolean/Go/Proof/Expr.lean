@@ -114,7 +114,7 @@ def callR (fs : Funcs) (fuel : Nat) (ref : DeclRef) (vs : List Val) : Option (Ex
 returns the same value or panics the same way in the interpreter. The interpreter
 has no limit for `append`, because the output has none. -/
 def CallsAgree (p : Eval.Program) (fs : Funcs) (fuel : Nat) : Prop :=
-  p.sliceLimit = none ∧ ∀ f vs r, callR fs fuel ⟨"", f⟩ vs = some r → callS p fuel f vs = some r
+  p.lengthLimit = none ∧ ∀ f vs r, callR fs fuel ⟨"", f⟩ vs = some r → callS p fuel f vs = some r
 
 theorem callR_of_callO {fs : Funcs} {fuel : Nat} {ref : DeclRef} {vs : List Val} {v : Val}
     (h : callO fs fuel ref vs = some v) : callR fs fuel ref vs = some (.ok v) := by
@@ -237,7 +237,7 @@ theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : S
     (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none)
     (hap : b ≠ .append) (hmk : b ≠ .make) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) [a] false) =
-      (Eval.eval p fuel ρ a).andThen fun x => Res.lift (Eval.applyBuiltin b x) := by
+      (Eval.eval p fuel ρ a).andThen fun x => Res.lift (Eval.applyBuiltin p.lengthLimit b x) := by
   rw [Eval.eval, hl, hb]
   cases b <;> first | rfl | contradiction
 
@@ -245,7 +245,7 @@ theorem eval_append (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Sp
     (a : Expr) (es : List Expr) (hb : Eval.builtin p f = some .append) (hl : ρ.lookup f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) (a :: es) false) =
       (Eval.eval p fuel ρ a).andThen fun x =>
-        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals p.sliceLimit x ws) := by
+        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals p.lengthLimit x ws) := by
   rw [Eval.eval, hl, hb]
   rfl
 
@@ -1827,7 +1827,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
                   checkVals_append hint checkVals_nil, ?_⟩
                 rw [hev, he]
-                exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil, sliceLen, byteLen_eq]; try rfl)
+                exact outcome_then (by simp [Eval.applyBuiltin, hc.1, outcome_nil, sliceLen, byteLen_eq]; try rfl)
               | _ => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
             | toInt | toInt64 =>
               by_cases htc : tc.isNum = true
@@ -1858,7 +1858,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 · exact absurd h reject_ne_ok
               -- A conversion to a type of the package over `int`, `int64`
               -- or `bool` keeps the value.
-              have hu : u ≠ "string" → Eval.applyBuiltin (.convert u) v = some v := by
+              have hu : u ≠ "string" → Eval.applyBuiltin p.lengthLimit (.convert u) v = some v := by
                 intro hu; simp [Eval.applyBuiltin, hu]
               have hok : ∀ t', (match basicType u with
                   | some .int => if tc.isNum then pure (ca, Ty.int) else reject sp "the subset converts only integers to an integer type"

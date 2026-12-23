@@ -28,7 +28,7 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
     {q : Eval.Program} {f : Nat} {E E' : Eval.Env} : ∀ {rs : List String},
       Eval.boundReads e = some rs → LenBuiltin q S rs →
         (∀ x ∈ rs, E.lookup x = E'.lookup x) →
-        (∀ x kx, K x = some kx → (∃ k, kx.Elems k) → Eval.lenKey x ∈ rs →
+        (∀ x kx, K x = some kx → kx.Sized S → Eval.lenKey x ∈ rs →
           Proof.Bound.LenSame (E.lookup x) (E'.lookup x)) → Eval.eval q f E e = Eval.eval q f E' e := by
   induction h with
   | var hx =>
@@ -68,17 +68,17 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
     split at hr <;> simp_all
     subst hr
     exact absurd (hn.1 (by simp)) (by simp [hS])
-  | @len _ _ _ x kx k hS _ hx he =>
+  | @len _ _ _ x kx hS _ hx he =>
     intro rs hr hn hl hs
     simp only [Eval.boundReads, Option.some.injEq] at hr
     subst hr
     rw [Eval.eval, Eval.eval, hl "len" (by simp)]
     simp only [hn.2 hS]
     rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent]
-    rcases hs x kx hx ⟨k, he⟩ (by simp) with h | ⟨vs, ws, h1, h2, h⟩
+    rcases hs x kx hx he (by simp) with h | ⟨vs, ws, h1, h2, h⟩
     · rw [h]
     · simp [h1, h2, h, Core.Res.ok, Core.Res.andThen, Eval.applyBuiltin]
-  | lenOf _ _ hn' =>
+  | lenOf _ _ hn' _ _ =>
     intro rs hr
     unfold Eval.boundReads at hr
     split at hr <;> simp_all [isName]
@@ -426,9 +426,8 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
           simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
         · have : n ≠ y := by
             intro e
-            obtain ⟨_, he⟩ := he
             obtain rfl : Kind.int = k := by simpa [e] using hk
-            simp [Kind.Elems] at he
+            exact he.ne_int rfl
           exact .inl (by simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this])
       refine run_step Closed.stable (y := fun _ => freshCopies ([(y, a, t)] :: R))
         (fun _ => .refl _) (fun R' => next_mono R' _ _ _) ⟨0, hf⟩ ?_

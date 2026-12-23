@@ -243,9 +243,9 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
-    | method h0 hS hC hr' hx h1 h2 ha ht =>
+    | method h0 hS hC hx h1 h2 ha ht =>
       rw [Eval.execStmt]
-      refine Ends.value (method_results calls s.frozen hS hC hr' hx h1 h2 ha ht) (evalMulti_mono R _)
+      refine Ends.value (method_results calls s.frozen hS hC hx h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
@@ -419,7 +419,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [Eval.execStmt]
     simp only [AssignKind.ofString?]
     have hcall : Eval.eval q f E (.call sc (.ident sf "append") (.ident sx' x :: es) false) =
-        (Eval.evalList q f E es).andThen fun ws => Core.Res.lift (Eval.appendVals q.sliceLimit (.slice vs) ws) := by
+        (Eval.evalList q f E es).andThen fun ws => Core.Res.lift (Eval.appendVals q.lengthLimit (.slice vs) ws) := by
       rw [Eval.eval]
       simp only [hn.1, hbi, Option.isSome_none, Bool.false_eq_true, if_false]
       rw [Eval.eval, Eval.evalIdent, hE]
@@ -751,9 +751,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
           simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
         · have : n ≠ x := by
             intro e
-            obtain ⟨_, he⟩ := he
             obtain rfl : Kind.int = k := by simpa [e] using hk
-            simp [Kind.Elems] at he
+            exact he.ne_int rfl
           exact .inl (by simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this])
       simp only [Eval.withValue_ok]
       rw [hcong]

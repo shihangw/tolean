@@ -346,9 +346,10 @@ of an integer to `int` or `int64` keeps its value, because every integer
 type of the subset fits in 64 bits (Go specification, "Conversions"). Go
 refuses a conversion of a `bool` or a `string` to an integer type, so the
 interpreter keeps any value, as it does for other programs that Go
-refuses. -/
-def applyBuiltin : Builtin → Val → Option Val
-  | .len, .str s => some (.int (strBytes s).length)
+refuses. `limit` is `Program.lengthLimit`. -/
+def applyBuiltin (limit : Option Nat) : Builtin → Val → Option Val
+  | .len, .str s =>
+    if limit.all ((strBytes s).length ≤ ·) then some (.int (strBytes s).length) else none
   | .len, .slice vs => some (.int vs.length)
   | .len, _ => none
   | .toInt, v => some v
@@ -665,10 +666,11 @@ structure Program where
   own names, such as `errors`, `fmt` or `example.com/errors`. -/
   imports : List String := []
   /-- When this is `some n`, `append` has no result for a slice of more than `n`
-  elements. `program` has no limit, as the translated code has none, but a Go
-  slice has at most as many elements as an `int` counts. The proof that
-  `Spec/Run.lean` agrees sets this limit, so it says nothing about longer slices. -/
-  sliceLimit : Option Nat := none
+  elements, and `len` has none for a string of more than `n` bytes. `program` has
+  no limit, as the translated code has none, but the length of a Go slice or
+  string fits in an `int`. The proof that `Spec/Run.lean` agrees sets this limit,
+  so it says nothing about longer ones. -/
+  lengthLimit : Option Nat := none
 
 /-- The names of the parameters, in order. A parameter without a name, as in
 `func f(int) int`, still takes an argument, and its name is `_`, which no
@@ -2116,7 +2118,7 @@ def setField (v : Val) (f : String) (w : Val) : Option Val :=
 specification, "Appending to and copying slices"). Go writes them into the
 array of `s` when it has room, and the list is exact when no other slice
 shares that array; the translator checks that (`tolean/Go/Translate/Owned.lean`).
-`limit` is `Program.sliceLimit`. -/
+`limit` is `Program.lengthLimit`. -/
 def appendVals (limit : Option Nat) (s : Val) (ws : List Val) : Option Val :=
   match s with
   | .slice vs => if limit.all (vs.length + ws.length ≤ ·) then some (.slice (vs ++ ws)) else none
@@ -2288,12 +2290,12 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
         -- specification, "Appending to and copying slices").
         | .append, a :: es =>
           (eval p fuel env a).andThen fun x =>
-            (evalList p fuel env es).andThen fun ws => Res.lift (appendVals p.sliceLimit x ws)
+            (evalList p fuel env es).andThen fun ws => Res.lift (appendVals p.lengthLimit x ws)
         -- `make([]T, n)` and `make([]T, n, c)` (Go specification, "Making
         -- slices, maps and channels").
         | .make, .sliceType _ te :: sizes =>
           (evalList p fuel env sizes).andThen fun ns => makeSlice p te ns
-        | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin b x)
+        | _, [a] => (eval p fuel env a).andThen fun x => Res.lift (applyBuiltin p.lengthLimit b x)
         | _, _ => none
       -- A call of a function that assigns state stands alone in a statement
       -- (`Stmt.callsOK`), and gives the new state after its results.
