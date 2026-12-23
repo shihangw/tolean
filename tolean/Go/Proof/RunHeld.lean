@@ -199,7 +199,7 @@ theorem State.hold {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} 
   refine ⟨by rw [Ctx.hold_flatten]; exact hvs, h.names.hold hc hk hk' hx, h.base, h.above, ?_⟩
   rw [Ctx.hold_flatten]
   refine ⟨h.own.outer, h.own.fits, fun c hc hlt => ?_, h.own.grown, by rw [hm]; exact h.own.nodup,
-    fun c hc => ?_⟩
+    fun c hc => ?_, h.own.older⟩
   · rw [ho'] at hc
     have hlo := h.own.loose
     rw [ho] at hlo
@@ -291,9 +291,9 @@ theorem hold_agrees {b : Base p S.start} {q : Eval.Program} {f : Nat} {Γ : Ctx}
     rwa [Ctx.hold_back hx] at this
   obtain ⟨n, h⟩ := ih r s₁.at
   refine ⟨n, ?_⟩
-  have weak : Closed p (b.at (State.Loose m (Γ.hold x (.held k r)) R) m) κ (Γ.hold x (.held k r)) R
+  have weak : Closed p (b.at (State.Loose m (Γ.hold x (.held k r)) R) O m) κ (Γ.hold x (.held k r)) R
       (Eval.execStmt q f E s) ((exec p n R s' >>= fun r => pure r.1) m) → _ :=
-    Closed.weaken s₁.base s₁.own.loose s₁.own.grown
+    Closed.weaken s₁.base s₁.own.loose s₁.own.older s₁.own.grown
   rcases ho : Eval.execStmt q f E s with _ | o
   · trivial
   rw [ho] at h weak

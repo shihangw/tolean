@@ -377,7 +377,7 @@ theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat 
   | err => exact .err
   | nil => exact .nil
   | strct hT hu h => exact .strct hT hu (fields h)
-  | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.any ht m) fun s hs hn => ha s hs (ho _ hn)
+  | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.share ht (.fewer ho)) fun s hs hn => ha s hs (ho _ hn)
   | owned | held => cases hk
 
 theorem Shared.fewer {O' : Nat → Prop} (h : Shared p O' m Γ E) (ho : ∀ a, O a → O' a) :
@@ -631,19 +631,6 @@ def simple : Option Stmt → Bool
   | none | some (.assign ..) | some (.incDec ..) => true
   | _ => false
 
-/-- `x` is the receiver of a method call and has the type `T`, a struct. -/
-inductive Receiver (S : Sigs) (Γ : String → Option Kind) : Expr → String → List (String × Kind) → Prop where
-  | basic {x : Expr} {T : String} {fs : List (String × Kind)} :
-    receiver x = true → Basic S Γ x (.strct T fs) → Receiver S Γ x T fs
-  /-- `x[i]` for a slice variable `x`. -/
-  | elem {s s' : Span} {x : String} {i : Expr} {T : String} {fs : List (String × Kind)} {kx ki : Kind} :
-    Γ x = some kx → kx.Elems (.strct T fs) → Takes .int ki → Basic S Γ i ki →
-      Receiver S Γ (.index s (.ident s' x) i) T fs
-  /-- `e[i]` for a slice `e` that is not a variable. -/
-  | elemOf {s : Span} {e i : Expr} {T : String} {fs : List (String × Kind)} {ki : Kind} :
-    receiver e = true → Basic S Γ e (.slice (.strct T fs)) → Takes .int ki → Basic S Γ i ki →
-      Receiver S Γ (.index s e i) T fs
-
 /-- `es` gives two or more values, of the kinds `ks`: they are as many
 expressions, or one call of a function or a method with as many results. -/
 inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List Kind → Prop where
@@ -659,7 +646,7 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
   | method {s s' : Span} {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr}
       {as as' ks : List Kind} :
     2 ≤ ks.length → S.methods T g = some (.strct T fs :: as, ks) → S.Callable (Eval.methodName T g) →
-      Receiver S Γ x T fs → args.length = as.length → as'.length = as.length →
+      front x = true → Basic S Γ x (.strct T fs) → args.length = as.length → as'.length = as.length →
       (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.selector s' x g) args false] ks
@@ -1067,6 +1054,8 @@ structure Base (p : Program) (G : Start) where
   fits : ∀ a, outer a → G.store.length ≤ a ∧ a < objects.length
   /-- The arrays of `arrays` that can change, because they belong to a variable. -/
   loose : Nat → Prop
+  /-- The arrays of `arrays` that belong to a variable. -/
+  owned : Nat → Prop
 
 /-- The store `m` has what `b` keeps. -/
 def Base.In {G : Start} (b : Base p G) (m : Store) : Prop :=
@@ -1238,12 +1227,13 @@ structure Own {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (Γ : Li
   grown : b.arrays.length ≤ m.length
   nodup : ((owners m Γ R).map (·.1)).Nodup
   mine : ∀ a ∈ owners m Γ R, O a.1 ∧ b.objects.length ≤ a.1
+  older : ∀ a, O a → a < b.arrays.length → b.owned a
 
 /-- A step that keeps the arrays of the variables. -/
 theorem Own.keep {Γ Γ' : List (String × Kind)} {R R' : List (String × Nat × Ty)} (h : Own b O m Γ R)
     (hl : m.length ≤ m'.length) (he : owners m' Γ' R' = owners m Γ R) : Own b O m' Γ' R' :=
   ⟨h.outer, fun a ha => ⟨(h.fits a ha).1, Nat.lt_of_lt_of_le (h.fits a ha).2 hl⟩, he ▸ h.loose,
-    Nat.le_trans h.grown hl, he ▸ h.nodup, he ▸ h.mine⟩
+    Nat.le_trans h.grown hl, he ▸ h.nodup, he ▸ h.mine, h.older⟩
 
 theorem Own.drop {Δ Γ : List (String × Kind)} {S R : List (String × Nat × Ty)}
     (h : Own b O m (Δ ++ Γ) (S ++ R)) (hs : S.length = (visible Δ).length) : Own b O m Γ R := by
@@ -1254,14 +1244,16 @@ theorem Own.drop {Δ Γ : List (String × Kind)} {S R : List (String × Nat × T
   rw [hl] at hn hm ho
   rw [List.map_append] at hn
   exact ⟨h.outer, h.fits, fun a ha => ho a (List.mem_append_right _ ha), h.grown, (List.nodup_append.mp hn).2.1,
-    fun a ha => hm a (List.mem_append_right _ ha)⟩
+    fun a ha => hm a (List.mem_append_right _ ha), h.older⟩
 
 /-- What belongs to variables at the start of a function: only what belongs to callers. -/
 theorem Own.start (b : Base p G) {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
     (ho : b.outer = O) (hs : b.arrays.length ≤ m.length)
-    (hb : b.objects.length ≤ m.length) (hc : ∀ d ∈ Γ, d.2.copies) : Own b O m Γ R :=
+    (hb : b.objects.length ≤ m.length) (hc : ∀ d ∈ Γ, d.2.copies) (hw : ∀ a, b.outer a → b.owned a) :
+    Own b O m Γ R :=
   ⟨fun a h => ho ▸ h, fun a h => have h := b.fits a (ho ▸ h); ⟨h.1, Nat.lt_of_lt_of_le h.2 hb⟩,
-    by rw [owners_copies hc]; simp, hs, by rw [owners_copies hc]; exact .nil, by rw [owners_copies hc]; simp⟩
+    by rw [owners_copies hc]; simp, hs, by rw [owners_copies hc]; exact .nil, by rw [owners_copies hc]; simp,
+    fun a h _ => hw a (ho ▸ h)⟩
 
 /-- The variables of both interpreters at one point of the code. `b` is the
 store at the start of the function. The variables of the function have later
@@ -1575,7 +1567,7 @@ theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : St
             unfold ownRef
             split <;> simp
           refine ⟨hk.outer, fun a ha => ⟨(hk.fits a ha).1, by have := (hk.fits a ha).2; simp; omega⟩,
-            ?_, by have := hk.grown; simp; omega, ?_, ?_⟩ <;>
+            ?_, by have := hk.grown; simp; omega, ?_, ?_, hk.older⟩ <;>
             rw [owners_cons ht.ne_nil, hw, hr]
           · intro a ha hlt
             rcases List.mem_append.mp ha with ha | ha

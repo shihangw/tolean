@@ -243,9 +243,9 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
-    | method h0 hS hC hx h1 h2 ha ht =>
+    | method h0 hS hC hr' hx h1 h2 ha ht =>
       rw [Eval.execStmt]
-      refine Ends.value (method_results calls s.frozen hS hC hx h1 h2 ha ht) (evalMulti_mono R _)
+      refine Ends.value (method_results calls s.frozen hS hC hr' hx h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
