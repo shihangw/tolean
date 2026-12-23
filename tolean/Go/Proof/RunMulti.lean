@@ -75,13 +75,13 @@ theorem method_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' : Span} {x : Expr}
     {T g : String} {fs : List (String × Kind)} {args : List Expr} {as as' ks : List Kind}
     (hS : S.methods T g = some (.strct T fs :: as, ks)) (hC : S.Callable (Eval.methodName T g))
-    (hr : front x = true) (hx : Basic S Γ x (.strct T fs))
+    (hr : Eval.pkgName x = false) (hx : Basic S Γ x (.strct T fs))
     (h1 : args.length = as.length) (h2 : as'.length = as.length)
     (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.selector s' x g) args false))
       (evalMulti p n R [.call s (.selector s' x g) args false]) :=
-  Runs.shift (method_agrees calls env hS hC hr ((eval_located calls hx).2 (by simp) hr env) fun env =>
+  Runs.shift (method_agrees calls env hS hC hr (eval_located calls hx _ env) fun env =>
     Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht)) 1
     fun n => evalMulti_method n R s s' x g args
 

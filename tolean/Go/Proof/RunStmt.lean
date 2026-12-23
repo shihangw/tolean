@@ -676,11 +676,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun v _ _ le => .bind (Le.of_succ (fun n => (grows p n).execClauses R₁ v cs' none) le)
           fun _ => .refl _) fun v w m₂ hm hv => ?_
       have s₁ := s₁.grow hm
-      have hk : k.ofVar.scalar := by
+      have hk : k.ofVar.flat := by
         cases tag with
         | none => obtain rfl : k = .bool := ht; rfl
-        | some _ => exact ofVar_scalar ht.2.1
-      obtain ⟨n, h⟩ := ihc v w.1 w.2 (fun _ m => hv.1.any hk m) hv.2 s₁
+        | some _ => exact flat_ofVar ht.2.2
+      obtain ⟨n, h⟩ := ihc v w.1 w.2 (hv.1.flat hk) hv.2 s₁
       have h := h.leave (.refl _ _) ⟨m₂, s₁⟩
       simp only [evalCode, runCode, leave_leave, map_eq_pure_bind, bind_assoc, pure_bind,
         bind_pure] at h
