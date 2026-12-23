@@ -329,7 +329,7 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     (h : WriterCall S (Γ.flatten.lookup ·) e rs) :
     ∃ n, Called p b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
   obtain ⟨hW, sp, s', g, args, as, as', rfl, hS, hΓ, h1, h2, hb, ht⟩ := h
-  obtain ⟨hbi, hsn, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.1 g as rs hS
+  obtain ⟨hbi, hsn, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.1 g as rs hS
   have env := s.env
   have hn := env.2.1 g
   rw [hΓ] at hn

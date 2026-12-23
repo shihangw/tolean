@@ -169,8 +169,9 @@ the checks that this model replaces.
    them, with package constants and with package variables. A function can
    read and change package variables. It has one or more results, or none
    if it changes a package variable. A run starts the package first, and
-   the theorem covers that too. The bodies only read slices, and changes
-   to slices are next.
+   the theorem covers that too. The bodies read slices and make new ones
+   with literals without keys, `make` and `s[a:]`. Changes to slices are
+   next.
    The two interpreters differ on `count = bump(1)` when `count` is a
    package variable that `bump` also changes. Go assigns the result to
    `count` after the call, and `Spec/Run.lean` does that.

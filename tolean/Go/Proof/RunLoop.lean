@@ -86,7 +86,7 @@ theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs :
   refine ⟨fun hl => ?_, fun hS => (calls.2.2.1 hS).2.1⟩
   rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
   · rfl
-  · have := (calls.2.2.2.2.2 _ _ _ hS).1
+  · have := (calls.2.2.2.2.2.2 _ _ _ hS).1
     simp [Eval.lenBuiltin, this, hl] at h
 
 /-- The copy of the loop variable for the next iteration. -/
