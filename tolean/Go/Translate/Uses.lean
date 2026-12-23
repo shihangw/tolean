@@ -113,10 +113,11 @@ def stableSort? : Expr → Option String
   | .call _ (.selector _ (.ident _ "sort") "SliceStable") [.ident _ xs, .funcLit ..] _ => some xs
   | _ => none
 
-/-- A new slice: `[]T{…}` or `make([]T, …)`. -/
+/-- A new slice: `[]T{…}`, `make([]T, …)`, or `append` to one of these. -/
 def isNewSlice : Expr → Bool
   | .composite _ (some (.sliceType ..)) _ => true
   | .call _ (.ident _ "make") (.sliceType .. :: _) _ => true
+  | .call _ (.ident _ "append") (xs :: _) _ => isNewSlice xs
   | _ => false
 
 mutual
@@ -129,6 +130,7 @@ def shared (keepsNone : Expr → Bool) : Stmt → List String
   | .expr _ e => if (stableSort? e).isSome then [] else kept keepsNone e
   | .deferStmt _ e => names e
   | .incDec _ _ e => inner keepsNone e
+  | .ret _ [.call _ (.ident _ "append") (.ident _ _ :: es) false] => allKept keepsNone es
   | .ret _ [e] => inner keepsNone e
   | .ret _ es => allReturned keepsNone es
   | .assign _ op lhs rhs => match op, lhs, rhs with
@@ -155,10 +157,13 @@ def allTargets (keepsNone : Expr → Bool) (assigns : Bool) : List Expr → List
   | .ident _ n :: es => (if assigns then [n] else []) ++ allTargets keepsNone assigns es
   | e :: es => inner keepsNone e ++ allTargets keepsNone assigns es
 
-/-- Each result of a `return`: a name may leave the function once. -/
+/-- Each result of a `return`: a name may leave the function once, also as
+the first argument of `append`. -/
 def allReturned (keepsNone : Expr → Bool) : List Expr → List String
   | [] => []
   | .ident _ n :: es => (if (allNames es).contains n then [n] else []) ++ allReturned keepsNone es
+  | .call _ (.ident _ "append") (.ident _ n :: args) false :: es =>
+    (if (allNames es).contains n then [n] else []) ++ allKept keepsNone args ++ allReturned keepsNone es
   | e :: es => kept keepsNone e ++ allReturned keepsNone es
 
 def allShared (keepsNone : Expr → Bool) : List Stmt → List String
