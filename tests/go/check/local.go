@@ -56,6 +56,18 @@ var ErrA = errors.New("a")
 func Other() error { return ErrA }
 func F(e error) bool { return e == nil || Max > 1 && ErrA != nil }
 const Max = 2`, `Example.F none == true`, ""},
+		// Two errors.New values differ, also with one text (#548).
+		{"F", `import "errors"
+var ErrA = errors.New("same")
+var ErrB = errors.New("same")
+func F() (bool, bool) { return ErrA == ErrB, ErrA == ErrA }`, `Example.F == (false, true)`, ""},
+		{"F", `import "errors"
+var ErrA = errors.New("same")
+var ErrB = errors.New("same")
+func get() error { return ErrB }
+func F() (bool, bool) { e := errors.New("same"); return e == ErrA, get() != ErrA }`, `Example.F == (false, true)`, ""},
+		{"F", `import "errors"
+func F() bool { a := errors.New("x"); b := errors.New("x"); return a == b }`, "", "Go compares two errors by identity"},
 		// Go evaluates an operator on constants exactly (#549).
 		{"F", `func F() bool { return 9223372036854775807+1 > 0 }`, `Example.F == true`, ""},
 		{"F", `const K = 9223372036854775807

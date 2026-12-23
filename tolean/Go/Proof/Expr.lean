@@ -1618,6 +1618,8 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
         | some o =>
           simp only [ho, bind_ok] at h
           obtain ⟨⟨a, ta⟩, hla, ⟨b, tb⟩, hrb, h⟩ := h
+          split at h
+          · exact absurd h reject_ne_ok
           obtain ⟨va, vb, hva, hvb, hout⟩ := translateBinary_out h hv
           obtain ⟨da, hda, hia, hl⟩ := ihe env l a ta hla ρs ρo va ha hs hva
           obtain ⟨db, hdb, hib, hr⟩ := ihe env r b tb hrb ρs ρo vb ha hs hvb

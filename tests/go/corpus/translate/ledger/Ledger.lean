@@ -19,7 +19,7 @@ structure Store (State : Type) where
   Debit : Go.Context → String → Int → StateM State (Int × Go.error)
   Credit : Go.Context → String → Int → StateM State (Int × Go.error)
 
-def ErrUnbalanced : Go.error := (some (.sentinel "ledger: entry does not balance"))
+def ErrUnbalanced : Go.error := (Go.errorNamed "ErrUnbalanced" "ledger: entry does not balance")
 
 def SideDebit : Side := "debit"
 

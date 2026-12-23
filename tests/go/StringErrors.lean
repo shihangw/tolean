@@ -32,8 +32,8 @@ private def refused (r : Except String String) : Bool :=
   | .error _ => true
 
 -- The standard library, also under an alias.
-#guard writes (translateWith "\"errors\"" sentinel) "(some (.sentinel \"x\"))"
-#guard writes (translateWith "e \"errors\"" (sentinel.replace "errors." "e.")) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "\"errors\"" sentinel) "(Go.errorNamed \"ErrX\" \"x\")"
+#guard writes (translateWith "e \"errors\"" (sentinel.replace "errors." "e.")) "(Go.errorNamed \"ErrX\" \"x\")"
 -- Another package named `errors`, by its path or by an alias.
 #guard match translateWith "\"example.com/errors\"" sentinel with
   | .error e => e == "k.go:9:10: 'ErrX' calls errors.New, which is not errors.New of the standard library"
@@ -50,10 +50,10 @@ private def refused (r : Except String String) : Bool :=
 
 /-! The import path is the value of its literal: a raw literal and one with
 an escape name the same package as the plain spelling. -/
-#guard writes (translateWith "`errors`" sentinel) "(some (.sentinel \"x\"))"
-#guard writes (translateWith "\"\\x65rrors\"" sentinel) "(some (.sentinel \"x\"))"
-#guard writes (translateWith "e `errors`" (sentinel.replace "errors." "e.")) "(some (.sentinel \"x\"))"
-#guard writes (translateWith "e \"\\x65rrors\"" (sentinel.replace "errors." "e.")) "(some (.sentinel \"x\"))"
+#guard writes (translateWith "`errors`" sentinel) "(Go.errorNamed \"ErrX\" \"x\")"
+#guard writes (translateWith "\"\\x65rrors\"" sentinel) "(Go.errorNamed \"ErrX\" \"x\")"
+#guard writes (translateWith "e `errors`" (sentinel.replace "errors." "e.")) "(Go.errorNamed \"ErrX\" \"x\")"
+#guard writes (translateWith "e \"\\x65rrors\"" (sentinel.replace "errors." "e.")) "(Go.errorNamed \"ErrX\" \"x\")"
 #guard writes (translateWith "`fmt`" wrapped) "(Go.errorf ErrX)"
 #guard writes (translateWith "\"\\x66mt\"" wrapped) "(Go.errorf ErrX)"
 #guard writes (translateWith "f `fmt`" (wrapped.replace "fmt." "f.")) "(Go.errorf ErrX)"
@@ -65,7 +65,7 @@ an escape name the same package as the plain spelling. -/
 /-! A package initializer is read in the package scope of its own file. A
 parameter of the caller does not hide the import it uses. -/
 #guard writes (translateWith "\"errors\""
-  "var ErrX = errors.New(\"x\")\n\nfunc F(errors int) error {\n\treturn ErrX\n}\n") "(some (.sentinel \"x\"))"
+  "var ErrX = errors.New(\"x\")\n\nfunc F(errors int) error {\n\treturn ErrX\n}\n") "(Go.errorNamed \"ErrX\" \"x\")"
 
 /-- Two files: `a.go` imports `errors` and `fmt` and declares the values;
 `b.go` imports nothing and uses them. -/
@@ -114,3 +114,24 @@ private def provedImports (imp : String) : Option (List String) :=
 #guard provedImports "\"\\141\"" == some []
 #guard provedImports "\"\\xff\"" == some []
 #guard provedImports "\"errors\"" == some ["errors"]
+
+/-! Go compares two errors by identity (#548). The output keeps an identity
+for a package-level variable from `errors.New`, so one side of `==` must be
+such a variable or `nil`. -/
+private def twoSentinels (body : String) : Except String String :=
+  translateWith "\"errors\""
+    ("var ErrA = errors.New(\"same\")\nvar ErrB = errors.New(\"same\")\n\ntype S struct{ E error }\n\n" ++ body)
+
+#guard writes (twoSentinels "func F() bool { return ErrA == ErrB }\n") "(Go.errorNamed \"ErrB\" \"same\")"
+#guard writes (twoSentinels "func F(e error) bool { return e != ErrB }\n") "(e != ErrB)"
+#guard writes (twoSentinels "func F(e error) bool { return e == nil }\n") "Go.isNil"
+#guard writes (twoSentinels "func F(e error) int {\n\tswitch e {\n\tcase ErrA:\n\t\treturn 1\n\t}\n\treturn 0\n}\n") "== ErrA"
+#guard refused (twoSentinels "func F(a, b error) bool { return a == b }\n")
+#guard refused (twoSentinels "func F() bool {\n\ta := errors.New(\"x\")\n\tb := errors.New(\"x\")\n\treturn a == b\n}\n")
+#guard refused (twoSentinels "func F(ErrA error, b error) bool { return ErrA == b }\n")
+#guard refused (twoSentinels "func F(a, b S) bool { return a == b }\n")
+#guard refused (twoSentinels "func F(a, b error) int {\n\tswitch a {\n\tcase b:\n\t\treturn 1\n\t}\n\treturn 0\n}\n")
+
+/-- The two variables hold different errors, though the text is the same. -/
+example : (tolean.Go.errorNamed "ErrA" "same" == tolean.Go.errorNamed "ErrB" "same") = false := by decide
+example : (tolean.Go.errorNamed "ErrA" "same" == tolean.Go.errorsNew "same") = false := by decide
