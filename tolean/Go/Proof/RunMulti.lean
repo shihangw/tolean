@@ -41,27 +41,28 @@ theorem evalMulti_call (n : Nat) (R : Env) (s s' : Span) {g : String} (args : Li
 /-- A call with several results. -/
 theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p S.start Γ m E R) {s s' : Span} {g : String}
-    {args : List Expr} {as as' ks : List Kind} (hS : S.funcs g = some (as, ks)) (hΓ : Γ g = none)
+    {args : List Expr} {as as' ks : List Kind} (hS : S.funcs g = some (as, ks)) (hC : S.Callable g) (hΓ : Γ g = none)
     (h1 : args.length = as.length) (h2 : as'.length = as.length)
     (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
   obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
-  have hn := env.2 g
+  have hn := env.2.1 g
   rw [hΓ] at hn
+  obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
   have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
-      (Eval.evalList q f E args).andThen (applyFunc q f g) := by
+      (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
     rw [Eval.eval]
     simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
-    exact callFunc_eq q f E g args hs
+    exact callFunc_eq q f E g args hss
   rw [hE]
   refine Runs.shift ?_ 2 fun n => evalMulti_call n R s s' args (hn.2.trans hG) hfn
   exact Runs.bind (Runs.multi (args_agree env h1 h2
     (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))
     (Le.of_succ fun n => (grows p n).evalMulti R args)
     (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
-    fun vs ws m' hm hv => hcall vs ws m' (env.1.grow hm) hv
+    fun vs ws m' hm hv => hcall ss vs ws m' (env.1.grow hm) (hsh hm) hv
 
 /-- The values on the right of an assignment. -/
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
@@ -77,8 +78,8 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       · exact Runs.multi (list_agrees env h1
           fun i h h' _ env => eval_agrees calls (hb i h h') env)
       · simp
-  | call h0 hS hΓ h1 h2 ha ht =>
-    obtain ⟨n, h⟩ := results_agree calls env hS hΓ h1 h2 ha ht
+  | call h0 hS hC hΓ h1 h2 ha ht =>
+    obtain ⟨n, h⟩ := results_agree calls env hS hC hΓ h1 h2 ha ht
     refine ⟨n, ?_⟩
     rw [Eval.assignValues]
     rcases hx : Eval.eval q f E _ with _ | e | v <;> rw [hx] at h
@@ -209,7 +210,7 @@ theorem define_all (hw : p.impl.width = 64) : ∀ {ls : List Expr} {names : List
       exact h2
     · have hd' : x ∉ names ∧ (names.filter (· ≠ "_")).Nodup := by
         simpa [hx] using hd
-      obtain ⟨R₁, m₁, hdc, s₁, he₁⟩ := s.declare hx hne ha.2 hty
+      obtain ⟨R₁, m₁, hdc, s₁, he₁⟩ := s.declare hx ⟨hne, s.names.fresh hf⟩ ha.2 hty
       obtain ⟨h1, R', m', h2, s', he⟩ := define_all hw (Γ := Γ.declare x k.ofVar) hl (by simpa using hk)
         hc.2 hd'.2 (fun y h => by
           obtain ⟨h1, h2⟩ := hn y (List.mem_cons_of_mem _ h)

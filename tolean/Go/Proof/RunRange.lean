@@ -185,14 +185,14 @@ theorem State.block {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
 
 /-- A new variable in the innermost block. -/
 theorem State.new {Γ : Ctx} {c : List (String × Kind)} {d : List (String × Nat × Ty)} {R : Env}
-    (s : State p b m (c :: Γ) E (d :: R)) {x : String} {k : Kind} (h1 : x ≠ "_") (h2 : x ≠ "")
+    (s : State p b m (c :: Γ) E (d :: R)) {x : String} {k : Kind} (h1 : x ≠ "_") (h2 : S.start.Fresh x)
     {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p m k v w t) (ht : Holds p k t) :
     Run.declare (d :: R) x w t m = some (.ok (((x, m.length, t) :: d) :: R), m ++ [.var w]) ∧
       State p b (m ++ [.var w]) (((x, k) :: c) :: Γ) ((x, v) :: E) (((x, m.length, t) :: d) :: R) := by
   obtain ⟨R', m', h, s', _⟩ := s.declare h1 h2 hv ht
   have hd : Run.declare (d :: R) x w t m =
       some (.ok (((x, m.length, t) :: d) :: R), m ++ [.var w]) := by
-    simp [Run.declare, h1, h2, allocate, Memory.alloc, bind_apply]
+    simp [Run.declare, h1, h2.1, allocate, Memory.alloc, bind_apply]
     rfl
   rw [hd] at h
   simp only [Option.some.injEq, Prod.mk.injEq, Except.ok.injEq] at h
@@ -231,7 +231,7 @@ theorem assignable_index {int : Ty} (h : IsInt64 p int) (i : Int) :
 theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx : Span}
     {ss : List Stmt} {x : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
-    (h1 : x ≠ "_") (h2 : x ≠ "") (h : Source p b.arrays k u vs ws r) {i : Nat} {item : Eval.Val}
+    (h1 : x ≠ "_") (h2 : S.start.Fresh x) (h : Source p b.arrays k u vs ws r) {i : Nat} {item : Eval.Val}
     (hi : vs[i]? = some item) (s : State p b m Γ E R) :
     ∃ D E₁ m₁, Round p b κ q f Γ R
       (roundHead p R (some (.ident s₁ "_")) (some (.ident sx x)) int (some (.slice r, u)) i)
@@ -249,7 +249,7 @@ theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx
 theorem start_index {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sy : Span}
     {ss : List Stmt} {y : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
-    (h1 : y ≠ "_") (h2 : y ≠ "") (h : Source p b.arrays k u vs ws r) {i : Nat}
+    (h1 : y ≠ "_") (h2 : S.start.Fresh y) (h : Source p b.arrays k u vs ws r) {i : Nat}
     (hi : i < vs.length) (s : State p b m Γ E R) :
     ∃ D E₁ m₁, Round p b κ q f Γ R
       (roundHead p R (some (.ident sy y)) none int (some (.slice r, u)) i)
@@ -290,7 +290,7 @@ theorem bothBody_eq (q : Eval.Program) (f : Nat) (sb sr sy sx s₁ : Span) {y x 
 theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy sx s₁ : Span}
     {ss : List Stmt} {y x s : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
-    (h1 : y ≠ "_") (h2 : y ≠ "") (h3 : x ≠ "_") (h4 : x ≠ "") (hyx : y ≠ x) (hys : y ≠ s)
+    (h1 : y ≠ "_") (h2 : S.start.Fresh y) (h3 : x ≠ "_") (h4 : S.start.Fresh x) (hyx : y ≠ x) (hys : y ≠ s)
     (h : Source p b.arrays k u vs ws r) {i : Nat} (hi : i < vs.length) (st : State p b m Γ E R)
     (hE : E.lookup s = some (.slice vs)) :
     ∃ D E₁ m₁, Round p b κ q f Γ R

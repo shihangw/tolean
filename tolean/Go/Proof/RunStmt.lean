@@ -135,9 +135,9 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
             fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
             ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩
-    | call h0 hS hΓ h1 h2 ha ht =>
+    | call h0 hS hC hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
-      refine Ends.value (results_agree calls s.env hS hΓ h1 h2 ha ht) (evalMulti_mono R _)
+      refine Ends.value (results_agree calls s.env hS hC hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩

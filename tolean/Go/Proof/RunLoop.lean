@@ -110,7 +110,7 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
       intro d hd r hr
       rcases List.mem_cons.mp hd with rfl | hd
       · obtain rfl := List.mem_singleton.mp hr
-        exact hb.1.length_le
+        exact ⟨hb.1.length_le, (ha' _ List.mem_cons_self _ List.mem_cons_self).2⟩
       · exact ha' d (List.mem_cons_of_mem _ hd) r hr
 
 theorem upTo_next {i hi : Int} (h : i < hi) : upTo i hi = i :: upTo (i + 1) hi := by
