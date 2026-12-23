@@ -605,7 +605,10 @@ The translator types each expression as Go does. An integer literal is an
 untyped constant that takes the type of the other operand. The translator
 refuses an operator on two constants, because Go computes such an operator
 exactly at compile time. In Go, `9223372036854775807 + 1 > 0` is true, but
-the wrapping arithmetic of the output would make it false.
+the wrapping arithmetic of the output would make it false. The older
+string translation then writes such a function. It computes the operator
+exactly when both operands are integer constants, so the output holds the
+value `true` here. No theorem covers that function.
 
 Three links of the chain are still trusted for a pure function. The parser
 is tested against `go/parser`. The printer writes the IR as Lean text, and
