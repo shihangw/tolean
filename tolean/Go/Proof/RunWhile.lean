@@ -13,7 +13,7 @@ the same result (`while_agrees`), because the body has no `continue`, ends with
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 open tolean.Go.Eval (BinOp)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
@@ -554,8 +554,8 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
         (ih (by omega) s₁ hnext (by unfold InRange at *; omega) hst')
     · obtain ⟨R', m₁, ws, h₁, hv⟩ := h₁
       exact go Closed.stable h₁ ⟨0, m₁, ws, rfl, hv⟩
-    · obtain ⟨e, m₁, h₁⟩ := h₁
-      exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl⟩
+    · obtain ⟨e, m₁, h₁, hp⟩ := h₁
+      exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl, hp⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
       obtain ⟨m₁', hcl, _, s₁⟩ := hcl
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hcl

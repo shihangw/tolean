@@ -255,16 +255,16 @@ theorem exec_fold {α σ : Type} (fs : List (DeclRef × List String × IR.Body))
     simp [this]
 
 /-- What the evaluator does after a loop whose body can panic: it goes on
-with `k` of the state, or panics with the message. A definition, not a
+with `k` of the state, or panics with it. A definition, not a
 `match`, so that the loop lemma of a certificate states the same term. -/
-def afterFold {σ : Type} (k : σ → Option Eval.Outcome) : Except String σ → Option Eval.Outcome
+def afterFold {σ : Type} (k : σ → Option Eval.Outcome) : Except tolean.Go.Panic σ → Option Eval.Outcome
   | .ok t => k t
-  | .error m => some (.panic (.str m))
+  | .error m => some (.panic (.panic m))
 
 @[simp] theorem afterFold_ok {σ : Type} (k : σ → Option Eval.Outcome) (t : σ) :
     afterFold k (.ok t) = k t := rfl
-@[simp] theorem afterFold_error {σ : Type} (k : σ → Option Eval.Outcome) (m : String) :
-    afterFold k (.error m) = some (.panic (.str m)) := rfl
+@[simp] theorem afterFold_error {σ : Type} (k : σ → Option Eval.Outcome) (m : tolean.Go.Panic) :
+    afterFold k (.error m) = some (.panic (.panic m)) := rfl
 
 /-- What one run of a loop body must give for the printed step `r`: a
 `.yield t` is a run that ends normally, and a `.done t` one that breaks, both
@@ -279,15 +279,15 @@ def ForInRan {σ : Type} (names : List String) (encS : σ → List Val)
 /-- `ForInRan` for a step that can panic: an `.error m` is a run that panics
 with the string `m`. -/
 def ForInRanM {σ : Type} (names : List String) (encS : σ → List Val)
-    (out : Option Eval.Outcome) : Except String (ForInStep σ) → Prop
+    (out : Option Eval.Outcome) : Except tolean.Go.Panic (ForInStep σ) → Prop
   | .ok r => ForInRan names encS out r
-  | .error m => out = some (.panic (.str m))
+  | .error m => out = some (.panic (.panic m))
 
 /-- `ForInRanM` for a loop that no `break` can end. -/
 def FoldRanM {σ : Type} (names : List String) (encS : σ → List Val)
-    (out : Option Eval.Outcome) : Except String σ → Prop
+    (out : Option Eval.Outcome) : Except tolean.Go.Panic σ → Prop
   | .ok t => ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t)
-  | .error m => out = some (.panic (.str m))
+  | .error m => out = some (.panic (.panic m))
 
 @[simp] theorem forInRan_yield {σ : Type} (names : List String) (encS : σ → List Val)
     (out : Option Eval.Outcome) (t : σ) : ForInRan names encS out (.yield t) =
@@ -299,23 +299,23 @@ def FoldRanM {σ : Type} (names : List String) (encS : σ → List Val)
     (out : Option Eval.Outcome) (r : ForInStep σ) :
     ForInRanM names encS out (.ok r) = ForInRan names encS out r := rfl
 @[simp] theorem forInRanM_error {σ : Type} (names : List String) (encS : σ → List Val)
-    (out : Option Eval.Outcome) (m : String) :
-    ForInRanM names encS out (.error m) = (out = some (.panic (.str m))) := rfl
+    (out : Option Eval.Outcome) (m : tolean.Go.Panic) :
+    ForInRanM names encS out (.error m) = (out = some (.panic (.panic m))) := rfl
 @[simp] theorem foldRanM_ok {σ : Type} (names : List String) (encS : σ → List Val)
     (out : Option Eval.Outcome) (t : σ) : FoldRanM names encS out (.ok t) =
       ∃ inner, out = some (.normal inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t) := rfl
 @[simp] theorem foldRanM_error {σ : Type} (names : List String) (encS : σ → List Val)
-    (out : Option Eval.Outcome) (m : String) :
-    FoldRanM names encS out (.error m) = (out = some (.panic (.str m))) := rfl
+    (out : Option Eval.Outcome) (m : tolean.Go.Panic) :
+    FoldRanM names encS out (.error m) = (out = some (.panic (.panic m))) := rfl
 
 /-- `exec_fold` for a loop whose body can panic. The printed definition runs
-it with `List.foldlM` in `Except String`, and a step that throws `m` is a run
+it with `List.foldlM` in `Except tolean.Go.Panic`, and a step that throws `m` is a run
 of the body that panics with the string `m`. -/
 theorem exec_foldM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
     (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
     (encX : α → Val) (decX : Val → α) (encS : σ → List Val) (dec : Env → σ)
-    (step : Env → σ → α → Except String σ) (I : Env → Prop)
+    (step : Env → σ → α → Except tolean.Go.Panic σ) (I : Env → Prop)
     (hnodup : names.Nodup) (hlen : ∀ s, (encS s).length = names.length)
     (hsome : ∀ ρ, I ρ → ∀ n ∈ names, (ρ.lookup n).isSome)
     (hbody : ∀ ρ s x, I ρ → FoldRanM names encS
@@ -334,7 +334,7 @@ theorem exec_foldM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)
         (fun outer inner => IR.bindState names inner outer) (setNames ρ names (encS s)) vs =
       some (match vs.foldlM (fun s v => step ρ s (decX v)) s with
         | .ok t => .normal (setNames ρ names (encS t))
-        | .error m => .ret (.error (.str m))) := by
+        | .error m => .ret (.error (.panic m))) := by
     intro vs
     induction vs with
     | nil => intro _ s; rfl
@@ -440,12 +440,12 @@ theorem exec_forIn {α σ : Type} (fs : List (DeclRef × List String × IR.Body)
     simp [this]
 
 /-- `exec_forIn` for a loop whose body can also panic. The printed definition
-runs it with `forIn` in `Except String`. -/
+runs it with `forIn` in `Except tolean.Go.Panic`. -/
 theorem exec_forInM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
     (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
     (encX : α → Val) (decX : Val → α) (encS : σ → List Val) (dec : Env → σ)
-    (step : Env → α → σ → Except String (ForInStep σ)) (I : Env → Prop)
+    (step : Env → α → σ → Except tolean.Go.Panic (ForInStep σ)) (I : Env → Prop)
     (hnodup : names.Nodup) (hlen : ∀ s, (encS s).length = names.length)
     (hsome : ∀ ρ, I ρ → ∀ n ∈ names, (ρ.lookup n).isSome)
     (hbody : ∀ ρ s x, I ρ → ForInRanM names encS
@@ -466,9 +466,9 @@ theorem exec_forInM {α σ : Type} (fs : List (DeclRef × List String × IR.Body
         (fun inner => (IR.Body.exec fs fuel inner body).map IR.loopOutcome)
         (fun value outer => some ((element, value) :: outer))
         (fun outer inner => IR.bindState names inner outer) (setNames ρ names (encS s)) vs =
-      some (match (forIn vs s fun v s => step ρ (decX v) s : Except String σ) with
+      some (match (forIn vs s fun v s => step ρ (decX v) s : Except tolean.Go.Panic σ) with
         | .ok t => .normal (setNames ρ names (encS t))
-        | .error m => .ret (.error (.str m))) := by
+        | .error m => .ret (.error (.panic m))) := by
     intro vs
     induction vs with
     | nil => intro _ s; rfl
@@ -513,6 +513,6 @@ theorem exec_forInM {α σ : Type} (fs : List (DeclRef × List String × IR.Body
     have := key vs (hv vs hit) (dec ρ)
     rw [hdec ρ hI] at this
     simp only [Option.bind_eq_bind, Option.bind_some, this]
-    cases (forIn vs (dec ρ) fun v s => step ρ (decX v) s : Except String σ) <;> rfl
+    cases (forIn vs (dec ρ) fun v s => step ρ (decX v) s : Except tolean.Go.Panic σ) <;> rfl
 
 end tolean.Go.Certify

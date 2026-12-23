@@ -27,9 +27,9 @@ refuses such programs.
   result into the 64-bit range with `wrap64`, as Go's two's-complement
   arithmetic does. So `int` is 64 bits wide, as on every 64-bit platform.
 - `/` and `%` on integers panic when the divisor is zero (Go specification,
-  "Integer operators" and "Run-time panics"). The panic value is the runtime
-  error, which the interpreter models by its message,
-  `runtime error: integer divide by zero`.
+  "Integer operators" and "Run-time panics"). The panic value is the kind
+  of the runtime error (`Panic`), because the specification defines no text
+  for it.
 - A string is a Lean `String`. Go strings are bytes, but `+` and `==` on
   valid UTF-8 agree with `++` and `=` on Lean strings. The interpreter refuses
   the escapes that can make other bytes, such as `\xff`.
@@ -61,6 +61,10 @@ inductive Val where
   /-- A value of type `error`: `none` is `nil`, and otherwise how the error
   was made (`errors.New` or `fmt.Errorf` with a leading `%w`). -/
   | err (e : tolean.Go.error)
+  /-- What a check of an operation finds: the panic that the operation causes,
+  or `none`. The value of a panic is `fault (some p)`. No Go variable holds
+  one. -/
+  | fault (p : Option tolean.Go.Panic)
 deriving Inhabited, Repr
 
 mutual
@@ -85,6 +89,7 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
     | isTrue h => isTrue (h ▸ rfl)
     | isFalse h => isFalse (by simp [h])
   | .err a, .err b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
+  | .fault a, .fault b => if h : a = b then isTrue (h ▸ rfl) else isFalse (by simp [h])
   | .int _, .bool _ | .int _, .str _ | .int _, .strct _
   | .bool _, .int _ | .bool _, .str _ | .bool _, .strct _
   | .str _, .int _ | .str _, .bool _ | .str _, .strct _
@@ -95,7 +100,10 @@ def Val.decEq : (a b : Val) → Decidable (a = b)
   | .int _, .slice _ | .bool _, .slice _ | .str _, .slice _ | .strct _, .slice _ | .pair .., .slice _
   | .err _, .int _ | .err _, .bool _ | .err _, .str _ | .err _, .strct _ | .err _, .pair ..
   | .err _, .slice _ | .int _, .err _ | .bool _, .err _ | .str _, .err _ | .strct _, .err _
-  | .pair .., .err _ | .slice _, .err _ =>
+  | .pair .., .err _ | .slice _, .err _
+  | .fault _, .int _ | .fault _, .bool _ | .fault _, .str _ | .fault _, .strct _ | .fault _, .pair ..
+  | .fault _, .slice _ | .fault _, .err _ | .int _, .fault _ | .bool _, .fault _ | .str _, .fault _
+  | .strct _, .fault _ | .pair .., .fault _ | .slice _, .fault _ | .err _, .fault _ =>
     isFalse (by simp)
 
 def Val.decEqFields : (a b : List (String × Val)) → Decidable (a = b)
@@ -121,6 +129,9 @@ def Val.decEqList : (a b : List Val) → Decidable (a = b)
 end
 
 instance : DecidableEq Val := Val.decEq
+
+/-- The value of a panic. -/
+@[match_pattern] abbrev Val.panic (p : tolean.Go.Panic) : Val := .fault (some p)
 
 /-- The variables in scope, innermost first. -/
 abbrev Env := List (String × Val)
@@ -277,7 +288,7 @@ def binary : BinOp → Val → Val → Option Val
 /-- The value of the run-time panic that an integer division by zero causes
 (Go specification, "Run-time panics"). Go panics with a `runtime.Error`, and
 the interpreter models it by the text of its `Error` method. -/
-def divideByZero : Val := .str "runtime error: integer divide by zero"
+def divideByZero : Val := .panic .divideByZero
 
 /-- A binary operator on the values of its operands, which can panic (Go
 specification, "Integer operators"). `/` truncates toward zero and `%` takes
@@ -292,14 +303,6 @@ def operate : BinOp → Val → Val → Res Val Val
     if b = 0 then .fail divideByZero else .ok (.int (a.tmod b))
   | o, a, b => Res.lift (binary o a b)
 
-/-- The run-time panic of an index `i` out of the range of a string of `n`
-bytes (Go specification, "Index expressions" and "Run-time panics"). The
-interpreter models it by the text of its `Error` method, which leaves out
-the length when the index is negative. -/
-def indexOutOfRange (i : Int) (n : Nat) : Val :=
-  .str ("runtime error: index out of range [" ++
-    (if i < 0 then s!"{i}]" else s!"{i}] with length {n}"))
-
 /-- `s[i]` on a string or a slice (Go specification, "Index expressions"): the
 byte at index `i` of a string, of type `byte`, which the interpreter holds as
 an integer, or the element at index `i` of a slice. An index out of range
@@ -307,11 +310,11 @@ panics. -/
 def indexString : Val → Val → Res Val Val
   | .str s, .int i =>
     if h : 0 ≤ i ∧ i.toNat < (strBytes s).length then .ok (.int (strBytes s)[i.toNat].toNat)
-    else .fail (indexOutOfRange i (strBytes s).length)
+    else .fail (.panic .indexOutOfRange)
   -- On a slice, the element at index `i`.
   | .slice vs, .int i =>
     if h : 0 ≤ i ∧ i.toNat < vs.length then .ok vs[i.toNat]
-    else .fail (indexOutOfRange i vs.length)
+    else .fail (.panic .indexOutOfRange)
   | _, _ => none
 
 /-- `s[a:]` on a slice (Go specification, "Slice expressions"): the elements
@@ -320,7 +323,7 @@ length, so the capacity never matters. -/
 def sliceFromVal : Val → Val → Res Val Val
   | .slice vs, .int a =>
     if 0 ≤ a ∧ a.toNat ≤ vs.length then .ok (.slice (vs.drop a.toNat))
-    else .fail (.str (tolean.Go.sliceFromMessage a vs.length))
+    else .fail (.panic .sliceOutOfRange)
   | _, _ => none
 
 /-- `s[i] = v` on a slice (Go specification, "Assignment statements"): the
@@ -328,7 +331,7 @@ slice with `v` at index `i`, after the test of the index. -/
 def setIndex : Val → Val → Val → Res Val Val
   | .slice vs, .int i, v =>
     if 0 ≤ i ∧ i.toNat < vs.length then .ok (.slice (vs.set i.toNat v))
-    else .fail (indexOutOfRange i vs.length)
+    else .fail (.panic .indexOutOfRange)
   | _, _, _ => none
 
 /-- A predeclared function of the subset: `len`, the conversions to `int` and
@@ -2126,8 +2129,7 @@ def appendVals (limit : Option Nat) (s : Val) (ws : List Val) : Option Val :=
 
 /-- The run-time panic of `make` with a length or a capacity out of range
 (Go specification, "Making slices, maps and channels" and "Run-time panics"). -/
-def makeSliceLen : Val := .str "runtime error: makeslice: len out of range"
-def makeSliceCap : Val := .str "runtime error: makeslice: cap out of range"
+def makeSliceSize : Val := .panic .makeSliceSize
 
 /-- `make([]T, n)` or `make([]T, n, c)`: `n` zero values of the element type
 `te`. A negative length, or a capacity below the length, panics. The
@@ -2135,8 +2137,7 @@ capacity is not part of the value, because the subset reads no capacity. An
 empty slice needs no zero value. -/
 def makeSlice (p : Program) (te : Expr) (sizes : List Val) : Res Val Val :=
   let mk (n c : Int) : Res Val Val :=
-    if n < 0 then .fail makeSliceLen
-    else if c < n then .fail makeSliceCap
+    if n < 0 ∨ c < n then .fail makeSliceSize
     else if n = 0 then .ok (.slice [])
     else match zeroOf p te with
       | some z => .ok (.slice (List.replicate n.toNat z))

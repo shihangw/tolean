@@ -7,9 +7,9 @@ namespace Slices
 
 open tolean
 
-def Second (xs : List Int) : (Except String Int) :=
-  if (Go.sliceFault xs (1 : Int)) ≠ "" then
-    throw (Go.after (Go.sliceAt xs (1 : Int) (0 : Int)) (Go.sliceFault xs (1 : Int)))
+def Second (xs : List Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault xs (1 : Int)).isSome then
+    throw (Go.after (Go.sliceAt xs (1 : Int) (0 : Int)) Go.Panic.indexOutOfRange)
   else
     (pure (Go.sliceAt xs (1 : Int) (0 : Int)))
 
@@ -19,26 +19,26 @@ def Count (names : List String) : Int :=
 def Squares (n : Int) : List Int :=
   ([(Go.wrap64 (n * n)), (Go.wrap64 ((Go.wrap64 (n + (1 : Int))) * (Go.wrap64 (n + (1 : Int))))), (Go.wrap64 ((Go.wrap64 (n + (2 : Int))) * (Go.wrap64 (n + (2 : Int)))))] : List Int)
 
-def Pick (flags : List Bool) (i : Int) : (Except String String) :=
+def Pick (flags : List Bool) (i : Int) : (Except Go.Panic String) :=
   let empty := ([] : List String)
   let labels := (["off", "on"] : List String)
   if decide ((Go.sliceLen empty) > (0 : Int)) then
-    if (Go.sliceFault empty (0 : Int)) ≠ "" then
-      throw (Go.after (Go.sliceAt empty (0 : Int) ("")) (Go.sliceFault empty (0 : Int)))
+    if (Go.sliceFault empty (0 : Int)).isSome then
+      throw (Go.after (Go.sliceAt empty (0 : Int) ("")) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt empty (0 : Int) ("")))
   else
-    if (Go.sliceFault flags i) ≠ "" then
-      throw (Go.after (Go.sliceAt flags i false) (Go.sliceFault flags i))
+    if (Go.sliceFault flags i).isSome then
+      throw (Go.after (Go.sliceAt flags i false) Go.Panic.indexOutOfRange)
     else
       if (Go.sliceAt flags i false) then
-        if (Go.sliceFault labels (1 : Int)) ≠ "" then
-          throw (Go.after (Go.sliceAt labels (1 : Int) ("")) (Go.sliceFault labels (1 : Int)))
+        if (Go.sliceFault labels (1 : Int)).isSome then
+          throw (Go.after (Go.sliceAt labels (1 : Int) ("")) Go.Panic.indexOutOfRange)
         else
           (pure (Go.sliceAt labels (1 : Int) ("")))
       else
-        if (Go.sliceFault labels (0 : Int)) ≠ "" then
-          throw (Go.after (Go.sliceAt labels (0 : Int) ("")) (Go.sliceFault labels (0 : Int)))
+        if (Go.sliceFault labels (0 : Int)).isSome then
+          throw (Go.after (Go.sliceAt labels (0 : Int) ("")) Go.Panic.indexOutOfRange)
         else
           (pure (Go.sliceAt labels (0 : Int) ("")))
 
@@ -57,15 +57,15 @@ def Evens (n : Int) : List Int :=
       evens (Go.upTo (0 : Int) n)
   evens
 
-def Scale (k : Int) : (Except String (List Int)) :=
+def Scale (k : Int) : (Except Go.Panic (List Int)) :=
   let xs := ([(1 : Int), (2 : Int), (3 : Int)] : List Int)
   (List.foldlM
       (fun (xs : List Int) (i : Int) =>
-        if (Go.sliceFault xs i) ≠ "" then
-          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        if (Go.sliceFault xs i).isSome then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
         else
-          if (Go.sliceFault xs i) ≠ "" then
-            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          if (Go.sliceFault xs i).isSome then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
           else
             let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
             pure xs)
@@ -82,9 +82,9 @@ def Rows (n : Int) : List (List Int) :=
       rows (Go.upTo (0 : Int) n)
   rows
 
-def Rest (xs : List Int) (a : Int) : (Except String Int) :=
-  if (Go.sliceFromFault xs a) ≠ "" then
-    throw (Go.after (Go.sliceFrom xs a) (Go.sliceFromFault xs a))
+def Rest (xs : List Int) (a : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFromFault xs a).isSome then
+    throw (Go.after (Go.sliceFrom xs a) Go.Panic.sliceOutOfRange)
   else
     let ys := (Go.sliceFrom xs a)
     let n := (0 : Int)

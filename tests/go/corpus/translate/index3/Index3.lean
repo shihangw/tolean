@@ -11,341 +11,341 @@ structure Box where
   I : Int := 0
 deriving Inhabited, DecidableEq
 
-def At2 (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (Go.sliceFault g i))
+def At2 (g : List (List Int)) (i : Int) (j : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)))
 
-def At3 (g : List (List (List Int))) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+def At3 (g : List (List (List Int))) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k) ≠ "" then
-        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k))
+      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k).isSome then
+        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)))
 
-def Alias (g : List (List (List Int))) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g i ([] : List (List Int))) (Go.sliceFault g i))
+def Alias (g : List (List (List Int))) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g i ([] : List (List Int))) Go.Panic.indexOutOfRange)
   else
     let a := (Go.sliceAt g i ([] : List (List Int)))
-    if (Go.sliceFault a j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault a j))
+    if (Go.sliceFault a j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
-        throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+      if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k).isSome then
+        throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))
 
-def Elem (g : List (List (List Int))) (j : Int) (k : Int) : (Except String Int) :=
+def Elem (g : List (List (List Int))) (j : Int) (k : Int) : (Except Go.Panic Int) :=
   let s := (0 : Int)
   (List.foldlM
       (fun (s : Int) (a : List (List Int)) =>
-        if (Go.sliceFault a j) ≠ "" then
-          throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault a j))
+        if (Go.sliceFault a j).isSome then
+          throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) Go.Panic.indexOutOfRange)
         else
-          if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
-            throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+          if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k).isSome then
+            throw (Go.after (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))) Go.Panic.indexOutOfRange)
           else
             let s := (Go.wrap64 (s + (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int))))
             pure s)
       s g) >>= fun s =>
   (pure s)
 
-def Len (g : List (List (List Int))) (i : Int) (j : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault g i))
+def Len (g : List (List (List Int))) (i : Int) (j : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
-      throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j).isSome then
+      throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))))
 
-def Bytes (g : List (List String)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) (Go.sliceFault g i))
+def Bytes (g : List (List String)) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List String)) j) ≠ "" then
-      throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) (Go.sliceFault (Go.sliceAt g i ([] : List String)) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List String)) j).isSome then
+      throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) Go.Panic.indexOutOfRange)
     else
-      if (Go.indexFault (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) ≠ "" then
-        throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) (Go.indexFault (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k))
+      if (Go.indexFault (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k).isSome then
+        throw (Go.after (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k) Go.Panic.indexOutOfRange)
       else
         (pure (Go.byteAt (Go.sliceAt (Go.sliceAt g i ([] : List String)) j ("")) k))
 
-def Nested (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) (Go.sliceFault g i))
+def Nested (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault g (Go.sliceAt g i (0 : Int))) ≠ "" then
-      throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) (Go.sliceFault g (Go.sliceAt g i (0 : Int))))
+    if (Go.sliceFault g (Go.sliceAt g i (0 : Int))).isSome then
+      throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int))) ≠ "" then
-        throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) (Go.sliceFault g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int))))
+      if (Go.sliceFault g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int))).isSome then
+        throw (Go.after (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt g (Go.sliceAt g (Go.sliceAt g i (0 : Int)) (0 : Int)) (0 : Int)))
 
-def Target (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
+def Target (g : List (List Int)) (i : Int) (j : Int) : (Except Go.Panic Int) :=
   let a := ([(0 : Int), (0 : Int)] : List Int)
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j) ≠ "" then
-      throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j).isSome then
+      throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))) ≠ "" then
-        throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) (Go.sliceFault a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))))
+      if (Go.sliceFault a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))).isSome then
+        throw (Go.after (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int)) Go.Panic.indexOutOfRange)
       else
         let a := (Go.sliceSet a (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (1 : Int))
-        if (Go.sliceFault a (0 : Int)) ≠ "" then
-          throw (Go.after (Go.sliceAt a (0 : Int) (0 : Int)) (Go.sliceFault a (0 : Int)))
+        if (Go.sliceFault a (0 : Int)).isSome then
+          throw (Go.after (Go.sliceAt a (0 : Int) (0 : Int)) Go.Panic.indexOutOfRange)
         else
           (pure (Go.sliceAt a (0 : Int) (0 : Int)))
 
 def Source  : List (List (List Int)) :=
   ([] : List (List (List Int)))
 
-def Called (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+def Called (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
   let g := (Source)
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k) ≠ "" then
-        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k))
+      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k).isSome then
+        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)))
 
-def Chain (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+def Chain (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let j := (Go.sliceAt g i (0 : Int))
-    if (Go.sliceFault g j) ≠ "" then
-      throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+    if (Go.sliceFault g j).isSome then
+      throw (Go.after (Go.sliceAt g j (0 : Int)) Go.Panic.indexOutOfRange)
     else
       let k := (Go.sliceAt g j (0 : Int))
-      if (Go.sliceFault g k) ≠ "" then
-        throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+      if (Go.sliceFault g k).isSome then
+        throw (Go.after (Go.sliceAt g k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt g k (0 : Int)))
 
-def CalledLen (i : Int) (j : Int) : (Except String Int) :=
+def CalledLen (i : Int) (j : Int) : (Except Go.Panic Int) :=
   let g := (Source)
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
-      throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j).isSome then
+      throw (Go.after (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceLen (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int))))
 
 def Source2  : (List (List (List Int)) × Int) :=
   (([] : List (List (List Int))), (0 : Int))
 
-def Called2 (i : Int) (j : Int) (k : Int) : (Except String Int) :=
+def Called2 (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
   let (g, _) := (Source2)
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List (List Int))) j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k) ≠ "" then
-        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k))
+      if (Go.sliceFault (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k).isSome then
+        throw (Go.after (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt (Go.sliceAt (Go.sliceAt g i ([] : List (List Int))) j ([] : List Int)) k (0 : Int)))
 
-def Two (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) (Go.sliceFault g i))
+def Two (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault g (Go.wrap64 (i + (1 : Int)))) ≠ "" then
-      throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) (Go.sliceFault g (Go.wrap64 (i + (1 : Int)))))
+    if (Go.sliceFault g (Go.wrap64 (i + (1 : Int)))).isSome then
+      throw (Go.after (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))) Go.Panic.indexOutOfRange)
     else
       (pure (Go.wrap64 ((Go.sliceAt g i (0 : Int)) + (Go.sliceAt g (Go.wrap64 (i + (1 : Int))) (0 : Int)))))
 
-def ViaHelper (g : List Int) (i : Int) : (Except String Int) :=
+def ViaHelper (g : List Int) (i : Int) : (Except Go.Panic Int) :=
   (Two g i) >>= fun j =>
-  if (Go.sliceFault g j) ≠ "" then
-    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  if (Go.sliceFault g j).isSome then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let k := (Go.sliceAt g j (0 : Int))
-    if (Go.sliceFault g k) ≠ "" then
-      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    if (Go.sliceFault g k).isSome then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt g k (0 : Int)))
 
-def BranchJoin (g : List Int) (i : Int) (b : Bool) : (Except String Int) :=
+def BranchJoin (g : List Int) (i : Int) (b : Bool) : (Except Go.Panic Int) :=
   let j := (0 : Int)
   (if b then
-    if (Go.sliceFault g i) ≠ "" then
-      throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+    if (Go.sliceFault g i).isSome then
+      throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
     else
       let j := (Go.sliceAt g i (0 : Int))
       pure j
   else
     pure j) >>= fun j =>
-  if (Go.sliceFault g j) ≠ "" then
-    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  if (Go.sliceFault g j).isSome then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let k := (Go.sliceAt g j (0 : Int))
-    if (Go.sliceFault g k) ≠ "" then
-      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    if (Go.sliceFault g k).isSome then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt g k (0 : Int)))
 
-def LoopJoin (g : List Int) (i : Int) : (Except String Int) :=
+def LoopJoin (g : List Int) (i : Int) : (Except Go.Panic Int) :=
   let j := (0 : Int)
   (List.foldlM
       (fun (j : Int) (n : Int) =>
-        if (Go.sliceFault g i) ≠ "" then
-          throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+        if (Go.sliceFault g i).isSome then
+          throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
         else
           let j := (Go.sliceAt g i (0 : Int))
           pure j)
       j ([(0 : Int), (1 : Int)] : List Int)) >>= fun j =>
-  if (Go.sliceFault g j) ≠ "" then
-    throw (Go.after (Go.sliceAt g j (0 : Int)) (Go.sliceFault g j))
+  if (Go.sliceFault g j).isSome then
+    throw (Go.after (Go.sliceAt g j (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let k := (Go.sliceAt g j (0 : Int))
-    if (Go.sliceFault g k) ≠ "" then
-      throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+    if (Go.sliceFault g k).isSome then
+      throw (Go.after (Go.sliceAt g k (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt g k (0 : Int)))
 
-def WriteRead (g : List Int) (i : Int) (n : Int) (m : Int) : (Except String Int) :=
+def WriteRead (g : List Int) (i : Int) (n : Int) (m : Int) : (Except Go.Panic Int) :=
   let a := ([(0 : Int), (0 : Int)] : List Int)
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let j := (Go.sliceAt g i (0 : Int))
-    if (Go.sliceFault a n) ≠ "" then
-      throw (Go.after (Go.sliceSet a n j) (Go.sliceFault a n))
+    if (Go.sliceFault a n).isSome then
+      throw (Go.after (Go.sliceSet a n j) Go.Panic.indexOutOfRange)
     else
       let a := (Go.sliceSet a n j)
-      if (Go.sliceFault a m) ≠ "" then
-        throw (Go.after (Go.sliceAt a m (0 : Int)) (Go.sliceFault a m))
+      if (Go.sliceFault a m).isSome then
+        throw (Go.after (Go.sliceAt a m (0 : Int)) Go.Panic.indexOutOfRange)
       else
         let k := (Go.sliceAt a m (0 : Int))
-        if (Go.sliceFault g k) ≠ "" then
-          throw (Go.after (Go.sliceAt g k (0 : Int)) (Go.sliceFault g k))
+        if (Go.sliceFault g k).isSome then
+          throw (Go.after (Go.sliceAt g k (0 : Int)) Go.Panic.indexOutOfRange)
         else
           (pure (Go.sliceAt g k (0 : Int)))
 
-def Wrapped (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after ([(Go.sliceAt g i ([] : List Int))] : List (List Int)) (Go.sliceFault g i))
+def Wrapped (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after ([(Go.sliceAt g i ([] : List Int))] : List (List Int)) Go.Panic.indexOutOfRange)
   else
     let a := ([(Go.sliceAt g i ([] : List Int))] : List (List Int))
-    if (Go.sliceFault a j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault a j))
+    if (Go.sliceFault a j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
-      if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k) ≠ "" then
-        throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k))
+      if (Go.sliceFault (Go.sliceAt a j ([] : List Int)) k).isSome then
+        throw (Go.after (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt (Go.sliceAt a j ([] : List Int)) k (0 : Int)))
 
-def Copied (g : List Int) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after ([(Go.sliceAt g i (0 : Int))] : List Int) (Go.sliceFault g i))
+def Copied (g : List Int) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after ([(Go.sliceAt g i (0 : Int))] : List Int) Go.Panic.indexOutOfRange)
   else
     let a := ([(Go.sliceAt g i (0 : Int))] : List Int)
-    if (Go.sliceFault a j) ≠ "" then
-      throw (Go.after ([(Go.sliceAt a j (0 : Int))] : List Int) (Go.sliceFault a j))
+    if (Go.sliceFault a j).isSome then
+      throw (Go.after ([(Go.sliceAt a j (0 : Int))] : List Int) Go.Panic.indexOutOfRange)
     else
       let b := ([(Go.sliceAt a j (0 : Int))] : List Int)
-      if (Go.sliceFault b k) ≠ "" then
-        throw (Go.after (Go.sliceAt b k (0 : Int)) (Go.sliceFault b k))
+      if (Go.sliceFault b k).isSome then
+        throw (Go.after (Go.sliceAt b k (0 : Int)) Go.Panic.indexOutOfRange)
       else
         (pure (Go.sliceAt b k (0 : Int)))
 
-def AtArg (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (g, (Go.sliceAt g i (0 : Int))) (Go.sliceFault g i))
+def AtArg (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (g, (Go.sliceAt g i (0 : Int))) Go.Panic.indexOutOfRange)
   else
     (Two g ((Go.sliceAt g i (0 : Int)))) >>= fun result =>
     (pure result)
 
-def At2At (g : List (List Int)) (i : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) (Go.sliceFault g i))
+def At2At (g : List (List Int)) (i : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) k) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) k))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) k).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt (Go.sliceAt g i ([] : List Int)) k (0 : Int)))
 
-def AtArg2 (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) (Go.sliceFault g i))
+def AtArg2 (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j) ≠ "" then
-      throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j).isSome then
+      throw (Go.after (g, (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)), k) Go.Panic.indexOutOfRange)
     else
       (At2At g ((Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int))) k) >>= fun result =>
       (pure result)
 
-def ViaLocal (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+def ViaLocal (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
   else
     let j := (Go.sliceAt g i (0 : Int))
     (Two g j) >>= fun result =>
     (pure result)
 
-def Read (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt g i (0 : Int)) (Go.sliceFault g i))
+def Read (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt g i (0 : Int)) Go.Panic.indexOutOfRange)
   else
     (pure (Go.sliceAt g i (0 : Int)))
 
-def Read2 (g : List Int) (i : Int) : (Except String (Int × Bool)) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after ((Go.sliceAt g i (0 : Int)), true) (Go.sliceFault g i))
+def Read2 (g : List Int) (i : Int) : (Except Go.Panic (Int × Bool)) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after ((Go.sliceAt g i (0 : Int)), true) Go.Panic.indexOutOfRange)
   else
     (pure ((Go.sliceAt g i (0 : Int)), true))
 
-def ViaRead (g : List Int) (i : Int) : (Except String Int) :=
+def ViaRead (g : List Int) (i : Int) : (Except Go.Panic Int) :=
   (Read g i) >>= fun j =>
   (Two g j) >>= fun result =>
   (pure result)
 
-def ViaRead2 (g : List Int) (i : Int) : (Except String Int) :=
+def ViaRead2 (g : List Int) (i : Int) : (Except Go.Panic Int) :=
   (Read2 g i) >>= fun j =>
   let (j, _) := j
   (Two g j) >>= fun result =>
   (pure result)
 
-def LenArg (g : List Int) (rows : List (List Int)) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault rows i) ≠ "" then
-    throw (Go.after (Go.sliceLen (Go.sliceAt rows i ([] : List Int))) (Go.sliceFault rows i))
+def LenArg (g : List Int) (rows : List (List Int)) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault rows i).isSome then
+    throw (Go.after (Go.sliceLen (Go.sliceAt rows i ([] : List Int))) Go.Panic.indexOutOfRange)
   else
     let n := (Go.sliceLen (Go.sliceAt rows i ([] : List Int)))
     (Two g n) >>= fun result =>
     (pure result)
 
-def FieldArg (g : List Int) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after ({ I := (Go.sliceAt g i (0 : Int)) } : Box) (Go.sliceFault g i))
+def FieldArg (g : List Int) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after ({ I := (Go.sliceAt g i (0 : Int)) } : Box) Go.Panic.indexOutOfRange)
   else
     let s := ({ I := (Go.sliceAt g i (0 : Int)) } : Box)
     (Two g s.I) >>= fun result =>
     (pure result)
 
-def SliceArg (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except String Int) :=
-  if (Go.sliceFromFault g i) ≠ "" then
-    throw (Go.after ((Go.sliceFrom g i), j, k) (Go.sliceFromFault g i))
+def SliceArg (g : List (List Int)) (i : Int) (j : Int) (k : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFromFault g i).isSome then
+    throw (Go.after ((Go.sliceFrom g i), j, k) Go.Panic.sliceOutOfRange)
   else
     (At2At ((Go.sliceFrom g i)) j k) >>= fun result =>
     (pure result)

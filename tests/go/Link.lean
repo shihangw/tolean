@@ -76,7 +76,7 @@ example (b : Bool) : b = b := by
 
 example : True := by
   fail_if_success
-    have : resume [] 0 (.state []) (some (.error (.str "panic"))) =
+    have : resume [] 0 (.state []) (some (.error (.panic .divideByZero))) =
         some (.normal []) := by
       go_link []
   trivial

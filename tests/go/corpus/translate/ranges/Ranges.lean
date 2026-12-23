@@ -45,26 +45,26 @@ def Squares (n : Int) : Int :=
           ForInStep.yield sum))
   sum
 
-def Weighted (a : Int) : (Except String Int) :=
+def Weighted (a : Int) : (Except Go.Panic Int) :=
   let ws := ([a, (2 : Int), (3 : Int)] : List Int)
   let total := (0 : Int)
   (List.foldlM
       (fun (total : Int) (i : Int) =>
-        if (Go.sliceFault ws i) ≠ "" then
-          throw (Go.after (Go.wrap64 (total + (Go.wrap64 ((Go.sliceAt ws i (0 : Int)) * i)))) (Go.sliceFault ws i))
+        if (Go.sliceFault ws i).isSome then
+          throw (Go.after (Go.wrap64 (total + (Go.wrap64 ((Go.sliceAt ws i (0 : Int)) * i)))) Go.Panic.indexOutOfRange)
         else
           let total := (Go.wrap64 (total + (Go.wrap64 ((Go.sliceAt ws i (0 : Int)) * i))))
           pure total)
       total (Go.upTo (0 : Int) (Go.sliceLen ws))) >>= fun total =>
   (pure total)
 
-def Indexed (a : Int) : (Except String Int) :=
+def Indexed (a : Int) : (Except Go.Panic Int) :=
   let ps := ([a, (4 : Int), (Go.wrap64 (a + (1 : Int)))] : List Int)
   let total := (0 : Int)
   (forIn (Go.upTo (0 : Int) (Go.sliceLen ps)) total
       (fun (i : Int) (total : Int) =>
-        if (Go.sliceFault ps i) ≠ "" then
-          throw (Go.after (Go.sliceAt ps i (0 : Int)) (Go.sliceFault ps i))
+        if (Go.sliceFault ps i).isSome then
+          throw (Go.after (Go.sliceAt ps i (0 : Int)) Go.Panic.indexOutOfRange)
         else
           let p := (Go.sliceAt ps i (0 : Int))
           if decide (p = (4 : Int)) then

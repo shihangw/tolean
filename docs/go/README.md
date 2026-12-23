@@ -156,7 +156,7 @@ slice parameter if its callers pass such a local slice. The Lean function
 returns the written slice after its results, so a root cannot do this. A
 `range` loop with an element variable cannot write to the slice it reads.
 
-An index out of range panics with Go's message, so the Lean function returns
+An index out of range panics, so the Lean function returns
 an `Except`. When a statement has both an index and a call that can panic, Go
 can run the call first. Tolean refuses this, except when the index is in the
 call's own arguments.
@@ -381,15 +381,17 @@ zero as Go does. `/` wraps through `Go.wrap64`, so `MinInt64 / -1` is
 `MinInt64`, as in Go. Go panics when the divisor is zero, and Lean's
 division gives zero instead, so a statement that divides first tests each
 divisor that is not a nonzero literal. When one of them is zero, the function
-throws Go's message, `runtime error: integer divide by zero`. A function that
-can panic returns `Except String T` and `pure` of its value; a function whose
+throws `Go.Panic.divideByZero`. The Go specification says which operations
+panic, but it does not define the text of the error, so the output has the kind
+of the panic and no message. A function that can panic returns
+`Except Go.Panic T` and `pure` of its value; a function whose
 divisors are all nonzero literals still returns `T`:
 
 ```lean
-def Quo (a : Int) (b : Int) : (Except String Int) :=
+def Quo (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := (Go.wrap64 (Int.tdiv a b))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Go.wrap64 (Int.tdiv a b)))
 ```
@@ -399,14 +401,13 @@ its bytes, and `s[i]` gives the byte at index `i`, which the subset converts
 with `int(s[i])` or `int64(s[i])`. The orders `<`, `<=`, `>` and `>=`
 compare the bytes of two strings. The output writes `Go.byteLen`,
 `Go.byteAt` and `Go.strLt` and its siblings. An index out of range panics
-with Go's message, such as `runtime error: index out of range [5] with
-length 3`, so a statement that indexes a string first tests each index, in
+with `Go.Panic.indexOutOfRange`, so a statement that indexes a string first tests each index, in
 Go's order of evaluation:
 
 ```lean
-def First (s : String) : (Except String Int) :=
-  if (Go.indexFault s (0 : Int)) ≠ "" then
-    throw (Go.after (Go.byteAt s (0 : Int)) (Go.indexFault s (0 : Int)))
+def First (s : String) : (Except Go.Panic Int) :=
+  if (Go.indexFault s (0 : Int)).isSome then
+    throw (Go.after (Go.byteAt s (0 : Int)) Go.Panic.indexOutOfRange)
   else
     (pure (Go.byteAt s (0 : Int)))
 ```
@@ -473,7 +474,7 @@ they may not call another such function. The output binds the call with
 `>>=`, so the callee's panic ends the caller, and the caller can panic too:
 
 ```lean
-def Scaled (a : Int) (b : Int) : (Except String Int) :=
+def Scaled (a : Int) (b : Int) : (Except Go.Panic Int) :=
   (Quo a ((2 : Int))) >>= fun half =>
   (Quo half ((Go.wrap64 (Int.tdiv b ((2 : Int)))))) >>= fun result =>
   (pure result)
@@ -482,7 +483,7 @@ def Scaled (a : Int) (b : Int) : (Except String Int) :=
 The proved path refuses such a call inside a larger expression, and in
 `x += f(…)` and the other compound assignments. The string translation
 accepts it inside an expression: a function there that calls a function that
-can panic runs in `Except String`, or in `ExceptT String (StateM σ)` when it
+can panic runs in `Except Go.Panic`, or in `ExceptT Go.Panic (StateM σ)` when it
 has effects, and binds each such call with `←`. It refuses one in the right
 operand of `&&` or `||`, because `←` would run it even when Go does not. The
 corpus package `panics` shows both.
@@ -639,8 +640,8 @@ the syntax tree that the parser returns and follows the Go specification.
 The interpreter has an outcome for a panic next to the one for a return. The
 theorem `translate_sound` in `tolean/Go/Proof/Package.lean` states that when
 a function of the IR returns a value for a call, or throws, the interpreter
-returns the same value for the same call of the source's function, or panics
-with the same message. It holds for
+returns the same value for the same call of the source's function, or has
+the same kind of panic. It holds for
 every package, every input and every amount of fuel. The proof follows the
 one for TypeScript, in three files: `Proof/Expr.lean` for expressions,
 `Proof/Stmt.lean` for statements and `Proof/Package.lean` for calls.
@@ -702,7 +703,7 @@ theorem Add_cert (x0 : Int) (x1 : Int) :
 ```
 
 So when Lean accepts the certificate, the printed function returns what the
-interpreter returns for the same call, or panics with the same message. The
+interpreter returns for the same call, or has the same kind of panic. The
 parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
 
@@ -768,7 +769,7 @@ types, and it reads them back with decoders such as `decInt`. Each lemma
 follows from `exec_fold` in `Certify/Loop.lean`, and the link theorem
 rewrites the loop with it. A loop that a `break` can end is printed with
 `forIn`, and its lemma states that instead. A loop whose body can panic,
-for example on an index or a division, runs in `Except String`, and its
+for example on an index or a division, runs in `Except Go.Panic`, and its
 lemma states that a panic in the body is the panic of the loop. The
 certificate covers a counted loop and a `range` over a slice when the body
 holds no other loop, and calls only functions that have a theorem. The locals and the elements must
@@ -782,7 +783,7 @@ its committed certificate and manifest must be current.
 
 That test is `tests/go/differential`. It writes random functions of the
 proved subset, calls each one with random arguments, and requires four
-results to agree: the value that `go run` prints, or the message of its
+results to agree: the value that `go run` prints, or the kind of its
 panic, the interpreter's value,
 the value of the IR that `Pure.lean` builds, and the value of the Lean code
 that `tolean translate-go` prints. It also requires that `Pure.lean`

@@ -7,38 +7,38 @@ namespace Divide
 
 open tolean
 
-def Quo (a : Int) (b : Int) : (Except String Int) :=
+def Quo (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := (Go.wrap64 (Int.tdiv a b))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Go.wrap64 (Int.tdiv a b)))
 
-def Rem (a : Int) (b : Int) : (Except String Int) :=
+def Rem (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := (Int.tmod a b)
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Int.tmod a b))
 
-def Mean (total : Int) (count : Int) : (Except String Int) :=
+def Mean (total : Int) (count : Int) : (Except Go.Panic Int) :=
   if count = (0 : Int) then
     let _ := (Go.wrap64 (Int.tdiv total count))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     let mean := (Go.wrap64 (Int.tdiv total count))
     let mean := (Int.tmod mean ((1000 : Int)))
     (pure mean)
 
-def Ratio (a : Int) (b : Int) : (Except String Int) :=
+def Ratio (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := decide ((Go.wrap64 (Int.tdiv a b)) > (2 : Int))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     if decide ((Go.wrap64 (Int.tdiv a b)) > (2 : Int)) then
       if (Go.wrap64 (b - (1 : Int))) = (0 : Int) then
         let _ := (Int.tmod a ((Go.wrap64 (b - (1 : Int)))))
-        throw ("runtime error: integer divide by zero")
+        throw Go.Panic.divideByZero
       else
         (pure (Int.tmod a ((Go.wrap64 (b - (1 : Int))))))
     else

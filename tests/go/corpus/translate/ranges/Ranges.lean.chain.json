@@ -3,7 +3,7 @@
  [{"sha256": "780f0a6e8c094d5660dbdd414d4355b61c6d7705fbb9c5ab9f07214213c4d1a4",
    "path": "corpus/translate/ranges/ranges.go"}],
  "output":
- {"sha256": "202114bafd56f376517307698baa8c68e6737a4379e74ca8e43ac9e475b91a42",
+ {"sha256": "f97f6cf21721e5e6354f86be4fcf77eaeedd6ce1543e9d31f8e0bc8a95a4b587",
   "path": "corpus/translate/ranges/Ranges.lean"},
  "nodes":
  [{"status": "tested",
@@ -88,5 +88,5 @@
   ["semantics", "certificate:Indexed"],
   ["certificate:Indexed", "translator"]],
  "certificate":
- {"sha256": "72bbe5aeb8bf1905b32248a76860231bac4a21bdf7a262fed48775838d61e2b7",
+ {"sha256": "4395d17e7e6944a7a4d952854e5b9076874da9ade6a140830d3b19b8040544c0",
   "path": "corpus/translate/ranges/RangesCert.lean"}}

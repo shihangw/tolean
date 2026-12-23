@@ -13,7 +13,7 @@ still no other variable has its array.
 namespace tolean.Go.Run
 
 open tolean tolean.Go tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load store alloc)
+open tolean.Go.Memory (Store load store alloc)
 
 variable {p : Program} {O : Nat → Prop} {m m' : Store} {E : Eval.Env}
 

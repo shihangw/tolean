@@ -19,10 +19,10 @@ def Pick (ok : Bool) (s : String) : String :=
   else
     "no"
 
-def Div (a : Int) (b : Int) : (Except String Int) :=
+def Div (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := (Go.wrap64 (Int.tdiv a b))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Go.wrap64 (Int.tdiv a b)))
 
@@ -36,7 +36,7 @@ def Twice (a : Int) : Int :=
       x
   x
 
-def Safe (a : Int) (b : Int) : (Except String Int) :=
+def Safe (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if decide (b = (0 : Int)) then
     (pure (0 : Int))
   else

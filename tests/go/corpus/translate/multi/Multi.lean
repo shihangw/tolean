@@ -20,13 +20,13 @@ def Rotate (a : Int) (b : Int) (c : Int) : Int :=
   let (a, b, c) := (b, c, a)
   (Go.wrap64 ((Go.wrap64 ((Go.wrap64 (a * (100 : Int))) + (Go.wrap64 (b * (10 : Int))))) + c))
 
-def Combine (a : Int) (b : Int) : (Except String Int) :=
+def Combine (a : Int) (b : Int) : (Except Go.Panic Int) :=
   let (s, d) := (SumDiff a b)
   let (_, ok, _) := (Triple d "x")
   if ok then
     if d = (0 : Int) then
       let _ := (Go.wrap64 (Int.tdiv s d))
-      throw ("runtime error: integer divide by zero")
+      throw Go.Panic.divideByZero
     else
       (pure (Go.wrap64 (Int.tdiv s d)))
   else

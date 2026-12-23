@@ -3,7 +3,7 @@
  [{"sha256": "42593e5078d7ae6755e060ceacb8caf1552fbb400458d8579187801158f04113",
    "path": "corpus/translate/grid/grid.go"}],
  "output":
- {"sha256": "9054943fbf31040869cc86a33abf4b3441b3055912a920a865f189551f508317",
+ {"sha256": "3502a2eed375e0ea552eeb75c45a0c5df4d899736078a715d295dd510d0b54fd",
   "path": "corpus/translate/grid/Grid.lean"},
  "nodes":
  [{"status": "tested",
@@ -98,5 +98,5 @@
   ["semantics", "certificate:Names"],
   ["certificate:Names", "translator"]],
  "certificate":
- {"sha256": "9014e860178100cf6f2ef67941852667d48194ed7a060f1be8c32195dc33ffc4",
+ {"sha256": "42156e3895dc329ab972da9edb0677f29eb0886ca9ca8e2d29d1b56956b57f1b",
   "path": "corpus/translate/grid/GridCert.lean"}}

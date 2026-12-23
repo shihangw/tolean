@@ -65,7 +65,7 @@ that the specification gives it. Each one is a bug under the first rule.
 | Fixed: an `init` function was ignored, and so was a write by a function that the roots do not reach. A variable that the package can change before a root reads it is now refused | Package initialization | #559 |
 | Fixed: the output did not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors. Variables now come in dependency order, and the others are refused | Comparison operators, Calls, Package initialization | #560 |
 | The interpreter orders index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators | Order of evaluation | Step 4 below |
-| A panic carries the message that gc prints. The specification defines no message | Run-time panics | Step 3 below |
+| Fixed: a panic carried the message that gc prints. The specification defines no message, so a panic now has only its [kind](../decisions/2026-12-23-go-panic-kinds.md) | Run-time panics | |
 | `int` is 64 bits wide without a statement of that choice | Numeric types | Step 7 below |
 
 ### Coverage by section
@@ -115,7 +115,7 @@ translation writes it. A section that the audit did not probe says so.
 | Packages | One package with imports of `errors` and `fmt` | | Several files and packages were not probed |
 | Package initialization | Constant initial values | Dependency order | Initial values that can panic, `init` functions that change a reached variable |
 | Errors | `error` as `Option GoError`, compared with `nil`, `errors.New`, `fmt.Errorf` with `%w` | An error compared with a package-level variable from `errors.New` | `Error()`, two other errors compared |
-| Run-time panics | Index out of range, division by zero, with gc's message | | Nil dereference, nil map write, failed type assertion, negative shift |
+| Run-time panics | Index out of range, slice bounds out of range, division by zero | | Nil dereference, nil map write, failed type assertion, negative shift |
 | System considerations | | | Package `unsafe`, by design; the width of `int` is fixed, see Divergences |
 
 ## The effect model
@@ -205,9 +205,14 @@ the checks that this model replaces.
    because its output would assign one name twice, so no certificate is
    wrong. The difference goes away when `Spec/Run.lean` becomes the
    trusted interpreter.
-3. **Panics without text.** The outcome records that the function panics
-   and the kind of the error. The message leaves the semantics, and the
-   differential tests compare the kind.
+3. **Panics without text.** This step is done. The outcome records that the
+   function panics and the kind of the error (`Go.Panic`). The message left
+   the semantics, and the differential tests compare the kind. The two
+   interpreters now agree on the kind too. One accepted form is outside that
+   agreement: `xs[ys[i]] = 10 / z`, where the index and the value can have
+   panics of different kinds. `Spec/Eval.lean` takes the panic of the value,
+   as gc does, and `Spec/Run.lean` takes that of the index. The specification
+   permits both, so step 4 will refuse the form.
 4. **Every permitted order.** The interpreter describes the set of results
    that the specification permits. The translator accepts an expression
    when its operands commute, and the rules that copy gc go away. The

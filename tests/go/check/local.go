@@ -615,9 +615,9 @@ func Ordered(a, b int) []int {
 		{"F", `func F() int { xs := []int{1,2,3}; n := 0; for i, x := range xs { if i+1 < len(xs) { xs[i+1] = 7 }; n = n*10+x }; return n }`, "", "the body writes to the slice of this range"},
 		{"F", `func F() int { xs := []int{1,2,3}; n := 0; for i := range xs { if i+1 < len(xs) { xs[i+1] += xs[i] }; n = n*10+xs[i] }; return n }`, `Shown.text Example.F == "136"`, ""},
 		{"F", `func F() int { xs := make([]int, 5); for i := 0; i < len(xs); i++ { if i == 3 { continue }; for j := i; j > 0; j-- { if j == 2 { break }; xs[i] += j }; xs[i]++ }; n := 0; for _, x := range xs { n = n*10+x }; return n }`, `Shown.text Example.F == "12108"`, ""},
-		{"F", `func F() int { xs := []int{1}; xs[3] += xs[2]; return 0 }`, `Shown.text Example.F == "panic: runtime error: index out of range [3] with length 1"`, ""},
-		{"F", `func F() int { xs := []int{1}; i := -2; return xs[i] }`, `Shown.text Example.F == "panic: runtime error: index out of range [-2]"`, ""},
-		{"F", `func F() int { n := -1; xs := make([]int, n); return len(xs) }`, `Shown.text Example.F == "panic: runtime error: makeslice: len out of range"`, ""},
+		{"F", `func F() int { xs := []int{1}; xs[3] += xs[2]; return 0 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { xs := []int{1}; i := -2; return xs[i] }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { n := -1; xs := make([]int, n); return len(xs) }`, `Shown.text Example.F == "panic: makeSliceSize"`, ""},
 		{"F", `type E struct{ N, K int }
 func F() int { xs := make([]E, 2); xs[1].N = 4; xs[1].K += xs[1].N; xs[0].N++; e := xs[1]; xs[1].N = 0; return e.N*100+xs[1].K*10+xs[0].N }`, `Shown.text Example.F == "441"`, ""},
 		{"F", `import "sort"
@@ -653,7 +653,7 @@ func F() int { xs := []int{0,0}; if err := a(xs); err != nil { return 1 }; if er
 		{"F", `func g(n int) int { xs := []int{1}; return xs[n] }
 func F() int { xs := []int{1}; return xs[7] + g(5) }`, "", "an index and a call that can panic need separate statements"},
 		{"F", `func g(n int) int { xs := []int{1}; return xs[n] }
-func F() int { xs := []int{1}; xs[4] = 1 + g(xs[0]); return 1 }`, `Shown.text Example.F == "panic: runtime error: index out of range [1] with length 1"`, ""},
+func F() int { xs := []int{1}; xs[4] = 1 + g(xs[0]); return 1 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func F() int { xs := []int{1,2,3}; for i := 0; i < 3; i++ { if xs[i] == 2 { xs[i] = 9; break }; xs[i] = 0 }; return xs[0]*100+xs[1]*10+xs[2] }`, `Shown.text Example.F == "93"`, ""},
 		{"F", `func fill(xs []int, v int) int { for i := range xs { xs[i] = v; if i == 1 { return i } }; return -1 }
 func F() int { xs := []int{1,2,3}; n := 0; for i := 0; i < 2; i++ { n += 1; k := fill(xs, i); n += k }; return n*1000+xs[0]*100+xs[1]*10+xs[2] }`, `Shown.text Example.F == "4113"`, ""},
@@ -809,7 +809,7 @@ func ap(xs []int, f func(int) int) int { return f(xs[0]) }
 func F() int { return ap([]int{4}, two) }`, `Shown.text Example.F == "8"`, ""},
 		{"F", `func two(x int) int { return x+x }
 func ap(xs []int, f func(int) int) int { return f(xs[0]) }
-func F() int { return ap([]int{}, two) }`, `Shown.text Example.F == "panic: runtime error: index out of range [0] with length 0"`, ""},
+func F() int { return ap([]int{}, two) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func ln(xs []int) int { return len(xs) }
 func ap(len func([]int) int) int { ys := []int{1,2}; return len(ys)+5 }
 func F() int { return ap(ln) }`, `Shown.text Example.F == "7"`, ""},
@@ -827,13 +827,13 @@ func (w *W) ap(f func(int) int) { w.N = f(w.N) }
 func F() int { w := &W{N: 4}; w.ap(two); return w.N }`, `Shown.text Example.F == "8"`, ""},
 		{"F", `func id[List any](x List) []List { return []List{x} }
 func F() int { return id(2)[0] }`, "", "hides a name that the output uses"},
-		{"F", `func F() int { xs := make([]int, 1); _ = xs[99]; return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [99] with length 1"`, ""},
-		{"F", `func F() int { c := -1; _ = make([]int, 0, c); return 42 }`, `Shown.text Example.F == "panic: runtime error: makeslice: cap out of range"`, ""},
-		{"F", `func F() int { a, _ := 1, make([]int, 2)[0]; xs := make([]int, 1); b, _ := 1, xs[9]; return a+b }`, `Shown.text Example.F == "panic: runtime error: index out of range [9] with length 1"`, ""},
+		{"F", `func F() int { xs := make([]int, 1); _ = xs[99]; return 42 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { c := -1; _ = make([]int, 0, c); return 42 }`, `Shown.text Example.F == "panic: makeSliceSize"`, ""},
+		{"F", `func F() int { a, _ := 1, make([]int, 2)[0]; xs := make([]int, 1); b, _ := 1, xs[9]; return a+b }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
-func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
-func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: runtime error: index out of range [5] with length 1"`, ""},
+func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func id(x int) int { return x }
 func F() int { a := []int{1}; b := []int{1}; return a[7] + id(b[8]) }`, "", "before an earlier index"},
 		{"F", `func F() int { a := []int{1}; b := []string{"x"}; return a[7] + len(b[8]) }`, "", "before an earlier index"},
@@ -858,14 +858,14 @@ func F() int { return ap(id, []int{1}) }`, "", "before an earlier index"},
 		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] = b[8]; return 0 }`, "", "the key and the value can both panic"},
 		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] += b[8]; return 0 }`, "", "the key and the value can both panic"},
 		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]+1); return len(xs) }`, "", "before an earlier index"},
-		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]); return len(xs) }`, `Shown.text Example.F == "panic: runtime error: index out of range [7] with length 1"`, ""},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]); return len(xs) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func F() int { m := make(map[int]int); a := []int{1}; m[a[0]] = 5; return m[a[0]] }`, `Shown.text Example.F == "5"`, ""},
 		{"F", `func G[int any](x int) int { var y int; return y }
 func F() int { return G(2) }`, "", "the zero value of a type parameter"},
 		{"F", `func cnt[Sum any](xs []Sum) int { n := 0; for range xs { n++ }; return n }
 func F() int { return cnt([]int{1, 2, 3}) }`, "", "hides a name that the output uses"},
 		{"F", `func id(x int) int { return x }
-func F() int { a := []int{1}; b := []int{1}; return id(b[8]) + a[7] }`, `Shown.text Example.F == "panic: runtime error: index out of range [8] with length 1"`, ""},
+func F() int { a := []int{1}; b := []int{1}; return id(b[8]) + a[7] }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func cnt[T any](x T, n int) int { s := 0; for i := 0; i < n; i++ { ys := []T{}; s += len(ys) + 1 }; return s }
 func F() int { return cnt(1, 3) }`, `Shown.text Example.F == "3"`, ""},
 		{"G", `func G[int any](x int) int { var y int; return y }`, "", "the zero value of a type parameter"},
@@ -988,8 +988,8 @@ const shown = `
 class Shown (a : Type) where text : a → String
 instance : Shown Int := ⟨toString⟩
 instance : Shown String := ⟨id⟩
-instance {a} [Shown a] : Shown (Except String a) :=
-  ⟨fun | .ok v => Shown.text v | .error e => "panic: " ++ e⟩
+instance {a} [Shown a] : Shown (Except tolean.Go.Panic a) :=
+  ⟨fun | .ok v => Shown.text v | .error e => "panic: " ++ ((reprStr e).splitOn ".").getLast!⟩
 `
 
 func checkLocalCase(args, srcs []string, guard, refusal string) error {

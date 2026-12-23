@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"tolean/tests/go/internal/panickind"
 )
 
 func main() {
@@ -87,6 +89,12 @@ fmt.Fprintf(&src, "func %s(j int, flag bool, x int) int {\nys:=[]int{0,1}\nzs:=[
 	if len(wants) != len(names) {
 		panic(fmt.Sprintf("Go printed %d results for %d shapes", len(wants), len(names)))
 	}
+	for i, want := range wants {
+		if strings.HasPrefix(want, "runtime error") {
+			wants[i], err = panickind.Of(want)
+			must(err)
+		}
+	}
 	var lean strings.Builder
 	lean.WriteString("import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n")
 	fmt.Fprintf(&lean, "def structMatrix : Bool := %t\n", *structs)
@@ -107,7 +115,7 @@ fmt.Fprintf(&lean, "def ordinaryMatrix : Bool := %t\n", *ordinary)
 	lean.WriteString(`
 def text : Option (Except Eval.Val Eval.Val) → String
   | some (.ok (.int n)) => toString n
-  | some (.error (.str s)) => s
+  | some (.error (.panic p)) => ((reprStr p).splitOn ".").getLast!
   | x => reprStr x
 #eval show IO Unit from do
   let .ok f := Syntax.parse src | throw (IO.userError "parse failed")

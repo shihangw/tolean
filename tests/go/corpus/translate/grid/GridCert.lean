@@ -431,13 +431,13 @@ def ir : List tolean.Go.IR.Decl :=
      [("g", tolean.IR.Ty.list (tolean.IR.Ty.list (tolean.IR.Ty.int))),
       ("i", tolean.IR.Ty.int),
       ("j", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
-       (tolean.IR.Expr.ne
-         (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.sliceFault)
-           [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"])
-         (tolean.IR.Expr.string ""))
+       (tolean.IR.Expr.ext
+         (tolean.Go.IR.ExprExt.isFault)
+         [tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.sliceFault)
+            [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]])
        (tolean.IR.Body.throw
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.after)
@@ -451,19 +451,19 @@ def ir : List tolean.Go.IR.Decl :=
                tolean.IR.Expr.var "j",
                tolean.IR.Expr.int 0],
             tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFault)
-              [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]]))
+              (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+              []]))
        (tolean.IR.Body.ite
-         (tolean.IR.Expr.ne
-           (tolean.IR.Expr.ext
-             (tolean.Go.IR.ExprExt.sliceFault)
-             [tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceAt)
-                [tolean.IR.Expr.var "g",
-                 tolean.IR.Expr.var "i",
-                 tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
-              tolean.IR.Expr.var "j"])
-           (tolean.IR.Expr.string ""))
+         (tolean.IR.Expr.ext
+           (tolean.Go.IR.ExprExt.isFault)
+           [tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceAt)
+                 [tolean.IR.Expr.var "g",
+                  tolean.IR.Expr.var "i",
+                  tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
+               tolean.IR.Expr.var "j"]])
          (tolean.IR.Body.throw
            (tolean.IR.Expr.ext
              (tolean.Go.IR.ExprExt.after)
@@ -477,13 +477,8 @@ def ir : List tolean.Go.IR.Decl :=
                  tolean.IR.Expr.var "j",
                  tolean.IR.Expr.int 0],
               tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceFault)
-                [tolean.IR.Expr.ext
-                   (tolean.Go.IR.ExprExt.sliceAt)
-                   [tolean.IR.Expr.var "g",
-                    tolean.IR.Expr.var "i",
-                    tolean.IR.Expr.list [] (tolean.IR.Ty.int)],
-                 tolean.IR.Expr.var "j"]]))
+                (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                []]))
          (tolean.IR.Body.value
            (tolean.IR.Expr.ext
              (tolean.Go.IR.ExprExt.pure)
@@ -499,13 +494,13 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Width"
      [("g", tolean.IR.Ty.list (tolean.IR.Ty.list (tolean.IR.Ty.int))), ("i", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
-       (tolean.IR.Expr.ne
-         (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.sliceFault)
-           [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"])
-         (tolean.IR.Expr.string ""))
+       (tolean.IR.Expr.ext
+         (tolean.Go.IR.ExprExt.isFault)
+         [tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.sliceFault)
+            [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]])
        (tolean.IR.Body.throw
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.after)
@@ -517,8 +512,8 @@ def ir : List tolean.Go.IR.Decl :=
                   tolean.IR.Expr.var "i",
                   tolean.IR.Expr.list [] (tolean.IR.Ty.int)]],
             tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFault)
-              [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]]))
+              (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+              []]))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)
@@ -542,7 +537,7 @@ def ir : List tolean.Go.IR.Decl :=
      "Mark"
      [("a", tolean.IR.Ty.int), ("i", tolean.IR.Ty.int), ("j", tolean.IR.Ty.int)]
      (tolean.IR.Ty.except
-       (tolean.IR.Ty.string)
+       (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic))
        (tolean.IR.Ty.list (tolean.IR.Ty.list (tolean.IR.Ty.int))))
      (tolean.IR.Body.let
        "g"
@@ -551,11 +546,11 @@ def ir : List tolean.Go.IR.Decl :=
           tolean.IR.Expr.list [tolean.IR.Expr.int 0, tolean.IR.Expr.int 0] (tolean.IR.Ty.int)]
          (tolean.IR.Ty.list (tolean.IR.Ty.int)))
        (tolean.IR.Body.ite
-         (tolean.IR.Expr.ne
-           (tolean.IR.Expr.ext
-             (tolean.Go.IR.ExprExt.sliceFault)
-             [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"])
-           (tolean.IR.Expr.string ""))
+         (tolean.IR.Expr.ext
+           (tolean.Go.IR.ExprExt.isFault)
+           [tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]])
          (tolean.IR.Body.throw
            (tolean.IR.Expr.ext
              (tolean.Go.IR.ExprExt.after)
@@ -567,8 +562,8 @@ def ir : List tolean.Go.IR.Decl :=
                    [tolean.IR.Expr.var "a", tolean.IR.Expr.var "j"]
                    (tolean.IR.Ty.int)],
               tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceFault)
-                [tolean.IR.Expr.var "g", tolean.IR.Expr.var "i"]]))
+                (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                []]))
          (tolean.IR.Body.let
            "g"
            (tolean.IR.Expr.ext
@@ -584,13 +579,15 @@ def ir : List tolean.Go.IR.Decl :=
      "Corner"
      [("cells",
        tolean.IR.Ty.list (tolean.IR.Ty.list (tolean.IR.Ty.struct { file := "", name := "Cell" })))]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.struct { file := "", name := "Cell" }))
+     (tolean.IR.Ty.except
+       (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic))
+       (tolean.IR.Ty.struct { file := "", name := "Cell" }))
      (tolean.IR.Body.ite
-       (tolean.IR.Expr.ne
-         (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.sliceFault)
-           [tolean.IR.Expr.var "cells", tolean.IR.Expr.int 0])
-         (tolean.IR.Expr.string ""))
+       (tolean.IR.Expr.ext
+         (tolean.Go.IR.ExprExt.isFault)
+         [tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.sliceFault)
+            [tolean.IR.Expr.var "cells", tolean.IR.Expr.int 0]])
        (tolean.IR.Body.throw
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.after)
@@ -607,19 +604,19 @@ def ir : List tolean.Go.IR.Decl :=
                  { file := "", name := "Cell" }
                  []],
             tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFault)
-              [tolean.IR.Expr.var "cells", tolean.IR.Expr.int 0]]))
+              (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+              []]))
        (tolean.IR.Body.ite
-         (tolean.IR.Expr.ne
-           (tolean.IR.Expr.ext
-             (tolean.Go.IR.ExprExt.sliceFault)
-             [tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceAt)
-                [tolean.IR.Expr.var "cells",
-                 tolean.IR.Expr.int 0,
-                 tolean.IR.Expr.list [] (tolean.IR.Ty.struct { file := "", name := "Cell" })],
-              tolean.IR.Expr.int 0])
-           (tolean.IR.Expr.string ""))
+         (tolean.IR.Expr.ext
+           (tolean.Go.IR.ExprExt.isFault)
+           [tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.sliceFault)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceAt)
+                 [tolean.IR.Expr.var "cells",
+                  tolean.IR.Expr.int 0,
+                  tolean.IR.Expr.list [] (tolean.IR.Ty.struct { file := "", name := "Cell" })],
+               tolean.IR.Expr.int 0]])
          (tolean.IR.Body.throw
            (tolean.IR.Expr.ext
              (tolean.Go.IR.ExprExt.after)
@@ -636,13 +633,8 @@ def ir : List tolean.Go.IR.Decl :=
                    { file := "", name := "Cell" }
                    []],
               tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceFault)
-                [tolean.IR.Expr.ext
-                   (tolean.Go.IR.ExprExt.sliceAt)
-                   [tolean.IR.Expr.var "cells",
-                    tolean.IR.Expr.int 0,
-                    tolean.IR.Expr.list [] (tolean.IR.Ty.struct { file := "", name := "Cell" })],
-                 tolean.IR.Expr.int 0]]))
+                (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                []]))
          (tolean.IR.Body.value
            (tolean.IR.Expr.ext
              (tolean.Go.IR.ExprExt.pure)

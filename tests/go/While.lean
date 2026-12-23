@@ -37,8 +37,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -59,7 +59,7 @@ private def refused (src : String) : Bool :=
 #guard check "i := 0; a := 0; for i < x { switch i % 3 { case 0: a += 1; default: a += 10 }; i++ }; return a * 1000 + i" 7 43007
 -- An element panics in the body.
 #guard panics "i := 0; for i < 3 { x = 10 / (x - i); i++ }; return x" 0
-  "runtime error: integer divide by zero"
+  .divideByZero
 
 -- Other conditions and bodies.
 #guard refused (fn "i := 0; for i <= x { i++ }; return i")

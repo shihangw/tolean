@@ -532,7 +532,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Combine"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.letTuple
        ["s", "d"]
        (tolean.IR.Expr.call
@@ -555,7 +555,10 @@ def ir : List tolean.Go.IR.Decl :=
                     (tolean.IR.Division.tdiv)
                     (tolean.IR.Expr.var "s")
                     (tolean.IR.Expr.var "d")])
-               (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+               (tolean.IR.Body.throw
+                 (tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+                   [])))
              (tolean.IR.Body.value
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.pure)

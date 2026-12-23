@@ -10,15 +10,15 @@ open tolean
 def Size (s : String) : Int :=
   (Go.byteLen s)
 
-def First (s : String) : (Except String Int) :=
-  if (Go.indexFault s (0 : Int)) ≠ "" then
-    throw (Go.after (Go.byteAt s (0 : Int)) (Go.indexFault s (0 : Int)))
+def First (s : String) : (Except Go.Panic Int) :=
+  if (Go.indexFault s (0 : Int)).isSome then
+    throw (Go.after (Go.byteAt s (0 : Int)) Go.Panic.indexOutOfRange)
   else
     (pure (Go.byteAt s (0 : Int)))
 
-def At (s : String) (i : Int) : (Except String Int) :=
-  if (Go.indexFault s i) ≠ "" then
-    throw (Go.after (Go.wrap64 ((Go.byteAt s i) + (1 : Int))) (Go.indexFault s i))
+def At (s : String) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.indexFault s i).isSome then
+    throw (Go.after (Go.wrap64 ((Go.byteAt s i) + (1 : Int))) Go.Panic.indexOutOfRange)
   else
     (pure (Go.wrap64 ((Go.byteAt s i) + (1 : Int))))
 
@@ -37,15 +37,15 @@ def Order (a : String) (b : String) : Int :=
 def Joined (a : String) (b : String) : Int :=
   (Go.byteLen (a ++ b))
 
-def Pair (s : String) (i : Int) (j : Int) : (Except String Int) :=
-  if (Go.indexFault s i) ≠ "" then
-    throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) (Go.indexFault s i))
+def Pair (s : String) (i : Int) (j : Int) : (Except Go.Panic Int) :=
+  if (Go.indexFault s i).isSome then
+    throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.indexOutOfRange)
   else
-    if (Go.indexFault s j) ≠ "" then
-      throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) (Go.indexFault s j))
+    if (Go.indexFault s j).isSome then
+      throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.indexOutOfRange)
     else
       if (Go.wrap64 (j - i)) = (0 : Int) then
-        throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) ("runtime error: integer divide by zero"))
+        throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.divideByZero)
       else
         (pure (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))))
 

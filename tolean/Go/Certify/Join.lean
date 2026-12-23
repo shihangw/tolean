@@ -20,16 +20,16 @@ namespace tolean.Go.Certify
 open tolean.Go.Eval (Val Env)
 
 /-- The value that the interpreter gives for a result of a function that can
-panic: `.ok` of the encoded value, or `.error` of the panic's message. -/
-def encExcept {α : Type} (enc : α → Eval.Val) : Except String α → Except Eval.Val Eval.Val
+panic: `.ok` of the encoded value, or `.error` of the panic. -/
+def encExcept {α : Type} (enc : α → Eval.Val) : Except tolean.Go.Panic α → Except Eval.Val Eval.Val
   | .ok v => .ok (enc v)
-  | .error m => .error (.str m)
+  | .error m => .error (.panic m)
 
 /-- What a function body must give for the printed result `x`: `.ok v` is a
-return of `enc v`, and `.error m` a panic with the message `m`. -/
-def RetRan {α : Type} (enc : α → Val) (out : Option Eval.Outcome) : Except String α → Prop
+return of `enc v`, and `.error m` the panic `m`. -/
+def RetRan {α : Type} (enc : α → Val) (out : Option Eval.Outcome) : Except tolean.Go.Panic α → Prop
   | .ok v => out = some (.ret (enc v))
-  | .error m => out = some (.panic (.str m))
+  | .error m => out = some (.panic (.panic m))
 
 /-- The value of the local `m` after the assignments `ps`, in order. -/
 def assigned (f : String → Option Val) (ps : List (String × Val)) (m : String) : Option Val :=
@@ -96,7 +96,7 @@ theorem after_setNames : ∀ (names : List String) (vals : List Val) (ρ : Env),
     exact assigned_congr (fun m => lookup_set n v ρ (h n (by simp)) m) _ _
 
 section
-variable {β : Type} {R : Option Eval.Outcome → Except String β → Prop}
+variable {β : Type} {R : Option Eval.Outcome → Except tolean.Go.Panic β → Prop}
   {fs : List (DeclRef × List String × IR.Body)} {fuel : Nat} {ρ : Env}
 
 /-- Only what an environment holds counts, not how it was built. -/
@@ -104,7 +104,7 @@ theorem join_env {P : Env → Prop} (ρ : Env)
     (h : ∀ ρ' : Env, (∀ m, ρ'.lookup m = ρ.lookup m) → P ρ') : P ρ :=
   h ρ fun _ => rfl
 
-theorem join_let {n : String} {e : IR.Expr} {rest : IR.Body} {v : Val} {x : Except String β}
+theorem join_let {n : String} {e : IR.Expr} {rest : IR.Body} {v : Val} {x : Except tolean.Go.Panic β}
     (he : IR.Expr.eval fs fuel ρ e = some v)
     (hk : ∀ ρ' : Env, (∀ m, ρ'.lookup m = if m = n then some v else ρ.lookup m) →
       R (IR.Body.exec fs fuel ρ' rest) x) :
@@ -113,7 +113,7 @@ theorem join_let {n : String} {e : IR.Expr} {rest : IR.Body} {v : Val} {x : Exce
   exact hk _ (lookup_cons n v ρ)
 
 theorem join_letTuple {names : List String} {e : IR.Expr} {rest : IR.Body} {v : Val}
-    {vs : List Val} {x : Except String β}
+    {vs : List Val} {x : Except tolean.Go.Panic β}
     (he : IR.Expr.eval fs fuel ρ e = some v) (hu : Eval.untuple names.length v = some vs)
     (hk : ∀ ρ' : Env, (∀ m, ρ'.lookup m = (Eval.pushAll (Eval.bindings names vs) ρ).lookup m) →
       R (IR.Body.exec fs fuel ρ' rest) x) :
@@ -122,7 +122,7 @@ theorem join_letTuple {names : List String} {e : IR.Expr} {rest : IR.Body} {v : 
   simp only [Option.bind_eq_bind, Option.bind_some, hu]
   exact hk _ fun _ => rfl
 
-theorem join_ite {c : IR.Expr} {a b : IR.Body} {p : Prop} [Decidable p] {x y : Except String β}
+theorem join_ite {c : IR.Expr} {a b : IR.Body} {p : Prop} [Decidable p] {x y : Except tolean.Go.Panic β}
     (ht : p → IR.Expr.eval fs fuel ρ c = some (.bool true))
     (hf : ¬p → IR.Expr.eval fs fuel ρ c = some (.bool false))
     (ha : p → R (IR.Body.exec fs fuel ρ a) x) (hb : ¬p → R (IR.Body.exec fs fuel ρ b) y) :
@@ -142,8 +142,8 @@ theorem join_ite_ok {c : IR.Expr} {a b : IR.Body} {p : Prop} [Decidable p] {x y 
 
 /-- The branch gives `x`, and the rest is proved for any value `t` of it. -/
 theorem join_letState {τ : Type} (encT : τ → List Val) {names : List String}
-    {branch rest : IR.Body} {x : Except String τ} {k : τ → Except String β}
-    (hR : ∀ m, R (some (.panic (.str m))) (.error m))
+    {branch rest : IR.Body} {x : Except tolean.Go.Panic τ} {k : τ → Except tolean.Go.Panic β}
+    (hR : ∀ m, R (some (.panic (.panic m))) (.error m))
     (hb : FoldRanM names encT (IR.Body.exec fs fuel ρ branch) x)
     (hk : ∀ t (ρ' : Env),
       (∀ m, ρ'.lookup m = assigned (fun m => ρ.lookup m) (names.zip (encT t)) m) →
@@ -162,8 +162,8 @@ theorem join_letState {τ : Type} (encT : τ → List Val) {names : List String}
 /-- The call gives `x`, and the rest is proved for any result `v` of it. -/
 theorem join_bind {α : Type} (enc : α → Val) {n : String} {ref : DeclRef} {args : List IR.Expr}
     {rest body : IR.Body} {params : List String} {vs : List Val}
-    {x : Except String α} {k : α → Except String β}
-    (hR : ∀ m, R (some (.panic (.str m))) (.error m))
+    {x : Except tolean.Go.Panic α} {k : α → Except tolean.Go.Panic β}
+    (hR : ∀ m, R (some (.panic (.panic m))) (.error m))
     (ha : IR.Expr.evalList fs (fuel + 1) ρ args = some vs)
     (hf : fs.lookup ref = some (params, body)) (hl : (params.length != vs.length) = false)
     (hb : RetRan enc (IR.Body.exec fs fuel (params.zip vs).reverse body) x)
@@ -177,8 +177,8 @@ theorem join_bind {α : Type} (enc : α → Val) {n : String} {ref : DeclRef} {a
   | ok v => rw [show IR.Body.exec fs fuel _ body = _ from hb]; exact hk v _ (lookup_cons n (enc v) ρ)
 
 /-- The loop gives `x`, and the rest is proved for any final state of it. -/
-theorem join_afterFold {τ : Type} {K : τ → Option Eval.Outcome} {x : Except String τ}
-    {k : τ → Except String β} (hR : ∀ m, R (some (.panic (.str m))) (.error m))
+theorem join_afterFold {τ : Type} {K : τ → Option Eval.Outcome} {x : Except tolean.Go.Panic τ}
+    {k : τ → Except tolean.Go.Panic β} (hR : ∀ m, R (some (.panic (.panic m))) (.error m))
     (hk : ∀ t, R (K t) (k t)) : R (afterFold K x) (Except.bind x k) := by
   cases x with
   | error m => exact hR m
@@ -186,7 +186,7 @@ theorem join_afterFold {τ : Type} {K : τ → Option Eval.Outcome} {x : Except 
 
 /-- The loop gives `x`, and the rest is proved for any final state of it. -/
 theorem join_fold {τ : Type} (encT : τ → List Val) {names : List String} {rest : IR.Body}
-    {x : τ} {k : τ → Except String β}
+    {x : τ} {k : τ → Except tolean.Go.Panic β}
     (hk : ∀ t (ρ' : Env), (∀ m, ρ'.lookup m = (setNames ρ names (encT t)).lookup m) →
       R (IR.Body.exec fs fuel ρ' rest) (k t)) :
     R (IR.Body.exec fs fuel (setNames ρ names (encT x)) rest) (Except.bind (.ok x) k) :=
@@ -194,14 +194,14 @@ theorem join_fold {τ : Type} (encT : τ → List Val) {names : List String} {re
 
 @[simp] theorem retRan_ok {α : Type} (enc : α → Val) (out : Option Eval.Outcome) (v : α) :
     RetRan enc out (.ok v) = (out = some (.ret (enc v))) := rfl
-@[simp] theorem retRan_error {α : Type} (enc : α → Val) (out : Option Eval.Outcome) (m : String) :
-    RetRan enc out (.error m) = (out = some (.panic (.str m))) := rfl
+@[simp] theorem retRan_error {α : Type} (enc : α → Val) (out : Option Eval.Outcome) (m : tolean.Go.Panic) :
+    RetRan enc out (.error m) = (out = some (.panic (.panic m))) := rfl
 
 end
 
 /-- A fold over the encoded values of a list is the fold over the list. -/
 theorem foldlM_dec {α σ : Type} {enc : α → Val} {dec : Val → α} (h : ∀ a, dec (enc a) = a)
-    (step : σ → α → Except String σ) (xs : List α) (s : σ) :
+    (step : σ → α → Except tolean.Go.Panic σ) (xs : List α) (s : σ) :
     (xs.map enc).foldlM (fun s v => step s (dec v)) s = xs.foldlM step s := by
   simp [List.foldlM_map, h]
 
@@ -237,7 +237,7 @@ theorem forIn_dec {m : Type → Type} [Monad m] [LawfulMonad m] {α σ : Type} {
 
 theorem runIn_ret {α : Type} {enc : α → Val} {fs : List (DeclRef × List String × IR.Body)}
     {key : DeclRef} {args : List Val} {params : List String} {body : IR.Body}
-    {x : Except String α} (hf : fs.lookup key = some (params, body))
+    {x : Except tolean.Go.Panic α} (hf : fs.lookup key = some (params, body))
     (hl : (params.length != args.length) = false)
     (h : RetRan enc (IR.Body.exec fs 64 (params.zip args).reverse body) x) :
     IR.runIn fs key args = some (encExcept enc x) := by
@@ -278,7 +278,7 @@ inductive View where
   | bind (x k : Expr)
   | other (x : Expr)
 
-def mkOk (β e : Expr) : Expr := mkApp3 (mkConst ``Except.ok [0, 0]) (mkConst ``String) β e
+def mkOk (β e : Expr) : Expr := mkApp3 (mkConst ``Except.ok [0, 0]) (mkConst ``tolean.Go.Panic) β e
 
 /-- Read the printed code `e`. With `cut`, a `let` is a join: the bound value
 is one `Except` result and the rest a function of it. Otherwise its value is
@@ -533,11 +533,11 @@ def useLemma (g : MVarId) (n : Name) (args : Array (Option Expr)) (open_ : Nat) 
     goals := goals.push k
   return goals
 
-/-- `R (some (.panic (.str m))) (.error m)`, true by computation. -/
+/-- `R (some (.panic (.panic m))) (.error m)`, true by computation. -/
 def panicRule : MetaM Expr :=
-  withLocalDeclD `m (mkConst ``String) fun m => do
+  withLocalDeclD `m (mkConst ``tolean.Go.Panic) fun m => do
     mkLambdaFVars #[m] (← mkEqRefl (← mkAppM ``Option.some
-      #[mkApp (mkConst ``Eval.Outcome.panic) (mkApp (mkConst ``Val.str) m)]))
+      #[mkApp (mkConst ``Eval.Outcome.panic) (mkApp (mkConst ``Val.panic) m)]))
 
 /-- Take the condition of a branch as known. A branch that never runs has no
 goal left. -/

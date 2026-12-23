@@ -290,7 +290,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Share"
      [("total", tolean.IR.Ty.int), ("n", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "n") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -305,7 +305,10 @@ def ir : List tolean.Go.IR.Decl :=
                  (tolean.IR.Expr.var "n")],
             tolean.IR.Expr.int 0,
             tolean.IR.Expr.var "total"])
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)

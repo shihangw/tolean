@@ -7,11 +7,11 @@ namespace Rangeexprs
 
 open tolean
 
-def Tail (a : Int) (k : Int) : (Except String Int) :=
+def Tail (a : Int) (k : Int) : (Except Go.Panic Int) :=
   let xs := ([a, (2 : Int), (3 : Int), (4 : Int)] : List Int)
   let total := (0 : Int)
-  if (Go.sliceFromFault xs k) ≠ "" then
-    throw (Go.after (Go.sliceFrom xs k) (Go.sliceFromFault xs k))
+  if (Go.sliceFromFault xs k).isSome then
+    throw (Go.after (Go.sliceFrom xs k) Go.Panic.sliceOutOfRange)
   else
     let total :=
       List.foldl

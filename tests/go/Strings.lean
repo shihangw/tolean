@@ -60,7 +60,7 @@ private def refused (src : String) : Bool :=
 
 private def ok (i : Int) : Except Val Val := .ok (.int i)
 private def yes (b : Bool) : Except Val Val := .ok (.bool b)
-private def panics (m : String) : Except Val Val := .error (.str m)
+private def panics (m : tolean.Go.Panic) : Except Val Val := .error (.panic m)
 
 private def at_ := "func F(s string, i int) int { return int(s[i]) }"
 
@@ -69,16 +69,16 @@ private def at_ := "func F(s string, i int) int { return int(s[i]) }"
 #guard check at_ [.str "abc", .int 1] (ok 98)
 #guard check at_ [.str "é", .int 1] (ok 169)
 #guard check at_ [.str "abc", .int 3]
-  (panics "runtime error: index out of range [3] with length 3")
-#guard check at_ [.str "abc", .int (-1)] (panics "runtime error: index out of range [-1]")
-#guard check at_ [.str "", .int 0] (panics "runtime error: index out of range [0] with length 0")
+  (panics .indexOutOfRange)
+#guard check at_ [.str "abc", .int (-1)] (panics .indexOutOfRange)
+#guard check at_ [.str "", .int 0] (panics .indexOutOfRange)
 -- Go evaluates operands from left to right, so the first failing check panics.
 #guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
-  [.str "ab\x00", .int 0, .int 9] (panics "runtime error: index out of range [9] with length 3")
+  [.str "ab\x00", .int 0, .int 9] (panics .indexOutOfRange)
 #guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
-  [.str "ab\x00", .int 1, .int 2] (panics "runtime error: integer divide by zero")
+  [.str "ab\x00", .int 1, .int 2] (panics .divideByZero)
 #guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
-  [.str "ab\x00", .int 7, .int 2] (panics "runtime error: index out of range [7] with length 3")
+  [.str "ab\x00", .int 7, .int 2] (panics .indexOutOfRange)
 #guard check "func F(s string, i int) int { x := 0; if i < len(s) { x = int(s[i]) }; return x }"
   [.str "a", .int 4] (ok 0)
 -- Strings compare bytewise: "é" is 0xC3 0xA9, above "z".
@@ -92,12 +92,12 @@ private def at_ := "func F(s string, i int) int { return int(s[i]) }"
 private def callG := "func G(a int) int { return 10 / a }\nfunc F(s string, i int) int { x := G(int(s[i])); return x }"
 #guard checkCall callG [.str "ab", .int 1] (ok 0)
 #guard checkCall callG [.str "ab", .int 2]
-  (panics "runtime error: index out of range [2] with length 2")
-#guard checkCall callG [.str "a\x00", .int 1] (panics "runtime error: integer divide by zero")
+  (panics .indexOutOfRange)
+#guard checkCall callG [.str "a\x00", .int 1] (panics .divideByZero)
 -- A failed check of an argument panics, even when the callee would panic on
 -- the value that Lean computes for the argument.
 #guard checkCall "func G(a int) int { return 10 / a }\nfunc F(a int, b int) int { x := G(a / b); return x }"
-  [.int 3, .int 0] (panics "runtime error: integer divide by zero")
+  [.int 3, .int 0] (panics .divideByZero)
 -- A slice can cut a UTF-8 sequence, which no Lean `String` holds.
 #guard refused "func F(s string) string { return s[1:] }"
 #guard refused "func F(s string, i int, j int) string { return s[i:j] }"

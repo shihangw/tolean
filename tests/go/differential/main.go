@@ -5,11 +5,10 @@
 // interpreter is trusted. This check is evidence that it means what Go means.
 // It writes random pure functions of the proved subset, then runs each one
 // with random arguments in four ways, and requires that all of them give the
-// value that `go run` prints, or the same panic:
+// value that `go run` prints, or the same kind of panic:
 //
 //   - the interpreter, Eval.runIn, on the functions as tolean parses them;
-//   - the interpreter over the store, Run.run, which compares the kind of a
-//     panic and not its message;
+//   - the interpreter over the store, Run.run;
 //   - the IR that Pure.translateFuncs produces, through IR.runIn;
 //   - the Lean code that `tolean translate-go` prints, compiled by Lean.
 //
@@ -71,6 +70,7 @@ import (
 	"time"
 
 	"tolean/tests/go/internal/certcheck"
+	"tolean/tests/go/internal/panickind"
 )
 
 const tolean = "../../.lake/build/bin/tolean"
@@ -1907,6 +1907,7 @@ func chunks(l *strings.Builder, name, elem string, items []string) {
 	fmt.Fprintf(l, "def %s : List %s := %s\n\n", name, elem, strings.Join(parts, " ++ "))
 }
 
+
 func leanString(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
 	return `"` + r.Replace(s) + `"`
@@ -2300,7 +2301,11 @@ return err
 }
 expected := ".ok (.bool " + strings.TrimSpace(out) + ")"
 if msg, ok := strings.CutPrefix(out, "panic: "); ok {
-expected = ".error (.str " + leanString(msg) + ")"
+kind, err := panickind.Of(msg)
+if err != nil {
+return fmt.Errorf("%s: %v", r.name, err)
+}
+expected = ".error (.panic ." + kind + ")"
 }
 check = "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\n" +
 strings.Replace(string(printed), "import tolean.Go.Spec.Basic\n", "", 1) +
@@ -2314,7 +2319,7 @@ strings.Replace(string(printed), "import tolean.Go.Spec.Basic\n", "", 1) +
 "  unless reprStr ev == reprStr (some expected) && reprStr ir == reprStr (some expected) do\n" +
 "    throw (IO.userError s!\"expected {reprStr expected}, Eval={reprStr ev}, IR={reprStr ir}\")\n" +
 "  let printed : Except Eval.Val Eval.Val := match Recovery.Regression with\n" +
-"    | .ok b => .ok (.bool b)\n    | .error e => .error (.str e)\n" +
+"    | .ok b => .ok (.bool b)\n    | .error e => .error (.panic e)\n" +
 "  unless reprStr printed == reprStr expected do throw (IO.userError \"printed Lean disagrees\")\n"
 }
 		checkPath := filepath.Join(dir, "Check.lean")
@@ -2636,9 +2641,13 @@ calls = append(calls, c)
 			if !c.panics {
 				return fmt.Errorf("%s panics, but the generator wrote no division or call that may panic", label)
 			}
-			vals = append(vals, fmt.Sprintf("  (%q, [%s], .error (.str %s))", c.fn, strings.Join(c.leanVals, ", "), leanString(msg)))
-			translatedChecks = append(translatedChecks, fmt.Sprintf("  (%s, match %s with | .error e => e == %s | .ok _ => false)",
-				leanString(label), leanCall, leanString(msg)))
+			kind, err := panickind.Of(msg)
+			if err != nil {
+				return fmt.Errorf("%s: %v", label, err)
+			}
+			vals = append(vals, fmt.Sprintf("  (%q, [%s], .error (.panic .%s))", c.fn, strings.Join(c.leanVals, ", "), kind))
+			translatedChecks = append(translatedChecks, fmt.Sprintf("  (%s, match %s with | .error e => e == .%s | .ok _ => false)",
+				leanString(label), leanCall, kind))
 			continue
 		}
 		parts := strings.Split(results[i], "\t")
@@ -2715,8 +2724,7 @@ def plain : Eval.Val → String
     | some (.ok v) => s!"value {repr v}"
     | some (.error v) => s!"panic {repr v}"
     | none => "no result"
-  -- The interpreter over the store takes each argument with its type, and
-  -- its panics are kinds, which kindOf finds in the message of Go.
+  -- The interpreter over the store takes each argument with its type.
   let stored := Run.program {} decls
   let basic : Eval.Val → Option Memory.Val
     | .int i => some (.int i)
@@ -2736,15 +2744,9 @@ def plain : Eval.Val → String
     | .bool b => toString b
     | .str s => s.quote
     | _ => "another value")
-  let kindOf (msg : String) : String :=
-    let has (part : String) : Bool := (msg.splitOn part).length > 1
-    if has "index out of range" then "indexOutOfRange"
-    else if has "slice bounds" then "sliceOutOfRange"
-    else if has "divide by zero" then "divideByZero"
-    else if has "makeslice" then "makeSliceSize"
-    else msg
+  let panicText (p : Panic) : String := "panic " ++ ((reprStr p).splitOn ".").getLast!
   let storeWant : Except Eval.Val Eval.Val → String
-    | .error (.str msg) => "panic " ++ kindOf msg
+    | .error (.panic p) => panicText p
     | .error _ => "another panic"
     | .ok v => plain v
   let runStore (f : String) (args : List Eval.Val) : String :=
@@ -2757,7 +2759,7 @@ def plain : Eval.Val → String
       Run.run stored 100000 f typed m
     match out with
     | some (.ok vs, _) => result vs
-    | some (.error e, _) => "panic " ++ ((reprStr e).splitOn ".").getLast!
+    | some (.error e, _) => panicText e
     | none => "no result"
   let mut bad : Array String := #[]
   for (f, args, want) in calls do

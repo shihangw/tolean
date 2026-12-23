@@ -21,8 +21,8 @@ through `Go.wrap64`, as Go's does.
 Integer `/` and `%` are `Int.tdiv` and `Int.tmod`. Go panics when the divisor
 is zero, and Lean divides by zero without a panic, so a statement that
 divides first tests its divisors. When one of them is zero, the function
-throws the message of Go's panic. A function that can panic returns
-`Except String T` rather than `T`. A call of it must stand alone on the right
+throws the kind of Go's panic. A function that can panic returns
+`Except Go.Panic T` rather than `T`. A call of it must stand alone on the right
 of `:=`, `=` or `var`, or after `return`, and the output binds it with
 `>>=`, so that its panic is the caller's panic.
 
@@ -323,8 +323,9 @@ def valueCode : Eval.Val → IR.Expr
   -- No constant and no item of a counted loop is a slice, so the translator
   -- writes no slice this way, and the element type `Int` is never printed.
   | .slice vs => .list (valueCodeList vs) .int
-  -- No constant and no item of a counted loop is an error either.
+  -- No constant and no item of a counted loop is an error or a panic either.
   | .err e => errCode e
+  | .fault p => .ext (.fault p) []
 
 def valueCodeFields : List (String × Eval.Val) → List (String × IR.Expr)
   | [] => []
@@ -356,7 +357,7 @@ def constType (ctx : Ctx) (type : Option Expr) (v : Eval.Val) : Option Ty :=
     | none, .int _ => some .untyped
     | none, .bool _ => some .bool
     | none, .str _ => some .string
-    | none, .pair .. | none, .strct _ | none, .slice _ | none, .err _ => none
+    | none, .pair .. | none, .strct _ | none, .slice _ | none, .err _ | none, .fault _ => none
     | some te, _ => resolveType ctx te
   match t?, v with
   | some t, .int n => if t.isInt && -2 ^ 63 ≤ n && n < 2 ^ 63 then some t else none
@@ -397,7 +398,7 @@ def tested : IR.Expr → List IR.Expr
 /-- The checks of `c`, in the order in which Go makes them: the divisors of
 its divisions, and `Go.indexFault s i` for each index `s[i]`. A statement
 that evaluates `c` panics in Go exactly when one of them fails, a divisor
-when it is zero and an index when its message is not empty, and the first
+when it is zero and an index when it is not `none`, and the first
 that fails gives the panic. Go makes each check when it evaluates the
 expression, so after the operands and in the order of evaluation. The
 translator refuses a check that Go might not make: one in the right operand
@@ -450,8 +451,8 @@ def zeroTest : List IR.Expr → IR.Expr
   | [d] => .eq d (.int 0)
   | ds => anyZero ds
 
-/-- The message of Go's panic for a division by zero. -/
-def panicCode : IR.Expr := .string "runtime error: integer divide by zero"
+/-- Go's panic for a division by zero. -/
+def panicCode : IR.Expr := .ext (.fault (some .divideByZero)) []
 
 /-- The check is the test of an index, rather than a divisor. -/
 def isIndexCheck : IR.Expr → Bool
@@ -466,18 +467,20 @@ def isUpTo : IR.Expr → Bool
   | .ext .upTo _ => true
   | _ => false
 
-/-- The test that the check `k` fails, and the message of the panic. -/
+/-- The test that the check `k` fails, and its panic. -/
 def failTest (k : IR.Expr) : IR.Expr :=
-  if isIndexCheck k then .ne k (.string "") else .eq k (.int 0)
+  if isIndexCheck k then .ext .isFault [k] else .eq k (.int 0)
 
-def failMessage (k : IR.Expr) : IR.Expr :=
-  if isIndexCheck k then k else panicCode
+def failPanic : IR.Expr → IR.Expr
+  | .ext .indexFault _ | .ext .sliceFault _ => .ext (.fault (some .indexOutOfRange)) []
+  | .ext .sliceFromFault _ => .ext (.fault (some .sliceOutOfRange)) []
+  | _ => panicCode
 
 /-- The checks `ks` in order, before `body`: the first that fails throws its
 panic, after the output evaluates `c`. -/
 def checkChain (c : IR.Expr) : List IR.Expr → IR.Body → IR.Body
   | [], body => body
-  | k :: ks, body => .ite (failTest k) (.throw (.ext .after [c, failMessage k])) (checkChain c ks body)
+  | k :: ks, body => .ite (failTest k) (.throw (.ext .after [c, failPanic k])) (checkChain c ks body)
 
 /-- `body`, after the checks of `c`, which `body` evaluates first. When a
 check fails, the output evaluates `c` and throws Go's panic. `c` divides by
@@ -1920,7 +1923,7 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     -- would hide.
     if ctx.program.names.contains "throw" then reject sp "the package declares 'throw'"
     let b ← translateTop ctx env result true body
-    return (.function name (ps.map fun (n, t) => (n, t.lean)) (.except .string result.lean) b,
+    return (.function name (ps.map fun (n, t) => (n, t.lean)) (.except (.ext .panic) result.lean) b,
       ⟨name, ps.map (·.2), result, true⟩)
   | .func sp .. => reject sp "only a function with a body and no receiver can be pure"
   | .gen _ => throw "not a function"

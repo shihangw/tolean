@@ -586,35 +586,47 @@ theorem firstFault_ints : ∀ {vs : List Val}, Ints vs →
     · have : Val.int i ≠ Val.int 0 := by simpa using hi
       simp [firstFault, fault, hi, ih, eq_comm, this]
 
+theorem panicCode_eval (ρ : Eval.Env) : IR.Expr.eval fs fuel ρ panicCode = some Eval.divideByZero := by
+  simp [panicCode, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Eval.divideByZero]
+
 /-- The test of one check: whether it fails, and the panic when it does. -/
 theorem failTest_eval {ρ : Eval.Env} {k : IR.Expr} {t : Bool}
     (h : IR.Expr.eval fs fuel ρ (failTest k) = some (.bool t)) :
     ∃ w, IR.Expr.eval fs fuel ρ k = some w ∧ (t = false ↔ fault w = none) ∧
-      ∀ x, IR.Expr.eval fs fuel ρ (failMessage k) = some x → t = true → fault w = some x := by
+      ∀ x, IR.Expr.eval fs fuel ρ (failPanic k) = some x → t = true → fault w = some x := by
   unfold failTest at h
-  unfold failMessage
   split at h
   · next hk =>
-    simp only [hk, ↓reduceIte]
-    obtain ⟨x, y, r, hx, hy, he, hr⟩ := out_ne h
-    simp only [IR.Expr.eval, Option.some.injEq] at hy
-    subst hy
-    injection hr with hr
-    subst hr
-    cases x <;> simp [Eval.eqVal] at he
+    obtain ⟨w, hw, happ⟩ := out_ext1 h
+    cases w <;> simp only [IR.ExprExt.apply, reduceCtorEq, Option.some.injEq, Val.bool.injEq] at happ
     next m =>
-    subst he
-    refine ⟨_, hx, ?_, fun x hx' ht => ?_⟩
-    · by_cases hm : m = "" <;> simp [fault, hm]
-    · rw [hx] at hx'
-      cases hx'
-      by_cases hm : m = "" <;> simp_all [fault]
+    refine ⟨_, hw, by subst happ; cases m <;> simp [fault], fun x hx ht => ?_⟩
+    subst happ
+    unfold isIndexCheck at hk
+    split at hk <;> first | (cases hk; done) | skip
+    all_goals
+      simp only [failPanic, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply, Option.bind_eq_bind,
+        Option.bind_some, Option.some.injEq] at hx
+      subst hx
+      rw [IR.Expr.eval] at hw
+      obtain ⟨vs, _, happ⟩ := Option.bind_eq_some_iff.mp hw
+      unfold IR.ExprExt.apply at happ
+      split at happ <;> first
+        | contradiction
+        | (cases happ
+           simp only [indexFault, sliceFault, sliceFromFault] at ht ⊢
+           split at ht
+           · cases ht
+           · next hn => simp [fault, hn])
   · next hk =>
-    simp only [hk, Bool.false_eq_true, ↓reduceIte]
+    have hp : failPanic k = panicCode := by
+      unfold failPanic
+      split <;> simp_all [isIndexCheck]
+    rw [hp]
     obtain ⟨i, hi, ht⟩ := eqZero_eval fs fuel h
     refine ⟨_, hi, ?_, fun x hx ht' => ?_⟩
     · by_cases h0 : i = 0 <;> cases t <;> simp_all [fault]
-    · simp only [panicCode, IR.Expr.eval, Option.some.injEq] at hx
+    · simp only [panicCode_eval, Option.some.injEq] at hx
       subst hx
       have := ht.mp ht'
       simp [fault, this, Eval.divideByZero]
@@ -1092,7 +1104,7 @@ theorem guarded_cases {env : Pure.Env} {c : IR.Expr} {st : Stmt} {body : IR.Body
         simp only [↓reduceIte] at hex
         obtain ⟨w, hw, hthrow⟩ := out_let fs fuel hex
         obtain ⟨m, hm, rfl⟩ := out_throw fs fuel hthrow
-        simp only [panicCode, IR.Expr.eval, Option.some.injEq] at hm
+        simp only [panicCode_eval, Option.some.injEq] at hm
         subst hm
         obtain ⟨ds, hds, hpanic⟩ := hz ρs ρo w ha hs hw
         rw [hvs] at hds

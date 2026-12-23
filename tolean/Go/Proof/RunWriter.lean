@@ -12,7 +12,7 @@ then `v₁ = t₁`, and so on, where `t₁` to `tₙ` are names that no Go code 
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m m' : Store} {E : Eval.Env} {κ : List Kind}
 
@@ -327,7 +327,7 @@ def Called (p : Program) (O : Nat → Prop) {S : Sigs} (b : Base p S.start) (rs 
   match x with
   | some (.ok v) => ∃ us m' vs ss E', y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
       Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R
-  | some (.error _) => ∃ e m', y = some (.error e, m')
+  | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
   | none => True
 
 theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
@@ -356,8 +356,8 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     fun n => evalMulti_call n R sp s' args (hn.2.trans hG) hfn
   rcases hx : Eval.evalList q f E args with _ | e | vs <;> rw [hx] at h
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
-    exact run_error ⟨n₁, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨e, m', h, hp⟩ := h
+    exact run_error ⟨n₁, h⟩ ⟨e, m', rfl, hp⟩
   · obtain ⟨ws, m₁, h, hv, hm⟩ := h
     have s₁ := s.grow hm
     obtain ⟨n₂, hc⟩ := hcall ss vs ws m₁ O (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hv
@@ -486,10 +486,10 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
   obtain ⟨n, h⟩ := h
   rcases he : Eval.eval q f E e with _ | v | v <;> rw [he] at h
   · exact ⟨0, by rw [Eval.assignValues, he]; trivial⟩
-  · obtain ⟨e', m', h⟩ := h
+  · obtain ⟨e', m', h, hp⟩ := h
     refine run_error ⟨n, h⟩ ?_
     rw [Eval.assignValues, he]
-    exact ⟨e', m', rfl⟩
+    exact ⟨e', m', rfl, hp⟩
   · obtain ⟨us, m', vs, ss, E', h, rfl, hr, hs, h1, h2⟩ := h
     have hlen : (vs ++ ss.map (·.2)).length = xs.length := by
       have := congrArg List.length hs.names

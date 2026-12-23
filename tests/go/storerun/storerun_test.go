@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"tolean/tests/go/internal/panickind"
 )
 
 var functions = map[string]func() int{
@@ -79,27 +81,13 @@ var functions = map[string]func() int{
 	"ErrorValues":           ErrorValues,
 }
 
-// kinds gives the interpreter's name for a panic, by a part of the message
-// that gc prints.
-var kinds = map[string]string{
-	"index out of range":             "indexOutOfRange",
-	"slice bounds out of range":      "sliceOutOfRange",
-	"makeslice":                      "makeSliceSize",
-	"nil pointer dereference":        "nilDereference",
-	"assignment to entry in nil map": "nilMapWrite",
-	"integer divide by zero":         "divideByZero",
-	"negative shift amount":          "negativeShift",
-}
-
 // outcome is the result of f, or the kind of its panic.
 func outcome(f func() int) (out string) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = fmt.Sprint(r)
-			for text, kind := range kinds {
-				if strings.Contains(out, text) {
-					out = kind
-				}
+			if kind, err := panickind.Of(out); err == nil {
+				out = kind
 			}
 		}
 	}()

@@ -7,25 +7,25 @@ namespace Loopexits
 
 open tolean
 
-def Pick (xs : List Int) (is : List Int) : (Except String Int) :=
+def Pick (xs : List Int) (is : List Int) : (Except Go.Panic Int) :=
   let total := (0 : Int)
   (List.foldlM
       (fun (total : Int) (i : Int) =>
-        if (Go.sliceFault xs i) ≠ "" then
-          throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+        if (Go.sliceFault xs i).isSome then
+          throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) Go.Panic.indexOutOfRange)
         else
           let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
           pure total)
       total is) >>= fun total =>
   (pure total)
 
-def Quotients (xs : List Int) (d : Int) : (Except String Int) :=
+def Quotients (xs : List Int) (d : Int) : (Except Go.Panic Int) :=
   let total := (0 : Int)
   (List.foldlM
       (fun (total : Int) (x : Int) =>
         if d = (0 : Int) then
           let _ := (Go.wrap64 (total + (Go.wrap64 (Int.tdiv x d))))
-          throw ("runtime error: integer divide by zero")
+          throw Go.Panic.divideByZero
         else
           let total := (Go.wrap64 (total + (Go.wrap64 (Int.tdiv x d))))
           pure total)
@@ -44,21 +44,21 @@ def FirstBig (xs : List Int) : Int :=
           ForInStep.yield best))
   best
 
-def PickUntil (xs : List Int) (is : List Int) : (Except String Int) :=
+def PickUntil (xs : List Int) (is : List Int) : (Except Go.Panic Int) :=
   let total := (0 : Int)
   (forIn is total
       (fun (i : Int) (total : Int) =>
         if decide (i < (0 : Int)) then
           pure (ForInStep.done total)
         else
-          if (Go.sliceFault xs i) ≠ "" then
-            throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) (Go.sliceFault xs i))
+          if (Go.sliceFault xs i).isSome then
+            throw (Go.after (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int)))) Go.Panic.indexOutOfRange)
           else
             let total := (Go.wrap64 (total + (Go.sliceAt xs i (0 : Int))))
             pure (ForInStep.yield total))) >>= fun total =>
   (pure total)
 
-def Shares (n : Int) (d : Int) : (Except String (Int × Int)) :=
+def Shares (n : Int) (d : Int) : (Except Go.Panic (Int × Int)) :=
   let s := (0 : Int)
   let c := (0 : Int)
   (forIn (Go.upTo (0 : Int) n) (s, c)
@@ -68,7 +68,7 @@ def Shares (n : Int) (d : Int) : (Except String (Int × Int)) :=
         else
           if d = (0 : Int) then
             let _ := (Go.wrap64 (s + (Go.wrap64 (Int.tdiv i d))))
-            throw ("runtime error: integer divide by zero")
+            throw Go.Panic.divideByZero
           else
             let s := (Go.wrap64 (s + (Go.wrap64 (Int.tdiv i d))))
             let c := (Go.wrap64 (c + (1 : Int)))

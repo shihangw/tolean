@@ -12,38 +12,38 @@ structure Cell where
   Col : Int := 0
 deriving Inhabited, DecidableEq
 
-def At (g : List (List Int)) (i : Int) (j : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (Go.sliceFault g i))
+def At (g : List (List Int)) (i : Int) (j : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j))
+    if (Go.sliceFault (Go.sliceAt g i ([] : List Int)) j).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt (Go.sliceAt g i ([] : List Int)) j (0 : Int)))
 
-def Width (g : List (List Int)) (i : Int) : (Except String Int) :=
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceLen (Go.sliceAt g i ([] : List Int))) (Go.sliceFault g i))
+def Width (g : List (List Int)) (i : Int) : (Except Go.Panic Int) :=
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceLen (Go.sliceAt g i ([] : List Int))) Go.Panic.indexOutOfRange)
   else
     (pure (Go.sliceLen (Go.sliceAt g i ([] : List Int))))
 
 def Square (a : Int) (b : Int) : List (List Int) :=
   ([([a, b] : List Int), ([b, a] : List Int)] : List (List Int))
 
-def Mark (a : Int) (i : Int) (j : Int) : (Except String (List (List Int))) :=
+def Mark (a : Int) (i : Int) (j : Int) : (Except Go.Panic (List (List Int))) :=
   let g := ([([(0 : Int), (0 : Int)] : List Int), ([(0 : Int), (0 : Int)] : List Int)] : List (List Int))
-  if (Go.sliceFault g i) ≠ "" then
-    throw (Go.after (Go.sliceSet g i ([a, j] : List Int)) (Go.sliceFault g i))
+  if (Go.sliceFault g i).isSome then
+    throw (Go.after (Go.sliceSet g i ([a, j] : List Int)) Go.Panic.indexOutOfRange)
   else
     let g := (Go.sliceSet g i ([a, j] : List Int))
     (pure g)
 
-def Corner (cells : List (List Cell)) : (Except String Cell) :=
-  if (Go.sliceFault cells (0 : Int)) ≠ "" then
-    throw (Go.after (Go.sliceAt (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int) ({ Row := (0 : Int), Col := (0 : Int) } : Cell)) (Go.sliceFault cells (0 : Int)))
+def Corner (cells : List (List Cell)) : (Except Go.Panic Cell) :=
+  if (Go.sliceFault cells (0 : Int)).isSome then
+    throw (Go.after (Go.sliceAt (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int) ({ Row := (0 : Int), Col := (0 : Int) } : Cell)) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int)) ≠ "" then
-      throw (Go.after (Go.sliceAt (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int) ({ Row := (0 : Int), Col := (0 : Int) } : Cell)) (Go.sliceFault (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int)))
+    if (Go.sliceFault (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int)).isSome then
+      throw (Go.after (Go.sliceAt (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int) ({ Row := (0 : Int), Col := (0 : Int) } : Cell)) Go.Panic.indexOutOfRange)
     else
       (pure (Go.sliceAt (Go.sliceAt cells (0 : Int) ([] : List Cell)) (0 : Int) ({ Row := (0 : Int), Col := (0 : Int) } : Cell)))
 

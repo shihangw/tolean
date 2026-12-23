@@ -23,19 +23,19 @@ def Sell (it : Item) : Item :=
 def Total (a : Item) (b : Item) : Int :=
   (Go.wrap64 (a.Price + b.Price))
 
-def First (items : List Item) : (Except String String) :=
-  if (Go.sliceFault items (0 : Int)) ≠ "" then
-    throw (Go.after (((Go.sliceAt items (0 : Int) ({ Name := "", Price := (0 : Int), Sold := false } : Item))).Name) (Go.sliceFault items (0 : Int)))
+def First (items : List Item) : (Except Go.Panic String) :=
+  if (Go.sliceFault items (0 : Int)).isSome then
+    throw (Go.after (((Go.sliceAt items (0 : Int) ({ Name := "", Price := (0 : Int), Sold := false } : Item))).Name) Go.Panic.indexOutOfRange)
   else
     (pure ((Go.sliceAt items (0 : Int) ({ Name := "", Price := (0 : Int), Sold := false } : Item))).Name)
 
 def Pair (a : Item) (b : Item) : List Item :=
   ([a, b] : List Item)
 
-def Replace (a : Item) (b : Item) (i : Int) : (Except String (List Item)) :=
+def Replace (a : Item) (b : Item) (i : Int) : (Except Go.Panic (List Item)) :=
   let items := ([a, a] : List Item)
-  if (Go.sliceFault items i) ≠ "" then
-    throw (Go.after (Go.sliceSet items i b) (Go.sliceFault items i))
+  if (Go.sliceFault items i).isSome then
+    throw (Go.after (Go.sliceSet items i b) Go.Panic.indexOutOfRange)
   else
     let items := (Go.sliceSet items i b)
     (pure items)

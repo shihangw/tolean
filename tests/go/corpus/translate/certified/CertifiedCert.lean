@@ -394,7 +394,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Div"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "b") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -405,7 +405,10 @@ def ir : List tolean.Go.IR.Decl :=
               (tolean.IR.Division.tdiv)
               (tolean.IR.Expr.var "a")
               (tolean.IR.Expr.var "b")])
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)
@@ -446,7 +449,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Safe"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.decide (tolean.IR.Expr.eq (tolean.IR.Expr.var "b") (tolean.IR.Expr.int 0)))
        (tolean.IR.Body.value (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.pure) [tolean.IR.Expr.int 0]))

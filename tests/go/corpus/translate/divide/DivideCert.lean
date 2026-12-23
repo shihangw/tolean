@@ -258,7 +258,7 @@ def ir : List tolean.Go.IR.Decl :=
   [tolean.IR.Decl.function
      "Quo"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "b") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -269,7 +269,10 @@ def ir : List tolean.Go.IR.Decl :=
               (tolean.IR.Division.tdiv)
               (tolean.IR.Expr.var "a")
               (tolean.IR.Expr.var "b")])
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)
@@ -282,7 +285,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Rem"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "b") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -291,7 +294,10 @@ def ir : List tolean.Go.IR.Decl :=
            (tolean.IR.Division.tmod)
            (tolean.IR.Expr.var "a")
            (tolean.IR.Expr.var "b"))
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)
@@ -302,7 +308,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Mean"
      [("total", tolean.IR.Ty.int), ("count", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "count") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -313,7 +319,10 @@ def ir : List tolean.Go.IR.Decl :=
               (tolean.IR.Division.tdiv)
               (tolean.IR.Expr.var "total")
               (tolean.IR.Expr.var "count")])
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.let
          "mean"
          (tolean.IR.Expr.ext
@@ -333,7 +342,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Ratio"
      [("a", tolean.IR.Ty.int), ("b", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
        (tolean.IR.Expr.eq (tolean.IR.Expr.var "b") (tolean.IR.Expr.int 0))
        (tolean.IR.Body.let
@@ -348,7 +357,10 @@ def ir : List tolean.Go.IR.Decl :=
                   (tolean.IR.Expr.var "a")
                   (tolean.IR.Expr.var "b")])
              (tolean.IR.Expr.int 2)))
-         (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+         (tolean.IR.Body.throw
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+             [])))
        (tolean.IR.Body.ite
          (tolean.IR.Expr.decide
            (tolean.IR.Expr.order
@@ -380,7 +392,10 @@ def ir : List tolean.Go.IR.Decl :=
                     (tolean.IR.IntOp.sub)
                     (tolean.IR.Expr.var "b")
                     (tolean.IR.Expr.int 1)]))
-             (tolean.IR.Body.throw (tolean.IR.Expr.string "runtime error: integer divide by zero")))
+             (tolean.IR.Body.throw
+               (tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+                 [])))
            (tolean.IR.Body.value
              (tolean.IR.Expr.ext
                (tolean.Go.IR.ExprExt.pure)

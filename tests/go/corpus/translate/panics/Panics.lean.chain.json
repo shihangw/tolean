@@ -3,7 +3,7 @@
  [{"sha256": "a8ae798956dc7cf5023b113c163d9ecb2923b4007dd87857ce59e84149bec2f8",
    "path": "corpus/translate/panics/panics.go"}],
  "output":
- {"sha256": "16b192bb4ff3289bfb5ac0535e6303388c89aa48aaf4b259418f79d280dd7498",
+ {"sha256": "5c8342f0f647bdd678ed65ce81d3b85cb4d46cb6f7e6799de5a9364b2c75dfe5",
   "path": "corpus/translate/panics/Panics.lean"},
  "nodes":
  [{"status": "tested",
@@ -70,5 +70,5 @@
   ["semantics", "certificate:Scaled"],
   ["certificate:Scaled", "translator"]],
  "certificate":
- {"sha256": "573a4ee13fe553fda66c79152c968668869c329444c66688b6e6d9a18283ef03",
+ {"sha256": "a39a727e32c69846a575462d9c8b1435d4dc69e7d00f3a51258ed3a753881e19",
   "path": "corpus/translate/panics/PanicsCert.lean"}}

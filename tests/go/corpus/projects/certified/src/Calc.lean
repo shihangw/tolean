@@ -16,10 +16,10 @@ def Clamp (x : Int) (lo : Int) (hi : Int) : Int :=
     else
       x
 
-def Share (total : Int) (n : Int) : (Except String Int) :=
+def Share (total : Int) (n : Int) : (Except Go.Panic Int) :=
   if n = (0 : Int) then
     let _ := (Clamp ((Go.wrap64 (Int.tdiv total n))) ((0 : Int)) total)
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Clamp ((Go.wrap64 (Int.tdiv total n))) ((0 : Int)) total))
 
