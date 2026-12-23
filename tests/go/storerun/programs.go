@@ -430,6 +430,66 @@ func PanicAfterWrite() int {
 	return s[0]
 }
 
+// The left side of an assignment is tested after the right side is evaluated,
+// also for an element of an array inside a slice or behind a pointer.
+
+func PanicArrayPointerLate() int {
+	var p *[2]int
+	z := 0
+	p[0] = 1 / z
+	return 0
+}
+
+func PanicArrayInSliceLate() int {
+	var s [][2]int
+	z := 0
+	s[0][0] = 1 / z
+	return 0
+}
+
+func PanicArrayOrder() int {
+	var s []int
+	var p *[2]int
+	s[0], p[0] = 1, 2
+	return 0
+}
+
+func PanicArrayIndexLate() int {
+	var a [2]struct{ b [3]int }
+	i, z := 7, 0
+	a[1].b[i] = 1 / z
+	return 0
+}
+
+func ArrayParts() int {
+	s := [][2]int{{1, 2}, {3, 4}}
+	p := &s[1]
+	p[0] = 5
+	(*p)[1]++
+	m := map[string][2]int{"a": {7, 8}}
+	i := 1
+	return s[1][0]*1000 + s[1][1]*100 + m["a"][i]*10 + [2]int{1, 2}[i]
+}
+
+// len, cap and range without a value do not evaluate an array.
+func UnevaluatedLen() int {
+	var s [][3]int
+	var p *[3]int
+	var e []int
+	n := 0
+	for range &s[4] {
+		n++
+	}
+	for i := range [2]int{e[0], int(e[1])} {
+		n += i
+	}
+	return n*1000 + len(&s[0])*100 + cap(&(*p))*10 + len([2]int{e[0]})
+}
+
+func failing() int { s := []int{}; return s[0] }
+
+func PanicEvaluatedLen() int { return len([2]int{failing()}) }
+
 // Package initialization. The functions below only read these variables, except
 // GlobalWrites, whose variable has no other reader, because the test runs all
 // of them in one process.

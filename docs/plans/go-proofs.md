@@ -59,7 +59,7 @@ that the specification gives it. Each one is a bug under the first rule.
 
 | Divergence | Section of the specification | Issue |
 |---|---|---|
-| Two appends to one slice with spare capacity write to separate lists, also after `xs = append(xs, 1)` | Appending to and copying slices | #547 |
+| Fixed: two appends to one slice with spare capacity wrote to separate lists. An `append` is now refused when another slice can share the array that it writes to | Appending to and copying slices | #547 |
 | Fixed: two errors with the same text compared equal. A package-level error now has an [identity](../decisions/2026-12-22-go-error-identity.md), and other comparisons of two errors are refused | Comparison operators, and the documentation of `errors.New` | #548 |
 | Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
 | Fixed: an `init` function was ignored, and so was a write by a function that the roots do not reach. A variable that the package can change before a root reads it is now refused | Package initialization | #559 |
@@ -81,7 +81,7 @@ translation writes it. A section that the audit did not probe says so.
 | Variables, the zero value | Locals of the supported types | | |
 | Boolean, numeric and string types | `bool`, `int`, `int64`, `string` | | `int8` to `int32`, the unsigned types, `byte`, `rune`, floats, complex numbers; the length of a string in bytes was not probed, because the probe needed `\u` |
 | Array types | | | All of it. Arrays are values, so an assignment copies |
-| Slice types | A list, for a slice with one name | `make` with a length, shared slices, wrong (#547) | Capacity, `cap`, a nil slice as distinct from an empty one |
+| Slice types | A list, for a slice with one name | `make` with a length | Shared slices, capacity, `cap`, a nil slice as distinct from an empty one |
 | Struct types | Structs of supported fields, `==`, zero values | | Embedded fields, a struct that a pointer reaches |
 | Pointer types | | A local pointer with no copy | A copied pointer, a pointer parameter, a nil pointer |
 | Function types | | A function parameter, as a pure Lean function | Function literals and closures |
@@ -159,9 +159,9 @@ the checks that this model replaces.
    `tolean/Go/Spec/Store.lean` has the store and its operations, with
    proofs that it behaves as memory. `tolean/Go/Spec/Run.lean` is a second
    interpreter, which runs the syntax tree over that store, with package
-   constants, variables and `init` functions. Next, a theorem will say that it agrees with
-   `Spec/Eval.lean` on the proved subset, so the existing certificates keep
-   their meaning while the trusted interpreter changes.
+   constants, variables and `init` functions. Next, a theorem will say that
+   it agrees with `Spec/Eval.lean` on the proved subset, so the existing
+   certificates keep their meaning while the trusted interpreter changes.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.

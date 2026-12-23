@@ -46,6 +46,13 @@ PanicNilMap nilMapWrite
 PanicDivide divideByZero
 PanicShift negativeShift
 PanicAfterWrite indexOutOfRange
+PanicArrayPointerLate divideByZero
+PanicArrayInSliceLate divideByZero
+PanicArrayOrder indexOutOfRange
+PanicArrayIndexLate divideByZero
+ArrayParts 5582
+UnevaluatedLen 4332
+PanicEvaluatedLen indexOutOfRange
 Constants 11523
 TypedIota 2551
 InitOrder 934512

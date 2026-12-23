@@ -326,30 +326,49 @@ def defaultType (p : Program) : Ty → Option Ty
 
 /-! ### Operands -/
 
+/-- One step from a location to a part of it. The index of an array element is
+not tested yet, and `len` is the length of the array. -/
+inductive Part where
+  | field (name : String)
+  | at (index : Int) (len : Nat)
+
+/-- The path of parts whose indices are in range. -/
+def Part.steps : List Part → Res Panic (List Step)
+  | [] => .ok []
+  | .field f :: ps => (steps ps).andThen fun ss => .ok (.field f :: ss)
+  | .at i len :: ps =>
+    if 0 ≤ i ∧ i < len then (steps ps).andThen fun ss => .ok (.elem i.toNat :: ss)
+    else .fail .indexOutOfRange
+
 /-- What an expression denotes before its value is read. An assignment
 evaluates the operands of an index expression and of a pointer indirection
 first, and it uses the location later (Go specification, "Assignment
-statements"), so a location keeps the test that can still panic. -/
+statements"), so a location keeps the tests that can still panic. This holds
+for each part of the location: `p[0] = e` on a pointer to an array is
+`(*p)[0] = e`, and `e` is evaluated before `p` is found to be `nil`. -/
 inductive Operand where
   | value (v : Val) (t : Ty)
-  | place (p : Place) (t : Ty)
-  /-- The part at `path` of the element `i` of a slice. An array variable is
-  the slice of all its elements. -/
-  | elem (s : Option SliceRef) (i : Int) (path : List Step) (t : Ty)
+  /-- The part at `path` of a variable. -/
+  | place (p : Place) (path : List Part) (t : Ty)
+  /-- The part at `path` of the element `i` of a slice. -/
+  | elem (s : Option SliceRef) (i : Int) (path : List Part) (t : Ty)
   /-- The part at `path` of what a pointer points to. -/
-  | target (p : Option Place) (path : List Step) (t : Ty)
+  | target (p : Option Place) (path : List Part) (t : Ty)
   /-- The element of a map for a key, of the type `t`. -/
   | entry (m : Option Nat) (key : Val) (t : Ty)
   | blank
 
-/-- The location of an operand that has one. -/
+/-- The location of a part of a location. -/
+def partOf (p : Place) (path : List Part) : M Place := do
+  return { p with path := p.path ++ (← ofRes (Part.steps path)) }
+
+/-- The location of an operand that has one, after its tests, from the
+outermost part to the innermost. -/
 def Operand.locate : Operand → M (Place × Ty)
-  | .place p t => return (p, t)
-  | .elem s i path t => do
-    let p ← ofRes (elemPlace s i)
-    return ({ p with path := p.path ++ path }, t)
+  | .place p path t => return (← partOf p path, t)
+  | .elem s i path t => do return (← partOf (← ofRes (elemPlace s i)) path, t)
   | .target none _ _ => throw .nilDereference
-  | .target (some p) path t => return ({ p with path := p.path ++ path }, t)
+  | .target (some p) path t => return (← partOf p path, t)
   | _ => stuck
 
 /-- The value of an operand. A key that a map does not have gives the zero
@@ -378,14 +397,16 @@ def Operand.assign (p : Program) (o : Operand) (v : TVal) : M Unit := do
     let v ← ofOption (assignable p t v)
     writes (store · l v)
 
-/-- The part of an operand at one more step. -/
-def Operand.part (o : Operand) (s : Step) (t : Ty) : Option Operand :=
+/-- A part of an operand. An element of a map has no location, so its value is
+read first. -/
+def Operand.part (p : Program) (o : Operand) (s : Part) (t : Ty) : M Operand := do
   match o with
-  | .value v _ => return .value (← v.child s) t
-  | .place p _ => some (.place { p with path := p.path ++ [s] } t)
-  | .elem r i path _ => some (.elem r i (path ++ [s]) t)
-  | .target p path _ => some (.target p (path ++ [s]) t)
-  | .entry .. | .blank => none
+  | .place a path _ => return .place a (path ++ [s]) t
+  | .elem r i path _ => return .elem r i (path ++ [s]) t
+  | .target a path _ => return .target a (path ++ [s]) t
+  | o =>
+    let (v, _) ← o.read p
+    return .value (← ofOption (v.get (← ofRes (Part.steps [s])))) t
 
 /-! ### Operators -/
 
@@ -534,7 +555,7 @@ def stripParens : Expr → Expr
 
 /-- The type of an operand. The blank identifier has none. -/
 def Operand.type : Operand → Option Ty
-  | .value _ t | .place _ t | .elem _ _ _ t | .target _ _ t | .entry _ _ t => some t
+  | .value _ t | .place _ _ t | .elem _ _ _ t | .target _ _ t | .entry _ _ t => some t
   | .blank => none
 
 /-- The parameters of one field of a parameter list, in order. -/
@@ -583,7 +604,7 @@ def assignAll (p : Program) (env : Env) (op : String) (ls : List Expr) (os : Lis
       let .ident _ x := l | stuck
       match env.head?.bind (·.lookup x) with
       | some (a, t) =>
-        (Operand.place { addr := a } t).assign p v
+        (Operand.place { addr := a } [] t).assign p v
         return env
       | none =>
         let t ← ofOption (defaultType p v.2)
@@ -594,18 +615,58 @@ def assignAll (p : Program) (env : Env) (op : String) (ls : List Expr) (os : Lis
     (os.zip vs).forM fun (o, v) => o.assign p v
     return (.normal, env)
 
-/-- An expression that has no call, no receive and no literal of a composite
-type. -/
-def isSimple : Expr → Bool
-  | .ident .. | .lit .. => true
-  | .paren _ e | .star _ e | .selector _ e _ | .unary _ _ e => isSimple e
-  | .binary _ _ a b | .index _ a b => isSimple a && isSimple b
-  | _ => false
+/-- The type that the callee of a call denotes: the call is a conversion. -/
+def calledType (p : Program) (env : Env) (f : Expr) : Option Ty :=
+  match stripParens f with
+  | .ident sp x => if (env.find x).isSome then none else typeOf p (.ident sp x)
+  | f => typeOf p f
 
-/-- The type of a variable or of a part of one, without evaluating it. -/
+/-- Whether an expression calls a function. `maybe` means that it has a call
+of `len` or `cap`, which can be a constant, or a form that this does not
+read. -/
+inductive Calls where
+  | no
+  | maybe
+  | yes
+
+def Calls.or : Calls → Calls → Calls
+  | .yes, _ | _, .yes => .yes
+  | .no, .no => .no
+  | _, _ => .maybe
+
+mutual
+
+def callsIn (p : Program) (env : Env) : Expr → Calls
+  | .ident .. | .lit .. => .no
+  | .paren _ e | .star _ e | .selector _ e _ | .unary _ _ e => callsIn p env e
+  | .binary _ _ a b | .index _ a b | .keyValue _ a b => (callsIn p env a).or (callsIn p env b)
+  | .composite _ _ es => callsInAny p env es
+  -- A conversion is not a call of a function.
+  | .call _ f args _ =>
+    if (calledType p env f).isSome then callsInAny p env args
+    else match stripParens f with
+      | .ident _ x =>
+        if (x == "len" || x == "cap") && (env.find x).isNone && !p.names.contains x then
+          Calls.maybe.or (callsInAny p env args)
+        else .yes
+      | _ => .yes
+  | _ => .maybe
+
+def callsInAny (p : Program) (env : Env) : List Expr → Calls
+  | [] => .no
+  | e :: es => (callsIn p env e).or (callsInAny p env es)
+
+end
+
+/-- The type of an operand, without evaluating it. It has every form of an
+expression without a call whose type is an array or a pointer to one. -/
 def staticType (p : Program) (env : Env) : Expr → Option Ty
   | .ident _ x => (·.2) <$> env.find x
   | .paren _ e => staticType p env e
+  | .unary _ "&" e => .ptr <$> staticType p env e
+  | .composite _ (some te) _ => typeOf p te
+  -- A conversion.
+  | .call _ f [_] _ => calledType p env f
   | .star _ e => do
     match ← under p (← staticType p env e) with
     | .ptr t => some t
@@ -627,17 +688,23 @@ def staticType (p : Program) (env : Env) : Expr → Option Ty
   | _ => none
 
 /-- The length of an array, or of what a pointer to an array points to, when
-the expression has no call. `len`, `cap` and a `range` without a value are then
-constant, and they do not evaluate it, so it cannot panic (Go specification,
-"Length and capacity" and "For statements with range clause"). -/
-def constLen (p : Program) (env : Env) (e : Expr) : Option Nat := do
-  if !isSimple e then none
-  match ← under p (← staticType p env e) with
-  | .array n _ => some n
-  | .ptr t => do
-    let .array n _ ← under p t | none
-    some n
-  | _ => none
+the expression calls no function. `len`, `cap` and a `range` without a value
+are then constant, and they do not evaluate the expression, so it cannot panic
+(Go specification, "Length and capacity" and "For statements with range
+clause"). `none` inside means that they evaluate it. It is stuck when this does
+not find out whether the expression calls a function. -/
+def constLen (p : Program) (env : Env) (e : Expr) : M (Option Nat) := do
+  let len := do
+    match ← under p (← staticType p env e) with
+    | .array n _ => some n
+    | .ptr t => do
+      let .array n _ ← under p t | none
+      some n
+    | _ => none
+  match len, callsIn p env e with
+  | none, _ | _, .yes => return none
+  | len, .no => return len
+  | _, .maybe => stuck
 
 /-- The expression with `i` for `iota` (Go specification, "Iota"). An `iota` in
 an expression of another form stays, and then the run is stuck. -/
@@ -679,7 +746,7 @@ def operand (p : Program) (fuel : Nat) (env : Env) (e : Expr) : M Operand :=
     | .ident _ x =>
       if x == "_" then return .blank
       match env.find x with
-      | some (a, t) => return .place { addr := a } t
+      | some (a, t) => return .place { addr := a } [] t
       | none =>
         -- A constant has no location, so its expression is evaluated at each
         -- use. It reads no variable.
@@ -710,13 +777,7 @@ def operand (p : Program) (fuel : Nat) (env : Env) (e : Expr) : M Operand :=
       let o ← operand p n env x
       let t ← ofOption o.type
       match ← ofOption (under p t) with
-      | .strct fs => do
-        let t ← ofOption (fs.lookup f)
-        match o with
-        | .entry .. =>
-          let (v, _) ← o.read p
-          return .value (← ofOption (v.child (.field f))) t
-        | _ => ofOption (o.part (.field f) t)
+      | .strct fs => o.part p (.field f) (← ofOption (fs.lookup f))
       | .ptr t =>
         let .strct fs ← ofOption (under p t) | stuck
         let (.ptr q, _) ← o.read p | stuck
@@ -730,24 +791,12 @@ def operand (p : Program) (fuel : Nat) (env : Env) (e : Expr) : M Operand :=
       | .slice t =>
         let (.slice s, _) ← o.read p | stuck
         return .elem s (← asInt (← eval p n env i)) [] t
-      | .array len t =>
-        match o with
-        | .value .. | .entry .. =>
-          let (v, _) ← o.read p
-          let i ← asInt (← eval p n env i)
-          if 0 ≤ i ∧ i < len then return .value (← ofOption (v.child (.elem i.toNat))) t
-          else throw .indexOutOfRange
-        | _ =>
-          let (a, _) ← o.locate
-          return .elem (some { array := a, offset := 0, len := len, cap := len })
-            (← asInt (← eval p n env i)) [] t
+      | .array len t => o.part p (.at (← asInt (← eval p n env i)) len) t
       -- `p[i]` is `(*p)[i]` for a pointer to an array.
       | .ptr t =>
         let .array len t ← ofOption (under p t) | stuck
         let (.ptr q, _) ← o.read p | stuck
-        let i ← asInt (← eval p n env i)
-        let some a := q | throw .nilDereference
-        return .elem (some { array := a, offset := 0, len := len, cap := len }) i [] t
+        return .target q [.at (← asInt (← eval p n env i)) len] t
       | .string | .untypedString =>
         let (.str s, _) ← o.read p | stuck
         let i ← asInt (← eval p n env i)
@@ -1016,12 +1065,9 @@ def builtin (p : Program) (fuel : Nat) (env : Env) (f : String) (args : List Exp
   | 0 => stuck
   | n + 1 => do
     let int ← ofOption (basicType p.impl.width "int")
-    let known := match args with
-      | [a] => constLen p env a
-      | _ => none
     match f, args with
     | "len", [a] =>
-      if let some len := known then return [(.int len, int)]
+      if let some len ← constLen p env a then return [(.int len, int)]
       let (v, t) ← eval p n env a
       match v, ← ofOption (under p t) with
       | .str s, _ => return [(.int (tolean.Go.bytes s).length, int)]
@@ -1030,7 +1076,7 @@ def builtin (p : Program) (fuel : Nat) (env : Env) (f : String) (args : List Exp
       | .map a, _ => return [(.int (← reads (mapLen · a)), int)]
       | _, _ => stuck
     | "cap", [a] =>
-      if let some len := known then return [(.int len, int)]
+      if let some len ← constLen p env a then return [(.int len, int)]
       let (v, _) ← eval p n env a
       match v with
       | .slice s => return [(.int (sliceCap s), int)]
@@ -1309,8 +1355,9 @@ def execRange (p : Program) (fuel : Nat) (env : Env) (op : Option String) (k v :
   | 0 => stuck
   | n + 1 => do
     let int ← ofOption (basicType p.impl.width "int")
-    if let (none, some len) := (v, constLen p env e) then
-      return ← rounds p n env op k v body int none 0 len
+    if v.isNone then
+      if let some len ← constLen p env e then
+        return ← rounds p n env op k v body int none 0 len
     let (x, t) ← eval p n env e
     match x, ← ofOption (under p t) with
     | .int hi, _ =>

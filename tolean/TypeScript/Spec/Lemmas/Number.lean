@@ -29,6 +29,118 @@ variable [SafeIntLaws N]
     lt a a = false := by
   simp [SafeIntLaws.lt h h]
 
+/-! ### `IsSafeInteger` -/
+
+omit [SafeIntLaws N] in
+theorem isSafeInteger_of_toSafeInt {a : N} {i : Int} (h : toSafeInt a = some i) :
+    IsSafeInteger a := by
+  simp [IsSafeInteger, h]
+
+omit [SafeIntLaws N] in
+theorem safeIntegerValue_of_toSafeInt {a : N} {i : Int} (h : toSafeInt a = some i) :
+    safeIntegerValue a = i := by
+  simp [safeIntegerValue, h]
+
+omit [SafeIntLaws N] in
+/-- The form that the laws of `SafeIntLaws` take. -/
+theorem JSNumber.IsSafeInteger.toSafeInt_eq {a : N} (h : IsSafeInteger a) :
+    toSafeInt a = some (safeIntegerValue a) := by
+  obtain ⟨i, hi⟩ := Option.isSome_iff_exists.mp h
+  simp [safeIntegerValue, hi]
+
+/-- The value of a safe integer is in the safe range. -/
+theorem JSNumber.IsSafeInteger.inRange {a : N} (h : IsSafeInteger a) :
+    InRange (safeIntegerValue a) :=
+  SafeIntLaws.toSafeInt_inRange h.toSafeInt_eq
+
+omit [SafeIntLaws N] in
+@[simp] theorem isAbsentOrSafeInteger_none : IsAbsentOrSafeInteger (none : Option N) := by
+  simp [IsAbsentOrSafeInteger]
+
+omit [SafeIntLaws N] in
+@[simp] theorem isAbsentOrSafeInteger_some {a : N} :
+    IsAbsentOrSafeInteger (some a) ↔ IsSafeInteger a := by
+  simp [IsAbsentOrSafeInteger]
+
+theorem JSNumber.IsSafeInteger.lessThan_iff {a b : N} (ha : IsSafeInteger a)
+    (hb : IsSafeInteger b) : lessThan a b ↔ safeIntegerValue a < safeIntegerValue b := by
+  simp [SafeIntLaws.lt ha.toSafeInt_eq hb.toSafeInt_eq]
+
+theorem JSNumber.IsSafeInteger.lessOrEqual_iff {a b : N} (ha : IsSafeInteger a)
+    (hb : IsSafeInteger b) : lessOrEqual a b ↔ safeIntegerValue a ≤ safeIntegerValue b := by
+  simp [SafeIntLaws.le ha.toSafeInt_eq hb.toSafeInt_eq]
+
+/-- `===` on safe integers compares their values. -/
+theorem JSNumber.IsSafeInteger.eq_iff {a b : N} (ha : IsSafeInteger a)
+    (hb : IsSafeInteger b) : eq a b = true ↔ safeIntegerValue a = safeIntegerValue b := by
+  simp [SafeIntLaws.eq ha.toSafeInt_eq hb.toSafeInt_eq]
+
+/-- `a < b` is false exactly when `b <= a`, as `NaN` is excluded. -/
+theorem JSNumber.IsSafeInteger.not_lessThan {a b : N} (ha : IsSafeInteger a)
+    (hb : IsSafeInteger b) : lt a b = false ↔ lessOrEqual b a := by
+  simp [SafeIntLaws.lt ha.toSafeInt_eq hb.toSafeInt_eq,
+    SafeIntLaws.le hb.toSafeInt_eq ha.toSafeInt_eq]
+
+/-- `a <= b` is false exactly when `b < a`, as `NaN` is excluded. -/
+theorem JSNumber.IsSafeInteger.not_lessOrEqual {a b : N} (ha : IsSafeInteger a)
+    (hb : IsSafeInteger b) : le a b = false ↔ lessThan b a := by
+  simp [SafeIntLaws.le ha.toSafeInt_eq hb.toSafeInt_eq,
+    SafeIntLaws.lt hb.toSafeInt_eq ha.toSafeInt_eq]
+
+theorem lessThan_trans {a b c : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (hc : IsSafeInteger c) (hab : lessThan a b) (hbc : lessThan b c) : lessThan a c := by
+  rw [ha.lessThan_iff hc]; rw [ha.lessThan_iff hb] at hab; rw [hb.lessThan_iff hc] at hbc; omega
+
+theorem lessOrEqual_trans {a b c : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (hc : IsSafeInteger c) (hab : lessOrEqual a b) (hbc : lessOrEqual b c) : lessOrEqual a c := by
+  rw [ha.lessOrEqual_iff hc]; rw [ha.lessOrEqual_iff hb] at hab
+  rw [hb.lessOrEqual_iff hc] at hbc; omega
+
+/-- A sum of safe integers is one when it is in range. -/
+theorem JSNumber.IsSafeInteger.add {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a + safeIntegerValue b)) : IsSafeInteger (add a b) :=
+  isSafeInteger_of_toSafeInt (SafeIntLaws.add ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+theorem safeIntegerValue_add {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a + safeIntegerValue b)) :
+    safeIntegerValue (add a b) = safeIntegerValue a + safeIntegerValue b :=
+  safeIntegerValue_of_toSafeInt (SafeIntLaws.add ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+theorem JSNumber.IsSafeInteger.sub {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a - safeIntegerValue b)) : IsSafeInteger (sub a b) :=
+  isSafeInteger_of_toSafeInt (SafeIntLaws.sub ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+theorem safeIntegerValue_sub {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a - safeIntegerValue b)) :
+    safeIntegerValue (sub a b) = safeIntegerValue a - safeIntegerValue b :=
+  safeIntegerValue_of_toSafeInt (SafeIntLaws.sub ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+theorem JSNumber.IsSafeInteger.mul {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a * safeIntegerValue b)) : IsSafeInteger (mul a b) :=
+  isSafeInteger_of_toSafeInt (SafeIntLaws.mul ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+theorem safeIntegerValue_mul {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b)
+    (h : InRange (safeIntegerValue a * safeIntegerValue b)) :
+    safeIntegerValue (mul a b) = safeIntegerValue a * safeIntegerValue b :=
+  safeIntegerValue_of_toSafeInt (SafeIntLaws.mul ha.toSafeInt_eq hb.toSafeInt_eq h)
+
+/-- `Math.min` and `Math.max` need no range condition. -/
+theorem JSNumber.IsSafeInteger.min {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b) :
+    IsSafeInteger (min a b) :=
+  isSafeInteger_of_toSafeInt (SafeIntLaws.min ha.toSafeInt_eq hb.toSafeInt_eq)
+
+theorem safeIntegerValue_min {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b) :
+    safeIntegerValue (min a b) = Min.min (safeIntegerValue a) (safeIntegerValue b) :=
+  safeIntegerValue_of_toSafeInt (SafeIntLaws.min ha.toSafeInt_eq hb.toSafeInt_eq)
+
+theorem JSNumber.IsSafeInteger.max {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b) :
+    IsSafeInteger (max a b) :=
+  isSafeInteger_of_toSafeInt (SafeIntLaws.max ha.toSafeInt_eq hb.toSafeInt_eq)
+
+theorem safeIntegerValue_max {a b : N} (ha : IsSafeInteger a) (hb : IsSafeInteger b) :
+    safeIntegerValue (max a b) = Max.max (safeIntegerValue a) (safeIntegerValue b) :=
+  safeIntegerValue_of_toSafeInt (SafeIntLaws.max ha.toSafeInt_eq hb.toSafeInt_eq)
+
 /-- ToInt32 of a safe integer that a signed 32-bit integer can hold is that
 integer, so `x | 0` leaves it as it is. -/
 theorem toInt32_of_safe {a : N} {i : Int} (h : toSafeInt a = some i)
