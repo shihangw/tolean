@@ -9,7 +9,9 @@ A package constant, a package variable that no code changes, `true`, `false` or
 of basic code. It can read package variables that other functions change, which
 `Spec/Eval.lean` passes as its first arguments. A function that changes such
 variables (`BasicWriter`) also returns their new values in `Spec/Eval.lean`, after
-its results. It can have no results. When each function that the package calls is one of these, calls of
+its results. It can have no results. A method with a value receiver (`BasicMethod`) is a
+basic function whose first parameter is the receiver. When each function and method that
+the package calls is one of these, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first, and `run_writer_agrees` says it for a
@@ -47,19 +49,30 @@ inductive BasicResults (p : Program) : List Param → List Kind → List Ty → 
     typeOf p te = some t → Holds p k t → BasicResults p rs ks ts →
       BasicResults p (("_", te) :: rs) (k :: ks) (t :: ts)
 
-/-- `g` is a function with parameters of the kinds `ks`, at least one result, of
-the kinds `rs` and without names, and a body of basic code. It only reads the
-variables of the package that code changes, which `Spec/Eval.lean` passes to it
-before its arguments. It does not hide a predeclared function or a type that
-`Spec/Eval.lean` calls. -/
-def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
-  Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
-  ∃ fn body ts sp Γ, p.funcs.lookup g = some fn ∧
+/-- `fn` is a function with parameters of the kinds `ks`, at least one result, of
+the kinds `rs` and without names, and a body of basic code. `Spec/Eval.lean` has it as `g`.
+It only reads the variables of the package that code changes, which `Spec/Eval.lean`
+passes to it before its arguments. -/
+def BasicBody (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (fn : Func) (ks rs : List Kind) : Prop :=
+  ∃ body ts sp Γ,
     q.funcs.lookup g = some ((S.passed g).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧
     BasicParams p fn.params ks ∧ (∀ x ∈ fn.params, (S.passed g).lookup x.1 = none) ∧
     BasicCode p q (S.within g) rs (paramCtx [[], (S.passed g).reverse] fn.params ks) (.list body)
       (.list fn.body) Γ
+
+/-- `g` is a function of the package with such a body. It does not hide a predeclared
+function or a type that `Spec/Eval.lean` calls. -/
+def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
+  Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
+  ∃ fn, p.funcs.lookup g = some fn ∧ BasicBody p q S g fn ks rs
+
+/-- `g` is a method of the type `T` with a value receiver and such a body, and no other type
+has a method with this name. The receiver is the first parameter. -/
+def BasicMethod (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (ks rs : List Kind) : Prop :=
+  q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
+  Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+  ∃ fn, p.methods.lookup (T, g) = some (false, fn) ∧ BasicBody p q S (Eval.methodName T g) fn ks rs
 
 /-- `g` is a function like those of `BasicFunc` that assigns a variable of the package
 that code changes, itself or through a call. It can have no results.
@@ -394,7 +407,50 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   · trivial
   · trivial
 
-/-- Calls of basic functions agree, in each store that has what the package has
+/-- A call of a function with a basic body agrees, when the calls in it do. -/
+theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome) {f : Nat} (ih : CallsAgree p q S f)
+    {g : String} {fn : Func} {ks rs : List Kind} (h : BasicBody p q S g fn ks rs) :
+    CallAgrees p q S (f + 1) g fn ks rs := by
+  obtain ⟨body, ts, sp, Γ, h4, h5, h6, h7, h9, hps, hb⟩ := h
+  intro ss vs ws m O hm hf hsh hv
+  have hl := hv.length
+  have hp := h9.length
+  have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
+    .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+  let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, by simp [Sigs.within],
+    by simp [Sigs.within], by simp [Sigs.within], O, hf, O⟩
+  have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    ⟨by simpa using start, .function (c := []) (fun x k hx =>
+        have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+  have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
+    rw [Sigs.within, lookup_reverse hsh.nodup]
+    exact hps x hx
+  obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hpr hv s
+  obtain ⟨n, h⟩ := code_agrees (S := S.within g) hw ih hb s
+  refine ⟨n + 1, ?_⟩
+  have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq,
+    show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block, zip_params hsh.names]
+  simp only [evalCode, runCode] at h
+  rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
+    _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
+  · trivial
+  · trivial
+  · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain rfl : ss' = [] := by simpa [Sigs.within] using hs'.names
+    rw [List.map_nil, List.append_nil]
+    obtain ⟨us', h, hr⟩ := (invoke_eq h5 h6 (by omega) hbind).2.2 h hv
+    exact ⟨us', m₂, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm.1.prefix⟩
+  · obtain ⟨e, m₂, h⟩ := h
+    exact ⟨e, m₂, (invoke_eq (O := O) h5 h6 (by omega) hbind).1 h⟩
+  · trivial
+  · trivial
+
+/-- Calls of basic functions and methods agree, in each store that has what the package has
 after it started, up to the values of the variables that code changes. The functions
 of `S.writers` change these variables, and those of `S.funcs` do not. -/
 theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.start.NoArray)
@@ -404,6 +460,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
     (slices : SlicesAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs)
+    (methods : ∀ T g ks rs, S.methods T g = some (ks, rs) → BasicMethod p q S T g ks rs)
     (valid : ∀ a ∈ S.start.changes, a < S.start.store.length)
     (state : ∀ x r, (S.state.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ S.start.changes)
     (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs) :
@@ -412,51 +469,20 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
   have names := names_agree arrays names
   induction f with
   | zero =>
-    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun T g ks k hS => ?_, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, h3, _⟩ := writers g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
-    obtain ⟨h1, h2, h2', fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
+    · obtain ⟨h1, h2, h2', fn, h3, _⟩ := methods T g ks k hS
+      exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    obtain ⟨h1, h2, h2', fn, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, slices,
-      writer_calls hw distinct globals valid state writers ih, fun g ks k hS => ?_⟩
-    obtain ⟨h1, h2, h2', fn, body, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hps, hb⟩ := funcs g ks k hS
-    refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m O hm hf hsh hv => ?_⟩
-    have hl := hv.length
-    have hp := h9.length
-    have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
-      .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-    let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, by simp [Sigs.within],
-      by simp [Sigs.within], by simp [Sigs.within], O, hf, O⟩
-    have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
-      ⟨by simpa using start, .function (c := []) (fun x k hx =>
-          have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
-          ht.copies) .empty,
-        ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
-        .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
-    have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
-      rw [Sigs.within, lookup_reverse hsh.nodup]
-      exact hps x hx
-    obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hpr hv s
-    obtain ⟨n, h⟩ := code_agrees (S := S.within g) hw ih hb s
-    refine ⟨n + 1, ?_⟩
-    have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
-    simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq,
-      show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block, zip_params hsh.names]
-    simp only [evalCode, runCode] at h
-    rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
-      _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
-    · trivial
-    · trivial
-    · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
-      obtain rfl : ss' = [] := by simpa [Sigs.within] using hs'.names
-      rw [List.map_nil, List.append_nil]
-      obtain ⟨us', h, hr⟩ := (invoke_eq h5 h6 (by omega) hbind).2.2 h hv
-      exact ⟨us', m₂, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm.1.prefix⟩
-    · obtain ⟨e, m₂, h⟩ := h
-      exact ⟨e, m₂, (invoke_eq (O := O) h5 h6 (by omega) hbind).1 h⟩
-    · trivial
-    · trivial
+      writer_calls hw distinct globals valid state writers ih, fun T g ks k hS => ?_, fun g ks k hS => ?_⟩
+    · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := methods T g ks k hS
+      exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
+    · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := funcs g ks k hS
+      exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
 
 /-! ### The start of the package -/
 
@@ -583,8 +609,8 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
       | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p (fun _ => False) rs m v us
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
-  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2 g ks rs hS
-  obtain ⟨_, _, _, fn', _, _, _, _, hfn', _, hd, _⟩ := hb
+  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2.2 g ks rs hS
+  obtain ⟨_, _, _, fn', hfn', _, _, _, _, _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
   obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (fun _ => False) (.of_prefix (List.prefix_refl _)) (fun _ h => h.elim)
     hsh hv

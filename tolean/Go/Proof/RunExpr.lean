@@ -6,7 +6,7 @@ The two interpreters agree on basic expressions.
 A basic expression (`Basic`) reads variables and package constants of the
 types `int`, `int64`, `string` and `bool`, or of a type over one of them, and
 constants without a type. It combines them with literals, the operators of the
-proved subset and calls of functions. It also has literals of struct types
+proved subset and calls of functions, and of methods whose receiver is a struct. It also has literals of struct types
 whose fields have these types, and reads a field of a variable. For a slice
 variable `x` whose elements have these types, it has `x[i]`, `len(x)`, `x[a:]` and
 `x[:]`. It makes new slices with `[]T{e, …}` and `make`. When
@@ -118,7 +118,7 @@ theorem Runs.up {α β : Type} {P : Store → α → β → Prop} {x : Core.Res 
 /-- A variable of the type `t` holds values of the kind `k`. No variable has
 an untyped constant. -/
 def Holds (p : Program) : Kind → Ty → Prop
-  | .strct ks, t => ∃ ts, under p t = some (.strct ts) ∧
+  | .strct T ks, t => t = .named T ∧ ∃ ts, under p t = some (.strct ts) ∧
     FieldTypes p ks ts
   | .slice k, t => ∃ u, under p t = some (.slice u) ∧ HoldsScalar p k u
   | k, t => HoldsScalar p k t
@@ -172,9 +172,9 @@ theorem Has.typed {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | str => exact .str (.inl ht)
   | err => obtain rfl : t = .error := ht; exact .err
   | nil => exact ht.elim
-  | strct _ h =>
-    obtain ⟨ts, hu, ht⟩ := ht
-    exact .strct hu (h.retype ht)
+  | strct _ _ h =>
+    obtain ⟨hT, ts, hu, ht⟩ := ht
+    exact .strct hT hu (h.retype ht)
   | slice _ _ hb hr h ha =>
     obtain ⟨u, hu, ht⟩ := ht
     exact .slice hu ht hb hr (h.retype ht) ha
@@ -197,8 +197,8 @@ theorem Has.same {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | str h =>
     refine assignable_typed (u := .string) ht (by simp) ?_ ?_ <;> rintro rfl <;>
       simp [IsString] at h
-  | strct h =>
-    obtain ⟨ts, ht, _⟩ := ht
+  | strct _ h =>
+    obtain ⟨_, ts, ht, _⟩ := ht
     exact assignable_typed ht (by simp) (by rintro rfl; simp at h) (by rintro rfl; simp at h)
   | owned | held => exact ht.elim
   | slice h =>
@@ -217,7 +217,7 @@ theorem Has.stored {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty} (h : Has 
   · next e =>
     obtain ⟨_, rfl⟩ := Prod.mk.inj e
     cases h with
-    | int h | strct h | slice h | owned h | held h => first | (obtain ⟨_, h⟩ := h; simp at h) | simp at h
+    | int h | strct _ h | slice h | owned h | held h => first | (obtain ⟨_, h⟩ := h; simp at h) | simp at h
     | bool h | str h => simp [IsBool, IsString] at h
     | nil => exact absurd rfl hk
   · next e => exact (Prod.mk.inj e).1.symm
@@ -279,7 +279,7 @@ def Kind.zeroScalar : Kind → Eval.Val
 
 /-- The zero value of a kind, in `Spec/Eval.lean`. -/
 def Kind.zero : Kind → Eval.Val
-  | .strct ks => .strct (ks.map fun (f, k) => (f, k.zeroScalar))
+  | .strct _ ks => .strct (ks.map fun (f, k) => (f, k.zeroScalar))
   | .slice _ | .owned _ | .held .. => .slice []
   | k => k.zeroScalar
 
@@ -324,10 +324,10 @@ theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
   | str =>
     have hu : under p t = some .string := h
     exact ⟨.str "", by show zeroAt p 64 t = _; rw [zeroAt]; simp [hu], .str (.inl h)⟩
-  | strct ks =>
-    obtain ⟨ts, hu, ht⟩ := h
+  | strct T ks =>
+    obtain ⟨hT, ts, hu, ht⟩ := h
     obtain ⟨ws, hws, h⟩ := zero_fields ht 62
-    refine ⟨.strct ws, ?_, .strct hu h⟩
+    refine ⟨.strct ws, ?_, .strct hT hu h⟩
     show zeroAt p 64 t = _
     rw [zeroAt]
     simp only [hu, Option.bind_eq_bind, Option.bind_some, hws]
@@ -394,6 +394,9 @@ structure Sigs where
   /-- The kinds of the constants, of the package variables that no code changes, and
   of `true`, `false` and `nil`. -/
   names : String → Option Kind := fun _ => none
+  /-- The kinds of the parameters and of the results of each method with a value receiver, for
+  the name of its type and its own. The receiver is the first parameter. -/
+  methods : String → String → Option (List Kind × List Kind) := fun _ _ => none
   /-- The fields of the struct types. -/
   structs : String → Option (List (String × Kind)) := fun _ => none
   /-- The code can call the predeclared `len`. -/
@@ -509,7 +512,7 @@ def StructsAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
   ∀ T ks, S.structs T = some ks → (ks.map (·.1)).Nodup ∧
     (∃ fs, q.structs.lookup T = some fs ∧ fs.map (·.1) = ks.map (·.1) ∧
       fs.map (fun f => Eval.basicZeroOf q f.2) = ks.map fun f => some f.2.zeroScalar) ∧
-    ∀ s, ∃ t, typeOf p (.ident s T) = some t ∧ Holds p (.strct ks) t
+    ∀ s, ∃ t, typeOf p (.ident s T) = some t ∧ Holds p (.strct T ks) t
 
 /-- When the code calls `len`, the package does not declare that name. -/
 def LenAgrees (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
@@ -555,21 +558,42 @@ def WritersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
       Vals p O m ks vs ws → ∃ n, Changes p O S rs m (applyFunc q f g (ss.map (·.2) ++ vs))
         (invoke p n fn ws false m)
 
+/-- A call of the function `fn` in `Spec/Run.lean` agrees with one of `g` in
+`Spec/Eval.lean`, which has the fuel `f` and passes the variables that code changes first. -/
+def CallAgrees (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) (g : String) (fn : Func)
+    (ks rs : List Kind) : Prop :=
+  ∀ ss vs ws m O, S.start.In m → S.start.Fits O m → Shared p O m (S.passed g) ss → Vals p O m ks vs ws →
+    ∃ n, Runs (Returns p O rs) m (applyFunc q f g (ss.map (·.2) ++ vs)) (invoke p n fn ws false)
+
+/-- Calls of the methods of `S` agree. `Spec/Run.lean` finds a method by the type of the
+receiver, and `Spec/Eval.lean` by the name alone, which no other type then declares. -/
+def MethodsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
+  ∀ T g ks rs, S.methods T g = some (ks, rs) →
+    q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
+    Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+    ∃ fn, p.methods.lookup (T, g) = some (false, fn) ∧ CallAgrees p q S f (Eval.methodName T g) fn ks rs
+
 /-- The names and the struct types of `S` agree, and its functions are functions of the package in
 both. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ SlicesAgree p q S ∧
-  WritersAgree p q S f ∧
+  WritersAgree p q S f ∧ MethodsAgree p q S f ∧
   ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
-    ∃ fn, p.funcs.lookup g = some fn ∧ ∀ ss vs ws m O, S.start.In m →
-      S.start.Fits O m → Shared p O m (S.passed g) ss → Vals p O m ks vs ws →
-      ∃ n, Runs (Returns p O rs) m (applyFunc q f g (ss.map (·.2) ++ vs)) (invoke p n fn ws false)
+    ∃ fn, p.funcs.lookup g = some fn ∧ CallAgrees p q S f g fn ks rs
 
 /-- The function at hand has the variables that a call of `g` passes. -/
 def Sigs.Callable (S : Sigs) (g : String) : Prop :=
   (S.state.map (·.1)).Nodup ∧ ∀ x k, (S.passed g).lookup x = some k → S.start.shared.lookup x = some k
+
+/-- `x` can be the receiver of a method call: a variable, a call or a literal, but not the
+name of a package. The kinds that `Basic` gives leave out only variables with such a name. -/
+def receiver : Expr → Bool
+  | .ident _ x => x != "errors" && x != "fmt"
+  | .paren _ e => receiver e
+  | .call .. | .composite .. => true
+  | _ => false
 
 /-- `Keyed fs es elts`: the elements `elts` of a struct literal are `f: e` for the
 names `fs` and the expressions `es`. -/
@@ -610,8 +634,8 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | name {s : Span} {x : String} {k : Kind} : S.names x = some k → Γ x = none →
     Basic S Γ (.ident s x) k
   /-- `x.f` for a variable `x`. -/
-  | field {s s' : Span} {x f : String} {ks : List (String × Kind)} {k : Kind} :
-    Γ x = some (.strct ks) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
+  | field {s s' : Span} {x f : String} {T : String} {ks : List (String × Kind)} {k : Kind} :
+    Γ x = some (.strct T ks) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
   /-- `x[i]` for a slice variable `x`. -/
   | index {s s' : Span} {x : String} {i : Expr} {kx k ki : Kind} :
     Γ x = some kx → kx.Elems k → Takes .int ki → Basic S Γ i ki →
@@ -659,6 +683,14 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
       (∀ i (h : i < args.length) (h' : i < ks'.length), Basic S Γ args[i] ks'[i]) →
       (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) →
       Basic S Γ (.call s (.ident s' g) args false) k
+  /-- `x.g(e, …)` for a struct `x`. -/
+  | method {s s' : Span} {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr}
+      {ks ks' : List Kind} {k : Kind} :
+    S.methods T g = some (.strct T fs :: ks, [k]) → S.Callable (Eval.methodName T g) → receiver x = true →
+      Basic S Γ x (.strct T fs) → args.length = ks.length → ks'.length = ks.length →
+      (∀ i (h : i < args.length) (h' : i < ks'.length), Basic S Γ args[i] ks'[i]) →
+      (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) →
+      Basic S Γ (.call s (.selector s' x g) args false) k
   /-- `errors.New(e)`. -/
   | errorsNew {s s' s'' : Span} {e : Expr} :
     "errors" ∈ S.imports → Γ "errors" = none → Basic S Γ e .str →
@@ -676,14 +708,14 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
       (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
       (∀ i (h : i < fs.length) (h' : i < ks'.length),
         ∃ k, ks.lookup fs[i] = some k ∧ Takes k ks'[i]) →
-      Basic S Γ (.composite s (some (.ident s' T)) elts) (.strct ks)
+      Basic S Γ (.composite s (some (.ident s' T)) elts) (.strct T ks)
   /-- `T{e, …}`, with a value for each field. -/
   | listed {s s' : Span} {T : String} {ks : List (String × Kind)} {es : List Expr}
       {ks' : List Kind} :
     S.structs T = some ks → es ≠ [] → es.length = ks.length → ks'.length = ks.length →
       (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
       (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i].2 ks'[i]) →
-      Basic S Γ (.composite s (some (.ident s' T)) es) (.strct ks)
+      Basic S Γ (.composite s (some (.ident s' T)) es) (.strct T ks)
 
 /-- The variables that `Γ` has are in both environments, with the same values,
 and the only others are the variables of the package, in `R`. `m` is the store
@@ -1691,6 +1723,172 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     rcases ns with _ | ⟨a, _ | ⟨b, _ | _⟩⟩ <;>
       simp [Operand.read, hzr] <;> (funext m; rfl)
 
+/-- The operand of a receiver is a value or a whole variable, so reading it does not panic. -/
+theorem operand_receiver {R : Env} : ∀ (x : Expr) (n : Nat) {m m' : Store} {o : Operand}, receiver x = true →
+    operand p n R x m = some (.ok o, m') → (∃ v t, o = .value v t) ∨ (∃ a t, o = .place { addr := a } [] t) ∨
+      o = .blank
+  | _, 0, _, _, _, _, h => by cases h
+  | .paren _ e, n + 1, _, _, _, hx, h => by
+    rw [operand] at h
+    exact operand_receiver e n (by simpa [receiver] using hx) h
+  | .ident s x, n + 1, m, m', o, _, h => by
+    unfold operand at h
+    dsimp only at h
+    split at h
+    · cases h; exact .inr (.inr rfl)
+    · split at h
+      · cases h; exact .inr (.inl ⟨_, _, rfl⟩)
+      · split at h
+        · rw [pure_bind, bind_apply] at h
+          rcases he : eval p n [p.globals] _ _ with _ | ⟨_ | _, _⟩ <;> rw [he] at h
+          · cases h
+          · cases h
+          · dsimp only at h
+            split at h
+            · cases h; exact .inl ⟨_, _, rfl⟩
+            · rw [bind_apply] at h
+              rcases ht : typeOf p _ with _ | t <;> rw [ht] at h
+              · cases h
+              · simp only [ofOption, pure_apply] at h
+                rw [bind_apply] at h
+                split at h
+                · cases h
+                · cases h
+                · cases h; exact .inl ⟨_, _, rfl⟩
+        · split at h
+          · cases h
+          · split at h <;> first | (cases h; exact .inl ⟨_, _, rfl⟩) | cases h
+  | .call .., n + 1, m, m', o, _, h => by
+    rw [operand, bind_apply] at h
+    split at h
+    · cases h
+    · cases h
+    · split at h
+      · cases h; exact .inl ⟨_, _, rfl⟩
+      · cases h
+  | .composite _ none _, n + 1, m, m', o, _, h => by
+    unfold operand at h; cases h
+  | .composite _ (some _) _, n + 1, m, m', o, _, h => by
+    rw [operand, bind_apply] at h
+    split at h
+    · cases h
+    · cases h
+    · rw [bind_apply] at h
+      split at h
+      · cases h
+      · cases h
+      · cases h; exact .inl ⟨_, _, rfl⟩
+
+/-- A method call evaluates the receiver first, and then the arguments. -/
+theorem call_method {R : Env} {n : Nat} {s s' : Span} {x : Expr} {T g : String} {args : List Expr} {fn : Func}
+    (hx : receiver x = true) (hg : p.methods.lookup (T, g) = some (false, fn)) {m m' : Store} :
+    (∀ w, eval p (n + 1) R x m = some (.ok (w, .named T), m') →
+      call p (n + 1) R (.call s (.selector s' x g) args false) m =
+        (evalMulti p n R args >>= fun ws => invoke p n fn ((w, .named T) :: ws) false) m') ∧
+    ∀ e, eval p (n + 1) R x m = some (.error e, m') →
+      call p (n + 1) R (.call s (.selector s' x g) args false) m = some (.error e, m') := by
+  have hn : errorCall p R x g args = none := by
+    unfold errorCall
+    split
+    · split
+      · rfl
+      · split <;> simp_all [receiver]
+    · rfl
+  have reads : ∀ {o : Operand} {m₁ : Store} {r}, operand p n R x m = some (.ok o, m₁) →
+      o.read p m₁ = some r → ∃ w t, r = (.ok (w, t), m₁) ∧ o.type = some t := by
+    intro o m₁ r h hr
+    rcases operand_receiver x n hx h with ⟨v, t, rfl⟩ | ⟨a, t, rfl⟩ | rfl
+    · cases hr; exact ⟨_, _, rfl, rfl⟩
+    · have e : Operand.read p (.place { addr := a } [] t) m₁ =
+          (ofOption (load m₁ { addr := a }) >>= fun v => pure (v, t)) m₁ := by
+        simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, bind_apply, Run.reads]
+        rcases load m₁ { addr := a } with _ | _ <;> rfl
+      rw [e, bind_apply] at hr
+      rcases hl : load m₁ { addr := a } with _ | v <;> rw [hl] at hr
+      · cases hr
+      · cases hr; exact ⟨_, _, rfl, rfl⟩
+    · cases hr
+  constructor
+  · intro w h
+    rw [eval, bind_apply] at h
+    rcases ho : operand p n R x m with _ | ⟨e | o, m₁⟩ <;> rw [ho] at h
+    · cases h
+    · cases h
+    · obtain ⟨w', t, e, ht⟩ := reads ho h
+      cases e
+      rw [call]
+      simp only [stripParens, hn]
+      rw [bind_apply, ho]
+      simp [ht, methodBase, ofOption, hg, bind_apply, h]
+  · intro e h
+    rw [eval, bind_apply] at h
+    rcases ho : operand p n R x m with _ | ⟨e | o, m₁⟩ <;> rw [ho] at h
+    · cases h
+    · cases h
+      rw [call]
+      simp only [stripParens, hn]
+      rw [bind_apply, ho]
+    · obtain ⟨w', t, e, ht⟩ := reads ho h
+      cases e
+
+/-- A method call, when the receiver and the arguments agree. -/
+theorem method_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {E : Eval.Env} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' : Span}
+    {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr} {as rs : List Kind}
+    (hS : S.methods T g = some (.strct T fs :: as, rs)) (hC : S.Callable (Eval.methodName T g))
+    (hr : receiver x = true) (hx : ∃ n, Evals p O (.strct T fs) m (Eval.eval q f E x) (eval p n R x))
+    (ha : ∀ {m'}, EnvAgrees p O S.start Γ m' E R →
+      ∃ n, Runs (fun m => Vals p O m as) m' (Eval.evalList q f E args) (evalMulti p n R args)) :
+    ∃ n, Runs (Returns p O rs) m (Eval.eval q f E (.call s (.selector s' x g) args false))
+      (call p n R (.call s (.selector s' x g) args false)) := by
+  obtain ⟨hq, hw, hs, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1 T g _ rs hS
+  obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
+  have hn : Eval.pkgCall q E x g args = none := by
+    unfold Eval.pkgCall
+    split
+    · simp_all [receiver]
+    · rfl
+  have hE : Eval.eval q f E (.call s (.selector s' x g) args false) =
+      (Eval.eval q f E x).andThen fun v => (Eval.evalList q f E args).andThen fun vs =>
+        applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ v :: vs) := by
+    rw [Eval.eval]
+    simp only [hn, hq, hw, Bool.false_eq_true, if_false]
+    rw [callFunc_eq q f E _ _ hss, Eval.evalList]
+    rcases Eval.eval q f E x with _ | _ | v
+    · rfl
+    · rfl
+    · rcases Eval.evalList q f E args with _ | _ | vs <;> rfl
+  rw [hE]
+  obtain ⟨n₁, h⟩ := Runs.up hx (eval_mono R x)
+  rcases hv : Eval.eval q f E x with _ | e | v <;> rw [hv] at h
+  · exact ⟨0, trivial⟩
+  · obtain ⟨e, m', h⟩ := h
+    exact ⟨n₁ + 1, e, m', (call_method hr hfn).2 e h⟩
+  · obtain ⟨⟨w, t⟩, m', h, hh, hm⟩ := h
+    obtain rfl : t = .named T := by cases hh; assumption
+    obtain ⟨n₂, h₂⟩ := Runs.bind (ha (env.mono hm)) (Le.of_succ fun n => (grows p n).evalMulti R args)
+      (g := fun n ws => invoke p n fn ((w, .named T) :: ws) false)
+      (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn _ false) le)
+      fun vs ws m₂ hm₂ hvs => hcall ss (v :: vs) ((w, .named T) :: ws) m₂ O (env.1.1.grow (hm.trans hm₂))
+        (env.1.2.grow (hm.trans hm₂).length_le) (hsh (hm.trans hm₂)) (.cons (.inl rfl) (hh.mono (.of_prefix hm₂)) hvs)
+    have hg := (call_method (s := s) (s' := s') (args := args) (n := max n₁ n₂) hr hfn).1 w
+      (eval_mono R x (Nat.succ_le_succ (Nat.le_max_left n₁ n₂)) _ _ h)
+    refine ⟨max n₁ n₂ + 1, ?_⟩
+    have mono : Mono fun n => evalMulti p n R args >>= fun ws => invoke p n fn ((w, .named T) :: ws) false :=
+      fun le => .bind (Le.of_succ (fun n => (grows p n).evalMulti R args) le)
+        fun ws => Le.of_succ (fun n => (grows p n).invoke fn _ false) le
+    have le := mono (Nat.le_max_right n₁ n₂)
+    show Runs _ m ((Eval.evalList q f E args).andThen fun vs => applyFunc q f (Eval.methodName T g)
+      (ss.map (·.2) ++ v :: vs)) _
+    generalize ((Eval.evalList q f E args).andThen fun vs => applyFunc q f (Eval.methodName T g)
+      (ss.map (·.2) ++ v :: vs)) = X at h₂ ⊢
+    rcases X with _ | e | a
+    · trivial
+    · obtain ⟨e, m₃, h₂⟩ := h₂
+      exact ⟨e, m₃, hg.trans (le _ _ h₂)⟩
+    · obtain ⟨b, m₃, h₂, h₃, h₄⟩ := h₂
+      exact ⟨b, m₃, hg.trans (le _ _ h₂), h₃, hm.trans h₄⟩
+
 theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {E : Eval.Env} {R : Env} {e : Expr} {k : Kind}
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p O S.start Γ m E R →
@@ -1708,12 +1906,12 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     unfold operand
     simp [ne, ha, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads,
       ofOption, hl]
-  | @field s s' x f ks k hx hf =>
+  | @field s s' x f T ks k hx hf =>
     intro m env
     have := env.2.1 x
     rw [hx] at this
     obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this (by simp)
-    cases hh with | @strct _ vs ws ts _ hu hfs =>
+    cases hh with | @strct _ _ vs ws ts _ _ hu hfs =>
     obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, _, hh⟩ := hfs.lookup hf
     rw [Eval.eval, Eval.eval]
     simp only [Eval.evalIdent, hv, Core.Res.ok, Core.Res.andThen, Eval.fieldOf, hv₁, Core.Res.lift]
@@ -2058,7 +2256,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     obtain ⟨hd, ⟨fields, hq, h1, h2⟩, hty⟩ := calls.2.1 T ks hS
     obtain ⟨t, hT, hh⟩ := hty s'
     obtain ⟨z, hz, hv⟩ := zero_has (m := m) hh
-    cases hv with | @strct _ _ ws ts _ hu hfs =>
+    cases hv with | @strct _ _ _ ws ts _ hN hu hfs =>
     have hmem : ∀ g ∈ fs, g ∈ ks.map (·.1) := by
       intro g hg
       obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hg
@@ -2074,13 +2272,13 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       fun us w m' _ hw => ?_
     obtain ⟨_, ws', rfl, hv⟩ := hw
     rw [structLit_keyed h1 h2 hkd hnd hmem us]
-    exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
+    exact ⟨0, _, m', rfl, .strct hN hu hv, List.prefix_refl _⟩
   | @listed s s' T ks es ks' hS hne hl hl' hb ht ih =>
     intro m env
     obtain ⟨hd, ⟨fields, hq, h1, h2⟩, hty⟩ := calls.2.1 T ks hS
     obtain ⟨t, hT, hh⟩ := hty s'
     obtain ⟨z, hz, hv⟩ := zero_has (O := O) (m := m) hh
-    cases hv with | @strct _ _ ws ts _ hu hfs =>
+    cases hv with | @strct _ _ _ ws ts _ hN hu hfs =>
     have hn := hfs.typed.names
     have hlt : es.length = ts.length := by
       have := congrArg List.length hn
@@ -2108,10 +2306,10 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       exact ⟨ks[i].2, by simpa using lookup_at hd i h, ht i h h'⟩
     · obtain ⟨hlu, ws', rfl, hv⟩ := hw
       rw [structLit_listed h1 hd hne hkn (by omega)]
-      exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
+      exact ⟨0, _, m', rfl, .strct hN hu hv, List.prefix_refl _⟩
   | @call s s' g args ks ks' k hS hC hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2 g ks [k] hS
+    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.2 g ks [k] hS
     have hn := env.2.1 g
     rw [hΓ] at hn
     obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
@@ -2127,5 +2325,18 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       (fun ws _ _ le => .bind (Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
         fun _ => .refl _)
       fun vs ws m' hm hv => (hcall ss vs ws m' O (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hv).imp fun _ h => h.one
+  | @method s s' x T g fs args ks ks' k hS hC hr _ h1 h2 _ ht ihx ih =>
+    intro m env
+    obtain ⟨n, h⟩ := method_agrees (s := s) (s' := s') calls env hS hC hr (ihx env) fun env =>
+      Runs.multi (args_agree env h1 h2 (fun i h h' => ih i h h') ht)
+    refine ⟨n + 2, ?_⟩
+    rcases hv : Eval.eval q f E (.call s (.selector s' x g) args false) with _ | _ | _ <;> rw [hv] at h
+    · trivial
+    · obtain ⟨e, m', h⟩ := h
+      exact ⟨e, m', by simp [eval, operand, bind_apply, h]⟩
+    · obtain ⟨us, m', h, ⟨vs, rfl, hw⟩, hm⟩ := h
+      cases hw with | @cons _ v w t _ _ _ hw h' =>
+      cases h'
+      exact ⟨(w, t), m', by simp [eval, operand, bind_apply, h, Operand.read], hw, hm⟩
 
 end tolean.Go.Run

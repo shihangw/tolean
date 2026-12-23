@@ -166,7 +166,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
         rw [Eval.execStmt] at h'
         unfold Eval.withValues at h'
         split at h' <;> cases h'
-    | call =>
+    | call | method =>
       rw [Eval.execStmt] at h'
       obtain ⟨_, h'⟩ := withValue_cont h'
       cases h'

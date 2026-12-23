@@ -111,8 +111,8 @@ inductive Kind where
   | err
   /-- The predeclared `nil`, as an error. -/
   | nil
-  /-- A struct with these fields, none of which is a struct. -/
-  | strct (fields : List (String × Kind))
+  /-- A struct of the type with this name and with these fields, none of which is a struct. -/
+  | strct (type : String) (fields : List (String × Kind))
   /-- A slice whose elements have this kind and are not structs or slices. -/
   | slice (elem : Kind)
   /-- A variable with a slice like that whose array no other variable has. The code
@@ -124,7 +124,7 @@ inductive Kind where
 
 /-- A value of this kind has no parts and does not refer to the store. -/
 def Kind.scalar : Kind → Bool
-  | .strct _ | .slice _ | .owned _ | .held .. => false
+  | .strct .. | .slice _ | .owned _ | .held .. => false
   | _ => true
 
 /-- `t` is a type of the kind `k`, which is a scalar. -/
@@ -133,7 +133,7 @@ def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .bool, t => IsBool p t
   | .str, t => IsString p t
   | .err, t => t = .error
-  | .const, _ | .nil, _ | .strct _, _ | .slice _, _ | .owned _, _ | .held .., _ => False
+  | .const, _ | .nil, _ | .strct .., _ | .slice _, _ | .owned _, _ | .held .., _ => False
 
 /-- The fields of a struct type have the names and the kinds of `ks`. -/
 inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
@@ -170,9 +170,9 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
     IsString p t ∨ t = .untypedString → Has p O m .str (.str s) (.str s) t
   | err {e : error} : Has p O m .err (.err e) (.err e) .error
   | nil : Has p O m .nil (.err none) (.ptr none) .untypedNil
-  | strct {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+  | strct {T : String} {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
       {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} :
-    under p t = some (.strct ts) → HasFields p O m ks vs ws ts → Has p O m (.strct ks) (.strct vs) (.strct ws) t
+    t = .named T → under p t = some (.strct ts) → HasFields p O m ks vs ws ts → Has p O m (.strct T ks) (.strct vs) (.strct ws) t
   /-- The length is an `int`. -/
   | slice {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
       {t u : Ty} :
@@ -306,7 +306,7 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
   | str h => exact .str h
   | err => exact .err
   | nil => exact .nil
-  | strct hu h => exact .strct hu (fields h)
+  | strct hT hu h => exact .strct hT hu (fields h)
   | slice hu ht hb hr h ha =>
     exact .slice hu ht hb hr (h.any ht m) fun s hs hn =>
       ha s hs ((ho _ (lt (hs ▸ hb))).mp hn)
@@ -353,7 +353,7 @@ theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w 
   | .str h => exact .str h
   | .err => exact .err
   | .nil => exact .nil
-  | .strct hu h => exact .strct hu (h.mono hm)
+  | .strct hT hu h => exact .strct hT hu (h.mono hm)
   | .slice hu ht hb hr h ha => exact .slice hu ht (hb.mono hm) hr (h.mono hm) ha
   | .owned hu ht hb hr h hw =>
     exact .owned hu ht (hb.mono hm) hr (h.mono hm) fun s hs =>
