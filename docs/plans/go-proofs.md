@@ -23,14 +23,159 @@ Each construct keeps the rules that TypeScript's do.
 
 1. **The Go specification defines the behavior.** The interpreter in
    `tolean/Go/Spec/Eval.lean` follows the section that defines the
-   construct, and a comment names it. Behavior that depends on the platform
-   or the scheduler stays refused.
+   construct, and a comment names it. Where the specification leaves a
+   choice open, the interpreter allows every permitted result, and it never
+   copies the choice of one compiler. A value that the implementation
+   defines, such as the width of `int`, is a stated setting.
 2. **The translation sees every change to state.** A value that two names
    can reach, such as the target of a pointer or the backing array of a
    slice, changes only where the translation can see the change.
 3. **The proof covers it.** Each construct extends `Pure.lean`, the IR and
    its evaluator, and the interpreter, so that `translate_sound` holds for
    programs that use it.
+
+## Audit against the specification
+
+This audit was made on 2026-12-22, against the specification for language
+version go1.27 and main at `f1bc36f9`. It ran 92 small programs, at least
+one for most sections of the specification, through the translator and
+through `go run`, and it then evaluated the Lean output.
+
+| Result | Programs |
+|---|---|
+| Refused with a reason | 59 |
+| On the proved path, and Lean agrees with Go | 12 |
+| On the string translation, and Lean agrees with Go | 11 |
+| On the string translation, and Lean gives a different result | 5 |
+| On the string translation, and Lean rejects the output | 5 |
+
+No program on the proved path gave a wrong result. Every wrong result came
+from the string translation, which no theorem covers.
+
+### Divergences
+
+These are the places where an accepted program does not get the behavior
+that the specification gives it. Each one is a bug under the first rule.
+
+| Divergence | Section of the specification | Issue |
+|---|---|---|
+| Two appends to one slice with spare capacity write to separate lists, also after `xs = append(xs, 1)` | Appending to and copying slices | #547 |
+| Two errors with the same text compare equal | Comparison operators, and the documentation of `errors.New` | #548 |
+| An untyped constant expression in a function body wraps to 64 bits | Constant expressions | #549 |
+| An `init` function is ignored | Package initialization | #559 |
+| The output does not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors | Comparison operators, Calls, Package initialization | #560 |
+| The interpreter orders index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators | Order of evaluation | Step 4 below |
+| A panic carries the message that gc prints. The specification defines no message | Run-time panics | Step 3 below |
+| `int` is 64 bits wide without a statement of that choice | Numeric types | Step 7 below |
+
+### Coverage by section
+
+"Proved" means that the proved path translates the construct and
+`translate_sound` covers it. "Unproved" means that only the string
+translation writes it. A section that the audit did not probe says so.
+
+| Section | Proved | Unproved | Refused or missing |
+|---|---|---|---|
+| Lexical elements | Integer and string literals with the simple escapes | | Rune literals, the escapes `\x` and `\u`, floating-point and imaginary literals |
+| Constants | Package constants with `iota` and the listed operators, exact | Constant expressions in a function body, wrong (#549) | Float and rune constants, shifts in a function body |
+| Variables, the zero value | Locals of the supported types | | |
+| Boolean, numeric and string types | `bool`, `int`, `int64`, `string` | | `int8` to `int32`, the unsigned types, `byte`, `rune`, floats, complex numbers; the length of a string in bytes was not probed, because the probe needed `\u` |
+| Array types | | | All of it. Arrays are values, so an assignment copies |
+| Slice types | A list, for a slice with one name | `make` with a length, shared slices, wrong (#547) | Capacity, `cap`, a nil slice as distinct from an empty one |
+| Struct types | Structs of supported fields, `==`, zero values | | Embedded fields, a struct that a pointer reaches |
+| Pointer types | | A local pointer with no copy | A copied pointer, a pointer parameter, a nil pointer |
+| Function types | | A function parameter, as a pure Lean function | Function literals and closures |
+| Interface types | | A method call on an interface parameter | `any`, interface values, type assertions, type switches |
+| Map types | | A local map from `make`, with struct keys | Map literals, `delete`, a nil map, iteration |
+| Channel types | | | All of it, by design |
+| Properties of types and values | Named types over `string` and over another named type | | Not probed further: assignability, representability and method sets rely on the program having compiled |
+| Blocks, declarations and scope | Shadowing in a block | Redeclaration in `:=` | A `:=` that redeclares one name from a call with two results |
+| Type parameter declarations | | A generic function | Constraints beyond `any` (#553) |
+| Method declarations | Value receivers | Pointer receivers on a local | Methods on non-struct types, method values and method expressions |
+| Composite literals | Structs and slices | | Arrays and maps |
+| Index expressions | Slices, with the panic | Maps | Strings were not probed |
+| Slice expressions | `xs[a:]` and `xs[:]` | | `xs[a:b]`, `xs[a:b:c]`, strings |
+| Calls | Calls of package functions | Recursion, whose output Lean rejects (#560) | Variadic parameters |
+| Arithmetic operators | `+`, `-`, `*`, `/`, `%`, with overflow, division by zero and the most negative value divided by `-1` | | Shifts, `&`, the bitwise or and xor, `&^` |
+| Comparison operators | Integers, strings, booleans, structs | Errors, wrong (#548) | Interface values, arrays, a slice with `nil` (#560) |
+| Logical operators | All three | | |
+| Address operators | | `&T{…}` into a local | Everything else |
+| Conversions | To a named string type | | Between numeric types, and between strings, bytes and runes |
+| Order of evaluation | Follows gc, see Divergences | | |
+| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | | A tuple assignment to elements, `op=` through a pointer |
+| If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
+| For statements | Counted loops and the listed condition loop | | Other condition loops, `for {}`, loops inside loops |
+| For statements with range clause | A slice, in all three forms | | An integer, a string, an array, a map, a channel, a function |
+| Return statements | One or several results | | Named results |
+| Break and continue statements | Without a label | | With a label |
+| Goto and labeled statements | | | All of it |
+| Defer statements, handling panics | | | All of it; `panic(v)` was not probed |
+| Go, select and send statements, the receive operator | | | All of it, by design |
+| Built-in functions | `len`, `append` on an owned slice, `make([]T, 0)` | `make([]T, n)` | `cap`, `copy`, `delete`, `min`, `max`; `clear` and `new` were not probed |
+| Packages | One package with imports of `errors` and `fmt` | | Several files and packages were not probed |
+| Package initialization | Constant initial values | | Dependency order (#560), `init` functions (#559) |
+| Errors | `error` as `Option GoError`, compared with `nil` | `errors.New`, `fmt.Errorf` with `%w` | `Error()`, identity (#548) |
+| Run-time panics | Index out of range, division by zero, with gc's message | | Nil dereference, nil map write, failed type assertion, negative shift |
+| System considerations | | | Package `unsafe`, by design; the width of `int` is fixed, see Divergences |
+
+## The effect model
+
+The [decision record](../decisions/2026-12-22-go-effect-model.md) replaces
+the separate check for each kind of mutable value with one model. Every Go
+function takes the world and the store, and it returns an outcome with the
+new store and the new world. Three effects exist, and each is one monad
+layer in the output.
+
+| Effect | Covers | Lean output |
+|---|---|---|
+| Store | Slices with array, offset, length and capacity; pointers; maps; package variables; captured variables | Nothing in the owner form; `StateM Store` in the later heap form |
+| Panic | Run-time panics and `panic(v)`, without a message text | `Except Panic` |
+| World | Calls on an interface parameter | State over the model of the interface |
+
+The translator writes the owner form first. It accepts a function when each
+mutable object has one owner at a time, and it writes plain lists and
+structures. The certificate proves that this output agrees with the
+interpreter, whose store has real sharing, so the ownership inference needs
+no trust. A function with real aliasing is refused until the heap form
+exists.
+
+Goroutines, channels, `select`, `sync`, `unsafe`, cgo, reflection, direct
+input and output, time and random numbers stay refused. Where the
+specification leaves a choice open, the interpreter allows every permitted
+result, and the translator accepts a function only when they all agree.
+
+The sections on local maps, local pointers and local slices below describe
+the checks that this model replaces.
+
+## Order of work
+
+1. **Stop the wrong results.** Fix #549, #548, #559, #547 and #560, or
+   refuse the program, each with a regression test. The string translation
+   does not grow in any other way.
+2. **The store in the interpreter.** Slices get a backing array, an offset,
+   a length and a capacity. Pointers and maps become addresses in the same
+   store. Package variables are initialized in dependency order, and the
+   `init` functions run after them.
+3. **Panics without text.** The outcome records that the function panics
+   and the kind of the error. The message leaves the semantics, and the
+   differential tests compare the kind.
+4. **Every permitted order.** The interpreter describes the set of results
+   that the specification permits. The translator accepts an expression
+   when its operands commute, and the rules that copy gc go away. The
+   families that #462 lists come back through this step.
+5. **The owner form.** One ownership inference replaces the checks for
+   maps, pointers and slices. Certificates against the store cover it, and
+   these constructs move to the proved path.
+6. **The world and errors.** Calls on an interface parameter become proved
+   state steps. Errors get an identity. The standard library is an
+   allow-list whose entries cite their documentation.
+7. **The width of `int`.** The value model moves from `Int` with
+   `Go.wrap64` to `Int64`, with `Int32` when the setting is 32.
+8. **Delete the string translation.** This is #558. After it, every
+   accepted function has a theorem.
+
+The feature issues #551, #552 and #554 to #557 wait for step 5 or step 6,
+because each of them would otherwise extend the string translation.
 
 ## Local maps
 
@@ -118,6 +263,10 @@ change the separate work on `switch` and `if`.
 | Done: slice expressions `xs[a:]` and `xs[:]` ([decision](../decisions/2026-12-03-go-slice-from.md)) | `Go.sliceFrom`, `List.drop` after a test of the bound | A high bound `xs[a:b]` or `xs[a:b:c]`, which can reach past the length up to the capacity; strings; `append` or `xs[i] = e` on a slice that shares its array |
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
+
+The four paragraphs below describe rules that follow gc's order of checks.
+The audit lists them as a divergence, and step 4 of the
+[order of work](#order-of-work) replaces them.
 
 An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand
 after an ordinary check in one statement is refused: gc tests the inner check first.
@@ -224,9 +373,13 @@ and the existing certificate statements must stay unchanged.
 
 ## Open questions
 
-- The interpreter assumes that `int` is 64 bits wide, as it is on every
-  64-bit platform. Should the translator refuse `int` and accept only
-  `int64`, so that a claim holds on 32-bit platforms too?
+- Decided: the width of `int` is a setting, 64 by default, and the output
+  uses `Int64` or `Int32`
+  ([decision](../decisions/2026-12-22-go-effect-model.md)).
+- Until the string translation is deleted, should a function that only it
+  can write be refused unless a flag allows it, or be written with a
+  warning? Issue #550 asks for the first. Today the function is written
+  without a warning.
 - Recursion: the proved path refuses a function that calls itself, because
   Lean would need a proof that the recursion ends. TypeScript's plan has the
   same open question.
