@@ -1005,6 +1005,28 @@ def literalFirst {A : Type} (e : Expr) (act : TM A) : TM A :=
 def newStatement : TM Unit :=
   modify fun st => { st with sawIndex := false, sawPlain := false, sawCall := false }
 
+/-- The exact value of an operator on integer constants (Go specification,
+"Constant expressions": "Constant expressions are always evaluated exactly").
+`Go.wrap64` on such an operator would wrap a value that Go does not wrap, so
+`9223372036854775807+1 > 0` would be `false`. `none` when an operand is no
+integer constant: a local, a variable, or a constant of another kind. An
+integer constant expression that `Eval.constExpr` does not evaluate is
+refused. -/
+def constFold? (e : Expr) : TM (Option (String × Ty)) := do
+  let some leaves := constLeaves e | return none
+  let st ← get
+  for n in leaves do
+    if (← lookupLocal n).isSome then return none
+    unless (st.goConsts.lookup n) matches some (_, .int _) do return none
+  match Eval.constExpr st.goNames st.goTypes st.goConsts none e with
+  | some (.int n, t) =>
+    let ty ← match t with
+      | some t => resolveType (.ident e.span t)
+      | none => pure .int
+    return some (if n < 0 then s!"({n} : Int)" else toString n, ty)
+  | some (.bool b, _) => return some (toString b, .bool)
+  | _ => fail e.span "this constant expression is not supported"
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -1129,28 +1151,6 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
     if t matches .pointer .. then fail s "a new pointer needs its own local"
     return (x, t)
   | other => fail other.span "this expression is not supported"
-
-/-- The exact value of an operator on integer constants (Go specification,
-"Constant expressions": "Constant expressions are always evaluated exactly").
-`Go.wrap64` on such an operator would wrap a value that Go does not wrap, so
-`9223372036854775807+1 > 0` would be `false`. `none` when an operand is no
-integer constant: a local, a variable, or a constant of another kind. An
-integer constant expression that `Eval.constExpr` does not evaluate is
-refused. -/
-partial def constFold? (e : Expr) : TM (Option (String × Ty)) := do
-  let some leaves := constLeaves e | return none
-  let st ← get
-  for n in leaves do
-    if (← lookupLocal n).isSome then return none
-    unless (st.goConsts.lookup n) matches some (_, .int _) do return none
-  match Eval.constExpr st.goNames st.goTypes st.goConsts none e with
-  | some (.int n, t) =>
-    let ty ← match t with
-      | some t => resolveType (.ident e.span t)
-      | none => pure .int
-    return some (if n < 0 then s!"({n} : Int)" else toString n, ty)
-  | some (.bool b, _) => return some (toString b, .bool)
-  | _ => fail e.span "this constant expression is not supported"
 
 /-- An expression where a value of type `expected` stands, so that `nil` gets
 the right zero value: `none` for an error, `[]` for a slice. -/
