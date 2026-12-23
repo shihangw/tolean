@@ -6,7 +6,8 @@ The two interpreters agree on calls of basic functions.
 A package constant, a package variable that no code changes, `true`, `false` or
 `nil` has the same value in both (`BasicName`, `names_agree`). A basic function
 (`BasicFunc`) has parameters and one or more results of basic types, and a body
-of basic code. It can read package variables that other functions change, which
+of basic code. Named results are variables at the start of the body (`ResultVars`). A
+`return` without values is left out, as in `Spec/Eval.lean`. It can read package variables that other functions change, which
 `Spec/Eval.lean` passes as its first arguments. A function that changes such
 variables (`BasicWriter`) also returns their new values in `Spec/Eval.lean`, after
 its results. It can have no results. A method with a value receiver (`BasicMethod`) is a
@@ -42,30 +43,39 @@ def paramCtx (Γ : Ctx) : List Param → List Kind → Ctx
   | (x, _) :: ps, k :: ks => paramCtx (Γ.declare x k) ps ks
   | _, _ => Γ
 
-/-- The results have no names, and types `ts` of the kinds `ks`. -/
+/-- The results have types `ts` of the kinds `ks`. -/
 inductive BasicResults (p : Program) : List Param → List Kind → List Ty → Prop where
   | nil : BasicResults p [] [] []
-  | cons {te : Expr} {t : Ty} {k : Kind} {rs : List Param} {ks : List Kind} {ts : List Ty} :
+  | cons {x : String} {te : Expr} {t : Ty} {k : Kind} {rs : List Param} {ks : List Kind} {ts : List Ty} :
     typeOf p te = some t → Holds p k t → BasicResults p rs ks ts →
-      BasicResults p (("_", te) :: rs) (k :: ks) (t :: ts)
+      BasicResults p ((x, te) :: rs) (k :: ks) (t :: ts)
+
+/-- `ds` declares a variable `var x T` for each named result. `Spec/Eval.lean` puts these
+statements before the body. -/
+inductive ResultVars : List Param → List Stmt → Prop where
+  | nil : ResultVars [] []
+  | blank {te : Expr} {rs : List Param} {ds : List Stmt} : ResultVars rs ds → ResultVars (("_", te) :: rs) ds
+  | named {x : String} {te : Expr} {rs : List Param} {ds : List Stmt} {sp sg sv : Span} :
+    ResultVars rs ds →
+      ResultVars ((x, te) :: rs) (.decl sp (.mk sg "var" [.value sv [x] (some te) []]) :: ds)
 
 /-- `fn` is a function with parameters of the kinds `ks`, at least one result, of
-the kinds `rs` and without names, and a body of basic code. `Spec/Eval.lean` has it as `g`.
+the kinds `rs`, and a body of basic code. `Spec/Eval.lean` has it as `g`.
 It only reads the variables of the package that code changes, which `Spec/Eval.lean`
 passes to it before its arguments. -/
 def BasicBody (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (fn : Func) (ks rs : List Kind) : Prop :=
-  ∃ body ts sp Γ,
+  ∃ body ds ts sp Γ, ResultVars fn.results ds ∧
     q.funcs.lookup g = some ((S.passed g).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧
     BasicParams p fn.params ks ∧ (∀ x ∈ fn.params, (S.passed g).lookup x.1 = none) ∧
     BasicCode p q (S.within g) rs (paramCtx [[], (S.passed g).reverse] fn.params ks) (.list body)
-      (.list fn.body) Γ
+      (.list (ds ++ fn.body)) Γ
 
 /-- `g` is a function of the package with such a body. It does not hide a predeclared
 function or a type that `Spec/Eval.lean` calls. -/
 def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
   Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
-  ∃ fn, p.funcs.lookup g = some fn ∧ BasicBody p q S g fn ks rs
+  (∀ s, typeOf p (.ident s g) = none) ∧ ∃ fn, p.funcs.lookup g = some fn ∧ BasicBody p q S g fn ks rs
 
 /-- `g` is a method of the type `T` with a value receiver and such a body, and no other type
 has a method with this name. The receiver is the first parameter. -/
@@ -81,14 +91,14 @@ of a body without a `return`. -/
 def BasicWriter (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
   Eval.builtin q g = none ∧ Eval.stateNames q g = S.state.map (·.1) ∧ p.globals.lookup g = none ∧
   (S.state ≠ [] ∧ (S.state.map (·.1)).Nodup) ∧
-  ∃ fn body last ts sp Γ, p.funcs.lookup g = some fn ∧
+  ∃ fn body last ds ts sp Γ, p.funcs.lookup g = some fn ∧ ResultVars fn.results ds ∧
     q.funcs.lookup g = some (S.state.map (·.1) ++ fn.params.map (·.1), .block sp (body ++ last)) ∧
     (rs ≠ [] ∧ last = [] ∨
       rs = [] ∧ ∃ s s', last = [.ret s ((S.state.map (·.1)).map (.ident s'))]) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ BasicParams p fn.params ks ∧
     (∀ x ∈ fn.params, S.state.lookup x.1 = none) ∧
     BasicCode p q S.inside rs (paramCtx [[], S.state.reverse] fn.params ks) (.list body)
-      (.list fn.body) Γ
+      (.list (ds ++ fn.body)) Γ
 
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
@@ -126,20 +136,53 @@ theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks
     rw [bind_apply, hd]
     exact hb
 
-/-- The declared results of a function do not change the environment: they have
-no names. -/
-theorem BasicResults.bind {rs : List Param} {ks : List Kind} {ts : List Ty}
-    (h : BasicResults p rs ks ts) (R : Env) (m : Store) :
-    bindParams p R (rs.map (·, none)) m = some (.ok R, m) ∧
-      rs.mapM (fun r => typeOf p r.2) = some ts := by
+theorem BasicResults.types {rs : List Param} {ks : List Kind} {ts : List Ty} (h : BasicResults p rs ks ts) :
+    rs.mapM (fun r => typeOf p r.2) = some ts := by
   induction h with
-  | nil => exact ⟨rfl, rfl⟩
-  | @cons te t k rs ks ts h1 h2 _ ih =>
-    obtain ⟨z, hz, _⟩ := zero_has (O := fun _ => False) (m := m) h2
-    refine ⟨?_, by simp [List.mapM_cons, h1, ih.2]⟩
+  | nil => rfl
+  | cons h1 _ _ ih => simp [List.mapM_cons, h1, ih]
+
+/-- Declaring the named results as a call does is like running `var x T` for each. -/
+theorem ResultVars.bind {rs : List Param} {ds : List Stmt} (h : ResultVars rs ds) :
+    ∀ {ks : List Kind} {ts : List Ty}, BasicResults p rs ks ts → ∀ (n : Nat) (R : Env) (body : List Stmt),
+      Le (execList p n R (ds ++ body)) (bindParams p R (rs.map (·, none)) >>= fun R' => execList p n R' body) := by
+  induction h with
+  | nil => intro _ _ _ n R body; exact .refl _
+  | blank _ ih =>
+    intro _ _ h n R body
+    cases h with | @cons _ te t k rs ks ts h1 h2 h =>
+    obtain ⟨z, hz, _⟩ := zero_has (O := fun _ => False) (m := []) h2
     rw [List.map_cons, bindParams]
     simp only [h1, hz, ofOption, pure_bind, declare, beq_self_eq_true, Bool.true_or, if_true]
-    exact ih.1
+    exact ih h n R body
+  | @named x te rs ds sp sg sv _ ih =>
+    intro _ _ h n R body
+    cases h with | @cons _ _ t k _ ks ts h1 h2 h =>
+    obtain ⟨z, hz, hv⟩ := zero_has (O := fun _ => False) (m := []) h2
+    have ha := (hv.same h2).1
+    rw [List.map_cons, bindParams]
+    simp only [h1, hz, ofOption, pure_bind, bind_assoc]
+    match n with
+    | 0 => intro m r h; cases h
+    | 1 => intro m r h; rw [List.cons_append, execList, exec] at h; cases h
+    | 2 => intro m r h; rw [List.cons_append, execList, exec, declareVars] at h; cases h
+    | 3 =>
+      intro m r h
+      rw [List.cons_append, execList, exec, declareVars] at h
+      simp only [h1, hz, ha, ofOption, pure_bind, bind_assoc, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil, List.zip_cons_cons, List.zip_nil_right, List.foldlM_cons, List.foldlM_nil, bne_self_eq_false,
+        Bool.false_eq_true, if_false, map_eq_pure_bind, declareVars] at h
+      rw [bind_apply] at h ⊢
+      rcases hd : declare R x z t m with _ | ⟨_ | _, _⟩ <;> rw [hd] at h
+      · cases h
+      · exact h
+      · cases h
+    | n + 4 =>
+      rw [List.cons_append, execList, exec, declareVars]
+      simp only [h1, hz, ha, ofOption, pure_bind, bind_assoc, List.map_cons, List.map_nil, List.length_cons,
+        List.length_nil, List.zip_cons_cons, List.zip_nil_right, List.foldlM_cons, List.foldlM_nil, bne_self_eq_false,
+        Bool.false_eq_true, if_false, map_eq_pure_bind, declareVars]
+      exact .bind (.refl _) fun R₁ => ((grows p (n + 3)).execList R₁ (ds ++ body)).trans (ih h (n + 4) R₁ body)
 
 /-- The values of a `return` take the types of the results. -/
 theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
@@ -149,7 +192,7 @@ theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
           Results p O m ks vs us := by
   induction h with
   | nil => intro vs ws hv; cases hv; exact ⟨rfl, [], rfl, .nil⟩
-  | @cons te t k rs ks ts _ h2 _ ih =>
+  | @cons _ te t k rs ks ts _ h2 _ ih =>
     intro vs ws hv
     cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
     obtain ⟨hl, us, hus, h⟩ := ih hvs
@@ -161,7 +204,6 @@ theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
     rw [head, pure_bind, pure_bind, bind_apply, hus]
     rfl
 
-/-- What a call does with the end of the body. -/
 theorem BasicResults.copies {rs : List Param} {ks : List Kind} {ts : List Ty}
     (h : BasicResults p rs ks ts) : ∀ k ∈ ks, k.copies := by
   induction h with
@@ -180,36 +222,54 @@ theorem Results.fewer {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} 
   | cons hv _ ih =>
     exact .cons (hv.fewer (hk _ List.mem_cons_self) ho) (ih fun k h => hk k (List.mem_cons_of_mem _ h))
 
-theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty}
-    (h1 : fn.variadic = false) (h2 : BasicResults p fn.results rs ts) {ws : List TVal}
+/-- A run that has ended with `r`. -/
+def ended {α : Type} (r : Except Panic α × Store) : M α := (fun _ => some r : StateT Store Option (Except Panic α))
+
+theorem ended_ok {α β : Type} (a : α) (m m' : Store) (f : α → M β) :
+    (ended (.ok a, m') >>= f) m = f a m' := rfl
+
+/-- What a call does with the end of the body. -/
+theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty} {ds : List Stmt}
+    (h1 : fn.variadic = false) (hd : ResultVars fn.results ds) (h2 : BasicResults p fn.results rs ts) {ws : List TVal}
     (h3 : ws.length = fn.params.length) {R : Env} {m' m₂ : Store}
     (hb : bindParams p [[], p.globals] (fn.params.zip (ws.map some)) m = some (.ok R, m')) {n : Nat} :
-    (∀ {e}, execList p n R fn.body m' = some (.error e, m₂) →
+    (∀ {e}, execList p n R (ds ++ fn.body) m' = some (.error e, m₂) →
       invoke p (n + 1) fn ws false m = some (.error e, m₂)) ∧
-    (rs = [] → ∀ {R'}, execList p n R fn.body m' = some (.ok (.normal, R'), m₂) →
+    (rs = [] → ∀ {R'}, execList p n R (ds ++ fn.body) m' = some (.ok (.normal, R'), m₂) →
       invoke p (n + 1) fn ws false m = some (.ok [], m₂)) ∧
-    ∀ {us vs R'}, execList p n R fn.body m' = some (.ok (.ret us, R'), m₂) →
+    ∀ {us vs R'}, execList p n R (ds ++ fn.body) m' = some (.ok (.ret us, R'), m₂) →
       Vals p O m₂ rs vs us → ∃ us', invoke p (n + 1) fn ws false m = some (.ok us', m₂) ∧
         Results p O m₂ rs vs us' := by
-  have start : invoke p (n + 1) fn ws false m = ((execList p n R fn.body) >>= fun
+  have start : ∀ {r}, execList p n R (ds ++ fn.body) m' = some r → ∃ R₂ : Env, invoke p (n + 1) fn ws false m =
+      (ended r >>= fun
       | (.normal, _) => if ts.isEmpty then return [] else stuck
       | (.ret [], _) =>
         (fn.results.zip ts).mapM fun ((x, _), t) => do
           if x == "_" then return (← ofOption (zero p t), t)
-          let (a, t) ← ofOption (R.find x)
+          let (a, t) ← ofOption (R₂.find x)
           return (← reads (load · { addr := a }), t)
       | (.ret vs, _) => do
         if vs.length != ts.length then stuck
         (vs.zip ts).mapM fun (v, t) => return (← ofOption (assignable p t v), t)
       | _ => stuck) m' := by
+    intro r h
+    have h := hd.bind h2 n R fn.body _ _ h
+    rw [bind_apply] at h
     rw [invoke]
     simp only [h1, h3, Bool.false_and, Bool.false_eq_true, if_false, bne_self_eq_false,
       pure_bind]
     rw [bind_apply, hb]
     dsimp only
-    rw [bind_apply, (h2.bind R m').1]
-    simp only [(h2.bind R m').2, ofOption, pure_bind]
-    rfl
+    rw [bind_apply]
+    rcases hr : bindParams p R (fn.results.map (·, none)) m' with _ | ⟨e | R₂, m₃⟩ <;> rw [hr] at h
+    · cases h
+    · cases h
+      exact ⟨[], rfl⟩
+    · refine ⟨R₂, ?_⟩
+      dsimp only at h ⊢
+      simp only [h2.types, ofOption, pure_bind]
+      rw [bind_apply, h, bind_apply, show ended r m' = some r from rfl]
+      rcases r with ⟨_ | ⟨_ | _ | _ | _ | _, _⟩, _⟩ <;> rfl
   have empty : rs = [] → fn.results = [] ∧ ts = [] := by
     rintro rfl
     generalize fn.results = as at h2
@@ -217,14 +277,18 @@ theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty}
     exact ⟨rfl, rfl⟩
   refine ⟨?_, ?_, ?_⟩
   · intro e h
-    rw [start, bind_apply, h]
+    obtain ⟨_, h⟩ := start h
+    rw [h]
+    rfl
   · intro e R' h
-    rw [start, bind_apply, h]
+    obtain ⟨_, h⟩ := start h
+    rw [h, ended_ok]
     simp [(empty e).2]
   · intro us vs R' h hv
     obtain ⟨hl, us', hu, hr⟩ := h2.convert hv
     refine ⟨us', ?_, hr⟩
-    rw [start, bind_apply, h]
+    obtain ⟨_, h⟩ := start h
+    rw [h, ended_ok]
     cases us with
     | nil =>
       cases hv
@@ -344,7 +408,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs) {f : Nat}
     (ih : CallsAgree p q S f) : WritersAgree p q S (f + 1) := by
   intro g ks rs hS
-  obtain ⟨h1, h2, h2', ⟨hne, hnd⟩, fn, body, last, ts, sp, Γ, h3, h4, hlast, h5, h6, h9, hps, hb⟩ :=
+  obtain ⟨h1, h2, h2', ⟨hne, hnd⟩, fn, body, last, ds, ts, sp, Γ, h3, hds, h4, hlast, h5, h6, h9, hps, hb⟩ :=
     writers g ks rs hS
   refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m O hm hf hsh hv => ?_⟩
   have hl := hv.length
@@ -380,7 +444,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block,
     zip_params hsh.names, exec_append]
   simp only [evalCode, runCode] at h
-  have inv := fun O' m₂ => invoke_eq (O := O') (m₂ := m₂) h5 h6 (by omega) hbind (n := n)
+  have inv := fun O' m₂ => invoke_eq (O := O') (m₂ := m₂) h5 hds h6 (by omega) hbind (n := n)
   rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
     _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
   · trivial
@@ -412,7 +476,7 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome) {f : Nat} (ih : CallsAgree p q S f)
     {g : String} {fn : Func} {ks rs : List Kind} (h : BasicBody p q S g fn ks rs) :
     CallAgrees p q S (f + 1) g fn ks rs := by
-  obtain ⟨body, ts, sp, Γ, h4, h5, h6, h7, h9, hps, hb⟩ := h
+  obtain ⟨body, ds, ts, sp, Γ, hds, h4, h5, h6, h7, h9, hps, hb⟩ := h
   intro ss vs ws m O hm hf hsh hv
   have hl := hv.length
   have hp := h9.length
@@ -443,10 +507,10 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
     obtain rfl : ss' = [] := by simpa [Sigs.within] using hs'.names
     rw [List.map_nil, List.append_nil]
-    obtain ⟨us', h, hr⟩ := (invoke_eq h5 h6 (by omega) hbind).2.2 h hv
+    obtain ⟨us', h, hr⟩ := (invoke_eq h5 hds h6 (by omega) hbind).2.2 h hv
     exact ⟨us', m₂, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm.1.prefix⟩
   · obtain ⟨e, m₂, h⟩ := h
-    exact ⟨e, m₂, (invoke_eq (O := O) h5 h6 (by omega) hbind).1 h⟩
+    exact ⟨e, m₂, (invoke_eq (O := O) h5 hds h6 (by omega) hbind).1 h⟩
   · trivial
   · trivial
 
@@ -458,7 +522,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k)
     (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
-    (slices : SlicesAgree p q S)
+    (slices : SlicesAgree p q S) (converts : ConvertsAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs)
     (methods : ∀ T g ks rs, S.methods T g = some (ks, rs) → BasicMethod p q S T g ks rs)
     (valid : ∀ a ∈ S.start.changes, a < S.start.store.length)
@@ -469,20 +533,20 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
   have names := names_agree arrays names
   induction f with
   | zero =>
-    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun T g ks k hS => ?_, fun g ks k hS => ?_⟩
-    · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, h3, _⟩ := writers g ks k hS
+    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun T g ks k hS => ?_, converts, fun g ks k hS => ?_⟩
+    · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, _, h3, _⟩ := writers g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     · obtain ⟨h1, h2, h2', fn, h3, _⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
-    obtain ⟨h1, h2, h2', fn, h3, _⟩ := funcs g ks k hS
-    exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    obtain ⟨h1, h2, h2', h2'', fn, h3, _⟩ := funcs g ks k hS
+    exact ⟨h1, h2, h2', h2'', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, slices,
-      writer_calls hw distinct globals valid state writers ih, fun T g ks k hS => ?_, fun g ks k hS => ?_⟩
+      writer_calls hw distinct globals valid state writers ih, fun T g ks k hS => ?_, converts, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
-    · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := funcs g ks k hS
-      exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
+    · obtain ⟨h1, h2, h2', h2'', fn, h3, hb⟩ := funcs g ks k hS
+      exact ⟨h1, h2, h2', h2'', fn, h3, body_agrees hw distinct globals ih hb⟩
 
 /-! ### The start of the package -/
 
@@ -609,8 +673,8 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
       | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p (fun _ => False) rs m v us
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
-  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2.2 g ks rs hS
-  obtain ⟨_, _, _, fn', hfn', _, _, _, _, _, hd, _⟩ := hb
+  obtain ⟨_, _, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2.2.2 g ks rs hS
+  obtain ⟨_, _, _, _, fn', hfn', _, _, _, _, _, _, _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
   obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (fun _ => False) (.of_prefix (List.prefix_refl _)) (fun _ h => h.elim)
     hsh hv
@@ -635,7 +699,7 @@ theorem run_writer_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f)
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
   obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.1 g ks rs hS
-  obtain ⟨_, _, _, _, fn', _, _, _, _, _, hfn', _, _, hd, _⟩ := hb
+  obtain ⟨_, _, _, _, fn', _, _, _, _, _, _, hfn', _, _, _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
   obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (fun _ => False) (.of_prefix (List.prefix_refl _)) (fun _ h => h.elim)
     hsh hv

@@ -464,11 +464,6 @@ theorem Backing.elems {s : Option Memory.SliceRef} {ws : List Memory.Val} (h : B
         rfl
     rw [hl, key _ (Nat.le_refl _), List.take_length]
 
-theorem HasElems.append {k : Kind} {t : Ty} : ∀ {vs vs' : List Eval.Val} {ws ws' : List Memory.Val},
-    HasElems p O m k t vs ws → HasElems p O m k t vs' ws' → HasElems p O m k t (vs ++ vs') (ws ++ ws')
-  | [], _, _, _, .nil, h => h
-  | _ :: _, _, _, _, .cons hv h, h' => .cons hv (h.append h')
-
 theorem HasElems.set {k : Kind} {t : Ty} {v : Eval.Val} {w : Memory.Val} (hv : Has p O m k v w t) :
     ∀ {vs : List Eval.Val} {ws : List Memory.Val} (i : Nat), HasElems p O m k t vs ws →
       HasElems p O m k t (vs.set i v) (ws.set i w)
@@ -682,6 +677,8 @@ theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree 
     cases h with
     | slice h1 h2 h3 h4 h5 =>
       exact literal_agrees calls env h1 h2 h3 h4 (fun i h h' _ env => eval_agrees calls (h4 i h h') env) h5
+    | sliceKeyed h1 h2 h3 h4 h5 h6 h7 =>
+      exact keyed_literal_agrees calls env h1 h2 h3 h4 h5 h6 (fun i h h' _ env => eval_agrees calls (h6 i h h') env) h7
     | make h1 h2 h3 h4 h5 h6 h7 h8 =>
       exact make_agrees calls env h1 h2 h3 h4 h5 h6 (fun i h h' _ env => eval_agrees calls (h7 i h h') env) h8
     | call _ _ _ h1 h2 hb =>
@@ -693,6 +690,14 @@ theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree 
         cases h
         cases hb 0 (by simp) (by simp only [List.length_cons] at h1; omega)
       · cases hn
+    | convert _ _ he =>
+      unfold makesArray at hn
+      split at hn
+      · next h => cases h
+      · next h =>
+        cases h
+        cases he
+      · cases hn
     | _ => cases hn
   obtain ⟨n, h⟩ := key
   rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
@@ -703,14 +708,6 @@ theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree 
   · obtain ⟨w, m', h, hv, hm⟩ := h
     obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
     exact ⟨n', _, m', h, ⟨w, rfl, hv⟩, hm⟩
-
-/-- An integer index. -/
-theorem Has.index {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (hk : Takes .int k)
-    (h : Has p O m k v w t) : ∃ j, v = .int j ∧ w = .int j := by
-  rcases hk with rfl | ⟨_, rfl⟩ | ⟨h', _⟩
-  · cases h; exact ⟨_, rfl, rfl⟩
-  · cases h; exact ⟨_, rfl, rfl⟩
-  · cases h'
 
 /-- The arguments of `append` take the type of the elements. -/
 theorem Vals.elems {k : Kind} {u : Ty} (hk : HoldsScalar p k u) : ∀ {n : Nat} {vs : List Eval.Val} {ws : List TVal},
@@ -765,6 +762,26 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       obtain ⟨j, rfl, _⟩ := hv.index hki
       simp only [Eval.indexString]
       split <;> exact ⟨_, rfl⟩
+  | @indexOf _ e i k ki _ hb hki hi ihe ih =>
+    intro he
+    have he' : ends e = true ∧ ends i = true := by
+      cases e <;> simp_all [ends]
+    obtain ⟨r, hr⟩ := ih he'.2
+    obtain ⟨r₀, hr₀⟩ := ihe he'.1
+    rw [Eval.eval, hr₀]
+    cases r₀ with
+    | error e => exact ⟨_, rfl⟩
+    | ok v₀ =>
+      obtain ⟨_, _, _, hh⟩ := value hb hr₀
+      obtain ⟨vs, _, _, _, rfl, _⟩ := hh.elems (.inl rfl)
+      simp only [Core.Res.andThen, hr]
+      cases r with
+      | error e => exact ⟨_, rfl⟩
+      | ok v =>
+        obtain ⟨_, _, _, hv⟩ := value hi hr
+        obtain ⟨j, rfl, _⟩ := hv.index hki
+        simp only [Eval.indexString]
+        split <;> exact ⟨_, rfl⟩
   | paren _ ih =>
     intro he
     rw [Eval.eval]
@@ -792,6 +809,7 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
             cases g₁ <;> cases g₂ <;> simp [opKind, opKind.ints] at hk <;>
               simp only [Core.Res.andThen, Eval.operate, Eval.binary, Core.Res.lift] <;>
               first | exact ⟨_, rfl⟩ | (split <;> exact ⟨_, rfl⟩))
+  | equal hop => intro he; rcases hop with rfl | rfl <;> simp [ends] at he
   | _ => intro he; simp [ends] at he
 
 end tolean.Go.Run

@@ -713,7 +713,7 @@ def makesArray : Expr → Bool
 that end too. -/
 def ends : Expr → Bool
   | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e | .index _ _ e => ends e
+  | .paren _ e | .index _ (.ident _ _) e => ends e
   | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends l && ends r
   | _ => false
 
