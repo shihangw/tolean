@@ -131,6 +131,12 @@ func F() int { base := make([]int, 0, 4); a := add(base, 1); b := add(base, 2); 
 		{"F", `type S struct{ n int }
 func (s S) Add(p []int, v int) []int { return append(p, v) }
 func F() int { s := S{}; base := make([]int, 0, 4); a := s.Add(base, 1); b := s.Add(base, 2); return a[0]*10 + b[0] }`, "", "'S.Add' appends to this argument"},
+		{"F", `type I interface{ V() int }
+func add(x I, p []int, v int) []int { _ = x.V(); return append(p, v) }
+func F(x I) int { base := make([]int, 0, 4); a := add(x, base, 1); b := add(x, base, 2); return a[0]*10 + b[0] }`, "", "'add' appends to this argument"},
+		{"F", `type I interface{ V() int }
+func down(x I, n int) int { v := x.V(); if n == 0 { return v }; w := down(x, n-1); return w }
+func F(x I) int { v := down(x, 3); return v }`, "", "a recursive function is not supported"},
 		{"F", `type S struct{ xs []int }
 func F() int { s := S{xs: make([]int, 0, 4)}; t := s; s.xs = append(s.xs, 1); t.xs = append(t.xs, 2); return s.xs[0] }`, "", "append can write to an array that another slice shares"},
 		{"F", `func F() ([]int, []int) { xs := make([]int, 0, 4); return append(xs, 7), append(xs, 8) }`, "", "append can write to an array that another slice shares"},

@@ -967,6 +967,12 @@ def guardAppending (f : FuncDef) (args : List Expr) : TM Unit := do
       unless Uses.isNewSlice a do
         fail a.span s!"'{f.name}' appends to this argument, and another name can share its array, so the argument must be a new slice"
 
+/-- The checks for every call of a function or method of the package,
+whichever way the output writes the call. -/
+def guardCall (s : Span) (f : FuncDef) (args : List Expr) : TM Unit := do
+  mustFollow s f.name
+  guardAppending f args
+
 def builtin (n : String) : TM Bool := do
   let pkg := (← get).pkg
   return (← lookupLocal n).isNone && !pkg.funcs.any (·.name == n) &&
@@ -1385,8 +1391,7 @@ type for each type parameter. When `f` can panic, its arguments run first, and
 no index may stand before the call in the statement. -/
 partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
     TM (String × List (String × Ty)) := do
-  mustFollow s f.name
-  guardAppending f args
+  guardCall s f args
   let before := (← get).sawIndex
   let mut out : Array (String ⊕ (Expr × Ty)) := #[]
   let mut typed : List (Expr × Ty × Ty) := []
@@ -1449,6 +1454,7 @@ def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
       fail e.span "an interface argument must be a pointer to a local struct"
     let some f := (← get).pkg.funcs.find? (·.name == name) | return none
     unless f.typeParams.isEmpty do fail e.span "a generic function with effects is not supported"
+    guardCall e.span f args
     let mut argStrs := #[]
     for ((_, pty), a) in f.params.zip args do
       if (← paramType f pty) == .erased then continue
@@ -1869,8 +1875,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     let pkg := (← get).pkg
     let some f := pkg.funcs.find? (·.name == name) | return none
     if let some positions := (← get).mutating.lookup name then
-      mustFollow s name
-      guardAppending f args
+      guardCall s f args
       let before := (← get).sawIndex
       let mut argStrs := #[]
       let mut targets := []
@@ -1915,8 +1920,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
       target := some (l, tn)
       argStrs := argStrs.push (← adapter a.span iface tn)
     let some (l, _) := target | return none
-    mustFollow s name
-    guardAppending f args
+    guardCall s f args
     if ((ifaceParams pkg f).filter id).length != 1 then
       fail s "only one interface argument can be a local struct"
     if (← get).panicking.contains name then fail s s!"'{name}' can panic, so it cannot take a local struct"
