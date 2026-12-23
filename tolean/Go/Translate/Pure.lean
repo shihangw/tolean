@@ -258,6 +258,25 @@ def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) := do
   let fields ← ctx.program.structs.lookup name
   if nameOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
 
+/-- Whether a value of type `t` holds an error: the type `error`, or a struct
+with such a field. Without fuel the answer is yes, which refuses. -/
+def holdsError (ctx : Ctx) : Nat → Ty → Bool
+  | 0, _ => true
+  | _ + 1, .error => true
+  | n + 1, .strct name =>
+    match structTys ctx name with
+    | some tys => tys.any fun ft => holdsError ctx n ft.2
+    | none => true
+  | _ + 1, _ => false
+
+/-- Whether `o` is `==` or `!=` on structs that hold an error. Go compares
+two errors by identity (Go specification, "Comparison operators"), and the
+values of the output do not keep it. -/
+def errorEquality (ctx : Ctx) (o : BinOp) (t : Ty) : Bool :=
+  match o, t with
+  | .eq, .strct _ | .ne, .strct _ => holdsError ctx 64 t
+  | _, _ => false
+
 /-- The zero value of a type, as code. -/
 def zeroCode : Ty → IR.Expr
   | .bool => .bool false
@@ -291,6 +310,7 @@ def errCode : tolean.Go.error → IR.Expr
   | none => .ext .errNil []
   | some (.sentinel s) => .ext .errorsNew [.string s]
   | some (.wrapped i) => .ext .errorf [errCode i]
+  | some (.named n s) => .ext .errNamed [.string n, .string s]
 
 /-- The code of a value: a literal. The translator writes it for constants,
 which are never structs, and for the items of a counted loop. -/
@@ -627,7 +647,9 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some o := BinOp.ofString? op | reject sp s!"the operator '{op}' is not supported"
       let (a, ta) ← translateExpr ctx env fuel l
       let (b, tb) ← translateExpr ctx env fuel r
-      translateBinary sp o a ta b tb
+      if errorEquality ctx o ta then
+        reject sp "Go compares the errors inside these structs by identity, which the output does not keep"
+      else translateBinary sp o a ta b tb
     -- `s[i]` on a string, a byte, or on a slice, an element, after a test of
     -- the index.
     | .index sp s i => do

@@ -851,6 +851,51 @@ def stdCallee : Expr → TM (Option String)
     return if ← stdImport q "fmt" then some "fmt.Errorf" else none
   | _ => return none
 
+/-- The text of `errors.New(text)` when the package-level variable `v` starts
+with that call of the standard library. Such a variable holds one error for
+the whole run, so its name identifies the value. -/
+def sentinelText? (v : ValueDef) : TM (Option String) := do
+  match v.keyword, v.value with
+  | "var", some (.call _ (.selector _ (.ident _ q) "New") [.lit ls .string raw] _) =>
+    if (← get).pkg.importsAs v.file q "errors" then return some (← stringValue ls raw)
+    return none
+  | _, _ => return none
+
+/-- Whether `e` names a package-level variable that `sentinelText?` reads. -/
+def isSentinelVar : Expr → TM Bool
+  | .paren _ e => isSentinelVar e
+  | .ident _ n => do
+    if (← lookupLocal n).isSome then return false
+    match (← get).pkg.values.find? (·.name == n) with
+    | some v => return (← sentinelText? v).isSome
+    | none => return false
+  | _ => return false
+
+/-- Whether a value of type `t` holds an error: the type `error`, or a struct
+or an array with such a part. Without fuel the answer is yes, which refuses. -/
+def holdsError : Nat → Ty → TM Bool
+  | 0, _ => return true
+  | fuel + 1, t => do
+    match ← underlying t with
+    | .error => return true
+    | .array _ e => holdsError fuel e
+    | .named n => (← structFields n).anyM fun (_, ft) => holdsError fuel ft
+    | _ => return false
+
+/-- Refuses `lhs == rhs` when Lean's equality would not be Go's. Go compares
+two errors by identity: two calls of `errors.New` give different values,
+also for one text (Go specification, "Comparison operators"; package
+`errors`, `New`). The output keeps an identity only for a package-level
+variable that `errors.New` initializes, so one side must be such a variable
+or `nil`. A struct or an array with an error inside has no such side. -/
+def equalityGuard (s : Span) (lhs rhs : Expr) (ta tb : Ty) : TM Unit := do
+  if ta == .nil || tb == .nil then return
+  if (← underlying ta) == .error || (← underlying tb) == .error then
+    unless (← isSentinelVar lhs) || (← isSentinelVar rhs) do
+      fail s "Go compares two errors by identity, which the output keeps only for a package-level variable from errors.New; compare with such a variable or with nil"
+  else if (← holdsError 64 ta) || (← holdsError 64 tb) then
+    fail s "Go compares the errors inside these values by identity, which the output does not keep"
+
 /-- Keys must compare by value. The fields of a struct key must all count
 in that comparison, so a blank field rules it out. -/
 def mapPart (t : Ty) : TM Bool := do
@@ -1090,6 +1135,7 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
         modify fun st => { st with sawPlain := plain }
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
+    if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
     if compareOps.contains op then return (s!"(decide ({a} {op} {b}))", .bool)
     let t := if ta == .int then ta else tb
@@ -1966,7 +2012,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       | some i => transStmt mode depth i
       | none => pure []
     newStatement
-    let (t, _) ← transExpr tag
+    let (t, tagTy) ← transExpr tag
     let tagName ← freshName "tag"
     let mut lines := initLines ++ [indent depth s!"let {tagName} := {t}"]
     let cases := clauses.filter fun (.mk _ es _) => es.isSome
@@ -1976,7 +2022,10 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       for b in body do
         if b matches .brk _ then fail s "'break' in a switch is not supported"
       newStatement
-      let conds ← (es.getD []).mapM fun e => do return s!"{tagName} == {(← transExpr e).1}"
+      let conds ← (es.getD []).mapM fun e => do
+        let (c, ct) ← transExpr e
+        equalityGuard e.span tag e tagTy ct
+        return s!"{tagName} == {c}"
       if conds.length > 1 && ((← get).sawIndex || (← get).sawCall) then
         fail s "a case with several values cannot index or call a function that can panic"
       lines := lines ++ [indent d s!"if {" || ".intercalate conds} then"]
@@ -2353,6 +2402,8 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     let some te := v.type | fail v.span "a package-level value needs an initializer"
     let t ← resolveType te
     return s!"def {leanName v.name} : {← leanType t} := {← zeroOf t}"
+  if let some text ← sentinelText? v then
+    return s!"def {leanName v.name} : Go.error := (Go.errorNamed {v.name.quote} {text.quote})"
   let (x, t) ← transExpr value
   let t ← match v.type with
     | some te => resolveType te

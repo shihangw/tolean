@@ -54,6 +54,7 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .errNil, [] => some (.err none)
   | .errorsNew, [.str s] => some (.err (tolean.Go.errorsNew s))
   | .errorf, [.err e] => some (.err (tolean.Go.errorf e))
+  | .errNamed, [.str n, .str s] => some (.err (tolean.Go.errorNamed n s))
   | .isNil, [.err e] => some (.bool (tolean.Go.isNil e))
   | .sliceLen, [.slice vs] => some (.int (tolean.Go.sliceLen vs))
   | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)

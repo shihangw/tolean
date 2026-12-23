@@ -50,6 +50,9 @@ inductive ExprExt where
   | errorsNew
   /-- `(Go.errorf e)`: `fmt.Errorf` with a leading `%w` of `e`. -/
   | errorf
+  /-- `(Go.errorNamed name text)`: the error of the package-level variable
+  `name`, which `errors.New(text)` initializes. -/
+  | errNamed
   /-- `(Go.isNil e)`: `e == nil` on an error. -/
   | isNil
   /-- `(Go.sliceAt xs i z)`: `xs[i]` of a slice, or `z`, the zero value of the
@@ -162,6 +165,7 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .errNil, [] => s!"(none : {leanName names "Go.error"})"
   | .errorsNew, [a] => s!"({leanName names "Go.errorsNew"} {arg a})"
   | .errorf, [a] => s!"({leanName names "Go.errorf"} {arg a})"
+  | .errNamed, [a, b] => s!"({leanName names "Go.errorNamed"} {arg a} {arg b})"
   | .isNil, [a] => s!"({leanName names "Go.isNil"} {arg a})"
   | .sliceLen, [a] => s!"({tolean.IR.wrapped (leanName names "Go.sliceLen") a})"
   | .sliceAt, [a, b, z] => s!"({leanName names "Go.sliceAt"} {arg a} {arg b} {arg z})"
