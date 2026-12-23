@@ -1,5 +1,6 @@
 # Agent instructions for Tolean
 
+- NEVER diverge from the official language specification. Before you change or review an interpreter (`*/Spec/*.lean`), a translator or what the output means: load the `spec-conformance` skill (`.agents/skills/spec-conformance/SKILL.md`).
 - Human-facing text (README, docs/, code comments, commit messages, PR text, review comments and replies): load the `writing-style` skill (`.agents/skills/writing-style/SKILL.md`).
 - No session links (`claude.ai/code/session…`, `Claude-Session:`) in commits or PR text.
 - New decision record: `docs/decisions/YYYY-MM-DD-<slug>.md`, dated when decided; the docs build enforces the prefix.
