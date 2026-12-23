@@ -184,10 +184,12 @@ the checks that this model replaces.
    structs with `==` and `!=`, and slice literals can have keys, as in
    `[]int{2: x}`. A slice can have structs as its elements,
    `xs[i].f` reads a field of one, and
-   `xs[i].m()` calls a method on one. The bodies read a byte of a string as
+   `xs[i].m()` calls a method on one. The elements can also be slices, as in
+   `xs[i][j]`. The bodies read a byte of a string as
    `s[i]`, compare it and convert it to an integer. Arithmetic on bytes is
    left out, because `Spec/Eval.lean` would not wrap it. They call `len` on a
-   string or a slice.
+   string or a slice, and have negative constants such as `-2`. A parameter can
+   have the name `_`.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
    `int` counts, and a string there can have more bytes than that. Go can
    make neither. The theorem leaves out a run that makes such a slice or

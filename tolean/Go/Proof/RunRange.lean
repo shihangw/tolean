@@ -202,22 +202,26 @@ theorem State.new {Γ : Ctx} {c : List (String × Kind)} {d : List (String × Na
   obtain ⟨rfl, rfl⟩ := h
   exact ⟨hd, s'⟩
 
-/-- What both interpreters know of the slice of the loop at its start. -/
-structure Source (p : Program) (O : Nat → Prop) (m : Store) (k : Kind) (u : Ty) (vs : List Eval.Val)
+/-- What both interpreters know of the slice of the loop at its start. The arrays of `O` belong
+to variables, and the code can change those of `L`. -/
+structure Source (p : Program) (L O : Nat → Prop) (m : Store) (k : Kind) (u : Ty) (vs : List Eval.Val)
     (ws : List Memory.Val) (r : Option Memory.SliceRef) : Prop where
   elem : HoldsElem p k u
   backing : Backing m r ws
   range : InRange vs.length
   elems : HasElems p O m k u vs ws
-  apart : Apart O r
+  apart : Apart L r
+  loose : ∀ a, L a → O a
 
 /-- The element `i`, read at the start of its iteration. -/
-theorem Source.read {O' : Nat → Prop} {k : Kind} {u : Ty} {vs : List Eval.Val} {ws : List Memory.Val}
-    {r : Option Memory.SliceRef} (h : Source p O m₀ k u vs ws r) (hm : ArraysBut O m₀ m) {i : Nat}
+theorem Source.read {L O' : Nat → Prop} {k : Kind} {u : Ty} {vs : List Eval.Val} {ws : List Memory.Val}
+    {r : Option Memory.SliceRef} (h : Source p L O m₀ k u vs ws r) (hm : ArraysBut L m₀ m)
+    (ho : ∀ a, O' a → a < m₀.length → O a) {i : Nat}
     {v : Eval.Val} (hi : vs[i]? = some v) :
     ∃ w, Memory.index m r i = .ok w ∧ Has p O' m k v w u ∧ i < vs.length := by
   obtain ⟨hlt, rfl⟩ := List.getElem?_eq_some_iff.mp hi
-  obtain ⟨hl, hg⟩ := (h.elems.any h.elem (O' := O') m).get
+  obtain ⟨hl, hg⟩ := (h.elems.share h.elem (O' := O') (m' := m) fun a es hn ha =>
+    ⟨fun h' => hn (ho a h' (List.getElem?_eq_some_iff.mp ha).1), hm a es (fun h' => hn (h.loose a h')) ha⟩).get
   obtain ⟨w, hw, hv⟩ := hg i hlt
   obtain ⟨l, h1, h2⟩ := ((h.backing.but h.apart hm).index i).1 (by omega)
   refine ⟨w, ?_, hv, hlt⟩
@@ -235,12 +239,12 @@ theorem assignable_index {int : Ty} (h : IsInt64 p int) (i : Int) :
 theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx : Span}
     {ss : List Stmt} {x : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
-    (h1 : x ≠ "_") (h2 : S.start.Fresh x) (h : Source p b.loose b.arrays k u vs ws r) {i : Nat} {item : Eval.Val}
+    (h1 : x ≠ "_") (h2 : S.start.Fresh x) (h : Source p b.loose b.owned b.arrays k u vs ws r) {i : Nat} {item : Eval.Val}
     (hi : vs[i]? = some item) (s : State p b O m Γ E R) :
     ∃ D E₁ m₁, Round p b κ q f Γ R
       (roundHead p R (some (.ident s₁ "_")) (some (.ident sx x)) int (some (.slice r, u)) i)
       (Eval.exec q f ((x, item) :: E) ss) sb ss m E [(x, k)] D E₁ m₁ := by
-  obtain ⟨w, hw, hv, _⟩ := h.read s.base.2 hi
+  obtain ⟨w, hw, hv, _⟩ := h.read s.base.2 s.own.older hi
   obtain ⟨hd, s'⟩ := s.block.new h1 h2 hv h.elem.holds
   refine ⟨_, _, _, ?_, ⟨_, s'⟩, by simp [visible_cons h.elem.holds.ne_nil], rfl⟩
   have hdi : defaultType p int = some int := defaultType_scalar (k := .int) hint
@@ -253,7 +257,7 @@ theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx
 theorem start_index {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sy : Span}
     {ss : List Stmt} {y : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
-    (h1 : y ≠ "_") (h2 : S.start.Fresh y) (h : Source p b.loose b.arrays k u vs ws r) {i : Nat}
+    (h1 : y ≠ "_") (h2 : S.start.Fresh y) (h : Source p b.loose b.owned b.arrays k u vs ws r) {i : Nat}
     (hi : i < vs.length) (s : State p b O m Γ E R) :
     ∃ D E₁ m₁, Round p b κ q f Γ R
       (roundHead p R (some (.ident sy y)) none int (some (.slice r, u)) i)
@@ -295,7 +299,7 @@ theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy s
     {ss : List Stmt} {y x s : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} {r : Option Memory.SliceRef} (hint : IsInt64 p int)
     (h1 : y ≠ "_") (h2 : S.start.Fresh y) (h3 : x ≠ "_") (h4 : S.start.Fresh x) (hyx : y ≠ x) (hys : y ≠ s)
-    (h : Source p b.loose b.arrays k u vs ws r) {i : Nat} (hi : i < vs.length) (st : State p b O m Γ E R)
+    (h : Source p b.loose b.owned b.arrays k u vs ws r) {i : Nat} (hi : i < vs.length) (st : State p b O m Γ E R)
     (hE : E.lookup s = some (.slice vs)) :
     ∃ D E₁ m₁, Round p b κ q f Γ R
       (roundHead p R (some (.ident sy y)) (some (.ident sx x)) int (some (.slice r, u)) i)
@@ -303,7 +307,7 @@ theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy s
       D E₁ m₁ := by
   have hv : Has p O m .int (.int i) (.int i) int :=
     .int hint (by have := h.range; unfold InRange at *; omega)
-  obtain ⟨w, hw, hx, _⟩ := h.read st.base.2 (List.getElem?_eq_getElem hi)
+  obtain ⟨w, hw, hx, _⟩ := h.read st.base.2 st.own.older (List.getElem?_eq_getElem hi)
   obtain ⟨hd, s'⟩ := st.block.new h1 h2 hv (HoldsScalar.holds (k := .int) hint)
   obtain ⟨hd', s''⟩ := s'.new h3 h4 (hx.mono (.of_prefix (List.prefix_append _ _))) h.elem.holds
   refine ⟨_, _, _, ?_, ⟨_, s''⟩, by simp [visible_cons h.elem.holds.ne_nil, visible_cons]; omega,
@@ -417,27 +421,30 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 def State.Loose (m : Store) (Γ : Ctx) (R : Env) (a : Nat) : Prop :=
   (a, true) ∈ owners m Γ.flatten R.flatten
 
-/-- `b` with the arrays of the store `m`. Those of `O` can change. -/
-def Base.at (b : Base p S.start) (O : Nat → Prop) (m : Store) : Base p S.start :=
-  { b with arrays := m, loose := O }
+/-- `b` with the arrays of the store `m`. Those of `L` can change, and those of `O` belong to
+variables. -/
+def Base.at (b : Base p S.start) (L O : Nat → Prop) (m : Store) : Base p S.start :=
+  { b with arrays := m, loose := L, owned := O }
 
-theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at (State.Loose m Γ R) m) O m Γ E R :=
+theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at (State.Loose m Γ R) O m) O m Γ E R :=
   ⟨h.vars, h.names, ⟨h.base.1, fun _ _ _ h => h⟩, h.above,
-    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine⟩⟩
+    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine, fun _ h _ => h⟩⟩
 
 /-- What a loop keeps in the store, when it also keeps the arrays that were
 there at its start and that belong to no variable. -/
-theorem Closed.weaken {L : Nat → Prop} {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
+theorem Closed.weaken {L O₁ : Nat → Prop} {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic Flow × Store)} (hm : b.In m)
-    (hl : ∀ a, L a → a < b.arrays.length → b.loose a) (hg : b.arrays.length ≤ m.length)
-    (h : Closed p (b.at L m) κ Γ R x y) : Closed p b κ Γ R x y := by
-  have grow : ∀ {m'}, (b.at L m).In m' → b.In m' := fun h =>
+    (hl : ∀ a, L a → a < b.arrays.length → b.loose a)
+    (ho₁ : ∀ a, O₁ a → a < b.arrays.length → b.owned a) (hg : b.arrays.length ≤ m.length)
+    (h : Closed p (b.at L O₁ m) κ Γ R x y) : Closed p b κ Γ R x y := by
+  have grow : ∀ {m'}, (b.at L O₁ m).In m' → b.In m' := fun h =>
     ⟨h.1, fun a es ho ha => h.2 a es
       (fun h => ho (hl a h (List.getElem?_eq_some_iff.mp ha).1)) (hm.2 a es ho ha)⟩
-  have st : ∀ {m' E}, Reaches p (b.at L m) m' Γ E R → Reaches p b m' Γ E R := fun ⟨O', h⟩ =>
+  have st : ∀ {m' E}, Reaches p (b.at L O₁ m) m' Γ E R → Reaches p b m' Γ E R := fun ⟨O', h⟩ =>
     ⟨O', h.vars, h.names, grow h.base, h.above, h.own.outer, h.own.fits,
       fun a ha hn => hl a (h.own.loose a ha (Nat.lt_of_lt_of_le hn hg)) hn,
-      Nat.le_trans hg h.own.grown, h.own.nodup, h.own.mine⟩
+      Nat.le_trans hg h.own.grown, h.own.nodup, h.own.mine,
+      fun a ha hn => ho₁ a (h.own.older a ha (Nat.lt_of_lt_of_le hn hg)) hn⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩
@@ -504,7 +511,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {items : List Eval.Val → List Eval.Val} (hitems : ∀ vs, (items vs).length = vs.length)
     {Q : List Eval.Val → Eval.Env → Prop} (hQ : ∀ {vs}, Eval.eval q f E e = some (.ok (.slice vs)) → Q vs E)
     (Δ : List (String × Kind))
-    (start : ∀ {b : Base p S.start} {u vs ws r}, Source p b.loose b.arrays ke u vs ws r → ∀ {i item},
+    (start : ∀ {b : Base p S.start} {u vs ws r}, Source p b.loose b.owned b.arrays ke u vs ws r → ∀ {i item},
       (items vs)[i]? = some item → ∀ {O : Nat → Prop} {m E}, State p b O m Γ E R → Q vs E →
       ∃ D E₁ m₁, Round p b κ q f Γ R
         (roundHead p R k v (.num "int" true 64) (some (.slice r, u)) i) (body ((y, item) :: E)) sb ss
@@ -527,7 +534,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     exact ⟨n + 2, by rw [exec_range hw n R sp k v e _ hc]; exact h.ends⟩
   -- The value of `e`, and what both know of it.
   have hN : ∃ n, Runs (fun m' v w => m <+: m' → ∃ vs ws r u t, v = .slice vs ∧ w = (.slice r, t) ∧
-      under p t = some (.slice u) ∧ Source p (State.Loose m' Γ R) m' ke u vs ws r) m
+      under p t = some (.slice u) ∧ Source p (State.Loose m' Γ R) O m' ke u vs ws r) m
       (Eval.eval q f E e) (eval p n R e) := by
     rcases he with he | ⟨sx, x, r, rfl, hs⟩
     · obtain ⟨n, hN⟩ := eval_agrees calls he s.env
@@ -538,14 +545,15 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       · obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := hN
         refine ⟨_, m', h, fun hm => ?_, hm⟩
         cases hv with | @slice _ vs ws r _ u hu hk hb hr hes hap =>
-        exact ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes.any hk _,
-          fun c hc hl => hap c hc ((s.grow hm).own.mine _ hl).1⟩
+        exact ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes,
+          fun c hc hl => hap c hc ((s.grow hm).own.mine _ hl).1, fun a h => ((s.grow hm).own.mine _ h).1⟩
     · obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := s.vars.find hs (by simp)
       cases hh with | @held _ vs ws _ _ u hu hk hb hr hes hw =>
       refine ⟨2, ?_⟩
       rw [Eval.eval]
       simp only [Eval.evalIdent, hE]
-      refine ⟨(.slice r, t), m, ?_, fun _ => ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes.any hk _, ?_⟩,
+      refine ⟨(.slice r, t), m, ?_, fun _ => ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes, ?_,
+        fun a h => (s.own.mine _ h).1⟩,
         List.prefix_refl _⟩
       · rw [eval]
         unfold operand
@@ -565,11 +573,11 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     have s' := s.grow hm
     refine run_step Closed.stable (eval_mono R e) (overSlice_mono R k v _ _) ⟨n, h⟩ ?_
     have hlen : Memory.sliceLen r = (items vs).length := by rw [src.backing.length, hitems, src.elems.get.1]
-    obtain ⟨n', h'⟩ := rounds_agree (b := b.at (State.Loose m' Γ R) m') (κ := κ) body (items vs) (Q vs) Δ
+    obtain ⟨n', h'⟩ := rounds_agree (b := b.at (State.Loose m' Γ R) O m') (κ := κ) body (items vs) (Q vs) Δ
       (start src) run (fun h => keep h) _ (i := 0) rfl
       s'.at (hQ hx)
     refine ⟨n', ?_⟩
     simp only [overSlice, hu, ofOption, pure_bind, hlen]
-    exact h'.weaken s'.base s'.own.loose s'.own.grown
+    exact h'.weaken s'.base s'.own.loose s'.own.older s'.own.grown
 
 end tolean.Go.Run

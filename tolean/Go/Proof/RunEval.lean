@@ -118,7 +118,7 @@ inductive Kind where
   | nil
   /-- A struct of the type with this name and with these fields, none of which is a struct. -/
   | strct (type : String) (fields : List (String × Kind))
-  /-- A slice whose elements have this kind and are not slices. -/
+  /-- A slice whose elements have this kind. -/
   | slice (elem : Kind)
   /-- A variable with a slice like that whose array no other variable has. The code
   can change the elements and append to it. -/
@@ -150,6 +150,7 @@ inductive FieldTypes (p : Program) : List (String × Kind) → List (String × T
 /-- `t` is a type of the kind `k`, which the elements of a slice can have. -/
 def HoldsElem (p : Program) : Kind → Ty → Prop
   | .strct T ks, t => t = .named T ∧ ∃ ts, under p t = some (.strct ts) ∧ FieldTypes p ks ts
+  | .slice k, t => ∃ u, under p t = some (.slice u) ∧ HoldsElem p k u
   | k, t => HoldsScalar p k t
 
 /-- The slice `r` has the elements `ws` in the store. Its array is an object of
@@ -301,31 +302,59 @@ theorem HasFields.any {ks : List (String × Kind)} {vs : List (String × Eval.Va
   | .nil => exact .nil
   | .cons ht hv h => exact .cons ht (hv.any ht.scalar m') (h.any m')
 
-/-- An element of a slice has the same value in every store. -/
-theorem Has.any_elem {k : Kind} {v : Eval.Val} {w : Memory.Val} {t u : Ty} (h : Has p O m k v w t)
-    (hk : HoldsElem p k u) (m' : Store) {O' : Nat → Prop} : Has p O' m' k v w t := by
-  cases h with
-  | strct hT hu h => exact .strct hT hu (h.any m')
-  | int h1 h2 => exact .int h1 h2
-  | const h => exact .const h
-  | bool h => exact .bool h
-  | str h => exact .str h
-  | byte h => exact .byte h
-  | err => exact .err
-  | nil => exact .nil
-  | slice | owned | held => exact hk.elim
+/-- The arrays of `m` that are not in `O` are in `m'` too, and they are not in `O'`. -/
+def Shares (O : Nat → Prop) (m : Store) (O' : Nat → Prop) (m' : Store) : Prop :=
+  ∀ (a : Nat) (es : List Memory.Val), ¬ O a → m[a]? = some (.var (.array es)) →
+    ¬ O' a ∧ m'[a]? = some (.var (.array es))
 
-theorem HasElems.any {k : Kind} {u : Ty} {vs : List Eval.Val} {ws : List Memory.Val} {O' : Nat → Prop}
-    (h : HasElems p O m k t vs ws) (hk : HoldsElem p k u) (m' : Store) : HasElems p O' m' k t vs ws := by
+theorem Shares.fewer {O' : Nat → Prop} (h : ∀ a, O' a → O a) : Shares O m O' m :=
+  fun a _ hn ha => ⟨fun h' => hn (h a h'), ha⟩
+
+theorem ArraysBut.shares {m m' : Store} (h : ArraysBut O m m') : Shares O m O m' :=
+  fun a es hn ha => ⟨hn, h a es hn ha⟩
+
+mutual
+
+/-- An element of a slice keeps its value while the arrays do that belong to no variable. -/
+theorem Has.share {k : Kind} {v : Eval.Val} {w : Memory.Val} {t u : Ty} {m' : Store} {O' : Nat → Prop}
+    (h : Has p O m k v w t) (hk : HoldsElem p k u) (hm : Shares O m O' m') : Has p O' m' k v w t := by
+  match h with
+  | .strct hT hu h => exact .strct hT hu (h.any m')
+  | .int h1 h2 => exact .int h1 h2
+  | .const h => exact .const h
+  | .bool h => exact .bool h
+  | .str h => exact .str h
+  | .byte h => exact .byte h
+  | .err => exact .err
+  | .nil => exact .nil
+  | .slice (r := r) hu ht hb hr h ha =>
+    refine .slice hu ht ?_ hr (h.share ht hm) ?_
+    · cases r with
+      | none => exact hb
+      | some r =>
+        obtain ⟨h1, h2, h3, as, h4, h5⟩ := hb
+        exact ⟨h1, h2, h3, as, (hm _ _ (ha r rfl) h4).2, h5⟩
+    · rintro s rfl
+      obtain ⟨_, _, _, as, h4, _⟩ := hb
+      exact (hm _ _ (ha s rfl) h4).1
+  | .owned .. | .held .. => exact hk.elim
+
+theorem HasElems.share {k : Kind} {t u : Ty} {vs : List Eval.Val} {ws : List Memory.Val} {m' : Store}
+    {O' : Nat → Prop} (h : HasElems p O m k t vs ws) (hk : HoldsElem p k u) (hm : Shares O m O' m') :
+    HasElems p O' m' k t vs ws := by
   match h with
   | .nil => exact .nil
-  | .cons hv h => exact .cons (hv.any_elem hk m') (h.any hk m')
+  | .cons hv h => exact .cons (hv.share hk hm) (h.share hk hm)
+
+end
 
 /-- Which variables own the arrays that a value does not reach does not matter. -/
 theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop} (h : Has p O m k v w t)
     (ho : ∀ a, a < m.length → (O' a ↔ O a)) : Has p O' m k v w t := by
   have lt : ∀ {r : Memory.SliceRef} {ws}, Backing m (some r) ws → r.array.addr < m.length :=
     fun ⟨_, _, _, _, h, _⟩ => (List.getElem?_eq_some_iff.mp h).1
+  have hs : Shares O m O' m := fun a _ hn ha =>
+    ⟨fun h => hn ((ho a (List.getElem?_eq_some_iff.mp ha).1).mp h), ha⟩
   cases h with
   | int h1 h2 => exact .int h1 h2
   | const h => exact .const h
@@ -336,14 +365,14 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
   | nil => exact .nil
   | strct hT hu h => exact .strct hT hu (h.any m)
   | slice hu ht hb hr h ha =>
-    exact .slice hu ht hb hr (h.any ht m) fun s hs hn =>
+    exact .slice hu ht hb hr (h.share ht hs) fun s hs hn =>
       ha s hs ((ho _ (lt (hs ▸ hb))).mp hn)
   | owned hu ht hb hr h hw =>
-    exact .owned hu ht hb hr (h.any ht m) fun s hs =>
+    exact .owned hu ht hb hr (h.share ht hs) fun s hs =>
       let ⟨h1, h2⟩ := hw s hs
       ⟨(ho _ (lt (hs ▸ hb))).mpr h1, h2⟩
   | held hu ht hb hr h hw =>
-    exact .held hu ht hb hr (h.any ht m) fun s hs =>
+    exact .held hu ht hb hr (h.share ht hs) fun s hs =>
       let ⟨h1, h2⟩ := hw s hs
       ⟨(ho _ (lt (hs ▸ hb))).mpr h1, h2⟩
 

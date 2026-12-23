@@ -31,17 +31,19 @@ open tolean.Go.Memory (Panic Store load)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
 
-/-- The parameters have names, and types of the kinds `ks`. -/
+/-- The parameters have types of the kinds `ks`. A parameter can have the name `_`. -/
 inductive BasicParams (p : Program) : List Param → List Kind → Prop where
   | nil : BasicParams p [] []
   | cons {x : String} {te : Expr} {t : Ty} {k : Kind} {ps : List Param} {ks : List Kind} :
     x ≠ "_" → x ≠ "" → typeOf p te = some t → Holds p k t → BasicParams p ps ks →
       BasicParams p ((x, te) :: ps) (k :: ks)
+  | blank {te : Expr} {t : Ty} {k : Kind} {ps : List Param} {ks : List Kind} :
+    typeOf p te = some t → Holds p k t → BasicParams p ps ks → BasicParams p (("_", te) :: ps) (k :: ks)
 
 /-- The variables at the start of a function: its parameters, in the block
-inside that of the package. -/
+inside that of the package. Only `Spec/Eval.lean` has a variable `_`, and no code reads it. -/
 def paramCtx (Γ : Ctx) : List Param → List Kind → Ctx
-  | (x, _) :: ps, k :: ks => paramCtx (Γ.declare x k) ps ks
+  | (x, _) :: ps, k :: ks => paramCtx (Γ.declare x (if x = "_" then .nil else k)) ps ks
   | _, _ => Γ
 
 /-- The results have types `ts` of the kinds `ks`. -/
@@ -105,7 +107,7 @@ theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p
     ps.length = ks.length := by
   induction h with
   | nil => rfl
-  | cons _ _ _ _ _ ih => simp [ih]
+  | cons _ _ _ _ _ ih | blank _ _ _ ih => simp [ih]
 
 theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p O m ks vs ws) :
     vs.length = ks.length ∧ ws.length = ks.length := by
@@ -130,11 +132,20 @@ theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks
     have ha := hv.assignable hk ht
     obtain ⟨R₁, m₁, hd, s₁, _⟩ := s.declare h1 ⟨h2, hf _ List.mem_cons_self⟩ ha.2 ht
     obtain ⟨R₂, m₂, hb, s₂⟩ := ih (fun x h => hf x (List.mem_cons_of_mem _ h)) (hvs.mono (.of_prefix (declare_prefix hd))) s₁
-    refine ⟨R₂, m₂, ?_, by simpa [paramCtx] using s₂⟩
+    refine ⟨R₂, m₂, ?_, by simpa [paramCtx, h1] using s₂⟩
     simp only [List.map_cons, List.zip_cons_cons]
     rw [bindParams]
     simp only [hT, ha.1, ofOption, pure_bind]
     rw [bind_apply, hd]
+    exact hb
+  | @blank te t k ps ks hT ht _ ih =>
+    intro vs ws m Γ E R hf hv s
+    cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
+    obtain ⟨R₂, m₂, hb, s₂⟩ := ih (fun x h => hf x (List.mem_cons_of_mem _ h)) hvs (s.hide (hf _ List.mem_cons_self) v)
+    refine ⟨R₂, m₂, ?_, by simpa [paramCtx] using s₂⟩
+    simp only [List.map_cons, List.zip_cons_cons]
+    rw [bindParams]
+    simp only [hT, (hv.assignable hk ht).1, ofOption, pure_bind, declare, beq_self_eq_true, Bool.true_or, if_true]
     exact hb
 
 theorem BasicResults.types {rs : List Param} {ks : List Kind} {ts : List Ty} (h : BasicResults p rs ks ts) :
@@ -420,13 +431,13 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     state x r (by
       have hx : (S.state.reverse.lookup x).isSome := hx
       rwa [lookup_reverse hnd] at hx) hr, fun _ _ h => h, fun _ a ha =>
-        Nat.lt_of_lt_of_le (valid a ha) (Kept.length_le hm), O, hf, O⟩
+        Nat.lt_of_lt_of_le (valid a ha) (Kept.length_le hm), O, hf, O, O⟩
   have s : State p b O m [[], S.state.reverse] ss.reverse [[], p.globals] :=
     ⟨by simpa using start, .function (c := []) (fun x k hx =>
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), fun _ _ _ h => h⟩, by simp,
-      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
   -- A callee changes no array that is there, because those that it owns are new.
   have arrays : ∀ {m₂}, b.In m₂ → Arrays m m₂ := fun h a es ha => by
     by_cases ho : O a
@@ -484,13 +495,13 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
   let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, by simp [Sigs.within],
-    by simp [Sigs.within], by simp [Sigs.within], O, hf, O⟩
+    by simp [Sigs.within], by simp [Sigs.within], O, hf, O, O⟩
   have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
     ⟨by simpa using start, .function (c := []) (fun x k hx =>
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
-      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies)⟩
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
   have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
     rw [Sigs.within, lookup_reverse hsh.nodup]
     exact hps x hx

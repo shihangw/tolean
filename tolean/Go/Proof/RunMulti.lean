@@ -75,23 +75,13 @@ theorem method_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' : Span} {x : Expr}
     {T g : String} {fs : List (String × Kind)} {args : List Expr} {as as' ks : List Kind}
     (hS : S.methods T g = some (.strct T fs :: as, ks)) (hC : S.Callable (Eval.methodName T g))
-    (hx : Receiver S Γ x T fs)
+    (hr : front x = true) (hx : Basic S Γ x (.strct T fs))
     (h1 : args.length = as.length) (h2 : as'.length = as.length)
     (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.selector s' x g) args false))
-      (evalMulti p n R [.call s (.selector s' x g) args false]) := by
-  have hr : receiver x = true ∨ ∃ s e i, x = .index s e i := by
-    cases hx with
-    | basic h => exact .inl h
-    | elem | elemOf => exact .inr ⟨_, _, _, rfl⟩
-  have hx : ∃ n, Evals p O (.strct T fs) m (Eval.eval q f E x) (recv p T n R x) := by
-    cases hx with
-    | basic h hx => exact recv_agrees h (eval_agrees calls hx env)
-    | elem hx hkx hki hi => exact recv_elem env hx hkx hki (eval_agrees calls hi env)
-    | elemOf h he hki hi =>
-      exact recv_index h hki (eval_agrees calls he env) fun hm => eval_agrees calls hi (env.mono hm)
-  exact Runs.shift (method_agrees calls env hS hC hr hx fun env =>
+      (evalMulti p n R [.call s (.selector s' x g) args false]) :=
+  Runs.shift (method_agrees calls env hS hC hr ((eval_located calls hx).2 (by simp) hr env) fun env =>
     Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht)) 1
     fun n => evalMulti_method n R s s' x g args
 
@@ -126,8 +116,8 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       · simp
   | call h0 hS hC hΓ h1 h2 ha ht =>
     exact (results_agree calls env hS hC hΓ h1 h2 ha ht).imp fun _ h => results_several h0 h
-  | method h0 hS hC hx h1 h2 ha ht =>
-    exact (method_results calls env hS hC hx h1 h2 ha ht).imp fun _ h => results_several h0 h
+  | method h0 hS hC hr hx h1 h2 ha ht =>
+    exact (method_results calls env hS hC hr hx h1 h2 ha ht).imp fun _ h => results_several h0 h
 
 /-- Use several values. -/
 theorem Ends.values {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val (List Eval.Val)}
