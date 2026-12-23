@@ -12,7 +12,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 theorem untuple_tupleVal : ∀ {vs : List Eval.Val}, vs ≠ [] →
     Eval.untuple vs.length (Eval.tupleVal vs) = some vs
@@ -40,15 +40,15 @@ theorem evalMulti_call (n : Nat) (R : Env) (s s' : Span) {g : String} (args : Li
 
 /-- A call with several results. -/
 theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p Γ m E R) {s s' : Span} {g : String}
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p S.start Γ m E R) {s s' : Span} {g : String}
     {args : List Expr} {as as' ks : List Kind} (hS : S.funcs g = some (as, ks)) (hΓ : Γ g = none)
     (h1 : args.length = as.length) (h2 : as'.length = as.length)
     (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
-  obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
-  have hn := env g
+  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
+  have hn := env.2 g
   rw [hΓ] at hn
   have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
       (Eval.evalList q f E args).andThen (applyFunc q f g) := by
@@ -56,16 +56,16 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
     exact callFunc_eq q f E g args hs
   rw [hE]
-  refine Runs.shift ?_ 2 fun n => evalMulti_call n R s s' args hn.2 hfn
+  refine Runs.shift ?_ 2 fun n => evalMulti_call n R s s' args (hn.2.trans hG) hfn
   exact Runs.bind (Runs.multi (args_agree env h1 h2
     (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))
     (Le.of_succ fun n => (grows p n).evalMulti R args)
     (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
-    fun vs ws m' _ hv => hcall vs ws m' hv
+    fun vs ws m' hm hv => hcall vs ws m' (env.1.trans hm) hv
 
 /-- The values on the right of an assignment. -/
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p Γ m E R) {es : List Expr}
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p S.start Γ m E R) {es : List Expr}
     {ks : List Kind} (h : Several S Γ es ks) :
     ∃ n, Runs (fun m => Results p m ks) m (Eval.assignValues q f E ks.length es)
       (evalMulti p n R es) := by
