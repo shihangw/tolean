@@ -1619,8 +1619,8 @@ theorem call_bind {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
     obtain ⟨ds, hds, hev⟩ := panicArgs p fs fuel hp hc hcall hargs ha hs hvs
     rw [hev, outcome_ok (hn ds (by simpa [divisors] using hds))]; rfl
   rcases hr with ⟨w, hw, hb⟩ | ⟨y, hy, rfl⟩
-  · exact .inl ⟨w, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc f vs _ hw, hb⟩
-  · exact .inr ⟨y, rfl, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc f vs _ hy⟩
+  · exact .inl ⟨w, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc.2 f vs _ hw, hb⟩
+  · exact .inr ⟨y, rfl, fun ρs ha hs => by rw [hev ρs ha hs]; exact hc.2 f vs _ hy⟩
 
 theorem declareAll_ok {sp : Span} : ∀ {xs : List (String × Ty)} {env env' : Pure.Env},
     declareAll env sp xs = .ok env' → ∃ ls : Pure.Env, env' = env ++ ls ∧

@@ -2752,7 +2752,9 @@ def plain : Eval.Val → String
       let fn ← stored.funcs.lookup f
       let (typed, m) ← ((fn.params.zip args).mapM fun (q : Run.Param × Eval.Val) => do
         return (← input q.2, ← (Run.typeOf stored q.1.2 : Option Run.Ty))).run []
-      Run.run stored 2000 f typed m
+      -- Each iteration of a loop takes fuel, and a loop up to the length of a
+      -- string that another loop builds has thousands.
+      Run.run stored 100000 f typed m
     match out with
     | some (.ok vs, _) => result vs
     | some (.error e, _) => "panic " ++ ((reprStr e).splitOn ".").getLast!

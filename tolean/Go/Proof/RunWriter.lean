@@ -14,7 +14,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base p S.start} {m m' : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m m' : Store} {E : Eval.Env} {κ : List Kind}
 
 /-! ### Assignments in `Spec/Eval.lean` -/
 
@@ -148,14 +148,14 @@ theorem pushAll_eq : ∀ (bs : List (String × Eval.Val)) (E : Eval.Env), Eval.p
 
 /-! ### The variables after a call -/
 
-theorem Vars.names {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p m Γ E R) :
+theorem Vars.names {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R) :
     E.map (·.1) = Γ.map (·.1) := by
   induction h with
   | nil _ _ hs => exact hs.names
   | cons _ _ _ _ _ _ _ ih => simp [ih]
   | hidden _ ih => simp [ih]
 
-theorem Vars.distinct {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p m Γ E R) :
+theorem Vars.distinct {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R) :
     Distinct p := by
   induction h with
   | nil _ h _ => exact h
@@ -163,12 +163,12 @@ theorem Vars.distinct {Γ : List (String × Kind)} {R : List (String × Nat × T
   | hidden _ ih => exact ih
 
 /-- A step that changes only the values of the package variables. -/
-theorem Vars.change {Γ₀ : List (String × Kind)} {E₀ : Eval.Env} (hs : Shared p m' Γ₀ E₀)
+theorem Vars.change {Γ₀ : List (String × Kind)} {E₀ : Eval.Env} (hs : Shared p O m' Γ₀ E₀)
     (hg : ∀ r ∈ p.globals, (load m' { addr := r.2.1 }).isSome) (ha : Arrays m m') :
     ∀ {Δ : List (String × Kind)} {L : List (String × Nat × Ty)} {E : Eval.Env},
-      Vars p m (Δ ++ Γ₀) E (L ++ p.globals) → L.length = (visible Δ).length →
+      Vars p O m (Δ ++ Γ₀) E (L ++ p.globals) → L.length = (visible Δ).length →
       (∀ r ∈ L, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) →
-        Vars p m' (Δ ++ Γ₀) (E.take Δ.length ++ E₀) (L ++ p.globals)
+        Vars p O m' (Δ ++ Γ₀) (E.take Δ.length ++ E₀) (L ++ p.globals)
   | [], L, E, h, hl, _ => by
     obtain rfl : L = [] := List.eq_nil_of_length_eq_zero hl
     exact .nil hg h.distinct hs
@@ -224,9 +224,9 @@ theorem load_isSome_kept {c : List Nat} (h : Kept c m m') {a : Nat}
   · cases hl
 
 /-- The state after a call that changes variables of the package. -/
-theorem State.call {Γ : Ctx} {R : Env} (s : State p b m Γ E R) (hw : S.Writer) {ss : Eval.Env}
-    (hs : Shared p m' S.state ss) (hk : Kept S.start.changes m m') (ha : Arrays m m') :
-    ∃ E', Eval.setAll E ss = some E' ∧ State p b m' Γ E' R := by
+theorem State.call {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) (hw : S.Writer) {ss : Eval.Env}
+    (hs : Shared p O m' S.state ss) (hk : Kept S.start.changes m m') (ha : Arrays m m') :
+    ∃ E', Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R := by
   obtain ⟨hf, hG, _⟩ := hw
   obtain ⟨Δ, L, h1, h2, h3, h4⟩ := s.names.split
   have hv := s.vars
@@ -244,7 +244,7 @@ theorem State.call {Γ : Ctx} {R : Env} (s : State p b m Γ E R) (hw : S.Writer)
     rw [ho, he hn, List.getElem?_eq_getElem hlt]
   have hg : ∀ r ∈ p.globals, (load m' { addr := r.2.1 }).isSome := by
     intro r hr
-    have key : ∀ {Γ E R}, Vars p m Γ E R → ∀ r ∈ p.globals, (load m { addr := r.2.1 }).isSome := by
+    have key : ∀ {Γ E R}, Vars p O m Γ E R → ∀ r ∈ p.globals, (load m { addr := r.2.1 }).isSome := by
       intro Γ E R h
       induction h with
       | nil h _ _ => exact h
@@ -254,7 +254,11 @@ theorem State.call {Γ : Ctx} {R : Env} (s : State p b m Γ E R) (hw : S.Writer)
   have hv' := Vars.change (hG ▸ hs.reverse) hg ha hv hlen hold
   have hnames := hv.names
   refine ⟨E.take Δ.length ++ ss.reverse, ?_, by rw [h1, h2]; exact hv', s.names,
-    ⟨s.base.1.trans (hk.mono (b.all hf)), s.base.2.trans ha⟩, s.above⟩
+    ⟨s.base.1.trans (hk.mono (b.all hf)), s.base.2.trans ha.but⟩, s.above,
+    s.own.keep hk.length_le (by
+      have hc := hs.reverse.copies
+      rw [h1, h2, hG, owners_append _ _ _ Δ hlen, owners_append _ _ _ Δ hlen, owners_copies hc,
+        owners_copies hc, owners_congr hold])⟩
   have hsplit : E = E.take Δ.length ++ (E.drop Δ.length ++ []) := by simp
   have hd : (ss.map (·.1)).Nodup := hs.names ▸ hs.nodup
   have := setAll_state (T := E.take Δ.length) (E' := E.drop Δ.length) (Z := []) hd
@@ -287,10 +291,12 @@ theorem State.call {Γ : Ctx} {R : Env} (s : State p b m Γ E R) (hw : S.Writer)
   simpa using this
 
 /-- Variables that only `Spec/Eval.lean` has. -/
-theorem State.hide {Γ : Ctx} {R : Env} (s : State p b m Γ E R) {t : String}
+theorem State.hide {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {t : String}
     (ht : S.start.shared.lookup t = none) (v : Eval.Val) :
-    State p b m (Γ.declare t .nil) ((t, v) :: E) R := by
-  refine ⟨by rw [Ctx.declare_flatten]; exact .hidden s.vars, ?_, s.base, s.above⟩
+    State p b O m (Γ.declare t .nil) ((t, v) :: E) R := by
+  refine ⟨by rw [Ctx.declare_flatten]; exact .hidden s.vars, ?_, s.base, s.above, by
+    rw [Ctx.declare_flatten]
+    exact s.own.keep (Nat.le_refl _) rfl⟩
   have key : ∀ {c d}, SameNames S.start c d → SameNames S.start ((t, .nil) :: c) d := fun h => by
     refine ⟨by rw [visible_hidden]; exact h.1, fun r hr => ?_⟩
     rcases List.mem_cons.mp hr with rfl | hr
@@ -301,8 +307,8 @@ theorem State.hide {Γ : Ctx} {R : Env} (s : State p b m Γ E R) {t : String}
   | cons e h => exact .cons (key e) h
 
 theorem State.hideAll {R : Env} : ∀ {bs : List (String × Eval.Val)} {Γ : Ctx} {E : Eval.Env},
-    State p b m Γ E R → (∀ x ∈ bs.map (·.1), S.start.shared.lookup x = none) →
-      State p b m (Γ.hide (bs.map (·.1))) (Eval.pushAll bs E) R
+    State p b O m Γ E R → (∀ x ∈ bs.map (·.1), S.start.shared.lookup x = none) →
+      State p b O m (Γ.hide (bs.map (·.1))) (Eval.pushAll bs E) R
   | [], _, _, s, _ => s
   | (t, v) :: bs, _, _, s, h => State.hideAll (bs := bs) (s.hide (h t (by simp)) v) fun x hx =>
       h x (List.mem_cons_of_mem _ hx)
@@ -316,18 +322,18 @@ theorem hide_extends {R : Env} : ∀ {ts : List String} {Γ : Ctx}, Extends Γ (
 
 /-- What a call does in the caller: the results are the same, and `Spec/Eval.lean` still
 has to assign the variables `ss` of the package. -/
-def Called (p : Program) {S : Sigs} (b : Base p S.start) (rs : List Kind) (Γ : Ctx) (E : Eval.Env) (R : Env)
+def Called (p : Program) (O : Nat → Prop) {S : Sigs} (b : Base p S.start) (rs : List Kind) (Γ : Ctx) (E : Eval.Env) (R : Env)
     (x : Core.Res Eval.Val Eval.Val) (y : Option (Except Panic (List TVal) × Store)) : Prop :=
   match x with
   | some (.ok v) => ∃ us m' vs ss E', y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
-      Results p m' rs vs us ∧ Shared p m' S.state ss ∧ Eval.setAll E ss = some E' ∧ State p b m' Γ E' R
+      Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R
   | some (.error _) => ∃ e m', y = some (.error e, m')
   | none => True
 
 theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    (s : State p b m Γ E R) {e : Expr} {rs : List Kind}
+    (s : State p b O m Γ E R) {e : Expr} {rs : List Kind}
     (h : WriterCall S (Γ.flatten.lookup ·) e rs) :
-    ∃ n, Called p b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
+    ∃ n, Called p O b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
   obtain ⟨hW, sp, s', g, args, as, as', rfl, hS, hΓ, h1, h2, hb, ht⟩ := h
   obtain ⟨hbi, hsn, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.1 g as rs hS
   have env := s.env
@@ -354,7 +360,7 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     exact run_error ⟨n₁, h⟩ ⟨e, m', rfl⟩
   · obtain ⟨ws, m₁, h, hv, hm⟩ := h
     have s₁ := s.grow hm
-    obtain ⟨n₂, hc⟩ := hcall ss vs ws m₁ (env.1.grow hm) (hsh hm) hv
+    obtain ⟨n₂, hc⟩ := hcall ss vs ws m₁ O (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hv
     refine run_step ?_ (Le.of_succ fun n => (grows p n).evalMulti R args)
       (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le) ⟨n₁, h⟩ ⟨n₂, ?_⟩
     · intro r r' h h'
@@ -433,7 +439,7 @@ theorem assignValues_call {q : Eval.Program} {f : Nat} {e : Expr} {us : List Eva
   simp only [Core.Res.andThen, untuple_tupleVal h0]
   rfl
 
-theorem Shared.blank {ss : Eval.Env} (h : Shared p m S.state ss) : ∀ x ∈ ss.map (·.1), x ≠ "_" := by
+theorem Shared.blank {ss : Eval.Env} (h : Shared p O m S.state ss) : ∀ x ∈ ss.map (·.1), x ≠ "_" := by
   intro x hx
   rw [h.names] at hx
   cases e : S.state.lookup x with
@@ -470,11 +476,11 @@ theorem exec_callExpr (n : Nat) (R : Env) (sp s s' : Span) (g : String) (args : 
 /-- Use what a call does. -/
 theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : Expr} {rs : List Kind}
     {xs : List String} {z : Option Eval.Outcome} {F : List Eval.Val → Option Eval.Outcome}
-    {g : Nat → List TVal → M (Flow × Env)} (h : ∃ n, Called p b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m))
+    {g : Nat → List TVal → M (Flow × Env)} (h : ∃ n, Called p O b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m))
     (hx : xs ≠ []) (hl : xs.length = rs.length + S.state.length)
     (hz : z = Eval.withValues (Eval.assignValues q f E xs.length [e]) F) (hg : ∀ w, Mono (g · w))
-    (hf : ∀ us m' vs ss E', Results p m' rs vs us → Shared p m' S.state ss → Eval.setAll E ss = some E' →
-      State p b m' Γ E' R → ∃ n, Ends p b κ Γ Γ' R (F (vs ++ ss.map (·.2))) (g n us m')) :
+    (hf : ∀ us m' vs ss E', Results p O m' rs vs us → Shared p O m' S.state ss → Eval.setAll E ss = some E' →
+      State p b O m' Γ E' R → ∃ n, Ends p b κ Γ Γ' R (F (vs ++ ss.map (·.2))) (g n us m')) :
     ∃ n, Ends p b κ Γ Γ' R z ((evalMulti p n R [e] >>= g n) m) := by
   subst hz
   obtain ⟨n, h⟩ := h
@@ -502,7 +508,7 @@ theorem WriterCall.nonempty {K : String → Option Kind} {e : Expr} {rs : List K
 
 /-- The statement `g(…)`. -/
 theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    (s : State p b m Γ E R) {e : Expr} {rs : List Kind} (h : WriterCall S (Γ.flatten.lookup ·) e rs)
+    (s : State p b O m Γ E R) {e : Expr} {rs : List Kind} (h : WriterCall S (Γ.flatten.lookup ·) e rs)
     (sp s₁ : Span) :
     ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" ((List.replicate rs.length "_").map
       (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) [e])) (exec p n R (.expr sp e) m) := by
@@ -525,11 +531,11 @@ theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
   · refine ⟨0, ?_⟩
     rw [bindings_append (by simp [hr.length]), bindings_blank, List.nil_append, ← hs.names,
       bindings_names hs.blank, h1]
-    exact ⟨R, m', rfl, h2, .refl _ _⟩
+    exact ⟨R, m', rfl, ⟨_, h2⟩, .refl _ _⟩
 
 /-- `a, b = g(…)`. -/
 theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    (s : State p b m Γ E R) {ls : List Expr} {e : Expr} {names : List String} {ks ks' : List Kind}
+    (s : State p b O m Γ E R) {ls : List Expr} {e : Expr} {names : List String} {ks ks' : List Kind}
     (hl : Eval.lhsNames ls = some names) (h0 : names ≠ []) (hk : names.length = ks.length)
     (ht : Targets S.start Γ names ks) (hd : ∀ x ∈ names, x ∉ S.state.map (·.1))
     (h : WriterCall S (Γ.flatten.lookup ·) e ks') (hT : TakesAll ks ks') (sp s₁ : Span) :
@@ -552,7 +558,7 @@ theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
   refine ⟨0, ?_⟩
   rw [bindings_append (by rw [hr.length, hk, hT.1]), ← hs.names, bindings_names hs.blank,
     setAll_swap (fun x hx => ?_) h1 h4]
-  · refine ⟨R, m₂, ?_, s', .refl _ _⟩
+  · refine ⟨R, m₂, ?_, ⟨_, s'⟩, .refl _ _⟩
     have hop : ("=" == ":=") = false := by decide
     simp only [assignAll, hop, hlen, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
     rw [bind_apply, h3]
@@ -600,7 +606,7 @@ theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env}
 
 /-- `a, b := g(…)` in `Spec/Eval.lean`, after the call. -/
 theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List String} {vs : List Eval.Val}
-    {ss : Eval.Env} {E' : Eval.Env} (hs : Shared p m S.state ss) (hh : S.Hides names ts)
+    {ss : Eval.Env} {E' : Eval.Env} (hs : Shared p O m S.state ss) (hh : S.Hides names ts)
     (hl : names.length = vs.length) (h : Eval.setAll E ss = some E') :
     Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) (vs ++ ss.map (·.2))) E)
       (backs s (S.state.map (·.1)) ts) =
@@ -633,9 +639,9 @@ theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List St
 
 /-- `a, b := g(…)`. -/
 theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    {Γ : Ctx} {R : Env} (s : State p b m Γ E R) {ls : List Expr} {e : Expr} {names ts : List String}
+    {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {ls : List Expr} {e : Expr} {names ts : List String}
     {ks : List Kind} (hl : Eval.lhsNames ls = some names) (h0 : names ≠ []) (hk : names.length = ks.length)
-    (hc : .nil ∉ ks) (hd : (names.filter (· ≠ "_")).Nodup)
+    (hc : (∀ k ∈ ks, k.copies)) (hd : (names.filter (· ≠ "_")).Nodup)
     (hn : ∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) (hh : S.Hides names ts)
     (h : WriterCall S (Γ.flatten.lookup ·) e ks) (sp s₁ : Span) :
     ∃ n, Ends p b κ Γ ((Γ.declareAll names ks).hide ts) R
@@ -677,7 +683,7 @@ theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (cal
       have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
       have s'' := s'.hideAll (bs := ts.zip (ss.map (·.2))) (by rw [hfst]; exact hshared)
       rw [hfst] at s''
-      refine ⟨0, R', m₂, ?_, s'', he.trans hide_extends⟩
+      refine ⟨0, R', m₂, ?_, ⟨_, s''⟩, he.trans hide_extends⟩
       have h4 : List.foldlM (defineOne p) R (ls.zip us) m' = _ := h4
       simp only [assignAll, beq_self_eq_true, if_true, h3, bne_self_eq_false, Bool.false_eq_true,
         if_false, pure_bind]
@@ -782,7 +788,7 @@ theorem setAll_lookup : ∀ {ss : Eval.Env} {E E' : Eval.Env}, (ss.map (·.1)).N
 
 /-- `return g(…)`. -/
 theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    {Γ : Ctx} {R : Env} (s : State p b m Γ E R) {e : Expr} {rs ts : List String}
+    {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {e : Expr} {rs ts : List String}
     {ks : List Kind} (h0 : rs ≠ []) (hk : rs.length = ks.length) (hd : rs.Nodup) (hbl : "_" ∉ rs)
     (hh : S.Hides rs ts) (h : WriterCall S (Γ.flatten.lookup ·) e ks) (hT : TakesAll κ ks) (sp s₁ : Span)
     (rest : List Stmt) :
@@ -863,6 +869,6 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         | e₁ :: e₂ :: es, _ => rw [Eval.exec, Eval.execStmt, h]; rfl
       dsimp only
       rw [← List.map_append, hex (by simp only [List.length_map, List.length_append] at hpos' ⊢; omega) hl]
-      exact ⟨0, R, m', us, rfl, s'.base, vs, ss, rfl, hr.take hT.1 hT.2, by rw [hret]; exact hs⟩
+      exact ⟨0, R, m', us, rfl, s'.base, _, vs, ss, s'.own.outer, rfl, hr.take hT.1 hT.2, by rw [hret]; exact hs⟩
 
 end tolean.Go.Run

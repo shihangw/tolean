@@ -16,7 +16,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 open tolean.Go.Eval (BinOp)
 
-variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 /-! ### `continue` -/
 
@@ -89,17 +89,17 @@ def Code.on (v : Eval.Val) : Code → Code
 
 /-- Each kind that is not a struct has a type and a value. -/
 theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
-    ∃ v w t, (∀ m, Has p m k.ofVar v w t) ∧ Holds p k.ofVar t := by
+    ∃ v w t, (∀ O m, Has p O m k.ofVar v w t) ∧ Holds p k.ofVar t := by
   have h : ∃ t, Holds p k.ofVar t := by
     cases k with
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
-    | strct | slice => cases hk
+    | strct | slice | owned => cases hk
   obtain ⟨t, ht⟩ := h
-  obtain ⟨w, _, hv⟩ := zero_has ht
-  exact ⟨_, w, t, hv.any (m := []) (ofVar_scalar hk), ht⟩
+  obtain ⟨w, _, hv⟩ := zero_has (O := fun _ => False) (m := []) ht
+  exact ⟨_, w, t, fun _ m => hv.any (ofVar_scalar hk) m, ht⟩
 
 theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     (h : BasicCode p q S κ Γ c c' Γ') : c.continues = false → ∀ {v : Eval.Val} {E E' : Eval.Env},
@@ -203,6 +203,18 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
   | assignField h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | defineNew =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.defineNew ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignNew h1 h2 h3 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignNew h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | append h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.append h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignElem h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignElem h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | compound h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.compound h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -215,7 +227,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     rw [evalCode, Eval.execStmt] at h
     obtain ⟨_, h⟩ := withValue_cont h
     cases h
-  | varZero _ _ _ _ hz =>
+  | varZero _ _ _ _ hz | varOwned _ _ _ _ hz =>
     intro _ _ E E' h
     simp only [Code.on] at h
     rw [evalCode, Eval.execStmt] at h
@@ -437,11 +449,11 @@ theorem body_next {q : Eval.Program} {f : Nat} {x : String} {as : List Stmt} {s�
     simp [Proof.Unused.set_fst, hlen]
   rw [this, List.drop_left, lookup_set hv]
 
-theorem State.unblock {Γ : Ctx} {R : Env} (h : State p b m ([] :: Γ) E ([] :: R))
+theorem State.unblock {Γ : Ctx} {R : Env} (h : State p b O m ([] :: Γ) E ([] :: R))
     (hn : Blocks p S.start Γ R) :
-    State p b m Γ E R :=
+    State p b O m Γ E R :=
   ⟨h.vars, hn, h.base, fun d hd => h.above d (by
-    rw [hn.dropLast]; exact List.mem_cons_of_mem _ hd)⟩
+    rw [hn.dropLast]; exact List.mem_cons_of_mem _ hd), h.own⟩
 
 theorem fresh_empty (R : Env) : freshCopies ([] :: R) = pure ([] :: R) := by
   simp [freshCopies]
@@ -458,19 +470,19 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hs : Eval.whileIndex x ∉ Eval.stmtsIdents ss) (hΓ : Γ.flatten.lookup x = some .int)
     (hb : Basic S (Γ.flatten.lookup ·) stop k) (hk : opKind .lt .int k = some .bool)
     (hc : ∀ {E E' : Eval.Env}, Eval.exec q f E ss ≠ some (.cont E'))
-    (body : ∀ {m : Store} {E : Eval.Env} {R : Env}, State p b m ([] :: Γ) E R → ∃ n,
+    (body : ∀ {O : Nat → Prop} {m : Store} {E : Eval.Env} {R : Env}, State p b O m ([] :: Γ) E R → ∃ n,
       Ends p b κ ([] :: Γ) ([] :: Γ) R (Eval.execStmt q f E (.block sb ss))
         (exec p n R body' m))
-    {hi : Int} (hhi : InRange hi) : ∀ (d : Nat) {i : Int} {m : Store} {E : Eval.Env},
-      (hi - i).toNat = d → State p b m ([] :: Γ) E ([] :: R) → E.lookup x = some (.int i) →
+    {hi : Int} (hhi : InRange hi) : ∀ (d : Nat) {O : Nat → Prop} {i : Int} {m : Store} {E : Eval.Env},
+      (hi - i).toNat = d → State p b O m ([] :: Γ) E ([] :: R) → E.lookup x = some (.int i) →
       InRange i → Eval.eval q f E stop = some (.ok (.int hi)) →
       ∃ n, Closed p b κ Γ R (whileLoop q f x ss E (upTo i hi))
         (loop p n ([] :: R) (some (.binary sc "<" (.ident sx x) stop)) none body' m) := by
-  have test : ∀ {i : Int} {m : Store} {E : Eval.Env}, State p b m ([] :: Γ) E ([] :: R) →
+  have test : ∀ {O : Nat → Prop} {i : Int} {m : Store} {E : Eval.Env}, State p b O m ([] :: Γ) E ([] :: R) →
       E.lookup x = some (.int i) → Eval.eval q f E stop = some (.ok (.int hi)) →
       ∃ t m', m <+: m' ∧ ∃ n, eval p n ([] :: R) (.binary sc "<" (.ident sx x) stop) m =
         some (.ok (.bool (decide (i < hi)), t), m') := by
-    intro i m E s hx hs
+    intro O i m E s hx hs
     have hc : Basic S (Γ.flatten.lookup ·) (.binary sc "<" (.ident sx x) stop) .bool :=
       .binary rfl hk (.var hΓ (by simp)) hb
     have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) =
@@ -487,16 +499,16 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
   intro d
   induction d with
   | zero =>
-    intro i m E hd s hx _ hs
+    intro O i m E hd s hx _ hs
     have hlt : ¬i < hi := by omega
     obtain ⟨u, m', hm, hc⟩ := test s hx hs
     simp only [hlt, decide_false] at hc
     refine run_shift ?_ 1 fun n => loop_eq n ..
     refine run_step Closed.stable (eval_mono _ _) (iteration_mono _ _ _ _) hc ⟨0, ?_⟩
     rw [upTo_end hlt]
-    exact ⟨m', rfl, (s.grow hm).unblock blocks⟩
+    exact ⟨m', rfl, _, (s.grow hm).unblock blocks⟩
   | succ d ih =>
-    intro i m E hd s hx hir hst
+    intro O i m E hd s hx hir hst
     have hlt : i < hi := by omega
     obtain ⟨u, m₀, hm, htest⟩ := test s hx hst
     simp only [hlt, decide_true] at htest
@@ -518,7 +530,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     rcases hx' : Eval.exec q f E ss with _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx'] at h₁ hcl
     · exact ⟨0, trivial⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
-      obtain ⟨m₁', hcl, s₁⟩ := hcl
+      obtain ⟨m₁', hcl, _, s₁⟩ := hcl
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hcl
       refine go Closed.stable h₁ ?_
       have hkeep := Proof.Bound.step_keep (Proof.Bound.step_drop
@@ -527,7 +539,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
       have hst' : Eval.eval q f (E'.drop (E'.length - E.length)) stop = some (.ok (.int hi)) := by
         rw [← hst]
         exact (bound_congr hb hr hlen (fun n hn' => ((hkeep n).1 (by simp [hn'])).symm)
-          fun n _ _ hn' => (hkeep n).2 (by simp [hn'])).symm
+          fun n _ _ _ hn' => (hkeep n).2 (by simp [hn'])).symm
       have hnext : (E'.drop (E'.length - E.length)).lookup x = some (.int (i + 1)) := by
         obtain ⟨as, s₁', s₂', he, hsafe, _⟩ := whileForm_inv hf
         rw [he] at hx'
@@ -542,9 +554,9 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     · obtain ⟨e, m₁, h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
-      obtain ⟨m₁', hcl, s₁⟩ := hcl
+      obtain ⟨m₁', hcl, _, s₁⟩ := hcl
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hcl
-      exact go Closed.stable h₁ ⟨0, m₁, rfl, s₁.unblock blocks⟩
+      exact go Closed.stable h₁ ⟨0, m₁, rfl, _, s₁.unblock blocks⟩
     · exact absurd hx' hc
 
 end tolean.Go.Run

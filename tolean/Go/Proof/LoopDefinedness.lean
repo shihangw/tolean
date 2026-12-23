@@ -4,8 +4,9 @@ namespace tolean.Go.Proof.LoopDefinedness
 
 /-- Existing call soundness permits an undefined target call. It only promises
 that a successful target call has the same source result. -/
-theorem empty_target_calls (p : Eval.Program) (fuel : Nat) : CallsAgree p [] fuel := by
-  intro f vs r h
+theorem empty_target_calls (p : Eval.Program) (hl : p.sliceLimit = none) (fuel : Nat) :
+    CallsAgree p [] fuel := by
+  refine ⟨hl, fun f vs r h => ?_⟩
   cases fuel <;> simp [callR, List.lookup] at h
 
 private def identityProgram : Eval.Program :=
@@ -28,7 +29,7 @@ theorem exact_calls_do_not_follow :
       ∀ f vs, tolean.Core.Loop.Related Eq (callS p fuel f vs)
         ((callO fs fuel ⟨"", f⟩ vs).map Except.ok)) := by
   intro law
-  have h := law identityProgram [] 1 (empty_target_calls _ _) "identity" [.int 7]
+  have h := law identityProgram [] 1 (empty_target_calls _ rfl _) "identity" [.int 7]
   rw [source_identity, target_identity] at h
   exact h
 

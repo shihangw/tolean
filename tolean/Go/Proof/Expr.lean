@@ -111,9 +111,10 @@ def callR (fs : Funcs) (fuel : Nat) (ref : DeclRef) (vs : List Val) : Option (Ex
     | _ => none
 
 /-- Each call of the output that returns a value or panics is a call that
-returns the same value or panics the same way in the interpreter. -/
+returns the same value or panics the same way in the interpreter. The interpreter
+has no limit for `append`, because the output has none. -/
 def CallsAgree (p : Eval.Program) (fs : Funcs) (fuel : Nat) : Prop :=
-  ∀ f vs r, callR fs fuel ⟨"", f⟩ vs = some r → callS p fuel f vs = some r
+  p.sliceLimit = none ∧ ∀ f vs r, callR fs fuel ⟨"", f⟩ vs = some r → callS p fuel f vs = some r
 
 theorem callR_of_callO {fs : Funcs} {fuel : Nat} {ref : DeclRef} {vs : List Val} {v : Val}
     (h : callO fs fuel ref vs = some v) : callR fs fuel ref vs = some (.ok v) := by
@@ -244,7 +245,7 @@ theorem eval_append (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Sp
     (a : Expr) (es : List Expr) (hb : Eval.builtin p f = some .append) (hl : ρ.lookup f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) (a :: es) false) =
       (Eval.eval p fuel ρ a).andThen fun x =>
-        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals x ws) := by
+        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals p.sliceLimit x ws) := by
   rw [Eval.eval, hl, hb]
   rfl
 
@@ -1787,7 +1788,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   · rw [eval_append p fuel ρs sp sp' f a es hbi hl, hea]
                     exact outcome_then (by
                       rw [heb]
-                      exact outcome_then (by simp [Eval.appendVals, Res.lift, outcome_nil]))
+                      exact outcome_then (by simp [Eval.appendVals, hc.1, Res.lift, outcome_nil]))
               | _ => exact absurd h reject_ne_ok
           by_cases hmk : bi = .make
           · subst hmk
@@ -1912,7 +1913,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 rw [eval_call p fuel ρs sp sp' f args hbi, hl]
                 try simp only [Bool.false_eq_true, ↓reduceIte]
                 rw [hargs]
-                simp only [andThen_outcome, hc f vs _ (callR_of_callO hv)]
+                simp only [andThen_outcome, hc.2 f vs _ (callR_of_callO hv)]
                 exact outcome_some ds v
             · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
       -- `errors.New(s)`.
@@ -2000,7 +2001,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   obtain ⟨ds, hds, hint, hargs⟩ := iha env (x :: args) codes hcodes ρs ρo vs ha hs hvs
                   refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
                   rw [eval_method p fuel ρs _ _ x m _ args hm' hst'.1 hst'.2 hpx, hargs]
-                  simp only [andThen_outcome, hc _ vs _ (callR_of_callO hv)]
+                  simp only [andThen_outcome, hc.2 _ vs _ (callR_of_callO hv)]
                   exact outcome_some ds v
               · simp [hpanic, reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
           | _ => simp [hhd, reject, throw, throwThe, MonadExceptOf.throw] at h
