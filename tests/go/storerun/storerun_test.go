@@ -66,6 +66,15 @@ var functions = map[string]func() int{
 	"ArrayParts":            ArrayParts,
 	"UnevaluatedLen":        UnevaluatedLen,
 	"PanicEvaluatedLen":     PanicEvaluatedLen,
+	"Constants":             Constants,
+	"TypedIota":             TypedIota,
+	"InitOrder":             InitOrder,
+	"InitValues":            InitValues,
+	"InitResults":           InitResults,
+	"InitFunctions":         InitFunctions,
+	"InitShadowed":          InitShadowed,
+	"GlobalWrites":          GlobalWrites,
+	"ShadowsPackage":        ShadowsPackage,
 }
 
 // kinds gives the interpreter's name for a panic, by a part of the message

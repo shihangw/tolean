@@ -158,10 +158,10 @@ the checks that this model replaces.
    `init` functions run after them.
    `tolean/Go/Spec/Store.lean` has the store and its operations, with
    proofs that it behaves as memory. `tolean/Go/Spec/Run.lean` is a second
-   interpreter, which runs the syntax tree over that store. Package variables
-   and constants come next. Then a theorem will say that it agrees with
-   `Spec/Eval.lean` on the proved subset, so the existing certificates keep
-   their meaning while the trusted interpreter changes.
+   interpreter, which runs the syntax tree over that store, with package
+   constants, variables and `init` functions. Next, a theorem will say that
+   it agrees with `Spec/Eval.lean` on the proved subset, so the existing
+   certificates keep their meaning while the trusted interpreter changes.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.

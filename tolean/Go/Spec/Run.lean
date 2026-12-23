@@ -23,8 +23,12 @@ Each rule follows the Go specification, and the comments name the section.
   evaluated from left to right. The specification orders only calls and
   logical operators, so a program whose operands do not commute can have more
   results than the one here. Step 4 of the plan replaces this choice.
-- Package variables and constants, errors, interfaces, function values,
-  `defer` and a `range` over a map or a string are stuck.
+- Package variables start in dependency order, and the `init` functions run
+  after them, in the order of the declarations. `go build` gives the files of
+  a package to the compiler in some order, which the specification leaves
+  open, and the interpreter takes the order that it is given.
+- Errors, interfaces, function values, `defer` and a `range` over a map or a
+  string are stuck.
 -/
 namespace tolean.Go.Run
 
@@ -79,6 +83,15 @@ structure Func where
   variadic : Bool
   body : List Stmt
 
+/-- The variables of one `var` spec that start together: one variable with its
+value, or several with the results of one call. Without a value they start at
+the zero value. -/
+structure VarSpec where
+  names : List String
+  type : Option Expr
+  value : Option Expr
+deriving Inhabited
+
 /-- The declarations of a package. -/
 structure Program where
   impl : Impl := {}
@@ -88,8 +101,17 @@ structure Program where
   methods : List ((String × String) × Bool × Func) := []
   /-- Each type: its name, its type, and whether it is an alias. -/
   types : List (String × Expr × Bool) := []
+  /-- Each package constant: its name, its type when it has one, and its
+  expression, with the value of `iota` in place. -/
+  consts : List (String × Option Expr × Expr) := []
+  vars : List VarSpec := []
+  /-- The `init` functions, in order. -/
+  inits : List Func := []
   /-- Every name that the package declares or imports. -/
   names : List String := []
+  /-- The package variables that have their value: the outermost block of
+  every function. -/
+  globals : List (String × Nat × Ty) := []
 
 /-- The bound on the nesting of a type. -/
 def typeFuel : Nat := 64
@@ -684,6 +706,35 @@ def constLen (p : Program) (env : Env) (e : Expr) : M (Option Nat) := do
   | len, .no => return len
   | _, .maybe => stuck
 
+/-- The expression with `i` for `iota` (Go specification, "Iota"). An `iota` in
+an expression of another form stays, and then the run is stuck. -/
+def withIota (i : Nat) : Expr → Expr
+  | .ident sp "iota" => .lit sp .int (toString i)
+  | .paren sp e => .paren sp (withIota i e)
+  | .unary sp op e => .unary sp op (withIota i e)
+  | .binary sp op a b => .binary sp op (withIota i a) (withIota i b)
+  | .call sp f [a] dots => .call sp f [withIota i a] dots
+  | e => e
+
+/-- The constants of one declaration, one entry for each spec (Go
+specification, "Constant declarations"). A spec without values repeats the type
+and the values of the one before it. `iota` is the index of the spec, unless
+the program declares that name, which can also happen in an earlier spec of
+the same declaration. -/
+def constGroups (hasIota : Bool) (i : Nat) (last : Option (Option Expr × List Expr)) :
+    List Spec → List (List String × Option Expr × List Expr)
+  | [] => []
+  | .value _ xs te es :: specs =>
+    let later := hasIota && !xs.contains "iota"
+    let cur := if es.isEmpty then last else some (te, es)
+    match cur with
+    | some (te, es) =>
+      (xs, te, if hasIota then es.map (withIota i) else es) ::
+        constGroups later (i + 1) cur specs
+    -- `go build` refuses a first spec without values.
+    | none => (xs, te, []) :: constGroups later (i + 1) none specs
+  | _ :: specs => constGroups hasIota (i + 1) last specs
+
 mutual
 
 /-- What an expression denotes. `fuel` bounds the depth of the run, so that
@@ -699,6 +750,15 @@ def operand (p : Program) (fuel : Nat) (env : Env) (e : Expr) : M Operand :=
       match env.find x with
       | some (a, t) => return .place { addr := a } [] t
       | none =>
+        -- A constant has no location, so its expression is evaluated at each
+        -- use. It reads no variable.
+        if let some (te, e) := p.consts.lookup x then
+          let (v, t) ← eval p n [p.globals] e
+          match te with
+          | none => return .value v t
+          | some te =>
+            let c ← ofOption (typeOf p te)
+            return .value (← ofOption (assignable p c (v, t))) c
         if p.names.contains x then stuck
         match x with
         | "true" => return .value (.bool true) .untypedBool
@@ -983,7 +1043,7 @@ def invoke (p : Program) (fuel : Nat) (fn : Func) (args : List TVal) (dots : Boo
   | n + 1 => do
     let args ← if fn.variadic && !dots then packVariadic p fn args else pure args
     if args.length != fn.params.length then stuck
-    let env ← bindParams p [[]] (fn.params.zip (args.map some))
+    let env ← bindParams p [[], p.globals] (fn.params.zip (args.map some))
     let env ← bindParams p env (fn.results.map (·, none))
     let types ← ofOption (fn.results.mapM fun r => typeOf p r.2)
     match ← execList p n env fn.body with
@@ -1127,6 +1187,9 @@ def exec (p : Program) (fuel : Nat) (env : Env) (s : Stmt) : M (Flow × Env) :=
       o.assign p v
       return (.normal, env)
     | .decl _ (.mk _ "var" specs) => return (.normal, ← declareVars p n env specs)
+    | .decl _ (.mk _ "const" specs) =>
+      let groups := constGroups ((env.find "iota").isNone && !p.names.contains "iota") 0 none specs
+      return (.normal, ← declareConsts p n env groups)
     -- The `if`, `for` and `switch` statements are blocks of their own, and the
     -- init statement declares its variables there (Go specification, "Blocks").
     | .ifStmt _ init c t els =>
@@ -1208,6 +1271,28 @@ def declareVars (p : Program) (fuel : Nat) (env : Env) (specs : List Spec) : M E
         declare env x (← ofOption (assignable p t v)) t
       declareVars p n env specs
     | _ => stuck
+
+/-- Declare the constants of a function (Go specification, "Constant
+declarations"), after the values of the same spec. A constant is kept as a
+variable that nothing can assign, and an untyped one keeps its untyped
+type. -/
+def declareConsts (p : Program) (fuel : Nat) (env : Env)
+    (groups : List (List String × Option Expr × List Expr)) : M Env :=
+  match fuel with
+  | 0 => stuck
+  | n + 1 => do
+    match groups with
+    | [] => return env
+    | (xs, te, es) :: rest =>
+      let vs ← evalList p n env es
+      if vs.length != xs.length then stuck
+      let env ← (xs.zip vs).foldlM (init := env) fun env (x, v) => do
+        match te with
+        | none => declare env x v.1 v.2
+        | some te =>
+          let t ← ofOption (typeOf p te)
+          declare env x (← ofOption (assignable p t v)) t
+      declareConsts p n env rest
 
 /-- The clause of a `switch` on `v` (Go specification, "Expression switches"):
 the cases are compared from top to bottom and from left to right, and
@@ -1310,12 +1395,231 @@ def rounds (p : Program) (fuel : Nat) (env : Env) (op : Option String) (k v : Op
 
 end
 
+/-! ### Package initialization -/
+
+/-- How code mentions a name. A name can stand for a name of the package or
+for one that the code declares, and this does not tell them apart. -/
+inductive Mention where
+  /-- The name `x` in an expression or a type. -/
+  | use (x : String)
+  /-- `.m`, a field or a method. -/
+  | dot (m : String)
+  /-- `x: e` in a literal, a field or an expression. -/
+  | key (x : String)
+  /-- A variable, a constant or a type that the code declares. -/
+  | declared (x : String)
+  /-- A function literal, whose parameters are not listed. -/
+  | literal
+
+/-- The names on the left of `:=`. -/
+def declaredBy (op : String) (es : List Expr) : List Mention :=
+  if op != ":=" then []
+  else es.filterMap fun
+    | .ident _ x => some (.declared x)
+    | _ => none
+
+mutual
+
+def mentions : Expr → List Mention
+  | .ident _ x => [.use x]
+  | .lit .. => []
+  | .composite _ t es => mentionsOpt t ++ mentionsList es
+  | .keyValue _ (.ident _ x) b => .key x :: .use x :: mentions b
+  | .selector _ a m => .dot m :: mentions a
+  | .keyValue _ a b | .index _ a b | .binary _ _ a b | .arrayType _ a b | .mapType _ a b =>
+    mentions a ++ mentions b
+  | .paren _ a | .star _ a | .unary _ _ a | .sliceType _ a | .ellipsis _ a => mentions a
+  | .sliceExpr _ a l h => mentions a ++ mentionsOpt l ++ mentionsOpt h
+  | .call _ f as _ => mentions f ++ mentionsList as
+  | .typeAssert _ a t => mentions a ++ mentionsOpt t
+  | .funcLit _ t b => .literal :: (mentions t ++ mentionsStmt b)
+  | .structType _ fs | .interfaceType _ fs | .funcType _ fs none => mentionsFields fs
+  | .funcType _ fs (some rs) => mentionsFields fs ++ mentionsFields rs
+
+def mentionsFields : List Field → List Mention
+  | [] => []
+  | .mk _ _ t _ :: fs => mentions t ++ mentionsFields fs
+
+def mentionsList : List Expr → List Mention
+  | [] => []
+  | e :: es => mentions e ++ mentionsList es
+
+def mentionsOpt : Option Expr → List Mention
+  | none => []
+  | some e => mentions e
+
+def mentionsStmt : Stmt → List Mention
+  | .block _ ss => mentionsStmts ss
+  | .expr _ e | .incDec _ _ e | .deferStmt _ e => mentions e
+  | .assign _ op ls es => declaredBy op ls ++ mentionsList ls ++ mentionsList es
+  | .decl _ (.mk _ _ specs) => mentionsSpecs specs
+  | .ret _ es => mentionsList es
+  | .brk _ | .cont _ => []
+  | .ifStmt _ i c t e => mentionsInit i ++ mentions c ++ mentionsStmt t ++ mentionsInit e
+  | .forStmt _ i c post b =>
+    mentionsInit i ++ mentionsOpt c ++ mentionsInit post ++ mentionsStmt b
+  | .range _ op k v e b =>
+    declaredBy (op.getD "") (k.toList ++ v.toList) ++ mentionsOpt k ++ mentionsOpt v ++
+      mentions e ++ mentionsStmt b
+  | .switchStmt _ i t _ cs => mentionsInit i ++ mentionsOpt t ++ mentionsClauses cs
+  | .typeSwitch _ i g _ cs => mentionsInit i ++ mentionsStmt g ++ mentionsClauses cs
+
+def mentionsStmts : List Stmt → List Mention
+  | [] => []
+  | s :: ss => mentionsStmt s ++ mentionsStmts ss
+
+def mentionsInit : Option Stmt → List Mention
+  | none => []
+  | some s => mentionsStmt s
+
+def mentionsSpecs : List Spec → List Mention
+  | [] => []
+  | .value _ xs t es :: specs =>
+    xs.map .declared ++ mentionsOpt t ++ mentionsList es ++ mentionsSpecs specs
+  | .type _ x t _ :: specs => .declared x :: mentions t ++ mentionsSpecs specs
+  | .import .. :: specs => mentionsSpecs specs
+
+def mentionsClauses : List CaseClause → List Mention
+  | [] => []
+  | .mk _ none ss :: cs => mentionsStmts ss ++ mentionsClauses cs
+  | .mk _ (some es) ss :: cs => mentionsList es ++ mentionsStmts ss ++ mentionsClauses cs
+
+end
+
+/-- What code refers to: names of the package, and methods as `.m`. An exact
+answer needs the scope of each name and the type of each selector, so there
+are two approximations. The large one, with `large = true`, has every name
+that the code uses, and every method whose name follows a dot. The small one
+leaves out a name that the code also declares or uses as a key, and all
+methods. It is empty when the code has a function literal. -/
+def references (large : Bool) (ms : List Mention) : List String :=
+  if large then
+    ms.filterMap fun
+      | .use x => some x
+      | .dot m => some ("." ++ m)
+      | _ => none
+  else if ms.any (· matches .literal) then []
+  else
+    let hidden := ms.filterMap fun
+      | .key x | .declared x => some x
+      | _ => none
+    ms.filterMap fun
+      | .use x => if hidden.contains x then none else some x
+      | _ => none
+
+/-- What a function refers to. -/
+def funcReferences (large : Bool) (f : Func) : List String :=
+  references large
+    ((f.params ++ f.results).flatMap (fun (x, t) => .declared x :: mentions t) ++
+      mentionsStmts f.body)
+
+/-- The names that `names` reach through functions and methods, in at most
+`n` rounds. -/
+def reach (funcs : List (String × List String)) : Nat → List String → List String
+  | 0, names => names
+  | n + 1, names =>
+    let more := funcs.flatMap fun (f, refs) => if names.contains f then refs else []
+    let new := more.eraseDups.filter (!names.contains ·)
+    if new.isEmpty then names else reach funcs n (names ++ new)
+
+/-- The variables with a value, in the order in which they start (Go
+specification, "Package initialization"): the next one is the first in the
+order of the declarations that refers to no variable without its value,
+directly or through functions. `todo` has each one with the names that it
+reaches. -/
+def initOrder : Nat → List (VarSpec × List String) → Option (List VarSpec)
+  | _, [] => some []
+  | 0, _ => none
+  | n + 1, todo => do
+    let waiting := todo.flatMap (·.1.names)
+    let i ← todo.findIdx? fun (_, refs) => !refs.any fun x => x != "_" && waiting.contains x
+    let (v, _) ← todo[i]?
+    return v :: (← initOrder n (todo.eraseIdx i))
+
+/-- The order for one approximation of the references. -/
+def orderFor (p : Program) (large : Bool) : Option (List VarSpec) :=
+  let funcs := p.funcs.map (fun (x, f) => (x, funcReferences large f)) ++
+    p.methods.map fun ((_, m), _, f) => ("." ++ m, funcReferences large f)
+  let vars := p.vars.filter (·.value.isSome)
+  initOrder vars.length <| vars.map fun v =>
+    (v, reach funcs (funcs.length + 1)
+      (references large (mentionsOpt v.type ++ mentionsOpt v.value)))
+
+/-- The order in which the variables start. The exact references lie between
+the two approximations. When both give the same order, each choice is the
+first variable that is ready for the small one and is ready for the large one,
+so it is the choice for the exact references too. Otherwise there is no
+answer. -/
+def startOrder (p : Program) : Option (List VarSpec) := do
+  let small ← orderFor p false
+  let large ← orderFor p true
+  let places (vs : List VarSpec) := vs.map fun v => v.value.map (·.span.start)
+  if places small == places large then some small else none
+
+/-- Give the package its variables, then run its `init` functions (Go
+specification, "Package initialization"). A reference that the order missed
+finds no variable, so it is stuck. -/
+def start (p : Program) (fuel : Nat) : M Program := do
+  -- A variable without a value has its zero value from the start.
+  let p ← (p.vars.filter (·.value.isNone)).foldlM (init := p) fun p v => do
+    let t ← ofOption (do typeOf p (← v.type))
+    let z ← ofOption (zero p t)
+    v.names.foldlM (init := p) fun p x => bind p x t z
+  let p ← (← ofOption (startOrder p)).foldlM (init := p) fun p v => do
+    let vs ← evalMulti p fuel [p.globals] v.value.toList
+    if vs.length != v.names.length then stuck
+    (v.names.zip vs).foldlM (init := p) fun p (x, w) => do
+      let t ← ofOption (match v.type with
+        | some te => typeOf p te
+        | none => defaultType p w.2)
+      bind p x t (← ofOption (assignable p t w))
+  p.inits.forM fun f => do
+    let _ ← invoke p fuel f [] false
+  return p
+where
+  bind (p : Program) (x : String) (t : Ty) (v : Val) : M Program := do
+    match ← declare [p.globals] x v t with
+    | [globals] => return { p with globals }
+    | _ => stuck
+
+/-- The `var` specs of a declaration (Go specification, "Variable
+declarations"). `var a, b = 1, 2` is two variables, each with its own value. -/
+def varSpecs : Decl → List VarSpec
+  | .gen (.mk _ "var" specs) => specs.flatMap fun
+    | .value _ xs type [] => [{ names := xs, type, value := none }]
+    | .value _ xs type es =>
+      if xs.length == es.length then
+        (xs.zip es).map fun (x, e) => { names := [x], type, value := some e }
+      -- One call with several results. `go build` refuses other counts.
+      else [{ names := xs, type, value := es.head? }]
+    | _ => []
+  | _ => []
+
 /-- The declarations of a package, for a run on an implementation. -/
 def program (impl : Impl) (decls : List Decl) : Program :=
-  { impl
+  let names := decls.flatMap fun
+    | .func _ none name .. => [name]
+    | .func .. => []
+    | .gen (.mk _ _ specs) => specs.flatMap fun
+      | .import _ _ name => name.toList
+      | .type _ x _ _ => [x]
+      | .value _ xs _ _ => xs
+  { impl, names
     funcs := decls.filterMap fun
-      | .func _ none name params results body => (name, ·) <$> func none params results body
+      -- Nothing can refer to a function `init` or `_`.
+      | .func _ none name params results body =>
+        if name == "init" || name == "_" then none
+        else (name, ·) <$> func none params results body
       | _ => none
+    inits := decls.filterMap fun
+      | .func _ none "init" params results body => func none params results body
+      | _ => none
+    consts := decls.flatMap fun
+      | .gen (.mk _ "const" specs) =>
+        (constGroups (!names.contains "iota") 0 none specs).flatMap fun (xs, te, es) =>
+          (xs.zip es).filterMap fun (x, e) => if x == "_" then none else some (x, te, e)
+      | _ => []
+    vars := decls.flatMap varSpecs
     methods := decls.filterMap fun
       | .func _ (some [.mk sp names t tag]) name params results body => do
         let (base, isPtr) ← match stripParens t with
@@ -1329,14 +1633,7 @@ def program (impl : Impl) (decls : List Decl) : Program :=
       | .gen (.mk _ "type" specs) => specs.filterMap fun
         | .type _ x t alias => some (x, t, alias)
         | _ => none
-      | _ => []
-    names := decls.flatMap fun
-      | .func _ none name .. => [name]
-      | .func .. => []
-      | .gen (.mk _ _ specs) => specs.flatMap fun
-        | .import _ _ name => name.toList
-        | .type _ x _ _ => [x]
-        | .value _ xs _ _ => xs }
+      | _ => [] }
 where
   func (recv : Option Field) (params : List Field) (results : Option (List Field)) :
       Stmt → Option Func
@@ -1351,11 +1648,14 @@ where
         variadic, body }
     | _ => none
 
-/-- Run the function `name` on a store with the values of its arguments: the
-store at the end, and the results or the panic. -/
+/-- Start the package on a store, then run the function `name` with the values
+of its arguments: the store at the end, and the results or the panic. -/
 def run (p : Program) (fuel : Nat) (name : String) (args : List TVal) (m : Store := []) :
     Option (Except Panic (List TVal) × Store) := do
   let f ← p.funcs.lookup name
-  (invoke p fuel f args f.variadic).run.run m
+  let go : M (List TVal) := do
+    let p ← start p fuel
+    invoke p fuel f args f.variadic
+  go.run.run m
 
 end tolean.Go.Run

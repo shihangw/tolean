@@ -53,3 +53,12 @@ PanicArrayIndexLate divideByZero
 ArrayParts 5582
 UnevaluatedLen 4332
 PanicEvaluatedLen indexOutOfRange
+Constants 11523
+TypedIota 2551
+InitOrder 934512
+InitValues 555
+InitResults 32
+InitFunctions 46
+InitShadowed 5104
+GlobalWrites 7
+ShadowsPackage 4
