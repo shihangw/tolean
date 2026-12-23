@@ -68,3 +68,15 @@ private def packageResult (decls : String) : String :=
   "func (t) b() int { return c }\nfunc F() int { return a }") == "stuck"
 #guard packageResult ("type t struct{}\nvar c = 2\nvar a = t{}.b()\n" ++
   "func (t) b() int { return c }\nfunc F() int { return a }") == "2"
+
+-- A type that a function declares hides a package variable. The order of the
+-- variables depends on that, so there is no answer.
+#guard packageResult ("var t int\nfunc note(v int) int { t = t*10 + v; return v }\n" ++
+  "var a = f()\nvar b = note(2)\n" ++
+  "func f() int { if false { type b int; var x b; _ = x }; return note(1) }\n" ++
+  "func F() int { return t }") == "stuck"
+
+-- A declared `iota` hides the predeclared one, from the next spec on.
+#guard packageResult "const iota = 10\nfunc F() int { const x = iota; return x }" == "10"
+#guard packageResult ("func F() int {\nconst (\na = iota\niota = 99\nb = iota\n)\n" ++
+  "return a*1000 + b }") == "99"

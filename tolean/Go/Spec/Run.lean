@@ -719,18 +719,20 @@ def withIota (i : Nat) : Expr → Expr
 /-- The constants of one declaration, one entry for each spec (Go
 specification, "Constant declarations"). A spec without values repeats the type
 and the values of the one before it. `iota` is the index of the spec, unless
-the program declares that name. -/
+the program declares that name, which can also happen in an earlier spec of
+the same declaration. -/
 def constGroups (hasIota : Bool) (i : Nat) (last : Option (Option Expr × List Expr)) :
     List Spec → List (List String × Option Expr × List Expr)
   | [] => []
   | .value _ xs te es :: specs =>
+    let later := hasIota && !xs.contains "iota"
     let cur := if es.isEmpty then last else some (te, es)
     match cur with
     | some (te, es) =>
       (xs, te, if hasIota then es.map (withIota i) else es) ::
-        constGroups hasIota (i + 1) cur specs
+        constGroups later (i + 1) cur specs
     -- `go build` refuses a first spec without values.
-    | none => (xs, te, []) :: constGroups hasIota (i + 1) none specs
+    | none => (xs, te, []) :: constGroups later (i + 1) none specs
   | _ :: specs => constGroups hasIota (i + 1) last specs
 
 mutual
@@ -1186,7 +1188,7 @@ def exec (p : Program) (fuel : Nat) (env : Env) (s : Stmt) : M (Flow × Env) :=
       return (.normal, env)
     | .decl _ (.mk _ "var" specs) => return (.normal, ← declareVars p n env specs)
     | .decl _ (.mk _ "const" specs) =>
-      let groups := constGroups (env.find "iota").isNone 0 none specs
+      let groups := constGroups ((env.find "iota").isNone && !p.names.contains "iota") 0 none specs
       return (.normal, ← declareConsts p n env groups)
     -- The `if`, `for` and `switch` statements are blocks of their own, and the
     -- init statement declares its variables there (Go specification, "Blocks").
@@ -1395,90 +1397,121 @@ end
 
 /-! ### Package initialization -/
 
+/-- How code mentions a name. A name can stand for a name of the package or
+for one that the code declares, and this does not tell them apart. -/
+inductive Mention where
+  /-- The name `x` in an expression or a type. -/
+  | use (x : String)
+  /-- `.m`, a field or a method. -/
+  | dot (m : String)
+  /-- `x: e` in a literal, a field or an expression. -/
+  | key (x : String)
+  /-- A variable, a constant or a type that the code declares. -/
+  | declared (x : String)
+  /-- A function literal, whose parameters are not listed. -/
+  | literal
+
+/-- The names on the left of `:=`. -/
+def declaredBy (op : String) (es : List Expr) : List Mention :=
+  if op != ":=" then []
+  else es.filterMap fun
+    | .ident _ x => some (.declared x)
+    | _ => none
+
 mutual
 
-/-- An expression and every expression inside it. -/
-def allExprs : Expr → List Expr
-  | e@(.ident ..) | e@(.lit ..) => [e]
-  | e@(.composite _ t es) => e :: (allOpt t ++ allList es)
-  | e@(.keyValue _ a b) | e@(.index _ a b) | e@(.binary _ _ a b) | e@(.arrayType _ a b)
-  | e@(.mapType _ a b) => e :: (allExprs a ++ allExprs b)
-  | e@(.paren _ a) | e@(.selector _ a _) | e@(.star _ a) | e@(.unary _ _ a)
-  | e@(.sliceType _ a) | e@(.ellipsis _ a) => e :: allExprs a
-  | e@(.sliceExpr _ a l h) => e :: (allExprs a ++ allOpt l ++ allOpt h)
-  | e@(.call _ f as _) => e :: (allExprs f ++ allList as)
-  | e@(.typeAssert _ a t) => e :: (allExprs a ++ allOpt t)
-  | e@(.funcLit _ t b) => e :: (allExprs t ++ stmtExprs b)
-  | e@(.structType ..) | e@(.interfaceType ..) | e@(.funcType ..) => [e]
+def mentions : Expr → List Mention
+  | .ident _ x => [.use x]
+  | .lit .. => []
+  | .composite _ t es => mentionsOpt t ++ mentionsList es
+  | .keyValue _ (.ident _ x) b => .key x :: .use x :: mentions b
+  | .selector _ a m => .dot m :: mentions a
+  | .keyValue _ a b | .index _ a b | .binary _ _ a b | .arrayType _ a b | .mapType _ a b =>
+    mentions a ++ mentions b
+  | .paren _ a | .star _ a | .unary _ _ a | .sliceType _ a | .ellipsis _ a => mentions a
+  | .sliceExpr _ a l h => mentions a ++ mentionsOpt l ++ mentionsOpt h
+  | .call _ f as _ => mentions f ++ mentionsList as
+  | .typeAssert _ a t => mentions a ++ mentionsOpt t
+  | .funcLit _ t b => .literal :: (mentions t ++ mentionsStmt b)
+  | .structType _ fs | .interfaceType _ fs | .funcType _ fs none => mentionsFields fs
+  | .funcType _ fs (some rs) => mentionsFields fs ++ mentionsFields rs
 
-def allList : List Expr → List Expr
+def mentionsFields : List Field → List Mention
   | [] => []
-  | e :: es => allExprs e ++ allList es
+  | .mk _ _ t _ :: fs => mentions t ++ mentionsFields fs
 
-def allOpt : Option Expr → List Expr
+def mentionsList : List Expr → List Mention
+  | [] => []
+  | e :: es => mentions e ++ mentionsList es
+
+def mentionsOpt : Option Expr → List Mention
   | none => []
-  | some e => allExprs e
+  | some e => mentions e
 
-/-- Every expression inside a statement. -/
-def stmtExprs : Stmt → List Expr
-  | .block _ ss => stmtsExprs ss
-  | .expr _ e | .incDec _ _ e | .deferStmt _ e => allExprs e
-  | .assign _ _ ls es => allList ls ++ allList es
-  | .decl _ (.mk _ _ specs) => specsExprs specs
-  | .ret _ es => allList es
+def mentionsStmt : Stmt → List Mention
+  | .block _ ss => mentionsStmts ss
+  | .expr _ e | .incDec _ _ e | .deferStmt _ e => mentions e
+  | .assign _ op ls es => declaredBy op ls ++ mentionsList ls ++ mentionsList es
+  | .decl _ (.mk _ _ specs) => mentionsSpecs specs
+  | .ret _ es => mentionsList es
   | .brk _ | .cont _ => []
-  | .ifStmt _ i c t e => optStmtExprs i ++ allExprs c ++ stmtExprs t ++ optStmtExprs e
-  | .forStmt _ i c post b => optStmtExprs i ++ allOpt c ++ optStmtExprs post ++ stmtExprs b
-  | .range _ _ k v e b => allOpt k ++ allOpt v ++ allExprs e ++ stmtExprs b
-  | .switchStmt _ i t _ cs => optStmtExprs i ++ allOpt t ++ clausesExprs cs
-  | .typeSwitch _ i g _ cs => optStmtExprs i ++ stmtExprs g ++ clausesExprs cs
+  | .ifStmt _ i c t e => mentionsInit i ++ mentions c ++ mentionsStmt t ++ mentionsInit e
+  | .forStmt _ i c post b =>
+    mentionsInit i ++ mentionsOpt c ++ mentionsInit post ++ mentionsStmt b
+  | .range _ op k v e b =>
+    declaredBy (op.getD "") (k.toList ++ v.toList) ++ mentionsOpt k ++ mentionsOpt v ++
+      mentions e ++ mentionsStmt b
+  | .switchStmt _ i t _ cs => mentionsInit i ++ mentionsOpt t ++ mentionsClauses cs
+  | .typeSwitch _ i g _ cs => mentionsInit i ++ mentionsStmt g ++ mentionsClauses cs
 
-def stmtsExprs : List Stmt → List Expr
+def mentionsStmts : List Stmt → List Mention
   | [] => []
-  | s :: ss => stmtExprs s ++ stmtsExprs ss
+  | s :: ss => mentionsStmt s ++ mentionsStmts ss
 
-def optStmtExprs : Option Stmt → List Expr
+def mentionsInit : Option Stmt → List Mention
   | none => []
-  | some s => stmtExprs s
+  | some s => mentionsStmt s
 
-def specsExprs : List Spec → List Expr
+def mentionsSpecs : List Spec → List Mention
   | [] => []
-  | .value _ _ t es :: specs => allOpt t ++ allList es ++ specsExprs specs
-  | _ :: specs => specsExprs specs
+  | .value _ xs t es :: specs =>
+    xs.map .declared ++ mentionsOpt t ++ mentionsList es ++ mentionsSpecs specs
+  | .type _ x t _ :: specs => .declared x :: mentions t ++ mentionsSpecs specs
+  | .import .. :: specs => mentionsSpecs specs
 
-def clausesExprs : List CaseClause → List Expr
+def mentionsClauses : List CaseClause → List Mention
   | [] => []
-  | .mk _ none ss :: cs => stmtsExprs ss ++ clausesExprs cs
-  | .mk _ (some es) ss :: cs => allList es ++ stmtsExprs ss ++ clausesExprs cs
+  | .mk _ none ss :: cs => mentionsStmts ss ++ mentionsClauses cs
+  | .mk _ (some es) ss :: cs => mentionsList es ++ mentionsStmts ss ++ mentionsClauses cs
 
 end
 
-/-- What an expression or a body refers to: names of the package, and methods
-as `.m`. An exact answer needs the scope of each name and the type of each
-selector, so there are two approximations. The large one, with
-`large = true`, has every name that the code mentions, and every method whose
-name follows a dot. The small one leaves out a name that the code also
-declares or uses as a key, and all methods. -/
-def references (large : Bool) (es : List Expr) (declared : List String) : List String :=
-  let names := es.filterMap fun
-    | .ident _ x => some x
-    | _ => none
+/-- What code refers to: names of the package, and methods as `.m`. An exact
+answer needs the scope of each name and the type of each selector, so there
+are two approximations. The large one, with `large = true`, has every name
+that the code uses, and every method whose name follows a dot. The small one
+leaves out a name that the code also declares or uses as a key, and all
+methods. It is empty when the code has a function literal. -/
+def references (large : Bool) (ms : List Mention) : List String :=
   if large then
-    names ++ es.filterMap fun
-      | .selector _ _ m => some ("." ++ m)
+    ms.filterMap fun
+      | .use x => some x
+      | .dot m => some ("." ++ m)
       | _ => none
+  else if ms.any (· matches .literal) then []
   else
-    let keys := es.filterMap fun
-      | .keyValue _ (.ident _ x) _ => some x
+    let hidden := ms.filterMap fun
+      | .key x | .declared x => some x
       | _ => none
-    -- A function literal declares names that `declared` does not have.
-    if es.any (· matches .funcLit ..) then []
-    else names.filter fun x => !declared.contains x && !keys.contains x
+    ms.filterMap fun
+      | .use x => if hidden.contains x then none else some x
+      | _ => none
 
 /-- What a function refers to. -/
 def funcReferences (large : Bool) (f : Func) : List String :=
-  references large (stmtsExprs f.body)
-    ((f.params ++ f.results).map (·.1) ++ tolean.Go.Eval.stmtsDeclares f.body)
+  references large
+    ((f.params ++ f.results).flatMap (fun (x, t) => .declared x :: mentions t) ++
+      mentionsStmts f.body)
 
 /-- The names that `names` reach through functions and methods, in at most
 `n` rounds. -/
@@ -1509,7 +1542,8 @@ def orderFor (p : Program) (large : Bool) : Option (List VarSpec) :=
     p.methods.map fun ((_, m), _, f) => ("." ++ m, funcReferences large f)
   let vars := p.vars.filter (·.value.isSome)
   initOrder vars.length <| vars.map fun v =>
-    (v, reach funcs (funcs.length + 1) (references large (allOpt v.value) []))
+    (v, reach funcs (funcs.length + 1)
+      (references large (mentionsOpt v.type ++ mentionsOpt v.value)))
 
 /-- The order in which the variables start. The exact references lie between
 the two approximations. When both give the same order, each choice is the
