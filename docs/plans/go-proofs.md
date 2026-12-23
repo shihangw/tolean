@@ -62,7 +62,7 @@ that the specification gives it. Each one is a bug under the first rule.
 | Fixed: two appends to one slice with spare capacity wrote to separate lists. An `append` is now refused when another slice can share the array that it writes to | Appending to and copying slices | #547 |
 | Fixed: two errors with the same text compared equal. A package-level error now has an [identity](../decisions/2026-12-22-go-error-identity.md), and other comparisons of two errors are refused | Comparison operators, and the documentation of `errors.New` | #548 |
 | Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
-| An `init` function is ignored | Package initialization | #559 |
+| Fixed: an `init` function was ignored, and so was a write by a function that the roots do not reach. A variable that the package can change before a root reads it is now refused | Package initialization | #559 |
 | Fixed: the output did not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors. Variables now come in dependency order, and the others are refused | Comparison operators, Calls, Package initialization | #560 |
 | The interpreter orders index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators | Order of evaluation | Step 4 below |
 | A panic carries the message that gc prints. The specification defines no message | Run-time panics | Step 3 below |
@@ -113,7 +113,7 @@ translation writes it. A section that the audit did not probe says so.
 | Go, select and send statements, the receive operator | | | All of it, by design |
 | Built-in functions | `len`, `append` on an owned slice, `make([]T, 0)` | `make([]T, n)` | `cap`, `copy`, `delete`, `min`, `max`; `clear` and `new` were not probed |
 | Packages | One package with imports of `errors` and `fmt` | | Several files and packages were not probed |
-| Package initialization | Constant initial values | Dependency order | Initial values that can panic, `init` functions (#559) |
+| Package initialization | Constant initial values | Dependency order | Initial values that can panic, `init` functions that change a reached variable |
 | Errors | `error` as `Option GoError`, compared with `nil`, `errors.New`, `fmt.Errorf` with `%w` | An error compared with a package-level variable from `errors.New` | `Error()`, two other errors compared |
 | Run-time panics | Index out of range, division by zero, with gc's message | | Nil dereference, nil map write, failed type assertion, negative shift |
 | System considerations | | | Package `unsafe`, by design; the width of `int` is fixed, see Divergences |
