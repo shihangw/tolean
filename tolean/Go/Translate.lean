@@ -171,6 +171,9 @@ structure TState where
   goConsts : List (String × Option String × Eval.Val) := []
   goNames : List String := []
   goTypes : List (String × String) := []
+  /-- The functions and variables of the package that the output already
+  defines. -/
+  written : List String := []
 
 abbrev TM := StateT TState (Except String)
 
@@ -911,7 +914,10 @@ also for one text (Go specification, "Comparison operators"; package
 variable that `errors.New` initializes, so one side must be such a variable
 or `nil`. A struct or an array with an error inside has no such side. -/
 def equalityGuard (s : Span) (lhs rhs : Expr) (ta tb : Ty) : TM Unit := do
-  if ta == .nil || tb == .nil then return
+  if ta == .nil || tb == .nil then
+    unless (← underlying (if ta == .nil then tb else ta)) == .error do
+      fail s "the output cannot tell nil from an empty value of this type, so only an error compares with nil"
+    return
   if (← underlying ta) == .error || (← underlying tb) == .error then
     unless (← isSentinelVar lhs) || (← isSentinelVar rhs) do
       fail s "Go compares two errors by identity, which the output keeps only for a package-level variable from errors.New; compare with such a variable or with nil"
@@ -936,6 +942,12 @@ def mapType (s : Span) (k v : Expr) : TM Ty := do
   let vt ← resolveType v
   unless (← mapPart kt) && (← mapPart vt) do fail s "local maps need value keys and values"
   return .localMap kt vt
+
+/-- Fail unless the output defines `n` before this use. Its definitions come
+in the order of their uses, so only recursion prevents that. -/
+def mustFollow (s : Span) (n : String) : TM Unit := do
+  unless (← get).written.contains n do
+    fail s s!"the output must define '{n}' before this use, which recursion prevents; a recursive function is not supported"
 
 def builtin (n : String) : TM Bool := do
   let pkg := (← get).pkg
@@ -1008,6 +1020,7 @@ def functionArg (a : Expr) (t : Ty) : TM String := do
   unless (← f.params.mapM fun (_, ty) => paramType f ty) == (match t with | .func ps _ => ps | _ => []) &&
       (← resultTypes f) == (match t with | .func _ rs => rs | _ => []) do
     fail s s!"'{n}' has another function type"
+  mustFollow s n
   return leanName n
 
 /-- Translate an operand that Go evaluates before the other operands of the
@@ -1089,6 +1102,7 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
       return (l.lean, l.ty)
     let pkg := (← get).pkg
     if let some v := pkg.values.find? (·.name == n) then
+      mustFollow s n
       let ty ← match v.type with
         | some t => inFile v.file (resolveType t)
         | none => match v.value with
@@ -1179,9 +1193,9 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
         if plain && (← get).indexes.length > count then
           fail s "Go computes a string operation before an earlier index, so they need separate statements"
         modify fun st => { st with sawPlain := plain }
+    if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
-    if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
     if compareOps.contains op then return (s!"(decide ({a} {op} {b}))", .bool)
     let t := if ta == .int then ta else tb
@@ -1342,6 +1356,7 @@ type for each type parameter. When `f` can panic, its arguments run first, and
 no index may stand before the call in the statement. -/
 partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
     TM (String × List (String × Ty)) := do
+  mustFollow s f.name
   let before := (← get).sawIndex
   let mut out : Array (String ⊕ (Expr × Ty)) := #[]
   let mut typed : List (Expr × Ty × Ty) := []
@@ -1801,6 +1816,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     let pkg := (← get).pkg
     let some f := pkg.funcs.find? (·.name == name) | return none
     if let some positions := (← get).mutating.lookup name then
+      mustFollow s name
       let before := (← get).sawIndex
       let mut argStrs := #[]
       let mut targets := []
@@ -1845,6 +1861,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
       target := some (l, tn)
       argStrs := argStrs.push (← adapter a.span iface tn)
     let some (l, _) := target | return none
+    mustFollow s name
     if ((ifaceParams pkg f).filter id).length != 1 then
       fail s "only one interface argument can be a local struct"
     if (← get).panicking.contains name then fail s s!"'{name}' can panic, so it cannot take a local struct"
@@ -2450,7 +2467,14 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     return s!"def {leanName v.name} : {← leanType t} := {← zeroOf t}"
   if let some text ← sentinelText? v then
     return s!"def {leanName v.name} : Go.error := (Go.errorNamed {v.name.quote} {text.quote})"
+  if let .call _ (.selector _ (.ident _ q) "New") _ _ := value then
+    unless (← get).pkg.importsAs v.file q "errors" do
+      fail v.span s!"'{v.name}' calls {q}.New, which is not errors.New of the standard library"
   let (x, t) ← transExpr value
+  -- Go ends the program when an initializer panics, before any function runs.
+  let { panicking, .. } ← get
+  if (exprIdents value).any fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n) then
+    fail v.span s!"the first value of '{v.name}' can panic, which the output cannot write"
   let t ← match v.type with
     | some te => resolveType te
     | none => pure t
@@ -2554,15 +2578,29 @@ def declDeps (pkg : Pkg) (n : String) : List String :=
     (pkg.types.filter (·.name == n)).flatMap (exprIdents ·.type) ++
     (pkg.values.filter (·.name == n)).flatMap fun v => (v.value.map exprIdents).getD []
 
-/-- The functions that the roots reach, each after the functions it calls. -/
+/-- The reached variables whose first value names a function or a variable of
+the package, each with every declaration that the value reaches. -/
+def valueNeeds (pkg : Pkg) (reached : List String) : List (String × List String) :=
+  pkg.values.filterMap fun v =>
+    let refs := v.value.toList.flatMap (referenceNames [])
+    let names := pkg.funcs.any (·.recv.isSome) || refs.any fun r =>
+      pkg.funcs.any (·.name == r) || pkg.values.any (·.name == r)
+    if reached.contains v.name && !refs.isEmpty && names then
+      some (v.name, (closure pkg [v.name]).filter (· != v.name))
+    else none
+
+/-- The functions that the roots reach, each after the functions it calls and
+after those that the first value of a variable it reads calls. -/
 def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
   let reached := closure pkg cfg.roots
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
+  let needs := valueNeeds pkg reached
   topoOrder (funcs.map (·.name)) fun n =>
     let deps := declDeps pkg n
     let refs := (funcs.find? (·.name == n)).toList.flatMap FuncDef.references
     let methods := (funcs.filter (callsMethod pkg refs)).map (·.name)
-    deps ++ methods
+    let initial := needs.flatMap fun (v, ns) => if refs.contains v || refs.contains (":" ++ v) then ns else []
+    deps ++ methods ++ initial
 
 /-- The order in which `Pure` translates the functions that it may accept:
 those without effects, each after the functions it calls. A certificate
@@ -2640,24 +2678,42 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       if outputNames.contains name then
         throw s!"{file}:{span.start.line}:{span.start.col}: the output uses the name '{name}', so a package-level '{name}' is not supported here"
   let run : TM String := do
-    -- Functions first, so the interface methods they call are known.
-    let mut funcTexts := #[]
-    for n in funcOrder do
+    -- Functions and variables first, so the interface methods they call are
+    -- known. Each comes after those that it uses. Go initializes the
+    -- variables in the order of their dependencies (Go specification,
+    -- "Package initialization"). No first value here has an effect, so any
+    -- order that respects the dependencies gives the same values.
+    let needs := valueNeeds pkg reached
+    let ordered := values.map (·.name) ++ funcOrder
+    let mut texts := #[]
+    let mut pending := values
+    for next in (funcOrder.map some ++ [none] : List (Option String)) do
+      for _ in values do
+        for v in pending do
+          let { written, .. } ← get
+          if ((needs.lookup v.name).getD []).all fun d => !ordered.contains d || written.contains d then
+            texts := texts.push (← transValue v (prog.consts.lookup v.name))
+            modify fun st => { st with written := v.name :: st.written }
+        let { written, .. } ← get
+        let rest := pending.filter (!written.contains ·.name)
+        if rest.length == pending.length then break
+        pending := rest
+      let some n := next | continue
       let some f := funcs.find? (·.name == n) | continue
       match pure.find? (·.2.name == n) with
-      | some (d, _) => funcTexts := funcTexts.push (tolean.IR.Decl.print names d)
-      | none => funcTexts := funcTexts.push (← transFunc f)
+      | some (d, _) => texts := texts.push (tolean.IR.Decl.print names d)
+      | none => texts := texts.push (← transFunc f)
+      modify fun st => { st with written := n :: st.written }
+    for v in pending do
+      texts := texts.push (← transValue v (prog.consts.lookup v.name))
     let mut typeTexts := #[]
     for n in typeOrder do
       let some td := types.find? (·.name == n) | continue
       typeTexts := typeTexts.push (← transType td)
-    let mut valueTexts := #[]
-    for v in values do
-      valueTexts := valueTexts.push (← transValue v (prog.consts.lookup v.name))
     let header := s!"-- Generated by tolean from {", ".intercalate sources}. Do not edit.\n" ++
       "import tolean.Go.Spec.Basic\n\nset_option linter.unusedVariables false\n\n" ++
       s!"namespace {ns}\n\nopen tolean\n\n"
-    return header ++ "\n\n".intercalate (typeTexts.toList ++ valueTexts.toList ++ funcTexts.toList) ++
+    return header ++ "\n\n".intercalate (typeTexts.toList ++ texts.toList) ++
       s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
   let init : TState := {
