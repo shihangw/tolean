@@ -286,8 +286,7 @@ def binary : BinOp → Val → Val → Option Val
   | _, _, _ => none
 
 /-- The value of the run-time panic that an integer division by zero causes
-(Go specification, "Run-time panics"). Go panics with a `runtime.Error`, and
-the interpreter models it by the text of its `Error` method. -/
+(Go specification, "Run-time panics"). -/
 def divideByZero : Val := .panic .divideByZero
 
 /-- A binary operator on the values of its operands, which can panic (Go

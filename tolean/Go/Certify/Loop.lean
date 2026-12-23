@@ -277,7 +277,7 @@ def ForInRan {σ : Type} (names : List String) (encS : σ → List Val)
   | .done t => ∃ inner, out = some (.brk inner) ∧ names.mapM (fun n => inner.lookup n) = some (encS t)
 
 /-- `ForInRan` for a step that can panic: an `.error m` is a run that panics
-with the string `m`. -/
+with the kind `m`. -/
 def ForInRanM {σ : Type} (names : List String) (encS : σ → List Val)
     (out : Option Eval.Outcome) : Except tolean.Go.Panic (ForInStep σ) → Prop
   | .ok r => ForInRan names encS out r
@@ -310,7 +310,7 @@ def FoldRanM {σ : Type} (names : List String) (encS : σ → List Val)
 
 /-- `exec_fold` for a loop whose body can panic. The printed definition runs
 it with `List.foldlM` in `Except tolean.Go.Panic`, and a step that throws `m` is a run
-of the body that panics with the string `m`. -/
+of the body that panics with the kind `m`. -/
 theorem exec_foldM {α σ : Type} (fs : List (DeclRef × List String × IR.Body)) (fuel : Nat)
     (names : List String) (element : String) (body : IR.Body) (items : IR.Expr)
     (rest : IR.Body) (info : tolean.IR.LoopInfo IR.TyExt)
