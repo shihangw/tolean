@@ -372,6 +372,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k)
     (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
+    (slices : SlicesAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs)
     (valid : ∀ a ∈ S.start.changes, a < S.start.store.length)
     (state : ∀ x r, (S.state.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ S.start.changes)
@@ -381,13 +382,13 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
   have names := names_agree arrays names
   induction f with
   | zero =>
-    refine ⟨names, structs, len, imports, fun g ks k hS => ?_, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, h3, _⟩ := writers g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     obtain ⟨h1, h2, h2', fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
-    refine ⟨names, structs, len, imports,
+    refine ⟨names, structs, len, imports, slices,
       writer_calls hw distinct globals valid state writers ih, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, h2', fn, body, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hps, hb⟩ := funcs g ks k hS
     refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m hm hsh hv => ?_⟩
@@ -551,7 +552,7 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
       | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p rs m v us
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
-  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2 g ks rs hS
+  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2 g ks rs hS
   obtain ⟨_, _, _, fn', _, _, _, _, hfn', _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
   obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (.of_prefix (List.prefix_refl _)) hsh hv
@@ -575,7 +576,7 @@ theorem run_writer_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f)
           v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Results p m rs vs us ∧ Shared p m S.state ss
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
-  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.1 g ks rs hS
+  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.1 g ks rs hS
   obtain ⟨_, _, _, _, fn', _, _, _, _, _, hfn', _, _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
   obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (.of_prefix (List.prefix_refl _)) hsh hv

@@ -6,7 +6,8 @@ Basic statements, and the states in which both interpreters run them.
 
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, errors, and
-structs and slices of such values. It does not change the elements of a slice. It assigns
+structs and slices of such values. It makes slices with
+literals, `make` and `x[a:]`, but it does not change their elements. It assigns
 to a field, or to several variables at once, tests with `if` and `switch`,
 calls functions, and returns one or more values. Of the loops it has
 `for i := a; i < b; i++ { … }`, `for i < b { …; i++ }` and `range` over a

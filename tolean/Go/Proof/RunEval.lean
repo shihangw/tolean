@@ -140,7 +140,7 @@ its own. A `nil` slice has none. -/
 def Backing (m : Store) (r : Option Memory.SliceRef) (ws : List Memory.Val) : Prop :=
   match r with
   | none => ws = []
-  | some r => r.array.path = [] ∧ r.len = ws.length ∧ ∃ as,
+  | some r => r.array.path = [] ∧ r.len = ws.length ∧ r.len ≤ r.cap ∧ ∃ as,
     m[r.array.addr]? = some (.var (.array as)) ∧ (as.drop r.offset).take r.len = ws
 
 mutual
@@ -255,8 +255,8 @@ theorem Backing.mono {m m' : Store} (hm : Arrays m m') {r : Option Memory.SliceR
   cases r with
   | none => exact h
   | some r =>
-    obtain ⟨h1, h2, as, h3, h4⟩ := h
-    exact ⟨h1, h2, as, hm _ _ h3, h4⟩
+    obtain ⟨h1, h2, h2', as, h3, h4⟩ := h
+    exact ⟨h1, h2, h2', as, hm _ _ h3, h4⟩
 
 mutual
 

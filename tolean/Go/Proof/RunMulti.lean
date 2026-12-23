@@ -47,7 +47,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
-  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2 g as ks hS
+  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2 g as ks hS
   have hn := env.2.1 g
   rw [hΓ] at hn
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
