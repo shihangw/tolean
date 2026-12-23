@@ -176,7 +176,9 @@ the checks that this model replaces.
    the code can read its elements and its length and return it. The code can
    also loop over it with `range` and pass it to a function whose result has
    no slice, such as `sum(xs)`, and change it again afterwards. It cannot
-   copy it to another variable.
+   copy it to another variable. The bodies also call methods of struct
+   types with a value receiver, when no other type declares a method with
+   that name and the method changes no package variable.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
    `int` counts, which Go cannot do. The theorem leaves out a run that
    does this.

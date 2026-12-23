@@ -12,7 +12,7 @@ literals, `make` and `x[a:]`. It changes a slice with `x = append(x, …)` and
 over such a slice can read it (`Kind.held`), and an expression without a slice as its
 value can pass it to a function (`Uses`). Basic code assigns
 to a field, or to several variables at once, tests with `if` and `switch`,
-calls functions, and returns one or more values. Of the loops it has
+calls functions and methods, and returns one or more values. Of the loops it has
 `for i := a; i < b; i++ { … }`, `for i < b { …; i++ }` and `range` over a
 slice. The environment of
 `Spec/Eval.lean` holds values, and that of `Spec/Run.lean` holds addresses in
@@ -375,7 +375,7 @@ theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat 
   | str h => exact .str h
   | err => exact .err
   | nil => exact .nil
-  | strct hu h => exact .strct hu (fields h)
+  | strct hT hu h => exact .strct hT hu (fields h)
   | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.any ht m) fun s hs hn => ha s hs (ho _ hn)
   | owned | held => cases hk
 
@@ -577,8 +577,8 @@ theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
     · exact ⟨.string, rfl, by simp [Kind.ofVar, Holds, HoldsScalar, IsString, under, under.go, typeFuel]⟩
   | err => exact ⟨.error, rfl, rfl⟩
   | nil | owned | held => cases hk
-  | strct h hf =>
-    refine ⟨s, ?_, _, h, hf.typed⟩
+  | strct hT h hf =>
+    refine ⟨s, ?_, hT, _, h, hf.typed⟩
     cases s <;> simp_all [Run.defaultType]
   | slice h ht =>
     refine ⟨s, ?_, _, h, ht⟩
@@ -627,7 +627,7 @@ def simple : Option Stmt → Bool
   | _ => false
 
 /-- `es` gives two or more values, of the kinds `ks`: they are as many
-expressions, or one call of a function with as many results. -/
+expressions, or one call of a function or a method with as many results. -/
 inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List Kind → Prop where
   | list {es : List Expr} {ks : List Kind} :
     2 ≤ es.length → es.length = ks.length →
@@ -638,6 +638,13 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
       (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.ident s' g) args false] ks
+  | method {s s' : Span} {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr}
+      {as as' ks : List Kind} :
+    2 ≤ ks.length → S.methods T g = some (.strct T fs :: as, ks) → S.Callable (Eval.methodName T g) →
+      receiver x = true → Basic S Γ x (.strct T fs) → args.length = as.length → as'.length = as.length →
+      (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
+      (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
+      Several S Γ [.call s (.selector s' x g) args false] ks
 
 /-- Variables or results of the kinds `ks` take values of the kinds `ks'`. -/
 def TakesAll (ks ks' : List Kind) : Prop :=
@@ -844,9 +851,9 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ (.stmt (.assign sp "=" ((List.replicate ks.length "_").map (.ident s) ++
         (S.state.map (·.1)).map (.ident s)) [e])) (.stmt (.expr sp e)) Γ
   /-- `x.f = e`. -/
-  | assignField {Γ : Ctx} {sp sl sx : Span} {x f : String} {e : Expr} {ks : List (String × Kind)}
+  | assignField {Γ : Ctx} {sp sl sx : Span} {x f T : String} {e : Expr} {ks : List (String × Kind)}
       {k k' : Kind} :
-    Γ.flatten.lookup x = some (.strct ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
+    Γ.flatten.lookup x = some (.strct T ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
       Uses S Γ e k' → Takes k k' → S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
         (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
@@ -1468,8 +1475,8 @@ theorem State.assign {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
   (h.assign_arrays hx hn hw hv hk ha).imp fun _ h => ⟨h.1, h.2.1⟩
 
 /-- Assign to a field of a variable in both interpreters. -/
-theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f : String}
-    {ks : List (String × Kind)} {k k' : Kind} (hx : Γ.flatten.lookup x = some (.strct ks)) (hwr : G.Writes x)
+theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f T : String}
+    {ks : List (String × Kind)} {k k' : Kind} (hx : Γ.flatten.lookup x = some (.strct T ks)) (hwr : G.Writes x)
     (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) :
     ∃ vs a ts t, E.lookup x = some (.strct vs) ∧ (vs.lookup f).isSome ∧
       R.flatten.lookup x = some (a, t) ∧ ∃ T, under p t = some (.strct ts) ∧ ts.lookup f = some T ∧
@@ -1477,7 +1484,7 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f :
         ∃ m', Operand.assign p (.place { addr := a } [.field f] T) (w, s) m = some (.ok (), m') ∧
           State p b O m' Γ (E.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
   obtain ⟨h1, _, v₀, w₀, a, t, hE, hR, hl, hh, ht⟩ := h.vars.find hx (by simp)
-  cases hh with | @strct _ vs ws ts _ hu hfs =>
+  cases hh with | @strct _ _ vs ws ts _ hT₀ hu hfs =>
   obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, hTs, _⟩ := hfs.lookup hf
   refine ⟨vs, a, ts, t, hE, by simp [hv₁], hR, T, hu, hT, ?_⟩
   intro v w s hv hk
@@ -1486,7 +1493,7 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f :
   obtain ⟨ws', hw, hfs'⟩ := hfs.set hd hf hset
   obtain ⟨c, u, m', har, hb, _, hm, h', ho⟩ := h.vars.assign hx (by simp) (w := .strct ws')
     (v := .strct (vs.map fun (g, u) => (g, if g == f then v else u)))
-    fun t' ht' => (Has.strct hu hfs').typed ht'
+    fun t' ht' => (Has.strct hT₀ hu hfs').typed ht'
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [hR] using hb
   refine ⟨m', ?_, h', h.names, store_base hm har (h.place hx (by simp) hwr hR) h.base, h.above,
     h.own.keep (Nat.le_of_eq (store_length hm).symm) ho⟩
@@ -1814,7 +1821,7 @@ theorem Several.two {Γ : String → Option Kind} {es : List Expr} {ks : List Ki
     (h : Several S Γ es ks) : 2 ≤ ks.length := by
   cases h with
   | list h1 h2 => omega
-  | call h => exact h
+  | call h | method h => exact h
 
 theorem lhsNames_two {ls : List Expr} {names : List String} (h : Eval.lhsNames ls = some names)
     (hn : 2 ≤ names.length) : ∃ l₁ l₂ ls', ls = l₁ :: l₂ :: ls' := by

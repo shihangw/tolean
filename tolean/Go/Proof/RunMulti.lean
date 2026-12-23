@@ -47,7 +47,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
-  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2 g as ks hS
+  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.2 g as ks hS
   have hn := env.2.1 g
   rw [hΓ] at hn
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
@@ -64,6 +64,42 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
     fun vs ws m' hm hv => hcall ss vs ws m' O (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hv
 
+theorem evalMulti_method (n : Nat) (R : Env) (s s' : Span) (x : Expr) (g : String) (args : List Expr) :
+    evalMulti p (n + 1) R [.call s (.selector s' x g) args false] =
+      call p n R (.call s (.selector s' x g) args false) := by
+  rw [evalMulti]
+  simp only [stripParens]
+
+/-- A method call with several results. -/
+theorem method_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' : Span} {x : Expr}
+    {T g : String} {fs : List (String × Kind)} {args : List Expr} {as as' ks : List Kind}
+    (hS : S.methods T g = some (.strct T fs :: as, ks)) (hC : S.Callable (Eval.methodName T g))
+    (hr : receiver x = true) (hx : Basic S Γ x (.strct T fs))
+    (h1 : args.length = as.length) (h2 : as'.length = as.length)
+    (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
+    (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
+    ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.selector s' x g) args false))
+      (evalMulti p n R [.call s (.selector s' x g) args false]) :=
+  Runs.shift (method_agrees calls env hS hC hr (eval_agrees calls hx env) fun env =>
+    Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht)) 1
+    fun n => evalMulti_method n R s s' x g args
+
+/-- The value of a call with several results, as a list. -/
+theorem results_several {q : Eval.Program} {f n : Nat} {e : Expr} {R : Env} {ks : List Kind} (h0 : 2 ≤ ks.length)
+    (h : Runs (Returns p O ks) m (Eval.eval q f E e) (evalMulti p n R [e])) :
+    Runs (fun m => Results p O m ks) m (Eval.assignValues q f E ks.length [e]) (evalMulti p n R [e]) := by
+  rw [Eval.assignValues]
+  rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
+  · trivial
+  · exact h
+  · obtain ⟨ws, m', h, ⟨vs, rfl, hv⟩, hm⟩ := h
+    have hl := hv.length
+    have := untuple_tupleVal (vs := vs) (by rintro rfl; simp at hl; omega)
+    rw [hl] at this
+    simp only [Core.Res.andThen, this, Core.Res.lift]
+    exact ⟨ws, m', h, hv, hm⟩
+
 /-- The values on the right of an assignment. -/
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {es : List Expr}
@@ -79,18 +115,9 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
           fun i h h' _ env => eval_agrees calls (hb i h h') env)
       · simp
   | call h0 hS hC hΓ h1 h2 ha ht =>
-    obtain ⟨n, h⟩ := results_agree calls env hS hC hΓ h1 h2 ha ht
-    refine ⟨n, ?_⟩
-    rw [Eval.assignValues]
-    rcases hx : Eval.eval q f E _ with _ | e | v <;> rw [hx] at h
-    · trivial
-    · exact h
-    · obtain ⟨ws, m', h, ⟨vs, rfl, hv⟩, hm⟩ := h
-      have hl := hv.length
-      have := untuple_tupleVal (vs := vs) (by rintro rfl; simp at hl; omega)
-      rw [hl] at this
-      simp only [Core.Res.andThen, this, Core.Res.lift]
-      exact ⟨ws, m', h, hv, hm⟩
+    exact (results_agree calls env hS hC hΓ h1 h2 ha ht).imp fun _ h => results_several h0 h
+  | method h0 hS hC hr hx h1 h2 ha ht =>
+    exact (method_results calls env hS hC hr hx h1 h2 ha ht).imp fun _ h => results_several h0 h
 
 /-- Use several values. -/
 theorem Ends.values {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val (List Eval.Val)}
@@ -114,7 +141,7 @@ theorem exec_defineAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call =>
+  | call | method =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
@@ -127,7 +154,7 @@ theorem exec_assignAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call =>
+  | call | method =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp

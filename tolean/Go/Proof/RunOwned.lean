@@ -78,7 +78,7 @@ theorem Has.transfer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Ha
   | str h => exact .str h
   | err => exact .err
   | nil => exact .nil
-  | strct hu h => exact .strct hu (fields h)
+  | strct hT hu h => exact .strct hT hu (fields h)
   | slice hu ht hb hr h ha =>
     exact .slice hu ht (hb.but ha fun c es hc => hA c es fun h => absurd h hc) hr (h.any ht m') ha
   | @owned _ _ _ r _ _ hu ht hb hr h hw =>
