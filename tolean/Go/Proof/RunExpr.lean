@@ -9,7 +9,8 @@ constants without a type. It combines them with literals, the operators of the
 proved subset and calls of functions, and of methods whose receiver is a struct. It also has literals of struct types
 whose fields have these types, and reads a field of a variable. For a slice
 variable `x` whose elements have these types, it has `x[i]`, `len(x)`, `x[a:]` and
-`x[:]`. It makes new slices with `[]T{e, …}` and `make`. When
+`x[:]`. These also take a call, a literal or another new slice or struct in the place of `x`
+(`receiver`). It converts between types over the same basic type, and compares structs. It makes new slices with `[]T{e, …}` and `make`. When
 the variables have the same values in both interpreters, and calls agree (`CallsAgree`), `Spec/Run.lean` gives the value
 that `Spec/Eval.lean` gives, or both panic (`eval_agrees`). A call puts the
 variables of the function in the store, after the objects that are there, and a new
@@ -401,6 +402,8 @@ structure Sigs where
   structs : String → Option (List (String × Kind)) := fun _ => none
   /-- The code can call the predeclared `len`. -/
   len : Bool := false
+  /-- The kind of each type of integers, strings or booleans to which the code converts. -/
+  convs : String → Option Kind := fun _ => none
   /-- The kind of each type whose slices the code can make. -/
   elems : Expr → Option Kind := fun _ => none
   /-- The code can call the predeclared `make`. -/
@@ -520,6 +523,14 @@ def LenAgrees (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
     p.funcs.lookup "len" = none ∧ p.types.lookup "len" = none ∧ p.names.contains "len" = false ∧
     p.globals.lookup "len" = none
 
+/-- Each type of `S` to which the code converts has values of this kind in both. A
+conversion in `Spec/Eval.lean` keeps the value. -/
+def ConvertsAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
+  ∀ T k, S.convs T = some k → p.globals.lookup T = none ∧ p.funcs.lookup T = none ∧
+    (∀ s, ∃ t, typeOf p (.ident s T) = some t ∧ HoldsScalar p k t) ∧ k ≠ .err ∧
+    ∃ b, Eval.builtin q T = some b ∧
+      (b = .toInt ∨ b = .toInt64 ∨ ∃ u, b = .convert u ∧ (u = "string" → k = .str))
+
 /-- Both declarations import the packages of `S` under their own names. -/
 def ImportsAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
   ∀ x ∈ S.imports, p.imports.contains x = true ∧ q.imports.contains x = true ∧
@@ -578,21 +589,27 @@ both. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ SlicesAgree p q S ∧
-  WritersAgree p q S f ∧ MethodsAgree p q S f ∧
+  WritersAgree p q S f ∧ MethodsAgree p q S f ∧ ConvertsAgree p q S ∧
   ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
+    (∀ s, typeOf p (.ident s g) = none) ∧
     ∃ fn, p.funcs.lookup g = some fn ∧ CallAgrees p q S f g fn ks rs
 
 /-- The function at hand has the variables that a call of `g` passes. -/
 def Sigs.Callable (S : Sigs) (g : String) : Prop :=
   (S.state.map (·.1)).Nodup ∧ ∀ x k, (S.passed g).lookup x = some k → S.start.shared.lookup x = some k
 
-/-- `x` can be the receiver of a method call: a variable, a call or a literal, but not the
-name of a package. The kinds that `Basic` gives leave out only variables with such a name. -/
+/-- `x` can be the receiver of a method call: a variable, a call, a literal or a new slice, but
+not the name of a package. The kinds that `Basic` gives leave out only variables with such a name. -/
 def receiver : Expr → Bool
   | .ident _ x => x != "errors" && x != "fmt"
   | .paren _ e => receiver e
-  | .call .. | .composite .. => true
+  | .call .. | .composite .. | .sliceExpr .. => true
+  | _ => false
+
+/-- `e` is a name. -/
+def isName : Expr → Bool
+  | .ident .. => true
   | _ => false
 
 /-- `Keyed fs es elts`: the elements `elts` of a struct literal are `f: e` for the
@@ -625,6 +642,12 @@ theorem Has.elems {s k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has
   · cases h with | owned h1 h2 h3 h4 h5 => exact ⟨_, _, _, _, rfl, rfl, h1, h2, h3, h4, h5⟩
   · cases h with | held h1 h2 h3 h4 h5 => exact ⟨_, _, _, _, rfl, rfl, h1, h2, h3, h4, h5⟩
 
+/-- The number of elements of a slice literal whose elements are at the positions `ps`, which
+grow from `n`. -/
+def literalLen : Nat → List Nat → Nat
+  | n, [] => n
+  | _, i :: ps => literalLen (i + 1) ps
+
 /-- `Basic S Γ e k`: the expression `e` is basic and has a value of the kind `k`,
 where `Γ` gives the kind of each variable and `S` the functions and constants. An operator on
 two integer constants is left out (`opKind`). -/
@@ -640,10 +663,31 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | index {s s' : Span} {x : String} {i : Expr} {kx k ki : Kind} :
     Γ x = some kx → kx.Elems k → Takes .int ki → Basic S Γ i ki →
       Basic S Γ (.index s (.ident s' x) i) k
+  /-- `e.f` for a struct `e` that is not a variable. -/
+  | fieldOf {s : Span} {e : Expr} {f T : String} {ks : List (String × Kind)} {k : Kind} :
+    receiver e = true → Basic S Γ e (.strct T ks) → ks.lookup f = some k → Basic S Γ (.selector s e f) k
+  /-- `e[i]` for a slice `e` that is not a variable. -/
+  | indexOf {s : Span} {e i : Expr} {k ki : Kind} :
+    receiver e = true → Basic S Γ e (.slice k) → Takes .int ki → Basic S Γ i ki → Basic S Γ (.index s e i) k
+  /-- `e[i:]` for a slice `e` that is not a variable. -/
+  | sliceFromOf {s : Span} {e i : Expr} {k ki : Kind} :
+    receiver e = true → Basic S Γ e (.slice k) → Takes .int ki → Basic S Γ i ki →
+      Basic S Γ (.sliceExpr s e (some i) none) (.slice k)
+  /-- `e[:]` for a slice `e` that is not a variable. -/
+  | sliceAllOf {s : Span} {e : Expr} {k : Kind} :
+    receiver e = true → Basic S Γ e (.slice k) → Basic S Γ (.sliceExpr s e none none) (.slice k)
   /-- `len(x)` for a slice variable `x`. -/
   | len {s s' s'' : Span} {x : String} {kx k : Kind} :
     S.len = true → Γ "len" = none → Γ x = some kx → kx.Elems k →
       Basic S Γ (.call s (.ident s' "len") [.ident s'' x] false) .int
+  /-- `len(e)` for a slice `e` that is not a variable. -/
+  | lenOf {s s' : Span} {e : Expr} {k : Kind} :
+    S.len = true → Γ "len" = none → isName e = false → Basic S Γ e (.slice k) →
+      Basic S Γ (.call s (.ident s' "len") [e] false) .int
+  /-- `T(e)` for a type `T` of integers, strings or booleans. -/
+  | convert {s s' : Span} {T : String} {e : Expr} {k k' : Kind} :
+    S.convs T = some k → Γ T = none → Basic S Γ e k' → Takes k k' →
+      Basic S Γ (.call s (.ident s' T) [e] false) k
   /-- `x[a:]` for a slice variable `x`. -/
   | sliceFrom {s s' : Span} {x : String} {i : Expr} {k ki : Kind} :
     Γ x = some (.slice k) → Takes .int ki → Basic S Γ i ki →
@@ -655,6 +699,13 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | slice {s s' : Span} {te : Expr} {es : List Expr} {k : Kind} {ks' : List Kind} :
     S.elems te = some k → InRange es.length → ks'.length = es.length →
       (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
+      (∀ i (h' : i < ks'.length), Takes k ks'[i]) →
+      Basic S Γ (.composite s (some (.sliceType s' te)) es) (.slice k)
+  /-- `[]T{i: e, …}`, with a key for at least one element. -/
+  | sliceKeyed {s s' : Span} {te : Expr} {es : List Expr} {ps : List Nat} {k : Kind} {ks' : List Kind} :
+    S.elems te = some k → es.any Eval.isKeyed = true → Eval.slicePositions 0 es = some ps →
+      InRange (literalLen 0 ps) → ks'.length = es.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ (Eval.elemValue es[i]) ks'[i]) →
       (∀ i (h' : i < ks'.length), Takes k ks'[i]) →
       Basic S Γ (.composite s (some (.sliceType s' te)) es) (.slice k)
   /-- `make([]T, n)` and `make([]T, n, c)`. -/
@@ -672,6 +723,11 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | binary {s : Span} {op : String} {o : BinOp} {l r : Expr} {k₁ k₂ k : Kind} :
     BinOp.ofString? op = some o → opKind o k₁ k₂ = some k → Basic S Γ l k₁ → Basic S Γ r k₂ →
       Basic S Γ (.binary s op l r) k
+  /-- `l == r` and `l != r` for structs of one type. No field has the name `_`, because
+  `Spec/Eval.lean` would compare it. -/
+  | equal {s : Span} {op T : String} {l r : Expr} {ks : List (String × Kind)} :
+    op = "==" ∨ op = "!=" → "_" ∉ ks.map (·.1) → Basic S Γ l (.strct T ks) → Basic S Γ r (.strct T ks) →
+      Basic S Γ (.binary s op l r) .bool
   | and {s : Span} {l r : Expr} : Basic S Γ l .bool → Basic S Γ r .bool →
     Basic S Γ (.binary s "&&" l r) .bool
   | or {s : Span} {l r : Expr} : Basic S Γ l .bool → Basic S Γ r .bool →
@@ -1619,6 +1675,195 @@ theorem literal_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgr
     simp only [hu, ofOption, pure_bind, literalIndexes_eq 0 hkv, hlen, hz, bind_assoc]
     rfl
 
+theorem HasElems.append {k : Kind} {t : Ty} : ∀ {vs vs' : List Eval.Val} {ws ws' : List Memory.Val},
+    HasElems p O m k t vs ws → HasElems p O m k t vs' ws' → HasElems p O m k t (vs ++ vs') (ws ++ ws')
+  | _, _, _, _, .nil, h' => h'
+  | _, _, _, _, .cons h h₁, h' => .cons h (h₁.append h')
+
+/-- `slicePositions` on the first element: its position is at least `n`. -/
+theorem slicePositions_cons {n : Nat} {e : Expr} {es : List Expr} {ps : List Nat}
+    (h : Eval.slicePositions n (e :: es) = some ps) :
+    ∃ i ps', ps = i :: ps' ∧ n ≤ i ∧ Eval.slicePositions (i + 1) es = some ps' ∧
+      ∀ qs, literalIndexes (i + 1) es = some qs → literalIndexes n (e :: es) = some ((i, Eval.elemValue e) :: qs) := by
+  unfold Eval.slicePositions at h
+  split at h
+  · cases ‹_ :: _ = []›
+  · next heq =>
+    cases heq
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨j, hj, h⟩ := h
+    split at h
+    · cases h
+    · next hr =>
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int.not_lt, Eval.maxSliceKey] at hr
+      obtain ⟨ps', h', rfl⟩ := Option.map_eq_some_iff.mp h
+      refine ⟨_, _, rfl, by omega, h', fun qs hq => ?_⟩
+      rw [literalIndexes]
+      have hj' : ¬ j.toNat > literalIndexes.maxLiteralIndex := by
+        simp only [literalIndexes.maxLiteralIndex]
+        omega
+      simp only [hj, hj', hq, Eval.elemValue, Option.bind_eq_bind, Option.bind_some, if_false]
+      rfl
+  · cases h
+  · next hk₁ hk₂ heq =>
+    cases heq
+    obtain ⟨ps', h', rfl⟩ := Option.map_eq_some_iff.mp h
+    refine ⟨_, _, rfl, Nat.le_refl _, h', fun qs hq => ?_⟩
+    have hv : Eval.elemValue e = e := by
+      cases e <;> first | rfl | exact (hk₂ _ _ _ rfl).elim
+    rw [literalIndexes, hq, hv]
+    · rfl
+    · exact fun _ _ _ _ h => hk₂ _ _ _ h
+    · exact fun _ _ _ h => hk₂ _ _ _ h
+
+theorem literalLen_le : ∀ {es : List Expr} {n : Nat} {ps : List Nat}, Eval.slicePositions n es = some ps →
+    n ≤ literalLen n ps
+  | [], _, _, h => by
+    obtain rfl : [] = _ := by simpa [Eval.slicePositions] using h
+    exact Nat.le_refl _
+  | _ :: _, _, _, h => by
+    obtain ⟨_, _, rfl, hi, h, _⟩ := slicePositions_cons h
+    have := literalLen_le h
+    simp only [literalLen]
+    omega
+
+/-- Both interpreters find the same positions. -/
+theorem literalIndexes_keyed : ∀ {es : List Expr} {n : Nat} {ps : List Nat}, Eval.slicePositions n es = some ps →
+    ∃ qs, literalIndexes n es = some qs ∧ qs.foldl (fun n (i, _) => max n (i + 1)) n = literalLen n ps
+  | [], _, _, h => by
+    obtain rfl : [] = _ := by simpa [Eval.slicePositions] using h
+    exact ⟨[], by rw [literalIndexes], rfl⟩
+  | _ :: _, n, _, h => by
+    obtain ⟨i, _, rfl, hi, h, hq⟩ := slicePositions_cons h
+    obtain ⟨qs, h1, h2⟩ := literalIndexes_keyed h
+    refine ⟨_, hq qs h1, ?_⟩
+    rw [List.foldl_cons, literalLen, ← h2]
+    congr 1
+    dsimp only
+    omega
+
+theorem evalElems_cons (q : Eval.Program) (f : Nat) (E : Eval.Env) (e : Expr) (es : List Expr) :
+    Eval.evalElems q f E (e :: es) = (Eval.eval q f E (Eval.elemValue e)).andThen fun x =>
+      (Eval.evalElems q f E es).andThen fun xs => .ok (x :: xs) := by
+  cases e <;> rw [Eval.evalElems] <;> first | rfl | (intros; simp_all)
+
+/-- The elements of a slice literal with keys, from left to right, when `ws` has those before. -/
+theorem keyed_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → Option Kind} {f : Nat}
+    {E : Eval.Env} {R : Env} {k : Kind} {t : Ty} (hk : HoldsScalar p k t) {zv : Eval.Val} {z : Memory.Val}
+    (hz : ∀ m, Has p O m k zv z t) :
+    ∀ {es : List Expr} {ks' : List Kind} {ps : List Nat} {qs : List (Nat × Expr)} {m : Store} (ws : List Memory.Val),
+      EnvAgrees p O G Γ m E R → Eval.slicePositions ws.length es = some ps →
+      literalIndexes ws.length es = some qs → ks'.length = es.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ (Eval.elemValue es[i]) ks'[i]) →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), ∀ {m : Store}, EnvAgrees p O G Γ m E R →
+        ∃ n, Evals p O ks'[i] m (Eval.eval q f E (Eval.elemValue es[i])) (eval p n R (Eval.elemValue es[i]))) →
+      (∀ i (h' : i < ks'.length), Takes k ks'[i]) →
+      ∃ n, Runs (fun m vs us => ∃ us', us = ws ++ us' ∧ us'.length = literalLen ws.length ps - ws.length ∧
+          HasElems p O m k t (Eval.placeAt zv ws.length ps vs) us') m
+        (Eval.evalElems q f E es)
+        (literalElems p n R t (ws ++ List.replicate (literalLen ws.length ps - ws.length) z) qs)
+  | [], _, ps, qs, m, ws, _, hp, hq, _, _, _, _ => by
+    obtain rfl : [] = ps := by simpa [Eval.slicePositions] using hp
+    obtain rfl : [] = qs := by simpa [literalIndexes] using hq
+    refine ⟨1, ?_⟩
+    rw [Eval.evalElems, literalElems]
+    exact ⟨_, m, rfl, ⟨[], by simp [literalLen], by simp [literalLen], .nil⟩, List.prefix_refl _⟩
+  | e :: es, k' :: ks', ps, qs, m, ws, env, hp, hq, hl, hb, ih, ht => by
+    obtain ⟨i, ps, rfl, hi, hp, hqs⟩ := slicePositions_cons hp
+    obtain ⟨qs', hq', _⟩ := literalIndexes_keyed hp
+    obtain rfl : _ = qs := Option.some.inj ((hqs qs' hq').symm.trans hq)
+    have hle := literalLen_le hp
+    simp only [literalLen]
+    -- The variables that the literal has before and after it sets this element.
+    have hsplit : ∀ u, (ws ++ List.replicate (literalLen (i + 1) ps - ws.length) z).set i u =
+        (ws ++ List.replicate (i - ws.length) z ++ [u]) ++ List.replicate (literalLen (i + 1) ps - (i + 1)) z := by
+      intro u
+      have : literalLen (i + 1) ps - ws.length = (i - ws.length) + ((literalLen (i + 1) ps - (i + 1)) + 1) := by omega
+      rw [this, ← List.replicate_append_replicate, List.replicate_succ, ← List.append_assoc,
+        List.set_append_right _ _ (by simp; omega)]
+      have : i - (ws ++ List.replicate (i - ws.length) z).length = 0 := by simp; omega
+      rw [this]
+      simp
+    have hlen : ∀ u : Memory.Val, (ws ++ List.replicate (i - ws.length) z ++ [u]).length = i + 1 := by
+      intro u; simp; omega
+    rw [evalElems_cons]
+    refine Runs.shift (y := fun n => eval p n R (Eval.elemValue e) >>= fun w => ofOption (assignable p t w) >>=
+      fun u => literalElems p (n + 1) R t
+        ((ws ++ List.replicate (i - ws.length) z ++ [u]) ++ List.replicate (literalLen (i + 1) ps - (i + 1)) z) qs')
+      ?_ 2 fun n => ?_
+    · refine Runs.bind (ih 0 (by simp) (by simp) env) (eval_mono R _)
+        (fun _ _ _ le => .bind (.refl _) fun _ =>
+          literalElems_mono R t _ _ (Nat.succ_le_succ le)) fun v w m' hm hw => ?_
+      obtain ⟨ha, hv⟩ := hw.assignable (ht 0 (by simp)) hk.holds
+      have := keyed_agree hk hz (es := es) (ks' := ks') (ps := ps) (qs := qs')
+        (ws ++ List.replicate (i - ws.length) z ++ [stored w]) (env.mono hm)
+        (by rw [hlen]; exact hp) (by rw [hlen]; exact hq') (by simpa using hl)
+        (fun i h h' => hb (i + 1) (by simpa using h) (by simpa using h'))
+        (fun i h h' => ih (i + 1) (by simpa using h) (by simpa using h'))
+        (fun i h' => ht (i + 1) (by simpa using h'))
+      rw [hlen] at this
+      obtain ⟨n, h⟩ := Runs.up this (literalElems_mono R t _ _)
+      refine ⟨n, ?_⟩
+      simp only [ha, ofOption, pure_bind]
+      rcases hx : Eval.evalElems q f E es with _ | x | us <;> rw [hx] at h
+      · trivial
+      · exact h
+      · obtain ⟨r, m₂, h, ⟨us', rfl, hlen', h'⟩, hm₂⟩ := h
+        refine ⟨_, m₂, h, ⟨List.replicate (i - ws.length) z ++ stored w :: us', by simp, by simp [hlen']; omega, ?_⟩, hm₂⟩
+        rw [Eval.placeAt]
+        exact (HasElems.replicate (hz m₂) _).append (.cons (hv.mono (.of_prefix hm₂)) h')
+    · have := element_eq (p := p) (hb 0 (by simp) (by simp)) n R t
+      simp only [List.getElem_cons_zero] at this
+      rw [literalElems]
+      simp only [this, bind_assoc, List.length_append, List.length_replicate]
+      rw [if_neg (by omega)]
+      simp only [hsplit]
+      rfl
+  | _ :: _, [], _, _, _, _, _, _, _, hl, _, _, _ => by simp at hl
+
+/-- A slice literal with keys. -/
+theorem keyed_literal_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {E : Eval.Env} {R : Env} (env : EnvAgrees p O S.start Γ m E R)
+    {s s' : Span} {te : Expr} {es : List Expr} {ps : List Nat} {k : Kind} {ks' : List Kind}
+    (hS : S.elems te = some k) (hkd : es.any Eval.isKeyed = true) (hp : Eval.slicePositions 0 es = some ps)
+    (hr : InRange (literalLen 0 ps)) (hl : ks'.length = es.length)
+    (hb : ∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ (Eval.elemValue es[i]) ks'[i])
+    (ih : ∀ i (h : i < es.length) (h' : i < ks'.length), ∀ {m : Store}, EnvAgrees p O S.start Γ m E R →
+      ∃ n, Evals p O ks'[i] m (Eval.eval q f E (Eval.elemValue es[i])) (eval p n R (Eval.elemValue es[i])))
+    (ht : ∀ i (h' : i < ks'.length), Takes k ks'[i]) :
+    ∃ n, Runs (Made p O m k) m (Eval.eval q f E (.composite s (some (.sliceType s' te)) es))
+      (eval p n R (.composite s (some (.sliceType s' te)) es)) := by
+  obtain ⟨hzv, hty⟩ := calls.2.2.2.2.1.1 te k hS
+  obtain ⟨u, hT, hk⟩ := hty s'
+  obtain ⟨z, hz, _⟩ := zero_has (O := O) (m := m) hk.holds
+  have hzs : ∀ m, Has p O m k k.zeroScalar z u := fun m => by
+    obtain ⟨z', hz', h⟩ := zero_has (O := O) (m := m) hk.holds
+    obtain rfl : z = z' := Option.some.inj (hz.symm.trans hz')
+    have hzk : k.zero = k.zeroScalar := by cases k <;> first | rfl | exact hk.elim
+    exact hzk ▸ h
+  have hu : under p (.slice u) = some (.slice u) := rfl
+  obtain ⟨qs, hq, hlen⟩ := literalIndexes_keyed hp
+  rw [Eval.eval]
+  simp only [hkd, if_true, hp, hzv]
+  refine Runs.shift (y := fun n => literalElems p n R u
+    (([] : List Memory.Val) ++ List.replicate (literalLen ([] : List Memory.Val).length ps - ([] : List Memory.Val).length) z)
+    qs >>= fun ws => get >>= fun m =>
+      set (Memory.newSlice m ws (literalLen 0 ps)).2 >>= fun _ =>
+        pure (.slice (some (Memory.newSlice m ws (literalLen 0 ps)).1), .slice u)) ?_ 3 fun n => ?_
+  · refine Runs.bind (keyed_agree hk hzs [] env hp hq hl hb (fun i h h' => ih i h h') ht)
+      (literalElems_mono R u _ _) (fun _ _ _ _ => .refl _) fun vs ws m' hm hw => ?_
+    obtain ⟨ws', hws, hlw, hv⟩ := hw
+    obtain rfl : ws = ws' := hws
+    have hlw : ws.length = literalLen 0 ps := hlw
+    have h1 := (newSlice_backing m' ws (n := literalLen 0 ps) (by omega)).1
+    refine ⟨0, _, _, rfl, .new (fun a h => (env.1.2.grow hm.length_le a h).2) hm.length_le hk
+      (by omega) (by have := hv.get.1; exact (this.trans hlw) ▸ hr) ?_, h1⟩
+    rw [List.take_of_length_le (by omega)]
+    exact hv.mono (.of_prefix h1)
+  · rw [eval_literal _ _ _ _ hT, literal]
+    simp only [hu, ofOption, pure_bind, hq, hlen, hz, bind_assoc]
+    rfl
+
 theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {E : Eval.Env} {R : Env} (env : EnvAgrees p O S.start Γ m E R)
     {s s' s'' : Span} {te : Expr} {sizes : List Expr} {k : Kind} {ks ks' : List Kind}
@@ -1723,6 +1968,23 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     rcases ns with _ | ⟨a, _ | ⟨b, _ | _⟩⟩ <;>
       simp [Operand.read, hzr] <;> (funext m; rfl)
 
+/-- The operand that `y` gives is a value. -/
+def OnlyValue (y : M Operand) : Prop := ∀ m o m', y m = some (.ok o, m') → ∃ v t, o = .value v t
+
+theorem OnlyValue.pure (v : Memory.Val) (t : Ty) : OnlyValue (Pure.pure (.value v t)) := by
+  intro m o m' h
+  cases h
+  exact ⟨_, _, rfl⟩
+
+theorem OnlyValue.bind {α : Type} {x : M α} {f : α → M Operand} (h : ∀ a, OnlyValue (f a)) :
+    OnlyValue (x >>= f) := by
+  intro m o m' hr
+  rw [bind_apply] at hr
+  split at hr
+  · cases hr
+  · cases hr
+  · exact h _ _ _ _ hr
+
 /-- The operand of a receiver is a value or a whole variable, so reading it does not panic. -/
 theorem operand_receiver {R : Env} : ∀ (x : Expr) (n : Nat) {m m' : Store} {o : Operand}, receiver x = true →
     operand p n R x m = some (.ok o, m') → (∃ v t, o = .value v t) ∨ (∃ a t, o = .place { addr := a } [] t) ∨
@@ -1778,6 +2040,530 @@ theorem operand_receiver {R : Env} : ∀ (x : Expr) (n : Nat) {m m' : Store} {o 
       · cases h
       · cases h
       · cases h; exact .inl ⟨_, _, rfl⟩
+  | .sliceExpr .., n + 1, m, m', o, _, h => by
+    refine .inl ((?_ : OnlyValue _) _ _ _ h)
+    unfold operand
+    repeat' first
+      | exact OnlyValue.pure _ _
+      | refine OnlyValue.bind fun _ => ?_
+      | split
+      | (dsimp only; split)
+      | dsimp only
+
+/-- Reading the operand of a receiver and going on is like going on with its value. -/
+theorem operand_then {R : Env} {n : Nat} {x : Expr} (hx : receiver x = true) {α : Type} {g : Operand → M α}
+    {h : TVal → M α}
+    (h1 : ∀ v t m r, h (v, t) m = some r → g (.value v t) m = some r)
+    (h2 : ∀ a v t m r, load m { addr := a } = some v → h (v, t) m = some r →
+      g (.place { addr := a } [] t) m = some r) :
+    Le (eval p (n + 1) R x >>= h) (operand p n R x >>= g) := by
+  intro m r hr
+  rw [bind_apply, eval, bind_apply] at hr
+  rw [bind_apply]
+  rcases ho : operand p n R x m with _ | ⟨e | o, m₁⟩ <;> rw [ho] at hr
+  · cases hr
+  · exact hr
+  · rcases operand_receiver x n hx ho with ⟨v, t, rfl⟩ | ⟨a, t, rfl⟩ | rfl
+    · exact h1 v t _ _ hr
+    · have e : Operand.read p (.place { addr := a } [] t) m₁ =
+          (ofOption (load m₁ { addr := a }) >>= fun v => pure (v, t)) m₁ := by
+        simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, bind_apply, Run.reads]
+        rcases load m₁ { addr := a } with _ | _ <;> rfl
+      dsimp only at hr
+      rw [e, bind_apply] at hr
+      rcases hl : load m₁ { addr := a } with _ | v <;> rw [hl] at hr
+      · cases hr
+      · exact h2 a v t _ _ hl hr
+    · cases hr
+
+/-- `Runs` for a step that ends as another one does. -/
+theorem Runs.le {α β : Type} {P : Store → α → β → Prop} {x : Core.Res Eval.Val α} {y z : M β} (h : Runs P m x y)
+    (hl : Le y z) : Runs P m x z := by
+  rcases x with _ | e | a
+  · trivial
+  · obtain ⟨e, m', h⟩ := h
+    exact ⟨e, m', hl _ _ h⟩
+  · obtain ⟨b, m', h, h'⟩ := h
+    exact ⟨b, m', hl _ _ h, h'⟩
+
+/-- `e.f`, when `e` agrees. -/
+theorem field_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : Span} {e : Expr} {g T : String}
+    {ks : List (String × Kind)} {k : Kind} (hr : receiver e = true) (hf : ks.lookup g = some k)
+    (h : ∃ n, Evals p O (.strct T ks) m (Eval.eval q f E e) (eval p n R e)) :
+    ∃ n, Evals p O k m (Eval.eval q f E (.selector s e g)) (eval p n R (.selector s e g)) := by
+  rw [Eval.eval]
+  obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m k v w.1 w.2) (Runs.up h (eval_mono R e))
+    (fun le => eval_mono R e (Nat.succ_le_succ le)) (f := fun v => Core.Res.lift (Eval.fieldOf v g))
+    (g := fun _ (w : TVal) => ofOption (under p w.2) >>= fun u => match u with
+      | .strct ts => ofOption (ts.lookup g) >>= fun t => ofOption (w.1.child (.field g)) >>= fun v => pure (v, t)
+      | _ => stuck) (fun _ _ _ _ => .refl _) fun v ⟨w, t⟩ m' _ hh => by
+      cases hh with | @strct _ _ vs ws ts _ _ hu hfs =>
+      obtain ⟨v₁, w₁, t₁, hv₁, hw₁, ht₁, _, hh⟩ := hfs.lookup hf
+      refine ⟨0, ?_⟩
+      simp only [Eval.fieldOf, hv₁, Core.Res.lift]
+      exact ⟨(w₁, t₁), m', by simp [hu, ht₁, ofOption, Memory.Val.child, hw₁], hh, List.prefix_refl _⟩
+  refine ⟨n + 2, ?_⟩
+  rw [eval, operand, bind_assoc]
+  refine h.le (operand_then hr (fun v t m r h => ?_) fun a v t m r hl h => ?_)
+  all_goals
+    simp only [Operand.type, ofOption, pure_bind] at h ⊢
+    rcases hu : under p t with _ | u <;> simp only [hu, pure_bind] at h ⊢
+    · cases h
+    cases u with
+    | strct ts =>
+      dsimp only at h ⊢
+      rcases ht : ts.lookup g with _ | t₁ <;> simp only [ht, pure_bind] at h ⊢
+      · cases h
+      rcases hc : v.child (.field g) with _ | v₁ <;> simp only [hc, pure_bind] at h
+      · cases h
+      first
+      | (simp [Operand.part, Operand.read, Part.steps, ofRes, bind_apply, Memory.Val.get, hc, Core.Res.andThen, ofOption]
+         simpa using h)
+      | have hl' : load m { addr := a, path := [.field g] } = some v₁ := by
+          unfold load at hl ⊢
+          dsimp only at hl ⊢
+          split at hl
+          · next z hz =>
+            obtain rfl : z = v := by simpa [Memory.Val.get] using hl
+            simp [Memory.Val.get, hc]
+          · cases hl
+        simp [Operand.part, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply,
+          hl', Core.Res.andThen, Core.Res.ok]
+        simpa using h
+    | _ => cases h
+
+/-- The element `i` of a slice. -/
+theorem elem_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {i : Expr} {k ki : Kind}
+    (hki : Takes .int ki) {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef} {u : Ty}
+    (hb : Backing m r ws) (hes : HasElems p O m k u vs ws)
+    (hi : ∃ n, Evals p O ki m (Eval.eval q f E i) (eval p n R i)) :
+    ∃ n, Evals p O k m ((Eval.eval q f E i).andThen fun y => Eval.indexString (.slice vs) y)
+      (eval p n R i >>= fun v => asInt v >>= fun i => (Operand.elem r i [] u).read p) := by
+  refine Runs.bind hi (eval_mono R i) (fun _ _ _ _ => .refl _) fun v ⟨w', t'⟩ m' hm hw => ?_
+  obtain ⟨j, rfl, hw'⟩ : ∃ j, v = .int j ∧ w' = .int j := by
+    rcases hki with rfl | ⟨_, rfl⟩ | ⟨h, _⟩ <;> first | cases h | skip
+    all_goals cases hw <;> exact ⟨_, rfl, rfl⟩
+  have hb := hb.mono (.of_prefix hm)
+  obtain ⟨hlen, hget⟩ := (hes.mono (.of_prefix hm)).get
+  obtain ⟨h1, h2⟩ := hb.index j
+  refine ⟨0, ?_⟩
+  simp only [asInt, hw', pure_bind, Eval.indexString]
+  by_cases hj : 0 ≤ j ∧ j < ws.length
+  · obtain ⟨l, hl, hload⟩ := h1 hj
+    have hj' : 0 ≤ j ∧ j.toNat < vs.length := by omega
+    obtain ⟨w₁, hw₁, hh⟩ := hget j.toNat hj'.2
+    rw [dif_pos hj']
+    refine ⟨(w₁, u), m', ?_, hh, List.prefix_refl _⟩
+    simp [Operand.read, Operand.locate, hl, ofRes, partOf, Part.steps, reads, ofOption,
+      bind_apply, hload, hw₁]
+  · have hj' : ¬ (0 ≤ j ∧ j.toNat < vs.length) := by omega
+    rw [dif_neg hj']
+    exact ⟨.indexOutOfRange, m', by
+      simp [Operand.read, Operand.locate, h2 hj, ofRes, bind_apply]⟩
+
+/-- `e[i]`, when `e` and `i` agree. -/
+theorem index_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : Span} {e i : Expr}
+    {k ki : Kind} (hr : receiver e = true) (hki : Takes .int ki)
+    (h : ∃ n, Evals p O (.slice k) m (Eval.eval q f E e) (eval p n R e))
+    (hi : ∀ {m'}, m <+: m' → ∃ n, Evals p O ki m' (Eval.eval q f E i) (eval p n R i)) :
+    ∃ n, Evals p O k m (Eval.eval q f E (.index s e i)) (eval p n R (.index s e i)) := by
+  rw [Eval.eval]
+  obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m k v w.1 w.2) (Runs.up h (eval_mono R e))
+    (fun le => eval_mono R e (Nat.succ_le_succ le))
+    (f := fun x => (Eval.eval q f E i).andThen fun y => Eval.indexString x y)
+    (g := fun n (w : TVal) => ofOption (under p w.2) >>= fun u => match u, w.1 with
+      | .slice u, .slice r => eval p n R i >>= fun v => asInt v >>= fun i => (Operand.elem r i [] u).read p
+      | _, _ => stuck) (fun w _ _ le => .bind (.refl _) fun u => by
+        split
+        · exact .bind (eval_mono R i le) fun _ => .refl _
+        · exact .refl _) fun v ⟨w, t⟩ m' hm hh => by
+      obtain ⟨vs, ws, r, u, rfl, rfl, hu, _, hb, _, hes⟩ := hh.elems (.inl rfl)
+      simp only [hu, ofOption, pure_bind]
+      exact elem_agrees hki hb hes (hi hm)
+  refine ⟨n + 2, ?_⟩
+  rw [eval, operand, bind_assoc]
+  refine h.le (operand_then hr (fun v t m r h => ?_) fun a v t m r hl h => ?_)
+  all_goals
+    simp only [Operand.type, ofOption, pure_bind] at h ⊢
+    rcases hu : under p t with _ | u <;> simp only [hu, pure_bind] at h ⊢
+    · cases h
+    cases u with
+    | slice u =>
+      dsimp only at h ⊢
+      cases v with
+      | slice r' =>
+        first
+        | (simp only [Operand.read, pure_bind, bind_assoc]
+           exact h)
+        | have hrd : (Operand.place { addr := a } [] t).read p m = some (.ok (.slice r', t), m) := by
+            simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
+          rw [bind_assoc, bind_apply, hrd]
+          simp only [bind_assoc, pure_bind]
+          exact h
+      | _ => cases h
+    | _ => cases h
+
+/-- An integer index. -/
+theorem Has.index {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (hk : Takes .int k)
+    (h : Has p O m k v w t) : ∃ j, v = .int j ∧ w = .int j := by
+  rcases hk with rfl | ⟨_, rfl⟩ | ⟨h', _⟩
+  · cases h; exact ⟨_, rfl, rfl⟩
+  · cases h; exact ⟨_, rfl, rfl⟩
+  · cases h'
+
+/-- The slice `r[j:]`, in the store of `r`. -/
+theorem from_agrees {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef} {t u : Ty}
+    (hu : under p t = some (.slice u)) (hk : HoldsScalar p k u) (hb : Backing m r ws) (hr : InRange vs.length)
+    (hes : HasElems p O m k u vs ws) (hap : Apart O r) (j : Int) :
+    Evals p O (.slice k) m (Eval.sliceFromVal (.slice vs) (.int j))
+      (ofRes (Memory.reslice r (some j) none none) >>= fun r => pure (.slice r, t)) := by
+  obtain ⟨h1, h2⟩ := hb.from j
+  rw [← hes.get.1] at h1 h2
+  simp only [Eval.sliceFromVal]
+  by_cases hj : 0 ≤ j ∧ j.toNat ≤ vs.length
+  · obtain ⟨r', hr', hb'⟩ := h1 hj
+    rw [if_pos hj]
+    refine ⟨(.slice r', t), m, by simp [hr', ofRes, Core.Res.ok], .slice hu hk hb' ?_
+      (hes.drop _) (hap.reslice hr'), List.prefix_refl _⟩
+    simp only [InRange, List.length_drop] at hr ⊢
+    omega
+  · rw [if_neg hj]
+    exact ⟨.sliceOutOfRange, m, by simp [h2 hj, ofRes, Core.Res.fail, bind_apply]⟩
+
+/-- The bound of a slice expression. -/
+theorem Runs.up_opt {R : Env} {i : Expr} {x : Core.Res Eval.Val Eval.Val}
+    (h : ∃ n, Runs (fun _ v w => ∃ j, v = .int j ∧ w.1 = .int j) m x (eval p n R i)) :
+    ∃ n, Runs (fun _ v j => v = .int (j.getD 0)) m x (evalOpt p n R (some i)) := by
+  obtain ⟨n, h⟩ := h
+  refine ⟨n + 1, ?_⟩
+  rw [evalOpt]
+  rcases x with _ | e | v
+  · trivial
+  · obtain ⟨e, m', h⟩ := h
+    exact ⟨e, m', by simp [bind_apply, h]⟩
+  · obtain ⟨⟨w, t⟩, m', h, ⟨j, rfl, hj⟩, hm⟩ := h
+    obtain rfl : w = .int j := hj
+    exact ⟨some j, m', by simp [bind_apply, h, asInt], rfl, hm⟩
+
+/-- `e[i:]` and `e[:]`, when `e` and `i` agree. -/
+theorem slice_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : Span} {e : Expr} {low : Option Expr}
+    {k : Kind} {x : Core.Res Eval.Val Eval.Val} (hr : receiver e = true)
+    (h : ∃ n, Evals p O (.slice k) m (Eval.eval q f E e) (eval p n R e))
+    (hi : ∀ {m'}, m <+: m' → ∃ n, Runs (fun _ v j => v = .int (j.getD 0)) m' x (evalOpt p n R low)) :
+    ∃ n, Evals p O (.slice k) m ((Eval.eval q f E e).andThen fun v => x.andThen fun y => Eval.sliceFromVal v y)
+      (eval p n R (.sliceExpr s e low none)) := by
+  obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m (.slice k) v w.1 w.2) (Runs.up h (eval_mono R e))
+    (fun le => eval_mono R e (Nat.succ_le_succ le))
+    (f := fun v => x.andThen fun y => Eval.sliceFromVal v y)
+    (g := fun n (w : TVal) => ofOption (under p w.2) >>= fun u => match u, w.1 with
+      | .slice _, .slice r => evalOpt p n R low >>= fun j => evalOpt p (n + 1) R none >>= fun h =>
+        ofRes (Memory.reslice r j h none) >>= fun r => pure (.slice r, w.2)
+      | _, _ => stuck) (fun w _ _ le => .bind (.refl _) fun u => by
+        split
+        · exact .bind (Le.of_succ (fun n => (grows p n).evalOpt R low) le) fun _ => by
+            simp only [evalOpt]
+            exact .refl _
+        · exact .refl _) fun v ⟨w, t⟩ m' hm hh => by
+      cases hh with | @slice _ vs ws r _ u hu hk hb hr hes hap =>
+      simp only [hu, ofOption, pure_bind]
+      refine Runs.bind (hi hm) (Le.of_succ fun n => (grows p n).evalOpt R low)
+        (fun _ _ _ _ => by simp only [evalOpt]; exact .refl _) fun v j m₂ hm₂ e => ⟨0, ?_⟩
+      subst e
+      simp only [evalOpt, pure_bind]
+      have := from_agrees hu hk (hb.mono (.of_prefix hm₂)) hr (hes.mono (.of_prefix hm₂)) hap (j.getD 0)
+      cases j <;> exact this
+  refine ⟨n + 3, ?_⟩
+  have h := h.le (z := eval p (n + 2) R e >>= fun (w : TVal) => ofOption (under p w.2) >>= fun u => match u, w.1 with
+      | .slice _, .slice r => evalOpt p (n + 1) R low >>= fun j => evalOpt p (n + 1) R none >>= fun h =>
+        ofRes (Memory.reslice r j h none) >>= fun r => pure (.slice r, w.2)
+      | _, _ => stuck) (.bind (eval_mono R e (Nat.le_succ _)) fun w => .bind (.refl _) fun u => by
+        split
+        · exact .bind (Le.of_succ (fun n => (grows p n).evalOpt R low) (Nat.le_succ n)) fun _ => .refl _
+        · exact .refl _)
+  rw [eval, operand, bind_assoc]
+  refine h.le (operand_then hr (fun v t m r h => ?_) fun a v t m r hl h => ?_)
+  all_goals
+    simp only [Operand.type, ofOption, pure_bind] at h ⊢
+    rcases hu : under p t with _ | u <;> simp only [hu, pure_bind] at h ⊢
+    · cases h
+    cases u with
+    | slice u =>
+      dsimp only at h ⊢
+      cases v with
+      | slice r' =>
+        first
+        | (simp only [Operand.read, pure_bind, bind_assoc]
+           exact h)
+        | have hrd : (Operand.place { addr := a } [] t).read p m = some (.ok (.slice r', t), m) := by
+            simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
+          simp only [bind_assoc]
+          rw [bind_apply, hrd]
+          simp only [bind_assoc, pure_bind, Operand.read]
+          exact h
+      | _ => cases h
+    | _ => cases h
+
+/-- The type of a slice. -/
+theorem Has.under_slice {k k' : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t)
+    (hk : k.Elems k') : ∃ u, under p t = some (.slice u) :=
+  let ⟨_, _, _, u, _, _, hu, _⟩ := h.elems hk
+  ⟨u, hu⟩
+
+/-- The length of a slice is not constant. -/
+theorem constLen_none {R : Env} {x : Expr} (h : ∀ t, staticType p R x = some t → ∃ u, under p t = some (.slice u)) :
+    constLen p R x = pure none := by
+  unfold constLen
+  rcases hs : staticType p R x with _ | t
+  · rfl
+  · obtain ⟨u, h⟩ := h t hs
+    simp [h]
+
+/-- Such a call is a conversion. -/
+theorem static_call {R : Env} {s : Span} {f : Expr} {args : List Expr} {d : Bool} {t : Ty}
+    (h : staticType p R (.call s f args d) = some t) : (∃ a, args = [a]) ∧ calledType p R f = some t := by
+  match args with
+  | [a] => exact ⟨⟨a, rfl⟩, h⟩
+  | [] => cases h
+  | _ :: _ :: _ => cases h
+
+theorem calledType_selector (R : Env) (s : Span) (x : Expr) (g : String) : calledType p R (.selector s x g) = none := rfl
+
+theorem calledType_none {R : Env} {s : Span} {g : String} (h : typeOf p (.ident s g) = none) :
+    calledType p R (.ident s g) = none := by
+  simp [calledType, stripParens, h]
+
+/-- The type of an expression that `Spec/Run.lean` finds without a run is one of its kind. -/
+theorem static_kind {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {E : Eval.Env} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {e : Expr} {k : Kind}
+    (h : Basic S Γ e k) : ∀ {t : Ty}, staticType p R e = some t → ∃ O m v w, Has p O m k v w t := by
+  have give : ∀ {k : Kind} {t : Ty}, Holds p k t → ∃ O m v w, Has p O m k v w t := fun h =>
+    let ⟨w, _, h⟩ := zero_has (O := O) (m := m) h
+    ⟨O, m, _, w, h⟩
+  induction h with
+  | @var s x k hx hkn =>
+    intro t ht
+    have := env.2.1 x
+    rw [hx] at this
+    obtain ⟨_, v, w, a, t', _, ha, _, hh⟩ := this (Kind.copies.ne_nil hkn)
+    obtain rfl : t' = t := by simpa [staticType, ha] using ht
+    exact ⟨_, _, _, _, hh⟩
+  | @name s x k hx hΓ =>
+    intro t ht
+    have hn := env.2.1 x
+    rw [hΓ] at hn
+    obtain ⟨v, w, t', n, _, h⟩ := calls.1 x k hx
+    obtain ⟨hh, h⟩ := h m O env.1.1 env.1.2
+    have h := h s R hn.2
+    obtain ⟨a, ha⟩ : ∃ a, R.find x = some (a, t) := by
+      simpa [staticType] using ht
+    have : t' = t := by
+      match n with
+      | 0 => cases h
+      | 1 => cases h
+      | n + 2 =>
+        rw [eval] at h
+        unfold operand at h
+        by_cases hx : x = "_"
+        · simp [hx, Operand.read, bind_apply] at h
+        · rcases hl : load m { addr := a } with _ | v'
+          · simp [hx, ha, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, hl] at h
+            cases (show (none : Option (Except Panic TVal × Store)) = _ from h)
+          · simp [hx, ha, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, hl] at h
+            exact h.2.symm
+    exact ⟨_, _, _, _, this ▸ hh⟩
+  | paren _ ih => exact fun ht => ih (by simpa [staticType] using ht)
+  | @field s s' x f T ks k hx hf =>
+    intro t ht
+    have := env.2.1 x
+    rw [hx] at this
+    obtain ⟨_, _, _, a, t', _, ha, _, hh⟩ := this (by simp)
+    cases hh with | @strct _ _ _ _ ts _ _ hu hfs =>
+    obtain ⟨_, _, t₁, _, _, ht₁, _, hh⟩ := hfs.lookup hf
+    obtain rfl : t₁ = t := by simpa [staticType, ha, hu, ht₁] using ht
+    exact ⟨_, _, _, _, hh⟩
+  | @fieldOf s e f T ks k _ _ hf ih =>
+    intro t ht
+    simp only [staticType] at ht
+    rcases hs : staticType p R e with _ | t' <;> simp only [hs, Option.bind_eq_bind, Option.bind_none, Option.bind_some, reduceCtorEq] at ht
+    obtain ⟨_, _, _, _, hh⟩ := ih hs
+    cases hh with | @strct _ _ _ _ ts _ _ hu hfs =>
+    obtain ⟨_, _, t₁, _, _, ht₁, _, hh⟩ := hfs.lookup hf
+    obtain rfl : t₁ = t := by simpa [hu, ht₁] using ht
+    exact ⟨_, _, _, _, hh⟩
+  | @index s s' x i kx k ki hx hkx =>
+    intro t ht
+    have := env.2.1 x
+    rw [hx] at this
+    obtain ⟨_, _, _, a, t', _, ha, _, hh⟩ := this hkx.ne_nil
+    obtain ⟨_, _, _, u, _, _, hu, hk, _⟩ := hh.elems hkx
+    obtain rfl : u = t := by simpa [staticType, ha, hu] using ht
+    exact give hk.holds
+  | @indexOf s e i k ki _ _ _ _ ih =>
+    intro t ht
+    simp only [staticType] at ht
+    rcases hs : staticType p R e with _ | t' <;> simp only [hs, Option.bind_eq_bind, Option.bind_none, Option.bind_some, reduceCtorEq] at ht
+    obtain ⟨_, _, _, _, hh⟩ := ih hs
+    obtain ⟨_, _, _, u, _, _, hu, hk, _⟩ := hh.elems (.inl rfl)
+    obtain rfl : u = t := by simpa [hu] using ht
+    exact give hk.holds
+  | @len _ s' _ _ _ _ hS =>
+    intro t ht
+    obtain ⟨_, _, _, hT, hN, _⟩ := calls.2.2.1 hS
+    have hty : typeOf p (.ident s' "len") = none := by
+      simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
+    cases (calledType_none hty).symm.trans (static_call ht).2
+  | @lenOf _ s' _ _ hS =>
+    intro t ht
+    obtain ⟨_, _, _, hT, hN, _⟩ := calls.2.2.1 hS
+    have hty : typeOf p (.ident s' "len") = none := by
+      simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
+    cases (calledType_none hty).symm.trans (static_call ht).2
+  | @convert s s' T e k k' hS hΓ =>
+    intro t ht
+    obtain ⟨_, _, hT, _⟩ := calls.2.2.2.2.2.2.2.1 T k hS
+    obtain ⟨t', hT, hk⟩ := hT s'
+    simp only [staticType, calledType, stripParens, hT] at ht
+    split at ht
+    · cases ht
+    · obtain rfl := Option.some.inj ht
+      exact give hk.holds
+  | @call s s' g args ks ks' k hS =>
+    intro t ht
+    obtain ⟨_, _, _, hT, _⟩ := calls.2.2.2.2.2.2.2.2 g ks [k] hS
+    cases (calledType_none (hT s')).symm.trans (static_call ht).2
+  | @method =>
+    intro t ht
+    cases (calledType_selector ..).symm.trans (static_call ht).2
+  | @errorsNew =>
+    intro t ht
+    cases (calledType_selector ..).symm.trans (static_call ht).2
+  | @keyed s s' T _ _ _ _ _ hS =>
+    intro t ht
+    obtain ⟨t', hT, hh⟩ := (calls.2.1 T _ hS).2.2 s'
+    obtain rfl : t' = t := by simpa [staticType, hT] using ht
+    exact give hh
+  | @listed s s' T _ _ _ hS =>
+    intro t ht
+    obtain ⟨t', hT, hh⟩ := (calls.2.1 T _ hS).2.2 s'
+    obtain rfl : t' = t := by simpa [staticType, hT] using ht
+    exact give hh
+  | @slice s s' te es k ks' hS =>
+    intro t ht
+    obtain ⟨u, hT, hk⟩ := (calls.2.2.2.2.1.1 te k hS).2 s'
+    obtain rfl : .slice u = t := by simpa [staticType, hT] using ht
+    exact give ⟨u, by simp [under, under.go, typeFuel], hk⟩
+  | @sliceKeyed s s' te es ps k ks' hS =>
+    intro t ht
+    obtain ⟨u, hT, hk⟩ := (calls.2.2.2.2.1.1 te k hS).2 s'
+    obtain rfl : .slice u = t := by simpa [staticType, hT] using ht
+    exact give ⟨u, by simp [under, under.go, typeFuel], hk⟩
+  | make _ _ _ hks h1 =>
+    intro t ht
+    obtain ⟨_, h⟩ := (static_call ht).1
+    obtain rfl := (List.cons.inj h).2
+    rcases hks with rfl | rfl <;> simp at h1
+  | errorf => intro t ht; cases ht
+  | _ => intro t ht; simp [staticType] at ht
+
+/-- `len(e)`, when `e` agrees. -/
+theorem len_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f) {E : Eval.Env} {R : Env}
+    {s s' : Span} {e : Expr} {k k' : Kind} (hS : S.len = true) (hE : E.lookup "len" = none)
+    (hR : R.find "len" = p.globals.lookup "len") (hc : constLen p R e = pure none)
+    (h : ∃ n, Evals p O k m (Eval.eval q f E e) (eval p n R e)) (hk : k.Elems k') :
+    ∃ n, Evals p O .int m (Eval.eval q f E (.call s (.ident s' "len") [e] false))
+      (eval p n R (.call s (.ident s' "len") [e] false)) := by
+  obtain ⟨hw, hb, hf, hT, hN, hG⟩ := calls.2.2.1 hS
+  rw [Eval.eval]
+  simp only [hE, hb, Option.isSome_none, Bool.false_eq_true, if_false]
+  have hty : typeOf p (.ident s' "len") = none := by
+    simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
+  refine Runs.shift (y := fun n => eval p n R e >>= fun w => ofOption (under p w.2) >>= fun u =>
+    (match w.1, u with
+      | .str s, _ => pure [(.int (tolean.Go.bytes s).length, .num "int" true 64)]
+      | .slice s, _ => pure [(.int (Memory.sliceLen s), .num "int" true 64)]
+      | .array vs, _ => pure [(.int vs.length, .num "int" true 64)]
+      | .map a, _ => reads (Memory.mapLen · a) >>= fun n => pure [(.int n, .num "int" true 64)]
+      | _, _ => stuck) >>= fun vs => (match vs with
+      | [(v, t)] => pure (.value v t)
+      | _ => stuck) >>= fun o : Operand => o.read p) ?_ 4 fun n => ?_
+  · refine Runs.bind h (eval_mono R e) (fun _ _ _ _ => .refl _) fun v ⟨w, t⟩ m' _ hh => ⟨0, ?_⟩
+    obtain ⟨vs, ws, r, u, rfl, rfl, hu, _, hbk, hr, hes⟩ := hh.elems hk
+    refine ⟨(.int ws.length, .num "int" true 64), m', by simp [hu, ofOption, hbk.length, Operand.read], ?_, List.prefix_refl _⟩
+    rw [← hes.get.1]
+    exact .int ⟨"int", rfl⟩ hr
+  · rw [eval, operand, call]
+    simp only [stripParens, hR, hG, hf, hty, hN, Option.isSome_none, Bool.false_eq_true, if_false]
+    rw [builtin]
+    simp only [hw, basicType, ofOption, hc, pure_bind, bind_assoc]
+    refine congrArg _ (funext fun w => congrArg _ (funext fun u => ?_))
+    rcases w with ⟨_ | _ | _ | _ | _ | _ | _ | _ | _, _⟩ <;> rfl
+
+/-- `T(e)`, when `e` agrees. -/
+theorem convert_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {E : Eval.Env} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' : Span}
+    {T : String} {e : Expr} {k k' : Kind} (hS : S.convs T = some k) (hΓ : Γ T = none) (hk : Takes k k')
+    (h : ∃ n, Evals p O k' m (Eval.eval q f E e) (eval p n R e)) :
+    ∃ n, Evals p O k m (Eval.eval q f E (.call s (.ident s' T) [e] false))
+      (eval p n R (.call s (.ident s' T) [e] false)) := by
+  obtain ⟨hG, hF, hT, hke, b, hb, hbk⟩ := calls.2.2.2.2.2.2.2.1 T k hS
+  obtain ⟨t, hT, ht⟩ := hT s'
+  have hn := env.2.1 T
+  rw [hΓ] at hn
+  rw [Eval.eval]
+  simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
+  have hE : ∀ {v w t' m}, Has p O m k' v w t' → Eval.applyBuiltin b v = some v := by
+    intro v w t' m h
+    rcases hbk with rfl | rfl | ⟨u, rfl, hu⟩
+    · rfl
+    · rfl
+    · simp only [Eval.applyBuiltin]
+      split
+      · next e =>
+        obtain rfl := hu (by simpa using e)
+        obtain rfl : k' = .str := by simpa [Takes] using hk
+        cases h
+        rfl
+      · rfl
+  have hC : ∀ {v w t' m}, Has p O m k' v w t' → convert p t (w, t') = some (w, t) ∧ Has p O m k v w t := by
+    intro v w t' m h
+    rcases hk with rfl | ⟨rfl, rfl⟩ | ⟨rfl, _⟩
+    · refine ⟨?_, h.typed_scalar ht⟩
+      cases h with
+      | int h hr =>
+        obtain ⟨_, h⟩ := h
+        obtain ⟨_, ht⟩ := id ht
+        simp [convert, h, ht, wrap_eq_wrap64, wrap64_eq hr]
+      | bool h =>
+        have ht : under p t = some .bool := ht
+        rcases h with h | rfl
+        · have h : under p t' = some .bool := h
+          simp [convert, h, ht]
+        · simp [convert, ht]
+      | str h =>
+        have ht : under p t = some .string := ht
+        rcases h with h | rfl
+        · have h : under p t' = some .string := h
+          simp [convert, h, ht]
+        · simp [convert, ht]
+      | err => exact absurd rfl hke
+      | _ => exact ht.elim
+    · cases h with | const hr =>
+      obtain ⟨_, hu⟩ := id ht
+      exact ⟨by simp [convert, hu, assignable_int ht hr], .int ht hr⟩
+    · exact absurd rfl hke
+  refine Runs.shift (y := fun n => eval p n R e >>= fun v => ofOption (convert p t v)) ?_ 3 fun n => ?_
+  · have run : ∃ n, Evals p O k m ((Eval.eval q f E e).andThen fun x => Core.Res.lift (Eval.applyBuiltin b x))
+        (eval p n R e >>= fun v => ofOption (convert p t v)) :=
+      Runs.bind h (eval_mono R e) (fun _ _ _ _ => .refl _) fun v ⟨w, t'⟩ m' _ hh => by
+        obtain ⟨h1, h2⟩ := hC hh
+        refine ⟨0, ?_⟩
+        rw [hE hh]
+        exact ⟨(w, t), m', by simp [h1, ofOption], h2, List.prefix_refl _⟩
+    rcases hbk with rfl | rfl | ⟨u, rfl, _⟩ <;> exact run
+  · rw [eval, operand, call]
+    simp only [stripParens, hn.2, hG, hF, hT, Option.isSome_none, Bool.false_eq_true, if_false, bind_assoc, pure_bind]
+    refine congrArg _ (funext fun v => ?_)
+    rcases convert p t v with _ | _ <;> rfl
 
 /-- A method call evaluates the receiver first, and then the arguments. -/
 theorem call_method {R : Env} {n : Nat} {s s' : Span} {x : Expr} {T g : String} {args : List Expr} {fn : Func}
@@ -1889,6 +2675,30 @@ theorem method_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgre
     · obtain ⟨b, m₃, h₂, h₃, h₄⟩ := h₂
       exact ⟨b, m₃, hg.trans (le _ _ h₂), h₃, hm.trans h₄⟩
 
+theorem eq_basic {k : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' : Ty} {m₁ m₂ m : Store} {O₁ O₂ : Nat → Prop}
+    (h : Has p O₁ m₁ k v w t) (h' : Has p O₂ m₂ k v' w' t') {b : Bool} (hb : Eval.eqBasic v v' = some b) :
+    Memory.eqVal m w w' = some b := by
+  cases h <;> cases h' <;> simp_all [Eval.eqBasic, Memory.eqVal] <;> simp [← hb, Bool.beq_eq_decide_eq]
+
+/-- When `Spec/Eval.lean` compares two structs, `Spec/Run.lean` has the same answer. -/
+theorem eq_fields {m₁ m₂ m : Store} {O₁ O₂ : Nat → Prop} : ∀ {ks : List (String × Kind)}
+    {vs vs' : List (String × Eval.Val)} {ws ws' : List (String × Memory.Val)} {ts ts' : List (String × Ty)},
+    HasFields p O₁ m₁ ks vs ws ts → HasFields p O₂ m₂ ks vs' ws' ts' → "_" ∉ ks.map (·.1) →
+      ∀ {b : Bool}, Eval.eqFields vs vs' = some b → Memory.eqFields m ws ws' = some b
+  | _, _, _, _, _, _, _, .nil, .nil, _, _, hb => by simpa [Eval.eqFields, Memory.eqFields] using hb
+  | _, _, _, _, _, _, _, .cons (f := f) _ hv h, .cons _ hv' h', hn, b, hb => by
+    simp only [List.map_cons, List.mem_cons, not_or] at hn
+    rw [Eval.eqFields_cons, if_pos rfl] at hb
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hb
+    obtain ⟨x, hx, y, hy, hb⟩ := hb
+    obtain rfl : (x && y) = b := by simpa using hb
+    rw [Memory.eqFields]
+    simp only [bne_self_eq_false, Bool.false_eq_true, if_false, beq_eq_false_iff_ne.mpr (Ne.symm hn.1),
+      eq_basic (m := m) hv hv' hx, Option.bind_eq_bind, Option.bind_some]
+    cases x
+    · rfl
+    · simpa using eq_fields h h' hn.2 hy
+
 theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {E : Eval.Env} {R : Env} {e : Expr} {k : Kind}
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p O S.start Γ m E R →
@@ -1943,29 +2753,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       simp [ne, ha]
     refine Runs.shift_at (y := fun n => eval p (n + 1) R i >>= fun v => asInt v >>= fun i =>
       (Operand.elem r i [] u).read p) ?_ 3 fun n => ?_
-    · refine Runs.bind (Runs.up (ih env) (eval_mono R i))
-        (fun le => eval_mono R i (Nat.succ_le_succ le)) (fun _ _ _ _ => .refl _)
-        fun v ⟨w', t'⟩ m' hm hw => ?_
-      obtain ⟨j, rfl, hw'⟩ : ∃ j, v = .int j ∧ w' = .int j := by
-        rcases hki with rfl | ⟨_, rfl⟩ | ⟨h, _⟩ <;> first | cases h | skip
-        all_goals cases hw <;> exact ⟨_, rfl, rfl⟩
-      have hb := hb.mono (.of_prefix hm)
-      obtain ⟨hlen, hget⟩ := (hes.mono (.of_prefix hm)).get
-      obtain ⟨h1, h2⟩ := hb.index j
-      refine ⟨0, ?_⟩
-      simp only [asInt, hw', pure_bind, Eval.indexString]
-      by_cases hj : 0 ≤ j ∧ j < ws.length
-      · obtain ⟨l, hl, hload⟩ := h1 hj
-        have hj' : 0 ≤ j ∧ j.toNat < vs.length := by omega
-        obtain ⟨w₁, hw₁, hh⟩ := hget j.toNat hj'.2
-        rw [dif_pos hj']
-        refine ⟨(w₁, u), m', ?_, hh, List.prefix_refl _⟩
-        simp [Operand.read, Operand.locate, hl, ofRes, partOf, Part.steps, reads, ofOption,
-          bind_apply, hload, hw₁]
-      · have hj' : ¬ (0 ≤ j ∧ j.toNat < vs.length) := by omega
-        rw [dif_neg hj']
-        exact ⟨.indexOutOfRange, m', by
-          simp [Operand.read, Operand.locate, h2 hj, ofRes, bind_apply]⟩
+    · exact Runs.up (elem_agrees hki hb hes (ih env)) fun le => .bind (eval_mono R i le) fun _ => .refl _
     · have hr : (Operand.place { addr := a } [] t).read p m = some (.ok (.slice r, t), m) := by
         simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
       rw [eval, operand, hx]
@@ -2037,6 +2825,9 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
   | slice hS hr hl hb ht ih =>
     exact fun env => (literal_agrees calls env hS hr hl hb (fun i h h' => ih i h h') ht).imp
       fun _ h => h.imp fun _ _ _ h => h.1
+  | sliceKeyed hS hkd hp hr hl hb ht ih =>
+    exact fun env => (keyed_literal_agrees calls env hS hkd hp hr hl hb (fun i h h' => ih i h h') ht).imp
+      fun _ h => h.imp fun _ _ _ h => h.1
   | make hS hΓ hE hks h1 h2 _ ht ih =>
     exact fun env => (make_agrees calls env hS hΓ hE hks h1 h2 (fun i h h' => ih i h h') ht).imp
       fun _ h => h.imp fun _ _ _ h => h.1
@@ -2048,26 +2839,42 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     have := env.2.1 x
     rw [hx] at this
     obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this hkx.ne_nil
-    obtain ⟨vs, ws, r, u, rfl, rfl, hu, hk, hbk, hr, hes⟩ := hh.elems hkx
-    rw [Eval.eval]
-    simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
-    rw [Eval.eval]
-    simp only [Eval.evalIdent, hv, Core.Res.ok, Core.Res.andThen, Eval.applyBuiltin, Core.Res.lift]
-    have hx (n : Nat) : eval p (n + 2) R (.ident s'' x) m = some (.ok (.slice r, t), m) := by
+    have hx (n : Nat) : eval p (n + 2) R (.ident s'' x) m = some (.ok (w, t), m) := by
       rw [eval]
       unfold operand
       simp [ne, ha, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption,
         bind_apply, hl]
-    have hc := constLen_slice s'' ha hu
-    have hty : typeOf p (.ident s' "len") = none := by
-      simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
-    refine ⟨6, (.int ws.length, .num "int" true 64), m, ?_, ?_, List.prefix_refl _⟩
-    · rw [eval, operand, call]
-      simp only [stripParens, hn.2, hG, hf, hty, hN, Option.isSome_none, Bool.false_eq_true, if_false]
-      rw [builtin]
-      simp [hw, basicType, ofOption, hc, bind_apply, hx, hu, hbk.length, Operand.read]
-    · rw [← hes.get.1]
-      exact .int ⟨"int", rfl⟩ hr
+    exact len_agrees calls hS hn.1 hn.2 (constLen_none (x := .ident s'' x) (fun t' ht' => by
+      obtain rfl : t = t' := by simpa [staticType, ha] using ht'
+      exact hh.under_slice hkx))
+      ⟨2, by rw [Eval.eval]; simp only [Eval.evalIdent, hv]; exact ⟨_, m, hx 0, hh, List.prefix_refl _⟩⟩ hkx
+  | @lenOf s s' e k hS hΓ _ he ih =>
+    intro m env
+    have hn := env.2.1 "len"
+    rw [hΓ] at hn
+    refine len_agrees calls hS hn.1 hn.2 (constLen_none fun t ht => ?_) (ih env) (.inl rfl)
+    obtain ⟨_, _, _, _, hv⟩ := static_kind calls env he ht
+    exact hv.under_slice (.inl rfl)
+  | @convert s s' T e k k' hS hΓ he hk ih =>
+    intro m env
+    exact convert_agrees calls env hS hΓ hk (ih env)
+  | @fieldOf s e f T ks k hr he hf ih =>
+    intro m env
+    exact field_agrees hr hf (ih env)
+  | @sliceFromOf s e i k ki hr he hki hi ih ihi =>
+    intro m env
+    rw [Eval.eval]
+    refine slice_agrees hr (ih env) fun hm => Runs.up_opt ?_
+    exact ihi (env.mono hm) |>.imp fun _ h => h.imp fun _ _ _ h => h.index hki
+  | @sliceAllOf s e k hr he ih =>
+    intro m env
+    rw [Eval.eval]
+    have := slice_agrees (s := s) (low := none) (x := some (.ok (.int 0))) hr (ih env) fun {m'} _ =>
+      ⟨1, none, m', by rw [evalOpt]; rfl, rfl, List.prefix_refl _⟩
+    exact this
+  | @indexOf s e i k ki hr he hki hi ih ihi =>
+    intro m env
+    exact index_agrees hr hki (ih env) fun hm => ihi (env.mono hm)
   | @name s x k hx hΓ =>
     intro m env
     have hn := env.2.1 x
@@ -2118,6 +2925,32 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       (fun _ _ _ le => .bind (eval_mono R r le) fun _ => .refl _) fun v₁ w₁ m₁ hm h₁ => ?_
     exact Runs.bind (ihr (env.mono hm)) (eval_mono R r) (fun _ _ _ _ => .refl _)
       fun v₂ w₂ m₂ hm₂ h₂ => ⟨0, (binary_agrees ho hk (h₁.mono (.of_prefix hm₂)) h₂).evals⟩
+  | @equal s op T l r ks hop hn _ _ ihl ihr =>
+    intro m env
+    refine Runs.shift ?_ 2 fun n => eval_binary n R s l r (by rcases hop with rfl | rfl <;> decide)
+    have hE : ∃ o, (o = .eq ∧ op = "==" ∨ o = .ne ∧ op = "!=") ∧ Eval.eval q f E (.binary s op l r) =
+        (Eval.eval q f E l).andThen fun x => (Eval.eval q f E r).andThen fun y => Eval.operate o x y := by
+      rcases hop with rfl | rfl
+      · exact ⟨.eq, .inl ⟨rfl, rfl⟩, by rw [Eval.eval]; rfl⟩
+      · exact ⟨.ne, .inr ⟨rfl, rfl⟩, by rw [Eval.eval]; rfl⟩
+    obtain ⟨o, ho, hE⟩ := hE
+    rw [hE]
+    refine Runs.bind (ihl env) (eval_mono R l)
+      (fun _ _ _ le => .bind (eval_mono R r le) fun _ => .refl _) fun v₁ ⟨w₁, t₁⟩ m₁ hm h₁ => ?_
+    refine Runs.bind (ihr (env.mono hm)) (eval_mono R r) (fun _ _ _ _ => .refl _)
+      fun v₂ ⟨w₂, t₂⟩ m₂ _ h₂ => ⟨0, ?_⟩
+    cases h₁ with | @strct _ _ vs ws ts _ hT hu hfs =>
+    cases h₂ with | @strct _ _ vs' ws' ts' _ hT' hu' hfs' =>
+    subst hT hT'
+    have hq : ∀ {b}, Eval.eqFields vs vs' = some b →
+        equal p m₂ (.strct ws, .named T) (.strct ws', .named T) = some b := fun hb => by
+      have ha : assignable p (.named T) (.strct ws', .named T) = some (.strct ws') :=
+        assignable_typed hu (by simp) (by simp) (by simp)
+      simp [equal, unify, ha, Memory.eqVal, eq_fields (m := m₂) hfs hfs' hn hb]
+    rcases ho with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp only [Eval.operate, Eval.binary, Eval.eqVal] <;>
+      rcases hb : Eval.eqFields vs vs' with _ | b <;> try trivial
+    · exact ⟨(.bool b, .untypedBool), m₂, by simp [binary, reads, hq hb, ofOption, bind_apply], .bool (.inr rfl), List.prefix_refl _⟩
+    · exact ⟨(.bool !b, .untypedBool), m₂, by simp [binary, reads, hq hb, ofOption, bind_apply], .bool (.inr rfl), List.prefix_refl _⟩
   | @and s l r _ _ ihl ihr =>
     intro m env
     rw [Eval.eval]
@@ -2309,7 +3142,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       exact ⟨0, _, m', rfl, .strct hN hu hv, List.prefix_refl _⟩
   | @call s s' g args ks ks' k hS hC hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.2 g ks [k] hS
+    obtain ⟨hb, hs, hG, _, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.2.2 g ks [k] hS
     have hn := env.2.1 g
     rw [hΓ] at hn
     obtain ⟨ss, hss, hsh⟩ := env.passed hC hs

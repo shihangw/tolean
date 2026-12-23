@@ -20,7 +20,7 @@ variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : S
 
 /-- In a bound that reads the names `rs`, `len` is the predeclared function. -/
 def LenBuiltin (q : Eval.Program) (S : Sigs) (rs : List String) : Prop :=
-  ("len" ∈ rs → S.funcs "len" = none) ∧ (S.len = true → Eval.builtin q "len" = some .len)
+  ("len" ∈ rs → S.funcs "len" = none ∧ S.convs "len" = none) ∧ (S.len = true → Eval.builtin q "len" = some .len)
 
 /-- A bound has the same value in two environments that agree on what it
 reads. A slice in `len` can have other elements. -/
@@ -78,16 +78,33 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
     rcases hs x kx hx ⟨k, he⟩ (by simp) with h | ⟨vs, ws, h1, h2, h⟩
     · rw [h]
     · simp [h1, h2, h, Core.Res.ok, Core.Res.andThen, Eval.applyBuiltin]
+  | lenOf _ _ hn' =>
+    intro rs hr
+    unfold Eval.boundReads at hr
+    split at hr <;> simp_all [isName]
+  | convert hS =>
+    intro rs hr hn
+    unfold Eval.boundReads at hr
+    split at hr <;> simp_all
+    subst hr
+    exact absurd (hn.1 (by simp)).2 (by simp [hS])
+  | equal hop => intro rs hr; rcases hop with rfl | rfl <;> simp [Eval.boundReads] at hr
   | _ => intro rs hr; simp [Eval.boundReads] at hr
 
 /-- `len` in a bound is predeclared, because `Spec/Eval.lean` asks for this. -/
 theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs : List String}
     (h : Eval.lenBuiltin q rs) : LenBuiltin q S rs := by
   refine ⟨fun hl => ?_, fun hS => (calls.2.2.1 hS).2.1⟩
-  rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
-  · rfl
-  · have := (calls.2.2.2.2.2.2.2 _ _ _ hS).1
-    simp [Eval.lenBuiltin, this, hl] at h
+  constructor
+  · rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
+    · rfl
+    · have := (calls.2.2.2.2.2.2.2.2 _ _ _ hS).1
+      simp [Eval.lenBuiltin, this, hl] at h
+  · rcases hS : S.convs "len" with _ | k
+    · rfl
+    · obtain ⟨_, _, _, _, b, hb, hbk⟩ := calls.2.2.2.2.2.2.2.1 _ _ hS
+      simp only [Eval.lenBuiltin, hb, List.contains_eq_mem, hl, decide_true, Bool.not_true, Bool.false_or] at h
+      rcases hbk with rfl | rfl | ⟨_, rfl, _⟩ <;> cases (beq_iff_eq.mp h)
 
 /-- The copy of the loop variable for the next iteration. -/
 theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : Ty} (hc : k.copies)

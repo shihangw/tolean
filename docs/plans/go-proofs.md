@@ -162,15 +162,15 @@ the checks that this model replaces.
    constants, variables and `init` functions. A theorem will say that it
    agrees with `Spec/Eval.lean` on the proved subset, so the existing
    certificates keep their meaning while the trusted interpreter changes.
-   `tolean/Go/Proof/RunCall.lean` proves this for functions whose results
-   have no names and whose bodies have assignments, declarations, `if`,
+   `tolean/Go/Proof/RunCall.lean` proves this for functions whose bodies have assignments, declarations, `if`,
    `switch`, counted, condition-only and `range` loops and calls, on
    integers, strings, booleans and errors and on structs and slices of
    them, with package constants and with package variables. A function can
    read and change package variables. It has one or more results, or none
-   if it changes a package variable. A run starts the package first, and
+   if it changes a package variable. The results can have names, but each
+   `return` gives its values. A run starts the package first, and
    the theorem covers that too. The bodies read slices and make new ones
-   with literals without keys, `make` and `s[a:]`. They change a slice with
+   with literals, `make` and `s[a:]`. They change a slice with
    `x = append(x, …)` and `x[i] = e` when no other variable has the array of
    `x`. Such a variable starts with a new slice or without a value, and
    the code can read its elements and its length and return it. The code can
@@ -178,7 +178,13 @@ the checks that this model replaces.
    no slice, such as `sum(xs)`, and change it again afterwards. It cannot
    copy it to another variable. The bodies also call methods of struct
    types with a value receiver, when no other type declares a method with
-   that name and the method changes no package variable.
+   that name and the method changes no package variable. They read a field
+   or an element of the result of a call, as in `f(x)[i]`, and convert
+   between types over the same basic type, as in `Celsius(x)`. They compare
+   structs with `==` and `!=`, and slice literals can have keys, as in
+   `[]int{2: x}`. `len` of a
+   string is left out, because neither interpreter limits the length of a
+   string to what an `int` counts.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
    `int` counts, which Go cannot do. The theorem leaves out a run that
    does this.
