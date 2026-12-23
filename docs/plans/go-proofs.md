@@ -167,8 +167,9 @@ the checks that this model replaces.
    `switch`, counted, condition-only and `range` loops and calls, on
    integers, strings, booleans and errors and on structs and slices of
    them, with package constants and with package variables that no code
-   changes. The bodies only read slices. Variables that the package changes
-   and changes to slices are next.
+   changes. A run starts the package first, and the theorem covers that
+   too. The bodies only read slices. Variables that the package changes and
+   changes to slices are next.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.

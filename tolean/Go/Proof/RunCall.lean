@@ -8,7 +8,8 @@ A package constant, a package variable that no code changes, `true`, `false` or
 (`BasicFunc`) has parameters and one or more results of basic types, and a body
 of basic code. When each function that the package calls is basic, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
-`Spec/Eval.lean` runs its body with less fuel.
+`Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
+`Run.run`, which starts the package first.
 -/
 namespace tolean.Go.Run
 
@@ -296,5 +297,137 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program}
       exact ⟨e, m₂, (invoke_eq h5 h6 (by omega) hbind).1 h⟩
     · trivial
     · trivial
+
+/-! ### The start of the package -/
+
+/-- The step `y` gives a package that differs from `p` only in its variables. -/
+def SetsGlobals (p : Program) (y : M Program) : Prop :=
+  ∀ m p' m', y m = some (.ok p', m') → ∃ gs, p' = { p with globals := gs }
+
+theorem SetsGlobals.pure (p : Program) : SetsGlobals p (Pure.pure p) := by
+  intro m p' m' h
+  simp only [pure_apply, Option.some.injEq, Prod.mk.injEq, Except.ok.injEq] at h
+  exact ⟨p.globals, h.1.symm⟩
+
+theorem SetsGlobals.bind {α : Type} {x : M α} {f : α → M Program} (h : ∀ a, SetsGlobals p (f a)) :
+    SetsGlobals p (x >>= f) := by
+  intro m p' m' hx
+  rw [bind_apply] at hx
+  split at hx
+  · cases hx
+  · cases hx
+  · exact h _ _ _ _ hx
+
+theorem SetsGlobals.trans {x : M Program} {f : Program → M Program} (hx : SetsGlobals p x)
+    (h : ∀ p, SetsGlobals p (f p)) : SetsGlobals p (x >>= f) := by
+  intro m p' m' hb
+  rw [bind_apply] at hb
+  split at hb
+  · cases hb
+  · cases hb
+  · next q m₁ e =>
+    obtain ⟨gs, rfl⟩ := hx _ _ _ e
+    obtain ⟨gs', rfl⟩ := h _ _ _ _ hb
+    exact ⟨gs', rfl⟩
+
+theorem SetsGlobals.foldlM {α : Type} {f : Program → α → M Program}
+    (h : ∀ p a, SetsGlobals p (f p a)) : ∀ (as : List α) (p : Program),
+      SetsGlobals p (as.foldlM f p)
+  | [], p => .pure p
+  | a :: as, p => by
+    rw [List.foldlM_cons]
+    exact (h p a).trans fun p => foldlM h as p
+
+theorem start_bind (p : Program) (x : String) (t : Ty) (w : Memory.Val) :
+    SetsGlobals p (start.bind p x t w) := by
+  unfold start.bind
+  refine .bind fun env => ?_
+  split
+  · next gs =>
+    intro m p' m' h
+    simp only [pure_apply, Option.some.injEq, Prod.mk.injEq, Except.ok.injEq] at h
+    exact ⟨gs, h.1.symm⟩
+  · intro m p' m' h
+    cases h
+
+/-- The start of a package changes only its variables. -/
+theorem start_globals (p : Program) (n : Nat) : SetsGlobals p (start p n) := by
+  unfold start
+  apply SetsGlobals.trans
+  · apply SetsGlobals.foldlM
+    intro p v
+    apply SetsGlobals.bind
+    intro t
+    apply SetsGlobals.bind
+    intro z
+    apply SetsGlobals.foldlM
+    intro p x
+    exact start_bind p x t z
+  intro p
+  apply SetsGlobals.bind
+  intro vs
+  apply SetsGlobals.trans
+  · apply SetsGlobals.foldlM
+    intro p v
+    apply SetsGlobals.bind
+    intro ws
+    dsimp only
+    split
+    · apply SetsGlobals.bind
+      intro _
+      apply SetsGlobals.foldlM
+      intro p r
+      apply SetsGlobals.bind
+      intro t
+      apply SetsGlobals.bind
+      intro w
+      exact start_bind p r.1 t w
+    · try apply SetsGlobals.bind
+      try intro _
+      apply SetsGlobals.foldlM
+      intro p r
+      apply SetsGlobals.bind
+      intro t
+      apply SetsGlobals.bind
+      intro w
+      exact start_bind p r.1 t w
+  intro p
+  apply SetsGlobals.bind
+  intro _
+  exact .pure p
+
+/-- A run from the source agrees too: `p₀` is the package before it starts, and
+`p` and `S.start` are the package and the store after that. -/
+theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ : Program} {n₀ : Nat}
+    (hs : start p₀ n₀ [] = some (.ok p, S.start)) {g : String} {ks rs : List Kind}
+    (hS : S.funcs g = some (ks, rs)) (hb : BasicFunc p q S g ks rs) {vs : List Eval.Val}
+    {ws : List TVal} (hv : Vals p S.start ks vs ws) (f : Nat) :
+    ∃ n, match applyFunc q f g vs with
+      | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p rs m v us
+      | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
+      | none => True := by
+  obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2 g ks rs hS
+  obtain ⟨_, _, _, fn', _, _, _, hfn', _, hd, _⟩ := hb
+  obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
+  obtain ⟨n, h⟩ := hcall vs ws S.start (List.prefix_refl _) hv
+  have hlook : p₀.funcs.lookup g = some fn := by
+    obtain ⟨gs, rfl⟩ := start_globals p₀ n₀ _ _ _ hs
+    exact hfn
+  have key : ∀ {r}, invoke p n fn ws false S.start = some r →
+      run p₀ (max n₀ n) g ws = some r := by
+    intro r hr
+    have h1 := Le.of_succ (start_succ p₀) (Nat.le_max_left n₀ n) _ _ hs
+    have h2 := Le.of_succ (fun n => (grows p n).invoke fn ws false) (Nat.le_max_right n₀ n) _ _ hr
+    simp only [run, hlook, Option.bind_eq_bind, Option.bind_some, hd]
+    show (start p₀ (max n₀ n) >>= fun p => invoke p (max n₀ n) fn ws false) [] = some r
+    rw [bind_apply, h1]
+    exact h2
+  refine ⟨max n₀ n, ?_⟩
+  rcases hx : applyFunc q f g vs with _ | e | v <;> rw [hx] at h
+  · trivial
+  · obtain ⟨e, m, h⟩ := h
+    exact ⟨e, m, key h⟩
+  · obtain ⟨us, m, h, hr, _⟩ := h
+    exact ⟨us, m, key h, hr⟩
 
 end tolean.Go.Run
