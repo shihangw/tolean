@@ -13,7 +13,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {b : Base} {m m₀ : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m m₀ : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
 
 /-- The iterations of a `range` loop in `Spec/Eval.lean`. Each binds `y` to an
 item and runs `body`. -/
@@ -98,7 +98,7 @@ theorem leave_drop {E E₁ : Eval.Env} (h : E.length ≤ E₁.length) (x : Optio
   rcases x with _ | ⟨_ | _ | _ | _ | _⟩ <;> simp [leave] <;> omega
 
 /-- The state at the start of the body of an iteration. -/
-structure Round (p : Program) (b : Base) (κ : Kind) (q : Eval.Program) (f : Nat) (Γ : Ctx) (R : Env)
+structure Round (p : Program) (b : Base) (κ : List Kind) (q : Eval.Program) (f : Nat) (Γ : Ctx) (R : Env)
     (head : M Env) (x : Option Eval.Outcome) (sb : Span) (ss : List Stmt) (m : Store)
     (E : Eval.Env) (Δ : List (String × Kind)) (D : List (String × Nat × Ty)) (E₁ : Eval.Env)
     (m₁ : Store) : Prop where
@@ -163,8 +163,8 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
     · exact ⟨0, trivial⟩
     · obtain ⟨m', h, s⟩ := hc
       exact go Closed.stable h (next s (.inl rfl))
-    · obtain ⟨m', w', u, h, hv⟩ := hc
-      exact go Closed.stable h ⟨0, m', w', u, rfl, hv⟩
+    · obtain ⟨m', ws, h, hv⟩ := hc
+      exact go Closed.stable h ⟨0, m', ws, rfl, hv⟩
     · obtain ⟨e, m', h⟩ := hc
       exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
     · obtain ⟨m', h, s⟩ := hc
@@ -414,7 +414,7 @@ theorem Closed.weaken {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩
-  · obtain ⟨m', w, t, h, hb, hv⟩ := h; exact ⟨m', w, t, h, grow hb, hv⟩
+  · obtain ⟨m', ws, h, hb, hv⟩ := h; exact ⟨m', ws, h, grow hb, hv⟩
   · exact h
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩

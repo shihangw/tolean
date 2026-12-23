@@ -303,8 +303,8 @@ theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
 
 /-- What code can use of the package. -/
 structure Sigs where
-  /-- The kinds of the parameters and of the result of each function. -/
-  funcs : String → Option (List Kind × Kind)
+  /-- The kinds of the parameters and of the results of each function. -/
+  funcs : String → Option (List Kind × List Kind)
   /-- The kinds of the constants, `true` and `false`. -/
   names : String → Option Kind := fun _ => none
   /-- The fields of the struct types. -/
@@ -347,6 +347,29 @@ def invokeOne (p : Program) (n : Nat) (fn : Func) (ws : List TVal) : M TVal := d
   | [v] => return v
   | _ => stuck
 
+/-- The results `vs` and `ws` of a function, with the types of its results. -/
+inductive Results (p : Program) (m : Store) : List Kind → List Eval.Val → List TVal → Prop where
+  | nil : Results p m [] [] []
+  | cons {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {ks : List Kind}
+      {vs : List Eval.Val} {ws : List TVal} :
+    Has p m k v w t → Results p m ks vs ws → Results p m (k :: ks) (v :: vs) ((w, t) :: ws)
+
+/-- `Spec/Eval.lean` has several results as one value. -/
+def Returns (p : Program) (rs : List Kind) (m : Store) (v : Eval.Val) (ws : List TVal) : Prop :=
+  ∃ vs, v = Eval.tupleVal vs ∧ Results p m rs vs ws
+
+/-- A call with one result. -/
+theorem Runs.one {k : Kind} {x : Core.Res Eval.Val Eval.Val} {n : Nat} {fn : Func} {ws : List TVal}
+    (h : Runs (Returns p [k]) m x (invoke p n fn ws false)) : Evals p k m x (invokeOne p n fn ws) := by
+  rcases x with _ | e | v
+  · trivial
+  · obtain ⟨e, m', h⟩ := h
+    exact ⟨e, m', by simp [invokeOne, bind_apply, h]⟩
+  · obtain ⟨us, m', h, ⟨vs, rfl, hv⟩, hm⟩ := h
+    cases hv with | @cons _ v w t _ _ _ hv h' =>
+    cases h'
+    exact ⟨(w, t), m', by simp [invokeOne, bind_apply, h], hv, hm⟩
+
 /-- Each name of `S` has the same value in both, unless a variable hides it.
 Evaluating it changes nothing in the store. -/
 def NamesAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
@@ -370,10 +393,10 @@ def LenAgrees (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
 both, without state. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
-  NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ∀ g ks k, S.funcs g = some (ks, k) →
+  NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ q.stateful.contains g = false ∧
     ∃ fn, p.funcs.lookup g = some fn ∧ ∀ vs ws m, Vals p m ks vs ws →
-      ∃ n, Evals p k m (applyFunc q f g vs) (invokeOne p n fn ws)
+      ∃ n, Runs (Returns p rs) m (applyFunc q f g vs) (invoke p n fn ws false)
 
 /-- `Keyed fs es elts`: the elements `elts` of a struct literal are `f: e` for the
 names `fs` and the expressions `es`. -/
@@ -415,7 +438,7 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | not {s : Span} {e : Expr} : Basic S Γ e .bool → Basic S Γ (.unary s "!" e) .bool
   | neg {s : Span} {e : Expr} : Basic S Γ e .int → Basic S Γ (.unary s "-" e) .int
   | call {s s' : Span} {g : String} {args : List Expr} {ks ks' : List Kind} {k : Kind} :
-    S.funcs g = some (ks, k) → Γ g = none → args.length = ks.length → ks'.length = ks.length →
+    S.funcs g = some (ks, [k]) → Γ g = none → args.length = ks.length → ks'.length = ks.length →
       (∀ i (h : i < args.length) (h' : i < ks'.length), Basic S Γ args[i] ks'[i]) →
       (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) →
       Basic S Γ (.call s (.ident s' g) args false) k
@@ -1263,7 +1286,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
   | @call s s' g args ks ks' k hS hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2.2 g ks k hS
+    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2.2 g ks [k] hS
     have hn := env g
     rw [hΓ] at hn
     have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
@@ -1277,6 +1300,6 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       (Le.of_succ fun n => (grows p n).evalMulti R args)
       (fun ws _ _ le => .bind (Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
         fun _ => .refl _)
-      fun vs ws m' _ hv => hcall vs ws m' hv
+      fun vs ws m' _ hv => (hcall vs ws m' hv).imp fun _ h => h.one
 
 end tolean.Go.Run

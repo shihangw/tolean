@@ -16,7 +16,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
 
 /-- In a bound that reads the names `rs`, `len` is the predeclared function. -/
 def LenBuiltin (q : Eval.Program) (S : Sigs) (rs : List String) : Prop :=
@@ -415,8 +415,8 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain ⟨m₁', hc, s₁⟩ := hc
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hc
       exact go Closed.stable h₁ (next s₁ ho (.inl rfl))
-    · obtain ⟨R', m₁, w, u, h₁, hv⟩ := h₁
-      exact go Closed.stable h₁ ⟨0, m₁, w, u, rfl, hv⟩
+    · obtain ⟨R', m₁, ws, h₁, hv⟩ := h₁
+      exact go Closed.stable h₁ ⟨0, m₁, ws, rfl, hv⟩
     · obtain ⟨e, m₁, h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁

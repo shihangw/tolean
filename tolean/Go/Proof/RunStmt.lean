@@ -1,3 +1,4 @@
+import tolean.Go.Proof.RunMulti
 import tolean.Go.Proof.RunWhile
 
 /-!
@@ -14,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
 
 theorem runCode_mono (R : Env) (c : Code) : Mono (runCode p · R c) := fun le => runCode_le le R c
 
@@ -92,8 +93,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       refine run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ?_
       obtain ⟨n₂, h₂⟩ := ih₂ s'
       exact ⟨n₂, h₂.after he⟩
-    · obtain ⟨R', m', w, t, h₁, hv⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', w, t, rfl, hv⟩
+    · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
+      exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
     · obtain ⟨e, m', h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
@@ -110,7 +111,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [exec]
     have := (h.leave (Γ := Γ) (R := R) ⟨[], [], rfl, rfl, rfl⟩ ⟨m, s⟩).ends
     simpa [bind_assoc] using this
-  | @ret Γ sp e k hb hk =>
+  | @ret Γ sp e k k' hκ hb hk =>
     intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -119,7 +120,62 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.vars.env hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', w, t, rfl, s.base.grow hm, k, hk, hv⟩
+    exact ⟨0, R, m', _, rfl, s.base.grow hm, [v], rfl, hκ ▸ .cons hk hv .nil⟩
+  | @rets Γ sp es h =>
+    intro b m E R s
+    simp only [evalCode, runCode]
+    refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    cases h with
+    | @list _ _ ks' h0 h1 h2 hb ht =>
+      match es, h0 with
+      | e₁ :: e₂ :: es, _ =>
+        rw [Eval.execStmt]
+        exact Ends.values (Runs.multi (args_agree s.vars.env h1 h2
+            (fun i h h' _ env => eval_agrees calls (hb i h h') env) ht)) (evalMulti_mono R _)
+          (fun _ => const_mono _) fun vs ws m' hm hv =>
+            ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv⟩
+    | call h0 hS hΓ h1 h2 ha ht =>
+      rw [Eval.execStmt]
+      refine Ends.value (results_agree calls s.vars.env hS hΓ h1 h2 ha ht) (evalMulti_mono R _)
+        (fun _ => const_mono _) fun v ws m' hm hv => ?_
+      obtain ⟨vs, rfl, hv⟩ := hv
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.vals.1⟩
+  | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
+    intro b m E R s
+    simp only [evalCode, runCode]
+    rw [eval_defineAll q f E sp es hl (hk ▸ h.two), hk]
+    refine run_shift ?_ 1 fun n => exec_defineAll n R sp ls h
+    refine Ends.values (several_agree calls s.vars.env h) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun vs ws m' hm hv => ?_
+    split
+    · exact ⟨0, trivial⟩
+    · obtain ⟨h1, R', m₂, h2, s', he⟩ := define_all hw hl hk hc hd hn hv (s.grow hm)
+      refine ⟨0, R', m₂, ?_, s', he⟩
+      have h2 : List.foldlM (defineOne p) R (ls.zip ws) m' = _ := h2
+      simp only [assignAll, beq_self_eq_true, if_true, h1, bne_self_eq_false, Bool.false_eq_true,
+        if_false, pure_bind]
+      rw [bind_apply]
+      erw [h2]
+      rfl
+  | @assignAll Γ sp ls es names ks hl hk hn h =>
+    intro b m E R s
+    simp only [evalCode, runCode]
+    rw [eval_assignAll q f E sp es hl (hk ▸ h.two), hk]
+    obtain ⟨os, ho, hp⟩ := places s hl (targets hk hn)
+    refine run_shift ?_ 1 fun n => exec_assignAll n R sp ls h
+    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨_, ho⟩ ?_
+    refine Ends.values (several_agree calls s.vars.env h) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun vs ws m' hm hv => ?_
+    obtain ⟨h1, m₂, E', h2, h3, s'⟩ := assign_all hp (targets hk hn) hv (s.grow hm)
+    refine ⟨0, ?_⟩
+    rw [h3]
+    refine ⟨R, m₂, ?_, s', .refl _ _⟩
+    have hop : ("=" == ":=") = false := by decide
+    simp only [assignAll, hop, h1, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
+    rw [bind_apply, h2]
+    rfl
   | brk =>
     intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.execStmt]; exact ⟨R, m, by simp [runCode, exec], s.inner⟩⟩

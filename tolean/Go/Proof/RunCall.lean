@@ -4,9 +4,9 @@ import tolean.Go.Proof.RunStmt
 The two interpreters agree on calls of basic functions.
 
 A package constant, `true` or `false` has the same value in both (`BasicName`,
-`names_agree`). A basic function (`BasicFunc`) has parameters and one result of
-basic types, and a body of basic code. When each function that the package calls is basic,
-calls of them agree (`calls_agree`), also when they are recursive: a call in
+`names_agree`). A basic function (`BasicFunc`) has parameters and one or
+more results of basic types, and a body of basic code. When each function that
+the package calls is basic, calls of them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel.
 -/
 namespace tolean.Go.Run
@@ -29,17 +29,24 @@ def paramCtx (Γ : Ctx) : List Param → List Kind → Ctx
   | (x, _) :: ps, k :: ks => paramCtx (Γ.declare x k) ps ks
   | _, _ => Γ
 
-/-- `g` is a function with parameters of the kinds `ks`, one result of the kind
-`k` without a name, and a body of basic code. It does not use state, and it
-does not hide a predeclared function or a type that `Spec/Eval.lean` calls. -/
-def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks : List Kind)
-    (k : Kind) : Prop :=
+/-- The results have no names, and types `ts` of the kinds `ks`. -/
+inductive BasicResults (p : Program) : List Param → List Kind → List Ty → Prop where
+  | nil : BasicResults p [] [] []
+  | cons {te : Expr} {t : Ty} {k : Kind} {rs : List Param} {ks : List Kind} {ts : List Ty} :
+    typeOf p te = some t → Holds p k t → BasicResults p rs ks ts →
+      BasicResults p (("_", te) :: rs) (k :: ks) (t :: ts)
+
+/-- `g` is a function with parameters of the kinds `ks`, at least one result, of
+the kinds `rs` and without names, and a body of basic code. It does not use
+state, and it does not hide a predeclared function or a type that
+`Spec/Eval.lean` calls. -/
+def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
   Eval.builtin q g = none ∧ q.stateful.contains g = false ∧
-  ∃ fn te t sp Γ, p.funcs.lookup g = some fn ∧
+  ∃ fn ts sp Γ, p.funcs.lookup g = some fn ∧
     q.funcs.lookup g = some (fn.params.map (·.1), .block sp fn.body) ∧
-    fn.variadic = false ∧ fn.results = [("_", te)] ∧ typeOf p te = some t ∧ Holds p k t ∧
+    fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧
     BasicParams p fn.params ks ∧
-    BasicCode p q S k (paramCtx [[], []] fn.params ks) (.list fn.body) Γ
+    BasicCode p q S rs (paramCtx [[], []] fn.params ks) (.list fn.body) Γ
 
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
@@ -52,20 +59,6 @@ theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : 
   induction h with
   | nil => exact ⟨rfl, rfl⟩
   | cons _ _ _ ih => simp [ih]
-
-theorem declare_prefix {R R' : Env} {x : String} {w : Memory.Val} {t : Ty} {m' : Store}
-    (h : Run.declare R x w t m = some (.ok R', m')) : m <+: m' := by
-  unfold Run.declare at h
-  split at h
-  · simp only [pure_apply, Option.some.injEq, Prod.mk.injEq] at h
-    exact h.2 ▸ List.prefix_refl _
-  · rw [bind_apply, pure_apply] at h
-    dsimp only at h
-    rw [bind_apply] at h
-    have ha : allocate (.var w) m = some (.ok m.length, m ++ [.var w]) := rfl
-    rw [ha] at h
-    cases R <;> simp only [pure_apply, Option.some.injEq, Prod.mk.injEq] at h <;>
-      exact h.2 ▸ List.prefix_append _ _
 
 /-- Each parameter is a new variable with the value of its argument. -/
 theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
@@ -91,42 +84,82 @@ theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks
     rw [bind_apply, hd]
     exact hb
 
-/-- What a function gives after its body. -/
-def results (p : Program) (t : Ty) : Flow × Env → M TVal
-  | (.ret [v], _) => return (← ofOption (assignable p t v), t)
-  | _ => stuck
+/-- The declared results of a function do not change the environment: they have
+no names. -/
+theorem BasicResults.bind {rs : List Param} {ks : List Kind} {ts : List Ty}
+    (h : BasicResults p rs ks ts) (R : Env) (m : Store) :
+    bindParams p R (rs.map (·, none)) m = some (.ok R, m) ∧
+      rs.mapM (fun r => typeOf p r.2) = some ts := by
+  induction h with
+  | nil => exact ⟨rfl, rfl⟩
+  | @cons te t k rs ks ts h1 h2 _ ih =>
+    obtain ⟨z, hz, _⟩ := zero_has (m := m) h2
+    refine ⟨?_, by simp [List.mapM_cons, h1, ih.2]⟩
+    rw [List.map_cons, bindParams]
+    simp only [h1, hz, ofOption, pure_bind, declare, beq_self_eq_true, Bool.true_or, if_true]
+    exact ih.1
 
-theorem invoke_eq {fn : Func} {te : Expr} {t : Ty} {k : Kind} (hg : p.globals = [])
-    (h1 : fn.variadic = false) (h2 : fn.results = [("_", te)]) (h3 : typeOf p te = some t)
-    (h4 : Holds p k t) {ws : List TVal} (h5 : ws.length = fn.params.length) {R : Env} {m' : Store}
-    (hb : bindParams p [[], []] (fn.params.zip (ws.map some)) m = some (.ok R, m')) (n : Nat)
-    {r : Except Panic TVal × Store}
-    (h : (execList p n R fn.body >>= results p t) m' = some r) :
-    invokeOne p (n + 1) fn ws m = some r := by
-  obtain ⟨z, hz, hz'⟩ := zero_has (m := m) h4
-  have hz' := (hz'.assignable (.inl rfl) h4).1
-  unfold invokeOne
-  rw [invoke]
-  simp only [h1, h2, h5, hg, Bool.false_and, Bool.false_eq_true, if_false, bne_self_eq_false,
-    pure_bind, bind_assoc]
-  rw [bind_apply, hb]
-  simp only [List.map_cons, List.map_nil, bindParams, h3, hz, ofOption, declare, pure_bind,
-    List.mapM_cons, List.mapM_nil, Option.bind_eq_bind, Option.bind_some, Option.pure_def,
-    beq_self_eq_true, Bool.true_or, if_true]
-  rw [bind_apply] at h ⊢
-  rcases hx : execList p n R fn.body m' with _ | ⟨e | ⟨fl, R'⟩, m₂⟩ <;> rw [hx] at h
-  · cases h
-  · exact h
-  · rcases fl with _ | _ | _ | vs
-    all_goals first | cases h | skip
-    rcases vs with _ | ⟨v, _ | _⟩
-    · cases h
-    · simp only [results] at h ⊢
-      rcases ha : assignable p t v with _ | w
-      · simp [ha, ofOption, bind_apply] at h
-      · simp [ha, ofOption] at h ⊢
-        exact h
-    · cases h
+/-- The values of a `return` take the types of the results. -/
+theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
+    (h : BasicResults p rs ks ts) : ∀ {vs : List Eval.Val} {ws : List TVal}, Vals p m ks vs ws →
+      ws.length = ts.length ∧ ∃ us, (ws.zip ts).mapM (fun (v, t) => do
+        return (← ofOption (assignable p t v), t) : TVal × Ty → M TVal) m = some (.ok us, m) ∧
+          Results p m ks vs us := by
+  induction h with
+  | nil => intro vs ws hv; cases hv; exact ⟨rfl, [], rfl, .nil⟩
+  | @cons te t k rs ks ts _ h2 _ ih =>
+    intro vs ws hv
+    cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
+    obtain ⟨hl, us, hus, h⟩ := ih hvs
+    have ha := hv.assignable hk h2
+    refine ⟨by simp [hl], (w, t) :: us, ?_, .cons ha.2 h⟩
+    rw [List.zip_cons_cons, List.mapM_cons]
+    have head : ofOption (assignable p t (w, u)) = pure w := by rw [ha.1]; rfl
+    dsimp only
+    rw [head, pure_bind, pure_bind, bind_apply, hus]
+    rfl
+
+/-- What a call does with the end of the body. -/
+theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty} (hg : p.globals = [])
+    (h1 : fn.variadic = false) (h2 : BasicResults p fn.results rs ts) {ws : List TVal}
+    (h3 : ws.length = fn.params.length) {R : Env} {m' m₂ : Store}
+    (hb : bindParams p [[], []] (fn.params.zip (ws.map some)) m = some (.ok R, m')) {n : Nat} :
+    (∀ {e}, execList p n R fn.body m' = some (.error e, m₂) →
+      invoke p (n + 1) fn ws false m = some (.error e, m₂)) ∧
+    ∀ {us vs R'}, execList p n R fn.body m' = some (.ok (.ret us, R'), m₂) →
+      Vals p m₂ rs vs us → rs ≠ [] → ∃ us', invoke p (n + 1) fn ws false m = some (.ok us', m₂) ∧
+        Results p m₂ rs vs us' := by
+  have start : invoke p (n + 1) fn ws false m = ((execList p n R fn.body) >>= fun
+      | (.normal, _) => if ts.isEmpty then return [] else stuck
+      | (.ret [], _) =>
+        (fn.results.zip ts).mapM fun ((x, _), t) => do
+          if x == "_" then return (← ofOption (zero p t), t)
+          let (a, t) ← ofOption (R.find x)
+          return (← reads (load · { addr := a }), t)
+      | (.ret vs, _) => do
+        if vs.length != ts.length then stuck
+        (vs.zip ts).mapM fun (v, t) => return (← ofOption (assignable p t v), t)
+      | _ => stuck) m' := by
+    rw [invoke]
+    simp only [h1, h3, hg, Bool.false_and, Bool.false_eq_true, if_false, bne_self_eq_false,
+      pure_bind]
+    rw [bind_apply, hb]
+    dsimp only
+    rw [bind_apply, (h2.bind R m').1]
+    simp only [(h2.bind R m').2, ofOption, pure_bind]
+    rfl
+  constructor
+  · intro e h
+    rw [start, bind_apply, h]
+  · intro us vs R' h hv hne
+    obtain ⟨hl, us', hu, hr⟩ := h2.convert hv
+    refine ⟨us', ?_, hr⟩
+    rw [start, bind_apply, h]
+    cases us with
+    | nil => cases hv; exact absurd rfl hne
+    | cons u us =>
+      simp only [hl, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
+      exact hu
 
 /-- The constant `x` has the kind `k`, or `x` is `true` or `false` and the
 package does not declare it. `Spec/Eval.lean` keeps the values of constants,
@@ -187,18 +220,18 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
 theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Program}
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q x k)
     (structs : StructsAgree p q S) (len : LenAgrees p q S)
-    (funcs : ∀ g ks k, S.funcs g = some (ks, k) → BasicFunc p q S g ks k) :
+    (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree hg names
   induction f with
   | zero =>
     refine ⟨names, structs, len, fun g ks k hS => ?_⟩
-    obtain ⟨h1, h2, fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
+    obtain ⟨h1, h2, fn, _, _, _, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, fn, h3, fun _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, fun g ks k hS => ?_⟩
-    obtain ⟨h1, h2, fn, te, t, sp, Γ, h3, h4, h5, h6, h7, h8, h9, hb⟩ := funcs g ks k hS
+    obtain ⟨h1, h2, fn, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hb⟩ := funcs g ks k hS
     refine ⟨h1, h2, fn, h3, fun vs ws m hv => ?_⟩
     have hl := hv.length
     have hp := h9.length
@@ -206,7 +239,6 @@ theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Pro
       ⟨.nil, rfl, ⟨List.prefix_refl _, by simp [Arrays]⟩, by simp⟩
     obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hv s
     obtain ⟨n, h⟩ := code_agrees hw ih hb s
-    have run := fun {r} => invoke_eq (r := r) hg h5 h6 h7 h8 (by omega) hbind n
     refine ⟨n + 1, ?_⟩
     simp only [applyFunc, h4, List.length_map, bne_iff_ne, ne_eq,
       show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block]
@@ -215,11 +247,11 @@ theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Pro
       _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h ⊢
     · trivial
     · trivial
-    · obtain ⟨R', m₂, w, u, h, hm, k', hk, hv⟩ := h
-      have ha := hv.assignable hk h8
-      exact ⟨(w, t), m₂, run (by simp [bind_apply, h, results, ha.1, ofOption]), ha.2, hm.1⟩
+    · obtain ⟨R', m₂, us, h, hm, vs', rfl, hv⟩ := h
+      obtain ⟨us', h, hr⟩ := (invoke_eq hg h5 h6 (by omega) hbind).2 h hv h7
+      exact ⟨us', m₂, h, ⟨vs', rfl, hr⟩, hm.1⟩
     · obtain ⟨e, m₂, h⟩ := h
-      exact ⟨e, m₂, run (by simp [bind_apply, h])⟩
+      exact ⟨e, m₂, (invoke_eq hg h5 h6 (by omega) hbind).1 h⟩
     · trivial
     · trivial
 

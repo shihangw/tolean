@@ -15,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 open tolean.Go.Eval (BinOp)
 
-variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
 
 /-! ### `continue` -/
 
@@ -125,6 +125,29 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     rw [evalCode, Eval.execStmt] at h
     obtain ⟨_, h⟩ := withValue_cont h
     cases h
+  | @rets _ _ es h =>
+    intro _ _ E E' h'
+    simp only [Code.on] at h'
+    rw [evalCode] at h'
+    cases h with
+    | list h0 =>
+      match es, h0 with
+      | e₁ :: e₂ :: es, _ =>
+        rw [Eval.execStmt] at h'
+        unfold Eval.withValues at h'
+        split at h' <;> cases h'
+    | call =>
+      rw [Eval.execStmt] at h'
+      obtain ⟨_, h'⟩ := withValue_cont h'
+      cases h'
+  | defineAll h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.defineAll h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignAll h1 h2 h3 h4 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.assignAll h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
@@ -478,8 +501,8 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
       refine run_step Closed.stable (Le.of_succ fun n => (grows p n).execInit _ _)
         (fun R' => Le.of_succ fun n => (grows p n).loop R' _ _ _) ⟨1, rfl⟩
         (ih (by omega) s₁ hnext (by unfold InRange at *; omega) hst')
-    · obtain ⟨R', m₁, w, u, h₁, hv⟩ := h₁
-      exact go Closed.stable h₁ ⟨0, m₁, w, u, rfl, hv⟩
+    · obtain ⟨R', m₁, ws, h₁, hv⟩ := h₁
+      exact go Closed.stable h₁ ⟨0, m₁, ws, rfl, hv⟩
     · obtain ⟨e, m₁, h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
