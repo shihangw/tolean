@@ -86,7 +86,7 @@ theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs :
   refine ⟨fun hl => ?_, fun hS => (calls.2.2.1 hS).2.1⟩
   rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
   · rfl
-  · have := (calls.2.2.2.2 _ _ _ hS).1
+  · have := (calls.2.2.2.2.2 _ _ _ hS).1
     simp [Eval.lenBuiltin, this, hl] at h
 
 /-- The copy of the loop variable for the next iteration. -/
@@ -97,11 +97,18 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
   have hn := h.names
   have hb := h.base
   have ha' := h.above
-  obtain ⟨v, w, a, t, E, rfl, he, h1, h2, hl, hv, ht, ha, hr⟩ := h.vars.uncons hn.inner
+  have hk : k ≠ .nil := by
+    rintro rfl
+    have key : ∀ {d}, SameNames S.start [(x, .nil)] (d : List (String × Nat × Ty)) → d = [] := fun e => by
+      simpa [visible_hidden] using e.1
+    cases hn with
+    | function _ e => cases key e
+    | cons e => cases key e
+  obtain ⟨v, w, a, t, E, rfl, he, h1, h2, hl, hv, ht, ha, hr⟩ := h.vars.uncons hk hn.inner
   cases he
   · refine ⟨m.length, _, ?_, hr.declare h1 h2 hv ht, (match hn with
-        | .function _ => .function rfl
-        | .cons _ hn => .cons rfl hn),
+        | .function hs _ => .function hs (.cons .empty hk _)
+        | .cons _ hn => .cons (.cons .empty hk _) hn),
       hb.grow (List.prefix_append _ _), ?_⟩
     · simp [freshCopies, reads, bind_apply, map_apply, hl, ofOption, allocate, alloc]
       rfl
@@ -159,11 +166,10 @@ theorem countedHead_inv {init post : Stmt} {sc sx : Span} {x : String} {start st
 /-- The variables after the loop variable is gone. -/
 theorem State.tail {Γ : Ctx} {R : Env} {x : String} {k : Kind} {r : String × Nat × Ty}
     {d : String × Eval.Val} (h : State p b m ([(x, k)] :: Γ) (d :: E) ([r] :: R))
-    (hn : Blocks p S.start Γ R) :
-    State p b m Γ E R := by
+    (hk : k ≠ .nil) (hn : Blocks p S.start Γ R) : State p b m Γ E R := by
   have ha := h.above
   have hb := h.base
-  obtain ⟨_, _, _, _, _, he, rfl, _, _, _, _, _, _, hr⟩ := h.vars.uncons hn.globals
+  obtain ⟨_, _, _, _, _, he, rfl, _, _, _, _, _, _, hr⟩ := h.vars.uncons hk hn.globals
   cases he
   · exact ⟨hr, hn, hb, fun d hd => ha d (by
       rw [hn.dropLast]; exact List.mem_cons_of_mem _ hd)⟩
@@ -271,7 +277,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
     ∃ t m', m <+: m' ∧ ∃ n, eval p n R (.binary sc "<" (.ident sx x) stop) m =
       some (.ok (.bool (decide (i < hi)), t), m') := by
   have hc : Basic S (([(x, .int)] :: Γ).flatten.lookup ·) (.binary sc "<" (.ident sx x) stop)
-      .bool := .binary rfl hk (.var (by simp)) hb
+      .bool := .binary rfl hk (.var (by simp) (by simp)) hb
   have he : Eval.eval q f ((x, .int i) :: E) (.binary sc "<" (.ident sx x) stop) =
       some (.ok (.bool (decide (i < hi)))) := by
     rw [Eval.eval]
@@ -286,7 +292,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
 
 /-- The iterations of `for x := …; x < stop; x++ { … }` from `x = i`. -/
 theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt}
+    {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt} {body' : Stmt}
     {sb sc sx sp sy : Span} (hr : Eval.boundReads stop = some reads) (hx : x ∉ reads)
     (hlen : LenBuiltin q S reads) (blocks : Blocks p S.start Γ R)
     (safe : Eval.countedBodySafe (x :: reads) (.block sb ss))
@@ -298,14 +304,14 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
         (exec p n R (.incDec sp "++" (.ident sy x)) m))
     (body : ∀ {m : Store} {E : Eval.Env} {R : Env}, State p b m ([(x, .int)] :: Γ) E R → ∃ n,
       Ends p b κ ([(x, .int)] :: Γ) ([(x, .int)] :: Γ) R (Eval.execStmt q f E (.block sb ss))
-        (exec p n R (.block sb ss) m))
+        (exec p n R body' m))
     {hi : Int} (hhi : InRange hi) : ∀ (d : Nat) {i : Int} {m : Store} {E : Eval.Env} {a : Nat}
       {t : Ty}, (hi - i).toNat = d →
       State p b m ([(x, .int)] :: Γ) ((x, .int i) :: E) ([(x, a, t)] :: R) →
       Eval.eval q f ((x, .int i) :: E) stop = some (.ok (.int hi)) →
       ∃ n, Closed p b κ Γ R (countLoop q f x ss E (upTo i hi))
         (loop p n ([(x, a, t)] :: R) (some (.binary sc "<" (.ident sx x) stop))
-          (some (.incDec sp "++" (.ident sy x))) (.block sb ss) m) := by
+          (some (.incDec sp "++" (.ident sy x))) body' m) := by
   intro d
   induction d with
   | zero =>
@@ -316,7 +322,7 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
     refine run_shift ?_ 1 fun n => loop_eq n ..
     refine run_step Closed.stable (eval_mono _ _) (iteration_mono _ _ _ _) hc ⟨0, ?_⟩
     rw [upTo_end hlt]
-    exact ⟨m', rfl, (s.grow hm).tail blocks⟩
+    exact ⟨m', rfl, (s.grow hm).tail (by simp) blocks⟩
   | succ d ih =>
     intro i m E a t hd s hs
     have hlt : i < hi := by omega
@@ -344,7 +350,7 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
           ((freshCopies ([(x, a, t)] :: R) >>= fun R' =>
             execInit p n R' (some (.incDec sp "++" (.ident sy x))) >>= fun R' =>
               loop p n R' (some (.binary sc "<" (.ident sx x) stop))
-                (some (.incDec sp "++" (.ident sy x))) (.block sb ss)) m₁) := by
+                (some (.incDec sp "++" (.ident sy x))) body') m₁) := by
       intro E' m₁ o s₁ ho hoe
       -- The body keeps `x` and what `stop` reads.
       have hstep : Proof.Bound.Step (x :: reads) ((x, .int i) :: E) ((x, .int i) :: E)
@@ -362,7 +368,7 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain rfl : E'.drop (E'.length - E.length) = E₂ := drop_one_more he (by simp_all)
       obtain ⟨y, v⟩ := c
       obtain rfl : y = x := by
-        obtain ⟨_, _, _, _, _, e, _⟩ := s₁.vars.uncons blocks.globals
+        obtain ⟨_, _, _, _, _, e, _⟩ := s₁.vars.uncons (by simp) blocks.globals
         exact congrArg Prod.fst (List.cons.inj e).1
       obtain rfl : v = .int i := by simpa using hv
       generalize E'.drop (E'.length - E.length) = E₂ at *
@@ -373,7 +379,7 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain ⟨a', m₂, hf, s₂⟩ := s₁.fresh
       obtain ⟨n₂, h₂⟩ := post s₂
       have hir : InRange i := by
-        obtain ⟨_, _, _, _, _, e, _, _, _, _, hv, _⟩ := s.vars.uncons blocks.globals
+        obtain ⟨_, _, _, _, _, e, _, _, _, _, hv, _⟩ := s.vars.uncons (by simp) blocks.globals
         cases e
         cases hv
         assumption
@@ -405,10 +411,10 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
     have ho := eval_block q f ((x, .int i) :: E) sb ss
     have go := fun {P : Option (Except Panic Flow × Store) → Prop} (st : Stable P)
       {r : Flow × Env} {m₁ : Store}
-      (h : exec p n₁ ([(x, a, t)] :: R) (.block sb ss) m₀ = some (.ok r, m₁)) =>
-      run_step st (exec_mono ([(x, a, t)] :: R) (.block sb ss))
+      (h : exec p n₁ ([(x, a, t)] :: R) body' m₀ = some (.ok r, m₁)) =>
+      run_step st (exec_mono ([(x, a, t)] :: R) body')
         (after_mono (p := p) ([(x, a, t)] :: R) (.binary sc "<" (.ident sx x) stop)
-          (some (.incDec sp "++" (.ident sy x))) (.block sb ss)) ⟨n₁, h⟩
+          (some (.incDec sp "++" (.ident sy x))) body') ⟨n₁, h⟩
     rcases hx' : Eval.exec q f ((x, .int i) :: E) ss with _ | ⟨E' | v | v | E' | E'⟩ <;>
       rw [hx'] at h₁ hc ho
     · exact ⟨0, trivial⟩
@@ -430,7 +436,7 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       | nil => simp at hl₁
       | cons c E₂ =>
       rw [drop_one_more he (by simp_all)]
-      exact s₁.tail blocks
+      exact s₁.tail (by simp) blocks
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
       obtain ⟨m₁', hc, s₁⟩ := hc
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hc

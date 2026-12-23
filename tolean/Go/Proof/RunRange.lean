@@ -104,12 +104,12 @@ structure Round (p : Program) {S : Sigs} (b : Base p S.start) (κ : List Kind) (
     (m₁ : Store) : Prop where
   head : head m = some (.ok (D :: R), m₁)
   state : State p b m₁ (Δ :: Γ) E₁ (D :: R)
-  length : E.length ≤ E₁.length ∧ D.length = Δ.length
+  length : E.length ≤ E₁.length ∧ D.length = (visible Δ).length
   body : x = Eval.exec q f E₁ ss
 
 /-- The iterations of a `range` loop from `i` on. `Q` is what the body keeps in
 the environment of `Spec/Eval.lean`. -/
-theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Span} {ss : List Stmt}
+theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Span} {ss : List Stmt} {body' : Stmt}
     {k v : Option Expr} {keyType : Ty} {src : Option (Memory.Val × Ty)} {y : String}
     (body : Eval.Env → Option Eval.Outcome) (items : List Eval.Val) (Q : Eval.Env → Prop)
     (Δ : List (String × Kind))
@@ -117,13 +117,13 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
       ∃ D E₁ m₁, Round p b κ q f Γ R (roundHead p R k v keyType src i) (body ((y, item) :: E)) sb ss
         m E Δ D E₁ m₁)
     (run : ∀ {m E R'}, State p b m (Δ :: Γ) E R' → ∃ n, Ends p b κ (Δ :: Γ) (Δ :: Γ) R'
-      (Eval.execStmt q f E (.block sb ss)) (exec p n R' (.block sb ss) m))
+      (Eval.execStmt q f E (.block sb ss)) (exec p n R' body' m))
     (keep : ∀ {i : Nat} {item}, items[i]? = some item → ∀ {E E'}, Q E →
       body ((y, item) :: E) = some (.normal E') ∨ body ((y, item) :: E) = some (.cont E') →
       Q (E'.drop (E'.length - E.length))) :
     ∀ (d : Nat) {i : Nat} {m : Store} {E : Eval.Env}, items.length - i = d → State p b m Γ E R → Q E →
       ∃ n, Closed p b κ Γ R (rangeLoop body y E (items.drop i))
-        (rounds p n R (some ":=") k v (.block sb ss) keyType src i items.length m) := by
+        (rounds p n R (some ":=") k v body' keyType src i items.length m) := by
   intro d
   induction d with
   | zero =>
@@ -136,11 +136,11 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
     intro i m E hd s hQ
     have hi : i < items.length := by omega
     refine run_shift (y := fun n => roundHead p R k v keyType src i >>= fun inner =>
-      (exec p n inner (.block sb ss) >>= fun r => pure r.1) >>=
-        nextRound p n R k v (.block sb ss) keyType src i items.length) ?_ 1
+      (exec p n inner body' >>= fun r => pure r.1) >>=
+        nextRound p n R k v body' keyType src i items.length) ?_ 1
       fun n => by rw [rounds_eq, if_neg (by omega)]
     obtain ⟨D, E₁, m₁, h⟩ := start (List.getElem?_eq_getElem hi) s hQ
-    have hm : ∀ inner, Mono fun n => exec p n inner (.block sb ss) >>= fun r => pure r.1 :=
+    have hm : ∀ inner, Mono fun n => exec p n inner body' >>= fun r => pure r.1 :=
       fun inner _ _ le => .bind (exec_mono inner _ le) fun _ => .refl _
     refine run_step Closed.stable (fun _ => .refl _)
       (fun inner _ _ le => .bind (hm inner le) fun fl => nextRound_mono R k v _ keyType src i _ fl le)
@@ -152,12 +152,12 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
     have next : ∀ {E' m'}, State p b m' Γ (E'.drop (E'.length - E.length)) R →
         (body ((y, items[i]) :: E) = some (.normal E') ∨ body ((y, items[i]) :: E) = some (.cont E')) →
         ∃ n, Closed p b κ Γ R (rangeLoop body y (E'.drop (E'.length - E.length)) (items.drop (i + 1)))
-          (rounds p n R (some ":=") k v (.block sb ss) keyType src (i + 1) items.length m') :=
+          (rounds p n R (some ":=") k v body' keyType src (i + 1) items.length m') :=
       fun s h => ih (by omega) s (keep (List.getElem?_eq_getElem hi) hQ h)
     have go := fun {P : Option (Except Panic Flow × Store) → Prop} (st : Stable P) {fl : Flow}
-      {m' : Store} (h : (exec p n (D :: R) (.block sb ss) >>= fun r => pure r.1) m₁ =
+      {m' : Store} (h : (exec p n (D :: R) body' >>= fun r => pure r.1) m₁ =
         some (.ok fl, m')) =>
-      run_step st (hm (D :: R)) (nextRound_mono (p := p) R k v (.block sb ss) keyType src i
+      run_step st (hm (D :: R)) (nextRound_mono (p := p) R k v body' keyType src i
         items.length) ⟨n, h⟩
     rcases hx : body ((y, items[i]) :: E) with _ | ⟨E' | w | w | E' | E'⟩ <;> rw [hx] at hc next
     · exact ⟨0, trivial⟩
@@ -176,7 +176,7 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
 
 theorem State.block {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
     State p b m ([] :: Γ) E ([] :: R) :=
-  ⟨h.vars, .cons rfl h.names, h.base, by
+  ⟨h.vars, .cons .empty h.names, h.base, by
     rw [h.names.dropLast]
     intro d hd r hr
     rcases List.mem_cons.mp hd with rfl | hd
@@ -238,7 +238,7 @@ theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx
       (Eval.exec q f ((x, item) :: E) ss) sb ss m E [(x, k)] D E₁ m₁ := by
   obtain ⟨w, hw, hv, _⟩ := h.read s.base.2 hi
   obtain ⟨hd, s'⟩ := s.block.new h1 h2 hv h.elem.holds
-  refine ⟨_, _, _, ?_, s', by simp, rfl⟩
+  refine ⟨_, _, _, ?_, s', by simp [visible_cons h.elem.holds.ne_nil], rfl⟩
   have hdi : defaultType p int = some int := defaultType_scalar (k := .int) hint
   have hai := assignable_index hint i
   have hae := (hv.same h.elem.holds).1
@@ -257,7 +257,7 @@ theorem start_index {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sy : S
   have hv : Has p m .int (.int i) (.int i) int :=
     .int hint (by have := h.range; unfold InRange at *; omega)
   obtain ⟨hd, s'⟩ := s.block.new h1 h2 hv (HoldsScalar.holds (k := .int) hint)
-  refine ⟨_, _, _, ?_, s', by simp, rfl⟩
+  refine ⟨_, _, _, ?_, s', by simp [visible_cons], rfl⟩
   simp [roundHead, bind_apply, assignAll, defaultType_scalar (k := .int) hint,
     assignable_index hint, ofOption, declare] at hd ⊢
   exact hd
@@ -302,7 +302,7 @@ theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy s
   obtain ⟨w, hw, hx, _⟩ := h.read st.base.2 (List.getElem?_eq_getElem hi)
   obtain ⟨hd, s'⟩ := st.block.new h1 h2 hv (HoldsScalar.holds (k := .int) hint)
   obtain ⟨hd', s''⟩ := s'.new h3 h4 (hx.mono (.of_prefix (List.prefix_append _ _))) h.elem.holds
-  refine ⟨_, _, _, ?_, s'', by simp; omega,
+  refine ⟨_, _, _, ?_, s'', by simp [visible_cons h.elem.holds.ne_nil, visible_cons]; omega,
     bothBody_eq q f sb sr sy sx s₁ ss hys hE (List.getElem?_eq_getElem hi)⟩
   have hae := (hx.same h.elem.holds).1
   simp [roundHead, hw, ofRes, bind_apply, assignAll, defaultType_scalar (k := .int) hint, assignable_index hint,
@@ -355,7 +355,7 @@ theorem eval_slice {q : Eval.Program} {f : Nat} {s₁ : Span} {s : String} {vs :
 theorem State.constLen {Γ : Ctx} {R : Env} (st : State p b m Γ E R) {s : String} {k : Kind}
     (hs : Γ.flatten.lookup s = some (.slice k)) (s₁ : Span) :
     Run.constLen p R (.ident s₁ s) = pure none := by
-  obtain ⟨_, _, _, w, a, t, _, hR, _, hh, _⟩ := st.vars.find hs
+  obtain ⟨_, _, _, w, a, t, _, hR, _, hh, _⟩ := st.vars.find hs (by simp)
   cases hh with | slice hu => exact constLen_slice s₁ (by rw [find_eq, hR]) hu
 
 /-! ### The loops -/
@@ -412,9 +412,9 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 there at its start. -/
 theorem Closed.weaken {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic Flow × Store)} (hm : Arrays b.arrays m)
-    (h : Closed p ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
-  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
-  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start, b.changes, b.sub, b.write⟩ m' Γ E R → State p b m' Γ E R := fun h =>
+    (h : Closed p ⟨b.objects, m, b.start, b.changes, b.sub, b.write, b.all, b.bound⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
+  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start, b.changes, b.sub, b.write, b.all, b.bound⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
+  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start, b.changes, b.sub, b.write, b.all, b.bound⟩ m' Γ E R → State p b m' Γ E R := fun h =>
     ⟨h.vars, h.names, grow h.base, h.above⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
@@ -463,7 +463,7 @@ theorem exec_range (hw : p.impl.width = 64) (n : Nat) (R : Env) (sp : Span) (k v
 
 /-- A `range` loop agrees when its iterations do. -/
 theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
-    (hw : p.impl.width = 64) {Γ : Ctx} {R : Env} {sp sb : Span} {ss : List Stmt} {k v : Option Expr}
+    (hw : p.impl.width = 64) {Γ : Ctx} {R : Env} {sp sb : Span} {ss : List Stmt} {body' : Stmt} {k v : Option Expr}
     {e : Expr} {ke : Kind} (he : Basic S (Γ.flatten.lookup ·) e (.slice ke))
     (hc : v.isNone → constLen p R e = pure none) {y : String} {body : Eval.Env → Option Eval.Outcome}
     {items : List Eval.Val → List Eval.Val} (hitems : ∀ vs, (items vs).length = vs.length)
@@ -475,7 +475,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         (roundHead p R k v (.num "int" true 64) (some (.slice r, u)) i) (body ((y, item) :: E)) sb ss
         m E Δ D E₁ m₁)
     (run : ∀ {b : Base p S.start} {m E R'}, State p b m (Δ :: Γ) E R' → ∃ n, Ends p b κ (Δ :: Γ) (Δ :: Γ) R'
-      (Eval.execStmt q f E (.block sb ss)) (exec p n R' (.block sb ss) m))
+      (Eval.execStmt q f E (.block sb ss)) (exec p n R' body' m))
     (keep : ∀ {vs} {i : Nat} {item}, (items vs)[i]? = some item → ∀ {E E'}, Q vs E →
       body ((y, item) :: E) = some (.normal E') ∨ body ((y, item) :: E) = some (.cont E') →
       Q vs (E'.drop (E'.length - E.length)))
@@ -483,11 +483,11 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     ∃ n, Ends p b κ Γ Γ R (Eval.withValue (Eval.eval q f E e) fun
         | .slice vs => rangeLoop body y E (items vs)
         | _ => none)
-      (exec p n R (.range sp (some ":=") k v e (.block sb ss)) m) := by
+      (exec p n R (.range sp (some ":=") k v e body') m) := by
   suffices h : ∃ n, Closed p b κ Γ R (Eval.withValue (Eval.eval q f E e) fun
         | .slice vs => rangeLoop body y E (items vs)
         | _ => none)
-      ((eval p n R e >>= overSlice p n R k v (.block sb ss) (.num "int" true 64)) m) by
+      ((eval p n R e >>= overSlice p n R k v body' (.num "int" true 64)) m) by
     obtain ⟨n, h⟩ := h
     exact ⟨n + 2, by rw [exec_range hw n R sp k v e _ hc]; exact h.ends⟩
   obtain ⟨n, hN⟩ := eval_agrees calls he s.env
@@ -501,7 +501,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     refine run_step Closed.stable (eval_mono R e) (overSlice_mono R k v _ _) ⟨n, h⟩ ?_
     have src : Source p m' ke u vs ws r := ⟨hk, hb, hr, hes⟩
     have hlen : Memory.sliceLen r = (items vs).length := by rw [hb.length, hitems, hes.get.1]
-    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start, b.changes, b.sub, b.write⟩) (κ := κ) body (items vs) (Q vs) Δ
+    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start, b.changes, b.sub, b.write, b.all, b.bound⟩) (κ := κ) body (items vs) (Q vs) Δ
       (start src) run (fun h => keep h) _ (i := 0) rfl
       ⟨s'.vars, s'.names, ⟨s'.base.1, fun _ _ h => h⟩, s'.above⟩ (hQ hx)
     refine ⟨n', ?_⟩

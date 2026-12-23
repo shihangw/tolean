@@ -344,6 +344,9 @@ structure Start where
   them, and whether it only reads them. -/
   shared : List (String × Kind) := []
   fixed : Bool := false
+  /-- The variables whose values the function returns after its results: those of
+  `shared`, in the order of `Spec/Eval.lean`, when the function assigns one. -/
+  returned : List (String × Kind) := []
 
 /-- The store `m` has the objects of the start, up to the values of the variables that the
 code changes. -/
@@ -355,6 +358,10 @@ def Start.Writes (G : Start) (x : String) : Prop := G.fixed = false ∨ G.shared
 /-- `x` can be the name of a new variable. `Spec/Eval.lean` refuses a function that hides
 a variable of the package that it uses. -/
 def Start.Fresh (G : Start) (x : String) : Prop := x ≠ "" ∧ G.shared.lookup x = none
+
+/-- The function has the variables that it returns. -/
+def Start.Returns (G : Start) : Prop :=
+  (G.returned.map (·.1)).Nodup ∧ ∀ x k, G.returned.lookup x = some k → G.shared.lookup x = some k
 
 /-- No variable that the code changes is an array. -/
 def Start.NoArray (G : Start) : Prop :=
@@ -389,6 +396,9 @@ structure Sigs where
   state : List (String × Kind) := []
   /-- The function uses a variable of `state`, itself or through a call. -/
   uses : String → Bool := fun _ => false
+  /-- The kinds of the parameters and of the results of each function that assigns a
+  variable of `state`, itself or through a call. -/
+  writers : String → Option (List Kind × List Kind) := fun _ => none
 
 /-- The values `vs` in `Spec/Eval.lean` and `ws` in `Spec/Run.lean` are the
 same, and parameters of the kinds `ks` take them. -/
@@ -454,7 +464,11 @@ def Sigs.passed (S : Sigs) (g : String) : List (String × Kind) := if S.uses g t
 /-- `S` for the body of `g`, which only reads the variables that code changes. The last
 parameter is the innermost variable. -/
 def Sigs.within (S : Sigs) (g : String) : Sigs :=
-  { S with start := { S.start with shared := (S.passed g).reverse, fixed := true } }
+  { S with start := { S.start with shared := (S.passed g).reverse, fixed := true, returned := [] } }
+
+/-- `S` for the body of a function that assigns variables of the package. -/
+def Sigs.inside (S : Sigs) : Sigs :=
+  { S with start := { S.start with shared := S.state.reverse, fixed := false, returned := S.state } }
 
 /-- `Shared p m Γ E`: `Γ` has variables of the package that code changes, and `E` has
 the values that they have in the store `m`. `Spec/Eval.lean` passes them to each
@@ -491,11 +505,30 @@ def ImportsAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
   ∀ x ∈ S.imports, p.imports.contains x = true ∧ q.imports.contains x = true ∧
     p.globals.lookup x = none
 
+/-- A call that can change the variables `S.state` of the package. `Spec/Eval.lean`
+returns their values after the results, and `Spec/Run.lean` changes them in the store. -/
+def Changes (p : Program) (S : Sigs) (rs : List Kind) (m : Store) (x : Core.Res Eval.Val Eval.Val)
+    (y : Option (Except Memory.Panic (List TVal) × Store)) : Prop :=
+  match x with
+  | some (.ok v) => ∃ us m' vs ss, y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
+      Results p m' rs vs us ∧ Shared p m' S.state ss ∧ Kept S.start.changes m m' ∧ Arrays m m'
+  | some (.error _) => ∃ e m', y = some (.error e, m')
+  | none => True
+
+/-- Calls of the functions that assign variables of the package agree. -/
+def WritersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
+  ∀ g ks rs, S.writers g = some (ks, rs) →
+    Eval.builtin q g = none ∧ Eval.stateNames q g = S.state.map (·.1) ∧ p.globals.lookup g = none ∧
+    ∃ fn, p.funcs.lookup g = some fn ∧ ∀ ss vs ws m, S.start.In m → Shared p m S.state ss →
+      Vals p m ks vs ws → ∃ n, Changes p S rs m (applyFunc q f g (ss.map (·.2) ++ vs))
+        (invoke p n fn ws false m)
+
 /-- The names and the struct types of `S` agree, and its functions are functions of the package in
 both. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
-  NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ ∀ g ks rs, S.funcs g = some (ks, rs) →
+  NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ WritersAgree p q S f ∧
+  ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
     ∃ fn, p.funcs.lookup g = some fn ∧ ∀ ss vs ws m, S.start.In m → Shared p m (S.passed g) ss → Vals p m ks vs ws →
       ∃ n, Runs (Returns p rs) m (applyFunc q f g (ss.map (·.2) ++ vs)) (invoke p n fn ws false)
@@ -515,7 +548,8 @@ inductive Keyed : List String → List Expr → List Expr → Prop where
 where `Γ` gives the kind of each variable and `S` the functions and constants. An operator on
 two integer constants is left out (`opKind`). -/
 inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Prop where
-  | var {s : Span} {x : String} {k : Kind} : Γ x = some k → Basic S Γ (.ident s x) k
+  | var {s : Span} {x : String} {k : Kind} : Γ x = some k → k ≠ .nil →
+    Basic S Γ (.ident s x) k
   | name {s : Span} {x : String} {k : Kind} : S.names x = some k → Γ x = none →
     Basic S Γ (.ident s x) k
   /-- `x.f` for a variable `x`. -/
@@ -581,10 +615,10 @@ variable of the function hides one of the package that code changes. -/
 def EnvAgrees (p : Program) (G : Start) (Γ : String → Option Kind) (m : Store) (E : Eval.Env)
     (R : Env) : Prop :=
   G.In m ∧ (∀ x, match Γ x with
-    | some k => x ≠ "_" ∧ ∃ v w a t, E.lookup x = some v ∧ R.find x = some (a, t) ∧
+    | some k => k ≠ .nil → x ≠ "_" ∧ ∃ v w a t, E.lookup x = some v ∧ R.find x = some (a, t) ∧
         load m { addr := a } = some w ∧ Has p m k v w t
     | none => E.lookup x = none ∧ R.find x = p.globals.lookup x) ∧
-  ∀ x k, G.shared.lookup x = some k → Γ x = some k ∧ x ≠ "" ∧ R.find x = p.globals.lookup x ∧
+  ∀ x k, G.shared.lookup x = some k → Γ x = some k ∧ k ≠ .nil ∧ x ≠ "" ∧ R.find x = p.globals.lookup x ∧
     ∀ r, p.globals.lookup x = some r → Holds p k r.2
 
 theorem load_prefix {m m' : Store} (h : m <+: m') {a : Nat} {w : Memory.Val}
@@ -625,7 +659,8 @@ theorem EnvAgrees.mono {G : Start} {Γ : String → Option Kind} {m m' : Store} 
   refine ⟨h.1.grow hm, fun x => ?_, h.2.2⟩
   have := h.2.1 x
   split at this
-  · obtain ⟨h1, v, w, a, t, h2, h3, h4, h5⟩ := this
+  · intro hk
+    obtain ⟨h1, v, w, a, t, h2, h3, h4, h5⟩ := this hk
     exact ⟨h1, v, w, a, t, h2, h3, load_prefix hm h4, h5.mono (.of_prefix hm)⟩
   · exact this
 
@@ -698,20 +733,14 @@ theorem evalIdents_lookup (q : Eval.Program) {E ss : Eval.Env} (h : ∀ s ∈ ss
     rw [List.map_cons, Eval.evalIdents, ih fun s h' => h s (List.mem_cons_of_mem _ h')]
     simp [Eval.evalIdent, h s List.mem_cons_self]
 
-/-- The values that a call of `g` passes before its arguments. -/
-theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option Kind} {m : Store}
-    {E : Eval.Env} {R : Env} (env : EnvAgrees p S.start Γ m E R) {g : String} (hc : S.Callable g)
-    (hs : Eval.stateNames q g = (S.passed g).map (·.1)) :
-    ∃ ss, Eval.evalIdents q E (Eval.stateNames q g) = some (.ok (ss.map (·.2))) ∧
-      ∀ {m'}, m <+: m' → Shared p m' (S.passed g) ss := by
-  obtain ⟨hd, hc⟩ := hc
-  have hd : ((S.passed g).map (·.1)).Nodup := by
-    unfold Sigs.passed
-    split
-    · exact hd
-    · simp
+/-- The values of the variables `V` of the package, which code changes. -/
+theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option Kind} {m : Store}
+    {E : Eval.Env} {R : Env} (env : EnvAgrees p G Γ m E R) {V : List (String × Kind)}
+    (hd : (V.map (·.1)).Nodup) (hc : ∀ x k, V.lookup x = some k → G.shared.lookup x = some k) :
+    ∃ ss, Eval.evalIdents q E (V.map (·.1)) = some (.ok (ss.map (·.2))) ∧
+      ∀ {m'}, m <+: m' → Shared p m' V ss := by
   have key : ∀ V : List (String × Kind), (V.map (·.1)).Nodup →
-      (∀ x k, V.lookup x = some k → S.start.shared.lookup x = some k) →
+      (∀ x k, V.lookup x = some k → G.shared.lookup x = some k) →
       ∃ ss : Eval.Env, ss.map (·.1) = V.map (·.1) ∧ (∀ s ∈ ss, E.lookup s.1 = some s.2) ∧
         ∀ x, (V.lookup x).isSome → ss.lookup x = E.lookup x := by
     intro V
@@ -729,7 +758,7 @@ theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option K
       have hy := env.2.2 y k (hc y k (by simp))
       have hv := env.2.1 y
       rw [hy.1] at hv
-      obtain ⟨_, v, _, _, _, hv, _⟩ := hv
+      obtain ⟨_, v, _, _, _, hv, _⟩ := hv hy.2.1
       refine ⟨(y, v) :: ss, by simp [h1], ?_, fun x hx => ?_⟩
       · intro s hs
         rcases List.mem_cons.mp hs with rfl | hs
@@ -740,14 +769,49 @@ theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option K
         · simp only [List.lookup_cons, beq_eq_false_iff_ne.mpr e] at hx ⊢
           exact h3 x hx
   obtain ⟨ss, h1, h2, h3⟩ := key _ hd hc
-  refine ⟨ss, by rw [hs, ← h1]; exact evalIdents_lookup q h2, fun hm => ⟨h1, hd, fun {x k} hx => ?_⟩⟩
-  obtain ⟨hy, hne, hR, ht⟩ := env.2.2 x k (hc x k hx)
+  refine ⟨ss, by rw [← h1]; exact evalIdents_lookup q h2, fun hm => ⟨h1, hd, fun {x k} hx => ?_⟩⟩
+  obtain ⟨hy, hkn, hne, hR, ht⟩ := env.2.2 x k (hc x k hx)
   have hv := env.2.1 x
   rw [hy] at hv
-  obtain ⟨h0, v, w, a, t, hv, hr, hl, hh⟩ := hv
+  obtain ⟨h0, v, w, a, t, hv, hr, hl, hh⟩ := hv hkn
   rw [hR] at hr
   exact ⟨h0, hne, v, w, a, t, by rw [h3 x (by simp [hx]), hv], hr, load_prefix hm hl,
     hh.mono (.of_prefix hm), ht _ hr⟩
+
+/-- The values that a call of `g` passes before its arguments. -/
+theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option Kind} {m : Store}
+    {E : Eval.Env} {R : Env} (env : EnvAgrees p S.start Γ m E R) {g : String} (hc : S.Callable g)
+    (hs : Eval.stateNames q g = (S.passed g).map (·.1)) :
+    ∃ ss, Eval.evalIdents q E (Eval.stateNames q g) = some (.ok (ss.map (·.2))) ∧
+      ∀ {m'}, m <+: m' → Shared p m' (S.passed g) ss := by
+  obtain ⟨hd, hc⟩ := hc
+  rw [hs]
+  refine env.state q ?_ hc
+  unfold Sigs.passed
+  split
+  · exact hd
+  · simp
+
+/-- The values of `es`, and then those of variables. -/
+theorem evalList_state (q : Eval.Program) (f : Nat) (E : Eval.Env) (s : Span) {xs : List String}
+    {ws : List Eval.Val} (h : Eval.evalIdents q E xs = some (.ok ws)) :
+    ∀ es : List Expr, Eval.evalList q f E (es ++ xs.map (.ident s)) =
+      (Eval.evalList q f E es).andThen fun vs => some (.ok (vs ++ ws))
+  | [] => by
+    rw [List.nil_append, show Eval.evalList q f E [] = some (.ok []) by rw [Eval.evalList]]
+    show _ = (some (.ok ws) : Core.Res Eval.Val (List Eval.Val))
+    rw [← h]
+    clear h
+    induction xs with
+    | nil => rw [List.map_nil, Eval.evalList, Eval.evalIdents]
+    | cons x xs ih =>
+      rw [List.map_cons, Eval.evalList, Eval.evalIdents, ih, Eval.eval]
+  | e :: es => by
+    rw [List.cons_append, Eval.evalList, Eval.evalList, evalList_state q f E s h es]
+    rcases Eval.eval q f E e with _ | _ | v
+    · rfl
+    · rfl
+    · rcases Eval.evalList q f E es with _ | _ | vs <;> rfl
 
 theorem eval_call (n : Nat) (R : Env) (s s' : Span) {g : String} (args : List Expr) {fn : Func}
     (hR : R.find g = none) (hg : p.funcs.lookup g = some fn) :
@@ -1249,11 +1313,11 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p S.start Γ m E R →
       ∃ n, Evals p k m (Eval.eval q f E e) (eval p n R e) := by
   induction h with
-  | @var s x k hx =>
+  | @var s x k hx hkn =>
     intro m env
     have := env.2.1 x
     rw [hx] at this
-    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this
+    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this hkn
     rw [Eval.eval]
     simp only [Eval.evalIdent, hv, Core.Res.ok]
     refine ⟨2, (w, t), m, ?_, hh, List.prefix_refl _⟩
@@ -1265,7 +1329,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     intro m env
     have := env.2.1 x
     rw [hx] at this
-    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this
+    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this (by simp)
     cases hh with | @strct _ vs ws ts _ hu hfs =>
     obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, _, hh⟩ := hfs.lookup hf
     rw [Eval.eval, Eval.eval]
@@ -1289,7 +1353,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     intro m env
     have := env.2.1 x
     rw [hx] at this
-    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this
+    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this (by simp)
     cases hh with | @slice _ vs ws r _ u hu hk hb _ hes =>
     rw [Eval.eval, Eval.eval]
     simp only [Eval.evalIdent, hv, Core.Res.ok, Core.Res.andThen]
@@ -1334,7 +1398,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     rw [hΓ] at hn
     have := env.2.1 x
     rw [hx] at this
-    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this
+    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this (by simp)
     cases hh with | @slice _ vs ws r _ u hu hk hbk hr hes =>
     rw [Eval.eval]
     simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
@@ -1596,7 +1660,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
   | @call s s' g args ks ks' k hS hC hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2 g ks [k] hS
+    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2 g ks [k] hS
     have hn := env.2.1 g
     rw [hΓ] at hn
     obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
