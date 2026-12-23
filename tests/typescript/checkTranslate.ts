@@ -17,6 +17,8 @@
  *   `--update` runs `tolean translate` there instead.
  * - `corpus/translate/projects/reject/<name>/`: `tolean translate` refuses the
  *   project, with a message that contains the text of its `expect.txt`.
+ * - `SafeInteger.lean`: the claims about safe integers in the TypeScript
+ *   guide still have proofs.
  * - Fuzz: random programs (default 200). When the translator accepts one, the
  *   output compiles, and a second translation gives the same text.
  * - Everywhere, when `wasm/out` exists (from `wasm/build.sh`): the
@@ -438,6 +440,11 @@ for (const name of rejectProjects) {
   if (run.status === 0) failures.push(`${dir}: accepted, but it should be refused`);
   else if (!run.stderr.includes(expect)) failures.push(`${dir}: refused with '${run.stderr.trim()}', expected '${expect}'`);
   checkWorkspace(dir, false);
+}
+
+if (shardPart === 1) {
+  const error = compiles(join(root, 'tests/typescript/SafeInteger.lean'));
+  if (error !== null) failures.push(`SafeInteger.lean: the proofs do not compile:\n${error}`);
 }
 
 // ---------------------------------------------------------------------------
