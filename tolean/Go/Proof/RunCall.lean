@@ -343,8 +343,10 @@ inductive BasicName (p : Program) (q : Eval.Program) (G : Start) (x : String) : 
         BasicName p q G x k
 
 theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
-    (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k) :
+    (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k)
+    (ints : ∀ x i, S.ints x = some i → S.names x = some .const ∧ Eval.global q x = some (.int i)) :
     NamesAgree p q S := by
+  refine ⟨?_, ints⟩
   intro x k hx
   obtain ⟨h1, h⟩ := names x k hx
   have run : ∀ {n : Nat} {R : Env} {w : Memory.Val} {t : Ty} {m : Store} {s : Span},
@@ -533,6 +535,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (distinct : Distinct p)
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k)
+    (ints : ∀ x i, S.ints x = some i → S.names x = some .const ∧ Eval.global q x = some (.int i))
     (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
     (slices : SlicesAgree p q S) (converts : ConvertsAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs)
@@ -542,7 +545,7 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs) :
     ∀ f, CallsAgree p q S f := by
   intro f
-  have names := names_agree arrays names
+  have names := names_agree arrays names ints
   induction f with
   | zero =>
     refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun T g ks k hS => ?_, converts, fun g ks k hS => ?_⟩

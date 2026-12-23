@@ -570,6 +570,18 @@ theorem unify_bytes {a b : Int} {s₁ s₂ : Ty} (h₁ : IsByte p s₁) (h₂ : 
   · cases s₁ <;> simp_all [unify]
   · cases s₁ <;> cases s₂ <;> simp_all [unify]
 
+/-- A byte and an untyped constant or a byte, in any order. -/
+theorem unify_byte {a b : Int} {s₁ s₂ : Ty} (h₁ : s₁ = .untypedInt ∨ IsByte p s₁) (h₂ : s₂ = .untypedInt ∨ IsByte p s₂)
+    (h : IsByte p s₁ ∨ IsByte p s₂) (ha : 0 ≤ a ∧ a < 256) (hb : 0 ≤ b ∧ b < 256) :
+    ∃ t, unify p (.int a, s₁) (.int b, s₂) = some (.int a, .int b, t) := by
+  by_cases h' : IsByte p s₁
+  · exact ⟨_, unify_bytes h' h₂ hb⟩
+  · obtain rfl : s₁ = .untypedInt := h₁.resolve_right h'
+    have h := h.resolve_left h'
+    have := assignable_byte h ha (.inl rfl)
+    obtain ⟨_, h⟩ := h
+    exact ⟨s₂, by cases s₂ <;> simp_all [unify]⟩
+
 /-- Two strings, or two booleans, keep their values. -/
 theorem unify_same {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k : Kind}
     (hk : k = .bool ∨ k = .str) (h₁ : Has p O m k v₁ w₁ s₁) (h₂ : Has p O m k v₂ w₂ s₂) :

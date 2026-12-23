@@ -542,9 +542,6 @@ def Kind.ofVar : Kind → Kind
   | .nil => .err
   | k => k
 
-theorem ofVar_scalar {k : Kind} (h : k.scalar) : k.ofVar.scalar := by
-  cases k <;> first | rfl | exact h
-
 theorem ofVar_takes (k : Kind) : Takes k.ofVar k := by
   cases k <;> simp [Takes, Kind.ofVar]
 
@@ -617,13 +614,35 @@ inductive Code where
 /-- Each case expression is basic, and `==` compares it with a value of the
 kind `k`. -/
 def BasicCases (S : Sigs) (K : String → Option Kind) (k : Kind) (es : List Expr) : Prop :=
-  ∀ e ∈ es, ∃ k', Basic S K e k' ∧ opKind .eq k k' = some .bool
+  ∀ e ∈ es, ∃ k', Basic S K e k' ∧ (opKind .eq k k' = some .bool ∨ k = .byte ∧ Bytes S K e k' ∨
+    ∃ T ks, k = .strct T ks ∧ k' = k ∧ "_" ∉ ks.map (·.1))
 
-/-- The switch expression has the kind `k`, and it is not `nil`. A missing one is
-`true`. -/
-def BasicTag (S : Sigs) (K : String → Option Kind) : Option Expr → Kind → Prop
+/-- A value of this kind does not refer to the store. -/
+def Kind.flat : Kind → Bool
+  | .strct .. => true
+  | k => k.scalar
+
+theorem Has.flat {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t) (hk : k.flat)
+    (O' : Nat → Prop) (m' : Store) : Has p O' m' k v w t := by
+  cases h with
+  | strct hT hu h => exact .strct hT hu (h.any m')
+  | slice | owned | held => cases hk
+  | int h1 h2 => exact .int h1 h2
+  | const h => exact .const h
+  | bool h => exact .bool h
+  | str h => exact .str h
+  | byte h => exact .byte h
+  | err => exact .err
+  | nil => exact .nil
+
+theorem flat_ofVar {k : Kind} (h : k.scalar ∨ k.flat ∧ ∃ t, Holds p k t) : k.ofVar.flat := by
+  cases k <;> first | rfl | exact absurd h (by simp [Kind.scalar, Kind.flat])
+
+/-- The switch expression has the kind `k`, and it is not `nil`. The type of a struct must
+exist. A missing expression is `true`. -/
+def BasicTag (p : Program) (S : Sigs) (K : String → Option Kind) : Option Expr → Kind → Prop
   | none, k => k = .bool
-  | some e, k => Basic S K e k ∧ k.scalar ∧ k.copies
+  | some e, k => Basic S K e k ∧ k.copies ∧ (k.scalar ∨ k.flat ∧ ∃ t, Holds p k t)
 
 /-- An assignment to a variable or a declaration: a statement that can start an
 `if`, and that ends normally or panics. -/
@@ -646,7 +665,7 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
   | method {s s' : Span} {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr}
       {as as' ks : List Kind} :
     2 ≤ ks.length → S.methods T g = some (.strct T fs :: as, ks) → S.Callable (Eval.methodName T g) →
-      front x = true → Basic S Γ x (.strct T fs) → args.length = as.length → as'.length = as.length →
+      Eval.pkgName x = false → Basic S Γ x (.strct T fs) → args.length = as.length → as'.length = as.length →
       (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.selector s' x g) args false] ks
@@ -714,12 +733,14 @@ def makesArray : Expr → Bool
   | .composite .. | .call _ (.ident _ "make") (.sliceType .. :: _) _ => true
   | _ => false
 
-/-- `e` has no call, so its evaluation ends. This leaves out some other expressions
-that end too. -/
-def ends : Expr → Bool
+/-- `e` has no call, except conversions, so its evaluation ends. This leaves out some other
+expressions that end too. -/
+def ends (S : Sigs) : Expr → Bool
   | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e | .index _ (.ident _ _) e => ends e
-  | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends l && ends r
+  | .paren _ e | .selector _ e _ => ends S e
+  | .index _ e i => ends S e && ends S i
+  | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends S l && ends S r
+  | .call _ (.ident _ T) [e] _ => (S.convs T).isSome && ends S e
   | _ => false
 
 /-- `Γ` with the kind `k'` for the variable `x`. -/
@@ -736,15 +757,16 @@ def Ctx.hold (x : String) (k' : Kind) : Ctx → Ctx
 it cannot change them. -/
 def Kind.Fixed (s k : Kind) : Prop := s = .slice k ∨ ∃ r, s = .held k r
 
-/-- A loop can go over the slice `e`. -/
+/-- A loop can go over the slice `e`. It can be a part of a slice that the loop cannot change. -/
 def Over (S : Sigs) (K : String → Option Kind) (e : Expr) (k : Kind) : Prop :=
-  Basic S K e (.slice k) ∨ ∃ s x r, e = .ident s x ∧ K x = some (.held k r)
+  Basic S K e (.slice k) ∨ ∃ s x r, K x = some (.held k r) ∧ (e = .ident s x ∨
+    ∃ s' low, e = .sliceExpr s' (.ident s x) low none ∧ ∀ i, low = some i → ∃ ki, Takes .int ki ∧ Basic S K i ki)
 
 theorem Kind.Fixed.over {s k : Kind} (h : s.Fixed k) {K : String → Option Kind} {x : String}
     (hx : K x = some s) (sp : Span) : Over S K (.ident sp x) k := by
   rcases h with rfl | ⟨r, rfl⟩
   · exact .inl (.var hx rfl)
-  · exact .inr ⟨sp, x, r, rfl, hx⟩
+  · exact .inr ⟨sp, x, r, hx, .inl rfl⟩
 
 theorem Kind.Fixed.elems {s k : Kind} (h : s.Fixed k) : s.Elems k :=
   h.imp_right .inr
@@ -886,7 +908,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends. -/
   | assignElem {Γ : Ctx} {sp sl sx : Span} {x : String} {i e : Expr} {k ki k' : Kind} :
     Γ.flatten.lookup x = some (.owned k) → Basic S (Γ.flatten.lookup ·) i ki → Takes .int ki →
-      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends i = true →
+      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends S i = true →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e]))
         (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
@@ -923,7 +945,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   /-- The clauses are basic whatever the value of the switch expression is. -/
   | switch {Γ Γ₁ : Ctx} {sp bsp : Span} {i : Option Stmt} {tag : Option Expr} {k : Kind}
       {cs cs' : List CaseClause} :
-    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → BasicTag S (Γ₁.flatten.lookup ·) tag k →
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → BasicTag p S (Γ₁.flatten.lookup ·) tag k →
       (∀ v w t, (∀ O m, Has p O m k.ofVar v w t) → Holds p k.ofVar t →
         BasicCode p q S κ Γ₁ (.clauses v (w, t) cs none) (.clauses v (w, t) cs' none) Γ₁) →
       BasicCode p q S κ Γ (.stmt (.switchStmt sp i tag bsp cs))
@@ -2121,7 +2143,7 @@ theorem tagValue_mono (R : Env) (tag : Option Expr) : Mono (tagValue p · R tag)
 /-- The value of a switch expression, which has its default type. -/
 theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     (calls : CallsAgree p q S f) {K : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start K m E R)
-    {k : Kind} {tag : Option Expr} (h : BasicTag S K tag k) :
+    {k : Kind} {tag : Option Expr} (h : BasicTag p S K tag k) :
     ∃ n, Runs (fun m v w => Has p O m k.ofVar v w.1 w.2 ∧ Holds p k.ofVar w.2) m (evalTag q f E tag)
       (tagValue p n R tag) := by
   cases tag with
@@ -2138,8 +2160,8 @@ theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · obtain ⟨e, m', hn⟩ := hn
       exact ⟨e, m', by simp [bind_apply, hn]⟩
     · obtain ⟨⟨w, t⟩, m', hn, hv, hm⟩ := hn
-      obtain ⟨u, hd, hu⟩ := hv.defaultType hw h.2.2
-      have hv := (hv.first (Kind.copies.ne_nil h.2.2) hu).2
+      obtain ⟨u, hd, hu⟩ := hv.defaultType hw h.2.1
+      have hv := (hv.first (Kind.copies.ne_nil h.2.1) hu).2
       refine ⟨(w, u), m', ?_, ⟨hv, hu⟩, hm⟩
       simp [bind_apply, hn, hd, ofOption, (hv.same hu).1]
 
@@ -2166,22 +2188,36 @@ theorem choose_mono (tag : Option Expr) (cs : List CaseClause) (R : Env) :
     .bind (Le.of_succ (fun n => (grows p n).execClauses R v cs none) le) fun _ => .refl _
 
 /-- The comparison of a switch expression with a case expression. -/
-theorem equal_agrees {k k' : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' : Ty}
-    (h : Has p O m k v w t) (h' : Has p O m k' v' w' t') (hk : opKind .eq k k' = some .bool) :
-    ∃ b, Eval.eqVal v v' = some b ∧ reads (equal p · (w, t) (w', t')) m = some (.ok b, m) := by
-  have := binary_agrees (m := m) (op := "==") (o := .eq) rfl hk h h'
-  have hb : binary p "==" (w, t) (w', t') =
+theorem equal_agrees {v v' : Eval.Val} {w w' : Memory.Val} {t t' : Ty} {b : Bool}
+    (h : Evals p O .bool m (Eval.operate .eq v v') (binary p "==" (w, t) (w', t'))) (hb : Eval.eqVal v v' = some b) :
+    reads (equal p · (w, t) (w', t')) m = some (.ok b, m) := by
+  simp only [Eval.operate, Eval.binary, hb, Option.map_some, Core.Res.lift] at h
+  obtain ⟨⟨w₁, t₁⟩, m', h, hw, _⟩ := h
+  cases hw
+  have hq : binary p "==" (w, t) (w', t') =
       reads (equal p · (w, t) (w', t')) >>= fun b => pure (.bool b, .untypedBool) := rfl
-  rw [hb] at this
-  rcases hv : Eval.eqVal v v' with _ | b
-  · simp [Eval.operate, Eval.binary, hv, Agrees, Core.Res.lift] at this
-  · refine ⟨b, rfl, ?_⟩
-    simp only [Eval.operate, Eval.binary, hv, Option.map_some, Core.Res.lift, Agrees,
-      bind_apply] at this
-    obtain ⟨w₁, t₁, hw, this⟩ := this
-    cases hw
-    rcases hr : reads (equal p · (w, t) (w', t')) m with _ | ⟨_ | _, _⟩ <;> rw [hr] at this <;>
-      simp_all
+  rw [hq] at h
+  have hr : reads (equal p · (w, t) (w', t')) m = (ofOption (equal p m (w, t) (w', t'))) m := rfl
+  rw [bind_apply, hr] at h
+  rw [hr]
+  rcases he : equal p m (w, t) (w', t') with _ | c <;> rw [he] at h
+  · cases h
+  · cases h; rfl
+
+/-- A switch compares the value of its expression with that of a case. -/
+theorem case_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {K : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start K m E R) {k k' : Kind} {v : Eval.Val}
+    {w : Memory.Val} {t : Ty} (hv : ∀ O m, Has p O m k v w t) {e : Expr} (hb : Basic S K e k')
+    (hk : opKind .eq k k' = some .bool ∨ k = .byte ∧ Bytes S K e k' ∨ ∃ T ks, k = .strct T ks ∧ k' = k ∧ "_" ∉ ks.map (·.1)) :
+    ∃ n, Runs (fun m v' w' => Evals p O .bool m (Eval.operate .eq v v') (binary p "==" (w, t) w')) m
+      (Eval.eval q f E e) (eval p n R e) := by
+  rcases hk with hk | ⟨rfl, hk⟩ | ⟨T, ks, rfl, rfl, hn⟩
+  · exact (eval_agrees calls hb env).imp fun _ h => h.imp fun m _ _ h => (binary_agrees rfl hk (hv O m) h).evals
+  · refine (hk.agrees calls env (eval_agrees calls hb env)).imp fun _ h => h.imp fun m v' w' ⟨b, hb, h⟩ => ?_
+    cases hv O m with | @byte a _ ht =>
+    have := a.toNat_lt
+    exact (compare_bytes (k₁ := .byte) rfl rfl (a := a.toNat) (by omega) hb ⟨rfl, rfl, .inr ht, fun _ => ht⟩ h (.inl rfl)).evals
+  · exact (eval_agrees calls hb env).imp fun _ h => h.imp fun m _ _ h => compare_structs (.inl ⟨rfl, rfl⟩) hn (hv O m) h
 
 theorem matches_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {K : String → Option Kind} {R : Env} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
@@ -2197,14 +2233,15 @@ theorem matches_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     refine Runs.shift (y := fun n => eval p n R e >>= fun x =>
       reads (equal p · (w, t) x) >>= fun b =>
         if b then pure true else matches? p n R (w, t) es) ?_ 1 fun n => by rw [matches?]
-    refine Runs.bind (eval_agrees calls hb env) (eval_mono R e) (fun _ _ _ le => ?_)
+    refine Runs.bind (case_agrees calls env hv hb hk) (eval_mono R e) (fun _ _ _ le => ?_)
       fun v' x m' hm hx => ?_
     · refine .bind (.refl _) fun b => ?_
       cases b
       · exact Le.of_succ (fun n => (grows p n).matchesAny R (w, t) es) le
       · exact .refl _
-    · obtain ⟨b, he, hr⟩ := equal_agrees (m := m') (hv _ m') hx hk
-      rw [he]
+    · rcases he : Eval.eqVal v v' with _ | b
+      · exact ⟨0, trivial⟩
+      have hr := equal_agrees hx he
       cases b
       · obtain ⟨n, h⟩ := matches_agree calls hv (env.mono hm)
           fun e he => h e (List.mem_cons_of_mem _ he)

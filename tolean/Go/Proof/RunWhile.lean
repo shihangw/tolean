@@ -87,8 +87,8 @@ def Code.on (v : Eval.Val) : Code → Code
   | .clauses _ w cs dflt => .clauses v w cs dflt
   | c => c
 
-/-- Each kind that is not a struct has a type and a value. -/
-theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
+/-- Each kind of a switch expression has a type and a value. -/
+theorem kind_value (p : Program) {k : Kind} (hk : k.scalar ∨ k.flat ∧ ∃ t, Holds p k t) :
     ∃ v w t, (∀ O m, Has p O m k.ofVar v w t) ∧ Holds p k.ofVar t := by
   have h : ∃ t, Holds p k.ofVar t := by
     cases k with
@@ -97,10 +97,11 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
     | str => exact ⟨.string, rfl⟩
     | byte => exact ⟨.num "uint8" false 8, "uint8", rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
-    | strct | slice | owned | held => cases hk
+    | strct => exact hk.elim (fun h => by cases h) (·.2)
+    | slice | owned | held => exact absurd hk (by simp [Kind.scalar, Kind.flat])
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has (O := fun _ => False) (m := []) ht
-  exact ⟨_, w, t, fun _ m => hv.any (ofVar_scalar hk) m, ht⟩
+  exact ⟨_, w, t, hv.flat (flat_ofVar hk), ht⟩
 
 theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     (h : BasicCode p q S κ Γ c c' Γ') : c.continues = false → ∀ {v : Eval.Val} {E E' : Eval.Env},
@@ -270,8 +271,8 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
         obtain ⟨_, h⟩ := leave_cont (catchBrk_cont h)
         obtain ⟨_, _, _, hv, ht'⟩ := kind_value p (k := k) (by
           cases tag with
-          | none => obtain rfl : k = .bool := ht; rfl
-          | some _ => exact ht.2.1)
+          | none => obtain rfl : k = .bool := ht; exact .inl rfl
+          | some _ => exact ht.2.2)
         exact ihc _ _ _ hv ht' (by simpa [Code.continues] using hc) (congrArg (leave _) h)
       · cases h
   | count hh safe hl =>

@@ -741,7 +741,7 @@ theorem Vals.elems {k : Kind} {u : Ty} (hk : HoldsElem p k u) : ∀ {n : Nat} {v
 /-- `ends` says that evaluation ends. -/
 theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {e : Expr} {k : Kind}
-    (h : Basic S Γ e k) : ends e = true → ∃ r, Eval.eval q f E e = some r := by
+    (h : Basic S Γ e k) : ends S e = true → ∃ r, Eval.eval q f E e = some r := by
   -- The value of an operand, with its kind.
   have value : ∀ {e : Expr} {k : Kind} {v : Eval.Val}, Basic S Γ e k → Eval.eval q f E e = some (.ok v) →
       ∃ m' w t, Has p O m' k v w t := by
@@ -761,7 +761,7 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     intro _
     have := env.2.1 x
     rw [hx] at this
-    obtain ⟨v, _, _, _, hg, _⟩ := calls.1 x _ hS
+    obtain ⟨v, _, _, _, hg, _⟩ := calls.1.1 x _ hS
     exact ⟨.ok v, by simp [Eval.eval, Eval.evalIdent, this.1, hg, Core.Res.lift]⟩
   | @index _ _ x i kx k ki hx hkx hki hi ih =>
     intro he
@@ -779,10 +779,9 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       obtain ⟨j, rfl, _⟩ := hv.index hki
       simp only [Eval.indexString]
       split <;> exact ⟨_, rfl⟩
-  | @indexOf _ e i k ki _ hb hki hi ihe ih =>
+  | @indexOf _ e i k ki hb hki hi ihe ih =>
     intro he
-    have he' : ends e = true ∧ ends i = true := by
-      cases e <;> simp_all [ends]
+    have he' : ends S e = true ∧ ends S i = true := by simpa [ends] using he
     obtain ⟨r, hr⟩ := ih he'.2
     obtain ⟨r₀, hr₀⟩ := ihe he'.1
     rw [Eval.eval, hr₀]
@@ -799,6 +798,50 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         obtain ⟨j, rfl, _⟩ := hv.index hki
         simp only [Eval.indexString]
         split <;> exact ⟨_, rfl⟩
+  | @field _ e g T ks k hb hf ih =>
+    intro he
+    obtain ⟨r, hr⟩ := ih (by simpa [ends] using he)
+    rw [Eval.eval, hr]
+    cases r with
+    | error e => exact ⟨_, rfl⟩
+    | ok v =>
+      obtain ⟨_, _, _, hh⟩ := value hb hr
+      cases hh with | strct _ _ h =>
+      obtain ⟨v₁, _, _, hv, _⟩ := h.lookup hf
+      exact ⟨.ok v₁, by simp [Core.Res.andThen, Eval.fieldOf, hv, Core.Res.lift]⟩
+  | @convert s s' T e k k' hS hΓ hb hk ih =>
+    intro he
+    obtain ⟨r, hr⟩ := ih (by simp_all [ends])
+    obtain ⟨_, _, _, _, b, hq, hbk⟩ := calls.2.2.2.2.2.2.2.1 T k hS
+    have hn := env.2.1 T
+    rw [hΓ] at hn
+    rw [Eval.eval]
+    simp only [hn.1, hq, Option.isSome_none, Bool.false_eq_true, if_false]
+    cases r with
+    | error x => exact ⟨.error x, by rcases hbk with rfl | rfl | ⟨_, rfl, _⟩ <;> simp only [hr] <;> rfl⟩
+    | ok v =>
+      obtain ⟨_, _, _, hv⟩ := value hb hr
+      have ha := apply_convert (lim := q.lengthLimit) hbk hk hv
+      exact ⟨.ok v, by rcases hbk with rfl | rfl | ⟨_, rfl, _⟩ <;> simp only [hr, Core.Res.andThen, ha] <;> rfl⟩
+  | @call s s' g args ks ks' k hS =>
+    intro he
+    match args with
+    | [] | _ :: _ :: _ => simp [ends] at he
+    | [a] =>
+      simp only [ends, Bool.and_eq_true] at he
+      obtain ⟨k', hc⟩ := Option.isSome_iff_exists.mp he.1
+      obtain ⟨_, _, hT, _⟩ := calls.2.2.2.2.2.2.2.1 g k' hc
+      obtain ⟨_, _, _, hN, _⟩ := calls.2.2.2.2.2.2.2.2 g ks [k] hS
+      obtain ⟨_, hT, _⟩ := hT s'
+      cases (hN s').symm.trans hT
+  | @len _ _ _ _ _ hS | @lenOf _ _ _ _ hS =>
+    intro he
+    simp only [ends, Bool.and_eq_true] at he
+    obtain ⟨k', hc⟩ := Option.isSome_iff_exists.mp he.1
+    obtain ⟨_, _, _, _, b, hq, hbk⟩ := calls.2.2.2.2.2.2.2.1 _ k' hc
+    obtain rfl := Option.some.inj ((calls.2.2.1 hS).2.1.symm.trans hq)
+    rcases hbk with h | h | ⟨_, h, _⟩ <;> cases h
+  | @make _ _ _ _ sizes => intro he; cases sizes <;> simp [ends] at he
   | paren _ ih =>
     intro he
     rw [Eval.eval]
@@ -833,10 +876,9 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     have hop := he.1.1
     simp only [List.contains_eq_mem, decide_eq_true_eq, List.mem_cons, List.not_mem_nil, or_false] at hop
     rcases hop with rfl | rfl | rfl | rfl | rfl <;> cases ho <;> cases hk
-  | @byteAt _ e i ki _ hb hki hi ihe ih =>
+  | @byteAt _ e i ki hb hki hi ihe ih =>
     intro he
-    have he' : ends e = true ∧ ends i = true := by
-      cases e <;> simp_all [ends]
+    have he' : ends S e = true ∧ ends S i = true := by simpa [ends] using he
     obtain ⟨r, hr⟩ := ih he'.2
     obtain ⟨r₀, hr₀⟩ := ihe he'.1
     rw [Eval.eval, hr₀]

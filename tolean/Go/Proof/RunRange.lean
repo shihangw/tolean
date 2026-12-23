@@ -536,7 +536,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
   have hN : ∃ n, Runs (fun m' v w => m <+: m' → ∃ vs ws r u t, v = .slice vs ∧ w = (.slice r, t) ∧
       under p t = some (.slice u) ∧ Source p (State.Loose m' Γ R) O m' ke u vs ws r) m
       (Eval.eval q f E e) (eval p n R e) := by
-    rcases he with he | ⟨sx, x, r, rfl, hs⟩
+    rcases he with he | ⟨sx, x, r, hs, he⟩
     · obtain ⟨n, hN⟩ := eval_agrees calls he s.env
       refine ⟨n, ?_⟩
       rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hN
@@ -548,21 +548,38 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         exact ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes,
           fun c hc hl => hap c hc ((s.grow hm).own.mine _ hl).1, fun a h => ((s.grow hm).own.mine _ h).1⟩
     · obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := s.vars.find hs (by simp)
-      cases hh with | @held _ vs ws _ _ u hu hk hb hr hes hw =>
-      refine ⟨2, ?_⟩
-      rw [Eval.eval]
-      simp only [Eval.evalIdent, hE]
-      refine ⟨(.slice r, t), m, ?_, fun _ => ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes, ?_,
-        fun a h => (s.own.mine _ h).1⟩,
-        List.prefix_refl _⟩
-      · rw [eval]
-        unfold operand
-        simp [h1, find_eq, hR, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption,
-          bind_apply, hl]
-      · rintro c rfl hc
-        have h2 : (c.array.addr, false) ∈ owners m Γ.flatten R.flatten :=
-          owners_mem s.vars hs hR (by simp [hl, ownRef])
-        exact one_flag s.own.nodup hc h2
+      have hv : Runs (IsSlice p O ke (· = r)) m (Eval.eval q f E (.ident sx x)) (typed p (.slice ke) 1 R (.ident sx x)) := by
+        rw [Eval.eval]
+        simp only [Eval.evalIdent, hE]
+        cases hh with | @held _ vs ws _ _ u hu hk hb hr hes hw =>
+        refine ⟨(.slice r, t), m, ?_, ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes, r, rfl, fun _ h => h⟩, List.prefix_refl _⟩
+        have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] t) := by
+          unfold operand
+          simp [h1, find_eq, hR]
+        rw [typed, hx]
+        simp only [Operand.type, pure_bind, ofOption, if_pos (show (Kind.slice ke).fits p t from ⟨u, hu⟩)]
+        simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
+      have hv' : ∃ n, Runs (IsSlice p O ke (· = r)) m (Eval.eval q f E e) (eval p n R e) := by
+        rcases he with rfl | ⟨s', low, rfl, hi⟩
+        · exact ⟨2, hv.le (typed_eval _ 1 R _)⟩
+        · cases low with
+          | none =>
+            rw [Eval.eval]
+            exact slice_agrees (x := some (.ok (.int 0))) ⟨1, hv⟩ fun {m'} _ =>
+              ⟨1, none, m', by rw [evalOpt]; rfl, rfl, List.prefix_refl _⟩
+          | some i =>
+            obtain ⟨ki, hki, hi⟩ := hi i rfl
+            rw [Eval.eval]
+            exact slice_agrees ⟨1, hv⟩ fun hm => Runs.up_opt ((eval_agrees calls hi (s.env.mono hm)).imp
+              fun _ h => h.imp fun _ _ _ h => h.index hki)
+      refine hv'.imp fun _ h => h.imp fun m' _ _ ⟨vs, ws, r', u, t, h1, h2, hu, hk, hb, hr, hes, _, e, hap⟩ hm => ?_
+      subst e
+      refine ⟨vs, ws, r', u, t, h1, h2, hu, hk, hb, hr, hes, hap _ ?_, fun a h => ((s.grow hm).own.mine _ h).1⟩
+      rintro c rfl hc
+      obtain rfl : w = .slice (some c) := by cases hh; rfl
+      have h2 : (c.array.addr, false) ∈ owners m' Γ.flatten R.flatten :=
+        owners_mem (s.grow hm).vars hs hR (by simp [load_prefix hm hl, ownRef])
+      exact one_flag (s.grow hm).own.nodup hc h2
   obtain ⟨n, hN⟩ := hN
   rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hN
   · exact ⟨0, trivial⟩

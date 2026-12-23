@@ -189,7 +189,10 @@ the checks that this model replaces.
    `s[i]`, compare it and convert it to an integer. Arithmetic on bytes is
    left out, because `Spec/Eval.lean` would not wrap it. They call `len` on a
    string or a slice, and have negative constants such as `-2`. A parameter can
-   have the name `_`.
+   have the name `_`. A `switch` can have a byte or a struct as its expression.
+   A loop can go over a part `xs[a:]` of a slice that the code changes elsewhere.
+   The code in front of an index, a field or a method call can be any expression
+   that the theorem covers, as in `s.name[i]` and `(a + b)[i]`.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
    `int` counts, and a string there can have more bytes than that. Go can
    make neither. The theorem leaves out a run that makes such a slice or
