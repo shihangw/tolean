@@ -4,10 +4,12 @@
 // Every claim of translate_sound holds relative to the interpreter, so the
 // interpreter is trusted. This check is evidence that it means what Go means.
 // It writes random pure functions of the proved subset, then runs each one
-// with random arguments in three ways, and requires that all of them give the
+// with random arguments in four ways, and requires that all of them give the
 // value that `go run` prints, or the same panic:
 //
 //   - the interpreter, Eval.runIn, on the functions as tolean parses them;
+//   - the interpreter over the store, Run.run, which compares the kind of a
+//     panic and not its message;
 //   - the IR that Pure.translateFuncs produces, through IR.runIn;
 //   - the Lean code that `tolean translate-go` prints, compiled by Lean.
 //
@@ -2616,7 +2618,7 @@ calls = append(calls, c)
 	// every call in the interpreter and in the IR, and one that runs every
 	// call of the translation. Each prints every disagreement and fails.
 	var l strings.Builder
-	l.WriteString("import tolean.Go.Spec.Basic\nimport tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\n")
+	l.WriteString("import tolean.Go.Spec.Basic\nimport tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nimport tolean.Go.Spec.Run\n")
 	l.WriteString(body)
 	l.WriteString("\nopen tolean.Go\n\n")
 	fmt.Fprintf(&l, "def source : String := %s\n\n", leanString(source))
@@ -2680,6 +2682,15 @@ calls = append(calls, c)
 		translatedChecks = append(translatedChecks, fmt.Sprintf("  (%s, %s)", leanString(label), check))
 	}
 	chunks(&l, "calls", "(String × List Eval.Val × Except Eval.Val Eval.Val)", vals)
+	l.WriteString(`/-- The results of a call, with commas between them. -/
+def plain : Eval.Val → String
+  | .int i => toString i
+  | .bool b => toString b
+  | .str s => s.quote
+  | .pair a b => plain a ++ ", " ++ plain b
+  | _ => "another value"
+
+`)
 	l.WriteString(`#eval show IO Unit from do
   let decls ← match Syntax.parse source with
     | .ok file => pure file.decls
@@ -2704,8 +2715,53 @@ calls = append(calls, c)
     | some (.ok v) => s!"value {repr v}"
     | some (.error v) => s!"panic {repr v}"
     | none => "no result"
+  -- The interpreter over the store takes each argument with its type, and
+  -- its panics are kinds, which kindOf finds in the message of Go.
+  let stored := Run.program {} decls
+  let basic : Eval.Val → Option Memory.Val
+    | .int i => some (.int i)
+    | .bool b => some (.bool b)
+    | .str s => some (.str s)
+    | _ => none
+  -- A slice argument gets an array of its own.
+  let input : Eval.Val → StateT Memory.Store Option Memory.Val
+    | .slice vs => do
+      let ws ← (vs.mapM basic : Option (List Memory.Val))
+      let (r, m) := Memory.newSlice (← get) ws vs.length
+      set m
+      return .slice (some r)
+    | v => (basic v : Option Memory.Val)
+  let result : List Run.TVal → String := fun vs => ", ".intercalate (vs.map fun (v, _) => match v with
+    | .int i => toString i
+    | .bool b => toString b
+    | .str s => s.quote
+    | _ => "another value")
+  let kindOf (msg : String) : String :=
+    let has (part : String) : Bool := (msg.splitOn part).length > 1
+    if has "index out of range" then "indexOutOfRange"
+    else if has "slice bounds" then "sliceOutOfRange"
+    else if has "divide by zero" then "divideByZero"
+    else if has "makeslice" then "makeSliceSize"
+    else msg
+  let storeWant : Except Eval.Val Eval.Val → String
+    | .error (.str msg) => "panic " ++ kindOf msg
+    | .error _ => "another panic"
+    | .ok v => plain v
+  let runStore (f : String) (args : List Eval.Val) : String :=
+    let out := do
+      let fn ← stored.funcs.lookup f
+      let (typed, m) ← ((fn.params.zip args).mapM fun (q : Run.Param × Eval.Val) => do
+        return (← input q.2, ← (Run.typeOf stored q.1.2 : Option Run.Ty))).run []
+      Run.run stored 2000 f typed m
+    match out with
+    | some (.ok vs, _) => result vs
+    | some (.error e, _) => "panic " ++ ((reprStr e).splitOn ".").getLast!
+    | none => "no result"
   let mut bad : Array String := #[]
   for (f, args, want) in calls do
+    let stored := runStore f args
+    if stored != storeWant want then
+      bad := bad.push s!"store interpreter: {f} {repr args} gives {stored}, Go gives {storeWant want}"
     let want := text (some want)
     let got := text (Eval.runIn program f args)
     if got != want then
