@@ -363,7 +363,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hf : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome)
     (hr : Eval.boundReads stop = some reads)
     (safe : Eval.countedStatementsSafe (Eval.whileIndex x :: reads) ss)
-    (hlen : "len" ∈ reads → S "len" = none)
+    (hlen : "len" ∈ reads → S.funcs "len" = none)
     (hn : Proof.Unused.NoState q (Eval.whileIndex x))
     (hs : Eval.whileIndex x ∉ Eval.stmtsIdents ss) (hΓ : Γ.flatten.lookup x = some .int)
     (hb : Basic S (Γ.flatten.lookup ·) stop k) (hk : opKind .lt .int k = some .bool)

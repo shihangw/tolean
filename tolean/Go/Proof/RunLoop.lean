@@ -22,10 +22,15 @@ variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
 reads. In a bound, `len` is the predeclared function. -/
 theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basic S K e k)
     {q : Eval.Program} {f : Nat} {E E' : Eval.Env} : ∀ {rs : List String},
-      Eval.boundReads e = some rs → ("len" ∈ rs → S "len" = none) →
+      Eval.boundReads e = some rs → ("len" ∈ rs → S.funcs "len" = none) →
         (∀ x ∈ rs, E.lookup x = E'.lookup x) → Eval.eval q f E e = Eval.eval q f E' e := by
   induction h with
   | var hx =>
+    intro rs hr _ hl
+    simp only [Eval.boundReads, Option.some.injEq] at hr
+    subst hr
+    rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent, hl _ List.mem_cons_self]
+  | name hx =>
     intro rs hr _ hl
     simp only [Eval.boundReads, Option.some.injEq] at hr
     subst hr
@@ -57,10 +62,10 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
 
 /-- No function of `S` is `len` when a bound reads `len`. -/
 theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs : List String}
-    (h : Eval.lenBuiltin q rs) (hl : "len" ∈ rs) : S "len" = none := by
-  rcases hS : S "len" with _ | ⟨ks, k⟩
+    (h : Eval.lenBuiltin q rs) (hl : "len" ∈ rs) : S.funcs "len" = none := by
+  rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
   · rfl
-  · have := (calls _ _ _ hS).1
+  · have := (calls.2 _ _ _ hS).1
     simp [Eval.lenBuiltin, this, hl] at h
 
 theorem env_ext {α : Type} : ∀ {R R' : List (List (String × α))},
@@ -266,7 +271,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
 theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt}
     {sb sc sx sp sy : Span} (hr : Eval.boundReads stop = some reads) (hx : x ∉ reads)
-    (hlen : "len" ∈ reads → S "len" = none)
+    (hlen : "len" ∈ reads → S.funcs "len" = none)
     (safe : Eval.countedBodySafe (x :: reads) (.block sb ss))
     (hb : Basic S (([(x, .int)] :: Γ).flatten.lookup ·) stop k)
     (hk : opKind .lt .int k = some .bool)

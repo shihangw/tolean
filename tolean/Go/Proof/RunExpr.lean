@@ -3,10 +3,10 @@ import tolean.Go.Proof.RunEval
 /-!
 The two interpreters agree on basic expressions.
 
-A basic expression (`Basic`) reads variables of the types `int`, `int64`,
-`string` and `bool`, or of a type over one of them, and combines them with
-literals, the operators of the proved subset and calls of functions. It has
-no index or field. When the variables have the same values in both
+A basic expression (`Basic`) reads variables and package constants of the
+types `int`, `int64`, `string` and `bool`, or of a type over one of them, and
+constants without a type. It combines them with literals, the operators of the
+proved subset and calls of functions. It has no index or field. When the variables have the same values in both
 interpreters, and calls agree (`CallsAgree`), `Spec/Run.lean` gives the value
 that `Spec/Eval.lean` gives, or both panic (`eval_agrees`). A call puts the
 variables of the function in the store, after the objects that are there.
@@ -93,8 +93,12 @@ theorem Runs.shift {α β : Type} {P : α → β → Prop} {x : Core.Res Eval.Va
 kind, or a constant when it is an integer. -/
 def Takes (k k' : Kind) : Prop := k' = k ∨ k = .int ∧ k' = .const
 
-/-- The kinds of the parameters and of the result of each function. -/
-abbrev Sigs := String → Option (List Kind × Kind)
+/-- What code can use of the package. -/
+structure Sigs where
+  /-- The kinds of the parameters and of the result of each function. -/
+  funcs : String → Option (List Kind × Kind)
+  /-- The kinds of the constants, `true` and `false`. -/
+  names : String → Option Kind := fun _ => none
 
 /-- The values `vs` in `Spec/Eval.lean` and `ws` in `Spec/Run.lean` are the
 same, and parameters of the kinds `ks` take them. -/
@@ -125,19 +129,29 @@ def invokeOne (p : Program) (n : Nat) (fn : Func) (ws : List TVal) : M TVal := d
   | [v] => return v
   | _ => stuck
 
-/-- The functions of `S` are functions of the package in both, without state,
-and calls of them agree when `Spec/Eval.lean` has the fuel `f`. -/
+/-- Each name of `S` has the same value in both, unless a variable hides it.
+Evaluating it changes nothing in the store. -/
+def NamesAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
+  ∀ x k, S.names x = some k → ∃ v w t n, Eval.global q x = some v ∧ Has p k v w t ∧
+    ∀ (s : Span) (R : Env) (m : Store), R.find x = none →
+      eval p n R (.ident s x) m = some (.ok (w, t), m)
+
+/-- The names of `S` agree, and its functions are functions of the package in
+both, without state. Calls of them agree when `Spec/Eval.lean` has the fuel
+`f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
-  ∀ g ks k, S g = some (ks, k) →
+  NamesAgree p q S ∧ ∀ g ks k, S.funcs g = some (ks, k) →
     Eval.builtin q g = none ∧ q.stateful.contains g = false ∧
     ∃ fn, p.funcs.lookup g = some fn ∧ ∀ vs ws m, Vals p ks vs ws →
       ∃ n, Evals p k m (applyFunc q f g vs) (invokeOne p n fn ws)
 
 /-- `Basic S Γ e k`: the expression `e` is basic and has a value of the kind `k`,
-where `Γ` gives the kind of each variable and `S` the functions. An operator on
+where `Γ` gives the kind of each variable and `S` the functions and constants. An operator on
 two integer constants is left out (`opKind`). -/
 inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Prop where
   | var {s : Span} {x : String} {k : Kind} : Γ x = some k → Basic S Γ (.ident s x) k
+  | name {s : Span} {x : String} {k : Kind} : S.names x = some k → Γ x = none →
+    Basic S Γ (.ident s x) k
   | paren {s : Span} {e : Expr} {k : Kind} : Basic S Γ e k → Basic S Γ (.paren s e) k
   | int {s : Span} {raw : String} {i : Int} :
     intLit? raw = some i → InRange i → Basic S Γ (.lit s .int raw) .const
@@ -153,7 +167,7 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | not {s : Span} {e : Expr} : Basic S Γ e .bool → Basic S Γ (.unary s "!" e) .bool
   | neg {s : Span} {e : Expr} : Basic S Γ e .int → Basic S Γ (.unary s "-" e) .int
   | call {s s' : Span} {g : String} {args : List Expr} {ks ks' : List Kind} {k : Kind} :
-    S g = some (ks, k) → Γ g = none → args.length = ks.length → ks'.length = ks.length →
+    S.funcs g = some (ks, k) → Γ g = none → args.length = ks.length → ks'.length = ks.length →
       (∀ i (h : i < args.length) (h' : i < ks'.length), Basic S Γ args[i] ks'[i]) →
       (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) →
       Basic S Γ (.call s (.ident s' g) args false) k
@@ -373,6 +387,14 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     unfold operand
     simp [ne, ha, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads,
       ofOption, hl]
+  | @name s x k hx hΓ =>
+    intro m env
+    have hn := env x
+    rw [hΓ] at hn
+    obtain ⟨v, w, t, n, hv, hh, h⟩ := calls.1 x k hx
+    rw [Eval.eval]
+    simp only [Eval.evalIdent, hn.1, hv, Core.Res.lift]
+    exact ⟨n, (w, t), m, h s R m hn.2, hh, List.prefix_refl _⟩
   | @paren s e k _ ih =>
     intro m env
     rw [Eval.eval]
@@ -495,7 +517,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       · simp
   | @call s s' g args ks ks' k hS hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls g ks k hS
+    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2 g ks k hS
     have hn := env g
     rw [hΓ] at hn
     have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
