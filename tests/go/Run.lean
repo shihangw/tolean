@@ -52,3 +52,19 @@ private def overflow : String := "x := 1 << 31 - 1; x++; if x < 0 { return 1 }; 
 -- Pointers to two variables of size zero may or may not be equal.
 #guard resultOf {} "p, q := new(struct{}), new(struct{}); if p == q { return 1 }; return 0" ==
   "stuck"
+
+/-- The result of the function `F` of a package with these declarations. -/
+private def packageResult (decls : String) : String :=
+  match Syntax.parse ("package k\n" ++ decls) with
+  | .ok file => outcome file.decls {} "F"
+  | .error _ => "no parse"
+
+-- A panic while the package starts ends the run.
+#guard packageResult "var z int\nvar x = 1 / z\nfunc F() int { return 0 }" == "divideByZero"
+
+-- `t{}.b()` refers to a method. The interpreter does not find the type of the
+-- receiver before the run, so it gives no answer when the order depends on it.
+#guard packageResult ("type t struct{}\nvar n int\nvar a = t{}.b()\nvar c = 2\n" ++
+  "func (t) b() int { return c }\nfunc F() int { return a }") == "stuck"
+#guard packageResult ("type t struct{}\nvar c = 2\nvar a = t{}.b()\n" ++
+  "func (t) b() int { return c }\nfunc F() int { return a }") == "2"

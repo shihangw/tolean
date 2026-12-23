@@ -429,3 +429,119 @@ func PanicAfterWrite() int {
 	s[0], s[i] = 2, 3
 	return s[0]
 }
+
+// Package initialization. The functions below only read these variables, except
+// GlobalWrites, whose variable has no other reader, because the test runs all
+// of them in one process.
+
+const (
+	kb = 1 << (10 * (iota + 1))
+	mb
+	_
+	big = mb * mb * mb * mb
+)
+
+const typed celsius = later + 1
+
+const later = 4
+
+type weekday uint8
+
+const (
+	sunday weekday = iota
+	monday
+	tuesday
+)
+
+var trace []int
+
+func note(v int) int {
+	trace = append(trace, v)
+	return v
+}
+
+var (
+	first  = note(second + 1)
+	second = note(third() + 1)
+	fourth = note(9)
+)
+
+func third() int { return fifth }
+
+var fifth = note(3)
+
+var quotient, remainder = divmod(17, 5)
+
+var one, two = note(1), note(2)
+
+var limit int8 = 100
+
+var table = map[string][]int{"a": {1, 2}, "b": nil}
+
+var shadowed = readsLocal()
+
+func readsLocal() int {
+	limit := 5
+	return limit
+}
+
+var initialized int
+
+func init() { initialized = second * 10 }
+
+func init() { initialized += len(trace) }
+
+var counter struct{ n int }
+
+func bump() int {
+	counter.n++
+	return counter.n
+}
+
+func Constants() int {
+	const (
+		a = iota * 10
+		b
+		c, d = iota, iota + 1
+	)
+	const small int8 = 7
+	return kb/1024*10000 + mb>>20*1000 + int(typed)*100 + b + c + d + big>>80 + int(small)
+}
+
+func TypedIota() int {
+	d := tuesday
+	d -= 3
+	return int(d)*10 + int(monday)
+}
+
+func InitOrder() int {
+	t := 0
+	for _, v := range trace {
+		t = t*10 + v
+	}
+	return t
+}
+
+func InitValues() int { return first*100 + second*10 + fifth + fourth + one + two }
+
+func InitResults() int { return quotient*10 + remainder }
+
+func InitFunctions() int { return initialized }
+
+func InitShadowed() int { return shadowed*1000 + int(limit) + len(table["a"]) + len(table) }
+
+func GlobalWrites() int {
+	p := &counter
+	bump()
+	p.n += 5
+	return bump()
+}
+
+func ShadowsPackage() int {
+	first := 1
+	{
+		const kb = 3
+		first += kb
+	}
+	return first
+}
