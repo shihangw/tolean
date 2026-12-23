@@ -36,7 +36,7 @@ private def refused (r : Except String String) : Bool :=
 #guard writes (translateWith "e \"errors\"" (sentinel.replace "errors." "e.")) "(Go.errorNamed \"ErrX\" \"x\")"
 -- Another package named `errors`, by its path or by an alias.
 #guard match translateWith "\"example.com/errors\"" sentinel with
-  | .error e => e == "k.go:9:10: 'ErrX' calls errors.New, which is not errors.New of the standard library"
+  | .error e => e == "k.go:5:5: 'ErrX' calls errors.New, which is not errors.New of the standard library"
   | .ok _ => false
 #guard refused (translateWith "errors \"example.com/e\"" sentinel)
 -- The alias of the standard package takes the name; `errors` is then unbound.

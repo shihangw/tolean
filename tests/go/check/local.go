@@ -89,6 +89,38 @@ func get() error { return ErrB }
 func F() (bool, bool) { e := errors.New("same"); return e == ErrA, get() != ErrA }`, `Example.F == (false, true)`, ""},
 		{"F", `import "errors"
 func F() bool { a := errors.New("x"); b := errors.New("x"); return a == b }`, "", "Go compares two errors by identity"},
+		// The output must compile, or the program is refused (#560).
+		{"F", `func F() bool { var xs []int; ys := []int{}; return xs == nil && ys != nil }`, "", "the output cannot tell nil from an empty value"},
+		{"F", `func F(xs []int) bool { return nil == xs }`, "", "the output cannot tell nil from an empty value"},
+		{"F", `func fact(n int) int { if n <= 1 { return 1 }; return n * fact(n-1) }
+func F() int { return fact(5) }`, "", "the output must define 'fact' before this use"},
+		{"F", `func even(n int) bool { if n == 0 { return true }; return odd(n - 1) }
+func odd(n int) bool { if n == 0 { return false }; return even(n - 1) }
+func F() bool { return even(4) }`, "", "a recursive function is not supported"},
+		{"F", `func fill(xs []int, n int) { xs[0] = n; if n > 0 { fill(xs, n-1) } }
+func F() int { xs := []int{0}; fill(xs, 3); return xs[0] }`, "", "not supported"},
+		{"F", `type A struct{ b B }
+type B struct{ n int }
+func (b B) Len() int { return b.n }
+func (a A) Len() int { return a.b.Len() }
+func F() int { a := A{b: B{n: 3}}; return a.Len() }`, `Example.F == 3`, ""},
+		{"F", `var A = B + 1
+var B = 2
+func F() int { return A }`, `Example.F == 3`, ""},
+		{"F", `var A = f()
+func f() int { return B * 2 }
+var B = 4
+func F() int { return A }`, `Example.F == 8`, ""},
+		{"F", `func F() int { return outer() }
+func outer() int { return g + h }
+var h = inner() + g
+func inner() int { return g * 2 }
+var g = helper(2)
+func helper(n int) int { if n > 1 { return n * k }; return k }
+const k = 7`, `Example.F == 56`, ""},
+		{"F", `func at(n int) int { xs := []int{1}; return xs[n] }
+var P = at(0)
+func F() int { return P }`, "", "the first value of 'P' can panic"},
 		// Go evaluates an operator on constants exactly (#549).
 		{"F", `func F() bool { return 9223372036854775807+1 > 0 }`, `Example.F == true`, ""},
 		{"F", `const K = 9223372036854775807
