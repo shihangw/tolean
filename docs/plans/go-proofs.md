@@ -60,7 +60,7 @@ that the specification gives it. Each one is a bug under the first rule.
 | Divergence | Section of the specification | Issue |
 |---|---|---|
 | Two appends to one slice with spare capacity write to separate lists, also after `xs = append(xs, 1)` | Appending to and copying slices | #547 |
-| Two errors with the same text compare equal | Comparison operators, and the documentation of `errors.New` | #548 |
+| Fixed: two errors with the same text compared equal. A package-level error now has an [identity](../decisions/2026-12-22-go-error-identity.md), and other comparisons of two errors are refused | Comparison operators, and the documentation of `errors.New` | #548 |
 | Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
 | An `init` function is ignored | Package initialization | #559 |
 | The output does not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors | Comparison operators, Calls, Package initialization | #560 |
@@ -97,7 +97,7 @@ translation writes it. A section that the audit did not probe says so.
 | Slice expressions | `xs[a:]` and `xs[:]` | | `xs[a:b]`, `xs[a:b:c]`, strings |
 | Calls | Calls of package functions | Recursion, whose output Lean rejects (#560) | Variadic parameters |
 | Arithmetic operators | `+`, `-`, `*`, `/`, `%`, with overflow, division by zero and the most negative value divided by `-1` | | Shifts, `&`, the bitwise or and xor, `&^` |
-| Comparison operators | Integers, strings, booleans, structs | Errors, wrong (#548) | Interface values, arrays, a slice with `nil` (#560) |
+| Comparison operators | Integers, strings, booleans, structs without an error inside | An error with a package-level error | Interface values, arrays, a slice with `nil` (#560) |
 | Logical operators | All three | | |
 | Address operators | | `&T{…}` into a local | Everything else |
 | Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
@@ -114,7 +114,7 @@ translation writes it. A section that the audit did not probe says so.
 | Built-in functions | `len`, `append` on an owned slice, `make([]T, 0)` | `make([]T, n)` | `cap`, `copy`, `delete`, `min`, `max`; `clear` and `new` were not probed |
 | Packages | One package with imports of `errors` and `fmt` | | Several files and packages were not probed |
 | Package initialization | Constant initial values | | Dependency order (#560), `init` functions (#559) |
-| Errors | `error` as `Option GoError`, compared with `nil`, `errors.New`, `fmt.Errorf` with `%w` | Two errors compared, wrong (#548) | `Error()` |
+| Errors | `error` as `Option GoError`, compared with `nil`, `errors.New`, `fmt.Errorf` with `%w` | An error compared with a package-level variable from `errors.New` | `Error()`, two other errors compared |
 | Run-time panics | Index out of range, division by zero, with gc's message | | Nil dereference, nil map write, failed type assertion, negative shift |
 | System considerations | | | Package `unsafe`, by design; the width of `int` is fixed, see Divergences |
 

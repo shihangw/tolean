@@ -524,6 +524,14 @@ identity, which the model leaves out. The
 [decision record](../decisions/2026-12-05-go-errors.md) gives the details,
 and the corpus package `errs` shows the output.
 
+The string translation also accepts a comparison of an error with a
+package-level variable that `errors.New` initializes, such as
+`err == ErrNotFound`. It writes that variable as `Go.errorNamed`, which
+equals no error from another call, as an
+[identity for package-level errors](../decisions/2026-12-22-go-error-identity.md)
+describes. It refuses every other comparison of two errors, and `==` on a
+struct that holds an error.
+
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
 `x.M(…)` as `T.M x …`. On the proved path, pointer receivers, methods on other types, a method

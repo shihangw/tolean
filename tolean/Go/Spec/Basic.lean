@@ -165,6 +165,11 @@ inductive GoError where
   | sentinel (text : String)
   /-- `fmt.Errorf("%w…", inner, …)`; the rest of the message is not modeled. -/
   | wrapped (inner : Option GoError)
+  /-- The one error that the package-level variable `name` holds from its
+  initializer `errors.New(text)`. Each call of `errors.New` returns a
+  distinct value, even for the same text (package `errors`, `New`), and the
+  package calls this one once, so the name identifies the value. -/
+  | named (name text : String)
 deriving Repr, Inhabited
 
 /-- Equality of the ways two errors were made. -/
@@ -176,8 +181,12 @@ def GoError.decEq : (a b : GoError) → Decidable (a = b)
     match GoError.decEq a b with
     | isTrue h => isTrue (by rw [h])
     | isFalse h => isFalse (by simp [h])
+  | .named a x, .named b y =>
+    if h : a = b ∧ x = y then isTrue (by rw [h.1, h.2]) else isFalse (by simpa using h)
   | .wrapped none, .wrapped (some _) | .wrapped (some _), .wrapped none
-  | .sentinel _, .wrapped _ | .wrapped _, .sentinel _ => isFalse (by simp)
+  | .sentinel _, .wrapped _ | .wrapped _, .sentinel _
+  | .named .., .sentinel _ | .named .., .wrapped _
+  | .sentinel _, .named .. | .wrapped _, .named .. => isFalse (by simp)
 
 instance : DecidableEq GoError := GoError.decEq
 
@@ -186,6 +195,10 @@ abbrev error := Option GoError
 
 /-- `errors.New(text)`: a new error, which is not `nil`. -/
 def errorsNew (text : String) : error := some (.sentinel text)
+
+/-- The error of the package-level variable `name`, which `errors.New(text)`
+initializes. It equals no error that another call made. -/
+def errorNamed (name text : String) : error := some (.named name text)
 
 /-- `e == nil` for an error `e`. -/
 def isNil (e : error) : Bool := e.isNone
