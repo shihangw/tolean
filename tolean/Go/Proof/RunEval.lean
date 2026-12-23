@@ -197,6 +197,42 @@ theorem Arrays.of_prefix {m m' : Store} (h : m <+: m') : Arrays m m' := by
 theorem Arrays.trans {m₁ m₂ m₃ : Store} (h : Arrays m₁ m₂) (h' : Arrays m₂ m₃) : Arrays m₁ m₃ :=
   fun a es ha => h' a es (h a es ha)
 
+/-- The objects of the store `m` are in `m'` too, except that the variables at
+the addresses `c` may have other values. -/
+def Kept (c : List Nat) (m m' : Store) : Prop :=
+  ∀ (a : Nat) (o : Memory.Object), m[a]? = some o → ∃ o', m'[a]? = some o' ∧ (a ∉ c → o' = o) ∧
+    ∀ w, o = .var w → ∃ w', o' = .var w'
+
+theorem Kept.of_prefix {c : List Nat} {m m' : Store} (h : m <+: m') : Kept c m m' := by
+  obtain ⟨l, rfl⟩ := h
+  intro a o ha
+  exact ⟨o, by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp ha).1]; exact ha,
+    fun _ => rfl, fun w h => ⟨w, h⟩⟩
+
+theorem Kept.trans {c : List Nat} {m₁ m₂ m₃ : Store} (h : Kept c m₁ m₂) (h' : Kept c m₂ m₃) :
+    Kept c m₁ m₃ := by
+  intro a o ha
+  obtain ⟨o₂, h₂, e₂, v₂⟩ := h a o ha
+  obtain ⟨o₃, h₃, e₃, v₃⟩ := h' a o₂ h₂
+  exact ⟨o₃, h₃, fun hc => (e₃ hc).trans (e₂ hc), fun w hw =>
+    let ⟨w₂, hw₂⟩ := v₂ w hw
+    v₃ w₂ hw₂⟩
+
+theorem Kept.length_le {c : List Nat} {m m' : Store} (h : Kept c m m') : m.length ≤ m'.length := by
+  refine Nat.le_of_not_lt fun hl => ?_
+  obtain ⟨o, ho, _⟩ := h _ _ (List.getElem?_eq_getElem hl)
+  simp at ho
+
+theorem Kept.mono {c c' : List Nat} {m m' : Store} (h : Kept c m m') (hc : ∀ a ∈ c, a ∈ c') :
+    Kept c' m m' := fun a o ha =>
+  let ⟨o', h1, h2, h3⟩ := h a o ha
+  ⟨o', h1, fun hn => h2 fun h => hn (hc a h), h3⟩
+
+theorem Kept.prefix {m m' : Store} (h : Kept [] m m') : m <+: m' := by
+  refine List.prefix_iff_getElem?.mpr fun a ha => ?_
+  obtain ⟨o, ho, he, _⟩ := h a _ (List.getElem?_eq_getElem ha)
+  rw [ho, he (by simp)]
+
 /-- A scalar has the same value in every store. -/
 theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p m k v w t)
     (hk : k.scalar) (m' : Store) : Has p m' k v w t := by

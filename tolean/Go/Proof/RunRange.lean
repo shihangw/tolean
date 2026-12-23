@@ -407,9 +407,9 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 there at its start. -/
 theorem Closed.weaken {Γ : Ctx} {R : Env} {x : Option Eval.Outcome}
     {y : Option (Except Panic Flow × Store)} (hm : Arrays b.arrays m)
-    (h : Closed p ⟨b.objects, m, b.start⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
-  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
-  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start⟩ m' Γ E R → State p b m' Γ E R := fun h =>
+    (h : Closed p ⟨b.objects, m, b.start, b.changes, b.sub⟩ κ Γ R x y) : Closed p b κ Γ R x y := by
+  have grow : ∀ {m'}, Base.In ⟨b.objects, m, b.start, b.changes, b.sub⟩ m' → b.In m' := fun h => ⟨h.1, hm.trans h.2⟩
+  have st : ∀ {m' E}, State p ⟨b.objects, m, b.start, b.changes, b.sub⟩ m' Γ E R → State p b m' Γ E R := fun h =>
     ⟨h.vars, h.names, grow h.base, h.above⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
@@ -496,7 +496,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     refine run_step Closed.stable (eval_mono R e) (overSlice_mono R k v _ _) ⟨n, h⟩ ?_
     have src : Source p m' ke u vs ws r := ⟨hk, hb, hr, hes⟩
     have hlen : Memory.sliceLen r = (items vs).length := by rw [hb.length, hitems, hes.get.1]
-    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start⟩) (κ := κ) body (items vs) (Q vs) Δ
+    obtain ⟨n', h'⟩ := rounds_agree (b := ⟨b.objects, m', b.start, b.changes, b.sub⟩) (κ := κ) body (items vs) (Q vs) Δ
       (start src) run (fun h => keep h) _ (i := 0) rfl
       ⟨s'.vars, s'.names, ⟨s'.base.1, fun _ _ h => h⟩, s'.above⟩ (hQ hx)
     refine ⟨n', ?_⟩

@@ -97,7 +97,7 @@ theorem Vars.none (h : Vars p m Γ E R) {x : String} (hx : Γ.lookup x = none) :
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
 
-theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) {G : Store} (hG : G <+: m) :
+theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) {G : Start} (hG : G.In m) :
     EnvAgrees p G (Γ.lookup ·) m E R := by
   refine ⟨hG, fun x => ?_⟩
   dsimp only
@@ -506,16 +506,21 @@ def runCode (p : Program) (n : Nat) (R : Env) : Code → M (Flow × Env)
 /-! ### Agreement -/
 
 /-- What code keeps in the store: the objects that were there when the function
-started, and the arrays that were there at a later point. -/
-structure Base (G : Store) where
+started, except the variables of the package that the function may change, and
+the arrays that were there at a later point. -/
+structure Base (G : Start) where
   objects : Store
   arrays : Store
-  start : G <+: objects
+  start : G.In objects
+  /-- The addresses of the variables of the package that the function may change. -/
+  changes : List Nat
+  sub : ∀ a ∈ changes, a ∈ G.changes
 
 /-- The store `m` has what `b` keeps. -/
-def Base.In {G : Store} (b : Base G) (m : Store) : Prop := b.objects <+: m ∧ Arrays b.arrays m
+def Base.In {G : Start} (b : Base G) (m : Store) : Prop :=
+  Kept b.changes b.objects m ∧ Arrays b.arrays m
 
-variable {G : Store} {b : Base G}
+variable {G : Start} {b : Base G}
 
 /-- The blocks of both have the same names. The outermost block of `R` has the
 variables of the package, which `Γ` leaves out, and a function has a block
@@ -550,21 +555,22 @@ theorem Blocks.ext {Γ : Ctx} {R R' : Env} (h : Blocks p Γ R) (h' : Blocks p Γ
       rw [h1, ih h' h2]
 
 /-- The variables of both interpreters at one point of the code. `b` is the
-store at the start of the function. The code changes none of its objects,
-because the variables have later addresses. -/
-structure State (p : Program) {G : Store} (b : Base G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
+store at the start of the function. The variables of the function have later
+addresses, so the code changes only those variables of the package that `b`
+names. -/
+structure State (p : Program) {G : Start} (b : Base G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop where
   vars : Vars p m Γ.flatten E R.flatten
   names : Blocks p Γ R
   base : b.In m
-  above : ∀ r ∈ R.flatten.take Γ.flatten.length, b.objects.length ≤ r.2.1
+  above : ∀ r ∈ R.flatten.take Γ.flatten.length, b.objects.length ≤ r.2.1 ∨ r.2.1 ∈ b.changes
 
 theorem State.env {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
     EnvAgrees p G (Γ.flatten.lookup ·) m E R :=
-  h.vars.env (b.start.trans h.base.1)
+  h.vars.env (Kept.trans b.start (h.base.1.mono b.sub))
 
 /-- The variables `E` have those of `R` at the end, after some of inner
 blocks. -/
-def Inner (p : Program) {G : Store} (b : Base G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
+def Inner (p : Program) {G : Start} (b : Base G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
   b.In m ∧ ∃ Δ S, S.length = Δ.length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
 
 /-- `Γ'` and `R'` add variables to `Γ` and `R`. -/
@@ -590,7 +596,7 @@ theorem Inner.trans {Γ Γ₁ : Ctx} {R R₁ : Env} (h : Extends Γ Γ₁ R R₁
 does in `Spec/Eval.lean`: in the same way, with the same values in the
 variables and the same value returned, or both panic. When `Spec/Eval.lean`
 has no result, because of its fuel, this says nothing. -/
-def Ends (p : Program) {G : Store} (b : Base G) (κ : List Kind) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
+def Ends (p : Program) {G : Start} (b : Base G) (κ : List Kind) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic (Flow × Env) × Store)) : Prop :=
   match x with
   | some (.normal E) => ∃ R' m, y = some (.ok (.normal, R'), m) ∧ State p b m Γ' E R' ∧
@@ -684,7 +690,7 @@ theorem evalMulti_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S 
 
 /-- The state after an expression, which adds objects to the store. -/
 theorem Base.In.grow (h : b.In m) (hm : m <+: m') : b.In m' :=
-  ⟨h.1.trans hm, h.2.trans (.of_prefix hm)⟩
+  ⟨h.1.trans (.of_prefix hm), h.2.trans (.of_prefix hm)⟩
 
 theorem State.grow {Γ : Ctx} {R : Env} (h : State p b m Γ E R) (hm : m <+: m') :
     State p b m' Γ E R := by
@@ -704,15 +710,23 @@ theorem State.find {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k
   · simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hl]
 
 theorem store_base {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = some m')
-    (har : Arrays m m') (ha : b.objects.length ≤ a) (hb : b.In m) : b.In m' := by
+    (har : Arrays m m') (ha : b.objects.length ≤ a ∨ a ∈ b.changes) (hb : b.In m) : b.In m' := by
   refine ⟨?_, hb.2.trans har⟩
   unfold store at h
   split at h
   · simp only [Memory.Val.put, Option.map_some, Option.some.injEq] at h
     subst h
-    obtain ⟨l, hl⟩ := hb.1
-    rw [← hl, List.set_append_right _ _ ha]
-    exact List.prefix_append _ _
+    intro c o hc
+    obtain ⟨o', ho', he, hv⟩ := hb.1 c o hc
+    by_cases e : a = c
+    · subst e
+      have hl := (List.getElem?_eq_some_iff.mp ho').1
+      refine ⟨.var w, by simp [hl], fun hn => ?_, fun _ _ => ⟨w, rfl⟩⟩
+      have := (List.getElem?_eq_some_iff.mp hc).1
+      rcases ha with ha | ha
+      · omega
+      · exact absurd ha hn
+    · exact ⟨o', by rw [List.getElem?_set_ne e]; exact ho', he, hv⟩
   · cases h
 
 /-- Assign to a variable in both interpreters. The arrays stay. -/
@@ -799,7 +813,7 @@ theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
         simp only [Ctx.declare, List.flatten_cons, List.cons_append, List.length_cons,
           List.take_succ_cons] at hr
         rcases List.mem_cons.mp hr with rfl | hr
-        · exact hl
+        · exact .inl hl
         · exact ha r (by simpa using hr)⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
   cases hn with
   | function e => exact top rfl rfl (.function (by simp [e]))
@@ -849,7 +863,7 @@ theorem Inner.leave {Γ : Ctx} {R : Env} {E' : Eval.Env} (h : Inner p b m' Γ E'
 /-! ### Blocks -/
 
 /-- `Ends` for a run after which the variables are those before it. -/
-def Closed (p : Program) {G : Store} (b : Base G) (κ : List Kind) (Γ : Ctx) (R : Env) (x : Option Eval.Outcome)
+def Closed (p : Program) {G : Start} (b : Base G) (κ : List Kind) (Γ : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic Flow × Store)) : Prop :=
   match x with
   | some (.normal E) => ∃ m, y = some (.ok .normal, m) ∧ State p b m Γ E R

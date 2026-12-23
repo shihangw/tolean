@@ -108,7 +108,7 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
     · simp only [List.flatten_cons, List.cons_append, List.nil_append, List.length_cons,
         List.take_succ_cons] at hr
       rcases List.mem_cons.mp hr with rfl | hr
-      · exact hb.1.length_le
+      · exact .inl hb.1.length_le
       · exact ha' r (by simpa using .inr (by simpa using hr))
 
 theorem upTo_next {i hi : Int} (h : i < hi) : upTo i hi = i :: upTo (i + 1) hi := by

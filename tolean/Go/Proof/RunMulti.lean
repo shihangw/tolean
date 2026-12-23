@@ -61,7 +61,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))
     (Le.of_succ fun n => (grows p n).evalMulti R args)
     (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
-    fun vs ws m' hm hv => hcall vs ws m' (env.1.trans hm) hv
+    fun vs ws m' hm hv => hcall vs ws m' (env.1.grow hm) hv
 
 /-- The values on the right of an assignment. -/
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)

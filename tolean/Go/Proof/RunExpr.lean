@@ -335,6 +335,29 @@ theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
 
 /-! ### Functions -/
 
+/-- The package after it has started: its store, and the addresses of the variables
+that the code changes later. -/
+structure Start where
+  store : Store := []
+  changes : List Nat := []
+
+/-- The store `m` has the objects of the start, up to the values of the variables that the
+code changes. -/
+def Start.In (G : Start) (m : Store) : Prop := Kept G.changes G.store m
+
+/-- No variable that the code changes is an array. -/
+def Start.NoArray (G : Start) : Prop :=
+  ∀ a ∈ G.changes, ∀ es, G.store[a]? ≠ some (.var (.array es))
+
+theorem Start.In.arrays {G : Start} {m : Store} (h : G.In m) (hn : G.NoArray) :
+    Arrays G.store m := by
+  intro a es ha
+  obtain ⟨o, ho, he, _⟩ := h a _ ha
+  rw [ho, he fun hc => hn a hc es ha]
+
+theorem Start.In.grow {G : Start} {m m' : Store} (h : G.In m) (hm : m <+: m') : G.In m' :=
+  Kept.trans h (.of_prefix hm)
+
 /-- What code can use of the package. -/
 structure Sigs where
   /-- The kinds of the parameters and of the results of each function. -/
@@ -348,8 +371,8 @@ structure Sigs where
   len : Bool := false
   /-- The packages with functions that the code can call: `errors` and `fmt`. -/
   imports : List String := []
-  /-- The store after the package has started. No code changes its objects. -/
-  start : Store := []
+  /-- The package after it has started. -/
+  start : Start := {}
 
 /-- The values `vs` in `Spec/Eval.lean` and `ws` in `Spec/Run.lean` are the
 same, and parameters of the kinds `ks` take them. -/
@@ -413,7 +436,7 @@ theorem Runs.one {k : Kind} {x : Core.Res Eval.Val Eval.Val} {n : Nat} {fn : Fun
 function hides it. Evaluating it changes nothing in the store. -/
 def NamesAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
   ∀ x k, S.names x = some k → ∃ v w t n, Eval.global q x = some v ∧
-    ∀ m, S.start <+: m → Has p m k v w t ∧
+    ∀ m, S.start.In m → Has p m k v w t ∧
       ∀ (s : Span) (R : Env), R.find x = p.globals.lookup x →
         eval p n R (.ident s x) m = some (.ok (w, t), m)
 
@@ -441,7 +464,7 @@ both, without state. Calls of them agree when `Spec/Eval.lean` has the fuel
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ q.stateful.contains g = false ∧ p.globals.lookup g = none ∧
-    ∃ fn, p.funcs.lookup g = some fn ∧ ∀ vs ws m, S.start <+: m → Vals p m ks vs ws →
+    ∃ fn, p.funcs.lookup g = some fn ∧ ∀ vs ws m, S.start.In m → Vals p m ks vs ws →
       ∃ n, Runs (Returns p rs) m (applyFunc q f g vs) (invoke p n fn ws false)
 
 /-- `Keyed fs es elts`: the elements `elts` of a struct literal are `f: e` for the
@@ -516,10 +539,10 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
 
 /-- The variables that `Γ` has are in both environments, with the same values,
 and the only others are the variables of the package, in `R`. `m` is the store
-that holds those of `Spec/Run.lean`, and it has the objects of the store `G`. -/
-def EnvAgrees (p : Program) (G : Store) (Γ : String → Option Kind) (m : Store) (E : Eval.Env)
+that holds those of `Spec/Run.lean`, and it has the objects of the start `G`. -/
+def EnvAgrees (p : Program) (G : Start) (Γ : String → Option Kind) (m : Store) (E : Eval.Env)
     (R : Env) : Prop :=
-  G <+: m ∧ ∀ x, match Γ x with
+  G.In m ∧ ∀ x, match Γ x with
     | some k => x ≠ "_" ∧ ∃ v w a t, E.lookup x = some v ∧ R.find x = some (a, t) ∧
         load m { addr := a } = some w ∧ Has p m k v w t
     | none => E.lookup x = none ∧ R.find x = p.globals.lookup x
@@ -534,9 +557,32 @@ theorem load_prefix {m m' : Store} (h : m <+: m') {a : Nat} {w : Memory.Val}
   · rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp ho).1]
     exact hl
 
-theorem EnvAgrees.mono {G : Store} {Γ : String → Option Kind} {m m' : Store} {E : Eval.Env} {R : Env}
+theorem load_kept {c : List Nat} {m m' : Store} (h : Kept c m m') {a : Nat} (ha : a ∉ c)
+    {w : Memory.Val} (hl : load m { addr := a } = some w) : load m' { addr := a } = some w := by
+  unfold load at hl ⊢
+  dsimp only at hl ⊢
+  rcases ho : m[a]? with _ | o
+  · simp [ho] at hl
+  · obtain ⟨o', ho', e, _⟩ := h a o ho
+    rw [ho', e ha, ← ho]
+    exact hl
+
+theorem load_isSome {c : List Nat} {m m' : Store} (h : Kept c m m') {a : Nat}
+    (hl : (load m { addr := a }).isSome) : (load m' { addr := a }).isSome := by
+  unfold load at hl ⊢
+  dsimp only at hl ⊢
+  rcases ho : m[a]? with _ | o
+  · simp [ho] at hl
+  · obtain ⟨o', ho', _, hv⟩ := h a o ho
+    cases o with
+    | var w =>
+      obtain ⟨w', rfl⟩ := hv w rfl
+      simp [ho', Memory.Val.get]
+    | _ => simp [ho] at hl
+
+theorem EnvAgrees.mono {G : Start} {Γ : String → Option Kind} {m m' : Store} {E : Eval.Env} {R : Env}
     (h : EnvAgrees p G Γ m E R) (hm : m <+: m') : EnvAgrees p G Γ m' E R := by
-  refine ⟨h.1.trans hm, fun x => ?_⟩
+  refine ⟨h.1.grow hm, fun x => ?_⟩
   have := h.2 x
   split at this
   · obtain ⟨h1, v, w, a, t, h2, h3, h4, h5⟩ := this
@@ -707,7 +753,7 @@ theorem Runs.imp {α β : Type} {P Q : Store → α → β → Prop} {x : Core.R
     exact ⟨b, m', h, hq _ _ _ hp, hm⟩
 
 /-- A list of expressions. -/
-theorem list_agrees {q : Eval.Program} {G : Store} {Γ : String → Option Kind} {f : Nat} {E : Eval.Env}
+theorem list_agrees {q : Eval.Program} {G : Start} {Γ : String → Option Kind} {f : Nat} {E : Eval.Env}
     {R : Env} : ∀ {args : List Expr} {ks : List Kind} {m : Store}, EnvAgrees p G Γ m E R →
       args.length = ks.length →
       (∀ i (h : i < args.length) (h' : i < ks.length), ∀ {m : Store}, EnvAgrees p G Γ m E R →
@@ -730,7 +776,7 @@ theorem list_agrees {q : Eval.Program} {G : Store} {Γ : String → Option Kind}
     exact .cons (hv.mono (.of_prefix hm₂)) hvs
 
 /-- The arguments of a call. -/
-theorem args_agree {q : Eval.Program} {G : Store} {Γ : String → Option Kind} {f : Nat} {E : Eval.Env}
+theorem args_agree {q : Eval.Program} {G : Start} {Γ : String → Option Kind} {f : Nat} {E : Eval.Env}
     {R : Env} {args : List Expr} {ks ks' : List Kind} (env : EnvAgrees p G Γ m E R)
     (h1 : args.length = ks.length) (h2 : ks'.length = ks.length)
     (ih : ∀ i (h : i < args.length) (h' : i < ks'.length), ∀ {m : Store}, EnvAgrees p G Γ m E R →
@@ -801,7 +847,7 @@ theorem literalFields_mono (R : Env) (ts : List (String × Ty)) (w : Memory.Val)
   Le.of_succ fun n => (grows p n).literalFields R ts w elts
 
 /-- The elements of a struct literal, from left to right. -/
-theorem fields_agree {q : Eval.Program} {G : Store} {S : Sigs} {Γ : String → Option Kind} {f : Nat}
+theorem fields_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → Option Kind} {f : Nat}
     {E : Eval.Env} {R : Env} {ks : List (String × Kind)} {ts : List (String × Ty)}
     (hd : (ks.map (·.1)).Nodup) :
     ∀ {fs : List String} {es elts : List Expr}, Keyed fs es elts → ∀ {ks' : List Kind}
@@ -1451,6 +1497,6 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       (Le.of_succ fun n => (grows p n).evalMulti R args)
       (fun ws _ _ le => .bind (Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
         fun _ => .refl _)
-      fun vs ws m' hm hv => (hcall vs ws m' (env.1.trans hm) hv).imp fun _ h => h.one
+      fun vs ws m' hm hv => (hcall vs ws m' (env.1.grow hm) hv).imp fun _ h => h.one
 
 end tolean.Go.Run
