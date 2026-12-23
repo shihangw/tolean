@@ -159,9 +159,12 @@ the checks that this model replaces.
    `tolean/Go/Spec/Store.lean` has the store and its operations, with
    proofs that it behaves as memory. `tolean/Go/Spec/Run.lean` is a second
    interpreter, which runs the syntax tree over that store, with package
-   constants, variables and `init` functions. Next, a theorem will say that
-   it agrees with `Spec/Eval.lean` on the proved subset, so the existing
+   constants, variables and `init` functions. A theorem will say that it
+   agrees with `Spec/Eval.lean` on the proved subset, so the existing
    certificates keep their meaning while the trusted interpreter changes.
+   `tolean/Go/Proof/RunStmt.lean` proves this for assignments, declarations
+   and `if` on integers, strings and booleans. Loops, `switch`, calls,
+   structs and slices are next.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.
