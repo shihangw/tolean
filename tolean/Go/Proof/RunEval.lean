@@ -41,23 +41,8 @@ theorem map_apply {α β : Type} (x : M α) (f : α → β) (m : Store) :
 
 /-! ### Values -/
 
-/-- The value of the store interpreter for a value of a basic type. -/
-def ofBasic : Eval.Val → Option Memory.Val
-  | .int i => some (.int i)
-  | .bool b => some (.bool b)
-  | .str s => some (.str s)
-  | _ => none
-
 /-- An integer that a signed type of 64 bits can represent. -/
 def InRange (i : Int) : Prop := -2 ^ 63 ≤ i ∧ i < 2 ^ 63
-
-/-- A result of the store interpreter for an outcome of `Spec/Eval.lean`: the
-same value, with some type and the same store, or a panic. -/
-def Agrees (m : Store) (x : Core.Res Eval.Val Eval.Val) (y : M TVal) : Prop :=
-  match x with
-  | some (.ok v) => ∃ w t, ofBasic v = some w ∧ y m = some (.ok (w, t), m)
-  | some (.error _) => ∃ e, y m = some (.error e, m)
-  | none => True
 
 theorem wrap_eq_wrap64 (i : Int) : wrap true 64 i = wrap64 i := by
   simp only [wrap, if_true, wrap64, Int.bmod]
@@ -100,63 +85,213 @@ def IsBool (p : Program) (t : Ty) : Prop := under p t = some .bool
 @[simp] theorem under_untypedNil : under p .untypedNil = some .untypedNil := by
   simp [under, under.go, typeFuel]
 
-/-- Two operands of one type that is not an error keep their values. -/
-theorem unify_same {u : Ty} (h : under p t = some u) (a b : Memory.Val)
-    (hu : match u with
-      | .num .. | .string | .bool => True
-      | _ => False) : unify p (a, t) (b, t) = some (a, b, t) := by
-  have ne : t ≠ .untypedInt ∧ t ≠ .untypedBool ∧ t ≠ .untypedString ∧ t ≠ .untypedNil := by
-    refine ⟨?_, ?_, ?_, ?_⟩ <;> rintro rfl <;> simp at h <;> subst h <;> exact hu
-  have ue : u ≠ .error := by rintro rfl; exact hu
-  have ha : assignable p t (b, t) = some b := by
-    cases t <;> simp_all [assignable] <;> split <;> simp_all
-  cases t <;> simp_all [unify]
-
-/-- An operator on two integers. -/
-theorem binary_int (ht : IsInt64 p t) {op : String} {o : BinOp}
-    (ho : BinOp.ofString? op = some o) {a b : Int} (ha : InRange a) :
-    Agrees m (Eval.operate o (.int a) (.int b)) (binary p op (.int a, t) (.int b, t)) := by
+/-- An untyped constant that a 64-bit type can represent takes that type. -/
+theorem assignable_int (ht : IsInt64 p t) {i : Int} (h : InRange i) :
+    assignable p t (.int i, .untypedInt) = some (.int i) := by
   obtain ⟨name, ht⟩ := ht
-  have hu := unify_same ht (.int a) (.int b) trivial
+  simp [assignable, ht, fits, wrap_eq_wrap64, wrap64_eq h]
+
+/-- A value with a type keeps its form in a type that is not `error`. -/
+theorem assignable_typed {u : Ty} (ht : under p t = some u) (hu : u ≠ .error) {s : Ty} {v : Memory.Val}
+    (h1 : s ≠ .untypedInt) (h2 : s ≠ .untypedNil) : assignable p t (v, s) = some v := by
+  cases s <;> simp_all [assignable] <;> split <;> simp_all
+
+/-- What a value is, as far as the operators need to know. The interpreter of
+`Spec/Eval.lean` keeps no type, so this is what the two have in common. -/
+inductive Kind where
+  /-- A value of a signed 64-bit type. -/
+  | int
+  /-- An untyped integer constant. -/
+  | const
+  | bool
+  | str
+
+/-- `v` in `Spec/Eval.lean` and `w` with the type `t` in `Spec/Run.lean` are the
+same value of a kind. -/
+inductive Has (p : Program) : Kind → Eval.Val → Memory.Val → Ty → Prop where
+  | int {i : Int} {t : Ty} : IsInt64 p t → InRange i → Has p .int (.int i) (.int i) t
+  | const {i : Int} : InRange i → Has p .const (.int i) (.int i) .untypedInt
+  | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p .bool (.bool b) (.bool b) t
+  | str {s : String} {t : Ty} :
+    IsString p t ∨ t = .untypedString → Has p .str (.str s) (.str s) t
+
+/-- The step `y` of the store interpreter ends as `x` does: with the same value
+of the kind `k`, or with a panic. It keeps the store. -/
+def Agrees (p : Program) (k : Kind) (m : Store) (x : Core.Res Eval.Val Eval.Val) (y : M TVal) :
+    Prop :=
+  match x with
+  | some (.ok v) => ∃ w t, Has p k v w t ∧ y m = some (.ok (w, t), m)
+  | some (.error _) => ∃ e, y m = some (.error e, m)
+  | none => False
+
+/-- The kind of the result of an operator other than `&&` and `||`. An operator
+on two constants is left out, because `Spec/Eval.lean` wraps its result and Go
+does not. -/
+def opKind : BinOp → Kind → Kind → Option Kind
+  | .add, .str, .str => some .str
+  | .add, a, b | .sub, a, b | .mul, a, b | .quo, a, b | .rem, a, b => ints a b .int
+  | .eq, .bool, .bool | .ne, .bool, .bool => some .bool
+  | .eq, .str, .str | .ne, .str, .str | .lt, .str, .str | .le, .str, .str | .gt, .str, .str
+  | .ge, .str, .str => some .bool
+  | .eq, a, b | .ne, a, b | .lt, a, b | .le, a, b | .gt, a, b | .ge, a, b => ints a b .bool
+  | .land, _, _ | .lor, _, _ => none
+where
+  ints : Kind → Kind → Kind → Option Kind
+    | .int, .int, k | .int, .const, k | .const, .int, k => some k
+    | _, _, _ => none
+
+/-- Two integers that are not both constants. -/
+theorem unify_ints {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k₁ k₂ k r : Kind}
+    (h : opKind.ints k₁ k₂ k = some r) (h₁ : Has p k₁ v₁ w₁ s₁) (h₂ : Has p k₂ v₂ w₂ s₂) :
+    r = k ∧ ∃ a b t, IsInt64 p t ∧ InRange a ∧ InRange b ∧ v₁ = .int a ∧ w₁ = .int a ∧
+      v₂ = .int b ∧ w₂ = .int b ∧ unify p (w₁, s₁) (w₂, s₂) = some (.int a, .int b, t) := by
+  have typed : ∀ {t : Ty}, IsInt64 p t → t ≠ .untypedInt ∧ t ≠ .untypedBool ∧
+      t ≠ .untypedString ∧ t ≠ .untypedNil := by
+    rintro t ⟨name, ht⟩
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> rintro rfl <;> simp at ht
+  cases h₁ <;> cases h₂ <;> simp only [opKind.ints, Option.some.injEq, reduceCtorEq] at h <;>
+    subst h
+  · next a r₁ i₁ b r₂ i₂ =>
+    refine ⟨rfl, a, b, s₁, i₁, r₁, r₂, rfl, rfl, rfl, rfl, ?_⟩
+    obtain ⟨n₁, n₂, n₃, n₄⟩ := typed i₁
+    obtain ⟨m₁, m₂, m₃, m₄⟩ := typed i₂
+    obtain ⟨name, ht⟩ := i₁
+    have := assignable_typed (v := .int b) ht (by simp) m₁ m₄
+    cases s₁ <;> simp_all [unify]
+  · next a r₁ i₁ b r₂ =>
+    refine ⟨rfl, a, b, s₁, i₁, r₁, r₂, rfl, rfl, rfl, rfl, ?_⟩
+    obtain ⟨n₁, n₂, n₃, n₄⟩ := typed i₁
+    have := assignable_int i₁ r₂
+    cases s₁ <;> simp_all [unify]
+  · next a r₁ b r₂ i₂ =>
+    refine ⟨rfl, a, b, s₂, i₂, r₁, r₂, rfl, rfl, rfl, rfl, ?_⟩
+    obtain ⟨n₁, n₂, n₃, n₄⟩ := typed i₂
+    have := assignable_int i₂ r₁
+    cases s₂ <;> simp_all [unify]
+
+theorem has_bool {b c : Bool} (h : b = c) :
+    Has p .bool (.bool b) (.bool c) .untypedBool := h ▸ .bool (.inr rfl)
+
+theorem binary_ints (ht : IsInt64 p t) {op : String} {o : BinOp}
+    (ho : BinOp.ofString? op = some o) {a b : Int} (ha : InRange a) {s₁ s₂ : Ty} {k : Kind}
+    (hk : opKind o .int .int = some k)
+    (hu : unify p (.int a, s₁) (.int b, s₂) = some (.int a, .int b, t)) :
+    Agrees p k m (Eval.operate o (.int a) (.int b)) (binary p op (.int a, s₁) (.int b, s₂)) := by
   have hr := wrap64_eq (tmod_inRange ha b)
+  have ht' := ht
+  obtain ⟨name, ht'⟩ := ht'
   unfold BinOp.ofString? at ho
   split at ho <;> simp only [Option.some.injEq, reduceCtorEq] at ho <;> subst ho <;>
+    simp only [opKind, opKind.ints, Option.some.injEq, reduceCtorEq] at hk <;> subst hk <;>
     rcases Decidable.em (b = 0) with rfl | hb <;>
     simp_all [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption,
-      ofRes, arith, wrap_eq_wrap64, ofBasic, reads, order, equal, bind_apply, map_apply,
+      ofRes, arith, wrap_eq_wrap64, reads, order, equal, bind_apply, map_apply,
       Core.Res.lift, Core.Res.ok, Core.Res.fail]
-  all_goals
-    rw [Bool.eq_iff_iff]
-    simp
-  all_goals omega
+  all_goals first
+    | exact .int ht (wrap64_inRange _)
+    | exact .int ht (tmod_inRange ha _)
+    | exact .int ht ha
+    | (refine has_bool ?_
+       rw [Bool.eq_iff_iff]
+       try simp
+       try omega)
+
+/-- Two strings, or two booleans, keep their values. -/
+theorem unify_same {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k : Kind}
+    (hk : k = .bool ∨ k = .str) (h₁ : Has p k v₁ w₁ s₁) (h₂ : Has p k v₂ w₂ s₂) :
+    ∃ t, Has p k v₁ w₁ t ∧ unify p (w₁, s₁) (w₂, s₂) = some (w₁, w₂, t) := by
+  have typed : ∀ {t : Ty}, IsBool p t ∨ IsString p t → t ≠ .untypedInt ∧ t ≠ .untypedBool ∧
+      t ≠ .untypedString ∧ t ≠ .untypedNil := by
+    rintro t ht
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> rintro rfl <;> simp [IsBool, IsString] at ht
+  cases h₁ <;> cases h₂ <;> simp only [reduceCtorEq, or_self, or_true, true_or] at hk
+  · next b₁ t₁ b₂ t₂ =>
+    rcases t₁ with t₁ | rfl
+    · obtain ⟨n₁, n₂, n₃, n₄⟩ := typed (.inl t₁)
+      refine ⟨s₁, .bool (.inl t₁), ?_⟩
+      have other : s₂ ≠ .untypedInt ∧ s₂ ≠ .untypedNil := by
+        rcases t₂ with h | h
+        · exact ⟨(typed (.inl h)).1, (typed (.inl h)).2.2.2⟩
+        · simp [h]
+      have := assignable_typed (s := s₂) (v := .bool b₂) t₁ (by simp)
+        other.1 other.2
+      cases s₁ <;> simp_all [unify]
+    · rcases t₂ with t₂ | rfl
+      · obtain ⟨n₁, n₂, n₃, n₄⟩ := typed (.inl t₂)
+        refine ⟨s₂, .bool (.inl t₂), ?_⟩
+        have := assignable_typed (s := .untypedBool) (v := .bool b₁) t₂ (by simp) (by simp) (by simp)
+        cases s₂ <;> simp_all [unify]
+      · exact ⟨_, .bool (.inr rfl), by simp [unify]⟩
+  · next b₁ t₁ b₂ t₂ =>
+    rcases t₁ with t₁ | rfl
+    · obtain ⟨n₁, n₂, n₃, n₄⟩ := typed (.inr t₁)
+      refine ⟨s₁, .str (.inl t₁), ?_⟩
+      have other : s₂ ≠ .untypedInt ∧ s₂ ≠ .untypedNil := by
+        rcases t₂ with h | h
+        · exact ⟨(typed (.inr h)).1, (typed (.inr h)).2.2.2⟩
+        · simp [h]
+      have := assignable_typed (s := s₂) (v := .str b₂) t₁ (by simp)
+        other.1 other.2
+      cases s₁ <;> simp_all [unify]
+    · rcases t₂ with t₂ | rfl
+      · obtain ⟨n₁, n₂, n₃, n₄⟩ := typed (.inr t₂)
+        refine ⟨s₂, .str (.inl t₂), ?_⟩
+        have := assignable_typed (s := .untypedString) (v := .str b₁) t₂ (by simp) (by simp) (by simp)
+        cases s₂ <;> simp_all [unify]
+      · exact ⟨_, .str (.inr rfl), by simp [unify]⟩
 
 /-- An operator on two strings. -/
-theorem binary_string (ht : IsString p t) {op : String} {o : BinOp}
-    (ho : BinOp.ofString? op = some o) (a b : String) :
-    Agrees m (Eval.operate o (.str a) (.str b)) (binary p op (.str a, t) (.str b, t)) := by
-  have hu := unify_same ht (.str a) (.str b) trivial
-  unfold IsString at ht
+theorem binary_strings {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o) {k : Kind}
+    (hk : opKind o .str .str = some k) {a b : String} {s₁ s₂ : Ty} (ht : IsString p t ∨ t = .untypedString)
+    (hu : unify p (.str a, s₁) (.str b, s₂) = some (.str a, .str b, t)) :
+    Agrees p k m (Eval.operate o (.str a) (.str b)) (binary p op (.str a, s₁) (.str b, s₂)) := by
+  have hs : Has p .str (.str (a ++ b)) (.str (a ++ b)) t := .str ht
+  obtain ⟨u, hu'⟩ : ∃ u, under p t = some u := by
+    rcases ht with ht | rfl
+    · exact ⟨_, ht⟩
+    · exact ⟨_, under_untypedString⟩
   unfold BinOp.ofString? at ho
   split at ho <;> simp only [Option.some.injEq, reduceCtorEq] at ho <;> subst ho <;>
-    simp_all [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption, ofRes,
-      ofBasic, reads, order, equal, bind_apply, map_apply, Core.Res.lift,
-      Eval.strBytes, bytes]
+    simp only [opKind, opKind.ints, Option.some.injEq, reduceCtorEq] at hk <;> subst hk <;>
+    simp_all [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption,
+      reads, order, equal, bind_apply, map_apply, Core.Res.lift, Eval.strBytes, bytes]
   all_goals
+    refine has_bool ?_
     rw [Bool.eq_iff_iff]
-    simp
+    try simp
   -- `x ≤ y` on lists is `¬ y < x` by definition.
   all_goals exact Decidable.not_not.symm
 
 /-- `==` and `!=` on two booleans. -/
-theorem binary_bool (ht : IsBool p t) {op : String} {o : BinOp}
-    (ho : BinOp.ofString? op = some o) (hl : o ≠ .land ∧ o ≠ .lor) (a b : Bool) :
-    Agrees m (Eval.operate o (.bool a) (.bool b)) (binary p op (.bool a, t) (.bool b, t)) := by
-  have hu := unify_same ht (.bool a) (.bool b) trivial
-  unfold IsBool at ht
+theorem binary_bools {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o) {k : Kind}
+    (hk : opKind o .bool .bool = some k) {a b : Bool} {s₁ s₂ : Ty}
+    (hu : unify p (.bool a, s₁) (.bool b, s₂) = some (.bool a, .bool b, t)) :
+    Agrees p k m (Eval.operate o (.bool a) (.bool b)) (binary p op (.bool a, s₁) (.bool b, s₂)) := by
   unfold BinOp.ofString? at ho
   split at ho <;> simp only [Option.some.injEq, reduceCtorEq] at ho <;> subst ho <;>
+    simp only [opKind, opKind.ints, Option.some.injEq, reduceCtorEq] at hk <;> subst hk <;>
     simp_all [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption,
-      ofBasic, reads, equal, bind_apply, map_apply, Core.Res.lift] <;>
-    cases a <;> cases b <;> rfl
+      reads, equal, bind_apply, map_apply, Core.Res.lift] <;>
+    refine has_bool ?_ <;> cases a <;> cases b <;> rfl
+
+/-- The operators other than `&&` and `||` agree. -/
+theorem binary_agrees {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o)
+    {k₁ k₂ k : Kind} (hk : opKind o k₁ k₂ = some k) {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val}
+    {s₁ s₂ : Ty} (h₁ : Has p k₁ v₁ w₁ s₁) (h₂ : Has p k₂ v₂ w₂ s₂) :
+    Agrees p k m (Eval.operate o v₁ v₂) (binary p op (w₁, s₁) (w₂, s₂)) := by
+  by_cases hb : k₁ = .bool ∧ k₂ = .bool
+  · obtain ⟨rfl, rfl⟩ := hb
+    obtain ⟨t, _, hu⟩ := unify_same (.inl rfl) h₁ h₂
+    cases h₁; cases h₂
+    exact binary_bools ho hk hu
+  by_cases hs : k₁ = .str ∧ k₂ = .str
+  · obtain ⟨rfl, rfl⟩ := hs
+    obtain ⟨t, ht, hu⟩ := unify_same (.inr rfl) h₁ h₂
+    cases h₁; cases h₂; cases ht with | str ht => exact binary_strings ho hk ht hu
+  · have : ∃ r, opKind.ints k₁ k₂ r = some k ∧ opKind o .int .int = some r := by
+      cases o <;> cases k₁ <;> cases k₂ <;> simp_all [opKind, opKind.ints]
+    obtain ⟨r, hr, ho'⟩ := this
+    obtain ⟨rfl, a, b, t, ht, ha, _, rfl, rfl, rfl, rfl, hu⟩ := unify_ints hr h₁ h₂
+    exact binary_ints ht ho ha ho' hu
 
 end tolean.Go.Run
