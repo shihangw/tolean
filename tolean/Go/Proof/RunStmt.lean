@@ -121,26 +121,26 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
     exact ⟨0, R, m', _, rfl, s.base.grow hm, [v], rfl, hκ ▸ .cons hk hv .nil⟩
-  | @rets Γ sp es h =>
+  | @rets Γ sp es ks h ht' =>
     intro b m E R s
     simp only [evalCode, runCode]
     refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
       fun n => by rw [exec]
     cases h with
-    | @list _ _ ks' h0 h1 h2 hb ht =>
+    | list h0 h1 hb =>
       match es, h0 with
       | e₁ :: e₂ :: es, _ =>
         rw [Eval.execStmt]
-        exact Ends.values (Runs.multi (args_agree s.vars.env h1 h2
-            (fun i h h' _ env => eval_agrees calls (hb i h h') env) ht)) (evalMulti_mono R _)
+        exact Ends.values (Runs.multi (list_agrees s.vars.env h1
+            fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
-            ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv⟩
+            ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩
     | call h0 hS hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (results_agree calls s.vars.env hS hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.vals.1⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro b m E R s
     simp only [evalCode, runCode]
@@ -158,17 +158,17 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       rw [bind_apply]
       erw [h2]
       rfl
-  | @assignAll Γ sp ls es names ks hl hk hn h =>
+  | @assignAll Γ sp ls es names ks ks' hl hk hn h ht =>
     intro b m E R s
     simp only [evalCode, runCode]
-    rw [eval_assignAll q f E sp es hl (hk ▸ h.two), hk]
+    rw [eval_assignAll q f E sp es hl (hk ▸ ht.1 ▸ h.two), hk, ← ht.1]
     obtain ⟨os, ho, hp⟩ := places s hl (targets hk hn)
     refine run_shift ?_ 1 fun n => exec_assignAll n R sp ls h
     refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
       (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨_, ho⟩ ?_
     refine Ends.values (several_agree calls s.vars.env h) (evalMulti_mono R _)
       (fun _ => const_mono _) fun vs ws m' hm hv => ?_
-    obtain ⟨h1, m₂, E', h2, h3, s'⟩ := assign_all hp (targets hk hn) hv (s.grow hm)
+    obtain ⟨h1, m₂, E', h2, h3, s'⟩ := assign_all hp (targets hk hn) (hv.take ht.1 ht.2) (s.grow hm)
     refine ⟨0, ?_⟩
     rw [h3]
     refine ⟨R, m₂, ?_, s', .refl _ _⟩
@@ -182,7 +182,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
   | cont =>
     intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.execStmt]; exact ⟨R, m, by simp [runCode, exec], s.inner⟩⟩
-  | @define Γ sp sx x e k h1 h2 hn hb =>
+  | @define Γ sp sx x e k h1 h2 hn hb hk =>
     intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -193,10 +193,10 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
     have s := s.grow hm
-    obtain ⟨u, hu, ht⟩ := hv.defaultType hw
-    obtain ⟨R', m₂, hd, s', he⟩ := s.declare h1 h2 (hv.assignable (ofVar_takes k) ht).2 ht
+    obtain ⟨u, hu, ht⟩ := hv.defaultType hw hk
+    obtain ⟨R', m₂, hd, s', he⟩ := s.declare h1 h2 (hv.first hk ht).2 ht
     refine ⟨0, R', m₂, ?_, s', he⟩
-    simp [assignAll, s.head hn, hu, (hv.assignable (ofVar_takes k) ht).1, ofOption, map_apply, hd]
+    simp [assignAll, s.head hn, hu, (hv.first hk ht).1, ofOption, map_apply, hd]
   | @assign Γ sp sx x e k k' hx hb hk =>
     intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, _, _, ho, _⟩ := s.find hx sx 0
@@ -321,7 +321,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [Eval.execStmt, exec, declareVars]
     simp only [hz]
     refine ⟨R', m', ?_, s', he⟩
-    have ha : assignable p t (w, t) = some w := (hv.assignable (.inl rfl) ht).1
+    have ha : assignable p t (w, t) = some w := (hv.same ht).1
     simp [hT, hz', ha, ofOption, bind_apply, hd, declareVars]
   | @ite Γ Γ₁ Γ₂ Γ₃ sp i els c body hs hi hc hb he ihi ihb ihe =>
     intro b m E R s
@@ -377,7 +377,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       have hk : k.ofVar.scalar := by
         cases tag with
         | none => obtain rfl : k = .bool := ht; rfl
-        | some _ => exact ofVar_scalar ht.2
+        | some _ => exact ofVar_scalar ht.2.1
       obtain ⟨n, h⟩ := ihc v w.1 w.2 (hv.1.any hk) hv.2 s₁
       have h := h.leave (.refl _ _) ⟨m₂, s₁⟩
       simp only [evalCode, runCode, leave_leave, map_eq_pure_bind, bind_assoc, pure_bind,

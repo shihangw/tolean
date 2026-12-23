@@ -5,8 +5,8 @@ import tolean.Go.Proof.Unused
 Basic statements, and the states in which both interpreters run them.
 
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
-`int64`, `string` and `bool`, or of a type over one of them, and structs and
-slices of such values. It does not change the elements of a slice. It assigns
+`int64`, `string` and `bool`, or of a type over one of them, errors, and
+structs and slices of such values. It does not change the elements of a slice. It assigns
 to a field, or to several variables at once, tests with `if` and `switch`,
 calls functions, and returns one or more values. Of the loops it has
 `for i := a; i < b; i++ { … }`, `for i < b { …; i++ }` and `range` over a
@@ -207,6 +207,7 @@ theorem Vars.drop {Δ : List (String × Kind)} {S : List (String × Nat × Ty)}
 /-- The kind of a variable that gets its type from its first value. -/
 def Kind.ofVar : Kind → Kind
   | .const => .int
+  | .nil => .err
   | k => k
 
 theorem ofVar_scalar {k : Kind} (h : k.scalar) : k.ofVar.scalar := by
@@ -215,8 +216,15 @@ theorem ofVar_scalar {k : Kind} (h : k.scalar) : k.ofVar.scalar := by
 theorem ofVar_takes (k : Kind) : Takes k.ofVar k := by
   cases k <;> simp [Takes, Kind.ofVar]
 
+/-- A variable that gets its type from its first value, which is not `nil`. -/
+theorem Has.first {k : Kind} {v : Eval.Val} {w : Memory.Val} {s t : Ty} (h : Has p m k v w s)
+    (hk : k ≠ .nil) (ht : Holds p k.ofVar t) :
+    Run.assignable p t (w, s) = some w ∧ Has p m k.ofVar v w t := by
+  have := h.assignable (ofVar_takes k) ht
+  rwa [h.stored hk] at this
+
 theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
-    (hw : p.impl.width = 64) (h : Has p m k v w s) :
+    (hw : p.impl.width = 64) (h : Has p m k v w s) (hk : k ≠ .nil) :
     ∃ t, defaultType p s = some t ∧ Holds p k.ofVar t := by
   cases h with
   | int h =>
@@ -236,6 +244,8 @@ theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
     · refine ⟨s, ?_, h⟩
       cases s <;> simp_all [Run.defaultType, IsString]
     · exact ⟨.string, rfl, by simp [Kind.ofVar, Holds, HoldsScalar, IsString, under, under.go, typeFuel]⟩
+  | err => exact ⟨.error, rfl, rfl⟩
+  | nil => exact absurd rfl hk
   | strct h hf =>
     refine ⟨s, ?_, _, h, hf.typed⟩
     cases s <;> simp_all [Run.defaultType]
@@ -273,10 +283,11 @@ kind `k`. -/
 def BasicCases (S : Sigs) (K : String → Option Kind) (k : Kind) (es : List Expr) : Prop :=
   ∀ e ∈ es, ∃ k', Basic S K e k' ∧ opKind .eq k k' = some .bool
 
-/-- The switch expression has the kind `k`. A missing one is `true`. -/
+/-- The switch expression has the kind `k`, and it is not `nil`. A missing one is
+`true`. -/
 def BasicTag (S : Sigs) (K : String → Option Kind) : Option Expr → Kind → Prop
   | none, k => k = .bool
-  | some e, k => Basic S K e k ∧ k.scalar
+  | some e, k => Basic S K e k ∧ k.scalar ∧ k ≠ .nil
 
 /-- An assignment to a variable or a declaration: a statement that can start an
 `if`, and that ends normally or panics. -/
@@ -284,13 +295,12 @@ def simple : Option Stmt → Bool
   | none | some (.assign ..) | some (.incDec ..) => true
   | _ => false
 
-/-- `es` gives two or more values, which variables of the kinds `ks` take: they
-are as many expressions, or one call of a function with as many results. -/
+/-- `es` gives two or more values, of the kinds `ks`: they are as many
+expressions, or one call of a function with as many results. -/
 inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List Kind → Prop where
-  | list {es : List Expr} {ks ks' : List Kind} :
-    2 ≤ es.length → es.length = ks.length → ks'.length = ks.length →
-      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
-      (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) → Several S Γ es ks
+  | list {es : List Expr} {ks : List Kind} :
+    2 ≤ es.length → es.length = ks.length →
+      (∀ i (h : i < es.length) (h' : i < ks.length), Basic S Γ es[i] ks[i]) → Several S Γ es ks
   | call {s s' : Span} {g : String} {args : List Expr} {as as' ks : List Kind} :
     2 ≤ ks.length → S.funcs g = some (as, ks) → Γ g = none → args.length = as.length →
       as'.length = as.length →
@@ -298,10 +308,14 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.ident s' g) args false] ks
 
+/-- Variables or results of the kinds `ks` take values of the kinds `ks'`. -/
+def TakesAll (ks ks' : List Kind) : Prop :=
+  ks'.length = ks.length ∧ ∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]
+
 /-- The variables after `names := …` with values of the kinds `ks`. The blank
 identifier declares nothing. -/
 def Ctx.declareAll (Γ : Ctx) : List String → List Kind → Ctx
-  | x :: xs, k :: ks => declareAll (if x = "_" then Γ else Γ.declare x k) xs ks
+  | x :: xs, k :: ks => declareAll (if x = "_" then Γ else Γ.declare x k.ofVar) xs ks
   | _, _ => Γ
 
 /-- `BasicCode p q S κ Γ c Γ'`: the code `c` declares, assigns and tests variables
@@ -322,30 +336,32 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   | ret {Γ : Ctx} {sp : Span} {e : Expr} {k k' : Kind} :
     κ = [k'] → Basic S (Γ.flatten.lookup ·) e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e])) Γ
   /-- `return a, b`, or `return f(…)` with several results. -/
-  | rets {Γ : Ctx} {sp : Span} {es : List Expr} :
-    Several S (Γ.flatten.lookup ·) es κ → BasicCode p q S κ Γ (.stmt (.ret sp es)) Γ
+  | rets {Γ : Ctx} {sp : Span} {es : List Expr} {ks : List Kind} :
+    Several S (Γ.flatten.lookup ·) es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es)) Γ
   | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) Γ
   | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) Γ
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
   statement when it declares nothing. -/
   | define {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → x ≠ "" → Γ.head?.bind (·.lookup x) = none → Basic S (Γ.flatten.lookup ·) e k →
+      k ≠ .nil →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
   | assign {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k k' : Kind} :
     Γ.flatten.lookup x = some k → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
   /-- `a, b := …`. All names are new, or blank. -/
   | defineAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String} {ks : List Kind} :
-    Eval.lhsNames ls = some names → names.length = ks.length → .const ∉ ks →
+    Eval.lhsNames ls = some names → names.length = ks.length → .nil ∉ ks →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
       Several S (Γ.flatten.lookup ·) es ks →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" ls es)) (Γ.declareAll names ks)
   /-- `a, b = …`. A name can be blank. -/
-  | assignAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String} {ks : List Kind} :
+  | assignAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String}
+      {ks ks' : List Kind} :
     Eval.lhsNames ls = some names → names.length = ks.length →
       (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
         Γ.flatten.lookup names[i] = some ks[i]) →
-      Several S (Γ.flatten.lookup ·) es ks →
+      Several S (Γ.flatten.lookup ·) es ks' → TakesAll ks ks' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" ls es)) Γ
   /-- `x.f = e`. -/
   | assignField {Γ : Ctx} {sp sl sx : Span} {x f : String} {e : Expr} {ks : List (String × Kind)}
@@ -651,7 +667,7 @@ theorem State.assign_arrays {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : S
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
       State p b m' Γ (E.set x v) R ∧ Arrays m m' := by
-  obtain ⟨c, u, m', har, hb, hu, hm, h'⟩ := h.vars.assign hx (v := v) (w := w)
+  obtain ⟨c, u, m', har, hb, hu, hm, h'⟩ := h.vars.assign hx (v := v) (w := stored (w, s))
     fun t ht => (hv.assignable hk ht).2
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [ha] using hb
   refine ⟨m', ?_, ⟨h', h.names, store_base hm har (h.above _ (mem_of_lookup ha)) h.base, h.above⟩, har⟩
@@ -681,14 +697,15 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : S
   obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, hTs, _⟩ := hfs.lookup hf
   refine ⟨vs, a, ts, t, hE, by simp [hv₁], hR, T, hu, hT, ?_⟩
   intro v w s hv hk
-  have hset : ∀ t, HoldsScalar p k t → Has p m k v w t := fun t ht => (hv.assignable hk ht.holds).2
+  have hset : ∀ t, HoldsScalar p k t → Has p m k v (stored (w, s)) t := fun t ht =>
+    (hv.assignable hk ht.holds).2
   obtain ⟨ws', hw, hfs'⟩ := hfs.set hd hf hset
   obtain ⟨c, u, m', har, hb, _, hm, h'⟩ := h.vars.assign hx (w := .strct ws')
     (v := .strct (vs.map fun (g, u) => (g, if g == f then v else u)))
     fun t' ht' => (Has.strct hu hfs').typed ht'
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [hR] using hb
   refine ⟨m', ?_, h', h.names, store_base hm har (h.above _ (mem_of_lookup hR)) h.base, h.above⟩
-  have hs : store m { addr := a, path := [.field f] } w = some m' := by
+  have hs : store m { addr := a, path := [.field f] } (stored (w, s)) = some m' := by
     unfold load at hl
     unfold store at hm ⊢
     dsimp only at hl hm ⊢
@@ -1049,8 +1066,8 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       split at h
       · cases h
       · exact ⟨_, (Option.some.inj h).symm⟩
-    | assignAll h1 h2 _ h3 =>
-      rw [eval_assignAll q f E _ _ h1 (h2 ▸ h3.two)] at ho
+    | assignAll h1 h2 _ h3 h4 =>
+      rw [eval_assignAll q f E _ _ h1 (h2 ▸ h4.1 ▸ h3.two)] at ho
       refine values (fun v o h => ?_) ho
       obtain ⟨_, _, h⟩ := Option.map_eq_some_iff.mp h
       exact ⟨_, h.symm⟩
@@ -1215,10 +1232,10 @@ theorem tag_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · obtain ⟨e, m', hn⟩ := hn
       exact ⟨e, m', by simp [bind_apply, hn]⟩
     · obtain ⟨⟨w, t⟩, m', hn, hv, hm⟩ := hn
-      obtain ⟨u, hd, hu⟩ := hv.defaultType hw
-      have hv := (hv.assignable (ofVar_takes k) hu).2
+      obtain ⟨u, hd, hu⟩ := hv.defaultType hw h.2.2
+      have hv := (hv.first h.2.2 hu).2
       refine ⟨(w, u), m', ?_, ⟨hv, hu⟩, hm⟩
-      simp [bind_apply, hn, hd, ofOption, (hv.assignable (.inl rfl) hu).1]
+      simp [bind_apply, hn, hd, ofOption, (hv.same hu).1]
 
 theorem Closed.catch {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} {y : M Flow}
     (h : Closed p b κ Γ R x (y m)) : Closed p b κ Γ R (catchBrk x) ((y >>= fun

@@ -27,8 +27,11 @@ Each rule follows the Go specification, and the comments name the section.
   after them, in the order of the declarations. `go build` gives the files of
   a package to the compiler in some order, which the specification leaves
   open, and the interpreter takes the order that it is given.
-- Errors, interfaces, function values, `defer` and a `range` over a map or a
-  string are stuck.
+- An error comes from `errors.New`, or from `fmt.Errorf` with a leading `%w`
+  and no other verb. The model has no identity of errors, so `==` on two errors
+  that are not `nil` is stuck. Step 6 of the plan adds it.
+- Interfaces other than `error`, function values, `defer` and a `range` over a
+  map or a string are stuck.
 -/
 namespace tolean.Go.Run
 
@@ -109,6 +112,8 @@ structure Program where
   inits : List Func := []
   /-- Every name that the package declares or imports. -/
   names : List String := []
+  /-- The paths of the packages that the files import under their own names. -/
+  imports : List String := []
   /-- The package variables that have their value: the outermost block of
   every function. -/
   globals : List (String × Nat × Ty) := []
@@ -634,6 +639,30 @@ def Calls.or : Calls → Calls → Calls
   | .no, .no => .no
   | _, _ => .maybe
 
+/-! ### Errors -/
+
+/-- The function that `x.m(args)` calls, when it is `errors.New`, or
+`fmt.Errorf` with a format that `Spec/Eval.lean` models. No variable hides the
+package. -/
+def errorCall (p : Program) (env : Env) : Expr → String → List Expr → Option Eval.PkgFn
+  | .ident _ x, m, args =>
+    if (env.find x).isSome || !p.imports.contains x then none
+    else match x, m, args with
+      | "errors", "New", [_] => some .errorsNew
+      | "fmt", "Errorf", [f, _] => if Eval.errorfFormat f then some .errorf else none
+      | _, _, _ => none
+  | _, _, _ => none
+
+/-- The error that the function makes from its arguments. It is not `nil`. -/
+def makeError (p : Program) : Eval.PkgFn → List TVal → Option Val
+  | .errorsNew, [v] => do
+    let .str s ← assignable p .string v | none
+    return .err (errorsNew s)
+  | .errorf, [_, v] => do
+    let .err e ← assignable p .error v | none
+    return .err (errorf e)
+  | _, _ => none
+
 mutual
 
 def callsIn (p : Program) (env : Env) : Expr → Calls
@@ -1016,6 +1045,9 @@ def call (p : Program) (fuel : Nat) (env : Env) (e : Expr) : M (List TVal) :=
     -- first. It is `(&x).m` when the receiver is a pointer and `x` is not, and
     -- `(*x).m` when only `x` is a pointer.
     | .selector _ x m =>
+      match errorCall p env x m args with
+      | some fn => return [(← ofOption (makeError p fn (← evalMulti p n env args)), .error)]
+      | none =>
       let o ← operand p n env x
       let (t, isPtr) ← ofOption (do methodBase (← o.type))
       let some (wantsPtr, fn) := p.methods.lookup (t, m) | stuck
@@ -1605,6 +1637,7 @@ def program (impl : Impl) (decls : List Decl) : Program :=
       | .type _ x _ _ => [x]
       | .value _ xs _ _ => xs
   { impl, names
+    imports := Eval.packageImports decls
     funcs := decls.filterMap fun
       -- Nothing can refer to a function `init` or `_`.
       | .func _ none name params results body =>

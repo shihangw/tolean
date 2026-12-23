@@ -3,7 +3,7 @@ import tolean.Go.Proof.RunStmt
 /-!
 The two interpreters agree on calls of basic functions.
 
-A package constant, `true` or `false` has the same value in both (`BasicName`,
+A package constant, `true`, `false` or `nil` has the same value in both (`BasicName`,
 `names_agree`). A basic function (`BasicFunc`) has parameters and one or
 more results of basic types, and a body of basic code. When each function that
 the package calls is basic, calls of them agree (`calls_agree`), also when they are recursive: a call in
@@ -112,9 +112,9 @@ theorem BasicResults.convert {rs : List Param} {ks : List Kind} {ts : List Ty}
     cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
     obtain ⟨hl, us, hus, h⟩ := ih hvs
     have ha := hv.assignable hk h2
-    refine ⟨by simp [hl], (w, t) :: us, ?_, .cons ha.2 h⟩
+    refine ⟨by simp [hl], (stored (w, u), t) :: us, ?_, .cons ha.2 h⟩
     rw [List.zip_cons_cons, List.mapM_cons]
-    have head : ofOption (assignable p t (w, u)) = pure w := by rw [ha.1]; rfl
+    have head : ofOption (assignable p t (w, u)) = pure (stored (w, u)) := by rw [ha.1]; rfl
     dsimp only
     rw [head, pure_bind, pure_bind, bind_apply, hus]
     rfl
@@ -161,13 +161,15 @@ theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty} (hg : p.globals = 
       simp only [hl, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
       exact hu
 
-/-- The constant `x` has the kind `k`, or `x` is `true` or `false` and the
-package does not declare it. `Spec/Eval.lean` keeps the values of constants,
+/-- The constant `x` has the kind `k`, or `x` is `true`, `false` or `nil` and
+the package does not declare it. `Spec/Eval.lean` keeps the values of constants,
 and `Spec/Run.lean` evaluates the expression at each use. The rules ask that
 the expression has that value. -/
 inductive BasicName (p : Program) (q : Eval.Program) (x : String) : Kind → Prop where
   | bool {d : Bool} : x = toString d → p.names.contains x = false → q.names.contains x = false →
     p.consts.lookup x = none → q.consts.lookup x = none → BasicName p q x .bool
+  | nil : x = "nil" → p.names.contains x = false → q.names.contains x = false →
+    p.consts.lookup x = none → q.consts.lookup x = none → BasicName p q x .nil
   | untyped {e : Expr} {te : Option Expr} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
       {n : Nat} :
     p.consts.lookup x = some (none, e) → q.consts.lookup x = some (te, v) →
@@ -202,6 +204,14 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
       · obtain rfl : x = "true" := hd
         rw [operand]
         simp [hR, h4, h2]
+  | nil hd h2 h3 h4 h5 =>
+    subst hd
+    refine ⟨.err none, .ptr none, .untypedNil, 2, ?_, fun _ => .nil, run fun s R m hR => ?_⟩
+    · simp only [Eval.global, h5, Eval.predeclared, h3]
+      rfl
+    · have h2 : ¬"nil" ∈ p.names := by simpa using h2
+      rw [operand]
+      simp [hR, h4, h2]
   | @untyped e te _ v w t n h2 h3 h4 h5 =>
     refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], h5, run fun s R m hR => ?_⟩
     rw [operand.eq_def]
@@ -210,7 +220,7 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
     rfl
   | @typed e te te' _ k' v w t s n h2 h3 h4 h5 h6 h7 h8 =>
     have ha := fun m => (h5 m).assignable h8 h7
-    refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], fun m => (ha m).2, run fun s R m hR => ?_⟩
+    refine ⟨v, stored (w, s), t, n + 2, by simp [Eval.global, h3], fun m => (ha m).2, run fun s R m hR => ?_⟩
     rw [operand.eq_def]
     simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, if_false, hR, h2, hg, pure_bind]
     rw [bind_apply, h4]
@@ -219,18 +229,18 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
 /-- Calls of basic functions agree. `p` has no package variables. -/
 theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Program}
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q x k)
-    (structs : StructsAgree p q S) (len : LenAgrees p q S)
+    (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree hg names
   induction f with
   | zero =>
-    refine ⟨names, structs, len, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, _, _, _, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, fn, h3, fun _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
-    refine ⟨names, structs, len, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hb⟩ := funcs g ks k hS
     refine ⟨h1, h2, fn, h3, fun vs ws m hv => ?_⟩
     have hl := hv.length

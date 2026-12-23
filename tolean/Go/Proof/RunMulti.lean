@@ -23,11 +23,11 @@ theorem untuple_tupleVal : ∀ {vs : List Eval.Val}, vs ≠ [] →
     simp only [List.length_cons] at this ⊢
     simp [Eval.tupleVal, Eval.untuple, this]
 
-theorem Results.vals {rs : List Kind} {vs : List Eval.Val} {ws : List TVal}
-    (h : Results p m rs vs ws) : Vals p m rs vs ws ∧ vs.length = rs.length := by
+theorem Results.length {rs : List Kind} {vs : List Eval.Val} {ws : List TVal}
+    (h : Results p m rs vs ws) : vs.length = rs.length := by
   induction h with
-  | nil => exact ⟨.nil, rfl⟩
-  | cons h _ ih => exact ⟨.cons (.inl rfl) h ih.1, by simp [ih.2]⟩
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
 
 theorem evalMulti_call (n : Nat) (R : Env) (s s' : Span) {g : String} (args : List Expr) {fn : Func}
     (hR : R.find g = none) (hg : p.funcs.lookup g = some fn) :
@@ -47,7 +47,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
-  obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2.2 g as ks hS
+  obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
   have hn := env g
   rw [hΓ] at hn
   have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
@@ -67,15 +67,15 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p Γ m E R) {es : List Expr}
     {ks : List Kind} (h : Several S Γ es ks) :
-    ∃ n, Runs (fun m => Vals p m ks) m (Eval.assignValues q f E ks.length es)
+    ∃ n, Runs (fun m => Results p m ks) m (Eval.assignValues q f E ks.length es)
       (evalMulti p n R es) := by
   cases h with
-  | @list _ _ ks' h0 h1 h2 hb ht =>
+  | list h0 h1 hb =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ =>
       rw [Eval.assignValues, if_pos h1]
-      · exact Runs.multi (args_agree env h1 h2
-          (fun i h h' _ env => eval_agrees calls (hb i h h') env) ht)
+      · exact Runs.multi (list_agrees env h1
+          fun i h h' _ env => eval_agrees calls (hb i h h') env)
       · simp
   | call h0 hS hΓ h1 h2 ha ht =>
     obtain ⟨n, h⟩ := results_agree calls env hS hΓ h1 h2 ha ht
@@ -85,7 +85,7 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     · trivial
     · exact h
     · obtain ⟨ws, m', h, ⟨vs, rfl, hv⟩, hm⟩ := h
-      obtain ⟨hv, hl⟩ := hv.vals
+      have hl := hv.length
       have := untuple_tupleVal (vs := vs) (by rintro rfl; simp at hl; omega)
       rw [hl] at this
       simp only [Core.Res.andThen, this, Core.Res.lift]
@@ -145,11 +145,6 @@ theorem declare_prefix {R R' : Env} {x : String} {w : Memory.Val} {t : Ty} {m' :
     cases R <;> simp only [pure_apply, Option.some.injEq, Prod.mk.injEq] at h <;>
       exact h.2 ▸ List.prefix_append _ _
 
-theorem Takes.eq_ofVar {k k' : Kind} (h : Takes k k') (hk : k ≠ .const) : k = k'.ofVar := by
-  rcases h with rfl | ⟨rfl, rfl⟩
-  · cases k' <;> first | rfl | exact absurd rfl hk
-  · rfl
-
 /-- One step of a `:=`, as `assignAll` runs it. -/
 def defineOne (p : Program) (env : Env) : Expr × TVal → M Env := fun (l, v) => do
   let .ident _ x := l | stuck
@@ -176,9 +171,9 @@ theorem Ctx.declare_lookup (Γ : Ctx) {x y : String} (k : Kind) (h : y ≠ x) :
 /-- Declare the variables of `a, b := …` in both. -/
 theorem define_all (hw : p.impl.width = 64) : ∀ {ls : List Expr} {names : List String}
     {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} {Γ : Ctx} {E : Eval.Env} {R : Env}
-    {m : Store}, Eval.lhsNames ls = some names → names.length = ks.length → .const ∉ ks →
+    {m : Store}, Eval.lhsNames ls = some names → names.length = ks.length → .nil ∉ ks →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
-      Vals p m ks vs ws → State p b m Γ E R →
+      Results p m ks vs ws → State p b m Γ E R →
       ls.length = ws.length ∧ ∃ R' m', (ls.zip ws).foldlM (defineOne p) R m = some (.ok R', m') ∧
         State p b m' (Γ.declareAll names ks) (Eval.pushAll (Eval.bindings names vs) E) R' ∧
         Extends Γ (Γ.declareAll names ks) R R'
@@ -193,12 +188,11 @@ theorem define_all (hw : p.impl.width = 64) : ∀ {ls : List Expr} {names : List
     obtain ⟨names, hl, rfl⟩ := hl
     cases hv with
     | nil => simp at hk
-    | @cons k k' v w t ks vs ws ht hh hvs =>
+    | @cons k v w t ks vs ws hh hvs =>
     simp only [List.mem_cons, not_or] at hc
     obtain ⟨hne, hf⟩ := hn x List.mem_cons_self
-    obtain ⟨u, hu, hty⟩ := hh.defaultType hw
-    rw [← ht.eq_ofVar (Ne.symm hc.1)] at hty
-    have ha := hh.assignable ht hty
+    obtain ⟨u, hu, hty⟩ := hh.defaultType hw (Ne.symm hc.1)
+    have ha := hh.first (Ne.symm hc.1) hty
     have hR := s.head (head_none hf)
     have hhead : ∀ {R' m'}, Run.declare R x w u m = some (.ok R', m') →
         defineOne p R (.ident sx x, w, t) m = some (.ok R', m') := by
@@ -216,10 +210,10 @@ theorem define_all (hw : p.impl.width = 64) : ∀ {ls : List Expr} {names : List
     · have hd' : x ∉ names ∧ (names.filter (· ≠ "_")).Nodup := by
         simpa [hx] using hd
       obtain ⟨R₁, m₁, hdc, s₁, he₁⟩ := s.declare hx hne ha.2 hty
-      obtain ⟨h1, R', m', h2, s', he⟩ := define_all hw (Γ := Γ.declare x k) hl (by simpa using hk)
+      obtain ⟨h1, R', m', h2, s', he⟩ := define_all hw (Γ := Γ.declare x k.ofVar) hl (by simpa using hk)
         hc.2 hd'.2 (fun y h => by
           obtain ⟨h1, h2⟩ := hn y (List.mem_cons_of_mem _ h)
-          exact ⟨h1, by rw [Ctx.declare_lookup Γ k (by rintro rfl; exact hd'.1 h)]; exact h2⟩)
+          exact ⟨h1, by rw [Ctx.declare_lookup Γ k.ofVar (by rintro rfl; exact hd'.1 h)]; exact h2⟩)
         (hvs.mono (.of_prefix (declare_prefix hdc))) s₁
       refine ⟨by simp [h1], R', m', ?_, by simpa [Ctx.declareAll, Eval.bindings, hx, Eval.pushAll]
         using s', by simpa [Ctx.declareAll, hx] using he₁.trans he⟩

@@ -94,6 +94,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
+    | err | nil => exact ⟨.error, rfl⟩
     | strct | slice => cases hk
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has ht
@@ -125,7 +126,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     rw [evalCode, Eval.execStmt] at h
     obtain ⟨_, h⟩ := withValue_cont h
     cases h
-  | @rets _ _ es h =>
+  | @rets _ _ es _ h _ =>
     intro _ _ E E' h'
     simp only [Code.on] at h'
     rw [evalCode] at h'
@@ -144,15 +145,15 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.defineAll h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assignAll h1 h2 h3 h4 =>
+  | assignAll h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
-      (.some (.assignAll h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      (.some (.assignAll h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | assign h1 h2 h3 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -214,7 +215,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         obtain ⟨_, _, _, hv, ht'⟩ := kind_value p (k := k) (by
           cases tag with
           | none => obtain rfl : k = .bool := ht; rfl
-          | some _ => exact ht.2)
+          | some _ => exact ht.2.1)
         exact ihc _ _ _ hv ht' (by simpa [Code.continues] using hc) (congrArg (leave _) h)
       · cases h
   | count hh safe hl =>

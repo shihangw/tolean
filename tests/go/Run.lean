@@ -80,3 +80,15 @@ private def packageResult (decls : String) : String :=
 #guard packageResult "const iota = 10\nfunc F() int { const x = iota; return x }" == "10"
 #guard packageResult ("func F() int {\nconst (\na = iota\niota = 99\nb = iota\n)\n" ++
   "return a*1000 + b }") == "99"
+
+-- Two errors that are not `nil` have an identity that the model leaves out.
+#guard packageResult ("import \"errors\"\nfunc F() int { a, b := errors.New(\"x\"), " ++
+  "errors.New(\"x\"); if a == b { return 1 }; return 0 }") == "stuck"
+
+-- `errors.New` has its meaning only from the package `errors`, and a variable
+-- hides that package.
+#guard packageResult ("import \"example.com/errors\"\n" ++
+  "func F() int { if errors.New(\"x\") != nil { return 1 }; return 0 }") == "stuck"
+#guard packageResult ("import \"errors\"\ntype t struct{}\nfunc (t) New(s string) error { return nil }\n" ++
+  "func F() int { a := errors.New(\"x\"); errors := t{}; b := errors.New(\"x\")\n" ++
+  "if a != nil && b == nil { return 1 }; return 0 }") == "1"

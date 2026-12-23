@@ -236,7 +236,7 @@ theorem start_elem {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb s₁ sx
   refine ⟨_, _, _, ?_, s', by simp, rfl⟩
   have hdi : defaultType p int = some int := defaultType_scalar (k := .int) hint
   have hai := assignable_index hint i
-  have hae := (hv.assignable (.inl rfl) h.elem.holds).1
+  have hae := (hv.same h.elem.holds).1
   simp [roundHead, bind_apply, hw, ofRes, assignAll, hdi, hai, ofOption, declare, hae,
     defaultType_scalar h.elem] at hd ⊢
   exact hd
@@ -299,7 +299,7 @@ theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy s
   obtain ⟨hd', s''⟩ := s'.new h3 h4 (hx.mono (.of_prefix (List.prefix_append _ _))) h.elem.holds
   refine ⟨_, _, _, ?_, s'', by simp; omega,
     bothBody_eq q f sb sr sy sx s₁ ss hys hE (List.getElem?_eq_getElem hi)⟩
-  have hae := (hx.assignable (.inl rfl) h.elem.holds).1
+  have hae := (hx.same h.elem.holds).1
   simp [roundHead, hw, ofRes, bind_apply, assignAll, defaultType_scalar (k := .int) hint, assignable_index hint,
     ofOption, hd, hd', hae, defaultType_scalar h.elem, List.lookup_cons,
     beq_eq_false_iff_ne.mpr (Ne.symm hyx), map_apply]

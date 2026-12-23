@@ -75,6 +75,8 @@ var functions = map[string]func() int{
 	"InitShadowed":          InitShadowed,
 	"GlobalWrites":          GlobalWrites,
 	"ShadowsPackage":        ShadowsPackage,
+	"Errors":                Errors,
+	"ErrorValues":           ErrorValues,
 }
 
 // kinds gives the interpreter's name for a panic, by a part of the message

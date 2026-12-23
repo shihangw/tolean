@@ -165,8 +165,8 @@ the checks that this model replaces.
    `tolean/Go/Proof/RunCall.lean` proves this for functions with one or
    more results, whose bodies have assignments, declarations, `if`,
    `switch`, counted, condition-only and `range` loops and calls, on
-   integers, strings and booleans and on structs and slices of them, with
-   package constants. The bodies only read slices. Errors and package
+   integers, strings, booleans and errors and on structs and slices of
+   them, with package constants. The bodies only read slices. Package
    variables are next, and then changes to slices.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
