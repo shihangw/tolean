@@ -9,7 +9,7 @@ NEVER diverge from the official specification. No exception for coverage, conven
 
 Authority:
 - Go: The Go Programming Language Specification (https://go.dev/ref/spec). For a modeled standard-library call: that package's official documentation.
-- TypeScript: the editions and sections recorded in `tolean/TypeScript/Spec/Edition.lean`.
+- TypeScript: the editions and sections recorded in `tolean/TypeScript/Edition.lean`.
 - A compiler or runtime (`gc`, `go run`, `tsc`, `node`) is evidence, never authority. Differential tests find bugs; they do not define behavior.
 
 Rules:
