@@ -1,4 +1,5 @@
 import tolean.Go.Proof.RunRange
+import tolean.Go.Proof.RunWriter
 
 /-!
 The two interpreters agree on condition-only loops.
@@ -100,12 +101,40 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
   obtain ⟨w, _, hv⟩ := zero_has ht
   exact ⟨_, w, t, hv.any (m := []) (ofVar_scalar hk), ht⟩
 
-theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
-    (h : BasicCode p q S κ Γ c Γ') : c.continues = false → ∀ {v : Eval.Val} {E E' : Eval.Env},
+theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
+    (h : BasicCode p q S κ Γ c c' Γ') : c.continues = false → ∀ {v : Eval.Val} {E E' : Eval.Env},
       evalCode q f E (c.on v) ≠ some (.cont E') := by
   induction h with
   | nil => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.exec] at h; cases h
-  | @cons _ _ _ st ss _ _ ih₁ ih₂ =>
+  | @defineCall _ _ sp s ls e names ts ks ss ss' h1 h0 hk _ _ _ hh hW _ ih =>
+    intro hc _ E E' h
+    have hcont : ∀ (xs ts : List String), Eval.stmtsContinue (backs s xs ts ++ ss) = Eval.stmtsContinue ss := by
+      intro xs
+      induction xs with
+      | nil => intro ts; rfl
+      | cons x xs ih =>
+        intro ts
+        cases ts with
+        | nil => rfl
+        | cons t ts => simp [backs, Eval.stmtsContinue, Eval.stmtContinues, ih]
+    simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff, hcont] at hc ih
+    simp only [Code.on, evalCode] at h ih
+    rw [← List.cons_append, exec_append] at h
+    rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] ::
+      backs s (S.state.map (·.1)) ts) with _ | o <;> rw [hx] at h
+    · cases h
+    · rcases define_ends q f sp s e (lhsNames_append h1 (lhsNames_idents s ts))
+        (two_names h0 hW hh.1) _ ts hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
+      · exact ih (v := .int 0) hc.2 h
+      · cases h
+  | @retCall _ sp s e rs ts ks ss ss' h0 _ _ _ hh hW _ =>
+    intro _ _ E E' h
+    simp only [Code.on, evalCode] at h
+    rcases retCall_ends q f sp s e (lhsNames_append (lhsNames_idents s rs) (lhsNames_idents s ts))
+      (two_names h0 hW hh.1) _ ts (by
+        have := two_names h0 hW (ts := S.state.map (·.1)) (by simp)
+        simpa using this) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @cons _ _ _ st _ ss _ _ _ ih₁ ih₂ =>
     intro hc _ E E' h
     simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂
     simp only [Code.on, evalCode] at h ih₁ ih₂
@@ -126,7 +155,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     rw [evalCode, Eval.execStmt] at h
     obtain ⟨_, h⟩ := withValue_cont h
     cases h
-  | @rets _ _ es _ h _ =>
+  | @rets _ _ es _ _ h _ =>
     intro _ _ E E' h'
     simp only [Code.on] at h'
     rw [evalCode] at h'
@@ -141,6 +170,14 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
       rw [Eval.execStmt] at h'
       obtain ⟨_, h'⟩ := withValue_cont h'
       cases h'
+  | assignCall h1 h2 h3 h4 h5 h6 h7 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.assignCall h1 h2 h3 h4 h5 h6 h7)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @exprCall _ sp s _ _ h =>
+    intro _ _ E E' h'
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.exprCall (sp := sp) (s := s) h)) f E h' with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | defineAll h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
@@ -149,14 +186,20 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.assignAll h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @retState _ sp s es _ hr _ _ =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode] at h
+    rcases ret_cases q f sp (es := es ++ (S.start.returned.map (·.1)).map (.ident s))
+      (by simp [hr]) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.define ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assign h1 h2 h3 h4 =>
+  | assign h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | assignField h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -177,7 +220,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     simp only [Code.on] at h
     rw [evalCode, Eval.execStmt] at h
     simp [hz] at h
-  | @ite _ _ _ _ sp i els c body hs hi _ _ _ _ ihb ihe =>
+  | @ite _ _ _ _ sp i els _ c body _ hs hi _ _ _ _ ihb ihe =>
     intro hc _ E E' h
     simp only [Code.continues, Eval.stmtContinues, Bool.or_eq_false_iff] at hc ihb ihe
     have main : ∀ {E E'}, Eval.execStmt q f E (.ifStmt sp none c body els) ≠ some (.cont E') := by
@@ -201,7 +244,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         · obtain ⟨_, h⟩ := leave_cont h
           exact main h
         · cases h
-  | @switch _ _ sp bsp i tag k cs hs hi ht hb _ ihc =>
+  | @switch _ _ sp bsp i tag k cs _ hs hi ht hb _ ihc =>
     intro hc _ E E' h
     simp only [Code.on, evalCode] at h
     rw [eval_switch_init] at h
@@ -271,7 +314,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     simp only [Code.on, evalCode, Eval.execClauses] at h ih
     simp only [Code.continues, Eval.clausesContinue, Bool.or_eq_false_iff] at hc
     exact ih (by simp [Code.continues, hc]) h
-  | @case _ _ _ _ _ _ _ es body cs dflt _ _ _ _ ihb ihc =>
+  | @case _ _ _ _ _ _ _ es body _ cs _ dflt _ _ _ _ _ ihb ihc =>
     intro hc v E E' h
     simp only [Code.continues, Eval.clausesContinue, Bool.or_eq_false_iff] at hc ihb ihc
     simp only [Code.on, evalCode] at h ihb ihc
@@ -353,16 +396,6 @@ theorem whileLoop_cons (q : Eval.Program) (f : Nat) {x : String} {ss : List Stmt
   all_goals try rfl
   all_goals simp [Eval.Outcome.toLoop, loopOut, ins_drop this]
 
-theorem exec_append (q : Eval.Program) (f : Nat) : ∀ (as bs : List Stmt) (E : Eval.Env),
-    Eval.exec q f E (as ++ bs) = match Eval.exec q f E as with
-      | some (.normal E') => Eval.exec q f E' bs
-      | x => x
-  | [], bs, E => by rw [Eval.exec.eq_def q f E []]; rfl
-  | a :: as, bs, E => by
-    rw [List.cons_append, Eval.exec, Eval.exec]
-    rcases Eval.execStmt q f E a with _ | ⟨E' | _ | _ | _ | _⟩ <;> try rfl
-    exact exec_append q f as bs E'
-
 /-- The conditions of `whileForm` on the body. -/
 theorem whileForm_inv {sp sb sc sx : Span} {x : String} {stop : Expr} {ss : List Stmt}
     (h : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome) :
@@ -415,7 +448,7 @@ theorem fresh_empty (R : Env) : freshCopies ([] :: R) = pure ([] :: R) := by
 
 /-- The iterations of `for x < stop { …; x++ }` from `x = i`. -/
 theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt}
+    {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt} {body' : Stmt}
     {sb sc sx sp : Span}
     (hf : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome)
     (hr : Eval.boundReads stop = some reads)
@@ -427,19 +460,19 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hc : ∀ {E E' : Eval.Env}, Eval.exec q f E ss ≠ some (.cont E'))
     (body : ∀ {m : Store} {E : Eval.Env} {R : Env}, State p b m ([] :: Γ) E R → ∃ n,
       Ends p b κ ([] :: Γ) ([] :: Γ) R (Eval.execStmt q f E (.block sb ss))
-        (exec p n R (.block sb ss) m))
+        (exec p n R body' m))
     {hi : Int} (hhi : InRange hi) : ∀ (d : Nat) {i : Int} {m : Store} {E : Eval.Env},
       (hi - i).toNat = d → State p b m ([] :: Γ) E ([] :: R) → E.lookup x = some (.int i) →
       InRange i → Eval.eval q f E stop = some (.ok (.int hi)) →
       ∃ n, Closed p b κ Γ R (whileLoop q f x ss E (upTo i hi))
-        (loop p n ([] :: R) (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss) m) := by
+        (loop p n ([] :: R) (some (.binary sc "<" (.ident sx x) stop)) none body' m) := by
   have test : ∀ {i : Int} {m : Store} {E : Eval.Env}, State p b m ([] :: Γ) E ([] :: R) →
       E.lookup x = some (.int i) → Eval.eval q f E stop = some (.ok (.int hi)) →
       ∃ t m', m <+: m' ∧ ∃ n, eval p n ([] :: R) (.binary sc "<" (.ident sx x) stop) m =
         some (.ok (.bool (decide (i < hi)), t), m') := by
     intro i m E s hx hs
     have hc : Basic S (Γ.flatten.lookup ·) (.binary sc "<" (.ident sx x) stop) .bool :=
-      .binary rfl hk (.var hΓ) hb
+      .binary rfl hk (.var hΓ (by simp)) hb
     have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) =
         some (.ok (.bool (decide (i < hi)))) := by
       rw [Eval.eval]
@@ -478,10 +511,10 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     simp only [iteration]
     have go := fun {P : Option (Except Panic Flow × Store) → Prop} (st : Stable P)
       {r : Flow × Env} {m₁ : Store}
-      (h : exec p n₁ ([] :: R) (.block sb ss) m₀ = some (.ok r, m₁)) =>
-      run_step st (exec_mono ([] :: R) (.block sb ss))
+      (h : exec p n₁ ([] :: R) body' m₀ = some (.ok r, m₁)) =>
+      run_step st (exec_mono ([] :: R) body')
         (after_mono (p := p) ([] :: R) (.binary sc "<" (.ident sx x) stop) none
-          (.block sb ss)) ⟨n₁, h⟩
+          body') ⟨n₁, h⟩
     rcases hx' : Eval.exec q f E ss with _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx'] at h₁ hcl
     · exact ⟨0, trivial⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁

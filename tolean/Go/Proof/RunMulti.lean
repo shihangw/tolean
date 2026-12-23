@@ -47,7 +47,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
-  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
+  obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2 g as ks hS
   have hn := env.2.1 g
   rw [hΓ] at hn
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
@@ -234,11 +234,11 @@ inductive Places (R : Env) : List String → List Operand → Prop where
 inductive Targets (G : Start) (Γ : Ctx) : List String → List Kind → Prop where
   | nil : Targets G Γ [] []
   | cons {x : String} {k : Kind} {xs : List String} {ks : List Kind} :
-    x = "_" ∨ Γ.flatten.lookup x = some k ∧ G.Writes x → Targets G Γ xs ks → Targets G Γ (x :: xs) (k :: ks)
+    x = "_" ∨ Γ.flatten.lookup x = some k ∧ k ≠ .nil ∧ G.Writes x → Targets G Γ xs ks → Targets G Γ (x :: xs) (k :: ks)
 
 theorem targets {G : Start} {Γ : Ctx} : ∀ {names : List String} {ks : List Kind}, names.length = ks.length →
     (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
-      Γ.flatten.lookup names[i] = some ks[i] ∧ G.Writes names[i]) → Targets G Γ names ks
+      Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i] ≠ .nil ∧ G.Writes names[i]) → Targets G Γ names ks
   | [], [], _, _ => .nil
   | _ :: _, _ :: _, hl, h => .cons (h 0 (by simp) (by simp)) (targets (by simpa using hl)
       fun i h1 h2 => h (i + 1) (by simpa using h1) (by simpa using h2))
@@ -265,7 +265,7 @@ theorem places {Γ : Ctx} {R : Env} (s : State p b m Γ E R) : ∀ {ls : List Ex
         simp
       rw [List.length_cons, operands, h1, pure_bind, bind_apply, ho]
       rfl
-    · obtain ⟨_, _, a, t, _, hR, _, _, h1, _⟩ := s.find (hx.resolve_left e).1 sx ls.length
+    · obtain ⟨_, _, a, t, _, hR, _, _, h1, _⟩ := s.find (hx.resolve_left e).1 (hx.resolve_left e).2.1 sx ls.length
       refine ⟨_, ?_, .var e hR hp⟩
       rw [List.length_cons, operands, h1, pure_bind, bind_apply, ho]
       rfl
@@ -294,9 +294,9 @@ theorem assign_all {Γ : Ctx} {R : Env} {names : List String} {os : List Operand
     intro ks vs ws m E ht hv s
     cases ht with | cons hx' ht =>
     cases hv with | @cons _ _ v _ _ _ _ _ hk hh hv =>
-    obtain ⟨hΓ, hwr⟩ := hx'.resolve_left hx
-    obtain ⟨_, _, _, _, hE, _⟩ := s.find hΓ default 0
-    obtain ⟨m₁, ho, s₁, har⟩ := s.assign_arrays hΓ hwr hh hk hR
+    obtain ⟨hΓ, hkn, hwr⟩ := hx'.resolve_left hx
+    obtain ⟨_, _, _, _, hE, _⟩ := s.find hΓ hkn default 0
+    obtain ⟨m₁, ho, s₁, har⟩ := s.assign_arrays hΓ hkn hwr hh hk hR
     obtain ⟨hl, m', E', h1, h2, s'⟩ := ih ht (hv.mono har) s₁
     refine ⟨by simp [hl], m', E', ?_, ?_, s'⟩
     · rw [List.zip_cons_cons, List.forM_eq_forM, List.forM_cons, bind_apply]

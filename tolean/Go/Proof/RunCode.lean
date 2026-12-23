@@ -16,7 +16,8 @@ a store. `State` relates the two: each variable has its own object, with the
 same value. `Ends` says that a run ends in the same way in both. This file also
 has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean`,
 `Proof/RunRange.lean` and `Proof/RunWhile.lean` have those of loops,
-`Proof/RunMulti.lean` has several values at once,
+`Proof/RunMulti.lean` has several values at once, `Proof/RunWriter.lean` has calls
+that change package variables,
 `Proof/RunStmt.lean` has the theorem for code, and `Proof/RunCall.lean` has
 that for calls.
 -/
@@ -32,11 +33,41 @@ open tolean.Go.Eval (BinOp AssignKind)
 def Distinct (p : Program) : Prop :=
   ∀ {x y r r'}, p.globals.lookup x = some r → p.globals.lookup y = some r' → x ≠ y → r.1 ≠ r'.1
 
+/-- `Spec/Eval.lean` keeps results of some calls in variables that the Go code does
+not have (`Eval.stateName`), and `Spec/Run.lean` has no such variables. Their kind
+in a context is that of `nil`, which no variable of the code has. -/
+def Kind.hidden : Kind → Bool
+  | .nil => true
+  | _ => false
+
+/-- The variables of the code. -/
+def visible (Γ : List (String × Kind)) : List (String × Kind) := Γ.filter (!·.2.hidden)
+
+theorem Kind.not_hidden {k : Kind} (h : k ≠ .nil) : k.hidden = false := by
+  cases k <;> first | rfl | exact absurd rfl h
+
+theorem Holds.ne_nil {p : Program} {k : Kind} {t : Ty} (h : Holds p k t) : k ≠ .nil := by
+  rintro rfl
+  exact h
+
+@[simp] theorem visible_nil : visible [] = [] := rfl
+
+theorem visible_append (Γ Δ : List (String × Kind)) :
+    visible (Γ ++ Δ) = visible Γ ++ visible Δ := List.filter_append ..
+
+theorem visible_cons {x : String} {k : Kind} (h : k ≠ .nil) (Γ : List (String × Kind)) :
+    visible ((x, k) :: Γ) = (x, k) :: visible Γ := by
+  simp [visible, Kind.not_hidden h]
+
+theorem visible_hidden (x : String) (Γ : List (String × Kind)) :
+    visible ((x, .nil) :: Γ) = visible Γ := by
+  simp [visible, Kind.hidden]
+
 /-- `Vars p m Γ E R`: the variables `R` of the store interpreter have in the
 store `m` the values that `E` has, in the same order, and the kinds of `Γ`.
 The variables of the package come after them in `R`, and `Γ` and `E` have those
 that code changes. No two have the same address, so an assignment changes one
-of them. -/
+of them. `R` does not have the hidden variables of `Γ`. -/
 inductive Vars (p : Program) (m : Store) :
     List (String × Kind) → Eval.Env → List (String × Nat × Ty) → Prop where
   | nil {Γ : List (String × Kind)} {E : Eval.Env} :
@@ -45,6 +76,9 @@ inductive Vars (p : Program) (m : Store) :
     {Γ : List (String × Kind)} {E : Eval.Env} {R : List (String × Nat × Ty)} :
     x ≠ "_" → x ≠ "" → load m { addr := a } = some w → Has p m k v w t → Holds p k t →
       (∀ r ∈ R, r.2.1 ≠ a) → Vars p m Γ E R → Vars p m ((x, k) :: Γ) ((x, v) :: E) ((x, a, t) :: R)
+  | hidden {x : String} {v : Eval.Val} {Γ : List (String × Kind)} {E : Eval.Env}
+    {R : List (String × Nat × Ty)} :
+    Vars p m Γ E R → Vars p m ((x, .nil) :: Γ) ((x, v) :: E) R
 
 variable {p : Program} {m m' : Store} {S : Sigs} {κ : List Kind} {Γ : List (String × Kind)} {E : Eval.Env}
   {R : List (String × Nat × Ty)}
@@ -109,10 +143,11 @@ theorem Vars.length (h : Vars p m Γ E R) : E.length = Γ.length := by
   induction h with
   | nil _ _ hs => simpa using congrArg List.length hs.names
   | cons _ _ _ _ _ _ _ ih => simp [ih]
+  | hidden _ ih => simp [ih]
 
 /-- What `Vars` says about one variable. -/
-theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k) :
-    x ≠ "_" ∧ x ≠ "" ∧ ∃ v w a t, E.lookup x = some v ∧ R.lookup x = some (a, t) ∧
+theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
+    (hk : k ≠ .nil) : x ≠ "_" ∧ x ≠ "" ∧ ∃ v w a t, E.lookup x = some v ∧ R.lookup x = some (a, t) ∧
       load m { addr := a } = some w ∧ Has p m k v w t ∧ Holds p k t := by
   induction h with
   | nil _ _ hs => exact hs.value hx
@@ -123,6 +158,14 @@ theorem Vars.find (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup 
       simp only [beq_self_eq_true, Option.some.injEq] at hx ⊢
       subst hx
       exact ⟨h1, h2, _, _, _, _, rfl, rfl, hl, hv, ht⟩
+    · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
+      exact ih hx
+  | @hidden y _ _ _ _ _ ih =>
+    simp only [List.lookup_cons] at hx ⊢
+    by_cases e : x = y
+    · subst e
+      simp at hx
+      exact absurd hx.symm hk
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
 
@@ -137,21 +180,30 @@ theorem Vars.none (h : Vars p m Γ E R) {x : String} (hx : Γ.lookup x = none) :
       simp at hx
     · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
       exact ih hx
+  | @hidden y _ _ _ _ _ ih =>
+    simp only [List.lookup_cons] at hx ⊢
+    by_cases e : x = y
+    · subst e
+      simp at hx
+    · simp only [beq_eq_false_iff_ne.mpr e] at hx ⊢
+      exact ih hx
 
 theorem Vars.env {R : Env} (h : Vars p m Γ E R.flatten) {G : Start} (hG : G.In m)
-    (hs : ∀ x k, G.shared.lookup x = some k → Γ.lookup x = some k ∧ R.find x = p.globals.lookup x) :
+    (hs : ∀ x k, G.shared.lookup x = some k → Γ.lookup x = some k ∧ k ≠ .nil ∧
+      R.find x = p.globals.lookup x) :
     EnvAgrees p G (Γ.lookup ·) m E R := by
   refine ⟨hG, fun x => ?_, fun x k hx => ?_⟩
   · dsimp only
     split
     · next k hx =>
-      obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, _⟩ := h.find hx
+      intro hk
+      obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, _⟩ := h.find hx hk
       exact ⟨h1, v, w, a, t, hv, by rw [find_eq, ha], hl, hh⟩
     · next hx => rw [find_eq]; exact h.none hx
-  · obtain ⟨h1, h2⟩ := hs x k hx
-    obtain ⟨_, h3, _, _, _, _, _, hr, _, _, ht⟩ := h.find h1
+  · obtain ⟨h1, hk, h2⟩ := hs x k hx
+    obtain ⟨_, h3, _, _, _, _, _, hr, _, _, ht⟩ := h.find h1 hk
     rw [← find_eq, h2] at hr
-    exact ⟨h1, h3, h2, fun r hr' => by
+    exact ⟨h1, hk, h3, h2, fun r hr' => by
       obtain rfl := Option.some.inj (hr.symm.trans hr')
       exact ht⟩
 
@@ -164,6 +216,7 @@ theorem Vars.mono (h : Vars p m Γ E R) (ha' : Arrays m m')
     refine .cons h1 h2 ?_ (hv.mono ha') ht ha (ih fun r hr => hm r (List.mem_cons_of_mem _ hr))
     rw [hm _ List.mem_cons_self]
     exact hl
+  | hidden _ ih => exact .hidden (ih hm)
 
 theorem Vars.addr (h : Vars p m Γ E R) : ∀ r ∈ R, r.2.1 < m.length := by
   have key : ∀ {a : Nat}, (load m { addr := a }).isSome → a < m.length := by
@@ -179,10 +232,11 @@ theorem Vars.addr (h : Vars p m Γ E R) : ∀ r ∈ R, r.2.1 < m.length := by
     rcases List.mem_cons.mp hr with rfl | hr
     · exact key (by simp [hl])
     · exact ih r hr
+  | hidden _ ih => exact ih
 
 /-- The innermost variable, when `R` has more than those of the package. -/
 theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
-    (h : Vars p m ((x, k) :: Γ) E (r :: R)) (hg : p.globals.length ≤ R.length) :
+    (h : Vars p m ((x, k) :: Γ) E (r :: R)) (hk : k ≠ .nil) (hg : p.globals.length ≤ R.length) :
     ∃ v w a t E', E = (x, v) :: E' ∧ r = (x, a, t) ∧ x ≠ "_" ∧ x ≠ "" ∧
       load m { addr := a } = some w ∧ Has p m k v w t ∧ Holds p k t ∧ (∀ r ∈ R, r.2.1 ≠ a) ∧
       Vars p m Γ E' R := by
@@ -193,6 +247,7 @@ theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
     simp only [List.cons.injEq] at he
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨_, _, _, _, _, rfl, rfl, h1, h2, hl, hv, ht, ha, h⟩
+  | hidden => exact absurd rfl hk
 
 /-- Declare a variable. -/
 theorem Vars.declare (h : Vars p m Γ E R) {x : String} {k : Kind} {v : Eval.Val} {w : Memory.Val}
@@ -232,7 +287,7 @@ theorem lookup_set_ne {x y : String} {v : Eval.Val} (h : y ≠ x) : ∀ {E : Eva
 
 /-- Assign to a variable. -/
 theorem Vars.assign (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.lookup x = some k)
-    {v : Eval.Val} {w : Memory.Val} (hv : ∀ t, Holds p k t → Has p m k v w t) :
+    (hk : k ≠ .nil) {v : Eval.Val} {w : Memory.Val} (hv : ∀ t, Holds p k t → Has p m k v w t) :
     ∃ a t m', Arrays m m' ∧ R.lookup x = some (a, t) ∧ Holds p k t ∧ store m { addr := a } w = some m' ∧
       Vars p m' Γ (E.set x v) R := by
   have key : ∀ {a : Nat} {w₀ : Memory.Val}, load m { addr := a } = some w₀ →
@@ -285,17 +340,28 @@ theorem Vars.assign (h : Vars p m Γ E R) {x : String} {k : Kind} (hx : Γ.looku
       obtain ⟨b, s, m', har, hb, hs, hm, h'⟩ := ih hx
       refine ⟨b, s, m', har, hb, hs, hm, ?_⟩
       have hne : a ≠ b := fun e => ha _ (mem_of_lookup hb) e.symm
-      obtain ⟨_, _, _, w₁, b', s', _, hb', hw₁, hv₁, _⟩ := h.find hx
+      obtain ⟨_, _, _, w₁, b', s', _, hb', hw₁, hv₁, _⟩ := h.find hx hk
       obtain ⟨rfl, rfl⟩ : b = b' ∧ s = s' := by simpa [hb] using hb'
       obtain ⟨_, hs', _, other⟩ := key hw₁ hv₁.not_array
       have : m' = m.set b (.var w) := by rw [hs'] at hm; exact (Option.some.inj hm).symm
       subst this
       simp only [Eval.Env.set, beq_eq_false_iff_ne.mpr (Ne.symm e)]
       exact .cons h1 h2 (by rw [other a hne]; exact hl) (hu.mono har) ht ha h'
+  | @hidden y _ _ _ _ _ ih =>
+    simp only [List.lookup_cons] at hx
+    by_cases e : x = y
+    · subst e
+      simp at hx
+      exact absurd hx.symm hk
+    · simp only [beq_eq_false_iff_ne.mpr e] at hx
+      obtain ⟨b, s, m', har, hb, hs, hm, h'⟩ := ih hx
+      refine ⟨b, s, m', har, hb, hs, hm, ?_⟩
+      simp only [Eval.Env.set, beq_eq_false_iff_ne.mpr (Ne.symm e)]
+      exact .hidden h'
 
 /-- Leave the innermost variables. -/
 theorem Vars.drop {Δ : List (String × Kind)} {S : List (String × Nat × Ty)}
-    (h : Vars p m (Δ ++ Γ) E (S ++ R)) (hl : S.length = Δ.length)
+    (h : Vars p m (Δ ++ Γ) E (S ++ R)) (hl : S.length = (visible Δ).length)
     (hg : p.globals.length ≤ R.length) :
     Vars p m Γ (E.drop Δ.length) R := by
   induction Δ generalizing E S with
@@ -303,15 +369,23 @@ theorem Vars.drop {Δ : List (String × Kind)} {S : List (String × Nat × Ty)}
     obtain rfl : S = [] := List.eq_nil_of_length_eq_zero hl
     exact h
   | cons d Δ ih =>
-    cases S with
-    | nil => cases hl
-    | cons s S =>
-      generalize he : s :: S ++ R = R' at h
+    obtain ⟨x, k⟩ := d
+    by_cases hk : k = .nil
+    · subst hk
+      rw [visible_hidden] at hl
+      generalize he : S ++ R = R' at h
       cases h with
-      | nil => have := congrArg List.length he; simp at this; omega
-      | cons _ _ _ _ _ _ h =>
-        simp only [List.cons_append, List.cons.injEq] at he
-        exact ih (he.2 ▸ h) (by simpa using hl)
+      | nil _ _ hs =>
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hs.value (x := x) (k := .nil) (by simp)
+        exact absurd rfl ht.ne_nil
+      | cons _ _ _ _ ht => exact absurd rfl ht.ne_nil
+      | hidden h => exact ih (S := S) (he ▸ h) hl
+    · rw [visible_cons hk] at hl
+      cases S with
+      | nil => cases hl
+      | cons s S =>
+        obtain ⟨_, _, _, _, E', rfl, _, _, _, _, _, _, _, h⟩ := h.uncons hk (by simp; omega)
+        exact ih h (by simpa using hl)
 
 /-! ### Values of variables -/
 
@@ -429,102 +503,198 @@ def Ctx.declareAll (Γ : Ctx) : List String → List Kind → Ctx
   | x :: xs, k :: ks => declareAll (if x = "_" then Γ else Γ.declare x k.ofVar) xs ks
   | _, _ => Γ
 
-/-- `BasicCode p q S κ Γ c Γ'`: the code `c` declares, assigns and tests variables
+/-- The code can assign the variables that code changes: `Spec/Eval.lean` passes them
+to it, and it returns them. -/
+def Sigs.Writer (S : Sigs) : Prop :=
+  S.start.fixed = false ∧ S.start.shared = S.state.reverse ∧ S.start.returned = S.state ∧ S.state ≠ [] ∧
+    (S.state.map (·.1)).Nodup ∧ "_" ∉ S.state.map (·.1)
+
+/-- `e` is a call of a function that assigns variables of the package, with results
+of the kinds `rs`. -/
+def WriterCall (S : Sigs) (K : String → Option Kind) (e : Expr) (rs : List Kind) : Prop :=
+  S.Writer ∧ ∃ (s s' : Span) (g : String) (args : List Expr) (as as' : List Kind),
+    e = .call s (.ident s' g) args false ∧ S.writers g = some (as, rs) ∧ K g = none ∧
+    args.length = as.length ∧ as'.length = as.length ∧
+    (∀ i (h : i < args.length) (h' : i < as'.length), Basic S K args[i] as'[i]) ∧
+    ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]
+
+/-- `Γ` with hidden variables `ts`. -/
+def Ctx.hide (Γ : Ctx) : List String → Ctx
+  | [] => Γ
+  | t :: ts => (Γ.declare t .nil).hide ts
+
+/-- `x = t` for each `x` of `xs`, with the `t` of `ts` at the same place. -/
+def backs (s : Span) : List String → List String → List Stmt
+  | x :: xs, t :: ts => .assign s "=" [.ident s x] [.ident s t] :: backs s xs ts
+  | _, _ => []
+
+/-- The names `ts`, one for each variable of `S.state`, are new, and `names` has none of
+them and none of these variables. -/
+def Sigs.Hides (S : Sigs) (names ts : List String) : Prop :=
+  ts.length = S.state.length ∧ ts.Nodup ∧ "_" ∉ ts ∧ (∀ t ∈ ts, t ∉ names ∧ t ∉ S.state.map (·.1)) ∧
+    ∀ x ∈ names, x ∉ S.state.map (·.1)
+
+/-- `BasicCode p q S κ Γ c c' Γ'`: the code `c` declares, assigns and tests variables
 of basic types, and it returns values that results of the kinds `κ` take. It
 calls the functions of `S`. The variables are those of `Γ`
 before it and those of `Γ'` after it. `p` and `q` are the declarations for
-`Spec/Run.lean` and for `Spec/Eval.lean`. -/
-inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind) : Ctx → Code → Ctx → Prop where
-  | nil {Γ : Ctx} : BasicCode p q S κ Γ (.list []) Γ
-  | cons {Γ Γ₁ Γ₂ : Ctx} {s : Stmt} {ss : List Stmt} :
-    BasicCode p q S κ Γ (.stmt s) Γ₁ → BasicCode p q S κ Γ₁ (.list ss) Γ₂ →
-      BasicCode p q S κ Γ (.list (s :: ss)) Γ₂
-  | none {Γ : Ctx} : BasicCode p q S κ Γ (.opt none) Γ
-  | some {Γ Γ₁ : Ctx} {s : Stmt} :
-    BasicCode p q S κ Γ (.stmt s) Γ₁ → BasicCode p q S κ Γ (.opt (some s)) Γ₁
-  | block {Γ Γ₁ : Ctx} {sp : Span} {ss : List Stmt} :
-    BasicCode p q S κ ([] :: Γ) (.list ss) Γ₁ → BasicCode p q S κ Γ (.stmt (.block sp ss)) Γ
+`Spec/Run.lean` and for `Spec/Eval.lean`. `Spec/Eval.lean` runs `c`, and
+`Spec/Run.lean` runs `c'`. The two differ when `Spec/Eval.lean` rewrites the body
+of a function. -/
+inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind) : Ctx → Code → Code → Ctx → Prop where
+  | nil {Γ : Ctx} : BasicCode p q S κ Γ (.list []) (.list []) Γ
+  | cons {Γ Γ₁ Γ₂ : Ctx} {s s' : Stmt} {ss ss' : List Stmt} :
+    BasicCode p q S κ Γ (.stmt s) (.stmt s') Γ₁ → BasicCode p q S κ Γ₁ (.list ss)
+        (.list ss') Γ₂ →
+      BasicCode p q S κ Γ (.list (s :: ss)) (.list (s' :: ss')) Γ₂
+  /-- `a, b := g(…)` for a function `g` that assigns package variables. `ts` are the
+  names for their new values. -/
+  | defineCall {Γ Γ₂ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names ts : List String}
+      {ks : List Kind} {ss ss' : List Stmt} :
+    Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length → .nil ∉ ks →
+      (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
+      S.Hides names ts → WriterCall S (Γ.flatten.lookup ·) e ks →
+      BasicCode p q S κ ((Γ.declareAll names ks).hide ts) (.list ss) (.list ss') Γ₂ →
+      BasicCode p q S κ Γ
+        (.list (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] :: (backs s (S.state.map (·.1)) ts ++ ss)))
+        (.list (.assign sp ":=" ls [e] :: ss')) Γ₂
+  /-- `return g(…)`. `rs` are names for the results. The code after it does not run. -/
+  | retCall {Γ : Ctx} {sp s : Span} {e : Expr} {rs ts : List String} {ks : List Kind}
+      {ss ss' : List Stmt} :
+    rs ≠ [] → rs.length = ks.length → rs.Nodup → "_" ∉ rs → S.Hides rs ts →
+      WriterCall S (Γ.flatten.lookup ·) e ks → TakesAll κ ks →
+      BasicCode p q S κ Γ
+        (.list (.assign sp ":=" (rs.map (.ident s) ++ ts.map (.ident s)) [e] ::
+          (backs s (S.state.map (·.1)) ts ++
+            .ret sp (rs.map (.ident s) ++ (S.state.map (·.1)).map (.ident s)) :: ss)))
+        (.list (.ret sp [e] :: ss')) Γ
+  | none {Γ : Ctx} : BasicCode p q S κ Γ (.opt none) (.opt none) Γ
+  | some {Γ Γ₁ : Ctx} {s s' : Stmt} :
+    BasicCode p q S κ Γ (.stmt s) (.stmt s') Γ₁ → BasicCode p q S κ Γ (.opt (some s))
+        (.opt (some s')) Γ₁
+  | block {Γ Γ₁ : Ctx} {sp : Span} {ss ss' : List Stmt} :
+    BasicCode p q S κ ([] :: Γ) (.list ss) (.list ss') Γ₁ → BasicCode p q S κ Γ (.stmt (.block sp ss))
+        (.stmt (.block sp ss')) Γ
   | ret {Γ : Ctx} {sp : Span} {e : Expr} {k k' : Kind} :
-    κ = [k'] → Basic S (Γ.flatten.lookup ·) e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e])) Γ
+    S.start.returned = [] → κ = [k'] → Basic S (Γ.flatten.lookup ·) e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e]))
+        (.stmt (.ret sp [e])) Γ
   /-- `return a, b`, or `return f(…)` with several results. -/
   | rets {Γ : Ctx} {sp : Span} {es : List Expr} {ks : List Kind} :
-    Several S (Γ.flatten.lookup ·) es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es)) Γ
-  | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) Γ
-  | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) Γ
+    S.start.returned = [] → Several S (Γ.flatten.lookup ·) es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es))
+        (.stmt (.ret sp es)) Γ
+  /-- `return es` in a function that assigns a variable of the package.
+  `Spec/Eval.lean` returns the values of these variables too. -/
+  | retState {Γ : Ctx} {sp s : Span} {es : List Expr} {ks : List Kind} :
+    S.start.returned ≠ [] → S.start.Returns → es.length = ks.length →
+      (∀ i (h : i < es.length) (h' : i < ks.length), Basic S (Γ.flatten.lookup ·) es[i] ks[i]) →
+      TakesAll κ ks →
+      BasicCode p q S κ Γ (.stmt (.ret sp (es ++ (S.start.returned.map (·.1)).map (.ident s))))
+        (.stmt (.ret sp es)) Γ
+  | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) (.stmt (.brk sp)) Γ
+  | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) (.stmt (.cont sp)) Γ
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
   statement when it declares nothing. -/
   | define {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → Basic S (Γ.flatten.lookup ·) e k →
       k ≠ .nil →
-      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e]))
+        (.stmt (.assign sp ":=" [.ident sx x] [e])) (Γ.declare x k.ofVar)
   | assign {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k k' : Kind} :
-    Γ.flatten.lookup x = some k → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → S.start.Writes x →
-      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
+    Γ.flatten.lookup x = some k → k ≠ .nil → Basic S (Γ.flatten.lookup ·) e k' → Takes k k' →
+      S.start.Writes x →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.ident sx x] [e]))
+        (.stmt (.assign sp "=" [.ident sx x] [e])) Γ
   /-- `a, b := …`. All names are new, or blank. -/
   | defineAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String} {ks : List Kind} :
     Eval.lhsNames ls = some names → names.length = ks.length → .nil ∉ ks →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
       Several S (Γ.flatten.lookup ·) es ks →
-      BasicCode p q S κ Γ (.stmt (.assign sp ":=" ls es)) (Γ.declareAll names ks)
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" ls es)) (.stmt (.assign sp ":=" ls es)) (Γ.declareAll names ks)
   /-- `a, b = …`. A name can be blank. -/
   | assignAll {Γ : Ctx} {sp : Span} {ls es : List Expr} {names : List String}
       {ks ks' : List Kind} :
     Eval.lhsNames ls = some names → names.length = ks.length →
       (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
-        Γ.flatten.lookup names[i] = some ks[i] ∧ S.start.Writes names[i]) →
+        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i] ≠ .nil ∧ S.start.Writes names[i]) →
       Several S (Γ.flatten.lookup ·) es ks' → TakesAll ks ks' →
-      BasicCode p q S κ Γ (.stmt (.assign sp "=" ls es)) Γ
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" ls es)) (.stmt (.assign sp "=" ls es)) Γ
+  /-- `a, b = g(…)` for a function `g` that assigns package variables. The names are not
+  among these variables: `Spec/Eval.lean` assigns the variables after the names, and
+  Go assigns the names after the call. -/
+  | assignCall {Γ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names : List String}
+      {ks ks' : List Kind} :
+    Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length →
+      (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
+        Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i] ≠ .nil ∧ S.start.Writes names[i]) →
+      (∀ x ∈ names, x ∉ S.state.map (·.1)) →
+      WriterCall S (Γ.flatten.lookup ·) e ks' → TakesAll ks ks' →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" (ls ++ (S.state.map (·.1)).map (.ident s)) [e]))
+        (.stmt (.assign sp "=" ls [e])) Γ
+  /-- The statement `g(…)`. -/
+  | exprCall {Γ : Ctx} {sp s : Span} {e : Expr} {ks : List Kind} :
+    WriterCall S (Γ.flatten.lookup ·) e ks →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" ((List.replicate ks.length "_").map (.ident s) ++
+        (S.state.map (·.1)).map (.ident s)) [e])) (.stmt (.expr sp e)) Γ
   /-- `x.f = e`. -/
   | assignField {Γ : Ctx} {sp sl sx : Span} {x f : String} {e : Expr} {ks : List (String × Kind)}
       {k k' : Kind} :
     Γ.flatten.lookup x = some (.strct ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
       Basic S (Γ.flatten.lookup ·) e k' → Takes k k' → S.start.Writes x →
-      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
+        (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
       {k k' : Kind} :
     AssignKind.ofString? op = some (.compound o) → S.start.Writes x → Γ.flatten.lookup x = some k →
       Basic S (Γ.flatten.lookup ·) e k' → opKind o k k' = some k →
-      BasicCode p q S κ Γ (.stmt (.assign sp op [.ident sx x] [e])) Γ
+      BasicCode p q S κ Γ (.stmt (.assign sp op [.ident sx x] [e]))
+        (.stmt (.assign sp op [.ident sx x] [e])) Γ
   | incDec {Γ : Ctx} {sp sx : Span} {op : String} {x : String} :
     op = "++" ∨ op = "--" → Γ.flatten.lookup x = some .int → S.start.Writes x →
-      BasicCode p q S κ Γ (.stmt (.incDec sp op (.ident sx x))) Γ
+      BasicCode p q S κ Γ (.stmt (.incDec sp op (.ident sx x)))
+        (.stmt (.incDec sp op (.ident sx x))) Γ
   | var {Γ : Ctx} {sp sg sv : Span} {x : String} {te e : Expr} {t : Ty} {k k' : Kind} :
     x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p k t → Basic S (Γ.flatten.lookup ·) e k' →
       Takes k k' →
-      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]]))) (Γ.declare x k)
+      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]])))
+        (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]]))) (Γ.declare x k)
   | varZero {Γ : Ctx} {sp sg sv : Span} {x : String} {te : Expr} {t : Ty} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → typeOf p te = some t → Holds p k t → Eval.zeroOf q te = some k.zero →
-      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x k)
-  | ite {Γ Γ₁ Γ₂ Γ₃ : Ctx} {sp : Span} {i els : Option Stmt} {c : Expr} {body : Stmt} :
-    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁ → Basic S (Γ₁.flatten.lookup ·) c .bool →
-      BasicCode p q S κ Γ₁ (.stmt body) Γ₂ → BasicCode p q S κ Γ₁ (.opt els) Γ₃ →
-      BasicCode p q S κ Γ (.stmt (.ifStmt sp i c body els)) Γ
+      BasicCode p q S κ Γ (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []])))
+        (.stmt (.decl sp (.mk sg "var" [.value sv [x] (some te) []]))) (Γ.declare x k)
+  | ite {Γ Γ₁ Γ₂ Γ₃ : Ctx} {sp : Span} {i els els' : Option Stmt} {c : Expr} {body body' : Stmt} :
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → Basic S (Γ₁.flatten.lookup ·) c .bool →
+      BasicCode p q S κ Γ₁ (.stmt body) (.stmt body') Γ₂ → BasicCode p q S κ Γ₁ (.opt els)
+        (.opt els') Γ₃ →
+      BasicCode p q S κ Γ (.stmt (.ifStmt sp i c body els))
+        (.stmt (.ifStmt sp i c body' els')) Γ
   /-- The clauses are basic whatever the value of the switch expression is. -/
   | switch {Γ Γ₁ : Ctx} {sp bsp : Span} {i : Option Stmt} {tag : Option Expr} {k : Kind}
-      {cs : List CaseClause} :
-    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁ → BasicTag S (Γ₁.flatten.lookup ·) tag k →
+      {cs cs' : List CaseClause} :
+    simple i → BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i) Γ₁ → BasicTag S (Γ₁.flatten.lookup ·) tag k →
       (∀ v w t, (∀ m, Has p m k.ofVar v w t) → Holds p k.ofVar t →
-        BasicCode p q S κ Γ₁ (.clauses v (w, t) cs none) Γ₁) →
-      BasicCode p q S κ Γ (.stmt (.switchStmt sp i tag bsp cs)) Γ
+        BasicCode p q S κ Γ₁ (.clauses v (w, t) cs none) (.clauses v (w, t) cs' none) Γ₁) →
+      BasicCode p q S κ Γ (.stmt (.switchStmt sp i tag bsp cs))
+        (.stmt (.switchStmt sp i tag bsp cs')) Γ
   /-- `for x := start; x < stop; x++ { … }`, with the conditions that
   `Spec/Eval.lean` puts on the body: it does not change `x` or what `stop`
   reads. -/
   | count {Γ : Ctx} {sp sb : Span} {init post : Stmt} {sc sx : Span} {x : String}
-      {start stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt} :
+      {start stop : Expr} {k : Kind} {reads : List String} {ss ss' : List Stmt} :
     Eval.countedHead (some init) (some (.binary sc "<" (.ident sx x) stop)) (some post) =
         some (x, start, stop, reads) →
       Eval.countedBodySafe (x :: reads) (.block sb ss) → Eval.lenBuiltin q reads →
-      BasicCode p q S κ ([] :: Γ) (.stmt init) ([(x, .int)] :: Γ) →
+      BasicCode p q S κ ([] :: Γ) (.stmt init) (.stmt init) ([(x, .int)] :: Γ) →
       Basic S (([(x, .int)] :: Γ).flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
-      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt post) ([(x, .int)] :: Γ) →
-      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt (.block sb ss)) ([(x, .int)] :: Γ) →
+      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt post) (.stmt post) ([(x, .int)] :: Γ) →
+      BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([(x, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.forStmt sp (some init) (some (.binary sc "<" (.ident sx x) stop))
-        (some post) (.block sb ss))) Γ
+        (some post) (.block sb ss)))
+        (.stmt (.forStmt sp (some init) (some (.binary sc "<" (.ident sx x) stop)) (some post) (.block sb ss'))) Γ
   /-- `for x < stop { …; x++ }`, with the conditions of `Spec/Eval.lean`, which
   runs it as a counted loop over a new variable `whileIndex x`. The code does
   not use that name, which no Go name can be. -/
   | while {Γ : Ctx} {sp sb sc sx : Span} {x : String} {stop : Expr} {k : Kind}
-      {reads : List String} {ss : List Stmt} :
+      {reads : List String} {ss ss' : List Stmt} :
     (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome →
       Eval.boundReads stop = some reads → Eval.whileIndex x ∉ reads →
       Eval.countedBodySafe (Eval.whileIndex x :: reads)
@@ -532,46 +702,56 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       Eval.lenBuiltin q reads → Proof.Unused.NoState q (Eval.whileIndex x) →
       Eval.whileIndex x ∉ Eval.stmtsIdents ss → Γ.flatten.lookup x = some .int →
       Basic S (Γ.flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
-      BasicCode p q S κ ([] :: Γ) (.stmt (.block sb ss)) ([] :: Γ) →
+      BasicCode p q S κ ([] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.forStmt sp none (some (.binary sc "<" (.ident sx x) stop)) none
-        (.block sb ss))) Γ
+        (.block sb ss)))
+        (.stmt (.forStmt sp none (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss'))) Γ
   /-- `for _, x := range e { … }` over a slice, with the conditions of
   `Spec/Eval.lean`. -/
-  | rangeElem {Γ : Ctx} {sp s₁ sx sb : Span} {x : String} {e : Expr} {k : Kind} {ss : List Stmt} :
+  | rangeElem {Γ : Ctx} {sp s₁ sx sb : Span} {x : String} {e : Expr} {k : Kind} {ss ss' : List Stmt} :
     x ≠ "_" → S.start.Fresh x → (Eval.Expr.idents e).contains x = false →
       Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block sb ss) →
       Basic S (Γ.flatten.lookup ·) e (.slice k) →
-      BasicCode p q S κ ([(x, k)] :: Γ) (.stmt (.block sb ss)) ([(x, k)] :: Γ) →
+      BasicCode p q S κ ([(x, k)] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([(x, k)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident s₁ "_"))
-        (some (.ident sx x)) e (.block sb ss))) Γ
+        (some (.ident sx x)) e (.block sb ss)))
+        (.stmt (.range sp (some ":=") (some (.ident s₁ "_")) (some (.ident sx x)) e (.block sb ss'))) Γ
   /-- `for i := range s { … }` over a slice variable `s`. -/
-  | rangeIndex {Γ : Ctx} {sp s₁ sy sb : Span} {y s : String} {k : Kind} {ss : List Stmt} :
+  | rangeIndex {Γ : Ctx} {sp s₁ sy sb : Span} {y s : String} {k : Kind} {ss ss' : List Stmt} :
     y ≠ "_" → S.start.Fresh y → y ≠ s → Eval.countedBodySafe [y, s] (.block sb ss) →
       Γ.flatten.lookup s = some (.slice k) →
-      BasicCode p q S κ ([(y, .int)] :: Γ) (.stmt (.block sb ss)) ([(y, .int)] :: Γ) →
+      BasicCode p q S κ ([(y, .int)] :: Γ) (.stmt (.block sb ss)) (.stmt (.block sb ss')) ([(y, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident sy y)) none (.ident s₁ s)
-        (.block sb ss))) Γ
+        (.block sb ss)))
+        (.stmt (.range sp (some ":=") (some (.ident sy y)) none (.ident s₁ s) (.block sb ss'))) Γ
   /-- `for i, x := range s { … }` over a slice variable `s`. -/
   | rangeBoth {Γ : Ctx} {sp s₁ sy sx sb : Span} {y x s : String} {k : Kind} {st : Stmt}
-      {ss : List Stmt} :
+      {ss ss' : List Stmt} :
     y ≠ "_" → S.start.Fresh y → x ≠ "_" → S.start.Fresh x → y ≠ s → x ≠ s → y ≠ x →
       Eval.countedBodySafe [y, s] (.block sb (st :: ss)) → Γ.flatten.lookup s = some (.slice k) →
       BasicCode p q S κ ([(x, k), (y, .int)] :: Γ) (.stmt (.block sb (st :: ss)))
+        (.stmt (.block sb ss'))
         ([(x, k), (y, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.range sp (some ":=") (some (.ident sy y)) (some (.ident sx x))
-        (.ident s₁ s) (.block sb (st :: ss)))) Γ
-  | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q S κ Γ (.clauses v w [] none) Γ
-  | runDefault {Γ Γ₁ : Ctx} {v : Eval.Val} {w : TVal} {body : List Stmt} :
-    BasicCode p q S κ ([] :: Γ) (.list body) Γ₁ → BasicCode p q S κ Γ (.clauses v w [] (some body)) Γ
-  | default {Γ : Ctx} {v : Eval.Val} {w : TVal} {sp : Span} {body : List Stmt}
-      {cs : List CaseClause} {dflt : Option (List Stmt)} :
-    BasicCode p q S κ Γ (.clauses v w cs (some body)) Γ →
-      BasicCode p q S κ Γ (.clauses v w (.mk sp none body :: cs) dflt) Γ
+        (.ident s₁ s) (.block sb (st :: ss))))
+        (.stmt (.range sp (some ":=") (some (.ident sy y)) (some (.ident sx x)) (.ident s₁ s) (.block sb ss'))) Γ
+  | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q S κ Γ (.clauses v w [] none)
+        (.clauses v w [] none) Γ
+  | runDefault {Γ Γ₁ : Ctx} {v : Eval.Val} {w : TVal} {body body' : List Stmt} :
+    BasicCode p q S κ ([] :: Γ) (.list body) (.list body') Γ₁ → BasicCode p q S κ Γ (.clauses v w [] (some body))
+        (.clauses v w [] (some body')) Γ
+  | default {Γ : Ctx} {v : Eval.Val} {w : TVal} {sp : Span} {body body' : List Stmt}
+      {cs cs' : List CaseClause} {dflt dflt' : Option (List Stmt)} :
+    BasicCode p q S κ Γ (.clauses v w cs (some body)) (.clauses v w cs' (some body')) Γ →
+      BasicCode p q S κ Γ (.clauses v w (.mk sp none body :: cs) dflt)
+        (.clauses v w (.mk sp none body' :: cs') dflt') Γ
   | case {Γ Γ₁ : Ctx} {v : Eval.Val} {w : Memory.Val} {t : Ty} {k : Kind} {sp : Span}
-      {es : List Expr} {body : List Stmt} {cs : List CaseClause} {dflt : Option (List Stmt)} :
-    (∀ m, Has p m k v w t) → BasicCases S (Γ.flatten.lookup ·) k es → BasicCode p q S κ ([] :: Γ) (.list body) Γ₁ →
-      BasicCode p q S κ Γ (.clauses v (w, t) cs dflt) Γ →
-      BasicCode p q S κ Γ (.clauses v (w, t) (.mk sp (some es) body :: cs) dflt) Γ
+      {es : List Expr} {body body' : List Stmt} {cs cs' : List CaseClause} {dflt dflt' : Option (List Stmt)} :
+    (∀ m, Has p m k v w t) → BasicCases S (Γ.flatten.lookup ·) k es → BasicCode p q S κ ([] :: Γ) (.list body)
+        (.list body') Γ₁ →
+      BasicCode p q S κ Γ (.clauses v (w, t) cs dflt) (.clauses v (w, t) cs' dflt') Γ →
+      BasicCode p q S κ Γ (.clauses v (w, t) (.mk sp (some es) body :: cs) dflt)
+        (.clauses v (w, t) (.mk sp (some es) body' :: cs') dflt') Γ
 
 /-- The outcome after a block that starts with the variables `E`: those of the
 block are gone. -/
@@ -608,6 +788,8 @@ structure Base (p : Program) (G : Start) where
   changes : List Nat
   sub : ∀ a ∈ changes, a ∈ G.changes
   write : G.fixed = false → ∀ x r, (G.shared.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ changes
+  all : G.fixed = false → ∀ a ∈ G.changes, a ∈ changes
+  bound : G.fixed = false → ∀ a ∈ G.changes, a < objects.length
 
 /-- The store `m` has what `b` keeps. -/
 def Base.In {G : Start} (b : Base p G) (m : Store) : Prop :=
@@ -615,14 +797,40 @@ def Base.In {G : Start} (b : Base p G) (m : Store) : Prop :=
 
 variable {G : Start} {b : Base p G}
 
+/-- A block has the same variables in both, except for the hidden ones. These do not
+hide a variable of the package that code changes. -/
+def SameNames (G : Start) (c : List (String × Kind)) (d : List (String × Nat × Ty)) : Prop :=
+  d.map (·.1) = (visible c).map (·.1) ∧ ∀ r ∈ c, r.2 = .nil → G.shared.lookup r.1 = none
+
+theorem SameNames.empty : SameNames G [] [] := ⟨rfl, by simp⟩
+
+theorem SameNames.cons {c : List (String × Kind)} {d : List (String × Nat × Ty)} (h : SameNames G c d)
+    {x : String} {k : Kind} (hk : k ≠ .nil) (r : Nat × Ty) :
+    SameNames G ((x, k) :: c) ((x, r) :: d) := by
+  refine ⟨by simp [visible_cons hk, h.1], fun r hr => ?_⟩
+  rcases List.mem_cons.mp hr with rfl | hr
+  · exact fun e => absurd e hk
+  · exact h.2 r hr
+
+theorem SameNames.none {c : List (String × Kind)} {d : List (String × Nat × Ty)} (h : SameNames G c d)
+    {x : String} (hd : d.lookup x = none) {k : Kind} (hk : c.lookup x = some k) : k = .nil := by
+  refine Classical.byContradiction fun hn => ?_
+  have hm : x ∈ (visible c).map (·.1) :=
+    List.mem_map.mpr ⟨(x, k), List.mem_filter.mpr ⟨mem_of_lookup hk, by simp [Kind.not_hidden hn]⟩, rfl⟩
+  rw [← h.1] at hm
+  obtain ⟨⟨y, r⟩, hr, rfl⟩ := List.mem_map.mp hm
+  rw [List.lookup_eq_none_iff] at hd
+  simpa using hd _ hr
+
 /-- The blocks of both have the same names. The outermost block of `R` has the
 variables of the package. That of `Γ` has only those that code changes and that
 the function uses. A function has a block of its own inside it. -/
 inductive Blocks (p : Program) (G : Start) : Ctx → Env → Prop where
   | function {c : List (String × Kind)} {d : List (String × Nat × Ty)} :
-    d.map (·.1) = c.map (·.1) → Blocks p G [c, G.shared] [d, p.globals]
+    (∀ x k, G.shared.lookup x = some k → k ≠ .nil) → SameNames G c d →
+      Blocks p G [c, G.shared] [d, p.globals]
   | cons {c : List (String × Kind)} {d : List (String × Nat × Ty)} {Γ : Ctx} {R : Env} :
-    d.map (·.1) = c.map (·.1) → Blocks p G Γ R → Blocks p G (c :: Γ) (d :: R)
+    SameNames G c d → Blocks p G Γ R → Blocks p G (c :: Γ) (d :: R)
 
 theorem Blocks.ne_nil {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) : 2 ≤ Γ.length ∧ 2 ≤ R.length := by
   induction h with
@@ -632,9 +840,9 @@ theorem Blocks.ne_nil {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) : 2 ≤ Γ.leng
 theorem Blocks.ext {Γ : Ctx} {R R' : Env} (h : Blocks p G Γ R) (h' : Blocks p G Γ R')
     (e : R.flatten = R'.flatten) : R = R' := by
   induction h generalizing R' with
-  | function hd =>
+  | function _ hd =>
     cases h' with
-    | function hd' =>
+    | function _ hd' =>
       simp only [List.flatten_cons, List.flatten_nil, List.append_nil, List.append_cancel_right_eq] at e
       rw [e]
     | cons _ h => have := h.ne_nil.1; simp at this
@@ -644,7 +852,7 @@ theorem Blocks.ext {Γ : Ctx} {R R' : Env} (h : Blocks p G Γ R) (h' : Blocks p 
     | cons hd' h' =>
       simp only [List.flatten_cons] at e
       have ⟨h1, h2⟩ := List.append_inj e
-        (by simpa using congrArg List.length (hd.trans hd'.symm))
+        (by simpa using congrArg List.length (hd.1.trans hd'.1.symm))
       rw [h1, ih h' h2]
 
 theorem Blocks.globals {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) :
@@ -661,17 +869,22 @@ theorem Blocks.inner {c : List (String × Kind)} {d : List (String × Nat × Ty)
 
 /-- A variable of the function is in one of its blocks, or it is one of the package. -/
 theorem Blocks.mem {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) {x : String} {k : Kind}
-    (hx : Γ.flatten.lookup x = some k) {r : Nat × Ty} (hr : R.flatten.lookup x = some r) :
-    (∃ d ∈ R.dropLast, (x, r) ∈ d) ∨ (G.shared.lookup x).isSome ∧ p.globals.lookup x = some r := by
+    (hx : Γ.flatten.lookup x = some k) (hk : k ≠ .nil) {r : Nat × Ty}
+    (hr : R.flatten.lookup x = some r) : (∃ d ∈ R.dropLast, (x, r) ∈ d) ∨ (G.shared.lookup x).isSome ∧ p.globals.lookup x = some r := by
   induction h with
-  | @function c d e =>
+  | @function c d hn e =>
     simp only [List.flatten_cons, List.flatten_nil, List.append_nil, List.lookup_append] at hx hr
     cases hd : d.lookup x with
     | some r' =>
       obtain rfl : r' = r := by simpa [hd] using hr
       exact .inl ⟨d, by simp, mem_of_lookup hd⟩
     | none =>
-      have hc := lookup_names e.symm x hd
+      have hc : c.lookup x = none := by
+        cases hc : c.lookup x with
+        | none => rfl
+        | some k' =>
+          obtain rfl : k' = k := by simpa [hc] using hx
+          exact absurd (e.none hd hc) hk
       exact .inr ⟨by simp_all, by simpa [hd] using hr⟩
   | @cons c d Γ R e h ih =>
     simp only [List.flatten_cons, List.lookup_append] at hx hr
@@ -682,7 +895,12 @@ theorem Blocks.mem {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) {x : String} {k : 
       obtain rfl : r' = r := by simpa [hd] using hr
       exact .inl ⟨d, by simp, mem_of_lookup hd⟩
     | none =>
-      have hc := lookup_names e.symm x hd
+      have hc : c.lookup x = none := by
+        cases hc : c.lookup x with
+        | none => rfl
+        | some k' =>
+          obtain rfl : k' = k := by simpa [hc] using hx
+          exact absurd (e.none hd hc) hk
       rcases ih (by simpa [hc] using hx) (by simpa [hd] using hr) with ⟨d', h1, h2⟩ | h
       · exact .inl ⟨d', List.mem_cons_of_mem _ h1, h2⟩
       · exact .inr h
@@ -691,25 +909,33 @@ theorem Blocks.mem {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) {x : String} {k : 
 theorem Blocks.shared {Γ : Ctx} {R : Env} (h : Blocks p G Γ R)
     (ha : ∀ d ∈ R.dropLast, ∀ r ∈ d, G.shared.lookup r.1 = none) {x : String} {k : Kind}
     (hx : G.shared.lookup x = some k) :
-    Γ.flatten.lookup x = some k ∧ R.flatten.lookup x = p.globals.lookup x := by
+    Γ.flatten.lookup x = some k ∧ k ≠ .nil ∧ R.flatten.lookup x = p.globals.lookup x := by
   have key : ∀ {d : List (String × Nat × Ty)}, (∀ r ∈ d, G.shared.lookup r.1 = none) →
       d.lookup x = none := by
     intro d hd
     cases e : d.lookup x with
     | none => rfl
     | some r => have := hd _ (mem_of_lookup e); simp [hx] at this
+  have out : ∀ {c : List (String × Kind)} {d : List (String × Nat × Ty)}, SameNames G c d →
+      d.lookup x = none → c.lookup x = none := by
+    intro c d e hd
+    cases hc : c.lookup x with
+    | none => rfl
+    | some k' =>
+      have := e.2 _ (mem_of_lookup hc) (e.none hd hc)
+      simp [hx] at this
   induction h with
-  | @function c d e =>
+  | @function c d hn e =>
     have hd := key (ha d (by simp))
-    have hc := lookup_names e.symm x hd
-    simp [List.lookup_append, hd, hc, hx]
+    have hc := out e hd
+    exact ⟨by simp [List.lookup_append, hc, hx], hn x k hx, by simp [List.lookup_append, hd]⟩
   | @cons c d Γ R e h ih =>
     have hne : R ≠ [] := by rintro rfl; have := h.ne_nil.2; simp at this
     rw [List.dropLast_cons_of_ne_nil hne] at ha
     have hd := key (ha d List.mem_cons_self)
-    have hc := lookup_names e.symm x hd
-    obtain ⟨h1, h2⟩ := ih fun d' h' => ha d' (List.mem_cons_of_mem _ h')
-    simp [List.lookup_append, hd, hc, h1, h2]
+    have hc := out e hd
+    obtain ⟨h1, hk, h2⟩ := ih fun d' h' => ha d' (List.mem_cons_of_mem _ h')
+    exact ⟨by simp [List.lookup_append, hc, h1], hk, by simp [List.lookup_append, hd, h2]⟩
 
 /-- A name that is not in use is not one of the package that code changes. -/
 theorem Blocks.fresh {Γ : Ctx} {R : Env} (h : Blocks p G Γ R) {x : String}
@@ -737,9 +963,9 @@ structure State (p : Program) {G : Start} (b : Base p G) (m : Store) (Γ : Ctx) 
 
 /-- The address of a variable that the function may assign. -/
 theorem State.place {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
-    (hx : Γ.flatten.lookup x = some k) (hw : G.Writes x) {r : Nat × Ty}
+    (hx : Γ.flatten.lookup x = some k) (hk : k ≠ .nil) (hw : G.Writes x) {r : Nat × Ty}
     (hr : R.flatten.lookup x = some r) : b.objects.length ≤ r.1 ∨ r.1 ∈ b.changes := by
-  rcases h.names.mem hx hr with ⟨d, h1, h2⟩ | ⟨h1, h2⟩
+  rcases h.names.mem hx hk hr with ⟨d, h1, h2⟩ | ⟨h1, h2⟩
   · exact .inl (h.above d h1 _ h2).1
   · rcases hw with hw | hw
     · exact .inr (b.write hw x r h1 h2)
@@ -754,11 +980,11 @@ theorem State.env {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
 /-- The variables `E` have those of `R` at the end, after some of inner
 blocks. -/
 def Inner (p : Program) {G : Start} (b : Base p G) (m : Store) (Γ : Ctx) (E : Eval.Env) (R : Env) : Prop :=
-  b.In m ∧ ∃ Δ S, S.length = Δ.length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
+  b.In m ∧ ∃ Δ S, S.length = (visible Δ).length ∧ Vars p m (Δ ++ Γ.flatten) E (S ++ R.flatten)
 
 /-- `Γ'` and `R'` add variables to `Γ` and `R`. -/
 def Extends (Γ Γ' : Ctx) (R R' : Env) : Prop :=
-  ∃ Δ S, S.length = Δ.length ∧ Γ'.flatten = Δ ++ Γ.flatten ∧ R'.flatten = S ++ R.flatten
+  ∃ Δ S, S.length = (visible Δ).length ∧ Γ'.flatten = Δ ++ Γ.flatten ∧ R'.flatten = S ++ R.flatten
 
 theorem Extends.refl (Γ : Ctx) (R : Env) : Extends Γ Γ R R := ⟨[], [], rfl, rfl, rfl⟩
 
@@ -766,14 +992,14 @@ theorem Extends.trans {Γ Γ₁ Γ₂ : Ctx} {R R₁ R₂ : Env} (h : Extends Γ
     (k : Extends Γ₁ Γ₂ R₁ R₂) : Extends Γ Γ₂ R R₂ := by
   obtain ⟨Δ, S, h1, h2, h3⟩ := h
   obtain ⟨Δ', S', k1, k2, k3⟩ := k
-  exact ⟨Δ' ++ Δ, S' ++ S, by simp [h1, k1], by rw [k2, h2, List.append_assoc],
+  exact ⟨Δ' ++ Δ, S' ++ S, by simp [h1, k1, visible_append], by rw [k2, h2, List.append_assoc],
     by rw [k3, h3, List.append_assoc]⟩
 
 theorem Inner.trans {Γ Γ₁ : Ctx} {R R₁ : Env} (h : Extends Γ Γ₁ R R₁)
     (k : Inner p b m Γ₁ E R₁) : Inner p b m Γ E R := by
   obtain ⟨Δ, S, h1, h2, h3⟩ := h
   obtain ⟨hb, Δ', S', k1, k2⟩ := k
-  exact ⟨hb, Δ' ++ Δ, S' ++ S, by simp [h1, k1], by simpa [h2, h3, List.append_assoc] using k2⟩
+  exact ⟨hb, Δ' ++ Δ, S' ++ S, by simp [h1, k1, visible_append], by simpa [h2, h3, List.append_assoc] using k2⟩
 
 /-- A run from the variables `Γ` and `R` ends in the store interpreter as it
 does in `Spec/Eval.lean`: in the same way, with the same values in the
@@ -787,7 +1013,7 @@ def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx
   | some (.brk E) => ∃ R' m, y = some (.ok (.brk, R'), m) ∧ Inner p b m Γ E R
   | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p b m Γ E R
   | some (.ret v) => ∃ R' m ws, y = some (.ok (.ret ws, R'), m) ∧ b.In m ∧
-      ∃ vs, v = Eval.tupleVal vs ∧ Vals p m κ vs ws
+      ∃ vs ss, v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p m κ vs ws ∧ Shared p m G.returned ss
   | some (.panic _) => ∃ e m, y = some (.error e, m)
   | none => True
 
@@ -882,11 +1108,11 @@ theorem State.grow {Γ : Ctx} {R : Env} (h : State p b m Γ E R) (hm : m <+: m')
   simp [load, List.getElem?_append_left (h.vars.addr r hr)]
 
 theorem State.find {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k : Kind}
-    (hx : Γ.flatten.lookup x = some k) (s : Span) (n : Nat) :
+    (hx : Γ.flatten.lookup x = some k) (hk : k ≠ .nil) (s : Span) (n : Nat) :
     ∃ v w a t, E.lookup x = some v ∧ R.flatten.lookup x = some (a, t) ∧ Has p m k v w t ∧ Holds p k t ∧
       operand p (n + 1) R (.ident s x) = pure (.place { addr := a } [] t) ∧
       Operand.read p (.place { addr := a } [] t) m = some (.ok (w, t), m) := by
-  obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, ht⟩ := h.vars.find hx
+  obtain ⟨h1, _, v, w, a, t, hv, ha, hl, hh, ht⟩ := h.vars.find hx hk
   refine ⟨v, w, a, t, hv, ha, hh, ht, ?_, ?_⟩
   · unfold operand
     simp [h1, find_eq, ha]
@@ -914,26 +1140,26 @@ theorem store_base {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = som
 
 /-- Assign to a variable in both interpreters. The arrays stay. -/
 theorem State.assign_arrays {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k k' : Kind}
-    (hx : Γ.flatten.lookup x = some k) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
+    (hx : Γ.flatten.lookup x = some k) (hn : k ≠ .nil) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
     (hv : Has p m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
       State p b m' Γ (E.set x v) R ∧ Arrays m m' := by
-  obtain ⟨c, u, m', har, hb, hu, hm, h'⟩ := h.vars.assign hx (v := v) (w := stored (w, s))
+  obtain ⟨c, u, m', har, hb, hu, hm, h'⟩ := h.vars.assign hx hn (v := v) (w := stored (w, s))
     fun t ht => (hv.assignable hk ht).2
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [ha] using hb
-  refine ⟨m', ?_, ⟨h', h.names, store_base hm har (h.place hx hw ha) h.base, h.above⟩, har⟩
+  refine ⟨m', ?_, ⟨h', h.names, store_base hm har (h.place hx hn hw ha) h.base, h.above⟩, har⟩
   simp [Operand.assign, Operand.locate, partOf, Part.steps, ofRes, writes, ofOption, bind_apply,
     (hv.assignable hk hu).1, hm]
   rfl
 
 theorem State.assign {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String} {k k' : Kind}
-    (hx : Γ.flatten.lookup x = some k) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
+    (hx : Γ.flatten.lookup x = some k) (hn : k ≠ .nil) (hw : G.Writes x) {v : Eval.Val} {w : Memory.Val} {s : Ty}
     (hv : Has p m k' v w s) (hk : Takes k k') {a : Nat} {t : Ty}
     (ha : R.flatten.lookup x = some (a, t)) :
     ∃ m', Operand.assign p (.place { addr := a } [] t) (w, s) m = some (.ok (), m') ∧
       State p b m' Γ (E.set x v) R :=
-  (h.assign_arrays hx hw hv hk ha).imp fun _ h => ⟨h.1, h.2.1⟩
+  (h.assign_arrays hx hn hw hv hk ha).imp fun _ h => ⟨h.1, h.2.1⟩
 
 /-- Assign to a field of a variable in both interpreters. -/
 theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : String}
@@ -944,7 +1170,7 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : S
       ∀ {v : Eval.Val} {w : Memory.Val} {s : Ty}, Has p m k' v w s → Takes k k' →
         ∃ m', Operand.assign p (.place { addr := a } [.field f] T) (w, s) m = some (.ok (), m') ∧
           State p b m' Γ (E.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
-  obtain ⟨h1, _, v₀, w₀, a, t, hE, hR, hl, hh, ht⟩ := h.vars.find hx
+  obtain ⟨h1, _, v₀, w₀, a, t, hE, hR, hl, hh, ht⟩ := h.vars.find hx (by simp)
   cases hh with | @strct _ vs ws ts _ hu hfs =>
   obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, hTs, _⟩ := hfs.lookup hf
   refine ⟨vs, a, ts, t, hE, by simp [hv₁], hR, T, hu, hT, ?_⟩
@@ -952,11 +1178,11 @@ theorem State.assignField {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x f : S
   have hset : ∀ t, HoldsScalar p k t → Has p m k v (stored (w, s)) t := fun t ht =>
     (hv.assignable hk ht.holds).2
   obtain ⟨ws', hw, hfs'⟩ := hfs.set hd hf hset
-  obtain ⟨c, u, m', har, hb, _, hm, h'⟩ := h.vars.assign hx (w := .strct ws')
+  obtain ⟨c, u, m', har, hb, _, hm, h'⟩ := h.vars.assign hx (by simp) (w := .strct ws')
     (v := .strct (vs.map fun (g, u) => (g, if g == f then v else u)))
     fun t' ht' => (Has.strct hu hfs').typed ht'
   obtain ⟨rfl, rfl⟩ : a = c ∧ t = u := by simpa [hR] using hb
-  refine ⟨m', ?_, h', h.names, store_base hm har (h.place hx hwr hR) h.base, h.above⟩
+  refine ⟨m', ?_, h', h.names, store_base hm har (h.place hx (by simp) hwr hR) h.base, h.above⟩
   have hs : store m { addr := a, path := [.field f] } (stored (w, s)) = some m' := by
     unfold load at hl
     unfold store at hm ⊢
@@ -1000,36 +1226,25 @@ theorem State.declare {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
         · rcases List.mem_cons.mp hr with rfl | hr
           · exact ⟨hl, h2'.2⟩
           · exact ha d List.mem_cons_self r hr
-        · exact ha d' (List.mem_cons_of_mem _ hd') r hr⟩, [(x, k)], [(x, m.length, t)], rfl, rfl, rfl⟩
+        · exact ha d' (List.mem_cons_of_mem _ hd') r hr⟩, [(x, k)], [(x, m.length, t)],
+        by simp [visible_cons ht.ne_nil], rfl, rfl⟩
   cases hn with
-  | function e => exact top rfl rfl (.function (by simp [e]))
-  | cons e hn => exact top rfl rfl (.cons (by simp [e]) hn)
+  | function hs e => exact top rfl rfl (.function hs (e.cons ht.ne_nil _))
+  | cons e hn => exact top rfl rfl (.cons (e.cons ht.ne_nil _) hn)
 
 /-- The innermost block of both has the same names. -/
 theorem State.head {Γ : Ctx} {R : Env} (h : State p b m Γ E R) {x : String}
     (hx : Γ.head?.bind (·.lookup x) = none) : R.head?.bind (·.lookup x) = none := by
-  have key : ∀ {α β : Type} (b : List (String × α)) (c : List (String × β)),
-      b.map (·.1) = c.map (·.1) → c.lookup x = none → b.lookup x = none := by
-    intro α β b
-    induction b with
-    | nil => intros; rfl
-    | cons r b ih =>
-      intro c hn hc
-      cases c with
-      | nil => cases hn
-      | cons s c =>
-        simp only [List.map_cons, List.cons.injEq] at hn
-        obtain ⟨y, r⟩ := r
-        obtain ⟨z, s⟩ := s
-        obtain ⟨rfl, hn⟩ := hn
-        simp only [List.lookup_cons] at hc ⊢
-        split
-        · next e => simp [e] at hc
-        · next e => exact ih c hn (by simpa [e] using hc)
+  have key : ∀ {c : List (String × Kind)} {d : List (String × Nat × Ty)}, SameNames G c d →
+      c.lookup x = none → d.lookup x = none := by
+    intro c d e hc
+    refine lookup_names e.1 x ?_
+    rw [List.lookup_eq_none_iff] at hc ⊢
+    exact fun r hr => hc r (List.mem_filter.mp hr).1
   have hn := h.names
   cases hn with
-  | function e => exact key _ _ e hx
-  | cons e => exact key _ _ e hx
+  | function _ e => exact key e hx
+  | cons e => exact key e hx
 
 theorem State.inner {Γ : Ctx} {R : Env} (h : State p b m Γ E R) : Inner p b m Γ E R :=
   ⟨h.base, [], [], rfl, h.vars⟩
@@ -1056,7 +1271,7 @@ def Closed (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ : Ctx) 
   | some (.brk E) => ∃ m, y = some (.ok .brk, m) ∧ State p b m Γ E R
   | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ State p b m Γ E R
   | some (.ret v) => ∃ m ws, y = some (.ok (.ret ws), m) ∧ b.In m ∧
-      ∃ vs, v = Eval.tupleVal vs ∧ Vals p m κ vs ws
+      ∃ vs ss, v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p m κ vs ws ∧ Shared p m G.returned ss
   | some (.panic _) => ∃ e m, y = some (.error e, m)
   | none => True
 
@@ -1285,9 +1500,57 @@ theorem eval_assignAll (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp : Span) {
   refine congrArg (Eval.withValues _) (funext fun vs => ?_)
   cases Eval.setAll E (Eval.bindings names vs) <;> rfl
 
+theorem lhsNames_append : ∀ {ls ls' : List Expr} {xs ys : List String}, Eval.lhsNames ls = some xs →
+    Eval.lhsNames ls' = some ys → Eval.lhsNames (ls ++ ls') = some (xs ++ ys)
+  | [], _, _, _, h, h' => by cases h; exact h'
+  | .ident _ x :: ls, ls', _, ys, h, h' => by
+    simp only [Eval.lhsNames, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨xs, h, rfl⟩ := h
+    simp [Eval.lhsNames, lhsNames_append h h']
+
+theorem lhsNames_idents (s : Span) : ∀ xs : List String, Eval.lhsNames (xs.map (.ident s)) = some xs
+  | [] => rfl
+  | x :: xs => by simp [Eval.lhsNames, lhsNames_idents s xs]
+
+theorem eval_assignCall (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp : Span) {ls : List Expr}
+    (e : Expr) {names : List String} (h : Eval.lhsNames ls = some names) (h0 : names ≠ [])
+    (hb : names.length = 1 → ∀ x ∈ names, x ≠ "_") :
+    Eval.execStmt q f E (.assign sp "=" ls [e]) =
+      Eval.withValues (Eval.assignValues q f E names.length [e]) fun vs =>
+        Eval.Outcome.normal <$> Eval.setAll E (Eval.bindings names vs) := by
+  by_cases hn : 2 ≤ names.length
+  · exact eval_assignAll q f E sp [e] h hn
+  obtain ⟨x, rfl⟩ : ∃ x, names = [x] := List.length_eq_one_iff.mp (by
+    have := List.length_pos_iff.mpr h0
+    omega)
+  have hx := hb rfl x (by simp)
+  obtain ⟨s, rfl⟩ : ∃ s, ls = [.ident s x] := by
+    match ls, h with
+    | [], h => cases h
+    | .ident s y :: ls, h =>
+      simp only [Eval.lhsNames, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+        Option.some.injEq, List.cons.injEq] at h
+      obtain ⟨xs, h, rfl, rfl⟩ := h
+      match ls, h with
+      | [], _ => exact ⟨s, rfl⟩
+      | .ident _ _ :: tl, h =>
+        simp only [Eval.lhsNames] at h
+        cases ht : Eval.lhsNames tl <;> simp [ht] at h
+  rw [Eval.execStmt, Eval.assignValues]
+  simp only [AssignKind.ofString?]
+  rcases Eval.eval q f E e with _ | v | v
+  · rfl
+  · rfl
+  · simp only [Eval.withValue, Core.Res.andThen, Eval.untuple, Core.Res.lift,
+      Eval.withValues, Eval.bindings, List.zip_cons_cons, List.zip_nil_right]
+    simp only [List.filter_cons, bne_iff_ne, ne_eq, hx, not_false_eq_true, if_true,
+      List.filter_nil, Eval.setAll]
+    cases E.lookup x <;> rfl
+
 /-- The init statement of an `if` ends normally or panics. -/
 theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : simple i)
-    (h : BasicCode p q S κ Γ (.opt i) Γ') (f : Nat) (E : Eval.Env) {o : Eval.Outcome}
+    {i' : Option Stmt} (h : BasicCode p q S κ Γ (.opt i) (.opt i') Γ') (f : Nat) (E : Eval.Env) {o : Eval.Outcome}
     (ho : evalCode q f E (.opt i) = some o) : (∃ E', o = .normal E') ∨ ∃ v, o = .panic v := by
   have value : ∀ {x : Core.Res Eval.Val Eval.Val} {K : Eval.Val → Option Eval.Outcome},
       (∀ v o, K v = some o → ∃ E', o = .normal E') → Eval.withValue x K = some o →
@@ -1309,7 +1572,30 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       · cases hx
       · exact .inr ⟨v, (Option.some.inj hx).symm⟩
       · exact .inl (hK v o hx)
+    have assigned : ∀ {o : Option Eval.Env} {o' : Eval.Outcome}, Eval.Outcome.normal <$> o = some o' →
+        ∃ E', o' = .normal E' := by
+      intro o o' h
+      cases o with
+      | none => cases h
+      | some E' => exact ⟨E', (Option.some.inj h).symm⟩
     cases h with
+    | @assignCall _ _ s _ e _ _ _ h1 h0 _ _ _ h2 =>
+      have hs := h2.1.2.2.2.1
+      have hp := List.length_pos_iff.mpr h0
+      have hp' := List.length_pos_iff.mpr hs
+      rw [eval_assignAll q f E _ [e] (lhsNames_append h1 (lhsNames_idents s _)) (by
+        simp only [List.length_append, List.length_map]; omega)] at ho
+      exact values (fun _ _ h => assigned h) ho
+    | @exprCall _ _ s e ks h =>
+      have hs := h.1.2.2.2.1
+      have hp := List.length_pos_iff.mpr hs
+      rw [eval_assignCall q f E _ e (lhsNames_append (lhsNames_idents s (List.replicate ks.length "_"))
+        (lhsNames_idents s (S.state.map (·.1)))) (by simp [hs]) fun h1 x hx => ?_] at ho
+      · exact values (fun _ _ h => assigned h) ho
+      · simp only [List.length_append, List.length_replicate, List.length_map] at h1
+        have : ks.length = 0 := by omega
+        simp only [this, List.replicate_zero, List.nil_append] at hx
+        exact fun e => h.1.2.2.2.2.2 (e ▸ hx)
     | defineAll h1 h2 _ _ _ h3 =>
       rw [eval_defineAll q f E _ _ h1 (h2 ▸ h3.two)] at ho
       refine values (fun v o h => ?_) ho
@@ -1350,7 +1636,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
 /-- Run the init statement of an `if` or a `switch`, then the rest `Y`, which
 does what `X` does in `Spec/Eval.lean`. -/
 theorem init_agrees {q : Eval.Program} {Γ Γ₁ : Ctx} {i : Option Stmt} {f : Nat} {R : Env}
-    (s : State p b m Γ E R) (hs : simple i) (hi : BasicCode p q S κ ([] :: Γ) (.opt i) Γ₁)
+    (s : State p b m Γ E R) (hs : simple i) {i' : Option Stmt} (hi : BasicCode p q S κ ([] :: Γ) (.opt i) (.opt i') Γ₁)
     (h : ∃ n, Ends p b κ ([] :: Γ) Γ₁ ([] :: R) (evalCode q f E (.opt i))
       (runCode p n ([] :: R) (.opt i) m))
     {X : Eval.Env → Option Eval.Outcome} {Y : Nat → Env → M Flow} (hY : ∀ R, Mono (Y · R))

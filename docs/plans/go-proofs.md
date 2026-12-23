@@ -162,15 +162,23 @@ the checks that this model replaces.
    constants, variables and `init` functions. A theorem will say that it
    agrees with `Spec/Eval.lean` on the proved subset, so the existing
    certificates keep their meaning while the trusted interpreter changes.
-   `tolean/Go/Proof/RunCall.lean` proves this for functions with one or
-   more results, whose bodies have assignments, declarations, `if`,
+   `tolean/Go/Proof/RunCall.lean` proves this for functions whose results
+   have no names and whose bodies have assignments, declarations, `if`,
    `switch`, counted, condition-only and `range` loops and calls, on
    integers, strings, booleans and errors and on structs and slices of
    them, with package constants and with package variables. A function can
-   read a variable that other code changes, but the theorem does not cover
-   the functions that change it. A run starts the package first, and the
-   theorem covers that too. The bodies only read slices. Functions that
-   change package variables and changes to slices are next.
+   read and change package variables. It has one or more results, or none
+   if it changes a package variable. A run starts the package first, and
+   the theorem covers that too. The bodies only read slices, and changes
+   to slices are next.
+   The two interpreters differ on `count = bump(1)` when `count` is a
+   package variable that `bump` also changes. Go assigns the result to
+   `count` after the call, and `Spec/Run.lean` does that.
+   `Spec/Eval.lean` instead keeps the value that `bump` gave to `count`.
+   The theorem leaves this statement out. The translator refuses it,
+   because its output would assign one name twice, so no certificate is
+   wrong. The difference goes away when `Spec/Run.lean` becomes the
+   trusted interpreter.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.

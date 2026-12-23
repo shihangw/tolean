@@ -1,4 +1,4 @@
-import tolean.Go.Proof.RunMulti
+import tolean.Go.Proof.RunWriter
 import tolean.Go.Proof.RunWhile
 
 /-!
@@ -74,36 +74,73 @@ theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} 
 /-- From related states, basic code ends in the store interpreter as it does in
 `Spec/Eval.lean`. `int` has 64 bits, as it does there. -/
 theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
-    (calls : CallsAgree p q S f) {Γ Γ' : Ctx} {c : Code} (h : BasicCode p q S κ Γ c Γ') :
+    (calls : CallsAgree p q S f) {Γ Γ' : Ctx} {c c' : Code}
+    (h : BasicCode p q S κ Γ c c' Γ') :
     ∀ {b : Base p S.start} {m : Store} {E : Eval.Env} {R : Env}, State p b m Γ E R →
-      ∃ n, Ends p b κ Γ Γ' R (evalCode q f E c) (runCode p n R c m) := by
+      ∃ n, Ends p b κ Γ Γ' R (evalCode q f E c) (runCode p n R c' m) := by
   induction h with
   | nil =>
     intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.exec]; exact ⟨R, m, by simp [runCode, execList], s, .refl _ _⟩⟩
-  | @cons Γ Γ₁ Γ₂ st ss _ _ ih₁ ih₂ =>
+  | @cons Γ Γ₁ Γ₂ st st' ss ss' _ _ ih₁ ih₂ =>
     intro b m E R s
     obtain ⟨n₁, h₁⟩ := ih₁ s
     simp only [evalCode, runCode] at h₁ ih₂ ⊢
     rw [Eval.exec]
-    refine run_shift ?_ 1 fun n => execList_eq n R st ss
+    refine run_shift ?_ 1 fun n => execList_eq n R st' ss'
     rcases hx : Eval.execStmt q f E st with _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h₁
     · exact ⟨0, trivial⟩
     · obtain ⟨R', m', h₁, s', he⟩ := h₁
-      refine run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ?_
+      refine run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ?_
       obtain ⟨n₂, h₂⟩ := ih₂ s'
       exact ⟨n₂, h₂.after he⟩
     · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
     · obtain ⟨e, m', h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+  | @defineCall Γ Γ₂ sp s₁ ls e names ts ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
+    intro b m E R s
+    obtain ⟨n₁, h₁⟩ := define_writer (κ := κ) hw calls s hl h0 hk hc hd hn hh h sp s₁
+    simp only [evalCode, runCode] at ih ⊢
+    rw [← List.cons_append, exec_append]
+    refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
+    rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s₁)) [e] ::
+      backs s₁ (S.state.map (·.1)) ts) with _ | o <;> rw [hx]
+    · exact ⟨0, trivial⟩
+    · rw [hx] at h₁
+      rcases define_ends q f sp s₁ e (lhsNames_append hl (lhsNames_idents s₁ ts))
+        (two_names h0 h hh.1) _ ts hx with ⟨E', rfl⟩ | ⟨v, rfl⟩
+      · obtain ⟨R', m', h₁, s', he⟩ := h₁
+        refine run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ?_
+        obtain ⟨n₂, h₂⟩ := ih s'
+        exact ⟨n₂, h₂.after he⟩
+      · obtain ⟨e, m', h₁⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
+  | @retCall Γ sp s₁ e rs ts ks ss ss' h0 hk hd hbl hh h hT =>
+    intro b m E R s
+    obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT sp s₁ ss
+    simp only [evalCode, runCode]
+    refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
+    rcases hx : Eval.exec q f E (.assign sp ":=" (rs.map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
+        (backs s₁ (S.state.map (·.1)) ts ++
+          .ret sp (rs.map (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) :: ss)) with _ | o <;> rw [hx]
+    · exact ⟨0, trivial⟩
+    · rw [hx] at h₁
+      rcases retCall_ends q f sp s₁ e (lhsNames_append (lhsNames_idents s₁ rs) (lhsNames_idents s₁ ts))
+        (two_names h0 h hh.1) _ ts (by
+          have := two_names h0 h (ts := S.state.map (·.1)) (by simp)
+          simpa using this) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
+      · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
+        exact run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
+      · obtain ⟨e, m', h₁⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
   | none => intro b m E R s; exact ⟨0, R, m, rfl, s, .refl _ _⟩
   | some _ ih => exact ih
-  | @block Γ Γ₁ sp ss _ ih =>
+  | @block Γ Γ₁ sp ss ss' _ ih =>
     intro b m E R s
     obtain ⟨n, h⟩ := ih s.block
     refine ⟨n + 1, ?_⟩
@@ -111,7 +148,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [exec]
     have := (h.leave (Γ := Γ) (R := R) ⟨[], [], rfl, rfl, rfl⟩ ⟨m, s⟩).ends
     simpa [bind_assoc] using this
-  | @ret Γ sp e k k' hκ hb hk =>
+  | @ret Γ sp e k k' hr hκ hb hk =>
     intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -120,8 +157,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.env hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', _, rfl, s.base.grow hm, [v], rfl, hκ ▸ .cons hk hv .nil⟩
-  | @rets Γ sp es ks h ht' =>
+    exact ⟨0, R, m', _, rfl, s.base.grow hm, [v], [], rfl, hκ ▸ .cons hk hv .nil, hr ▸ .empty⟩
+  | @rets Γ sp es ks hr h ht' =>
     intro b m E R s
     simp only [evalCode, runCode]
     refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
@@ -134,13 +171,24 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact Ends.values (Runs.multi (list_agrees s.env h1
             fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
-            ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩
+            ⟨0, R, m', ws, rfl, s.base.grow hm, vs, [], by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
     | call h0 hS hC hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (results_agree calls s.env hS hC hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, rfl, hv.take ht'.1 ht'.2⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, vs, [], by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+  | @retState Γ sp s' es ks hr hret hl hb ht =>
+    intro b m E R s
+    simp only [evalCode, runCode]
+    refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    obtain ⟨ss, hss, hsh⟩ := s.env.state q hret.1 hret.2
+    rw [eval_ret_state q f sp s' (by simpa using hr) hss es]
+    exact Ends.values (Runs.multi (list_agrees s.env hl
+        fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun vs ws m' hm hv =>
+        ⟨0, R, m', ws, rfl, s.base.grow hm, vs, ss, rfl, hv.take ht.1 ht.2, hsh hm⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro b m E R s
     simp only [evalCode, runCode]
@@ -176,6 +224,12 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [assignAll, hop, h1, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
     rw [bind_apply, h2]
     rfl
+  | @assignCall Γ sp s₁ ls e names ks ks' hl h0 hk hn hd h ht =>
+    intro b m E R s
+    exact assign_writer calls s hl h0 hk (targets hk hn) hd h ht sp s₁
+  | @exprCall Γ sp s₁ e ks h =>
+    intro b m E R s
+    exact expr_writer calls s h sp s₁
   | brk =>
     intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.execStmt]; exact ⟨R, m, by simp [runCode, exec], s.inner⟩⟩
@@ -197,9 +251,9 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨R', m₂, hd, s', he⟩ := s.declare h1 h2 (hv.first hk ht).2 ht
     refine ⟨0, R', m₂, ?_, s', he⟩
     simp [assignAll, s.head hn, hu, (hv.first hk ht).1, ofOption, map_apply, hd]
-  | @assign Γ sp sx x e k k' hx hb hk hwr =>
+  | @assign Γ sp sx x e k k' hx hkn hb hk hwr =>
     intro b m E R s
-    obtain ⟨v₀, w₀, a, t, hE, hR, _, _, ho, _⟩ := s.find hx sx 0
+    obtain ⟨v₀, w₀, a, t, hE, hR, _, _, ho, _⟩ := s.find hx hkn sx 0
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     simp only [AssignKind.ofString?]
@@ -211,7 +265,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.env hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, u, rfl, hv⟩ := hv
-    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hwr hv hk hR
+    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hkn hwr hv hk hR
     refine ⟨0, Ends.normal ?_ s' hE⟩
     simp [assignAll, map_apply, hm]
   | @assignField Γ sp sl sx x f e ks k k' hx hd hf hb hk hwr =>
@@ -221,7 +275,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨vs, a, ts, t, _, _, hR, T, hu, hT, _⟩ := s.assignField (k' := k') hx hwr hd hf
     have hos : operands p 3 R [.selector sl (.ident sx x) f] m =
         some (.ok [.place { addr := a } [.field f] T], m) := by
-      have h1 : x ≠ "_" := (s.vars.find hx).1
+      have h1 : x ≠ "_" := (s.vars.find hx (by simp)).1
       have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] t) := by
         unfold operand
         simp [h1, find_eq, hR]
@@ -244,7 +298,10 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], s', .refl _ _⟩
   | @compound Γ sp sx op o x e k k' hop hwr hx hb hk =>
     intro b m E R s
-    obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
+    have hkn : k ≠ .nil := by
+      rintro rfl
+      cases o <;> cases k' <;> simp [opKind, opKind.ints] at hk
+    obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx hkn sx 0
     obtain ⟨n1, n2, hop'⟩ := compound_op hop
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -263,11 +320,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value hrun
       (fun le => .bind (eval_mono R e le) fun _ => .refl _) (fun _ => const_mono _)
       fun v w m' hm hv => ?_
-    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hwr hv (.inl rfl) hR
+    obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hkn hwr hv (.inl rfl) hR
     exact ⟨0, R, m₂, by simp [map_apply, hm], s', .refl _ _⟩
   | @incDec Γ sp sx op x hop hx hwr =>
     intro b m E R s
-    obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
+    obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx (by simp) sx 0
     refine ⟨2, ?_⟩
     simp only [evalCode, runCode]
     rw [Eval.execStmt, exec]
@@ -284,7 +341,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       have := binary_agrees (m := m) h1 h2 (Has.int ht hi) one
       rw [h3] at this
       obtain ⟨w, u, hv, h⟩ := this
-      obtain ⟨m', hm, s'⟩ := s.assign hx hwr hv (.inl rfl) hR
+      obtain ⟨m', hm, s'⟩ := s.assign hx (by simp) hwr hv (.inl rfl) hR
       exact ⟨m', by rw [bind_apply, h]; exact hm, s'⟩
     rcases hop with rfl | rfl
     · obtain ⟨m', hm, s'⟩ := key (o := .add) (sym := "+") rfl rfl rfl
@@ -323,7 +380,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨R', m', ?_, s', he⟩
     have ha : assignable p t (w, t) = some w := (hv.same ht).1
     simp [hT, hz', ha, ofOption, bind_apply, hd, declareVars]
-  | @ite Γ Γ₁ Γ₂ Γ₃ sp i els c body hs hi hc hb he ihi ihb ihe =>
+  | @ite Γ Γ₁ Γ₂ Γ₃ sp i els els' c body body' hs hi hc hb he ihi ihb ihe =>
     intro b m E R s
     have hx : Eval.execStmt q f E (.ifStmt sp i c body els) = match evalCode q f E (.opt i) with
         | some (.normal E₁) => leave E (Eval.execStmt q f E₁ (.ifStmt sp none c body els))
@@ -333,12 +390,12 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       | some i => exact eval_if_init ..
     have rest : ∀ {m₁ : Store} {E₁ : Eval.Env} {R₁ : Env}, State p b m₁ Γ₁ E₁ R₁ → ∃ n,
         Closed p b κ Γ₁ R₁ (Eval.execStmt q f E₁ (.ifStmt sp none c body els))
-          (branch p n R₁ c body els m₁) := by
+          (branch p n R₁ c body' els' m₁) := by
       intro m₁ E₁ R₁ s₁
       rw [eval_if]
       refine Closed.value (g := fun n v => match v with
-        | (.bool c, _) => if c then runCode p n R₁ (.stmt body) >>= fun r => pure r.1
-          else runCode p n R₁ (.opt els) >>= fun r => pure r.1
+        | (.bool c, _) => if c then runCode p n R₁ (.stmt body') >>= fun r => pure r.1
+          else runCode p n R₁ (.opt els') >>= fun r => pure r.1
         | _ => stuck) (eval_agrees calls hc s₁.env) (eval_mono R₁ c) (fun v n k le => ?_)
         fun v w m₂ hm hv => ?_
       · dsimp only
@@ -357,21 +414,21 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
           exact ⟨n, h.leave (.refl _ _) ⟨m₂, s₁⟩⟩
     obtain ⟨n, h⟩ := init_agrees s hs hi (ihi s.block)
       (X := fun E => Eval.execStmt q f E (.ifStmt sp none c body els))
-      (Y := fun n R => branch p n R c body els) (fun R => branch_mono R c body els) rest
+      (Y := fun n R => branch p n R c body' els') (fun R => branch_mono R c body' els') rest
     refine ⟨n + 1, ?_⟩
     change Ends p b κ Γ Γ R (Eval.execStmt q f E (.ifStmt sp i c body els))
-      (exec p (n + 1) R (.ifStmt sp i c body els) m)
+      (exec p (n + 1) R (.ifStmt sp i c body' els') m)
     rw [hx, exec_if, ← bind_assoc]
     exact h.ends
-  | @switch Γ Γ₁ sp bsp i tag k cs hs hi ht _ ihi ihc =>
+  | @switch Γ Γ₁ sp bsp i tag k cs cs' hs hi ht _ ihi ihc =>
     intro b m E R s
     have rest : ∀ {m₁ : Store} {E₁ : Eval.Env} {R₁ : Env}, State p b m₁ Γ₁ E₁ R₁ → ∃ n,
         Closed p b κ Γ₁ R₁ (Eval.execStmt q f E₁ (.switchStmt sp none tag bsp cs))
-          (choose p n R₁ tag cs m₁) := by
+          (choose p n R₁ tag cs' m₁) := by
       intro m₁ E₁ R₁ s₁
       rw [eval_switch]
       refine Closed.value (tag_agrees hw calls s₁.env ht) (tagValue_mono R₁ tag)
-        (fun v _ _ le => .bind (Le.of_succ (fun n => (grows p n).execClauses R₁ v cs none) le)
+        (fun v _ _ le => .bind (Le.of_succ (fun n => (grows p n).execClauses R₁ v cs' none) le)
           fun _ => .refl _) fun v w m₂ hm hv => ?_
       have s₁ := s₁.grow hm
       have hk : k.ofVar.scalar := by
@@ -385,13 +442,13 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact ⟨n, h.catch⟩
     obtain ⟨n, h⟩ := init_agrees s hs hi (ihi s.block)
       (X := fun E => Eval.execStmt q f E (.switchStmt sp none tag bsp cs))
-      (Y := fun n R => choose p n R tag cs) (fun R => choose_mono tag cs R) rest
+      (Y := fun n R => choose p n R tag cs') (fun R => choose_mono tag cs' R) rest
     refine ⟨n + 1, ?_⟩
     change Ends p b κ Γ Γ R (Eval.execStmt q f E (.switchStmt sp i tag bsp cs))
-      (exec p (n + 1) R (.switchStmt sp i tag bsp cs) m)
+      (exec p (n + 1) R (.switchStmt sp i tag bsp cs') m)
     rw [eval_switch_init, exec_switch]
     exact h.ends
-  | @count Γ sp sb init post sc sx x start stop k reads ss hh safe hl _ hb hk _ _ ihi ihp ihb =>
+  | @count Γ sp sb init post sc sx x start stop k reads ss ss' hh safe hl _ hb hk _ _ ihi ihp ihb =>
     intro b m E R s
     obtain ⟨n₁, h₁⟩ := ihi s.block
     simp only [evalCode, runCode] at h₁ ihp ihb ⊢
@@ -413,7 +470,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     suffices h : ∃ n, Closed p b κ Γ R _ ((execInit p n ([] :: R)
         (some (.assign s₁ ":=" [.ident s₂ x] [start])) >>= fun inner =>
           loop p n inner (some (.binary sc "<" (.ident sx x) stop))
-            (some (.incDec s₃ "++" (.ident s₄ x))) (.block sb ss)) m) by
+            (some (.incDec s₃ "++" (.ident s₄ x))) (.block sb ss')) m) by
       obtain ⟨n, h⟩ := h
       exact ⟨n + 1, by rw [exec_for]; exact h.ends⟩
     have hmono : Mono (execInit p · ([] :: R) (some (.assign s₁ ":=" [.ident s₂ x] [start]))) :=
@@ -425,24 +482,24 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · obtain ⟨R₁, m₁, h₁, s₁, Δ, D, hlen', hΔ, hD⟩ := h₁
       obtain ⟨lo, rfl⟩ : ∃ i, v = .int i := by
         obtain ⟨_, _, _, _, _, _, e, _, _, hv, _⟩ := s₁.vars.find (x := x) (k := .int)
-          (by simp)
+          (by simp) (by simp)
         obtain rfl := Option.some.inj ((List.lookup_cons_self ..).symm.trans e)
         cases hv
         exact ⟨_, rfl⟩
       obtain ⟨a, t, rfl⟩ : ∃ a t, R₁ = [(x, a, t)] :: R := by
-        have hd : Δ.length = 1 := by
-          have := congrArg List.length hΔ
-          simp only [List.flatten_cons, List.length_append, List.length_cons, List.length_nil,
-            List.nil_append] at this
-          omega
+        have hd : (visible Δ).length = 1 := by
+          obtain rfl : Δ = [(x, .int)] :=
+            List.append_cancel_right (bs := Γ.flatten) (show Δ ++ _ = [(x, .int)] ++ _ from
+              by simpa using hΔ.symm)
+          simp [visible_cons]
         obtain ⟨⟨y, a, t⟩, rfl⟩ := List.length_eq_one_iff.mp (hlen'.trans hd)
         have hy : y = x := by
           have := s₁.vars
           rw [hD] at this
-          obtain ⟨_, _, _, _, _, _, e, _⟩ := this.uncons (by simpa using s.names.globals)
+          obtain ⟨_, _, _, _, _, _, e, _⟩ := this.uncons (by simp) (by simpa using s.names.globals)
           exact congrArg Prod.fst e
         subst hy
-        exact ⟨a, t, s₁.names.ext (.cons rfl s.names) (by simpa using hD)⟩
+        exact ⟨a, t, s₁.names.ext (.cons (.cons .empty (by simp) _) s.names) (by simp [hD])⟩
       have hcong : Eval.eval q f E stop = Eval.eval q f ((x, .int lo) :: E) stop := by
         refine bound_congr hb hr hlen (fun n hn => ?_) fun n k hk _ => ?_
         · have : n ≠ x := fun e => hx (e ▸ hn)
@@ -458,7 +515,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       · exact ⟨0, trivial⟩
       · -- The bound panics, so the first test panics.
         have hc : Basic S (([(x, .int)] :: Γ).flatten.lookup ·)
-            (.binary sc "<" (.ident sx x) stop) .bool := .binary rfl hk (.var (by simp)) hb
+            (.binary sc "<" (.ident sx x) stop) .bool := .binary rfl hk (.var (by simp) (by simp)) hb
         obtain ⟨n₂, h₂⟩ := eval_agrees calls hc s₁.env
         have he : Eval.eval q f ((x, .int lo) :: E) (.binary sc "<" (.ident sx x) stop) =
             some (.error v) := by
@@ -473,16 +530,16 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         obtain ⟨hi, rfl, hhr⟩ : ∃ i, v = .int i ∧ InRange i := by
           cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
         exact loop_agrees calls (sc := sc) (sx := sx) hr hx hlen s.names safe hb hk ihp ihb hhr _ rfl s₁ hhi
-  | @«while» Γ sp sb sc sx x stop k reads ss hf hr hk' safe hl hn hs hx hb hk hbody ihb =>
+  | @«while» Γ sp sb sc sx x stop k reads ss ss' hf hr hk' safe hl hn hs hx hb hk hbody ihb =>
     intro b m E R s
     have blocks := s.names
     simp only [evalCode, runCode] at ihb ⊢
     rw [eval_while hf hr hk' safe hl]
-    obtain ⟨v, w, a, t, hE, _, hv, _⟩ := s.find hx sx 0
+    obtain ⟨v, w, a, t, hE, _, hv, _⟩ := s.find hx (by simp) sx 0
     simp only [Eval.evalIdent, hE, Eval.withValue_ok]
     cases hv with | @int i _ _ hi =>
     suffices h : ∃ n, Closed p b κ Γ R _ ((execInit p n ([] :: R) none >>= fun inner =>
-        loop p n inner (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss)) m) by
+        loop p n inner (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss')) m) by
       obtain ⟨n, h⟩ := h
       exact ⟨n + 1, by rw [exec_for]; exact h.ends⟩
     refine run_step Closed.stable (Le.of_succ fun n => (grows p n).execInit _ _)
@@ -493,7 +550,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · exact ⟨0, trivial⟩
     · -- The bound panics, so the first test panics.
       have hc : Basic S (Γ.flatten.lookup ·) (.binary sc "<" (.ident sx x) stop) .bool :=
-        .binary rfl hk (.var hx) hb
+        .binary rfl hk (.var hx (by simp)) hb
       obtain ⟨n₂, h₂⟩ := eval_agrees calls hc s.env
       have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) = some (.error v) := by
         rw [Eval.eval]
@@ -516,7 +573,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       refine no_continue (f := f) hbody (v := .int 0) (E := E) (E' := E'.drop (E'.length - E.length))
         (by simpa [Code.continues, Eval.stmtContinues] using hcont) ?_
       simp [Code.on, evalCode, eval_block, h, leave]
-  | @rangeElem Γ sp s₁ sx sb x e k ss h1 h2 hx safe he _ ihb =>
+  | @rangeElem Γ sp s₁ sx sb x e k ss ss' h1 h2 hx safe he _ ihb =>
     intro b m E R s
     simp only [evalCode, runCode] at ihb ⊢
     rw [eval_rangeElem q f E sp s₁ sx sb h1 hx safe]
@@ -524,27 +581,27 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       (Q := fun _ _ => True) (fun _ => trivial) [(x, k)]
       (fun src _ _ hi _ _ s _ => start_elem ⟨"int", rfl⟩ h1 h2 src hi s) ihb
       (fun _ _ _ _ _ => trivial) s
-  | @rangeIndex Γ sp s₁ sy sb y s k ss h1 h2 hy safe hs _ ihb =>
+  | @rangeIndex Γ sp s₁ sy sb y s k ss ss' h1 h2 hy safe hs _ ihb =>
     intro b m E R st
     simp only [evalCode, runCode] at ihb ⊢
     rw [eval_rangeIndex q f E sp sy s₁ sb h1 hy safe]
-    exact range_agrees calls hw (.var hs) (fun _ => st.constLen hs s₁)
+    exact range_agrees calls hw (.var hs (by simp)) (fun _ => st.constLen hs s₁)
       (items := fun vs => (upTo 0 vs.length).map .int) (fun vs => by simp [upTo])
       (Q := fun _ _ => True) (fun _ => trivial) [(y, .int)]
       (fun src _ _ hi _ _ s _ => by
         obtain ⟨rfl, hlt⟩ := index_item hi
         exact start_index ⟨"int", rfl⟩ h1 h2 src hlt s) ihb
       (fun _ _ _ _ _ => trivial) st
-  | @rangeBoth Γ sp s₁ sy sx sb y x s k t ss h1 h2 h3 h4 hy hx hyx safe hs _ ihb =>
+  | @rangeBoth Γ sp s₁ sy sx sb y x s k t ss ss' h1 h2 h3 h4 hy hx hyx safe hs _ ihb =>
     intro b m E R st
     simp only [evalCode, runCode] at ihb ⊢
     rw [eval_rangeBoth q f E sp sy sx s₁ sb h1 h3 hy hx hyx safe]
     have hsafe : Eval.countedStatementsSafe [y, s] (t :: ss) := by
       simpa [Eval.countedBodySafe] using safe
-    refine range_agrees calls hw (.var hs) (by simp)
+    refine range_agrees calls hw (.var hs (by simp)) (by simp)
       (items := fun vs => (upTo 0 vs.length).map .int) (fun vs => by simp [upTo])
       (Q := fun vs E => E.lookup s = some (.slice vs)) (fun h => eval_slice h (by
-        obtain ⟨_, _, v, _, _, _, hE, _⟩ := st.vars.find hs
+        obtain ⟨_, _, v, _, _, _, hE, _⟩ := st.vars.find hs (by simp)
         simp [hE])) [(x, k), (y, .int)]
       (fun src _ _ hi _ _ st hE => by
         obtain ⟨rfl, hlt⟩ := index_item hi
@@ -559,7 +616,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [evalCode, runCode]
     rw [Eval.execClauses]
     exact ⟨R, m, by simp [execClauses], by simpa [leave] using s, .refl _ _⟩
-  | @runDefault Γ Γ₁ v w body _ ih =>
+  | @runDefault Γ Γ₁ v w body body' _ ih =>
     intro b m E R s
     obtain ⟨n, h⟩ := ih s.block
     refine ⟨n + 1, ?_⟩
@@ -567,27 +624,27 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [Eval.execClauses, execClauses]
     have := (h.leave (Γ := Γ) (R := R) ⟨[], [], rfl, rfl, rfl⟩ ⟨m, s⟩).ends
     simpa using this
-  | @default Γ v w sp body cs dflt _ ih =>
+  | @default Γ v w sp body body' cs cs' dflt dflt' _ ih =>
     intro b m E R s
     obtain ⟨n, h⟩ := ih s
     refine ⟨n + 1, ?_⟩
     simp only [evalCode, runCode] at h ⊢
     rw [Eval.execClauses, execClauses]
     exact h
-  | @case Γ Γ₁ v w t k sp es body cs dflt hv he _ _ ihb ihc =>
+  | @case Γ Γ₁ v w t k sp es body body' cs cs' dflt dflt' hv he _ _ ihb ihc =>
     intro b m E R s
     simp only [evalCode, runCode] at ihb ihc ⊢
     rw [Eval.execClauses]
     refine run_shift (y := fun n => matches? p n R (w, t) es >>= fun d =>
-      if d then execList p n ([] :: R) body >>= fun r => pure (r.1, R)
-      else (·, R) <$> execClauses p n R (w, t) cs dflt) ?_ 1 fun n => ?_
+      if d then execList p n ([] :: R) body' >>= fun r => pure (r.1, R)
+      else (·, R) <$> execClauses p n R (w, t) cs' dflt') ?_ 1 fun n => ?_
     · obtain ⟨n, hN⟩ := matches_agree calls hv s.env he
-      have hmono : ∀ d : Bool, Mono fun n => (if d then execList p n ([] :: R) body >>= fun r =>
-          pure (r.1, R) else (·, R) <$> execClauses p n R (w, t) cs dflt : M (Flow × Env)) := by
+      have hmono : ∀ d : Bool, Mono fun n => (if d then execList p n ([] :: R) body' >>= fun r =>
+          pure (r.1, R) else (·, R) <$> execClauses p n R (w, t) cs' dflt' : M (Flow × Env)) := by
         intro d n k le
         cases d
-        · exact runCode_le le R (.clauses v (w, t) cs dflt)
-        · exact .bind (runCode_le le _ (.list body)) fun _ => .refl _
+        · exact runCode_le le R (.clauses v (w, t) cs' dflt')
+        · exact .bind (runCode_le le _ (.list body')) fun _ => .refl _
       rcases hm : Eval.matchAny q f E v es with _ | x | d <;> rw [hm] at hN
       · exact ⟨0, trivial⟩
       · obtain ⟨e, m', hN⟩ := hN
