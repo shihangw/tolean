@@ -288,18 +288,22 @@ def eqVal (m : Store) : Val → Val → Option Bool
   | .err a, .err b => if a.isNone || b.isNone then some (a.isNone && b.isNone) else none
   | _, _ => none
 
-/-- Structs are equal when their fields are. Blank fields do not count. -/
+/-- Structs are equal when their fields are. Blank fields do not count. The
+fields are compared in source order, and the comparison stops at the first
+two that differ, so a later pair without an answer does not matter. -/
 def eqFields (m : Store) : List (String × Val) → List (String × Val) → Option Bool
   | [], [] => some true
   | (f, a) :: as, (g, b) :: bs =>
     if f != g then none
     else if f == "_" then eqFields m as bs
-    else do return (← eqVal m a b) && (← eqFields m as bs)
+    else do if ← eqVal m a b then eqFields m as bs else return false
   | _, _ => none
 
+/-- Arrays are equal when their elements are, compared in the order of their
+indices up to the first two that differ. -/
 def eqList (m : Store) : List Val → List Val → Option Bool
   | [], [] => some true
-  | a :: as, b :: bs => do return (← eqVal m a b) && (← eqList m as bs)
+  | a :: as, b :: bs => do if ← eqVal m a b then eqList m as bs else return false
   | _, _ => none
 
 end

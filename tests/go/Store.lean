@@ -97,6 +97,16 @@ private def panicOf {α : Type} : tolean.Core.Res Panic α → Option Panic
   some (true, false)
 #guard eqPtr [.var (.strct []), .var (.strct [])] (some ⟨0, []⟩) (some ⟨1, []⟩) == none
 
+-- A comparison of structs or arrays stops at the first difference, so the later
+-- pair of pointers, which has no answer, does not matter. It does when the
+-- first parts are equal.
+private def empties : Store := [.var (.strct []), .var (.strct [])]
+private def withPtr (i : Int) (a : Nat) : List Val := [.int i, .ptr (some ⟨a, []⟩)]
+#guard eqVal empties (.strct (["a", "p"].zip (withPtr 1 0)))
+  (.strct (["a", "p"].zip (withPtr 2 1))) == some false
+#guard eqVal empties (.array (withPtr 1 0)) (.array (withPtr 2 1)) == some false
+#guard eqVal empties (.array (withPtr 1 0)) (.array (withPtr 1 1)) == none
+
 -- `t := make(map[string]int); u := t; u["a"] = 1; u["a"] = 2`: `t` has one entry.
 #guard (do
   let (t, m) := makeMap []
