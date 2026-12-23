@@ -107,13 +107,20 @@ inductive Kind where
   | str
   /-- A struct with these fields, none of which is a struct. -/
   | strct (fields : List (String × Kind))
+  /-- A slice whose elements have this kind and are not structs or slices. -/
+  | slice (elem : Kind)
 
-/-- `t` is a type of the kind `k`, which is not a struct. -/
+/-- A value of this kind has no parts and does not refer to the store. -/
+def Kind.scalar : Kind → Bool
+  | .strct _ | .slice _ => false
+  | _ => true
+
+/-- `t` is a type of the kind `k`, which is a scalar. -/
 def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .int, t => IsInt64 p t
   | .bool, t => IsBool p t
   | .str, t => IsString p t
-  | .const, _ | .strct _, _ => False
+  | .const, _ | .strct _, _ | .slice _, _ => False
 
 /-- The fields of a struct type have the names and the kinds of `ks`. -/
 inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
@@ -121,37 +128,123 @@ inductive FieldTypes (p : Program) : List (String × Kind) → List (String × T
   | cons {f : String} {k : Kind} {t : Ty} {ks : List (String × Kind)} {ts : List (String × Ty)} :
     HoldsScalar p k t → FieldTypes p ks ts → FieldTypes p ((f, k) :: ks) ((f, t) :: ts)
 
+/-- The slice `r` has the elements `ws` in the store. Its array is an object of
+its own. A `nil` slice has none. -/
+def Backing (m : Store) (r : Option Memory.SliceRef) (ws : List Memory.Val) : Prop :=
+  match r with
+  | none => ws = []
+  | some r => r.array.path = [] ∧ r.len = ws.length ∧ ∃ as,
+    m[r.array.addr]? = some (.var (.array as)) ∧ (as.drop r.offset).take r.len = ws
+
 mutual
 
 /-- `v` in `Spec/Eval.lean` and `w` with the type `t` in `Spec/Run.lean` are the
 same value of a kind. -/
-inductive Has (p : Program) : Kind → Eval.Val → Memory.Val → Ty → Prop where
-  | int {i : Int} {t : Ty} : IsInt64 p t → InRange i → Has p .int (.int i) (.int i) t
-  | const {i : Int} : InRange i → Has p .const (.int i) (.int i) .untypedInt
-  | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p .bool (.bool b) (.bool b) t
+inductive Has (p : Program) (m : Store) : Kind → Eval.Val → Memory.Val → Ty → Prop where
+  | int {i : Int} {t : Ty} : IsInt64 p t → InRange i → Has p m .int (.int i) (.int i) t
+  | const {i : Int} : InRange i → Has p m .const (.int i) (.int i) .untypedInt
+  | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p m .bool (.bool b) (.bool b) t
   | str {s : String} {t : Ty} :
-    IsString p t ∨ t = .untypedString → Has p .str (.str s) (.str s) t
+    IsString p t ∨ t = .untypedString → Has p m .str (.str s) (.str s) t
   | strct {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
       {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} :
-    under p t = some (.strct ts) → HasFields p ks vs ws ts → Has p (.strct ks) (.strct vs) (.strct ws) t
+    under p t = some (.strct ts) → HasFields p m ks vs ws ts → Has p m (.strct ks) (.strct vs) (.strct ws) t
+  /-- The length is an `int`. -/
+  | slice {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
+      {t u : Ty} :
+    under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
+      HasElems p m k u vs ws → Has p m (.slice k) (.slice vs) (.slice r) t
 
 /-- `Has` for the fields of a struct, in the order of its type. -/
-inductive HasFields (p : Program) : List (String × Kind) → List (String × Eval.Val) →
+inductive HasFields (p : Program) (m : Store) : List (String × Kind) → List (String × Eval.Val) →
     List (String × Memory.Val) → List (String × Ty) → Prop where
-  | nil : HasFields p [] [] [] []
+  | nil : HasFields p m [] [] [] []
   | cons {f : String} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {ks : List (String × Kind)}
       {vs : List (String × Eval.Val)} {ws : List (String × Memory.Val)} {ts : List (String × Ty)} :
-    HoldsScalar p k t → Has p k v w t → HasFields p ks vs ws ts →
-      HasFields p ((f, k) :: ks) ((f, v) :: vs) ((f, w) :: ws) ((f, t) :: ts)
+    HoldsScalar p k t → Has p m k v w t → HasFields p m ks vs ws ts →
+      HasFields p m ((f, k) :: ks) ((f, v) :: vs) ((f, w) :: ws) ((f, t) :: ts)
+
+/-- `Has` for the elements of a slice. -/
+inductive HasElems (p : Program) (m : Store) : Kind → Ty → List Eval.Val → List Memory.Val →
+    Prop where
+  | nil {k : Kind} {t : Ty} : HasElems p m k t [] []
+  | cons {k : Kind} {t : Ty} {v : Eval.Val} {w : Memory.Val} {vs : List Eval.Val}
+      {ws : List Memory.Val} :
+    Has p m k v w t → HasElems p m k t vs ws → HasElems p m k t (v :: vs) (w :: ws)
+
+end
+
+/-- The arrays of the store `m` are in `m'` too. The code changes no array yet. -/
+def Arrays (m m' : Store) : Prop :=
+  ∀ (a : Nat) (es : List Memory.Val), m[a]? = some (.var (.array es)) →
+    m'[a]? = some (.var (.array es))
+
+theorem Arrays.of_prefix {m m' : Store} (h : m <+: m') : Arrays m m' := by
+  obtain ⟨l, rfl⟩ := h
+  intro a es ha
+  rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp ha).1]
+  exact ha
+
+theorem Arrays.trans {m₁ m₂ m₃ : Store} (h : Arrays m₁ m₂) (h' : Arrays m₂ m₃) : Arrays m₁ m₃ :=
+  fun a es ha => h' a es (h a es ha)
+
+/-- A scalar has the same value in every store. -/
+theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p m k v w t)
+    (hk : k.scalar) (m' : Store) : Has p m' k v w t := by
+  cases h with
+  | int h1 h2 => exact .int h1 h2
+  | const h => exact .const h
+  | bool h => exact .bool h
+  | str h => exact .str h
+  | strct | slice => cases hk
+
+/-- A variable does not hold an array. -/
+theorem Has.not_array {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p m k v w t) :
+    ∀ es, w ≠ .array es := by
+  cases h <;> simp
+
+theorem Backing.mono {m m' : Store} (hm : Arrays m m') {r : Option Memory.SliceRef}
+    {ws : List Memory.Val} (h : Backing m r ws) : Backing m' r ws := by
+  cases r with
+  | none => exact h
+  | some r =>
+    obtain ⟨h1, h2, as, h3, h4⟩ := h
+    exact ⟨h1, h2, as, hm _ _ h3, h4⟩
+
+mutual
+
+/-- A value stays the same while the arrays do. -/
+theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w : Memory.Val}
+    {t : Ty} (h : Has p m k v w t) : Has p m' k v w t := by
+  match h with
+  | .int h1 h2 => exact .int h1 h2
+  | .const h => exact .const h
+  | .bool h => exact .bool h
+  | .str h => exact .str h
+  | .strct hu h => exact .strct hu (h.mono hm)
+  | .slice hu ht hb hr h => exact .slice hu ht (hb.mono hm) hr (h.mono hm)
+
+theorem HasFields.mono {m m' : Store} (hm : Arrays m m') {ks : List (String × Kind)}
+    {vs : List (String × Eval.Val)} {ws : List (String × Memory.Val)} {ts : List (String × Ty)}
+    (h : HasFields p m ks vs ws ts) : HasFields p m' ks vs ws ts := by
+  match h with
+  | .nil => exact .nil
+  | .cons ht hv h => exact .cons ht (hv.mono hm) (h.mono hm)
+
+theorem HasElems.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {t : Ty} {vs : List Eval.Val}
+    {ws : List Memory.Val} (h : HasElems p m k t vs ws) : HasElems p m' k t vs ws := by
+  match h with
+  | .nil => exact .nil
+  | .cons hv h => exact .cons (hv.mono hm) (h.mono hm)
 
 end
 
 /-- A field has the same value in both. -/
 theorem HasFields.lookup {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
-    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p ks vs ws ts)
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p m ks vs ws ts)
     {f : String} {k : Kind} (hf : ks.lookup f = some k) :
     ∃ v w t, vs.lookup f = some v ∧ ws.lookup f = some w ∧ ts.lookup f = some t ∧
-      HoldsScalar p k t ∧ Has p k v w t := by
+      HoldsScalar p k t ∧ Has p m k v w t := by
   match h with
   | .nil => cases hf
   | .cons (f := g) (k := k') ht hv h =>
@@ -169,7 +262,7 @@ of the kind `k`, or with a panic. It keeps the store. -/
 def Agrees (p : Program) (k : Kind) (m : Store) (x : Core.Res Eval.Val Eval.Val) (y : M TVal) :
     Prop :=
   match x with
-  | some (.ok v) => ∃ w t, Has p k v w t ∧ y m = some (.ok (w, t), m)
+  | some (.ok v) => ∃ w t, Has p m k v w t ∧ y m = some (.ok (w, t), m)
   | some (.error _) => ∃ e, y m = some (.error e, m)
   | none => False
 
@@ -191,7 +284,7 @@ where
 
 /-- Two integers that are not both constants. -/
 theorem unify_ints {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k₁ k₂ k r : Kind}
-    (h : opKind.ints k₁ k₂ k = some r) (h₁ : Has p k₁ v₁ w₁ s₁) (h₂ : Has p k₂ v₂ w₂ s₂) :
+    (h : opKind.ints k₁ k₂ k = some r) (h₁ : Has p m k₁ v₁ w₁ s₁) (h₂ : Has p m k₂ v₂ w₂ s₂) :
     r = k ∧ ∃ a b t, IsInt64 p t ∧ InRange a ∧ InRange b ∧ v₁ = .int a ∧ w₁ = .int a ∧
       v₂ = .int b ∧ w₂ = .int b ∧ unify p (w₁, s₁) (w₂, s₂) = some (.int a, .int b, t) := by
   have typed : ∀ {t : Ty}, IsInt64 p t → t ≠ .untypedInt ∧ t ≠ .untypedBool ∧
@@ -219,7 +312,7 @@ theorem unify_ints {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : 
     cases s₂ <;> simp_all [unify]
 
 theorem has_bool {b c : Bool} (h : b = c) :
-    Has p .bool (.bool b) (.bool c) .untypedBool := h ▸ .bool (.inr rfl)
+    Has p m .bool (.bool b) (.bool c) .untypedBool := h ▸ .bool (.inr rfl)
 
 theorem binary_ints (ht : IsInt64 p t) {op : String} {o : BinOp}
     (ho : BinOp.ofString? op = some o) {a b : Int} (ha : InRange a) {s₁ s₂ : Ty} {k : Kind}
@@ -247,8 +340,8 @@ theorem binary_ints (ht : IsInt64 p t) {op : String} {o : BinOp}
 
 /-- Two strings, or two booleans, keep their values. -/
 theorem unify_same {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k : Kind}
-    (hk : k = .bool ∨ k = .str) (h₁ : Has p k v₁ w₁ s₁) (h₂ : Has p k v₂ w₂ s₂) :
-    ∃ t, Has p k v₁ w₁ t ∧ unify p (w₁, s₁) (w₂, s₂) = some (w₁, w₂, t) := by
+    (hk : k = .bool ∨ k = .str) (h₁ : Has p m k v₁ w₁ s₁) (h₂ : Has p m k v₂ w₂ s₂) :
+    ∃ t, Has p m k v₁ w₁ t ∧ unify p (w₁, s₁) (w₂, s₂) = some (w₁, w₂, t) := by
   have typed : ∀ {t : Ty}, IsBool p t ∨ IsString p t → t ≠ .untypedInt ∧ t ≠ .untypedBool ∧
       t ≠ .untypedString ∧ t ≠ .untypedNil := by
     rintro t ht
@@ -294,7 +387,7 @@ theorem binary_strings {op : String} {o : BinOp} (ho : BinOp.ofString? op = some
     (hk : opKind o .str .str = some k) {a b : String} {s₁ s₂ : Ty} (ht : IsString p t ∨ t = .untypedString)
     (hu : unify p (.str a, s₁) (.str b, s₂) = some (.str a, .str b, t)) :
     Agrees p k m (Eval.operate o (.str a) (.str b)) (binary p op (.str a, s₁) (.str b, s₂)) := by
-  have hs : Has p .str (.str (a ++ b)) (.str (a ++ b)) t := .str ht
+  have hs : Has p m .str (.str (a ++ b)) (.str (a ++ b)) t := .str ht
   obtain ⟨u, hu'⟩ : ∃ u, under p t = some u := by
     rcases ht with ht | rfl
     · exact ⟨_, ht⟩
@@ -326,7 +419,7 @@ theorem binary_bools {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o
 /-- The operators other than `&&` and `||` agree. -/
 theorem binary_agrees {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o)
     {k₁ k₂ k : Kind} (hk : opKind o k₁ k₂ = some k) {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val}
-    {s₁ s₂ : Ty} (h₁ : Has p k₁ v₁ w₁ s₁) (h₂ : Has p k₂ v₂ w₂ s₂) :
+    {s₁ s₂ : Ty} (h₁ : Has p m k₁ v₁ w₁ s₁) (h₂ : Has p m k₂ v₂ w₂ s₂) :
     Agrees p k m (Eval.operate o v₁ v₂) (binary p op (w₁, s₁) (w₂, s₂)) := by
   by_cases hb : k₁ = .bool ∧ k₂ = .bool
   · obtain ⟨rfl, rfl⟩ := hb

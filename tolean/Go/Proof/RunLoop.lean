@@ -16,32 +16,38 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : List Kind}
+
+/-- In a bound that reads the names `rs`, `len` is the predeclared function. -/
+def LenBuiltin (q : Eval.Program) (S : Sigs) (rs : List String) : Prop :=
+  ("len" ∈ rs → S.funcs "len" = none) ∧ (S.len = true → Eval.builtin q "len" = some .len)
 
 /-- A bound has the same value in two environments that agree on what it
-reads. In a bound, `len` is the predeclared function. -/
+reads. A slice in `len` can have other elements. -/
 theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basic S K e k)
     {q : Eval.Program} {f : Nat} {E E' : Eval.Env} : ∀ {rs : List String},
-      Eval.boundReads e = some rs → ("len" ∈ rs → S.funcs "len" = none) →
-        (∀ x ∈ rs, E.lookup x = E'.lookup x) → Eval.eval q f E e = Eval.eval q f E' e := by
+      Eval.boundReads e = some rs → LenBuiltin q S rs →
+        (∀ x ∈ rs, E.lookup x = E'.lookup x) →
+        (∀ x k, K x = some (.slice k) → Eval.lenKey x ∈ rs →
+          Proof.Bound.LenSame (E.lookup x) (E'.lookup x)) → Eval.eval q f E e = Eval.eval q f E' e := by
   induction h with
   | var hx =>
-    intro rs hr _ hl
+    intro rs hr _ hl _
     simp only [Eval.boundReads, Option.some.injEq] at hr
     subst hr
     rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent, hl _ List.mem_cons_self]
   | name hx =>
-    intro rs hr _ hl
+    intro rs hr _ hl _
     simp only [Eval.boundReads, Option.some.injEq] at hr
     subst hr
     rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent, hl _ List.mem_cons_self]
   | paren _ ih =>
-    intro rs hr hn hl
+    intro rs hr hn hl hs
     rw [Eval.eval, Eval.eval]
-    exact ih (by simpa [Eval.boundReads] using hr) hn hl
+    exact ih (by simpa [Eval.boundReads] using hr) hn hl hs
   | int => intros; rw [Eval.eval, Eval.eval]
   | @binary _ op o l r _ _ _ ho hk _ _ ihl ihr =>
-    intro rs hr hn hl
+    intro rs hr hn hl hs
     simp only [Eval.boundReads] at hr
     split at hr
     · next hop =>
@@ -49,23 +55,38 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
       obtain ⟨a, ha, b, hb, hr⟩ := hr
       obtain rfl := Option.some.inj hr
       rw [Eval.eval, Eval.eval,
-        ihl ha (fun h => hn (List.mem_append_left _ h)) fun x hx => hl x (List.mem_append_left _ hx),
-        ihr hb (fun h => hn (List.mem_append_right _ h)) fun x hx => hl x (List.mem_append_right _ hx)]
+        ihl ha ⟨fun h => hn.1 (List.mem_append_left _ h), hn.2⟩
+          (fun x hx => hl x (List.mem_append_left _ hx))
+          fun x k hk hx => hs x k hk (List.mem_append_left _ hx),
+        ihr hb ⟨fun h => hn.1 (List.mem_append_right _ h), hn.2⟩
+          (fun x hx => hl x (List.mem_append_right _ hx))
+          fun x k hk hx => hs x k hk (List.mem_append_right _ hx)]
     · cases hr
   | @call _ _ g args ks _ _ hS =>
     intro rs hr hn
     unfold Eval.boundReads at hr
     split at hr <;> simp_all
     subst hr
-    simp at hn
+    exact absurd (hn.1 (by simp)) (by simp [hS])
+  | @len _ _ _ x k hS _ hx =>
+    intro rs hr hn hl hs
+    simp only [Eval.boundReads, Option.some.injEq] at hr
+    subst hr
+    rw [Eval.eval, Eval.eval, hl "len" (by simp)]
+    simp only [hn.2 hS]
+    rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent]
+    rcases hs x k hx (by simp) with h | ⟨vs, ws, h1, h2, h⟩
+    · rw [h]
+    · simp [h1, h2, h, Core.Res.ok, Core.Res.andThen, Eval.applyBuiltin]
   | _ => intro rs hr; simp [Eval.boundReads] at hr
 
-/-- No function of `S` is `len` when a bound reads `len`. -/
+/-- `len` in a bound is predeclared, because `Spec/Eval.lean` asks for this. -/
 theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs : List String}
-    (h : Eval.lenBuiltin q rs) (hl : "len" ∈ rs) : S.funcs "len" = none := by
+    (h : Eval.lenBuiltin q rs) : LenBuiltin q S rs := by
+  refine ⟨fun hl => ?_, fun hS => (calls.2.2.1 hS).2.1⟩
   rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
   · rfl
-  · have := (calls.2.2 _ _ _ hS).1
+  · have := (calls.2.2.2 _ _ _ hS).1
     simp [Eval.lenBuiltin, this, hl] at h
 
 theorem env_ext {α : Type} : ∀ {R R' : List (List (String × α))},
@@ -90,11 +111,11 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
   cases h.vars with
   | cons h1 h2 hl hv ht ha hr =>
     refine ⟨m.length, _, ?_, hr.declare h1 h2 hv ht, by simpa using hn,
-      hb.trans (List.prefix_append _ _), fun r hr => ?_⟩
+      hb.grow (List.prefix_append _ _), fun r hr => ?_⟩
     · simp [freshCopies, reads, bind_apply, map_apply, hl, ofOption, allocate, alloc]
       rfl
     · rcases List.mem_cons.mp hr with rfl | hr
-      · exact hb.length_le
+      · exact hb.1.length_le
       · exact ha' r (List.mem_cons_of_mem _ hr)
 
 theorem upTo_next {i hi : Int} (h : i < hi) : upTo i hi = i :: upTo (i + 1) hi := by
@@ -271,7 +292,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
 theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     {x : String} {stop : Expr} {k : Kind} {reads : List String} {ss : List Stmt}
     {sb sc sx sp sy : Span} (hr : Eval.boundReads stop = some reads) (hx : x ∉ reads)
-    (hlen : "len" ∈ reads → S.funcs "len" = none)
+    (hlen : LenBuiltin q S reads)
     (safe : Eval.countedBodySafe (x :: reads) (.block sb ss))
     (hb : Basic S (([(x, .int)] :: Γ).flatten.lookup ·) stop k)
     (hk : opKind .lt .int k = some .bool)
@@ -349,7 +370,8 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       generalize E'.drop (E'.length - E.length) = E₂ at *
       have hs₁ : Eval.eval q f ((y, .int i) :: E₂) stop = some (.ok (.int hi)) := by
         rw [← hs]
-        exact bound_congr hb hr hlen fun n hn => (hkeep n).1 (by simp [hn])
+        exact (bound_congr hb hr hlen (fun n hn => ((hkeep n).1 (by simp [hn])).symm)
+          fun n _ _ hn => (hkeep n).2 (by simp [hn])).symm
       obtain ⟨a', m₂, hf, s₂⟩ := s₁.fresh
       obtain ⟨n₂, h₂⟩ := post s₂
       have hir : InRange i := by
@@ -366,9 +388,11 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain rfl : R₃ = [(y, a', t)] :: R := env_ext (s₃.names.trans s₂.names.symm) hD
       have hs₃ : Eval.eval q f ((y, .int (i + 1)) :: E₂) stop = some (.ok (.int hi)) := by
         rw [← hs₁]
-        refine bound_congr hb hr hlen fun n hn => ?_
-        have : n ≠ y := fun e => hx (e ▸ hn)
-        simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
+        refine bound_congr hb hr hlen (fun n hn => ?_) fun n k hk _ => ?_
+        · have : n ≠ y := fun e => hx (e ▸ hn)
+          simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
+        · have : n ≠ y := by rintro rfl; simp at hk
+          exact .inl (by simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this])
       refine run_step Closed.stable (y := fun _ => freshCopies ([(y, a, t)] :: R))
         (fun _ => .refl _) (fun R' => next_mono R' _ _ _) ⟨0, hf⟩ ?_
       refine run_step Closed.stable (Le.of_succ fun n => (grows p n).execInit _ _)
@@ -391,8 +415,8 @@ theorem loop_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
       obtain ⟨m₁', hc, s₁⟩ := hc
       obtain rfl : m₁ = m₁' := by simpa [map_apply, h₁] using hc
       exact go Closed.stable h₁ (next s₁ ho (.inl rfl))
-    · obtain ⟨R', m₁, w, u, h₁, hv⟩ := h₁
-      exact go Closed.stable h₁ ⟨0, m₁, w, u, rfl, hv⟩
+    · obtain ⟨R', m₁, ws, h₁, hv⟩ := h₁
+      exact go Closed.stable h₁ ⟨0, m₁, ws, rfl, hv⟩
     · obtain ⟨e, m₁, h₁⟩ := h₁
       exact run_error ⟨n₁, h₁⟩ ⟨e, m₁, rfl⟩
     · obtain ⟨R', m₁, h₁, _⟩ := h₁
