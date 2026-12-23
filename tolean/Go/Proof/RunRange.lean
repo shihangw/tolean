@@ -205,7 +205,7 @@ theorem State.new {Γ : Ctx} {c : List (String × Kind)} {d : List (String × Na
 /-- What both interpreters know of the slice of the loop at its start. -/
 structure Source (p : Program) (O : Nat → Prop) (m : Store) (k : Kind) (u : Ty) (vs : List Eval.Val)
     (ws : List Memory.Val) (r : Option Memory.SliceRef) : Prop where
-  elem : HoldsScalar p k u
+  elem : HoldsElem p k u
   backing : Backing m r ws
   range : InRange vs.length
   elems : HasElems p O m k u vs ws
@@ -224,8 +224,8 @@ theorem Source.read {O' : Nat → Prop} {k : Kind} {u : Ty} {vs : List Eval.Val}
   simp only [Memory.index, h1]
   simp [Core.Res.ok, Core.Res.andThen, h2, hw, Core.Res.lift]
 
-theorem defaultType_scalar {k : Kind} {u : Ty} (h : HoldsScalar p k u) : defaultType p u = some u := by
-  cases u <;> first | rfl | (cases k <;> simp [HoldsScalar, IsInt64, IsBool, IsString] at h)
+theorem defaultType_scalar {k : Kind} {u : Ty} (h : HoldsElem p k u) : defaultType p u = some u := by
+  cases u <;> first | rfl | (cases k <;> simp_all [HoldsElem, HoldsScalar, IsInt64, IsByte, IsBool, IsString])
 
 theorem assignable_index {int : Ty} (h : IsInt64 p int) (i : Int) :
     assignable p int (.int i, int) = some (.int i) := by

@@ -95,6 +95,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
+    | byte => exact ⟨.num "uint8" false 8, "uint8", rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
     | strct | slice | owned | held => cases hk
   obtain ⟨t, ht⟩ := h

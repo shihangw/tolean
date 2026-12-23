@@ -70,6 +70,9 @@ variable {p : Program} {O : Nat → Prop} {m : Store} {t : Ty}
 /-- `t` is `int` or `int64` at 64 bits, or a type over one of them. -/
 def IsInt64 (p : Program) (t : Ty) : Prop := ∃ name, under p t = some (.num name true 64)
 
+/-- `t` is `byte` or a type over it. -/
+def IsByte (p : Program) (t : Ty) : Prop := ∃ name, under p t = some (.num name false 8)
+
 /-- `t` is `string` or a type over it. -/
 def IsString (p : Program) (t : Ty) : Prop := under p t = some .string
 
@@ -107,13 +110,15 @@ inductive Kind where
   | const
   | bool
   | str
+  /-- A value of an unsigned 8-bit type. -/
+  | byte
   /-- A value of type `error`. -/
   | err
   /-- The predeclared `nil`, as an error. -/
   | nil
   /-- A struct of the type with this name and with these fields, none of which is a struct. -/
   | strct (type : String) (fields : List (String × Kind))
-  /-- A slice whose elements have this kind and are not structs or slices. -/
+  /-- A slice whose elements have this kind and are not slices. -/
   | slice (elem : Kind)
   /-- A variable with a slice like that whose array no other variable has. The code
   can change the elements and append to it. -/
@@ -132,6 +137,7 @@ def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .int, t => IsInt64 p t
   | .bool, t => IsBool p t
   | .str, t => IsString p t
+  | .byte, t => IsByte p t
   | .err, t => t = .error
   | .const, _ | .nil, _ | .strct .., _ | .slice _, _ | .owned _, _ | .held .., _ => False
 
@@ -140,6 +146,11 @@ inductive FieldTypes (p : Program) : List (String × Kind) → List (String × T
   | nil : FieldTypes p [] []
   | cons {f : String} {k : Kind} {t : Ty} {ks : List (String × Kind)} {ts : List (String × Ty)} :
     HoldsScalar p k t → FieldTypes p ks ts → FieldTypes p ((f, k) :: ks) ((f, t) :: ts)
+
+/-- `t` is a type of the kind `k`, which the elements of a slice can have. -/
+def HoldsElem (p : Program) : Kind → Ty → Prop
+  | .strct T ks, t => t = .named T ∧ ∃ ts, under p t = some (.strct ts) ∧ FieldTypes p ks ts
+  | k, t => HoldsScalar p k t
 
 /-- The slice `r` has the elements `ws` in the store. Its array is an object of
 its own. A `nil` slice has none. -/
@@ -168,6 +179,7 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
   | bool {b : Bool} {t : Ty} : IsBool p t ∨ t = .untypedBool → Has p O m .bool (.bool b) (.bool b) t
   | str {s : String} {t : Ty} :
     IsString p t ∨ t = .untypedString → Has p O m .str (.str s) (.str s) t
+  | byte {b : UInt8} {t : Ty} : IsByte p t → Has p O m .byte (.int b.toNat) (.int b.toNat) t
   | err {e : error} : Has p O m .err (.err e) (.err e) .error
   | nil : Has p O m .nil (.err none) (.ptr none) .untypedNil
   | strct {T : String} {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
@@ -176,15 +188,15 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
   /-- The length is an `int`. -/
   | slice {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
       {t u : Ty} :
-    under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
+    under p t = some (.slice u) → HoldsElem p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Apart O r → Has p O m (.slice k) (.slice vs) (.slice r) t
   | owned {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
       {t u : Ty} :
-    under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
+    under p t = some (.slice u) → HoldsElem p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Whole O m r → Has p O m (.owned k) (.slice vs) (.slice r) t
   | held {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {r : Option Memory.SliceRef}
       {t u : Ty} :
-    under p t = some (.slice u) → HoldsScalar p k u → Backing m r ws → InRange vs.length →
+    under p t = some (.slice u) → HoldsElem p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Whole O m r → Has p O m (.held k r) (.slice vs) (.slice r) t
 
 /-- `Has` for the fields of a struct, in the order of its type. -/
@@ -274,6 +286,7 @@ theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O
   | const h => exact .const h
   | bool h => exact .bool h
   | str h => exact .str h
+  | byte h => exact .byte h
   | err => exact .err
   | nil => exact .nil
   | strct | slice | owned | held => cases hk
@@ -281,22 +294,36 @@ theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O
 theorem HoldsScalar.scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) : k.scalar := by
   cases k <;> first | rfl | exact h.elim
 
-theorem HasElems.any {k : Kind} {vs : List Eval.Val} {ws : List Memory.Val} {O' : Nat → Prop}
-    (h : HasElems p O m k t vs ws) (hk : HoldsScalar p k t) (m' : Store) : HasElems p O' m' k t vs ws := by
+theorem HasFields.any {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {O' : Nat → Prop}
+    (h : HasFields p O m ks vs ws ts) (m' : Store) : HasFields p O' m' ks vs ws ts := by
   match h with
   | .nil => exact .nil
-  | .cons hv h => exact .cons (hv.any hk.scalar m') (h.any hk m')
+  | .cons ht hv h => exact .cons ht (hv.any ht.scalar m') (h.any m')
+
+/-- An element of a slice has the same value in every store. -/
+theorem Has.any_elem {k : Kind} {v : Eval.Val} {w : Memory.Val} {t u : Ty} (h : Has p O m k v w t)
+    (hk : HoldsElem p k u) (m' : Store) {O' : Nat → Prop} : Has p O' m' k v w t := by
+  cases h with
+  | strct hT hu h => exact .strct hT hu (h.any m')
+  | int h1 h2 => exact .int h1 h2
+  | const h => exact .const h
+  | bool h => exact .bool h
+  | str h => exact .str h
+  | byte h => exact .byte h
+  | err => exact .err
+  | nil => exact .nil
+  | slice | owned | held => exact hk.elim
+
+theorem HasElems.any {k : Kind} {u : Ty} {vs : List Eval.Val} {ws : List Memory.Val} {O' : Nat → Prop}
+    (h : HasElems p O m k t vs ws) (hk : HoldsElem p k u) (m' : Store) : HasElems p O' m' k t vs ws := by
+  match h with
+  | .nil => exact .nil
+  | .cons hv h => exact .cons (hv.any_elem hk m') (h.any hk m')
 
 /-- Which variables own the arrays that a value does not reach does not matter. -/
 theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop} (h : Has p O m k v w t)
     (ho : ∀ a, a < m.length → (O' a ↔ O a)) : Has p O' m k v w t := by
-  have fields : ∀ {ks vs ws ts}, HasFields p O m ks vs ws ts → HasFields p O' m ks vs ws ts := by
-    intro ks
-    induction ks with
-    | nil => intro _ _ _ h; cases h; exact .nil
-    | cons _ _ ih =>
-      intro _ _ _ h
-      cases h with | cons ht hv h => exact .cons ht (hv.any ht.scalar m) (ih h)
   have lt : ∀ {r : Memory.SliceRef} {ws}, Backing m (some r) ws → r.array.addr < m.length :=
     fun ⟨_, _, _, _, h, _⟩ => (List.getElem?_eq_some_iff.mp h).1
   cases h with
@@ -304,9 +331,10 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
   | const h => exact .const h
   | bool h => exact .bool h
   | str h => exact .str h
+  | byte h => exact .byte h
   | err => exact .err
   | nil => exact .nil
-  | strct hT hu h => exact .strct hT hu (fields h)
+  | strct hT hu h => exact .strct hT hu (h.any m)
   | slice hu ht hb hr h ha =>
     exact .slice hu ht hb hr (h.any ht m) fun s hs hn =>
       ha s hs ((ho _ (lt (hs ▸ hb))).mp hn)
@@ -351,6 +379,7 @@ theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w 
   | .const h => exact .const h
   | .bool h => exact .bool h
   | .str h => exact .str h
+  | .byte h => exact .byte h
   | .err => exact .err
   | .nil => exact .nil
   | .strct hT hu h => exact .strct hT hu (h.mono hm)
@@ -478,6 +507,39 @@ theorem binary_ints (ht : IsInt64 p t) {op : String} {o : BinOp}
        rw [Bool.eq_iff_iff]
        try simp
        try omega)
+
+/-- A comparison of two integers gives the same result in every type. -/
+theorem compare_ints {op : String} {o : BinOp} (ho : BinOp.ofString? op = some o)
+    (hk : opKind o .int .int = some .bool) {a b : Int} {s₁ s₂ : Ty}
+    (hu : unify p (.int a, s₁) (.int b, s₂) = some (.int a, .int b, t)) (h₁ : s₁ ≠ .untypedNil) (h₂ : s₂ ≠ .untypedNil) :
+    Agrees p O .bool m (Eval.operate o (.int a) (.int b)) (binary p op (.int a, s₁) (.int b, s₂)) := by
+  unfold BinOp.ofString? at ho
+  split at ho <;> simp only [Option.some.injEq, reduceCtorEq] at ho <;> subst ho <;>
+    simp only [opKind, opKind.ints, Option.some.injEq, reduceCtorEq] at hk <;>
+    simp_all [Agrees, Eval.operate, Eval.binary, Eval.eqVal, Memory.eqVal, binary, ofOption,
+      reads, order, equal, bind_apply, map_apply, Core.Res.lift]
+  all_goals
+    refine has_bool ?_
+    rw [Bool.eq_iff_iff]
+    try simp
+    try omega
+
+/-- A byte has the same value in each type of bytes. -/
+theorem assignable_byte (ht : IsByte p t) {i : Int} (h : 0 ≤ i ∧ i < 256) {s : Ty}
+    (hs : s = .untypedInt ∨ IsByte p s) : assignable p t (.int i, s) = some (.int i) := by
+  obtain ⟨name, ht⟩ := ht
+  rcases hs with rfl | ⟨_, hs⟩
+  · have : i % 256 = i := by omega
+    simp [assignable, ht, fits, wrap, this]
+  · exact assignable_typed ht (by simp) (by rintro rfl; simp at hs) (by rintro rfl; simp at hs)
+
+theorem unify_bytes {a b : Int} {s₁ s₂ : Ty} (h₁ : IsByte p s₁) (h₂ : s₂ = .untypedInt ∨ IsByte p s₂)
+    (hb : 0 ≤ b ∧ b < 256) : unify p (.int a, s₁) (.int b, s₂) = some (.int a, .int b, s₁) := by
+  have ha := assignable_byte h₁ hb h₂
+  obtain ⟨_, h₁⟩ := h₁
+  rcases h₂ with rfl | ⟨_, h₂⟩
+  · cases s₁ <;> simp_all [unify]
+  · cases s₁ <;> cases s₂ <;> simp_all [unify]
 
 /-- Two strings, or two booleans, keep their values. -/
 theorem unify_same {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : Ty} {k : Kind}

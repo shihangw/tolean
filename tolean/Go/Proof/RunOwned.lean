@@ -76,6 +76,7 @@ theorem Has.transfer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Ha
   | const h => exact .const h
   | bool h => exact .bool h
   | str h => exact .str h
+  | byte h => exact .byte h
   | err => exact .err
   | nil => exact .nil
   | strct hT hu h => exact .strct hT hu (fields h)
@@ -220,7 +221,7 @@ theorem Vars.own {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (
 theorem State.owned {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
     (hx : Γ.flatten.lookup x = some (.owned k)) : ∃ vs ws s a t u, E.lookup x = some (.slice vs) ∧
       R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.slice s) ∧ x ≠ "_" ∧
-      under p t = some (.slice u) ∧ HoldsScalar p k u ∧ Backing m s ws ∧ InRange vs.length ∧
+      under p t = some (.slice u) ∧ HoldsElem p k u ∧ Backing m s ws ∧ InRange vs.length ∧
       HasElems p O m k u vs ws ∧ Whole O m s ∧ b.objects.length ≤ a ∧
       ∀ r, s = some r → (r.array.addr, true) ∈ owners m Γ.flatten R.flatten := by
   obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := h.vars.find hx (by simp)
@@ -710,7 +711,7 @@ theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree 
     exact ⟨n', _, m', h, ⟨w, rfl, hv⟩, hm⟩
 
 /-- The arguments of `append` take the type of the elements. -/
-theorem Vals.elems {k : Kind} {u : Ty} (hk : HoldsScalar p k u) : ∀ {n : Nat} {vs : List Eval.Val} {ws : List TVal},
+theorem Vals.elems {k : Kind} {u : Ty} (hk : HoldsElem p k u) : ∀ {n : Nat} {vs : List Eval.Val} {ws : List TVal},
     Vals p O m (List.replicate n k) vs ws →
       ∃ us, ws.mapM (Run.assignable p u) = some us ∧ HasElems p O m k u vs us
   | 0, _, _, h => by cases h; exact ⟨[], rfl, .nil⟩
@@ -810,6 +811,32 @@ theorem ends_eval {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
               simp only [Core.Res.andThen, Eval.operate, Eval.binary, Core.Res.lift] <;>
               first | exact ⟨_, rfl⟩ | (split <;> exact ⟨_, rfl⟩))
   | equal hop => intro he; rcases hop with rfl | rfl <;> simp [ends] at he
+  | compareByte ho hk =>
+    intro he
+    simp only [ends, Bool.and_eq_true] at he
+    have hop := he.1.1
+    simp only [List.contains_eq_mem, decide_eq_true_eq, List.mem_cons, List.not_mem_nil, or_false] at hop
+    rcases hop with rfl | rfl | rfl | rfl | rfl <;> cases ho <;> cases hk
+  | @byteAt _ e i ki _ hb hki hi ihe ih =>
+    intro he
+    have he' : ends e = true ∧ ends i = true := by
+      cases e <;> simp_all [ends]
+    obtain ⟨r, hr⟩ := ih he'.2
+    obtain ⟨r₀, hr₀⟩ := ihe he'.1
+    rw [Eval.eval, hr₀]
+    cases r₀ with
+    | error e => exact ⟨_, rfl⟩
+    | ok v₀ =>
+      obtain ⟨_, _, _, hh⟩ := value hb hr₀
+      cases hh with | str _ =>
+      simp only [Core.Res.andThen, hr]
+      cases r with
+      | error e => exact ⟨_, rfl⟩
+      | ok v =>
+        obtain ⟨_, _, _, hv⟩ := value hi hr
+        obtain ⟨j, rfl, _⟩ := hv.index hki
+        simp only [Eval.indexString]
+        split <;> exact ⟨_, rfl⟩
   | _ => intro he; simp [ends] at he
 
 end tolean.Go.Run

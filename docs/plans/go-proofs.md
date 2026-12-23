@@ -182,7 +182,10 @@ the checks that this model replaces.
    or an element of the result of a call, as in `f(x)[i]`, and convert
    between types over the same basic type, as in `Celsius(x)`. They compare
    structs with `==` and `!=`, and slice literals can have keys, as in
-   `[]int{2: x}`. `len` of a
+   `[]int{2: x}`. A slice can have structs as its elements,
+   and `xs[i].f` reads a field of one. The bodies read a byte of a string as
+   `s[i]`, compare it and convert it to an integer. Arithmetic on bytes is
+   left out, because `Spec/Eval.lean` would not wrap it. `len` of a
    string is left out, because neither interpreter limits the length of a
    string to what an `int` counts.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
