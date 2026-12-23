@@ -88,12 +88,12 @@ def Later (total : Int) : Int :=
   let total := (Go.wrap64 (total * (2 : Int)))
   total
 
-def Bytes (s : String) : (Except String Int) :=
+def Bytes (s : String) : (Except Go.Panic Int) :=
   let total := (0 : Int)
   (List.foldlM
       (fun (total : Int) (i : Int) =>
-        if (Go.indexFault s i) ≠ "" then
-          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) (Go.indexFault s i))
+        if (Go.indexFault s i).isSome then
+          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) Go.Panic.indexOutOfRange)
         else
           let total := (Go.wrap64 (total + (Go.byteAt s i)))
           pure total)

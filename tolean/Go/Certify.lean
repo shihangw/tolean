@@ -23,7 +23,7 @@ evaluator. The second follows from `translate_sound`, once the kernel has
 checked that `Pure.translateFuncs` gives `ir` for `decls`. So when the
 certificate compiles, every function that it covers returns what the
 interpreter in `Spec/Eval.lean` returns for the same call, or panics with the
-same message, for every input.
+same panic, for every input.
 
 The certificate does not prove that `decls` is what the source says. The Go
 parser is a `partial def`, so the kernel cannot run it, and it stays a link
@@ -48,7 +48,7 @@ that the loop changes or reads have values of their types. The lemma reads
 them back with decoders such as `decInt`, and follows from `exec_fold` in
 `Certify/Loop.lean`. The link theorem rewrites the loop with it. A loop that
 a `break` can end is printed with `forIn`, and its lemma follows from
-`exec_forIn`. A loop whose body can panic runs in `Except String`, printed
+`exec_forIn`. A loop whose body can panic runs in `Except Go.Panic`, printed
 with `List.foldlM`, or with `forIn` when it can also break. Its lemma
 follows from `exec_foldM` or `exec_forInM`. A loop has a lemma when its body
 holds no loop and calls only functions that have a theorem, and
@@ -102,7 +102,7 @@ def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × Stri
 /-- The interpreter's result for the printed result `call` of type `ret`. -/
 def resultCode (structs : Structs) (ns : String) (ret : IR.Ty) (call : String) : Option String :=
   match ret with
-  | .except .string t => do
+  | .except (.ext .panic) t => do
     let (_, enc) ← encoder structs ns t
     return s!"encExcept {enc} ({call})"
   | t => do
@@ -929,7 +929,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     let decS (ρ : String) : String :=
       let parts := state.map fun (n, _, _, dec) => s!"tolean.Go.Certify.decAt {dec} {ρ} {quote n}"
       if count == 1 then String.join parts else "(" ++ ", ".intercalate parts ++ ")"
-    -- A body that can panic runs in `Except String`, and the output folds it
+    -- A body that can panic runs in `Except Go.Panic`, and the output folds it
     -- with `List.foldlM`.
     let throws := body.throws
     let lines := "\n".intercalate (tolean.IR.indentBy "        " (body.lines names throws))
@@ -937,7 +937,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     -- `ForInStep`.
     let breaks := info.breaks
     let stepVal := if breaks then s!"ForInStep ({stateTy})" else stateTy
-    let stepTy := if throws then s!"Except String ({stepVal})"
+    let stepTy := if throws then s!"Except tolean.Go.Panic ({stepVal})"
       else if breaks then s!"Id ({stepVal})" else stateTy
     let fn := s!"fun {tolean.IR.foldBinders names stateNames element info} => (\n{lines} : {stepTy})"
     let fn := if others.isEmpty then fn else

@@ -3,7 +3,7 @@
  [{"sha256": "2e31f52ffaccbc0879add38bed5d25cc14ac9fd761499a9f9b853af17a6908fa",
    "path": "corpus/translate/loopexits/loopexits.go"}],
  "output":
- {"sha256": "3a31fd5b7e4ba962779650fcf7eb129b8f69d868d7af0b9942dc576aac42eaad",
+ {"sha256": "3b98881e0c9758f3ba59f8274a29c1eb76ab2767d1de3a9f778e49e00423573c",
   "path": "corpus/translate/loopexits/Loopexits.lean"},
  "nodes":
  [{"status": "tested",
@@ -108,5 +108,5 @@
   ["semantics", "certificate:SumRows"],
   ["certificate:SumRows", "translator"]],
  "certificate":
- {"sha256": "91e7ec1a7f60187f19678fa93196b5c876a8c9a3fbd3140245ce3d411e5a7ad7",
+ {"sha256": "a8b38231c609b43f79f9d313035e2c7ed4ac0127f43e192cb7e9813098b3345c",
   "path": "corpus/translate/loopexits/LoopexitsCert.lean"}}

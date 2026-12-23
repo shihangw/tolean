@@ -443,16 +443,16 @@ theorem out_decide {a : IR.Expr} : IR.Expr.eval fs fuel ρ (.decide a) = IR.Expr
 
 /-! ### Divisors -/
 
-/-- Each value is an integer, as the value of a divisor is, or a string, as
-the value of the test of an index is. -/
-def CheckVals (ds : List Val) : Prop := ∀ d ∈ ds, (∃ i, d = .int i) ∨ ∃ m, d = .str m
+/-- Each value is an integer, as the value of a divisor is, or the result
+of the test of an index. -/
+def CheckVals (ds : List Val) : Prop := ∀ d ∈ ds, (∃ i, d = .int i) ∨ ∃ m, d = .fault m
 
 /-- The panic that a check with the value `d` causes: a divisor panics when it
-is zero, and the test of an index when its message is not empty. -/
+is zero, and the test of an index when it finds a panic. -/
 def fault : Val → Option Val
   | .int i => if i = 0 then some Eval.divideByZero else none
-  | .str m => if m = "" then none else some (.str m)
-  | .bool _ | .strct _ => none
+  | .fault m => m.map .panic
+  | .str _ | .bool _ | .strct _ => none
   | .pair .. | .slice _ | .err _ => none
 
 /-- The panic of the first check of `ds` that fails. -/
@@ -478,7 +478,7 @@ theorem checkVals_append {a b : List Val} (ha : CheckVals a) (hb : CheckVals b) 
 
 theorem checkVals_int (i : Int) : CheckVals [.int i] := by simp [CheckVals]
 
-theorem checkVals_str (m : String) : CheckVals [.str m] := by simp [CheckVals]
+theorem checkVals_fault (m : Option Panic) : CheckVals [.fault m] := by simp [CheckVals]
 
 theorem firstFault_append : ∀ (a b : List Val), firstFault (a ++ b) = (firstFault a).or (firstFault b)
   | [], b => by simp [firstFault]
@@ -548,46 +548,42 @@ theorem outcome_map {α β : Type} (d : List Val) (a : α) (f : α → β) :
 
 /-- `s[i]` gives the byte at `i`, unless the test of the index fails. -/
 theorem index_outcome (s : String) (i : Int) :
-    Eval.indexString (.str s) (.int i) = some (outcome [.str (indexFault s i)] (.int (byteAt s i))) := by
+    Eval.indexString (.str s) (.int i) = some (outcome [.fault (indexFault s i)] (.int (byteAt s i))) := by
   have hlen : byteLen s = ((Eval.strBytes s).length : Int) := by rw [byteLen_eq]; rfl
   unfold Eval.indexString outcome indexFault
   by_cases hb : 0 ≤ i ∧ i.toNat < (Eval.strBytes s).length
   · have hb' : 0 ≤ i ∧ i < byteLen s := by rw [hlen]; omega
-    simp only [hb, hb', firstFault, fault, Option.or_none]
+    simp only [hb, hb', firstFault, fault, Option.or_none, Option.map]
     have h2 : i.toNat < s.toByteArray.toList.length := hb.2
     simp [byteAt, bytes, Eval.strBytes, List.getElem?_eq_getElem h2]
   · have hb' : ¬ (0 ≤ i ∧ i < byteLen s) := by rw [hlen]; omega
-    simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, indexMessage_ne]
-    rw [hlen]
-    rfl
+    simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, Option.map]
 
 /-- `xs[i]` on a slice gives the element at `i`, unless the test of the index
 fails. -/
 theorem slice_outcome (vs : List Val) (i : Int) (z : Val) :
     Eval.indexString (.slice vs) (.int i) =
-      some (outcome [.str (sliceFault vs i)] (sliceAt vs i z)) := by
+      some (outcome [.fault (sliceFault vs i)] (sliceAt vs i z)) := by
   unfold Eval.indexString outcome sliceFault
   by_cases hb : 0 ≤ i ∧ i.toNat < vs.length
   · have hb' : 0 ≤ i ∧ i < sliceLen vs := by unfold sliceLen; omega
-    simp only [hb, hb', firstFault, fault, Option.or_none]
+    simp only [hb, hb', firstFault, fault, Option.or_none, Option.map]
     simp [sliceAt, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hb.2]
   · have hb' : ¬ (0 ≤ i ∧ i < sliceLen vs) := by unfold sliceLen; omega
-    simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, indexMessage_ne]
-    rfl
+    simp only [hb, hb', dite_false, if_false, firstFault, fault, Option.or_none, Option.map]
 
 /-- `xs[a:]` on a slice gives the elements from `a` on, unless the test of
 the bound fails. -/
 theorem sliceFrom_outcome (vs : List Val) (a : Int) :
     Eval.sliceFromVal (.slice vs) (.int a) =
-      some (outcome [.str (sliceFromFault vs a)] (Val.slice (sliceFrom vs a))) := by
+      some (outcome [.fault (sliceFromFault vs a)] (Val.slice (sliceFrom vs a))) := by
   unfold Eval.sliceFromVal outcome sliceFromFault
   by_cases hb : 0 ≤ a ∧ a.toNat ≤ vs.length
   · have hb' : 0 ≤ a ∧ a ≤ sliceLen vs := by unfold sliceLen; omega
-    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none]
+    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none, Option.map]
     simp [sliceFrom]
   · have hb' : ¬ (0 ≤ a ∧ a ≤ sliceLen vs) := by unfold sliceLen; omega
-    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, sliceFromMessage_ne]
-    simp [sliceLen]
+    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, Option.map]
 
 theorem outcome_eq_ok {α : Type} {ds : List Val} {v u : α} (h : outcome ds v = .ok u) : v = u := by
   unfold outcome at h
@@ -1517,12 +1513,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 rintro vs rfl; cases te <;> simp [constType] at ht
               have hnote : ∀ e, w ≠ .err e := by
                 rintro e rfl; cases te <;> simp [constType] at ht
+              have hnotf : ∀ p, w ≠ .fault p := by
+                rintro p rfl; cases te <;> simp [constType] at ht
               have hv' : v = w := by
                 cases w with
                 | pair a b => exact absurd rfl (hnot a b)
                 | strct fs' => exact absurd rfl (hnot' fs')
                 | slice vs => exact absurd rfl (hnot'' vs)
                 | err e => exact absurd rfl (hnote e)
+                | fault p => exact absurd rfl (hnotf p)
                 | _ => (simp [valueCode, IR.Expr.eval] at hv) <;> exact hv.symm
               subst hv'
               refine ⟨[], ?_, checkVals_nil, ?_⟩
@@ -1531,6 +1530,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 | strct fs' => exact absurd rfl (hnot' fs')
                 | slice vs => exact absurd rfl (hnot'' vs)
                 | err e => exact absurd rfl (hnote e)
+                | fault p => exact absurd rfl (hnotf p)
                 | _ => simp [valueCode, divisors, IR.Expr.evalList]
               · rw [Eval.eval, Eval.evalIdent, scoped_none hs (env_lookup_none hl), ← hp]
                 simp [Eval.global, hw, outcome_nil, Res.lift]
@@ -1644,15 +1644,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             next text k =>
             subst happ
             have hfault : IR.Expr.eval fs fuel ρo (.ext .indexFault [cs, ci]) =
-                some (.str (indexFault text k)) := by
+                some (.fault (indexFault text k)) := by
               simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-            refine ⟨da ++ (db ++ [.str (indexFault text k)]), ?_, ?_, ?_⟩
+            refine ⟨da ++ (db ++ [.fault (indexFault text k)]), ?_, ?_, ?_⟩
             · have hd : divisors (.ext .byteAt [cs, ci]) =
                   divisors cs ++ (divisors ci ++ [.ext .indexFault [cs, ci]]) := by
                 simp [divisors, divisors.divisorsList]
               rw [hd]
               exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-            · exact checkVals_append hia (checkVals_append hib (checkVals_str _))
+            · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
             · rw [Eval.eval, hs1, hs2]
               exact outcome_then (outcome_then (index_outcome text k))
           · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
@@ -1669,16 +1669,16 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             next vs k =>
             subst happ
             have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [cs, ci]) =
-                some (.str (sliceFault vs k)) := by
+                some (.fault (sliceFault vs k)) := by
               simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
             have hzd := elemZero_divisors ctx et
-            refine ⟨da ++ (db ++ [.str (sliceFault vs k)]), ?_, ?_, ?_⟩
+            refine ⟨da ++ (db ++ [.fault (sliceFault vs k)]), ?_, ?_, ?_⟩
             · have hd : divisors (.ext .sliceAt [cs, ci, elemZero ctx et]) =
                   divisors cs ++ (divisors ci ++ [.ext .sliceFault [cs, ci]]) := by
                 simp [divisors, divisors.divisorsList, hzd]
               rw [hd]
               exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-            · exact checkVals_append hia (checkVals_append hib (checkVals_str _))
+            · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
             · rw [Eval.eval, hs1, hs2]
               exact outcome_then (outcome_then (slice_outcome vs k z))
           · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
@@ -1703,15 +1703,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               next vs k =>
               subst happ
               have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFromFault [cs, ci]) =
-                  some (.str (sliceFromFault vs k)) := by
+                  some (.fault (sliceFromFault vs k)) := by
                 simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-              refine ⟨da ++ (db ++ [.str (sliceFromFault vs k)]), ?_, ?_, ?_⟩
+              refine ⟨da ++ (db ++ [.fault (sliceFromFault vs k)]), ?_, ?_, ?_⟩
               · have hd : divisors (.ext .sliceFrom [cs, ci]) =
                     divisors cs ++ (divisors ci ++ [.ext .sliceFromFault [cs, ci]]) := by
                   simp [divisors, divisors.divisorsList]
                 rw [hd]
                 exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-              · exact checkVals_append hia (checkVals_append hib (checkVals_str _))
+              · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
               · rw [Eval.eval, hs1, hs2]
                 exact outcome_then (outcome_then (sliceFrom_outcome vs k))
             · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
@@ -1735,15 +1735,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             next vs =>
             subst happ
             have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFromFault [cs, .int 0]) =
-                some (.str (sliceFromFault vs 0)) := by
+                some (.fault (sliceFromFault vs 0)) := by
               simp [IR.Expr.eval, IR.Expr.evalList, hx, IR.ExprExt.apply]
-            refine ⟨da ++ [.str (sliceFromFault vs 0)], ?_, ?_, ?_⟩
+            refine ⟨da ++ [.fault (sliceFromFault vs 0)], ?_, ?_, ?_⟩
             · have hd : divisors (.ext .sliceFrom [cs, .int 0]) =
                   divisors cs ++ [.ext .sliceFromFault [cs, .int 0]] := by
                 simp [divisors, divisors.divisorsList]
               rw [hd]
               exact evalList_append hda (evalList_single hfault)
-            · exact checkVals_append hia (checkVals_str _)
+            · exact checkVals_append hia (checkVals_fault _)
             · rw [Eval.eval, hs1]
               exact outcome_then (sliceFrom_outcome vs 0)
           | _ =>
@@ -2266,15 +2266,14 @@ theorem expr_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel
 the index fails. -/
 theorem setIndex_outcome (vs : List Val) (i : Int) (v : Val) :
     Eval.setIndex (.slice vs) (.int i) v =
-      some (outcome [.str (sliceFault vs i)] (Val.slice (sliceSet vs i v))) := by
+      some (outcome [.fault (sliceFault vs i)] (Val.slice (sliceSet vs i v))) := by
   unfold Eval.setIndex outcome sliceFault
   by_cases hb : 0 ≤ i ∧ i.toNat < vs.length
   · have hb' : 0 ≤ i ∧ i < sliceLen vs := by unfold sliceLen; omega
-    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none]
+    simp only [hb, hb', and_self, if_true, firstFault, fault, Option.or_none, Option.map]
     simp [sliceSet, hb.1]
   · have hb' : ¬ (0 ≤ i ∧ i < sliceLen vs) := by unfold sliceLen; omega
-    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, indexMessage_ne]
-    rfl
+    simp only [hb, hb', if_false, firstFault, fault, Option.or_none, Option.map]
 
 /-- The code of `x[i] = e` gives a slice only when the interpreter evaluates
 the value and then the index to the same slice, or panics because a check of
@@ -2298,9 +2297,9 @@ theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
   next vs k =>
   subst happ
   have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
-      some (.str (sliceFault vs k)) := by
+      some (.fault (sliceFault vs k)) := by
     simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-  refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
+  refine ⟨ds ++ [.fault (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_fault _), ?_, ?_⟩
   · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
         divisors.divisorsList ([(ce, te), (ci, ti)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
       simp [divisors, divisors.divisorsList, List.append_assoc]
@@ -2331,9 +2330,9 @@ theorem setIndex_first_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree
   next vs k =>
   subst happ
   have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
-      some (.str (sliceFault vs k)) := by
+      some (.fault (sliceFault vs k)) := by
     simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-  refine ⟨ds ++ [.str (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_str _), ?_, ?_⟩
+  refine ⟨ds ++ [.fault (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_fault _), ?_, ?_⟩
   · have hd : divisors (.ext .sliceSetIndexFirst [.var x, ci, ce]) =
         divisors.divisorsList ([(ci, ti), (ce, te)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
       simp [divisors, divisors.divisorsList]

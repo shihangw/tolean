@@ -37,8 +37,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -53,14 +53,14 @@ private def refused (src : String) : Bool :=
 #guard check "xs := []int{}; return len(xs) + x" 7 7
 -- An element divides, and an index is read from a slice.
 #guard check "if x == 0 { return 0 }; xs := []int{10 / x, x}; return xs[xs[1] - x]" 5 2
--- An index out of range panics with Go's message.
+-- An index out of range panics.
 #guard panics "xs := []int{1, 2, 3}; return xs[x]" 3
-  "runtime error: index out of range [3] with length 3"
-#guard panics "xs := []int{1, 2, 3}; return xs[x]" (-1) "runtime error: index out of range [-1]"
+  .indexOutOfRange
+#guard panics "xs := []int{1, 2, 3}; return xs[x]" (-1) .indexOutOfRange
 #guard panics "var xs []string; return len(xs[x])" 0
-  "runtime error: index out of range [0] with length 0"
+  .indexOutOfRange
 -- The divisor comes before the index, as Go evaluates them.
-#guard panics "xs := []int{1}; return xs[5 / x]" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{1}; return xs[5 / x]" 0 .divideByZero
 -- `xs[a:]` and `xs[:]`, and a low bound out of range.
 #guard check "xs := []int{1, 2, 3}; ys := xs[x:]; return len(ys) * 10 + ys[0]" 1 22
 #guard check "xs := []int{1, 2, 3}; return len(xs[x:])" 3 0
@@ -68,10 +68,10 @@ private def refused (src : String) : Bool :=
 #guard check "xs := []int{1, 2}; return xs[x:][0]" 1 2
 #guard check "xss := [][]int{[]int{1, 2}}; ys := xss[0][x:]; return ys[0]" 1 2
 #guard panics "xs := []int{1, 2, 3}; return len(xs[x:])" 4
-  "runtime error: slice bounds out of range [4:3]"
+  .sliceOutOfRange
 #guard panics "xs := []int{1, 2, 3}; return len(xs[x:])" (-1)
-  "runtime error: slice bounds out of range [-1:]"
-#guard panics "xs := []int{1}; return len(xs[1 / x:])" 0 "runtime error: integer divide by zero"
+  .sliceOutOfRange
+#guard panics "xs := []int{1}; return len(xs[1 / x:])" 0 .divideByZero
 -- Slices as parameters and results.
 #guard agree ("func Tail(xs []int, a int) []int {\n return xs[a:]\n}\n" ++
     fn "ys := Tail([]int{1, 2, 3}, x); return len(ys)") ["Tail", "F"] 1 (.ok (.int 2))
@@ -84,8 +84,8 @@ private def refused (src : String) : Bool :=
 #guard check "xss := [][]int{}; xss = append(xss, []int{x, x}); return len(xss) + xss[0][1]" 4 5
 #guard check "xss := [][]int{[]int{1}}; xss[0] = []int{x, 2}; n := len(xss[0]); return xss[0][0] + n" 7 9
 #guard check "xsss := [][][]string{[][]string{[]string{\"ab\"}}}; return len(xsss[0][0][0]) + x" 1 3
-#guard panics "xss := [][]int{[]int{}}; return xss[0][x]" 0 "runtime error: index out of range [0] with length 0"
-#guard panics "xss := [][]int{[]int{1}}; return xss[x][0]" 1 "runtime error: index out of range [1] with length 1"
+#guard panics "xss := [][]int{[]int{}}; return xss[0][x]" 0 .indexOutOfRange
+#guard panics "xss := [][]int{[]int{1}}; return xss[x][0]" 1 .indexOutOfRange
 #guard agree ("func Sum(xss [][]int) int {\n return xss[0][0] + xss[1][0]\n}\n" ++
     fn "return Sum([][]int{[]int{x}, []int{3}})") ["Sum", "F"] 2 (.ok (.int 5))
 #guard check "xss := [][]int{[]int{x}, []int{1, 2}}; n := 0; for _, ys := range xss { n += len(ys) }; return n" 3 3

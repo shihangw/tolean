@@ -36,8 +36,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -56,9 +56,9 @@ private def refused (src : String) : Bool :=
 #guard check "var xs []int; for i := 0; i < x; i++ { xs = append(xs, i * i) }; return xs[x - 1] + len(xs)" 4 13
 #guard check "xs := []int{1, 2}; xs = []int{}; xs = append(xs, x); return len(xs)" 6 1
 -- An element divides, and an index after `append` panics out of range.
-#guard panics "xs := []int{}; xs = append(xs, 10 / x); return xs[0]" 0 "runtime error: integer divide by zero"
+#guard panics "xs := []int{}; xs = append(xs, 10 / x); return xs[0]" 0 .divideByZero
 #guard panics "xs := []int{}; xs = append(xs, x); return xs[1]" 3
-  "runtime error: index out of range [1] with length 1"
+  .indexOutOfRange
 -- A function returns a slice that it built.
 #guard agree ("func Build(n int) []int {\n var xs []int\n for i := 0; i < n; i++ {\n xs = append(xs, i)\n }\n return xs\n}\n" ++
   fn "ys := Build(x); return len(ys) + ys[x - 1]") ["Build", "F"] 5 (.ok (.int 9))

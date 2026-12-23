@@ -6,12 +6,12 @@ The operators of the two interpreters agree.
 `Spec/Eval.lean` has a value for each integer of 64 bits and knows no types.
 `Spec/Run.lean` has types of every size and exact constants. On two operands
 of one 64-bit signed type, and on strings and booleans, both give the same
-value, or both panic. This is the first part of the proof that the
+value, or both have the same panic. This is the first part of the proof that the
 interpreters agree on the proved subset (step 2 of `docs/plans/go-proofs.md`).
 -/
 namespace tolean.Go.Run
 
-open tolean.Go.Memory (Panic Store)
+open tolean.Go.Memory (Store)
 open tolean.Go.Eval (BinOp)
 
 /-! ### Steps of a run -/
@@ -461,7 +461,7 @@ def Agrees (p : Program) (O : Nat → Prop) (k : Kind) (m : Store) (x : Core.Res
     Prop :=
   match x with
   | some (.ok v) => ∃ w t, Has p O m k v w t ∧ y m = some (.ok (w, t), m)
-  | some (.error _) => ∃ e, y m = some (.error e, m)
+  | some (.error v) => ∃ e, y m = some (.error e, m) ∧ v = .panic e
   | none => False
 
 /-- The kind of the result of an operator other than `&&` and `||`. An operator
@@ -529,6 +529,7 @@ theorem binary_ints (ht : IsInt64 p t) {op : String} {o : BinOp}
       ofRes, arith, wrap_eq_wrap64, reads, order, equal, bind_apply, map_apply,
       Core.Res.lift, Core.Res.ok, Core.Res.fail]
   all_goals first
+    | exact rfl
     | exact .int ht (wrap64_inRange _)
     | exact .int ht (tmod_inRange ha _)
     | exact .int ht ha

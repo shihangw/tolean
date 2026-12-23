@@ -6,8 +6,11 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+
+	"tolean/tests/go/internal/panickind"
 )
 
 var functions = map[string]func() int{
@@ -79,31 +82,18 @@ var functions = map[string]func() int{
 	"ErrorValues":           ErrorValues,
 }
 
-// kinds gives the interpreter's name for a panic, by a part of the message
-// that gc prints.
-var kinds = map[string]string{
-	"index out of range":             "indexOutOfRange",
-	"slice bounds out of range":      "sliceOutOfRange",
-	"makeslice":                      "makeSliceSize",
-	"nil pointer dereference":        "nilDereference",
-	"assignment to entry in nil map": "nilMapWrite",
-	"integer divide by zero":         "divideByZero",
-	"negative shift amount":          "negativeShift",
-}
-
-// outcome is the result of f, or the kind of its panic.
-func outcome(f func() int) (out string) {
+// outcome is the result of f, or the kind of its panic. A run-time error of
+// an unknown kind is an error of the test, not a result.
+func outcome(f func() int) (out string, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = fmt.Sprint(r)
-			for text, kind := range kinds {
-				if strings.Contains(out, text) {
-					out = kind
-				}
+			if _, ok := r.(runtime.Error); ok {
+				out, err = panickind.Of(out)
 			}
 		}
 	}()
-	return fmt.Sprint(f())
+	return fmt.Sprint(f()), nil
 }
 
 // TestExpected checks expected.txt against Go, and that it has every exported
@@ -123,7 +113,11 @@ func TestExpected(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is missing from the table in this test", fn.Name.Name)
 		}
-		lines = append(lines, fn.Name.Name+" "+outcome(f))
+		out, err := outcome(f)
+		if err != nil {
+			t.Fatalf("%s: %v", fn.Name.Name, err)
+		}
+		lines = append(lines, fn.Name.Name+" "+out)
 	}
 	got := strings.Join(lines, "\n") + "\n"
 	if os.Getenv("UPDATE") == "1" {

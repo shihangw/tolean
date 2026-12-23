@@ -732,13 +732,13 @@ def ir : List tolean.Go.IR.Decl :=
   [tolean.IR.Decl.function
      "Second"
      [("xs", tolean.IR.Ty.list (tolean.IR.Ty.int))]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
-       (tolean.IR.Expr.ne
-         (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.sliceFault)
-           [tolean.IR.Expr.var "xs", tolean.IR.Expr.int 1])
-         (tolean.IR.Expr.string ""))
+       (tolean.IR.Expr.ext
+         (tolean.Go.IR.ExprExt.isFault)
+         [tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.sliceFault)
+            [tolean.IR.Expr.var "xs", tolean.IR.Expr.int 1]])
        (tolean.IR.Body.throw
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.after)
@@ -746,8 +746,8 @@ def ir : List tolean.Go.IR.Decl :=
               (tolean.Go.IR.ExprExt.sliceAt)
               [tolean.IR.Expr.var "xs", tolean.IR.Expr.int 1, tolean.IR.Expr.int 0],
             tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFault)
-              [tolean.IR.Expr.var "xs", tolean.IR.Expr.int 1]]))
+              (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+              []]))
        (tolean.IR.Body.value
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.pure)
@@ -808,7 +808,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Pick"
      [("flags", tolean.IR.Ty.list (tolean.IR.Ty.bool)), ("i", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.string))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.string))
      (tolean.IR.Body.let
        "empty"
        (tolean.IR.Expr.list [] (tolean.IR.Ty.string))
@@ -824,11 +824,11 @@ def ir : List tolean.Go.IR.Decl :=
                (tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.sliceLen) [tolean.IR.Expr.var "empty"])
                (tolean.IR.Expr.int 0)))
            (tolean.IR.Body.ite
-             (tolean.IR.Expr.ne
-               (tolean.IR.Expr.ext
-                 (tolean.Go.IR.ExprExt.sliceFault)
-                 [tolean.IR.Expr.var "empty", tolean.IR.Expr.int 0])
-               (tolean.IR.Expr.string ""))
+             (tolean.IR.Expr.ext
+               (tolean.Go.IR.ExprExt.isFault)
+               [tolean.IR.Expr.ext
+                  (tolean.Go.IR.ExprExt.sliceFault)
+                  [tolean.IR.Expr.var "empty", tolean.IR.Expr.int 0]])
              (tolean.IR.Body.throw
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.after)
@@ -836,8 +836,8 @@ def ir : List tolean.Go.IR.Decl :=
                     (tolean.Go.IR.ExprExt.sliceAt)
                     [tolean.IR.Expr.var "empty", tolean.IR.Expr.int 0, tolean.IR.Expr.string ""],
                   tolean.IR.Expr.ext
-                    (tolean.Go.IR.ExprExt.sliceFault)
-                    [tolean.IR.Expr.var "empty", tolean.IR.Expr.int 0]]))
+                    (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                    []]))
              (tolean.IR.Body.value
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.pure)
@@ -845,11 +845,11 @@ def ir : List tolean.Go.IR.Decl :=
                     (tolean.Go.IR.ExprExt.sliceAt)
                     [tolean.IR.Expr.var "empty", tolean.IR.Expr.int 0, tolean.IR.Expr.string ""]])))
            (tolean.IR.Body.ite
-             (tolean.IR.Expr.ne
-               (tolean.IR.Expr.ext
-                 (tolean.Go.IR.ExprExt.sliceFault)
-                 [tolean.IR.Expr.var "flags", tolean.IR.Expr.var "i"])
-               (tolean.IR.Expr.string ""))
+             (tolean.IR.Expr.ext
+               (tolean.Go.IR.ExprExt.isFault)
+               [tolean.IR.Expr.ext
+                  (tolean.Go.IR.ExprExt.sliceFault)
+                  [tolean.IR.Expr.var "flags", tolean.IR.Expr.var "i"]])
              (tolean.IR.Body.throw
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.after)
@@ -857,18 +857,18 @@ def ir : List tolean.Go.IR.Decl :=
                     (tolean.Go.IR.ExprExt.sliceAt)
                     [tolean.IR.Expr.var "flags", tolean.IR.Expr.var "i", tolean.IR.Expr.bool false],
                   tolean.IR.Expr.ext
-                    (tolean.Go.IR.ExprExt.sliceFault)
-                    [tolean.IR.Expr.var "flags", tolean.IR.Expr.var "i"]]))
+                    (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                    []]))
              (tolean.IR.Body.ite
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.sliceAt)
                  [tolean.IR.Expr.var "flags", tolean.IR.Expr.var "i", tolean.IR.Expr.bool false])
                (tolean.IR.Body.ite
-                 (tolean.IR.Expr.ne
-                   (tolean.IR.Expr.ext
-                     (tolean.Go.IR.ExprExt.sliceFault)
-                     [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 1])
-                   (tolean.IR.Expr.string ""))
+                 (tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.isFault)
+                   [tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.sliceFault)
+                      [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 1]])
                  (tolean.IR.Body.throw
                    (tolean.IR.Expr.ext
                      (tolean.Go.IR.ExprExt.after)
@@ -876,8 +876,8 @@ def ir : List tolean.Go.IR.Decl :=
                         (tolean.Go.IR.ExprExt.sliceAt)
                         [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 1, tolean.IR.Expr.string ""],
                       tolean.IR.Expr.ext
-                        (tolean.Go.IR.ExprExt.sliceFault)
-                        [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 1]]))
+                        (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                        []]))
                  (tolean.IR.Body.value
                    (tolean.IR.Expr.ext
                      (tolean.Go.IR.ExprExt.pure)
@@ -887,11 +887,11 @@ def ir : List tolean.Go.IR.Decl :=
                          tolean.IR.Expr.int 1,
                          tolean.IR.Expr.string ""]])))
                (tolean.IR.Body.ite
-                 (tolean.IR.Expr.ne
-                   (tolean.IR.Expr.ext
-                     (tolean.Go.IR.ExprExt.sliceFault)
-                     [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 0])
-                   (tolean.IR.Expr.string ""))
+                 (tolean.IR.Expr.ext
+                   (tolean.Go.IR.ExprExt.isFault)
+                   [tolean.IR.Expr.ext
+                      (tolean.Go.IR.ExprExt.sliceFault)
+                      [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 0]])
                  (tolean.IR.Body.throw
                    (tolean.IR.Expr.ext
                      (tolean.Go.IR.ExprExt.after)
@@ -899,8 +899,8 @@ def ir : List tolean.Go.IR.Decl :=
                         (tolean.Go.IR.ExprExt.sliceAt)
                         [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 0, tolean.IR.Expr.string ""],
                       tolean.IR.Expr.ext
-                        (tolean.Go.IR.ExprExt.sliceFault)
-                        [tolean.IR.Expr.var "labels", tolean.IR.Expr.int 0]]))
+                        (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                        []]))
                  (tolean.IR.Body.value
                    (tolean.IR.Expr.ext
                      (tolean.Go.IR.ExprExt.pure)
@@ -951,7 +951,9 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Scale"
      [("k", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.list (tolean.IR.Ty.int)))
+     (tolean.IR.Ty.except
+       (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic))
+       (tolean.IR.Ty.list (tolean.IR.Ty.int)))
      (tolean.IR.Body.let
        "xs"
        (tolean.IR.Expr.list
@@ -961,11 +963,11 @@ def ir : List tolean.Go.IR.Decl :=
          ["xs"]
          "i"
          (tolean.IR.Body.ite
-           (tolean.IR.Expr.ne
-             (tolean.IR.Expr.ext
-               (tolean.Go.IR.ExprExt.sliceFault)
-               [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
-             (tolean.IR.Expr.string ""))
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.isFault)
+             [tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.sliceFault)
+                [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]])
            (tolean.IR.Body.throw
              (tolean.IR.Expr.ext
                (tolean.Go.IR.ExprExt.after)
@@ -982,14 +984,14 @@ def ir : List tolean.Go.IR.Decl :=
                           [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
                         (tolean.IR.Expr.var "k")]],
                 tolean.IR.Expr.ext
-                  (tolean.Go.IR.ExprExt.sliceFault)
-                  [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+                  (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                  []]))
            (tolean.IR.Body.ite
-             (tolean.IR.Expr.ne
-               (tolean.IR.Expr.ext
-                 (tolean.Go.IR.ExprExt.sliceFault)
-                 [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
-               (tolean.IR.Expr.string ""))
+             (tolean.IR.Expr.ext
+               (tolean.Go.IR.ExprExt.isFault)
+               [tolean.IR.Expr.ext
+                  (tolean.Go.IR.ExprExt.sliceFault)
+                  [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]])
              (tolean.IR.Body.throw
                (tolean.IR.Expr.ext
                  (tolean.Go.IR.ExprExt.after)
@@ -1006,8 +1008,8 @@ def ir : List tolean.Go.IR.Decl :=
                             [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
                           (tolean.IR.Expr.var "k")]],
                   tolean.IR.Expr.ext
-                    (tolean.Go.IR.ExprExt.sliceFault)
-                    [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+                    (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                    []]))
              (tolean.IR.Body.let
                "xs"
                (tolean.IR.Expr.ext
@@ -1074,13 +1076,13 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Rest"
      [("xs", tolean.IR.Ty.list (tolean.IR.Ty.int)), ("a", tolean.IR.Ty.int)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.ite
-       (tolean.IR.Expr.ne
-         (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.sliceFromFault)
-           [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "a"])
-         (tolean.IR.Expr.string ""))
+       (tolean.IR.Expr.ext
+         (tolean.Go.IR.ExprExt.isFault)
+         [tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.sliceFromFault)
+            [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "a"]])
        (tolean.IR.Body.throw
          (tolean.IR.Expr.ext
            (tolean.Go.IR.ExprExt.after)
@@ -1088,8 +1090,8 @@ def ir : List tolean.Go.IR.Decl :=
               (tolean.Go.IR.ExprExt.sliceFrom)
               [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "a"],
             tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFromFault)
-              [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "a"]]))
+              (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.sliceOutOfRange)))
+              []]))
        (tolean.IR.Body.let
          "ys"
          (tolean.IR.Expr.ext
@@ -1254,11 +1256,11 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
       ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
     tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["xs"] "i"
       (tolean.IR.Body.ite
-          (tolean.IR.Expr.ne
-            (tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.sliceFault)
-              [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
-            (tolean.IR.Expr.string ""))
+          (tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.isFault)
+            [tolean.IR.Expr.ext
+               (tolean.Go.IR.ExprExt.sliceFault)
+               [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]])
           (tolean.IR.Body.throw
             (tolean.IR.Expr.ext
               (tolean.Go.IR.ExprExt.after)
@@ -1275,14 +1277,14 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
                          [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
                        (tolean.IR.Expr.var "k")]],
                tolean.IR.Expr.ext
-                 (tolean.Go.IR.ExprExt.sliceFault)
-                 [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+                 (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                 []]))
           (tolean.IR.Body.ite
-            (tolean.IR.Expr.ne
-              (tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.sliceFault)
-                [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"])
-              (tolean.IR.Expr.string ""))
+            (tolean.IR.Expr.ext
+              (tolean.Go.IR.ExprExt.isFault)
+              [tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.sliceFault)
+                 [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]])
             (tolean.IR.Body.throw
               (tolean.IR.Expr.ext
                 (tolean.Go.IR.ExprExt.after)
@@ -1299,8 +1301,8 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
                            [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i", tolean.IR.Expr.int 0])
                          (tolean.IR.Expr.var "k")]],
                  tolean.IR.Expr.ext
-                   (tolean.Go.IR.ExprExt.sliceFault)
-                   [tolean.IR.Expr.var "xs", tolean.IR.Expr.var "i"]]))
+                   (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                   []]))
             (tolean.IR.Body.let
               "xs"
               (tolean.IR.Expr.ext
@@ -1324,24 +1326,24 @@ theorem Scale_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
           (tolean.IR.Ty.int))).bind fun vs =>
         afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["xs"] ((fun (t : (List Int)) => [(fun xs => Val.slice (xs.map Val.int)) t]) t)) rest)
           (vs.foldlM (fun s v => (fun (ρ : tolean.Go.Eval.Env) => (fun (k : Int) => fun (xs : List Int) (i : Int) => (
-        if (Go.sliceFault xs i) ≠ "" then
-          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        if (Go.sliceFault xs i).isSome then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
         else
-          if (Go.sliceFault xs i) ≠ "" then
-            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          if (Go.sliceFault xs i).isSome then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
           else
             let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
-            pure xs : Except String ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) := by
+            pure xs : Except tolean.Go.Panic ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) := by
   refine exec_foldM _ _ ["xs"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : (List Int)) => [(fun xs => Val.slice (xs.map Val.int)) t]) (fun ρ => tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")
     (fun (ρ : tolean.Go.Eval.Env) => (fun (k : Int) => fun (xs : List Int) (i : Int) => (
-        if (Go.sliceFault xs i) ≠ "" then
-          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+        if (Go.sliceFault xs i).isSome then
+          throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
         else
-          if (Go.sliceFault xs i) ≠ "" then
-            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) (Go.sliceFault xs i))
+          if (Go.sliceFault xs i).isSome then
+            throw (Go.after (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k))) Go.Panic.indexOutOfRange)
           else
             let xs := (Go.sliceSet xs i (Go.wrap64 ((Go.sliceAt xs i (0 : Int)) * k)))
-            pure xs : Except String ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))
+            pure xs : Except tolean.Go.Panic ((List Int)))) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))
     (fun ρ => ρ.lookup "xs" = some ((fun xs => Val.slice (xs.map Val.int)) (tolean.Go.Certify.decAt (tolean.Go.Certify.decSlice tolean.Go.Certify.decInt) ρ "xs")) ∧ ρ.lookup "k" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "k"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
   · intro ρ hI n hn
     obtain ⟨h0, h1⟩ := hI

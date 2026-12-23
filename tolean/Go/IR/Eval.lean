@@ -16,7 +16,7 @@ fields it names, each of which `s` must have. A `Prop` such as `a < b` has the
 value of its `decide`.
 `Int.tdiv` and `Int.tmod` are total, as in Lean: a zero divisor gives `0`
 and the dividend. The translator tests the divisor before it divides, and
-`throw` of the message gives the outcome `panic`, as `Except.error` does.
+`throw` of the panic gives the outcome `panic`, as `Except.error` does.
 `f a >>= fun x => rest` runs a call of a function that can panic: the call's
 panic ends the body, as `Except`'s bind does. A `let` adds a binding in front, as Lean's shadowing does, and `let (x, y) := …`
 gives `x` and `y` their new values.
@@ -50,7 +50,9 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .strLe, [.str a, .str b] => some (.bool (tolean.Go.strLe a b))
   | .strGt, [.str a, .str b] => some (.bool (tolean.Go.strGt a b))
   | .strGe, [.str a, .str b] => some (.bool (tolean.Go.strGe a b))
-  | .indexFault, [.str s, .int i] => some (.str (tolean.Go.indexFault s i))
+  | .indexFault, [.str s, .int i] => some (.fault (tolean.Go.indexFault s i))
+  | .isFault, [.fault p] => some (.bool p.isSome)
+  | .fault p, [] => some (.fault p)
   | .errNil, [] => some (.err none)
   | .errorsNew, [.str s] => some (.err (tolean.Go.errorsNew s))
   | .errorf, [.err e] => some (.err (tolean.Go.errorf e))
@@ -58,7 +60,7 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .isNil, [.err e] => some (.bool (tolean.Go.isNil e))
   | .sliceLen, [.slice vs] => some (.int (tolean.Go.sliceLen vs))
   | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)
-  | .sliceFault, [.slice vs, .int i] => some (.str (tolean.Go.sliceFault vs i))
+  | .sliceFault, [.slice vs, .int i] => some (.fault (tolean.Go.sliceFault vs i))
   | .sliceSet, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
   | .sliceSetIndexFirst, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
   | .structOperand, [v] => some v
@@ -66,7 +68,7 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .after, [_, m] => some m
   | .asString, [.str s] => some (.str s)
   | .sliceFrom, [.slice vs, .int a] => some (.slice (tolean.Go.sliceFrom vs a))
-  | .sliceFromFault, [.slice vs, .int a] => some (.str (tolean.Go.sliceFromFault vs a))
+  | .sliceFromFault, [.slice vs, .int a] => some (.fault (tolean.Go.sliceFromFault vs a))
   -- The output binds the tuple to `_` and never reads it, so its value is
   -- not a Go value. The evaluator gives it the arguments' first value, or
   -- `true` for none, so that it has one exactly when every argument has one.
@@ -243,7 +245,7 @@ termination_by b => (fuel, sizeOf b, 0)
 end
 
 /-- Call the function `key` of the output with `args`: `.ok` of the value it
-returns, or `.error` of the message it throws. -/
+returns, or `.error` of the panic it throws. -/
 def runIn (fs : List (DeclRef × List String × Body)) (key : DeclRef) (args : List Val)
     (fuel : Nat := 64) : Option (Except Val Val) := do
   let (params, body) ← fs.lookup key

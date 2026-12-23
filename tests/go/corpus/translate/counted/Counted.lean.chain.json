@@ -3,7 +3,7 @@
  [{"sha256": "d0a70df10728ed8b851c10572b30fa89eba08b343192d6cf6e5f0228a06abf19",
    "path": "corpus/translate/counted/counted.go"}],
  "output":
- {"sha256": "5282e6dadc17faaeba456f4d808a7f2b63098cc4f337c253562ab6ffc82237c5",
+ {"sha256": "3bf95eabe99c5ab1bd79ef487c6fb4776f08cc062c71ce653d2d4062648086d8",
   "path": "corpus/translate/counted/Counted.lean"},
  "nodes":
  [{"status": "tested",
@@ -148,5 +148,5 @@
   ["semantics", "certificate:Nested"],
   ["certificate:Nested", "translator"]],
  "certificate":
- {"sha256": "e5e7361b2e289435cd72b15fc2f87193f4b821c739d55ce0c4535be45f90766a",
+ {"sha256": "319a400d52d1cbfc9cbb8039bf174bccecf69c32ee9cf3acf106929ff64d9504",
   "path": "corpus/translate/counted/CountedCert.lean"}}

@@ -14,7 +14,7 @@ variable keeps its value.
 namespace tolean.Go.Run
 
 open tolean tolean.Go tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load store alloc)
+open tolean.Go.Memory (Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
 variable {p : Program} {O : Nat → Prop} {m m' : Store} {G : Start} {b : Base p G} {E : Eval.Env}
@@ -719,9 +719,9 @@ theorem made_agrees {S : Sigs} {q : Eval.Program} {f : Nat} (calls : CallsAgree 
   obtain ⟨n, h⟩ := key
   rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
+  · obtain ⟨e, m', h, hp⟩ := h
     obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
-    exact ⟨n', e, m', h⟩
+    exact ⟨n', e, m', h, hp⟩
   · obtain ⟨w, m', h, hv, hm⟩ := h
     obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
     exact ⟨n', _, m', h, ⟨w, rfl, hv⟩, hm⟩

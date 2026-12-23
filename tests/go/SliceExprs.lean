@@ -2,8 +2,7 @@ import tolean.Go.Syntax.Parser
 import tolean.Go.Proof.Package
 
 /-! Slice expressions: slices of structs, and keyed elements. The translation
-and the interpreter agree, and an index out of range panics with Go's
-message. -/
+and the interpreter agree, and an index out of range panics. -/
 open tolean.Go
 
 private def parseDecls (src : String) : Except String (List Syntax.Decl) := do
@@ -35,8 +34,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -47,15 +46,15 @@ private def pt : String := "type P struct {\n\tA int\n\tB string\n}\n"
 private def checkP (body : String) (input expected : Int) : Bool :=
   agree (pt ++ fn body) ["F"] input (.ok (.int expected))
 
-private def panicsP (body : String) (input : Int) (message : String) : Bool :=
-  agree (pt ++ fn body) ["F"] input (.error (.str message))
+private def panicsP (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (pt ++ fn body) ["F"] input (.error (.panic kind))
 
 -- Slices of structs.
 #guard checkP "ps := []P{P{x, \"a\"}, P{A: 2, B: \"bc\"}}; b := ps[1].B; return ps[0].A + ps[1].A + len(b)" 5 9
 #guard checkP "ps := []P{}; ps = append(ps, P{x, \"\"}); return len(ps) + ps[0].A" 3 4
 #guard checkP "var ps []P; return len(ps)" 3 0
 #guard panicsP "ps := []P{P{1, \"\"}}; return ps[x].A" 2
-  "runtime error: index out of range [2] with length 1"
+  .indexOutOfRange
 #guard refused (pt ++ fn "ps := []P{{1, \"\"}}; return ps[0].A")
 
 -- Keyed elements: each at its index, with zeros in the gaps.
@@ -64,7 +63,7 @@ private def panicsP (body : String) (input : Int) (message : String) : Bool :=
 #guard check "ss := []string{1: \"a\", \"b\"}; return len(ss[0]) + len(ss[1]) + len(ss[2]) + len(ss)" 0 5
 #guard check "bs := []bool{2: true}; n := 0; b := bs[0]; c := bs[2]; if c && !b { n = len(bs) }; return n" 0 3
 #guard panics "xs := []int{1: x}; return xs[x]" 4
-  "runtime error: index out of range [4] with length 2"
+  .indexOutOfRange
 -- Keys that do not grow, computed keys, huge keys, and structs in the gaps.
 #guard refused (fn "xs := []int{2: 1, 0: x}; return xs[0]")
 #guard refused (fn "xs := []int{x: 1}; return len(xs)")

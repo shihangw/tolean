@@ -17,46 +17,46 @@ private def ir : List IR.Decl :=
             (.let "s" (.intOp .add (.var "s") (.int 2)) (.state ["s", "t"]))
             (.let "t" (.intOp .sub (.var "t") (.int 2)) (.state ["s", "t"])))
           (.letState ["s", "t"]
-            (.ite (.var "c") (.throw (.string "stop"))
+            (.ite (.var "c") (.throw (.ext (.fault (some .divideByZero)) []))
               (.state ["s", "t"]))
             (.value (.ext .pure [.intOp .sub (.var "s") (.var "t")])))))))]
 
-private def right (a b c : Bool) : Except String Int :=
+private def right (a b c : Bool) : Except tolean.Go.Panic Int :=
   let s := 0
   let t := 0
   let (s, t) := if a then (s + 1, t) else (s, t - 1)
   let (s, t) := if b then (s + 2, t) else (s, t - 2)
-  (if c then throw "stop" else pure (s, t)) >>= fun (s, t) => pure (s - t)
+  (if c then throw tolean.Go.Panic.divideByZero else pure (s, t)) >>= fun (s, t) => pure (s - t)
 
-private def wrongValue (a b c : Bool) : Except String Int :=
+private def wrongValue (a b c : Bool) : Except tolean.Go.Panic Int :=
   let s := 0
   let t := 0
   let (s, t) := if a then (s + 1, t) else (s, t - 1)
   let (s, t) := if b then (s + 3, t) else (s, t - 2)
-  (if c then throw "stop" else pure (s, t)) >>= fun (s, t) => pure (s - t)
+  (if c then throw tolean.Go.Panic.divideByZero else pure (s, t)) >>= fun (s, t) => pure (s - t)
 
-private def wrongOrder (a b c : Bool) : Except String Int :=
+private def wrongOrder (a b c : Bool) : Except tolean.Go.Panic Int :=
   let s := 0
   let t := 0
   let (s, t) := if a then (s + 1, t) else (s, t - 1)
   let (t, s) := if b then (s + 2, t) else (s, t - 2)
-  (if c then throw "stop" else pure (s, t)) >>= fun (s, t) => pure (s - t)
+  (if c then throw tolean.Go.Panic.divideByZero else pure (s, t)) >>= fun (s, t) => pure (s - t)
 
-private def wrongPanic (a b c : Bool) : Except String Int :=
+private def wrongPanic (a b c : Bool) : Except tolean.Go.Panic Int :=
   let s := 0
   let t := 0
   let (s, t) := if a then (s + 1, t) else (s, t - 1)
   let (s, t) := if b then (s + 2, t) else (s, t - 2)
-  (if c then throw "halt" else pure (s, t)) >>= fun (s, t) => pure (s - t)
+  (if c then throw tolean.Go.Panic.indexOutOfRange else pure (s, t)) >>= fun (s, t) => pure (s - t)
 
-private def noPanic (a b _c : Bool) : Except String Int :=
+private def noPanic (a b _c : Bool) : Except tolean.Go.Panic Int :=
   let s := 0
   let t := 0
   let (s, t) := if a then (s + 1, t) else (s, t - 1)
   let (s, t) := if b then (s + 2, t) else (s, t - 2)
   pure (s - t)
 
-private abbrev Links (F : Bool → Bool → Bool → Except String Int) : Prop :=
+private abbrev Links (F : Bool → Bool → Bool → Except tolean.Go.Panic Int) : Prop :=
   ∀ a b c, IR.runIn (IR.functions ir) ⟨"", "F"⟩ [.bool a, .bool b, .bool c] =
     some (encExcept Eval.Val.int (F a b c))
 

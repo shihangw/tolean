@@ -1380,7 +1380,7 @@ def ir : List tolean.Go.IR.Decl :=
    tolean.IR.Decl.function
      "Bytes"
      [("s", tolean.IR.Ty.string)]
-     (tolean.IR.Ty.except (tolean.IR.Ty.string) (tolean.IR.Ty.int))
+     (tolean.IR.Ty.except (tolean.IR.Ty.ext (tolean.Go.IR.TyExt.panic)) (tolean.IR.Ty.int))
      (tolean.IR.Body.let
        "total"
        (tolean.IR.Expr.int 0)
@@ -1388,11 +1388,11 @@ def ir : List tolean.Go.IR.Decl :=
          ["total"]
          "i"
          (tolean.IR.Body.ite
-           (tolean.IR.Expr.ne
-             (tolean.IR.Expr.ext
-               (tolean.Go.IR.ExprExt.indexFault)
-               [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-             (tolean.IR.Expr.string ""))
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.isFault)
+             [tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.indexFault)
+                [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"]])
            (tolean.IR.Body.throw
              (tolean.IR.Expr.ext
                (tolean.Go.IR.ExprExt.after)
@@ -1405,8 +1405,8 @@ def ir : List tolean.Go.IR.Decl :=
                        (tolean.Go.IR.ExprExt.byteAt)
                        [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])],
                 tolean.IR.Expr.ext
-                  (tolean.Go.IR.ExprExt.indexFault)
-                  [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"]]))
+                  (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                  []]))
            (tolean.IR.Body.let
              "total"
              (tolean.IR.Expr.ext
@@ -2788,11 +2788,11 @@ theorem Bytes_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
       ∀ v ∈ vs, Val.int (tolean.Go.Certify.decInt v) = v) :
     tolean.Go.IR.Body.exec fs fuel ρ (tolean.IR.Body.fold ["total"] "i"
       (tolean.IR.Body.ite
-          (tolean.IR.Expr.ne
-            (tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.indexFault)
-              [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-            (tolean.IR.Expr.string ""))
+          (tolean.IR.Expr.ext
+            (tolean.Go.IR.ExprExt.isFault)
+            [tolean.IR.Expr.ext
+               (tolean.Go.IR.ExprExt.indexFault)
+               [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"]])
           (tolean.IR.Body.throw
             (tolean.IR.Expr.ext
               (tolean.Go.IR.ExprExt.after)
@@ -2805,8 +2805,8 @@ theorem Bytes_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
                       (tolean.Go.IR.ExprExt.byteAt)
                       [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])],
                tolean.IR.Expr.ext
-                 (tolean.Go.IR.ExprExt.indexFault)
-                 [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"]]))
+                 (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
+                 []]))
           (tolean.IR.Body.let
             "total"
             (tolean.IR.Expr.ext
@@ -2826,18 +2826,18 @@ theorem Bytes_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
           [tolean.IR.Expr.int 0, tolean.IR.Expr.ext (tolean.Go.IR.ExprExt.byteLen) [tolean.IR.Expr.var "s"]])).bind fun vs =>
         afterFold (fun t => tolean.Go.IR.Body.exec fs fuel (tolean.Go.Certify.setNames ρ ["total"] ((fun (t : Int) => [Val.int t]) t)) rest)
           (vs.foldlM (fun s v => (fun (ρ : tolean.Go.Eval.Env) => (fun (s : String) => fun (total : Int) (i : Int) => (
-        if (Go.indexFault s i) ≠ "" then
-          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) (Go.indexFault s i))
+        if (Go.indexFault s i).isSome then
+          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) Go.Panic.indexOutOfRange)
         else
           let total := (Go.wrap64 (total + (Go.byteAt s i)))
-          pure total : Except String (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decStr ρ "s")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) := by
+          pure total : Except tolean.Go.Panic (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decStr ρ "s")) ρ s (tolean.Go.Certify.decInt v)) (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) := by
   refine exec_foldM _ _ ["total"] "i" _ _ rest info Val.int tolean.Go.Certify.decInt (fun (t : Int) => [Val.int t]) (fun ρ => tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")
     (fun (ρ : tolean.Go.Eval.Env) => (fun (s : String) => fun (total : Int) (i : Int) => (
-        if (Go.indexFault s i) ≠ "" then
-          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) (Go.indexFault s i))
+        if (Go.indexFault s i).isSome then
+          throw (Go.after (Go.wrap64 (total + (Go.byteAt s i))) Go.Panic.indexOutOfRange)
         else
           let total := (Go.wrap64 (total + (Go.byteAt s i)))
-          pure total : Except String (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decStr ρ "s"))
+          pure total : Except tolean.Go.Panic (Int))) (tolean.Go.Certify.decAt tolean.Go.Certify.decStr ρ "s"))
     (fun ρ => ρ.lookup "total" = some (Val.int (tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "total")) ∧ ρ.lookup "s" = some (Val.str (tolean.Go.Certify.decAt tolean.Go.Certify.decStr ρ "s"))) (by decide) (fun _ => rfl) ?_ ?_ ?_ ρ hI hv
   · intro ρ hI n hn
     obtain ⟨h0, h1⟩ := hI

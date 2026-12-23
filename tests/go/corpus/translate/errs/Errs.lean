@@ -23,17 +23,17 @@ def Clamp (n : Int) : Int :=
   else
     n
 
-def SafeDiv (a : Int) (b : Int) : (Except String (Int × Go.error)) :=
+def SafeDiv (a : Int) (b : Int) : (Except Go.Panic (Int × Go.error)) :=
   if decide (b = (0 : Int)) then
     (pure ((0 : Int), (Go.errorsNew ("division by zero"))))
   else
     if b = (0 : Int) then
       let _ := ((Go.wrap64 (Int.tdiv a b)), (none : Go.error))
-      throw ("runtime error: integer divide by zero")
+      throw Go.Panic.divideByZero
     else
       (pure ((Go.wrap64 (Int.tdiv a b)), (none : Go.error)))
 
-def Ratio (a : Int) (b : Int) : (Except String Int) :=
+def Ratio (a : Int) (b : Int) : (Except Go.Panic Int) :=
   (SafeDiv a b) >>= fun q =>
   let (q, err) := q
   if !((Go.isNil err)) then

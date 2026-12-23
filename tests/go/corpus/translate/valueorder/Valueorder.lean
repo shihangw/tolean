@@ -12,22 +12,22 @@ structure Pair where
   S : String := ""
 deriving Inhabited, DecidableEq
 
-def Return (ys : (List Int)) (ss : (List String)) (i : Int) (j : Int) : Except String (Int × String) := do
+def Return (ys : (List Int)) (ss : (List String)) (i : Int) (j : Int) : Except Go.Panic (Int × String) := do
   return ((← _root_.tolean.Go.index ys i), ("a" ++ (← _root_.tolean.Go.index ss j)))
 
-def Assign (ys : (List Int)) (ss : (List String)) (i : Int) (j : Int) : Except String Int := do
+def Assign (ys : (List Int)) (ss : (List String)) (i : Int) (j : Int) : Except Go.Panic Int := do
   let a := (← _root_.tolean.Go.index ys i)
   let b := (!((decide ((← _root_.tolean.Go.index ss j) < "b"))))
   if b then
     return a
   return 0
 
-def Literal (ys : List Int) (ss : List String) (i : Int) (j : Int) : (Except String Pair) :=
-  if (Go.sliceFault ys i) ≠ "" then
-    throw (Go.after ({ N := (Go.sliceAt ys i (0 : Int)), S := ((Go.sliceAt ss j ("")) ++ "a") } : Pair) (Go.sliceFault ys i))
+def Literal (ys : List Int) (ss : List String) (i : Int) (j : Int) : (Except Go.Panic Pair) :=
+  if (Go.sliceFault ys i).isSome then
+    throw (Go.after ({ N := (Go.sliceAt ys i (0 : Int)), S := ((Go.sliceAt ss j ("")) ++ "a") } : Pair) Go.Panic.indexOutOfRange)
   else
-    if (Go.sliceFault ss j) ≠ "" then
-      throw (Go.after ({ N := (Go.sliceAt ys i (0 : Int)), S := ((Go.sliceAt ss j ("")) ++ "a") } : Pair) (Go.sliceFault ss j))
+    if (Go.sliceFault ss j).isSome then
+      throw (Go.after ({ N := (Go.sliceAt ys i (0 : Int)), S := ((Go.sliceAt ss j ("")) ++ "a") } : Pair) Go.Panic.indexOutOfRange)
     else
       (pure ({ N := (Go.sliceAt ys i (0 : Int)), S := ((Go.sliceAt ss j ("")) ++ "a") } : Pair))
 

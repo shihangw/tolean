@@ -46,8 +46,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -58,14 +58,14 @@ private def refused (src : String) : Bool :=
 #guard refused (fn "s := []string{}; v := int((\"é\" + s[1])[len(s[3])]); return v")
 #guard refused (fn "s := []int{}; t := []string{}; return s[1] + len(t[3])")
 #guard panics "s := []int{}; t := []string{}; return len(t[3]) + s[1]" 0
-  "runtime error: index out of range [3] with length 0"
+  .indexOutOfRange
 -- The checks all inside such arguments, or all outside: gc's order is the interpreter's.
 #guard panics "t := []string{}; return len(t[1]) + len(t[3])" 0
-  "runtime error: index out of range [1] with length 0"
+  .indexOutOfRange
 #guard panics "s := []int{}; return s[1] + s[3]" 0
-  "runtime error: index out of range [1] with length 0"
+  .indexOutOfRange
 #guard panics "s := []string{}; v := int((\"é\" + s[1])[x]); return v" 3
-  "runtime error: index out of range [1] with length 0"
+  .indexOutOfRange
 -- A division outside gives a different panic, so it may not mix either.
 #guard refused (fn "t := []string{}; return x / x + len(t[3])")
 -- One index check, or no check outside the arguments, keeps the statement.
@@ -84,21 +84,21 @@ private def refused (src : String) : Bool :=
 -- Slices and checks all inside the arguments of calls, `len` and `append`,
 -- slices first. Seed 103 of the differential test found the call.
 #guard panics "s := []string{\"a\"}; return len(s[2:]) + len(s[0])" 0
-  "runtime error: slice bounds out of range [2:1]"
+  .sliceOutOfRange
 #guard panics "s := []int{}; t := []int{1}; s = append(s, t[2:][0]); return s[0] + x" 0
-  "runtime error: slice bounds out of range [2:1]"
+  .sliceOutOfRange
 #guard agree ("func G(a int, b bool) (bool, int) {\n return b, a\n}\n" ++
     fn "s := []int{1}; v, _ := G(s[:][3], x > 0); if v { return 1 }; return 0") ["G", "F"] 0
-  (.error (.str "runtime error: index out of range [3] with length 1"))
+  (.error (.panic .indexOutOfRange))
 -- Slice bounds first keep the statement, in the interpreter's order.
 -- The checks that a slice needs come with it: those of its base and its bound.
 #guard panics "s := []int{x}; t := []int{}; return s[t[1]:][0]" 0
-  "runtime error: index out of range [1] with length 0"
+  .indexOutOfRange
 #guard check "xss := [][]int{[]int{1, 2}}; s := []int{}; return xss[0][x:][0] + len(s)" 1 2
 #guard panics "s := []int{}; t := []int{1}; return t[2:][0] + s[3]" 0
-  "runtime error: slice bounds out of range [2:1]"
+  .sliceOutOfRange
 #guard panics "s := []int{}; t := []int{1}; return t[1:][2] + s[3]" 0
-  "runtime error: index out of range [2] with length 0"
+  .indexOutOfRange
 #guard check "s := []int{1, 2, x}; return s[1:][1] + s[0]" 7 8
 -- In the arguments of a call too, gc tests a slice bound first.
 #guard match parseDecls ("func G(a int, b bool) (bool, int) {\n return b, a\n}\n" ++
@@ -113,10 +113,10 @@ a slice whose base or bound has a check before such an inner slice. -/
 #guard refused (fn "s := []int{}; t := []int{1}; u := []int{}; return len(u[s[3] + t[2:][0]:])")
 -- An inner slice that comes first in the bound is kept, and agrees with Go.
 #guard panics "t := []int{1}; u := []int{5, 6}; return len(u[t[2:][0]:])" 0
-  "runtime error: slice bounds out of range [2:1]"
+  .sliceOutOfRange
 #guard check "t := []int{1, 1}; u := []int{5, 6}; return len(u[t[1:][0]:]) + x" 0 1
 #guard panics "t := []int{1, 1}; u := []int{5}; return len(u[t[1:][0] + 2:])" 0
-  "runtime error: slice bounds out of range [3:1]"
+  .sliceOutOfRange
 
 /-! Several values (#398): `return a, b` and `a, b := …` follow the same
 rule as one value. -/
@@ -125,7 +125,7 @@ rule as one value. -/
 #guard refused (fn "s := []int{}; t := []int{1}; a, b := 0, 0; a, b = s[3] + t[2:][0], x; return a + b")
 -- Values where only one has checks are kept, and agree with Go.
 #guard panics "t := []int{}; a, b := t[1:][0], x; return a + b" 0
-  "runtime error: slice bounds out of range [1:0]"
+  .sliceOutOfRange
 
 /-! Base and bound (#424 review): gc may test a check of the bound of
 `xs[a:]` before one of its base. With `x = 0`, `len(ss[:][3][1/x:])` panics
@@ -146,6 +146,6 @@ of statement. -/
   | .error _ => false
 -- A base or a bound alone with checks is kept, and agrees with Go.
 #guard panics "ss := [][]int{}; return len(ss[:][3][1:])" 0
-  "runtime error: index out of range [3] with length 0"
+  .indexOutOfRange
 #guard panics "t := []int{1}; return len(t[1/x:])" 0
-  "runtime error: integer divide by zero"
+  .divideByZero

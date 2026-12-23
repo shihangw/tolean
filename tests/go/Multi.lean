@@ -45,7 +45,7 @@ private def refusedIn (names : List String) (src : String) : Bool :=
 private def refused := refusedIn ["F"]
 
 private def ok (i : Int) : Except Val Val := .ok (.int i)
-private def panics (m : String) : Except Val Val := .error (.str m)
+private def panics (m : tolean.Go.Panic) : Except Val Val := .error (.panic m)
 
 -- `return a, b` returns a pair, nested to the right as Lean's tuples are.
 #guard check "func F(a int, b int) (int, int) { return b, a }" [.int 1, .int 2]
@@ -53,7 +53,7 @@ private def panics (m : String) : Except Val Val := .error (.str m)
 #guard check "func F(a int, s string) (int, bool, string) { return a + 1, a > 0, s + s }"
   [.int 3, .str "x"] (.ok (.pair (.int 4) (.pair (.bool true) (.str "xx"))))
 #guard check "func F(a int, b int) (int, int) { return a, b / a }" [.int 0, .int 3]
-  (panics "runtime error: integer divide by zero")
+  (panics .divideByZero)
 -- Go fixes the order of calls only, and gc may test a later value's divisor
 -- before an earlier value's index, so at most one value may panic.
 #guard refused "func F(a int, b int) (int, int) { return a / b, b / a }"
@@ -63,7 +63,7 @@ private def panics (m : String) : Except Val Val := .error (.str m)
 #guard check "func F(a int, b int) int { a, b = b, a; return a * 10 + b }" [.int 1, .int 2] (ok 21)
 #guard check "func F(a int) int { x, y := a, a + 1; return x * y }" [.int 4] (ok 20)
 #guard check "func F(a int, b int) int { x, _ := a, a / b; return x }" [.int 4, .int 0]
-  (panics "runtime error: integer divide by zero")
+  (panics .divideByZero)
 #guard check "func F(a int) int { _, y := a, 7; return y }" [.int 4] (ok 7)
 -- A call with several results gives the variables their values.
 private def divmod := "func G(a int, b int) (int, int) { return a + b, a - b }\n"
@@ -79,7 +79,7 @@ private def divmod := "func G(a int, b int) (int, int) { return a + b, a - b }\n
   [.int 5, .int 17] (.ok (.pair (.int 22) (.int 12)))
 -- The callee's argument divisors are checked before the call.
 #guard checkCall (divmod ++ "func F(a int, b int) int { q, r := G(a / b, 1); return q + r }")
-  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+  [.int 17, .int 0] (panics .divideByZero)
 -- The body of a counted loop does not take several values yet: its proof of
 -- the counter's frame covers one name at a time.
 #guard refused "func F(a int, b int) int { for i := 0; i < 10; i++ { a, b = b, a + b }; return a }"
@@ -90,16 +90,16 @@ private def divG := "func G(a int, b int) (int, int) { q := a / b; return q, a -
 #guard checkCall (divG ++ "func F(a int, b int) int { q, r := G(a, b); return q * 10 + r }")
   [.int 17, .int 5] (ok 32)
 #guard checkCall (divG ++ "func F(a int, b int) int { q, r := G(a, b); return q + r }")
-  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+  [.int 17, .int 0] (panics .divideByZero)
 #guard checkCall (divG ++ "func F(a int, b int) int { q := 1; r := 2; q, r = G(a, b); return q + r }")
-  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+  [.int 17, .int 0] (panics .divideByZero)
 #guard checkCall (divG ++ "func F(a int, b int) int { q := 1; r := 2; q, r = G(a, b); return q + r }")
   [.int 17, .int 5] (ok 5)
 #guard checkCall (divG ++ "func F(a int, b int) (int, int) { return G(a, b) }")
-  [.int 17, .int 0] (panics "runtime error: integer divide by zero")
+  [.int 17, .int 0] (panics .divideByZero)
 #guard checkCall
   "func G(a int) (int, int) { return 10 / a, a }\nfunc F(a int) int { x, y := G(a); return x + y }"
-  [.int 0] (panics "runtime error: integer divide by zero")
+  [.int 0] (panics .divideByZero)
 #guard checkCall
   "func G(a int) (int, int) { return 10 / a, a }\nfunc F(a int) int { _, y := G(a); return y }"
   [.int 3] (ok 3)

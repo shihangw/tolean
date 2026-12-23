@@ -3,7 +3,7 @@
  [{"sha256": "9a80b82d9bddb633e0bdd24f840e90eea7303496750054163df1bc5afafeb511",
    "path": "src/calc.go"}],
  "output":
- {"sha256": "f8f09cfbbc958e7ef0fd105e8fa058d4387990ea9d6899509f5fc5c3a309a5c1",
+ {"sha256": "65a332affeb6d5fa4b8a620b0b6e25618fdb1eee253e56c06fc6d8373c3bcf34",
   "path": "src/Calc.lean"},
  "nodes":
  [{"status": "tested",
@@ -78,5 +78,5 @@
   ["semantics", "certificate:Sum"],
   ["certificate:Sum", "translator"]],
  "certificate":
- {"sha256": "8152c9d67814ad2025b145b3988aeef7f24ccec362808289359dd95a405845a9",
+ {"sha256": "f0879a07328a166467df51fe2ef71bb1a30989cc194b979799c65c6ddafc4efb",
   "path": "src/CalcCert.lean"}}

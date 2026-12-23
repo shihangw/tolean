@@ -27,7 +27,7 @@ such a slice or read such a length.
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
 
@@ -480,8 +480,8 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   · obtain ⟨R', m₂, us, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
     obtain ⟨us', h, hr⟩ := (inv _ m₂).2.2 h hv
     exact ⟨us', m₂, vs', ss', h, rfl, hr.fewer h6.copies ho, hs'.fewer ho, hm'.1, arrays hm'⟩
-  · obtain ⟨e, m₂, h⟩ := h
-    exact ⟨e, m₂, (inv O m₂).1 h⟩
+  · obtain ⟨e, m₂, h, hp⟩ := h
+    exact ⟨e, m₂, (inv O m₂).1 h, hp⟩
   · trivial
   · trivial
 
@@ -523,8 +523,8 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
     rw [List.map_nil, List.append_nil]
     obtain ⟨us', h, hr⟩ := (invoke_eq h5 hds h6 (by omega) hbind).2.2 h hv
     exact ⟨us', m₂, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm.1.prefix⟩
-  · obtain ⟨e, m₂, h⟩ := h
-    exact ⟨e, m₂, (invoke_eq (O := O) h5 hds h6 (by omega) hbind).1 h⟩
+  · obtain ⟨e, m₂, h, hp⟩ := h
+    exact ⟨e, m₂, (invoke_eq (O := O) h5 hds h6 (by omega) hbind).1 h, hp⟩
   · trivial
   · trivial
 
@@ -686,7 +686,7 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
     {ws : List TVal} (hv : Vals p (fun _ => False) S.start.store ks vs ws) (f : Nat) :
     ∃ n, match applyFunc q f g (ss.map (·.2) ++ vs) with
       | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p (fun _ => False) rs m v us
-      | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
+      | some (.error v) => ∃ e m, run p₀ n g ws = some (.error e, m) ∧ v = .panic e
       | none => True := by
   obtain ⟨_, _, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.2.2.2 g ks rs hS
   obtain ⟨_, _, _, _, fn', hfn', _, _, _, _, _, _, _, hd, _⟩ := hb
@@ -696,8 +696,8 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
   refine ⟨max n₀ n, ?_⟩
   rcases hx : applyFunc q f g (ss.map (·.2) ++ vs) with _ | e | v <;> rw [hx] at h
   · trivial
-  · obtain ⟨e, m, h⟩ := h
-    exact ⟨e, m, run_invoke hs hfn hd h⟩
+  · obtain ⟨e, m, h, hp⟩ := h
+    exact ⟨e, m, run_invoke hs hfn hd h, hp⟩
   · obtain ⟨us, m, h, hr, _⟩ := h
     exact ⟨us, m, run_invoke hs hfn hd h, hr⟩
 
@@ -711,7 +711,7 @@ theorem run_writer_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f)
     ∃ n, match applyFunc q f g (ss.map (·.2) ++ vs) with
       | some (.ok v) => ∃ us m vs ss, run p₀ n g ws = some (.ok us, m) ∧
           v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Results p (fun _ => False) m rs vs us ∧ Shared p (fun _ => False) m S.state ss
-      | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
+      | some (.error v) => ∃ e m, run p₀ n g ws = some (.error e, m) ∧ v = .panic e
       | none => True := by
   obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2.2.1 g ks rs hS
   obtain ⟨_, _, _, _, fn', _, _, _, _, _, _, hfn', _, _, _, hd, _⟩ := hb
@@ -721,8 +721,8 @@ theorem run_writer_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f)
   refine ⟨max n₀ n, ?_⟩
   rcases hx : applyFunc q f g (ss.map (·.2) ++ vs) with _ | e | v <;> rw [hx] at h
   · trivial
-  · obtain ⟨e, m, h⟩ := h
-    exact ⟨e, m, run_invoke hs hfn hd h⟩
+  · obtain ⟨e, m, h, hp⟩ := h
+    exact ⟨e, m, run_invoke hs hfn hd h, hp⟩
   · obtain ⟨us, m, vs', ss', h, hv', hr, hs', _⟩ := h
     exact ⟨us, m, vs', ss', run_invoke hs hfn hd h, hv', hr, hs'⟩
 

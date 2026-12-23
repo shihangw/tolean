@@ -19,7 +19,8 @@ attribute [go_construct]
   tolean.Go.IR.ExprExt.apply.eq_21 tolean.Go.IR.ExprExt.apply.eq_22
   tolean.Go.IR.ExprExt.apply.eq_23 tolean.Go.IR.ExprExt.apply.eq_24
   tolean.Go.IR.ExprExt.apply.eq_25 tolean.Go.IR.ExprExt.apply.eq_26
-  tolean.Go.IR.ExprExt.apply.eq_27
+  tolean.Go.IR.ExprExt.apply.eq_27 tolean.Go.IR.ExprExt.apply.eq_28
+  tolean.Go.IR.ExprExt.apply.eq_29 tolean.Go.IR.ExprExt.apply.eq_30
 
 /-!
 What a Go certificate imports: the encoding of a result that can panic, and
@@ -33,7 +34,7 @@ open tolean tolean.Go.Syntax
 
 /-- Encoding a branch preserves its condition and encodes each result. -/
 theorem encExcept_ite {α : Type} (enc : α → Eval.Val) (c : Prop) [Decidable c]
-    (a b : Except String α) :
+    (a b : Except tolean.Go.Panic α) :
     encExcept enc (if c then a else b) =
       if c then encExcept enc a else encExcept enc b := by
   split <;> rfl
@@ -41,8 +42,8 @@ theorem encExcept_ite {α : Type} (enc : α → Eval.Val) (c : Prop) [Decidable 
 theorem encExcept_ok {α : Type} (enc : α → Eval.Val) (v : α) :
     encExcept enc (.ok v) = .ok (enc v) := rfl
 
-theorem encExcept_error {α : Type} (enc : α → Eval.Val) (m : String) :
-    encExcept enc (.error m) = .error (.str m) := rfl
+theorem encExcept_error {α : Type} (enc : α → Eval.Val) (m : tolean.Go.Panic) :
+    encExcept enc (.error m) = .error (.panic m) := rfl
 
 /- A state binding finishes its branch before it starts the continuation.
 Keeping that boundary in the simplifier avoids copying the continuation
@@ -171,7 +172,7 @@ theorem ite_set (c : Prop) [Decidable c] (ρ σ : Eval.Env) (n : String) (a b : 
   split <;> rfl
 
 theorem foldRanM_some_ite {σ : Type} (names : List String) (encS : σ → List Eval.Val)
-    (c : Prop) [Decidable c] (a b : Eval.Outcome) (x y : Except String σ) :
+    (c : Prop) [Decidable c] (a b : Eval.Outcome) (x y : Except tolean.Go.Panic σ) :
     FoldRanM names encS (some (if c then a else b)) (if c then x else y) =
       (if c then FoldRanM names encS (some a) x else FoldRanM names encS (some b) y) := by
   split <;> rfl
@@ -438,9 +439,9 @@ macro_rules
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
         linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
-        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        Option.getD_map, getD_map_slice_map,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, reduceWrap64, ite_bind_option,
         -List.foldlM_cons, $defs,*])
@@ -468,9 +469,9 @@ macro_rules
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
         linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
-        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        Option.getD_map, getD_map_slice_map,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, throw, throwThe,
         MonadExceptOf.throw, reduceWrap64, ite_bind_option, ite_bind_except,
         except_bind_ok, except_bind_error,
@@ -492,9 +493,9 @@ macro_rules
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
         linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
-        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        Option.getD_map, getD_map_slice_map,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, throw, throwThe,
         MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_pairVal, ite_bind_except,
         except_bind_ok, except_bind_error,
@@ -510,9 +511,9 @@ macro_rules
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
         linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
-        Option.getD_map, getD_map_slice_map, tolean.Go.indexMessage_ne,
+        Option.getD_map, getD_map_slice_map,
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
-        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, tolean.Go.sliceFromMessage_ne, ← List.map_drop,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, Except.bind, throw, throwThe,
         MonadExceptOf.throw, reduceWrap64, ite_bind_option,
         -List.foldlM_cons, $defs,*]

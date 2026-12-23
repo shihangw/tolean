@@ -7,7 +7,7 @@ The translation of a package's pure functions means what the functions mean.
 `translate_sound` states it for `translateFuncs`: when a function of the
 output returns a value for a call, or throws, the interpreter returns the
 same value for the same call of the source's function, or panics with the
-same message. It holds for every package, every order,
+same panic. It holds for every package, every order,
 every input and every amount of fuel. The translator never fails as a whole,
 because it leaves out each function that it refuses, so the theorem needs no
 hypothesis about it.
@@ -403,7 +403,7 @@ theorem calls_agree : ∀ fuel, CallsAgree (Eval.program decls)
 
 /-- The pure functions that the translator writes as IR mean what the
 source's functions mean: a call of one of them returns a value or panics only
-when the interpreter returns the same value or panics with the same message
+when the interpreter returns the same value or panics in the same way
 for the same call. -/
 theorem translate_sound (name : String) (args : List Val) (fuel : Nat) (r : Except Val Val)
     (hv : IR.runIn (IR.functions ((translateFuncs decls order).map (·.1))) ⟨"", name⟩ args fuel =

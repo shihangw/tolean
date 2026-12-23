@@ -13,14 +13,14 @@ are slices like that, it has `x[i]`, `len(x)`, `x[a:]` and `x[:]`. It converts
 between types over the same basic type, and compares structs. It makes new
 slices with `[]T{e, …}` and `make`. When the variables have the same values in
 both interpreters, and calls agree (`CallsAgree`), `Spec/Run.lean` gives the
-value that `Spec/Eval.lean` gives, or both panic (`eval_agrees`). A call puts
+value that `Spec/Eval.lean` gives, or both have the same panic (`eval_agrees`). A call puts
 the variables of the function in the store, after the objects that are there,
 and a new slice puts its array there.
 -/
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 open tolean.Go.Eval (BinOp intLit? stringLit?)
 
 variable {p : Program} {O : Nat → Prop} {m : Store}
@@ -40,13 +40,13 @@ theorem eval_mono (R : Env) (e : Expr) : Mono (eval p · R e) :=
   Le.of_succ fun n => (grows p n).eval R e
 
 /-- The step `y` ends as `x` does in `Spec/Eval.lean`: with values that `P`
-relates in the store at the end, or with a panic. It keeps the objects of the store `m` and can add
+relates in the store at the end, or with the same panic. It keeps the objects of the store `m` and can add
 others. When `x` has no result, because of its fuel, this says nothing. -/
 def Runs {α β : Type} (P : Store → α → β → Prop) (m : Store) (x : Core.Res Eval.Val α) (y : M β) :
     Prop :=
   match x with
   | some (.ok a) => ∃ b m', y m = some (.ok b, m') ∧ P m' a b ∧ m <+: m'
-  | some (.error _) => ∃ e m', y m = some (.error e, m')
+  | some (.error v) => ∃ e m', y m = some (.error e, m') ∧ v = .panic e
   | none => True
 
 /-- `Runs` for expressions: the values are the same value of the kind `k`. -/
@@ -71,8 +71,8 @@ theorem Runs.bind {α β γ δ : Type} {P : Store → α → β → Prop} {Q : S
   obtain ⟨n, h⟩ := h
   rcases x with _ | e | a
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
-    exact ⟨n, e, m', by simp [bind_apply, h]⟩
+  · obtain ⟨e, m', h, he⟩ := h
+    exact ⟨n, e, m', by simp [bind_apply, h], he⟩
   · obtain ⟨b, m', h, hv, hm⟩ := h
     obtain ⟨n', h'⟩ := hf a b m' hm hv
     have h := hy (Nat.le_max_left n n') _ _ h
@@ -81,8 +81,8 @@ theorem Runs.bind {α β γ δ : Type} {P : Store → α → β → Prop} {Q : S
     simp only [Core.Res.andThen_ok]
     rcases hx : f a with _ | e | c <;> rw [hx] at h'
     · trivial
-    · obtain ⟨e, m₂, h'⟩ := h'
-      exact ⟨e, m₂, by rw [bind_apply, h]; exact hg _ _ h'⟩
+    · obtain ⟨e, m₂, h', he⟩ := h'
+      exact ⟨e, m₂, by rw [bind_apply, h]; exact hg _ _ h', he⟩
     · obtain ⟨d, m₂, h', hv', hm'⟩ := h'
       exact ⟨d, m₂, by rw [bind_apply, h]; exact hg _ _ h', hv', hm.trans hm'⟩
 
@@ -110,8 +110,8 @@ theorem Runs.up {α β : Type} {P : Store → α → β → Prop} {x : Core.Res 
   refine ⟨n, ?_⟩
   rcases x with _ | e | a
   · trivial
-  · obtain ⟨e, m', h⟩ := h
-    exact ⟨e, m', hy (Nat.le_succ n) _ _ h⟩
+  · obtain ⟨e, m', h, he⟩ := h
+    exact ⟨e, m', hy (Nat.le_succ n) _ _ h, he⟩
   · obtain ⟨b, m', h, h'⟩ := h
     exact ⟨b, m', hy (Nat.le_succ n) _ _ h, h'⟩
 
@@ -596,11 +596,11 @@ def SlicesAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
 /-- A call that can change the variables `S.state` of the package. `Spec/Eval.lean`
 returns their values after the results, and `Spec/Run.lean` changes them in the store. -/
 def Changes (p : Program) (O : Nat → Prop) (S : Sigs) (rs : List Kind) (m : Store) (x : Core.Res Eval.Val Eval.Val)
-    (y : Option (Except Memory.Panic (List TVal) × Store)) : Prop :=
+    (y : Option (Except Panic (List TVal) × Store)) : Prop :=
   match x with
   | some (.ok v) => ∃ us m' vs ss, y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
       Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Kept S.start.changes m m' ∧ Arrays m m'
-  | some (.error _) => ∃ e m', y = some (.error e, m')
+  | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
   | none => True
 
 /-- Calls of the functions that assign variables of the package agree. -/
@@ -1207,9 +1207,9 @@ theorem Runs.multi {α : Type} {P : Store → α → List TVal → Prop} {x : Co
   obtain ⟨n, h⟩ := h
   rcases x with _ | e | a
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
+  · obtain ⟨e, m', h, he⟩ := h
     obtain ⟨n', h⟩ := multi_of_list h
-    exact ⟨n', e, m', h⟩
+    exact ⟨n', e, m', h, he⟩
   · obtain ⟨b, m', h, h'⟩ := h
     obtain ⟨n', h⟩ := multi_of_list h
     exact ⟨n', b, m', h, h'⟩
@@ -1311,8 +1311,8 @@ theorem fields_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → 
           Option.map_some, pure_bind]
         rcases hx : Eval.evalList q f E es with _ | x | us <;> rw [hx] at h
         · trivial
-        · obtain ⟨x, m₂, h⟩ := h
-          exact ⟨x, m₂, literalFields_mono R ts _ elts (Nat.le_succ n) _ _ h⟩
+        · obtain ⟨x, m₂, h, he⟩ := h
+          exact ⟨x, m₂, literalFields_mono R ts _ elts (Nat.le_succ n) _ _ h, he⟩
         · obtain ⟨r, m₂, h, ⟨hlen, ws₂, rfl, h'⟩, hm₂⟩ := h
           exact ⟨_, m₂, literalFields_mono R ts _ elts (Nat.le_succ n) _ _ h,
             ⟨by simp [hlen], ws₂, rfl, by simpa [setAll] using h'⟩, hm₂⟩
@@ -1977,7 +1977,7 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       (Le.of_succ fun n => (grows p n).evalList R sizes) (fun _ _ _ _ => .refl _)
       fun vs ws m' hm hv => ⟨0, ?_⟩
     have made (n c : Int) (hn : InRange n) : Runs (Made p O m k) m'
-        (if n < 0 then .fail Eval.makeSliceLen else if c < n then .fail Eval.makeSliceCap
+        (if n < 0 ∨ c < n then .fail Eval.makeSliceSize
           else if n = 0 then .ok (.slice []) else match Eval.zeroOf q te with
             | some z => .ok (.slice (List.replicate n.toNat z))
             | none => none)
@@ -1986,7 +1986,7 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       by_cases h0 : 0 ≤ n ∧ n ≤ c
       · obtain ⟨b1, _⟩ := newSlice_backing m' (List.replicate c.toNat z) (n := n.toNat)
           (by simp; omega)
-        rw [if_neg (by omega), if_neg (by omega)]
+        rw [if_neg (by omega)]
         have hv : (if n = 0 then .ok (.slice []) else match Eval.zeroOf q te with
             | some z => .ok (.slice (List.replicate n.toNat z))
             | none => none) = (Core.Res.ok (.slice (List.replicate n.toNat k.zero)) :
@@ -2006,16 +2006,8 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
           omega
         · rw [List.take_replicate, Nat.min_eq_left (by omega)]
           exact .replicate hzv _
-      · have hf : ∃ e, (if n < 0 then .fail Eval.makeSliceLen else if c < n then .fail Eval.makeSliceCap
-          else if n = 0 then .ok (.slice []) else match Eval.zeroOf q te with
-            | some z => .ok (.slice (List.replicate n.toNat z))
-            | none => none) = (Core.Res.fail e : Core.Res Eval.Val Eval.Val) := by
-          split
-          · exact ⟨_, rfl⟩
-          · rw [if_pos (by omega)]; exact ⟨_, rfl⟩
-        obtain ⟨e, he⟩ := hf
-        rw [he]
-        refine ⟨.makeSliceSize, m', ?_⟩
+      · rw [if_pos (by omega)]
+        refine ⟨.makeSliceSize, m', ?_, rfl⟩
         simp only [Memory.makeSlice, if_neg h0]
         rfl
     have int {k' : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (hk : Takes .int k')
@@ -2157,8 +2149,8 @@ theorem Runs.le {α β : Type} {P : Store → α → β → Prop} {x : Core.Res 
     (hl : Le y z) : Runs P m x z := by
   rcases x with _ | e | a
   · trivial
-  · obtain ⟨e, m', h⟩ := h
-    exact ⟨e, m', hl _ _ h⟩
+  · obtain ⟨e, m', h, he⟩ := h
+    exact ⟨e, m', hl _ _ h, he⟩
   · obtain ⟨b, m', h, h'⟩ := h
     exact ⟨b, m', hl _ _ h, h'⟩
 
@@ -2332,8 +2324,8 @@ theorem typed_agrees {x : Expr} {k : Kind} {R : Env} {v : Core.Res Eval.Val Eval
   refine ⟨n, ?_⟩
   rcases v with _ | e | v
   · trivial
-  · obtain ⟨e, m', h⟩ := h
-    refine ⟨e, m', ?_⟩
+  · obtain ⟨e, m', h, he⟩ := h
+    refine ⟨e, m', ?_, he⟩
     rw [eval, bind_apply] at h
     rcases ho : operand p n R x m with _ | ⟨e | o, m₁⟩ <;> rw [ho] at h
     · cases h
@@ -2546,7 +2538,7 @@ theorem byte_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : S
             · exact List.getElem?_eq_none (by omega)
             · rfl
           rw [this]
-          exact ⟨_, m'', rfl⟩
+          exact ⟨_, m'', rfl, rfl⟩
       rcases ht with ht | rfl
       · have ht : under p t = some .string := ht
         simp only [ht, ofOption, pure_bind]
@@ -3694,5 +3686,51 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p O S.start Γ m E R →
       ∃ n, Evals p O k m (Eval.eval q f E e) (eval p n R e) :=
   fun env => (eval_located calls h).eval env
+
+/-- `e` has no part that can panic: it has no division, no index and no call. -/
+def calm : Expr → Bool
+  | .ident .. | .lit .. => true
+  | .paren _ e | .unary _ _ e | .selector _ e _ => calm e
+  | .binary _ op a b => ["+", "-", "*", "==", "!=", "<", "<=", ">", ">="].contains op && calm a && calm b
+  | _ => false
+
+theorem lift_ne_error {α : Type} (x : Option α) (e : Eval.Val) : (Core.Res.lift x : Core.Res Eval.Val α) ≠ some (.error e) := by
+  cases x <;> simp [Core.Res.lift]
+
+theorem andThen_ne_error {α β : Type} {x : Core.Res Eval.Val α} {f : α → Core.Res Eval.Val β} {e : Eval.Val}
+    (h : x ≠ some (.error e)) (hf : ∀ a, f a ≠ some (.error e)) : x.andThen f ≠ some (.error e) := by
+  rcases x with _ | v | v
+  · simp [Core.Res.andThen]
+  · exact fun h' => h (by cases h'; rfl)
+  · exact hf v
+
+theorem calm_eval (q : Eval.Program) (f : Nat) (E : Eval.Env) (x : Eval.Val) :
+    ∀ e : Expr, calm e = true → Eval.eval q f E e ≠ some (.error x)
+  | .ident _ y, _ => by
+    rw [Eval.eval, Eval.evalIdent]
+    split
+    · simp [Core.Res.ok]
+    · exact lift_ne_error _ _
+  | .lit _ k raw, _ => by
+    cases k <;> rw [Eval.eval] <;> first | exact lift_ne_error _ _ | simp
+  | .paren _ e, h => by rw [Eval.eval]; exact calm_eval q f E x e h
+  | .unary _ op e, h => by
+    rw [Eval.eval]
+    exact andThen_ne_error (calm_eval q f E x e h) fun _ => lift_ne_error _ _
+  | .selector _ e _, h => by
+    rw [Eval.eval]
+    exact andThen_ne_error (calm_eval q f E x e h) fun _ => lift_ne_error _ _
+  | .binary _ op a b, h => by
+    simp only [calm, Bool.and_eq_true, List.contains_eq_mem, List.mem_cons, List.not_mem_nil, or_false, decide_eq_true_eq] at h
+    obtain ⟨⟨hop, ha⟩, hb⟩ := h
+    rw [Eval.eval]
+    rcases hop with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      exact andThen_ne_error (calm_eval q f E x a ha) fun _ =>
+        andThen_ne_error (calm_eval q f E x b hb) fun _ => lift_ne_error _ _
+
+/-- Two expressions have the same panic if both panic, when one of them cannot. -/
+theorem calm_same {q : Eval.Program} {a b : Expr} (h : calm a = true ∨ calm b = true) (f : Nat) (E : Eval.Env)
+    (v w : Eval.Val) (ha : Eval.eval q f E a = some (.error v)) (hb : Eval.eval q f E b = some (.error w)) : v = w :=
+  h.elim (fun h => (calm_eval q f E v a h ha).elim) fun h => (calm_eval q f E w b h hb).elim
 
 end tolean.Go.Run

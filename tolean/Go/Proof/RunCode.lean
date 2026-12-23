@@ -30,7 +30,7 @@ that for calls.
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load store alloc)
+open tolean.Go.Memory (Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
 /-! ### Variables -/
@@ -905,10 +905,12 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
         (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false]))
         (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false])) Γ
   /-- `x[i] = e`. `Spec/Eval.lean` evaluates `e` first in some statements, and
-  `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends. -/
+  `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends, and
+  when the two have the same panic if both panic. -/
   | assignElem {Γ : Ctx} {sp sl sx : Span} {x : String} {i e : Expr} {k ki k' : Kind} :
     Γ.flatten.lookup x = some (.owned k) → Basic S (Γ.flatten.lookup ·) i ki → Takes .int ki →
-      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends S i = true →
+      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends S i = true ∧
+        (∀ f E v w, Eval.eval q f E i = some (.error v) → Eval.eval q f E e = some (.error w) → v = w) →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e]))
         (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
@@ -1336,7 +1338,7 @@ theorem Inner.trans {Γ Γ₁ : Ctx} {R R₁ : Env} (h : Extends Γ Γ₁ R R₁
 
 /-- A run from the variables `Γ` and `R` ends in the store interpreter as it
 does in `Spec/Eval.lean`: in the same way, with the same values in the
-variables and the same value returned, or both panic. When `Spec/Eval.lean`
+variables and the same value returned, or the same panic. When `Spec/Eval.lean`
 has no result, because of its fuel, this says nothing. -/
 def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx) (R : Env) (x : Option Eval.Outcome)
     (y : Option (Except Panic (Flow × Env) × Store)) : Prop :=
@@ -1348,7 +1350,7 @@ def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx
   | some (.ret v) => ∃ R' m ws, y = some (.ok (.ret ws, R'), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
         Shared p O m G.returned ss
-  | some (.panic _) => ∃ e m, y = some (.error e, m)
+  | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 
 theorem runCode_le {n k : Nat} (le : n ≤ k) (R : Env) (c : Code) :
@@ -1410,8 +1412,8 @@ theorem Ends.value {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val}
   obtain ⟨n, h⟩ := h
   rcases x with _ | e | v
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
-    exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨e, m', h, hp⟩ := h
+    exact run_error ⟨n, h⟩ ⟨e, m', rfl, hp⟩
   · obtain ⟨w, m', h, hv, hm⟩ := h
     exact run_step Ends.stable hy hg ⟨n, h⟩ (hf v w m' hm hv)
 
@@ -1424,9 +1426,9 @@ theorem evalMulti_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S 
   obtain ⟨n, h⟩ := eval_agrees calls h env
   rcases hx : Eval.eval q f E e with _ | e | v <;> rw [hx] at h
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
+  · obtain ⟨e, m', h, hp⟩ := h
     obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
-    exact ⟨n', e, m', h⟩
+    exact ⟨n', e, m', h, hp⟩
   · obtain ⟨⟨w, t⟩, m', h, hv, hm⟩ := h
     obtain ⟨n', h⟩ := multi_of_eval R _ _ _ _ h
     exact ⟨n', _, m', h, ⟨w, t, rfl, hv⟩, hm⟩
@@ -1659,7 +1661,7 @@ def Closed (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ : Ctx) 
   | some (.ret v) => ∃ m ws, y = some (.ok (.ret ws), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
         Shared p O m G.returned ss
-  | some (.panic _) => ∃ e m, y = some (.error e, m)
+  | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 
 theorem Closed.stable {Γ : Ctx} {R : Env} {x : Option Eval.Outcome} :
@@ -1680,8 +1682,8 @@ theorem Closed.value {Γ : Ctx} {R : Env} {x : Core.Res Eval.Val Eval.Val} {α :
   obtain ⟨n, h⟩ := h
   rcases x with _ | e | v
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
-    exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨e, m', h, hp⟩ := h
+    exact run_error ⟨n, h⟩ ⟨e, m', rfl, hp⟩
   · obtain ⟨w, m', h, hv, hm⟩ := h
     exact run_step Closed.stable hy hg ⟨n, h⟩ (hf v w m' hm hv)
 
@@ -2051,8 +2053,8 @@ theorem init_agrees {q : Eval.Program} {Γ Γ₁ : Ctx} {i : Option Stmt} {f : N
       rfl
     · obtain ⟨n₂, h₂⟩ := rest s₁
       exact ⟨n₂, h₂.leave he ⟨m, s⟩⟩
-  · obtain ⟨e, m₁, h₁⟩ := h₁
-    refine run_error ⟨n₁ + 1, ?_⟩ ⟨e, m₁, rfl⟩
+  · obtain ⟨e, m₁, h₁, hp⟩ := h₁
+    refine run_error ⟨n₁ + 1, ?_⟩ ⟨e, m₁, rfl, hp⟩
     rw [execInit_eq, bind_apply, h₁]
 
 /-! ### `switch` -/

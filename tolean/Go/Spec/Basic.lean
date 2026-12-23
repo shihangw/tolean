@@ -20,6 +20,20 @@ theorem wrap64_of_range {x : Int} (lo : -2 ^ 63 ≤ x) (hi : x < 2 ^ 63) : wrap6
   rw [Int.emod_eq_of_lt (by omega) (by omega)]
   omega
 
+/-- The kinds of run-time panics that the model has (Go specification,
+"Run-time panics"). The specification says which operations panic and that the
+value of the panic is a `runtime.Error`. It defines no text for that error, so
+the model has none. -/
+inductive Panic where
+  | indexOutOfRange
+  | sliceOutOfRange
+  | makeSliceSize
+  | nilDereference
+  | nilMapWrite
+  | divideByZero
+  | negativeShift
+deriving DecidableEq, Repr, Inhabited
+
 /-! ### Strings as bytes
 
 A Go string is a sequence of bytes. The translation keeps a Go string as a
@@ -54,23 +68,9 @@ def strGt (a b : String) : Bool := decide (bytes a > bytes b)
 /-- `a >= b` on strings. -/
 def strGe (a b : String) : Bool := decide (bytes a ≥ bytes b)
 
-/-- The message of the panic of an index `i` out of the range of a string of
-`n` bytes. Go writes a negative index without the length. -/
-def indexMessage (i n : Int) : String :=
-  "runtime error: index out of range [" ++
-    (if i < 0 then s!"{i}]" else s!"{i}] with length {n}")
-
-/-- The message of the panic that `s[i]` causes, or `""` when `i` is in
-range. -/
-def indexFault (s : String) (i : Int) : String :=
-  if 0 ≤ i ∧ i < byteLen s then "" else indexMessage i (byteLen s)
-
-theorem indexMessage_ne (i n : Int) : indexMessage i n ≠ "" := by
-  intro h
-  have h' := congrArg String.length h
-  have : "runtime error: index out of range [".length = 35 := by decide
-  simp only [indexMessage, String.length_append, String.length_empty] at h'
-  omega
+/-- The panic that `s[i]` causes, or `none` when `i` is in range. -/
+def indexFault (s : String) (i : Int) : Option Panic :=
+  if 0 ≤ i ∧ i < byteLen s then none else some .indexOutOfRange
 
 /-- `len(xs)` of a slice: its number of elements. -/
 def sliceLen {α : Type _} (xs : List α) : Int := xs.length
@@ -86,60 +86,46 @@ range leaves the list as it is, and the translation tests the index first
 def sliceSet {α : Type _} (xs : List α) (i : Int) (v : α) : List α :=
   if 0 ≤ i then xs.set i.toNat v else xs
 
-/-- The message of the panic that `xs[i]` causes on a slice, or `""` when `i`
-is in range. -/
-def sliceFault {α : Type _} (xs : List α) (i : Int) : String :=
-  if 0 ≤ i ∧ i < sliceLen xs then "" else indexMessage i (sliceLen xs)
+/-- The panic that `xs[i]` causes on a slice, or `none` when `i` is in range. -/
+def sliceFault {α : Type _} (xs : List α) (i : Int) : Option Panic :=
+  if 0 ≤ i ∧ i < sliceLen xs then none else some .indexOutOfRange
 
 /-- `xs[a:]` of a slice: the elements from index `a` on. A low bound out of
 range gives the list as it is, and the translation tests the bound first
 (`sliceFromFault`). -/
 def sliceFrom {α : Type _} (xs : List α) (a : Int) : List α := xs.drop a.toNat
 
-/-- The message of the panic of `xs[a:]` with a low bound `a` out of the range
-of a slice of length `n`. Go writes a negative bound without the length. -/
-def sliceFromMessage (a n : Int) : String :=
-  "runtime error: slice bounds out of range [" ++
-    (if a < 0 then s!"{a}:]" else s!"{a}:{n}]")
-
-theorem sliceFromMessage_ne (a n : Int) : sliceFromMessage a n ≠ "" := by
-  intro h
-  have h' := congrArg String.length h
-  have : "runtime error: slice bounds out of range [".length = 42 := by decide
-  simp only [sliceFromMessage, String.length_append, String.length_empty] at h'
-  omega
-
-/-- The message of the panic that `xs[a:]` causes on a slice, or `""` when
+/-- The panic that `xs[a:]` causes on a slice, or `none` when
 `0 ≤ a ≤ len(xs)`. -/
-def sliceFromFault {α : Type _} (xs : List α) (a : Int) : String :=
-  if 0 ≤ a ∧ a ≤ sliceLen xs then "" else sliceFromMessage a (sliceLen xs)
+def sliceFromFault {α : Type _} (xs : List α) (a : Int) : Option Panic :=
+  if 0 ≤ a ∧ a ≤ sliceLen xs then none else some .sliceOutOfRange
 
 /-- `xs[i]` of a slice, as a step that panics when `i` is out of range. The
 translation uses it outside the proved subset. -/
-def index {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+def index {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf Panic m]
     (xs : List α) (i : Int) : m α :=
   match if 0 ≤ i then xs[i.toNat]? else none with
   | some x => pure x
-  | none => throw (indexMessage i (sliceLen xs))
+  | none => throw Panic.indexOutOfRange
 
 /-- `xs[i] = v` on a slice, as a step that panics when `i` is out of range. -/
-def indexSet {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+def indexSet {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf Panic m]
     (xs : List α) (i : Int) (v : α) : m (List α) :=
   if 0 ≤ i ∧ i < sliceLen xs then pure (xs.set i.toNat v)
-  else throw (indexMessage i (sliceLen xs))
+  else throw Panic.indexOutOfRange
 
 /-- `make([]T, n)`, where `z` is the zero value of `T`. Go also panics when
 the slice is too large for the memory, which this does not model. -/
-def makeSlice {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+def makeSlice {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf Panic m]
     (n : Int) (z : α) : m (List α) :=
   if 0 ≤ n then pure (List.replicate n.toNat z)
-  else throw "runtime error: makeslice: len out of range"
+  else throw Panic.makeSliceSize
 
 /-- `make([]T, 0, n)`, where `xs` is the empty slice. As with `makeSlice`, a
 capacity too large for the memory is not modeled. -/
-def makeEmpty {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf String m]
+def makeEmpty {m : Type _ → Type _} {α : Type _} [Monad m] [MonadExceptOf Panic m]
     (n : Int) (xs : List α) : m (List α) :=
-  if 0 ≤ n then pure xs else throw "runtime error: makeslice: cap out of range"
+  if 0 ≤ n then pure xs else throw Panic.makeSliceSize
 
 /-- `sort.SliceStable(xs, less)`. Elements that `less` puts in neither order
 keep their places. -/

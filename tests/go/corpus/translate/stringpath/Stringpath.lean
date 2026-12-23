@@ -7,13 +7,13 @@ namespace Stringpath
 
 open tolean
 
-def Tail (xs : List Int) : (Except String (List Int)) :=
-  if (Go.sliceFromFault xs (1 : Int)) ≠ "" then
-    throw (Go.after (Go.sliceFrom xs (1 : Int)) (Go.sliceFromFault xs (1 : Int)))
+def Tail (xs : List Int) : (Except Go.Panic (List Int)) :=
+  if (Go.sliceFromFault xs (1 : Int)).isSome then
+    throw (Go.after (Go.sliceFrom xs (1 : Int)) Go.Panic.sliceOutOfRange)
   else
     (pure (Go.sliceFrom xs (1 : Int)))
 
-def Caller (xs : (List Int)) : Except String Int := do
+def Caller (xs : (List Int)) : Except Go.Panic Int := do
   return (Int.ofNat ((← Tail xs)).length)
 
 end Stringpath

@@ -10,14 +10,14 @@ open tolean
 structure Store (State : Type) where
   Get : String → StateM State Int
 
-def Quo (a : Int) (b : Int) : (Except String Int) :=
+def Quo (a : Int) (b : Int) : (Except Go.Panic Int) :=
   if b = (0 : Int) then
     let _ := (Go.wrap64 (Int.tdiv a b))
-    throw ("runtime error: integer divide by zero")
+    throw Go.Panic.divideByZero
   else
     (pure (Go.wrap64 (Int.tdiv a b)))
 
-def Average (total : Int) (count : Int) : (Except String Int) :=
+def Average (total : Int) (count : Int) : (Except Go.Panic Int) :=
   (Quo total count) >>= fun mean =>
   (if decide (mean > (100 : Int)) then
     (Quo mean ((2 : Int))) >>= fun mean =>
@@ -26,20 +26,20 @@ def Average (total : Int) (count : Int) : (Except String Int) :=
     pure mean) >>= fun mean =>
   (pure mean)
 
-def Scaled (a : Int) (b : Int) : (Except String Int) :=
+def Scaled (a : Int) (b : Int) : (Except Go.Panic Int) :=
   (Quo a ((2 : Int))) >>= fun half =>
   (Quo half ((Go.wrap64 (Int.tdiv b ((2 : Int)))))) >>= fun result =>
   (pure result)
 
 def Total.loop1 (n : Int) :
-    Int → List Int → Int → Except String (Sum Int Int)
+    Int → List Int → Int → Except Go.Panic (Sum Int Int)
   | _, [], total => pure (.inl total)
   | i, x :: «rest», total => do
     let mut total := total
     total := Go.wrap64 (total + (← Quo x n))
     Total.loop1 n (i + 1) «rest» total
 
-def Total (xs : (List Int)) (n : Int) : Except String Int := do
+def Total (xs : (List Int)) (n : Int) : Except Go.Panic Int := do
   let mut total := 0
   match (← Total.loop1 n 0 xs total) with
   | .inr loop => return loop
@@ -47,7 +47,7 @@ def Total (xs : (List Int)) (n : Int) : Except String Int := do
     total := total_2
   return total
 
-def Load {State : Type} (s : (Store State)) (key : String) (n : Int) : ExceptT String (StateM State) Int := do
+def Load {State : Type} (s : (Store State)) (key : String) (n : Int) : ExceptT Go.Panic (StateM State) Int := do
   let v ← s.Get key
   return (Go.wrap64 ((← Quo v n) + (← Total ([v] : List Int) n)))
 

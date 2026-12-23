@@ -40,8 +40,8 @@ private def fn (body : String) : String := "func F(x int) int {\n" ++ body ++ "\
 private def check (body : String) (input expected : Int) : Bool :=
   agree (fn body) ["F"] input (.ok (.int expected))
 
-private def panics (body : String) (input : Int) (message : String) : Bool :=
-  agree (fn body) ["F"] input (.error (.str message))
+private def panics (body : String) (input : Int) (kind : tolean.Go.Panic) : Bool :=
+  agree (fn body) ["F"] input (.error (.panic kind))
 
 private def refused (src : String) : Bool :=
   match parseDecls src with
@@ -62,7 +62,7 @@ private def refused (src : String) : Bool :=
 #guard check "s := []int{1, 2, 3}; a := 0; for _, v := range s { switch v { case 2: a += 100; default: a += v } }; return a" 0 104
 -- A panic in the body.
 #guard panics "s := []int{1, 0}; for _, v := range s { x = x / v }; return x" 7
-  "runtime error: integer divide by zero"
+  .divideByZero
 -- The indices of a local slice.
 #guard check "s := []int{1, 2, 3}; t := 0; for i := range s { t += i * 10 }; return t" 0 30
 #guard check "s := []int{}; t := x; for i := range s { t += i }; return t" 4 4
@@ -70,7 +70,7 @@ private def refused (src : String) : Bool :=
 #guard check "s := []string{\"a\", \"b\", \"c\"}; t := 0; for i := range s { if i == x { break }; t += 1 }; return t" 2 2
 #guard check "s := []int{1, 2, 3, 4}; t := 0; for i := range s { if i % 2 == 0 { continue }; t += i }; return t" 0 4
 #guard panics "s := []int{1, 0, 2}; for i := range s { x = x / s[i] }; return x" 6
-  "runtime error: integer divide by zero"
+  .divideByZero
 #guard refused (fn "s := []int{1}; for i := range s { i++; x += i }; return x")
 #guard refused (fn "s := []int{1}; for i := range s { s = append(s, i) }; return len(s)")
 #guard refused (fn "s := \"ab\"; t := 0; for i := range s { t += i }; return t")
@@ -86,9 +86,9 @@ private def refused (src : String) : Bool :=
 -- A range expression that panics does so before the loop.
 #guard check "s := []int{1, 2}; t := 0; for _, v := range s[x:] { t += v }; return t" 1 2
 #guard panics "s := []int{1}; t := 0; for _, v := range s[x:] { t += v }; return t" 3
-  "runtime error: slice bounds out of range [3:1]"
+  .sliceOutOfRange
 #guard panics "t := 0; for _, v := range []int{10 / x} { t += v }; return t" 0
-  "runtime error: integer divide by zero"
+  .divideByZero
 -- Bodies that change what the range expression reads.
 #guard refused (fn "s := []int{1, 2}; for _, v := range s[1:] { s = append(s, v) }; return len(s)")
 #guard refused (fn "t := 0; for _, x := range []int{x} { t += x }; return t")
@@ -101,7 +101,7 @@ private def refused (src : String) : Bool :=
 #guard check "s := []int{1, 2, 3, 4}; t := 0; for i, v := range s { if v == x { break }; t += i }; return t" 3 1
 #guard check "s := []int{1, 2, 3, 4}; t := 0; for i, v := range s { if i % 2 == 0 { continue }; t += v }; return t" 0 6
 #guard panics "s := []int{1, 0}; for i, v := range s { x = x / v + i }; return x" 7
-  "runtime error: integer divide by zero"
+  .divideByZero
 #guard refused (fn "s := []int{1}; for i, v := range s { i++; x += v }; return x")
 #guard refused (fn "s := []int{1}; for i, v := range s { s = append(s, v + i) }; return len(s)")
 #guard refused (fn "s := []int{1}; for i, i := range s { x += i }; return x")

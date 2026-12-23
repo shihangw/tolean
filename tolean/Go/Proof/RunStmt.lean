@@ -7,13 +7,13 @@ The two interpreters agree on basic statements.
 
 When basic code (`BasicCode`) starts in related states and calls agree,
 `Spec/Run.lean` has a fuel with which it ends as `Spec/Eval.lean` does, in
-related states and with the same value returned, or both panic
+related states and with the same value returned, or both have the same panic
 (`code_agrees`). By `grows`, every larger fuel gives the same end.
 -/
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load store alloc)
+open tolean.Go.Memory (Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
@@ -161,8 +161,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact ⟨n₂, h₂.after he⟩
     · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
-    · obtain ⟨e, m', h₁⟩ := h₁
-      exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
+    · obtain ⟨e, m', h₁, hp⟩ := h₁
+      exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
@@ -183,8 +183,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         refine run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ?_
         obtain ⟨n₂, h₂⟩ := ih s'
         exact ⟨n₂, h₂.after he⟩
-      · obtain ⟨e, m', h₁⟩ := h₁
-        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
+      · obtain ⟨e, m', h₁, hp⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
   | @retCall Γ sp s₁ e rs ts ks ss ss' h0 hk hd hbl hh h hT =>
     intro O b m E R s
     obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT sp s₁ ss
@@ -201,8 +201,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
           simpa using this) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
       · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
         exact run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
-      · obtain ⟨e, m', h₁⟩ := h₁
-        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl⟩
+      · obtain ⟨e, m', h₁, hp⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
   | none => intro O b m E R s; exact ⟨0, R, m, rfl, ⟨_, s⟩, .refl _ _⟩
   | some _ ih => exact ih
   | @block Γ Γ₁ sp ss ss' _ ih =>
@@ -440,8 +440,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       multi_of_eval R _ _ _ _ h
     rcases hx' : Eval.evalList q f E es with _ | e | vs' <;> rw [hx'] at h
     · exact ⟨0, trivial⟩
-    · obtain ⟨e, m', h⟩ := h
-      exact run_error (hmulti (.error e, m') (by rw [hrun, bind_apply, h])) ⟨e, m', rfl⟩
+    · obtain ⟨e, m', h, hp⟩ := h
+      exact run_error (hmulti (.error e, m') (by rw [hrun, bind_apply, h])) ⟨e, m', rfl, hp⟩
     · obtain ⟨us, m', h, hv, hm⟩ := h
       simp only [Core.Res.andThen, Eval.appendVals, hlim, Option.all_some]
       split
@@ -481,17 +481,19 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · refine ⟨0, ?_⟩
       rcases hord with h | h
       · simp [h, Core.Res.andThen, Eval.withValue, Ends]
-      · obtain ⟨_, hr⟩ := ends_eval calls s.env hi h
+      · obtain ⟨_, hr⟩ := ends_eval calls s.env hi h.1
         rw [hxi] at hr
         cases hr
-    · obtain ⟨e', m', h⟩ := h
+    · obtain ⟨e', m', h, hp⟩ := h
       refine run_error ⟨n + 3, by rw [hops, bind_apply, h]⟩ ?_
       split
-      · exact ⟨_, _, rfl⟩
-      · rcases Eval.eval q f E e with _ | _ | _
+      · exact ⟨_, _, rfl, hp⟩
+      · next hf =>
+        have hsame := (hord.resolve_left hf).2 f E v
+        rcases he : Eval.eval q f E e with _ | v' | _
         · trivial
-        · exact ⟨_, _, rfl⟩
-        · exact ⟨_, _, rfl⟩
+        · exact ⟨_, _, rfl, hsame v' hxi he ▸ hp⟩
+        · exact ⟨_, _, rfl, hp⟩
     · obtain ⟨w, m₁, h, hh, hm⟩ := h
       obtain ⟨j, rfl, hj⟩ := hh.index hki
       have s := s.grow hm
@@ -524,7 +526,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact ⟨R, m₃, by simp [assignAll, map_apply, assign_elem ha h3 h4], ⟨_, s'⟩, .refl _ _⟩
       · simp only [Eval.setIndex, if_neg hr]
         exact ⟨.indexOutOfRange, m₂, by
-          simp [assignAll, Operand.assign, Operand.locate, h2 hr, ofRes]⟩
+          simp [assignAll, Operand.assign, Operand.locate, h2 hr, ofRes], rfl⟩
   | @varOwned Γ sp sg sv x te t k h1 h2 hT ht hz =>
     intro O b m E R s
     obtain ⟨u, hu, hk⟩ := ht
@@ -722,8 +724,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       Le.of_succ fun n => (grows p n).execInit _ _
     rcases hlo : Eval.eval q f E start with _ | v | v <;> rw [hlo] at h₁
     · exact ⟨0, trivial⟩
-    · obtain ⟨e, m₁, h₁⟩ := h₁
-      exact run_error ⟨n₁ + 1, hinit h₁⟩ ⟨e, m₁, rfl⟩
+    · obtain ⟨e, m₁, h₁, hp⟩ := h₁
+      exact run_error ⟨n₁ + 1, hinit h₁⟩ ⟨e, m₁, rfl, hp⟩
     · obtain ⟨R₁, m₁, h₁, ⟨_, s₁⟩, Δ, D, hlen', hΔ, hD⟩ := h₁
       obtain ⟨lo, rfl⟩ : ∃ i, v = .int i := by
         obtain ⟨_, _, _, _, _, _, e, _, _, hv, _⟩ := s₁.vars.find (x := x) (k := .int)
@@ -772,8 +774,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
           rw [Eval.eval, hhi]
           simp [Eval.evalIdent]
         rw [he] at h₂
-        obtain ⟨e, m₂, h₂⟩ := h₂
-        exact run_shift (run_error ⟨n₂, h₂⟩ ⟨e, m₂, rfl⟩) 1 fun n => loop_eq n ..
+        obtain ⟨e, m₂, h₂, hp⟩ := h₂
+        exact run_shift (run_error ⟨n₂, h₂⟩ ⟨e, m₂, rfl, hp⟩) 1 fun n => loop_eq n ..
       · obtain ⟨⟨w, u⟩, _, _, hw', _⟩ := hN
         obtain ⟨hi, rfl, hhr⟩ : ∃ i, v = .int i ∧ InRange i := by
           cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
@@ -806,8 +808,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         rw [Eval.eval, hhi]
         simp [Eval.evalIdent, hE]
       rw [he] at h₂
-      obtain ⟨e, m₂, h₂⟩ := h₂
-      exact run_shift (run_error ⟨n₂, h₂⟩ ⟨e, m₂, rfl⟩) 1 fun n => loop_eq n ..
+      obtain ⟨e, m₂, h₂, hp⟩ := h₂
+      exact run_shift (run_error ⟨n₂, h₂⟩ ⟨e, m₂, rfl, hp⟩) 1 fun n => loop_eq n ..
     · obtain ⟨⟨w, u⟩, _, _, hw', _⟩ := hN
       obtain ⟨hi', rfl, hhr⟩ : ∃ i, v = .int i ∧ InRange i := by
         cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
@@ -898,8 +900,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         · exact .bind (runCode_le le _ (.list body')) fun _ => .refl _
       rcases hm : Eval.matchAny q f E v es with _ | x | d <;> rw [hm] at hN
       · exact ⟨0, trivial⟩
-      · obtain ⟨e, m', hN⟩ := hN
-        exact run_error ⟨n, hN⟩ ⟨e, m', rfl⟩
+      · obtain ⟨e, m', hN, hp⟩ := hN
+        exact run_error ⟨n, hN⟩ ⟨e, m', rfl, hp⟩
       · obtain ⟨d', m', hN, rfl, hm'⟩ := hN
         refine run_step Ends.stable (Le.of_succ fun n => (grows p n).matchesAny R (w, t) es) hmono
           ⟨n, hN⟩ ?_

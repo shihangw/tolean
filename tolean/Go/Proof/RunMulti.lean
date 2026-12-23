@@ -10,7 +10,7 @@ results as one value (`Eval.tupleVal`), and `Spec/Run.lean` has a list.
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
@@ -129,8 +129,8 @@ theorem Ends.values {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val (List Eval.V
   obtain ⟨n, h⟩ := h
   rcases x with _ | e | v
   · exact ⟨0, trivial⟩
-  · obtain ⟨e, m', h⟩ := h
-    exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+  · obtain ⟨e, m', h, hp⟩ := h
+    exact run_error ⟨n, h⟩ ⟨e, m', rfl, hp⟩
   · obtain ⟨w, m', h, hq, hm⟩ := h
     exact run_step Ends.stable hy hg ⟨n, h⟩ (hf v w m' hm hq)
 

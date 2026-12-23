@@ -1,4 +1,5 @@
 import tolean.IR
+import tolean.Go.Spec.Basic
 
 /-!
 The Go extension of the Tolean IR: the operations that the Go translator adds
@@ -10,7 +11,7 @@ A `byte` is an `Int` too. It adds
 `Go.wrap64`, which wraps an integer into the 64-bit range as Go's arithmetic
 does, `++` on strings, which is Go's `+` on strings, `pure`, which returns
 a value from a function that can panic, and the tuple of a call's arguments. Such a function returns
-`Except String T`, and a panic is `throw` of its message. The operations on
+`Except Go.Panic T`, and a panic is `throw` of its kind. The operations on
 the bytes of a string, `len`, indexing and the orders, are functions of
 `tolean/Go/Spec/Basic.lean`.
 
@@ -23,6 +24,8 @@ namespace tolean.Go.IR
 inductive TyExt where
   /-- `Go.error`, Go's `error`, which is `Option GoError`. -/
   | error
+  /-- `Go.Panic`, the kind of a run-time panic. -/
+  | panic
 deriving BEq, Repr, DecidableEq
 
 /-- The operations that Go adds to the IR, each with the number of arguments
@@ -40,8 +43,12 @@ inductive ExprExt where
   | byteAt
   /-- `(Go.strLt a b)` and the other orders of strings, as `Bool`s. -/
   | strLt | strLe | strGt | strGe
-  /-- `(Go.indexFault s i)`: the message of the panic of `s[i]`, or `""`. -/
+  /-- `(Go.indexFault s i)`: the panic of `s[i]`, or `none`. -/
   | indexFault
+  /-- `k.isSome`: the check `k` finds a panic. -/
+  | isFault
+  /-- `Go.Panic.p`: the panic `p`, or `none`, which no output has. -/
+  | fault (p : Option tolean.Go.Panic)
   /-- `(Go.sliceLen xs)`: `len(xs)` of a slice. -/
   | sliceLen
   /-- `(none : Go.error)`: the error `nil`. -/
@@ -58,8 +65,8 @@ inductive ExprExt where
   /-- `(Go.sliceAt xs i z)`: `xs[i]` of a slice, or `z`, the zero value of the
   element type, out of range. -/
   | sliceAt
-  /-- `(Go.sliceFault xs i)`: the message of the panic of `xs[i]` on a slice, or
-  `""`. -/
+  /-- `(Go.sliceFault xs i)`: the panic of `xs[i]` on a slice, or
+  `none`. -/
   | sliceFault
   /-- `(Go.sliceSet xs i v)`: `xs` with `v` at index `i`, for `xs[i] = v`. -/
   | sliceSet
@@ -82,8 +89,8 @@ inductive ExprExt where
   | asString
   /-- `(Go.sliceFrom xs a)`: `xs[a:]` of a slice. -/
   | sliceFrom
-  /-- `(Go.sliceFromFault xs a)`: the message of the panic of `xs[a:]`, or
-  `""`. -/
+  /-- `(Go.sliceFromFault xs a)`: the panic of `xs[a:]`, or
+  `none`. -/
   | sliceFromFault
 deriving BEq, Repr, Inhabited, DecidableEq
 
@@ -107,7 +114,9 @@ def leanName (names : tolean.IR.Names) (name : String) : String :=
   tolean.IR.leanNameIn leanNames names name
 
 instance : tolean.IR.PrintTy TyExt where
-  print names | .error => leanName names "Go.error"
+  print names
+    | .error => leanName names "Go.error"
+    | .panic => leanName names "Go.Panic"
   namesParam _ _ := false
   binders _ := ""
   -- The Go translator writes no map or set type yet. A Go map has no order,
@@ -148,6 +157,16 @@ def arg (a : String) : String :=
   let atom := a.toList.all fun c => c.isAlphanum || c == '_' || c == '.' || c == '\''
   if (atom && !a.isEmpty) || oneGroup a.toList then a else s!"({a})"
 
+/-- The name of the constructor. -/
+def _root_.tolean.Go.Panic.name : tolean.Go.Panic → String
+  | .indexOutOfRange => "indexOutOfRange"
+  | .sliceOutOfRange => "sliceOutOfRange"
+  | .makeSliceSize => "makeSliceSize"
+  | .nilDereference => "nilDereference"
+  | .nilMapWrite => "nilMapWrite"
+  | .divideByZero => "divideByZero"
+  | .negativeShift => "negativeShift"
+
 /-- An operation on its printed arguments. The translator gives each one the
 number of arguments it takes, and the printer writes nothing for others. -/
 def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) : String :=
@@ -162,6 +181,9 @@ def ExprExt.print (names : tolean.IR.Names) (op : ExprExt) (args : List String) 
   | .strGt, [a, b] => s!"({leanName names "Go.strGt"} {arg a} {arg b})"
   | .strGe, [a, b] => s!"({leanName names "Go.strGe"} {arg a} {arg b})"
   | .indexFault, [a, b] => s!"({leanName names "Go.indexFault"} {arg a} {arg b})"
+  | .isFault, [a] => s!"{a}.isSome"
+  | .fault none, [] => leanName names "none"
+  | .fault (some p), [] => leanName names s!"Go.Panic.{p.name}"
   | .errNil, [] => s!"(none : {leanName names "Go.error"})"
   | .errorsNew, [a] => s!"({leanName names "Go.errorsNew"} {arg a})"
   | .errorf, [a] => s!"({leanName names "Go.errorf"} {arg a})"

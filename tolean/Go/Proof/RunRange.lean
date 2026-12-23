@@ -13,7 +13,7 @@ iteration starts. They agree because the body does not change the array of the s
 namespace tolean.Go.Run
 
 open tolean.Go.Syntax
-open tolean.Go.Memory (Panic Store load)
+open tolean.Go.Memory (Store load)
 
 variable {p : Program} {O : Nat → Prop} {S : Sigs} {b : Base p S.start} {m m₀ : Store} {E : Eval.Env} {κ : List Kind}
 
@@ -168,8 +168,8 @@ theorem rounds_agree {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb : Spa
       exact go Closed.stable h (next s (.inl rfl))
     · obtain ⟨m', ws, h, hv⟩ := hc
       exact go Closed.stable h ⟨0, m', ws, rfl, hv⟩
-    · obtain ⟨e, m', h⟩ := hc
-      exact run_error ⟨n, h⟩ ⟨e, m', rfl⟩
+    · obtain ⟨e, m', h, hp⟩ := hc
+      exact run_error ⟨n, h⟩ ⟨e, m', rfl, hp⟩
     · obtain ⟨m', h, _, s⟩ := hc
       exact go Closed.stable h ⟨0, m', rfl, _, s⟩
     · obtain ⟨m', h, _, s⟩ := hc
@@ -583,8 +583,8 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
   obtain ⟨n, hN⟩ := hN
   rcases hx : Eval.eval q f E e with _ | x | x <;> rw [hx] at hN
   · exact ⟨0, trivial⟩
-  · obtain ⟨x, m', h⟩ := hN
-    exact run_error ⟨n, h⟩ ⟨x, m', rfl⟩
+  · obtain ⟨x, m', h, hp⟩ := hN
+    exact run_error ⟨n, h⟩ ⟨x, m', rfl, hp⟩
   · obtain ⟨_, m', h, hv, hm⟩ := hN
     obtain ⟨vs, ws, r, u, t, rfl, rfl, hu, src⟩ := hv hm
     have s' := s.grow hm

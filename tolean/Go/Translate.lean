@@ -197,13 +197,13 @@ def inFile {A : Type} (file : String) (act : TM A) : TM A := do
   return result
 
 /-- The monad of the function being written: `StateM` for effects, and
-`Except String` over it when the function can panic. -/
+`Except Go.Panic` over it when the function can panic. -/
 def monadText : TM String := do
   let st ← get
   return match st.inEffectful, st.inPanicking with
-    | true, true => s!"ExceptT String (StateM {st.stateVar})"
+    | true, true => s!"ExceptT Go.Panic (StateM {st.stateVar})"
     | true, false => s!"StateM {st.stateVar}"
-    | false, true => "Except String"
+    | false, true => "Except Go.Panic"
     | false, false => "Id"
 
 /-! ## Names -/

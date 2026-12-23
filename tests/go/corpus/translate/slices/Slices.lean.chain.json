@@ -3,7 +3,7 @@
  [{"sha256": "e979af53243f8d0be580c24a2e126915183c3d863ff2e6e33594a7747a6649d2",
    "path": "corpus/translate/slices/slices.go"}],
  "output":
- {"sha256": "27d9ce75e652a4f344b228b5c2429e6c20b6ab1676210aaeb1ff89ae179bc061",
+ {"sha256": "2c8b80c17ca7e393f50c4e3c241903874aaf4411790d0d9a8e5990726b147052",
   "path": "corpus/translate/slices/Slices.lean"},
  "nodes":
  [{"status": "tested",
@@ -118,5 +118,5 @@
   ["semantics", "certificate:Rest"],
   ["certificate:Rest", "translator"]],
  "certificate":
- {"sha256": "e0006018c3004da5daed6e1e3673b331e1026a75c1f674c90a63e696f9454d8d",
+ {"sha256": "40bea50a389800347f224bf748527e5645f44f339b14e804bfc4e1f273f46bb5",
   "path": "corpus/translate/slices/SlicesCert.lean"}}

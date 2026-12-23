@@ -310,6 +310,7 @@ mutual
 theorem eval_valueCode (fs : Funcs) (fuel : Nat) (env : Eval.Env) :
     ∀ v : Eval.Val, IR.Expr.eval fs fuel env (valueCode v) = some v
   | .int _ | .bool _ | .str _ => by simp [valueCode, IR.Expr.eval]
+  | .fault _ => by simp [valueCode, IR.Expr.eval, IR.Expr.evalList, IR.ExprExt.apply]
   | .pair a b => by
     simp [valueCode, IR.Expr.eval, IR.Expr.evalList, eval_valueCode fs fuel env a,
       eval_valueCode fs fuel env b, Eval.tupleVal]
