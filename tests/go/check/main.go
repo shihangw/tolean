@@ -96,6 +96,12 @@ func main() {
 		fmt.Printf("FAIL certificate regressions: %v\n", err)
 		failed++
 	}
+	// Run.lean compares the store interpreter with storerun/expected.txt, and
+	// this compares that file with Go.
+	if output, err := exec.Command("go", "test", "./storerun").CombinedOutput(); err != nil {
+		fmt.Printf("FAIL storerun: %v\n%s", err, output)
+		failed++
+	}
 	leanChecks, _ := filepath.Glob("*.lean")
 	for _, path := range leanChecks {
 		cmd := exec.Command("lake", "env", "lean", filepath.Join("tests/go", path))

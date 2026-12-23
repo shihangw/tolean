@@ -157,8 +157,9 @@ the checks that this model replaces.
    store. Package variables are initialized in dependency order, and the
    `init` functions run after them.
    `tolean/Go/Spec/Store.lean` has the store and its operations, with
-   proofs that it behaves as memory. Next, a second interpreter runs the
-   syntax tree over the store. A theorem will say that it agrees with
+   proofs that it behaves as memory. `tolean/Go/Spec/Run.lean` is a second
+   interpreter, which runs the syntax tree over that store. Package variables
+   and constants come next. Then a theorem will say that it agrees with
    `Spec/Eval.lean` on the proved subset, so the existing certificates keep
    their meaning while the trusted interpreter changes.
 3. **Panics without text.** The outcome records that the function panics
