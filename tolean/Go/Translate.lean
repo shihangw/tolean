@@ -166,6 +166,11 @@ structure TState where
   the others, such as calls and concatenations. -/
   sawPlain : Bool := false
   sawCall : Bool := false
+  /-- The package's constants as `Eval.constExpr` reads them, with the names
+  and type names that the package declares. -/
+  goConsts : List (String × Option String × Eval.Val) := []
+  goNames : List String := []
+  goTypes : List (String × String) := []
 
 abbrev TM := StateT TState (Except String)
 
@@ -835,6 +840,23 @@ def stringValue (span : Span) (raw : String) : TM String := do
 def arithOps : List String := ["+", "-", "*"]
 def compareOps : List String := ["==", "!=", "<", "<=", ">", ">="]
 
+/-- The names that an integer constant expression reads, when `e` has the
+form of one (Go specification, "Constant expressions"): integer literals,
+names, and the arithmetic and comparison operators on them. Whether each
+name is a constant is for the caller to check. `none` for any other form. -/
+def constLeaves : Expr → Option (List String)
+  | .lit _ .int _ => some []
+  | .ident _ n => some [n]
+  | .paren _ e => constLeaves e
+  | .unary _ op a => if op == "-" || op == "+" then constLeaves a else none
+  | .binary _ op a b =>
+    if arithOps.contains op || compareOps.contains op || op == "/" || op == "%" then
+      match constLeaves a, constLeaves b with
+      | some x, some y => some (x ++ y)
+      | _, _ => none
+    else none
+  | _ => none
+
 /-- Whether `q` names the import of the standard library package `path`
 in the current file, and no local hides it. -/
 def stdImport (q path : String) : TM Bool := do
@@ -1028,6 +1050,28 @@ def literalFirst {A : Type} (e : Expr) (act : TM A) : TM A :=
 def newStatement : TM Unit :=
   modify fun st => { st with sawIndex := false, sawPlain := false, sawCall := false }
 
+/-- The exact value of an operator on integer constants (Go specification,
+"Constant expressions": "Constant expressions are always evaluated exactly").
+`Go.wrap64` on such an operator would wrap a value that Go does not wrap, so
+`9223372036854775807+1 > 0` would be `false`. `none` when an operand is no
+integer constant: a local, a variable, or a constant of another kind. An
+integer constant expression that `Eval.constExpr` does not evaluate is
+refused. -/
+def constFold? (e : Expr) : TM (Option (String × Ty)) := do
+  let some leaves := constLeaves e | return none
+  let st ← get
+  for n in leaves do
+    if (← lookupLocal n).isSome then return none
+    unless (st.goConsts.lookup n) matches some (_, .int _) do return none
+  match Eval.constExpr st.goNames st.goTypes st.goConsts none e with
+  | some (.int n, t) =>
+    let ty ← match t with
+      | some t => resolveType (.ident e.span t)
+      | none => pure .int
+    return some (if n < 0 then s!"({n} : Int)" else toString n, ty)
+  | some (.bool b, _) => return some (toString b, .bool)
+  | _ => fail e.span "this constant expression is not supported"
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -1099,12 +1143,14 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
     let k ← transExprAs key m.key
     return (s!"((_root_.List.lookup {k} {m.read}).getD {← mapZero m.value})", m.value)
   | .unary s op arg =>
+    if let some folded ← constFold? e then return folded
     let (x, t) ← transExpr arg (if op == "!" then part else [])
     match op with
     | "!" => return (s!"(!{x})", .bool)
     | "-" => return (s!"(Go.wrap64 (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => (if op == "&&" || op == "||" then early s else id) do
+    if let some folded ← constFold? e then return folded
     -- `←` would run a call in the right operand of `&&` or `||` before the
     -- left one, even when Go skips it.
     if op == "&&" || op == "||" then
@@ -2616,6 +2662,9 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
   let init : TState := {
     pkg, ns, cfg, effectful, panicking
+    goConsts := Eval.constEnv (Eval.packageConsts prog.names prog.types [] decls)
+    goNames := prog.names
+    goTypes := prog.types
     updating := findUpdating pkg
     mutating := findMutating pkg
     keepsNone := findKeepsNone pkg
