@@ -156,6 +156,11 @@ the checks that this model replaces.
    a length and a capacity. Pointers and maps become addresses in the same
    store. Package variables are initialized in dependency order, and the
    `init` functions run after them.
+   `tolean/Go/Spec/Store.lean` has the store and its operations, with
+   proofs that it behaves as memory. Next, a second interpreter runs the
+   syntax tree over the store. A theorem will say that it agrees with
+   `Spec/Eval.lean` on the proved subset, so the existing certificates keep
+   their meaning while the trusted interpreter changes.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.
