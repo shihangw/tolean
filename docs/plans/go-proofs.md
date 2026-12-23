@@ -183,14 +183,15 @@ the checks that this model replaces.
    between types over the same basic type, as in `Celsius(x)`. They compare
    structs with `==` and `!=`, and slice literals can have keys, as in
    `[]int{2: x}`. A slice can have structs as its elements,
-   and `xs[i].f` reads a field of one. The bodies read a byte of a string as
+   `xs[i].f` reads a field of one, and
+   `xs[i].m()` calls a method on one. The bodies read a byte of a string as
    `s[i]`, compare it and convert it to an integer. Arithmetic on bytes is
-   left out, because `Spec/Eval.lean` would not wrap it. `len` of a
-   string is left out, because neither interpreter limits the length of a
-   string to what an `int` counts.
+   left out, because `Spec/Eval.lean` would not wrap it. They call `len` on a
+   string or a slice.
    `append` in `Spec/Eval.lean` can make a slice that is longer than an
-   `int` counts, which Go cannot do. The theorem leaves out a run that
-   does this.
+   `int` counts, and a string there can have more bytes than that. Go can
+   make neither. The theorem leaves out a run that makes such a slice or
+   takes the length of such a string.
    The two interpreters differ on `count = bump(1)` when `count` is a
    package variable that `bump` also changes. Go assigns the result to
    `count` after the call, and `Spec/Run.lean` does that.

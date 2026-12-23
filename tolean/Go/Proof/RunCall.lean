@@ -19,9 +19,10 @@ them agree (`calls_agree`), also when they are recursive: a call in
 function that changes package variables.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
-which Go cannot do. A package that calls `append` therefore needs
-`Eval.Program.sliceLimit` here (`SlicesAgree`), and these theorems say nothing about a
-run that would make such a slice.
+and a string can have more bytes than that, which is not possible in Go. A package that
+calls `append`, or `len` on a string, therefore needs `Eval.Program.lengthLimit` here
+(`SlicesAgree`, `LenAgrees`), and these theorems say nothing about a run that would make
+such a slice or read such a length.
 -/
 namespace tolean.Go.Run
 

@@ -631,6 +631,19 @@ def simple : Option Stmt → Bool
   | none | some (.assign ..) | some (.incDec ..) => true
   | _ => false
 
+/-- `x` is the receiver of a method call and has the type `T`, a struct. -/
+inductive Receiver (S : Sigs) (Γ : String → Option Kind) : Expr → String → List (String × Kind) → Prop where
+  | basic {x : Expr} {T : String} {fs : List (String × Kind)} :
+    receiver x = true → Basic S Γ x (.strct T fs) → Receiver S Γ x T fs
+  /-- `x[i]` for a slice variable `x`. -/
+  | elem {s s' : Span} {x : String} {i : Expr} {T : String} {fs : List (String × Kind)} {kx ki : Kind} :
+    Γ x = some kx → kx.Elems (.strct T fs) → Takes .int ki → Basic S Γ i ki →
+      Receiver S Γ (.index s (.ident s' x) i) T fs
+  /-- `e[i]` for a slice `e` that is not a variable. -/
+  | elemOf {s : Span} {e i : Expr} {T : String} {fs : List (String × Kind)} {ki : Kind} :
+    receiver e = true → Basic S Γ e (.slice (.strct T fs)) → Takes .int ki → Basic S Γ i ki →
+      Receiver S Γ (.index s e i) T fs
+
 /-- `es` gives two or more values, of the kinds `ks`: they are as many
 expressions, or one call of a function or a method with as many results. -/
 inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List Kind → Prop where
@@ -646,7 +659,7 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
   | method {s s' : Span} {x : Expr} {T g : String} {fs : List (String × Kind)} {args : List Expr}
       {as as' ks : List Kind} :
     2 ≤ ks.length → S.methods T g = some (.strct T fs :: as, ks) → S.Callable (Eval.methodName T g) →
-      receiver x = true → Basic S Γ x (.strct T fs) → args.length = as.length → as'.length = as.length →
+      Receiver S Γ x T fs → args.length = as.length → as'.length = as.length →
       (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.selector s' x g) args false] ks

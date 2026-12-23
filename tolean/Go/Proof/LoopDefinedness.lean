@@ -4,7 +4,7 @@ namespace tolean.Go.Proof.LoopDefinedness
 
 /-- Existing call soundness permits an undefined target call. It only promises
 that a successful target call has the same source result. -/
-theorem empty_target_calls (p : Eval.Program) (hl : p.sliceLimit = none) (fuel : Nat) :
+theorem empty_target_calls (p : Eval.Program) (hl : p.lengthLimit = none) (fuel : Nat) :
     CallsAgree p [] fuel := by
   refine ⟨hl, fun f vs r h => ?_⟩
   cases fuel <;> simp [callR, List.lookup] at h
