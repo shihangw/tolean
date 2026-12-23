@@ -86,14 +86,15 @@ def Code.on (v : Eval.Val) : Code → Code
   | .clauses _ w cs dflt => .clauses v w cs dflt
   | c => c
 
-/-- Each kind of a variable has a type and a value. -/
-theorem kind_value (p : Program) (k : Kind) :
+/-- Each kind that is not a struct has a type and a value. -/
+theorem kind_value (p : Program) {k : Kind} (hk : ∀ ks, k ≠ .strct ks) :
     ∃ v w t, Has p k.ofVar v w t ∧ Holds p k.ofVar t := by
   have h : ∃ t, Holds p k.ofVar t := by
     cases k with
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
+    | strct ks => exact absurd rfl (hk ks)
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has ht
   exact ⟨_, w, t, hv, ht⟩
@@ -132,6 +133,9 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
   | assign h1 h2 h3 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assign h1 h2 h3)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignField h1 h2 h3 h4 h5 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | compound h1 h2 h3 h4 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.compound h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -173,7 +177,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         · obtain ⟨_, h⟩ := leave_cont h
           exact main h
         · cases h
-  | @switch _ _ sp bsp i tag k cs hs hi _ hb _ ihc =>
+  | @switch _ _ sp bsp i tag k cs hs hi ht hb _ ihc =>
     intro hc _ E E' h
     simp only [Code.on, evalCode] at h
     rw [eval_switch_init] at h
@@ -184,8 +188,11 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         rw [eval_switch] at h
         obtain ⟨v, h⟩ := withValue_cont h
         obtain ⟨_, h⟩ := leave_cont (catchBrk_cont h)
-        obtain ⟨_, _, _, hv, ht⟩ := kind_value p k
-        exact ihc _ _ _ hv ht (by simpa [Code.continues] using hc) (congrArg (leave _) h)
+        obtain ⟨_, _, _, hv, ht'⟩ := kind_value p (k := k) (by
+          cases tag with
+          | none => obtain rfl : k = .bool := ht; simp
+          | some _ => exact ht.2)
+        exact ihc _ _ _ hv ht' (by simpa [Code.continues] using hc) (congrArg (leave _) h)
       · cases h
   | count hh safe hl =>
     intro _ _ E E' h

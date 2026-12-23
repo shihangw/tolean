@@ -65,7 +65,7 @@ theorem len_none {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {rs :
     (h : Eval.lenBuiltin q rs) (hl : "len" ∈ rs) : S.funcs "len" = none := by
   rcases hS : S.funcs "len" with _ | ⟨ks, k⟩
   · rfl
-  · have := (calls.2 _ _ _ hS).1
+  · have := (calls.2.2 _ _ _ hS).1
     simp [Eval.lenBuiltin, this, hl] at h
 
 theorem env_ext {α : Type} : ∀ {R R' : List (List (String × α))},

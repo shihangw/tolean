@@ -172,17 +172,17 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
 /-- Calls of basic functions agree. `p` has no package variables. -/
 theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Program}
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q x k)
-    (funcs : ∀ g ks k, S.funcs g = some (ks, k) → BasicFunc p q S g ks k) :
+    (structs : StructsAgree p q S) (funcs : ∀ g ks k, S.funcs g = some (ks, k) → BasicFunc p q S g ks k) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree hg names
   induction f with
   | zero =>
-    refine ⟨names, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, fn, h3, fun _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
-    refine ⟨names, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, te, t, sp, Γ, h3, h4, h5, h6, h7, h8, h9, hb⟩ := funcs g ks k hS
     refine ⟨h1, h2, fn, h3, fun vs ws m hv => ?_⟩
     have hl := hv.length

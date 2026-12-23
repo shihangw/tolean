@@ -6,7 +6,8 @@ The two interpreters agree on basic expressions.
 A basic expression (`Basic`) reads variables and package constants of the
 types `int`, `int64`, `string` and `bool`, or of a type over one of them, and
 constants without a type. It combines them with literals, the operators of the
-proved subset and calls of functions. It has no index or field. When the variables have the same values in both
+proved subset and calls of functions. It also has literals of struct types
+whose fields have these types, and reads a field of a variable. When the variables have the same values in both
 interpreters, and calls agree (`CallsAgree`), `Spec/Run.lean` gives the value
 that `Spec/Eval.lean` gives, or both panic (`eval_agrees`). A call puts the
 variables of the function in the store, after the objects that are there.
@@ -87,11 +88,189 @@ theorem Runs.shift {α β : Type} {P : α → β → Prop} {x : Core.Res Eval.Va
   obtain ⟨n, h⟩ := h
   exact ⟨n + d, by rw [e]; exact h⟩
 
-/-! ### Functions -/
+/-- A run with its own fuel gives a run with one more. -/
+theorem Runs.up {α β : Type} {P : α → β → Prop} {x : Core.Res Eval.Val α} {y : Nat → M β}
+    (h : ∃ n, Runs P m x (y n)) (hy : Mono y) : ∃ n, Runs P m x (y (n + 1)) := by
+  obtain ⟨n, h⟩ := h
+  refine ⟨n, ?_⟩
+  rcases x with _ | e | a
+  · trivial
+  · obtain ⟨e, m', h⟩ := h
+    exact ⟨e, m', hy (Nat.le_succ n) _ _ h⟩
+  · obtain ⟨b, m', h, h'⟩ := h
+    exact ⟨b, m', hy (Nat.le_succ n) _ _ h, h'⟩
+
+/-! ### Types of a kind -/
+
+/-- A variable of the type `t` holds values of the kind `k`. No variable has
+an untyped constant. -/
+def Holds (p : Program) : Kind → Ty → Prop
+  | .strct ks, t => ∃ ts, under p t = some (.strct ts) ∧
+    FieldTypes p ks ts
+  | k, t => HoldsScalar p k t
 
 /-- A variable of the kind `k` takes a value of the kind `k'`: one of its own
 kind, or a constant when it is an integer. -/
 def Takes (k k' : Kind) : Prop := k' = k ∨ k = .int ∧ k' = .const
+
+theorem HasFields.typed {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p ks vs ws ts) :
+    FieldTypes p ks ts := by
+  match h with
+  | .nil => exact .nil
+  | .cons h1 _ h => exact .cons h1 h.typed
+
+theorem HoldsScalar.holds {k : Kind} {t : Ty} (h : HoldsScalar p k t) : Holds p k t := by
+  cases k <;> first | exact h | exact h.elim
+
+/-- A value takes another type of its kind. -/
+theorem Has.typed_scalar {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
+    (h : Has p k v w s) (ht : HoldsScalar p k t) : Has p k v w t := by
+  cases h with
+  | int _ hr => exact .int ht hr
+  | const => exact ht.elim
+  | bool => exact .bool (.inl ht)
+  | str => exact .str (.inl ht)
+  | strct => exact ht.elim
+
+theorem HasFields.retype {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts ts' : List (String × Ty)} (h : HasFields p ks vs ws ts)
+    (h' : FieldTypes p ks ts') :
+    HasFields p ks vs ws ts' := by
+  match h, h' with
+  | .nil, .nil => exact .nil
+  | .cons _ hv h, .cons ht h' =>
+    exact .cons ht (hv.typed_scalar ht) (h.retype h')
+
+theorem Has.typed {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
+    (h : Has p k v w s) (ht : Holds p k t) : Has p k v w t := by
+  cases h with
+  | int _ hr => exact .int ht hr
+  | const => exact ht.elim
+  | bool => exact .bool (.inl ht)
+  | str => exact .str (.inl ht)
+  | strct _ h =>
+    obtain ⟨ts, hu, ht⟩ := ht
+    exact .strct hu (h.retype ht)
+
+theorem Has.assignable {k k' : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
+    (h : Has p k' v w s) (hk : Takes k k') (ht : Holds p k t) :
+    assignable p t (w, s) = some w ∧ Has p k v w t := by
+  rcases hk with rfl | ⟨rfl, rfl⟩
+  · refine ⟨?_, h.typed ht⟩
+    have hs : k' ≠ .const → s ≠ .untypedInt ∧ s ≠ .untypedNil := by
+      intro _
+      cases h with
+      | int h =>
+        obtain ⟨_, h⟩ := h
+        constructor <;> rintro rfl <;> simp at h
+      | const => contradiction
+      | bool h | str h =>
+        rcases h with h | rfl
+        · constructor <;> rintro rfl <;> simp [IsBool, IsString] at h
+        · simp
+      | strct h => constructor <;> rintro rfl <;> simp at h
+    cases k' with
+    | const => exact ht.elim
+    | int => obtain ⟨_, ht⟩ := ht; exact assignable_typed ht (by simp) (hs (by simp)).1 (hs (by simp)).2
+    | bool => exact assignable_typed (u := .bool) ht (by simp) (hs (by simp)).1 (hs (by simp)).2
+    | str => exact assignable_typed (u := .string) ht (by simp) (hs (by simp)).1 (hs (by simp)).2
+    | strct ks =>
+      obtain ⟨ts, ht, _⟩ := ht
+      exact assignable_typed ht (by simp) (hs (by simp)).1 (hs (by simp)).2
+  · cases h with | const hr => exact ⟨assignable_int ht hr, .int ht hr⟩
+
+theorem HasFields.other {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p ks vs ws ts)
+    {f : String} (hf : f ∉ ks.map (·.1)) (v : Eval.Val) :
+    vs.map (fun (g, u) => (g, if g == f then v else u)) = vs := by
+  match h with
+  | .nil => rfl
+  | .cons (f := g) _ _ h =>
+    simp only [List.map_cons, List.mem_cons, not_or] at hf ⊢
+    rw [h.other hf.2, beq_eq_false_iff_ne.mpr (Ne.symm hf.1)]
+    rfl
+
+/-- Assign to a field in both. -/
+theorem HasFields.set {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+    {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (h : HasFields p ks vs ws ts)
+    {f : String} {k : Kind} (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) {v : Eval.Val}
+    {w : Memory.Val} (hv : ∀ t, HoldsScalar p k t → Has p k v w t) :
+    ∃ ws', Memory.setField f w ws = some ws' ∧
+      HasFields p ks (vs.map fun (g, u) => (g, if g == f then v else u)) ws' ts := by
+  match h with
+  | .nil => cases hf
+  | .cons (f := g) (k := k') (ws := ws) ht hu h =>
+    simp only [List.map_cons, List.nodup_cons, List.lookup_cons] at hd hf ⊢
+    by_cases e : f = g
+    · subst e
+      simp only [beq_self_eq_true, Option.some.injEq] at hf
+      subst hf
+      exact ⟨(f, w) :: ws, by simp [Memory.setField],
+        by rw [h.other hd.1]; simpa using .cons ht (hv _ ht) h⟩
+    · simp only [beq_eq_false_iff_ne.mpr e] at hf
+      obtain ⟨ws', hw, h'⟩ := h.set hd.2 hf hv
+      exact ⟨_, by simp [Memory.setField, e, hw]; rfl,
+        by rw [beq_eq_false_iff_ne.mpr (Ne.symm e)]; exact .cons ht hu h'⟩
+
+/-- The zero value of a kind that is not a struct, in `Spec/Eval.lean`. -/
+def Kind.zeroScalar : Kind → Eval.Val
+  | .bool => .bool false
+  | .str => .str ""
+  | _ => .int 0
+
+/-- The zero value of a kind, in `Spec/Eval.lean`. -/
+def Kind.zero : Kind → Eval.Val
+  | .strct ks => .strct (ks.map fun (f, k) => (f, k.zeroScalar))
+  | k => k.zeroScalar
+
+theorem zeroAt_scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) (n : Nat) :
+    ∃ w, zeroAt p (n + 1) t = some w ∧ Has p k k.zeroScalar w t := by
+  cases k with
+  | const | strct => exact h.elim
+  | int =>
+    obtain ⟨name, hu⟩ := id h
+    exact ⟨.int 0, by rw [zeroAt]; simp [hu], .int h (by simp [InRange])⟩
+  | bool =>
+    have hu : under p t = some .bool := h
+    exact ⟨.bool false, by rw [zeroAt]; simp [hu], .bool (.inl h)⟩
+  | str =>
+    have hu : under p t = some .string := h
+    exact ⟨.str "", by rw [zeroAt]; simp [hu], .str (.inl h)⟩
+
+theorem zero_fields {ks : List (String × Kind)} {ts : List (String × Ty)} (h : FieldTypes p ks ts)
+    (n : Nat) : ∃ ws, ts.mapM (fun (f, t) => (f, ·) <$> zeroAt p (n + 1) t) = some ws ∧
+      HasFields p ks (ks.map fun (f, k) => (f, k.zeroScalar)) ws ts := by
+  induction h with
+  | nil => exact ⟨[], rfl, .nil⟩
+  | @cons f k t ks ts ht _ ih =>
+    obtain ⟨w, hw, hv⟩ := zeroAt_scalar ht n
+    obtain ⟨ws, hws, h⟩ := ih
+    exact ⟨(f, w) :: ws, by rw [List.mapM_cons, hws]; simp [hw], .cons ht hv h⟩
+
+theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
+    ∃ w, zero p t = some w ∧ Has p k k.zero w t := by
+  cases k with
+  | const => exact h.elim
+  | int =>
+    obtain ⟨name, hu⟩ := id h
+    exact ⟨.int 0, by show zeroAt p 64 t = _; rw [zeroAt]; simp [hu], .int h (by simp [InRange])⟩
+  | bool =>
+    have hu : under p t = some .bool := h
+    exact ⟨.bool false, by show zeroAt p 64 t = _; rw [zeroAt]; simp [hu], .bool (.inl h)⟩
+  | str =>
+    have hu : under p t = some .string := h
+    exact ⟨.str "", by show zeroAt p 64 t = _; rw [zeroAt]; simp [hu], .str (.inl h)⟩
+  | strct ks =>
+    obtain ⟨ts, hu, ht⟩ := h
+    obtain ⟨ws, hws, h⟩ := zero_fields ht 62
+    refine ⟨.strct ws, ?_, .strct hu h⟩
+    show zeroAt p 64 t = _
+    rw [zeroAt]
+    simp only [hu, Option.bind_eq_bind, Option.bind_some, hws]
+    rfl
+
+/-! ### Functions -/
 
 /-- What code can use of the package. -/
 structure Sigs where
@@ -99,6 +278,8 @@ structure Sigs where
   funcs : String → Option (List Kind × Kind)
   /-- The kinds of the constants, `true` and `false`. -/
   names : String → Option Kind := fun _ => none
+  /-- The fields of the struct types. -/
+  structs : String → Option (List (String × Kind)) := fun _ => none
 
 /-- The values `vs` in `Spec/Eval.lean` and `ws` in `Spec/Run.lean` are the
 same, and parameters of the kinds `ks` take them. -/
@@ -136,14 +317,28 @@ def NamesAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
     ∀ (s : Span) (R : Env) (m : Store), R.find x = none →
       eval p n R (.ident s x) m = some (.ok (w, t), m)
 
-/-- The names of `S` agree, and its functions are functions of the package in
+/-- Each struct type of `S` has fields with these names and kinds in both. -/
+def StructsAgree (p : Program) (q : Eval.Program) (S : Sigs) : Prop :=
+  ∀ T ks, S.structs T = some ks → (ks.map (·.1)).Nodup ∧
+    (∃ fs, q.structs.lookup T = some fs ∧ fs.map (·.1) = ks.map (·.1) ∧
+      fs.map (fun f => Eval.basicZeroOf q f.2) = ks.map fun f => some f.2.zeroScalar) ∧
+    ∀ s, ∃ t, typeOf p (.ident s T) = some t ∧ Holds p (.strct ks) t
+
+/-- The names and the struct types of `S` agree, and its functions are functions of the package in
 both, without state. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
-  NamesAgree p q S ∧ ∀ g ks k, S.funcs g = some (ks, k) →
+  NamesAgree p q S ∧ StructsAgree p q S ∧ ∀ g ks k, S.funcs g = some (ks, k) →
     Eval.builtin q g = none ∧ q.stateful.contains g = false ∧
     ∃ fn, p.funcs.lookup g = some fn ∧ ∀ vs ws m, Vals p ks vs ws →
       ∃ n, Evals p k m (applyFunc q f g vs) (invokeOne p n fn ws)
+
+/-- `Keyed fs es elts`: the elements `elts` of a struct literal are `f: e` for the
+names `fs` and the expressions `es`. -/
+inductive Keyed : List String → List Expr → List Expr → Prop where
+  | nil : Keyed [] [] []
+  | cons {s s' : Span} {f : String} {e : Expr} {fs : List String} {es elts : List Expr} :
+    Keyed fs es elts → Keyed (f :: fs) (e :: es) (.keyValue s (.ident s' f) e :: elts)
 
 /-- `Basic S Γ e k`: the expression `e` is basic and has a value of the kind `k`,
 where `Γ` gives the kind of each variable and `S` the functions and constants. An operator on
@@ -152,6 +347,9 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | var {s : Span} {x : String} {k : Kind} : Γ x = some k → Basic S Γ (.ident s x) k
   | name {s : Span} {x : String} {k : Kind} : S.names x = some k → Γ x = none →
     Basic S Γ (.ident s x) k
+  /-- `x.f` for a variable `x`. -/
+  | field {s s' : Span} {x f : String} {ks : List (String × Kind)} {k : Kind} :
+    Γ x = some (.strct ks) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
   | paren {s : Span} {e : Expr} {k : Kind} : Basic S Γ e k → Basic S Γ (.paren s e) k
   | int {s : Span} {raw : String} {i : Int} :
     intLit? raw = some i → InRange i → Basic S Γ (.lit s .int raw) .const
@@ -171,6 +369,22 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
       (∀ i (h : i < args.length) (h' : i < ks'.length), Basic S Γ args[i] ks'[i]) →
       (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]) →
       Basic S Γ (.call s (.ident s' g) args false) k
+  /-- `T{f: e, …}`, which names each field at most once. -/
+  | keyed {s s' : Span} {T : String} {ks : List (String × Kind)} {fs : List String}
+      {es elts : List Expr} {ks' : List Kind} :
+    S.structs T = some ks → Keyed fs es elts → fs.Nodup → es.length = fs.length →
+      ks'.length = fs.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
+      (∀ i (h : i < fs.length) (h' : i < ks'.length),
+        ∃ k, ks.lookup fs[i] = some k ∧ Takes k ks'[i]) →
+      Basic S Γ (.composite s (some (.ident s' T)) elts) (.strct ks)
+  /-- `T{e, …}`, with a value for each field. -/
+  | listed {s s' : Span} {T : String} {ks : List (String × Kind)} {es : List Expr}
+      {ks' : List Kind} :
+    S.structs T = some ks → es ≠ [] → es.length = ks.length → ks'.length = ks.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
+      (∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i].2 ks'[i]) →
+      Basic S Γ (.composite s (some (.ident s' T)) es) (.strct ks)
 
 /-- The variables that `Γ` has are in both environments, with the same values,
 and there are no others. `m` is the store that holds those of
@@ -370,6 +584,292 @@ theorem Runs.multi {α : Type} {P : α → List TVal → Prop} {x : Core.Res Eva
     obtain ⟨n', h⟩ := multi_of_list h
     exact ⟨n', b, m', h, h'⟩
 
+/-! ### Struct literals -/
+
+/-- The fields `vs` after the assignments of `us` to the fields `fs`. -/
+def setAll (vs : List (String × Eval.Val)) : List String → List Eval.Val → List (String × Eval.Val)
+  | f :: fs, u :: us => setAll (vs.map fun (g, w) => (g, if g == f then u else w)) fs us
+  | _, _ => vs
+
+theorem lookup_none {α : Type} {f : String} : ∀ {fs : List String} {us : List α}, f ∉ fs →
+    (fs.zip us).lookup f = none
+  | [], _, _ => by simp
+  | _ :: _, [], _ => by simp
+  | g :: fs, u :: us, h => by
+    simp only [List.mem_cons, not_or] at h
+    rw [List.zip_cons_cons, List.lookup_cons, beq_eq_false_iff_ne.mpr h.1]
+    exact lookup_none h.2
+
+/-- When no field repeats, the order of the assignments does not matter. -/
+theorem setAll_eq : ∀ {fs : List String} {us : List Eval.Val} (vs : List (String × Eval.Val)),
+    fs.Nodup → setAll vs fs us = vs.map fun (g, w) => (g, ((fs.zip us).lookup g).getD w)
+  | [], _, vs, _ => by simp [setAll]
+  | _ :: _, [], vs, _ => by simp [setAll]
+  | f :: fs, u :: us, vs, h => by
+    rw [List.nodup_cons] at h
+    rw [setAll, setAll_eq _ h.2, List.map_map]
+    refine List.map_congr_left fun ⟨g, w⟩ _ => ?_
+    simp only [Function.comp, List.zip_cons_cons, List.lookup_cons]
+    by_cases e : g = f
+    · subst e
+      simp [lookup_none h.1]
+    · simp [beq_eq_false_iff_ne.mpr e]
+
+/-- An element of a literal in `Spec/Run.lean` whose expression is basic. -/
+theorem element_eq {S : Sigs} {Γ : String → Option Kind} {e : Expr} {k : Kind} (h : Basic S Γ e k)
+    (n : Nat) (R : Env) (t : Ty) : element p (n + 1) R t e =
+      eval p n R e >>= fun w => ofOption (assignable p t w) := by
+  cases h <;> rfl
+
+theorem literalFields_eq (n : Nat) (R : Env) (ts : List (String × Ty)) (w : Memory.Val)
+    (s s' : Span) (f : String) (e : Expr) (elts : List Expr) :
+    literalFields p (n + 1) R ts w (.keyValue s (.ident s' f) e :: elts) =
+      (ofOption (ts.lookup f) >>= fun t => element p n R t e) >>= fun u =>
+        ofOption (w.setChild (.field f) u) >>= fun w => literalFields p n R ts w elts := by
+  rw [literalFields, bind_assoc]
+
+theorem literalFields_mono (R : Env) (ts : List (String × Ty)) (w : Memory.Val)
+    (elts : List Expr) : Mono (literalFields p · R ts w elts) :=
+  Le.of_succ fun n => (grows p n).literalFields R ts w elts
+
+/-- The elements of a struct literal, from left to right. -/
+theorem fields_agree {q : Eval.Program} {S : Sigs} {Γ : String → Option Kind} {f : Nat}
+    {E : Eval.Env} {R : Env} {ks : List (String × Kind)} {ts : List (String × Ty)}
+    (hd : (ks.map (·.1)).Nodup) :
+    ∀ {fs : List String} {es elts : List Expr}, Keyed fs es elts → ∀ {ks' : List Kind}
+      {vs : List (String × Eval.Val)} {ws : List (String × Memory.Val)} {m : Store},
+      EnvAgrees p Γ m E R → HasFields p ks vs ws ts → ks'.length = fs.length →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), Basic S Γ es[i] ks'[i]) →
+      (∀ i (h : i < es.length) (h' : i < ks'.length), ∀ {m : Store}, EnvAgrees p Γ m E R →
+        ∃ n, Evals p ks'[i] m (Eval.eval q f E es[i]) (eval p n R es[i])) →
+      (∀ i (h : i < fs.length) (h' : i < ks'.length),
+        ∃ k, ks.lookup fs[i] = some k ∧ Takes k ks'[i]) →
+      ∃ n, Runs (fun us w => us.length = es.length ∧ ∃ ws', w = .strct ws' ∧
+          HasFields p ks (setAll vs fs us) ws' ts) m
+        (Eval.evalList q f E es) (literalFields p n R ts (.strct ws) elts) := by
+  intro fs es elts h
+  induction h with
+  | nil =>
+    intro ks' vs ws m _ hv _ _ _ _
+    refine ⟨1, ?_⟩
+    rw [Eval.evalList, literalFields]
+    exact ⟨_, m, rfl, ⟨rfl, ws, rfl, by simpa [setAll] using hv⟩, List.prefix_refl _⟩
+  | @cons s s' g e fs es elts _ ihk =>
+    intro ks' vs ws m env hv hl hb ih ht
+    match ks', hl with
+    | k' :: ks', hl =>
+      obtain ⟨k, hk, htk⟩ := ht 0 (by simp) (by simp)
+      simp only [List.getElem_cons_zero] at hk htk
+      obtain ⟨_, _, t, _, _, hT, hTs, _⟩ := hv.lookup hk
+      rw [Eval.evalList]
+      refine Runs.shift (y := fun n => eval p n R e >>= fun w => ofOption (assignable p t w) >>=
+        fun u => ofOption ((Memory.Val.strct ws).setChild (.field g) u) >>= fun w =>
+          literalFields p (n + 1) R ts w elts) ?_ 2 fun n => ?_
+      · refine Runs.bind (ih 0 (by simp) (by simp) env) (eval_mono R e)
+          (fun _ _ _ le => .bind (.refl _) fun _ => .bind (.refl _) fun _ =>
+            literalFields_mono R ts _ elts (Nat.succ_le_succ le)) fun v w m' hm hw => ?_
+        have hset : ∀ t, HoldsScalar p k t → Has p k v w.1 t := fun t ht' =>
+          (hw.assignable htk ht'.holds).2
+        obtain ⟨ws', hws, hv'⟩ := hv.set hd hk hset
+        obtain ⟨n, h⟩ := ihk (vs := vs.map fun (g', u) => (g', if g' == g then v else u))
+          (env.mono hm) hv' (by simpa using hl)
+          (fun i h h' => hb (i + 1) (by simpa using h) (by simpa using h'))
+          (fun i h h' => ih (i + 1) (by simpa using h) (by simpa using h'))
+          (fun i h h' => ht (i + 1) (by simpa using h) (by simpa using h'))
+        refine ⟨n, ?_⟩
+        simp only [(hw.assignable htk hTs.holds).1, ofOption, Memory.Val.setChild, hws,
+          Option.map_some, pure_bind]
+        rcases hx : Eval.evalList q f E es with _ | x | us <;> rw [hx] at h
+        · trivial
+        · obtain ⟨x, m₂, h⟩ := h
+          exact ⟨x, m₂, literalFields_mono R ts _ elts (Nat.le_succ n) _ _ h⟩
+        · obtain ⟨r, m₂, h, ⟨hlen, ws₂, rfl, h'⟩, hm₂⟩ := h
+          exact ⟨_, m₂, literalFields_mono R ts _ elts (Nat.le_succ n) _ _ h,
+            ⟨by simp [hlen], ws₂, rfl, by simpa [setAll] using h'⟩, hm₂⟩
+      · have := element_eq (p := p) (hb 0 (by simp) (by simp)) n R t
+        simp only [List.getElem_cons_zero] at this
+        rw [literalFields_eq]
+        simp only [hT, ofOption, pure_bind]
+        rw [this, bind_assoc]
+        rfl
+
+theorem evalElems_keyed (q : Eval.Program) (f : Nat) (E : Eval.Env) {fs : List String}
+    {es elts : List Expr} (h : Keyed fs es elts) :
+    Eval.evalElems q f E elts = Eval.evalList q f E es := by
+  induction h with
+  | nil => rw [Eval.evalElems, Eval.evalList]
+  | cons _ ih => rw [Eval.evalElems, Eval.evalList, ih]
+
+theorem evalElems_listed {S : Sigs} {Γ : String → Option Kind} (q : Eval.Program) (f : Nat)
+    (E : Eval.Env) : ∀ {es : List Expr}, (∀ e ∈ es, ∃ k, Basic S Γ e k) →
+      Eval.evalElems q f E es = Eval.evalList q f E es ∧ ∀ e ∈ es, Eval.keyName? e = none
+  | [], _ => ⟨by rw [Eval.evalElems, Eval.evalList], by simp⟩
+  | e :: es, h => by
+    obtain ⟨k, he⟩ := h e List.mem_cons_self
+    obtain ⟨h1, h2⟩ := evalElems_listed q f E fun e h' => h e (List.mem_cons_of_mem _ h')
+    refine ⟨?_, fun e' h' => ?_⟩
+    · rw [Eval.evalElems, Eval.evalList, h1]
+      cases he <;> simp
+    · rcases List.mem_cons.mp h' with rfl | h'
+      · cases he <;> rfl
+      · exact h2 e' h'
+
+/-- The zero values of the fields `ks`. -/
+def zeros (ks : List (String × Kind)) : List (String × Eval.Val) :=
+  ks.map fun (f, k) => (f, k.zeroScalar)
+
+theorem keyed_names {fs : List String} {es elts : List Expr} (h : Keyed fs es elts) :
+    elts.all (fun e => (Eval.keyName? e).isSome) = true ∧ elts.mapM Eval.keyName? = some fs := by
+  induction h with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons _ ih => exact ⟨by rw [List.all_cons, ih.1]; rfl, by rw [List.mapM_cons, ih.2]; rfl⟩
+
+theorem fields_mapM {q : Eval.Program} (given : List (String × Eval.Val)) :
+    ∀ {fields : List (String × Expr)} {ks : List (String × Kind)},
+      fields.map (·.1) = ks.map (·.1) →
+      fields.map (fun f => Eval.basicZeroOf q f.2) = ks.map (fun f => some f.2.zeroScalar) →
+      fields.mapM (fun (f, t) => match given.lookup f with
+        | some v => some (f, v)
+        | none => (f, ·) <$> Eval.basicZeroOf q t) =
+        some ((zeros ks).map fun (g, w) => (g, (given.lookup g).getD w))
+  | [], [], _, _ => rfl
+  | (f, t) :: fields, (g, k) :: ks, h1, h2 => by
+    simp only [List.map_cons, List.cons.injEq] at h1 h2
+    obtain ⟨rfl, h1⟩ := h1
+    rw [List.mapM_cons, fields_mapM given h1 h2.2]
+    cases h : given.lookup f <;> simp [zeros, h, h2.1]
+  | [], _ :: _, h, _ => by simp at h
+  | _ :: _, [], h, _ => by simp at h
+
+theorem fields_isSome : ∀ {fields : List (String × Expr)} {f : String},
+    f ∈ fields.map (·.1) → (fields.lookup f).isSome
+  | (g, t) :: fields, f, h => by
+    simp only [List.map_cons, List.mem_cons, List.lookup_cons] at h ⊢
+    by_cases e : f = g
+    · simp [e]
+    · simp only [beq_eq_false_iff_ne.mpr e]
+      exact fields_isSome (h.resolve_left e)
+
+theorem mem_of_kind {ks : List (String × Kind)} {f : String} {k : Kind}
+    (h : ks.lookup f = some k) : f ∈ ks.map (·.1) := by
+  induction ks with
+  | nil => cases h
+  | cons r ks ih =>
+    obtain ⟨g, k'⟩ := r
+    simp only [List.lookup_cons, List.map_cons, List.mem_cons] at h ⊢
+    by_cases e : f = g
+    · exact .inl e
+    · simp only [beq_eq_false_iff_ne.mpr e] at h
+      exact .inr (ih h)
+
+theorem structLit_keyed {q : Eval.Program} {fields : List (String × Expr)}
+    {ks : List (String × Kind)} (h1 : fields.map (·.1) = ks.map (·.1))
+    (h2 : fields.map (fun f => Eval.basicZeroOf q f.2) = ks.map (fun f => some f.2.zeroScalar))
+    {fs : List String} {es elts : List Expr} (h : Keyed fs es elts) (hd : fs.Nodup)
+    (hf : ∀ f ∈ fs, f ∈ ks.map (·.1)) (us : List Eval.Val) :
+    Eval.structLit q fields elts us = some (.strct (setAll (zeros ks) fs us)) := by
+  obtain ⟨ha, hn⟩ := keyed_names h
+  have hall : fs.all (fun f => (fields.lookup f).isSome) = true := by
+    rw [List.all_eq_true]
+    exact fun f h => fields_isSome (h1 ▸ hf f h)
+  unfold Eval.structLit
+  rw [if_pos ha, setAll_eq _ hd]
+  have := fields_mapM (fs.zip us) h1 h2
+  simp only [hn, Option.bind_eq_bind, Option.bind_some, hd, hall, decide_true, Bool.and_self,
+    if_true, Option.pure_def]
+  exact congrArg (fun o => Option.bind o fun l => some (Eval.Val.strct l)) this
+
+theorem zip_lookup : ∀ {ks : List (String × Kind)} {us : List Eval.Val},
+    (ks.map (·.1)).Nodup → us.length = ks.length →
+      (zeros ks).map (fun (g, w) => (g, (((ks.map (·.1)).zip us).lookup g).getD w)) =
+        (ks.map (·.1)).zip us
+  | [], us, _, _ => by simp [zeros]
+  | (f, k) :: ks, u :: us, hd, hl => by
+    simp only [List.map_cons, List.nodup_cons] at hd
+    have ih := zip_lookup (us := us) hd.2 (by simpa using hl)
+    simp only [zeros, List.map_cons, List.map_map, List.zip_cons_cons, List.lookup_cons,
+      beq_self_eq_true, Option.getD_some] at ih ⊢
+    rw [← ih]
+    refine congrArg _ (List.map_congr_left fun ⟨g, w⟩ hg => ?_)
+    have : g ≠ f := fun e => hd.1 (e ▸ List.mem_map_of_mem (f := (·.1)) hg)
+    simp [Function.comp, beq_eq_false_iff_ne.mpr this, ih]
+  | _ :: _, [], _, hl => by simp at hl
+
+theorem structLit_listed {q : Eval.Program} {fields : List (String × Expr)}
+    {ks : List (String × Kind)} (h1 : fields.map (·.1) = ks.map (·.1))
+    (hd : (ks.map (·.1)).Nodup) {es : List Expr} (hne : es ≠ [])
+    (hk : ∀ e ∈ es, Eval.keyName? e = none) {us : List Eval.Val} (hl : us.length = ks.length) :
+    Eval.structLit q fields es us = some (.strct (setAll (zeros ks) (ks.map (·.1)) us)) := by
+  have hlf : fields.length = ks.length := by simpa using congrArg List.length h1
+  have ha : es.all (fun e => (Eval.keyName? e).isSome) = false := by
+    cases es with
+    | nil => exact absurd rfl hne
+    | cons e es => simp [hk e List.mem_cons_self]
+  have hany : es.any (fun e => (Eval.keyName? e).isSome) = false := by
+    rw [List.any_eq_false]
+    intro e he
+    simp [hk e he]
+  unfold Eval.structLit
+  rw [setAll_eq _ hd, zip_lookup hd hl]
+  simp [ha, hany, hl, hlf, h1]
+
+theorem eval_literal (n : Nat) (R : Env) (s : Span) {te : Expr} (elts : List Expr) {t : Ty}
+    (h : typeOf p te = some t) : eval p (n + 2) R (.composite s (some te) elts) =
+      literal p n R t elts >>= fun w => pure (w, t) := by
+  rw [eval, operand]
+  simp [h, ofOption, Operand.read]
+
+theorem literal_keyed (n : Nat) (R : Env) {fs : List String} {es elts : List Expr}
+    (h : Keyed fs es elts) {t : Ty} {ts : List (String × Ty)} {z : Memory.Val}
+    (hu : under p t = some (.strct ts)) (hz : zero p t = some z) :
+    literal p (n + 2) R t elts = literalFields p (n + 1) R ts z elts := by
+  rw [literal]
+  simp only [hu, hz, ofOption, pure_bind]
+  cases h with
+  | nil => rw [literalFields]
+  | cons => rfl
+
+/-- The elements of `T{e, …}` with the names of the fields. -/
+def withNames (ts : List (String × Ty)) (es : List Expr) : List Expr :=
+  (ts.zip es).map fun (f, e) => .keyValue e.span (.ident e.span f.1) e
+
+theorem withNames_keyed : ∀ {ts : List (String × Ty)} {es : List Expr}, es.length = ts.length →
+    Keyed (ts.map (·.1)) es (withNames ts es)
+  | [], [], _ => .nil
+  | _ :: _, _ :: _, h => .cons (withNames_keyed (by simpa using h))
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+
+theorem literal_listed (n : Nat) (R : Env) {es : List Expr} (hne : es ≠ [])
+    (hk : ∀ e ∈ es, ∀ s k v, e ≠ .keyValue s k v) {t : Ty} {ts : List (String × Ty)}
+    {z : Memory.Val} (hu : under p t = some (.strct ts)) (hz : zero p t = some z)
+    (hl : es.length = ts.length) :
+    literal p (n + 1) R t es = literalFields p n R ts z (withNames ts es) := by
+  rw [literal]
+  simp only [hu, hz, ofOption, pure_bind]
+  cases es with
+  | nil => exact absurd rfl hne
+  | cons e es =>
+    have := hk e List.mem_cons_self
+    cases e <;> first | exact absurd rfl (this _ _ _) | simp [hl, withNames]
+
+theorem FieldTypes.names {ks : List (String × Kind)} {ts : List (String × Ty)}
+    (h : FieldTypes p ks ts) : ts.map (·.1) = ks.map (·.1) := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+theorem lookup_at : ∀ {ks : List (String × Kind)}, (ks.map (·.1)).Nodup →
+    ∀ i (h : i < ks.length), ks.lookup ks[i].1 = some ks[i].2
+  | (f, k) :: ks, hd, 0, _ => by simp
+  | (f, k) :: ks, hd, i + 1, h => by
+    simp only [List.map_cons, List.nodup_cons] at hd
+    have h : i < ks.length := by simpa using h
+    have : ks[i].1 ≠ f := fun e =>
+      hd.1 (e ▸ List.mem_map_of_mem (f := (·.1)) (List.getElem_mem h))
+    simp only [List.getElem_cons_succ, List.lookup_cons, beq_eq_false_iff_ne.mpr this]
+    exact lookup_at hd.2 i h
+
 theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {E : Eval.Env} {R : Env} {e : Expr} {k : Kind}
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p Γ m E R →
@@ -387,6 +887,30 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     unfold operand
     simp [ne, ha, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads,
       ofOption, hl]
+  | @field s s' x f ks k hx hf =>
+    intro m env
+    have := env x
+    rw [hx] at this
+    obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this
+    cases hh with | @strct _ vs ws ts _ hu hfs =>
+    obtain ⟨v₁, w₁, T, hv₁, hw₁, hT, _, hh⟩ := hfs.lookup hf
+    rw [Eval.eval, Eval.eval]
+    simp only [Eval.evalIdent, hv, Core.Res.ok, Core.Res.andThen, Eval.fieldOf, hv₁, Core.Res.lift]
+    refine ⟨3, (w₁, T), m, ?_, hh, List.prefix_refl _⟩
+    have hl' : load m { addr := a, path := [.field f] } = some w₁ := by
+      unfold load at hl ⊢
+      dsimp only at hl ⊢
+      split at hl
+      · next z hz =>
+        obtain rfl : z = .strct ws := by simpa [Memory.Val.get] using hl
+        simp [Memory.Val.get, Memory.Val.child, hw₁]
+      · cases hl
+    have hx : operand p 1 R (.ident s' x) = pure (.place { addr := a } [] t) := by
+      unfold operand
+      simp [ne, ha]
+    rw [eval, operand, hx]
+    simp [bind_apply, Operand.type, Operand.part, hu, hT, Operand.read, Operand.locate,
+      partOf, Part.steps, ofRes, reads, ofOption, hl', Core.Res.andThen]
   | @name s x k hx hΓ =>
     intro m env
     have hn := env x
@@ -515,9 +1039,65 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     · rw [eval, operand]
       · simp [Operand.read]
       · simp
+  | @keyed s s' T ks fs es elts ks' hS hkd hnd hl hl' hb ht ih =>
+    intro m env
+    obtain ⟨hd, ⟨fields, hq, h1, h2⟩, hty⟩ := calls.2.1 T ks hS
+    obtain ⟨t, hT, hh⟩ := hty s'
+    obtain ⟨z, hz, hv⟩ := zero_has hh
+    cases hv with | @strct _ _ ws ts _ hu hfs =>
+    have hmem : ∀ g ∈ fs, g ∈ ks.map (·.1) := by
+      intro g hg
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hg
+      obtain ⟨k, hk, _⟩ := ht i hi (by omega)
+      exact mem_of_kind hk
+    rw [Eval.eval]
+    simp only [hq, evalElems_keyed q f E hkd]
+    refine Runs.shift (y := fun n => literalFields p (n + 1) R ts (.strct ws) elts >>= fun w =>
+      pure (w, t)) ?_ 4 fun n => by rw [eval_literal _ _ _ _ hT, literal_keyed n R hkd hu hz]
+    refine Runs.bind (Runs.up (fields_agree hd hkd env hfs hl' hb (fun i h h' => ih i h h') ht)
+      (literalFields_mono R ts _ elts))
+      (fun le => literalFields_mono R ts _ elts (Nat.succ_le_succ le)) (fun _ _ _ _ => .refl _)
+      fun us w m' _ hw => ?_
+    obtain ⟨_, ws', rfl, hv⟩ := hw
+    rw [structLit_keyed h1 h2 hkd hnd hmem us]
+    exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
+  | @listed s s' T ks es ks' hS hne hl hl' hb ht ih =>
+    intro m env
+    obtain ⟨hd, ⟨fields, hq, h1, h2⟩, hty⟩ := calls.2.1 T ks hS
+    obtain ⟨t, hT, hh⟩ := hty s'
+    obtain ⟨z, hz, hv⟩ := zero_has hh
+    cases hv with | @strct _ _ ws ts _ hu hfs =>
+    have hn := hfs.typed.names
+    have hlt : es.length = ts.length := by
+      have := congrArg List.length hn
+      simp only [List.length_map] at this
+      omega
+    have hbs : ∀ e ∈ es, ∃ k, Basic S Γ e k := by
+      intro e he
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem he
+      exact ⟨_, hb i hi (by omega)⟩
+    obtain ⟨hel, hkn⟩ := evalElems_listed q f E hbs
+    have hkv : ∀ e ∈ es, ∀ s k v, e ≠ .keyValue s k v := by
+      rintro e he s k v rfl
+      obtain ⟨_, h⟩ := hbs _ he
+      cases h
+    have hkd : Keyed (ks.map (·.1)) es (withNames ts es) := hn ▸ withNames_keyed hlt
+    rw [Eval.eval]
+    simp only [hq, hel]
+    refine Runs.shift (y := fun n => literalFields p n R ts (.strct ws) (withNames ts es) >>=
+      fun w => pure (w, t)) ?_ 3 fun n => by
+        rw [eval_literal _ _ _ _ hT, literal_listed n R hne hkv hu hz hlt]
+    refine Runs.bind (fields_agree hd hkd env hfs (by simpa using hl') hb
+      (fun i h h' => ih i h h') fun i h h' => ?_)
+      (literalFields_mono R ts _ _) (fun _ _ _ _ => .refl _) fun us w m' _ hw => ?_
+    · simp only [List.length_map] at h
+      exact ⟨ks[i].2, by simpa using lookup_at hd i h, ht i h h'⟩
+    · obtain ⟨hlu, ws', rfl, hv⟩ := hw
+      rw [structLit_listed h1 hd hne hkn (by omega)]
+      exact ⟨0, _, m', rfl, .strct hu hv, List.prefix_refl _⟩
   | @call s s' g args ks ks' k hS hΓ h1 h2 _ ht ih =>
     intro m env
-    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2 g ks k hS
+    obtain ⟨hb, hs, fn, hfn, hcall⟩ := calls.2.2 g ks k hS
     have hn := env g
     rw [hΓ] at hn
     have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
