@@ -1,18 +1,19 @@
 import tolean.Go.Proof.RunExpr
+import tolean.Go.Proof.Unused
 
 /-!
 Basic statements, and the states in which both interpreters run them.
 
 Basic code (`BasicCode`) declares and assigns variables of the types `int`,
 `int64`, `string` and `bool`, or of a type over one of them, tests them with
-`if` and `switch`, runs counted loops, calls functions, and returns one value.
-Of the loops it has only `for i := a; i < b; i++` yet. The environment of
+`if` and `switch`, calls functions, and returns one value. Of the loops it has
+`for i := a; i < b; i++ { … }` and `for i < b { …; i++ }`. The environment of
 `Spec/Eval.lean` holds values, and that of `Spec/Run.lean` holds addresses in
 a store. `State` relates the two: each variable has its own object, with the
 same value. `Ends` says that a run ends in the same way in both. This file also
-has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean` has those of
-loops, `Proof/RunStmt.lean` has the theorem for code, and `Proof/RunCall.lean`
-that for calls.
+has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean` and
+`Proof/RunWhile.lean` have those of loops, `Proof/RunStmt.lean` has the
+theorem for code, and `Proof/RunCall.lean` has that for calls.
 -/
 namespace tolean.Go.Run
 
@@ -378,6 +379,21 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : Kind) : Ct
       BasicCode p q S κ ([(x, .int)] :: Γ) (.stmt (.block sb ss)) ([(x, .int)] :: Γ) →
       BasicCode p q S κ Γ (.stmt (.forStmt sp (some init) (some (.binary sc "<" (.ident sx x) stop))
         (some post) (.block sb ss))) Γ
+  /-- `for x < stop { …; x++ }`, with the conditions of `Spec/Eval.lean`, which
+  runs it as a counted loop over a new variable `whileIndex x`. The code does
+  not use that name, which no Go name can be. -/
+  | while {Γ : Ctx} {sp sb sc sx : Span} {x : String} {stop : Expr} {k : Kind}
+      {reads : List String} {ss : List Stmt} :
+    (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome →
+      Eval.boundReads stop = some reads → Eval.whileIndex x ∉ reads →
+      Eval.countedBodySafe (Eval.whileIndex x :: reads)
+        (.block sb (.assign sp "=" [.ident sx x] [.ident sx (Eval.whileIndex x)] :: ss)) →
+      Eval.lenBuiltin q reads → Proof.Unused.NoState q (Eval.whileIndex x) →
+      Eval.whileIndex x ∉ Eval.stmtsIdents ss → Γ.flatten.lookup x = some .int →
+      Basic S (Γ.flatten.lookup ·) stop k → opKind .lt .int k = some .bool →
+      BasicCode p q S κ ([] :: Γ) (.stmt (.block sb ss)) ([] :: Γ) →
+      BasicCode p q S κ Γ (.stmt (.forStmt sp none (some (.binary sc "<" (.ident sx x) stop)) none
+        (.block sb ss))) Γ
   | noClause {Γ : Ctx} {v : Eval.Val} {w : TVal} : BasicCode p q S κ Γ (.clauses v w [] none) Γ
   | runDefault {Γ Γ₁ : Ctx} {v : Eval.Val} {w : TVal} {body : List Stmt} :
     BasicCode p q S κ ([] :: Γ) (.list body) Γ₁ → BasicCode p q S κ Γ (.clauses v w [] (some body)) Γ

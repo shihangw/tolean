@@ -163,9 +163,9 @@ the checks that this model replaces.
    agrees with `Spec/Eval.lean` on the proved subset, so the existing
    certificates keep their meaning while the trusted interpreter changes.
    `tolean/Go/Proof/RunCall.lean` proves this for functions with one result
-   whose bodies have assignments, declarations, `if`, `switch`, counted loops
-   and calls, on integers, strings and booleans. The other loops, structs and
-   slices are next.
+   whose bodies have assignments, declarations, `if`, `switch`, counted and
+   condition-only loops and calls, on integers, strings and booleans. `range`,
+   structs and slices are next.
 3. **Panics without text.** The outcome records that the function panics
    and the kind of the error. The message leaves the semantics, and the
    differential tests compare the kind.

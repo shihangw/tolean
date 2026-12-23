@@ -1,4 +1,4 @@
-import tolean.Go.Proof.RunLoop
+import tolean.Go.Proof.RunWhile
 
 /-!
 The two interpreters agree on basic statements.
@@ -388,6 +388,48 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         obtain ⟨hi, rfl, hhr⟩ : ∃ i, v = .int i ∧ InRange i := by
           cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
         exact loop_agrees calls (sc := sc) (sx := sx) hr hx hlen safe hb hk ihp ihb hhr _ rfl s₁ hhi
+  | @«while» Γ sp sb sc sx x stop k reads ss hf hr hk' safe hl hn hs hx hb hk hbody ihb =>
+    intro m E R s
+    simp only [evalCode, runCode] at ihb ⊢
+    rw [eval_while hf hr hk' safe hl]
+    obtain ⟨v, w, a, t, hE, _, hv, _⟩ := s.find hx sx 0
+    simp only [Eval.evalIdent, hE, Eval.withValue_ok]
+    cases hv with | @int i _ _ hi =>
+    suffices h : ∃ n, Closed p b κ Γ R _ ((execInit p n ([] :: R) none >>= fun inner =>
+        loop p n inner (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss)) m) by
+      obtain ⟨n, h⟩ := h
+      exact ⟨n + 1, by rw [exec_for]; exact h.ends⟩
+    refine run_step Closed.stable (Le.of_succ fun n => (grows p n).execInit _ _)
+      (fun R' => Le.of_succ fun n => (grows p n).loop R' _ _ _) ⟨1, rfl⟩ ?_
+    have s := s.block
+    obtain ⟨n, hN⟩ := eval_agrees calls (Γ := (Γ.flatten.lookup ·)) hb s.vars.env
+    rcases hhi : Eval.eval q f E stop with _ | v | v <;> rw [hhi] at hN
+    · exact ⟨0, trivial⟩
+    · -- The bound panics, so the first test panics.
+      have hc : Basic S (Γ.flatten.lookup ·) (.binary sc "<" (.ident sx x) stop) .bool :=
+        .binary rfl hk (.var hx) hb
+      obtain ⟨n₂, h₂⟩ := eval_agrees calls hc s.vars.env
+      have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) = some (.error v) := by
+        rw [Eval.eval]
+        simp only [BinOp.ofString?]
+        rw [Eval.eval, hhi]
+        simp [Eval.evalIdent, hE]
+      rw [he] at h₂
+      obtain ⟨e, m₂, h₂⟩ := h₂
+      exact run_shift (run_error ⟨n₂, h₂⟩ ⟨e, m₂, rfl⟩) 1 fun n => loop_eq n ..
+    · obtain ⟨⟨w, u⟩, _, _, hw', _⟩ := hN
+      obtain ⟨hi', rfl, hhr⟩ : ∃ i, v = .int i ∧ InRange i := by
+        cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
+      have hsafe : Eval.countedStatementsSafe (Eval.whileIndex x :: reads) ss := by
+        simp only [Eval.countedBodySafe, Eval.countedStatementsSafe, Bool.and_eq_true] at safe
+        exact safe.2
+      obtain ⟨_, _, _, _, _, hcont⟩ := whileForm_inv hf
+      refine while_agrees calls hf hr hsafe (len_none calls hl) hn hs hx hb hk ?_ ihb hhr _ rfl s
+        hE hi hhi
+      intro E E' h
+      refine no_continue (f := f) hbody (v := .int 0) (E := E) (E' := E'.drop (E'.length - E.length))
+        (by simpa [Code.continues, Eval.stmtContinues] using hcont) ?_
+      simp [Code.on, evalCode, eval_block, h, leave]
   | noClause =>
     intro m E R s
     refine ⟨1, ?_⟩
