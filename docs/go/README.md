@@ -160,6 +160,12 @@ Go values. Review it with care.
   `return` leaves the function with its result.
 - `int` and `int64` arithmetic wraps as Go's does, through `Go.wrap64`. A
   proof shows that the values stay in range and then reasons over `Int`.
+- Each definition comes after the ones it uses, as Go initializes package
+  variables in the order of their dependencies. Tolean refuses a recursive
+  function, because Lean needs a proof that it ends. It also refuses a
+  variable whose first value can panic.
+- Only an error compares with `nil`. The output writes a nil slice and an
+  empty slice as the same list, so `xs == nil` is refused.
 - An `error` is `Option GoError`. Tolean models how an error was made
   (`errors.New`, or `fmt.Errorf` with a leading `%w`) and drops the rest of
   the message.
