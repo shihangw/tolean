@@ -61,7 +61,7 @@ that the specification gives it. Each one is a bug under the first rule.
 |---|---|---|
 | Two appends to one slice with spare capacity write to separate lists, also after `xs = append(xs, 1)` | Appending to and copying slices | #547 |
 | Two errors with the same text compare equal | Comparison operators, and the documentation of `errors.New` | #548 |
-| An untyped constant expression in a function body wraps to 64 bits | Constant expressions | #549 |
+| Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
 | An `init` function is ignored | Package initialization | #559 |
 | The output does not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors | Comparison operators, Calls, Package initialization | #560 |
 | The interpreter orders index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators | Order of evaluation | Step 4 below |
@@ -77,7 +77,7 @@ translation writes it. A section that the audit did not probe says so.
 | Section | Proved | Unproved | Refused or missing |
 |---|---|---|---|
 | Lexical elements | Integer and string literals with the simple escapes | | Rune literals, the escapes `\x` and `\u`, floating-point and imaginary literals |
-| Constants | Package constants with `iota` and the listed operators, exact | Constant expressions in a function body, wrong (#549) | Float and rune constants, shifts in a function body |
+| Constants | Package constants with `iota` and the listed operators, exact | Integer constant expressions in a function body, exact | Float and rune constants, shifts in a function body |
 | Variables, the zero value | Locals of the supported types | | |
 | Boolean, numeric and string types | `bool`, `int`, `int64`, `string` | | `int8` to `int32`, the unsigned types, `byte`, `rune`, floats, complex numbers; the length of a string in bytes was not probed, because the probe needed `\u` |
 | Array types | | | All of it. Arrays are values, so an assignment copies |

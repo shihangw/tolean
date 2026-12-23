@@ -27,6 +27,17 @@ func (c *Counter) Inc() { c.N = c.N + 1 }
 	var failures []error
 	for _, tc := range []struct{ root, body, guard, refusal string }{
 		{"AddOne", generic + `func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
+		// Go evaluates an operator on constants exactly (#549).
+		{"F", `func F() bool { return 9223372036854775807+1 > 0 }`, `Example.F == true`, ""},
+		{"F", `const K = 9223372036854775807
+func F() bool { return K*4 > 0 }`, `Example.F == true`, ""},
+		{"F", `const K = 9223372036854775807
+func F() int { return K * 4 / 8 }`, `Example.F == 4611686018427387903`, ""},
+		{"F", `func F() int { return -7 / 2 }`, `Example.F == -3`, ""},
+		{"F", `func F() int { return -7 % 2 }`, `Example.F == -1`, ""},
+		{"F", `const K = 4611686018427387904
+func F(K int) bool { return K*4 > 0 }`, `Example.F 4611686018427387904 == false`, ""},
+		{"F", `func F() int { return 1 / 0 * 2 }`, "", "this constant expression is not supported"},
 		{"F", generic + `func F(Identity int) int { return Identity+1 }`, `Example.F 4 == 5`, ""},
 		{"F", generic + `type S struct{Identity int}
 func F() int { s:=S{Identity:1}; return s.Identity }`, `Example.F == 1`, ""},
