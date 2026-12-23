@@ -2609,6 +2609,99 @@ def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
   let effectful := findEffectful pkg (closure pkg cfg.roots)
   (funcOrderOf pkg cfg).filter (!effectful.contains ·)
 
+/-- Whether an expression gives a value that no other name can change. The
+binary operators and the unary operators other than `&` and `<-` give numbers,
+strings and booleans (Go specification, "Operators"). A constant is one of
+these too, and nothing changes an error after `errors.New` or `fmt.Errorf`
+makes it. -/
+def isPlainValue (pkg : Pkg) (file : String) : Expr → Bool
+  | .lit .. | .binary .. => true
+  | .unary _ op _ => op != "&" && op != "<-"
+  | .paren _ e => isPlainValue pkg file e
+  | .ident _ n => ["true", "false"].contains n ||
+      pkg.values.any fun u => u.name == n && u.keyword == "const"
+  | .call _ (.selector _ (.ident _ q) "New") _ _ => pkg.importsAs file q "errors"
+  | .call _ (.selector _ (.ident _ q) "Errorf") _ _ => pkg.importsAs file q "fmt"
+  | _ => false
+
+/-- Whether a package-level variable holds a value that no other name can
+change, by its type or, without a type, by its first value. Anything else
+may be a slice, a map or a pointer. -/
+def holdsNoReference (pkg : Pkg) (v : ValueDef) : Bool :=
+  match v.type, v.value with
+  | some (.ident _ t), _ =>
+    ["int", "int64", "bool", "string", "error"].contains t && !pkg.types.any (·.name == t)
+  | none, some e => isPlainValue pkg v.file e
+  | _, _ => false
+
+/-- Whether a value of the type can share memory with another value: a slice,
+a map, a pointer, a function or an interface, or a part that is one. A type
+that the package does not declare counts, unless it is a basic type. Without
+fuel the answer is yes, which refuses. -/
+def canShare (pkg : Pkg) : Nat → Expr → Bool
+  | 0, _ => true
+  | fuel + 1, e => match e with
+    | .paren _ e | .arrayType _ _ e => canShare pkg fuel e
+    | .structType _ fs => (structFieldNames fs).any fun (_, t) => canShare pkg fuel t
+    | .ident _ n => match pkg.types.find? (·.name == n) with
+      | some td => canShare pkg fuel td.type
+      | none => !["int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+          "uintptr", "byte", "rune", "float32", "float64", "bool", "string", "error"].contains n
+    | _ => true
+
+/-- Whether a function can store a value that shares memory where its caller
+finds it, through a parameter of this type. A slice of numbers has no room for
+one, but a slice of slices does. -/
+def canReceive (pkg : Pkg) : Nat → Expr → Bool
+  | 0, _ => true
+  | fuel + 1, e => match e with
+    | .paren _ e | .arrayType _ _ e => canReceive pkg fuel e
+    | .sliceType _ e | .star _ e | .mapType _ _ e | .ellipsis _ e => canShare pkg fuel e
+    | .structType _ fs => (structFieldNames fs).any fun (_, t) => canReceive pkg fuel t
+    | .ident _ n => match pkg.types.find? (·.name == n) with
+      | some td => canReceive pkg fuel td.type
+      | none => canShare pkg (fuel + 1) e
+    | _ => true
+
+/-- The package-level names that the first value of a variable mentions. -/
+def valueRefs (v : ValueDef) : List String :=
+  v.value.toList.flatMap (referenceNames [])
+
+/-- The functions and variables that can get the value of the package-level
+variable `v`: those that name it, and those that name a function or variable
+that can hand it on. A function can do that through a result, or through
+what it stores in an argument. -/
+def sharersOf (pkg : Pkg) (v : String) : List String := Id.run do
+  let fuel := pkg.types.length + 8
+  let handsOn := fun (f : FuncDef) =>
+    f.results.any (canShare pkg fuel) || f.params.any (canReceive pkg fuel ·.2) ||
+      f.recv.any fun (_, t) =>
+        let recv := Expr.ident default t
+        if f.pointerReceiver then canShare pkg fuel recv else canReceive pkg fuel recv
+  -- A method can be named without a call, as in `get := t.Get`, so any
+  -- selector with the method's name counts.
+  let names := fun (sources refs idents : List String) =>
+    (refs.any fun r => sources.any fun n => r == n || r == ":" ++ n) ||
+      pkg.funcs.any fun g => sources.contains g.name && g.recv.any fun (_, t) =>
+        idents.contains (g.name.drop (t.length + 1)).toString
+  let mut sources := [v]
+  let mut found : List String := []
+  for _ in [0:pkg.funcs.length + pkg.values.length + 1] do
+    let before := found.length
+    for f in pkg.funcs do
+      -- Two `init` functions can share this name, and one entry covers both.
+      if !found.contains f.name then
+        if names sources f.references f.idents then
+          found := f.name :: found
+          if handsOn f then sources := f.name :: sources
+    for u in pkg.values do
+      if u.name != v && !found.contains u.name then
+        if names sources (valueRefs u) ((u.value.map exprIdents).getD []) then
+          found := u.name :: found
+          sources := u.name :: sources
+    if found.length == before then break
+  return found
+
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
   let reached := closure pkg cfg.roots
@@ -2643,6 +2736,36 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- keeps them as before.
   let prog := Eval.program decls
   let threaded := pure.any fun r => prog.stateful.contains r.2.name
+  -- The output writes any other package-level variable as a definition with
+  -- its first value. That is the variable's value only if no code of the
+  -- package changes it after its initializer has run. An `init` function
+  -- runs before any other function (Go specification, "Package
+  -- initialization"), and a function that the roots do not reach can run
+  -- before a root does, so their writes count as well.
+  for v in values do
+    if v.keyword != "var" then continue
+    let at_ := s!"{v.file}:{v.span.start.line}:{v.span.start.col}"
+    -- The rule after this loop covers the writers of a variable that the
+    -- proved path passes as a parameter.
+    let passed := prog.vars.any (·.1 == v.name)
+    if let some w := pkg.funcs.find? fun f => !(passed && prog.writers.contains f.name) &&
+        (Eval.Stmt.writes f.body).contains v.name && f.references.contains v.name then
+      throw s!"{at_}: '{w.name}' may assign the package-level variable '{v.name}' or take its address, and the output would read its first value"
+    if let some w := pkg.values.find? fun u =>
+        ((u.value.map Eval.Expr.writes).getD []).contains v.name ||
+          (passed && (valueRefs u).any prog.writers.contains) then
+      throw s!"{at_}: the first value of '{w.name}' may assign the package-level variable '{v.name}' or take its address, and the output would read its first value"
+    -- A slice, a map or a pointer can change through another name, which
+    -- `Stmt.writes` does not see. The translation checks each reached
+    -- function for such a write, so every declaration that can get the
+    -- variable's value must be reached, and `init` never is.
+    unless holdsNoReference pkg v do
+      let sharers := sharersOf pkg v.name
+      if let some w := pkg.funcs.find? fun f =>
+          (f.name == "init" || !reached.contains f.name) && sharers.contains f.name then
+        throw s!"{at_}: '{w.name}' can get the value of the package-level variable '{v.name}' and change it through another name, and the roots do not reach it"
+      if let some w := pkg.values.find? fun u => !reached.contains u.name && sharers.contains u.name then
+        throw s!"{at_}: the variable '{w.name}' can share the value of '{v.name}', and the roots do not reach it"
   -- Every function that assigns one of these variables must be on the proved
   -- path when a reached function uses one; otherwise the output would read
   -- the variable as its initial value.

@@ -72,6 +72,21 @@ the parser meets it before it skips the rest of the body. Tolean assumes that
 Go accepts the source. The `parse` command and certificates still refuse all
 of these.
 
+The output writes a package-level variable as a definition with its first
+value, so Tolean refuses a variable that the package can change before a
+root reads it. Go runs every `init` function before any other function of
+the package, and a function that no root reaches can run before a root does.
+Tolean therefore refuses a reached variable when any function of the
+package, or the first value of any variable, assigns it or takes its
+address. A number, a string, a boolean or an error changes in no other way.
+A slice, a map or a pointer can also change through another name. The
+translation checks only the reached functions for such a write, and an
+`init` function is never reached. So if a variable may hold one of these
+three, Tolean refuses it when code that is not reached names it, or calls a
+function that can hand its value on. A `main` that only prints an element
+through a reached function is fine. A variable that the proved path passes
+as a parameter follows its own rules, given below.
+
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
 as `d.Point.X`. Promoted methods are not supported. An interface parameter can
