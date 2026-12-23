@@ -89,6 +89,14 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
     subst hr
     exact absurd (hn.1 (by simp)).2 (by simp [hS])
   | equal hop => intro rs hr; rcases hop with rfl | rfl <;> simp [Eval.boundReads] at hr
+  | compareByte ho hk =>
+    intro rs hr
+    simp only [Eval.boundReads] at hr
+    split at hr
+    · next h =>
+      simp only [Bool.or_eq_true, beq_iff_eq] at h
+      rcases h with (rfl | rfl) | rfl <;> cases ho <;> cases hk
+    · cases hr
   | _ => intro rs hr; simp [Eval.boundReads] at hr
 
 /-- `len` in a bound is predeclared, because `Spec/Eval.lean` asks for this. -/

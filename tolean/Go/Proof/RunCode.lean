@@ -373,6 +373,7 @@ theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat 
   | const h => exact .const h
   | bool h => exact .bool h
   | str h => exact .str h
+  | byte h => exact .byte h
   | err => exact .err
   | nil => exact .nil
   | strct hT hu h => exact .strct hT hu (fields h)
@@ -559,6 +560,10 @@ theorem Has.defaultType {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty}
     ∃ t, defaultType p s = some t ∧ Holds p k.ofVar t := by
   cases h with
   | int h =>
+    refine ⟨s, ?_, h⟩
+    obtain ⟨_, h⟩ := h
+    cases s <;> simp_all [Run.defaultType]
+  | byte h =>
     refine ⟨s, ?_, h⟩
     obtain ⟨_, h⟩ := h
     cases s <;> simp_all [Run.defaultType]
