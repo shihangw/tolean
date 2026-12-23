@@ -961,6 +961,12 @@ theorem Backing.index {r : Option Memory.SliceRef} {ws : List Memory.Val} (h : B
       simp only [Memory.elemPlace, hl]
       rw [if_neg hi]
 
+/-- The length of a slice variable is not constant. -/
+theorem constLen_slice {R : Env} {x : String} {a : Nat} {t u : Ty} (s : Span)
+    (ha : R.find x = some (a, t)) (hu : under p t = some (.slice u)) :
+    constLen p R (.ident s x) = pure none := by
+  simp [constLen, staticType, ha, hu]
+
 theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {E : Eval.Env} {R : Env} {e : Expr} {k : Kind}
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p Γ m E R →
@@ -1061,8 +1067,7 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       unfold operand
       simp [ne, ha, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption,
         bind_apply, hl]
-    have hc : constLen p R (.ident s'' x) = pure none := by
-      simp [constLen, staticType, ha, hu]
+    have hc := constLen_slice s'' ha hu
     have hty : typeOf p (.ident s' "len") = none := by
       simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
     refine ⟨6, (.int ws.length, .num "int" true 64), m, ?_, ?_, List.prefix_refl _⟩

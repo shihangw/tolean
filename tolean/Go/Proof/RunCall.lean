@@ -14,7 +14,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs}
 
 /-- The parameters have names, and types of the kinds `ks`. -/
 inductive BasicParams (p : Program) : List Param → List Kind → Prop where
@@ -202,8 +202,8 @@ theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Pro
     refine ⟨h1, h2, fn, h3, fun vs ws m hv => ?_⟩
     have hl := hv.length
     have hp := h9.length
-    have s : State p m m [[], []] [] [[], []] :=
-      ⟨.nil, rfl, List.prefix_refl _, by simp⟩
+    have s : State p ⟨m, []⟩ m [[], []] [] [[], []] :=
+      ⟨.nil, rfl, ⟨List.prefix_refl _, by simp [Arrays]⟩, by simp⟩
     obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hv s
     obtain ⟨n, h⟩ := code_agrees hw ih hb s
     have run := fun {r} => invoke_eq (r := r) hg h5 h6 h7 h8 (by omega) hbind n
@@ -217,7 +217,7 @@ theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Pro
     · trivial
     · obtain ⟨R', m₂, w, u, h, hm, k', hk, hv⟩ := h
       have ha := hv.assignable hk h8
-      exact ⟨(w, t), m₂, run (by simp [bind_apply, h, results, ha.1, ofOption]), ha.2, hm⟩
+      exact ⟨(w, t), m₂, run (by simp [bind_apply, h, results, ha.1, ofOption]), ha.2, hm.1⟩
     · obtain ⟨e, m₂, h⟩ := h
       exact ⟨e, m₂, run (by simp [bind_apply, h])⟩
     · trivial

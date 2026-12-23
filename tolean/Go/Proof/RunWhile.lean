@@ -1,4 +1,4 @@
-import tolean.Go.Proof.RunLoop
+import tolean.Go.Proof.RunRange
 
 /-!
 The two interpreters agree on condition-only loops.
@@ -15,7 +15,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 open tolean.Go.Eval (BinOp)
 
-variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
 
 /-! ### `continue` -/
 
@@ -209,6 +209,30 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     rw [evalCode, eval_while hf hr hk safe hl] at h
     obtain ⟨lo, h⟩ := withValue_cont h
     obtain ⟨hi, h⟩ := withValue_cont h
+    split at h
+    · exact loopOut_cont h
+    · cases h
+  | rangeElem h1 _ h2 safe =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode, eval_rangeElem q f _ _ _ _ _ h1 h2 safe] at h
+    obtain ⟨v, h⟩ := withValue_cont h
+    split at h
+    · exact loopOut_cont h
+    · cases h
+  | rangeIndex h1 _ h2 safe =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode, eval_rangeIndex q f _ _ _ _ _ h1 h2 safe] at h
+    obtain ⟨v, h⟩ := withValue_cont h
+    split at h
+    · exact loopOut_cont h
+    · cases h
+  | rangeBoth h1 _ h2 _ h3 h4 h5 safe =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode, eval_rangeBoth q f _ _ _ _ _ _ h1 h2 h3 h4 h5 safe] at h
+    obtain ⟨v, h⟩ := withValue_cont h
     split at h
     · exact loopOut_cont h
     · cases h

@@ -16,7 +16,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
 
 /-- In a bound that reads the names `rs`, `len` is the predeclared function. -/
 def LenBuiltin (q : Eval.Program) (S : Sigs) (rs : List String) : Prop :=
@@ -111,11 +111,11 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
   cases h.vars with
   | cons h1 h2 hl hv ht ha hr =>
     refine ⟨m.length, _, ?_, hr.declare h1 h2 hv ht, by simpa using hn,
-      hb.trans (List.prefix_append _ _), fun r hr => ?_⟩
+      hb.grow (List.prefix_append _ _), fun r hr => ?_⟩
     · simp [freshCopies, reads, bind_apply, map_apply, hl, ofOption, allocate, alloc]
       rfl
     · rcases List.mem_cons.mp hr with rfl | hr
-      · exact hb.length_le
+      · exact hb.1.length_le
       · exact ha' r (List.mem_cons_of_mem _ hr)
 
 theorem upTo_next {i hi : Int} (h : i < hi) : upTo i hi = i :: upTo (i + 1) hi := by

@@ -14,11 +14,7 @@ open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load store alloc)
 open tolean.Go.Eval (BinOp AssignKind)
 
-variable {p : Program} {b m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
-
-theorem State.block {Γ : Ctx} {R : Env} (h : State p b m Γ E R) :
-    State p b m ([] :: Γ) E ([] :: R) :=
-  ⟨h.vars, by simp [h.names], h.base, h.above⟩
+variable {p : Program} {b : Base} {m : Store} {E : Eval.Env} {S : Sigs} {κ : Kind}
 
 theorem runCode_mono (R : Env) (c : Code) : Mono (runCode p · R c) := fun le => runCode_le le R c
 
@@ -78,14 +74,14 @@ theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} 
 `Spec/Eval.lean`. `int` has 64 bits, as it does there. -/
 theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     (calls : CallsAgree p q S f) {Γ Γ' : Ctx} {c : Code} (h : BasicCode p q S κ Γ c Γ') :
-    ∀ {m : Store} {E : Eval.Env} {R : Env}, State p b m Γ E R →
+    ∀ {b : Base} {m : Store} {E : Eval.Env} {R : Env}, State p b m Γ E R →
       ∃ n, Ends p b κ Γ Γ' R (evalCode q f E c) (runCode p n R c m) := by
   induction h with
   | nil =>
-    intro m E R s
+    intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.exec]; exact ⟨R, m, by simp [runCode, execList], s, .refl _ _⟩⟩
   | @cons Γ Γ₁ Γ₂ st ss _ _ ih₁ ih₂ =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨n₁, h₁⟩ := ih₁ s
     simp only [evalCode, runCode] at h₁ ih₂ ⊢
     rw [Eval.exec]
@@ -104,10 +100,10 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
       exact run_step Ends.stable (exec_mono R st) (rest_mono ss) ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
-  | none => intro m E R s; exact ⟨0, R, m, rfl, s, .refl _ _⟩
+  | none => intro b m E R s; exact ⟨0, R, m, rfl, s, .refl _ _⟩
   | some _ ih => exact ih
   | @block Γ Γ₁ sp ss _ ih =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨n, h⟩ := ih s.block
     refine ⟨n + 1, ?_⟩
     simp only [evalCode, eval_block, runCode] at h ⊢
@@ -115,7 +111,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have := (h.leave (Γ := Γ) (R := R) ⟨[], [], rfl, rfl, rfl⟩ ⟨m, s⟩).ends
     simpa [bind_assoc] using this
   | @ret Γ sp e k hb hk =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     refine run_shift (y := fun n => evalMulti p n R [e] >>= fun vs => pure (.ret vs, R)) ?_ 1
@@ -123,15 +119,15 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.vars.env hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', w, t, rfl, s.base.trans hm, k, hk, hv⟩
+    exact ⟨0, R, m', w, t, rfl, s.base.grow hm, k, hk, hv⟩
   | brk =>
-    intro m E R s
+    intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.execStmt]; exact ⟨R, m, by simp [runCode, exec], s.inner⟩⟩
   | cont =>
-    intro m E R s
+    intro b m E R s
     exact ⟨1, by rw [evalCode, Eval.execStmt]; exact ⟨R, m, by simp [runCode, exec], s.inner⟩⟩
   | @define Γ sp sx x e k h1 h2 hn hb =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     simp only [AssignKind.ofString?]
@@ -146,7 +142,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, R', m₂, ?_, s', he⟩
     simp [assignAll, s.head hn, hu, (hv.assignable (ofVar_takes k) ht).1, ofOption, map_apply, hd]
   | @assign Γ sp sx x e k k' hx hb hk =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, _, _, ho, _⟩ := s.find hx sx 0
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -163,7 +159,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, Ends.normal ?_ s' hE⟩
     simp [assignAll, map_apply, hm]
   | @assignField Γ sp sl sx x f e ks k k' hx hd hf hb hk =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     obtain ⟨vs, a, ts, t, _, _, hR, T, hu, hT, _⟩ := s.assignField (k' := k') hx hd hf
@@ -191,7 +187,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], s', .refl _ _⟩
   | @compound Γ sp sx op o x e k k' hop hx hb hk =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
     obtain ⟨n1, n2, hop'⟩ := compound_op hop
     simp only [evalCode, runCode]
@@ -214,7 +210,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨m₂, hm, s'⟩ := (s.grow hm).assign hx hv (.inl rfl) hR
     exact ⟨0, R, m₂, by simp [map_apply, hm], s', .refl _ _⟩
   | @incDec Γ sp sx op x hop hx =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨v₀, w₀, a, t, hE, hR, h₀, _, ho, hr⟩ := s.find hx sx 0
     refine ⟨2, ?_⟩
     simp only [evalCode, runCode]
@@ -248,7 +244,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       rw [← bind_assoc, bind_apply, hm]
       rfl
   | @var Γ sp sg sv x te e t k k' h1 h2 hT ht hb hk =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     refine run_shift ?_ 2 fun n => exec_var n R sp sg sv x e hT
@@ -261,7 +257,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨1, R', m₂, ?_, s', he⟩
     simp [(hv.assignable hk ht).1, ofOption, bind_apply, map_apply, hd, declareVars]
   | @varZero Γ sp sg sv x te t k h1 h2 hT ht hz =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨w, hz', hv⟩ := zero_has ht
     obtain ⟨R', m', hd, s', he⟩ := s.declare h1 h2 hv ht
     refine ⟨3, ?_⟩
@@ -272,7 +268,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have ha : assignable p t (w, t) = some w := (hv.assignable (.inl rfl) ht).1
     simp [hT, hz', ha, ofOption, bind_apply, hd, declareVars]
   | @ite Γ Γ₁ Γ₂ Γ₃ sp i els c body hs hi hc hb he ihi ihb ihe =>
-    intro m E R s
+    intro b m E R s
     have hx : Eval.execStmt q f E (.ifStmt sp i c body els) = match evalCode q f E (.opt i) with
         | some (.normal E₁) => leave E (Eval.execStmt q f E₁ (.ifStmt sp none c body els))
         | x => leave E x := by
@@ -312,7 +308,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [hx, exec_if, ← bind_assoc]
     exact h.ends
   | @switch Γ Γ₁ sp bsp i tag k cs hs hi ht _ ihi ihc =>
-    intro m E R s
+    intro b m E R s
     have rest : ∀ {m₁ : Store} {E₁ : Eval.Env} {R₁ : Env}, State p b m₁ Γ₁ E₁ R₁ → ∃ n,
         Closed p b κ Γ₁ R₁ (Eval.execStmt q f E₁ (.switchStmt sp none tag bsp cs))
           (choose p n R₁ tag cs m₁) := by
@@ -340,7 +336,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rw [eval_switch_init, exec_switch]
     exact h.ends
   | @count Γ sp sb init post sc sx x start stop k reads ss hh safe hl _ hb hk _ _ ihi ihp ihb =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨n₁, h₁⟩ := ihi s.block
     simp only [evalCode, runCode] at h₁ ihp ihb ⊢
     rw [eval_count hh safe hl]
@@ -423,7 +419,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
           cases hw' <;> simp [opKind, opKind.ints] at hk <;> exact ⟨_, rfl, by assumption⟩
         exact loop_agrees calls (sc := sc) (sx := sx) hr hx hlen safe hb hk ihp ihb hhr _ rfl s₁ hhi
   | @«while» Γ sp sb sc sx x stop k reads ss hf hr hk' safe hl hn hs hx hb hk hbody ihb =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode] at ihb ⊢
     rw [eval_while hf hr hk' safe hl]
     obtain ⟨v, w, a, t, hE, _, hv, _⟩ := s.find hx sx 0
@@ -464,14 +460,51 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       refine no_continue (f := f) hbody (v := .int 0) (E := E) (E' := E'.drop (E'.length - E.length))
         (by simpa [Code.continues, Eval.stmtContinues] using hcont) ?_
       simp [Code.on, evalCode, eval_block, h, leave]
+  | @rangeElem Γ sp s₁ sx sb x e k ss h1 h2 hx safe he _ ihb =>
+    intro b m E R s
+    simp only [evalCode, runCode] at ihb ⊢
+    rw [eval_rangeElem q f E sp s₁ sx sb h1 hx safe]
+    exact range_agrees calls hw he (by simp) (items := id) (fun _ => rfl)
+      (Q := fun _ _ => True) (fun _ => trivial) [(x, k)]
+      (fun src _ _ hi _ _ s _ => start_elem ⟨"int", rfl⟩ h1 h2 src hi s) ihb
+      (fun _ _ _ _ _ => trivial) s
+  | @rangeIndex Γ sp s₁ sy sb y s k ss h1 h2 hy safe hs _ ihb =>
+    intro b m E R st
+    simp only [evalCode, runCode] at ihb ⊢
+    rw [eval_rangeIndex q f E sp sy s₁ sb h1 hy safe]
+    exact range_agrees calls hw (.var hs) (fun _ => st.constLen hs s₁)
+      (items := fun vs => (upTo 0 vs.length).map .int) (fun vs => by simp [upTo])
+      (Q := fun _ _ => True) (fun _ => trivial) [(y, .int)]
+      (fun src _ _ hi _ _ s _ => by
+        obtain ⟨rfl, hlt⟩ := index_item hi
+        exact start_index ⟨"int", rfl⟩ h1 h2 src hlt s) ihb
+      (fun _ _ _ _ _ => trivial) st
+  | @rangeBoth Γ sp s₁ sy sx sb y x s k t ss h1 h2 h3 h4 hy hx hyx safe hs _ ihb =>
+    intro b m E R st
+    simp only [evalCode, runCode] at ihb ⊢
+    rw [eval_rangeBoth q f E sp sy sx s₁ sb h1 h3 hy hx hyx safe]
+    have hsafe : Eval.countedStatementsSafe [y, s] (t :: ss) := by
+      simpa [Eval.countedBodySafe] using safe
+    refine range_agrees calls hw (.var hs) (by simp)
+      (items := fun vs => (upTo 0 vs.length).map .int) (fun vs => by simp [upTo])
+      (Q := fun vs E => E.lookup s = some (.slice vs)) (fun h => eval_slice h (by
+        obtain ⟨_, _, v, _, _, _, hE, _⟩ := st.vars.find hs
+        simp [hE])) [(x, k), (y, .int)]
+      (fun src _ _ hi _ _ st hE => by
+        obtain ⟨rfl, hlt⟩ := index_item hi
+        exact start_both ⟨"int", rfl⟩ h1 h2 h3 h4 hyx hy src hlt st hE) ihb
+      (fun hi E E' hE h => ?_) st
+    obtain ⟨rfl, hlt⟩ := index_item hi
+    rw [bothBody_eq q f sb sp sy sx s₁ _ hy hE (List.getElem?_eq_getElem hlt)] at h
+    exact (keep_slice (pre := [(x, _), (y, _)]) (by simp) (by simp [hx, hy]) hsafe h).trans hE
   | noClause =>
-    intro m E R s
+    intro b m E R s
     refine ⟨1, ?_⟩
     simp only [evalCode, runCode]
     rw [Eval.execClauses]
     exact ⟨R, m, by simp [execClauses], by simpa [leave] using s, .refl _ _⟩
   | @runDefault Γ Γ₁ v w body _ ih =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨n, h⟩ := ih s.block
     refine ⟨n + 1, ?_⟩
     simp only [evalCode, runCode] at h ⊢
@@ -479,14 +512,14 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have := (h.leave (Γ := Γ) (R := R) ⟨[], [], rfl, rfl, rfl⟩ ⟨m, s⟩).ends
     simpa using this
   | @default Γ v w sp body cs dflt _ ih =>
-    intro m E R s
+    intro b m E R s
     obtain ⟨n, h⟩ := ih s
     refine ⟨n + 1, ?_⟩
     simp only [evalCode, runCode] at h ⊢
     rw [Eval.execClauses, execClauses]
     exact h
   | @case Γ Γ₁ v w t k sp es body cs dflt hv he _ _ ihb ihc =>
-    intro m E R s
+    intro b m E R s
     simp only [evalCode, runCode] at ihb ihc ⊢
     rw [Eval.execClauses]
     refine run_shift (y := fun n => matches? p n R (w, t) es >>= fun d =>

@@ -185,6 +185,9 @@ theorem Arrays.of_prefix {m m' : Store} (h : m <+: m') : Arrays m m' := by
   rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp ha).1]
   exact ha
 
+theorem Arrays.trans {m₁ m₂ m₃ : Store} (h : Arrays m₁ m₂) (h' : Arrays m₂ m₃) : Arrays m₁ m₃ :=
+  fun a es ha => h' a es (h a es ha)
+
 /-- A scalar has the same value in every store. -/
 theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p m k v w t)
     (hk : k.scalar) (m' : Store) : Has p m' k v w t := by
