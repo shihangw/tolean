@@ -6,7 +6,8 @@ The two interpreters agree on calls of basic functions.
 A package constant, a package variable that no code changes, `true`, `false` or
 `nil` has the same value in both (`BasicName`, `names_agree`). A basic function
 (`BasicFunc`) has parameters and one or more results of basic types, and a body
-of basic code. When each function that the package calls is basic, calls of
+of basic code. It can read package variables that other functions change, which
+`Spec/Eval.lean` passes as its first arguments. When each function that the package calls is basic, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first.
@@ -16,7 +17,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env}
 
 /-- The parameters have names, and types of the kinds `ks`. -/
 inductive BasicParams (p : Program) : List Param → List Kind → Prop where
@@ -39,16 +40,17 @@ inductive BasicResults (p : Program) : List Param → List Kind → List Ty → 
       BasicResults p (("_", te) :: rs) (k :: ks) (t :: ts)
 
 /-- `g` is a function with parameters of the kinds `ks`, at least one result, of
-the kinds `rs` and without names, and a body of basic code. It does not use
-state, and it does not hide a predeclared function or a type that
+the kinds `rs` and without names, and a body of basic code. It only reads the
+variables of the package that code changes, which `Spec/Eval.lean` passes to it
+before its arguments. It does not hide a predeclared function or a type that
 `Spec/Eval.lean` calls. -/
 def BasicFunc (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs : List Kind) : Prop :=
-  Eval.builtin q g = none ∧ q.stateful.contains g = false ∧ p.globals.lookup g = none ∧
+  Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
   ∃ fn ts sp Γ, p.funcs.lookup g = some fn ∧
-    q.funcs.lookup g = some (fn.params.map (·.1), .block sp fn.body) ∧
+    q.funcs.lookup g = some ((S.passed g).map (·.1) ++ fn.params.map (·.1), .block sp fn.body) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧
-    BasicParams p fn.params ks ∧
-    BasicCode p q S rs (paramCtx [[], []] fn.params ks) (.list fn.body) Γ
+    BasicParams p fn.params ks ∧ (∀ x ∈ fn.params, (S.passed g).lookup x.1 = none) ∧
+    BasicCode p q (S.within g) rs (paramCtx [[], (S.passed g).reverse] fn.params ks) (.list fn.body) Γ
 
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
@@ -65,20 +67,20 @@ theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : 
 /-- Each parameter is a new variable with the value of its argument. -/
 theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ∀ {vs : List Eval.Val} {ws : List TVal} {m : Store} {Γ : Ctx} {E : Eval.Env} {R : Env},
-      Vals p m ks vs ws → State p b m Γ E R →
+      (∀ x ∈ ps, S.start.shared.lookup x.1 = none) → Vals p m ks vs ws → State p b m Γ E R →
       ∃ R' m', bindParams p R (ps.zip (ws.map some)) m = some (.ok R', m') ∧
         State p b m' (paramCtx Γ ps ks) (((ps.map (·.1)).zip vs).reverse ++ E) R' := by
   induction h with
   | nil =>
-    intro vs ws m Γ E R hv s
+    intro vs ws m Γ E R _ hv s
     cases hv
     exact ⟨R, m, rfl, s⟩
   | @cons x te t k ps ks h1 h2 hT ht _ ih =>
-    intro vs ws m Γ E R hv s
+    intro vs ws m Γ E R hf hv s
     cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
     have ha := hv.assignable hk ht
-    obtain ⟨R₁, m₁, hd, s₁, _⟩ := s.declare h1 h2 ha.2 ht
-    obtain ⟨R₂, m₂, hb, s₂⟩ := ih (hvs.mono (.of_prefix (declare_prefix hd))) s₁
+    obtain ⟨R₁, m₁, hd, s₁, _⟩ := s.declare h1 ⟨h2, hf _ List.mem_cons_self⟩ ha.2 ht
+    obtain ⟨R₂, m₂, hb, s₂⟩ := ih (fun x h => hf x (List.mem_cons_of_mem _ h)) (hvs.mono (.of_prefix (declare_prefix hd))) s₁
     refine ⟨R₂, m₂, ?_, by simpa [paramCtx] using s₂⟩
     simp only [List.map_cons, List.zip_cons_cons]
     rw [bindParams]
@@ -172,7 +174,7 @@ theorem invoke_eq {fn : Func} {rs : List Kind} {ts : List Ty}
 - A variable that no code changes. `Spec/Eval.lean` keeps its value as it does
   for a constant, and `Spec/Run.lean` reads it from the store. The rule asks
   that the store `G` has that value after the package has started. -/
-inductive BasicName (p : Program) (q : Eval.Program) (G : Store) (x : String) : Kind → Prop where
+inductive BasicName (p : Program) (q : Eval.Program) (G : Start) (x : String) : Kind → Prop where
   | bool {d : Bool} : x = toString d → p.names.contains x = false → q.names.contains x = false →
     p.consts.lookup x = none → q.consts.lookup x = none → p.globals.lookup x = none →
     BasicName p q G x .bool
@@ -182,19 +184,20 @@ inductive BasicName (p : Program) (q : Eval.Program) (G : Store) (x : String) : 
   | untyped {e : Expr} {te : Option Expr} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
       {n : Nat} :
     p.consts.lookup x = some (none, e) → q.consts.lookup x = some (te, v) →
-      p.globals.lookup x = none → (∀ m, G <+: m → eval p n [p.globals] e m = some (.ok (w, t), m)) →
+      p.globals.lookup x = none → (∀ m, G.In m → eval p n [p.globals] e m = some (.ok (w, t), m)) →
       (∀ m, Has p m k v w t) → BasicName p q G x k
   | typed {e te : Expr} {te' : Option Expr} {k k' : Kind} {v : Eval.Val} {w : Memory.Val}
       {t s : Ty} {n : Nat} :
     p.consts.lookup x = some (some te, e) → q.consts.lookup x = some (te', v) →
-      p.globals.lookup x = none → (∀ m, G <+: m → eval p n [p.globals] e m = some (.ok (w, s), m)) →
+      p.globals.lookup x = none → (∀ m, G.In m → eval p n [p.globals] e m = some (.ok (w, s), m)) →
       (∀ m, Has p m k' v w s) → typeOf p te = some t → Holds p k t → Takes k k' →
       BasicName p q G x k
   | var {te : Option Expr} {k : Kind} {v : Eval.Val} {w : Memory.Val} {a : Nat} {t : Ty} :
     q.consts.lookup x = some (te, v) → p.globals.lookup x = some (a, t) →
-      load G { addr := a } = some w → Has p G k v w t → BasicName p q G x k
+      a ∉ G.changes → load G.store { addr := a } = some w → Has p G.store k v w t →
+        BasicName p q G x k
 
-theorem names_agree {q : Eval.Program}
+theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k) :
     NamesAgree p q S := by
   intro x k hx
@@ -244,55 +247,68 @@ theorem names_agree {q : Eval.Program}
     simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, if_false, hR, h2, pure_bind]
     rw [bind_apply, h4 m hm]
     simp [h6, ofOption, (ha m).1]
-  | @var te _ v w a t h2 h3 h4 h5 =>
+  | @var te _ v w a t h2 h3 hc h4 h5 =>
     refine ⟨v, w, t, 2, by simp [Eval.global, h2], fun m hm =>
-      ⟨h5.mono (.of_prefix hm), fun s R hR => ?_⟩⟩
+      ⟨h5.mono (hm.arrays arrays), fun s R hR => ?_⟩⟩
     rw [h3] at hR
     rw [eval]
     unfold operand
     simp [h1, hR, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads,
-      ofOption, load_prefix hm h4]
+      ofOption, load_kept hm hc h4]
 
-/-- Calls of basic functions agree, when the store has what the package has
-after it started. The code does not change the variables of the package. -/
-theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program}
-    (globals : ∀ r ∈ p.globals, (load S.start { addr := r.2.1 }).isSome)
+/-- Calls of basic functions agree, in each store that has what the package has
+after it started, up to the values of the variables that code changes. The
+functions of `S` do not change these variables. -/
+theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.start.NoArray)
+    (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q S.start x k)
     (structs : StructsAgree p q S) (len : LenAgrees p q S) (imports : ImportsAgree p q S)
     (funcs : ∀ g ks rs, S.funcs g = some (ks, rs) → BasicFunc p q S g ks rs) :
     ∀ f, CallsAgree p q S f := by
   intro f
-  have names := names_agree names
+  have names := names_agree arrays names
   induction f with
   | zero =>
     refine ⟨names, structs, len, imports, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, h2', fn, _, _, _, h3, _⟩ := funcs g ks k hS
-    exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ => ⟨0, trivial⟩⟩
+    exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, fun g ks k hS => ?_⟩
-    obtain ⟨h1, h2, h2', fn, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hb⟩ := funcs g ks k hS
-    refine ⟨h1, h2, h2', fn, h3, fun vs ws m hm hv => ?_⟩
+    obtain ⟨h1, h2, h2', fn, ts, sp, Γ, h3, h4, h5, h6, h7, h9, hps, hb⟩ := funcs g ks k hS
+    refine ⟨h1, h2, h2', fn, h3, fun ss vs ws m hm hsh hv => ?_⟩
     have hl := hv.length
     have hp := h9.length
-    have start : Vars p m [] [] p.globals := .nil fun r hr => by
-      obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp (globals r hr)
-      exact Option.isSome_iff_exists.mpr ⟨w, load_prefix hm hw⟩
-    have s : State p ⟨m, [], hm⟩ m [[], []] [] [[], p.globals] :=
-      ⟨by simpa using start, .function rfl,
-        ⟨List.prefix_refl _, by simp [Arrays]⟩, by simp⟩
-    obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hv s
-    obtain ⟨n, h⟩ := code_agrees hw ih hb s
+    have start : Vars p m (S.passed g).reverse ss.reverse p.globals :=
+      .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+    have s : State p (G := (S.within g).start) ⟨m, [], hm, [], by simp, by simp [Sigs.within]⟩ m
+        [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+      ⟨by simpa using start, .function (c := []) rfl,
+        ⟨.of_prefix (List.prefix_refl _), by simp [Arrays]⟩, by simp⟩
+    have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
+      rw [Sigs.within, lookup_reverse hsh.nodup]
+      exact hps x hx
+    have hzip : (((S.passed g).map (·.1) ++ fn.params.map (·.1)).zip (ss.map (·.2) ++ vs)).reverse =
+        ((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse := by
+      rw [← hsh.names, List.zip_append (by simp), List.reverse_append]
+      congr 2
+      induction ss with
+      | nil => rfl
+      | cons s ss ih => simp_all [List.zip_map']
+    obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hpr hv s
+    obtain ⟨n, h⟩ := code_agrees (S := S.within g) hw ih hb s
     refine ⟨n + 1, ?_⟩
-    simp only [applyFunc, h4, List.length_map, bne_iff_ne, ne_eq,
-      show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block]
-    simp only [List.append_nil, evalCode, runCode] at h
-    rcases hx : Eval.exec q f ((fn.params.map (·.1)).zip vs).reverse fn.body with
-      _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h ⊢
+    have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+    simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq,
+      show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block, hzip]
+    simp only [evalCode, runCode] at h
+    rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) fn.body with
+      _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
     · trivial
     · trivial
     · obtain ⟨R', m₂, us, h, hm, vs', rfl, hv⟩ := h
       obtain ⟨us', h, hr⟩ := (invoke_eq h5 h6 (by omega) hbind).2 h hv h7
-      exact ⟨us', m₂, h, ⟨vs', rfl, hr⟩, hm.1⟩
+      exact ⟨us', m₂, h, ⟨vs', rfl, hr⟩, hm.1.prefix⟩
     · obtain ⟨e, m₂, h⟩ := h
       exact ⟨e, m₂, (invoke_eq h5 h6 (by omega) hbind).1 h⟩
     · trivial
@@ -397,23 +413,25 @@ theorem start_globals (p : Program) (n : Nat) : SetsGlobals p (start p n) := by
   exact .pure p
 
 /-- A run from the source agrees too: `p₀` is the package before it starts, and
-`p` and `S.start` are the package and the store after that. -/
+`p` and `S.start` are the package and the store after that. `ss` has the first
+values of the variables that code changes. -/
 theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ : Program} {n₀ : Nat}
-    (hs : start p₀ n₀ [] = some (.ok p, S.start)) {g : String} {ks rs : List Kind}
-    (hS : S.funcs g = some (ks, rs)) (hb : BasicFunc p q S g ks rs) {vs : List Eval.Val}
-    {ws : List TVal} (hv : Vals p S.start ks vs ws) (f : Nat) :
-    ∃ n, match applyFunc q f g vs with
+    (hs : start p₀ n₀ [] = some (.ok p, S.start.store)) {g : String} {ks rs : List Kind}
+    (hS : S.funcs g = some (ks, rs)) (hb : BasicFunc p q S g ks rs) {ss : Eval.Env}
+    (hsh : Shared p S.start.store (S.passed g) ss) {vs : List Eval.Val}
+    {ws : List TVal} (hv : Vals p S.start.store ks vs ws) (f : Nat) :
+    ∃ n, match applyFunc q f g (ss.map (·.2) ++ vs) with
       | some (.ok v) => ∃ us m, run p₀ n g ws = some (.ok us, m) ∧ Returns p rs m v us
       | some (.error _) => ∃ e m, run p₀ n g ws = some (.error e, m)
       | none => True := by
   obtain ⟨_, _, _, fn, hfn, hcall⟩ := (calls f).2.2.2.2 g ks rs hS
   obtain ⟨_, _, _, fn', _, _, _, hfn', _, hd, _⟩ := hb
   obtain rfl : fn = fn' := Option.some.inj (hfn.symm.trans hfn')
-  obtain ⟨n, h⟩ := hcall vs ws S.start (List.prefix_refl _) hv
+  obtain ⟨n, h⟩ := hcall ss vs ws S.start.store (.of_prefix (List.prefix_refl _)) hsh hv
   have hlook : p₀.funcs.lookup g = some fn := by
     obtain ⟨gs, rfl⟩ := start_globals p₀ n₀ _ _ _ hs
     exact hfn
-  have key : ∀ {r}, invoke p n fn ws false S.start = some r →
+  have key : ∀ {r}, invoke p n fn ws false S.start.store = some r →
       run p₀ (max n₀ n) g ws = some r := by
     intro r hr
     have h1 := Le.of_succ (start_succ p₀) (Nat.le_max_left n₀ n) _ _ hs
@@ -423,7 +441,7 @@ theorem run_agrees {q : Eval.Program} (calls : ∀ f, CallsAgree p q S f) {p₀ 
     rw [bind_apply, h1]
     exact h2
   refine ⟨max n₀ n, ?_⟩
-  rcases hx : applyFunc q f g vs with _ | e | v <;> rw [hx] at h
+  rcases hx : applyFunc q f g (ss.map (·.2) ++ vs) with _ | e | v <;> rw [hx] at h
   · trivial
   · obtain ⟨e, m, h⟩ := h
     exact ⟨e, m, key h⟩

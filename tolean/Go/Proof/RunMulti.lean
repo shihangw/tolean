@@ -12,7 +12,7 @@ namespace tolean.Go.Run
 open tolean.Go.Syntax
 open tolean.Go.Memory (Panic Store load)
 
-variable {p : Program} {S : Sigs} {b : Base S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
+variable {p : Program} {S : Sigs} {b : Base p S.start} {m : Store} {E : Eval.Env} {κ : List Kind}
 
 theorem untuple_tupleVal : ∀ {vs : List Eval.Val}, vs ≠ [] →
     Eval.untuple vs.length (Eval.tupleVal vs) = some vs
@@ -41,27 +41,28 @@ theorem evalMulti_call (n : Nat) (R : Env) (s s' : Span) {g : String} (args : Li
 /-- A call with several results. -/
 theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p S.start Γ m E R) {s s' : Span} {g : String}
-    {args : List Expr} {as as' ks : List Kind} (hS : S.funcs g = some (as, ks)) (hΓ : Γ g = none)
+    {args : List Expr} {as as' ks : List Kind} (hS : S.funcs g = some (as, ks)) (hC : S.Callable g) (hΓ : Γ g = none)
     (h1 : args.length = as.length) (h2 : as'.length = as.length)
     (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
     (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
     ∃ n, Runs (Returns p ks) m (Eval.eval q f E (.call s (.ident s' g) args false))
       (evalMulti p n R [.call s (.ident s' g) args false]) := by
   obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2 g as ks hS
-  have hn := env.2 g
+  have hn := env.2.1 g
   rw [hΓ] at hn
+  obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
   have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
-      (Eval.evalList q f E args).andThen (applyFunc q f g) := by
+      (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
     rw [Eval.eval]
     simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
-    exact callFunc_eq q f E g args hs
+    exact callFunc_eq q f E g args hss
   rw [hE]
   refine Runs.shift ?_ 2 fun n => evalMulti_call n R s s' args (hn.2.trans hG) hfn
   exact Runs.bind (Runs.multi (args_agree env h1 h2
     (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))
     (Le.of_succ fun n => (grows p n).evalMulti R args)
     (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
-    fun vs ws m' hm hv => hcall vs ws m' (env.1.trans hm) hv
+    fun vs ws m' hm hv => hcall ss vs ws m' (env.1.grow hm) (hsh hm) hv
 
 /-- The values on the right of an assignment. -/
 theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
@@ -77,8 +78,8 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       · exact Runs.multi (list_agrees env h1
           fun i h h' _ env => eval_agrees calls (hb i h h') env)
       · simp
-  | call h0 hS hΓ h1 h2 ha ht =>
-    obtain ⟨n, h⟩ := results_agree calls env hS hΓ h1 h2 ha ht
+  | call h0 hS hC hΓ h1 h2 ha ht =>
+    obtain ⟨n, h⟩ := results_agree calls env hS hC hΓ h1 h2 ha ht
     refine ⟨n, ?_⟩
     rw [Eval.assignValues]
     rcases hx : Eval.eval q f E _ with _ | e | v <;> rw [hx] at h
@@ -209,7 +210,7 @@ theorem define_all (hw : p.impl.width = 64) : ∀ {ls : List Expr} {names : List
       exact h2
     · have hd' : x ∉ names ∧ (names.filter (· ≠ "_")).Nodup := by
         simpa [hx] using hd
-      obtain ⟨R₁, m₁, hdc, s₁, he₁⟩ := s.declare hx hne ha.2 hty
+      obtain ⟨R₁, m₁, hdc, s₁, he₁⟩ := s.declare hx ⟨hne, s.names.fresh hf⟩ ha.2 hty
       obtain ⟨h1, R', m', h2, s', he⟩ := define_all hw (Γ := Γ.declare x k.ofVar) hl (by simpa using hk)
         hc.2 hd'.2 (fun y h => by
           obtain ⟨h1, h2⟩ := hn y (List.mem_cons_of_mem _ h)
@@ -230,14 +231,14 @@ inductive Places (R : Env) : List String → List Operand → Prop where
       Places R (x :: xs) (.place { addr := a } [] t :: os)
 
 /-- Each name is blank or a variable of its kind. -/
-inductive Targets (Γ : Ctx) : List String → List Kind → Prop where
-  | nil : Targets Γ [] []
+inductive Targets (G : Start) (Γ : Ctx) : List String → List Kind → Prop where
+  | nil : Targets G Γ [] []
   | cons {x : String} {k : Kind} {xs : List String} {ks : List Kind} :
-    x = "_" ∨ Γ.flatten.lookup x = some k → Targets Γ xs ks → Targets Γ (x :: xs) (k :: ks)
+    x = "_" ∨ Γ.flatten.lookup x = some k ∧ G.Writes x → Targets G Γ xs ks → Targets G Γ (x :: xs) (k :: ks)
 
-theorem targets {Γ : Ctx} : ∀ {names : List String} {ks : List Kind}, names.length = ks.length →
+theorem targets {G : Start} {Γ : Ctx} : ∀ {names : List String} {ks : List Kind}, names.length = ks.length →
     (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
-      Γ.flatten.lookup names[i] = some ks[i]) → Targets Γ names ks
+      Γ.flatten.lookup names[i] = some ks[i] ∧ G.Writes names[i]) → Targets G Γ names ks
   | [], [], _, _ => .nil
   | _ :: _, _ :: _, hl, h => .cons (h 0 (by simp) (by simp)) (targets (by simpa using hl)
       fun i h1 h2 => h (i + 1) (by simpa using h1) (by simpa using h2))
@@ -245,7 +246,7 @@ theorem targets {Γ : Ctx} : ∀ {names : List String} {ks : List Kind}, names.l
   | _ :: _, [], hl, _ => by simp at hl
 
 theorem places {Γ : Ctx} {R : Env} (s : State p b m Γ E R) : ∀ {ls : List Expr}
-    {names : List String} {ks : List Kind}, Eval.lhsNames ls = some names → Targets Γ names ks →
+    {names : List String} {ks : List Kind}, Eval.lhsNames ls = some names → Targets S.start Γ names ks →
       ∃ os, operands p (ls.length + 1) R ls m = some (.ok os, m) ∧ Places R names os
   | [], _, _, hl, _ => by
     obtain rfl := Option.some.inj hl
@@ -264,7 +265,7 @@ theorem places {Γ : Ctx} {R : Env} (s : State p b m Γ E R) : ∀ {ls : List Ex
         simp
       rw [List.length_cons, operands, h1, pure_bind, bind_apply, ho]
       rfl
-    · obtain ⟨_, _, a, t, _, hR, _, _, h1, _⟩ := s.find (hx.resolve_left e) sx ls.length
+    · obtain ⟨_, _, a, t, _, hR, _, _, h1, _⟩ := s.find (hx.resolve_left e).1 sx ls.length
       refine ⟨_, ?_, .var e hR hp⟩
       rw [List.length_cons, operands, h1, pure_bind, bind_apply, ho]
       rfl
@@ -272,7 +273,7 @@ theorem places {Γ : Ctx} {R : Env} (s : State p b m Γ E R) : ∀ {ls : List Ex
 /-- Assign to the variables of `a, b = …` in both. -/
 theorem assign_all {Γ : Ctx} {R : Env} {names : List String} {os : List Operand}
     (h : Places R names os) : ∀ {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} {m : Store}
-      {E : Eval.Env}, Targets Γ names ks → Vals p m ks vs ws → State p b m Γ E R →
+      {E : Eval.Env}, Targets S.start Γ names ks → Vals p m ks vs ws → State p b m Γ E R →
       os.length = ws.length ∧ ∃ m' E', ((os.zip ws).forM (fun (o, v) => o.assign p v) : M Unit) m =
         some (.ok (), m') ∧ Eval.setAll E (Eval.bindings names vs) = some E' ∧ State p b m' Γ E' R := by
   induction h with
@@ -293,9 +294,9 @@ theorem assign_all {Γ : Ctx} {R : Env} {names : List String} {os : List Operand
     intro ks vs ws m E ht hv s
     cases ht with | cons hx' ht =>
     cases hv with | @cons _ _ v _ _ _ _ _ hk hh hv =>
-    have hΓ := hx'.resolve_left hx
+    obtain ⟨hΓ, hwr⟩ := hx'.resolve_left hx
     obtain ⟨_, _, _, _, hE, _⟩ := s.find hΓ default 0
-    obtain ⟨m₁, ho, s₁, har⟩ := s.assign_arrays hΓ hh hk hR
+    obtain ⟨m₁, ho, s₁, har⟩ := s.assign_arrays hΓ hwr hh hk hR
     obtain ⟨hl, m', E', h1, h2, s'⟩ := ih ht (hv.mono har) s₁
     refine ⟨by simp [hl], m', E', ?_, ?_, s'⟩
     · rw [List.zip_cons_cons, List.forM_eq_forM, List.forM_cons, bind_apply]
