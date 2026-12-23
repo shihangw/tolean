@@ -77,14 +77,16 @@ deriving Inhabited, Repr
 `n`. -/
 abbrev Store := List Object
 
-/-- The run-time panics of this file (Go specification, "Run-time
-panics"). -/
+/-- The run-time panics of the store and of integer operators (Go
+specification, "Run-time panics"). -/
 inductive Panic where
   | indexOutOfRange
   | sliceOutOfRange
   | makeSliceSize
   | nilDereference
   | nilMapWrite
+  | divideByZero
+  | negativeShift
 deriving DecidableEq, Repr
 
 /-! ### Locations -/
