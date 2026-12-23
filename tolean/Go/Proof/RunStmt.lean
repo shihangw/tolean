@@ -207,7 +207,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (eval p n R e >>= fun v => binary p (op.dropEnd 1).toString (w₀, t) v) :=
       Runs.bind (g := fun _ v => binary p (op.dropEnd 1).toString (w₀, t) v)
         (eval_agrees calls hb s.vars.env) (eval_mono R e) (fun _ => const_mono _)
-        fun v w m' _ hv => ⟨0, (binary_agrees hop' hk h₀ hv).evals⟩
+        fun v w m' hm hv => ⟨0, (binary_agrees hop' hk (h₀.mono (.of_prefix hm)) hv).evals⟩
     refine Ends.value hrun
       (fun le => .bind (eval_mono R e le) fun _ => .refl _) (fun _ => const_mono _)
       fun v w m' hm hv => ?_
@@ -222,7 +222,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [ho, pure_bind]
     rw [bind_apply, hr]
     cases h₀ with | @int i _ ht hi =>
-    have one : Has p .const (.int 1) (.int 1) .untypedInt := .const (by simp [InRange])
+    have one : Has p m .const (.int 1) (.int 1) .untypedInt := .const (by simp [InRange])
     have key : ∀ {o : BinOp} {sym : String} {j : Int}, BinOp.ofString? sym = some o →
         opKind o .int .const = some .int → Eval.operate o (.int i) (.int 1) = some (.ok (.int j)) →
         ∃ m', (binary p sym (.int i, t) (.int 1, .untypedInt) >>= fun v =>
@@ -322,7 +322,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun v _ _ le => .bind (Le.of_succ (fun n => (grows p n).execClauses R₁ v cs none) le)
           fun _ => .refl _) fun v w m₂ hm hv => ?_
       have s₁ := s₁.grow hm
-      obtain ⟨n, h⟩ := ihc v w.1 w.2 hv.1 hv.2 s₁
+      have hk : k.ofVar.scalar := by
+        cases tag with
+        | none => obtain rfl : k = .bool := ht; rfl
+        | some _ => exact ofVar_scalar ht.2
+      obtain ⟨n, h⟩ := ihc v w.1 w.2 (hv.1.any hk) hv.2 s₁
       have h := h.leave (.refl _ _) ⟨m₂, s₁⟩
       simp only [evalCode, runCode, leave_leave, map_eq_pure_bind, bind_assoc, pure_bind,
         bind_pure] at h
@@ -389,9 +393,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         rw [hn]
         simp [s.names]
       have hcong : Eval.eval q f E stop = Eval.eval q f ((x, .int lo) :: E) stop := by
-        refine bound_congr hb hr hlen fun n hn => ?_
-        have : n ≠ x := fun e => hx (e ▸ hn)
-        simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
+        refine bound_congr hb hr hlen (fun n hn => ?_) fun n k hk _ => ?_
+        · have : n ≠ x := fun e => hx (e ▸ hn)
+          simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this]
+        · have : n ≠ x := by rintro rfl; simp at hk
+          exact .inl (by simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this])
       simp only [Eval.withValue_ok]
       rw [hcong]
       refine run_step Closed.stable hmono

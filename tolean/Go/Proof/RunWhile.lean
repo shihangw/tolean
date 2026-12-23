@@ -87,17 +87,17 @@ def Code.on (v : Eval.Val) : Code → Code
   | c => c
 
 /-- Each kind that is not a struct has a type and a value. -/
-theorem kind_value (p : Program) {k : Kind} (hk : ∀ ks, k ≠ .strct ks) :
-    ∃ v w t, Has p k.ofVar v w t ∧ Holds p k.ofVar t := by
+theorem kind_value (p : Program) {k : Kind} (hk : k.scalar) :
+    ∃ v w t, (∀ m, Has p m k.ofVar v w t) ∧ Holds p k.ofVar t := by
   have h : ∃ t, Holds p k.ofVar t := by
     cases k with
     | int | const => exact ⟨.num "int" true 64, "int", rfl⟩
     | bool => exact ⟨.bool, rfl⟩
     | str => exact ⟨.string, rfl⟩
-    | strct ks => exact absurd rfl (hk ks)
+    | strct | slice => cases hk
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has ht
-  exact ⟨_, w, t, hv, ht⟩
+  exact ⟨_, w, t, hv.any (m := []) (ofVar_scalar hk), ht⟩
 
 theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
     (h : BasicCode p q S κ Γ c Γ') : c.continues = false → ∀ {v : Eval.Val} {E E' : Eval.Env},
@@ -190,7 +190,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c : Code}
         obtain ⟨_, h⟩ := leave_cont (catchBrk_cont h)
         obtain ⟨_, _, _, hv, ht'⟩ := kind_value p (k := k) (by
           cases tag with
-          | none => obtain rfl : k = .bool := ht; simp
+          | none => obtain rfl : k = .bool := ht; rfl
           | some _ => exact ht.2)
         exact ihc _ _ _ hv ht' (by simpa [Code.continues] using hc) (congrArg (leave _) h)
       · cases h
@@ -370,7 +370,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
     (hf : (Eval.whileForm sp none (some (.binary sc "<" (.ident sx x) stop)) none sb ss).isSome)
     (hr : Eval.boundReads stop = some reads)
     (safe : Eval.countedStatementsSafe (Eval.whileIndex x :: reads) ss)
-    (hlen : "len" ∈ reads → S.funcs "len" = none)
+    (hlen : LenBuiltin q S reads)
     (hn : Proof.Unused.NoState q (Eval.whileIndex x))
     (hs : Eval.whileIndex x ∉ Eval.stmtsIdents ss) (hΓ : Γ.flatten.lookup x = some .int)
     (hb : Basic S (Γ.flatten.lookup ·) stop k) (hk : opKind .lt .int k = some .bool)
@@ -443,7 +443,8 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
       have hw : wrap64 (i + 1) = i + 1 := wrap64_eq (by unfold InRange at *; omega)
       have hst' : Eval.eval q f (E'.drop (E'.length - E.length)) stop = some (.ok (.int hi)) := by
         rw [← hst]
-        exact bound_congr hb hr hlen fun n hn' => (hkeep n).1 (by simp [hn'])
+        exact (bound_congr hb hr hlen (fun n hn' => ((hkeep n).1 (by simp [hn'])).symm)
+          fun n _ _ hn' => (hkeep n).2 (by simp [hn'])).symm
       have hnext : (E'.drop (E'.length - E.length)).lookup x = some (.int (i + 1)) := by
         obtain ⟨as, s₁', s₂', he, hsafe, _⟩ := whileForm_inv hf
         rw [he] at hx'

@@ -47,16 +47,30 @@ theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p
   | nil => rfl
   | cons _ _ _ _ _ ih => simp [ih]
 
-theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p ks vs ws) :
+theorem Vals.length {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p m ks vs ws) :
     vs.length = ks.length ∧ ws.length = ks.length := by
   induction h with
   | nil => exact ⟨rfl, rfl⟩
   | cons _ _ _ ih => simp [ih]
 
+theorem declare_prefix {R R' : Env} {x : String} {w : Memory.Val} {t : Ty} {m' : Store}
+    (h : Run.declare R x w t m = some (.ok R', m')) : m <+: m' := by
+  unfold Run.declare at h
+  split at h
+  · simp only [pure_apply, Option.some.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ List.prefix_refl _
+  · rw [bind_apply, pure_apply] at h
+    dsimp only at h
+    rw [bind_apply] at h
+    have ha : allocate (.var w) m = some (.ok m.length, m ++ [.var w]) := rfl
+    rw [ha] at h
+    cases R <;> simp only [pure_apply, Option.some.injEq, Prod.mk.injEq] at h <;>
+      exact h.2 ▸ List.prefix_append _ _
+
 /-- Each parameter is a new variable with the value of its argument. -/
 theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ∀ {vs : List Eval.Val} {ws : List TVal} {m : Store} {Γ : Ctx} {E : Eval.Env} {R : Env},
-      Vals p ks vs ws → State p b m Γ E R →
+      Vals p m ks vs ws → State p b m Γ E R →
       ∃ R' m', bindParams p R (ps.zip (ws.map some)) m = some (.ok R', m') ∧
         State p b m' (paramCtx Γ ps ks) (((ps.map (·.1)).zip vs).reverse ++ E) R' := by
   induction h with
@@ -69,7 +83,7 @@ theorem params_agree {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks
     cases hv with | @cons _ k' v w u _ vs ws hk hv hvs =>
     have ha := hv.assignable hk ht
     obtain ⟨R₁, m₁, hd, s₁, _⟩ := s.declare h1 h2 ha.2 ht
-    obtain ⟨R₂, m₂, hb, s₂⟩ := ih hvs s₁
+    obtain ⟨R₂, m₂, hb, s₂⟩ := ih (hvs.mono (.of_prefix (declare_prefix hd))) s₁
     refine ⟨R₂, m₂, ?_, by simpa [paramCtx] using s₂⟩
     simp only [List.map_cons, List.zip_cons_cons]
     rw [bindParams]
@@ -89,7 +103,7 @@ theorem invoke_eq {fn : Func} {te : Expr} {t : Ty} {k : Kind} (hg : p.globals = 
     {r : Except Panic TVal × Store}
     (h : (execList p n R fn.body >>= results p t) m' = some r) :
     invokeOne p (n + 1) fn ws m = some r := by
-  obtain ⟨z, hz, hz'⟩ := zero_has h4
+  obtain ⟨z, hz, hz'⟩ := zero_has (m := m) h4
   have hz' := (hz'.assignable (.inl rfl) h4).1
   unfold invokeOne
   rw [invoke]
@@ -124,11 +138,11 @@ inductive BasicName (p : Program) (q : Eval.Program) (x : String) : Kind → Pro
   | untyped {e : Expr} {te : Option Expr} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
       {n : Nat} :
     p.consts.lookup x = some (none, e) → q.consts.lookup x = some (te, v) →
-      (∀ m, eval p n [[]] e m = some (.ok (w, t), m)) → Has p k v w t → BasicName p q x k
+      (∀ m, eval p n [[]] e m = some (.ok (w, t), m)) → (∀ m, Has p m k v w t) → BasicName p q x k
   | typed {e te : Expr} {te' : Option Expr} {k k' : Kind} {v : Eval.Val} {w : Memory.Val}
       {t s : Ty} {n : Nat} :
     p.consts.lookup x = some (some te, e) → q.consts.lookup x = some (te', v) →
-      (∀ m, eval p n [[]] e m = some (.ok (w, s), m)) → Has p k' v w s → typeOf p te = some t →
+      (∀ m, eval p n [[]] e m = some (.ok (w, s), m)) → (∀ m, Has p m k' v w s) → typeOf p te = some t →
       Holds p k t → Takes k k' → BasicName p q x k
 
 theorem names_agree (hg : p.globals = []) {q : Eval.Program}
@@ -144,7 +158,7 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
     rfl
   cases h with
   | @bool d hd h2 h3 h4 h5 =>
-    refine ⟨.bool d, .bool d, .untypedBool, 2, ?_, .bool (.inr rfl), run fun s R m hR => ?_⟩
+    refine ⟨.bool d, .bool d, .untypedBool, 2, ?_, fun _ => .bool (.inr rfl), run fun s R m hR => ?_⟩
     · simp only [Eval.global, h5, Eval.predeclared, h3]
       cases d <;> subst hd <;> rfl
     · have h2 : ¬x ∈ p.names := by simpa using h2
@@ -162,27 +176,28 @@ theorem names_agree (hg : p.globals = []) {q : Eval.Program}
     rw [bind_apply, h4]
     rfl
   | @typed e te te' _ k' v w t s n h2 h3 h4 h5 h6 h7 h8 =>
-    have ha := h5.assignable h8 h7
-    refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], ha.2, run fun s R m hR => ?_⟩
+    have ha := fun m => (h5 m).assignable h8 h7
+    refine ⟨v, w, t, n + 2, by simp [Eval.global, h3], fun m => (ha m).2, run fun s R m hR => ?_⟩
     rw [operand.eq_def]
     simp only [beq_eq_false_iff_ne.mpr h1, Bool.false_eq_true, if_false, hR, h2, hg, pure_bind]
     rw [bind_apply, h4]
-    simp [h6, ofOption, ha.1]
+    simp [h6, ofOption, (ha m).1]
 
 /-- Calls of basic functions agree. `p` has no package variables. -/
 theorem calls_agree (hw : p.impl.width = 64) (hg : p.globals = []) {q : Eval.Program}
     (names : ∀ x k, S.names x = some k → x ≠ "_" ∧ BasicName p q x k)
-    (structs : StructsAgree p q S) (funcs : ∀ g ks k, S.funcs g = some (ks, k) → BasicFunc p q S g ks k) :
+    (structs : StructsAgree p q S) (len : LenAgrees p q S)
+    (funcs : ∀ g ks k, S.funcs g = some (ks, k) → BasicFunc p q S g ks k) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree hg names
   induction f with
   | zero =>
-    refine ⟨names, structs, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, _, _, _, _, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, fn, h3, fun _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
-    refine ⟨names, structs, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, fun g ks k hS => ?_⟩
     obtain ⟨h1, h2, fn, te, t, sp, Γ, h3, h4, h5, h6, h7, h8, h9, hb⟩ := funcs g ks k hS
     refine ⟨h1, h2, fn, h3, fun vs ws m hv => ?_⟩
     have hl := hv.length
