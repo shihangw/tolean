@@ -72,13 +72,13 @@ private def at_ := "func F(s string, i int) int { return int(s[i]) }"
   (panics .indexOutOfRange)
 #guard check at_ [.str "abc", .int (-1)] (panics .indexOutOfRange)
 #guard check at_ [.str "", .int 0] (panics .indexOutOfRange)
--- Go evaluates operands from left to right, so the first failing check panics.
-#guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
+-- An index and a division are operands of one `+`, and Go does not say which
+-- comes first. Within `s[i] / s[j]` the division is after both.
+#guard refused "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
+#guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) }"
   [.str "ab\x00", .int 0, .int 9] (panics .indexOutOfRange)
-#guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
+#guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) }"
   [.str "ab\x00", .int 1, .int 2] (panics .divideByZero)
-#guard check "func F(s string, i int, j int) int { return int(s[i]) / int(s[j]) + j / i }"
-  [.str "ab\x00", .int 7, .int 2] (panics .indexOutOfRange)
 #guard check "func F(s string, i int) int { x := 0; if i < len(s) { x = int(s[i]) }; return x }"
   [.str "a", .int 4] (ok 0)
 -- Strings compare bytewise: "é" is 0xC3 0xA9, above "z".

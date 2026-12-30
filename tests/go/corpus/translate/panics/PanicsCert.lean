@@ -485,11 +485,12 @@ theorem Quo_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Panics.Quo x0 x1)) := by
   go_link [ir, _root_.Panics.Quo]
 
-/-- `Quo` returns what the interpreter returns for the same call. -/
-theorem Quo_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Quo" [Val.int x0, Val.int x1] =
+/-- `Quo` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Quo_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Quo" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Panics.Quo x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Quo" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Quo" _ _ _
     (by rw [translated]; exact Quo_link x0 x1)
 
 theorem Average_link (x0 : Int) (x1 : Int) :
@@ -497,11 +498,12 @@ theorem Average_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Panics.Average x0 x1)) := by
   go_link [ir, _root_.Panics.Quo, _root_.Panics.Average]
 
-/-- `Average` returns what the interpreter returns for the same call. -/
-theorem Average_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Average" [Val.int x0, Val.int x1] =
+/-- `Average` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Average_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Average" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Panics.Average x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Average" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Average" _ _ _
     (by rw [translated]; exact Average_link x0 x1)
 
 theorem Scaled_link (x0 : Int) (x1 : Int) :
@@ -509,11 +511,12 @@ theorem Scaled_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Panics.Scaled x0 x1)) := by
   go_link [ir, _root_.Panics.Quo, _root_.Panics.Average, _root_.Panics.Scaled]
 
-/-- `Scaled` returns what the interpreter returns for the same call. -/
-theorem Scaled_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Scaled" [Val.int x0, Val.int x1] =
+/-- `Scaled` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Scaled_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Scaled" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Panics.Scaled x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Scaled" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Scaled" _ _ _
     (by rw [translated]; exact Scaled_link x0 x1)
 
 end PanicsCert

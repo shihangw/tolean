@@ -70,5 +70,5 @@
   ["semantics", "certificate:Scaled"],
   ["certificate:Scaled", "translator"]],
  "certificate":
- {"sha256": "a39a727e32c69846a575462d9c8b1435d4dc69e7d00f3a51258ed3a753881e19",
+ {"sha256": "e3d09f13e55116af5dc4c59afac3c58482b3b8a6d8625b71d239bb722e6c18c8",
   "path": "corpus/translate/panics/PanicsCert.lean"}}

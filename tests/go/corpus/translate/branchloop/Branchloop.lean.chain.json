@@ -48,5 +48,5 @@
   ["semantics", "certificate:Sum"],
   ["certificate:Sum", "translator"]],
  "certificate":
- {"sha256": "0eeb8d9c4ba03612959da173a81ac6796d11b6e789e7dd027495dc5d6c8211ea",
+ {"sha256": "d618f6b65e5676c78a9bb3f10f0b18e96fd7efaa8f5a7d2a0317b01be3607dfc",
   "path": "corpus/translate/branchloop/BranchloopCert.lean"}}

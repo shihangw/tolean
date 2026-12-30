@@ -412,11 +412,12 @@ theorem Point.Manhattan_link (x0 : _root_.Methods.Point) :
       some (.ok (Val.int (_root_.Methods.Point.Manhattan x0))) := by
   go_link [ir, _root_.Methods.Point.Manhattan, enc.Point, eq.Point]
 
-/-- `Point.Manhattan` returns what the interpreter returns for the same call. -/
-theorem Point.Manhattan_cert (x0 : _root_.Methods.Point) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Point.Manhattan" [enc.Point x0] =
+/-- `Point.Manhattan` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Point.Manhattan_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Methods.Point) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Point.Manhattan" [enc.Point x0] =
       some (.ok (Val.int (_root_.Methods.Point.Manhattan x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Point.Manhattan" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Point.Manhattan" _ _ _
     (by rw [translated]; exact Point.Manhattan_link x0)
 
 theorem Point.Add_link (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
@@ -424,11 +425,12 @@ theorem Point.Add_link (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
       some (.ok (enc.Point (_root_.Methods.Point.Add x0 x1))) := by
   go_link [ir, _root_.Methods.Point.Manhattan, _root_.Methods.Point.Add, enc.Point, eq.Point]
 
-/-- `Point.Add` returns what the interpreter returns for the same call. -/
-theorem Point.Add_cert (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Point.Add" [enc.Point x0, enc.Point x1] =
+/-- `Point.Add` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Point.Add_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Methods.Point) (x1 : _root_.Methods.Point) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Point.Add" [enc.Point x0, enc.Point x1] =
       some (.ok (enc.Point (_root_.Methods.Point.Add x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Point.Add" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Point.Add" _ _ _
     (by rw [translated]; exact Point.Add_link x0 x1)
 
 theorem Distance_link (x0 : Int) (x1 : Int) :
@@ -436,11 +438,12 @@ theorem Distance_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Methods.Distance x0 x1))) := by
   go_deep_link [ir, _root_.Methods.Point.Manhattan, _root_.Methods.Point.Add, _root_.Methods.Distance, enc.Point, eq.Point]
 
-/-- `Distance` returns what the interpreter returns for the same call. -/
-theorem Distance_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Distance" [Val.int x0, Val.int x1] =
+/-- `Distance` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Distance_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Distance" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Methods.Distance x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Distance" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Distance" _ _ _
     (by rw [translated]; exact Distance_link x0 x1)
 
 end MethodsCert

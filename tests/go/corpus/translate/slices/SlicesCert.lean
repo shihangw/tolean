@@ -1131,11 +1131,12 @@ theorem Second_link (x0 : (List Int)) :
       some (encExcept Val.int (_root_.Slices.Second x0)) := by
   go_link [ir, _root_.Slices.Second]
 
-/-- `Second` returns what the interpreter returns for the same call. -/
-theorem Second_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Second" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Second` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Second_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Second" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (encExcept Val.int (_root_.Slices.Second x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Second" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Second" _ _ _
     (by rw [translated]; exact Second_link x0)
 
 theorem Count_link (x0 : (List String)) :
@@ -1143,11 +1144,12 @@ theorem Count_link (x0 : (List String)) :
       some (.ok (Val.int (_root_.Slices.Count x0))) := by
   go_link [ir, _root_.Slices.Second, _root_.Slices.Count]
 
-/-- `Count` returns what the interpreter returns for the same call. -/
-theorem Count_cert (x0 : (List String)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Count" [(fun xs => Val.slice (xs.map Val.str)) x0] =
+/-- `Count` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Count_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List String)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Count" [(fun xs => Val.slice (xs.map Val.str)) x0] =
       some (.ok (Val.int (_root_.Slices.Count x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Count" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Count" _ _ _
     (by rw [translated]; exact Count_link x0)
 
 theorem Squares_link (x0 : Int) :
@@ -1155,11 +1157,12 @@ theorem Squares_link (x0 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Squares x0))) := by
   go_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares]
 
-/-- `Squares` returns what the interpreter returns for the same call. -/
-theorem Squares_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Squares" [Val.int x0] =
+/-- `Squares` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Squares_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Squares" [Val.int x0] =
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Squares x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Squares" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Squares" _ _ _
     (by rw [translated]; exact Squares_link x0)
 
 theorem Pick_link (x0 : (List Bool)) (x1 : Int) :
@@ -1167,11 +1170,12 @@ theorem Pick_link (x0 : (List Bool)) (x1 : Int) :
       some (encExcept Val.str (_root_.Slices.Pick x0 x1)) := by
   go_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick]
 
-/-- `Pick` returns what the interpreter returns for the same call. -/
-theorem Pick_cert (x0 : (List Bool)) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pick" [(fun xs => Val.slice (xs.map Val.bool)) x0, Val.int x1] =
+/-- `Pick` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pick_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Bool)) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pick" [(fun xs => Val.slice (xs.map Val.bool)) x0, Val.int x1] =
       some (encExcept Val.str (_root_.Slices.Pick x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Pick" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pick" _ _ _
     (by rw [translated]; exact Pick_link x0 x1)
 
 open tolean in
@@ -1238,11 +1242,12 @@ theorem Evens_link (x0 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Evens x0))) := by
   go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, Evens_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Evens` returns what the interpreter returns for the same call. -/
-theorem Evens_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Evens" [Val.int x0] =
+/-- `Evens` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Evens_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Evens" [Val.int x0] =
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Evens x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Evens" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Evens" _ _ _
     (by rw [translated]; exact Evens_link x0)
 
 open tolean in
@@ -1361,11 +1366,12 @@ theorem Scale_link (x0 : Int) :
       some (encExcept (fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Scale x0)) := by
   go_deep_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Scale, Evens_loop1, Scale_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Scale` returns what the interpreter returns for the same call. -/
-theorem Scale_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Scale" [Val.int x0] =
+/-- `Scale` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Scale_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Scale" [Val.int x0] =
       some (encExcept (fun xs => Val.slice (xs.map Val.int)) (_root_.Slices.Scale x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Scale" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Scale" _ _ _
     (by rw [translated]; exact Scale_link x0)
 
 open tolean in
@@ -1420,11 +1426,12 @@ theorem Rows_link (x0 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Slices.Rows x0))) := by
   go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Rows, Evens_loop1, Rows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Rows` returns what the interpreter returns for the same call. -/
-theorem Rows_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Rows" [Val.int x0] =
+/-- `Rows` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Rows_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Rows" [Val.int x0] =
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Slices.Rows x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Rows" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Rows" _ _ _
     (by rw [translated]; exact Rows_link x0)
 
 open tolean in
@@ -1468,11 +1475,12 @@ theorem Rest_link (x0 : (List Int)) (x1 : Int) :
       some (encExcept Val.int (_root_.Slices.Rest x0 x1)) := by
   go_loop_link [ir, _root_.Slices.Second, _root_.Slices.Count, _root_.Slices.Squares, _root_.Slices.Pick, _root_.Slices.Evens, _root_.Slices.Rows, _root_.Slices.Rest, Evens_loop1, Rows_loop1, Rest_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Rest` returns what the interpreter returns for the same call. -/
-theorem Rest_cert (x0 : (List Int)) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Rest" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
+/-- `Rest` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Rest_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Rest" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Slices.Rest x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Rest" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Rest" _ _ _
     (by rw [translated]; exact Rest_link x0 x1)
 
 end SlicesCert

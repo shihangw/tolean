@@ -431,11 +431,12 @@ theorem Quo_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Divide.Quo x0 x1)) := by
   go_link [ir, _root_.Divide.Quo]
 
-/-- `Quo` returns what the interpreter returns for the same call. -/
-theorem Quo_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Quo" [Val.int x0, Val.int x1] =
+/-- `Quo` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Quo_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Quo" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Divide.Quo x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Quo" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Quo" _ _ _
     (by rw [translated]; exact Quo_link x0 x1)
 
 theorem Rem_link (x0 : Int) (x1 : Int) :
@@ -443,11 +444,12 @@ theorem Rem_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Divide.Rem x0 x1)) := by
   go_link [ir, _root_.Divide.Quo, _root_.Divide.Rem]
 
-/-- `Rem` returns what the interpreter returns for the same call. -/
-theorem Rem_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Rem" [Val.int x0, Val.int x1] =
+/-- `Rem` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Rem_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Rem" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Divide.Rem x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Rem" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Rem" _ _ _
     (by rw [translated]; exact Rem_link x0 x1)
 
 theorem Mean_link (x0 : Int) (x1 : Int) :
@@ -455,11 +457,12 @@ theorem Mean_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Divide.Mean x0 x1)) := by
   go_link [ir, _root_.Divide.Quo, _root_.Divide.Rem, _root_.Divide.Mean]
 
-/-- `Mean` returns what the interpreter returns for the same call. -/
-theorem Mean_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Mean" [Val.int x0, Val.int x1] =
+/-- `Mean` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Mean_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Mean" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Divide.Mean x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Mean" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Mean" _ _ _
     (by rw [translated]; exact Mean_link x0 x1)
 
 theorem Ratio_link (x0 : Int) (x1 : Int) :
@@ -467,11 +470,12 @@ theorem Ratio_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Divide.Ratio x0 x1)) := by
   go_link [ir, _root_.Divide.Quo, _root_.Divide.Rem, _root_.Divide.Mean, _root_.Divide.Ratio]
 
-/-- `Ratio` returns what the interpreter returns for the same call. -/
-theorem Ratio_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Ratio" [Val.int x0, Val.int x1] =
+/-- `Ratio` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Ratio_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Ratio" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Divide.Ratio x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Ratio" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Ratio" _ _ _
     (by rw [translated]; exact Ratio_link x0 x1)
 
 theorem Halve_link (x0 : Int) :
@@ -479,11 +483,12 @@ theorem Halve_link (x0 : Int) :
       some (.ok (Val.int (_root_.Divide.Halve x0))) := by
   go_link [ir, _root_.Divide.Quo, _root_.Divide.Rem, _root_.Divide.Mean, _root_.Divide.Ratio, _root_.Divide.Halve]
 
-/-- `Halve` returns what the interpreter returns for the same call. -/
-theorem Halve_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Halve" [Val.int x0] =
+/-- `Halve` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Halve_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Halve" [Val.int x0] =
       some (.ok (Val.int (_root_.Divide.Halve x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Halve" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Halve" _ _ _
     (by rw [translated]; exact Halve_link x0)
 
 end DivideCert

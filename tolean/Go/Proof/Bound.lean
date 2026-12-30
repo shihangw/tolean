@@ -277,7 +277,7 @@ theorem setIndex_slice {old vi ve w : Eval.Val} (h : Eval.setIndex old vi ve = s
     · simp at h
   · simp at h
 
-variable (p : Eval.Program) (fuel : Nat) (K : List String) (ρ0 : Eval.Env)
+variable (p : Eval.Ordered) (fuel : Nat) (K : List String) (ρ0 : Eval.Env)
 
 theorem ret_one (sp : Span) (e : Expr) (ρ : Eval.Env) (o : Eval.Outcome)
     (_safe : Eval.countedBodySafe K (.ret sp [e]) = true) (_hk : Keep K ρ0 ρ)
@@ -368,7 +368,7 @@ theorem assign_index (sp si sx : Span) (x : String) (i e : Expr) (ρ : Eval.Env)
     split at h
     · simp at h
     · next old hold =>
-      split at h <;> (
+      (
         unfold Eval.withValue at h
         split at h
         · simp at h
@@ -561,27 +561,18 @@ end
 def RelR (a b : tolean.Core.Res Eval.Val Eval.Val) : Prop :=
   a = b ∨ ∃ vs ws, a = some (.ok (.slice vs)) ∧ b = some (.ok (.slice ws)) ∧ ws.length = vs.length
 
-theorem rel_operate (o : Eval.BinOp) (ho : o = .add ∨ o = .sub ∨ o = .mul)
+theorem rel_operate (o : Eval.BinOp) (ho : o = .add ∨ o = .sub ∨ o = .mul) (late : Bool)
     {a0 a1 b0 b1 : tolean.Core.Res Eval.Val Eval.Val} (ha : RelR a0 a1) (hb : RelR b0 b1) :
-    RelR (a0.andThen fun x => b0.andThen fun y => Eval.operate o x y)
-      (a1.andThen fun x => b1.andThen fun y => Eval.operate o x y) := by
+    RelR ((Eval.both late a0 b0).andThen fun v => Eval.operate o v.1 v.2)
+      ((Eval.both late a1 b1).andThen fun v => Eval.operate o v.1 v.2) := by
   left
-  rcases ha with rfl | ⟨vs, ws, rfl, rfl, -⟩
-  · rcases hb with rfl | ⟨vs', ws', rfl, rfl, -⟩
-    · rfl
-    · rcases a0 with _ | _ | x
-      · rfl
-      · rfl
-      · simp only [tolean.Core.Res.andThen]
-        rcases ho with rfl | rfl | rfl <;> cases x <;> rfl
-  · simp only [tolean.Core.Res.andThen]
-    rcases hb with rfl | ⟨vs', ws', rfl, rfl, -⟩
-    · rcases b0 with _ | _ | y
-      · rfl
-      · rfl
-      · simp only
-        rcases ho with rfl | rfl | rfl <;> cases y <;> rfl
-    · rcases ho with rfl | rfl | rfl <;> rfl
+  rcases ha with rfl | ⟨vs, ws, rfl, rfl, -⟩ <;> rcases hb with rfl | ⟨vs', ws', rfl, rfl, -⟩
+  · rfl
+  · rcases a0 with _ | _ | x <;> cases late <;> try rfl
+    all_goals rcases ho with rfl | rfl | rfl <;> cases x <;> rfl
+  · rcases b0 with _ | _ | y <;> cases late <;> try rfl
+    all_goals rcases ho with rfl | rfl | rfl <;> cases y <;> rfl
+  · cases late <;> rcases ho with rfl | rfl | rfl <;> rfl
 
 /-- The bound `e`, whose names `reads` the body keeps (`Keep`), has the same
 value in `ρ` as in `ρ0`, up to the contents of a slice whose length it reads. -/
@@ -639,9 +630,9 @@ theorem bound_rel (ρ : Eval.Env) (hk : Keep K ρ0 ρ) (e : Expr) (reads : List 
           simp only [Bool.or_eq_true, beq_iff_eq] at hop
           simp only [Eval.eval]
           rcases hop with (rfl | rfl) | rfl
-          · exact rel_operate .add (by simp) iha ihb
-          · exact rel_operate .sub (by simp) iha ihb
-          · exact rel_operate .mul (by simp) iha ihb
+          · exact rel_operate .add (by simp) _ iha ihb
+          · exact rel_operate .sub (by simp) _ iha ihb
+          · exact rel_operate .mul (by simp) _ iha ihb
     · simp at hb
   · simp at hb
 termination_by sizeOf e

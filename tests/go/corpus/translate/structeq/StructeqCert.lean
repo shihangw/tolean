@@ -193,11 +193,12 @@ theorem Same_link (x0 : _root_.Structeq.Pair) (x1 : _root_.Structeq.Pair) :
       some (.ok (Val.bool (_root_.Structeq.Same x0 x1))) := by
   go_link [ir, _root_.Structeq.Same, enc.Pair, enc.Tally, eq.Pair, eq.Tally]
 
-/-- `Same` returns what the interpreter returns for the same call. -/
-theorem Same_cert (x0 : _root_.Structeq.Pair) (x1 : _root_.Structeq.Pair) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Same" [enc.Pair x0, enc.Pair x1] =
+/-- `Same` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Same_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Structeq.Pair) (x1 : _root_.Structeq.Pair) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Same" [enc.Pair x0, enc.Pair x1] =
       some (.ok (Val.bool (_root_.Structeq.Same x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Same" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Same" _ _ _
     (by rw [translated]; exact Same_link x0 x1)
 
 theorem SameTally_link (x0 : _root_.Structeq.Tally) (x1 : _root_.Structeq.Tally) :
@@ -205,11 +206,12 @@ theorem SameTally_link (x0 : _root_.Structeq.Tally) (x1 : _root_.Structeq.Tally)
       some (.ok (Val.bool (_root_.Structeq.SameTally x0 x1))) := by
   go_link [ir, _root_.Structeq.Same, _root_.Structeq.SameTally, enc.Pair, enc.Tally, eq.Pair, eq.Tally]
 
-/-- `SameTally` returns what the interpreter returns for the same call. -/
-theorem SameTally_cert (x0 : _root_.Structeq.Tally) (x1 : _root_.Structeq.Tally) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "SameTally" [enc.Tally x0, enc.Tally x1] =
+/-- `SameTally` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem SameTally_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Structeq.Tally) (x1 : _root_.Structeq.Tally) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "SameTally" [enc.Tally x0, enc.Tally x1] =
       some (.ok (Val.bool (_root_.Structeq.SameTally x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "SameTally" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "SameTally" _ _ _
     (by rw [translated]; exact SameTally_link x0 x1)
 
 end StructeqCert

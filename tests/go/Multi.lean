@@ -54,9 +54,11 @@ private def panics (m : tolean.Go.Panic) : Except Val Val := .error (.panic m)
   [.int 3, .str "x"] (.ok (.pair (.int 4) (.pair (.bool true) (.str "xx"))))
 #guard check "func F(a int, b int) (int, int) { return a, b / a }" [.int 0, .int 3]
   (panics .divideByZero)
--- Go fixes the order of calls only, and gc may test a later value's divisor
--- before an earlier value's index, so at most one value may panic.
-#guard refused "func F(a int, b int) (int, int) { return a / b, b / a }"
+-- Go fixes the order of calls only, so two values may panic only in the same way.
+#guard check "func F(a int, b int) (int, int) { return a / b, b / a }" [.int 0, .int 3]
+  (panics .divideByZero)
+#guard check "func F(a int, b int) (int, int) { return a / b, b / a }" [.int 3, .int 0]
+  (panics .divideByZero)
 #guard refused "func F(s string, i int, b int) (int, int) { return int(s[i]), i / b }"
 #guard refused "func F(s string, i int, b int) int { x, y := int(s[i]), i / b; return x + y }"
 -- `a, b = b, a` swaps: every value is evaluated before any is assigned.

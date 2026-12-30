@@ -440,11 +440,12 @@ theorem Origin_link  :
       some (.ok (enc.Point (_root_.Structs.Origin))) := by
   go_link [ir, _root_.Structs.Origin, enc.Point, enc.Account, eq.Point, eq.Account]
 
-/-- `Origin` returns what the interpreter returns for the same call. -/
-theorem Origin_cert  :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Origin" [] =
+/-- `Origin` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Origin_cert (late : tolean.Go.Syntax.Expr → Bool)  :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Origin" [] =
       some (.ok (enc.Point (_root_.Structs.Origin))) :=
-  tolean.Go.Proof.translate_sound decls order "Origin" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Origin" _ _ _
     (by rw [translated]; exact Origin_link )
 
 theorem Sum_link (x0 : Int) (x1 : Int) :
@@ -452,11 +453,12 @@ theorem Sum_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Structs.Sum x0 x1))) := by
   go_link [ir, _root_.Structs.Origin, _root_.Structs.Sum, enc.Point, enc.Account, eq.Point, eq.Account]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [Val.int x0, Val.int x1] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Structs.Sum x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0 x1)
 
 theorem Deposit_link (x0 : String) (x1 : Int) :
@@ -464,11 +466,12 @@ theorem Deposit_link (x0 : String) (x1 : Int) :
       some (.ok (Val.int (_root_.Structs.Deposit x0 x1))) := by
   go_link [ir, _root_.Structs.Origin, _root_.Structs.Sum, _root_.Structs.Deposit, enc.Point, enc.Account, eq.Point, eq.Account]
 
-/-- `Deposit` returns what the interpreter returns for the same call. -/
-theorem Deposit_cert (x0 : String) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Deposit" [Val.str x0, Val.int x1] =
+/-- `Deposit` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Deposit_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Deposit" [Val.str x0, Val.int x1] =
       some (.ok (Val.int (_root_.Structs.Deposit x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Deposit" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Deposit" _ _ _
     (by rw [translated]; exact Deposit_link x0 x1)
 
 theorem Same_link (x0 : Int) (x1 : Int) :
@@ -476,11 +479,12 @@ theorem Same_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.bool (_root_.Structs.Same x0 x1))) := by
   go_link [ir, _root_.Structs.Origin, _root_.Structs.Sum, _root_.Structs.Deposit, _root_.Structs.Same, enc.Point, enc.Account, eq.Point, eq.Account]
 
-/-- `Same` returns what the interpreter returns for the same call. -/
-theorem Same_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Same" [Val.int x0, Val.int x1] =
+/-- `Same` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Same_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Same" [Val.int x0, Val.int x1] =
       some (.ok (Val.bool (_root_.Structs.Same x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Same" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Same" _ _ _
     (by rw [translated]; exact Same_link x0 x1)
 
 end StructsCert

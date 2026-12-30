@@ -48,5 +48,5 @@
   ["semantics", "certificate:Same"],
   ["certificate:Same", "translator"]],
  "certificate":
- {"sha256": "8453a8494feffa32388bb9fc184005118df81917ff4a36a8c591e2d5d5d46e8a",
+ {"sha256": "e87e6867cc34b2b6d05c4d3d8139da57d14118617ecc1ff94059b3ee7e784ea1",
   "path": "corpus/translate/strname/StrnameCert.lean"}}

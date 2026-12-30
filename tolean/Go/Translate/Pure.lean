@@ -407,9 +407,7 @@ def divisors : IR.Expr → List IR.Expr
   | .division _ a b => divisors a ++ divisors b ++ tested b
   | .ext .byteAt args => divisorsList args ++ [.ext .indexFault args]
   | .ext .sliceAt args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
-  | .ext .sliceSet [base, index, value] =>
-    divisors value ++ divisors base ++ divisors index ++ [.ext .sliceFault [base, index]]
-  | .ext .sliceSetIndexFirst args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
+  | .ext .sliceSet args => divisorsList args ++ [.ext .sliceFault (args.take 2)]
   | .ext .sliceFrom args => divisorsList args ++ [.ext .sliceFromFault args]
   | .not a => divisors a
   | .neg a => divisors a
@@ -435,6 +433,42 @@ where
   divisorsFields : List (String × IR.Expr) → List IR.Expr
     | [] => []
     | (_, e) :: es => divisors e ++ divisorsFields es
+
+/-! ### Every permitted order
+
+Go fixes the order of calls and logical operations in an expression, and
+that an operation follows its own operands. It leaves the order of the
+other operands open (Go specification, "Order of evaluation"). In
+`a / b + xs[i]` a compiler may divide first or test the index first, and when
+both fail, the two orders give different panics. The subset therefore takes
+two operands with checks only when all their checks give one kind of panic.
+Then every order gives the same result. A call in an expression cannot panic
+or change a variable, so its place in the order has no effect. -/
+
+/-- The kind of the panic that the failed check `k` gives. -/
+def kindOf : IR.Expr → Panic
+  | .ext .indexFault _ | .ext .sliceFault _ => .indexOutOfRange
+  | .ext .sliceFromFault _ => .sliceOutOfRange
+  | _ => .divideByZero
+
+/-- Two operands with the checks `a` and `b` give the same panic in both
+orders: one has no check, or all the checks have one kind. -/
+def commute (a b : List IR.Expr) : Bool :=
+  a.isEmpty || b.isEmpty || a.all fun x => b.all fun y => kindOf x == kindOf y
+
+/-- Why `anyOrder` refuses. -/
+def orderRefusal : String := "two operands can panic in different ways, and Go does not say which comes first, \
+  so give the first one a name in a statement of its own"
+
+/-- Refuse the operands with the checks `a` and `b` when their order can
+change the result. -/
+def anyOrder (sp : Span) (a b : List IR.Expr) : TM Unit :=
+  if commute a b then pure ()
+  else reject sp orderRefusal
+
+/-- `anyOrder` for the operands of `op`. Go fixes the order of `Eval.caseEq`. -/
+def binaryOrder (sp : Span) (op : String) (a b : List IR.Expr) : TM Unit :=
+  if op == Eval.caseEq then pure () else anyOrder sp a b
 
 /-- `decide (d = 0)`. -/
 def isZero (d : IR.Expr) : IR.Expr := .decide (.eq d (.int 0))
@@ -647,9 +681,10 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       | "!" => if t = .bool then pure (.not c, .bool) else reject sp "! needs a boolean"
       | _ => reject sp s!"the operator '{op}' is not supported"
     | .binary sp op l r => do
-      let some o := BinOp.ofString? op | reject sp s!"the operator '{op}' is not supported"
+      let some o := BinOp.of op | reject sp s!"the operator '{op}' is not supported"
       let (a, ta) ← translateExpr ctx env fuel l
       let (b, tb) ← translateExpr ctx env fuel r
+      binaryOrder sp op (divisors a) (divisors b)
       if errorEquality ctx o ta then
         reject sp "Go compares the errors inside these structs by identity, which the output does not keep"
       else translateBinary sp o a ta b tb
@@ -658,6 +693,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
     | .index sp s i => do
       let (cs, ts) ← translateExpr ctx env fuel s
       let (ci, ti) ← translateExpr ctx env fuel i
+      anyOrder sp (divisors cs) (divisors ci)
       match ts with
       | .string =>
         unless ti.isNum do reject sp "an index must be an integer"
@@ -673,6 +709,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let (ci, ti) ← match lo with
         | some a => translateExpr ctx env fuel a
         | none => pure (.int 0, .int)
+      anyOrder sp (divisors cs) (divisors ci)
       match ts with
       | .slice t =>
         unless ti.isNum do reject sp "a slice bound must be an integer"
@@ -689,6 +726,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
           let (ca, ta) ← translateExpr ctx env fuel a
           let .slice t := ta | reject sp "append needs a slice"
           let codes ← translateArgs ctx env fuel es
+          anyOrder sp (divisors ca) (divisors.divisorsList (codes.map (·.1)))
           unless codes.all (·.2.fits t) do reject sp "the elements do not fit the slice"
           pure (.ext .sliceAppend [ca, .list (codes.map (·.1)) t.lean], .slice t)
           | [] => reject sp "append needs a slice"
@@ -816,406 +854,23 @@ def translateArgs (ctx : Ctx) (env : Env) : Nat → List Expr → TM (List (IR.E
   | _, [] => pure []
   | 0, e :: _ => reject e.span "the expression is nested too deeply"
   | fuel + 1, e :: es => do
-    return (← translateExpr ctx env fuel e) :: (← translateArgs ctx env fuel es)
+    let r ← translateExpr ctx env fuel e
+    let rs ← translateArgs ctx env fuel es
+    anyOrder e.span (divisors r.1) (divisors.divisorsList (rs.map (·.1)))
+    pure (r :: rs)
 
 end
 
 /-! ### Statements -/
 
-/-- `e` is a conversion of an element that does not change its type. gc drops
-it, and checks the element later than a conversion that computes a value. -/
-def keepsType (ctx : Ctx) (env : Env) : Expr → Bool
-  | .paren _ e => keepsType ctx env e
-  | .call sp (.ident fsp f) [a] dots =>
-    (match Eval.builtin ctx.program f with
-      | some .toInt | some .toInt64 | some (.convert _) => true
-      | _ => false) &&
-    match translateExpr ctx env exprFuel (.call sp (.ident fsp f) [a] dots), translateExpr ctx env exprFuel a with
-    | .ok (_, t), .ok (_, u) => t == u && (reads a || keepsType ctx env a)
-    | _, _ => true
-  | _ => false
-where
-  reads : Expr → Bool
-    | .paren _ e | .selector _ e _ => reads e
-    | .index .. => true
-    | _ => false
-
-/-- At most one of the codes has a check that can panic. Go fixes the order
-of calls only (Go specification, "Order of evaluation"), and gc may test a
-later value's divisor before an earlier value's index, so the subset leaves
-out two values that may panic. -/
-def checkedOnce (codes : List IR.Expr) : Bool :=
-  (codes.filter fun c => !(divisors c).isEmpty).length ≤ 1
-
-/-- Source forms whose index-value computations gc can leave until after
-the assignment's right side. `safeExpr` leaves names, literals and nested
-index operands alone. Other forms may need a temporary first, including
-conversions that `translateExpr` erases. This intentionally keeps the source
-expression rather than trying to recover this distinction from the IR. -/
-def deferredIndex : Expr → Bool
-  | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e => deferredIndex e
-  | .index _ base index => deferredIndex base && (deferredIndex index || unchecked index)
-  | _ => false
-where
-  /-- An index value that gc can compute early, because it cannot panic. A
-  function that can panic is refused in an expression. -/
-  unchecked : Expr → Bool
-    | .ident _ _ | .lit _ _ _ => true
-    | .paren _ e | .unary _ _ e | .selector _ e _ | .keyValue _ _ e => unchecked e
-    | .binary _ op a b => !["/", "%", "<<", ">>"].contains op && unchecked a && unchecked b
-    | .composite _ (some (.ident _ _)) es => uncheckedAll es
-    | .call _ (.ident _ _) args false => uncheckedAll args
-    | _ => false
-  uncheckedAll : List Expr → Bool
-    | [] => true
-    | e :: es => unchecked e && uncheckedAll es
-
-/-! ### The order of the checks
-
-Go fixes the order of calls and binary logical operations (Go specification,
-"Order of evaluation"). gc evaluates these operations, and `len` and
-`append`, before its other operands, so the checks in their operands come
-first: in `s[1][len(s[3])]` gc tests the index `3` before the index `1`. The
-interpreter and the output test the checks left to right. They agree with gc
-when these hoisted checks precede every ordinary check in each scope.
-Selecting a field of a direct literal also materializes its fields, and so
-does indexing a slice literal. The same analysis checks that order separately because later calls can still
-precede those materialization checks. -/
-
-/-- Combines what two parts hold: a check inside a call, `len`, `append` or
-binary logical operation or a struct-comparison operand, and an ordinary
-check outside them. An ordinary check before a later hoisted one gives
-`none`; a hoisted prefix is already in order. -/
-def orderJoin : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
-  | some (h₁, p₁), some (h₂, p₂) =>
-    if p₁ && h₂ then none else some (h₁ || h₂, p₁ || p₂)
-  | _, _ => none
-
-/-- The operands of an operation that gc evaluates in lexical order first. -/
-def orderHoist : Option (Bool × Bool) → Option (Bool × Bool)
-  | some (h, p) => some (h || p, false)
-  | none => none
-
-/-- A comparison with `c` is known not to call gc's runtime: `c` is not a
-string, or it is `""`, which gc compares by length. -/
-def notString : IR.Expr → Bool
-  | .string "" => true
-  | .field (.ext .sliceAt [_, _, .struct fields _ _]) _ name =>
-    match fields.lookup name with
-    | some (.int _) | some (.bool _) => true
-    | _ => false
-  | .int _ | .bool _ | .intOp _ _ _ | .division _ _ _ | .neg _ | .not _ | .decide _ => true
-  | .and _ _ | .or _ _ | .order _ _ _ => true
-  | .ext .byteLen _ | .ext .sliceLen _ | .ext .byteAt _ | .ext .structOperand _ => true
-  | .ext .strLt _ | .ext .strLe _ | .ext .strGt _ | .ext .strGe _ => true
-  | .ext .sliceAt [_, _, .int _] | .ext .sliceAt [_, _, .bool _] => true
-  | _ => false
-
-/-- What holds an expression, where that changes the order of its checks. -/
-inductive OrderPlace where
-  | operand
-  /-- A concatenation, or `==` or `!=` on strings: gc computes a concatenation
-  there as a part of it. -/
-  | text
-  /-- A call: gc evaluates a struct literal there early. -/
-  | argument
-
-/-- Whether `c` holds hoisted and ordinary checks, after refusing an ordinary
-check before a later hoisted one. With `composites`, selected direct literals
-also hoist their fields, and slice literals their items. With `structs`, so do
-the operands of a struct comparison that are not literals; literal operands
-always do. With `strings`, so do a concatenation and a comparison of strings,
-which gc computes with a call of its runtime. Every pass must succeed: materialization must not
-hide ordinary checks from a later lexical operation. The existing typed
-struct nodes supply this context without another IR marker.
-Unsupported IR forms give `none`. In particular, Go has no conditional
-expression; shared IR conditionals and other short-circuit forms must not
-silently count as check-free if a future translation starts emitting them.
-`place` says what holds `c`. -/
-def orderScopeAt (composites structs strings : Bool) (c : IR.Expr)
-    (place : OrderPlace := .operand) : Option (Bool × Bool) :=
-  match c with
-  | .ext .append [a, b] =>
-    let c := orderJoin (orderScopeAt composites structs strings a .text)
-      (orderScopeAt composites structs strings b .text)
-    if strings && !(place matches .text) then orderHoist c else c
-  | .ext .strLt args => if strings then orderHoist (orderList args) else orderList args
-  | .ext .strLe args => if strings then orderHoist (orderList args) else orderList args
-  | .ext .strGt args => if strings then orderHoist (orderList args) else orderList args
-  | .ext .strGe args => if strings then orderHoist (orderList args) else orderList args
-  | .ext .structOperand [.struct fields _ _] => orderHoist (orderFields fields)
-  | .ext .structOperand args => if structs then orderHoist (orderList args) else orderList args
-  | .call _ args => orderHoist (orderArguments args)
-  | .ext .byteLen args => orderHoist (orderList args)
-  | .ext .sliceLen args => orderHoist (orderList args)
-  -- `append(xs, a, b)` holds `[a, b]`, but gc orders `a` and `b` as arguments.
-  | .ext .sliceAppend [xs, .list items _] =>
-    let args := orderArguments items
-    orderHoist (orderJoin (orderScopeAt composites structs strings xs)
-      (if composites then orderHoist args else args))
-  | .ext .sliceAppend args => orderHoist (orderList args)
-  | .ext .errorsNew args => orderHoist (orderList args)
-  | .ext .errorf args => orderHoist (orderList args)
-  | .ext .byteAt args => orderJoin (orderList args) (some (false, true))
-  | .ext .sliceAt args => orderJoin (orderList args) (some (false, true))
-  | .ext .sliceSet args => orderJoin (orderList args) (some (false, true))
-  | .ext .sliceSetIndexFirst args => orderJoin (orderList args) (some (false, true))
-  -- gc tests a bound before the string operations too. `slicesFirst` orders it.
-  | .ext .sliceFrom args =>
-    let c := orderJoin (orderList args) (some (false, true))
-    if strings then orderHoist c else c
-  | .division _ a b =>
-    orderJoin (orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)) (some (false, !(tested b).isEmpty))
-  | .not a => orderScopeAt composites structs strings a
-  | .neg a => orderScopeAt composites structs strings a
-  | .decide a => orderScopeAt composites structs strings a
-  | .intOp _ a b => orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
-  | .order _ a b => orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
-  | .eq a b =>
-    if strings && !notString a && !notString b then orderHoist
-      (orderJoin (orderScopeAt composites structs strings a .text)
-        (orderScopeAt composites structs strings b .text))
-    else orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
-  | .ne a b =>
-    if strings && !notString a && !notString b then orderHoist
-      (orderJoin (orderScopeAt composites structs strings a .text)
-        (orderScopeAt composites structs strings b .text))
-    else orderJoin (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b)
-  | .and a b => orderHoist (orderNext (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b))
-  | .or a b => orderHoist (orderNext (orderScopeAt composites structs strings a) (orderScopeAt composites structs strings b))
-  | .ext _ args => orderList args
-  | .tuple es => orderItems es
-  | .field (.struct fields _ _) _ _ =>
-    if composites then orderHoist (orderFields fields) else orderFields fields
-  | .field a _ _ => orderScopeAt composites structs strings a
-  | .struct fields _ _ =>
-    if composites && place matches .argument then orderHoist (orderFields fields) else orderFields fields
-  | .structUpdate base fields => orderJoin (orderScopeAt composites structs strings base) (orderFields fields)
-  | .list items _ => if composites then orderHoist (orderItems items) else orderItems items
-  | .int _ | .none | .bool _ | .string _ | .var _ | .const _ => some (false, false)
-  | _ => none
-where
-  -- A string operation cannot pass the check of an earlier field, element,
-  -- result or operand of `&&`. The other passes compare the parts.
-  orderNext (a b : Option (Bool × Bool)) : Option (Bool × Bool) :=
-    if strings then a.bind fun (h₁, p₁) => b.map fun (h₂, p₂) => (h₁ || h₂, p₁ || p₂)
-    else orderJoin a b
-  orderItems : List IR.Expr → Option (Bool × Bool)
-    | [] => some (false, false)
-    | e :: es => orderNext (orderScopeAt composites structs strings e) (orderItems es)
-  orderArguments : List IR.Expr → Option (Bool × Bool)
-    | [] => some (false, false)
-    | e :: es => orderJoin (orderScopeAt composites structs strings e .argument) (orderArguments es)
-  orderList : List IR.Expr → Option (Bool × Bool)
-    | [] => some (false, false)
-    | e :: es => orderJoin (orderScopeAt composites structs strings e) (orderList es)
-  orderFields : List (String × IR.Expr) → Option (Bool × Bool)
-    | [] => some (false, false)
-    | (_, e) :: es => orderNext (orderScopeAt composites structs strings e) (orderFields es)
-
-/-- The lexical-operation checks, before composite materialization. -/
-def orderScope := orderScopeAt false true false
-
-/-- `orderScope`, with the operands of a struct comparison such as `ps[i]`
-counted as ordinary. gc evaluates calls, logical operations and literals before
-them, and them before the other checks. -/
-def orderCalls := orderScopeAt false false false
-
-/-- The check is the low bound of `xs[a:]`. -/
-def isSliceFromCheck : IR.Expr → Bool
-  | .ext .sliceFromFault _ => true
-  | _ => false
-
-/-- The checks of each outermost `xs[a:]` of `c`, in order: those of `xs` and
-`a`, then the test of the bound. -/
-def sliceChecks : IR.Expr → List IR.Expr
-  | .ext .sliceFrom args => divisors (.ext .sliceFrom args)
-  | .ext _ args => sliceChecksList args
-  | .call _ args => sliceChecksList args
-  | .division _ a b => sliceChecks a ++ sliceChecks b
-  | .intOp _ a b => sliceChecks a ++ sliceChecks b
-  | .order _ a b => sliceChecks a ++ sliceChecks b
-  | .eq a b => sliceChecks a ++ sliceChecks b
-  | .ne a b => sliceChecks a ++ sliceChecks b
-  | .and a b => sliceChecks a ++ sliceChecks b
-  | .or a b => sliceChecks a ++ sliceChecks b
-  | .not a => sliceChecks a
-  | .neg a => sliceChecks a
-  | .decide a => sliceChecks a
-  | .field a _ _ => sliceChecks a
-  | .tuple es => sliceChecksList es
-  | .list items _ => sliceChecksList items
-  | .struct fields _ _ => sliceChecksFields fields
-  | .structUpdate base fields => sliceChecks base ++ sliceChecksFields fields
-  | _ => []
-where
-  sliceChecksList : List IR.Expr → List IR.Expr
-    | [] => []
-    | e :: es => sliceChecks e ++ sliceChecksList es
-  sliceChecksFields : List (String × IR.Expr) → List IR.Expr
-    | [] => []
-    | (_, e) :: es => sliceChecks e ++ sliceChecksFields es
-
-/-- gc evaluates each `xs[a:]` of an expression, with the checks that its
-value needs, before the other checks: `s[3] + t[2:][0]` panics with
-`slice bounds out of range [2:1]` on go1.26, where the interpreter tests
-`s[3]` first. Its order is the interpreter's when the checks of the slices
-come first in the checks of `c`. A slice inside the argument of a call,
-`len` or `append` with a check outside them, or the reverse, mixes the two
-kinds that `orderScope` tells apart, so `orderKnown` refuses it. -/
-def slicesFirst (c : IR.Expr) : Bool :=
-  let ds := divisors c
-  let ss := sliceChecks c
-  !ds.any isSliceFromCheck ||
-    (decide (ds.take ss.length = ss) &&
-      (ds.drop ss.length).all (!isSliceFromCheck ·))
-
-/-- The base of `xs[a:]` and its bound do not both have a check other than
-the bound of an inner slice. gc may test such a check of the bound before
-one of the base: with `x = 0` and `ss` empty, `len(ss[:][3][1/x:])` panics
-with a division by zero, where the interpreter tests `[3]` first. -/
-def baseBoundApart : List IR.Expr → Bool
-  | base :: bounds =>
-    (divisors base).all isSliceFromCheck ||
-      (divisors (.tuple bounds)).all isSliceFromCheck
-  | [] => true
-
-/-- `slicesFirst` holds inside each `xs[a:]` of `c` too: gc evaluates the
-base and the bound of a slice as it evaluates a statement, so an inner slice
-in them comes before their other checks. With `x = 0`,
-`len(xs[1/x + xs[2:][0]:])` panics with `slice bounds out of range`, not with
-a division by zero (#394). -/
-def slicesNested : IR.Expr → Bool
-  | .ext .sliceFrom args =>
-    slicesFirst (.tuple args) && baseBoundApart args && slicesNestedList args
-  | .ext _ args => slicesNestedList args
-  | .call _ args => slicesNestedList args
-  | .division _ a b => slicesNested a && slicesNested b
-  | .intOp _ a b => slicesNested a && slicesNested b
-  | .order _ a b => slicesNested a && slicesNested b
-  | .eq a b => slicesNested a && slicesNested b
-  | .ne a b => slicesNested a && slicesNested b
-  | .and a b => slicesNested a && slicesNested b
-  | .or a b => slicesNested a && slicesNested b
-  | .not a => slicesNested a
-  | .neg a => slicesNested a
-  | .decide a => slicesNested a
-  | .field a _ _ => slicesNested a
-  | .tuple es => slicesNestedList es
-  | .list items _ => slicesNestedList items
-  | .struct fields _ _ => slicesNestedFields fields
-  | .structUpdate base fields => slicesNested base && slicesNestedFields fields
-  | _ => true
-where
-  slicesNestedList : List IR.Expr → Bool
-    | [] => true
-    | e :: es => slicesNested e && slicesNestedList es
-  slicesNestedFields : List (String × IR.Expr) → Bool
-    | [] => true
-    | (_, e) :: es => slicesNested e && slicesNestedFields es
-
-/-- Every pass finds a known order for the checks of `c`, or `c` has no index
-check, so any order gives the same panic. -/
-def passesKnown (c : IR.Expr) : Bool :=
-  !(divisors c).any isIndexCheck ||
-    ((orderScope c).isSome && (orderScopeAt true true false c).isSome &&
-      (orderCalls c).isSome && (orderScopeAt true false false c).isSome &&
-      (orderScopeAt false true true c).isSome && (orderScopeAt false false true c).isSome)
-
-/-- gc tests the checks of `c` in the order of the interpreter, or the order
-does not matter. -/
-def orderKnown (c : IR.Expr) : Bool :=
-  slicesFirst c && slicesNested c && passesKnown c
-
-/-- `e`, translated to `c`, is not an `append` that reads an element or a field
-with a check before a value with a check that gc computes. gc computes `ys[j]+1` in
-`append(xs, ys[i], ys[j]+1)` first, and reads `ys[i]` when it stores it. -/
-def appendKnown (e : Expr) (c : IR.Expr) : Bool :=
-  match e, c with
-  | .call _ _ (_ :: es) _, .ext .sliceAppend [_, .list items _] =>
-    let checked := (es.zip items).filter fun x => !(divisors x.2).isEmpty
-    ((checked.dropWhile (!Eval.isRead ·.1)).drop 1).all (Eval.isPlainRead ·.1)
-  | .call _ _ _ _, _ => true
-  | _, .ext .sliceAppend _ => false
-  | _, _ => true
-
-/-- The expression of a statement, when gc tests its checks in the
-interpreter's order. -/
-def translateStmtExpr (ctx : Ctx) (env : Env) (e : Expr) : TM (IR.Expr × Ty) := do
-  let r ← translateExpr ctx env exprFuel e
-  unless orderKnown r.1 && appendKnown e r.1 do
-    reject e.span "gc may test checks inside a call, len, &&, ||, a struct comparison or a selected struct literal, or the bound of xs[a:], before the other checks"
-  pure r
-
-theorem translateStmtExpr_ok {ctx : Ctx} {env : Env} {e : Expr} {r : IR.Expr × Ty}
-    (h : translateStmtExpr ctx env e = .ok r) : translateExpr ctx env exprFuel e = .ok r := by
-  unfold translateStmtExpr at h
-  cases hr : translateExpr ctx env exprFuel e with
-  | error => simp [hr, bind, Except.bind] at h
-  | ok r' =>
-    simp only [hr, bind, Except.bind] at h
-    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
-
-/-- The arguments of a call bound by a statement, when gc tests their checks
-in the interpreter's order. -/
-def translateTopArgs (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) (call : Bool := false) :
-    TM (List (IR.Expr × Ty)) := do
-  let codes ← translateArgs ctx env exprFuel es
-  -- The passes order the arguments of a call by its node, not by a tuple.
-  unless orderKnown (.tuple (codes.map (·.1))) &&
-      (!call || passesKnown (.call ⟨"", ""⟩ (codes.map (·.1)))) do
-    reject sp "gc may test checks inside a call, len, &&, ||, a struct comparison or a selected struct literal, or the bound of xs[a:], before the other checks"
-  pure codes
-
-theorem translateTopArgs_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr} {call : Bool}
-    {r : List (IR.Expr × Ty)}
-    (h : translateTopArgs ctx env sp es call = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
-  unfold translateTopArgs at h
-  cases hr : translateArgs ctx env exprFuel es with
-  | error => simp [hr, bind, Except.bind] at h
-  | ok r' =>
-    simp only [hr, bind, Except.bind] at h
-    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
-
-/-- Every check of `c` is inside a call, `len`, `append`, `&&` or `||`. gc
-runs these in lexical order, and before the other checks. -/
-def allHoisted (c : IR.Expr) : Bool :=
-  match orderCalls c with
-  | some (_, ordinary) => !ordinary
-  | none => false
-
-/-- The index value and the value of `x[i] = e`, when the index comes first.
-An index whose checks are all hoisted comes before any right side, also
-before a slice bound in it. -/
-def translateIndexFirst (ctx : Ctx) (env : Env) (sp : Span) (es : List Expr) :
-    TM (List (IR.Expr × Ty)) := do
-  let codes ← translateArgs ctx env exprFuel es
-  unless orderKnown (.tuple (codes.map (·.1))) || (codes.all (orderKnown ·.1) &&
-      (codes.head?.all (allHoisted ·.1))) do
-    reject sp "gc may test checks of the assigned value before the checks of the index"
-  pure codes
-
-theorem translateIndexFirst_ok {ctx : Ctx} {env : Env} {sp : Span} {es : List Expr}
-    {r : List (IR.Expr × Ty)}
-    (h : translateIndexFirst ctx env sp es = .ok r) : translateArgs ctx env exprFuel es = .ok r := by
-  unfold translateIndexFirst at h
-  cases hr : translateArgs ctx env exprFuel es with
-  | error => simp [hr, bind, Except.bind] at h
-  | ok r' =>
-    simp only [hr, bind, Except.bind] at h
-    split at h <;> simp_all [reject, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
-
 /-- The values on the right of `a, b := …` or `a, b = …`, as one tuple, and
 their types: a call with several results, or several expressions. -/
-def translateValues (ctx : Ctx) (env : Env) (sp : Span) : List Expr → TM (IR.Expr × List Ty)
+def translateValues (ctx : Ctx) (env : Env) : List Expr → TM (IR.Expr × List Ty)
   | [e] => do
-    let (c, t) ← translateStmtExpr ctx env e
+    let (c, t) ← translateExpr ctx env exprFuel e
     pure (c, t.parts)
   | es => do
-    let codes ← translateTopArgs ctx env sp es
-    unless checkedOnce (codes.map (·.1)) do
-      reject sp "at most one value may divide or index"
+    let codes ← translateArgs ctx env exprFuel es
     pure (IR.Expr.tuple (codes.map (·.1)), codes.map (·.2))
 
 /-- A statement that binds a call of a function that can panic: `return`,
@@ -1394,7 +1049,7 @@ chain the meaning that it gives the switch. -/
 `x`, and `e` itself in a switch without one. -/
 def caseTest (sp : Span) : Option Expr → Expr → Expr
   | none, e => e
-  | some x, e => .binary sp "==" x e
+  | some x, e => .binary sp Eval.caseEq x e
 
 /-- The test of a case clause, which holds when one of its expressions
 matches: `x == a || x == b`. None for a clause without expressions. -/
@@ -1488,7 +1143,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
   | fuel + 1, st :: rest =>
     match bindCall? ctx env st with
     | some (form, sp, f, args, sig) => do
-      let codes ← translateTopArgs ctx env sp args true
+      let codes ← translateArgs ctx env exprFuel args
       unless argsFit codes sig.params do reject sp "the arguments do not fit the parameters"
       let cs := codes.map (·.1)
       let ref : DeclRef := ⟨"", f⟩
@@ -1537,23 +1192,22 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
     | .ret sp [e] => do
       let .ret result monadic := tail | reject sp "only a branch that always returns may return"
       unless rest.isEmpty do reject sp "the code after return is unreachable"
-      let (c, t) ← translateStmtExpr ctx env e
+      let (c, t) ← translateExpr ctx env exprFuel e
       unless t.fits result do reject sp "the value does not have the result type"
       pure (guarded c (.value (if monadic then IR.Expr.pure c else c)))
     -- `return a, b`: a tuple of the values.
     | .ret sp (e₁ :: e₂ :: es) => do
       let .ret result monadic := tail | reject sp "only a branch that always returns may return"
       unless rest.isEmpty do reject sp "the code after return is unreachable"
-      let codes ← translateTopArgs ctx env sp (e₁ :: e₂ :: es)
+      let codes ← translateArgs ctx env exprFuel (e₁ :: e₂ :: es)
       unless argsFit codes result.parts do reject sp "the values do not fit the results"
-      unless checkedOnce (codes.map (·.1)) do reject sp "at most one value may divide or index"
       let c := IR.Expr.tuple (codes.map (·.1))
       pure (guarded c (.value (if monadic then IR.Expr.pure c else c)))
     -- `a, b := …` and `a, b = …`, from a call with several results or from
     -- as many values: `let (a, b) := …`.
     | .assign sp op (l₁ :: l₂ :: ls) rhs => do
       let some names := Eval.lhsNames (l₁ :: l₂ :: ls) | reject sp "the subset assigns only to names"
-      let (c, ts) ← translateValues ctx env sp rhs
+      let (c, ts) ← translateValues ctx env rhs
       unless ts.length = names.length do reject sp "the values do not match the names"
       match AssignKind.ofString? op with
       | some .define =>
@@ -1567,9 +1221,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       | _ => reject sp s!"the operator '{op}' does not take several values"
     | .assign sp op [.ident _ x] [e] => do
       let some kind := AssignKind.ofString? op | reject sp s!"the operator '{op}' is not supported"
-      if Eval.isStep x && keepsType ctx env e then
-        reject sp "gc may drop a conversion that does not change the type, and check its operand later"
-      let (c, t) ← translateStmtExpr ctx env e
+      let (c, t) ← translateExpr ctx env exprFuel e
       match kind with
       | .define =>
         let env' ← declare env sp x t.typed
@@ -1589,30 +1241,16 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let .strct name := l.type | reject sp "the subset sets only fields of structs"
       let some tys := structTys ctx name | reject sp s!"the struct '{name}' has a field outside the subset"
       let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
-      let (c, t) ← translateStmtExpr ctx env e
+      let (c, t) ← translateExpr ctx env exprFuel e
       unless t.fits ft do reject sp "the value does not have the type of the field"
       let c' : IR.Expr := .structUpdate (.var x) [(f, c)]
       return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-    -- `Eval.indexFirst` gives the order of the index value and `e`.
-    -- Plain nested index checks can be
-    -- deferred, but only the final target check always waits for both sides.
+    -- `x[i] = e`: `i` and `e` are evaluated, then the index is tested.
     | .assign sp "=" [.index _ (.ident _ x) i] [e] => do
       let some l := env.lookup x | reject sp s!"unknown local '{x}'"
       let .slice et := l.type | reject sp "the subset sets only elements of slices"
-      if Eval.indexFirst ctx.program i e then
-        let codes ← translateIndexFirst ctx env sp [i, e]
-        let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
-        unless ti.isNum do reject sp "an index must be an integer"
-        unless te.fits et do reject sp "the value does not have the type of the elements"
-        let c' : IR.Expr := .ext .sliceSetIndexFirst [.var x, ci, ce]
-        return guarded c' (.let x c' (← translateStmts ctx env tail fuel rest))
-      let codes ← translateTopArgs ctx env sp [e, i]
-      let [(ce, te), (ci, ti)] := codes | reject sp "a value and an index"
-      unless (divisors ce).isEmpty || (((divisors ci).isEmpty || deferredIndex i || Eval.isHoisted (Eval.isCall ctx.program) e) &&
-          (sliceChecks ci).isEmpty && match orderScope ci with
-          | some (hoisted, _) => !hoisted
-          | none => false) do
-        reject sp "a checked assignment value with eager or hoisted checks in the left index needs evaluation phases that the subset does not lower"
+      let codes ← translateArgs ctx env exprFuel [i, e]
+      let [(ci, ti), (ce, te)] := codes | reject sp "an index and a value"
       unless ti.isNum do reject sp "an index must be an integer"
       unless te.fits et do reject sp "the value does not have the type of the elements"
       let c' : IR.Expr := .ext .sliceSet [.var x, ci, ce]
@@ -1627,7 +1265,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       let some t := resolveType ctx te | reject sp "the subset has no such type"
       let c ← match values with
         | [e] => do
-          let (c, t') ← translateStmtExpr ctx env e
+          let (c, t') ← translateExpr ctx env exprFuel e
           unless t'.fits t do reject sp "the value does not have the declared type"
           pure c
         | [] => pure (elemZero ctx t)
@@ -1708,7 +1346,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
         reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
-      let (c, te) ← translateStmtExpr ctx env e
+      let (c, te) ← translateExpr ctx env exprFuel e
       let .slice t := te | reject sp "the subset ranges only over a slice"
       if isUpTo c then reject sp "the range expression must be a slice"
       let inner ← declare env sp x t
@@ -1804,7 +1442,7 @@ def translateIf (ctx : Ctx) (env : Env) (tail : Tail) : Nat → Span → Expr �
     Option Stmt → List Stmt → TM IR.Body
   | 0, sp, _, _, _, _ => reject sp "the statements are nested too deeply"
   | fuel + 1, sp, c, t, els, rest => do
-    let (cond, ct) ← translateStmtExpr ctx env c
+    let (cond, ct) ← translateExpr ctx env exprFuel c
     unless ct = .bool do reject sp "a condition must be a boolean"
     let thenSS := blockStatements t
     let elseSS := elseStatements els

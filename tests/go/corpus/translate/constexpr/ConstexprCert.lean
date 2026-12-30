@@ -418,11 +418,12 @@ theorem Next_link (x0 : Int) :
       some (.ok (Val.int (_root_.Constexpr.Next x0))) := by
   go_link [ir, _root_.Constexpr.Next]
 
-/-- `Next` returns what the interpreter returns for the same call. -/
-theorem Next_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Next" [Val.int x0] =
+/-- `Next` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Next_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Next" [Val.int x0] =
       some (.ok (Val.int (_root_.Constexpr.Next x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Next" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Next" _ _ _
     (by rw [translated]; exact Next_link x0)
 
 theorem Scale_link (x0 : Int) :
@@ -430,11 +431,12 @@ theorem Scale_link (x0 : Int) :
       some (.ok (Val.int (_root_.Constexpr.Scale x0))) := by
   go_link [ir, _root_.Constexpr.Next, _root_.Constexpr.Scale]
 
-/-- `Scale` returns what the interpreter returns for the same call. -/
-theorem Scale_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Scale" [Val.int x0] =
+/-- `Scale` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Scale_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Scale" [Val.int x0] =
       some (.ok (Val.int (_root_.Constexpr.Scale x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Scale" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Scale" _ _ _
     (by rw [translated]; exact Scale_link x0)
 
 theorem Greet_link (x0 : String) :
@@ -442,11 +444,12 @@ theorem Greet_link (x0 : String) :
       some (.ok (Val.str (_root_.Constexpr.Greet x0))) := by
   go_link [ir, _root_.Constexpr.Next, _root_.Constexpr.Scale, _root_.Constexpr.Greet]
 
-/-- `Greet` returns what the interpreter returns for the same call. -/
-theorem Greet_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Greet" [Val.str x0] =
+/-- `Greet` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Greet_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Greet" [Val.str x0] =
       some (.ok (Val.str (_root_.Constexpr.Greet x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Greet" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Greet" _ _ _
     (by rw [translated]; exact Greet_link x0)
 
 end ConstexprCert

@@ -68,5 +68,5 @@
   ["semantics", "certificate:Width"],
   ["certificate:Width", "translator"]],
  "certificate":
- {"sha256": "a59f6fb26b5e77dcdffb54cbff55ef2dcbaf0f755fe50589dc89b8e9e5373deb",
+ {"sha256": "0d07208196779b5baa4b8163f682d6ccca81ecbb9b9a9a3bc8d38e795bd892e9",
   "path": "corpus/translate/results/ResultsCert.lean"}}

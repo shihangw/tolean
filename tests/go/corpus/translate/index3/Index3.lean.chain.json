@@ -160,5 +160,5 @@
   ["semantics", "certificate:Read2"],
   ["certificate:Read2", "translator"]],
  "certificate":
- {"sha256": "db4a212533dfca5aef9fa8389ef306e058401912e8aae04f3ec1ed281eac9623",
+ {"sha256": "035b70a352079c75abf5633d5c6a69f8a390afb0034fe2b5cea536ceac9f9b3a",
   "path": "corpus/translate/index3/Index3Cert.lean"}}

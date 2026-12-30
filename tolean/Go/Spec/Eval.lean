@@ -215,6 +215,22 @@ def BinOp.ofString? : String → Option BinOp
   | "&&" => some .land | "||" => some .lor
   | _ => none
 
+/-- The operator of the test `x == a` for the clause `case a` of
+`switch x { … }`. Go fixes its order: the switch expression comes before the
+case expressions (Go specification, "Expression switches"). No source has
+this operator. -/
+def caseEq : String := "case =="
+
+/-- The operator of a binary expression. -/
+def BinOp.of (op : String) : Option BinOp := if op = caseEq then some .eq else BinOp.ofString? op
+
+theorem BinOp.of_eq {op : String} {o : BinOp} (h : BinOp.ofString? op = some o) :
+    BinOp.of op = some o := by
+  unfold BinOp.of
+  split
+  · next he => subst he; simp [caseEq, BinOp.ofString?] at h
+  · exact h
+
 /-- `==` on two values of the same type (Go specification, "Comparison
 operators"). -/
 def eqBasic : Val → Val → Option Bool
@@ -867,301 +883,8 @@ def asFunc : Decl → Option Decl
     | none => none
   | .gen _ => none
 
-/-! ### Writes that need several steps
-
-In `xs[i] = e`, gc runs the checks of both sides in this order:
-
-1. calls, slice expressions, `&&` and `||`, of the index and then of `e`;
-2. arithmetic, and struct or slice literals, of the index;
-3. the rest of `e`;
-4. the remaining index checks of the index, then the target's own check.
-
-One order of the two operands is often enough, and `indexFirst` picks it.
-Otherwise `splitWrite` rewrites the write as one statement for each step, as
-in `index'1 := ys[a:]; index'2 := zs[j]; xs[index'1[0]] = index'2`. The Go
-specification ("Order of evaluation") fixes only step 1. -/
-
-mutual
-
-/-- Evaluating `e` may panic. `calls` holds the names of functions. A call of
-one counts, whatever it does, unless it is `len`. Other calls convert. -/
-def mayCheck (calls : List String) : Expr → Bool
-  | .ident _ _ | .lit _ _ _ => false
-  | .paren _ e | .unary _ _ e | .selector _ e _ | .keyValue _ _ e => mayCheck calls e
-  | .binary _ op a b => ["/", "%", "<<", ">>"].contains op || mayCheck calls a || mayCheck calls b
-  | .composite _ _ es => mayCheckAny calls es
-  | .call _ (.ident _ f) args _ => (f != "len" && calls.contains f) || mayCheckAny calls args
-  | _ => true
-
-def mayCheckAny (calls : List String) : List Expr → Bool
-  | [] => false
-  | e :: es => mayCheck calls e || mayCheckAny calls es
-
-end
-
-/-- `e` has no call, slice expression, `&&`, `||`, `==` or `!=`, whose operands
-gc can evaluate before the other operands. -/
-def noLexical : Expr → Bool
-  | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e | .unary _ _ e | .selector _ e _ => noLexical e
-  | .binary _ op a b => !["&&", "||", "==", "!="].contains op && noLexical a && noLexical b
-  | .index _ a b => noLexical a && noLexical b
-  | _ => false
-
-/-- The name of the `n`th value that `splitWrite` adds to a function. Go names
-have no `'`, and `whileIndex` ends in one, so no other name is equal. -/
-def stepName (n : Nat) : String := "index'" ++ toString n
-
-/-- `name` is a `stepName`, or `whileIndex "index"`. -/
-def isStep (name : String) : Bool := name.toList.take 6 == "index'".toList
-
-/-- `e`, and the name that replaces it, when it is the `n`th value. -/
-def takeStep (n : Nat) (e : Expr) : Option (List Expr × Expr) :=
-  some ([e], .ident e.span (stepName n))
-
-mutual
-
-/-- The parts of `e` that gc evaluates in step 1, and `e` with a name for each.
-`calls` holds the names of functions, and `types` those of types. It is `none`
-for a form whose step is not known, such as a comparison that may be of
-structs. -/
-def takeCalls (calls types : List String) (n : Nat) : Expr → Option (List Expr × Expr)
-  | .paren sp e => do let (ts, e) ← takeCalls calls types n e; return (ts, .paren sp e)
-  | .selector sp e f => do let (ts, e) ← takeCalls calls types n e; return (ts, .selector sp e f)
-  | .keyValue sp k e => do let (ts, e) ← takeCalls calls types n e; return (ts, .keyValue sp k e)
-  | .unary sp op e =>
-    if op == "-" || op == "!" then do
-      let (ts, e) ← takeCalls calls types n e
-      return (ts, .unary sp op e)
-    else none
-  | .binary sp op a b =>
-    if op == "&&" || op == "||" then
-      if mayCheck calls a || mayCheck calls b then takeStep n (.binary sp op a b) else some ([], .binary sp op a b)
-    else if ["+", "-", "*", "/", "%", "<", "<=", ">", ">="].contains op ||
-        ((op == "==" || op == "!=") && ((a matches .lit ..) || (b matches .lit ..))) then do
-      let (ts, a) ← takeCalls calls types n a
-      let (us, b) ← takeCalls calls types (n + ts.length) b
-      return (ts ++ us, .binary sp op a b)
-    else none
-  | .index sp a b => do
-    let (ts, a) ← takeCalls calls types n a
-    let (us, b) ← takeCalls calls types (n + ts.length) b
-    return (ts ++ us, .index sp a b)
-  | .composite sp type es => do
-    let (ts, es) ← takeCallsList calls types n es
-    return (ts, .composite sp type es)
-  | .sliceExpr sp a low high => takeStep n (.sliceExpr sp a low high)
-  | .call sp (.ident fsp f) args dots =>
-    if !calls.contains f then
-      if types.contains f then do
-        let (ts, args) ← takeCallsList calls types n args
-        return (ts, .call sp (.ident fsp f) args dots)
-      else none
-    else if f == "len" && !mayCheckAny calls args then some ([], .call sp (.ident fsp f) args dots)
-    else takeStep n (.call sp (.ident fsp f) args dots)
-  | .ident sp x => some ([], .ident sp x)
-  | .lit sp k raw => some ([], .lit sp k raw)
-  | _ => none
-
-def takeCallsList (calls types : List String) (n : Nat) : List Expr → Option (List Expr × List Expr)
-  | [] => some ([], [])
-  | e :: es => do
-    let (ts, e) ← takeCalls calls types n e
-    let (us, es) ← takeCallsList calls types (n + ts.length) es
-    return (ts ++ us, e :: es)
-
-end
-
-/-- The parts of an index that gc evaluates in step 2, after `takeCalls`. A
-conversion such as `int(ys[i])` belongs to step 2 only when it changes the
-type. The translator knows the types, and refuses it otherwise. -/
-def takeEager (calls : List String) (n : Nat) : Expr → Option (List Expr × Expr)
-  | .paren sp e => do let (ts, e) ← takeEager calls n e; return (ts, .paren sp e)
-  | .unary sp op e => take (.unary sp op e)
-  | .binary sp op a b => take (.binary sp op a b)
-  | .composite sp type es => take (.composite sp type es)
-  | .call sp f args dots => take (.call sp f args dots)
-  | .selector sp e f =>
-    if e matches .composite .. then take (.selector sp e f)
-    else do let (ts, e) ← takeEager calls n e; return (ts, .selector sp e f)
-  | .index sp a b => do
-    let (ts, a) ← takeEager calls n a
-    let (us, b) ← takeEager calls (n + ts.length) b
-    return (ts ++ us, .index sp a b)
-  | .ident sp x => some ([], .ident sp x)
-  | .lit sp k raw => some ([], .lit sp k raw)
-  | _ => none
-where
-  take (e : Expr) : Option (List Expr × Expr) :=
-    if mayCheck calls e then takeStep n e else some ([], e)
-
-/-- `index'n := e` for each `e`, from `n` on. -/
-def stepDefs (sp : Span) (n : Nat) : List Expr → List Stmt
-  | [] => []
-  | e :: es => .assign sp ":=" [.ident sp (stepName n)] [e] :: stepDefs sp (n + 1) es
-
-/-- `e` is a struct or slice literal. -/
-def isComposite : Expr → Bool
-  | .composite _ _ _ => true
-  | .paren _ e => isComposite e
-  | _ => false
-
-/-- gc computes the whole value of `e` before the other operands: a `call`, or
-`&&` or `||`, also below `!` or parentheses. -/
-def isHoisted (call : Expr → Bool) : Expr → Bool
-  | .paren _ e | .unary _ "!" e => isHoisted call e
-  | .binary _ op _ _ => op == "&&" || op == "||"
-  | e => call e
-
-/-- Whether `xs[i] = e` evaluates `i` before `e`, given whether each is a call
-of a function. `indexFirst` explains the choice. -/
-def indexFirstOf (call : Expr → Bool) (i e : Expr) : Bool :=
-  call i || (eager i && !(isHoisted call e && noLexical i))
-where
-  eager : Expr → Bool
-    | .binary _ op _ _ => ["+", "-", "*", "/", "%"].contains op
-    | .unary _ "-" _ => true
-    | .selector _ obj _ => isComposite obj
-    | .paren _ e => eager e
-    | _ => false
-
-/-- `e` is a call of one of the functions `calls`, as `isCall` says. -/
-def isCallOf (calls : List String) : Expr → Bool
-  | .paren _ e => isCallOf calls e
-  | .call _ (.ident _ f) _ _ => calls.contains f
-  | _ => false
-
-/-- All checks of `e` are those of elements that it reads, as in `ys[zs[i]]`. -/
-def isPlainIndex (calls : List String) : Expr → Bool
-  | .paren _ e => isPlainIndex calls e
-  | .index _ a b => isPlainIndex calls a && isPlainIndex calls b
-  | e => !mayCheck calls e
-
-/-- Two operands in a row: whether they have checks of step 1 or of a literal,
-and whether they have others. It is `none` when one of the first kind follows
-one of the second, so that gc does not go from left to right. -/
-def joinSteps : Option (Bool × Bool) → Option (Bool × Bool) → Option (Bool × Bool)
-  | some (h, o), some (h', o') => if o && h' then none else some (h || h', o || o')
-  | _, _ => none
-
-mutual
-
-/-- The checks of `e`, as `joinSteps` describes them. -/
-def stepsOf (calls : List String) : Expr → Option (Bool × Bool)
-  | .ident _ _ | .lit _ _ _ => some (false, false)
-  | .paren _ e | .unary _ _ e | .keyValue _ _ e => stepsOf calls e
-  | .selector _ e _ => do
-    let (h, o) ← stepsOf calls e
-    return (h || (o && isComposite e), o)
-  | .binary _ op a b =>
-    if op == "&&" || op == "||" then some (mayCheck calls a || mayCheck calls b, false)
-    else joinSteps (joinSteps (stepsOf calls a) (stepsOf calls b))
-      (some (false, ["/", "%", "<<", ">>"].contains op))
-  | .index _ a b => joinSteps (joinSteps (stepsOf calls a) (stepsOf calls b)) (some (false, true))
-  | .composite _ _ es => stepsOfList calls es
-  | .call _ (.ident _ f) args _ =>
-    if calls.contains f then some (f != "len" || mayCheckAny calls args, false)
-    else stepsOfList calls args
-  | .sliceExpr .. => some (true, false)
-  | _ => none
-
-def stepsOfList (calls : List String) : List Expr → Option (Bool × Bool)
-  | [] => some (false, false)
-  | e :: es => joinSteps (stepsOf calls e) (stepsOfList calls es)
-
-end
-
-/-- The write `xs[i] = e` as one statement for each step. It is `none` when
-evaluating all of `i` and all of `e` one after the other, as `indexFirst`
-says, is already gc's order. A conversion in the index always gets a step, so
-that the translator can check its type. -/
-def splitWrite (calls types : List String) (n : Nat) (sp tsp xsp : Span) (x : String) (i e : Expr) :
-    Option (List Stmt) := do
-  let (ci, i') ← takeCalls calls types n i
-  let (ce, e') ← takeCalls calls types (n + ci.length) e
-  -- When the rest of `e` has no check, steps 2 and 4 are one.
-  let (ai, i') ← if mayCheck calls e' then takeEager calls (n + ci.length + ce.length) i'
-    else some ([], i')
-  let (ri, re) := (mayCheck calls i', mayCheck calls e')
-  let (si, se) := (stepsOf calls i, stepsOf calls e)
-  let whole := if indexFirstOf (isCallOf calls) i e
-    then (ce.isEmpty || (ai.isEmpty && !ri)) && !(ri && re) && (joinSteps si se).isSome
-    else ai.isEmpty && (ci.isEmpty || (ce.isEmpty && !re)) && (joinSteps se si).isSome &&
-      (!mayCheck calls e || isPlainIndex calls i || isHoisted (isCallOf calls) e)
-  if whole && !ai.any (· matches .call ..)
-  then none
-  else return stepDefs sp n (ci ++ ce ++ ai) ++ [.assign sp "=" [.index tsp (.ident xsp x) i'] [e']]
-
-mutual
-
-/-- Apply `splitWrite` to every write in a statement that holds others. -/
-def splitStmt (calls types : List String) (n : Nat) : Stmt → Nat × Stmt
-  | .block sp ss => let (n, ss) := splitStmts calls types n ss; (n, .block sp ss)
-  | .ifStmt sp init c t none => let (n, t) := splitStmt calls types n t; (n, .ifStmt sp init c t none)
-  | .ifStmt sp init c t (some e) =>
-    let (n, t) := splitStmt calls types n t
-    let (n, e) := splitStmt calls types n e
-    (n, .ifStmt sp init c t (some e))
-  | .forStmt sp init c post body =>
-    let (n, body) := splitStmt calls types n body
-    (n, .forStmt sp init c post body)
-  | .range sp op k v e body =>
-    let (n, body) := splitStmt calls types n body
-    (n, .range sp op k v e body)
-  | .switchStmt sp init tag bsp cs =>
-    let (n, cs) := splitClauses calls types n cs
-    (n, .switchStmt sp init tag bsp cs)
-  | s => (n, s)
-
-def splitStmts (calls types : List String) (n : Nat) : List Stmt → Nat × List Stmt
-  | [] => (n, [])
-  | s :: ss =>
-    let one := fun (_ : Unit) =>
-      let (n, s) := splitStmt calls types n s
-      let (n, ss) := splitStmts calls types n ss
-      (n, s :: ss)
-    match s with
-    | .assign sp "=" [.index tsp (.ident xsp x) i] [e] =>
-      match splitWrite calls types n sp tsp xsp x i e with
-      | some steps =>
-        let (m, ss) := splitStmts calls types (n + steps.length - 1) ss
-        (m, steps ++ ss)
-      | none => one ()
-    | _ => one ()
-
-def splitClauses (calls types : List String) (n : Nat) : List CaseClause → Nat × List CaseClause
-  | [] => (n, [])
-  | .mk sp es body :: cs =>
-    let (n, body) := splitStmts calls types n body
-    let (n, cs) := splitClauses calls types n cs
-    (n, .mk sp es body :: cs)
-
-end
-
-/-- The names of the types that a declaration declares. -/
-def typeNames : Decl → List String
-  | .gen (.mk _ "type" specs) => specs.filterMap fun
-    | .type _ n .. => some n
-    | _ => none
-  | _ => []
-
-/-- `splitStmt` on the body of a function. -/
-def splitFunc (calls types : List String) : Decl → Decl
-  | .func sp recv name params results body =>
-    .func sp recv name params results (splitStmt calls types 1 body).2
-  | d => d
-
-/-- The function declarations of a package, with each method as a function and
-each write as its steps. -/
-def funcDecls (decls : List Decl) : List Decl :=
-  let fs := decls.filterMap asFunc
-  let names := fs.filterMap fun | .func _ _ name .. => some name | _ => none
-  let declared := decls.flatMap declNames
-  let free := fun n => !declared.contains n
-  -- `mayCheck` takes `len` for the predeclared one.
-  if names.contains "len" then fs
-  else fs.map (splitFunc (["len"].filter free ++ names)
-      (["int", "int64", "bool"].filter free ++ decls.flatMap typeNames))
+/-- The function declarations of a package, with each method as a function. -/
+def funcDecls (decls : List Decl) : List Decl := decls.filterMap asFunc
 
 /-- The names of all methods of the declarations, with their repeats. -/
 def methodNames (decls : List Decl) : List String :=
@@ -2196,50 +1919,45 @@ def pkgCall (p : Program) (env : Env) : Expr → String → List Expr → Option
     else none
   | _, _, _ => none
 
-/-- `e` is a call of a function of the package or of `len`, not a conversion.
-All its checks are inside the call. -/
-def isCall (p : Program) : Expr → Bool
-  | .paren _ e => isCall p e
-  | .call _ (.ident _ f) _ _ => (builtin p f matches some .len) || (p.funcs.lookup f).isSome
-  | _ => false
+/-- A program with an order for the operands whose order Go leaves open. Go
+fixes the order of calls and of logical operations in an expression, and an
+operation follows its own operands. Another order, such as that of the
+division and the index in `a / b + xs[i]`, is up to the compiler (Go
+specification, "Order of evaluation"). `late e` says that the operand `e`
+waits for the operands on its right. `e` holds its place in the source, so
+each operand has an order of its own, and it keeps that order each time that
+it runs, as in compiled code.
 
-/-- An element, a field or a name, whose value gc reads only when it stores
-the arguments of `append`. -/
-def isRead : Expr → Bool
-  | .paren _ e => isRead e
-  | .ident _ _ | .lit _ _ _ | .index _ _ _ | .selector _ _ _ => true
-  | _ => false
+These orders give every result that Go permits for an expression, because the
+result depends only on which operand panics first. They include more, since
+they can exchange two calls. The translator accepts an expression only when
+every one of them gives the same result. -/
+structure Ordered extends Program where
+  late : Expr → Bool
 
-/-- `isRead`, where gc reads every index then too. It computes `ys[i]+1` in
-`ys[ys[i]+1]` earlier, but `i+1` in `ys[i+1]` has no check, so that is one. -/
-def isPlainRead : Expr → Bool
-  | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e | .selector _ e _ => isPlainRead e
-  | .index _ a b => isPlainRead a && (isPlainRead b || noCheck b)
-  | _ => false
-where
-  noCheck : Expr → Bool
-    | .ident _ _ | .lit _ _ _ => true
-    | .paren _ e | .unary _ _ e => noCheck e
-    | .binary _ op a b => op != "/" && op != "%" && noCheck a && noCheck b
-    | _ => false
+/-- `p` with the order `late`. -/
+def Program.ordered (p : Program) (late : Expr → Bool) : Ordered := { p with late }
 
-/-- Whether the index value of `x[i] = e` comes before `e`. gc evaluates
-calls first, from left to right, then arithmetic index values, unary minus
-and fields of struct literals, and then the rest of the right side. So an
-index that is a call comes first, and a right side that is a call, `&&` or
-`||` comes before an index with arithmetic only. Unary plus is not unary minus: gc can
-erase it. The final target bounds check still follows both operands. The
-translator refuses other forms when both sides have checks. -/
-def indexFirst (p : Program) (i e : Expr) : Bool := indexFirstOf (isCall p) i e
+/-- `p` with the order from left to right. -/
+def Program.inOrder (p : Program) : Ordered := p.ordered fun _ => false
+
+instance : Coe Ordered Program := ⟨Ordered.toProgram⟩
+instance : Coe Program Ordered := ⟨Program.inOrder⟩
+
+/-- The values of two operands. When both panic, the one that is evaluated
+first gives the panic, which is the second one when the first is `late`. When
+the model has no result for the first one, there is none here in both orders. -/
+def both {ε α β : Type} (late : Bool) (x : Res ε α) (y : Res ε β) : Res ε (α × β) :=
+  match late, x with
+  | true, some x => y.andThen fun b => Res.andThen (some x) fun a => .ok (a, b)
+  | _, x => x.andThen fun a => y.andThen fun b => .ok (a, b)
 
 mutual
 
 /-- The value of `e`. `fuel` bounds the depth of nested calls, so that the
-interpreter is a total function. Operands are evaluated from left to right
-(Go specification, "Order of evaluation"), and a panic in one ends the
-evaluation. -/
-def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
+interpreter is a total function. `both` evaluates two operands in the order
+that `p.late` gives, and a panic in one ends the evaluation. -/
+def eval (p : Ordered) (fuel : Nat) (env : Env) : Expr → Res Val Val
   -- A variable hides a constant of the package and a predeclared name (Go
   -- specification, "Declarations and scope").
   | .ident _ name => evalIdent p env name
@@ -2250,7 +1968,7 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
   -- `&&` and `||` evaluate the right operand only when the left one does
   -- not decide the result (Go specification, "Logical operators").
   | .binary _ op l r =>
-    match BinOp.ofString? op with
+    match BinOp.of op with
     | some .land =>
       (eval p fuel env l).andThen fun
         | .bool true => (eval p fuel env r).andThen fun
@@ -2265,17 +1983,17 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
           | .bool y => .ok (.bool y)
           | _ => none
         | _ => none
-    | some o => (eval p fuel env l).andThen fun x => (eval p fuel env r).andThen fun y => operate o x y
+    | some o => (both (op != caseEq && p.late l) (eval p fuel env l) (eval p fuel env r)).andThen fun (x, y) => operate o x y
     | none => none
   -- `s[i]` (Go specification, "Index expressions"): `s` and `i` are
-  -- evaluated in order, then the index is checked.
+  -- evaluated, then the index is checked.
   | .index _ s i =>
-    (eval p fuel env s).andThen fun x => (eval p fuel env i).andThen fun y => indexString x y
-  -- `s[a:]` and `s[:]`, which is `s[0:]`, on a slice: `s`, then `a`, then the
+    (both (p.late s) (eval p fuel env s) (eval p fuel env i)).andThen fun (x, y) => indexString x y
+  -- `s[a:]` and `s[:]`, which is `s[0:]`, on a slice: `s` and `a`, then the
   -- test of the bound. A high bound may exceed the length up to the
   -- capacity, which the subset does not model, so it is left out.
   | .sliceExpr _ s (some a) none =>
-    (eval p fuel env s).andThen fun x => (eval p fuel env a).andThen fun y => sliceFromVal x y
+    (both (p.late s) (eval p fuel env s) (eval p fuel env a)).andThen fun (x, y) => sliceFromVal x y
   | .sliceExpr _ s none none =>
     (eval p fuel env s).andThen fun x => sliceFromVal x (.int 0)
   -- A call of a predeclared function, `len` or a conversion, which takes
@@ -2286,11 +2004,11 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
     else match builtin p f with
       | some b =>
         match b, args with
-        -- `append(s, a, b, …)` evaluates its arguments in order (Go
-        -- specification, "Appending to and copying slices").
+        -- `append(s, a, b, …)` (Go specification, "Appending to and
+        -- copying slices").
         | .append, a :: es =>
-          (eval p fuel env a).andThen fun x =>
-            (evalList p fuel env es).andThen fun ws => Res.lift (appendVals p.lengthLimit x ws)
+          (both (p.late a) (eval p fuel env a) (evalList p fuel env es)).andThen fun (x, ws) =>
+            Res.lift (appendVals p.lengthLimit x ws)
         -- `make([]T, n)` and `make([]T, n, c)` (Go specification, "Making
         -- slices, maps and channels").
         | .make, .sliceType _ te :: sizes =>
@@ -2322,15 +2040,15 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
       | none => none
   -- `x.f` reads the field `f` of the struct `x`.
   | .selector _ x f => (eval p fuel env x).andThen fun v => Res.lift (fieldOf v f)
-  -- `T{…}`: the elements are evaluated in order (Go specification, "Order
-  -- of evaluation"), then the struct is built.
+  -- `T{…}`: the elements are evaluated, then the struct is built (Go
+  -- specification, "Composite literals").
   | .composite _ (some (.ident _ t)) elts =>
     match p.structs.lookup t with
     | some fields => (evalElems p fuel env elts).andThen fun vs => Res.lift (structLit p fields elts vs)
     | none => none
-  -- `[]T{a, b, …}`: a slice of the elements, evaluated in order. With keys,
-  -- each element goes to its index, and the zero value of `T` fills the
-  -- gaps (Go specification, "Composite literals").
+  -- `[]T{a, b, …}`: a slice of the elements. With keys, each element goes to
+  -- its index, and the zero value of `T` fills the gaps (Go specification,
+  -- "Composite literals").
   | .composite _ (some (.sliceType _ te)) elts =>
     if elts.any isKeyed then
       match slicePositions 0 elts, zeroOf p te with
@@ -2342,11 +2060,11 @@ def eval (p : Program) (fuel : Nat) (env : Env) : Expr → Res Val Val
 termination_by e => (fuel, sizeOf e, 0)
 
 /-- A call of the function `f` of the package (Go specification, "Calls"):
-the arguments are evaluated in order, each parameter is a new variable bound
+the arguments are evaluated, each parameter is a new variable bound
 to its argument, and the body runs. A panic in the body is a panic of the
 call (Go specification, "Handling panics"), because the subset has no
 `recover`. -/
-def callFunc (p : Program) (fuel : Nat) (env : Env) (f : String) (args : List Expr) : Res Val Val :=
+def callFunc (p : Ordered) (fuel : Nat) (env : Env) (f : String) (args : List Expr) : Res Val Val :=
     (evalIdents p env (stateNames p f)).andThen fun ss =>
     (evalList p fuel env args).andThen fun vs =>
       let vs := ss ++ vs
@@ -2363,41 +2081,40 @@ def callFunc (p : Program) (fuel : Nat) (env : Env) (f : String) (args : List Ex
             | _ => none
 termination_by (fuel, sizeOf args, 1)
 
-def evalList (p : Program) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
+def evalList (p : Ordered) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
   | [] => .ok []
-  | e :: es => (eval p fuel env e).andThen fun v => (evalList p fuel env es).andThen fun vs => .ok (v :: vs)
+  | e :: es => (both (p.late e) (eval p fuel env e) (evalList p fuel env es)).andThen fun (v, vs) => .ok (v :: vs)
 termination_by es => (fuel, sizeOf es, 0)
 
-/-- The values of the elements of a composite literal, in order, without
-their keys. -/
-def evalElems (p : Program) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
+/-- The values of the elements of a composite literal, without their
+keys. -/
+def evalElems (p : Ordered) (fuel : Nat) (env : Env) : List Expr → Res Val (List Val)
   | [] => .ok []
-  | .keyValue _ _ v :: es => (eval p fuel env v).andThen fun x =>
-    (evalElems p fuel env es).andThen fun xs => .ok (x :: xs)
-  | e :: es => (eval p fuel env e).andThen fun x =>
-    (evalElems p fuel env es).andThen fun xs => .ok (x :: xs)
+  | .keyValue _ _ v :: es =>
+    (both (p.late v) (eval p fuel env v) (evalElems p fuel env es)).andThen fun (x, xs) => .ok (x :: xs)
+  | e :: es =>
+    (both (p.late e) (eval p fuel env e) (evalElems p fuel env es)).andThen fun (x, xs) => .ok (x :: xs)
 termination_by es => (fuel, sizeOf es, 0)
 
 /-- The `n` values on the right of an assignment to `n` names: the results of
-one call, or `n` expressions, evaluated in order. -/
-def assignValues (p : Program) (fuel : Nat) (env : Env) (n : Nat) : List Expr → Res Val (List Val)
+one call, or `n` expressions. -/
+def assignValues (p : Ordered) (fuel : Nat) (env : Env) (n : Nat) : List Expr → Res Val (List Val)
   | [e] => (eval p fuel env e).andThen fun v => Res.lift (untuple n v)
   | es => if es.length = n then evalList p fuel env es else none
 termination_by es => (fuel, sizeOf es, 1)
 
-def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
+def execStmt (p : Ordered) (fuel : Nat) (env : Env) : Stmt → Option Outcome
   | .ret _ [e] => withValue (eval p fuel env e) fun v => some (.ret v)
-  -- `return a, b`: the values are evaluated in order, and the function
-  -- returns all of them (Go specification, "Return statements").
+  -- `return a, b`: the values are evaluated, and the function returns all of
+  -- them (Go specification, "Return statements").
   | .ret _ (e₁ :: e₂ :: es) =>
     withValues (evalList p fuel env (e₁ :: e₂ :: es)) fun vs => some (.ret (tupleVal vs))
   -- `a, b := …` and `a, b = …` (Go specification, "Assignment statements"
   -- and "Short variable declarations"). The right side is one call of a
   -- function with as many results as the left side has names, or as many
-  -- expressions, evaluated in order. Then the variables are declared, or
-  -- assigned from left to right. A `:=` whose names include one in scope
-  -- would assign it if the scope is the innermost one, so the subset
-  -- leaves it out.
+  -- expressions. Then the variables are declared, or assigned from left to
+  -- right. A `:=` whose names include one in scope would assign it if the
+  -- scope is the innermost one, so the subset leaves it out.
   | .assign _ op (l₁ :: l₂ :: ls) rhs => do
     let names ← lhsNames (l₁ :: l₂ :: ls)
     let kind ← AssignKind.ofString? op
@@ -2431,26 +2148,17 @@ def execStmt (p : Program) (fuel : Nat) (env : Env) : Stmt → Option Outcome
     withValue (eval p fuel env e) fun v => do
       let old ← env.lookup x
       return .normal (env.set x (← setField old f v))
-  -- `x[i] = e` on a local slice `x`. `indexFirst` says which operand
-  -- comes first. A deferred index check follows the value. Go's "Assignment statements"
-  -- and "Order of evaluation" leave this order open for ordinary operands;
-  -- gc evaluates the right side before the left side's deferred checks.
-  -- The translator refuses source forms whose eager or hoisted checks need
-  -- phases that this evaluator does not yet distinguish.
+  -- `x[i] = e` on a local slice `x`. The operands are `i` and `e`, and the
+  -- test of the index is part of the assignment, which comes after them (Go
+  -- specification, "Assignment statements").
   | .assign _ "=" [.index _ (.ident _ x) i] [e] =>
     match env.lookup x with
     | none => none
     | some old =>
-      if indexFirst p i e then
-        withValue ((evalList p fuel env [i, e]).andThen fun
-            | [vi, ve] => setIndex old vi ve
-            | _ => none) fun w =>
-          some (.normal (env.set x w))
-      else
-        withValue ((evalList p fuel env [e, i]).andThen fun
-            | [ve, vi] => setIndex old vi ve
-            | _ => none) fun w =>
-          some (.normal (env.set x w))
+      withValue ((evalList p fuel env [i, e]).andThen fun
+          | [vi, ve] => setIndex old vi ve
+          | _ => none) fun w =>
+        some (.normal (env.set x w))
   | .incDec _ op (.ident _ x) => do
     let o ← incDecOp? op
     let old ← env.lookup x
@@ -2673,7 +2381,7 @@ evaluated left to right and top to bottom, and the first one that equals `v`
 picks its clause. When none does, the `default` clause runs, wherever it
 stands. `dflt` is the body of the `default` clause seen so far. A panic in a
 case expression is a panic of the switch. -/
-def execClauses (p : Program) (fuel : Nat) (env : Env) (v : Val) :
+def execClauses (p : Ordered) (fuel : Nat) (env : Env) (v : Val) :
     List CaseClause → Option (List Stmt) → Option Outcome
   | [], none => some (.normal env)
   | [], some body => exec p fuel env body
@@ -2688,7 +2396,7 @@ termination_by cs dflt => (fuel, sizeOf cs + sizeOf dflt, 0)
 
 /-- Some case expression of `es` equals `v`. They are evaluated in order,
 until one does. -/
-def matchAny (p : Program) (fuel : Nat) (env : Env) (v : Val) : List Expr → Res Val Bool
+def matchAny (p : Ordered) (fuel : Nat) (env : Env) (v : Val) : List Expr → Res Val Bool
   | [] => Res.ok false
   | e :: es => (eval p fuel env e).andThen fun w =>
     match eqVal v w with
@@ -2698,7 +2406,7 @@ def matchAny (p : Program) (fuel : Nat) (env : Env) (v : Val) : List Expr → Re
 termination_by es => (fuel, sizeOf es, 0)
 
 /-- Run statements in order, until one returns or panics. -/
-def exec (p : Program) (fuel : Nat) (env : Env) : List Stmt → Option Outcome
+def exec (p : Ordered) (fuel : Nat) (env : Env) : List Stmt → Option Outcome
   | [] => some (.normal env)
   | s :: rest => do
     match ← execStmt p fuel env s with
@@ -2713,7 +2421,7 @@ end
 
 /-- The body of an iteration of `for i, x := range s`, `x := s[i]` and then
 the loop body, is `exec` of the statements. -/
-theorem pairRunner_eq (p : Program) (fuel : Nat) (a b : Stmt) (body : List Stmt) :
+theorem pairRunner_eq (p : Ordered) (fuel : Nat) (a b : Stmt) (body : List Stmt) :
     (fun inner => ((do
         match ← execStmt p fuel inner a with
         | .ret v => some (.ret v)
@@ -2728,7 +2436,7 @@ theorem pairRunner_eq (p : Program) (fuel : Nat) (a b : Stmt) (body : List Stmt)
 /-- Call the function `name` of `p` with `args`, as a call expression
 would: `.ok` of the value it returns, or `.error` of the value it panics
 with. -/
-def runIn (p : Program) (name : String) (args : List Val) (fuel : Nat := 64) :
+def runIn (p : Ordered) (name : String) (args : List Val) (fuel : Nat := 64) :
     Option (Except Val Val) := do
   let (params, body) ← p.funcs.lookup name
   if params.length != args.length then none
@@ -2736,5 +2444,34 @@ def runIn (p : Program) (name : String) (args : List Val) (fuel : Nat := 64) :
   | .ret v => some (.ok v)
   | .panic x => some (.error x)
   | _ => none
+
+/-! ### The order from left to right -/
+
+@[simp] theorem inOrder_toProgram (p : Program) : p.inOrder.toProgram = p := rfl
+
+theorem inOrder_late (p : Program) (e : Expr) : p.inOrder.late e = false := rfl
+
+/-- The operands of `p.inOrder` run one after the other. -/
+theorem both_then {ε α β γ : Type} (x : Res ε α) (y : Res ε β) (g : α × β → Res ε γ) :
+    (both false x y).andThen g = x.andThen fun a => y.andThen fun b => g (a, b) := by
+  rcases x with _ | _ | _ <;> rcases y with _ | _ | _ <;> rfl
+
+theorem evalList_cons (p : Program) (fuel : Nat) (env : Env) (e : Expr) (es : List Expr) :
+    evalList p.inOrder fuel env (e :: es) =
+      (eval p.inOrder fuel env e).andThen fun v =>
+        (evalList p.inOrder fuel env es).andThen fun vs => .ok (v :: vs) := by
+  rw [evalList, inOrder_late, both_then]
+
+/-- The operands of an operator other than `&&` and `||`, from left to right. -/
+theorem eval_strict (p : Program) (fuel : Nat) (env : Env) (sp : Span) {op : String} {o : BinOp}
+    (ho : BinOp.ofString? op = some o) (h₁ : o ≠ .land) (h₂ : o ≠ .lor) (l r : Expr) :
+    eval p.inOrder fuel env (.binary sp op l r) =
+      (eval p.inOrder fuel env l).andThen fun x =>
+        (eval p.inOrder fuel env r).andThen fun y => operate o x y := by
+  rw [eval, BinOp.of_eq ho]
+  cases o <;> first
+    | exact absurd rfl h₁
+    | exact absurd rfl h₂
+    | (simp only [inOrder_late, Bool.and_false, both_then])
 
 end tolean.Go.Eval

@@ -88,5 +88,5 @@
   ["semantics", "certificate:Indexed"],
   ["certificate:Indexed", "translator"]],
  "certificate":
- {"sha256": "4395d17e7e6944a7a4d952854e5b9076874da9ade6a140830d3b19b8040544c0",
+ {"sha256": "4cba6e913d05d8475b37ae4fbe2d3ef48777c9c6b8ebd5989c844abf8d1a3c7f",
   "path": "corpus/translate/ranges/RangesCert.lean"}}

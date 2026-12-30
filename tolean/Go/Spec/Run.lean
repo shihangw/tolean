@@ -21,8 +21,9 @@ Each rule follows the Go specification, and the comments name the section.
   implementation, so they are the arguments `Impl` of a run.
 - **Order of evaluation is one of several permitted orders.** Operands are
   evaluated from left to right. The specification orders only calls and
-  logical operators, so a program whose operands do not commute can have more
-  results than the one here. Step 4 of the plan replaces this choice.
+  logical operators, so another order can panic in another way.
+  `translate_sound` shows that every order gives one result for a function on
+  the proved path.
 - Package variables start in dependency order, and the `init` functions run
   after them, in the order of the declarations. `go build` gives the files of
   a package to the compiler in some order, which the specification leaves

@@ -53,7 +53,7 @@ theorem results_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
   have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
       (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
-    rw [Eval.eval]
+    eval_left
     simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
     exact callFunc_eq q f E g args hss
   rw [hE]

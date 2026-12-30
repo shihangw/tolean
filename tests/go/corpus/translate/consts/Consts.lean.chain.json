@@ -88,5 +88,5 @@
   ["semantics", "certificate:Severity"],
   ["certificate:Severity", "translator"]],
  "certificate":
- {"sha256": "661d106cf519004247013c3af2b660c0e30f8277d80f41537d40a975e1ff5fd3",
+ {"sha256": "aff56e5b2e34c453c0d6efdaa09e3b480b9e679b1b0bf5602e860539623cc7c9",
   "path": "corpus/translate/consts/ConstsCert.lean"}}

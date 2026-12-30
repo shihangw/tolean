@@ -4,7 +4,8 @@
 
 Step 4 of the [Go plan](../plans/go-proofs.md) lists `xs[i] = e` among the
 slice operations left to do. This record says when the proved path accepts
-it.
+it. The rules below about the order of the checks are superseded by
+[every order of evaluation](2026-12-23-go-any-order.md).
 
 ## The decision
 

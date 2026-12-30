@@ -31,5 +31,6 @@ return len(a + b)
 }
 
 func Pair(s string, i int, j int) int {
-return int(s[i])*256 + int(s[j]) / (j - i)
+high := int(s[i]) * 256
+return high + int(s[j]) / (j - i)
 }

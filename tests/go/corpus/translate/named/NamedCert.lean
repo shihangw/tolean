@@ -347,11 +347,12 @@ theorem ToFahrenheit_link (x0 : Int) :
       some (.ok (Val.int (_root_.Named.ToFahrenheit x0))) := by
   go_link [ir, _root_.Named.ToFahrenheit]
 
-/-- `ToFahrenheit` returns what the interpreter returns for the same call. -/
-theorem ToFahrenheit_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "ToFahrenheit" [Val.int x0] =
+/-- `ToFahrenheit` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem ToFahrenheit_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "ToFahrenheit" [Val.int x0] =
       some (.ok (Val.int (_root_.Named.ToFahrenheit x0))) :=
-  tolean.Go.Proof.translate_sound decls order "ToFahrenheit" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "ToFahrenheit" _ _ _
     (by rw [translated]; exact ToFahrenheit_link x0)
 
 theorem Boils_link (x0 : Int) :
@@ -359,11 +360,12 @@ theorem Boils_link (x0 : Int) :
       some (.ok (Val.bool (_root_.Named.Boils x0))) := by
   go_link [ir, _root_.Named.ToFahrenheit, _root_.Named.Boils]
 
-/-- `Boils` returns what the interpreter returns for the same call. -/
-theorem Boils_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Boils" [Val.int x0] =
+/-- `Boils` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Boils_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Boils" [Val.int x0] =
       some (.ok (Val.bool (_root_.Named.Boils x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Boils" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Boils" _ _ _
     (by rw [translated]; exact Boils_link x0)
 
 theorem Closed_link (x0 : Bool) :
@@ -371,11 +373,12 @@ theorem Closed_link (x0 : Bool) :
       some (.ok (Val.bool (_root_.Named.Closed x0))) := by
   go_link [ir, _root_.Named.ToFahrenheit, _root_.Named.Boils, _root_.Named.Closed]
 
-/-- `Closed` returns what the interpreter returns for the same call. -/
-theorem Closed_cert (x0 : Bool) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Closed" [Val.bool x0] =
+/-- `Closed` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Closed_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Bool) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Closed" [Val.bool x0] =
       some (.ok (Val.bool (_root_.Named.Closed x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Closed" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Closed" _ _ _
     (by rw [translated]; exact Closed_link x0)
 
 theorem Warmer_link (x0 : Int) :
@@ -383,11 +386,12 @@ theorem Warmer_link (x0 : Int) :
       some (.ok (Val.int (_root_.Named.Warmer x0))) := by
   go_link [ir, _root_.Named.ToFahrenheit, _root_.Named.Boils, _root_.Named.Closed, _root_.Named.Warmer]
 
-/-- `Warmer` returns what the interpreter returns for the same call. -/
-theorem Warmer_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Warmer" [Val.int x0] =
+/-- `Warmer` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Warmer_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Warmer" [Val.int x0] =
       some (.ok (Val.int (_root_.Named.Warmer x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Warmer" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Warmer" _ _ _
     (by rw [translated]; exact Warmer_link x0)
 
 theorem Home_link (x0 : String) :
@@ -395,11 +399,12 @@ theorem Home_link (x0 : String) :
       some (.ok (Val.str (_root_.Named.Home x0))) := by
   go_link [ir, _root_.Named.ToFahrenheit, _root_.Named.Boils, _root_.Named.Closed, _root_.Named.Warmer, _root_.Named.Home]
 
-/-- `Home` returns what the interpreter returns for the same call. -/
-theorem Home_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Home" [Val.str x0] =
+/-- `Home` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Home_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Home" [Val.str x0] =
       some (.ok (Val.str (_root_.Named.Home x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Home" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Home" _ _ _
     (by rw [translated]; exact Home_link x0)
 
 end NamedCert

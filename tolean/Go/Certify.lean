@@ -12,8 +12,8 @@ function that it covers:
 ```
 theorem Add_link (x0 x1 : Int) :
     IR.runIn (IR.functions ir) ⟨"", "Add"⟩ [.int x0, .int x1] = some (.ok (.int (A.Add x0 x1)))
-theorem Add_cert (x0 x1 : Int) :
-    Eval.runIn (Eval.program decls) "Add" [.int x0, .int x1] = some (.ok (.int (A.Add x0 x1)))
+theorem Add_cert (late : Expr → Bool) (x0 x1 : Int) :
+    Eval.runIn ((Eval.program decls).ordered late) "Add" [.int x0, .int x1] = some (.ok (.int (A.Add x0 x1)))
 ```
 
 `A.Add` is the definition that `tolean translate-go` printed. The first
@@ -23,7 +23,7 @@ evaluator. The second follows from `translate_sound`, once the kernel has
 checked that `Pure.translateFuncs` gives `ir` for `decls`. So when the
 certificate compiles, every function that it covers returns what the
 interpreter in `Spec/Eval.lean` returns for the same call, or panics with the
-same panic, for every input.
+same panic, for every input and every order of evaluation `late`.
 
 The certificate does not prove that `decls` is what the source says. The Go
 parser is a `partial def`, so the kernel cannot run it, and it stays a link
@@ -1273,11 +1273,11 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       s!"      some ({result}) := by\n" ++
       s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
-      s!"/-- `{name}` returns what the interpreter returns for the same call. -/\n" ++
-      s!"theorem {cname} {binders} :\n" ++
-      s!"    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) {Sexp.quote name} [{args}] =\n" ++
+      s!"/-- `{name}` returns what the interpreter returns for the same call, in every order\nof evaluation `late`. -/\n" ++
+      s!"theorem {cname} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++
+      s!"    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) {Sexp.quote name} [{args}] =\n" ++
       s!"      some ({result}) :=\n" ++
-      s!"  tolean.Go.Proof.translate_sound decls order {Sexp.quote name} _ _ _\n" ++
+      s!"  tolean.Go.Proof.translate_sound decls order late {Sexp.quote name} _ _ _\n" ++
       s!"    (by rw [translated]; exact {lname} {" ".intercalate xs})"
   if theorems.isEmpty then
     throw <| "there is no function to certify" ++ String.join (skipped.map fun (n, r) =>
