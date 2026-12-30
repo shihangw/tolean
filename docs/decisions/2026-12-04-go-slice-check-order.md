@@ -1,6 +1,9 @@
 # Go: the order of slice bounds and other checks
 
-**Status:** superseded by [every order of evaluation](2026-12-23-go-any-order.md) · **Date:** 2026-12-04
+**Status:** superseded · **Date:** 2026-12-04
+
+The record on [every order of evaluation](2026-12-23-go-any-order.md) replaces
+this one.
 
 The differential test (seed 3, on the CI of #371) found a function where
 the translation and the interpreter panicked with `index out of range [3]

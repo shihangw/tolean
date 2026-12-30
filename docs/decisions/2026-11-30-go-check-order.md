@@ -1,6 +1,9 @@
 # Go: the order of checks around calls and len
 
-**Status:** superseded by [every order of evaluation](2026-12-23-go-any-order.md) · **Date:** 2026-11-30
+**Status:** superseded · **Date:** 2026-11-30
+
+The record on [every order of evaluation](2026-12-23-go-any-order.md) replaces
+this one.
 
 The differential test (seed 589164818, on the CI of #329) found a function
 whose translation panicked with `index out of range [1] with length 0`
