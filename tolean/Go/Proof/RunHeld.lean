@@ -185,12 +185,13 @@ theorem Vars.hold {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} 
 
 /-- Give a variable another kind that has the same array. -/
 theorem State.hold {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k k' : Kind}
-    (hc : k.copies = false) (hk : k ≠ .nil) (hk' : k' ≠ .nil) (hx : Γ.flatten.lookup x = some k)
+    (hc : k.copies = false) (hk : k ≠ .nil) (hk' : k' ≠ .nil) (hp : ∀ T ks wr, k ≠ .point T ks wr)
+    (hx : Γ.flatten.lookup x = some k)
     (hv : ∀ v w a t, R.flatten.lookup x = some (a, t) → load m { addr := a } = some w →
       Has p O m k v w t → Keeps p k t → Has p O m k' v w t ∧ Keeps p k' t)
     (hr : ∀ w a t, R.flatten.lookup x = some (a, t) → load m { addr := a } = some w →
       (ownRef k' (some w)).map (·.1) = (ownRef k (some w)).map (·.1) ∧
-      ∀ c, (c, true) ∈ ownRef k' (some w) → c < b.arrays.length → b.loose c) :
+      ∀ c, (c, .slice) ∈ ownRef k' (some w) → c < b.arrays.length → b.loose c) :
     State p b O m (Γ.hold x k') E R := by
   obtain ⟨hvs, L₁, L₂, w, a, t, hR, hl, ho, ho'⟩ := h.vars.hold hc hk hk' hx hv
   obtain ⟨h1, h2⟩ := hr w a t hR hl
@@ -208,8 +209,22 @@ theorem State.hold {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} 
     rcases List.mem_append.mp hc with hc | hc
     · exact h2 c hc hlt
     · exact hlo c (by simp [hc]) hlt
-  · obtain ⟨d, hd, e⟩ := List.mem_map.mp (hm ▸ List.mem_map.mpr ⟨c, hc, rfl⟩)
-    exact e ▸ h.own.mine d hd
+  · have hmi := h.own.mine
+    rw [ho] at hmi
+    rw [ho'] at hc
+    rcases List.mem_append.mp hc with hc | hc
+    · exact hmi c (List.mem_append_left _ hc)
+    rcases List.mem_append.mp hc with hc | hc
+    · obtain ⟨d, hd, e⟩ := List.mem_map.mp (h1 ▸ List.mem_map.mpr ⟨c, hc, rfl⟩)
+      obtain ⟨h3, h4⟩ := hmi d (by simp [hd])
+      refine ⟨e ▸ h3, .inl (e ▸ h4.resolve_right ?_)⟩
+      unfold ownRef at hd
+      split at hd
+      · obtain rfl := List.mem_singleton.mp hd; simp
+      · obtain rfl := List.mem_singleton.mp hd; simp
+      · exact absurd rfl (hp _ _ _)
+      · cases hd
+    · exact hmi c (by simp [hc])
 
 /-! ### The loop -/
 
@@ -265,7 +280,7 @@ theorem hold_agrees {b : Base p S.start} {q : Eval.Program} {f : Nat} {Γ : Ctx}
   have hr : ∀ c, r = some c → c.array.addr < b.arrays.length → b.loose c.array.addr :=
     fun c hc => st.own.loose _ (hmem c hc)
   have s₁ : State p b O m (Γ.hold x (.held k r)) E R := by
-    refine st.hold rfl (by simp) (by simp) hx (fun v w a' t' hR' hl' hh ht => ⟨?_, ht⟩) fun w a' t' hR' hl' => ?_
+    refine st.hold rfl (by simp) (by simp) (by simp) hx (fun v w a' t' hR' hl' hh ht => ⟨?_, ht⟩) fun w a' t' hR' hl' => ?_
     all_goals
       obtain ⟨rfl, rfl⟩ : a = a' ∧ t = t' := by simpa [hR] using hR'
       obtain rfl : .slice r = w := Option.some.inj (hl.symm.trans hl')
@@ -275,7 +290,7 @@ theorem hold_agrees {b : Base p S.start} {q : Eval.Program} {f : Nat} {Γ : Ctx}
   have back : ∀ {m' E'}, Reaches p b m' (Γ.hold x (.held k r)) E' R → Reaches p b m' Γ E' R := by
     rintro m' E' ⟨O', s⟩
     refine ⟨O', ?_⟩
-    have := s.hold (k' := .owned k) rfl (by simp) (by simp) hx'
+    have := s.hold (k' := .owned k) rfl (by simp) (by simp) (by simp) hx'
       (fun v w a t _ _ hh ht => ⟨by cases hh with | held h1 h2 h3 h4 h5 h6 => exact .owned h1 h2 h3 h4 h5 h6, ht⟩)
       fun w a t hR hl => by
         obtain ⟨_, _, _, _, _, _, _, hR', hl', hh, _⟩ := s.vars.find hx' (by simp)

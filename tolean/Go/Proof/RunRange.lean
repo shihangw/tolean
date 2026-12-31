@@ -419,7 +419,7 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 
 /-- The arrays that the code can change: they belong to variables that no loop reads. -/
 def State.Loose (m : Store) (Γ : Ctx) (R : Env) (a : Nat) : Prop :=
-  (a, true) ∈ owners m Γ.flatten R.flatten
+  (a, .slice) ∈ owners m Γ.flatten R.flatten
 
 /-- `b` with the arrays of the store `m`. Those of `L` can change, and those of `O` belong to
 variables. -/
@@ -491,8 +491,8 @@ theorem exec_range (hw : p.impl.width = 64) (n : Nat) (R : Env) (sp : Span) (k v
   | some v => rfl
 
 /-- The code can change an array, or it cannot. -/
-theorem one_flag {l : List (Nat × Bool)} (hn : (l.map (·.1)).Nodup) {a : Nat} (h1 : (a, true) ∈ l)
-    (h2 : (a, false) ∈ l) : False := by
+theorem one_flag {l : List (Nat × Hold)} (hn : (l.map (·.1)).Nodup) {a : Nat} (h1 : (a, .slice) ∈ l)
+    (h2 : (a, .held) ∈ l) : False := by
   induction l with
   | nil => cases h1
   | cons c l ih =>
@@ -577,7 +577,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       refine ⟨vs, ws, r', u, t, h1, h2, hu, hk, hb, hr, hes, hap _ ?_, fun a h => ((s.grow hm).own.mine _ h).1⟩
       rintro c rfl hc
       obtain rfl : w = .slice (some c) := by cases hh; rfl
-      have h2 : (c.array.addr, false) ∈ owners m' Γ.flatten R.flatten :=
+      have h2 : (c.array.addr, .held) ∈ owners m' Γ.flatten R.flatten :=
         owners_mem (s.grow hm).vars hs hR (by simp [load_prefix hm hl, ownRef])
       exact one_flag (s.grow hm).own.nodup hc h2
   obtain ⟨n, hN⟩ := hN

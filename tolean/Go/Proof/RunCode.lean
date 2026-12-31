@@ -72,7 +72,7 @@ theorem visible_hidden (x : String) (Γ : List (String × Kind)) :
 /-- A variable of the type `t` can have the kind `k`. -/
 def Keeps (p : Program) : Kind → Ty → Prop
   | .owned k, t | .held k _, t => Holds p (.slice k) t
-  | .point T ks, t => t = .ptr (.named T) ∧ Holds p (.strct T ks) (.named T)
+  | .point T ks _, t => t = .ptr (.named T) ∧ Holds p (.strct T ks) (.named T)
   | k, t => Holds p k t
 
 theorem Holds.keeps {p : Program} {k : Kind} {t : Ty} (h : Holds p k t) : Keeps p k t := by
@@ -278,18 +278,25 @@ theorem Vars.uncons {x : String} {k : Kind} {r : String × Nat × Ty}
     exact ⟨_, _, _, _, _, rfl, rfl, h1, h2, hl, hv, ht, ha, h⟩
   | hidden => exact absurd rfl hk
 
-/-- The array or the struct of a variable that owns it, and whether the code can change it now. -/
-def ownRef : Kind → Option Memory.Val → List (Nat × Bool)
-  | .owned _, some (.slice (some s)) => [(s.array.addr, true)]
-  | .held .., some (.slice (some s)) => [(s.array.addr, false)]
-  | .point .., some (.ptr (some l)) => [(l.addr, true)]
+/-- How a variable has what it owns: a slice whose array the code can change, one that a
+loop holds, or a pointer to a struct, which the code can change or only read. -/
+inductive Hold where
+  | slice
+  | held
+  | struct (writes : Bool)
+
+/-- The array or the struct of a variable that owns it, and how the variable has it. -/
+def ownRef : Kind → Option Memory.Val → List (Nat × Hold)
+  | .owned _, some (.slice (some s)) => [(s.array.addr, .slice)]
+  | .held .., some (.slice (some s)) => [(s.array.addr, .held)]
+  | .point _ _ wr, some (.ptr (some l)) => [(l.addr, .struct wr)]
   | _, _ => []
 
 theorem ownRef_copies {k : Kind} (h : k.copies) (w : Option Memory.Val) : ownRef k w = [] := by
   cases k <;> first | rfl | cases h
 
 /-- The arrays that belong to the variables of `Γ` and `R`. -/
-def owners (m : Store) : List (String × Kind) → List (String × Nat × Ty) → List (Nat × Bool)
+def owners (m : Store) : List (String × Kind) → List (String × Nat × Ty) → List (Nat × Hold)
   | [], _ => []
   | (_, .nil) :: Γ, R => owners m Γ R
   | (_, _) :: _, [] => []
@@ -882,21 +889,21 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   /-- `x.f = e` for a variable `x` that points to its struct. -/
   | assignPoint {Γ : Ctx} {sp sl sx : Span} {x f T : String} {e : Expr} {ks : List (String × Kind)}
       {k k' : Kind} :
-    Γ.flatten.lookup x = some (.point T ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
+    Γ.flatten.lookup x = some (.point T ks true) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
       Uses S Γ e k' → Takes k k' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
         (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
   /-- `x.f += e`, which `Spec/Eval.lean` runs as `x.f = x.f + e`. -/
   | compoundPoint {Γ : Ctx} {sp sb sl sx : Span} {op x f T : String} {o : BinOp} {e : Expr}
       {ks : List (String × Kind)} {k k' : Kind} :
-    AssignKind.ofString? op = some (.compound o) → Γ.flatten.lookup x = some (.point T ks) →
+    AssignKind.ofString? op = some (.compound o) → Γ.flatten.lookup x = some (.point T ks true) →
       (ks.map (·.1)).Nodup → ks.lookup f = some k → Uses S Γ e k' → opKind o k k' = some k →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f]
           [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) f) e]))
         (.stmt (.assign sp op [.selector sl (.ident sx x) f] [e])) Γ
   /-- `x.f++`, which `Spec/Eval.lean` runs as `x.f = x.f + 1`. -/
   | incDecPoint {Γ : Ctx} {sp sb sn sl sx : Span} {op x f T raw : String} {ks : List (String × Kind)} :
-    op = "++" ∨ op = "--" → Eval.intLit? raw = some 1 → Γ.flatten.lookup x = some (.point T ks) →
+    op = "++" ∨ op = "--" → Eval.intLit? raw = some 1 → Γ.flatten.lookup x = some (.point T ks true) →
       (ks.map (·.1)).Nodup → ks.lookup f = some .int →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f]
           [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) f) (.lit sn .int raw)]))
@@ -908,7 +915,7 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       Basic S (Γ.flatten.lookup ·) (.composite sc (some te) es) (.strct T ks) →
       BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [.composite sc (some te) es]))
         (.stmt (.assign sp ":=" [.ident sx x] [.unary su "&" (.composite sc (some te) es)]))
-        (Γ.declare x (.point T ks))
+        (Γ.declare x (.point T ks true))
   /-- `x := e` for a new slice that the code changes later. -/
   | defineNew {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → makesArray e →
@@ -1089,6 +1096,10 @@ structure Base (p : Program) (G : Start) where
   objects : Store
   arrays : Store
   start : G.In objects
+  /-- The structs of the callers that the function can change through a pointer, with
+  their types and fields. -/
+  lent : List (Nat × String × List (String × Kind)) := []
+  far : ∀ a ∈ lent, G.store.length ≤ a.1 := by simp
   /-- The addresses of the variables of the package that the function may change. -/
   changes : List Nat
   sub : ∀ a ∈ changes, a ∈ G.changes
@@ -1105,9 +1116,25 @@ structure Base (p : Program) (G : Start) where
 
 /-- The store `m` has what `b` keeps. -/
 def Base.In {G : Start} (b : Base p G) (m : Store) : Prop :=
-  Kept b.changes b.objects m ∧ ArraysBut b.loose b.arrays m
+  Kept (b.lent.map (·.1) ++ b.changes) b.objects m ∧ ArraysBut b.loose b.arrays m
+
+/-- A variable of the function can own `a`: the function made it, or a caller lent it. -/
+def Base.Mine {G : Start} (b : Base p G) (a : Nat × Hold) : Prop :=
+  b.objects.length ≤ a.1 ∨ a.2 = .struct true ∧ a.1 ∈ b.lent.map (·.1) ∨ a.2 = .struct false
 
 variable {G : Start} {b : Base p G}
+
+theorem Base.In.start {m : Store} (h : b.In m) : G.In m := by
+  intro a o ha
+  obtain ⟨o₁, h₁, e₁, v₁⟩ := b.start a o ha
+  obtain ⟨o₂, h₂, e₂, v₂⟩ := h.1 a o₁ h₁
+  refine ⟨o₂, h₂, fun hn => (e₂ fun hc => ?_).trans (e₁ hn), fun w hw => ?_⟩
+  · rcases List.mem_append.mp hc with hc | hc
+    · obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hc
+      exact absurd (List.getElem?_eq_some_iff.mp ha).1 (Nat.not_lt.mpr (b.far c ‹_›))
+    · exact hn (b.sub a hc)
+  · obtain ⟨w₁, hw₁⟩ := v₁ w hw
+    exact v₂ w₁ hw₁
 
 /-- A block has the same variables in both, except for the hidden ones. These do not
 hide a variable of the package that code changes. -/
@@ -1269,10 +1296,10 @@ structure Own {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (Γ : Li
     (R : List (String × Nat × Ty)) : Prop where
   outer : ∀ a, b.outer a → O a
   fits : ∀ a, O a → G.store.length ≤ a ∧ a < m.length
-  loose : ∀ a, (a, true) ∈ owners m Γ R → a < b.arrays.length → b.loose a
+  loose : ∀ a, (a, .slice) ∈ owners m Γ R → a < b.arrays.length → b.loose a
   grown : b.arrays.length ≤ m.length
   nodup : ((owners m Γ R).map (·.1)).Nodup
-  mine : ∀ a ∈ owners m Γ R, O a.1 ∧ b.objects.length ≤ a.1
+  mine : ∀ a ∈ owners m Γ R, O a.1 ∧ b.Mine a
   older : ∀ a, O a → a < b.arrays.length → b.owned a
   apart : ∀ r ∈ R, ¬ O r.2.1
 
@@ -1332,7 +1359,7 @@ theorem State.place {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String}
 
 theorem State.env {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
     EnvAgrees p O G (Γ.flatten.lookup ·) m E R :=
-  h.vars.env (Kept.trans b.start (h.base.1.mono b.sub)) h.own.fits fun x k hx => by
+  h.vars.env h.base.start h.own.fits fun x k hx => by
     rw [find_eq]
     exact h.names.shared (fun d hd r hr => (h.above d hd r hr).2) hx
 
@@ -1498,7 +1525,7 @@ theorem store_base {a : Nat} {w : Memory.Val} (h : store m { addr := a } w = som
       have := (List.getElem?_eq_some_iff.mp hc).1
       rcases ha with ha | ha
       · omega
-      · exact absurd ha hn
+      · exact absurd (List.mem_append_right _ ha) hn
     · exact ⟨o', by rw [List.getElem?_set_ne e]; exact ho', he, hv⟩
   · cases h
 
@@ -1578,7 +1605,7 @@ that array. -/
 theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} {k : Kind}
     (h1 : x ≠ "_") (h2' : G.Fresh x) {v : Eval.Val} {w : Memory.Val} {t : Ty} (hv : Has p O m k v w t)
     (ht : Keeps p k t)
-    (hown : ∀ c ∈ ownRef k (some w), O c.1 ∧ b.objects.length ≤ c.1 ∧ b.arrays.length ≤ c.1 ∧
+    (hown : ∀ c ∈ ownRef k (some w), O c.1 ∧ b.Mine c ∧ (c.2 = .slice → b.arrays.length ≤ c.1) ∧
       c.1 ∉ (owners m Γ.flatten R.flatten).map (·.1)) :
     ∃ R' m', Run.declare R x w t m = some (.ok R', m') ∧
       State p b O m' (Γ.declare x k) ((x, v) :: E) R' ∧ Extends Γ (Γ.declare x k) R R' := by
@@ -1624,7 +1651,7 @@ theorem State.declareAny {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : St
             rw [owners_cons ht.ne_nil, hw, hr]
           · intro a ha hlt
             rcases List.mem_append.mp ha with ha | ha
-            · exact absurd (hown _ ha).2.2.1 (Nat.not_le.mpr hlt)
+            · exact absurd ((hown _ ha).2.2.1 rfl) (Nat.not_le.mpr hlt)
             · exact hk.loose a ha hlt
           · rw [List.map_append]
             refine List.nodup_append.mpr ⟨hn, hk.nodup, fun a ha a' ha' e => ?_⟩

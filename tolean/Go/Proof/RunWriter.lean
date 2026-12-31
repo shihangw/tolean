@@ -254,7 +254,7 @@ theorem State.call {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) (hw : S.Write
   have hv' := Vars.change (hG ▸ hs.reverse) hg ha hv hlen hold
   have hnames := hv.names
   refine ⟨E.take Δ.length ++ ss.reverse, ?_, by rw [h1, h2]; exact hv', s.names,
-    ⟨s.base.1.trans (hk.mono (b.all hf)), s.base.2.trans ha.but⟩, s.above,
+    ⟨s.base.1.trans (hk.mono fun a ha => List.mem_append_right _ (b.all hf a ha)), s.base.2.trans ha.but⟩, s.above,
     s.own.keep hk.length_le (by
       have hc := hs.reverse.copies
       rw [h1, h2, hG, owners_append _ _ _ Δ hlen, owners_append _ _ _ Δ hlen, owners_copies hc,

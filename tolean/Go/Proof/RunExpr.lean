@@ -727,8 +727,8 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | field {s : Span} {e : Expr} {f T : String} {ks : List (String × Kind)} {k : Kind} :
     Basic S Γ e (.strct T ks) → ks.lookup f = some k → Basic S Γ (.selector s e f) k
   /-- `x.f` for a variable `x` that points to its struct. -/
-  | pointField {s s' : Span} {x f T : String} {ks : List (String × Kind)} {k : Kind} :
-    Γ x = some (.point T ks) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
+  | pointField {s s' : Span} {x f T : String} {ks : List (String × Kind)} {wr : Bool} {k : Kind} :
+    Γ x = some (.point T ks wr) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
   /-- `x[i]` for a slice variable `x`. -/
   | index {s s' : Span} {x : String} {i : Expr} {kx k ki : Kind} :
     Γ x = some kx → kx.Elems k → Takes .int ki → Basic S Γ i ki →
@@ -2820,7 +2820,7 @@ theorem static_kind {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     obtain ⟨_, _, t₁, _, _, ht₁, _, hh⟩ := hfs.lookup hf
     obtain rfl : t₁ = t := by simpa [hu, ht₁] using ht
     exact ⟨_, _, _, _, hh⟩
-  | @pointField s s' x f T ks k hx hf =>
+  | @pointField s s' x f T ks _ k hx hf =>
     intro t ht
     have := env.2.1 x
     rw [hx] at this
@@ -3359,12 +3359,12 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @field s e f T ks k he hf ih =>
     intro m env
     exact field_agrees hf (ih _ env)
-  | @pointField s s' x g T ks k hx hf =>
+  | @pointField s s' x g T ks _ k hx hf =>
     intro m env
     have := env.2.1 x
     rw [hx] at this
     obtain ⟨ne, _, _, a, _, hE, ha, hl, hh⟩ := this (by simp)
-    cases hh with | @point _ _ vs _ _ _ c ht hu hc h =>
+    cases hh with | @point _ _ _ vs _ _ _ c ht hu hc h =>
     subst ht
     obtain ⟨v, w, t, hv, hw, ht, hk, hh⟩ := h.lookup hf
     eval_left

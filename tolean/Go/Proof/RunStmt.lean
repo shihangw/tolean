@@ -126,7 +126,7 @@ theorem operand_mono (R : Env) (e : Expr) : Mono (operand p · R e) :=
 
 /-- The field of a struct that a variable points to, in both interpreters. -/
 theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String}
-    {ks : List (String × Kind)} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks))
+    {ks : List (String × Kind)} {wr : Bool} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks wr))
     (hf : ks.lookup f = some k) (sl sx : Span) :
     ∃ a t c ts u v w, R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.ptr (some { addr := c })) ∧
       under p (.named T) = some (.strct ts) ∧ ts.lookup f = some u ∧
@@ -153,7 +153,7 @@ theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s
 
 /-- `x.f = x.f + e` in `Spec/Eval.lean` does what `x.f += e` does. `y` gives the value of `e`. -/
 theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs : State p b O m Γ E R) {x f T sym : String}
-    {ks : List (String × Kind)} {k k' : Kind} {o : BinOp} (hx : Γ.flatten.lookup x = some (.point T ks))
+    {ks : List (String × Kind)} {k k' : Kind} {o : BinOp} (hx : Γ.flatten.lookup x = some (.point T ks true))
     (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) (ho : BinOp.ofString? sym = some o)
     (hk : opKind o k k' = some k) {sp sb sl sx : Span} {e : Expr} {y : Nat → M TVal}
     (hb : ∃ n, Evals p O k' m (Eval.eval q fuel E e) (y n)) (hy : Mono y) :
@@ -507,11 +507,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have hnew := s.unused hm h3
     have s := s.adopt hm h3 h4
     cases hv with | strct hT hu hf =>
-    have hv := Has.point (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
-    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
+    have hv := Has.point (wr := true) (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
+    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks true) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
       intro d hd
-      obtain rfl : d = (c, true) := by simpa [ownRef] using hd
-      exact ⟨.inr rfl, hnew.2.1, hnew.2.2, hnew.1⟩)
+      obtain rfl : d = (c, .struct true) := by simpa [ownRef] using hd
+      exact ⟨.inr rfl, .inl hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
     refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
     simp [assignAll, s.head hn, Run.defaultType, assignable, under_ptr, ofOption, map_apply, hd]
   | @defineNew Γ sp sx x e k h1 h2 hn hm hb =>
@@ -534,8 +534,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have s := s.adopt hm hr₁ hr₂
     obtain ⟨R', m₂, hd', s', he⟩ := s.declareAny (k := .owned k) h1 h2 hv ht (by
       intro c hc
-      obtain rfl : c = (r.array.addr, true) := by simpa [ownRef] using hc
-      exact ⟨.inr rfl, hnew.2.1, hnew.2.2, hnew.1⟩)
+      obtain rfl : c = (r.array.addr, .slice) := by simpa [ownRef] using hc
+      exact ⟨.inr rfl, .inl hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
     refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
     simp [assignAll, s.head hn, hd, ha, ofOption, map_apply, hd']
   | @assignNew Γ sp sx x e k hx hm hb =>

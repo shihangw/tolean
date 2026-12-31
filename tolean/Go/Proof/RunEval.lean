@@ -127,8 +127,8 @@ inductive Kind where
   can only read it. -/
   | held (elem : Kind) (ref : Option Memory.SliceRef)
   /-- A variable with a pointer to a struct like that of `strct`, which no other name
-  reaches. `Spec/Eval.lean` has the struct itself. -/
-  | point (type : String) (fields : List (String × Kind))
+  reaches. `Spec/Eval.lean` has the struct itself. `writes` says that the code can change it. -/
+  | point (type : String) (fields : List (String × Kind)) (writes : Bool)
 
 /-- A value of this kind has no parts and does not refer to the store. -/
 def Kind.scalar : Kind → Bool
@@ -203,10 +203,10 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
       {t u : Ty} :
     under p t = some (.slice u) → HoldsElem p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Whole O m r → Has p O m (.held k r) (.slice vs) (.slice r) t
-  | point {T : String} {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+  | point {T : String} {ks : List (String × Kind)} {wr : Bool} {vs : List (String × Eval.Val)}
       {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} {c : Nat} :
     t = .ptr (.named T) → under p (.named T) = some (.strct ts) → m[c]? = some (.var (.strct ws)) →
-      HasFields p O m ks vs ws ts → O c → Has p O m (.point T ks) (.strct vs) (.ptr (some { addr := c })) t
+      HasFields p O m ks vs ws ts → O c → Has p O m (.point T ks wr) (.strct vs) (.ptr (some { addr := c })) t
 
 /-- `Has` for the fields of a struct, in the order of its type. -/
 inductive HasFields (p : Program) (O : Nat → Prop) (m : Store) : List (String × Kind) → List (String × Eval.Val) →
