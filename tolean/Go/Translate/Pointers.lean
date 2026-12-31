@@ -46,6 +46,9 @@ structure Info where
   types : List (String × String)
   /-- The named type that a function without a receiver returns, alone. -/
   returned : List (String × String)
+  /-- The type of the receiver and the named type of the only result, for a
+  method with a value receiver. -/
+  methodReturned : List (String × String × String)
   /-- The struct types of the package. -/
   structTypes : List String
 
@@ -217,19 +220,19 @@ def stmt (c : Ctx) : Stmt → M (List Stmt)
       if op == ":=" then
         return [.assign s ":=" (lhs ++ [.ident s (newName x s)]) [e],
           .assign s "=" [.ident s x] [.ident s (newName x s)]]
-      else if op == "=" && !(lhs.flatMap Eval.Expr.idents).contains x then
-        return [.assign s "=" ((← targets c lhs) ++ [.ident s x]) [e]]
+      else if op != "=" then refuse
       else
-        match op, lhs with
-        -- `x.f = x.m()` sets the field after the call, so in the new struct.
-        | "=", [.selector s' (.ident s'' y) f] =>
-          if y == x then
-            let t ← target c (.selector s' (.ident s'' x) f)
-            return [.assign s ":=" [.ident s (newName "result0" s), .ident s (newName x s)] [e],
-              .assign s "=" [.ident s x] [.ident s (newName x s)],
-              .assign s "=" [t] [.ident s (newName "result0" s)]]
-          else refuse
-        | _, _ => refuse
+        match lhs with
+        -- `y.f = x.m()` sets the field after the call, so in the new struct
+        -- when `y` is `x`.
+        | [.selector s' (.ident s'' y) f] =>
+          let t ← target c (.selector s' (.ident s'' y) f)
+          return [.assign s ":=" [.ident s (newName "result0" s), .ident s (newName x s)] [e],
+            .assign s "=" [.ident s x] [.ident s (newName x s)],
+            .assign s "=" [t] [.ident s (newName "result0" s)]]
+        | _ =>
+          if (lhs.flatMap Eval.Expr.idents).contains x then refuse
+          return [.assign s "=" ((← targets c lhs) ++ [.ident s x]) [e]]
     | none =>
       match lhs with
       | [.ident s' p] =>
@@ -342,6 +345,10 @@ def structsOf (info : Info) (known : List (String × String)) : Stmt → List (S
   | .assign _ ":=" [.ident _ x] [.ident _ y] => ((known.lookup y).map (x, ·)).toList
   | .assign _ ":=" [.ident _ x] [.call _ (.ident _ f) _ false] =>
     ((info.returned.lookup f).map (x, ·)).toList
+  | .assign _ ":=" [.ident _ x] [.call _ (.selector _ (.ident _ y) m) _ false] =>
+    match known.lookup y, info.methodReturned.lookup m with
+    | some t, some (t', u) => if t == t' then [(x, u)] else []
+    | _, _ => []
   | .decl _ (.mk _ "var" specs) => specs.flatMap fun
     | .value _ ns (some (.ident _ t)) _ => ns.map (·, t)
     | _ => []
@@ -410,8 +417,8 @@ def func (info : Info) : Decl → Option (Decl × Bool)
       Eval.fieldNames (results.getD []) ++ Eval.stmtsDeclares body
     let pointed := (own.bind fun (r, _, t) => r.map (·, t)).toList ++ pointersOfList info body
     let pointers := pointed.map (·.1)
-    let known := structParams params ++ structParams (recv.getD [])
-    let structs := pointed ++ known ++ structsOfList info known body
+    let known := pointed ++ structParams params ++ structParams (recv.getD [])
+    let structs := known ++ structsOfList info known body
     let once := fun x => x != "_" && names.count x == 1
     unless pointed.all fun (p, t) => once p && info.structTypes.contains t do none
     let changes := own.isSome && info.changing.contains name
@@ -498,6 +505,10 @@ def lower (decls : List Decl) : List Decl :=
       | .gen _ => none
     returned := decls.filterMap fun
       | .func _ none n _ (some [.mk _ [] (.ident _ t) _]) _ => some (n, t)
+      | _ => none
+    methodReturned := decls.filterMap fun
+      | .func _ (some [.mk _ _ (.ident _ t) _]) n _ (some [.mk _ [] (.ident _ u) _]) _ =>
+        if single n then some (n, t, u) else none
       | _ => none
     structTypes := decls.flatMap fun
       | .gen (.mk _ _ specs) => specs.filterMap fun

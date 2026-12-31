@@ -557,8 +557,7 @@ returns a `T`. It accepts a pointer only when no second name can reach the
 struct, as the [decision record](../decisions/2026-12-31-go-pointer-receivers.md)
 explains. No theorem covers the pass yet, so a certificate leaves out each
 function that it changes. The random test described below compares the output
-with Go and with an interpreter that has real pointers. The corpus package
-`pointers` shows more output.
+with Go and with an interpreter that has real pointers.
 
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a

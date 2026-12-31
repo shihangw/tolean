@@ -54,8 +54,8 @@ Until that theorem exists, a certificate has no theorem for a function that
 the pass changed. It still covers the other functions of the package. The
 order of work is:
 
-1. The pass, with corpus cases and the differential test against Go, for
-   functions without a certificate.
+1. The pass, with the random test against Go, for functions without a
+   certificate.
 2. The theorem for methods that change their receiver and for local pointers.
 3. Certificates for these packages.
 4. The same steps for local maps, and then for slices with a capacity, which
