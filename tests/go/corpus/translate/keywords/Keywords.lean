@@ -15,8 +15,8 @@ def Add («repeat» : Int) («matches» : Int) : Int :=
   let «exists» := (Go.wrap64 («repeat» + «matches»))
   «exists»
 
-def End (p : Pause) : Int := Id.run do
-  return p.«until»
+def End (p : Pause) : Int :=
+  p.«until»
 
 def Total («reprove» : List Int) : Int :=
   let «throwError» := (0 : Int)

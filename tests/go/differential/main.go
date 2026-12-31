@@ -430,7 +430,7 @@ func (g *gen) structLocal() {
 	default:
 		keyed := g.chance(0.5)
 		// The keys may come in another order when no value can panic.
-		shuffled := keyed && os.Getenv("TOLEAN_CERTIFY_ONLY") != "1" && g.chance(0.5)
+		shuffled := keyed && g.chance(0.5)
 		saved := g.noDivide
 		g.noDivide = g.noDivide || shuffled
 		var parts []string

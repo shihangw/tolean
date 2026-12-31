@@ -1,5 +1,5 @@
-// Package keywords has names that Lean reads as keywords, on both paths of the
-// translator. The output has to quote them.
+// Package keywords has names that Lean reads as keywords: of parameters,
+// locals and a field. The output has to quote them.
 package keywords
 
 type Pause struct {
