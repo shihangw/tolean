@@ -1,4 +1,5 @@
 import tolean.Go.Proof.RunMulti
+import tolean.Go.Proof.RunOwned
 
 /-!
 The two interpreters agree on calls of functions that assign package variables.
@@ -321,19 +322,19 @@ theorem hide_extends {R : Env} : ∀ {ts : List String} {Γ : Ctx}, Extends Γ (
 /-! ### The call -/
 
 /-- What a call does in the caller: the results are the same, and `Spec/Eval.lean` still
-has to assign the variables `ss` of the package. -/
-def Called (p : Program) (O : Nat → Prop) {S : Sigs} (b : Base p S.start) (rs : List Kind) (Γ : Ctx) (E : Eval.Env) (R : Env)
+has to assign the variables `ss`, which have the names `V`. -/
+def Called (p : Program) (O : Nat → Prop) {S : Sigs} (b : Base p S.start) (V : List String) (rs : List Kind) (Γ : Ctx) (E : Eval.Env) (R : Env)
     (x : Core.Res Eval.Val Eval.Val) (y : Option (Except Panic (List TVal) × Store)) : Prop :=
   match x with
   | some (.ok v) => ∃ us m' vs ss E', y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
-      Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R
+      Results p O m' rs vs us ∧ ss.map (·.1) = V ∧ Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R
   | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
   | none => True
 
 theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     (s : State p b O m Γ E R) {e : Expr} {rs : List Kind}
     (h : WriterCall S (Γ.flatten.lookup ·) e rs) :
-    ∃ n, Called p O b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
+    ∃ n, Called p O b (S.state.map (·.1)) rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
   obtain ⟨hW, sp, s', g, args, as, as', rfl, hS, hΓ, h1, h2, hb, ht⟩ := h
   obtain ⟨hbi, hsn, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.1 g as rs hS
   have env := s.env
@@ -375,7 +376,93 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
       · exact hc
       · obtain ⟨us, m₂, vs', ss', h, rfl, hr, hs, hk, ha⟩ := hc
         obtain ⟨E', h3, s₂⟩ := s₁.call hW hs hk ha
-        exact ⟨us, m₂, vs', ss', E', h, rfl, hr, hs, h3, s₂⟩
+        exact ⟨us, m₂, vs', ss', E', h, rfl, hr, hs.names, h3, s₂⟩
+
+/-- `x.g(…)` for a method that `Spec/Run.lean` calls with the pointer in `x`. -/
+theorem call_lender {R : Env} {n : Nat} {s s' s'' : Span} {x T g : String} {a c : Nat} {args : List Expr} {fn : Func}
+    (hn : errorCall p R (.ident s'' x) g args = none) (hg : p.methods.lookup (T, g) = some (true, fn))
+    (hx : operand p (n + 1) R (.ident s'' x) m = some (.ok (.place { addr := a } [] (.ptr (.named T))), m)) (hl : load m { addr := a } = some (.ptr (some { addr := c }))) :
+    evalMulti p (n + 3) R [.call s (.selector s' (.ident s'' x) g) args false] m =
+      (evalMulti p (n + 1) R args >>= fun ws => invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m := by
+  rw [evalMulti]
+  simp only [stripParens]
+  rw [call]
+  simp only [stripParens, hn]
+  rw [bind_apply, hx]
+  simp [ Operand.type, methodBase, hg, ofOption, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes,
+    reads, hl]
+
+theorem lender_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {e : Expr} {x : String} {rs : List Kind}
+    (h : LenderCall S (Γ.flatten.lookup ·) e x rs) :
+    ∃ n, Called p O b [x] rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
+  obtain ⟨sp, s', s'', g, T, args, fs, ac, as, as', rfl, hS, hC, hx, hac, _, h1, h2, hb, ht⟩ := h
+  obtain ⟨hq, hw, hs, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2 T g fs as rs hS
+  have env := s.env
+  obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
+  obtain ⟨xs, ws₀, ts, a, c, hE, hR, hl, hne, hu, hc, hf, hO, _⟩ := s.pointed hx
+  have hfind : R.find x = some (a, .ptr (.named T)) := by rw [find_eq, hR]
+  have hn : Eval.pkgCall q E (.ident s'' x) g args = none := by simp [Eval.pkgCall, hE]
+  have hn' : errorCall p R (.ident s'' x) g args = none := by simp [errorCall, hfind]
+  have hev : Eval.eval q f E (.call sp (.selector s' (.ident s'' x) g) args false) =
+      (Eval.evalList q f E args).andThen fun vs =>
+        applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct xs :: vs) := by
+    eval_left
+    simp only [hn, hq, hw, Bool.false_eq_true, if_false]
+    rw [callFunc_eq q f E _ _ hss, Eval.evalList]
+    eval_left
+    simp only [Eval.evalIdent, hE]
+    rcases Eval.evalList q f E args with _ | _ | vs <;> rfl
+  rw [hev]
+  obtain ⟨n₁, h⟩ := Runs.multi (R := R) (args_agree env h1 h2
+    (fun i h h' _ env => eval_agrees calls (hb i h h') env) ht)
+  have fin : ∀ {n y}, Called p O b [x] rs Γ E R y ((evalMulti p (n + 1) R args >>= fun ws =>
+      invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m) →
+      ∃ n, Called p O b [x] rs Γ E R y
+        (evalMulti p n R [.call sp (.selector s' (.ident s'' x) g) args false] m) := fun {n y} h =>
+    ⟨n + 3, by
+      obtain ⟨_, _, a', t', _, hR', _, _, ho, _⟩ := s.find hx (by simp) s'' n
+      obtain ⟨rfl, rfl⟩ : a = a' ∧ .ptr (.named T) = t' := by simpa [hR] using hR'
+      rw [call_lender hn' hfn (by rw [ho]; rfl) hl]
+      exact h⟩
+  rcases hx' : Eval.evalList q f E args with _ | e | vs <;> rw [hx'] at h
+  · exact ⟨0, trivial⟩
+  · obtain ⟨e, m', h, hp⟩ := h
+    have h := Le.of_succ (fun n => (grows p n).evalMulti R args) (Nat.le_succ n₁) _ _ h
+    exact fin (n := n₁) ⟨e, m', by rw [bind_apply, h], hp⟩
+  · obtain ⟨ws, m₁, h, hv, hm⟩ := h
+    have s₁ := s.grow hm
+    obtain ⟨n₂, hc'⟩ := hcall ss xs vs ws m₁ O c (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hO
+      ⟨ws₀, ts, hu, by obtain ⟨l, rfl⟩ := hm; rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hc).1, hc], hf.any _⟩ hv
+    have h := Le.of_succ (fun n => (grows p n).evalMulti R args)
+      (show n₁ ≤ max n₁ n₂ + 1 by omega) _ _ h
+    have grow : ∀ {r}, invoke p n₂ fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false m₁ = some r →
+        invoke p (max n₁ n₂ + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false m₁ = some r :=
+      fun {r} h => Le.of_succ (fun n => (grows p n).invoke fn _ false) (show n₂ ≤ max n₁ n₂ + 1 by omega) _ _ h
+    refine fin (n := max n₁ n₂) ?_
+    rw [bind_apply, h]
+    simp only [Core.Res.andThen]
+    rcases hy : applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct xs :: vs) with _ | e | v <;> rw [hy] at hc'
+    · trivial
+    · obtain ⟨e, m', h, hp⟩ := hc'
+      exact ⟨e, m', grow h, hp⟩
+    · obtain ⟨us, m₂, vs', xs', h, rfl, hr, ⟨ws', ts', hu', hc₂, hf'⟩, hlen, same⟩ := hc'
+      exact ⟨us, m₂, vs', [(x, .strct xs')], E.set x (.strct xs'), grow h, rfl, hr, rfl, by simp [Eval.setAll, hE],
+        s₁.point hx hac hR (load_prefix hm hl) hlen same hu' hc₂ hf'⟩
+
+theorem ChangingCall.nodup {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
+    (h : ChangingCall S K e V rs) : V.Nodup := by
+  cases h with
+  | writer h => exact h.1.2.2.2.2.1
+  | lender => simp
+
+theorem changing_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {e : Expr} {V : List String} {rs : List Kind}
+    (h : ChangingCall S (Γ.flatten.lookup ·) e V rs) :
+    ∃ n, Called p O b V rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
+  cases h with
+  | writer h => exact writer_agrees calls s h
+  | lender h => exact lender_agrees calls s h
 
 /-! ### The returns of a function that assigns package variables -/
 
@@ -449,24 +536,24 @@ theorem Shared.blank {ss : Eval.Env} (h : Shared p O m S.state ss) : ∀ x ∈ s
     rw [List.lookup_eq_none_iff] at e
     simpa using e _ hr
 
-theorem exec_callDefine (n : Nat) (R : Env) (sp : Span) (ls : List Expr) (s s' : Span) (g : String)
-    (args : List Expr) : exec p (n + 1) R (.assign sp ":=" ls [.call s (.ident s' g) args false]) =
-      evalMulti p n R [.call s (.ident s' g) args false] >>= assignAll p R ":=" ls [] := by
+theorem exec_callDefine (n : Nat) (R : Env) (sp : Span) (ls : List Expr) (s : Span) (g : Expr)
+    (args : List Expr) : exec p (n + 1) R (.assign sp ":=" ls [.call s g args false]) =
+      evalMulti p n R [.call s g args false] >>= assignAll p R ":=" ls [] := by
   match ls with
   | [l₁, l₂] => rw [exec]; simp [stripParens]
   | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
 
-theorem exec_callAssign (n : Nat) (R : Env) (sp : Span) (ls : List Expr) (s s' : Span) (g : String)
-    (args : List Expr) : exec p (n + 1) R (.assign sp "=" ls [.call s (.ident s' g) args false]) =
-      operands p n R ls >>= fun os => evalMulti p n R [.call s (.ident s' g) args false] >>=
+theorem exec_callAssign (n : Nat) (R : Env) (sp : Span) (ls : List Expr) (s : Span) (g : Expr)
+    (args : List Expr) : exec p (n + 1) R (.assign sp "=" ls [.call s g args false]) =
+      operands p n R ls >>= fun os => evalMulti p n R [.call s g args false] >>=
         assignAll p R "=" ls os := by
   match ls with
   | [l₁, l₂] => rw [exec]; simp [stripParens]
   | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
 
-theorem exec_callExpr (n : Nat) (R : Env) (sp s s' : Span) (g : String) (args : List Expr) :
-    exec p (n + 0) R (.expr sp (.call s (.ident s' g) args false)) =
-      evalMulti p n R [.call s (.ident s' g) args false] >>= fun _ => pure (.normal, R) := by
+theorem exec_callExpr (n : Nat) (R : Env) (sp s : Span) (g : Expr) (args : List Expr) :
+    exec p (n + 0) R (.expr sp (.call s g args false)) =
+      evalMulti p n R [.call s g args false] >>= fun _ => pure (.normal, R) := by
   cases n with
   | zero => rfl
   | succ n =>
@@ -475,11 +562,11 @@ theorem exec_callExpr (n : Nat) (R : Env) (sp s s' : Span) (g : String) (args : 
 
 /-- Use what a call does. -/
 theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : Expr} {rs : List Kind}
-    {xs : List String} {z : Option Eval.Outcome} {F : List Eval.Val → Option Eval.Outcome}
-    {g : Nat → List TVal → M (Flow × Env)} (h : ∃ n, Called p O b rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m))
-    (hx : xs ≠ []) (hl : xs.length = rs.length + S.state.length)
+    {xs V : List String} {z : Option Eval.Outcome} {F : List Eval.Val → Option Eval.Outcome}
+    {g : Nat → List TVal → M (Flow × Env)} (h : ∃ n, Called p O b V rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m))
+    (hx : xs ≠ []) (hl : xs.length = rs.length + V.length)
     (hz : z = Eval.withValues (Eval.assignValues q f E xs.length [e]) F) (hg : ∀ w, Mono (g · w))
-    (hf : ∀ us m' vs ss E', Results p O m' rs vs us → Shared p O m' S.state ss → Eval.setAll E ss = some E' →
+    (hf : ∀ us m' vs ss E', Results p O m' rs vs us → ss.map (·.1) = V → Eval.setAll E ss = some E' →
       State p b O m' Γ E' R → ∃ n, Ends p b κ Γ Γ' R (F (vs ++ ss.map (·.2))) (g n us m')) :
     ∃ n, Ends p b κ Γ Γ' R z ((evalMulti p n R [e] >>= g n) m) := by
   subst hz
@@ -492,7 +579,7 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
     exact ⟨e', m', rfl, hp⟩
   · obtain ⟨us, m', vs, ss, E', h, rfl, hr, hs, h1, h2⟩ := h
     have hlen : (vs ++ ss.map (·.2)).length = xs.length := by
-      have := congrArg List.length hs.names
+      have := congrArg List.length hs
       simp only [List.length_map] at this
       simp [hr.length, this, hl]
     rw [← hlen, assignValues_call he (by
@@ -502,25 +589,20 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
     exact run_step Ends.stable (Le.of_succ fun n => (grows p n).evalMulti R _) hg ⟨n, h⟩
       (hf us m' vs ss E' hr hs h1 h2)
 
-theorem WriterCall.nonempty {K : String → Option Kind} {e : Expr} {rs : List Kind}
-    (h : WriterCall S K e rs) : S.state.map (·.1) ≠ [] := by
-  simpa using h.1.2.2.2.1
-
 /-- The statement `g(…)`. -/
 theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
-    (s : State p b O m Γ E R) {e : Expr} {rs : List Kind} (h : WriterCall S (Γ.flatten.lookup ·) e rs)
+    (s : State p b O m Γ E R) {e : Expr} {rs : List Kind} {V : List String} (h : ChangingCall S (Γ.flatten.lookup ·) e V rs)
     (sp s₁ : Span) :
     ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" ((List.replicate rs.length "_").map
-      (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) [e])) (exec p n R (.expr sp e) m) := by
-  have hc := writer_agrees calls s h
+      (.ident s₁) ++ V.map (.ident s₁)) [e])) (exec p n R (.expr sp e) m) := by
+  have hc := changing_agrees calls s h
   have hne := h.nonempty
-  have hW := h.1
-  obtain ⟨_, s₂, s₃, g, args, _, _, rfl, _⟩ := h
-  refine run_shift ?_ 0 fun n => exec_callExpr n R sp s₂ s₃ g args
-  have hbl : ∀ x ∈ S.state.map (·.1), x ≠ "_" := fun x hx e => hW.2.2.2.2.2.1 (e ▸ hx)
+  have hbl := h.blank
+  obtain ⟨s₂, g, args, rfl⟩ := h.is_call
+  refine run_shift ?_ 0 fun n => exec_callExpr n R sp s₂ g args
   have hlhs := lhsNames_append (lhsNames_idents s₁ (List.replicate rs.length "_"))
-    (lhsNames_idents s₁ (S.state.map (·.1)))
-  refine Called.ends hc (xs := List.replicate rs.length "_" ++ S.state.map (·.1)) (by simp [hne])
+    (lhsNames_idents s₁ V)
+  refine Called.ends hc (xs := List.replicate rs.length "_" ++ V) (by simp [hne])
     (by simp) (eval_assignCall q f E sp _ hlhs (by simp [hne]) fun h1 x hx => ?_)
     (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs h1 h2 => ?_
   · have hp := List.length_pos_iff.mpr hne
@@ -529,34 +611,35 @@ theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
     simp only [this, List.replicate_zero, List.nil_append] at hx
     exact hbl x hx
   · refine ⟨0, ?_⟩
-    rw [bindings_append (by simp [hr.length]), bindings_blank, List.nil_append, ← hs.names,
-      bindings_names hs.blank, h1]
+    rw [bindings_append (by simp [hr.length]), bindings_blank, List.nil_append, ← hs,
+      bindings_names (hs ▸ hbl), h1]
     exact ⟨R, m', rfl, ⟨_, h2⟩, .refl _ _⟩
 
 /-- `a, b = g(…)`. -/
 theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     (s : State p b O m Γ E R) {ls : List Expr} {e : Expr} {names : List String} {ks ks' : List Kind}
     (hl : Eval.lhsNames ls = some names) (h0 : names ≠ []) (hk : names.length = ks.length)
-    (ht : Targets S.start Γ names ks) (hd : ∀ x ∈ names, x ∉ S.state.map (·.1))
-    (h : WriterCall S (Γ.flatten.lookup ·) e ks') (hT : TakesAll ks ks') (sp s₁ : Span) :
-    ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" (ls ++ (S.state.map (·.1)).map
+    (ht : Targets S.start Γ names ks) {V : List String} (hd : ∀ x ∈ names, x ∉ V)
+    (h : ChangingCall S (Γ.flatten.lookup ·) e V ks') (hT : TakesAll ks ks') (sp s₁ : Span) :
+    ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" (ls ++ V.map
       (.ident s₁)) [e])) (exec p n R (.assign sp "=" ls [e]) m) := by
-  have hc := writer_agrees calls s h
+  have hc := changing_agrees calls s h
   have hne := h.nonempty
-  obtain ⟨_, s₂, s₃, g, args, _, _, rfl, _⟩ := h
+  have hbl := h.blank
+  obtain ⟨s₂, g, args, rfl⟩ := h.is_call
   obtain ⟨os, ho, hp⟩ := places s hl ht
-  refine run_shift ?_ 1 fun n => exec_callAssign n R sp ls s₂ s₃ g args
+  refine run_shift ?_ 1 fun n => exec_callAssign n R sp ls s₂ g args
   refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
     (fun _ _ _ le => .bind (Le.of_succ (fun n => (grows p n).evalMulti R _) le) fun _ => .refl _) ⟨_, ho⟩ ?_
   have hpos := List.length_pos_iff.mpr h0
   have hpos' := List.length_pos_iff.mpr hne
-  have h2 : 2 ≤ (names ++ S.state.map (·.1)).length := by rw [List.length_append]; omega
-  refine Called.ends hc (xs := names ++ S.state.map (·.1)) (by simp [hne])
+  have h2 : 2 ≤ (names ++ V).length := by rw [List.length_append]; omega
+  refine Called.ends hc (xs := names ++ V) (by simp [hne])
     (by simp [hk, hT.1]) (eval_assignAll q f E sp _ (lhsNames_append hl (lhsNames_idents s₁ _)) h2)
     (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs h1 h2 => ?_
   obtain ⟨hlen, m₂, E₂, h3, h4, s'⟩ := assign_all hp ht (hr.take hT.1 hT.2) h2
   refine ⟨0, ?_⟩
-  rw [bindings_append (by rw [hr.length, hk, hT.1]), ← hs.names, bindings_names hs.blank,
+  rw [bindings_append (by rw [hr.length, hk, hT.1]), ← hs, bindings_names (hs ▸ hbl),
     setAll_swap (fun x hx => ?_) h1 h4]
   · refine ⟨R, m₂, ?_, ⟨_, s'⟩, .refl _ _⟩
     have hop : ("=" == ":=") = false := by decide
@@ -564,7 +647,7 @@ theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     rw [bind_apply, h3]
     rfl
   · obtain ⟨r, hr', rfl⟩ := List.mem_map.mp hx
-    rw [hs.names]
+    rw [hs]
     exact hd _ (List.of_mem_zip (List.mem_filter.mp hr').1).1
 
 theorem lookup_mem {β : Type} : ∀ {E : List (String × β)} {r : String × β}, (E.map (·.1)).Nodup →
@@ -606,14 +689,14 @@ theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env}
 
 /-- `a, b := g(…)` in `Spec/Eval.lean`, after the call. -/
 theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List String} {vs : List Eval.Val}
-    {ss : Eval.Env} {E' : Eval.Env} (hs : Shared p O m S.state ss) (hh : S.Hides names ts)
+    {ss : Eval.Env} {E' : Eval.Env} {V : List String} (hs : ss.map (·.1) = V) (hh : S.Hides V names ts)
     (hl : names.length = vs.length) (h : Eval.setAll E ss = some E') :
     Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) (vs ++ ss.map (·.2))) E)
-      (backs s (S.state.map (·.1)) ts) =
+      (backs s V ts) =
         some (.normal (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll (Eval.bindings names vs) E'))) := by
   obtain ⟨h1, h2, h3, h4, h5⟩ := hh
   have hlen : ts.length = ss.length := by
-    have := congrArg List.length hs.names
+    have := congrArg List.length hs
     simp only [List.length_map] at this
     omega
   have hz : Eval.bindings ts (ss.map (·.2)) = ts.zip (ss.map (·.2)) := by
@@ -621,19 +704,19 @@ theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List St
     rw [← e]
     exact (List.of_mem_zip hr).1
   have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by simp [hlen])
-  rw [bindings_append hl, hz, ← hs.names]
-  refine exec_backs q f s hlen (fun t ht => hs.names ▸ (h4 t ht).2) (fun r hr => ?_) ?_
+  rw [bindings_append hl, hz, ← hs]
+  refine exec_backs q f s hlen (fun t ht => hs ▸ (h4 t ht).2.1) (fun r hr => ?_) ?_
   · rw [pushAll_eq, List.reverse_append, List.append_assoc, List.lookup_append,
       lookup_reverse (by rw [hfst]; exact h2), lookup_mem (by rw [hfst]; exact h2) hr]
     rfl
   · have : ∀ x ∈ ss.map (·.1), x ∉ ((Eval.bindings names vs ++ ts.zip (ss.map (·.2))).reverse).map (·.1) := by
       intro x hx hm
-      rw [hs.names] at hx
+      rw [hs] at hx
       simp only [List.map_reverse, List.mem_reverse, List.map_append, List.mem_append, hfst] at hm
       rcases hm with hm | hm
       · obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hm
         exact h5 _ (List.of_mem_zip (List.mem_filter.mp hr).1).1 hx
-      · exact (h4 x hm).2 hx
+      · exact (h4 x hm).2.1 hx
     rw [pushAll_eq, setAll_append_right this, h, pushAll_eq, pushAll_eq]
     simp
 
@@ -642,27 +725,24 @@ theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (cal
     {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {ls : List Expr} {e : Expr} {names ts : List String}
     {ks : List Kind} (hl : Eval.lhsNames ls = some names) (h0 : names ≠ []) (hk : names.length = ks.length)
     (hc : (∀ k ∈ ks, k.copies)) (hd : (names.filter (· ≠ "_")).Nodup)
-    (hn : ∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) (hh : S.Hides names ts)
-    (h : WriterCall S (Γ.flatten.lookup ·) e ks) (sp s₁ : Span) :
+    (hn : ∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) {V : List String} (hh : S.Hides V names ts)
+    (h : ChangingCall S (Γ.flatten.lookup ·) e V ks) (sp s₁ : Span) :
     ∃ n, Ends p b κ Γ ((Γ.declareAll names ks).hide ts) R
-      (Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s₁)) [e] :: backs s₁ (S.state.map (·.1)) ts))
+      (Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s₁)) [e] :: backs s₁ V ts))
       (exec p n R (.assign sp ":=" ls [e]) m) := by
-  have hshared : ∀ t ∈ ts, S.start.shared.lookup t = none := fun t ht => by
-    rw [h.1.2.1]
-    exact lookup_none_of (by simpa using (hh.2.2.2.1 t ht).2)
-  have hcall := writer_agrees calls s h
+  have hshared : ∀ t ∈ ts, S.start.shared.lookup t = none := fun t ht => (hh.2.2.2.1 t ht).2.2
+  have hcall := changing_agrees calls s h
   have hne := h.nonempty
-  obtain ⟨_, s₂, s₃, g, args, _, _, rfl, _⟩ := h
-  refine run_shift ?_ 1 fun n => exec_callDefine n R sp ls s₂ s₃ g args
+  obtain ⟨s₂, g, args, rfl⟩ := h.is_call
+  refine run_shift ?_ 1 fun n => exec_callDefine n R sp ls s₂ g args
   have hpos := List.length_pos_iff.mpr h0
   have hpos' := List.length_pos_iff.mpr hne
   have h2 : 2 ≤ (names ++ ts).length := by
     rw [List.length_append, hh.1]
-    simp only [List.length_map] at hpos'
     omega
   refine Called.ends hcall (xs := names ++ ts) (F := fun vs =>
       if (names ++ ts).any (fun x => x != "_" && (E.lookup x).isSome) then none
-      else Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) vs) E) (backs s₁ (S.state.map (·.1)) ts))
+      else Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) vs) E) (backs s₁ V ts))
     (by simp [h0]) (by simp [hk, hh.1]) ?_ (fun _ => fun _ => .refl _)
     fun us m' vs ss E' hr hs h1 h2 => ?_
   · rw [Eval.exec, eval_defineAll q f E sp _ (lhsNames_append hl (lhsNames_idents s₁ _)) h2]
@@ -677,7 +757,7 @@ theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (cal
     · rw [define_backs q f s₁ hs hh (by rw [hr.length, hk]) h1]
       obtain ⟨h3, R', m₂, h4, s', he⟩ := define_all hw hl hk hc hd hn hr h2
       have hlen : ts.length = (ss.map (·.2)).length := by
-        have := congrArg List.length hs.names
+        have := congrArg List.length hs
         simp only [List.length_map] at this ⊢
         rw [hh.1, this]
       have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
@@ -737,32 +817,41 @@ theorem define_ends (q : Eval.Program) (f : Nat) (sp s : Span) {ls : List Expr} 
     · simp only [Option.bind_eq_bind, Option.bind_some] at h
       exact rest h
 
-theorem ret_ends (q : Eval.Program) (f : Nat) (sp : Span) {es : List Expr} (h2 : 2 ≤ es.length)
+theorem ret_ends (q : Eval.Program) (f : Nat) (sp : Span) {es : List Expr} (h0 : es ≠ [])
     (ss : List Stmt) {o : Eval.Outcome} (h : Eval.exec q f E (.ret sp es :: ss) = some o) :
     (∃ v, o = .ret v) ∨ ∃ v, o = .panic v := by
-  match es, h2 with
-  | e₁ :: e₂ :: es, _ =>
-    rw [Eval.exec, Eval.execStmt] at h
-    generalize Eval.evalList q f E (e₁ :: e₂ :: es) = r at h
-    rcases r with _ | v | vs
-    · simp [Eval.withValues] at h
-    · simp only [Eval.withValues, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at h
-      exact .inr ⟨v, h.symm⟩
-    · simp only [Eval.withValues, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at h
-      exact .inl ⟨_, h.symm⟩
+  rw [Eval.exec] at h
+  rcases hx : Eval.execStmt q f E (.ret sp es) with _ | o' <;> rw [hx] at h
+  · cases h
+  · rcases ret_cases q f sp h0 hx with ⟨v, rfl⟩ | ⟨v, rfl⟩ <;> cases h
+    · exact .inl ⟨v, rfl⟩
+    · exact .inr ⟨v, rfl⟩
 
-theorem two_names {K : String → Option Kind} {e : Expr} {ks : List Kind} {names ts : List String}
-    (h0 : names ≠ []) (h : WriterCall S K e ks) (hl : ts.length = S.state.length) :
+theorem two_names {K : String → Option Kind} {e : Expr} {ks : List Kind} {names ts V : List String}
+    (h0 : names ≠ []) (h : ChangingCall S K e V ks) (hl : ts.length = V.length) :
     2 ≤ (names ++ ts).length := by
   have := List.length_pos_iff.mpr h0
-  have := List.length_pos_iff.mpr h.1.2.2.2.1
+  have := List.length_pos_iff.mpr h.nonempty
   rw [List.length_append]
   omega
+
+/-- The variables that the function returns after its results. -/
+theorem State.given {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {W : List String} (h : S.start.Gives Γ W) :
+    ∃ ss : Eval.Env, ss.map (·.1) = W ∧ (∀ r ∈ ss, E.lookup r.1 = some r.2) ∧ b.Given O m ss := by
+  rcases h with ⟨h, rfl⟩ | ⟨h, rfl⟩ | ⟨r, T, fs, h, hx, rfl⟩
+  · exact ⟨[], rfl, by simp, Base.given_empty h⟩
+  · obtain ⟨ss, h1, h2⟩ := s.env.lookups h.1 h.2.1
+    have h2 := h2 (List.prefix_refl m)
+    exact ⟨ss, h2.names, h1, (Base.given h.2.2).mpr h2⟩
+  · obtain ⟨us, ws, ts, a, c, hE, _, _, _, hu, hc, hf, _, hm⟩ := s.pointed hx
+    refine ⟨[(r, .strct us)], rfl, by simpa using hE, ?_⟩
+    rw [Base.Given, h]
+    exact ⟨c, r, us, hm, rfl, ws, ts, hu, hc, hf⟩
 
 /-- `return g(…)` returns or panics. -/
 theorem retCall_ends (q : Eval.Program) (f : Nat) (sp s : Span) {ls es : List Expr} {names : List String}
     (e : Expr) (hl : Eval.lhsNames ls = some names) (h2 : 2 ≤ names.length) (xs ts : List String)
-    (h2' : 2 ≤ es.length) (ss : List Stmt) {o : Eval.Outcome}
+    (h2' : es ≠ []) (ss : List Stmt) {o : Eval.Outcome}
     (h : Eval.exec q f E (.assign sp ":=" ls [e] :: (backs s xs ts ++ .ret sp es :: ss)) = some o) :
     (∃ v, o = .ret v) ∨ ∃ v, o = .panic v := by
   rw [← List.cons_append, exec_append] at h
@@ -790,30 +879,29 @@ theorem setAll_lookup : ∀ {ss : Eval.Env} {E E' : Eval.Env}, (ss.map (·.1)).N
 theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {e : Expr} {rs ts : List String}
     {ks : List Kind} (h0 : rs ≠ []) (hk : rs.length = ks.length) (hd : rs.Nodup) (hbl : "_" ∉ rs)
-    (hh : S.Hides rs ts) (h : WriterCall S (Γ.flatten.lookup ·) e ks) (hT : TakesAll κ ks) (sp s₁ : Span)
+    {V : List String} (hh : S.Hides V rs ts) (h : ChangingCall S (Γ.flatten.lookup ·) e V ks) (hT : TakesAll κ ks) {W : List String}
+    (hW : S.start.Gives Γ W) (hfree : ∀ x ∈ W, x ∉ rs ∧ x ∉ ts) (sp s₁ : Span)
     (rest : List Stmt) :
     ∃ n, Ends p b κ Γ Γ R
       (Eval.exec q f E (.assign sp ":=" (rs.map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
-        (backs s₁ (S.state.map (·.1)) ts ++
-          .ret sp (rs.map (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) :: rest)))
+        (backs s₁ V ts ++
+          .ret sp (rs.map (.ident s₁) ++ W.map (.ident s₁)) :: rest)))
       (exec p n R (.ret sp [e]) m) := by
-  have hcall := writer_agrees calls s h
+  have hcall := changing_agrees calls s h
   have hne := h.nonempty
-  have hret := h.1.2.2.1
   refine run_shift (y := fun n => evalMulti p n R [e] >>= fun vs => pure (.ret vs, R)) ?_ 1
     fun n => by rw [exec]
   have hpos := List.length_pos_iff.mpr h0
   have hpos' := List.length_pos_iff.mpr hne
   have h2 : 2 ≤ (rs ++ ts).length := by
     rw [List.length_append, hh.1]
-    simp only [List.length_map] at hpos'
     omega
   refine Called.ends hcall (xs := rs ++ ts) (F := fun vs =>
       if (rs ++ ts).any (fun x => x != "_" && (E.lookup x).isSome) then none
       else match Eval.exec q f (Eval.pushAll (Eval.bindings (rs ++ ts) vs) E)
-          (backs s₁ (S.state.map (·.1)) ts) with
+          (backs s₁ V ts) with
         | some (.normal E') => Eval.exec q f E'
-          (.ret sp (rs.map (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) :: rest)
+          (.ret sp (rs.map (.ident s₁) ++ W.map (.ident s₁)) :: rest)
         | x => x)
     (by simp [h0]) (by simp [hk, hh.1]) ?_ (fun _ => fun _ => .refl _)
     fun us m' vs ss E' hr hs h1 s' => ?_
@@ -833,7 +921,7 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       rw [define_backs q f s₁ hs hh hlv h1]
       obtain ⟨h3, h4, h5, h6, h7⟩ := hh
       have hlen : ts.length = (ss.map (·.2)).length := by
-        have := congrArg List.length hs.names
+        have := congrArg List.length hs
         simp only [List.length_map] at this ⊢
         rw [h3, this]
       have hz : Eval.bindings rs vs = rs.zip vs := by
@@ -843,9 +931,9 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       have hf₁ : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
       have hf₂ : (rs.zip vs).map (·.1) = rs := List.map_fst_zip (by omega)
       have hs₂ : (rs.zip vs).map (·.2) = vs := List.map_snd_zip (by omega)
-      have hdn : (ss.map (·.1)).Nodup := hs.names ▸ hs.nodup
+      obtain ⟨gs, hg, hgE, hgiven⟩ := s'.given hW
       have hids := evalIdents_lookup q (E := Eval.pushAll (ts.zip (ss.map (·.2)))
-          (Eval.pushAll (Eval.bindings rs vs) E')) (ss := rs.zip vs ++ ss) fun r hr => by
+          (Eval.pushAll (Eval.bindings rs vs) E')) (ss := rs.zip vs ++ gs) fun r hr => by
         rw [pushAll_eq, pushAll_eq, hz, List.lookup_append, List.lookup_append]
         have skip : ∀ {bs : List (String × Eval.Val)}, r.1 ∉ bs.map (·.1) → bs.reverse.lookup r.1 = none :=
           fun h => lookup_none_of (by simpa using h)
@@ -854,21 +942,14 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
           rw [skip (by rw [hf₁]; exact fun h => (h6 _ h).1 hm),
             lookup_reverse (by rw [hf₂]; exact hd), lookup_mem (by rw [hf₂]; exact hd) hr]
           rfl
-        · have hm : r.1 ∈ S.state.map (·.1) := hs.names ▸ List.mem_map_of_mem hr
-          rw [skip (by rw [hf₁]; exact fun h => (h6 _ h).2 hm),
-            skip (by rw [hf₂]; exact fun h => h7 _ h hm), setAll_lookup hdn h1 r hr]
+        · have hm := hfree r.1 (hg ▸ List.mem_map_of_mem hr)
+          rw [skip (by rw [hf₁]; exact hm.2), skip (by rw [hf₂]; exact hm.1), hgE r hr]
           rfl
-      rw [List.map_append, List.map_append, hf₂, hs₂, hs.names] at hids
-      have hl := evalList_state q f _ s₁ hids []
-      rw [List.nil_append, show Eval.evalList q f _ [] = some (.ok []) by rw [Eval.evalList]] at hl
-      have hex : ∀ {E : Eval.Env} {es : List Expr} {ws : List Eval.Val}, 2 ≤ es.length →
-          Eval.evalList q f E es = some (.ok ws) →
-            Eval.exec q f E (.ret sp es :: rest) = some (.ret (Eval.tupleVal ws)) := by
-        intro E es ws hn h
-        match es, hn with
-        | e₁ :: e₂ :: es, _ => rw [Eval.exec, Eval.execStmt, h]; rfl
+      rw [List.map_append, List.map_append, hf₂, hs₂, hg] at hids
+      have hl := eval_ret_state q f sp s₁ (by simp [h0]) hids []
+      rw [List.nil_append, Eval.evalList, List.map_append] at hl
       dsimp only
-      rw [← List.map_append, hex (by simp only [List.length_map, List.length_append] at hpos' ⊢; omega) hl]
-      exact ⟨0, R, m', us, rfl, s'.base, _, vs, ss, s'.own.outer, rfl, hr.take hT.1 hT.2, (Base.given h.1.2.2.2.2.2.2).mpr (by rw [hret]; exact hs)⟩
+      rw [Eval.exec, hl]
+      exact ⟨0, R, m', us, rfl, s'.base, _, vs, gs, s'.own.outer, rfl, hr.take hT.1 hT.2, hgiven⟩
 
 end tolean.Go.Run

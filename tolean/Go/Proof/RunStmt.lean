@@ -226,14 +226,14 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
-  | @defineCall Γ Γ₂ sp s₁ ls e names ts ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
+  | @defineCall Γ Γ₂ sp s₁ ls e names ts V ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
     intro O b m E R s
     obtain ⟨n₁, h₁⟩ := define_writer (κ := κ) hw calls s hl h0 hk hc hd hn hh h sp s₁
     simp only [evalCode, runCode] at ih ⊢
     rw [← List.cons_append, exec_append]
     refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
     rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s₁)) [e] ::
-      backs s₁ (S.state.map (·.1)) ts) with _ | o <;> rw [hx]
+      backs s₁ V ts) with _ | o <;> rw [hx]
     · exact ⟨0, trivial⟩
     · rw [hx] at h₁
       rcases define_ends q f sp s₁ e (lhsNames_append hl (lhsNames_idents s₁ ts))
@@ -244,20 +244,17 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact ⟨n₂, h₂.after he⟩
       · obtain ⟨e, m', h₁, hp⟩ := h₁
         exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
-  | @retCall Γ sp s₁ e rs ts ks ss ss' h0 hk hd hbl hh h hT =>
+  | @retCall Γ sp s₁ e rs ts V W ks ss ss' h0 hk hd hbl hh h hT hW hfree =>
     intro O b m E R s
-    obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT sp s₁ ss
+    obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT hW hfree sp s₁ ss
     simp only [evalCode, runCode]
     refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
     rcases hx : Eval.exec q f E (.assign sp ":=" (rs.map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
-        (backs s₁ (S.state.map (·.1)) ts ++
-          .ret sp (rs.map (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) :: ss)) with _ | o <;> rw [hx]
+        (backs s₁ V ts ++ .ret sp (rs.map (.ident s₁) ++ W.map (.ident s₁)) :: ss)) with _ | o <;> rw [hx]
     · exact ⟨0, trivial⟩
     · rw [hx] at h₁
       rcases retCall_ends q f sp s₁ e (lhsNames_append (lhsNames_idents s₁ rs) (lhsNames_idents s₁ ts))
-        (two_names h0 h hh.1) _ ts (by
-          have := two_names h0 h (ts := S.state.map (·.1)) (by simp)
-          simpa using this) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
+        (two_names h0 h hh.1) _ ts (by simp [h0]) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
       · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
         exact run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
       · obtain ⟨e, m', h₁, hp⟩ := h₁
@@ -371,10 +368,10 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [assignAll, hop, h1, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
     rw [bind_apply, h2]
     rfl
-  | @assignCall Γ sp s₁ ls e names ks ks' hl h0 hk hn hd h ht =>
+  | @assignCall Γ sp s₁ ls e names V ks ks' hl h0 hk hn hd h ht =>
     intro O b m E R s
     exact assign_writer calls s hl h0 hk (targets hk hn) hd h ht sp s₁
-  | @exprCall Γ sp s₁ e ks h =>
+  | @exprCall Γ sp s₁ e V ks h =>
     intro O b m E R s
     exact expr_writer calls s h sp s₁
   | brk =>

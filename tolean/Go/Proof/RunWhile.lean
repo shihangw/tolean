@@ -108,7 +108,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
       evalCode q f E (c.on v) ≠ some (.cont E') := by
   induction h with
   | nil => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.exec] at h; cases h
-  | @defineCall _ _ sp s ls e names ts ks ss ss' h1 h0 hk _ _ _ hh hW _ ih =>
+  | @defineCall _ _ sp s ls e names ts V ks ss ss' h1 h0 hk _ _ _ hh hW _ ih =>
     intro hc _ E E' h
     have hcont : ∀ (xs ts : List String), Eval.stmtsContinue (backs s xs ts ++ ss) = Eval.stmtsContinue ss := by
       intro xs
@@ -123,19 +123,17 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     simp only [Code.on, evalCode] at h ih
     rw [← List.cons_append, exec_append] at h
     rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] ::
-      backs s (S.state.map (·.1)) ts) with _ | o <;> rw [hx] at h
+      backs s V ts) with _ | o <;> rw [hx] at h
     · cases h
     · rcases define_ends q f sp s e (lhsNames_append h1 (lhsNames_idents s ts))
         (two_names h0 hW hh.1) _ ts hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
       · exact ih (v := .int 0) hc.2 h
       · cases h
-  | @retCall _ sp s e rs ts ks ss ss' h0 _ _ _ hh hW _ =>
+  | @retCall _ sp s e rs ts V W ks ss ss' h0 _ _ _ hh hW _ _ _ =>
     intro _ _ E E' h
     simp only [Code.on, evalCode] at h
     rcases retCall_ends q f sp s e (lhsNames_append (lhsNames_idents s rs) (lhsNames_idents s ts))
-      (two_names h0 hW hh.1) _ ts (by
-        have := two_names h0 hW (ts := S.state.map (·.1)) (by simp)
-        simpa using this) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      (two_names h0 hW hh.1) _ ts (by simp [h0]) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | @cons _ _ _ st _ ss _ _ _ ih₁ ih₂ =>
     intro hc _ E E' h
     simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂
@@ -176,7 +174,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.assignCall h1 h2 h3 h4 h5 h6 h7)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | @exprCall _ sp s _ _ h =>
+  | @exprCall _ sp s _ _ _ h =>
     intro _ _ E E' h'
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.exprCall (sp := sp) (s := s) h)) f E h' with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h

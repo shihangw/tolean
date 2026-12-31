@@ -1020,11 +1020,10 @@ theorem evalIdents_lookup (q : Eval.Program) {E ss : Eval.Env} (h : ∀ s ∈ ss
     simp [Eval.evalIdent, h s List.mem_cons_self]
 
 /-- The values of the variables `V` of the package, which code changes. -/
-theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option Kind} {m : Store}
+theorem EnvAgrees.lookups {G : Start} {Γ : String → Option Kind} {m : Store}
     {E : Eval.Env} {R : Env} (env : EnvAgrees p O G Γ m E R) {V : List (String × Kind)}
     (hd : (V.map (·.1)).Nodup) (hc : ∀ x k, V.lookup x = some k → G.shared.lookup x = some k) :
-    ∃ ss, Eval.evalIdents q E (V.map (·.1)) = some (.ok (ss.map (·.2))) ∧
-      ∀ {m'}, m <+: m' → Shared p O m' V ss := by
+    ∃ ss : Eval.Env, (∀ s ∈ ss, E.lookup s.1 = some s.2) ∧ ∀ {m'}, m <+: m' → Shared p O m' V ss := by
   have key : ∀ V : List (String × Kind), (V.map (·.1)).Nodup →
       (∀ x k, V.lookup x = some k → G.shared.lookup x = some k) →
       ∃ ss : Eval.Env, ss.map (·.1) = V.map (·.1) ∧ (∀ s ∈ ss, E.lookup s.1 = some s.2) ∧
@@ -1055,7 +1054,7 @@ theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option K
         · simp only [List.lookup_cons, beq_eq_false_iff_ne.mpr e] at hx ⊢
           exact h3 x hx
   obtain ⟨ss, h1, h2, h3⟩ := key _ hd hc
-  refine ⟨ss, by rw [← h1]; exact evalIdents_lookup q h2, fun hm => ⟨h1, hd, fun {x k} hx => ?_⟩⟩
+  refine ⟨ss, h2, fun hm => ⟨h1, hd, fun {x k} hx => ?_⟩⟩
   obtain ⟨hy, hkn, hne, hR, ht⟩ := env.2.2 x k (hc x k hx)
   have hv := env.2.1 x
   rw [hy] at hv
@@ -1063,6 +1062,14 @@ theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option K
   rw [hR] at hr
   exact ⟨h0, hne, v, w, a, t, by rw [h3 x (by simp [hx]), hv], hr, load_prefix hm hl,
     hh.mono (.of_prefix hm), ht _ hr⟩
+
+theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option Kind} {m : Store}
+    {E : Eval.Env} {R : Env} (env : EnvAgrees p O G Γ m E R) {V : List (String × Kind)}
+    (hd : (V.map (·.1)).Nodup) (hc : ∀ x k, V.lookup x = some k → G.shared.lookup x = some k) :
+    ∃ ss, Eval.evalIdents q E (V.map (·.1)) = some (.ok (ss.map (·.2))) ∧
+      ∀ {m'}, m <+: m' → Shared p O m' V ss := by
+  obtain ⟨ss, h1, h2⟩ := env.lookups hd hc
+  exact ⟨ss, by rw [← (h2 (List.prefix_refl _)).names]; exact evalIdents_lookup q h1, h2⟩
 
 /-- The values that a call of `g` passes before its arguments. -/
 theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option Kind} {m : Store}

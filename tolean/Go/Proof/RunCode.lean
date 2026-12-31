@@ -717,11 +717,52 @@ def backs (s : Span) : List String → List String → List Stmt
   | x :: xs, t :: ts => .assign s "=" [.ident s x] [.ident s t] :: backs s xs ts
   | _, _ => []
 
-/-- The names `ts`, one for each variable of `S.state`, are new, and `names` has none of
-them and none of these variables. -/
-def Sigs.Hides (S : Sigs) (names ts : List String) : Prop :=
-  ts.length = S.state.length ∧ ts.Nodup ∧ "_" ∉ ts ∧ (∀ t ∈ ts, t ∉ names ∧ t ∉ S.state.map (·.1)) ∧
-    ∀ x ∈ names, x ∉ S.state.map (·.1)
+/-- The names `ts`, one for each variable of `V`, are new, and `names` has none of them and
+none of these variables. -/
+def Sigs.Hides (S : Sigs) (V names ts : List String) : Prop :=
+  ts.length = V.length ∧ ts.Nodup ∧ "_" ∉ ts ∧
+    (∀ t ∈ ts, t ∉ names ∧ t ∉ V ∧ S.start.shared.lookup t = none) ∧ ∀ x ∈ names, x ∉ V
+
+/-- `e` is a call `x.g(…)` of a method that changes the struct to which `x` points. -/
+def LenderCall (S : Sigs) (K : String → Option Kind) (e : Expr) (x : String) (rs : List Kind) : Prop :=
+  ∃ (s s' s'' : Span) (g T : String) (args : List Expr) (fs : List (String × Kind)) (ac : Access) (as as' : List Kind),
+    e = .call s (.selector s' (.ident s'' x) g) args false ∧ S.lenders T g = some (fs, as, rs) ∧
+    S.Callable (Eval.methodName T g) ∧ K x = some (.point T fs ac) ∧ ac ≠ .read ∧ x ≠ "_" ∧
+    args.length = as.length ∧ as'.length = as.length ∧
+    (∀ i (h : i < args.length) (h' : i < as'.length), Basic S K args[i] as'[i]) ∧
+    ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]
+
+/-- `e` is a call after which the variables `V` have new values, with results of the kinds
+`rs`. In `Spec/Eval.lean` the call returns the new values after the results. -/
+inductive ChangingCall (S : Sigs) (K : String → Option Kind) (e : Expr) : List String → List Kind → Prop where
+  | writer {rs : List Kind} : WriterCall S K e rs → ChangingCall S K e (S.state.map (·.1)) rs
+  | lender {x : String} {rs : List Kind} : LenderCall S K e x rs → ChangingCall S K e [x] rs
+
+theorem ChangingCall.nonempty {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
+    {S : Sigs} (h : ChangingCall S K e V rs) : V ≠ [] := by
+  cases h with
+  | writer h => simpa using h.1.2.2.2.1
+  | lender => simp
+
+theorem ChangingCall.is_call {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
+    {S : Sigs} (h : ChangingCall S K e V rs) : ∃ s f args, e = .call s f args false := by
+  cases h with
+  | writer h => obtain ⟨_, s, s', g, args, _, _, rfl, _⟩ := h; exact ⟨_, _, _, rfl⟩
+  | lender h => obtain ⟨s, s', s'', g, T, args, _, _, _, _, rfl, _⟩ := h; exact ⟨_, _, _, rfl⟩
+
+/-- No variable that a call changes is blank. -/
+theorem ChangingCall.blank {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
+    (h : ChangingCall S K e V rs) : ∀ x ∈ V, x ≠ "_" := by
+  cases h with
+  | writer h => exact fun x hx e => h.1.2.2.2.2.2.1 (e ▸ hx)
+  | lender h =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hne, _⟩ := h
+    simpa using hne
+
+/-- The function returns the variables `W` after its results in `Spec/Eval.lean`. -/
+def Start.Gives (G : Start) (Γ : Ctx) (W : List String) : Prop :=
+  G.Plain ∧ W = [] ∨ G.Returns ∧ W = G.returned.map (·.1) ∨
+    ∃ r T fs, G.lends = some (T, fs) ∧ Γ.flatten.lookup r = some (.point T fs .lent) ∧ W = [r]
 
 /-- The kind of a variable in a `return`. No code of the function runs after it, so a
 slice that belonged to one variable is like any other. -/
@@ -793,24 +834,24 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ (.list (s :: ss)) (.list (s' :: ss')) Γ₂
   /-- `a, b := g(…)` for a function `g` that assigns package variables. `ts` are the
   names for their new values. -/
-  | defineCall {Γ Γ₂ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names ts : List String}
+  | defineCall {Γ Γ₂ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names ts V : List String}
       {ks : List Kind} {ss ss' : List Stmt} :
     Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length → (∀ k ∈ ks, k.copies) →
       (names.filter (· ≠ "_")).Nodup → (∀ x ∈ names, x ≠ "" ∧ Γ.flatten.lookup x = none) →
-      S.Hides names ts → WriterCall S (Γ.flatten.lookup ·) e ks →
+      S.Hides V names ts → ChangingCall S (Γ.flatten.lookup ·) e V ks →
       BasicCode p q S κ ((Γ.declareAll names ks).hide ts) (.list ss) (.list ss') Γ₂ →
       BasicCode p q S κ Γ
-        (.list (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] :: (backs s (S.state.map (·.1)) ts ++ ss)))
+        (.list (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] :: (backs s V ts ++ ss)))
         (.list (.assign sp ":=" ls [e] :: ss')) Γ₂
   /-- `return g(…)`. `rs` are names for the results. The code after it does not run. -/
-  | retCall {Γ : Ctx} {sp s : Span} {e : Expr} {rs ts : List String} {ks : List Kind}
+  | retCall {Γ : Ctx} {sp s : Span} {e : Expr} {rs ts V W : List String} {ks : List Kind}
       {ss ss' : List Stmt} :
-    rs ≠ [] → rs.length = ks.length → rs.Nodup → "_" ∉ rs → S.Hides rs ts →
-      WriterCall S (Γ.flatten.lookup ·) e ks → TakesAll κ ks →
+    rs ≠ [] → rs.length = ks.length → rs.Nodup → "_" ∉ rs → S.Hides V rs ts →
+      ChangingCall S (Γ.flatten.lookup ·) e V ks → TakesAll κ ks →
+      S.start.Gives Γ W → (∀ x ∈ W, x ∉ rs ∧ x ∉ ts) →
       BasicCode p q S κ Γ
         (.list (.assign sp ":=" (rs.map (.ident s) ++ ts.map (.ident s)) [e] ::
-          (backs s (S.state.map (·.1)) ts ++
-            .ret sp (rs.map (.ident s) ++ (S.state.map (·.1)).map (.ident s)) :: ss)))
+          (backs s V ts ++ .ret sp (rs.map (.ident s) ++ W.map (.ident s)) :: ss)))
         (.list (.ret sp [e] :: ss')) Γ
   | none {Γ : Ctx} : BasicCode p q S κ Γ (.opt none) (.opt none) Γ
   | some {Γ Γ₁ : Ctx} {s s' : Stmt} :
@@ -873,20 +914,19 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   /-- `a, b = g(…)` for a function `g` that assigns package variables. The names are not
   among these variables: `Spec/Eval.lean` assigns the variables after the names, and
   Go assigns the names after the call. -/
-  | assignCall {Γ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names : List String}
+  | assignCall {Γ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names V : List String}
       {ks ks' : List Kind} :
     Eval.lhsNames ls = some names → names ≠ [] → names.length = ks.length →
       (∀ i (h : i < names.length) (h' : i < ks.length), names[i] = "_" ∨
         Γ.flatten.lookup names[i] = some ks[i] ∧ ks[i].copies ∧ S.start.Writes names[i]) →
-      (∀ x ∈ names, x ∉ S.state.map (·.1)) →
-      WriterCall S (Γ.flatten.lookup ·) e ks' → TakesAll ks ks' →
-      BasicCode p q S κ Γ (.stmt (.assign sp "=" (ls ++ (S.state.map (·.1)).map (.ident s)) [e]))
+      (∀ x ∈ names, x ∉ V) → ChangingCall S (Γ.flatten.lookup ·) e V ks' → TakesAll ks ks' →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" (ls ++ V.map (.ident s)) [e]))
         (.stmt (.assign sp "=" ls [e])) Γ
   /-- The statement `g(…)`. -/
-  | exprCall {Γ : Ctx} {sp s : Span} {e : Expr} {ks : List Kind} :
-    WriterCall S (Γ.flatten.lookup ·) e ks →
+  | exprCall {Γ : Ctx} {sp s : Span} {e : Expr} {V : List String} {ks : List Kind} :
+    ChangingCall S (Γ.flatten.lookup ·) e V ks →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" ((List.replicate ks.length "_").map (.ident s) ++
-        (S.state.map (·.1)).map (.ident s)) [e])) (.stmt (.expr sp e)) Γ
+        V.map (.ident s)) [e])) (.stmt (.expr sp e)) Γ
   /-- `x.f = e`. -/
   | assignField {Γ : Ctx} {sp sl sx : Span} {x f T : String} {e : Expr} {ks : List (String × Kind)}
       {k k' : Kind} :
@@ -2047,23 +2087,23 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       | none => cases h
       | some E' => exact ⟨E', (Option.some.inj h).symm⟩
     cases h with
-    | @assignCall _ _ s _ e _ _ _ h1 h0 _ _ _ h2 =>
-      have hs := h2.1.2.2.2.1
+    | @assignCall _ _ s _ e _ _ _ _ h1 h0 _ _ _ h2 =>
+      have hs := h2.nonempty
       have hp := List.length_pos_iff.mpr h0
       have hp' := List.length_pos_iff.mpr hs
       rw [eval_assignAll q f E _ [e] (lhsNames_append h1 (lhsNames_idents s _)) (by
-        simp only [List.length_append, List.length_map]; omega)] at ho
+        simp only [List.length_append]; omega)] at ho
       exact values (fun _ _ h => assigned h) ho
-    | @exprCall _ _ s e ks h =>
-      have hs := h.1.2.2.2.1
+    | @exprCall _ _ s e V ks h =>
+      have hs := h.nonempty
       have hp := List.length_pos_iff.mpr hs
       rw [eval_assignCall q f E _ e (lhsNames_append (lhsNames_idents s (List.replicate ks.length "_"))
-        (lhsNames_idents s (S.state.map (·.1)))) (by simp [hs]) fun h1 x hx => ?_] at ho
+        (lhsNames_idents s V)) (by simp [hs]) fun h1 x hx => ?_] at ho
       · exact values (fun _ _ h => assigned h) ho
-      · simp only [List.length_append, List.length_replicate, List.length_map] at h1
+      · simp only [List.length_append, List.length_replicate] at h1
         have : ks.length = 0 := by omega
         simp only [this, List.replicate_zero, List.nil_append] at hx
-        exact fun e => h.1.2.2.2.2.2.1 (e ▸ hx)
+        exact h.blank x hx
     | defineAll h1 h2 _ _ _ h3 =>
       rw [eval_defineAll q f E _ _ h1 (h2 ▸ h3.two)] at ho
       refine values (fun v o h => ?_) ho
