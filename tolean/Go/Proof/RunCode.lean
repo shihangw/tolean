@@ -21,8 +21,8 @@ same value. `Ends` says that a run ends in the same way in both. This file also
 has the steps of blocks, `if` and `switch`. `Proof/RunLoop.lean`,
 `Proof/RunRange.lean` and `Proof/RunWhile.lean` have those of loops,
 `Proof/RunMulti.lean` has several values at once, `Proof/RunWriter.lean` has calls
-that change package variables,
-`Proof/RunOwned.lean` has changes to slices, `Proof/RunHeld.lean` has loops over a
+that change package variables or a receiver,
+`Proof/RunOwned.lean` has changes to slices and to fields through pointers, `Proof/RunHeld.lean` has loops over a
 slice that changes elsewhere,
 `Proof/RunStmt.lean` has the theorem for code, and `Proof/RunCall.lean` has
 that for calls.

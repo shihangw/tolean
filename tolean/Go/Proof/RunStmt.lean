@@ -6,8 +6,8 @@ import tolean.Go.Proof.RunHeld
 The two interpreters agree on basic statements.
 
 When basic code (`BasicCode`) starts in related states and calls agree,
-`Spec/Run.lean` has a fuel with which it ends as `Spec/Eval.lean` does, in
-related states and with the same value returned, or both have the same panic
+each outcome of `Spec/Eval.lean` has a match in `Spec/Run.lean` with some fuel.
+The runs end in related states with related results, or both have the same panic
 (`code_agrees`). By `grows`, every larger fuel gives the same end.
 -/
 namespace tolean.Go.Run

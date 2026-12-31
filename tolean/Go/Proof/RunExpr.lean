@@ -7,13 +7,14 @@ A basic expression (`Basic`) reads variables and package constants of the
 types `int`, `int64`, `string` and `bool`, or of a type over one of them, and
 constants without a type. It combines them with literals, the operators of the
 proved subset and calls of functions, and of methods whose receiver is a
-struct. It also has literals of struct types whose fields have these types, and
+struct. It can read a field through a pointer and call a method that only reads
+its pointer receiver. It also has literals of struct types whose fields have these types, and
 reads a field of a struct. For a slice `x` whose elements have these types or
 are slices like that, it has `x[i]`, `len(x)`, `x[a:]` and `x[:]`. It converts
 between types over the same basic type, and compares structs. It makes new
-slices with `[]T{e, …}` and `make`. When the variables have the same values in
-both interpreters, and calls agree (`CallsAgree`), `Spec/Run.lean` gives the
-value that `Spec/Eval.lean` gives, or both have the same panic (`eval_agrees`). A call puts
+slices with `[]T{e, …}` and `make`. When the variables have related values in
+both interpreters and calls agree (`CallsAgree`), each result or panic of
+`Spec/Eval.lean` has a match in `Spec/Run.lean` (`eval_agrees`). A call puts
 the variables of the function in the store, after the objects that are there,
 and a new slice puts its array there.
 -/

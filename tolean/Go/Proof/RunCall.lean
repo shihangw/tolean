@@ -22,7 +22,13 @@ the package calls is one of these, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first, and `run_writer_agrees` says it for a
-function that changes package variables.
+function that changes package variables. These two entry points are ordinary functions,
+not pointer methods or constructors.
+
+For 64-bit `int`, each result or panic from the value interpreter has a matching run
+of the store interpreter with some fuel. No claim follows when the value interpreter
+returns `none`. The hypotheses relate two given programs. They do not establish that
+`Pointers.lower` produces such a pair, so pointer code gets no certificate.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
 and a string can have more bytes than that, which is not possible in Go. A package that

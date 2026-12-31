@@ -2,13 +2,17 @@ import tolean.Go.Proof.RunMulti
 import tolean.Go.Proof.RunOwned
 
 /-!
-The two interpreters agree on calls of functions that assign package variables.
+The two interpreters agree on calls that change package variables or a receiver.
 
 `Spec/Eval.lean` passes the values of these variables to such a function, and the
 function returns them after its results. The caller then assigns them. So
 `g(…)` runs as `v₁, …, vₙ = g(…)`, and `a := g(…)` runs as `a, t₁, …, tₙ := g(…)`,
 then `v₁ = t₁`, and so on, where `t₁` to `tₙ` are names that no Go code has.
 `Spec/Run.lean` runs the call as it is, and the function changes the store.
+
+A method that changes its receiver returns the struct to its caller in the same way.
+For `y.f = x.m()` the caller updates `x` before it sets `y.f`. `Steady` keeps the
+address in a pointer variable fixed across the call, not the contents at that address.
 -/
 namespace tolean.Go.Run
 

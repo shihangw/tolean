@@ -1,14 +1,16 @@
 import tolean.Go.Proof.RunCode
 
 /-!
-Slices that code changes, in the proof that `Spec/Run.lean` agrees with `Spec/Eval.lean`.
+Owned slices and pointers, in the proof that `Spec/Run.lean` agrees with `Spec/Eval.lean`.
 
 `x[i] = e` changes an array, and `append` can write into one. `Spec/Eval.lean`
 keeps a list for each slice, so the two agree only when no other slice sees the
 change. The kind `Kind.owned` is that of a variable whose array no other variable
 has, and `Own` in `Proof/RunCode.lean` says so for all of them. This file changes
 such an array, or gives the variable another one, and shows that every other
-variable keeps its value.
+variable keeps its value. A pointer variable holds a struct in `Spec/Eval.lean`
+and its address in `Spec/Run.lean`. A function can change a field through a
+pointer it made or borrowed for writing, but not through a read-only receiver.
 -/
 
 namespace tolean.Go.Run
