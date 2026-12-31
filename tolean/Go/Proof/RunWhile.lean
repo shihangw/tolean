@@ -129,6 +129,27 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
         (two_names h0 hW hh.1) _ ts hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
       · exact ih (v := .int 0) hc.2 h
       · cases h
+  | @fieldCall _ _ sp s sl sx x g T r e fs k k' ts V ss ss' _ _ _ _ _ _ _ hh hW _ ih =>
+    intro hc _ E E' h
+    have hcont : ∀ (xs ts : List String), Eval.stmtsContinue (backs s xs ts ++
+        .assign sp "=" [.selector sl (.ident sx x) g] [.ident s r] :: ss) = Eval.stmtsContinue ss := by
+      intro xs
+      induction xs with
+      | nil => intro ts; simp [backs, Eval.stmtsContinue, Eval.stmtContinues]
+      | cons x xs ih =>
+        intro ts
+        cases ts with
+        | nil => simp [backs, Eval.stmtsContinue, Eval.stmtContinues]
+        | cons t ts => simp [backs, Eval.stmtsContinue, Eval.stmtContinues, ih]
+    simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff, hcont] at hc ih
+    simp only [Code.on, evalCode] at h ih
+    rw [← append_one, ← List.cons_append, exec_append] at h
+    rcases hx : Eval.exec q f E (.assign sp ":=" ([r].map (.ident s) ++ ts.map (.ident s)) [e] ::
+      (backs s V ts ++ [.assign sp "=" [.selector sl (.ident sx x) g] [.ident s r]])) with _ | o <;> rw [hx] at h
+    · cases h
+    · rcases field_ends q f sp s sl sx (two_names (names := [r]) (by simp) hW hh.1) hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
+      · exact ih (v := .int 0) hc.2 h
+      · cases h
   | @retCall _ sp s e rs ts V W ks ss ss' h0 _ _ _ hh hW _ _ _ =>
     intro _ _ E E' h
     simp only [Code.on, evalCode] at h

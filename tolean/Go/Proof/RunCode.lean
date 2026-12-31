@@ -730,6 +730,10 @@ of the function that holds it. -/
 def Sigs.Lendable (S : Sigs) (K : String → Option Kind) (x T : String) (fs : List (String × Kind)) : Prop :=
   (∃ ac, K x = some (.point T fs ac) ∧ ac ≠ .read) ∨ K x = some (.strct T fs) ∧ S.start.shared.lookup x = none
 
+/-- The code can assign the fields `fs` of the struct of `x`, which holds the struct or points to it. -/
+def Sigs.Settable (S : Sigs) (K : String → Option Kind) (x T : String) (fs : List (String × Kind)) : Prop :=
+  (∃ ac, K x = some (.point T fs ac) ∧ ac ≠ .read) ∨ K x = some (.strct T fs) ∧ S.start.Writes x
+
 /-- `e` is a call `x.g(…)` of a method that changes the struct of `x`. -/
 def LenderCall (S : Sigs) (K : String → Option Kind) (e : Expr) (x : String) (rs : List Kind) : Prop :=
   ∃ (s s' s'' : Span) (g T : String) (args : List Expr) (fs : List (String × Kind)) (as as' : List Kind),
@@ -850,6 +854,18 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ
         (.list (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] :: (backs s V ts ++ ss)))
         (.list (.assign sp ":=" ls [e] :: ss')) Γ₂
+  /-- `x.f = g(…)`. `Spec/Eval.lean` sets the field from the new variable `r`, after it assigns
+  the variables that the call changes. -/
+  | fieldCall {Γ Γ₂ : Ctx} {sp s sl sx : Span} {x f T r : String} {e : Expr} {fs : List (String × Kind)}
+      {k k' : Kind} {ts V : List String} {ss ss' : List Stmt} :
+    S.Settable (Γ.flatten.lookup ·) x T fs → (fs.map (·.1)).Nodup → fs.lookup f = some k → Takes k k' →
+      r ≠ "_" → S.start.shared.lookup r = none → x ∉ r :: ts →
+      S.Hides V [r] ts → ChangingCall S (Γ.flatten.lookup ·) e V [k'] →
+      BasicCode p q S κ (Γ.hide (r :: ts)) (.list ss) (.list ss') Γ₂ →
+      BasicCode p q S κ Γ
+        (.list (.assign sp ":=" ([r].map (.ident s) ++ ts.map (.ident s)) [e] ::
+          (backs s V ts ++ .assign sp "=" [.selector sl (.ident sx x) f] [.ident s r] :: ss)))
+        (.list (.assign sp "=" [.selector sl (.ident sx x) f] [e] :: ss')) Γ₂
   /-- `return g(…)`. `rs` are names for the results. The code after it does not run. -/
   | retCall {Γ : Ctx} {sp s : Span} {e : Expr} {rs ts V W : List String} {ks : List Kind}
       {ss ss' : List Stmt} :

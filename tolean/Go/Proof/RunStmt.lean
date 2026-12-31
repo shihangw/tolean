@@ -151,6 +151,121 @@ theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s
     eval_left
     simp only [this, Core.Res.andThen, Eval.fieldOf, hv, Core.Res.lift]
 
+/-- The field `f` of the struct of `x`, as a place. It stays the same place while a call
+changes the variables `ss`. -/
+theorem State.settable (q : Eval.Program) {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String} {fs : List (String × Kind)}
+    {k : Kind} (hx : S.Settable (Γ.flatten.lookup ·) x T fs) (hd : (fs.map (·.1)).Nodup) (hf : fs.lookup f = some k)
+    (sl sx : Span) :
+    ∃ o, operands p 3 R [.selector sl (.ident sx x) f] m = some (.ok [o], m) ∧
+      ∀ {m' : Store} {Γ' : Ctx} {E' : Eval.Env}, State p b O m' Γ' E' R →
+        Γ'.flatten.lookup x = Γ.flatten.lookup x → Steady Γ R m m' →
+        ∀ {k' : Kind} {v : Eval.Val} {w : Memory.Val} {u : Ty}, Has p O m' k' v w u → Takes k k' →
+          ∃ vs m₂, E'.lookup x = some (.strct vs) ∧ (vs.lookup f).isSome ∧
+            o.assign p (w, u) m' = some (.ok (), m₂) ∧
+            State p b O m₂ Γ' (E'.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
+  rcases hx with ⟨ac, hx, hac⟩ | ⟨hx, hw⟩
+  · dsimp only at hx
+    obtain ⟨a, t, c, ts, u, _, _, hR, hl, hu, ht, hop, _⟩ := s.pointField (q := q) (fuel := 0) hx hf sl sx
+    refine ⟨.target (some { addr := c }) [.field f] u, ?_, fun s' hΓ hst => fun hv hk => ?_⟩
+    · rw [operands, bind_apply, hop]
+      simp [operands]
+    obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ := s'.assignPoint (hΓ.trans hx) hac hd hf hR
+      ((hst x T fs ac _ hx hR).trans hl) hv hk
+    obtain rfl : ts = ts' := by simpa [hu] using hu'
+    obtain rfl : u = u' := by simpa [ht] using ht'
+    exact ⟨vs, m₂, hE', hs', hm, s'⟩
+  · dsimp only at hx
+    obtain ⟨vs, a, ts, t, _, _, hR, T', hu, hT, _⟩ := s.assignField (k' := k) hx hw hd hf
+    refine ⟨.place { addr := a } [.field f] T', ?_, fun s' hΓ _ => fun {k'} _ _ _ hv hk => ?_⟩
+    · have h1 : x ≠ "_" := (s.vars.find hx (by simp)).1
+      have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] t) := by
+        unfold operand
+        simp [h1, find_eq, hR]
+      rw [operands, operand, hx]
+      simp [Operand.type, Operand.part, hu, hT, ofOption, operands]
+    · obtain ⟨vs', a', ts', t', hE, hs, hR', T'', hu', hT', h⟩ := s'.assignField (k' := k') (hΓ.trans hx) hw hd hf
+      obtain ⟨rfl, rfl⟩ : a = a' ∧ t = t' := by simpa [hR] using hR'
+      obtain rfl : ts = ts' := by simpa [hu] using hu'
+      obtain rfl : T' = T'' := by simpa [hT] using hT'
+      obtain ⟨m₂, hm, s'⟩ := h hv hk
+      exact ⟨vs', m₂, hE, hs, hm, s'⟩
+
+theorem hide_lookup {x : String} : ∀ {ts : List String} {Γ : Ctx}, x ∉ ts →
+    (Γ.hide ts).flatten.lookup x = Γ.flatten.lookup x
+  | [], _, _ => rfl
+  | t :: ts, Γ, h => by
+    rw [List.mem_cons, not_or] at h
+    rw [Ctx.hide, hide_lookup h.2, Ctx.declare_flatten, List.lookup_cons, beq_eq_false_iff_ne.mpr h.1]
+
+theorem pushAll_lookup {x : String} : ∀ {bs : List (String × Eval.Val)} {E : Eval.Env}, x ∉ bs.map (·.1) →
+    (Eval.pushAll bs E).lookup x = E.lookup x
+  | [], _, _ => rfl
+  | (y, v) :: bs, E, h => by
+    rw [List.map_cons, List.mem_cons, not_or] at h
+    change (Eval.pushAll bs ((y, v) :: E)).lookup x = _
+    rw [pushAll_lookup h.2, List.lookup_cons, beq_eq_false_iff_ne.mpr h.1]
+
+/-- `x.f = g(…)`. -/
+theorem field_writer {q : Eval.Program} {fuel : Nat} (calls : CallsAgree p q S fuel) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {sp s₁ sl sx : Span} {x f T r : String} {e : Expr} {fs : List (String × Kind)}
+    {k k' : Kind} {ts V : List String} (hx : S.Settable (Γ.flatten.lookup ·) x T fs) (hd : (fs.map (·.1)).Nodup)
+    (hf : fs.lookup f = some k) (hk : Takes k k') (hr : r ≠ "_") (hrs : S.start.shared.lookup r = none)
+    (hxr : x ∉ r :: ts) (hh : S.Hides V [r] ts) (h : ChangingCall S (Γ.flatten.lookup ·) e V [k']) :
+    ∃ n, Ends p b κ Γ (Γ.hide (r :: ts)) R
+      (Eval.exec q fuel E (.assign sp ":=" ([r].map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
+        (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) f] [.ident s₁ r]])))
+      (exec p n R (.assign sp "=" [.selector sl (.ident sx x) f] [e]) m) := by
+  have hshared : ∀ t ∈ r :: ts, S.start.shared.lookup t = none := by
+    rintro t (_ | ⟨_, ht⟩)
+    · exact hrs
+    · exact (hh.2.2.2.1 t ht).2.2
+  have hcall := changing_agrees calls s h
+  have hpos' := List.length_pos_iff.mpr h.nonempty
+  have h2 : 2 ≤ ([r] ++ ts).length := by
+    rw [List.length_append, hh.1, List.length_singleton]
+    omega
+  obtain ⟨o, hos, hset⟩ := s.settable q hx hd hf sl sx
+  refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
+  refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+    (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨3, hos⟩ ?_
+  refine Called.ends hcall (xs := [r] ++ ts) (F := fun vs =>
+      if ([r] ++ ts).any (fun x => x != "_" && (E.lookup x).isSome) then none
+      else Eval.exec q fuel (Eval.pushAll (Eval.bindings ([r] ++ ts) vs) E)
+        (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) f] [.ident s₁ r]]))
+    (by simp) (by simp [hh.1, Nat.add_comm]) ?_ (fun _ => fun _ => .refl _)
+    fun us m' vs ss E' hres hs h1 s' hst => ?_
+  · rw [Eval.exec, eval_defineAll q fuel E sp _ (lhsNames_append (lhsNames_idents s₁ [r]) (lhsNames_idents s₁ _)) h2]
+    rcases Eval.assignValues q fuel E _ _ with _ | _ | vs
+    · rfl
+    · rfl
+    · simp only [Eval.withValues]
+      split <;> rfl
+  · cases hres with | @cons _ v w t _ _ _ hv hres =>
+    cases hres
+    dsimp only
+    split
+    · exact ⟨0, trivial⟩
+    rw [exec_append, define_backs q fuel s₁ hs hh rfl h1]
+    dsimp only
+    have hlen : ts.length = (ss.map (·.2)).length := by
+      have := congrArg List.length hs
+      simp only [List.length_map] at this ⊢
+      rw [hh.1, this]
+    have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
+    have hb : Eval.bindings [r] [v] = [(r, v)] := by simp [Eval.bindings, hr]
+    have hrt : r ∉ ts := fun ht => (hh.2.2.2.1 r ht).1 (by simp)
+    have hrv : (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll (Eval.bindings [r] [v]) E')).lookup r = some v := by
+      rw [pushAll_lookup (by rw [hfst]; exact hrt), hb]
+      simp [Eval.pushAll]
+    have s'' := s'.hideAll (bs := (r, v) :: ts.zip (ss.map (·.2))) (by rw [List.map_cons, hfst]; exact hshared)
+    rw [List.map_cons, hfst] at s''
+    rw [exec_setField q fuel sp sl sx s₁ hrv, hb]
+    obtain ⟨us, m₂, hE, hsome, ha, s₂⟩ := hset s'' (hide_lookup hxr) hst hv hk
+    refine ⟨0, ?_⟩
+    have hE : (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll [(r, v)] E')).lookup x = some (.strct us) := hE
+    simp only [Eval.setField, hE, Option.bind_eq_bind, Option.bind_some, hsome, if_true, Option.map_some]
+    exact ⟨R, m₂, by simp [assignAll, map_apply, ha], ⟨_, s₂⟩, hide_extends⟩
+
 /-- `x.f = x.f + e` in `Spec/Eval.lean` does what `x.f += e` does. `y` gives the value of `e`. -/
 theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs : State p b O m Γ E R) {x f T sym : String}
     {ks : List (String × Kind)} {ac : Access} {k k' : Kind} {o : BinOp}
@@ -238,6 +353,23 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     · rw [hx] at h₁
       rcases define_ends q f sp s₁ e (lhsNames_append hl (lhsNames_idents s₁ ts))
         (two_names h0 h hh.1) _ ts hx with ⟨E', rfl⟩ | ⟨v, rfl⟩
+      · obtain ⟨R', m', h₁, ⟨_, s'⟩, he⟩ := h₁
+        refine run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ?_
+        obtain ⟨n₂, h₂⟩ := ih s'
+        exact ⟨n₂, h₂.after he⟩
+      · obtain ⟨e, m', h₁, hp⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
+  | @fieldCall Γ Γ₂ sp s₁ sl sx x g T r e fs k k' ts V ss ss' hx hd hf hk hr hrs hxr hh h _ ih =>
+    intro O b m E R s
+    obtain ⟨n₁, h₁⟩ := field_writer (κ := κ) (sp := sp) (s₁ := s₁) (sl := sl) (sx := sx) calls s hx hd hf hk hr hrs hxr hh h
+    simp only [evalCode, runCode] at ih ⊢
+    rw [← append_one, ← List.cons_append, exec_append]
+    refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
+    rcases hx : Eval.exec q f E (.assign sp ":=" ([r].map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
+      (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) g] [.ident s₁ r]])) with _ | o <;> rw [hx]
+    · exact ⟨0, trivial⟩
+    · rw [hx] at h₁
+      rcases field_ends q f sp s₁ sl sx (two_names (names := [r]) (by simp) h hh.1) hx with ⟨E', rfl⟩ | ⟨v, rfl⟩
       · obtain ⟨R', m', h₁, ⟨_, s'⟩, he⟩ := h₁
         refine run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ?_
         obtain ⟨n₂, h₂⟩ := ih s'
