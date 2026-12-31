@@ -2852,7 +2852,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
           -- says less, such as a conversion that only the proved path has.
           let some d := Pure.findFunc decls n | throw e
           match Pure.translateFunc ⟨prog, pure.map (·.2)⟩ d with
-          | .error why => if why.contains Pure.orderRefusal then throw s!"{f.file}:{why}" else throw e
+          | .error why => if why.endsWith Pure.orderRefusal then throw s!"{f.file}:{why}" else throw e
           | .ok _ => throw e
         texts := texts.push text
       modify fun st => { st with written := n :: st.written }

@@ -27,11 +27,16 @@ proof covers every function `late`, so `translate_sound` and every
 certificate now say that the output gives the result of the source in each of
 these orders.
 
-`late` looks at the expression, which holds its place in the source. So each
-operand has an order of its own, and it keeps that order each time that it
-runs. A compiler makes the same choice once, when it writes the code. The
-choice does not lose any result, because the result of an expression depends
-only on which operand panics first.
+`late` looks at the expression, which holds its line and column. So each
+operand of a file has an order of its own, and it keeps that order each time
+that it runs. A compiler makes the same choice once, when it writes the code.
+The choice does not lose any result, because the result of an expression
+depends only on which operand panics first.
+
+The place does not name the file. Two equal expressions at the same line and
+column of two files share one order, so the theorem does not say what happens
+when a compiler orders them differently. The check below looks at each
+expression alone, so it does not depend on this.
 
 The translator accepts two operands only when their order cannot change the
 result:

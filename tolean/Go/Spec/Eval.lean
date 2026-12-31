@@ -1924,9 +1924,10 @@ fixes the order of calls and of logical operations in an expression, and an
 operation follows its own operands. Another order, such as that of the
 division and the index in `a / b + xs[i]`, is up to the compiler (Go
 specification, "Order of evaluation"). `late e` says that the operand `e`
-waits for the operands on its right. `e` holds its place in the source, so
-each operand has an order of its own, and it keeps that order each time that
-it runs, as in compiled code.
+waits for the operands on its right. `e` holds its line and column, so each
+operand of a file has an order of its own, and it keeps that order each time
+that it runs, as in compiled code. The place does not name the file, so two
+equal expressions at the same place in two files share one order.
 
 These orders give every result that Go permits for an expression, because the
 result depends only on which operand panics first. They include more, since

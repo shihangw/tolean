@@ -476,7 +476,7 @@ ends the caller.
 
 The proved path refuses a bare `return` with named results, `_, _ = f()`
 when `f` can panic, a `:=` that would redeclare a local in scope, two
-values of one statement that may each divide or index a string, and an
+values of one statement that can panic in different ways, and an
 assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
