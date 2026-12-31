@@ -51,6 +51,7 @@ structure Info where
   methodReturned : List (String × String × String)
   /-- The struct types of the package. -/
   structTypes : List String
+deriving BEq
 
 /-- What the pass knows inside one function. -/
 structure Ctx extends Info where
@@ -185,6 +186,10 @@ def targets (c : Ctx) : List Expr → M (List Expr)
 name has a `'`. -/
 def newName (x : String) (sp : Span) : String := Eval.stateName x sp
 
+/-- The new variable that has result `i` of the call at `sp` for a moment. No
+name of Go has a `'`, so it differs from `newName x sp` for each variable `x`. -/
+def resultName (i : Nat) (sp : Span) : String := newName s!"result'{i}" sp
+
 /-- `return es`, with the receiver at the end when the function returns it. -/
 def ret (c : Ctx) (s : Span) (es : List Expr) : List Expr :=
   if c.returnsReceiver then es ++ (c.receiver.map (.ident s)).toList else es
@@ -227,9 +232,9 @@ def stmt (c : Ctx) : Stmt → M (List Stmt)
         -- when `y` is `x`.
         | [.selector s' (.ident s'' y) f] =>
           let t ← target c (.selector s' (.ident s'' y) f)
-          return [.assign s ":=" [.ident s (newName "result0" s), .ident s (newName x s)] [e],
+          return [.assign s ":=" [.ident s (resultName 0 s), .ident s (newName x s)] [e],
             .assign s "=" [.ident s x] [.ident s (newName x s)],
-            .assign s "=" [t] [.ident s (newName "result0" s)]]
+            .assign s "=" [t] [.ident s (resultName 0 s)]]
         | _ =>
           if (lhs.flatMap Eval.Expr.idents).contains x then refuse
           return [.assign s "=" ((← targets c lhs) ++ [.ident s x]) [e]]
@@ -264,7 +269,7 @@ def stmt (c : Ctx) : Stmt → M (List Stmt)
     else
       match ← changingCall c e with
       | some (x, n, e) =>
-        let rs := (List.range n).map fun i => newName s!"result{i}" s
+        let rs := (List.range n).map fun i => resultName i s
         return [.assign s ":=" ((rs ++ [newName x s]).map (.ident s)) [e],
           .assign s "=" [.ident s x] [.ident s (newName x s)],
           .ret s (ret c s (rs.map (.ident s)))]
@@ -474,9 +479,13 @@ def step (decls : List Decl) (info : Info) : Info :=
     refused := (info.refused ++ failed).eraseDups
     changing := ((info.changing ++ changes).filter (!failed.contains ·)).eraseDups }
 
+/-- Rounds until one changes nothing, at most as many as the number says. -/
 def rounds (decls : List Decl) : Nat → Info → Info
   | 0, info => info
-  | n + 1, info => rounds decls n (step decls info)
+  | n + 1, info =>
+    let next := step decls info
+    if next == info then info
+    else rounds decls n next
 
 /-- The declarations in the owner form. A declaration that the pass cannot
 write stays as it is. -/
@@ -515,7 +524,7 @@ def lower (decls : List Decl) : List Decl :=
         | .type _ n (.structType ..) _ => some n
         | _ => none
       | _ => [] }
-  -- Each round but the last adds a name to one of two lists.
+  -- Each round but the last moves a name from one list to another.
   let info := rounds decls (2 * pointed.length + 1) start
   decls.map fun d => ((func info d).map (·.1)).getD d
 

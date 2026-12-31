@@ -1740,8 +1740,13 @@ func (g *gen) returning(t ty, depth int) {
 	default:
 		e, ok := "", false
 		if g.pointers && g.chance(0.4) {
+			used, panics := g.usedSet(), g.panics
 			if c, ct, found := g.changingCall(); found && ct == t {
 				e, ok = c, true
+			} else {
+				// The call is not in the program, so what it reads is not used.
+				g.restoreUsed(used)
+				g.panics = panics
 			}
 		}
 		if !ok && g.chance(0.2) {
