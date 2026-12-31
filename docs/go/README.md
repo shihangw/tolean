@@ -227,9 +227,9 @@ translation, and it writes everything else as before.
 
 A parameter without a name, as in `func Ignore(int) int`, still takes an
 argument. The output names it `_`, as the interpreter binds it. A function,
-parameter or local whose name Lean reads as a keyword, such as `partial`, is
-written quoted, as `«partial»`. A field with such a name keeps the function
-on the string translation. The corpus package `fallback` shows both.
+parameter, local or field whose name Lean reads as a keyword, such as
+`partial`, is written quoted, as `«partial»`. The corpus package `fallback`
+shows both.
 
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
@@ -301,16 +301,16 @@ reasons.
 
 A pure function may also use a struct type of the package whose fields have
 those four types, such as `type Point struct { X int; Y int }`. It may build
-one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
-field once in order, `Point{X: x}`, which names some fields in order and
-gives the others their zero values, or declare one with `var p Point`, which holds the zero
+one with `Point{}`, `Point{x, y}`, `Point{Y: y, X: x}`, which can name the
+fields in any order, or `Point{X: x}`, which gives the other fields their zero
+values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`, and compare two with `==` or `!=`, which compares every
 field. The output declares a `structure`, which derives `DecidableEq` when
 every field has one of the four types, writes `{ p with X := e }` for the
 assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
-another type, and a keyed literal that changes the order of the fields keep
-the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+another type, and a keyed literal in another order than the fields with a
+value that can panic keep the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
 A pure function may also take, return and build slices of those four types,

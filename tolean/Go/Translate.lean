@@ -781,9 +781,11 @@ def outputNames : List String :=
     "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
 
 /-- A Lean name that no local uses. Except for the own name of a Go local, it
-also avoids each name of the package. -/
+also avoids each name of the package. `base` can be a Lean name in quotes, and
+a number goes inside them. -/
 def freshName (base : String) (added := true) : TM String := do
   let s ← get
+  let base := String.ofList (base.toList.filter fun c => c != '«' && c != '»')
   let package := s.pkg.values.map (leanName ·.name) ++ s.pkg.funcs.map (leanName ·.name) ++
     s.pkg.types.map (leanName ·.name)
   let mut name := leanName base
