@@ -883,15 +883,15 @@ theorem two_names {K : String → Option Kind} {e : Expr} {ks : List Kind} {name
 
 /-- The variables that the function returns after its results. -/
 theorem State.given {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {W : List String} (h : S.start.Gives Γ W) :
-    ∃ ss : Eval.Env, ss.map (·.1) = W ∧ (∀ r ∈ ss, E.lookup r.1 = some r.2) ∧ b.Given O m ss := by
-  rcases h with ⟨h, rfl⟩ | ⟨h, rfl⟩ | ⟨r, T, fs, h, hx, rfl⟩
-  · exact ⟨[], rfl, by simp, Base.given_empty h⟩
+    ∃ ss : Eval.Env, ss.map (·.1) = W ∧ (∀ r ∈ ss, E.lookup r.1 = some r.2) ∧ ∀ {κ us}, b.Given O m κ us ss := by
+  rcases h with ⟨h, rfl⟩ | ⟨h, rfl⟩ | ⟨r, T, fs, h, hn, hx, rfl⟩
+  · exact ⟨[], rfl, by simp, fun {_ _} => Base.given_empty h⟩
   · obtain ⟨ss, h1, h2⟩ := s.env.lookups h.1 h.2.1
     have h2 := h2 (List.prefix_refl m)
-    exact ⟨ss, h2.names, h1, (Base.given h.2.2).mpr h2⟩
+    exact ⟨ss, h2.names, h1, fun {_ _} => (Base.given h.2.2).mpr h2⟩
   · obtain ⟨us, ws, ts, a, c, hE, _, _, _, hu, hc, hf, _, hm⟩ := s.pointed hx
-    refine ⟨[(r, .strct us)], rfl, by simpa using hE, ?_⟩
-    rw [Base.Given, h]
+    refine ⟨[(r, .strct us)], rfl, by simpa using hE, fun {_ _} => ?_⟩
+    rw [Base.Given, hn, h]
     exact ⟨c, r, us, hm, rfl, ws, ts, hu, hc, hf⟩
 
 /-- `return g(…)` returns or panics. -/

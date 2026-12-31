@@ -670,6 +670,20 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.selector s' (.ident s'' x) g) args false] ks
 
+/-- The value of `e'` is a new pointer to a struct of the type `T`, and `e` is the struct for
+`Spec/Eval.lean`. -/
+inductive MakesStruct (S : Sigs) (Γ : String → Option Kind) : Expr → Expr → String → List (String × Kind) → Prop where
+  | lit {su sc : Span} {te : Expr} {es : List Expr} {T : String} {fs : List (String × Kind)} :
+    Basic S Γ (.composite sc (some te) es) (.strct T fs) →
+      MakesStruct S Γ (.composite sc (some te) es) (.unary su "&" (.composite sc (some te) es)) T fs
+  | call {s s' : Span} {g : String} {args : List Expr} {as as' : List Kind} {T : String}
+      {fs : List (String × Kind)} :
+    S.makers g = some (as, T, fs) → S.Callable g → Γ g = none → args.length = as.length →
+      as'.length = as.length →
+      (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
+      (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
+      MakesStruct S Γ (.call s (.ident s' g) args false) (.call s (.ident s' g) args false) T fs
+
 /-- Variables or results of the kinds `ks` take values of the kinds `ks'`. -/
 def TakesAll (ks ks' : List Kind) : Prop :=
   ks'.length = ks.length ∧ ∀ i (h : i < ks.length) (h' : i < ks'.length), Takes ks[i] ks'[i]
@@ -755,7 +769,7 @@ theorem ChangingCall.blank {K : String → Option Kind} {e : Expr} {V : List Str
 /-- The function returns the variables `W` after its results in `Spec/Eval.lean`. -/
 def Start.Gives (G : Start) (Γ : Ctx) (W : List String) : Prop :=
   G.Plain ∧ W = [] ∨ G.Returns ∧ W = G.returned.map (·.1) ∨
-    ∃ r T fs, G.lends = some (T, fs) ∧ Γ.flatten.lookup r = some (.point T fs .lent) ∧ W = [r]
+    ∃ r T fs, G.lends = some (T, fs) ∧ G.makes = none ∧ Γ.flatten.lookup r = some (.point T fs .lent) ∧ W = [r]
 
 /-- The kind of a variable in a `return`. No code of the function runs after it, so a
 slice that belonged to one variable is like any other. -/
@@ -872,10 +886,18 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
   owner form, it returns the struct too. -/
   | retLent {Γ : Ctx} {sp s : Span} {es : List Expr} {ks : List Kind} {r T : String}
       {fs : List (String × Kind)} :
-    S.start.lends = some (T, fs) → Γ.flatten.lookup r = some (.point T fs .lent) → es.length = ks.length →
+    S.start.lends = some (T, fs) → S.start.makes = none → Γ.flatten.lookup r = some (.point T fs .lent) → es.length = ks.length →
       (∀ i (h : i < es.length) (h' : i < ks.length), Basic S Γ.frozen es[i] ks[i]) →
       TakesAll κ ks →
       BasicCode p q S κ Γ (.stmt (.ret sp (es ++ [.ident s r]))) (.stmt (.ret sp es)) Γ
+  /-- `return x` for a pointer that the function made. `Spec/Eval.lean` returns the struct. -/
+  | retPoint {Γ : Ctx} {sp s : Span} {x T : String} {fs : List (String × Kind)} :
+    S.start.makes = some (T, fs) → κ = [.point T fs .made] → Γ.flatten.lookup x = some (.point T fs .made) →
+      BasicCode p q S κ Γ (.stmt (.ret sp [.ident s x])) (.stmt (.ret sp [.ident s x])) Γ
+  /-- `return &T{…}`, or `return g(…)` for a function that returns a new pointer. -/
+  | retNew {Γ : Ctx} {sp : Span} {e e' : Expr} {T : String} {fs : List (String × Kind)} :
+    S.start.makes = some (T, fs) → κ = [.point T fs .made] → MakesStruct S Γ.frozen e e' T fs →
+      BasicCode p q S κ Γ (.stmt (.ret sp [e])) (.stmt (.ret sp [e'])) Γ
   | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) (.stmt (.brk sp)) Γ
   | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) (.stmt (.cont sp)) Γ
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
@@ -949,14 +971,13 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f]
           [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) f) (.lit sn .int raw)]))
         (.stmt (.incDec sp op (.selector sl (.ident sx x) f))) Γ
-  /-- `x := &T{…}`. `Spec/Eval.lean` gives `x` the struct. -/
-  | definePoint {Γ : Ctx} {sp sx su sc : Span} {x T : String} {te : Expr} {es : List Expr}
-      {ks : List (String × Kind)} :
+  /-- `x := &T{…}`, or `x := g(…)` for a function that returns a new pointer.
+  `Spec/Eval.lean` gives `x` the struct. -/
+  | definePoint {Γ : Ctx} {sp sx : Span} {x T : String} {e e' : Expr} {ks : List (String × Kind)} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none →
-      Basic S (Γ.flatten.lookup ·) (.composite sc (some te) es) (.strct T ks) →
-      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [.composite sc (some te) es]))
-        (.stmt (.assign sp ":=" [.ident sx x] [.unary su "&" (.composite sc (some te) es)]))
-        (Γ.declare x (.point T ks .made))
+      MakesStruct S (Γ.flatten.lookup ·) e e' T ks →
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [e]))
+        (.stmt (.assign sp ":=" [.ident sx x] [e'])) (Γ.declare x (.point T ks .made))
   /-- `x := e` for a new slice that the code changes later. -/
   | defineNew {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → makesArray e →
@@ -1166,18 +1187,23 @@ def Base.Mine {G : Start} (b : Base p G) (a : Nat × Hold) : Prop :=
   | .struct .read => True
 
 /-- What `Spec/Eval.lean` returns after the results: the variables of the package that the
-function changes, or the struct that a caller lends to it. -/
-def Base.Given {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (ss : Eval.Env) : Prop :=
-  match G.lends with
-  | none => Shared p O m G.returned ss
-  | some (T, ks) => ∃ c x vs, b.lent = some c ∧ ss = [(x, .strct vs)] ∧ Lent p O m T ks c vs
+function changes, or the struct that a caller lends to it. When the function returns a new
+pointer, no caller has its struct. -/
+def Base.Given {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (κ : List Kind) (ws : List TVal)
+    (ss : Eval.Env) : Prop :=
+  match G.makes, G.lends with
+  | some (T, ks), _ => ss = [] ∧ κ = [.point T ks .made] ∧
+    ∃ c, b.objects.length ≤ c ∧ ws = [(.ptr (some { addr := c }), .ptr (.named T))]
+  | none, none => Shared p O m G.returned ss
+  | none, some (T, ks) => ∃ c x vs, b.lent = some c ∧ ss = [(x, .strct vs)] ∧ Lent p O m T ks c vs
 
-variable {G : Start} {b : Base p G}
+variable {G : Start} {b : Base p G} {κ : List Kind} {us : List TVal}
 
-theorem Base.given (h : G.lends = none) {ss : Eval.Env} : b.Given O m ss ↔ Shared p O m G.returned ss := by
-  simp [Base.Given, h]
+theorem Base.given (h : G.lends = none ∧ G.makes = none) {ss : Eval.Env} :
+    b.Given O m κ us ss ↔ Shared p O m G.returned ss := by
+  simp [Base.Given, h.1, h.2]
 
-theorem Base.given_empty (h : G.Plain) : b.Given O m [] := by
+theorem Base.given_empty (h : G.Plain) : b.Given O m κ us [] := by
   rw [Base.given h.2, h.1]
   exact .empty
 
@@ -1462,7 +1488,7 @@ def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx
   | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p b m Γ E R
   | some (.ret v) => ∃ R' m ws, y = some (.ok (.ret ws, R'), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
-        b.Given O m ss
+        b.Given O m κ ws ss
   | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 
@@ -1776,7 +1802,7 @@ def Closed (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ : Ctx) 
   | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ Reaches p b m Γ E R
   | some (.ret v) => ∃ m ws, y = some (.ok (.ret ws), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
-        b.Given O m ss
+        b.Given O m κ ws ss
   | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 

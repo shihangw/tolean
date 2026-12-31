@@ -192,11 +192,17 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     rw [evalCode] at h
     rcases ret_cases q f sp (es := es ++ (S.start.returned.map (·.1)).map (.ident s))
       (by simp [hr]) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | @retLent _ sp s es _ r _ _ =>
+  | @retLent _ sp s es _ r =>
     intro _ _ E E' h
     simp only [Code.on] at h
     rw [evalCode] at h
     rcases ret_cases q f sp (es := es ++ [.ident s r]) (by simp) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | retPoint | retNew =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode, Eval.execStmt] at h
+    obtain ⟨_, h⟩ := withValue_cont h
+    cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
@@ -219,10 +225,10 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.incDecPoint (sp := sp) h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | @definePoint _ sp _ su _ _ _ _ _ _ h1 h2 h3 h4 =>
+  | @definePoint _ sp _ _ _ _ _ _ h1 h2 h3 h4 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
-      (.some (.definePoint (sp := sp) (su := su) h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      (.some (.definePoint (sp := sp) h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | defineNew =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.defineNew ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h

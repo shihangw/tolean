@@ -397,6 +397,8 @@ structure Start where
   /-- The type and the fields of the struct that a caller lends to the function. The
   function in the owner form returns it after its results. -/
   lends : Option (String × List (String × Kind)) := none
+  /-- The type and the fields of the struct to which the only result, a new pointer, points. -/
+  makes : Option (String × List (String × Kind)) := none
 
 /-- The store `m` has the objects of the start, up to the values of the variables that the
 code changes. -/
@@ -411,10 +413,11 @@ def Start.Fresh (G : Start) (x : String) : Prop := x ≠ "" ∧ G.shared.lookup 
 
 /-- The function has the variables that it returns. -/
 def Start.Returns (G : Start) : Prop :=
-  (G.returned.map (·.1)).Nodup ∧ (∀ x k, G.returned.lookup x = some k → G.shared.lookup x = some k) ∧ G.lends = none
+  (G.returned.map (·.1)).Nodup ∧ (∀ x k, G.returned.lookup x = some k → G.shared.lookup x = some k) ∧
+    G.lends = none ∧ G.makes = none
 
 /-- The function returns only its results. -/
-def Start.Plain (G : Start) : Prop := G.returned = [] ∧ G.lends = none
+def Start.Plain (G : Start) : Prop := G.returned = [] ∧ G.lends = none ∧ G.makes = none
 
 /-- No variable that the code changes is an array. -/
 def Start.NoArray (G : Start) : Prop :=
@@ -454,6 +457,9 @@ structure Sigs where
   lenders : String → String → Option (List (String × Kind) × List Kind × List Kind) := fun _ _ => none
   /-- The same for each method that only reads the struct that its receiver points to. -/
   readers : String → String → Option (List (String × Kind) × List Kind × List Kind) := fun _ _ => none
+  /-- For each function whose only result is a new pointer to a struct: the kinds of its
+  parameters, and the type and the fields of the struct. -/
+  makers : String → Option (List Kind × String × List (String × Kind)) := fun _ => none
   /-- The fields of the struct types. -/
   structs : String → Option (List (String × Kind)) := fun _ => none
   /-- The code can call the predeclared `len`. -/
@@ -545,16 +551,23 @@ def Sigs.passed (S : Sigs) (g : String) : List (String × Kind) := if S.uses g t
 /-- `S` for the body of `g`, which only reads the variables that code changes. The last
 parameter is the innermost variable. -/
 def Sigs.within (S : Sigs) (g : String) : Sigs :=
-  { S with start := { S.start with shared := (S.passed g).reverse, fixed := true, returned := [], lends := none } }
+  { S with start := { S.start with
+    shared := (S.passed g).reverse, fixed := true, returned := [], lends := none, makes := none } }
+
+/-- `S` for the body of the function `g`, whose only result is a new pointer to a `T`. -/
+def Sigs.making (S : Sigs) (g T : String) (ks : List (String × Kind)) : Sigs :=
+  { S with start := { S.start with
+    shared := (S.passed g).reverse, fixed := true, returned := [], lends := none, makes := some (T, ks) } }
 
 /-- `S` for the body of the method `g`, to which a caller lends a struct of the type `T`. -/
 def Sigs.lend (S : Sigs) (g T : String) (ks : List (String × Kind)) : Sigs :=
   { S with start := { S.start with
-    shared := (S.passed g).reverse, fixed := true, returned := [], lends := some (T, ks) } }
+    shared := (S.passed g).reverse, fixed := true, returned := [], lends := some (T, ks), makes := none } }
 
 /-- `S` for the body of a function that assigns variables of the package. -/
 def Sigs.inside (S : Sigs) : Sigs :=
-  { S with start := { S.start with shared := S.state.reverse, fixed := false, returned := S.state, lends := none } }
+  { S with start := { S.start with
+    shared := S.state.reverse, fixed := false, returned := S.state, lends := none, makes := none } }
 
 /-- `Shared p O m Γ E`: `Γ` has variables of the package that code changes, and `E` has
 the values that they have in the store `m`. `Spec/Eval.lean` passes them to each
@@ -688,12 +701,25 @@ def ReadersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
       ∃ n, Runs (Returns p O rs) m (applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct us :: vs))
         (invoke p n fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false)
 
+/-- A pointer to a struct that is not in the store `m₀`. `Spec/Eval.lean` has the struct. -/
+def NewStruct (p : Program) (O : Nat → Prop) (m₀ : Store) (T : String) (ks : List (String × Kind)) (m : Store)
+    (v : Eval.Val) (ws : List TVal) : Prop :=
+  ∃ c us, m₀.length ≤ c ∧ v = .strct us ∧ ws = [(.ptr (some { addr := c }), .ptr (.named T))] ∧ Lent p O m T ks c us
+
+/-- Calls of the functions of `S` that return a new pointer agree. -/
+def MakersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
+  ∀ g as T ks, S.makers g = some (as, T, ks) →
+    Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
+    ∃ fn, p.funcs.lookup g = some fn ∧ ∀ ss vs ws m O, S.start.In m → S.start.Fits O m →
+      Shared p O m (S.passed g) ss → Vals p O m as vs ws →
+      ∃ n, Runs (NewStruct p O m T ks) m (applyFunc q f g (ss.map (·.2) ++ vs)) (invoke p n fn ws false)
+
 /-- The names and the struct types of `S` agree, and its functions are functions of the package in
 both. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ SlicesAgree p q S ∧
-  WritersAgree p q S f ∧ (MethodsAgree p q S f ∧ LendersAgree p q S f ∧ ReadersAgree p q S f) ∧ ConvertsAgree p q S ∧
+  WritersAgree p q S f ∧ (MethodsAgree p q S f ∧ LendersAgree p q S f ∧ ReadersAgree p q S f ∧ MakersAgree p q S f) ∧ ConvertsAgree p q S ∧
   ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
     (∀ s, typeOf p (.ident s g) = none) ∧
@@ -3326,7 +3352,7 @@ theorem reader_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgre
     (ha : ∃ n, Runs (fun m => Vals p O m as) m (Eval.evalList q f E args) (evalMulti p n R args)) :
     ∃ n, Runs (Returns p O rs) m (Eval.eval q f E (.call s (.selector s' (.ident s'' x) g) args false))
       (call p n R (.call s (.selector s' (.ident s'' x) g) args false)) := by
-  obtain ⟨hq, hw, hs, hcop, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2.2 T g fs as rs hS
+  obtain ⟨hq, hw, hs, hcop, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2.2.1 T g fs as rs hS
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
   obtain ⟨xs, c, O', _, hE, hfind, hO, hsub, hrun, hlent⟩ := env.lent hx
   have hn : Eval.pkgCall q E (.ident s'' x) g args = none := by simp [Eval.pkgCall, hE]

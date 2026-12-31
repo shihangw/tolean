@@ -142,6 +142,18 @@ def BasicReader (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs :
       (paramCtx [[(r, .point T fs .read)], (S.passed (Eval.methodName T g)).reverse] ps ks) (.list body)
       (.list (ds ++ fn.body)) Γ
 
+/-- `g` is a function whose only result is a new pointer to a struct of the type `T`. The
+fields of the struct have the kinds `fs`. The function in the owner form returns the struct. -/
+def BasicMaker (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks : List Kind) (T : String)
+    (fs : List (String × Kind)) : Prop :=
+  Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
+  ∃ fn te body sp Γ, p.funcs.lookup g = some fn ∧ fn.results = [("_", te)] ∧
+    typeOf p te = some (.ptr (.named T)) ∧
+    q.funcs.lookup g = some ((S.passed g).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
+    fn.variadic = false ∧ BasicParams p fn.params ks ∧ (∀ x ∈ fn.params, (S.passed g).lookup x.1 = none) ∧
+    BasicCode p q (S.making g T fs) [.point T fs .made] (paramCtx [[], (S.passed g).reverse] fn.params ks)
+      (.list body) (.list fn.body) Γ
+
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
   induction h with
@@ -569,6 +581,68 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   · trivial
   · trivial
 
+/-- Calls of the functions that return a new pointer agree, when calls with less fuel do. -/
+theorem maker_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
+    (makers : ∀ g ks T fs, S.makers g = some (ks, T, fs) → BasicMaker p q S g ks T fs) {f : Nat}
+    (ih : CallsAgree p q S f) : MakersAgree p q S (f + 1) := by
+  intro g ks T fs hS
+  obtain ⟨h1, h2, h3, fn, te, body, sp, Γ, hfn, hres, hte, h4, h5, h9, hps, hb⟩ := makers g ks T fs hS
+  refine ⟨h1, h2, h3, fn, hfn, ?_⟩
+  intro ss vs ws m O hm hf hsh hv
+  have hl := hv.length
+  have hp := h9.length
+  have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
+    .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+  let b : Base p (S.making g T fs).start := ⟨m, [], hm, none, by simp, [], by simp, by simp [Sigs.making],
+    by simp [Sigs.making], by simp [Sigs.making], O, hf, O, O⟩
+  have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    ⟨by simpa using start, .function (c := []) (fun x k hx =>
+        have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
+  have hpr : ∀ x ∈ fn.params, (S.making g T fs).start.shared.lookup x.1 = none := fun x hx => by
+    rw [Sigs.making, lookup_reverse hsh.nodup]
+    exact hps x hx
+  obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hpr hv s
+  obtain ⟨n, h⟩ := code_agrees (S := S.making g T fs) hw ih hb s
+  refine ⟨n + 1, ?_⟩
+  have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq,
+    show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block, zip_params hsh.names]
+  simp only [evalCode, runCode] at h
+  have hlen : ws.length = fn.params.length := by omega
+  have hz : zero p (.ptr (.named T)) = some (.ptr none) := by
+    unfold zero typeFuel
+    rw [zeroAt]
+    simp [under_ptr]
+  have panics : ∀ {e m₂}, execList p n R fn.body m₁ = some (.error e, m₂) →
+      invoke p (n + 1) fn ws false m = some (.error e, m₂) := fun h => by
+    rw [invoke]
+    simp [h5, hlen, bind_apply, hbind, hres, bindParams, hte, hz, declare, ofOption, h]
+  have returns : ∀ {c R' m₂}, execList p n R fn.body m₁ =
+      some (.ok (.ret [(.ptr (some { addr := c }), .ptr (.named T))], R'), m₂) →
+      invoke p (n + 1) fn ws false m = some (.ok [(.ptr (some { addr := c }), .ptr (.named T))], m₂) := fun h => by
+    rw [invoke]
+    simp [h5, hlen, bind_apply, hbind, hres, bindParams, hte, hz, declare, ofOption, h, assignable, under_ptr]
+  rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
+    _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
+  · trivial
+  · trivial
+  · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain ⟨rfl, _, c, hc, rfl⟩ := hs'
+    cases hv with | cons hk hv hn =>
+    cases hn
+    obtain rfl : _ = Kind.point T fs .made := by simpa [Takes] using hk
+    cases hv with | point _ hu hx hf _ =>
+    exact ⟨_, m₂, returns h, ⟨c, _, hc, rfl, rfl, _, _, hu, hx, hf.any _⟩, hm.1.prefix⟩
+  · obtain ⟨e, m₂, h, hp⟩ := h
+    exact ⟨e, m₂, panics h, hp⟩
+  · trivial
+  · trivial
+
 /-- Calls of the methods that change their receiver agree, when calls with less fuel do. -/
 theorem lender_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
     (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
@@ -716,7 +790,7 @@ theorem reader_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   · trivial
   · trivial
   · obtain ⟨R', m₃, us₁, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
-    obtain rfl : ss' = [] := by simpa [Sigs.within] using ((Base.given rfl).mp hs').names
+    obtain rfl : ss' = [] := by simpa [Sigs.within] using ((Base.given ⟨rfl, rfl⟩).mp hs').names
     rw [List.map_nil, List.append_nil]
     obtain ⟨us₂, h, hr⟩ := (inv _ m₃).2.2 h hv
     exact ⟨us₂, m₃, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm'.1.prefix⟩
@@ -741,13 +815,15 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (state : ∀ x r, (S.state.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ S.start.changes)
     (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs)
     (lenders : ∀ T g fs ks rs, S.lenders T g = some (fs, ks, rs) → BasicLender p q S T g fs ks rs)
-    (readers : ∀ T g fs ks rs, S.readers T g = some (fs, ks, rs) → BasicReader p q S T g fs ks rs) :
+    (readers : ∀ T g fs ks rs, S.readers T g = some (fs, ks, rs) → BasicReader p q S T g fs ks rs)
+    (makers : ∀ g ks T fs, S.makers g = some (ks, T, fs) → BasicMaker p q S g ks T fs) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree arrays names ints
   induction f with
   | zero =>
-    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, ⟨fun T g ks k hS => ?_, fun T g fs ks rs hS => ?_, fun T g fs ks rs hS => ?_⟩, converts, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, ⟨fun T g ks k hS => ?_, fun T g fs ks rs hS => ?_, fun T g fs ks rs hS => ?_,
+        fun g ks T fs hS => ?_⟩, converts, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, _, h3, _⟩ := writers g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     · obtain ⟨h1, h2, h2', fn, h3, _⟩ := methods T g ks k hS
@@ -756,12 +832,14 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
       exact ⟨h1, h2, h2', h6.copies, fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     · obtain ⟨h1, h2, h2', fn, _, _, _, _, _, _, _, _, h3, _, _, _, _, _, _, _, h6, _⟩ := readers T g fs ks rs hS
       exact ⟨h1, h2, h2', h6.copies, fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    · obtain ⟨h1, h2, h3, fn, _, _, _, _, hfn, _⟩ := makers g ks T fs hS
+      exact ⟨h1, h2, h3, fn, hfn, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     obtain ⟨h1, h2, h2', h2'', fn, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, h2', h2'', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, slices,
       writer_calls hw distinct globals valid state writers ih, ⟨fun T g ks k hS => ?_, lender_calls hw distinct globals lenders ih,
-        reader_calls hw distinct globals readers ih⟩, converts, fun g ks k hS => ?_⟩
+        reader_calls hw distinct globals readers ih, maker_calls hw distinct globals makers ih⟩, converts, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
     · obtain ⟨h1, h2, h2', h2'', fn, h3, hb⟩ := funcs g ks k hS

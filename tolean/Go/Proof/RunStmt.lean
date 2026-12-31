@@ -322,7 +322,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
       (fun _ => const_mono _) fun vs ws m' hm hv =>
         ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, ss, fun _ => .inl, rfl, hv.take ht.1 ht.2, (Base.given hret.2.2).mpr ((hsh hm).fewer s.kept_fewer)⟩
-  | @retLent Γ sp s' es ks r T fs hr hx hl hb ht =>
+  | @retLent Γ sp s' es ks r T fs hr hmk hx hl hb ht =>
     intro O b m E R s
     simp only [evalCode, runCode]
     refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
@@ -337,8 +337,38 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨us', ws', ts', a, c, hE', _, _, _, hu, hc, hf, hO, hm⟩ := (s.grow hm).pointed hx
     obtain rfl : us' = us := by simpa [hE] using hE'.symm
     exact ⟨0, R, m', ws, rfl, s.base.grow ‹_›, b.kept O m, vs, _, fun _ => .inl, rfl, hv.take ht.1 ht.2, by
-      rw [Base.Given, hr]
+      rw [Base.Given, hmk, hr]
       exact ⟨c, r, us', hm, rfl, ws', ts', hu, hc, hf.any _⟩⟩
+  | @retPoint Γ sp s' x T fs hmk hκ hx =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    obtain ⟨us, ws, ts, a, c, hE, hR, hl, _, hu, hc, hf, hO, hmine⟩ := s.pointed hx
+    obtain ⟨_, _, a', t', _, hR', _, _, ho, hr⟩ := s.find hx (by simp) s' 0
+    obtain ⟨rfl, rfl⟩ : a = a' ∧ .ptr (.named T) = t' := by simpa [hR] using hR'
+    have hw := load_var.mp hl
+    refine ⟨4, ?_⟩
+    rw [Eval.execStmt]
+    eval_left
+    simp only [Eval.evalIdent, hE]
+    refine ⟨R, m, [(.ptr (some { addr := c }), .ptr (.named T))], ?_, s.base, O, [.strct us], [], s.own.outer, rfl,
+      hκ ▸ .cons (.inl rfl) (.point rfl hu hc hf hO) .nil, ?_⟩
+    · simp [exec, evalMulti, stripParens, eval, ho, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes,
+        reads, ofOption, hl]
+    · rw [Base.Given, hmk]
+      exact ⟨rfl, hκ, c, hmine, rfl⟩
+  | @retNew Γ sp e e' T fs hmk hκ h =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    refine run_shift (y := fun n => evalMulti p n R [e'] >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    refine Ends.value (struct_agrees calls s.frozen h) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨c, us, h1, rfl, rfl, ws, ts, hu, hc, hf⟩ := hv
+    refine ⟨0, R, m', _, rfl, s.base.grow hm, fun a => b.outer a ∨ a = c, [.strct us], [], fun _ => .inl, rfl,
+      hκ ▸ .cons (.inl rfl) (.point rfl hu hc (hf.any _) (.inr rfl)) .nil, ?_⟩
+    rw [Base.Given, hmk]
+    exact ⟨rfl, hκ, c, Nat.le_trans s.base.1.length_le h1, rfl⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -494,40 +524,18 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     rcases hop with rfl | rfl
     · exact key (sym := "+") (o := .add) rfl rfl (drop_one (b := "+") (by decide)) rfl
     · exact key (sym := "-") (o := .sub) rfl rfl (drop_one (b := "-") (by decide)) rfl
-  | @definePoint Γ sp sx su sc x T te es ks h1 h2 hn hb =>
+  | @definePoint Γ sp sx x T e e' ks h1 h2 hn hb =>
     intro O b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
     simp only [AssignKind.ofString?]
-    refine run_shift (y := fun n => (eval p n R (.composite sc (some te) es) >>= fun v =>
-      allocate (.var v.1) >>= fun a => pure (Memory.Val.ptr (some { addr := a }), Ty.ptr v.2)) >>= fun v =>
-        assignAll p R ":=" [.ident sx x] [] [v]) ?_ 4 fun n => by
-          rw [exec]
-          simp [evalMulti, eval, operand, stripParens, Operand.read, bind_assoc]
-    have hrun : ∃ n, Runs (fun m₁ v (w : TVal) => ∃ (c : Nat) (u : Memory.Val), m.length ≤ c ∧ c < m₁.length ∧
-          m₁[c]? = some (.var u) ∧ w = (.ptr (some { addr := c }), .ptr (.named T)) ∧
-          Has p O m₁ (.strct T ks) v u (.named T)) m
-        (Eval.eval q f E (.composite sc (some te) es))
-        (eval p n R (.composite sc (some te) es) >>= fun v => allocate (.var v.1) >>= fun a =>
-          pure (Memory.Val.ptr (some { addr := a }), Ty.ptr v.2)) := by
-      obtain ⟨n, h⟩ := eval_agrees calls hb s.env
-      refine ⟨n, ?_⟩
-      rcases hx : Eval.eval q f E (.composite sc (some te) es) with _ | v | v <;> rw [hx] at h
-      · trivial
-      · obtain ⟨e, m₁, h, hp⟩ := h
-        exact ⟨e, m₁, by rw [bind_apply, h], hp⟩
-      · obtain ⟨⟨w, t⟩, m₁, h, hv, hm⟩ := h
-        have ht : t = .named T := by cases hv with | strct hT => exact hT
-        subst ht
-        exact ⟨_, m₁ ++ [.var w], by rw [bind_apply, h]; simp [allocate, alloc, bind_apply]; rfl,
-          ⟨m₁.length, w, hm.length_le, by simp, by simp, rfl, hv.mono (.of_prefix (List.prefix_append _ _))⟩,
-          hm.trans (List.prefix_append _ _)⟩
-    refine Ends.value hrun (fun le => .bind (eval_mono R _ le) fun _ => .refl _) (fun _ => const_mono _)
-      fun v w m' hm hv => ?_
-    obtain ⟨c, u, h3, h4, hc, rfl, hv⟩ := hv
+    refine run_shift (y := fun n => evalMulti p n R [e'] >>= fun vs =>
+      assignAll p R ":=" [.ident sx x] [] vs) ?_ 1 fun n => by rw [exec]; simp
+    refine Ends.value (struct_agrees calls s.env hb) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨c, us, h3, rfl, rfl, ws, ts, hu, hc, hf⟩ := hv
     have hnew := s.unused hm h3
-    have s := s.adopt hm h3 h4
-    cases hv with | strct hT hu hf =>
+    have s := s.adopt hm h3 (List.getElem?_eq_some_iff.mp hc).1
     have hv := Has.point (ac := .made) (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
     obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks .made) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
       intro d hd
