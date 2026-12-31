@@ -717,11 +717,9 @@ def Sigs.Hides (S : Sigs) (names ts : List String) : Prop :=
     ∀ x ∈ names, x ∉ S.state.map (·.1)
 
 /-- The kind of a variable in a `return`. No code of the function runs after it, so a
-slice that belonged to one variable is like any other. A struct behind a pointer still
-needs its owner, so this hides it. -/
+slice that belonged to one variable is like any other. -/
 def Kind.frozen : Kind → Kind
   | .owned k | .held k _ => .slice k
-  | .point .. => .nil
   | k => k
 
 /-- The kinds of the variables in a `return`. -/

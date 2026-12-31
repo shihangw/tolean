@@ -390,6 +390,9 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
   | point ht hu hc h hO =>
     exact .point ht hu hc (h.any m) ((ho _ (List.getElem?_eq_some_iff.mp hc).1).mpr hO)
 
+theorem under_ptr (t : Ty) : under p (.ptr t) = some (.ptr t) := by
+  simp [under, under.go, typeFuel]
+
 /-- A variable does not hold an array. -/
 theorem Has.not_array {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t) :
     ∀ es, w ≠ .array es := by

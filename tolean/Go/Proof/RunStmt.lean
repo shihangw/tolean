@@ -222,7 +222,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.frozen hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.outer, [v], [], fun _ h => h, rfl, hκ ▸ .cons hk hv .nil, hr ▸ .empty⟩
+    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.kept O m, [v], [], fun _ => .inl, rfl, hκ ▸ .cons hk hv .nil, hr ▸ .empty⟩
   | @rets Γ sp es ks hr h ht' =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -236,19 +236,19 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact Ends.values (Runs.multi (list_agrees s.frozen h1
             fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
-            ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+            ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
     | call h0 hS hC hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (results_agree calls s.frozen hS hC hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
     | method h0 hS hC hr' hx h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (method_results calls s.frozen hS hC hr' hx h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
   | @retState Γ sp s' es ks hr hret hl hb ht =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -259,7 +259,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     exact Ends.values (Runs.multi (list_agrees s.frozen hl
         fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
       (fun _ => const_mono _) fun vs ws m' hm hv =>
-        ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, ss, fun _ h => h, rfl, hv.take ht.1 ht.2, (hsh hm).fewer s.own.outer⟩
+        ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, ss, fun _ => .inl, rfl, hv.take ht.1 ht.2, (hsh hm).fewer s.kept_fewer⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro O b m E R s
     simp only [evalCode, runCode]
