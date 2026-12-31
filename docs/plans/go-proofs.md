@@ -220,8 +220,13 @@ the checks that this model replaces.
    these constructs move to the proved path.
    Methods with a pointer receiver and local pointers are on the proved path
    now, but no theorem covers the pass that rewrites them yet. The proof that
-   the interpreter agrees with `Spec/Run.lean` covers a local `p := &T{…}`
-   and the fields of its struct (`Kind.point`), but no call yet. The
+   the interpreter agrees with `Spec/Run.lean` covers a local `p := &T{…}`,
+   the fields of its struct, and calls of methods with a pointer receiver and
+   of functions that return a new pointer. It takes the source and the owner
+   form of each function as given (`BasicLender`, `BasicReader` and
+   `BasicMaker` in `Proof/RunCall.lean`). What is missing is a proof that the
+   pass writes such a pair. It leaves out a method that also changes a
+   package variable. The
    [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
    gives the order of the remaining work.
 6. **The world and errors.** Calls on an interface parameter become proved

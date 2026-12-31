@@ -11,7 +11,13 @@ of basic code. Named results are variables at the start of the body (`ResultVars
 `Spec/Eval.lean` passes as its first arguments. A function that changes such
 variables (`BasicWriter`) also returns their new values in `Spec/Eval.lean`, after
 its results. It can have no results. A method with a value receiver (`BasicMethod`) is a
-basic function whose first parameter is the receiver. When each function and method that
+basic function whose first parameter is the receiver.
+
+Three more kinds of functions have pointers. `Spec/Run.lean` runs them as they are in the
+source, and `Spec/Eval.lean` runs their owner form. A method that changes the struct behind its
+receiver (`BasicLender`) returns the struct after its results. A method that only reads it
+(`BasicReader`) takes the struct as a value. A function whose result is a new pointer
+(`BasicMaker`) returns the struct. When each function and method that
 the package calls is one of these, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
