@@ -1135,8 +1135,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         let fs := memberFields m
         let opts := fs.filterMap fun (f, t) => if t matches .optional _ then some f else none
         let split := if opts.isEmpty then "cases v <;> "
-          else s!"obtain ⟨{", ".intercalate (fs.map fun (f, _) => s!"v_{f}")}⟩ := v\n    " ++
-            String.join (opts.map fun f => s!"cases v_{f} <;> ")
+          else s!"obtain ⟨{", ".intercalate (fs.map fun (f, _) => tolean.IR.identName s!"v_{f}")}⟩ := v\n    " ++
+            String.join (opts.map fun f => s!"cases {tolean.IR.identName s!"v_{f}"} <;> ")
         s!"  | {IR.memberName t} v =>\n    {split}simp [decode{name}, encode{name}, {memberDefs}, List.lookup, encList]"
       encs := encs.push <|
         s!"@[simp] theorem decode{name}_encode{name} {generic} (x : {ty}) : decode{name} (some (encode{name} ({nv} := {nv}) x)) = x := by\n" ++
@@ -1336,7 +1336,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         | .fold acc => s!"fun ({tolean.IR.identName acc} : {info.result.print names}) ({tolean.IR.identName param} : {elem.print names}) => "
         | .list (.mapIdx index) =>
           s!"fun ({tolean.IR.identName index} : {tolean.IR.leanName names "Nat"}) ({tolean.IR.identName param} : {elem.print names}) => " ++
-            s!"let {tolean.IR.identName index} := {tolean.IR.PrintTy.indexValue (T := IR.TyExt) names index}; "
+            s!"let {tolean.IR.identName index} := {tolean.IR.PrintTy.indexValue (T := IR.TyExt) names (tolean.IR.identName index)}; "
         | .list (.sortWith other) =>
           s!"fun ({tolean.IR.identName param} : {elem.print names}) ({tolean.IR.identName other} : {elem.print names}) => "
         | _ => s!"fun ({tolean.IR.identName param} : {elem.print names}) => "
@@ -1878,7 +1878,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           unless sortInputShape loopItems && !(sortInputNames loopItems).isEmpty &&
               (sortInputNames loopItems).all available.contains do
             throw s!"{file}: loop sort conditions must be reachable from parameters in {name}"
-          let condition := "(" ++ String.join (bindings.map fun (n, e) => s!"let {n} := {e.print names}; ") ++ raw ++ ")"
+          let condition := "(" ++ String.join (bindings.map fun (n, e) => s!"let {tolean.IR.identName n} := {e.print names}; ") ++ raw ++ ")"
           let hn := s!"{name}_sort_precondition{obligations.length}"
           if r.idents.contains hn then throw s!"{file}: reserved certificate hypothesis name {hn}"
           obligations := obligations ++ [(hn, condition)]
@@ -2073,7 +2073,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           " ∧ ".intercalate (untypedCoded.map fun (n, e, dec) =>
             s!"{ρ}.lookup {str n} = some ({e} ({dec} ({ρ}.lookup {str n})))")
         let untypedStep (_ρ : String) :=
-          s!"(fun ({IR.tuple stateNames} : {IR.foldState names info}) ({element} : Val {nv}) => (\n" ++
+          s!"(fun ({IR.tuple stateNames} : {IR.foldState names info}) ({tolean.IR.identName element} : Val {nv}) => (\n" ++
             "\n".intercalate stepLines ++ s!" : {stepTy}))"
         let untypedRun (ρ : String) :=
           s!"(List.foldl {untypedStep ρ} {decState ρ} items)"

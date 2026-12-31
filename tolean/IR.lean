@@ -1544,7 +1544,8 @@ def Expr.print (names : Names) : Expr T E → String
   | .listMethod method items callback _ => Id.run do
     let some (param, elem) := callback.param? 0 | return "<invalid callback: missing argument 0>"
     let body := callback.body
-    let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
+    let param := identName param
+    let fn := s!"(fun ({param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
     return match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
@@ -1555,6 +1556,7 @@ def Expr.print (names : Names) : Expr T E → String
     | .mapIdx index =>
       -- The function takes the position as a `Nat` and binds it again under
       -- the same name, as a value of the type the language gives an index.
+      let index := identName index
       let value := PrintTy.indexValue (T := T) names index
       let fn := s!"(fun ({index} : {leanName names "Nat"}) ({param} : {elem.print names}) => " ++
         s!"let {index} := {value}; {body.print names})"
@@ -1568,12 +1570,12 @@ def Expr.print (names : Names) : Expr T E → String
     | .sortWith other =>
       let elemTy := elem.print names
       PrintTy.sortCall (T := T) names
-        s!"(fun ({param} : {elemTy}) ({other} : {elemTy}) => {body.print names})" xs
+        s!"(fun ({param} : {elemTy}) ({identName other} : {elemTy}) => {body.print names})" xs
   | .listFold items init callback _ => Id.run do
     let some (acc, accType) := callback.param? 0 | return "<invalid callback: missing accumulator>"
     let some (param, elem) := callback.param? 1 | return "<invalid callback: missing element>"
     let body := callback.body
-    let fn := s!"(fun ({acc} : {accType.print names}) ({param} : {elem.print names}) => {body.print names})"
+    let fn := s!"(fun ({identName acc} : {accType.print names}) ({identName param} : {elem.print names}) => {body.print names})"
     return s!"({leanName names "List.foldl"} {fn} {argument (init.print names)} {argument (items.print names)})"
   | .structUpdate base fields =>
     if fields.isEmpty then base.print names
