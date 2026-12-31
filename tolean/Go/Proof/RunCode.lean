@@ -723,11 +723,16 @@ def Sigs.Hides (S : Sigs) (V names ts : List String) : Prop :=
   ts.length = V.length ∧ ts.Nodup ∧ "_" ∉ ts ∧
     (∀ t ∈ ts, t ∉ names ∧ t ∉ V ∧ S.start.shared.lookup t = none) ∧ ∀ x ∈ names, x ∉ V
 
-/-- `e` is a call `x.g(…)` of a method that changes the struct to which `x` points. -/
+/-- A method can change the struct of the variable `x`: `x` points to it, or it is a variable
+of the function that holds it. -/
+def Sigs.Lendable (S : Sigs) (K : String → Option Kind) (x T : String) (fs : List (String × Kind)) : Prop :=
+  (∃ ac, K x = some (.point T fs ac) ∧ ac ≠ .read) ∨ K x = some (.strct T fs) ∧ S.start.shared.lookup x = none
+
+/-- `e` is a call `x.g(…)` of a method that changes the struct of `x`. -/
 def LenderCall (S : Sigs) (K : String → Option Kind) (e : Expr) (x : String) (rs : List Kind) : Prop :=
-  ∃ (s s' s'' : Span) (g T : String) (args : List Expr) (fs : List (String × Kind)) (ac : Access) (as as' : List Kind),
+  ∃ (s s' s'' : Span) (g T : String) (args : List Expr) (fs : List (String × Kind)) (as as' : List Kind),
     e = .call s (.selector s' (.ident s'' x) g) args false ∧ S.lenders T g = some (fs, as, rs) ∧
-    S.Callable (Eval.methodName T g) ∧ K x = some (.point T fs ac) ∧ ac ≠ .read ∧ x ≠ "_" ∧
+    S.Callable (Eval.methodName T g) ∧ S.Lendable K x T fs ∧ x ≠ "_" ∧
     args.length = as.length ∧ as'.length = as.length ∧
     (∀ i (h : i < args.length) (h' : i < as'.length), Basic S K args[i] as'[i]) ∧
     ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]
@@ -748,7 +753,7 @@ theorem ChangingCall.is_call {K : String → Option Kind} {e : Expr} {V : List S
     {S : Sigs} (h : ChangingCall S K e V rs) : ∃ s f args, e = .call s f args false := by
   cases h with
   | writer h => obtain ⟨_, s, s', g, args, _, _, rfl, _⟩ := h; exact ⟨_, _, _, rfl⟩
-  | lender h => obtain ⟨s, s', s'', g, T, args, _, _, _, _, rfl, _⟩ := h; exact ⟨_, _, _, rfl⟩
+  | lender h => obtain ⟨s, s', s'', g, T, args, _, _, _, rfl, _⟩ := h; exact ⟨_, _, _, rfl⟩
 
 /-- No variable that a call changes is blank. -/
 theorem ChangingCall.blank {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
@@ -756,7 +761,7 @@ theorem ChangingCall.blank {K : String → Option Kind} {e : Expr} {V : List Str
   cases h with
   | writer h => exact fun x hx e => h.1.2.2.2.2.2.1 (e ▸ hx)
   | lender h =>
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hne, _⟩ := h
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hne, _⟩ := h
     simpa using hne
 
 /-- The function returns the variables `W` after its results in `Spec/Eval.lean`. -/

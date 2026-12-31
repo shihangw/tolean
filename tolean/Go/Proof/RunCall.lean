@@ -247,14 +247,6 @@ theorem BasicResults.copies {rs : List Param} {ks : List Kind} {ts : List Ty}
     · exact ht.copies
     · exact ih k hk
 
-theorem Results.fewer {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} {ws : List TVal}
-    (h : Results p O' m ks vs ws) (hk : ∀ k ∈ ks, k.copies) (ho : ∀ a, O a → O' a) :
-    Results p O m ks vs ws := by
-  induction h with
-  | nil => exact .nil
-  | cons hv _ ih =>
-    exact .cons (hv.fewer (hk _ List.mem_cons_self) ho) (ih fun k h => hk k (List.mem_cons_of_mem _ h))
-
 /-- A run that has ended with `r`. -/
 def ended {α : Type} (r : Except Panic α × Store) : M α := (fun _ => some r : StateT Store Option (Except Panic α))
 
@@ -567,7 +559,7 @@ theorem lender_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   intro T g fs ks rs hS
   obtain ⟨h1, h2, h2', fn, r, te, ps, body, last, ds, ts, sp, Γ, h3, hfp, hte, hr1, hr2, hds, h4, hlast, h5, h6,
     h9, hps, hb⟩ := lenders T g fs ks rs hS
-  refine ⟨h1, h2, h2', fn, h3, ?_⟩
+  refine ⟨h1, h2, h2', h6.copies, fn, h3, ?_⟩
   generalize Eval.methodName T g = g at *
   intro ss us vs ws m O c hm hf hsh hO hc hv
   obtain ⟨xs, us', hu, hx, hfs⟩ := hc
@@ -671,8 +663,8 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     · obtain ⟨h1, h2, h2', fn, h3, _⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
-    · obtain ⟨h1, h2, h2', fn, _, _, _, _, _, _, _, _, _, h3, _⟩ := lenders T g fs ks rs hS
-      exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    · obtain ⟨h1, h2, h2', fn, _, _, _, _, _, _, _, _, _, h3, _, _, _, _, _, _, _, _, h6, _⟩ := lenders T g fs ks rs hS
+      exact ⟨h1, h2, h2', h6.copies, fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     obtain ⟨h1, h2, h2', h2'', fn, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, h2', h2'', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>

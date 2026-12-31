@@ -392,16 +392,132 @@ theorem call_lender {R : Env} {n : Nat} {s s' s'' : Span} {x T g : String} {a c 
   simp [ Operand.type, methodBase, hg, ofOption, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes,
     reads, hl]
 
+theorem Results.fewer {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} {ws : List TVal}
+    (h : Results p O' m ks vs ws) (hk : ∀ k ∈ ks, k.copies) (ho : ∀ a, O a → O' a) :
+    Results p O m ks vs ws := by
+  induction h with
+  | nil => exact .nil
+  | cons hv _ ih =>
+    exact .cons (hv.fewer (hk _ List.mem_cons_self) ho) (ih fun k h => hk k (List.mem_cons_of_mem _ h))
+
+/-- The same for a variable that holds the struct: the call passes a pointer to it. -/
+theorem call_lender_var {R : Env} {n : Nat} {s s' s'' : Span} {x T g : String} {c : Nat} {args : List Expr} {fn : Func}
+    (hn : errorCall p R (.ident s'' x) g args = none) (hg : p.methods.lookup (T, g) = some (true, fn))
+    (hx : operand p (n + 1) R (.ident s'' x) m = some (.ok (.place { addr := c } [] (.named T)), m)) :
+    evalMulti p (n + 3) R [.call s (.selector s' (.ident s'' x) g) args false] m =
+      (evalMulti p (n + 1) R args >>= fun ws => invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m := by
+  rw [evalMulti]
+  simp only [stripParens]
+  rw [call]
+  simp only [stripParens, hn]
+  rw [bind_apply, hx]
+  simp [Operand.type, methodBase, hg, ofOption, bind_apply, Operand.locate, partOf, Part.steps, ofRes]
+
+/-- More addresses can belong to variables, when none of the new ones is an array. -/
+theorem Has.widen {O' : Nat → Prop} {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t)
+    (h1 : ∀ d, O d → O' d) (h2 : ∀ d es, m[d]? = some (.var (.array es)) → O' d → O d) : Has p O' m k v w t := by
+  have hs : Shares O m O' m := fun a es hn ha => ⟨fun h => hn (h2 a es ha h), ha⟩
+  have back : ∀ {r : Memory.SliceRef} {ws}, Backing m (some r) ws → O' r.array.addr → O r.array.addr :=
+    fun ⟨_, _, _, _, h, _⟩ => h2 _ _ h
+  cases h with
+  | int h1 h2 => exact .int h1 h2
+  | const h => exact .const h
+  | bool h => exact .bool h
+  | str h => exact .str h
+  | byte h => exact .byte h
+  | err => exact .err
+  | nil => exact .nil
+  | strct hT hu h => exact .strct hT hu (h.any m)
+  | slice hu ht hb hr h ha =>
+    exact .slice hu ht hb hr (h.share ht hs) fun s hs hn => ha s hs (back (hs ▸ hb) hn)
+  | owned hu ht hb hr h hw =>
+    exact .owned hu ht hb hr (h.share ht hs) fun s hs => let ⟨h3, h4⟩ := hw s hs; ⟨h1 _ h3, h4⟩
+  | held hu ht hb hr h hw =>
+    exact .held hu ht hb hr (h.share ht hs) fun s hs => let ⟨h3, h4⟩ := hw s hs; ⟨h1 _ h3, h4⟩
+  | point ht hu hc h hO => exact .point ht hu hc (h.any m) (h1 _ hO)
+
+theorem Vals.widen {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} {ws : List TVal} (h : Vals p O m ks vs ws)
+    (h1 : ∀ d, O d → O' d) (h2 : ∀ d es, m[d]? = some (.var (.array es)) → O' d → O d) : Vals p O' m ks vs ws := by
+  induction h with
+  | nil => exact .nil
+  | cons hk hv _ ih => exact .cons hk (hv.widen h1 h2) ih
+
+theorem Shared.widen {O' : Nat → Prop} {Γ : List (String × Kind)} (h : Shared p O m Γ E)
+    (h1 : ∀ d, O d → O' d) (h2 : ∀ d es, m[d]? = some (.var (.array es)) → O' d → O d) : Shared p O' m Γ E :=
+  ⟨h.names, h.nodup, fun hx =>
+    let ⟨a1, a2, v, w, a, t, a3, a4, a5, a6, a7⟩ := h.value hx
+    ⟨a1, a2, v, w, a, t, a3, a4, a5, a6.widen h1 h2, a7⟩⟩
+
+/-- The struct of the variable `x`, at `c`, while a method changes it. The method can treat
+the addresses `O'` as those of variables. -/
+theorem State.lend {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x T : String} {fs : List (String × Kind)}
+    (h : S.Lendable (Γ.flatten.lookup ·) x T fs) :
+    ∃ (xs : List (String × Eval.Val)) (c : Nat) (O' : Nat → Prop) (r : Nat × Ty), E.lookup x = some (.strct xs) ∧
+      R.find x = some r ∧ O' c ∧ (∀ d, O d → O' d) ∧
+      (∀ {n s₁ s₂ s₃ g args fn}, errorCall p R (.ident s₃ x) g args = none → p.methods.lookup (T, g) = some (true, fn) →
+        evalMulti p (n + 3) R [.call s₁ (.selector s₂ (.ident s₃ x) g) args false] m =
+          (evalMulti p (n + 1) R args >>= fun ws =>
+            invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m) ∧
+      ∀ {m₁}, m <+: m₁ → (∀ d es, m₁[d]? = some (.var (.array es)) → O' d → O d) ∧ S.start.Fits O' m₁ ∧
+        Lent p O' m₁ T fs c xs ∧ ∀ {m₂ xs'}, Lent p O' m₂ T fs c xs' → m₁.length ≤ m₂.length →
+          (∀ a o, m₁[a]? = some o → a ≠ c → m₂[a]? = some o) → State p b O m₂ Γ (E.set x (.strct xs')) R := by
+  rcases h with ⟨ac, hx, hac⟩ | ⟨hx, hsh⟩
+  · obtain ⟨xs, ws, ts, a, c, hE, hR, hl, _, hu, hc, hf, hO, _⟩ := s.pointed hx
+    refine ⟨xs, c, O, _, hE, (find_eq R x).trans hR, hO, fun _ h => h, fun {n _ _ s₃ _ _ _} h1 h2 => ?_, fun hm => ?_⟩
+    · obtain ⟨_, _, a', t', _, hR', _, _, ho, _⟩ := s.find hx (by simp) s₃ n
+      obtain ⟨rfl, rfl⟩ : a = a' ∧ .ptr (.named T) = t' := by simpa [hR] using hR'
+      exact call_lender h1 h2 (by rw [ho]; rfl) hl
+    · have env := s.env
+      refine ⟨fun _ _ _ h => h, env.1.2.grow hm.length_le, ⟨ws, ts, hu, ?_, hf.any _⟩,
+        fun ⟨ws', ts', hu', hc', hf'⟩ hlen same => (s.grow hm).point hx hac hR (load_prefix hm hl) hlen same hu' hc' hf'⟩
+      obtain ⟨l, rfl⟩ := hm
+      rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hc).1, hc]
+  · obtain ⟨_, _, v, w, c, t, hE, hR, hl, hh, ht⟩ := s.vars.find hx (by simp)
+    cases hh with | @strct _ _ xs ws ts _ hT hu hf =>
+    subst hT
+    have hc := load_var.mp hl
+    have hlow : S.start.store.length ≤ c := by
+      rcases s.names.mem hx (by simp) hR with ⟨d, h1, h2⟩ | ⟨h1, _⟩
+      · exact Nat.le_trans (Kept.length_le b.start) (s.above d h1 _ h2).1
+      · simp [hsh] at h1
+    have hu : under p (.named T) = some (.strct ts) := hu
+    refine ⟨xs, c, fun d => O d ∨ d = c, _, hE, (find_eq R x).trans hR, .inr rfl, fun _ h => .inl h,
+      fun {n _ _ s₃ _ _ _} h1 h2 => ?_, fun {m₁} hm => ?_⟩
+    · obtain ⟨_, _, a', t', _, hR', _, _, ho, _⟩ := s.find hx (by simp) s₃ n
+      obtain ⟨rfl, rfl⟩ : c = a' ∧ .named T = t' := by simpa [hR] using hR'
+      exact call_lender_var h1 h2 (by rw [ho]; rfl)
+    · have env := s.env
+      have hc₁ := load_var.mp (load_prefix hm hl)
+      refine ⟨fun d es hd h => h.resolve_right (by rintro rfl; rw [hc₁] at hd; cases hd), fun d hd => ?_,
+        ⟨ws, ts, hu, hc₁, hf.any _⟩, fun ⟨ws', ts', hu', hc', hf'⟩ hlen same => ?_⟩
+      · rcases hd with hd | rfl
+        · exact env.1.2.grow hm.length_le d hd
+        · exact ⟨hlow, (List.getElem?_eq_some_iff.mp hc₁).1⟩
+      · obtain ⟨m₃, h1, s'⟩ := (s.grow hm).assign hx (by simp) (.inr hsh)
+          (Has.strct (O := O) (m := _) rfl hu' (hf'.any _)) (.inl rfl) hR
+        have he : m₃ = m₁.set c (.var (.strct ws')) := by
+          have h2 := h1.symm
+          simp [Operand.assign, Operand.locate, partOf, Part.steps, ofRes, writes, ofOption, bind_apply, assignable,
+            hu, Memory.store, hc₁, Memory.Val.put] at h2
+          change some (Except.ok (), m₃) = some (Except.ok (), _) at h2
+          simpa using h2
+        refine s'.grow (List.prefix_iff_getElem?.mpr fun i hi => ?_)
+        subst he
+        simp only [List.length_set] at hi
+        rw [List.getElem_set]
+        split
+        · next e => exact e ▸ hc'
+        · next e => exact same i _ (List.getElem?_eq_getElem hi) (Ne.symm e)
+
 theorem lender_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
     (s : State p b O m Γ E R) {e : Expr} {x : String} {rs : List Kind}
     (h : LenderCall S (Γ.flatten.lookup ·) e x rs) :
     ∃ n, Called p O b [x] rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m) := by
-  obtain ⟨sp, s', s'', g, T, args, fs, ac, as, as', rfl, hS, hC, hx, hac, _, h1, h2, hb, ht⟩ := h
-  obtain ⟨hq, hw, hs, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2 T g fs as rs hS
+  obtain ⟨sp, s', s'', g, T, args, fs, as, as', rfl, hS, hC, hx, _, h1, h2, hb, ht⟩ := h
+  obtain ⟨hq, hw, hs, hcop, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2 T g fs as rs hS
   have env := s.env
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
-  obtain ⟨xs, ws₀, ts, a, c, hE, hR, hl, hne, hu, hc, hf, hO, _⟩ := s.pointed hx
-  have hfind : R.find x = some (a, .ptr (.named T)) := by rw [find_eq, hR]
+  obtain ⟨xs, c, O', _, hE, hfind, hO, hsub, hrun, hlend⟩ := s.lend hx
   have hn : Eval.pkgCall q E (.ident s'' x) g args = none := by simp [Eval.pkgCall, hE]
   have hn' : errorCall p R (.ident s'' x) g args = none := by simp [errorCall, hfind]
   have hev : Eval.eval q f E (.call sp (.selector s' (.ident s'' x) g) args false) =
@@ -419,21 +535,17 @@ theorem lender_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
   have fin : ∀ {n y}, Called p O b [x] rs Γ E R y ((evalMulti p (n + 1) R args >>= fun ws =>
       invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m) →
       ∃ n, Called p O b [x] rs Γ E R y
-        (evalMulti p n R [.call sp (.selector s' (.ident s'' x) g) args false] m) := fun {n y} h =>
-    ⟨n + 3, by
-      obtain ⟨_, _, a', t', _, hR', _, _, ho, _⟩ := s.find hx (by simp) s'' n
-      obtain ⟨rfl, rfl⟩ : a = a' ∧ .ptr (.named T) = t' := by simpa [hR] using hR'
-      rw [call_lender hn' hfn (by rw [ho]; rfl) hl]
-      exact h⟩
+        (evalMulti p n R [.call sp (.selector s' (.ident s'' x) g) args false] m) :=
+    fun {n y} h => ⟨n + 3, by rw [hrun hn' hfn]; exact h⟩
   rcases hx' : Eval.evalList q f E args with _ | e | vs <;> rw [hx'] at h
   · exact ⟨0, trivial⟩
   · obtain ⟨e, m', h, hp⟩ := h
     have h := Le.of_succ (fun n => (grows p n).evalMulti R args) (Nat.le_succ n₁) _ _ h
     exact fin (n := n₁) ⟨e, m', by rw [bind_apply, h], hp⟩
   · obtain ⟨ws, m₁, h, hv, hm⟩ := h
-    have s₁ := s.grow hm
-    obtain ⟨n₂, hc'⟩ := hcall ss xs vs ws m₁ O c (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hO
-      ⟨ws₀, ts, hu, by obtain ⟨l, rfl⟩ := hm; rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hc).1, hc], hf.any _⟩ hv
+    obtain ⟨hback, hfits, hlent, hend⟩ := hlend hm
+    obtain ⟨n₂, hc'⟩ := hcall ss xs vs ws m₁ O' c (env.1.1.grow hm) hfits ((hsh hm).widen hsub hback) hO hlent
+      (hv.widen hsub hback)
     have h := Le.of_succ (fun n => (grows p n).evalMulti R args)
       (show n₁ ≤ max n₁ n₂ + 1 by omega) _ _ h
     have grow : ∀ {r}, invoke p n₂ fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false m₁ = some r →
@@ -446,9 +558,9 @@ theorem lender_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     · trivial
     · obtain ⟨e, m', h, hp⟩ := hc'
       exact ⟨e, m', grow h, hp⟩
-    · obtain ⟨us, m₂, vs', xs', h, rfl, hr, ⟨ws', ts', hu', hc₂, hf'⟩, hlen, same⟩ := hc'
-      exact ⟨us, m₂, vs', [(x, .strct xs')], E.set x (.strct xs'), grow h, rfl, hr, rfl, by simp [Eval.setAll, hE],
-        s₁.point hx hac hR (load_prefix hm hl) hlen same hu' hc₂ hf'⟩
+    · obtain ⟨us, m₂, vs', xs', h, rfl, hr, hlent', hlen, same⟩ := hc'
+      exact ⟨us, m₂, vs', [(x, .strct xs')], E.set x (.strct xs'), grow h, rfl, hr.fewer hcop hsub, rfl,
+        by simp [Eval.setAll, hE], hend hlent' hlen same⟩
 
 theorem ChangingCall.nodup {K : String → Option Kind} {e : Expr} {V : List String} {rs : List Kind}
     (h : ChangingCall S K e V rs) : V.Nodup := by

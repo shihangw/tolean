@@ -377,6 +377,11 @@ theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
 
 /-! ### Functions -/
 
+/-- A value of this kind can be copied to another variable. -/
+@[simp] def Kind.copies : Kind → Bool
+  | .nil | .owned _ | .held .. | .point .. => false
+  | _ => true
+
 /-- The package after it has started: its store, and the addresses of the variables
 that the code changes later. -/
 structure Start where
@@ -657,7 +662,7 @@ struct that the receiver points to. -/
 def LendersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   ∀ T g ks as rs, S.lenders T g = some (ks, as, rs) →
     q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
-    Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+    Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧ (∀ k ∈ rs, k.copies) ∧
     ∃ fn, p.methods.lookup (T, g) = some (true, fn) ∧ ∀ ss us vs ws m O c, S.start.In m → S.start.Fits O m →
       Shared p O m (S.passed (Eval.methodName T g)) ss → O c → Lent p O m T ks c us → Vals p O m as vs ws →
       ∃ n, Lends p O T ks c rs m (applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct us :: vs))
@@ -703,11 +708,6 @@ inductive Keyed : List String → List Expr → List Expr → Prop where
   | nil : Keyed [] [] []
   | cons {s s' : Span} {f : String} {e : Expr} {fs : List String} {es elts : List Expr} :
     Keyed fs es elts → Keyed (f :: fs) (e :: es) (.keyValue s (.ident s' f) e :: elts)
-
-/-- A value of this kind can be copied to another variable. -/
-@[simp] def Kind.copies : Kind → Bool
-  | .nil | .owned _ | .held .. | .point .. => false
-  | _ => true
 
 theorem Kind.copies.ne_nil {k : Kind} (h : k.copies) : k ≠ .nil := by
   rintro rfl
