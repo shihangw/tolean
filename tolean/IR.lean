@@ -40,7 +40,38 @@ def leanReserved : List String :=
    "infixl", "infixr", "initialize", "local", "macro", "macro_rules", "meta", "mutual",
    "nofun", "nomatch", "noncomputable", "nonrec", "notation", "omit", "opaque", "partial",
    "postfix", "prefix", "public", "renaming", "scoped", "set_option", "show_term", "sorry",
-   "suffices", "syntax", "termination_by", "unif_hint", "unsafe", "using"]
+   "suffices", "syntax", "termination_by", "unif_hint", "unsafe", "using",
+   -- The other words that Lean reads as keywords in a file without imports.
+   -- `tests/go/Reserved.lean` fails when a new toolchain adds one.
+   "StateRefT", "add_decl_doc", "assert_not_exists", "assert_not_imported", "bif", "break",
+   "builtin_cbv_simproc", "builtin_cbv_simproc_decl", "builtin_dsimproc", "builtin_dsimproc_decl",
+   "builtin_grind_propagator", "builtin_simproc", "builtin_simproc_decl", "by_elab", "catch",
+   "cbv_eval", "cbv_simproc", "cbv_simproc_decl", "coinductive_fixpoint", "continue", "dbg_trace",
+   "declare_bitwise_int_theorems", "declare_bitwise_uint_theorems", "declare_int_theorems",
+   "declare_simp_like_tactic", "declare_uint_theorems", "docs_to_verso", "dsimproc",
+   "dsimproc_decl", "eval_prec", "eval_prio", "exists", "export", "finally", "forall",
+   "generalizing", "grind_annotated", "grind_pattern", "grind_propagator", "haveI", "idbg",
+   "include_str", "inductive_fixpoint", "inferInstanceAs", "init_grind_norm", "init_quot",
+   "leading_parser", "letI", "let_delayed", "let_expr", "let_fun", "let_tmp", "logNamedError",
+   "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt", "match_expr", "matches", "max_prec",
+   "mod_cast", "nat_lit", "no_index", "norm_cast_add_elim", "partial_fixpoint",
+   "recommended_spelling", "register_error_explanation", "register_sym_simp",
+   "register_tactic_tag", "repeat", "run_cmd", "run_elab", "run_meta", "seal",
+   "set_library_suggestions", "show_term_elab", "simproc", "simproc_decl", "tactic_alt",
+   "tactic_extension", "tactic_name", "tactic_tag", "throwNamedError", "throwNamedErrorAt",
+   "trailing_parser", "try", "unseal", "until", "while", "with_weak_namespace",
+   "without_expected_type"]
+
+/-- The other words that Lean reads as keywords in a file that imports Lean's
+own modules, as a certificate and the output of a recursive function do. The
+output quotes them everywhere, so a source name may be one. -/
+def leanImported : List String :=
+  ["declare_command_config_elab", "declare_config_elab", "declare_config_getter",
+   "declare_eval_bin", "declare_eval_bin_bitwise", "declare_eval_bin_bool_pred",
+   "declare_sint_simprocs", "declare_uint_simprocs", "elab_stx_quot", "register_builtin_option",
+   "register_grind_attr", "register_label_attr", "register_linter_set", "register_option",
+   "register_parser_alias", "register_simp_attr", "register_sym_simp_attr", "reprove",
+   "show_panel_widgets", "test_extern", "throwError", "throwErrorAt"]
 
 /-- A Lean type in the output. `T` holds the types that a language adds. -/
 inductive Ty (T : Type) where
@@ -1018,9 +1049,11 @@ structure Names where
 /-- What the output writes after `match` and before the value. -/
 def Names.matchBinder (names : Names) : String := if names.matchHyp then "_h' : " else ""
 
-/-- A source identifier that Lean would otherwise read as a keyword. -/
+/-- A source identifier, in quotes when Lean would not read it as a name: a
+keyword, or a name with `$`, which TypeScript allows. -/
 def identName (name : String) : String :=
-  if leanReserved.contains name then s!"«{name}»" else name
+  if leanReserved.contains name || leanImported.contains name || name.contains '$' then s!"«{name}»"
+  else name
 
 /-- How the output writes the declaration `r`, and the name under which it
 binds the type parameter when it is generic over it. -/
@@ -1155,7 +1188,7 @@ def Ty.print [PrintTy T] (names : Names) : Ty T → String
     | (name, Option.none) => name
   | .tag _ => PrintTy.string (T := T) names
   | .tuple ts => "(" ++ " × ".intercalate (Ty.printList names ts) ++ ")"
-  | .param name => name
+  | .param name => identName name
   | .app ref args =>
     let (name, generic) := names.ref ref
     let number := if generic.isSome then s!" {names.typeParam}" else ""
@@ -1511,7 +1544,8 @@ def Expr.print (names : Names) : Expr T E → String
   | .listMethod method items callback _ => Id.run do
     let some (param, elem) := callback.param? 0 | return "<invalid callback: missing argument 0>"
     let body := callback.body
-    let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
+    let param := identName param
+    let fn := s!"(fun ({param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
     return match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
@@ -1522,6 +1556,7 @@ def Expr.print (names : Names) : Expr T E → String
     | .mapIdx index =>
       -- The function takes the position as a `Nat` and binds it again under
       -- the same name, as a value of the type the language gives an index.
+      let index := identName index
       let value := PrintTy.indexValue (T := T) names index
       let fn := s!"(fun ({index} : {leanName names "Nat"}) ({param} : {elem.print names}) => " ++
         s!"let {index} := {value}; {body.print names})"
@@ -1535,12 +1570,12 @@ def Expr.print (names : Names) : Expr T E → String
     | .sortWith other =>
       let elemTy := elem.print names
       PrintTy.sortCall (T := T) names
-        s!"(fun ({param} : {elemTy}) ({other} : {elemTy}) => {body.print names})" xs
+        s!"(fun ({param} : {elemTy}) ({identName other} : {elemTy}) => {body.print names})" xs
   | .listFold items init callback _ => Id.run do
     let some (acc, accType) := callback.param? 0 | return "<invalid callback: missing accumulator>"
     let some (param, elem) := callback.param? 1 | return "<invalid callback: missing element>"
     let body := callback.body
-    let fn := s!"(fun ({acc} : {accType.print names}) ({param} : {elem.print names}) => {body.print names})"
+    let fn := s!"(fun ({identName acc} : {accType.print names}) ({identName param} : {elem.print names}) => {body.print names})"
     return s!"({leanName names "List.foldl"} {fn} {argument (init.print names)} {argument (items.print names)})"
   | .structUpdate base fields =>
     if fields.isEmpty then base.print names
@@ -1851,7 +1886,7 @@ def printFunction (names : Names) (name : String) (params : List (String × Ty T
   -- The type parameters, in the order that the parameters name them. The
   -- translator refuses one that no parameter's type names.
   let vars := (Ty.typeVarsList (params.map (·.2) ++ [ret])).eraseDups
-  let generic := if vars.isEmpty then generic else generic ++ " {" ++ " ".intercalate vars ++ " : Type}"
+  let generic := if vars.isEmpty then generic else generic ++ " {" ++ " ".intercalate (vars.map identName) ++ " : Type}"
   -- An optional parameter defaults to `none`, so that a claim may leave
   -- it out, as a call in the source may.
   let leanParams := params.map fun (param, type) =>
@@ -1872,10 +1907,10 @@ def Decl.print (names : Names) : Decl T E → String
     s!"def {identName name}{generic} : {type.print names} :=\n  {value.print names}"
   | .struct name typeParams fields =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))
+    let generic := generic ++ String.join (typeParams.map fun v => s!" ({identName v} : Type)")
     -- A tag field never changes, so the structure leaves it out.
     let kept := fields.filter fun (_, type) => !(type matches .tag _)
-    "\n".intercalate (s!"structure {name}{generic} where" ::
+    "\n".intercalate (s!"structure {identName name}{generic} where" ::
       kept.map fun (field, type) =>
         let default := match type with
           | .optional (.option _) => s!" := {leanName names "JSNullish"}.undefined"
@@ -1884,17 +1919,17 @@ def Decl.print (names : Names) : Decl T E → String
         s!"  {identName field} : {type.print names}{default}")
   | .tagged name _ members =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    "\n".intercalate (s!"inductive {name}{generic} where" ::
+    "\n".intercalate (s!"inductive {identName name}{generic} where" ::
       members.map fun (tag, type) => s!"  | {memberName tag} (value : {type.print names})")
   | .enum name members =>
-    "\n".intercalate (s!"inductive {name} where" ::
+    "\n".intercalate (s!"inductive {identName name} where" ::
       members.map (s!"  | {memberName ·}") ++
       [s!"deriving {leanName names "DecidableEq"}, {leanName names "Repr"}"])
   | .errors name members =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    "\n".intercalate (s!"inductive {name}{generic} where" ::
+    "\n".intercalate (s!"inductive {identName name}{generic} where" ::
       members.map fun (tag, fields) =>
-        s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({f} : {t.print names})"))
+        s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({identName f} : {t.print names})"))
   | .lift source target l =>
     let generic := if names.generic then PrintTy.binders (T := T) names else ""
     let arms := if l.cases.isEmpty then ["  | value => .error value"] else
@@ -1904,8 +1939,8 @@ def Decl.print (names : Names) : Decl T E → String
     "\n".intercalate (s!"def {identName l.ref.name}{generic} : {source.print names} → {target.print names}" :: arms)
   | .alias name typeParams type =>
     let generic := if type.namesParam names then s!" ({names.typeParam} : Type)" else ""
-    let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))
-    s!"abbrev {name}{generic} := {type.print names}"
+    let generic := generic ++ String.join (typeParams.map fun v => s!" ({identName v} : Type)")
+    s!"abbrev {identName name}{generic} := {type.print names}"
   -- Each function that a call lifted out comes first, once.
   | .function name params ret body =>
     let lifted := body.lifted.foldl (fun acc f => if acc.any (·.1 == f.1) then acc else acc ++ [f]) []
