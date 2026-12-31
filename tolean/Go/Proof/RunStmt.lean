@@ -281,7 +281,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.frozen hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.kept O m, [v], [], fun _ => .inl, rfl, hκ ▸ .cons hk hv .nil, hr ▸ .empty⟩
+    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.kept O m, [v], [], fun _ => .inl, rfl, hκ ▸ .cons hk hv .nil, Base.given_empty hr⟩
   | @rets Γ sp es ks hr h ht' =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -295,30 +295,47 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact Ends.values (Runs.multi (list_agrees s.frozen h1
             fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
-            ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+            ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
     | call h0 hS hC hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (results_agree calls s.frozen hS hC hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
     | method h0 hS hC hr' hx h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (method_results calls s.frozen hS hC hr' hx h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
   | @retState Γ sp s' es ks hr hret hl hb ht =>
     intro O b m E R s
     simp only [evalCode, runCode]
     refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
       fun n => by rw [exec]
-    obtain ⟨ss, hss, hsh⟩ := s.env.state q hret.1 hret.2
+    obtain ⟨ss, hss, hsh⟩ := s.env.state q hret.1 hret.2.1
     rw [eval_ret_state q f sp s' (by simpa using hr) hss es]
     exact Ends.values (Runs.multi (list_agrees s.frozen hl
         fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
       (fun _ => const_mono _) fun vs ws m' hm hv =>
-        ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, ss, fun _ => .inl, rfl, hv.take ht.1 ht.2, (hsh hm).fewer s.kept_fewer⟩
+        ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, ss, fun _ => .inl, rfl, hv.take ht.1 ht.2, (Base.given hret.2.2).mpr ((hsh hm).fewer s.kept_fewer)⟩
+  | @retLent Γ sp s' es ks r T fs hr hx hl hb ht =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    obtain ⟨us, _, _, _, _, hE, _⟩ := s.pointed hx
+    have hss : Eval.evalIdents q E [r] = some (.ok (([(r, .strct us)] : Eval.Env).map (·.2))) := by
+      simp [Eval.evalIdents, Eval.evalIdent, hE, Core.Res.andThen]
+    rw [show [Expr.ident s' r] = [r].map (.ident s') from rfl, eval_ret_state q f sp s' (by simp) hss es]
+    refine Ends.values (Runs.multi (list_agrees s.frozen hl
+        fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun vs ws m' hm hv => ?_
+    obtain ⟨us', ws', ts', a, c, hE', _, _, _, hu, hc, hf, hO, hm⟩ := (s.grow hm).pointed hx
+    obtain rfl : us' = us := by simpa [hE] using hE'.symm
+    exact ⟨0, R, m', ws, rfl, s.base.grow ‹_›, b.kept O m, vs, _, fun _ => .inl, rfl, hv.take ht.1 ht.2, by
+      rw [Base.Given, hr]
+      exact ⟨c, r, us', hm, rfl, ws', ts', hu, hc, hf.any _⟩⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro O b m E R s
     simp only [evalCode, runCode]

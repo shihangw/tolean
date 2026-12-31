@@ -517,7 +517,7 @@ theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
   have hW := h.1
   obtain ⟨_, s₂, s₃, g, args, _, _, rfl, _⟩ := h
   refine run_shift ?_ 0 fun n => exec_callExpr n R sp s₂ s₃ g args
-  have hbl : ∀ x ∈ S.state.map (·.1), x ≠ "_" := fun x hx e => hW.2.2.2.2.2 (e ▸ hx)
+  have hbl : ∀ x ∈ S.state.map (·.1), x ≠ "_" := fun x hx e => hW.2.2.2.2.2.1 (e ▸ hx)
   have hlhs := lhsNames_append (lhsNames_idents s₁ (List.replicate rs.length "_"))
     (lhsNames_idents s₁ (S.state.map (·.1)))
   refine Called.ends hc (xs := List.replicate rs.length "_" ++ S.state.map (·.1)) (by simp [hne])
@@ -869,6 +869,6 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         | e₁ :: e₂ :: es, _ => rw [Eval.exec, Eval.execStmt, h]; rfl
       dsimp only
       rw [← List.map_append, hex (by simp only [List.length_map, List.length_append] at hpos' ⊢; omega) hl]
-      exact ⟨0, R, m', us, rfl, s'.base, _, vs, ss, s'.own.outer, rfl, hr.take hT.1 hT.2, by rw [hret]; exact hs⟩
+      exact ⟨0, R, m', us, rfl, s'.base, _, vs, ss, s'.own.outer, rfl, hr.take hT.1 hT.2, (Base.given h.1.2.2.2.2.2.2).mpr (by rw [hret]; exact hs)⟩
 
 end tolean.Go.Run

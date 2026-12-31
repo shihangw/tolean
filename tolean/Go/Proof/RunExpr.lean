@@ -389,6 +389,9 @@ structure Start where
   /-- The variables whose values the function returns after its results: those of
   `shared`, in the order of `Spec/Eval.lean`, when the function assigns one. -/
   returned : List (String × Kind) := []
+  /-- The type and the fields of the struct that a caller lends to the function. The
+  function in the owner form returns it after its results. -/
+  lends : Option (String × List (String × Kind)) := none
 
 /-- The store `m` has the objects of the start, up to the values of the variables that the
 code changes. -/
@@ -403,7 +406,10 @@ def Start.Fresh (G : Start) (x : String) : Prop := x ≠ "" ∧ G.shared.lookup 
 
 /-- The function has the variables that it returns. -/
 def Start.Returns (G : Start) : Prop :=
-  (G.returned.map (·.1)).Nodup ∧ ∀ x k, G.returned.lookup x = some k → G.shared.lookup x = some k
+  (G.returned.map (·.1)).Nodup ∧ (∀ x k, G.returned.lookup x = some k → G.shared.lookup x = some k) ∧ G.lends = none
+
+/-- The function returns only its results. -/
+def Start.Plain (G : Start) : Prop := G.returned = [] ∧ G.lends = none
 
 /-- No variable that the code changes is an array. -/
 def Start.NoArray (G : Start) : Prop :=
@@ -529,11 +535,11 @@ def Sigs.passed (S : Sigs) (g : String) : List (String × Kind) := if S.uses g t
 /-- `S` for the body of `g`, which only reads the variables that code changes. The last
 parameter is the innermost variable. -/
 def Sigs.within (S : Sigs) (g : String) : Sigs :=
-  { S with start := { S.start with shared := (S.passed g).reverse, fixed := true, returned := [] } }
+  { S with start := { S.start with shared := (S.passed g).reverse, fixed := true, returned := [], lends := none } }
 
 /-- `S` for the body of a function that assigns variables of the package. -/
 def Sigs.inside (S : Sigs) : Sigs :=
-  { S with start := { S.start with shared := S.state.reverse, fixed := false, returned := S.state } }
+  { S with start := { S.start with shared := S.state.reverse, fixed := false, returned := S.state, lends := none } }
 
 /-- `Shared p O m Γ E`: `Γ` has variables of the package that code changes, and `E` has
 the values that they have in the store `m`. `Spec/Eval.lean` passes them to each

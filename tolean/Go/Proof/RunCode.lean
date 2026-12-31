@@ -696,7 +696,7 @@ def Ctx.declareAll (Γ : Ctx) : List String → List Kind → Ctx
 to it, and it returns them. -/
 def Sigs.Writer (S : Sigs) : Prop :=
   S.start.fixed = false ∧ S.start.shared = S.state.reverse ∧ S.start.returned = S.state ∧ S.state ≠ [] ∧
-    (S.state.map (·.1)).Nodup ∧ "_" ∉ S.state.map (·.1)
+    (S.state.map (·.1)).Nodup ∧ "_" ∉ S.state.map (·.1) ∧ S.start.lends = none
 
 /-- `e` is a call of a function that assigns variables of the package, with results
 of the kinds `rs`. -/
@@ -820,11 +820,11 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
     BasicCode p q S κ ([] :: Γ) (.list ss) (.list ss') Γ₁ → BasicCode p q S κ Γ (.stmt (.block sp ss))
         (.stmt (.block sp ss')) Γ
   | ret {Γ : Ctx} {sp : Span} {e : Expr} {k k' : Kind} :
-    S.start.returned = [] → κ = [k'] → Basic S Γ.frozen e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e]))
+    S.start.Plain → κ = [k'] → Basic S Γ.frozen e k → Takes k' k → BasicCode p q S κ Γ (.stmt (.ret sp [e]))
         (.stmt (.ret sp [e])) Γ
   /-- `return a, b`, or `return f(…)` with several results. -/
   | rets {Γ : Ctx} {sp : Span} {es : List Expr} {ks : List Kind} :
-    S.start.returned = [] → Several S Γ.frozen es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es))
+    S.start.Plain → Several S Γ.frozen es ks → TakesAll κ ks → BasicCode p q S κ Γ (.stmt (.ret sp es))
         (.stmt (.ret sp es)) Γ
   /-- `return es` in a function that assigns a variable of the package.
   `Spec/Eval.lean` returns the values of these variables too. -/
@@ -834,6 +834,14 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       TakesAll κ ks →
       BasicCode p q S κ Γ (.stmt (.ret sp (es ++ (S.start.returned.map (·.1)).map (.ident s))))
         (.stmt (.ret sp es)) Γ
+  /-- `return es` in a method that changes its receiver, which is the pointer `r`. In the
+  owner form, it returns the struct too. -/
+  | retLent {Γ : Ctx} {sp s : Span} {es : List Expr} {ks : List Kind} {r T : String}
+      {fs : List (String × Kind)} :
+    S.start.lends = some (T, fs) → Γ.flatten.lookup r = some (.point T fs .lent) → es.length = ks.length →
+      (∀ i (h : i < es.length) (h' : i < ks.length), Basic S Γ.frozen es[i] ks[i]) →
+      TakesAll κ ks →
+      BasicCode p q S κ Γ (.stmt (.ret sp (es ++ [.ident s r]))) (.stmt (.ret sp es)) Γ
   | brk {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.brk sp)) (.stmt (.brk sp)) Γ
   | cont {Γ : Ctx} {sp : Span} : BasicCode p q S κ Γ (.stmt (.cont sp)) (.stmt (.cont sp)) Γ
   /-- `x := e`. The innermost block does not have `x` yet: Go refuses the
@@ -1124,7 +1132,26 @@ def Base.Mine {G : Start} (b : Base p G) (a : Nat × Hold) : Prop :=
   | .struct .lent => b.lent = some a.1
   | .struct .read => True
 
+/-- The store has a struct of the type `T` at `c`, with the values `vs`. -/
+def Lent (p : Program) (O : Nat → Prop) (m : Store) (T : String) (ks : List (String × Kind)) (c : Nat)
+    (vs : List (String × Eval.Val)) : Prop :=
+  ∃ ws ts, under p (.named T) = some (.strct ts) ∧ m[c]? = some (.var (.strct ws)) ∧ HasFields p O m ks vs ws ts
+
+/-- What `Spec/Eval.lean` returns after the results: the variables of the package that the
+function changes, or the struct that a caller lends to it. -/
+def Base.Given {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (ss : Eval.Env) : Prop :=
+  match G.lends with
+  | none => Shared p O m G.returned ss
+  | some (T, ks) => ∃ c x vs, b.lent = some c ∧ ss = [(x, .strct vs)] ∧ Lent p O m T ks c vs
+
 variable {G : Start} {b : Base p G}
+
+theorem Base.given (h : G.lends = none) {ss : Eval.Env} : b.Given O m ss ↔ Shared p O m G.returned ss := by
+  simp [Base.Given, h]
+
+theorem Base.given_empty (h : G.Plain) : b.Given O m [] := by
+  rw [Base.given h.2, h.1]
+  exact .empty
 
 theorem Base.In.start {m : Store} (h : b.In m) : G.In m := by
   intro a o ha
@@ -1403,7 +1430,7 @@ def Ends (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ Γ' : Ctx
   | some (.cont E) => ∃ R' m, y = some (.ok (.cont, R'), m) ∧ Inner p b m Γ E R
   | some (.ret v) => ∃ R' m ws, y = some (.ok (.ret ws, R'), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
-        Shared p O m G.returned ss
+        b.Given O m ss
   | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 
@@ -1717,7 +1744,7 @@ def Closed (p : Program) {G : Start} (b : Base p G) (κ : List Kind) (Γ : Ctx) 
   | some (.cont E) => ∃ m, y = some (.ok .cont, m) ∧ Reaches p b m Γ E R
   | some (.ret v) => ∃ m ws, y = some (.ok (.ret ws), m) ∧ b.In m ∧
       ∃ O vs ss, (∀ a, b.outer a → O a) ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧ Vals p O m κ vs ws ∧
-        Shared p O m G.returned ss
+        b.Given O m ss
   | some (.panic v) => ∃ e m, y = some (.error e, m) ∧ v = .panic e
   | none => True
 
@@ -2041,7 +2068,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       · simp only [List.length_append, List.length_replicate, List.length_map] at h1
         have : ks.length = 0 := by omega
         simp only [this, List.replicate_zero, List.nil_append] at hx
-        exact fun e => h.1.2.2.2.2.2 (e ▸ hx)
+        exact fun e => h.1.2.2.2.2.2.1 (e ▸ hx)
     | defineAll h1 h2 _ _ _ h3 =>
       rw [eval_defineAll q f E _ _ h1 (h2 ▸ h3.two)] at ho
       refine values (fun v o h => ?_) ho

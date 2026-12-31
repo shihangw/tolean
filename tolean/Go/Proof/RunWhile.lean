@@ -194,6 +194,11 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     rw [evalCode] at h
     rcases ret_cases q f sp (es := es ++ (S.start.returned.map (·.1)).map (.ident s))
       (by simp [hr]) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @retLent _ sp s es _ r _ _ =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode] at h
+    rcases ret_cases q f sp (es := es ++ [.ident s r]) (by simp) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
