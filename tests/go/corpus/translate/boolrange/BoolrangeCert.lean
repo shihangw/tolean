@@ -148,11 +148,12 @@ theorem Any_link (x0 : (List Bool)) :
       some (.ok (Val.bool (_root_.Boolrange.Any x0))) := by
   go_loop_link [ir, _root_.Boolrange.Any, Any_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Any` returns what the interpreter returns for the same call. -/
-theorem Any_cert (x0 : (List Bool)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Any" [(fun xs => Val.slice (xs.map Val.bool)) x0] =
+/-- `Any` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Any_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Bool)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Any" [(fun xs => Val.slice (xs.map Val.bool)) x0] =
       some (.ok (Val.bool (_root_.Boolrange.Any x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Any" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Any" _ _ _
     (by rw [translated]; exact Any_link x0)
 
 end BoolrangeCert

@@ -224,11 +224,12 @@ theorem Sum_link (x0 : Bool) :
       some (.ok (Val.int (_root_.Branchloop.Sum x0))) := by
   go_loop_link [ir, _root_.Branchloop.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : Bool) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [Val.bool x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Bool) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [Val.bool x0] =
       some (.ok (Val.int (_root_.Branchloop.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 end BranchloopCert

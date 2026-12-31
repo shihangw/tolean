@@ -346,7 +346,7 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
   obtain ⟨ss, hss, hsh⟩ := env.state q hnd.1 hnd.2
   have hE : Eval.eval q f E (.call sp (.ident s' g) args false) =
       (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
-    rw [Eval.eval]
+    eval_left
     simp only [hn.1, hbi, Option.isSome_none, Bool.false_eq_true, if_false]
     exact callFunc_eq q f E g args (by rw [hsn]; exact hss)
   rw [hE]
@@ -588,7 +588,7 @@ theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env}
   | (x, v) :: ss, t :: ts, E, E', hl, hn, hv, h => by
     rw [List.map_cons, backs, Eval.exec, Eval.execStmt]
     simp only [Eval.AssignKind.ofString?]
-    rw [Eval.eval]
+    eval_left
     have h1 : E.lookup t = some v := hv (t, v) (by simp)
     rw [Eval.setAll] at h
     cases hx : E.lookup x with

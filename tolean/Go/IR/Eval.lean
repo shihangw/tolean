@@ -62,7 +62,6 @@ def ExprExt.apply : ExprExt → List Val → Option Val
   | .sliceAt, [.slice vs, .int i, z] => some (tolean.Go.sliceAt vs i z)
   | .sliceFault, [.slice vs, .int i] => some (.fault (tolean.Go.sliceFault vs i))
   | .sliceSet, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
-  | .sliceSetIndexFirst, [.slice vs, .int i, v] => some (.slice (tolean.Go.sliceSet vs i v))
   | .structOperand, [v] => some v
   | .sliceAppend, [.slice a, .slice b] => some (.slice (a ++ b))
   | .after, [_, m] => some m

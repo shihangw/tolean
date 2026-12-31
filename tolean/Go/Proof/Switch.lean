@@ -17,7 +17,7 @@ open tolean.Go tolean.Go.Syntax tolean.Go.Pure
 open tolean.Go.Eval (Val Outcome)
 open tolean.Core (Res)
 
-variable (p : Eval.Program) (fuel : Nat)
+variable (p : Eval.Ordered) (fuel : Nat)
 
 /-- The end of an implicit block: a return or a panic passes, and the names
 that the block declared go out of scope. -/
@@ -160,7 +160,7 @@ theorem caseTest_eval {ρ : Eval.Env} {tag : Option Expr} {v : Val} (ht : TagVal
     simp only [TagVal] at ht
     simp only [caseTest]
     rw [Eval.eval]
-    simp only [Eval.BinOp.ofString?, ht, Res.andThen_ok]
+    simp only [Eval.BinOp.of, Eval.BinOp.ofString?, Eval.caseEq, bne_self_eq_false, Bool.false_and, ht, Eval.both]
     rcases Eval.eval p fuel ρ e with _ | _ | w
     · rfl
     · rfl
@@ -192,7 +192,7 @@ theorem or_bool (sp : Span) (l r : Expr) (ρ : Eval.Env) :
       (boolOf (Eval.eval p fuel ρ l)).andThen fun b =>
         if b then Res.ok true else boolOf (Eval.eval p fuel ρ r) := by
   rw [Eval.eval]
-  simp only [Eval.BinOp.ofString?]
+  simp only [Eval.BinOp.of, Eval.BinOp.ofString?]
   rcases Eval.eval p fuel ρ l with _ | _ | lv
   · rfl
   · rfl
@@ -348,13 +348,17 @@ theorem caseCond_fails {ρ : Eval.Env} {x : Expr} (hx : Stuck (Eval.eval p fuel 
   | [], c, h => by simp [caseCond] at h
   | e :: es, c, h => by
     have ht : Eval.eval p fuel ρ (caseTest sp (some x) e) = Eval.eval p fuel ρ x := by
-      simp only [caseTest]; rw [Eval.eval]; simp only [Eval.BinOp.ofString?]
-      exact stuck_andThen hx _
+      simp only [caseTest]; rw [Eval.eval]
+      simp only [Eval.BinOp.of, Eval.BinOp.ofString?, Eval.caseEq, bne_self_eq_false, Bool.false_and, Eval.both]
+      rcases hr : Eval.eval p fuel ρ x with _ | _ | v
+      · rfl
+      · rfl
+      · exact absurd hr (hx v)
     simp only [caseCond] at h
     split at h
     · simp only [Option.some.injEq] at h; subst h; exact ht
     · simp only [Option.some.injEq] at h; subst h
-      rw [Eval.eval]; simp only [Eval.BinOp.ofString?, ht]
+      rw [Eval.eval]; simp only [Eval.BinOp.of, Eval.BinOp.ofString?, ht]
       exact stuck_andThen hx _
 
 /-- When the switch expression has no value, the chain has the outcome of

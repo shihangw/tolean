@@ -323,15 +323,8 @@ written `xs ++ [a, b]`, when the function owns it: no other slice, parameter
 or call ever reads it, and it leaves only by `return xs`. The
 [append decision record](../decisions/2026-11-30-go-append.md) gives the
 check. Such a local can also change an element with
-`xs[i] = e`, written `Go.sliceSet xs i e`. The checks run in gc's order: calls
-and slice bounds of both sides, then arithmetic in the index, then the rest
-of `e`, then the element checks of the index. The target's own bounds check
-comes last. When a single `let` cannot give that order, the output first names
-the early values, as in `let index'1 := Go.sliceFrom ys i` for
-`xs[ys[i:][0]] = e`. When both sides have checks, some forms stay refused:
-a conversion of an element in the index that keeps its type, as in
-`xs[int(ys[i])]`, a comparison of structs next to other checks, and a literal
-read through an index, as in `[]P{P{ys[i]}}[0].V`. The
+`xs[i] = e`, written `Go.sliceSet xs i e`. The function
+panics when `i` is out of range. The
 [index assignment decision record](../decisions/2026-12-01-go-slice-assign.md)
 gives the rules. Any other `append` or `xs[i] = e`, `make` with a length or
 a computed capacity, slice expressions with a high bound such as `xs[a:b]`,
@@ -401,8 +394,8 @@ its bytes, and `s[i]` gives the byte at index `i`, which the subset converts
 with `int(s[i])` or `int64(s[i])`. The orders `<`, `<=`, `>` and `>=`
 compare the bytes of two strings. The output writes `Go.byteLen`,
 `Go.byteAt` and `Go.strLt` and its siblings. An index out of range panics
-with `Go.Panic.indexOutOfRange`, so a statement that indexes a string first tests each index, in
-Go's order of evaluation:
+with `Go.Panic.indexOutOfRange`, so a statement that indexes a string first
+tests each index:
 
 ```lean
 def First (s : String) : (Except Go.Panic Int) :=
@@ -420,53 +413,24 @@ gives the reasons. The corpus package `strbytes` shows the output.
 
 The translator refuses a division by the constant zero, which Go refuses
 too, and a division or an index in the right operand of `&&` or `||`, which
-Go might not evaluate. Calls, `len`, `&&`, `||` and struct-comparison operands
-hold checks that gc evaluates before ordinary checks. A prefix of such
-checks is accepted, but an ordinary check before one of them is refused
-when the statement has an index check. For example, in `s[1][len(s[3])]`
-gc tests the check in the argument first, which
-the specification allows
-([decision](../decisions/2026-11-30-go-check-order.md)). gc also tests the
-bound of each `xs[a:]` before the other checks, so a statement is refused
-unless its slices, with the checks of their bases and bounds, come first,
-such as `s[3] + t[2:][0]`
-([decision](../decisions/2026-12-04-go-slice-check-order.md)). The same
-rule applies inside the base and the bound of each slice, so
-`len(xs[1/x + xs[2:][0]:])` is refused, and across all the values of
-`return a, b` and `a, b := …`. A slice whose base and bound both have checks,
-such as `ss[:][3][1/x:]`, is refused too, because gc may test the bound
-first. The corpus package `divide` shows the output.
+Go might not evaluate. The corpus package `divide` shows the output.
 
-gc also materializes the operands of struct `==` and `!=` before ordinary
-checks in the surrounding expression. The translator retains a typed IR
-marker for these operands, even inside a literal field or another
-comparison. Hoisted checks may precede ordinary checks, but the reverse
-order is refused. An operand that is not a literal, such as `ps[i]`, comes
-after calls, `&&`, `||` and `len`, so a comparison of `ps[i]` before one of
-those is refused too. The same holds before a selected literal, unless the
-comparison is inside one itself.
+Go fixes the order of the calls in an expression, and it leaves the order of
+the other operands to the compiler. In `a / b + xs[i]`, either the division or
+the index may come first, so the panic depends on the compiler when both fail.
+The translator refuses two operands that can panic in different ways. Give
+the first one a name in a statement of its own:
 
-gc concatenates and compares strings with calls of its runtime, so these
-also come before ordinary checks to their left. For example, gc checks `[j]`
-first in `G(ys[i], "a"+ss[j])`, unless it inlines `G`, and in
-`ss[i] < "a"+ss[j]`. Both are refused. A comparison with `""` only tests the
-length, so it is not one of these. A concatenation inside another one or
-directly inside `==` keeps its place, and so do the fields of a literal, the
-values of `return a, b` and the operands of `&&`
-([decision](../decisions/2026-11-30-go-check-order.md), follow-up).
+```go
+q := a / b
+return q + xs[i]
+```
 
-Selecting a field of a direct literal can also materialize the literal
-before an earlier scalar check. For example, gc checks `[j]` first in
-`ys[13] + Atom{ys[j]}.V`. The same guard checks these fields as hoisted in
-a second pass. Every pass must accept the order, so a materialized literal
-cannot hide a conflict with a later call. This closes another pre-existing
-hole on main without changing the lowering
-([decision](../decisions/2026-12-01-go-slice-assign.md), follow-up #462).
-The same holds in the arguments of a call, unless gc inlines the call, so
-`G(ys[i], Atom{ys[j]}.V)` is refused and `G(Atom{ys[i]}.V, ys[j])` is not.
-A literal that is a whole argument follows the same rule. `append` reads a
-plain element after it computes the other values, so
-`append(xs, ys[i], ys[j]+1)` is refused, but the reverse is not.
+Two operands whose panics have the same kind are accepted, such as
+`xs[i] + xs[j]`, because every order gives the same result. The rule covers
+operators, the arguments of a call, the elements of a literal, the values of
+`return a, b` and `a, b := …`, and the index and the value of `xs[i] = e`
+([decision](../decisions/2026-12-23-go-any-order.md)).
 
 A pure function may call a function that can panic, when the call stands
 alone after `:=`, `=`, `var x T =` or `return`. Its arguments may divide, but
@@ -491,7 +455,7 @@ corpus package `panics` shows both.
 A pure function may have several results, such as
 `func DivMod(a int, b int) (int, int)` or `(q, r int)`. A named result is a
 local that starts at its type's zero value. Its output returns a Lean tuple,
-`(Int × Int)`. `return a, b` evaluates its values from left to right, and
+`(Int × Int)`. `return a, b` returns two values, and
 `return f(…)` returns the results of a call with the same results. The
 statements `a, b := …` and `a, b = …` take their values from one call of a
 function with as many results, or from as many expressions, and any name
@@ -512,7 +476,7 @@ ends the caller.
 
 The proved path refuses a bare `return` with named results, `_, _ = f()`
 when `f` can panic, a `:=` that would redeclare a local in scope, two
-values of one statement that may each divide or index a string, and an
+values of one statement that can panic in different ways, and an
 assignment of several values in the body of a counted loop. The
 [decision record](../decisions/2026-11-26-go-multiple-results.md) gives the
 reasons, and the corpus package `multi` shows the output.
@@ -550,10 +514,7 @@ file binds the name `errors` or `fmt` to another path, since the
 declarations of a package do not record their file. An import without an
 alias binds the name in the imported package clause, which can be `errors`
 or `fmt` for any path, so an import without an alias of a path outside a
-short list of standard library paths refuses these calls too. The arguments of `errors.New` and `fmt.Errorf` count as call
-arguments for the order of checks: Go evaluates them first, so an expression
-that mixes a check inside them with one outside is refused, as for other
-calls. An error compares only with `nil`,
+short list of standard library paths refuses these calls too. An error compares only with `nil`,
 as `Go.isNil e`. Comparing two errors that are not `nil`, package-level
 sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
 struct fields or slices stay refused, because Go compares errors by
@@ -641,8 +602,9 @@ The interpreter has an outcome for a panic next to the one for a return. The
 theorem `translate_sound` in `tolean/Go/Proof/Package.lean` states that when
 a function of the IR returns a value for a call, or throws, the interpreter
 returns the same value for the same call of the source's function, or has
-the same kind of panic. It holds for
-every package, every input and every amount of fuel. The proof follows the
+the same kind of panic. It holds for every package, every input, every
+amount of fuel and every order `late` of the operands whose order Go leaves
+open. The proof follows the
 one for TypeScript, in three files: `Proof/Expr.lean` for expressions,
 `Proof/Stmt.lean` for statements and `Proof/Package.lean` for calls.
 
@@ -697,14 +659,14 @@ the printed `Sums.Add` computes what the evaluator of the IR gives, for every
 input, and `Add_cert` follows from `translate_sound`:
 
 ```lean
-theorem Add_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Add" [.int x0, .int x1] =
+theorem Add_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Add" [.int x0, .int x1] =
       some (.ok (.int (_root_.Sums.Add x0 x1)))
 ```
 
 So when Lean accepts the certificate, the printed function returns what the
-interpreter returns for the same call, or has the same kind of panic. The
-parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
+interpreter returns for the same call, or has the same kind of panic, in every
+order `late`. The parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
 
 The link proof composes equations for the individual Go operations. An

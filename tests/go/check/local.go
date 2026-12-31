@@ -835,29 +835,36 @@ func F() int { _ = boom(); return 42 }`, `Shown.text Example.F == "panic: indexO
 		{"F", `func boom() int { xs := make([]int, 1); return xs[5] }
 func F() int { x := boom(); _ = x; for range make([]int, 2) { _ = boom() }; return 4 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func id(x int) int { return x }
-func F() int { a := []int{1}; b := []int{1}; return a[7] + id(b[8]) }`, "", "before an earlier index"},
-		{"F", `func F() int { a := []int{1}; b := []string{"x"}; return a[7] + len(b[8]) }`, "", "before an earlier index"},
+func F() int { a := []int{1}; b := []int{1}; return a[7] + id(b[8]) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { a := []int{1}; b := []string{"x"}; return a[7] + len(b[8]) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `type E struct{ N int }
-func F() int { a := []int{1}; b := []int{1}; return a[7] + E{N: b[8]}.N }`, "", "before an earlier index"},
+func F() int { a := []int{1}; b := []int{1}; return a[7] + E{N: b[8]}.N }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `type E struct{ N int }
-func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (E{N: b[8]} == E{N: 1}) }`, "", "needs its own statement"},
-		{"F", `func F() bool { a := []int{1}; b := []int{1}; return (a[7] == 1) == (b[8] == 1 && b[0] == 1) }`, "", "before an earlier index"},
+func F() int { a := []int{1}; b := []int{1}; if (a[7] == 1) == (E{N: b[8]} == E{N: 1}) { return 1 }; return 0 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; if (a[7] == 1) == (b[8] == 1 && b[0] == 1) { return 1 }; return 0 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func id(x int) int { return x }
-func F() int { a := []int{1}; x, y := a[7], id(a[8]); return x+y }`, "", "before an earlier index"},
+func F() int { a := []int{1}; x, y := a[7], id(a[8]); return x+y }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `type C struct{ N int }
 func (c C) M(x int) int { return x + c.N }
-func F() int { c := C{N: 1}; a := []int{1}; return a[7] + c.M(a[8]) }`, "", "before an earlier index"},
+func F() int { c := C{N: 1}; a := []int{1}; return a[7] + c.M(a[8]) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func k(a, b int) int { return a+b }
 func id(x int) int { return x }
-func F() int { a := []int{1}; return k(a[7], id(a[8])) }`, "", "before an earlier index"},
+func F() int { a := []int{1}; return k(a[7], id(a[8])) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func ap(f func(int) int, a []int) int { return a[7] + f(a[8]) }
 func id(x int) int { return x }
-func F() int { return ap(id, []int{1}) }`, "", "before an earlier index"},
-		{"F", `func F() int { a := []int{1}; b := []int{1}; return a[7] + []int{b[8]}[0] }`, "", "before an earlier index"},
-		{"F", `func F() int { m := make(map[int]int); a := []int{1}; b := []int{1}; return a[7] + m[b[8]] }`, "", "before an earlier index"},
-		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] = b[8]; return 0 }`, "", "the key and the value can both panic"},
-		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] += b[8]; return 0 }`, "", "the key and the value can both panic"},
-		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]+1); return len(xs) }`, "", "before an earlier index"},
+func F() int { return ap(id, []int{1}) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; return a[7] + []int{b[8]}[0] }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{1}; b := []int{1}; return a[7] + m[b[8]] }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] = b[8]; return 0 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; b := []int{}; m[a[7]] += b[8]; return 0 }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]+1); return len(xs) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { a := []int{1}; n := -1; return a[7] + len(make([]int, n)) }`, "", "two operands can panic in different ways"},
+		{"F", `func F() int { a := []int{1}; n := -1; return len(make([]int, n)) + a[7] }`, "", "two operands can panic in different ways"},
+		{"F", `func F() int { a := []int{1}; n := -1; x, y := a[7], len(make([]int, n)); return x+y }`, "", "two operands can panic in different ways"},
+		{"F", `func k(a, b int) int { return a+b }
+func F() int { a := []int{1}; n := -1; return k(a[7], len(make([]int, n))) }`, "", "two operands can panic in different ways"},
+		{"F", `func F() int { a := []int{1}; n := 1; return len(make([]int, a[n])) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
+		{"F", `func F() int { m := make(map[int]int); a := []int{}; n := -1; m[a[7]] = len(make([]int, n)); return 0 }`, "", "the two sides can panic in different ways"},
 		{"F", `func F() int { a := []int{1}; b := []int{1}; xs := append([]int{}, a[7], b[8]); return len(xs) }`, `Shown.text Example.F == "panic: indexOutOfRange"`, ""},
 		{"F", `func F() int { m := make(map[int]int); a := []int{1}; m[a[0]] = 5; return m[a[0]] }`, `Shown.text Example.F == "5"`, ""},
 		{"F", `func G[int any](x int) int { var y int; return y }

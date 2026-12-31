@@ -733,16 +733,6 @@ def makesArray : Expr → Bool
   | .composite .. | .call _ (.ident _ "make") (.sliceType .. :: _) _ => true
   | _ => false
 
-/-- `e` has no call, except conversions, so its evaluation ends. This leaves out some other
-expressions that end too. -/
-def ends (S : Sigs) : Expr → Bool
-  | .ident _ _ | .lit _ _ _ => true
-  | .paren _ e | .selector _ e _ => ends S e
-  | .index _ e i => ends S e && ends S i
-  | .binary _ op l r => ["+", "-", "*", "/", "%"].contains op && ends S l && ends S r
-  | .call _ (.ident _ T) [e] _ => (S.convs T).isSome && ends S e
-  | _ => false
-
 /-- `Γ` with the kind `k'` for the variable `x`. -/
 def setKind (x : String) (k' : Kind) : List (String × Kind) → List (String × Kind)
   | [] => []
@@ -904,13 +894,10 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       BasicCode p q S κ Γ
         (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false]))
         (.stmt (.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false])) Γ
-  /-- `x[i] = e`. `Spec/Eval.lean` evaluates `e` first in some statements, and
-  `Spec/Run.lean` always evaluates `i` first. The result is the same when `i` ends, and
-  when the two have the same panic if both panic. -/
+  /-- `x[i] = e`. -/
   | assignElem {Γ : Ctx} {sp sl sx : Span} {x : String} {i e : Expr} {k ki k' : Kind} :
     Γ.flatten.lookup x = some (.owned k) → Basic S (Γ.flatten.lookup ·) i ki → Takes .int ki →
-      Uses S Γ e k' → Takes k k' → Eval.indexFirst q i e = true ∨ ends S i = true ∧
-        (∀ f E v w, Eval.eval q f E i = some (.error v) → Eval.eval q f E e = some (.error w) → v = w) →
+      Uses S Γ e k' → Takes k k' →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e]))
         (.stmt (.assign sp "=" [.index sl (.ident sx x) i] [e])) Γ
   | compound {Γ : Ctx} {sp sx : Span} {op : String} {o : BinOp} {x : String} {e : Expr}
@@ -2007,7 +1994,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
     | @assignElem _ _ _ _ x i e =>
       rw [Eval.execStmt] at ho
       cases hE : E.lookup x <;> simp only [hE, reduceCtorEq] at ho
-      split at ho <;> exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
+      exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
     | @assignField _ _ _ _ x =>
       rw [Eval.execStmt] at ho
       refine value (fun v o h => ?_) ho

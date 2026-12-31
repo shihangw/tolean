@@ -441,11 +441,12 @@ theorem Ignore_link (x0 : Int) :
       some (.ok (Val.int (_root_.Fallback.Ignore x0))) := by
   go_link [ir, _root_.Fallback.Ignore]
 
-/-- `Ignore` returns what the interpreter returns for the same call. -/
-theorem Ignore_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Ignore" [Val.int x0] =
+/-- `Ignore` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Ignore_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Ignore" [Val.int x0] =
       some (.ok (Val.int (_root_.Fallback.Ignore x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Ignore" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Ignore" _ _ _
     (by rw [translated]; exact Ignore_link x0)
 
 theorem IgnoreBoth_link (x0 : Int) (x1 : Bool) :
@@ -453,11 +454,12 @@ theorem IgnoreBoth_link (x0 : Int) (x1 : Bool) :
       some (.ok (Val.int (_root_.Fallback.IgnoreBoth x0 x1))) := by
   go_link [ir, _root_.Fallback.Ignore, _root_.Fallback.IgnoreBoth]
 
-/-- `IgnoreBoth` returns what the interpreter returns for the same call. -/
-theorem IgnoreBoth_cert (x0 : Int) (x1 : Bool) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "IgnoreBoth" [Val.int x0, Val.bool x1] =
+/-- `IgnoreBoth` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem IgnoreBoth_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Bool) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "IgnoreBoth" [Val.int x0, Val.bool x1] =
       some (.ok (Val.int (_root_.Fallback.IgnoreBoth x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "IgnoreBoth" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "IgnoreBoth" _ _ _
     (by rw [translated]; exact IgnoreBoth_link x0 x1)
 
 theorem partial_link (x0 : Int) :
@@ -465,11 +467,12 @@ theorem partial_link (x0 : Int) :
       some (.ok (Val.int (_root_.Fallback.«partial» x0))) := by
   go_link [ir, _root_.Fallback.Ignore, _root_.Fallback.IgnoreBoth, _root_.Fallback.«partial»]
 
-/-- `partial` returns what the interpreter returns for the same call. -/
-theorem partial_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "partial" [Val.int x0] =
+/-- `partial` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem partial_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "partial" [Val.int x0] =
       some (.ok (Val.int (_root_.Fallback.«partial» x0))) :=
-  tolean.Go.Proof.translate_sound decls order "partial" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "partial" _ _ _
     (by rw [translated]; exact partial_link x0)
 
 open tolean in
@@ -516,11 +519,12 @@ theorem Sum_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Fallback.Sum x0))) := by
   go_loop_link [ir, _root_.Fallback.Ignore, _root_.Fallback.IgnoreBoth, _root_.Fallback.«partial», _root_.Fallback.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Fallback.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 open tolean in
@@ -564,11 +568,12 @@ theorem Count_link (x0 : Int) :
       some (.ok (Val.int (_root_.Fallback.Count x0))) := by
   go_loop_link [ir, _root_.Fallback.Ignore, _root_.Fallback.IgnoreBoth, _root_.Fallback.«partial», _root_.Fallback.Sum, _root_.Fallback.Count, Sum_loop1, Count_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Count` returns what the interpreter returns for the same call. -/
-theorem Count_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Count" [Val.int x0] =
+/-- `Count` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Count_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Count" [Val.int x0] =
       some (.ok (Val.int (_root_.Fallback.Count x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Count" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Count" _ _ _
     (by rw [translated]; exact Count_link x0)
 
 theorem Caller_link  :
@@ -576,11 +581,12 @@ theorem Caller_link  :
       some (.ok (Val.int (_root_.Fallback.Caller))) := by
   go_loop_link [ir, _root_.Fallback.Ignore, _root_.Fallback.IgnoreBoth, _root_.Fallback.«partial», _root_.Fallback.Sum, _root_.Fallback.Count, _root_.Fallback.Caller, Sum_loop1, Count_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Caller` returns what the interpreter returns for the same call. -/
-theorem Caller_cert  :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Caller" [] =
+/-- `Caller` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Caller_cert (late : tolean.Go.Syntax.Expr → Bool)  :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Caller" [] =
       some (.ok (Val.int (_root_.Fallback.Caller))) :=
-  tolean.Go.Proof.translate_sound decls order "Caller" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Caller" _ _ _
     (by rw [translated]; exact Caller_link )
 
 end FallbackCert

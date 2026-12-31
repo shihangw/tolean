@@ -962,7 +962,7 @@ theorem callFunc_eq (q : Eval.Program) (f : Nat) (E : Eval.Env) (g : String) (ar
     {ss : List Eval.Val} (h : Eval.evalIdents q E (Eval.stateNames q g) = some (.ok ss)) :
     Eval.callFunc q f E g args = (Eval.evalList q f E args).andThen fun vs =>
       applyFunc q f g (ss ++ vs) := by
-  cases f <;> rw [Eval.callFunc, h] <;> rfl
+  cases f <;> rw [Eval.callFunc, Eval.inOrder_toProgram, h] <;> rfl
 
 theorem evalIdents_lookup (q : Eval.Program) {E ss : Eval.Env} (h : ∀ s ∈ ss, E.lookup s.1 = some s.2) :
     Eval.evalIdents q E (ss.map (·.1)) = some (.ok (ss.map (·.2))) := by
@@ -1044,9 +1044,9 @@ theorem evalList_state (q : Eval.Program) (f : Nat) (E : Eval.Env) (s : Span) {x
     induction xs with
     | nil => rw [List.map_nil, Eval.evalList, Eval.evalIdents]
     | cons x xs ih =>
-      rw [List.map_cons, Eval.evalList, Eval.evalIdents, ih, Eval.eval]
+      rw [List.map_cons, Eval.evalList_cons, Eval.evalIdents, ih, Eval.eval, Eval.inOrder_toProgram]
   | e :: es => by
-    rw [List.cons_append, Eval.evalList, Eval.evalList, evalList_state q f E s h es]
+    rw [List.cons_append, Eval.evalList_cons, Eval.evalList_cons, evalList_state q f E s h es]
     rcases Eval.eval q f E e with _ | _ | v
     · rfl
     · rfl
@@ -1179,7 +1179,7 @@ theorem list_agrees {q : Eval.Program} {G : Start} {Γ : String → Option Kind}
       rw [Eval.evalList, evalList]
       exact ⟨[], m, rfl, .nil, List.prefix_refl _⟩⟩
   | e :: es, k :: ks, m, env, h1, ih => by
-    rw [Eval.evalList]
+    rw [Eval.evalList_cons]
     refine Runs.shift (y := fun n => eval p n R e >>= fun v => evalList p n R es >>= fun vs =>
       pure (v :: vs)) ?_ 1 fun n => by rw [evalList]
     refine Runs.bind (ih 0 (by simp) (by simp) env) (eval_mono R e)
@@ -1291,7 +1291,7 @@ theorem fields_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → 
       obtain ⟨k, hk, htk⟩ := ht 0 (by simp) (by simp)
       simp only [List.getElem_cons_zero] at hk htk
       obtain ⟨_, _, t, _, _, hT, hTs, _⟩ := hv.lookup hk
-      rw [Eval.evalList]
+      rw [Eval.evalList_cons]
       refine Runs.shift (y := fun n => eval p n R e >>= fun w => ofOption (assignable p t w) >>=
         fun u => ofOption ((Memory.Val.strct ws).setChild (.field g) u) >>= fun w =>
           literalFields p (n + 1) R ts w elts) ?_ 2 fun n => ?_
@@ -1640,7 +1640,7 @@ theorem elems_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → O
     rw [Eval.evalList, indexed, literalElems]
     exact ⟨_, m, rfl, ⟨rfl, [], by simp, .nil⟩, List.prefix_refl _⟩
   | e :: es, k' :: ks', m, ws, env, hl, hb, ih, ht => by
-    rw [Eval.evalList]
+    rw [Eval.evalList_cons]
     refine Runs.shift (y := fun n => eval p n R e >>= fun w => ofOption (assignable p t w) >>=
       fun u => literalElems p (n + 1) R t (ws ++ u :: List.replicate es.length z)
         (indexed (ws.length + 1) es)) ?_ 2 fun n => ?_
@@ -1735,7 +1735,7 @@ theorem literal_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgr
     split
     · next h => simp [h]
     · simp
-  rw [Eval.eval]
+  eval_left
   simp only [hkd, Bool.false_eq_true, if_false]
   refine Runs.shift (y := fun n => literalElems p n R u ([] ++ List.replicate es.length z)
     (indexed ([] : List Memory.Val).length es) >>= fun ws => get >>= fun m =>
@@ -1825,7 +1825,7 @@ theorem literalIndexes_keyed : ∀ {es : List Expr} {n : Nat} {ps : List Nat}, E
 theorem evalElems_cons (q : Eval.Program) (f : Nat) (E : Eval.Env) (e : Expr) (es : List Expr) :
     Eval.evalElems q f E (e :: es) = (Eval.eval q f E (Eval.elemValue e)).andThen fun x =>
       (Eval.evalElems q f E es).andThen fun xs => .ok (x :: xs) := by
-  cases e <;> rw [Eval.evalElems] <;> first | rfl | (intros; simp_all)
+  cases e <;> rw [Eval.evalElems] <;> first | (rw [Eval.inOrder_late, Eval.both_then]; rfl) | (intros; simp_all)
 
 /-- The elements of a slice literal with keys, from left to right, when `ws` has those before. -/
 theorem keyed_agree {q : Eval.Program} {G : Start} {S : Sigs} {Γ : String → Option Kind} {f : Nat}
@@ -1922,7 +1922,7 @@ theorem keyed_literal_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : Ca
     exact h
   have hu : under p (.slice u) = some (.slice u) := rfl
   obtain ⟨qs, hq, hlen⟩ := literalIndexes_keyed hp
-  rw [Eval.eval]
+  eval_left
   simp only [hkd, if_true, hp, hzv]
   refine Runs.shift (y := fun n => literalElems p n R u
     (([] : List Memory.Val) ++ List.replicate (literalLen ([] : List Memory.Val).length ps - ([] : List Memory.Val).length) z)
@@ -1963,7 +1963,7 @@ theorem make_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
   have hty : typeOf p (.ident s' "make") = none := by
     simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
   have hu : under p (.slice u) = some (.slice u) := rfl
-  rw [Eval.eval]
+  eval_left
   simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
   obtain ⟨z, hzr, _⟩ := zero_has (O := O) (m := m) hk.holds
   refine Runs.shift (y := fun n => evalList p n R sizes >>= fun ws => ws.mapM asInt >>= fun ns =>
@@ -2467,7 +2467,7 @@ theorem field_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : 
     {ks : List (String × Kind)} {k : Kind} (hf : ks.lookup g = some k)
     (h : ∃ n, Evals p O (.strct T ks) m (Eval.eval q f E e) (typed p (.strct T ks) n R e)) :
     ∃ n, Evals p O k m (Eval.eval q f E (.selector s e g)) (typed p k n R (.selector s e g)) := by
-  rw [Eval.eval]
+  eval_left
   obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m k v w.1 w.2) h (typed_mono _ R e)
     (f := fun v => Core.Res.lift (Eval.fieldOf v g))
     (g := fun _ (w : TVal) => ofOption (under p w.2) >>= fun u => match u with
@@ -2506,7 +2506,7 @@ theorem byte_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : S
     (h : ∃ n, Evals p O .str m (Eval.eval q f E e) (typed p .str n R e))
     (hi : ∀ {m'}, m <+: m' → ∃ n, Evals p O ki m' (Eval.eval q f E i) (eval p n R i)) :
     ∃ n, Evals p O .byte m (Eval.eval q f E (.index s e i)) (eval p n R (.index s e i)) := by
-  rw [Eval.eval]
+  eval_left
   obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m .byte v w.1 w.2) h (typed_mono _ R e)
     (f := fun x => (Eval.eval q f E i).andThen fun y => Eval.indexString x y)
     (g := fun n (w : TVal) => ofOption (under p w.2) >>= fun u => match u with
@@ -2706,7 +2706,7 @@ theorem index_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : 
     (h : ∃ n, Runs (IsSlice p O k P) m (Eval.eval q f E e) (typed p (.slice k) n R e))
     (hi : ∀ {m'}, m <+: m' → ∃ n, Evals p O ki m' (Eval.eval q f E i) (eval p n R i)) :
     ∃ n, Evals p O k m (Eval.eval q f E (.index s e i)) (typed p k n R (.index s e i)) := by
-  rw [Eval.eval]
+  eval_left
   obtain ⟨n, h⟩ := Runs.bind (Q := fun m v w => Has p O m k v w.1 w.2) h (typed_mono _ R e)
     (f := fun x => (Eval.eval q f E i).andThen fun y => Eval.indexString x y)
     (g := fun n (w : TVal) => ofOption (under p w.2) >>= fun u => match u, w.1 with
@@ -2909,7 +2909,7 @@ theorem len_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree p
     ∃ n, Evals p O .int m (Eval.eval q f E (.call s (.ident s' "len") [e] false))
       (eval p n R (.call s (.ident s' "len") [e] false)) := by
   obtain ⟨hw, hb, hf, hT, hN, hG, hlim⟩ := calls.2.2.1 hS
-  rw [Eval.eval]
+  eval_left
   simp only [hE, hb, Option.isSome_none, Bool.false_eq_true, if_false]
   have hty : typeOf p (.ident s' "len") = none := by
     simp only [typeOf, typeFuel, typeAt, hT, hN]; rfl
@@ -2975,7 +2975,7 @@ theorem convert_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgr
   obtain ⟨t, hT, ht⟩ := hT s'
   have hn := env.2.1 T
   rw [hΓ] at hn
-  rw [Eval.eval]
+  eval_left
   simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
   have hE : ∀ {v w t' m}, Has p O m k' v w t' → Eval.applyBuiltin q.lengthLimit b v = some v := apply_convert hbk hk
   have hC : ∀ {v w t' m}, Has p O m k' v w t' → convert p t (w, t') = some (w, t) ∧ Has p O m k v w t := by
@@ -3073,7 +3073,7 @@ theorem method_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgre
   have hE : Eval.eval q f E (.call s (.selector s' x g) args false) =
       (Eval.eval q f E x).andThen fun v => (Eval.evalList q f E args).andThen fun vs =>
         applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ v :: vs) := by
-    rw [Eval.eval]
+    eval_left
     simp only [hn, hq, hw, Bool.false_eq_true, if_false]
     rw [callFunc_eq q f E _ _ hss, Eval.evalList]
     rcases Eval.eval q f E x with _ | _ | v
@@ -3174,7 +3174,7 @@ theorem Const.value {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
       ∃ n, eval p n R e m = some (.ok (.int i, .untypedInt), m) := by
   induction h with
   | @lit s raw i hi hr =>
-    refine ⟨hr, by rw [Eval.eval]; simp only [hi]; rfl, 2, ?_⟩
+    refine ⟨hr, by eval_left; simp only [hi]; rfl, 2, ?_⟩
     rw [eval, operand]
     simp [hi, Operand.read, ofOption]
   | @name s x i hx hΓ =>
@@ -3186,7 +3186,7 @@ theorem Const.value {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     obtain rfl := Option.some.inj (hv.symm.trans hg)
     cases hh with | @const _ hr =>
     refine ⟨hr, ?_, n, hev s R hn.2⟩
-    rw [Eval.eval]
+    eval_left
     simp only [Eval.evalIdent, hn.1, hg, Core.Res.lift]
   | @paren s e i _ ih =>
     obtain ⟨hr, hE, n, h⟩ := ih
@@ -3254,7 +3254,7 @@ theorem slice_var {q : Eval.Program} {f : Nat} {S : Sigs} {Γ : String → Optio
     unfold operand
     simp [ne, ha]
   cases h2
-  rw [Eval.eval]
+  eval_left
   simp only [Eval.evalIdent, hv]
   refine ⟨1, (.slice r, t), m, ?_, ⟨vs, ws, r, u, t, h1, rfl, hu, h.1, h.2.1, h.2.2.1, h.2.2.2.1, r, trivial, fun _ h => h⟩,
     List.prefix_refl _⟩
@@ -3272,7 +3272,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     have := env.2.1 x
     rw [hx] at this
     obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this (Kind.copies.ne_nil hkn)
-    rw [Eval.eval]
+    eval_left
     simp only [Eval.evalIdent, hv, Core.Res.ok]
     refine ⟨2, (w, t), m, ?_, hh, List.prefix_refl _⟩
     rw [eval]
@@ -3285,7 +3285,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     rw [hx] at this
     obtain ⟨ne, v, w, a, t, hv, ha, hl, hh⟩ := this hkx.ne_nil
     obtain ⟨vs, ws, r, u, rfl, rfl, hu, hk, hb, _, hes⟩ := hh.elems hkx
-    rw [Eval.eval, Eval.eval]
+    rw [Eval.eval, Eval.inOrder_late, Eval.both_then, Eval.eval]
     simp only [Eval.evalIdent, hv, Core.Res.ok, Core.Res.andThen]
     have hx (n : Nat) : operand p (n + 1) R (.ident s' x) = pure (.place { addr := a } [] t) := by
       unfold operand
@@ -3328,7 +3328,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     exact len_agrees calls hS hn.1 hn.2 (constLen_none (x := .ident s'' x) (fun t' ht' => by
       obtain rfl : t = t' := by simpa [staticType, ha] using ht'
       exact hh.under_sized hkx))
-      ⟨2, by rw [Eval.eval]; simp only [Eval.evalIdent, hv]; exact ⟨_, m, hx 0, hh, List.prefix_refl _⟩⟩ hkx
+      ⟨2, by eval_left; simp only [Eval.evalIdent, hv]; exact ⟨_, m, hx 0, hh, List.prefix_refl _⟩⟩ hkx
   | @lenOf s s' e k hS hΓ _ he hk ih =>
     refine .rest rfl ?_
     intro m env
@@ -3347,26 +3347,26 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @sliceFrom s e i k ki he hki hi ih ihi =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     refine slice_has (ih _ env) fun hm => Runs.up_opt ?_
     exact ihi.eval (env.mono hm) |>.imp fun _ h => h.imp fun _ _ _ h => h.index hki
   | @sliceAll s e k he ih =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     have := slice_has (s := s) (low := none) (x := some (.ok (.int 0))) (ih _ env) fun {m'} _ =>
       ⟨1, none, m', by rw [evalOpt]; rfl, rfl, List.prefix_refl _⟩
     exact this
   | @indexFrom s s' s'' x a i kx k ka ki hx hkx hka _ hki _ iha ihi =>
     intro m env
     refine index_agrees (P := fun _ => True) hki ?_ fun hm => ihi.eval (env.mono hm)
-    rw [Eval.eval]
+    eval_left
     exact typed_agrees rfl (slice_agrees (slice_var env hx hkx) fun hm => Runs.up_opt ((iha.eval (env.mono hm)).imp
       fun _ h => h.imp fun _ _ _ h => h.index hka)) fun h => h.fits
   | @indexAll s s' s'' x i kx k ki hx hkx hki _ ihi =>
     intro m env
     refine index_agrees (P := fun _ => True) hki ?_ fun hm => ihi.eval (env.mono hm)
-    rw [Eval.eval]
+    eval_left
     exact typed_agrees rfl (slice_agrees (x := some (.ok (.int 0))) (slice_var env hx hkx) fun {m'} _ =>
       ⟨1, none, m', by rw [evalOpt]; rfl, rfl, List.prefix_refl _⟩) fun h => h.fits
   | @indexOf s e i k ki he hki hi ih ihi =>
@@ -3379,12 +3379,12 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     rw [hΓ] at hn
     obtain ⟨v, w, t, n, hv, h⟩ := calls.1.1 x k hx
     obtain ⟨hh, h⟩ := h m O env.1.1 env.1.2
-    rw [Eval.eval]
+    eval_left
     simp only [Eval.evalIdent, hn.1, hv, Core.Res.lift]
     exact ⟨n, (w, t), m, h s R hn.2, hh, List.prefix_refl _⟩
   | @paren s e k _ ih =>
     intro m env
-    rw [Eval.eval]
+    eval_left
     obtain ⟨n, h⟩ := ih _ env
     refine ⟨n + 1, h.le ?_⟩
     conv => arg 2; rw [typed, operand]
@@ -3392,7 +3392,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @int s raw i hi hr =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     simp only [hi, Core.Res.lift]
     refine ⟨2, (.int i, .untypedInt), m, ?_, .const hr, List.prefix_refl _⟩
     rw [eval, operand]
@@ -3400,7 +3400,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @str s raw a ha =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     simp only [ha, Core.Res.lift]
     refine ⟨2, (.str a, .untypedString), m, ?_, .str (.inr rfl), List.prefix_refl _⟩
     rw [eval, operand]
@@ -3411,9 +3411,8 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     have ne : op ≠ "&&" ∧ op ≠ "||" := by
       constructor <;> rintro rfl <;> cases Option.some.inj ho <;> simp [opKind] at hk
     have hE : Eval.eval q f E (.binary s op l r) = (Eval.eval q f E l).andThen fun x =>
-        (Eval.eval q f E r).andThen fun y => Eval.operate o x y := by
-      rw [Eval.eval]
-      cases o <;> simp_all [opKind]
+        (Eval.eval q f E r).andThen fun y => Eval.operate o x y :=
+      Eval.eval_strict q f E s ho (by rintro rfl; simp [opKind] at hk) (by rintro rfl; simp [opKind] at hk) l r
     rw [hE]
     refine Runs.shift ?_ 2 fun n => eval_binary n R s l r ne
     refine Runs.bind (ihl.eval env) (eval_mono R l)
@@ -3427,8 +3426,8 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     have hE : ∃ o, (o = .eq ∧ op = "==" ∨ o = .ne ∧ op = "!=") ∧ Eval.eval q f E (.binary s op l r) =
         (Eval.eval q f E l).andThen fun x => (Eval.eval q f E r).andThen fun y => Eval.operate o x y := by
       rcases hop with rfl | rfl
-      · exact ⟨.eq, .inl ⟨rfl, rfl⟩, by rw [Eval.eval]; rfl⟩
-      · exact ⟨.ne, .inr ⟨rfl, rfl⟩, by rw [Eval.eval]; rfl⟩
+      · exact ⟨.eq, .inl ⟨rfl, rfl⟩, by eval_left; rfl⟩
+      · exact ⟨.ne, .inr ⟨rfl, rfl⟩, by eval_left; rfl⟩
     obtain ⟨o, ho, hE⟩ := hE
     rw [hE]
     refine Runs.bind (ihl.eval env) (eval_mono R l)
@@ -3447,9 +3446,8 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
       constructor <;> rintro rfl <;> cases ho <;> cases hk
     refine Runs.shift ?_ 2 fun n => eval_binary n R s l r hne
     have hE : Eval.eval q f E (.binary s op l r) =
-        (Eval.eval q f E l).andThen fun x => (Eval.eval q f E r).andThen fun y => Eval.operate o x y := by
-      rw [Eval.eval, ho]
-      cases o <;> first | rfl | cases hk
+        (Eval.eval q f E l).andThen fun x => (Eval.eval q f E r).andThen fun y => Eval.operate o x y :=
+      Eval.eval_strict q f E s ho (by rintro rfl; simp [opKind] at hk) (by rintro rfl; simp [opKind] at hk) l r
     rw [hE]
     refine Runs.bind (hb₁.agrees calls env (ihl.eval env)) (eval_mono R l)
       (fun _ _ _ le => .bind (eval_mono R r le) fun _ => .refl _) fun v₁ ⟨w₁, t₁⟩ m₁ hm ⟨a, ha, h₁⟩ => ?_
@@ -3458,7 +3456,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @and s l r _ _ ihl ihr =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     simp only [BinOp.ofString?]
     refine Runs.shift ?_ 2 fun n => eval_logic n R s l r (.inl rfl)
     refine Runs.bind (ihl.eval env) (eval_mono R l) (fun a _ _ le => ?_) fun v₁ w₁ m₁ hm h₁ => ?_
@@ -3482,7 +3480,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
   | @or s l r _ _ ihl ihr =>
     refine .rest rfl ?_
     intro m env
-    rw [Eval.eval]
+    eval_left
     simp only [BinOp.ofString?]
     refine Runs.shift ?_ 2 fun n => eval_logic n R s l r (.inr rfl)
     refine Runs.bind (ihl.eval env) (eval_mono R l) (fun a _ _ le => ?_) fun v₁ w₁ m₁ hm h₁ => ?_
@@ -3507,7 +3505,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     refine .rest rfl ?_
     intro m env
     have hE : Eval.eval q f E (.unary s "!" e) = (Eval.eval q f E e).andThen fun x =>
-        Core.Res.lift (Eval.unary "!" x) := by rw [Eval.eval]
+        Core.Res.lift (Eval.unary "!" x) := by eval_left
     rw [hE]
     refine Runs.shift (y := fun n => eval p n R e >>= fun a => unary p "!" a) ?_ 2 fun n => ?_
     · refine Runs.bind (ih.eval env) (eval_mono R e) (fun _ _ _ _ => .refl _) fun v w m' _ h => ?_
@@ -3526,7 +3524,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     refine .rest rfl ?_
     intro m env
     have hE : Eval.eval q f E (.unary s "-" e) = (Eval.eval q f E e).andThen fun x =>
-        Core.Res.lift (Eval.unary "-" x) := by rw [Eval.eval]
+        Core.Res.lift (Eval.unary "-" x) := by eval_left
     rw [hE]
     refine Runs.shift (y := fun n => eval p n R e >>= fun a => unary p "-" a) ?_ 2 fun n => ?_
     · refine Runs.bind (ih.eval env) (eval_mono R e) (fun _ _ _ _ => .refl _) fun v w m' _ h => ?_
@@ -3552,7 +3550,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
         (Eval.evalList q f E [e]).andThen fun
           | [.str s] => .ok (.err (tolean.Go.errorsNew s))
           | _ => none := by
-      rw [Eval.eval]
+      eval_left
       simp only [Eval.pkgCall, hn.1, hq]
       rfl
     rw [hE]
@@ -3579,7 +3577,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
         false) = (Eval.evalList q f E [format, e]).andThen fun
           | [_, .err e] => .ok (.err (tolean.Go.errorf e))
           | _ => none := by
-      rw [Eval.eval]
+      eval_left
       simp only [Eval.pkgCall, hn.1, hq, hf]
       rfl
     rw [hE]
@@ -3610,7 +3608,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
       obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hg
       obtain ⟨k, hk, _⟩ := ht i hi (by omega)
       exact mem_of_kind hk
-    rw [Eval.eval]
+    eval_left
     simp only [hq, evalElems_keyed q f E hkd]
     refine Runs.shift (y := fun n => literalFields p (n + 1) R ts (.strct ws) elts >>= fun w =>
       pure (w, t)) ?_ 4 fun n => by rw [eval_literal _ _ _ _ hT, literal_keyed n R hkd hu hz]
@@ -3643,7 +3641,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
       obtain ⟨_, h⟩ := hbs _ he
       cases h
     have hkd : Keyed (ks.map (·.1)) es (withNames ts es) := hn ▸ withNames_keyed hlt
-    rw [Eval.eval]
+    eval_left
     simp only [hq, hel]
     refine Runs.shift (y := fun n => literalFields p n R ts (.strct ws) (withNames ts es) >>=
       fun w => pure (w, t)) ?_ 3 fun n => by
@@ -3665,7 +3663,7 @@ theorem eval_located {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree
     obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
     have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
         (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
-      rw [Eval.eval]
+      eval_left
       simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
       exact callFunc_eq q f E g args hss
     rw [hE]
@@ -3686,51 +3684,5 @@ theorem eval_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgree 
     (h : Basic S Γ e k) : ∀ {m : Store}, EnvAgrees p O S.start Γ m E R →
       ∃ n, Evals p O k m (Eval.eval q f E e) (eval p n R e) :=
   fun env => (eval_located calls h).eval env
-
-/-- `e` has no part that can panic: it has no division, no index and no call. -/
-def calm : Expr → Bool
-  | .ident .. | .lit .. => true
-  | .paren _ e | .unary _ _ e | .selector _ e _ => calm e
-  | .binary _ op a b => ["+", "-", "*", "==", "!=", "<", "<=", ">", ">="].contains op && calm a && calm b
-  | _ => false
-
-theorem lift_ne_error {α : Type} (x : Option α) (e : Eval.Val) : (Core.Res.lift x : Core.Res Eval.Val α) ≠ some (.error e) := by
-  cases x <;> simp [Core.Res.lift]
-
-theorem andThen_ne_error {α β : Type} {x : Core.Res Eval.Val α} {f : α → Core.Res Eval.Val β} {e : Eval.Val}
-    (h : x ≠ some (.error e)) (hf : ∀ a, f a ≠ some (.error e)) : x.andThen f ≠ some (.error e) := by
-  rcases x with _ | v | v
-  · simp [Core.Res.andThen]
-  · exact fun h' => h (by cases h'; rfl)
-  · exact hf v
-
-theorem calm_eval (q : Eval.Program) (f : Nat) (E : Eval.Env) (x : Eval.Val) :
-    ∀ e : Expr, calm e = true → Eval.eval q f E e ≠ some (.error x)
-  | .ident _ y, _ => by
-    rw [Eval.eval, Eval.evalIdent]
-    split
-    · simp [Core.Res.ok]
-    · exact lift_ne_error _ _
-  | .lit _ k raw, _ => by
-    cases k <;> rw [Eval.eval] <;> first | exact lift_ne_error _ _ | simp
-  | .paren _ e, h => by rw [Eval.eval]; exact calm_eval q f E x e h
-  | .unary _ op e, h => by
-    rw [Eval.eval]
-    exact andThen_ne_error (calm_eval q f E x e h) fun _ => lift_ne_error _ _
-  | .selector _ e _, h => by
-    rw [Eval.eval]
-    exact andThen_ne_error (calm_eval q f E x e h) fun _ => lift_ne_error _ _
-  | .binary _ op a b, h => by
-    simp only [calm, Bool.and_eq_true, List.contains_eq_mem, List.mem_cons, List.not_mem_nil, or_false, decide_eq_true_eq] at h
-    obtain ⟨⟨hop, ha⟩, hb⟩ := h
-    rw [Eval.eval]
-    rcases hop with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      exact andThen_ne_error (calm_eval q f E x a ha) fun _ =>
-        andThen_ne_error (calm_eval q f E x b hb) fun _ => lift_ne_error _ _
-
-/-- Two expressions have the same panic if both panic, when one of them cannot. -/
-theorem calm_same {q : Eval.Program} {a b : Expr} (h : calm a = true ∨ calm b = true) (f : Nat) (E : Eval.Env)
-    (v w : Eval.Val) (ha : Eval.eval q f E a = some (.error v)) (hb : Eval.eval q f E b = some (.error w)) : v = w :=
-  h.elim (fun h => (calm_eval q f E v a h ha).elim) fun h => (calm_eval q f E w b h hb).elim
 
 end tolean.Go.Run

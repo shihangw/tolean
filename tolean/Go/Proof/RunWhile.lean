@@ -72,10 +72,10 @@ theorem eval_while {q : Eval.Program} {f : Nat} {sp sb sc sx : Span} {x : String
           | _, _ => none := by
   obtain ⟨d, hd⟩ := Option.isSome_iff_exists.mp hf
   rw [Eval.execStmt]
-  simp only [hd, hr, safe, hl, hk, List.contains_eq_mem, decide_false, Bool.not_true,
+  simp only [Eval.inOrder_toProgram, hd, hr, safe, hl, hk, List.contains_eq_mem, decide_false, Bool.not_true,
     Bool.or_self, Bool.false_eq_true, if_false, Option.bind_eq_bind, Option.bind_some,
     Option.pure_def]
-  rw [Eval.eval]
+  eval_left
   refine congrArg _ (funext fun lo => congrArg _ (funext fun hi => ?_))
   cases lo <;> try rfl
   cases hi <;> try rfl
@@ -214,9 +214,9 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
   | append h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.append h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | assignElem h1 h2 h3 h4 h5 h6 =>
+  | assignElem h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
-    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignElem h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignElem h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | compound h1 h2 h3 h4 h5 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.compound h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -490,7 +490,7 @@ theorem while_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {
       .binary rfl hk (.var hΓ (by simp)) hb
     have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) =
         some (.ok (.bool (decide (i < hi)))) := by
-      rw [Eval.eval]
+      eval_left
       simp only [BinOp.ofString?]
       rw [Eval.eval, hs]
       simp [Eval.evalIdent, hx, Eval.operate, Eval.binary, Core.Res.lift]

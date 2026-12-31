@@ -444,11 +444,12 @@ theorem Capped_link (x0 : Int) :
       some (.ok (Val.int (_root_.Consts.Capped x0))) := by
   go_link [ir, _root_.Consts.Capped]
 
-/-- `Capped` returns what the interpreter returns for the same call. -/
-theorem Capped_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Capped" [Val.int x0] =
+/-- `Capped` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Capped_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Capped" [Val.int x0] =
       some (.ok (Val.int (_root_.Consts.Capped x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Capped" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Capped" _ _ _
     (by rw [translated]; exact Capped_link x0)
 
 theorem Charge_link (x0 : Int) :
@@ -456,11 +457,12 @@ theorem Charge_link (x0 : Int) :
       some (.ok (Val.int (_root_.Consts.Charge x0))) := by
   go_link [ir, _root_.Consts.Capped, _root_.Consts.Charge]
 
-/-- `Charge` returns what the interpreter returns for the same call. -/
-theorem Charge_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Charge" [Val.int x0] =
+/-- `Charge` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Charge_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Charge" [Val.int x0] =
       some (.ok (Val.int (_root_.Consts.Charge x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Charge" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Charge" _ _ _
     (by rw [translated]; exact Charge_link x0)
 
 theorem Label_link (x0 : String) :
@@ -468,11 +470,12 @@ theorem Label_link (x0 : String) :
       some (.ok (Val.str (_root_.Consts.Label x0))) := by
   go_link [ir, _root_.Consts.Capped, _root_.Consts.Charge, _root_.Consts.Label]
 
-/-- `Label` returns what the interpreter returns for the same call. -/
-theorem Label_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Label" [Val.str x0] =
+/-- `Label` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Label_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Label" [Val.str x0] =
       some (.ok (Val.str (_root_.Consts.Label x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Label" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Label" _ _ _
     (by rw [translated]; exact Label_link x0)
 
 theorem NameOr_link (x0 : String) :
@@ -480,11 +483,12 @@ theorem NameOr_link (x0 : String) :
       some (.ok (Val.str (_root_.Consts.NameOr x0))) := by
   go_link [ir, _root_.Consts.Capped, _root_.Consts.Charge, _root_.Consts.Label, _root_.Consts.NameOr]
 
-/-- `NameOr` returns what the interpreter returns for the same call. -/
-theorem NameOr_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "NameOr" [Val.str x0] =
+/-- `NameOr` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem NameOr_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "NameOr" [Val.str x0] =
       some (.ok (Val.str (_root_.Consts.NameOr x0))) :=
-  tolean.Go.Proof.translate_sound decls order "NameOr" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "NameOr" _ _ _
     (by rw [translated]; exact NameOr_link x0)
 
 theorem Severity_link (x0 : Int) :
@@ -492,11 +496,12 @@ theorem Severity_link (x0 : Int) :
       some (.ok (Val.int (_root_.Consts.Severity x0))) := by
   go_link [ir, _root_.Consts.Capped, _root_.Consts.Charge, _root_.Consts.Label, _root_.Consts.NameOr, _root_.Consts.Severity]
 
-/-- `Severity` returns what the interpreter returns for the same call. -/
-theorem Severity_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Severity" [Val.int x0] =
+/-- `Severity` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Severity_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Severity" [Val.int x0] =
       some (.ok (Val.int (_root_.Consts.Severity x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Severity" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Severity" _ _ _
     (by rw [translated]; exact Severity_link x0)
 
 end ConstsCert

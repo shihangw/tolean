@@ -58,5 +58,5 @@
   ["semantics", "certificate:SameTally"],
   ["certificate:SameTally", "translator"]],
  "certificate":
- {"sha256": "b409f63997bec18edcf03d49f623df6c67502e3035f905e5757955afbdd2fa78",
+ {"sha256": "178b26f807e83b582655b4647d77372ed2bb409d13a760ae96bb0e629a761953",
   "path": "corpus/translate/structeq/StructeqCert.lean"}}

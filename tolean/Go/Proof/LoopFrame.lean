@@ -27,7 +27,7 @@ theorem bind_frame (env : Pure.Env) (ss : List Stmt) (s t : Eval.Env)
 
 /-- The way the body of a loop ended, as the statements say: `yield` is their
 end or a `continue`, and `done` is a `break`. -/
-theorem body_frame (p : Eval.Program) (fs : Funcs) (fuel : Nat)
+theorem body_frame (p : Eval.Ordered) (fs : Funcs) (fuel : Nat)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body)
     (sim : StmtSim p fs fuel env tail ss body)
     (s t innerT : Eval.Env) (agree : Agree s t) (scope : Scoped env s) (b : Bool)
@@ -39,7 +39,7 @@ theorem body_frame (p : Eval.Program) (fs : Funcs) (fuel : Nat)
 
 /-- This uses the real translator's no-shadowing check and its statement proof.
 The premise is successful translation, not an assumed body simulation. -/
-theorem accepted_body_frame (p : Eval.Program) (fs : Funcs) (fuel : Nat)
+theorem accepted_body_frame (p : Eval.Ordered) (fs : Funcs) (fuel : Nat)
     (ctx : Ctx) (program : ctx.program = p) (calls : CallsAgree p fs fuel)
     (laws : LoopLaw p fs fuel)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body) (budget : Nat)
@@ -116,7 +116,7 @@ theorem leave_related (env : Pure.Env) (ss : List Stmt)
 
 /-- Binding the counter adds one fresh local to the body's frame. Scope exit
 must discard that binding as well as declarations made by the body. -/
-theorem bound_body_frame (p : Eval.Program) (fs : Funcs) (fuel : Nat)
+theorem bound_body_frame (p : Eval.Ordered) (fs : Funcs) (fuel : Nat)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body)
     (index : String) (ty : Ty) (value : Eval.Val) (freshIndex : env.has index = false)
     (sim : StmtSim p fs fuel (env ++ [⟨index, ty⟩]) tail ss body)
@@ -225,7 +225,7 @@ termination_by fuel _ b => (fuel, sizeOf b)
 /-- The shared loop theorem lifts Go's success-only statement simulation.
 Unlike exact simulation, this does not require failed target calls to fail in
 the source. -/
-theorem loop_refines (p : Eval.Program) (fs : Funcs) (fuel : Nat)
+theorem loop_refines (p : Eval.Ordered) (fs : Funcs) (fuel : Nat)
     (env : Pure.Env) (ss : List Stmt) (tail : Tail) (body : IR.Body)
     (index : String) (ty : Ty) (freshIndex : env.has index = false)
     (sim : StmtSim p fs fuel (env ++ [⟨index, ty⟩]) tail ss body)
@@ -350,7 +350,7 @@ theorem eval_valueCodes (fs : Funcs) (fuel : Nat) (env : Eval.Env) (values : Lis
 
 /-- A counted loop and the statements after it mean what their source
 means, from the shared loop core's refinement. -/
-theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fuel := by
+theorem loop_law (p : Eval.Ordered) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fuel := by
   intro env tail loopTail jumps sp st loopSS rest index ty items
     loopBody next s t changes freshIndex agree scope source loopTailOk simBody simRest
   have key : ∀ out, IR.Body.exec fs fuel t
@@ -432,8 +432,8 @@ theorem loop_law (p : Eval.Program) (fs : Funcs) (fuel : Nat) : LoopLaw p fs fue
 
 /-- The body of a function, with counted loops anywhere in it, obeys the
 success-only contract of the statement translator. -/
-theorem top_sound (p : Eval.Program) (fs : Funcs) (fuel : Nat)
-    {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+theorem top_sound (p : Eval.Ordered) (fs : Funcs) (fuel : Nat)
+    {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsAgree p fs fuel)
     {env : Pure.Env} {result : Ty} {monadic : Bool} {ss : List Stmt} {body : IR.Body}
     (translated : translateTop ctx env result monadic ss = .ok body) :
     StmtSim p fs fuel env (.ret result monadic) ss body :=

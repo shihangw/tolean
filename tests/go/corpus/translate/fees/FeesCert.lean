@@ -863,11 +863,12 @@ theorem Clamp_link (x0 : Int) (x1 : Int) (x2 : Int) :
       some (.ok (Val.int (_root_.Fees.Clamp x0 x1 x2))) := by
   go_link [ir, _root_.Fees.Clamp]
 
-/-- `Clamp` returns what the interpreter returns for the same call. -/
-theorem Clamp_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Clamp" [Val.int x0, Val.int x1, Val.int x2] =
+/-- `Clamp` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Clamp_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Clamp" [Val.int x0, Val.int x1, Val.int x2] =
       some (.ok (Val.int (_root_.Fees.Clamp x0 x1 x2))) :=
-  tolean.Go.Proof.translate_sound decls order "Clamp" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Clamp" _ _ _
     (by rw [translated]; exact Clamp_link x0 x1 x2)
 
 theorem Fee_link (x0 : Int) (x1 : Int) (x2 : Int) :
@@ -875,11 +876,12 @@ theorem Fee_link (x0 : Int) (x1 : Int) (x2 : Int) :
       some (.ok (Val.int (_root_.Fees.Fee x0 x1 x2))) := by
   go_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee]
 
-/-- `Fee` returns what the interpreter returns for the same call. -/
-theorem Fee_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Fee" [Val.int x0, Val.int x1, Val.int x2] =
+/-- `Fee` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Fee_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Fee" [Val.int x0, Val.int x1, Val.int x2] =
       some (.ok (Val.int (_root_.Fees.Fee x0 x1 x2))) :=
-  tolean.Go.Proof.translate_sound decls order "Fee" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Fee" _ _ _
     (by rw [translated]; exact Fee_link x0 x1 x2)
 
 theorem Tier_link (x0 : Int) :
@@ -887,11 +889,12 @@ theorem Tier_link (x0 : Int) :
       some (.ok (Val.str (_root_.Fees.Tier x0))) := by
   go_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee, _root_.Fees.Tier]
 
-/-- `Tier` returns what the interpreter returns for the same call. -/
-theorem Tier_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Tier" [Val.int x0] =
+/-- `Tier` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Tier_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Tier" [Val.int x0] =
       some (.ok (Val.str (_root_.Fees.Tier x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Tier" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Tier" _ _ _
     (by rw [translated]; exact Tier_link x0)
 
 theorem Steps_link (x0 : Int) (x1 : Int) :
@@ -899,11 +902,12 @@ theorem Steps_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Fees.Steps x0 x1))) := by
   go_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee, _root_.Fees.Tier, _root_.Fees.Steps]
 
-/-- `Steps` returns what the interpreter returns for the same call. -/
-theorem Steps_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Steps" [Val.int x0, Val.int x1] =
+/-- `Steps` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Steps_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Steps" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Fees.Steps x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Steps" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Steps" _ _ _
     (by rw [translated]; exact Steps_link x0 x1)
 
 theorem Quote_link (x0 : Int) (x1 : Int) :
@@ -911,11 +915,12 @@ theorem Quote_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Fees.Quote x0 x1))) := by
   go_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee, _root_.Fees.Tier, _root_.Fees.Steps, _root_.Fees.Quote]
 
-/-- `Quote` returns what the interpreter returns for the same call. -/
-theorem Quote_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Quote" [Val.int x0, Val.int x1] =
+/-- `Quote` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Quote_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Quote" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Fees.Quote x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Quote" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Quote" _ _ _
     (by rw [translated]; exact Quote_link x0 x1)
 
 theorem Label_link (x0 : Int) (x1 : Bool) :
@@ -923,11 +928,12 @@ theorem Label_link (x0 : Int) (x1 : Bool) :
       some (.ok (Val.str (_root_.Fees.Label x0 x1))) := by
   go_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee, _root_.Fees.Tier, _root_.Fees.Steps, _root_.Fees.Quote, _root_.Fees.Label]
 
-/-- `Label` returns what the interpreter returns for the same call. -/
-theorem Label_cert (x0 : Int) (x1 : Bool) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Label" [Val.int x0, Val.bool x1] =
+/-- `Label` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Label_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Bool) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Label" [Val.int x0, Val.bool x1] =
       some (.ok (Val.str (_root_.Fees.Label x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Label" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Label" _ _ _
     (by rw [translated]; exact Label_link x0 x1)
 
 open tolean in
@@ -979,11 +985,12 @@ theorem Total_link (x0 : (List Int)) (x1 : Int) :
       some (.ok (Val.int (_root_.Fees.Total x0 x1))) := by
   go_loop_link [ir, _root_.Fees.Clamp, _root_.Fees.Fee, _root_.Fees.Tier, _root_.Fees.Steps, _root_.Fees.Quote, _root_.Fees.Label, _root_.Fees.Total, Total_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Total` returns what the interpreter returns for the same call. -/
-theorem Total_cert (x0 : (List Int)) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Total" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
+/-- `Total` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Total_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Total" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (.ok (Val.int (_root_.Fees.Total x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Total" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Total" _ _ _
     (by rw [translated]; exact Total_link x0 x1)
 
 end FeesCert

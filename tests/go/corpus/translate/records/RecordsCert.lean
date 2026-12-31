@@ -589,11 +589,12 @@ theorem Make_link (x0 : String) (x1 : Int) :
       some (.ok (enc.Item (_root_.Records.Make x0 x1))) := by
   go_link [ir, _root_.Records.Make, enc.Item, eq.Item]
 
-/-- `Make` returns what the interpreter returns for the same call. -/
-theorem Make_cert (x0 : String) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Make" [Val.str x0, Val.int x1] =
+/-- `Make` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Make_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Make" [Val.str x0, Val.int x1] =
       some (.ok (enc.Item (_root_.Records.Make x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Make" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Make" _ _ _
     (by rw [translated]; exact Make_link x0 x1)
 
 theorem Sell_link (x0 : _root_.Records.Item) :
@@ -601,11 +602,12 @@ theorem Sell_link (x0 : _root_.Records.Item) :
       some (.ok (enc.Item (_root_.Records.Sell x0))) := by
   go_link [ir, _root_.Records.Make, _root_.Records.Sell, enc.Item, eq.Item]
 
-/-- `Sell` returns what the interpreter returns for the same call. -/
-theorem Sell_cert (x0 : _root_.Records.Item) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sell" [enc.Item x0] =
+/-- `Sell` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sell_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Records.Item) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sell" [enc.Item x0] =
       some (.ok (enc.Item (_root_.Records.Sell x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sell" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sell" _ _ _
     (by rw [translated]; exact Sell_link x0)
 
 theorem Total_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
@@ -613,11 +615,12 @@ theorem Total_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
       some (.ok (Val.int (_root_.Records.Total x0 x1))) := by
   go_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, enc.Item, eq.Item]
 
-/-- `Total` returns what the interpreter returns for the same call. -/
-theorem Total_cert (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Total" [enc.Item x0, enc.Item x1] =
+/-- `Total` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Total_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Total" [enc.Item x0, enc.Item x1] =
       some (.ok (Val.int (_root_.Records.Total x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Total" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Total" _ _ _
     (by rw [translated]; exact Total_link x0 x1)
 
 theorem First_link (x0 : (List _root_.Records.Item)) :
@@ -625,11 +628,12 @@ theorem First_link (x0 : (List _root_.Records.Item)) :
       some (encExcept Val.str (_root_.Records.First x0)) := by
   go_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, _root_.Records.First, enc.Item, eq.Item]
 
-/-- `First` returns what the interpreter returns for the same call. -/
-theorem First_cert (x0 : (List _root_.Records.Item)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "First" [(fun xs => Val.slice (xs.map enc.Item)) x0] =
+/-- `First` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem First_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List _root_.Records.Item)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "First" [(fun xs => Val.slice (xs.map enc.Item)) x0] =
       some (encExcept Val.str (_root_.Records.First x0)) :=
-  tolean.Go.Proof.translate_sound decls order "First" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "First" _ _ _
     (by rw [translated]; exact First_link x0)
 
 theorem Pair_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
@@ -637,11 +641,12 @@ theorem Pair_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
       some (.ok ((fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Pair x0 x1))) := by
   go_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, _root_.Records.First, _root_.Records.Pair, enc.Item, eq.Item]
 
-/-- `Pair` returns what the interpreter returns for the same call. -/
-theorem Pair_cert (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pair" [enc.Item x0, enc.Item x1] =
+/-- `Pair` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pair_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pair" [enc.Item x0, enc.Item x1] =
       some (.ok ((fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Pair x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Pair" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pair" _ _ _
     (by rw [translated]; exact Pair_link x0 x1)
 
 theorem Replace_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 : Int) :
@@ -649,11 +654,12 @@ theorem Replace_link (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 :
       some (encExcept (fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Replace x0 x1 x2)) := by
   go_deep_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, _root_.Records.First, _root_.Records.Pair, _root_.Records.Replace, enc.Item, eq.Item]
 
-/-- `Replace` returns what the interpreter returns for the same call. -/
-theorem Replace_cert (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Replace" [enc.Item x0, enc.Item x1, Val.int x2] =
+/-- `Replace` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Replace_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Records.Item) (x1 : _root_.Records.Item) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Replace" [enc.Item x0, enc.Item x1, Val.int x2] =
       some (encExcept (fun xs => Val.slice (xs.map enc.Item)) (_root_.Records.Replace x0 x1 x2)) :=
-  tolean.Go.Proof.translate_sound decls order "Replace" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Replace" _ _ _
     (by rw [translated]; exact Replace_link x0 x1 x2)
 
 theorem Both_link (x0 : (List String)) (x1 : (List String)) :
@@ -661,11 +667,12 @@ theorem Both_link (x0 : (List String)) (x1 : (List String)) :
       some (.ok (Val.int (_root_.Records.Both x0 x1))) := by
   go_link [ir, _root_.Records.Make, _root_.Records.Sell, _root_.Records.Total, _root_.Records.First, _root_.Records.Pair, _root_.Records.Both, enc.Item, eq.Item]
 
-/-- `Both` returns what the interpreter returns for the same call. -/
-theorem Both_cert (x0 : (List String)) (x1 : (List String)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Both" [(fun xs => Val.slice (xs.map Val.str)) x0, (fun xs => Val.slice (xs.map Val.str)) x1] =
+/-- `Both` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Both_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List String)) (x1 : (List String)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Both" [(fun xs => Val.slice (xs.map Val.str)) x0, (fun xs => Val.slice (xs.map Val.str)) x1] =
       some (.ok (Val.int (_root_.Records.Both x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Both" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Both" _ _ _
     (by rw [translated]; exact Both_link x0 x1)
 
 end RecordsCert

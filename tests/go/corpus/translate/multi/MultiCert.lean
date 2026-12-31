@@ -598,11 +598,12 @@ theorem Swap_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.Swap x0 x1))) := by
   go_link [ir, _root_.Multi.Swap]
 
-/-- `Swap` returns what the interpreter returns for the same call. -/
-theorem Swap_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Swap" [Val.int x0, Val.int x1] =
+/-- `Swap` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Swap_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Swap" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.Swap x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Swap" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Swap" _ _ _
     (by rw [translated]; exact Swap_link x0 x1)
 
 theorem SumDiff_link (x0 : Int) (x1 : Int) :
@@ -610,11 +611,12 @@ theorem SumDiff_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.SumDiff x0 x1))) := by
   go_link [ir, _root_.Multi.Swap, _root_.Multi.SumDiff]
 
-/-- `SumDiff` returns what the interpreter returns for the same call. -/
-theorem SumDiff_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "SumDiff" [Val.int x0, Val.int x1] =
+/-- `SumDiff` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem SumDiff_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "SumDiff" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.SumDiff x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "SumDiff" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "SumDiff" _ _ _
     (by rw [translated]; exact SumDiff_link x0 x1)
 
 theorem Triple_link (x0 : Int) (x1 : String) :
@@ -622,11 +624,12 @@ theorem Triple_link (x0 : Int) (x1 : String) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.pair (Val.bool t.2.1) (Val.str t.2.2)))) (_root_.Multi.Triple x0 x1))) := by
   go_link [ir, _root_.Multi.Swap, _root_.Multi.SumDiff, _root_.Multi.Triple]
 
-/-- `Triple` returns what the interpreter returns for the same call. -/
-theorem Triple_cert (x0 : Int) (x1 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Triple" [Val.int x0, Val.str x1] =
+/-- `Triple` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Triple_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Triple" [Val.int x0, Val.str x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.pair (Val.bool t.2.1) (Val.str t.2.2)))) (_root_.Multi.Triple x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Triple" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Triple" _ _ _
     (by rw [translated]; exact Triple_link x0 x1)
 
 theorem Rotate_link (x0 : Int) (x1 : Int) (x2 : Int) :
@@ -634,11 +637,12 @@ theorem Rotate_link (x0 : Int) (x1 : Int) (x2 : Int) :
       some (.ok (Val.int (_root_.Multi.Rotate x0 x1 x2))) := by
   go_link [ir, _root_.Multi.Swap, _root_.Multi.SumDiff, _root_.Multi.Triple, _root_.Multi.Rotate]
 
-/-- `Rotate` returns what the interpreter returns for the same call. -/
-theorem Rotate_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Rotate" [Val.int x0, Val.int x1, Val.int x2] =
+/-- `Rotate` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Rotate_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Rotate" [Val.int x0, Val.int x1, Val.int x2] =
       some (.ok (Val.int (_root_.Multi.Rotate x0 x1 x2))) :=
-  tolean.Go.Proof.translate_sound decls order "Rotate" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Rotate" _ _ _
     (by rw [translated]; exact Rotate_link x0 x1 x2)
 
 theorem Combine_link (x0 : Int) (x1 : Int) :
@@ -646,11 +650,12 @@ theorem Combine_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Multi.Combine x0 x1)) := by
   go_link [ir, _root_.Multi.Swap, _root_.Multi.SumDiff, _root_.Multi.Triple, _root_.Multi.Rotate, _root_.Multi.Combine]
 
-/-- `Combine` returns what the interpreter returns for the same call. -/
-theorem Combine_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Combine" [Val.int x0, Val.int x1] =
+/-- `Combine` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Combine_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Combine" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Multi.Combine x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Combine" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Combine" _ _ _
     (by rw [translated]; exact Combine_link x0 x1)
 
 theorem Again_link (x0 : Int) (x1 : Int) :
@@ -658,11 +663,12 @@ theorem Again_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.Again x0 x1))) := by
   go_link [ir, _root_.Multi.Swap, _root_.Multi.SumDiff, _root_.Multi.Triple, _root_.Multi.Rotate, _root_.Multi.Combine, _root_.Multi.Again]
 
-/-- `Again` returns what the interpreter returns for the same call. -/
-theorem Again_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Again" [Val.int x0, Val.int x1] =
+/-- `Again` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Again_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Again" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Multi.Again x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Again" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Again" _ _ _
     (by rw [translated]; exact Again_link x0 x1)
 
 end MultiCert

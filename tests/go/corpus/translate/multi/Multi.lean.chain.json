@@ -98,5 +98,5 @@
   ["semantics", "certificate:Again"],
   ["certificate:Again", "translator"]],
  "certificate":
- {"sha256": "f7925db01bb154941a30644aed1541c4cb4ba95430857ba5556be3379929bdd6",
+ {"sha256": "6c01b577e422e76bd82dcc59c0f9b8e46bebb1822dbc3450be9916b59c3d2af7",
   "path": "corpus/translate/multi/MultiCert.lean"}}

@@ -508,11 +508,12 @@ theorem Tally_link (x0 : (List Int)) :
       some (.ok (enc.Acc (_root_.Loopstructs.Tally x0))) := by
   go_loop_link [ir, _root_.Loopstructs.Tally, enc.Acc, enc.Point, eq.Acc, eq.Point, Tally_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Acc, dec.Point]
 
-/-- `Tally` returns what the interpreter returns for the same call. -/
-theorem Tally_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Tally" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Tally` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Tally_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Tally" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (enc.Acc (_root_.Loopstructs.Tally x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Tally" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Tally" _ _ _
     (by rw [translated]; exact Tally_link x0)
 
 open tolean in
@@ -564,11 +565,12 @@ theorem Spread_link (x0 : (List _root_.Loopstructs.Point)) :
       some (.ok (Val.int (_root_.Loopstructs.Spread x0))) := by
   go_loop_link [ir, _root_.Loopstructs.Tally, _root_.Loopstructs.Spread, enc.Acc, enc.Point, eq.Acc, eq.Point, Tally_loop1, Spread_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Acc, dec.Point]
 
-/-- `Spread` returns what the interpreter returns for the same call. -/
-theorem Spread_cert (x0 : (List _root_.Loopstructs.Point)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Spread" [(fun xs => Val.slice (xs.map enc.Point)) x0] =
+/-- `Spread` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Spread_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List _root_.Loopstructs.Point)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Spread" [(fun xs => Val.slice (xs.map enc.Point)) x0] =
       some (.ok (Val.int (_root_.Loopstructs.Spread x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Spread" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Spread" _ _ _
     (by rw [translated]; exact Spread_link x0)
 
 open tolean in
@@ -627,11 +629,12 @@ theorem Furthest_link (x0 : (List _root_.Loopstructs.Point)) :
       some (.ok (enc.Point (_root_.Loopstructs.Furthest x0))) := by
   go_loop_link [ir, _root_.Loopstructs.Tally, _root_.Loopstructs.Spread, _root_.Loopstructs.Furthest, enc.Acc, enc.Point, eq.Acc, eq.Point, Tally_loop1, Spread_loop1, Furthest_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Acc, dec.Point]
 
-/-- `Furthest` returns what the interpreter returns for the same call. -/
-theorem Furthest_cert (x0 : (List _root_.Loopstructs.Point)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Furthest" [(fun xs => Val.slice (xs.map enc.Point)) x0] =
+/-- `Furthest` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Furthest_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List _root_.Loopstructs.Point)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Furthest" [(fun xs => Val.slice (xs.map enc.Point)) x0] =
       some (.ok (enc.Point (_root_.Loopstructs.Furthest x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Furthest" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Furthest" _ _ _
     (by rw [translated]; exact Furthest_link x0)
 
 end LoopstructsCert

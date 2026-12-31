@@ -326,15 +326,15 @@ variable (decls : List Decl) (order : List String)
 
 /-- The body of a function of the output, run with calls that agree, ends as
 the body of the source's function does, when it returns or panics. -/
-theorem body_agree (fuel : Nat)
-    (hc : CallsAgree (Eval.program decls) (IR.functions ((translateFuncs decls order).map (·.1))) fuel)
+theorem body_agree (late : Expr → Bool) (fuel : Nat)
+    (hc : CallsAgree ((Eval.program decls).ordered late) (IR.functions ((translateFuncs decls order).map (·.1))) fuel)
     {f : String} {psO : List String} {b : IR.Body} {vs : List Val}
     (hl : (IR.functions ((translateFuncs decls order).map (·.1))).lookup ⟨"", f⟩ = some (psO, b))
     (hlen : psO.length = vs.length) :
     ∃ ps st, (Eval.program decls).funcs.lookup f = some (ps, st) ∧ ps.length = vs.length ∧
       ∀ o, IR.Body.exec (IR.functions ((translateFuncs decls order).map (·.1))) fuel
           (psO.zip vs).reverse b = some o → (∀ ρ, o ≠ .normal ρ) →
-        Eval.execStmt (Eval.program decls) fuel (ps.zip vs).reverse st = some o := by
+        Eval.execStmt ((Eval.program decls).ordered late) fuel (ps.zip vs).reverse st = some o := by
   obtain ⟨n, params, ret, b'', hmem, hkey, hx⟩ := lookup_functions hl
   simp only [DeclRef.mk.injEq, true_and] at hkey
   subst hkey
@@ -353,7 +353,7 @@ theorem body_agree (fuel : Nat)
   simp only [IR.Decl.function.injEq] at hdecl
   obtain ⟨rfl, rfl, -, rfl⟩ := hdecl
   rw [hsig] at hfind
-  have hsim := top_sound (Eval.program decls) _ fuel (ctx := ⟨Eval.program decls, ks⟩) rfl hc hstmts
+  have hsim := top_sound ((Eval.program decls).ordered late) _ fuel (ctx := ⟨Eval.program decls, ks⟩) rfl hc hstmts
   have hps : List.map (fun x => x.fst) (List.map (fun x : String × Ty => (x.1, x.2.lean)) ps) =
       ps.map (·.1) := by simp
   rw [hps] at hlen ⊢
@@ -372,7 +372,7 @@ theorem body_agree (fuel : Nat)
 
 /-- Every call of the output agrees with the interpreter, by induction on the
 fuel: a call at `fuel + 1` runs a body whose calls have `fuel`. -/
-theorem calls_agree : ∀ fuel, CallsAgree (Eval.program decls)
+theorem calls_agree (late : Expr → Bool) : ∀ fuel, CallsAgree ((Eval.program decls).ordered late)
     (IR.functions ((translateFuncs decls order).map (·.1))) fuel
   | 0 => ⟨rfl, fun f vs r h => by simp [callR] at h⟩
   | fuel + 1 => ⟨rfl, fun f vs r h => by
@@ -382,7 +382,7 @@ theorem calls_agree : ∀ fuel, CallsAgree (Eval.program decls)
     | some x =>
       obtain ⟨psO, b⟩ := x
       by_cases hlen : psO.length = vs.length
-      · obtain ⟨ps, st, hl', hlen', hst⟩ := body_agree decls order fuel (calls_agree fuel) hl hlen
+      · obtain ⟨ps, st, hl', hlen', hst⟩ := body_agree decls order late fuel (calls_agree late fuel) hl hlen
         cases hex : IR.Body.exec (IR.functions ((translateFuncs decls order).map (·.1))) fuel
             (psO.zip vs).reverse b with
         | none => simp [hl, hlen, hex] at h
@@ -394,28 +394,32 @@ theorem calls_agree : ∀ fuel, CallsAgree (Eval.program decls)
           | ret v =>
             simp [hl, hlen, hex] at h
             subst h
-            simp [callS, hl', hlen', hst _ hex (fun _ h => by cases h)]
+            have hr := hst _ hex (fun _ h => by cases h)
+            simp only [Eval.Program.ordered] at hr
+            simp [callS, Eval.Program.ordered, hl', hlen', hr]
           | panic x =>
             simp [hl, hlen, hex] at h
             subst h
-            simp [callS, hl', hlen', hst _ hex (fun _ h => by cases h)]
+            have hr := hst _ hex (fun _ h => by cases h)
+            simp only [Eval.Program.ordered] at hr
+            simp [callS, Eval.Program.ordered, hl', hlen', hr]
       · simp [hl, hlen] at h⟩
 
 /-- The pure functions that the translator writes as IR mean what the
 source's functions mean: a call of one of them returns a value or panics only
 when the interpreter returns the same value or panics in the same way
-for the same call. -/
-theorem translate_sound (name : String) (args : List Val) (fuel : Nat) (r : Except Val Val)
+for the same call, in every order of evaluation `late`. -/
+theorem translate_sound (late : Expr → Bool) (name : String) (args : List Val) (fuel : Nat) (r : Except Val Val)
     (hv : IR.runIn (IR.functions ((translateFuncs decls order).map (·.1))) ⟨"", name⟩ args fuel =
       some r) :
-    Eval.runIn (Eval.program decls) name args fuel = some r := by
+    Eval.runIn ((Eval.program decls).ordered late) name args fuel = some r := by
   simp only [IR.runIn] at hv
   cases hl : (IR.functions ((translateFuncs decls order).map (·.1))).lookup ⟨"", name⟩ with
   | none => simp [hl] at hv
   | some x =>
     obtain ⟨psO, b⟩ := x
     by_cases hlen : psO.length = args.length
-    · obtain ⟨ps, st, hl', hlen', hst⟩ := body_agree decls order fuel (calls_agree decls order fuel) hl hlen
+    · obtain ⟨ps, st, hl', hlen', hst⟩ := body_agree decls order late fuel (calls_agree decls order late fuel) hl hlen
       cases hex : IR.Body.exec (IR.functions ((translateFuncs decls order).map (·.1))) fuel
           (psO.zip args).reverse b with
       | none => simp [hl, hlen, hex] at hv
@@ -427,11 +431,15 @@ theorem translate_sound (name : String) (args : List Val) (fuel : Nat) (r : Exce
         | ret v =>
           simp [hl, hlen, hex] at hv
           subst hv
-          simp [Eval.runIn, hl', hlen', hst _ hex (fun _ h => by cases h)]
+          have hr := hst _ hex (fun _ h => by cases h)
+          simp only [Eval.Program.ordered] at hr
+          simp [Eval.runIn, Eval.Program.ordered, hl', hlen', hr]
         | panic x =>
           simp [hl, hlen, hex] at hv
           subst hv
-          simp [Eval.runIn, hl', hlen', hst _ hex (fun _ h => by cases h)]
+          have hr := hst _ hex (fun _ h => by cases h)
+          simp only [Eval.Program.ordered] at hr
+          simp [Eval.runIn, Eval.Program.ordered, hl', hlen', hr]
     · simp [hl, hlen] at hv
 
 end tolean.Go.Proof

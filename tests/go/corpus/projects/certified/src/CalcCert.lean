@@ -370,11 +370,12 @@ theorem Clamp_link (x0 : Int) (x1 : Int) (x2 : Int) :
       some (.ok (Val.int (_root_.Calc.Clamp x0 x1 x2))) := by
   go_link [ir, _root_.Calc.Clamp]
 
-/-- `Clamp` returns what the interpreter returns for the same call. -/
-theorem Clamp_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Clamp" [Val.int x0, Val.int x1, Val.int x2] =
+/-- `Clamp` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Clamp_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Clamp" [Val.int x0, Val.int x1, Val.int x2] =
       some (.ok (Val.int (_root_.Calc.Clamp x0 x1 x2))) :=
-  tolean.Go.Proof.translate_sound decls order "Clamp" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Clamp" _ _ _
     (by rw [translated]; exact Clamp_link x0 x1 x2)
 
 theorem Share_link (x0 : Int) (x1 : Int) :
@@ -382,11 +383,12 @@ theorem Share_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Calc.Share x0 x1)) := by
   go_link [ir, _root_.Calc.Clamp, _root_.Calc.Share]
 
-/-- `Share` returns what the interpreter returns for the same call. -/
-theorem Share_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Share" [Val.int x0, Val.int x1] =
+/-- `Share` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Share_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Share" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Calc.Share x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Share" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Share" _ _ _
     (by rw [translated]; exact Share_link x0 x1)
 
 theorem Label_link (x0 : Int) :
@@ -394,11 +396,12 @@ theorem Label_link (x0 : Int) :
       some (.ok (Val.str (_root_.Calc.Label x0))) := by
   go_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label]
 
-/-- `Label` returns what the interpreter returns for the same call. -/
-theorem Label_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Label" [Val.int x0] =
+/-- `Label` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Label_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Label" [Val.int x0] =
       some (.ok (Val.str (_root_.Calc.Label x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Label" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Label" _ _ _
     (by rw [translated]; exact Label_link x0)
 
 open tolean in
@@ -442,11 +445,12 @@ theorem Sum_link (x0 : Int) :
       some (.ok (Val.int (_root_.Calc.Sum x0))) := by
   go_loop_link [ir, _root_.Calc.Clamp, _root_.Calc.Share, _root_.Calc.Label, _root_.Calc.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [Val.int x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [Val.int x0] =
       some (.ok (Val.int (_root_.Calc.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 end CalcCert
