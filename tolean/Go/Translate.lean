@@ -2431,6 +2431,8 @@ def transType (td : TypeDef) : TM String := do
     let mut basic := true
     let mut names := []
     for (fname, ty) in structFieldNames fields do
+      if Pure.structureNames.contains fname then
+        fail ty.span s!"a field cannot have the name '{fname}', which Lean declares for every structure; choose another name"
       let t ← match ty with
         | .mapType pos k v => do
           unless (← get).mapOwners.contains td.name do fail pos "this type is not supported"

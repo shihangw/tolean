@@ -197,6 +197,14 @@ have: one that `nameOK` accepts, a keyword that the printer quotes, or one of
 `freeHere`. -/
 def bindOK (name : String) : Bool := nameOK name || quotedOK name || freeHere.contains name
 
+/-- Names that Lean declares in the namespace of a structure, so that a field
+cannot have one. Neither path of the translator writes such a field. -/
+def structureNames : List String :=
+  ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "ctorIdx",
+    "_sizeOf_1", "_sizeOf_inst"]
+
+def fieldOK (name : String) : Bool := bindOK name && !structureNames.contains name
+
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty
   | "int" => some .int
@@ -248,7 +256,7 @@ def fieldTys (ctx : Ctx) : List (String × Expr) → Option (List (String × Ty)
   | [] => some []
   | (f, te) :: fs => do
     let t ← basicTypeOf ctx te
-    if bindOK f then return (f, t) :: (← fieldTys ctx fs) else none
+    if fieldOK f then return (f, t) :: (← fieldTys ctx fs) else none
 
 /-- The fields of a struct type, with their types, when the type has a name
 that the output may use, its fields have distinct names, and `fieldTys`

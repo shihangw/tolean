@@ -229,7 +229,9 @@ A parameter without a name, as in `func Ignore(int) int`, still takes an
 argument. The output names it `_`, as the interpreter binds it. A function,
 a struct type, a field, a parameter or a local whose name Lean reads as a
 keyword, such as `partial`, is written quoted, as `«partial»`. The corpus
-package `keywords` shows this.
+package `keywords` shows this. A field cannot be
+named `mk`, `rec`, `casesOn` or another name that Lean declares for every
+structure, and Tolean refuses such a package.
 
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
