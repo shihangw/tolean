@@ -18,4 +18,14 @@ def Add («repeat» : Int) («matches» : Int) : Int :=
 def End (p : Pause) : Int := Id.run do
   return p.«until»
 
+def Total («reprove» : List Int) : Int :=
+  let «throwError» := (0 : Int)
+  let «throwError» :=
+    List.foldl
+      (fun («throwError» : Int) («test_extern» : Int) =>
+        let «throwError» := (Go.wrap64 («throwError» + «test_extern»))
+        «throwError»)
+      «throwError» «reprove»
+  «throwError»
+
 end Keywords

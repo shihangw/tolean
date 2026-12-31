@@ -41,7 +41,7 @@ def leanReserved : List String :=
    "nofun", "nomatch", "noncomputable", "nonrec", "notation", "omit", "opaque", "partial",
    "postfix", "prefix", "public", "renaming", "scoped", "set_option", "show_term", "sorry",
    "suffices", "syntax", "termination_by", "unif_hint", "unsafe", "using",
-   -- The other words that a file reads as keywords without any import.
+   -- The other words that Lean reads as keywords in a file without imports.
    -- `tests/go/Reserved.lean` fails when a new toolchain adds one.
    "StateRefT", "add_decl_doc", "assert_not_exists", "assert_not_imported", "bif", "break",
    "builtin_cbv_simproc", "builtin_cbv_simproc_decl", "builtin_dsimproc", "builtin_dsimproc_decl",
@@ -61,6 +61,17 @@ def leanReserved : List String :=
    "tactic_extension", "tactic_name", "tactic_tag", "throwNamedError", "throwNamedErrorAt",
    "trailing_parser", "try", "unseal", "until", "while", "with_weak_namespace",
    "without_expected_type"]
+
+/-- The other words that Lean reads as keywords in a file that imports Lean's
+own modules, as a certificate and the output of a recursive function do. The
+output quotes them everywhere, so a source name may be one. -/
+def leanImported : List String :=
+  ["declare_command_config_elab", "declare_config_elab", "declare_config_getter",
+   "declare_eval_bin", "declare_eval_bin_bitwise", "declare_eval_bin_bool_pred",
+   "declare_sint_simprocs", "declare_uint_simprocs", "elab_stx_quot", "register_builtin_option",
+   "register_grind_attr", "register_label_attr", "register_linter_set", "register_option",
+   "register_parser_alias", "register_simp_attr", "register_sym_simp_attr", "reprove",
+   "show_panel_widgets", "test_extern", "throwError", "throwErrorAt"]
 
 /-- A Lean type in the output. `T` holds the types that a language adds. -/
 inductive Ty (T : Type) where
@@ -1038,9 +1049,11 @@ structure Names where
 /-- What the output writes after `match` and before the value. -/
 def Names.matchBinder (names : Names) : String := if names.matchHyp then "_h' : " else ""
 
-/-- A source identifier that Lean would otherwise read as a keyword. -/
+/-- A source identifier, in quotes when Lean would not read it as a name: a
+keyword, or a name with `$`, which TypeScript allows. -/
 def identName (name : String) : String :=
-  if leanReserved.contains name then s!"«{name}»" else name
+  if leanReserved.contains name || leanImported.contains name || name.contains '$' then s!"«{name}»"
+  else name
 
 /-- How the output writes the declaration `r`, and the name under which it
 binds the type parameter when it is generic over it. -/

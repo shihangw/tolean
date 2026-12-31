@@ -169,7 +169,7 @@ def stmtFuel : Nat := 4096
 translation uses, so that a Go name must be quoted as `«name»` to be one.
 Both paths of the translator read this list. -/
 def leanKeywords : List String :=
-  tolean.IR.leanReserved ++ ["this", "rest", "pure"]
+  tolean.IR.leanReserved ++ tolean.IR.leanImported ++ ["this", "rest", "pure"]
 
 /-- Names that the output of this part may not bind. They are the names that
 would need quotes, the Lean names that the output uses, and Go's predeclared
@@ -182,7 +182,8 @@ def takenNames : List String :=
 /-- Lean keywords that the printer quotes as `«name»` (`IR.identName`), so a
 Go name may be one. -/
 def quotedOK (name : String) : Bool :=
-  tolean.IR.leanReserved.contains name && !["_root_", "Type", "Prop", "Sort"].contains name
+  (tolean.IR.leanReserved.contains name || tolean.IR.leanImported.contains name) &&
+    !["_root_", "Type", "Prop", "Sort"].contains name
 
 def nameOK (name : String) : Bool := !takenNames.contains name
 

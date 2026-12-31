@@ -14,3 +14,11 @@ func Add(repeat int, matches int) int {
 func End(p Pause) int {
 	return p.until
 }
+
+func Total(reprove []int) int {
+	throwError := 0
+	for _, test_extern := range reprove {
+		throwError += test_extern
+	}
+	return throwError
+}
