@@ -1188,7 +1188,7 @@ def Ty.print [PrintTy T] (names : Names) : Ty T → String
     | (name, Option.none) => name
   | .tag _ => PrintTy.string (T := T) names
   | .tuple ts => "(" ++ " × ".intercalate (Ty.printList names ts) ++ ")"
-  | .param name => name
+  | .param name => identName name
   | .app ref args =>
     let (name, generic) := names.ref ref
     let number := if generic.isSome then s!" {names.typeParam}" else ""
@@ -1544,7 +1544,8 @@ def Expr.print (names : Names) : Expr T E → String
   | .listMethod method items callback _ => Id.run do
     let some (param, elem) := callback.param? 0 | return "<invalid callback: missing argument 0>"
     let body := callback.body
-    let fn := s!"(fun ({identName param} : {elem.print names}) => {body.print names})"
+    let param := identName param
+    let fn := s!"(fun ({param} : {elem.print names}) => {body.print names})"
     let xs := argument (items.print names)
     return match method with
     | .map => s!"({leanName names "List.map"} {fn} {xs})"
@@ -1555,6 +1556,7 @@ def Expr.print (names : Names) : Expr T E → String
     | .mapIdx index =>
       -- The function takes the position as a `Nat` and binds it again under
       -- the same name, as a value of the type the language gives an index.
+      let index := identName index
       let value := PrintTy.indexValue (T := T) names index
       let fn := s!"(fun ({index} : {leanName names "Nat"}) ({param} : {elem.print names}) => " ++
         s!"let {index} := {value}; {body.print names})"
@@ -1568,12 +1570,12 @@ def Expr.print (names : Names) : Expr T E → String
     | .sortWith other =>
       let elemTy := elem.print names
       PrintTy.sortCall (T := T) names
-        s!"(fun ({param} : {elemTy}) ({other} : {elemTy}) => {body.print names})" xs
+        s!"(fun ({param} : {elemTy}) ({identName other} : {elemTy}) => {body.print names})" xs
   | .listFold items init callback _ => Id.run do
     let some (acc, accType) := callback.param? 0 | return "<invalid callback: missing accumulator>"
     let some (param, elem) := callback.param? 1 | return "<invalid callback: missing element>"
     let body := callback.body
-    let fn := s!"(fun ({acc} : {accType.print names}) ({param} : {elem.print names}) => {body.print names})"
+    let fn := s!"(fun ({identName acc} : {accType.print names}) ({identName param} : {elem.print names}) => {body.print names})"
     return s!"({leanName names "List.foldl"} {fn} {argument (init.print names)} {argument (items.print names)})"
   | .structUpdate base fields =>
     if fields.isEmpty then base.print names
@@ -1884,7 +1886,7 @@ def printFunction (names : Names) (name : String) (params : List (String × Ty T
   -- The type parameters, in the order that the parameters name them. The
   -- translator refuses one that no parameter's type names.
   let vars := (Ty.typeVarsList (params.map (·.2) ++ [ret])).eraseDups
-  let generic := if vars.isEmpty then generic else generic ++ " {" ++ " ".intercalate vars ++ " : Type}"
+  let generic := if vars.isEmpty then generic else generic ++ " {" ++ " ".intercalate (vars.map identName) ++ " : Type}"
   -- An optional parameter defaults to `none`, so that a claim may leave
   -- it out, as a call in the source may.
   let leanParams := params.map fun (param, type) =>
@@ -1905,10 +1907,10 @@ def Decl.print (names : Names) : Decl T E → String
     s!"def {identName name}{generic} : {type.print names} :=\n  {value.print names}"
   | .struct name typeParams fields =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))
+    let generic := generic ++ String.join (typeParams.map fun v => s!" ({identName v} : Type)")
     -- A tag field never changes, so the structure leaves it out.
     let kept := fields.filter fun (_, type) => !(type matches .tag _)
-    "\n".intercalate (s!"structure {name}{generic} where" ::
+    "\n".intercalate (s!"structure {identName name}{generic} where" ::
       kept.map fun (field, type) =>
         let default := match type with
           | .optional (.option _) => s!" := {leanName names "JSNullish"}.undefined"
@@ -1917,17 +1919,17 @@ def Decl.print (names : Names) : Decl T E → String
         s!"  {identName field} : {type.print names}{default}")
   | .tagged name _ members =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    "\n".intercalate (s!"inductive {name}{generic} where" ::
+    "\n".intercalate (s!"inductive {identName name}{generic} where" ::
       members.map fun (tag, type) => s!"  | {memberName tag} (value : {type.print names})")
   | .enum name members =>
-    "\n".intercalate (s!"inductive {name} where" ::
+    "\n".intercalate (s!"inductive {identName name} where" ::
       members.map (s!"  | {memberName ·}") ++
       [s!"deriving {leanName names "DecidableEq"}, {leanName names "Repr"}"])
   | .errors name members =>
     let generic := if names.generic then s!" ({names.typeParam} : Type)" else ""
-    "\n".intercalate (s!"inductive {name}{generic} where" ::
+    "\n".intercalate (s!"inductive {identName name}{generic} where" ::
       members.map fun (tag, fields) =>
-        s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({f} : {t.print names})"))
+        s!"  | {memberName tag}" ++ String.join (fields.map fun (f, t) => s!" ({identName f} : {t.print names})"))
   | .lift source target l =>
     let generic := if names.generic then PrintTy.binders (T := T) names else ""
     let arms := if l.cases.isEmpty then ["  | value => .error value"] else
@@ -1937,8 +1939,8 @@ def Decl.print (names : Names) : Decl T E → String
     "\n".intercalate (s!"def {identName l.ref.name}{generic} : {source.print names} → {target.print names}" :: arms)
   | .alias name typeParams type =>
     let generic := if type.namesParam names then s!" ({names.typeParam} : Type)" else ""
-    let generic := generic ++ String.join (typeParams.map (s!" ({·} : Type)"))
-    s!"abbrev {name}{generic} := {type.print names}"
+    let generic := generic ++ String.join (typeParams.map fun v => s!" ({identName v} : Type)")
+    s!"abbrev {identName name}{generic} := {type.print names}"
   -- Each function that a call lifted out comes first, once.
   | .function name params ret body =>
     let lifted := body.lifted.foldl (fun acc f => if acc.any (·.1 == f.1) then acc else acc ++ [f]) []
