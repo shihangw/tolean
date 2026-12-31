@@ -821,7 +821,9 @@ writes the Lean name in full from the root, as `_root_.List` or
 it by the name in the source. The number type parameter is `N`, or `N1`,
 `N2` and so on when the file uses `N`. Both translators follow this rule, and
 `corpus/translate/leanNames.ts` checks it. A Lean keyword, such as `def` or
-`where`, is still refused as a name.
+`where`, is still refused as a name. The name of a declaration or of a type
+parameter cannot contain `$`, because Lean allows it only in a quoted name and
+a certificate builds other names from this one.
 
 ### Imports
 

@@ -6181,8 +6181,10 @@ def declareTopLevel (s : Span) (name : String) : TM Unit := do
     reject s s!"'{name}' is declared twice"
   -- A declaration of the module hides the global of the same name, and the
   -- subset reads these names as the globals.
-  if isGlobalName name then
-    reject s s!"'{name}' would hide the global {name}; choose another name"
+  -- The certificate builds names such as `encodeItem` from this one.
+  if isGlobalName name || name.toList.contains '$' then
+    reject s (if isGlobalName name then s!"'{name}' would hide the global {name}; choose another name"
+      else s!"the name '{name}' of a declaration has a '$', which Lean does not allow; choose another name")
 
 mutual
 
@@ -6217,6 +6219,8 @@ def checkTypeParams (s : Span) (named : String → Bool) (seen : List String) : 
   | [] => return ()
   | v :: vs => do
     let _ ← checkName s v
+    if v.toList.contains '$' then
+      reject s s!"the type parameter '{v}' has a '$', which Lean does not allow; choose another name"
     if seen.contains v then reject s s!"the type parameter '{v}' is declared twice"
     if (← get).taken v || (← get).constants.any (·.name == v) then
       reject s s!"the type parameter '{v}' would hide the type or function {v} in Lean; choose another name"

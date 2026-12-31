@@ -173,8 +173,9 @@ def leanKeywords : List String :=
 
 /-- Names that the output of this part may not bind. They are the names that
 would need quotes, the Lean names that the output uses, and Go's predeclared
-names, whose meaning a local would change. This part never quotes a name. It
-refuses the function instead, and the older string translation writes it. -/
+names, whose meaning a local would change. For a name that `quotedOK` does not
+accept either, this part refuses the function, and the older string
+translation writes it. -/
 def takenNames : List String :=
   leanKeywords ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
@@ -187,9 +188,8 @@ def quotedOK (name : String) : Bool :=
 
 def nameOK (name : String) : Bool := !takenNames.contains name
 
-/-- A name that a function, a parameter or a local may have: one that
-`nameOK` accepts, or a keyword that the printer quotes. A field keeps to
-`nameOK`, because the printer writes field names as they are. -/
+/-- A name that a function, a struct type, a field, a parameter or a local may
+have: one that `nameOK` accepts, or a keyword that the printer quotes. -/
 def bindOK (name : String) : Bool := nameOK name || quotedOK name
 
 /-- The type of the subset that a predeclared type name names. -/
@@ -243,14 +243,14 @@ def fieldTys (ctx : Ctx) : List (String × Expr) → Option (List (String × Ty)
   | [] => some []
   | (f, te) :: fs => do
     let t ← basicTypeOf ctx te
-    if nameOK f then return (f, t) :: (← fieldTys ctx fs) else none
+    if bindOK f then return (f, t) :: (← fieldTys ctx fs) else none
 
 /-- The fields of a struct type, with their types, when the type has a name
 that the output may use, its fields have distinct names, and `fieldTys`
 gives their types. -/
 def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) := do
   let fields ← ctx.program.structs.lookup name
-  if nameOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
+  if bindOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
 
 /-- Whether a value of type `t` holds an error: the type `error`, or a struct
 with such a field. Without fuel the answer is yes, which refuses. -/

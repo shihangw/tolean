@@ -9,6 +9,23 @@ open tolean.Go.Eval (Val)
 
 set_option maxRecDepth 20000
 
+/-- The value of a `Pause` in the interpreter. -/
+def enc.Pause (v : _root_.Keywords.Pause) : Val :=
+  .strct [("until", Val.int v.«until»)]
+
+/-- Two `Pause`s are equal when their fields are. -/
+theorem eq.Pause (a b : _root_.Keywords.Pause) :
+    decide (a = b) = (decide (a.«until» = b.«until»)) := by
+  cases a; cases b; simp
+
+/-- The `Pause` that a value of the interpreter holds. -/
+def dec.Pause : Val → _root_.Keywords.Pause
+  | .strct [(_, v0)] => { «until» := tolean.Go.Certify.decInt v0 }
+  | _ => default
+
+@[simp] theorem dec.Pause_enc.Pause (v : _root_.Keywords.Pause) : dec.Pause (enc.Pause v) = v := by
+  cases v; simp [dec.Pause, enc.Pause]
+
 /-- The declarations of the package, as the parser read them. -/
 def decls : List tolean.Go.Syntax.Decl :=
   [tolean.Go.Syntax.Decl.gen
@@ -183,6 +200,11 @@ def ir : List tolean.Go.IR.Decl :=
             (tolean.IR.Expr.var "matches")])
        (tolean.IR.Body.value (tolean.IR.Expr.var "exists"))),
    tolean.IR.Decl.function
+     "End"
+     [("p", tolean.IR.Ty.struct { file := "", name := "Pause" })]
+     (tolean.IR.Ty.int)
+     (tolean.IR.Body.value (tolean.IR.Expr.field (tolean.IR.Expr.var "p") false "until")),
+   tolean.IR.Decl.function
      "Total"
      [("reprove", tolean.IR.Ty.list (tolean.IR.Ty.int))]
      (tolean.IR.Ty.int)
@@ -217,7 +239,7 @@ theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir
 theorem Add_link (x0 : Int) (x1 : Int) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Add"⟩ [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Keywords.Add x0 x1))) := by
-  go_link [ir, _root_.Keywords.Add]
+  go_link [ir, _root_.Keywords.Add, enc.Pause, eq.Pause]
 
 /-- `Add` returns what the interpreter returns for the same call, in every order
 of evaluation `late`. -/
@@ -226,6 +248,19 @@ theorem Add_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Keywords.Add x0 x1))) :=
   tolean.Go.Proof.translate_sound decls order late "Add" _ _ _
     (by rw [translated]; exact Add_link x0 x1)
+
+theorem End_link (x0 : _root_.Keywords.Pause) :
+    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "End"⟩ [enc.Pause x0] =
+      some (.ok (Val.int (_root_.Keywords.End x0))) := by
+  go_link [ir, _root_.Keywords.Add, _root_.Keywords.End, enc.Pause, eq.Pause]
+
+/-- `End` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem End_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Keywords.Pause) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "End" [enc.Pause x0] =
+      some (.ok (Val.int (_root_.Keywords.End x0))) :=
+  tolean.Go.Proof.translate_sound decls order late "End" _ _ _
+    (by rw [translated]; exact End_link x0)
 
 open tolean in
 /-- The loop over `test_extern` in `Total` runs as the printed `List.foldl`. -/
@@ -261,7 +296,7 @@ theorem Total_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     have h0 := hI
-    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0]
+    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, enc.Pause, eq.Pause]
   · intro ρ hI
     have h0 := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]
@@ -269,7 +304,7 @@ theorem Total_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Bo
 theorem Total_link (x0 : (List Int)) :
     tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨"", "Total"⟩ [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Keywords.Total x0))) := by
-  go_loop_link [ir, _root_.Keywords.Add, _root_.Keywords.Total, Total_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+  go_loop_link [ir, _root_.Keywords.Add, _root_.Keywords.End, _root_.Keywords.Total, enc.Pause, eq.Pause, Total_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Pause]
 
 /-- `Total` returns what the interpreter returns for the same call, in every order
 of evaluation `late`. -/
