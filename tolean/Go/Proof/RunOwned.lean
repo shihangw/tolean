@@ -269,7 +269,7 @@ theorem State.change {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
   · obtain ⟨o', h1, h2, h3⟩ := h.base.1 c o hc
     have lt := (List.getElem?_eq_some_iff.mp hc).1
     refine ⟨o', same c o' h1 (by omega) (fun r hs e => ?_), h2, h3⟩
-    have := (h.own.mine _ (hmem r hs)).2.resolve_right (by simp)
+    have : b.objects.length ≤ r.array.addr := (h.own.mine _ (hmem r hs)).2
     omega
   · have h1 := h.base.2 c es hc hce
     refine same c _ h1 ?_ fun r hs e => hc (h.own.loose c (by rw [e]; exact hmem r hs)
@@ -331,7 +331,7 @@ theorem State.change {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String
     · rcases mem _ hc with hc | ⟨r, hr, rfl, h1, _⟩
       · exact hm c hc
       · subst hr
-        cases hv' with | owned _ _ _ _ _ hw' => exact ⟨(hw' r rfl).1, .inl h1⟩
+        cases hv' with | owned _ _ _ _ _ hw' => exact ⟨(hw' r rfl).1, h1⟩
 
 /-- A new array can belong to a variable. No variable from before has it. -/
 theorem State.adopt {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+: m') {c : Nat}
@@ -436,11 +436,11 @@ theorem State.replace {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) (hm : m <+
 
 /-- Change the struct that a variable points to. No other variable reaches it. -/
 theorem Vars.point {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R)
-    {x T : String} {ks : List (String × Kind)} (hx : Γ.lookup x = some (.point T ks true)) {a c : Nat} {t : Ty}
+    {x T : String} {ks : List (String × Kind)} {ac : Access} (hx : Γ.lookup x = some (.point T ks ac)) {a c : Nat} {t : Ty}
     (hr : R.lookup x = some (a, t)) (hl : load m { addr := a } = some (.ptr (some { addr := c })))
     (hn : ((owners m Γ R).map (·.1)).Nodup) (hO : ∀ r ∈ R, ¬ O r.2.1) (hc : O c)
     (same : ∀ d o, m[d]? = some o → d ≠ c → m'[d]? = some o) {v' : Eval.Val}
-    (hv' : Has p O m' (.point T ks true) v' (.ptr (some { addr := c })) t) :
+    (hv' : Has p O m' (.point T ks ac) v' (.ptr (some { addr := c })) t) :
     Vars p O m' Γ (E.set x v') R ∧ owners m' Γ R = owners m Γ R := by
   have keep : ∀ d w, ¬ O d → load m { addr := d } = some w → load m' { addr := d } = some w :=
     fun d w hd hw => load_var.mpr (same d _ (load_var.mp hw) (by rintro rfl; exact hd hc))
@@ -476,7 +476,7 @@ theorem Vars.point {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
       refine ⟨?_, by rw [owners_cons ht.ne_nil, owners_cons ht.ne_nil, hl₀, hl₀', ho]⟩
       simp only [Eval.Env.set, beq_eq_false_iff_ne.mpr (Ne.symm e)]
       refine .cons h1 h2 hl₀' (hu.transfer (apart fun hc' => ?_)) ht ha h'
-      exact hn₃ c hc' c (List.mem_map.mpr ⟨(c, .struct true), owners_mem h hx hr (by simp [hl, ownRef]), rfl⟩) rfl
+      exact hn₃ c hc' c (List.mem_map.mpr ⟨(c, .struct ac), owners_mem h hx hr (by simp [hl, ownRef]), rfl⟩) rfl
   | @hidden y _ _ _ _ h ih =>
     simp only [List.lookup_cons] at hx
     by_cases e : x = y
@@ -489,19 +489,19 @@ theorem Vars.point {Γ : List (String × Kind)} {R : List (String × Nat × Ty)}
 
 /-- What `State` says about a variable that points to its struct. -/
 theorem State.pointed {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x T : String} {ks : List (String × Kind)}
-    {wr : Bool} (hx : Γ.flatten.lookup x = some (.point T ks wr)) : ∃ vs ws ts a c, E.lookup x = some (.strct vs) ∧
+    {ac : Access} (hx : Γ.flatten.lookup x = some (.point T ks ac)) : ∃ vs ws ts a c, E.lookup x = some (.strct vs) ∧
       R.flatten.lookup x = some (a, .ptr (.named T)) ∧ load m { addr := a } = some (.ptr (some { addr := c })) ∧
       x ≠ "_" ∧ under p (.named T) = some (.strct ts) ∧ m[c]? = some (.var (.strct ws)) ∧
-      HasFields p O m ks vs ws ts ∧ O c ∧ b.Mine (c, .struct wr) := by
+      HasFields p O m ks vs ws ts ∧ O c ∧ b.Mine (c, .struct ac) := by
   obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := h.vars.find hx (by simp)
   cases hh with | point ht hu hc hf hO =>
   subst ht
   exact ⟨_, _, _, _, _, hE, hR, hl, h1, hu, hc, hf, hO,
-    (h.own.mine (_, .struct wr) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2⟩
+    (h.own.mine (_, .struct ac) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2⟩
 
 /-- `Vars.point` for the state. -/
 theorem State.point {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x T : String} {ks : List (String × Kind)}
-    (hx : Γ.flatten.lookup x = some (.point T ks true)) {a c : Nat} {t : Ty} (hr : R.flatten.lookup x = some (a, t))
+    (hx : Γ.flatten.lookup x = some (.point T ks ac)) (hac : ac ≠ .read) {a c : Nat} {t : Ty} (hr : R.flatten.lookup x = some (a, t))
     (hl : load m { addr := a } = some (.ptr (some { addr := c }))) (hlen : m.length ≤ m'.length)
     (same : ∀ d o, m[d]? = some o → d ≠ c → m'[d]? = some o) {vs : List (String × Eval.Val)}
     {ws : List (String × Memory.Val)} {ts : List (String × Ty)} (hu : under p (.named T) = some (.strct ts))
@@ -516,7 +516,11 @@ theorem State.point {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x T : Strin
     have := (List.getElem?_eq_some_iff.mp hd).1
     by_cases e : d = c
     · subst e
-      exact ⟨_, hc, fun hn => (hn (List.mem_append_left _ ((hge.resolve_left (by omega)).elim (·.2) nofun))).elim,
+      exact ⟨_, hc, fun hn => (hn (List.mem_append_left _ (by
+        cases ac with
+        | made => exact absurd hge (by simp [Base.Mine]; omega)
+        | lent => simpa [Base.Mine] using hge
+        | read => exact absurd rfl hac))).elim,
         fun _ _ => ⟨_, rfl⟩⟩
     · exact ⟨o', same d o' h1 e, h2, h3⟩
   · have h1 := h.base.2 d es hd he
@@ -527,8 +531,8 @@ theorem State.point {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x T : Strin
 
 /-- Assign to a field of the struct that a variable points to. -/
 theorem State.assignPoint {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f T : String}
-    {ks : List (String × Kind)} {k k' : Kind} (hx : Γ.flatten.lookup x = some (.point T ks true))
-    (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) {a c : Nat} {t : Ty}
+    {ks : List (String × Kind)} {k k' : Kind} (hx : Γ.flatten.lookup x = some (.point T ks ac))
+    (hac : ac ≠ .read) (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) {a c : Nat} {t : Ty}
     (hr : R.flatten.lookup x = some (a, t)) (hl : load m { addr := a } = some (.ptr (some { addr := c })))
     {v : Eval.Val} {w : Memory.Val} {s : Ty} (hv : Has p O m k' v w s) (hk : Takes k k') :
     ∃ vs ts u m', E.lookup x = some (.strct vs) ∧ (vs.lookup f).isSome ∧
@@ -542,7 +546,7 @@ theorem State.assignPoint {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x f T
   obtain ⟨ws', hw, hfs'⟩ := hfs.set hd hf (v := v) (w := stored (w, s)) fun t ht => (hv.assignable hk ht.holds).2
   have lt := (List.getElem?_eq_some_iff.mp hc).1
   refine ⟨vs, ts, u, m.set c (.var (.strct ws')), hE, by simp [hv₁], hu, hT, ?_,
-    h.point hx hr hl (by simp) (fun d o hd' hne => by rw [List.getElem?_set_ne (Ne.symm hne)]; exact hd') hu
+    h.point hx hac hr hl (by simp) (fun d o hd' hne => by rw [List.getElem?_set_ne (Ne.symm hne)]; exact hd') hu
       (by simp [lt]) (hfs'.any _)⟩
   have hs : store m { addr := c, path := [.field f] } (stored (w, s)) = some (m.set c (.var (.strct ws'))) := by
     simp [store, hc, Memory.Val.put, Memory.Val.child, hw₁, Memory.Val.setChild, hw]
@@ -785,7 +789,7 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
         refine .slice hu ht hb hr (hes.share ht (.fewer fewer)) fun s hs hn => ?_
         subst hs
         rw [find_eq] at hR
-        have h1 := (h.own.mine (s.array.addr, .slice) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2.resolve_right (by simp)
+        have h1 : b.objects.length ≤ s.array.addr := (h.own.mine (s.array.addr, .slice) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2
         rcases hn with hn | ⟨_, hn⟩
         · have h2 := (b.fits _ hn).2
           omega
@@ -796,7 +800,7 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
         refine .slice hu ht hb hr (hes.share ht (.fewer fewer)) fun s hs hn => ?_
         subst hs
         rw [find_eq] at hR
-        have h1 := (h.own.mine (s.array.addr, .held) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2.resolve_right (by simp)
+        have h1 : b.objects.length ≤ s.array.addr := (h.own.mine (s.array.addr, .held) (owners_mem h.vars hx hR (by simp [hl, ownRef]))).2
         rcases hn with hn | ⟨_, hn⟩
         · have h2 := (b.fits _ hn).2
           omega

@@ -436,7 +436,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   have hp := h9.length
   have start : Vars p O m S.state.reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-  let b : Base p S.inside.start := ⟨m, m, hm, [], by simp, S.start.changes, fun _ h => h, fun _ x r hx hr =>
+  let b : Base p S.inside.start := ⟨m, m, hm, none, by simp, S.start.changes, fun _ h => h, fun _ x r hx hr =>
     state x r (by
       have hx : (S.state.reverse.lookup x).isSome := hx
       rwa [lookup_reverse hnd] at hx) hr, fun _ _ h => h, fun _ a ha =>
@@ -505,7 +505,7 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   have hp := h9.length
   have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-  let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, [], by simp, by simp [Sigs.within],
+  let b : Base p (S.within g).start := ⟨m, [], hm, none, by simp, [], by simp, by simp [Sigs.within],
     by simp [Sigs.within], by simp [Sigs.within], O, hf, O, O⟩
   have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
     ⟨by simpa using start, .function (c := []) (fun x k hx =>

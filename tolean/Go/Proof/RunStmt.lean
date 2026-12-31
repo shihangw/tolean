@@ -126,7 +126,7 @@ theorem operand_mono (R : Env) (e : Expr) : Mono (operand p · R e) :=
 
 /-- The field of a struct that a variable points to, in both interpreters. -/
 theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String}
-    {ks : List (String × Kind)} {wr : Bool} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks wr))
+    {ks : List (String × Kind)} {ac : Access} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks ac))
     (hf : ks.lookup f = some k) (sl sx : Span) :
     ∃ a t c ts u v w, R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.ptr (some { addr := c })) ∧
       under p (.named T) = some (.strct ts) ∧ ts.lookup f = some u ∧
@@ -153,7 +153,8 @@ theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s
 
 /-- `x.f = x.f + e` in `Spec/Eval.lean` does what `x.f += e` does. `y` gives the value of `e`. -/
 theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs : State p b O m Γ E R) {x f T sym : String}
-    {ks : List (String × Kind)} {k k' : Kind} {o : BinOp} (hx : Γ.flatten.lookup x = some (.point T ks true))
+    {ks : List (String × Kind)} {ac : Access} {k k' : Kind} {o : BinOp}
+    (hx : Γ.flatten.lookup x = some (.point T ks ac)) (hac : ac ≠ .read)
     (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) (ho : BinOp.ofString? sym = some o)
     (hk : opKind o k k' = some k) {sp sb sl sx : Span} {e : Expr} {y : Nat → M TVal}
     (hb : ∃ n, Evals p O k' m (Eval.eval q fuel E e) (y n)) (hy : Mono y) :
@@ -175,7 +176,7 @@ theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs 
   refine Ends.value hrun (fun le => .bind (hy le) fun _ => .refl _) (fun _ => const_mono _)
     fun v w m' hm hv => ?_
   obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
-    (hs.grow hm).assignPoint hx hd hf hR (load_prefix hm hl) hv (.inl rfl)
+    (hs.grow hm).assignPoint hx hac hd hf hR (load_prefix hm hl) hv (.inl rfl)
   obtain rfl : ts = ts' := by simpa [hu] using hu'
   obtain rfl : u = u' := by simpa [ht] using ht'
   refine ⟨0, ?_⟩
@@ -425,7 +426,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, ?_⟩
     simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
-  | @assignPoint Γ sp sl sx x g T e ks k k' hx hd hf hb hk =>
+  | @assignPoint Γ ac sp sl sx x g T e ks k k' hx hac hd hf hb hk =>
     intro O b m E R s
     simp only [evalCode, runCode]
     rw [Eval.execStmt]
@@ -441,19 +442,19 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, u₁, rfl, hv⟩ := hv
     obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
-      (s.grow hm).assignPoint hx hd hf hR (load_prefix hm hl) hv hk
+      (s.grow hm).assignPoint hx hac hd hf hR (load_prefix hm hl) hv hk
     obtain rfl : ts = ts' := by simpa [hu] using hu'
     obtain rfl : u = u' := by simpa [ht] using ht'
     refine ⟨0, ?_⟩
     simp only [hE', Eval.setField, hs', Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
-  | @compoundPoint Γ sp sb sl sx op x g T o e ks k k' hop hx hd hf hb hk =>
+  | @compoundPoint Γ ac sp sb sl sx op x g T o e ks k k' hop hx hac hd hf hb hk =>
     intro O b m E R s
     obtain ⟨n1, n2, hop'⟩ := compound_op hop
     simp only [evalCode, runCode]
     refine run_shift ?_ 1 fun n => exec_compound n R sp _ e n1 n2
-    exact compound_point s hx hd hf hop' hk (s.uses calls hb) (eval_mono R e)
-  | @incDecPoint Γ sp sb sn sl sx op x g T raw ks hop hraw hx hd hf =>
+    exact compound_point s hx hac hd hf hop' hk (s.uses calls hb) (eval_mono R e)
+  | @incDecPoint Γ ac sp sb sn sl sx op x g T raw ks hop hraw hx hac hd hf =>
     intro O b m E R s
     simp only [evalCode, runCode]
     have key : ∀ {sym : String} {o : BinOp}, BinOp.ofString? sym = some o → opKind o .int .const = some .int →
@@ -466,7 +467,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       refine run_shift (y := fun n => operand p n R (.selector sl (.ident sx x) g) >>= fun o => o.read p >>= fun old =>
         ((pure (.int 1, .untypedInt) : M TVal) >>= fun v => binary p sym old v) >>= fun w =>
           o.assign p w >>= fun _ => pure (.normal, R)) ?_ 1 fun n => by rw [exec]; simp [← h4]
-      refine compound_point s hx hd hf h1 h2 ⟨0, ?_⟩ (const_mono _)
+      refine compound_point s hx hac hd hf h1 h2 ⟨0, ?_⟩ (const_mono _)
       eval_left
       simp only [hraw]
       exact ⟨_, m, rfl, .const (by simp [InRange]), List.prefix_refl _⟩
@@ -507,11 +508,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have hnew := s.unused hm h3
     have s := s.adopt hm h3 h4
     cases hv with | strct hT hu hf =>
-    have hv := Has.point (wr := true) (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
-    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks true) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
+    have hv := Has.point (ac := .made) (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
+    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks .made) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
       intro d hd
-      obtain rfl : d = (c, .struct true) := by simpa [ownRef] using hd
-      exact ⟨.inr rfl, .inl hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
+      obtain rfl : d = (c, .struct .made) := by simpa [ownRef] using hd
+      exact ⟨.inr rfl, hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
     refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
     simp [assignAll, s.head hn, Run.defaultType, assignable, under_ptr, ofOption, map_apply, hd]
   | @defineNew Γ sp sx x e k h1 h2 hn hm hb =>
@@ -535,7 +536,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     obtain ⟨R', m₂, hd', s', he⟩ := s.declareAny (k := .owned k) h1 h2 hv ht (by
       intro c hc
       obtain rfl : c = (r.array.addr, .slice) := by simpa [ownRef] using hc
-      exact ⟨.inr rfl, .inl hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
+      exact ⟨.inr rfl, hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
     refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
     simp [assignAll, s.head hn, hd, ha, ofOption, map_apply, hd']
   | @assignNew Γ sp sx x e k hx hm hb =>

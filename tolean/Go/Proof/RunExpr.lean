@@ -727,8 +727,8 @@ inductive Basic (S : Sigs) (Γ : String → Option Kind) : Expr → Kind → Pro
   | field {s : Span} {e : Expr} {f T : String} {ks : List (String × Kind)} {k : Kind} :
     Basic S Γ e (.strct T ks) → ks.lookup f = some k → Basic S Γ (.selector s e f) k
   /-- `x.f` for a variable `x` that points to its struct. -/
-  | pointField {s s' : Span} {x f T : String} {ks : List (String × Kind)} {wr : Bool} {k : Kind} :
-    Γ x = some (.point T ks wr) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
+  | pointField {s s' : Span} {x f T : String} {ks : List (String × Kind)} {ac : Access} {k : Kind} :
+    Γ x = some (.point T ks ac) → ks.lookup f = some k → Basic S Γ (.selector s (.ident s' x) f) k
   /-- `x[i]` for a slice variable `x`. -/
   | index {s s' : Span} {x : String} {i : Expr} {kx k ki : Kind} :
     Γ x = some kx → kx.Elems k → Takes .int ki → Basic S Γ i ki →
