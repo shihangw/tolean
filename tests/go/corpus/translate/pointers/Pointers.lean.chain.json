@@ -1,0 +1,36 @@
+{"tolean": "0.3.3",
+ "sources":
+ [{"sha256": "d8c780fc426d703df0de7b7428deb80ce70ba0b65d0888b22e1473dc9b0e234b",
+   "path": "corpus/translate/pointers/pointers.go"}],
+ "output":
+ {"sha256": "835b55366cb46404836530af76652f8b84652f1ddd2c1e9f477c8ac1159c1b78",
+  "path": "corpus/translate/pointers/Pointers.lean"},
+ "nodes":
+ [{"status": "tested",
+   "label": "Go parser",
+   "kind": "parser",
+   "id": "parser",
+   "evidence": {"reference": "go/parser", "check": "go-check", "by": "tolean"}},
+  {"status": "tested",
+   "label": "Go translator",
+   "kind": "translator",
+   "id": "translator",
+   "evidence":
+   {"reference": "fixed corpus output", "check": "go-check", "by": "tolean"}},
+  {"status": "trusted",
+   "module": "tolean.Go.Spec.Basic",
+   "label": "Go Spec",
+   "kind": "spec",
+   "id": "spec"},
+  {"status": "trusted",
+   "label": "Go compiler",
+   "kind": "runtime",
+   "id": "runtime"}],
+ "module": "Pointers",
+ "language": "go",
+ "edges":
+ [["source", "parser"],
+  ["parser", "translator"],
+  ["translator", "output"],
+  ["spec", "output"],
+  ["runtime", "output"]]}

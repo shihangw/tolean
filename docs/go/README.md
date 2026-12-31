@@ -532,12 +532,33 @@ struct that holds an error.
 
 The proved path accepts a method with a value receiver on a struct type,
 `func (p T) M(…) R`, as the function `T.M` that takes `p` first, and a call
-`x.M(…)` as `T.M x …`. On the proved path, pointer receivers, methods on other types, a method
+`x.M(…)` as `T.M x …`. On the proved path, methods on other types, a method
 name that several types declare and calls of methods that can panic stay
 refused. The [decision record](../decisions/2026-11-30-go-methods.md) gives
 the reasons, and the corpus package `methods` shows the output. A
 certificate covers methods as it covers functions: the theorem for `T.M`
 runs the interpreter on the method with the receiver as the first argument.
+
+The proved path writes a method with a pointer receiver in the owner form,
+in which a method that changes its receiver returns the new struct after its
+results:
+
+```lean
+def Counter.Add (c : Counter) (n : Int) : (Int × Counter) :=
+  let c := ({ c with total := (Go.wrap64 (c.total + n)) } : type_of% c)
+  let c := ({ c with calls := (Go.wrap64 (c.calls + (1 : Int))) } : type_of% c)
+  (c.total, c)
+```
+
+A pass over the syntax tree, `tolean/Go/Translate/Pointers.lean`, gives this
+form before the proved path reads the package. It also writes a local
+`p := &T{…}` as a struct, and a function that returns a new `*T` as one that
+returns a `T`. It accepts a pointer only when no second name can reach the
+struct, as the [decision record](../decisions/2026-12-31-go-pointer-receivers.md)
+explains. No theorem covers the pass yet, so a certificate leaves out each
+function that it changes. The random test described below compares the output
+with Go and with an interpreter that has real pointers. The corpus package
+`pointers` shows more output.
 
 The proved path also accepts a counted loop at any position in a body:
 `for i := a; i < b; i++ { body }`. A bound may be an integer literal, a
@@ -744,9 +765,9 @@ path. Each project in `tests/go/corpus/projects` sets `"certify": true`, and
 its committed certificate and manifest must be current.
 
 That test is `tests/go/differential`. It writes random functions of the
-proved subset, calls each one with random arguments, and requires four
+proved subset, calls each one with random arguments, and requires five
 results to agree: the value that `go run` prints, or the kind of its
-panic, the interpreter's value,
+panic, the interpreter's value, the value of the interpreter over a store,
 the value of the IR that `Pure.lean` builds, and the value of the Lean code
 that `tolean translate-go` prints. It also requires that `Pure.lean`
 accepts every generated function, so a generator that leaves the subset
