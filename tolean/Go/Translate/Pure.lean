@@ -192,8 +192,9 @@ def freeHere : List String := ["this", "rest"]
 
 def nameOK (name : String) : Bool := !takenNames.contains name
 
-/-- A name that a function, a parameter, a local or a field may have: one that
-`nameOK` accepts, a keyword that the printer quotes, or one of `freeHere`. -/
+/-- A name that a function, a struct type, a field, a parameter or a local may
+have: one that `nameOK` accepts, a keyword that the printer quotes, or one of
+`freeHere`. -/
 def bindOK (name : String) : Bool := nameOK name || quotedOK name || freeHere.contains name
 
 /-- The type of the subset that a predeclared type name names. -/
@@ -254,7 +255,7 @@ that the output may use, its fields have distinct names, and `fieldTys`
 gives their types. -/
 def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) := do
   let fields ← ctx.program.structs.lookup name
-  if nameOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
+  if bindOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
 
 /-- Whether a value of type `t` holds an error: the type `error`, or a struct
 with such a field. Without fuel the answer is yes, which refuses. -/

@@ -109,7 +109,7 @@ def Refs.withCodecs (r : Refs) (params : List String) : Refs := Id.run do
 /-- The binders for codecs that a generic declaration needs. -/
 def Refs.codecBinders (r : Refs) (nv : String) : String :=
   String.join (r.codecs.map fun (name, codec) =>
-    s!" \{{name} : Type} ({codec} : tolean.TypeScript.Eval.Codec {nv} {name})")
+    s!" \{{tolean.IR.identName name} : Type} ({codec} : tolean.TypeScript.Eval.Codec {nv} {tolean.IR.identName name})")
 
 /-- The lemmas that read a trusted Record, an object without a prototype. -/
 def trustedSimpSet : String :=
@@ -632,8 +632,8 @@ nullable interface. An interface names only the interfaces before it, so
 def splitSteps (decls : List IR.Decl) : Nat → String → IR.Ty → List String
   | 0, _, _ => []
   | fuel + 1, name, .option t | fuel + 1, name, .optional t =>
-    s!"rcases {name} with _ | {name}" :: splitSteps decls fuel name t
-  | _ + 1, name, .enum _ => [s!"cases {name}"]
+    s!"rcases {tolean.IR.identName name} with _ | {tolean.IR.identName name}" :: splitSteps decls fuel name t
+  | _ + 1, name, .enum _ => [s!"cases {tolean.IR.identName name}"]
   | fuel + 1, name, .struct ref =>
     let fields := decls.findSome? fun
       | .struct n _ fields => if n == ref.name then some fields else none
@@ -644,20 +644,21 @@ def splitSteps (decls : List IR.Decl) : Nat → String → IR.Ty → List String
       let fields := fields.filter fun (_, ft) => !(ft matches .tag _)
       let inner := fields.flatMap fun (f, ft) => splitSteps decls fuel s!"{name}_{f}" ft
       if inner.isEmpty then []
-      else s!"rcases {name} with ⟨{", ".intercalate (fields.map fun (f, _) => s!"{name}_{f}")}⟩" :: inner
+      else s!"rcases {tolean.IR.identName name} with ⟨{", ".intercalate
+        (fields.map fun (f, _) => tolean.IR.identName s!"{name}_{f}")}⟩" :: inner
     | none => []
   | fuel + 1, name, .tuple ts =>
     let parts := (List.range ts.length).map (s!"{name}_{·}")
     let inner := (parts.zip ts).flatMap fun (n, t) => splitSteps decls fuel n t
     if inner.isEmpty then []
-    else s!"rcases {name} with ⟨{", ".intercalate parts}⟩" :: inner
+    else s!"rcases {tolean.IR.identName name} with ⟨{", ".intercalate (parts.map tolean.IR.identName)}⟩" :: inner
   | fuel + 1, name, .tagged ref =>
     let members := decls.findSome? fun
       | .tagged n _ members => if n == ref.name then some members else none
       | _ => none
     match members with
     | some members =>
-      s!"rcases {name} with {" | ".intercalate (members.map fun _ => name)}" ::
+      s!"rcases {tolean.IR.identName name} with {" | ".intercalate (members.map fun _ => tolean.IR.identName name)}" ::
         members.flatMap fun (_, member) => splitSteps decls fuel name member
     | none => []
   | _ + 1, _, _ => []
@@ -1039,8 +1040,8 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- With optional fields, the proof splits each into its two cases.
       let optionalFields := fields.filterMap fun (f, t) => if t matches .optional _ then some f else none
       let splitOptional := if optionalFields.isEmpty then "cases x"
-        else s!"obtain ⟨{", ".intercalate (fields.map fun (f, _) => s!"x_{f}")}⟩ := x\n  " ++
-          String.join (optionalFields.map fun f => s!"cases x_{f} <;> ")
+        else s!"obtain ⟨{", ".intercalate (fields.map fun (f, _) => tolean.IR.identName s!"x_{f}")}⟩ := x\n  " ++
+          String.join (optionalFields.map fun f => s!"cases {tolean.IR.identName s!"x_{f}"} <;> ")
       encs := encs.push <|
         s!"@[simp] theorem decode{name}_encode{name} {structGeneric} (x : {structType}) : decode{name}{codecArgs} (some (encode{name} ({nv} := {nv}){codecArgs} x)) = x := by\n" ++
         s!"  {splitOptional}{if optionalFields.isEmpty then "; " else ""}simp [decode{name}, encode{name}, List.lookup, encList{if typeParams.isEmpty then "" else ", " ++ String.intercalate ", " (structRefs.codecs.map fun (_, codec) => s!"{codec}.decode_encode, {codec}.encode_ne_null, {codec}.encode_ne_undefined")}]"
@@ -1296,7 +1297,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             literalMaps := literalMaps ++ [s!"← List.map_singleton (f := {enc})",
               s!"← List.map_cons (f := {enc})"]
           for condition in conditions do
-            let binders := " ".intercalate (formals.map fun (p, t) => s!"({p} : {t.print names})")
+            let binders := " ".intercalate (formals.map fun (p, t) => s!"({tolean.IR.identName p} : {t.print names})")
             let arguments := " ".intercalate (actuals.map fun e => s!"({e.print names})")
             childConditions := childConditions ++ [guardCondition r guards s!"((fun {binders} => {condition}) {arguments})"]
       unless childConditions.isEmpty ||
@@ -1332,13 +1333,13 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       -- The function of `List.mapIdx` binds the index first, as a `Nat`, and
       -- then as the number that the body reads, as the printer writes it.
       let binders := match method with
-        | .fold acc => s!"fun ({acc} : {info.result.print names}) ({param} : {elem.print names}) => "
+        | .fold acc => s!"fun ({tolean.IR.identName acc} : {info.result.print names}) ({tolean.IR.identName param} : {elem.print names}) => "
         | .list (.mapIdx index) =>
-          s!"fun ({index} : {tolean.IR.leanName names "Nat"}) ({param} : {elem.print names}) => " ++
-            s!"let {index} := {tolean.IR.PrintTy.indexValue (T := IR.TyExt) names index}; "
+          s!"fun ({tolean.IR.identName index} : {tolean.IR.leanName names "Nat"}) ({tolean.IR.identName param} : {elem.print names}) => " ++
+            s!"let {tolean.IR.identName index} := {tolean.IR.PrintTy.indexValue (T := IR.TyExt) names index}; "
         | .list (.sortWith other) =>
-          s!"fun ({param} : {elem.print names}) ({other} : {elem.print names}) => "
-        | _ => s!"fun ({param} : {elem.print names}) => "
+          s!"fun ({tolean.IR.identName param} : {elem.print names}) ({tolean.IR.identName other} : {elem.print names}) => "
+        | _ => s!"fun ({tolean.IR.identName param} : {elem.print names}) => "
       let fn := s!"(({captured}{binders}({cbBody.print names} : {info.result.print names}))" ++
         String.join (scope.map fun (n, _) => s!" {decode n}") ++ ")"
       -- A body with calls needs the fuel of their depth, as a loop's does.
@@ -1522,7 +1523,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             for ((path, difference, up), ki) in keys.zipIdx do
               let some ty := keyPathType typeDecls elem path
                 | throw s!"{file}: cannot read a comparator key type in {name}"
-              let key := s!"(fun ({param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
+              let key := s!"(fun ({tolean.IR.identName param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
               let numeric := ty matches .number
               if numeric then
                 let hn := s!"hkeys{ki}"
@@ -1576,7 +1577,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             continue
           let [(path, difference, up)] := keys
             | throw s!"{file}: empty comparator keys in {name}"
-          let key := s!"(fun ({param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
+          let key := s!"(fun ({tolean.IR.identName param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
           let hname := s!"{name}_sort_precondition" ++
             if obligations.isEmpty then "" else toString obligations.length
           if r.idents.contains hname then
@@ -1616,7 +1617,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             consistency
           continue
         let keyCmp : List String × Bool × Bool → String := fun (path, _, up) =>
-          let key := s!"(fun ({param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
+          let key := s!"(fun ({tolean.IR.identName param} : {elemTy}) => {".".intercalate ((param :: path).map tolean.IR.identName)})"
           let cmp := s!"({r.full "compareOn"} {key})"
           if up then cmp else s!"(fun (x y : {elemTy}) => {cmp} y x)"
         let o := match (keys.map keyCmp).reverse with
@@ -1661,10 +1662,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         unless method matches .map | .filter | .any | .find | .all | .findIndex do
           throw s!"{file}: sort conditions in this callback need an element-restricted link lemma in {name}"
         let predicate := " ∧ ".intercalate (childConditions.map fun c => s!"({c})")
-        let abstracted := s!"(fun ({param} : {elem.print names}) " ++
+        let abstracted := s!"(fun ({tolean.IR.identName param} : {elem.print names}) " ++
           " ".intercalate (scope.map fun (n, t) => s!"({tolean.IR.identName n} : {t.print names})") ++ s!" => {predicate})"
         let applied := s!"({abstracted} x" ++ String.join (scope.map fun (n, _) => s!" {decode n}") ++ ")"
-        let raw := s!"∀ _sortElement' ∈ ({items.print names}), ((fun ({param} : {elem.print names}) => {predicate}) _sortElement')"
+        let raw := s!"∀ _sortElement' ∈ ({items.print names}), ((fun ({tolean.IR.identName param} : {elem.print names}) => {predicate}) _sortElement')"
         if parent.isSome then
           callbackConditions := callbackConditions ++ [(info.span, raw)]
         else if let some (_, _, _, loopInfo, _) := enclosingLoop then
@@ -1796,7 +1797,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
             literalMaps := literalMaps ++ [s!"← List.map_singleton (f := {enc})",
               s!"← List.map_cons (f := {enc})"]
           for condition in calleeConditions do
-            let binders := " ".intercalate (formals.map fun (p, t) => s!"({p} : {t.print names})")
+            let binders := " ".intercalate (formals.map fun (p, t) => s!"({tolean.IR.identName p} : {t.print names})")
             let arguments := " ".intercalate (actuals.map fun e => s!"({e.print names})")
             conditions := conditions ++ [guardCondition r guards s!"((fun {binders} => {condition}) {arguments})"]
       let sortRestricted := !conditions.isEmpty
@@ -1857,12 +1858,12 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
         s!"tolean.TypeScript.JSRecord.hasOwn {decode ρ record} {decode ρ key} = true"
       let predicate := " ∧ ".intercalate (conditions.map fun c => s!"({c})")
       let keyInvariant (ρ : String) : String :=
-        let binders := " ".intercalate (info.scope.map fun (n, t) => s!"({n} : {t.print names})")
+        let binders := " ".intercalate (info.scope.map fun (n, t) => s!"({tolean.IR.identName n} : {t.print names})")
         let arguments := String.join (info.scope.map fun (n, _) => s!" {decode ρ n}")
-        s!"∀ x ∈ items, ((fun ({element} : {info.elem.print names}) {binders} => {predicate}) x{arguments})"
+        s!"∀ x ∈ items, ((fun ({tolean.IR.identName element} : {info.elem.print names}) {binders} => {predicate}) x{arguments})"
       if sortRestricted then
         let sortPredicate := " ∧ ".intercalate (sortConditions.map fun c => s!"({c})")
-        let raw := s!"∀ _sortElement' ∈ ({loopItems.print names}), ((fun ({element} : {info.elem.print names}) => {sortPredicate}) _sortElement')"
+        let raw := s!"∀ _sortElement' ∈ ({loopItems.print names}), ((fun ({tolean.IR.identName element} : {info.elem.print names}) => {sortPredicate}) _sortElement')"
         if let some (outerState, _, _, outerInfo, _) := parentLoop then
           if (sortInputNames loopItems).any outerState.contains then
             throw s!"{file}: a nested sort condition depends on changing loop state in {name}"
@@ -2129,7 +2130,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
           let hname := s!"{name}_sort_precondition{obligations.length}"
           if r.idents.contains hname then
             throw s!"{file}: reserved certificate hypothesis name {hname}"
-          let binders := " ".intercalate (formals.map fun (p, t) => s!"({p} : {t.print names})")
+          let binders := " ".intercalate (formals.map fun (p, t) => s!"({tolean.IR.identName p} : {t.print names})")
           let arguments := " ".intercalate (actuals.map fun e => s!"({e.print names})")
           let applied := guardCondition r guards s!"((fun {binders} => {condition}) {arguments})"
           obligations := obligations ++ [(hname, applied)]
@@ -2149,10 +2150,10 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       else valueEnc
     let args ← outParams.mapM fun (p, t) => do
       let some e := encoderOf r t | throw s!"{file}: cannot encode the parameter {p}"
-      return s!"({e} {p})"
-    let binders := " ".intercalate (outParams.map fun (p, t) => s!"({p} : {t.print names})") ++
-      String.join (obligations.map fun (n, p) => s!" ({n} : {p})")
-    let call := " ".intercalate ((r.full s!"{transNs}.{name}" ++ callN) :: params.map (·.name))
+      return s!"({e} {tolean.IR.identName p})"
+    let binders := " ".intercalate (outParams.map fun (p, t) => s!"({tolean.IR.identName p} : {t.print names})") ++
+      String.join (obligations.map fun (n, p) => s!" ({tolean.IR.identName n} : {p})")
+    let call := " ".intercalate ((r.full s!"{transNs}.{name}" ++ callN) :: params.map (tolean.IR.identName ·.name))
     let retNames := if returnsLoop then
       ["tolean.TypeScript.Proof.retResult", "tolean.TypeScript.Proof.retResult_pair"] else []
     let resultCarrierNames := if returnsLoop then
@@ -2297,7 +2298,7 @@ def certify (file source leanModule transNs certNs : String) (target : Edition :
       s!"theorem {name}_cert {functionGeneric} {binders} :\n" ++
       s!"    {sourceCall} {list args} = {some_} ({retEnc} ({call})) :=\n" ++
       s!"  {soundName} {soundArgs}\n" ++
-      s!"    ({" ".intercalate ([r.cert s!"{name}_link"] ++ r.codecs.map (·.2) ++ params.map (·.name) ++ obligations.map (·.1) ++
+      s!"    ({" ".intercalate ([r.cert s!"{name}_link"] ++ r.codecs.map (·.2) ++ params.map (tolean.IR.identName ·.name) ++ obligations.map (·.1) ++
         (if dynamicLookup then [successName] else []))})"
   let inlineField (files : List String) : String :=
     if files.isEmpty then "" else s!", inlineFiles := {list (files.map str)}"

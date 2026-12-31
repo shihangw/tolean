@@ -1,6 +1,6 @@
 {"tolean": "0.3.3",
  "sources":
- [{"sha256": "4d911b695c199d9260cc1f14299b6fb1a2777a63087ddf5de5c58d5971937490",
+ [{"sha256": "5b12f038db7e5587cd9f7001eceb7e4df84110c74a73069a9c5e9e8d58a3de93",
    "path": "corpus/translate/keywords/keywords.go"}],
  "output":
  {"sha256": "c211dc63cef8077b0441f814a28664d18d52b7cf729254e5a9ef2ce9c806bf96",
