@@ -85,6 +85,20 @@ theorem method_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht)) 1
     fun n => evalMulti_method n R s s' x g args
 
+/-- The same for a method that reads the struct of `x` through a pointer. -/
+theorem reader_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' s'' : Span} {x T g : String}
+    {fs : List (String × Kind)} {args : List Expr} {as as' ks : List Kind}
+    (hS : S.readers T g = some (fs, as, ks)) (hC : S.Callable (Eval.methodName T g)) (hx : S.Readable Γ x T fs)
+    (h1 : args.length = as.length) (h2 : as'.length = as.length)
+    (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
+    (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
+    ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.selector s' (.ident s'' x) g) args false))
+      (evalMulti p n R [.call s (.selector s' (.ident s'' x) g) args false]) :=
+  Runs.shift (reader_agrees calls env hS hC hx
+    (Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))) 1
+    fun n => evalMulti_method n R s s' (.ident s'' x) g args
+
 /-- The value of a call with several results, as a list. -/
 theorem results_several {q : Eval.Program} {f n : Nat} {e : Expr} {R : Env} {ks : List Kind} (h0 : 2 ≤ ks.length)
     (h : Runs (Returns p O ks) m (Eval.eval q f E e) (evalMulti p n R [e])) :
@@ -118,6 +132,8 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     exact (results_agree calls env hS hC hΓ h1 h2 ha ht).imp fun _ h => results_several h0 h
   | method h0 hS hC hr hx h1 h2 ha ht =>
     exact (method_results calls env hS hC hr hx h1 h2 ha ht).imp fun _ h => results_several h0 h
+  | reader h0 hS hC hx h1 h2 ha ht =>
+    exact (reader_results calls env hS hC hx h1 h2 ha ht).imp fun _ h => results_several h0 h
 
 /-- Use several values. -/
 theorem Ends.values {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val (List Eval.Val)}
@@ -141,7 +157,7 @@ theorem exec_defineAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call | method =>
+  | call | method | reader =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
@@ -154,7 +170,7 @@ theorem exec_assignAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call | method =>
+  | call | method | reader =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp

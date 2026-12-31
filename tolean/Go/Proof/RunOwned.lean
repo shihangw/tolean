@@ -19,16 +19,6 @@ open tolean.Go.Eval (BinOp AssignKind)
 
 variable {p : Program} {O : Nat → Prop} {m m' : Store} {G : Start} {b : Base p G} {E : Eval.Env}
 
-theorem load_var {a : Nat} {w : Memory.Val} : load m { addr := a } = some w ↔ m[a]? = some (.var w) := by
-  unfold load
-  dsimp only
-  split
-  · next v h => simp [h, Memory.Val.get]
-  · next h =>
-    constructor
-    · intro h; cases h
-    · intro h'; exact absurd h' (h w)
-
 /-- The array of the variable `x` is one of those that belong to variables. -/
 theorem owners_mem {Γ : List (String × Kind)} {R : List (String × Nat × Ty)} (h : Vars p O m Γ E R)
     {x : String} {k : Kind} (hx : Γ.lookup x = some k) {a : Nat} {t : Ty}
@@ -773,7 +763,7 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
     EnvAgrees p (b.kept O m) G Γ.frozen m E R := by
   have env := h.env
   have fewer := h.kept_fewer
-  refine ⟨⟨env.1.1, fun a ha => env.1.2 a (fewer a ha)⟩, fun x => ?_, fun x k hx => ?_⟩
+  refine ⟨⟨env.1.1, fun a ha => env.1.2 a (fewer a ha)⟩, fun x => ?_, fun x k hx => ?_, fun x k r hs hx hk => ?_⟩
   · have := env.2.1 x
     unfold Ctx.frozen
     cases hx : Γ.flatten.lookup x with
@@ -811,11 +801,13 @@ theorem State.frozen {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
         exact .point ht hu hc (h'.any m) (.inr ⟨hO, fun es he => by simp [hc] at he⟩)
       | nil => exact absurd rfl hk
       | _ => exact hh.fewer rfl fewer
-  · obtain ⟨h1, h2, h3, h4, h5⟩ := env.2.2 x k hx
+  · obtain ⟨h1, h2, h3, h4, h5⟩ := env.2.2.1 x k hx
     obtain ⟨_, hk, _⟩ := h.names.shared (fun d hd r hr => (h.above d hd r hr).2) hx
     refine ⟨?_, h2, h3, h4, h5⟩
     simp only [Ctx.frozen, h1, Option.map_some]
     cases k <;> first | rfl | cases hk
+  · obtain ⟨k', hx', rfl⟩ := Option.map_eq_some_iff.mp hx
+    exact env.2.2.2 x k' r hs hx' (by rintro rfl; exact hk rfl)
 
 /-- An expression whose value the code uses. -/
 theorem State.uses {q : Eval.Program} {f : Nat} {b : Base p S.start} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}

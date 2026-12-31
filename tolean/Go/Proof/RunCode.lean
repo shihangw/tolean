@@ -219,9 +219,11 @@ theorem Vars.none (h : Vars p O m Γ E R) {x : String} (hx : Γ.lookup x = none)
 theorem Vars.env {R : Env} (h : Vars p O m Γ E R.flatten) {G : Start} (hG : G.In m)
     (hf : G.Fits O m)
     (hs : ∀ x k, G.shared.lookup x = some k → Γ.lookup x = some k ∧ k.copies ∧
-      R.find x = p.globals.lookup x) :
+      R.find x = p.globals.lookup x)
+    (hlow : ∀ x k r, G.shared.lookup x = Option.none → Γ.lookup x = some k → k ≠ .nil → R.find x = some r →
+      G.store.length ≤ r.1) :
     EnvAgrees p O G (Γ.lookup ·) m E R := by
-  refine ⟨⟨hG, hf⟩, fun x => ?_, fun x k hx => ?_⟩
+  refine ⟨⟨hG, hf⟩, fun x => ?_, fun x k hx => ?_, hlow⟩
   · dsimp only
     split
     · next k hx =>
@@ -368,27 +370,6 @@ theorem lookup_of_mem {β : Type} {as : List (String × β)} (hd : (as.map (·.1
       simpa [List.lookup_cons, beq_eq_false_iff_ne.mpr this] using ih hd.2 h'
 
 /-- A value that no variable owns, when fewer arrays are in `O`. -/
-theorem Has.fewer {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} {O' : Nat → Prop}
-    (h : Has p O' m k v w t) (hk : k.copies) (ho : ∀ a, O a → O' a) : Has p O m k v w t := by
-  have fields : ∀ {ks vs ws ts}, HasFields p O' m ks vs ws ts → HasFields p O m ks vs ws ts := by
-    intro ks
-    induction ks with
-    | nil => intro _ _ _ h; cases h; exact .nil
-    | cons _ _ ih =>
-      intro _ _ _ h
-      cases h with | cons ht hv h => exact .cons ht (hv.any ht.scalar m) (ih h)
-  cases h with
-  | int h1 h2 => exact .int h1 h2
-  | const h => exact .const h
-  | bool h => exact .bool h
-  | str h => exact .str h
-  | byte h => exact .byte h
-  | err => exact .err
-  | nil => exact .nil
-  | strct hT hu h => exact .strct hT hu (fields h)
-  | slice hu ht hb hr h ha => exact .slice hu ht hb hr (h.share ht (.fewer ho)) fun s hs hn => ha s hs (ho _ hn)
-  | owned | held | point => cases hk
-
 theorem Shared.fewer {O' : Nat → Prop} (h : Shared p O' m Γ E) (ho : ∀ a, O a → O' a) :
     Shared p O m Γ E := by
   refine ⟨h.names, h.nodup, fun hx => ?_⟩
@@ -681,6 +662,13 @@ inductive Several (S : Sigs) (Γ : String → Option Kind) : List Expr → List 
       (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
       (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
       Several S Γ [.call s (.selector s' x g) args false] ks
+  | reader {s s' s'' : Span} {x T g : String} {fs : List (String × Kind)} {args : List Expr}
+      {as as' ks : List Kind} :
+    2 ≤ ks.length → S.readers T g = some (fs, as, ks) → S.Callable (Eval.methodName T g) → S.Readable Γ x T fs →
+      args.length = as.length → as'.length = as.length →
+      (∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i]) →
+      (∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) →
+      Several S Γ [.call s (.selector s' (.ident s'' x) g) args false] ks
 
 /-- Variables or results of the kinds `ks` take values of the kinds `ks'`. -/
 def TakesAll (ks ks' : List Kind) : Prop :=
@@ -1427,9 +1415,13 @@ theorem State.place {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String}
 
 theorem State.env {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) :
     EnvAgrees p O G (Γ.flatten.lookup ·) m E R :=
-  h.vars.env h.base.start h.own.fits fun x k hx => by
+  h.vars.env h.base.start h.own.fits (fun x k hx => by
     rw [find_eq]
-    exact h.names.shared (fun d hd r hr => (h.above d hd r hr).2) hx
+    exact h.names.shared (fun d hd r hr => (h.above d hd r hr).2) hx) fun x k r hs hx hk hr => by
+    rw [find_eq] at hr
+    rcases h.names.mem hx hk hr with ⟨d, h1, h2⟩ | ⟨h1, _⟩
+    · exact Nat.le_trans (Kept.length_le b.start) (h.above d h1 _ h2).1
+    · simp [hs] at h1
 
 /-- The variables `E` have those of `R` at the end, after some of inner
 blocks. -/
@@ -1979,7 +1971,7 @@ theorem Several.two {Γ : String → Option Kind} {es : List Expr} {ks : List Ki
     (h : Several S Γ es ks) : 2 ≤ ks.length := by
   cases h with
   | list h1 h2 => omega
-  | call h | method h => exact h
+  | call h | method h | reader h => exact h
 
 theorem lhsNames_two {ls : List Expr} {names : List String} (h : Eval.lhsNames ls = some names)
     (hn : 2 ≤ names.length) : ∃ l₁ l₂ ls', ls = l₁ :: l₂ :: ls' := by

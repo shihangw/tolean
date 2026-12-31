@@ -305,6 +305,12 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
       exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
+    | reader h0 hS hC hx h1 h2 ha ht =>
+      rw [Eval.execStmt]
+      refine Ends.value (reader_results calls s.frozen hS hC hx h1 h2 ha ht) (evalMulti_mono R _)
+        (fun _ => const_mono _) fun v ws m' hm hv => ?_
+      obtain ⟨vs, rfl, hv⟩ := hv
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
   | @retState Γ sp s' es ks hr hret hl hb ht =>
     intro O b m E R s
     simp only [evalCode, runCode]
