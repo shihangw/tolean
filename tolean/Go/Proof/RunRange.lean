@@ -291,7 +291,7 @@ theorem bothBody_eq (q : Eval.Program) (f : Nat) (sb sr sy sx s₁ : Span) {y x 
   unfold bothBody
   rw [Eval.execStmt]
   simp only [Eval.AssignKind.ofString?]
-  rw [Eval.eval, Eval.eval, Eval.eval]
+  rw [Eval.eval, Eval.inOrder_late, Eval.both_then, Eval.eval, Eval.eval]
   simp [Eval.evalIdent, List.lookup_cons, beq_eq_false_iff_ne.mpr (Ne.symm hy), hE, Core.Res.ok,
     Core.Res.andThen, Eval.indexString, hlt, Eval.withValue]
 
@@ -549,7 +549,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
           fun c hc hl => hap c hc ((s.grow hm).own.mine _ hl).1, fun a h => ((s.grow hm).own.mine _ h).1⟩
     · obtain ⟨h1, _, v, w, a, t, hE, hR, hl, hh, _⟩ := s.vars.find hs (by simp)
       have hv : Runs (IsSlice p O ke (· = r)) m (Eval.eval q f E (.ident sx x)) (typed p (.slice ke) 1 R (.ident sx x)) := by
-        rw [Eval.eval]
+        eval_left
         simp only [Eval.evalIdent, hE]
         cases hh with | @held _ vs ws _ _ u hu hk hb hr hes hw =>
         refine ⟨(.slice r, t), m, ?_, ⟨vs, ws, r, u, t, rfl, rfl, hu, hk, hb, hr, hes, r, rfl, fun _ h => h⟩, List.prefix_refl _⟩
@@ -564,12 +564,12 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
         · exact ⟨2, hv.le (typed_eval _ 1 R _)⟩
         · cases low with
           | none =>
-            rw [Eval.eval]
+            eval_left
             exact slice_agrees (x := some (.ok (.int 0))) ⟨1, hv⟩ fun {m'} _ =>
               ⟨1, none, m', by rw [evalOpt]; rfl, rfl, List.prefix_refl _⟩
           | some i =>
             obtain ⟨ki, hki, hi⟩ := hi i rfl
-            rw [Eval.eval]
+            eval_left
             exact slice_agrees ⟨1, hv⟩ fun hm => Runs.up_opt ((eval_agrees calls hi (s.env.mono hm)).imp
               fun _ h => h.imp fun _ _ _ h => h.index hki)
       refine hv'.imp fun _ h => h.imp fun m' _ _ ⟨vs, ws, r', u, t, h1, h2, hu, hk, hb, hr, hes, _, e, hap⟩ hm => ?_

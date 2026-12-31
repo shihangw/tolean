@@ -984,11 +984,12 @@ theorem Pick_link (x0 : (List Int)) (x1 : (List Int)) :
       some (encExcept Val.int (_root_.Loopexits.Pick x0 x1)) := by
   go_deep_loop_link [ir, _root_.Loopexits.Pick, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Pick` returns what the interpreter returns for the same call. -/
-theorem Pick_cert (x0 : (List Int)) (x1 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pick" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+/-- `Pick` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pick_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pick" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
       some (encExcept Val.int (_root_.Loopexits.Pick x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Pick" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pick" _ _ _
     (by rw [translated]; exact Pick_link x0 x1)
 
 open tolean in
@@ -1065,11 +1066,12 @@ theorem Quotients_link (x0 : (List Int)) (x1 : Int) :
       some (encExcept Val.int (_root_.Loopexits.Quotients x0 x1)) := by
   go_loop_link [ir, _root_.Loopexits.Quotients, Quotients_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Quotients` returns what the interpreter returns for the same call. -/
-theorem Quotients_cert (x0 : (List Int)) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Quotients" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
+/-- `Quotients` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Quotients_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Quotients" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Loopexits.Quotients x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Quotients" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Quotients" _ _ _
     (by rw [translated]; exact Quotients_link x0 x1)
 
 open tolean in
@@ -1118,11 +1120,12 @@ theorem FirstBig_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loopexits.FirstBig x0))) := by
   go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, Quotients_loop1, FirstBig_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `FirstBig` returns what the interpreter returns for the same call. -/
-theorem FirstBig_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "FirstBig" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `FirstBig` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem FirstBig_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "FirstBig" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.FirstBig x0))) :=
-  tolean.Go.Proof.translate_sound decls order "FirstBig" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "FirstBig" _ _ _
     (by rw [translated]; exact FirstBig_link x0)
 
 open tolean in
@@ -1207,11 +1210,12 @@ theorem PickUntil_link (x0 : (List Int)) (x1 : (List Int)) :
       some (encExcept Val.int (_root_.Loopexits.PickUntil x0 x1)) := by
   go_deep_loop_link [ir, _root_.Loopexits.Pick, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.PickUntil, Pick_loop1, Quotients_loop1, FirstBig_loop1, PickUntil_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `PickUntil` returns what the interpreter returns for the same call. -/
-theorem PickUntil_cert (x0 : (List Int)) (x1 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "PickUntil" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
+/-- `PickUntil` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem PickUntil_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "PickUntil" [(fun xs => Val.slice (xs.map Val.int)) x0, (fun xs => Val.slice (xs.map Val.int)) x1] =
       some (encExcept Val.int (_root_.Loopexits.PickUntil x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "PickUntil" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "PickUntil" _ _ _
     (by rw [translated]; exact PickUntil_link x0 x1)
 
 open tolean in
@@ -1309,11 +1313,12 @@ theorem Shares_link (x0 : Int) (x1 : Int) :
       some (encExcept (fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loopexits.Shares x0 x1)) := by
   go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, Quotients_loop1, FirstBig_loop1, Shares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Shares` returns what the interpreter returns for the same call. -/
-theorem Shares_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Shares" [Val.int x0, Val.int x1] =
+/-- `Shares` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Shares_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Shares" [Val.int x0, Val.int x1] =
       some (encExcept (fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loopexits.Shares x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Shares" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Shares" _ _ _
     (by rw [translated]; exact Shares_link x0 x1)
 
 open tolean in
@@ -1360,11 +1365,12 @@ theorem Sum_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loopexits.Sum x0))) := by
   go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopexits.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 open tolean in
@@ -1415,11 +1421,12 @@ theorem SumRows_link (x0 : (List (List Int))) :
       some (.ok (Val.int (_root_.Loopexits.SumRows x0))) := by
   go_loop_link [ir, _root_.Loopexits.Quotients, _root_.Loopexits.FirstBig, _root_.Loopexits.Shares, _root_.Loopexits.Sum, _root_.Loopexits.SumRows, Quotients_loop1, FirstBig_loop1, Shares_loop1, Sum_loop1, SumRows_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `SumRows` returns what the interpreter returns for the same call. -/
-theorem SumRows_cert (x0 : (List (List Int))) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "SumRows" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0] =
+/-- `SumRows` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem SumRows_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List (List Int))) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "SumRows" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0] =
       some (.ok (Val.int (_root_.Loopexits.SumRows x0))) :=
-  tolean.Go.Proof.translate_sound decls order "SumRows" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "SumRows" _ _ _
     (by rw [translated]; exact SumRows_link x0)
 
 end LoopexitsCert

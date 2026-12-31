@@ -461,11 +461,12 @@ theorem Triangle_link (x0 : Int) :
       some (.ok (Val.int (_root_.While.Triangle x0))) := by
   go_loop_link [ir, _root_.While.Triangle, Triangle_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Triangle` returns what the interpreter returns for the same call. -/
-theorem Triangle_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Triangle" [Val.int x0] =
+/-- `Triangle` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Triangle_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Triangle" [Val.int x0] =
       some (.ok (Val.int (_root_.While.Triangle x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Triangle" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Triangle" _ _ _
     (by rw [translated]; exact Triangle_link x0)
 
 open tolean in
@@ -535,11 +536,12 @@ theorem FirstSquareAbove_link (x0 : Int) :
       some (.ok (Val.int (_root_.While.FirstSquareAbove x0))) := by
   go_loop_link [ir, _root_.While.Triangle, _root_.While.FirstSquareAbove, Triangle_loop1, FirstSquareAbove_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `FirstSquareAbove` returns what the interpreter returns for the same call. -/
-theorem FirstSquareAbove_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "FirstSquareAbove" [Val.int x0] =
+/-- `FirstSquareAbove` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem FirstSquareAbove_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "FirstSquareAbove" [Val.int x0] =
       some (.ok (Val.int (_root_.While.FirstSquareAbove x0))) :=
-  tolean.Go.Proof.translate_sound decls order "FirstSquareAbove" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "FirstSquareAbove" _ _ _
     (by rw [translated]; exact FirstSquareAbove_link x0)
 
 open tolean in
@@ -608,11 +610,12 @@ theorem Steps_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.While.Steps x0 x1))) := by
   go_loop_link [ir, _root_.While.Triangle, _root_.While.FirstSquareAbove, _root_.While.Steps, Triangle_loop1, FirstSquareAbove_loop1, Steps_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Steps` returns what the interpreter returns for the same call. -/
-theorem Steps_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Steps" [Val.int x0, Val.int x1] =
+/-- `Steps` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Steps_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Steps" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.While.Steps x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Steps" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Steps" _ _ _
     (by rw [translated]; exact Steps_link x0 x1)
 
 end WhileCert

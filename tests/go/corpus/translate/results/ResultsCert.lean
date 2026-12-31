@@ -303,11 +303,12 @@ theorem Split_link (x0 : _root_.Results.Pt) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Results.Split x0))) := by
   go_link [ir, _root_.Results.Split, enc.Pt, eq.Pt]
 
-/-- `Split` returns what the interpreter returns for the same call. -/
-theorem Split_cert (x0 : _root_.Results.Pt) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Split" [enc.Pt x0] =
+/-- `Split` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Split_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Results.Pt) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Split" [enc.Pt x0] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Results.Split x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Split" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Split" _ _ _
     (by rw [translated]; exact Split_link x0)
 
 theorem Both_link (x0 : _root_.Results.Pt) (x1 : _root_.Results.Pt) :
@@ -315,11 +316,12 @@ theorem Both_link (x0 : _root_.Results.Pt) (x1 : _root_.Results.Pt) :
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map enc.Pt)) t.1) (enc.Pt t.2))) (_root_.Results.Both x0 x1))) := by
   go_link [ir, _root_.Results.Split, _root_.Results.Both, enc.Pt, eq.Pt]
 
-/-- `Both` returns what the interpreter returns for the same call. -/
-theorem Both_cert (x0 : _root_.Results.Pt) (x1 : _root_.Results.Pt) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Both" [enc.Pt x0, enc.Pt x1] =
+/-- `Both` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Both_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Results.Pt) (x1 : _root_.Results.Pt) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Both" [enc.Pt x0, enc.Pt x1] =
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map enc.Pt)) t.1) (enc.Pt t.2))) (_root_.Results.Both x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Both" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Both" _ _ _
     (by rw [translated]; exact Both_link x0 x1)
 
 theorem Width_link (x0 : _root_.Results.Pt) :
@@ -327,11 +329,12 @@ theorem Width_link (x0 : _root_.Results.Pt) :
       some (.ok (Val.int (_root_.Results.Width x0))) := by
   go_link [ir, _root_.Results.Split, _root_.Results.Both, _root_.Results.Width, enc.Pt, eq.Pt]
 
-/-- `Width` returns what the interpreter returns for the same call. -/
-theorem Width_cert (x0 : _root_.Results.Pt) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Width" [enc.Pt x0] =
+/-- `Width` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Width_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Results.Pt) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Width" [enc.Pt x0] =
       some (.ok (Val.int (_root_.Results.Width x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Width" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Width" _ _ _
     (by rw [translated]; exact Width_link x0)
 
 end ResultsCert

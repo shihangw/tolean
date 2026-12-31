@@ -260,11 +260,12 @@ theorem Bump_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Bump x0 x1))) := by
   go_link [ir, _root_.Counter.Bump]
 
-/-- `Bump` returns what the interpreter returns for the same call. -/
-theorem Bump_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Bump" [Val.int x0, Val.int x1] =
+/-- `Bump` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Bump_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Bump" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Bump x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Bump" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Bump" _ _ _
     (by rw [translated]; exact Bump_link x0 x1)
 
 theorem Twice_link (x0 : Int) (x1 : Int) :
@@ -272,11 +273,12 @@ theorem Twice_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Twice x0 x1))) := by
   go_link [ir, _root_.Counter.Bump, _root_.Counter.Twice]
 
-/-- `Twice` returns what the interpreter returns for the same call. -/
-theorem Twice_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Twice" [Val.int x0, Val.int x1] =
+/-- `Twice` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Twice_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Twice" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Twice x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Twice" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Twice" _ _ _
     (by rw [translated]; exact Twice_link x0 x1)
 
 theorem Reset_link (x0 : Int) :
@@ -284,11 +286,12 @@ theorem Reset_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counter.Reset x0))) := by
   go_link [ir, _root_.Counter.Bump, _root_.Counter.Twice, _root_.Counter.Reset]
 
-/-- `Reset` returns what the interpreter returns for the same call. -/
-theorem Reset_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Reset" [Val.int x0] =
+/-- `Reset` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Reset_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Reset" [Val.int x0] =
       some (.ok (Val.int (_root_.Counter.Reset x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Reset" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Reset" _ _ _
     (by rw [translated]; exact Reset_link x0)
 
 theorem Current_link (x0 : Int) :
@@ -296,11 +299,12 @@ theorem Current_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counter.Current x0))) := by
   go_link [ir, _root_.Counter.Bump, _root_.Counter.Twice, _root_.Counter.Reset, _root_.Counter.Current]
 
-/-- `Current` returns what the interpreter returns for the same call. -/
-theorem Current_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Current" [Val.int x0] =
+/-- `Current` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Current_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Current" [Val.int x0] =
       some (.ok (Val.int (_root_.Counter.Current x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Current" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Current" _ _ _
     (by rw [translated]; exact Current_link x0)
 
 theorem Restart_link (x0 : Int) (x1 : Int) :
@@ -308,11 +312,12 @@ theorem Restart_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Restart x0 x1))) := by
   go_link [ir, _root_.Counter.Bump, _root_.Counter.Twice, _root_.Counter.Reset, _root_.Counter.Current, _root_.Counter.Restart]
 
-/-- `Restart` returns what the interpreter returns for the same call. -/
-theorem Restart_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Restart" [Val.int x0, Val.int x1] =
+/-- `Restart` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Restart_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Restart" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Counter.Restart x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Restart" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Restart" _ _ _
     (by rw [translated]; exact Restart_link x0 x1)
 
 end CounterCert

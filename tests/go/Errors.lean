@@ -45,6 +45,27 @@ private def refusedIn (parse : String → Except String (List Syntax.Decl)) (src
   | .error _ => false
   | .ok decls => (Pure.translateFuncs decls ["F"]).isEmpty
 
+/-- Four orders for the operands of an expression: from left to right, the
+later operand first, and two that depend on where an operand stands. -/
+private def orders : List (Syntax.Expr → Bool) :=
+  [fun _ => false, fun _ => true, fun e => e.span.start.col % 2 == 0, fun e => e.span.start.col % 3 == 0]
+
+/-- `F` is on the proved path, and it gives the same outcome as the
+interpreter for each of some inputs, in each of `orders`. -/
+private def acceptedIn (roots : List String) (src : String) : Bool :=
+  match parseDecls src with
+  | .error _ => false
+  | .ok decls =>
+    let translated := Pure.translateFuncs decls roots
+    translated.length == roots.length &&
+      [-1, 0, 1, 3, 13, 677].all fun input => orders.all fun late =>
+        match IR.runIn (IR.functions (translated.map (·.1))) ⟨"", "F"⟩ [.int input],
+            Eval.runIn ((Eval.program decls).ordered late) "F" [.int input] with
+        | some (.ok a), some (.ok b) | some (.error a), some (.error b) => decide (a = b)
+        | _, _ => false
+
+private def accepted : String → Bool := acceptedIn ["F"]
+
 private def refused (src : String) : Bool := refusedIn parseDecls src
 
 private def errFn (body : String) : String :=
@@ -123,10 +144,10 @@ private def parseOther (src : String) : Except String (List Syntax.Decl) := do
 #guard refusedIn parseOther (errFn "return errors.New(\"a\")")
 #guard refusedIn parseOther (boolFn "return errors.New(\"x\") == nil")
 #guard refusedIn parseOther (errFn "return fmt.Errorf(\"%w\", nil)")
--- Go evaluates the arguments of the constructors before the other checks of
--- the expression, so mixing the two orders is refused, as for other calls.
-#guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (errors.New(ss[2]) == nil)")
-#guard refused (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)")
+-- The arguments of the constructors are operands like any other.
+#guard refused (boolFn "xs := []int{}; ss := []string{}; return (1/x == 0) == (errors.New(ss[2]) == nil)")
+#guard accepted (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (errors.New(ss[2]) == nil)")
+#guard accepted (boolFn "xs := []int{}; ss := []string{}; return (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)")
 
 -- Two files of one package: the standard import of one does not give
 -- meaning to a package of another path with the same name in the other.

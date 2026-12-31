@@ -68,5 +68,5 @@
   ["semantics", "certificate:Greet"],
   ["certificate:Greet", "translator"]],
  "certificate":
- {"sha256": "e27e6ef086f94a81bcdfb006d81f0fb5b5626d46207f9e8ef439e65fb44cf99c",
+ {"sha256": "3794d096d31abc9986cc3e24ed48f06b389f6e9386fd3e37a0a042844789498f",
   "path": "corpus/translate/constexpr/ConstexprCert.lean"}}

@@ -88,5 +88,5 @@
   ["semantics", "certificate:Home"],
   ["certificate:Home", "translator"]],
  "certificate":
- {"sha256": "1bbbaac3467d0123fb93b9dc947ff55d28dab73ec7c60c39d7a3f3ce6019912d",
+ {"sha256": "881d8313de03c7b2127bb4481f81afe3b60180b31187238517cb6a94a7aa2db0",
   "path": "corpus/translate/named/NamedCert.lean"}}

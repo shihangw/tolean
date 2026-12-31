@@ -39,14 +39,15 @@ def Joined (a : String) (b : String) : Int :=
 
 def Pair (s : String) (i : Int) (j : Int) : (Except Go.Panic Int) :=
   if (Go.indexFault s i).isSome then
-    throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.indexOutOfRange)
+    throw (Go.after (Go.wrap64 ((Go.byteAt s i) * (256 : Int))) Go.Panic.indexOutOfRange)
   else
+    let high := (Go.wrap64 ((Go.byteAt s i) * (256 : Int)))
     if (Go.indexFault s j).isSome then
-      throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.indexOutOfRange)
+      throw (Go.after (Go.wrap64 (high + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.indexOutOfRange)
     else
       if (Go.wrap64 (j - i)) = (0 : Int) then
-        throw (Go.after (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.divideByZero)
+        throw (Go.after (Go.wrap64 (high + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))) Go.Panic.divideByZero)
       else
-        (pure (Go.wrap64 ((Go.wrap64 ((Go.byteAt s i) * (256 : Int))) + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))))
+        (pure (Go.wrap64 (high + (Go.wrap64 (Int.tdiv ((Go.byteAt s j)) ((Go.wrap64 (j - i))))))))
 
 end Strbytes

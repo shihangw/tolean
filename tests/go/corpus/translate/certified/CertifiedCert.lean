@@ -482,11 +482,12 @@ theorem Add_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Certified.Add x0 x1))) := by
   go_link [ir, _root_.Certified.Add]
 
-/-- `Add` returns what the interpreter returns for the same call. -/
-theorem Add_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Add" [Val.int x0, Val.int x1] =
+/-- `Add` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Add_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Add" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Certified.Add x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Add" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Add" _ _ _
     (by rw [translated]; exact Add_link x0 x1)
 
 theorem Pick_link (x0 : Bool) (x1 : String) :
@@ -494,11 +495,12 @@ theorem Pick_link (x0 : Bool) (x1 : String) :
       some (.ok (Val.str (_root_.Certified.Pick x0 x1))) := by
   go_link [ir, _root_.Certified.Add, _root_.Certified.Pick]
 
-/-- `Pick` returns what the interpreter returns for the same call. -/
-theorem Pick_cert (x0 : Bool) (x1 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pick" [Val.bool x0, Val.str x1] =
+/-- `Pick` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pick_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Bool) (x1 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pick" [Val.bool x0, Val.str x1] =
       some (.ok (Val.str (_root_.Certified.Pick x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Pick" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pick" _ _ _
     (by rw [translated]; exact Pick_link x0 x1)
 
 theorem Div_link (x0 : Int) (x1 : Int) :
@@ -506,11 +508,12 @@ theorem Div_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Certified.Div x0 x1)) := by
   go_link [ir, _root_.Certified.Add, _root_.Certified.Pick, _root_.Certified.Div]
 
-/-- `Div` returns what the interpreter returns for the same call. -/
-theorem Div_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Div" [Val.int x0, Val.int x1] =
+/-- `Div` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Div_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Div" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Certified.Div x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Div" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Div" _ _ _
     (by rw [translated]; exact Div_link x0 x1)
 
 theorem Twice_link (x0 : Int) :
@@ -518,11 +521,12 @@ theorem Twice_link (x0 : Int) :
       some (.ok (Val.int (_root_.Certified.Twice x0))) := by
   go_link [ir, _root_.Certified.Add, _root_.Certified.Pick, _root_.Certified.Div, _root_.Certified.Twice]
 
-/-- `Twice` returns what the interpreter returns for the same call. -/
-theorem Twice_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Twice" [Val.int x0] =
+/-- `Twice` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Twice_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Twice" [Val.int x0] =
       some (.ok (Val.int (_root_.Certified.Twice x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Twice" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Twice" _ _ _
     (by rw [translated]; exact Twice_link x0)
 
 theorem Safe_link (x0 : Int) (x1 : Int) :
@@ -530,11 +534,12 @@ theorem Safe_link (x0 : Int) (x1 : Int) :
       some (encExcept Val.int (_root_.Certified.Safe x0 x1)) := by
   go_link [ir, _root_.Certified.Add, _root_.Certified.Pick, _root_.Certified.Div, _root_.Certified.Twice, _root_.Certified.Safe]
 
-/-- `Safe` returns what the interpreter returns for the same call. -/
-theorem Safe_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Safe" [Val.int x0, Val.int x1] =
+/-- `Safe` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Safe_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Safe" [Val.int x0, Val.int x1] =
       some (encExcept Val.int (_root_.Certified.Safe x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Safe" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Safe" _ _ _
     (by rw [translated]; exact Safe_link x0 x1)
 
 theorem Len_link (x0 : String) :
@@ -542,11 +547,12 @@ theorem Len_link (x0 : String) :
       some (.ok (Val.int (_root_.Certified.Len x0))) := by
   go_link [ir, _root_.Certified.Add, _root_.Certified.Pick, _root_.Certified.Div, _root_.Certified.Twice, _root_.Certified.Safe, _root_.Certified.Len]
 
-/-- `Len` returns what the interpreter returns for the same call. -/
-theorem Len_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Len" [Val.str x0] =
+/-- `Len` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Len_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Len" [Val.str x0] =
       some (.ok (Val.int (_root_.Certified.Len x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Len" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Len" _ _ _
     (by rw [translated]; exact Len_link x0)
 
 end CertifiedCert

@@ -162,11 +162,10 @@ structure TState where
   /-- The functions whose own code reads or writes an element, so that they
   can panic. -/
   indexes : List String := []
-  /-- The statement being written holds an index, or a call that can panic. -/
-  sawIndex : Bool := false
-  /-- `sawIndex`, without the indexes inside operands that Go evaluates before
-  the others, such as calls and concatenations. -/
-  sawPlain : Bool := false
+  /-- The kinds of the panics that the operands of the statement so far can
+  cause, without those of calls. -/
+  panicKinds : List Panic := []
+  /-- The statement so far holds a call that can panic. -/
   sawCall : Bool := false
   /-- The package's constants as `Eval.constExpr` reads them, with the names
   and type names that the package declares. -/
@@ -1019,14 +1018,17 @@ def mapZero (v : Ty) : TM String := do
   if (← underlying v) == .bool then return ".false"
   zeroOf v
 
-/-- Record a step that can panic with a message about an index or a length. Go
-runs the calls of an expression before its indexes, so an expression with both
-is refused: the output would run them from left to right. -/
-def indexing (s : Span) : TM Unit := do
+/-- Record a step that panics with `kind` when it fails. `before` holds the
+kinds of the operands before the whole step, whose order Go leaves open (Go
+specification, "Order of evaluation"), so they must be the same kind. A call
+can panic in any way, so an expression with both is refused. -/
+def panicStep (s : Span) (before : List Panic) (kind : Panic) : TM Unit := do
   let st ← get
   if st.current.isEmpty then fail s "a package-level value cannot index a slice"
   if st.sawCall then fail s "an index and a call that can panic need separate statements"
-  modify fun st => { st with sawIndex := true, sawPlain := true, indexes := st.current :: st.indexes }
+  if before.any (· != kind) then
+    fail s Pure.orderRefusal
+  modify fun st => { st with panicKinds := kind :: st.panicKinds, indexes := st.current :: st.indexes }
 
 /-- A named function, or a function parameter, where a function of type `t`
 stands. The output type is a pure function, so a function that has effects,
@@ -1048,45 +1050,8 @@ def functionArg (a : Expr) (t : Ty) : TM String := do
   mustFollow s n
   return leanName n
 
-/-- Translate an operand that Go evaluates before the other operands of the
-statement: a call, `&&`, `||`, a map lookup, a struct in a comparison or the
-values of a struct or slice literal. It cannot index a slice after another operand has. -/
-def early {A : Type} (s : Span) (act : TM A) : TM A := do
-  let before := (← get).sawIndex
-  let called := (← get).sawCall
-  let plain := (← get).sawPlain
-  modify fun st => { st with sawIndex := false, sawPlain := false }
-  let result ← act
-  if before && !called && (← get).sawCall then fail s "an index and a call that can panic need separate statements"
-  if before && (← get).sawIndex then
-    fail s "Go checks the index in this operand before an earlier index, so they need separate statements"
-  modify fun st => { st with sawIndex := before || st.sawIndex, sawPlain := plain }
-  return result
-
-/-- The literal `""`. -/
-def isEmptyString : Expr → Bool
-  | .paren _ e => isEmptyString e
-  | .lit _ .string raw => raw == "\"\"" || raw == "``"
-  | _ => false
-
-/-- The operators that gc computes with a call of its runtime on strings. In a
-field or an element of a literal, in `return a, b` and in `a, b = c, d`, gc
-computes them after the values before. -/
-def stringOps := ["+", "==", "!=", "<", "<=", ">", ">="]
-
-/-- A struct or slice literal. -/
-def isComposite : Expr → Bool
-  | .paren _ e => isComposite e
-  | .composite .. => true
-  | _ => false
-
-/-- Translate the argument `e` of a call. gc evaluates a literal there before
-the values of earlier arguments, unless it inlines the call. -/
-def literalFirst {A : Type} (e : Expr) (act : TM A) : TM A :=
-  if isComposite e then early e.span act else act
-
 def newStatement : TM Unit :=
-  modify fun st => { st with sawIndex := false, sawPlain := false, sawCall := false }
+  modify fun st => { st with panicKinds := [], sawCall := false }
 
 /-- The exact value of an operator on integer constants (Go specification,
 "Constant expressions": "Constant expressions are always evaluated exactly").
@@ -1113,10 +1078,8 @@ def constFold? (e : Expr) : TM (Option (String × Ty)) := do
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
-statements bind them first. gc computes a concatenation or a comparison of
-strings with a call of its runtime, before the other operands. An operation in
-`part` belongs to what holds `e`, which keeps it in order. -/
-partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) := do
+statements bind them first. -/
+partial def transExpr (e : Expr) : TM (String × Ty) := do
   match e with
   | .ident s n =>
     if let some l ← lookupLocal n then
@@ -1154,9 +1117,9 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
   | .lit s .string raw => return ((← stringValue s raw).quote, .string)
   | .lit s _ _ => fail s "this literal is not supported"
   | .paren _ inner =>
-    let (x, t) ← transExpr inner part
+    let (x, t) ← transExpr inner
     return (s!"({x})", t)
-  | .selector s obj name => (if Eval.isComposite obj then early s else id) do
+  | .selector s obj name => do
     let (x, t) ← match obj with
       | .ident _ n => do
         if let some l ← lookupLocal n then
@@ -1169,26 +1132,25 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
       | some (path, ft) => return (".".intercalate (x :: path.map leanName), ft)
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
-  | .index s obj key =>
-    let place ← mapPlace? obj
-    (if place.isSome || Eval.isComposite obj then early s else id) do
-    let some m := place | do
+  | .index s obj key => do
+    let before := (← get).panicKinds
+    let some m ← mapPlace? obj | do
       let (xs, t) ← transExpr obj
       let .slice elem ← underlying t | fail s "this expression is not supported"
       let (i, it) ← transExpr key
       unless (← underlying it) == .int do fail key.span "an index must be an int"
-      indexing s
+      panicStep s before .indexOutOfRange
       return (s!"(← _root_.tolean.Go.index {xs} {i})", elem)
     let k ← transExprAs key m.key
     return (s!"((_root_.List.lookup {k} {m.read}).getD {← mapZero m.value})", m.value)
   | .unary s op arg =>
     if let some folded ← constFold? e then return folded
-    let (x, t) ← transExpr arg (if op == "!" then part else [])
+    let (x, t) ← transExpr arg
     match op with
     | "!" => return (s!"(!{x})", .bool)
     | "-" => return (s!"(Go.wrap64 (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
-  | .binary s op lhs rhs => (if op == "&&" || op == "||" then early s else id) do
+  | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
     -- `←` would run a call in the right operand of `&&` or `||` before the
     -- left one, even when Go skips it.
@@ -1196,28 +1158,19 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
       let panicking := (← get).panicking
       if (exprIdents rhs).any fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n) then
         fail s s!"the right operand of {op} may not call a function that can panic"
-    -- gc computes nested concatenations at once, also below `==`.
-    -- It compares with `""` by length, without a call.
-    let isEmpty := (op == "==" || op == "!=") && (isEmptyString lhs || isEmptyString rhs)
-    let operand := fun e => transExpr e (if op == "+" || (!isEmpty && (op == "==" || op == "!=")) then ["+"] else [])
-    let (count, plain) := ((← get).indexes.length, (← get).sawPlain)
-    let (a, ta) ← operand lhs
-    let before := (← get).sawIndex
-    if op == "&&" || op == "||" then modify fun st => { st with sawIndex := false, sawPlain := false }
-    let (b, tb) ← operand rhs
-    let inRhs := (← get).sawIndex
-    modify fun st => { st with sawIndex := before || inRhs }
-    -- An inner `do` keeps an index in the right operand from running early.
-    if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
-    if inRhs && op == "||" then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
-    if op == "&&" || op == "||" then return (s!"({a} {op} {b})", .bool)
-    if (← get).sawIndex && ((← underlying ta) matches .named _ | .array ..) then
-      fail s "Go checks an index in a compared struct or array first, so it needs its own statement"
-    if !isEmpty && ((← underlying ta) == .string || (← underlying tb) == .string) then
-      if !part.contains op then
-        if plain && (← get).indexes.length > count then
-          fail s "Go computes a string operation before an earlier index, so they need separate statements"
-        modify fun st => { st with sawPlain := plain }
+    let before := (← get).panicKinds
+    let (a, ta) ← transExpr lhs
+    let left := (← get).panicKinds
+    -- The right operand of `&&` or `||` follows the left one.
+    if op == "&&" || op == "||" then modify fun st => { st with panicKinds := before }
+    let (b, tb) ← transExpr rhs
+    if op == "&&" || op == "||" then
+      let inRhs := (← get).panicKinds.length > before.length
+      modify fun st => { st with panicKinds := left ++ st.panicKinds }
+      -- An inner `do` keeps an index in the right operand from running early.
+      if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
+      if inRhs then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
+      return (s!"({a} {op} {b})", .bool)
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
@@ -1233,19 +1186,21 @@ partial def transExpr (e : Expr) (part : List String := []) : TM (String × Ty) 
   | .composite s (some ty) elts => transComposite s ty elts
   | .call s callee args spread =>
     if spread then fail s "passing a slice with '...' is not supported"
-    let (x, t) ← early s (transPureCall s callee args)
+    let before := !(← get).panicKinds.isEmpty && !(← get).sawCall
+    let (x, t) ← transPureCall s callee args
+    if before && (← get).sawCall then fail s "an index and a call that can panic need separate statements"
     if t matches .pointer .. then fail s "a new pointer needs its own local"
     return (x, t)
   | other => fail other.span "this expression is not supported"
 
 /-- An expression where a value of type `expected` stands, so that `nil` gets
 the right zero value: `none` for an error, `[]` for a slice. -/
-partial def transExprAs (e : Expr) (expected : Ty) (part : List String := []) : TM String := do
+partial def transExprAs (e : Expr) (expected : Ty) : TM String := do
   match e with
   | .ident _ "nil" =>
     if (← lookupLocal "nil").isSome || (← get).pkg.values.any (·.name == "nil") then return (← transExpr e).1
     zeroOf expected
-  | _ => return (← transExpr e part).1
+  | _ => return (← transExpr e).1
 
 partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (String × Ty) := do
   let ty ← resolveType tyExpr
@@ -1254,7 +1209,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
     if !elts.isEmpty then fail s "array literals with elements are not supported"
     return (s!"({← zeroOf ty} : {← leanType ty})", ty)
   | .slice elem =>
-    let items ← elts.mapM fun e => return (← transExpr e stringOps).1
+    let items ← elts.mapM fun e => return (← transExpr e).1
     return (s!"([{", ".intercalate items}] : List {← leanType elem})", ty)
   | .named tn =>
     let fields ← structFields tn
@@ -1263,7 +1218,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
       match elt with
       | .keyValue _ (.ident _ fname) v =>
         match fields.find? (·.1 == fname) with
-        | some (_, fty) => parts := parts.push s!"{leanName fname} := {← transExprAs v fty stringOps}"
+        | some (_, fty) => parts := parts.push s!"{leanName fname} := {← transExprAs v fty}"
         | none => fail s s!"'{tn}' has no field '{fname}'"
       | other => fail other.span "struct literals must name their fields"
     return (s!"(\{ {", ".intercalate parts.toList} } : {leanName tn})", ty)
@@ -1286,7 +1241,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
   | _, .ident _ name =>
     if let some l ← lookupLocal name then
       let .func ps rs := l.ty | fail s s!"'{name}' is not a function here"
-      let xs ← (args.zip ps).mapM fun (a, t) => literalFirst a (transExprAs a t)
+      let xs ← (args.zip ps).mapM fun (a, t) => transExprAs a t
       if xs.length != ps.length || args.length != ps.length then fail s "the number of arguments does not match"
       return (s!"({" ".intercalate (l.lean :: xs)})", resultTy rs)
     let pkg := (← get).pkg
@@ -1318,17 +1273,8 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
             | _ => pure false
           unless allowed do
             fail s "append can write to an array that another slice shares, so only a new slice, 'xs = append(xs, …)' and 'return append(xs, …)' on a local slice are supported"
-        let count := (← get).indexes.length
         let (xs, t) ← transExpr args.head!
-        -- Go computes every value before it indexes the first argument, and
-        -- the arithmetic of a value before it reads an element that is itself
-        -- an earlier value.
-        let indexed := (← get).indexes.length > count
-        let mut items := []
-        let mut read := false
-        for a in args.tail do
-          items := items ++ [(← (if indexed || (read && !Eval.isPlainRead a) then early a.span else id) (transExpr a)).1]
-          read := read || Eval.isRead a
+        let items ← args.tail.mapM fun a => return (← transExpr a).1
         return (s!"({xs} ++ [{", ".intercalate items}])", t)
       if name == "make" then
         let ty ← resolveType args.head!
@@ -1340,18 +1286,20 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
           let [h] := hints | return (empty, ty)
           if (h matches .lit _ .int _) || (isLen h && (← builtin "len")) then return (empty, ty)
           -- Go panics when the capacity is negative.
+          let before := (← get).panicKinds
           let (cap, ct) ← transExpr h
           unless (← underlying ct) == .int do fail h.span "a capacity must be an int"
-          indexing s
+          panicStep s before .makeSliceSize
           return (s!"(← _root_.tolean.Go.makeEmpty {cap} {empty})", ty)
         | [n] =>
+          let before := (← get).panicKinds
           let (len, lt) ← transExpr n
           unless (← underlying lt) == .int do fail n.span "a length must be an int"
           unless elem.params.isEmpty do fail s "the zero value of a type parameter is not supported"
           let zero := s!"({← zeroOf elem} : {← leanType elem})"
           if (n matches .lit ..) || (isLen n && (← builtin "len")) then
             return (s!"(_root_.List.replicate ({len} : Int).toNat {zero})", ty)
-          indexing s
+          panicStep s before .makeSliceSize
           return (s!"(← _root_.tolean.Go.makeSlice {len} {zero})", ty)
         | _ => fail s "only make([]T, n) and make([]T, 0, …) are supported"
       if name == "len" then
@@ -1392,7 +1340,7 @@ no index may stand before the call in the statement. -/
 partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
     TM (String × List (String × Ty)) := do
   guardCall s f args
-  let before := (← get).sawIndex
+  let before := !(← get).panicKinds.isEmpty
   let mut out : Array (String ⊕ (Expr × Ty)) := #[]
   let mut typed : List (Expr × Ty × Ty) := []
   for ((_, pty), a) in f.params.zip args do
@@ -1401,7 +1349,7 @@ partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
     if t matches .func .. then
       out := out.push (.inr (a, t))
       continue
-    let (x, xt) ← literalFirst a (transExpr a)
+    let (x, xt) ← transExpr a
     out := out.push (.inl x)
     unless t.params.isEmpty do typed := typed ++ [(a, t, xt)]
   -- An untyped literal takes its type from the other arguments.
@@ -1876,7 +1824,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     let some f := pkg.funcs.find? (·.name == name) | return none
     if let some positions := (← get).mutating.lookup name then
       guardCall s f args
-      let before := (← get).sawIndex
+      let before := !(← get).panicKinds.isEmpty
       let mut argStrs := #[]
       let mut targets := []
       for (((_, pty), a), i) in (f.params.zip args).zipIdx do
@@ -1970,8 +1918,21 @@ def returnValues (mode : Mode) (depth : Nat) (vals : List String) : TM (List Str
   | .top => return [indent depth s!"return {v}"]
   | .loop .. => return [indent depth s!"return .inr {v}"]
 
-/-- `xs[i] = v` or `xs[i].N = v` on a local slice. Go evaluates `v` before it
-checks the index. In `compound`, `v` already reads the same element. -/
+/-- Start the second operand of an assignment, such as `v` in `xs[i] = v`.
+The action that this gives refuses it when the two operands can panic in
+different ways, because Go leaves their order open. -/
+def secondOperand (s : Span) : TM (TM Unit) := do
+  let first ← get
+  newStatement
+  return do
+    let second ← get
+    let panics := fun (st : TState) => !st.panicKinds.isEmpty || st.sawCall
+    if panics first && panics second && (first.sawCall || second.sawCall ||
+        first.panicKinds.any fun k => second.panicKinds.any (· != k)) then
+      fail s "the two sides can panic in different ways, so they need separate statements"
+
+/-- `xs[i] = v` or `xs[i].N = v` on a local slice. Go evaluates `i` and `v`
+before it tests the index. In `compound`, `v` already reads the same element. -/
 def writeElement (depth : Nat) (s : Span) (target value : Expr) (compound : Bool) :
     TM (List String) := do
   let some (n, i, fields) := elementTarget target | fail s "only local map and slice writes are supported here"
@@ -1979,7 +1940,6 @@ def writeElement (depth : Nat) (s : Span) (target value : Expr) (compound : Bool
   unless ← isValue elem do fail s "only a slice of plain values can be written"
   let (k, kt) ← transExpr i
   unless (← underlying kt) == .int do fail i.span "an index must be an int"
-  let before := (← get).sawIndex || (← get).sawCall
   let mut path := []
   let mut ty := elem
   for field in fields do
@@ -1987,10 +1947,9 @@ def writeElement (depth : Nat) (s : Span) (target value : Expr) (compound : Bool
     let some (steps, t) ← fieldPath tn field | fail s s!"'{tn}' has no field '{field}'"
     path := path ++ steps
     ty := t
-  newStatement
+  let check ← secondOperand s
   let v ← transExprAs value ty
-  if before && !compound && ((← get).sawIndex || (← get).sawCall) then
-    fail s "the index and the value can both panic, so they need separate statements"
+  unless compound do check
   modify fun st => { st with indexes := st.current :: st.indexes }
   if path.isEmpty then
     return [indent depth s!"{l.lean} := (← _root_.tolean.Go.indexSet {l.lean} {k} {v})"]
@@ -2048,7 +2007,7 @@ partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List E
   let vals ← (results.zip expected).mapM fun (r, t) => do
     match t with
     | .pointer _ => return (← transPointer r).1
-    | _ => transExprAs r t stringOps
+    | _ => transExprAs r t
   returnValues mode depth vals
 
 partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String) := do
@@ -2149,7 +2108,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
         let (c, ct) ← transExpr e
         equalityGuard e.span tag e tagTy ct
         return s!"{tagName} == {c}"
-      if conds.length > 1 && ((← get).sawIndex || (← get).sawCall) then
+      if conds.length > 1 && (!(← get).panicKinds.isEmpty || (← get).sawCall) then
         fail s "a case with several values cannot index or call a function that can panic"
       lines := lines ++ [indent d s!"if {" || ".intercalate conds} then"]
       pushScope
@@ -2271,12 +2230,9 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       unless ["+=", "-=", "*="].contains op do fail s s!"the operator '{op}' is not supported"
       return ← writeElement depth s target (.binary s (op.dropEnd 1).toString target value) true
     let k ← transExprAs key m.key
-    let before := (← get).sawIndex || (← get).sawCall
-    newStatement
+    let check ← secondOperand s
     let v ← transExprAs value m.value
-    -- Go can check the value before the key.
-    if before && ((← get).sawIndex || (← get).sawCall) then
-      fail s "the key and the value can both panic, so they need separate statements"
+    check
     if op == "=" then return [indent depth (m.write s!"({k}, {v})")]
     let sym := (op.dropEnd 1).toString
     unless arithOps.contains sym && (← underlying m.value) == .int do
@@ -2332,7 +2288,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    let vals ← rhs.mapM (transExpr · stringOps)
+    let vals ← rhs.mapM transExpr
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do
@@ -2890,7 +2846,15 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       let some f := funcs.find? (·.name == n) | continue
       match pure.find? (·.2.name == n) with
       | some (d, _) => texts := texts.push (tolean.IR.Decl.print names d)
-      | none => texts := texts.push (← transFunc f)
+      | none =>
+        let text ← tryCatch (transFunc f) fun e => do
+          -- The string translation may refuse the same function for a reason that
+          -- says less, such as a conversion that only the proved path has.
+          let some d := Pure.findFunc decls n | throw e
+          match Pure.translateFunc ⟨prog, pure.map (·.2)⟩ d with
+          | .error why => if why.endsWith Pure.orderRefusal then throw s!"{f.file}:{why}" else throw e
+          | .ok _ => throw e
+        texts := texts.push text
       modify fun st => { st with written := n :: st.written }
     for v in pending do
       texts := texts.push (← transValue v (prog.consts.lookup v.name))

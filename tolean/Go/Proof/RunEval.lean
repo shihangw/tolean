@@ -510,6 +510,12 @@ theorem unify_ints {v₁ v₂ : Eval.Val} {w₁ w₂ : Memory.Val} {s₁ s₂ : 
     have := assignable_int i₂ r₁
     cases s₂ <;> simp_all [unify]
 
+/-- Unfold `Eval.eval` of an expression, with its operands from left to right. -/
+macro "eval_left" : tactic => `(tactic|
+  (rw [Eval.eval]
+   try simp only [Eval.inOrder_toProgram, Eval.inOrder_late, Eval.both_then, Bool.and_false,
+    Eval.BinOp.of, Eval.caseEq, String.reduceEq, ↓reduceIte, reduceCtorEq]))
+
 theorem has_bool {b c : Bool} (h : b = c) :
     Has p O m .bool (.bool b) (.bool c) .untypedBool := h ▸ .bool (.inr rfl)
 

@@ -73,7 +73,7 @@ theorem bound_congr {K : String → Option Kind} {e : Expr} {k : Kind} (h : Basi
     simp only [Eval.boundReads, Option.some.injEq] at hr
     subst hr
     rw [Eval.eval, Eval.eval, hl "len" (by simp)]
-    simp only [hn.2 hS]
+    simp only [Eval.inOrder_toProgram, hn.2 hS]
     rw [Eval.eval, Eval.eval, Eval.evalIdent, Eval.evalIdent]
     rcases hs x kx hx he (by simp) with h | ⟨vs, ws, h1, h2, h⟩
     · rw [h]
@@ -306,7 +306,7 @@ theorem loop_cond {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ 
       .bool := .binary rfl hk (.var (by simp) (by simp)) hb
   have he : Eval.eval q f ((x, .int i) :: E) (.binary sc "<" (.ident sx x) stop) =
       some (.ok (.bool (decide (i < hi)))) := by
-    rw [Eval.eval]
+    eval_left
     simp only [BinOp.ofString?]
     rw [Eval.eval, hs]
     simp [Eval.evalIdent, Eval.operate, Eval.binary, Core.Res.lift]
@@ -486,7 +486,7 @@ theorem eval_count {q : Eval.Program} {f : Nat} {init post : Stmt} {sp sb sc sx 
           | _, _ => none := by
   obtain ⟨⟨s₁, s₂, rfl⟩, -⟩ := countedHead_inv hh
   rw [Eval.execStmt, hh]
-  simp only [safe, hl, Bool.not_true, Bool.or_self, Bool.false_eq_true, if_false,
+  simp only [Eval.inOrder_toProgram, safe, hl, Bool.not_true, Bool.or_self, Bool.false_eq_true, if_false,
     Option.bind_eq_bind, Option.bind_some, Option.pure_def]
   refine congrArg _ (funext fun lo => congrArg _ (funext fun hi => ?_))
   cases lo <;> try rfl

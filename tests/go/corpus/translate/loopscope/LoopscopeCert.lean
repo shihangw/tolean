@@ -427,11 +427,12 @@ theorem Pick_link (x0 : Bool) (x1 : Int) :
       some (.ok (Val.int (_root_.Loopscope.Pick x0 x1))) := by
   go_loop_link [ir, _root_.Loopscope.Pick, enc.Point, eq.Point, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Point]
 
-/-- `Pick` returns what the interpreter returns for the same call. -/
-theorem Pick_cert (x0 : Bool) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pick" [Val.bool x0, Val.int x1] =
+/-- `Pick` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pick_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Bool) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pick" [Val.bool x0, Val.int x1] =
       some (.ok (Val.int (_root_.Loopscope.Pick x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Pick" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pick" _ _ _
     (by rw [translated]; exact Pick_link x0 x1)
 
 theorem Twice_link (x0 : Int) :
@@ -439,11 +440,12 @@ theorem Twice_link (x0 : Int) :
       some (.ok (Val.int (_root_.Loopscope.Twice x0))) := by
   go_loop_link [ir, _root_.Loopscope.Pick, _root_.Loopscope.Twice, enc.Point, eq.Point, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Point]
 
-/-- `Twice` returns what the interpreter returns for the same call. -/
-theorem Twice_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Twice" [Val.int x0] =
+/-- `Twice` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Twice_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Twice" [Val.int x0] =
       some (.ok (Val.int (_root_.Loopscope.Twice x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Twice" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Twice" _ _ _
     (by rw [translated]; exact Twice_link x0)
 
 open tolean in
@@ -494,11 +496,12 @@ theorem Sum_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loopscope.Sum x0))) := by
   go_loop_link [ir, _root_.Loopscope.Pick, _root_.Loopscope.Twice, _root_.Loopscope.Sum, enc.Point, eq.Point, Pick_loop1, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def, dec.Point]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loopscope.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 end LoopscopeCert

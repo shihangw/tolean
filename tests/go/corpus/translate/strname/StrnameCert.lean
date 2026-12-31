@@ -89,11 +89,12 @@ theorem Same_link (x0 : _root_.Strname.Str) :
       some (.ok (enc.Str (_root_.Strname.Same x0))) := by
   go_link [ir, _root_.Strname.Same, enc.Str, eq.Str]
 
-/-- `Same` returns what the interpreter returns for the same call. -/
-theorem Same_cert (x0 : _root_.Strname.Str) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Same" [enc.Str x0] =
+/-- `Same` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Same_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : _root_.Strname.Str) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Same" [enc.Str x0] =
       some (.ok (enc.Str (_root_.Strname.Same x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Same" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Same" _ _ _
     (by rw [translated]; exact Same_link x0)
 
 end StrnameCert

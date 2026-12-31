@@ -37,8 +37,7 @@ func ArithmeticIndexOrder(j int) int {
 
 func DivideIndexOrder(j int, x int) int {
 	xs := []int{7}
-	ys := []int{0, 1}
-	xs[13/x] = ys[j]
+	xs[13/x] = 10 / j
 	return xs[0]
 }
 
@@ -94,7 +93,7 @@ func LogicalRightIndexOrder(i int, j int) bool {
 func SliceRightIndexOrder(i int, j int) int {
 	xs := []int{7}
 	ys := []int{0, 1}
-	xs[CallOrderSum(ys[i], 0)] = ys[j:][0]
+	xs[CallOrderSum(len(ys[i:]), -2)] = len(ys[j:])
 	return xs[0]
 }
 

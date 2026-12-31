@@ -300,7 +300,7 @@ def decls : List tolean.Go.Syntax.Decl :=
                   "b")]
              false]]),
    tolean.Go.Syntax.Decl.func
-     { start := { line := 33, col := 1 }, stop := { line := 35, col := 2 } }
+     { start := { line := 33, col := 1 }, stop := { line := 36, col := 2 } }
      none
      "Pair"
      [tolean.Go.Syntax.Field.mk
@@ -332,60 +332,69 @@ def decls : List tolean.Go.Syntax.Decl :=
            "int")
          none])
      (tolean.Go.Syntax.Stmt.block
-       { start := { line := 33, col := 39 }, stop := { line := 35, col := 2 } }
-       [tolean.Go.Syntax.Stmt.ret
-          { start := { line := 34, col := 1 }, stop := { line := 34, col := 43 } }
+       { start := { line := 33, col := 39 }, stop := { line := 36, col := 2 } }
+       [tolean.Go.Syntax.Stmt.assign
+          { start := { line := 34, col := 1 }, stop := { line := 34, col := 24 } }
+          ":="
+          [tolean.Go.Syntax.Expr.ident
+             { start := { line := 34, col := 1 }, stop := { line := 34, col := 5 } }
+             "high"]
           [tolean.Go.Syntax.Expr.binary
-             { start := { line := 34, col := 8 }, stop := { line := 34, col := 43 } }
+             { start := { line := 34, col := 9 }, stop := { line := 34, col := 24 } }
+             "*"
+             (tolean.Go.Syntax.Expr.call
+               { start := { line := 34, col := 9 }, stop := { line := 34, col := 18 } }
+               (tolean.Go.Syntax.Expr.ident
+                 { start := { line := 34, col := 9 }, stop := { line := 34, col := 12 } }
+                 "int")
+               [tolean.Go.Syntax.Expr.index
+                  { start := { line := 34, col := 13 }, stop := { line := 34, col := 17 } }
+                  (tolean.Go.Syntax.Expr.ident
+                    { start := { line := 34, col := 13 }, stop := { line := 34, col := 14 } }
+                    "s")
+                  (tolean.Go.Syntax.Expr.ident
+                    { start := { line := 34, col := 15 }, stop := { line := 34, col := 16 } }
+                    "i")]
+               false)
+             (tolean.Go.Syntax.Expr.lit
+               { start := { line := 34, col := 21 }, stop := { line := 34, col := 24 } }
+               (tolean.Go.Syntax.LitKind.int)
+               "256")],
+        tolean.Go.Syntax.Stmt.ret
+          { start := { line := 35, col := 1 }, stop := { line := 35, col := 34 } }
+          [tolean.Go.Syntax.Expr.binary
+             { start := { line := 35, col := 8 }, stop := { line := 35, col := 34 } }
              "+"
+             (tolean.Go.Syntax.Expr.ident
+               { start := { line := 35, col := 8 }, stop := { line := 35, col := 12 } }
+               "high")
              (tolean.Go.Syntax.Expr.binary
-               { start := { line := 34, col := 8 }, stop := { line := 34, col := 21 } }
-               "*"
-               (tolean.Go.Syntax.Expr.call
-                 { start := { line := 34, col := 8 }, stop := { line := 34, col := 17 } }
-                 (tolean.Go.Syntax.Expr.ident
-                   { start := { line := 34, col := 8 }, stop := { line := 34, col := 11 } }
-                   "int")
-                 [tolean.Go.Syntax.Expr.index
-                    { start := { line := 34, col := 12 }, stop := { line := 34, col := 16 } }
-                    (tolean.Go.Syntax.Expr.ident
-                      { start := { line := 34, col := 12 }, stop := { line := 34, col := 13 } }
-                      "s")
-                    (tolean.Go.Syntax.Expr.ident
-                      { start := { line := 34, col := 14 }, stop := { line := 34, col := 15 } }
-                      "i")]
-                 false)
-               (tolean.Go.Syntax.Expr.lit
-                 { start := { line := 34, col := 18 }, stop := { line := 34, col := 21 } }
-                 (tolean.Go.Syntax.LitKind.int)
-                 "256"))
-             (tolean.Go.Syntax.Expr.binary
-               { start := { line := 34, col := 24 }, stop := { line := 34, col := 43 } }
+               { start := { line := 35, col := 15 }, stop := { line := 35, col := 34 } }
                "/"
                (tolean.Go.Syntax.Expr.call
-                 { start := { line := 34, col := 24 }, stop := { line := 34, col := 33 } }
+                 { start := { line := 35, col := 15 }, stop := { line := 35, col := 24 } }
                  (tolean.Go.Syntax.Expr.ident
-                   { start := { line := 34, col := 24 }, stop := { line := 34, col := 27 } }
+                   { start := { line := 35, col := 15 }, stop := { line := 35, col := 18 } }
                    "int")
                  [tolean.Go.Syntax.Expr.index
-                    { start := { line := 34, col := 28 }, stop := { line := 34, col := 32 } }
+                    { start := { line := 35, col := 19 }, stop := { line := 35, col := 23 } }
                     (tolean.Go.Syntax.Expr.ident
-                      { start := { line := 34, col := 28 }, stop := { line := 34, col := 29 } }
+                      { start := { line := 35, col := 19 }, stop := { line := 35, col := 20 } }
                       "s")
                     (tolean.Go.Syntax.Expr.ident
-                      { start := { line := 34, col := 30 }, stop := { line := 34, col := 31 } }
+                      { start := { line := 35, col := 21 }, stop := { line := 35, col := 22 } }
                       "j")]
                  false)
                (tolean.Go.Syntax.Expr.paren
-                 { start := { line := 34, col := 36 }, stop := { line := 34, col := 43 } }
+                 { start := { line := 35, col := 27 }, stop := { line := 35, col := 34 } }
                  (tolean.Go.Syntax.Expr.binary
-                   { start := { line := 34, col := 37 }, stop := { line := 34, col := 42 } }
+                   { start := { line := 35, col := 28 }, stop := { line := 35, col := 33 } }
                    "-"
                    (tolean.Go.Syntax.Expr.ident
-                     { start := { line := 34, col := 37 }, stop := { line := 34, col := 38 } }
+                     { start := { line := 35, col := 28 }, stop := { line := 35, col := 29 } }
                      "j")
                    (tolean.Go.Syntax.Expr.ident
-                     { start := { line := 34, col := 41 }, stop := { line := 34, col := 42 } }
+                     { start := { line := 35, col := 32 }, stop := { line := 35, col := 33 } }
                      "i"))))]])]
 
 /-- The order in which the translator reads the functions. -/
@@ -515,77 +524,30 @@ def ir : List tolean.Go.IR.Decl :=
            [tolean.IR.Expr.ext
               (tolean.Go.IR.ExprExt.wrap64)
               [tolean.IR.Expr.intOp
-                 (tolean.IR.IntOp.add)
+                 (tolean.IR.IntOp.mul)
                  (tolean.IR.Expr.ext
-                   (tolean.Go.IR.ExprExt.wrap64)
-                   [tolean.IR.Expr.intOp
-                      (tolean.IR.IntOp.mul)
-                      (tolean.IR.Expr.ext
-                        (tolean.Go.IR.ExprExt.byteAt)
-                        [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-                      (tolean.IR.Expr.int 256)])
-                 (tolean.IR.Expr.ext
-                   (tolean.Go.IR.ExprExt.wrap64)
-                   [tolean.IR.Expr.division
-                      (tolean.IR.Division.tdiv)
-                      (tolean.IR.Expr.ext
-                        (tolean.Go.IR.ExprExt.byteAt)
-                        [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"])
-                      (tolean.IR.Expr.ext
-                        (tolean.Go.IR.ExprExt.wrap64)
-                        [tolean.IR.Expr.intOp
-                           (tolean.IR.IntOp.sub)
-                           (tolean.IR.Expr.var "j")
-                           (tolean.IR.Expr.var "i")])])],
+                   (tolean.Go.IR.ExprExt.byteAt)
+                   [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
+                 (tolean.IR.Expr.int 256)],
             tolean.IR.Expr.ext
               (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
               []]))
-       (tolean.IR.Body.ite
+       (tolean.IR.Body.let
+         "high"
          (tolean.IR.Expr.ext
-           (tolean.Go.IR.ExprExt.isFault)
-           [tolean.IR.Expr.ext
-              (tolean.Go.IR.ExprExt.indexFault)
-              [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"]])
-         (tolean.IR.Body.throw
-           (tolean.IR.Expr.ext
-             (tolean.Go.IR.ExprExt.after)
-             [tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.wrap64)
-                [tolean.IR.Expr.intOp
-                   (tolean.IR.IntOp.add)
-                   (tolean.IR.Expr.ext
-                     (tolean.Go.IR.ExprExt.wrap64)
-                     [tolean.IR.Expr.intOp
-                        (tolean.IR.IntOp.mul)
-                        (tolean.IR.Expr.ext
-                          (tolean.Go.IR.ExprExt.byteAt)
-                          [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-                        (tolean.IR.Expr.int 256)])
-                   (tolean.IR.Expr.ext
-                     (tolean.Go.IR.ExprExt.wrap64)
-                     [tolean.IR.Expr.division
-                        (tolean.IR.Division.tdiv)
-                        (tolean.IR.Expr.ext
-                          (tolean.Go.IR.ExprExt.byteAt)
-                          [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"])
-                        (tolean.IR.Expr.ext
-                          (tolean.Go.IR.ExprExt.wrap64)
-                          [tolean.IR.Expr.intOp
-                             (tolean.IR.IntOp.sub)
-                             (tolean.IR.Expr.var "j")
-                             (tolean.IR.Expr.var "i")])])],
-              tolean.IR.Expr.ext
-                (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
-                []]))
+           (tolean.Go.IR.ExprExt.wrap64)
+           [tolean.IR.Expr.intOp
+              (tolean.IR.IntOp.mul)
+              (tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.byteAt)
+                [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
+              (tolean.IR.Expr.int 256)])
          (tolean.IR.Body.ite
-           (tolean.IR.Expr.eq
-             (tolean.IR.Expr.ext
-               (tolean.Go.IR.ExprExt.wrap64)
-               [tolean.IR.Expr.intOp
-                  (tolean.IR.IntOp.sub)
-                  (tolean.IR.Expr.var "j")
-                  (tolean.IR.Expr.var "i")])
-             (tolean.IR.Expr.int 0))
+           (tolean.IR.Expr.ext
+             (tolean.Go.IR.ExprExt.isFault)
+             [tolean.IR.Expr.ext
+                (tolean.Go.IR.ExprExt.indexFault)
+                [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"]])
            (tolean.IR.Body.throw
              (tolean.IR.Expr.ext
                (tolean.Go.IR.ExprExt.after)
@@ -593,14 +555,7 @@ def ir : List tolean.Go.IR.Decl :=
                   (tolean.Go.IR.ExprExt.wrap64)
                   [tolean.IR.Expr.intOp
                      (tolean.IR.IntOp.add)
-                     (tolean.IR.Expr.ext
-                       (tolean.Go.IR.ExprExt.wrap64)
-                       [tolean.IR.Expr.intOp
-                          (tolean.IR.IntOp.mul)
-                          (tolean.IR.Expr.ext
-                            (tolean.Go.IR.ExprExt.byteAt)
-                            [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-                          (tolean.IR.Expr.int 256)])
+                     (tolean.IR.Expr.var "high")
                      (tolean.IR.Expr.ext
                        (tolean.Go.IR.ExprExt.wrap64)
                        [tolean.IR.Expr.division
@@ -615,36 +570,62 @@ def ir : List tolean.Go.IR.Decl :=
                                (tolean.IR.Expr.var "j")
                                (tolean.IR.Expr.var "i")])])],
                 tolean.IR.Expr.ext
-                  (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+                  (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.indexOutOfRange)))
                   []]))
-           (tolean.IR.Body.value
-             (tolean.IR.Expr.ext
-               (tolean.Go.IR.ExprExt.pure)
-               [tolean.IR.Expr.ext
-                  (tolean.Go.IR.ExprExt.wrap64)
-                  [tolean.IR.Expr.intOp
-                     (tolean.IR.IntOp.add)
-                     (tolean.IR.Expr.ext
-                       (tolean.Go.IR.ExprExt.wrap64)
-                       [tolean.IR.Expr.intOp
-                          (tolean.IR.IntOp.mul)
-                          (tolean.IR.Expr.ext
-                            (tolean.Go.IR.ExprExt.byteAt)
-                            [tolean.IR.Expr.var "s", tolean.IR.Expr.var "i"])
-                          (tolean.IR.Expr.int 256)])
-                     (tolean.IR.Expr.ext
-                       (tolean.Go.IR.ExprExt.wrap64)
-                       [tolean.IR.Expr.division
-                          (tolean.IR.Division.tdiv)
-                          (tolean.IR.Expr.ext
-                            (tolean.Go.IR.ExprExt.byteAt)
-                            [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"])
-                          (tolean.IR.Expr.ext
-                            (tolean.Go.IR.ExprExt.wrap64)
-                            [tolean.IR.Expr.intOp
-                               (tolean.IR.IntOp.sub)
-                               (tolean.IR.Expr.var "j")
-                               (tolean.IR.Expr.var "i")])])]])))))]
+           (tolean.IR.Body.ite
+             (tolean.IR.Expr.eq
+               (tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.wrap64)
+                 [tolean.IR.Expr.intOp
+                    (tolean.IR.IntOp.sub)
+                    (tolean.IR.Expr.var "j")
+                    (tolean.IR.Expr.var "i")])
+               (tolean.IR.Expr.int 0))
+             (tolean.IR.Body.throw
+               (tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.after)
+                 [tolean.IR.Expr.ext
+                    (tolean.Go.IR.ExprExt.wrap64)
+                    [tolean.IR.Expr.intOp
+                       (tolean.IR.IntOp.add)
+                       (tolean.IR.Expr.var "high")
+                       (tolean.IR.Expr.ext
+                         (tolean.Go.IR.ExprExt.wrap64)
+                         [tolean.IR.Expr.division
+                            (tolean.IR.Division.tdiv)
+                            (tolean.IR.Expr.ext
+                              (tolean.Go.IR.ExprExt.byteAt)
+                              [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"])
+                            (tolean.IR.Expr.ext
+                              (tolean.Go.IR.ExprExt.wrap64)
+                              [tolean.IR.Expr.intOp
+                                 (tolean.IR.IntOp.sub)
+                                 (tolean.IR.Expr.var "j")
+                                 (tolean.IR.Expr.var "i")])])],
+                  tolean.IR.Expr.ext
+                    (tolean.Go.IR.ExprExt.fault (some (tolean.Go.Panic.divideByZero)))
+                    []]))
+             (tolean.IR.Body.value
+               (tolean.IR.Expr.ext
+                 (tolean.Go.IR.ExprExt.pure)
+                 [tolean.IR.Expr.ext
+                    (tolean.Go.IR.ExprExt.wrap64)
+                    [tolean.IR.Expr.intOp
+                       (tolean.IR.IntOp.add)
+                       (tolean.IR.Expr.var "high")
+                       (tolean.IR.Expr.ext
+                         (tolean.Go.IR.ExprExt.wrap64)
+                         [tolean.IR.Expr.division
+                            (tolean.IR.Division.tdiv)
+                            (tolean.IR.Expr.ext
+                              (tolean.Go.IR.ExprExt.byteAt)
+                              [tolean.IR.Expr.var "s", tolean.IR.Expr.var "j"])
+                            (tolean.IR.Expr.ext
+                              (tolean.Go.IR.ExprExt.wrap64)
+                              [tolean.IR.Expr.intOp
+                                 (tolean.IR.IntOp.sub)
+                                 (tolean.IR.Expr.var "j")
+                                 (tolean.IR.Expr.var "i")])])]]))))))]
 
 /-- `Pure.lean` gives `ir` for `decls`: the kernel runs the translator. -/
 theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by
@@ -655,11 +636,12 @@ theorem Size_link (x0 : String) :
       some (.ok (Val.int (_root_.Strbytes.Size x0))) := by
   go_link [ir, _root_.Strbytes.Size]
 
-/-- `Size` returns what the interpreter returns for the same call. -/
-theorem Size_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Size" [Val.str x0] =
+/-- `Size` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Size_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Size" [Val.str x0] =
       some (.ok (Val.int (_root_.Strbytes.Size x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Size" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Size" _ _ _
     (by rw [translated]; exact Size_link x0)
 
 theorem First_link (x0 : String) :
@@ -667,11 +649,12 @@ theorem First_link (x0 : String) :
       some (encExcept Val.int (_root_.Strbytes.First x0)) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First]
 
-/-- `First` returns what the interpreter returns for the same call. -/
-theorem First_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "First" [Val.str x0] =
+/-- `First` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem First_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "First" [Val.str x0] =
       some (encExcept Val.int (_root_.Strbytes.First x0)) :=
-  tolean.Go.Proof.translate_sound decls order "First" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "First" _ _ _
     (by rw [translated]; exact First_link x0)
 
 theorem At_link (x0 : String) (x1 : Int) :
@@ -679,11 +662,12 @@ theorem At_link (x0 : String) (x1 : Int) :
       some (encExcept Val.int (_root_.Strbytes.At x0 x1)) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First, _root_.Strbytes.At]
 
-/-- `At` returns what the interpreter returns for the same call. -/
-theorem At_cert (x0 : String) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "At" [Val.str x0, Val.int x1] =
+/-- `At` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem At_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "At" [Val.str x0, Val.int x1] =
       some (encExcept Val.int (_root_.Strbytes.At x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "At" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "At" _ _ _
     (by rw [translated]; exact At_link x0 x1)
 
 theorem Less_link (x0 : String) (x1 : String) :
@@ -691,11 +675,12 @@ theorem Less_link (x0 : String) (x1 : String) :
       some (.ok (Val.bool (_root_.Strbytes.Less x0 x1))) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First, _root_.Strbytes.At, _root_.Strbytes.Less]
 
-/-- `Less` returns what the interpreter returns for the same call. -/
-theorem Less_cert (x0 : String) (x1 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Less" [Val.str x0, Val.str x1] =
+/-- `Less` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Less_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Less" [Val.str x0, Val.str x1] =
       some (.ok (Val.bool (_root_.Strbytes.Less x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Less" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Less" _ _ _
     (by rw [translated]; exact Less_link x0 x1)
 
 theorem Order_link (x0 : String) (x1 : String) :
@@ -703,11 +688,12 @@ theorem Order_link (x0 : String) (x1 : String) :
       some (.ok (Val.int (_root_.Strbytes.Order x0 x1))) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First, _root_.Strbytes.At, _root_.Strbytes.Less, _root_.Strbytes.Order]
 
-/-- `Order` returns what the interpreter returns for the same call. -/
-theorem Order_cert (x0 : String) (x1 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Order" [Val.str x0, Val.str x1] =
+/-- `Order` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Order_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Order" [Val.str x0, Val.str x1] =
       some (.ok (Val.int (_root_.Strbytes.Order x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Order" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Order" _ _ _
     (by rw [translated]; exact Order_link x0 x1)
 
 theorem Joined_link (x0 : String) (x1 : String) :
@@ -715,11 +701,12 @@ theorem Joined_link (x0 : String) (x1 : String) :
       some (.ok (Val.int (_root_.Strbytes.Joined x0 x1))) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First, _root_.Strbytes.At, _root_.Strbytes.Less, _root_.Strbytes.Order, _root_.Strbytes.Joined]
 
-/-- `Joined` returns what the interpreter returns for the same call. -/
-theorem Joined_cert (x0 : String) (x1 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Joined" [Val.str x0, Val.str x1] =
+/-- `Joined` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Joined_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Joined" [Val.str x0, Val.str x1] =
       some (.ok (Val.int (_root_.Strbytes.Joined x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Joined" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Joined" _ _ _
     (by rw [translated]; exact Joined_link x0 x1)
 
 theorem Pair_link (x0 : String) (x1 : Int) (x2 : Int) :
@@ -727,11 +714,12 @@ theorem Pair_link (x0 : String) (x1 : Int) (x2 : Int) :
       some (encExcept Val.int (_root_.Strbytes.Pair x0 x1 x2)) := by
   go_link [ir, _root_.Strbytes.Size, _root_.Strbytes.First, _root_.Strbytes.At, _root_.Strbytes.Less, _root_.Strbytes.Order, _root_.Strbytes.Joined, _root_.Strbytes.Pair]
 
-/-- `Pair` returns what the interpreter returns for the same call. -/
-theorem Pair_cert (x0 : String) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Pair" [Val.str x0, Val.int x1, Val.int x2] =
+/-- `Pair` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Pair_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Pair" [Val.str x0, Val.int x1, Val.int x2] =
       some (encExcept Val.int (_root_.Strbytes.Pair x0 x1 x2)) :=
-  tolean.Go.Proof.translate_sound decls order "Pair" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Pair" _ _ _
     (by rw [translated]; exact Pair_link x0 x1 x2)
 
 end StrbytesCert

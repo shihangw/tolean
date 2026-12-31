@@ -88,5 +88,5 @@
   ["semantics", "certificate:Restart"],
   ["certificate:Restart", "translator"]],
  "certificate":
- {"sha256": "da70611bd2be46bf11888ce45af2a1dc27448f49f0a063cdf6ebec36a3c0e216",
+ {"sha256": "8448b082c4b6f404d28e1f269955de651e6d508431412b2dab13d7f646b6e6b0",
   "path": "corpus/translate/counter/CounterCert.lean"}}

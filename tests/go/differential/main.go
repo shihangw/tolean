@@ -65,6 +65,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -159,21 +160,10 @@ type gen struct {
 	inLoop, literalStrings bool
 	// The function being written divides or calls a function that may panic.
 	panics bool
-	// The number of checks written, and that number when the last line was
-	// written. gc tests the bound of xs[a:] before the other checks of an
-	// expression, so a slice bound comes first in the checks of a statement.
-	checks, lineChecks int
-// The number of slice bounds written, to recognize an element-set index
-// that needs eager checks.
-sliceBounds int
-	// The statement or hoisted operand being written has an ordinary check:
-	// an index or a division outside calls, len and logical operations. gc
-	// evaluates those operations first, so the subset refuses a check inside
-	// one that follows an ordinary check (Pure.orderScope).
-	ordinary bool
-// The expression being written cannot contain xs[a:], because it is an
-// append argument or its printed position may follow an earlier check.
-	noSlice bool
+	// The only kind of panic that the checks of the expression being written
+	// may have. Go leaves the order of two operands open, so the subset
+	// refuses two whose panics have different kinds (Pure.anyOrder).
+	only kind
 	// The results of the function being written.
 	results []ty
 	// The expression being written is the right operand of && or ||, or a part
@@ -185,30 +175,32 @@ func (g *gen) line(format string, args ...any) {
 	g.out.WriteString(strings.Repeat("\t", g.indent))
 	fmt.Fprintf(&g.out, format, args...)
 	g.out.WriteString("\n")
-	g.lineChecks = g.checks
-	g.ordinary = false
 }
 
-// hoisted writes the operands of a call, len or a logical operation, which
-// gc evaluates before the other operands of the statement. Their checks
-// would then precede an ordinary check written earlier, so after one they
-// have none. Inside, the order rule starts afresh.
-func (g *gen) hoisted(write func()) {
-	ordinary, noDivide := g.ordinary, g.noDivide
-	g.noDivide = noDivide || ordinary
-	g.ordinary = false
-	write()
-	g.ordinary, g.noDivide = ordinary, noDivide
-}
+// kind is the kind of a run-time panic.
+type kind int
 
-// stringOp writes the operands of a concatenation or a comparison of
-// strings, which gc computes before an ordinary check written earlier. After
-// one they have no check. Their own checks still count as ordinary.
-func (g *gen) stringOp(write func()) {
-	noDivide := g.noDivide
-	g.noDivide = noDivide || g.ordinary
+const (
+	anyKind kind = iota
+	index
+	sliceBound
+	divide
+)
+
+// allows reports whether the expression being written may have a check that
+// panics with k.
+func (g *gen) allows(k kind) bool { return g.only == anyKind || g.only == k }
+
+// operands writes the operands of one operation, call, literal or
+// statement. Their checks have one kind. The check of the operation itself
+// comes after them, so it may have another kind.
+func (g *gen) operands(write func()) {
+	only := g.only
+	if only == anyKind {
+		g.only = index + kind(g.pick(3))
+	}
 	write()
-	g.noDivide = noDivide
+	g.only = only
 }
 
 func (g *gen) fresh() string {
@@ -438,12 +430,13 @@ func (g *gen) structLocal() {
 	default:
 		keyed := g.chance(0.5)
 		var parts []string
+		value := g.values()
 		for j, t := range g.structFields {
 			// A keyed literal may leave out a field, which gets its zero value.
 			if keyed && g.chance(0.3) {
 				continue
 			}
-			e, _ := g.expr(t, 1)
+			e, _ := value(t, 1)
 			if keyed {
 				e = fmt.Sprintf("F%d: %s", j, e)
 			}
@@ -550,15 +543,10 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	if len(calls) > 0 && g.chance(0.15) {
 		f := calls[g.pick(len(calls))]
 		args := make([]string, len(f.params))
-		// gc evaluates a call before the other operands, so its arguments
-		// neither divide nor index; the subset refuses the mix.
-		g.hoisted(func() {
-		saved := g.noDivide
-		g.noDivide = true
-		for i, p := range f.params {
-			args[i], _ = g.expr(p, depth-1)
-		}
-		g.noDivide = saved
+		g.operands(func() {
+			for i, p := range f.params {
+				args[i], _ = g.expr(p, depth-1)
+			}
 		})
 		return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), false
 	}
@@ -570,15 +558,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			}
 		}
 		if g.chance(0.1) {
-			// gc evaluates len before the other operands, as a call.
-			var a string
-			var c bool
-			g.hoisted(func() {
-			saved := g.noDivide
-			g.noDivide = true
-				a, c = g.expr(tString, depth-1)
-			g.noDivide = saved
-			})
+			a, c := g.expr(tString, depth-1)
 			if t == tInt {
 				return "len(" + a + ")", c
 			}
@@ -594,7 +574,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			return "-(" + a + ")", c
 		}
 		ops := []string{"+", "-", "*", "/", "%"}
-		if g.noDivide {
+		if g.noDivide || !g.allows(divide) {
 			ops = ops[:3]
 		}
 		op := ops[g.pick(len(ops))]
@@ -609,7 +589,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 	case tString:
 		var a, b string
 		var ca, cb bool
-		g.stringOp(func() {
+		g.operands(func() {
 			a, ca = g.expr(t, depth-1)
 			b, cb = g.expr(t, depth-1)
 		})
@@ -633,7 +613,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 			op := []string{"&&", "||"}[g.pick(2)]
 			var a, b string
 			var ca, cb bool
-			g.hoisted(func() {
+			g.operands(func() {
 				a, ca = g.expr(tBool, depth-1)
 			saved := g.noDivide
 			g.noDivide = true
@@ -668,11 +648,7 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 				a, ca = g.expr(et, depth-1)
 				b, cb = g.expr(et, depth-1)
 			}
-			if et == tString {
-				g.stringOp(write)
-			} else {
-				write()
-			}
+			g.operands(write)
 			return "(" + a + " " + op + " " + b + ")", ca && cb
 		}
 	}
@@ -716,40 +692,32 @@ parts[j], _ = value(et, 1)
 	for n := g.pick(3); n > 0; n-- {
 		value := g.values()
 		parts := make([]string, 1+g.pick(2))
-saved := g.noSlice
-		g.noSlice = true
 		for j := range parts {
 			parts[j], _ = value(et, 1)
 		}
-g.noSlice = saved
 		g.line("%s = append(%s, %s)", l.name, l.name, strings.Join(parts, ", "))
 	}
 	// xs[i] = e sets an element, after the index and the value, and panics
-// when the index is out of range. If the index reads xs[a:], the value
-// has no checks, because gc tests the slice bound first and the subset
-// refuses that order with a checked value (#498).
+	// when the index is out of range.
 	for n := g.pick(3); n > 0; n-- {
-sliceBounds := g.sliceBounds
-		i := strconv.Itoa(g.pick(4))
-		if g.chance(0.5) {
-			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 0); ok {
-				i = e
+		i, v := strconv.Itoa(g.pick(4)), ""
+		g.operands(func() {
+			if g.chance(0.5) {
+				if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], 1); ok {
+					i = e
+				}
 			}
-		}
-saved := g.noDivide
-g.noDivide = saved || g.sliceBounds > sliceBounds
-		v, _ := g.values()(et, 1)
-g.noDivide = saved
+			v, _ = g.expr(et, 1)
+		})
 		g.line("%s[%s] = %s", l.name, i, v)
 		g.panics = true
-		g.checks++
 	}
 	g.locals = append(g.locals, l)
 }
 
 // innerLit returns a literal []T with up to two elements of type et.
-// The caller shares value across every element of the enclosing literal,
-// so ordinary checks cannot precede checks inside a later logical operation.
+// The caller shares value across every element of the enclosing literal, so
+// all their checks have one kind.
 func (g *gen) innerLit(et ty, value func(ty, int) (string, bool)) string {
 	parts := make([]string, g.pick(3))
 	for j := range parts {
@@ -776,18 +744,12 @@ parts[j] = g.innerLit(et, value)
 		g.line("%s := [][]%s{%s}", l.name, et, strings.Join(parts, ", "))
 	}
 	for n := g.pick(3); n > 0; n-- {
-// The checks of an appended inner literal have the same order
-// restriction as the arguments generated by sliceLocal.
-saved := g.noSlice
-g.noSlice = true
-inner := g.innerLit(et, g.values())
-g.noSlice = saved
+		inner := g.innerLit(et, g.values())
 g.line("%s = append(%s, %s)", l.name, l.name, inner)
 	}
 	for n := g.pick(2); n > 0; n-- {
 g.line("%s[%d] = %s", l.name, g.pick(3), g.innerLit(et, g.values()))
 		g.panics = true
-		g.checks++
 	}
 	g.locals = append(g.locals, l)
 }
@@ -836,13 +798,14 @@ func (g *gen) sliceLen(t ty) (string, bool) {
 // sliceIndex returns xs[i] of a slice local in scope whose elements have
 // type t. It panics when i is out of range.
 func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
+	if !g.allows(index) {
+		return "", false
+	}
 	// xss[i][j] reads an element of an inner slice; both indexes may panic.
 	if ns := g.nestedSlices(t); len(ns) > 0 && g.chance(0.4) {
 		l := ns[g.pick(len(ns))]
 		l.used = true
 		g.panics = true
-		g.checks++
-		g.ordinary = true
 		return fmt.Sprintf("%s[%d][%d]", l.name, g.pick(3), g.pick(3)), true
 	}
 	ls := g.slices(t)
@@ -851,38 +814,33 @@ func (g *gen) sliceIndex(t ty, depth int) (string, bool) {
 	}
 	l := ls[g.pick(len(ls))]
 	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
-	// range. gc tests that bound, with the checks of the bound, before the
-	// other checks of the expression, so it comes first in the statement. A
-	// computed bound is always written: it may have marked a local as used.
+	// range. A computed bound is always written: it may have marked a local as
+	// used.
 	base := l.name
-	if !g.noSlice && g.checks == g.lineChecks && g.chance(0.3) {
-		a := ""
-		if !g.chance(0.2) {
-			a = strconv.Itoa(g.pick(4))
-			if g.chance(0.5) {
-				if e, ok := g.nonConst(tInt, depth-1); ok {
-					a = e
-				}
-			}
-		}
-		base = fmt.Sprintf("%s[%s:]", l.name, a)
-		g.checks++
-g.sliceBounds++
-	}
 	// Go refuses a constant index that is negative, so a computed index is
 	// not constant, and a constant one is a small literal.
 	i := strconv.Itoa(g.pick(4))
-	if g.chance(0.5) {
-		if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth-1); ok {
-			i = e
+	g.operands(func() {
+		if g.allows(sliceBound) && g.chance(0.5) {
+			a := ""
+			if !g.chance(0.2) {
+				a = strconv.Itoa(g.pick(4))
+				if g.chance(0.5) {
+					if e, ok := g.nonConst(tInt, depth-1); ok {
+						a = e
+					}
+				}
+			}
+			base = fmt.Sprintf("%s[%s:]", l.name, a)
 		}
-	}
+		if g.chance(0.5) {
+			if e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth-1); ok {
+				i = e
+			}
+		}
+	})
 	l.used = true
 	g.panics = true
-	g.checks++
-	g.ordinary = true
-	// Sometimes the index reads xs[a:] or xs[:], whose low bound panics out of
-	// range.
 	return fmt.Sprintf("%s[%s]", base, i), true
 }
 
@@ -907,25 +865,23 @@ func (g *gen) restoreUsed(used []bool) {
 // a constant index is a small literal and the string is not constant then.
 func (g *gen) index(t ty, depth int) (string, bool) {
 	// A failed attempt reads no local, because only a constant fails, so no
-	// local counts as used when the index is dropped. The string is written
-	// first, as it is printed, so that g.checks counts its checks before those
-// of the index.
+	// local counts as used when the index is dropped.
+	if !g.allows(index) {
+		return "", false
+	}
 	var s, i string
 	if g.chance(0.5) {
-		used := g.usedSet()
-checks, sliceBounds, panics, ordinary := g.checks, g.sliceBounds, g.panics, g.ordinary
-		s, _ = g.expr(tString, depth)
-// Keep slice bounds out of the index, which follows the string's checks.
-saved := g.noSlice
-g.noSlice = true
-		e, ok := g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth)
-g.noSlice = saved
+		used, panics := g.usedSet(), g.panics
+		var ok bool
+		g.operands(func() {
+			s, _ = g.expr(tString, depth)
+			i, ok = g.nonConst([]ty{tInt, tInt64}[g.pick(2)], depth)
+		})
 		if !ok {
 			g.restoreUsed(used)
-g.checks, g.sliceBounds, g.panics, g.ordinary = checks, sliceBounds, panics, ordinary
+			g.panics = panics
 			return "", false
 		}
-		i = e
 	} else {
 		e, ok := g.nonConst(tString, depth)
 		if !ok {
@@ -934,8 +890,6 @@ g.checks, g.sliceBounds, g.panics, g.ordinary = checks, sliceBounds, panics, ord
 		s, i = e, strconv.Itoa(g.pick(6))
 	}
 	g.panics = true
-	g.checks++
-	g.ordinary = true
 	return fmt.Sprintf("%s(%s[%s])", t, s, i), true
 }
 
@@ -945,8 +899,12 @@ g.checks, g.sliceBounds, g.panics, g.ordinary = checks, sliceBounds, panics, ord
 // expressions. It reports false when it cannot avoid that, because no local
 // of type t is in scope.
 func (g *gen) intOperands(t ty, depth int) (string, string, bool) {
-	a, ca := g.expr(t, depth)
-	b, cb := g.expr(t, depth)
+	var a, b string
+	var ca, cb bool
+	g.operands(func() {
+		a, ca = g.expr(t, depth)
+		b, cb = g.expr(t, depth)
+	})
 	if ca && cb {
 		vars := g.visible(t, false)
 		if len(vars) == 0 {
@@ -963,8 +921,12 @@ func (g *gen) intOperands(t ty, depth int) (string, string, bool) {
 // constant zero divisor, so a constant divisor becomes a nonzero literal, and
 // two constant operands become a constant and a local.
 func (g *gen) division(t ty, op string, depth int) (string, bool) {
-	a, ca := g.expr(t, depth)
-	b, cb := g.expr(t, depth)
+	var a, b string
+	var ca, cb bool
+	g.operands(func() {
+		a, ca = g.expr(t, depth)
+		b, cb = g.expr(t, depth)
+	})
 	if cb {
 		if ca {
 			vars := g.visible(t, false)
@@ -982,8 +944,6 @@ func (g *gen) division(t ty, op string, depth int) (string, bool) {
 		}
 	}
 	g.panics = true
-	g.checks++
-	g.ordinary = true
 	return "(" + a + " " + op + " " + b + ")", false
 }
 
@@ -1002,7 +962,7 @@ func (g *gen) panicking(t ty) (string, bool) {
 	}
 	f := fs[g.pick(len(fs))]
 	args := make([]string, len(f.params))
-	g.hoisted(func() {
+	g.operands(func() {
 	for i, p := range f.params {
 		g.literalStrings = g.inLoop && p == tString
 		args[i], _ = g.expr(p, 1)
@@ -1010,7 +970,6 @@ func (g *gen) panicking(t ty) (string, bool) {
 	}
 	})
 	g.panics = true
-	g.checks++
 	return fmt.Sprintf("%s(%s)", f.name, strings.Join(args, ", ")), true
 }
 
@@ -1096,7 +1055,6 @@ func (g *gen) assign(mark int) bool {
 			e = strconv.Itoa(1 + g.pick(9))
 		} else {
 			g.panics = true
-			g.checks++
 		}
 		g.line("%s %s %s", l.name, []string{"/=", "%="}[g.pick(2)], e)
 	case l.t.isInt() && g.chance(0.5):
@@ -1206,7 +1164,7 @@ func (g *gen) multiCall(ts []ty) (string, []ty, bool) {
 	}
 	f := fs[g.pick(len(fs))]
 	args := make([]string, len(f.params))
-	g.hoisted(func() {
+	g.operands(func() {
 	for i, p := range f.params {
 		args[i], _ = g.expr(p, 1)
 	}
@@ -1227,20 +1185,18 @@ func sameTypes(a, b []ty) bool {
 	return true
 }
 
-// values returns a writer of the values of one `return` or assignment, which
-// lets at most one of them divide or index. Go fixes the order of calls only,
-// and gc may check a later value's divisor before an earlier one's index, so
-// the subset refuses two values that may panic.
+// values returns a writer of the values of one `return`, literal or
+// assignment. As in operands, their checks have one kind.
 func (g *gen) values() func(t ty, depth int) (string, bool) {
-	saved, panicked := g.noDivide, false
+	only := g.only
+	if only == anyKind {
+		only = index + kind(g.pick(3))
+	}
 	return func(t ty, depth int) (string, bool) {
-		before := g.panics
-		g.panics = false
-		g.noDivide = saved || panicked
+		saved := g.only
+		g.only = only
 		e, c := g.expr(t, depth)
-		g.noDivide = saved
-		panicked = panicked || g.panics
-		g.panics = before || g.panics
+		g.only = saved
 		return e, c
 	}
 }
@@ -1925,7 +1881,8 @@ func run(dir, name string, args ...string) (string, error) {
 
 // regression is a program whose Go behavior once disagreed with the proved
 // translation. Go must print want. Accepted cases must also agree with the
-// interpreter, IR and printed Lean. The proved path must refuse the rest.
+// interpreter in two orders, the IR and printed Lean. The proved path must
+// refuse the rest.
 type regression struct {
 	name   string
 	source string
@@ -1946,10 +1903,10 @@ const safePrefixSource = "type Atom struct { V int }\ntype BoolFirst struct { B 
 var regressionCases = []regression{
 {name: "append to an indexed slice", source: "func F(x int) int {\nxss := [][]int{[]int{1}}; ys := []int{1}; v := append(xss[13], ys[x]); return len(v)\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 1"},
 {name: "len check is an ordered hoisted prefix", source: "func F(x int) int {\ns := []int{}; t := []string{}; return len(t[3]) + s[1]\n}\n", condition: "F(0) == 0", want: "index out of range [3] with length 0", accepted: true},
-{name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
-{name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
-{name: "slice literal is built before an earlier index", source: "func F(j int) int {\nys := []int{0,1}; return ys[13] + []int{ys[j]}[0]\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
-{name: "slice literal of structs is built before an earlier index", source: "type E struct { N int }\nfunc F(j int) int {\nys := []int{0,1}; return ys[13] + []E{E{N: ys[j]}}[0].N\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2"},
+{name: "ordinary composite materializes before an earlier scalar", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + Atom{ys[j]}.V; return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2", accepted: true},
+{name: "nested ordinary composite materialization", source: "type Atom struct { V int }\nfunc F(j int) int {\nys := []int{0,1}; v := ys[13] + (Atom{ys[j]}.V + 0); return v\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2", accepted: true},
+{name: "slice literal is built before an earlier index", source: "func F(j int) int {\nys := []int{0,1}; return ys[13] + []int{ys[j]}[0]\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2", accepted: true},
+{name: "slice literal of structs is built before an earlier index", source: "type E struct { N int }\nfunc F(j int) int {\nys := []int{0,1}; return ys[13] + []E{E{N: ys[j]}}[0].N\n}\n", condition: "F(677) == 0", want: "index out of range [677] with length 2", accepted: true},
 {name: "hoisted prefix first check fails", source: safePrefixSource, condition: "F(13,677) == 0", want: "index out of range [13] with length 2", accepted: true},
 {name: "hoisted prefix success", source: safePrefixSource, condition: "F(0,1) == 1", want: "true", accepted: true},
 {name: "hoisted prefix second check fails", source: safePrefixSource, condition: "F(0,677) == 0", want: "index out of range [677] with length 2", accepted: true},
@@ -1959,12 +1916,14 @@ name: "review 460 struct equality operands precede an earlier field",
 source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} == Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
+accepted: true,
 },
 {
 name: "review 460 struct inequality operands precede an earlier field",
 source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], Atom{ys[13]} != Atom{0}}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
+accepted: true,
 },
 {
 name: "review 460 struct comparison with reversed field order",
@@ -1978,23 +1937,23 @@ name: "review 460 nested struct comparison in a field",
 source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[Target{ys[12], !(Atom{ys[13]} != Atom{0}) == true}.I] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
+accepted: true,
 },
 {
 name: "review 460 struct comparison outside index assignments",
 source: "type Atom struct { V int }\ntype Target struct { I int; B bool }\nfunc F(j int) int {\n\tys := []int{0, 1}\n\tt := Target{ys[12], Atom{ys[13]} == Atom{0}}\n\treturn t.I + j\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [13] with length 2",
+accepted: true,
 },
 {
 name: "computed nested index needs an early arithmetic phase",
-accepted: true,
 source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, -1) == 0",
 want: "integer divide by zero",
 },
 {
 name: "computed nested index needs a deferred element check",
-accepted: true,
 source: "func F(j int, x int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[ys[13%(x+1)]] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677, 20) == 0",
 want: "index out of range [677] with length 2",
@@ -2004,6 +1963,7 @@ name: "conversion index that keeps the type",
 source: "func F(j int) int {\n\txs := []int{7}\n\tys := []int{0, 1}\n\txs[int(ys[13])] = ys[j]\n\treturn xs[0]\n}\n",
 condition: "F(677) == 0",
 want: "index out of range [677] with length 2",
+accepted: true,
 },
 {
 name: "conversion index that changes the type",
@@ -2042,7 +2002,6 @@ want: "index out of range [13] with length 0",
 },
 {
 name: "assignment left index has a slice before a checked value",
-accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tx := 3\n\txs[ys[2:][0]] = xs[x]\n\treturn true\n}\n",
 condition: "F() == true",
 want: "slice bounds out of range [2:0]",
@@ -2050,63 +2009,80 @@ want: "slice bounds out of range [2:0]",
 {
 name: "struct comparison before len",
 source: "type P struct{ V int }\ntype E struct {\n\tN int\n\tB bool\n}\n\nfunc F() bool {\n\tps := []P{P{V: 0}}\n\tys := []int{}\n\tzs := []string{}\n\tx := 3\n\treturn (E{B: ps[x] == ps[0]}.N+len(zs[4]) == 0) == (len(ys) == 0)\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 0",
+accepted: true,
 },
 {
 name: "struct comparison before a selected literal",
 source: "type P struct{ V int }\ntype E struct {\n\tN int\n\tB bool\n}\n\nfunc F() bool {\n\tps := []P{P{V: 0}}\n\tys := []int{}\n\tzs := []string{}\n\tx := 3\n\treturn (ps[x] == ps[0]) == E{B: ps[4] == ps[0]}.B && len(ys) == len(zs)\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "concatenation after an index in a call",
 source: "//go:noinline\nfunc G(a int, s string) bool { return a == len(s) }\n\nfunc F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn G(ys[x], \"a\"+ss[4])\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "concatenation in a string order",
 source: "func F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn ss[x] < \"a\"+ss[4] && len(ys) == 0\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "string comparison after an index",
 source: "func F() bool {\n\tss := []string{\"a\"}\n\tys := []int{}\n\tx := 3\n\treturn (ys[x] == 0) == (ss[4] == ss[0])\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "selected literal after an index in a call",
 source: "type P struct{ V int }\n\n//go:noinline\nfunc G(a int, b int) bool { return a == b }\n\nfunc F() bool {\n\tys := []int{1}\n\tx := 3\n\treturn G(ys[x], P{V: ys[4]}.V)\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "struct literal after an index in a call",
 source: "type P struct{ V int }\n\n//go:noinline\nfunc G(a int, p P) bool { return a == p.V }\n\nfunc F() bool {\n\tys := []int{1}\n\tx := 3\n\treturn G(ys[x], P{V: ys[4]})\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "computed value after an element in append",
 source: "func F() bool {\n\txs := []int{}\n\tys := []int{1}\n\tx := 3\n\txs = append(xs, ys[x], ys[4]+1)\n\treturn len(xs) == 2\n}\n",
+condition: "F() == true",
 want: "index out of range [4] with length 1",
+accepted: true,
 },
 {
 name: "assignment has slices in both operands",
-accepted: true,
 source: "func F() bool {\n\txs := []int{1}\n\tys := []int{}\n\tzs := []int{}\n\txs[ys[2:][0]] = zs[3:][0]\n\treturn true\n}\n",
 condition: "F() == true",
 want: "slice bounds out of range [2:0]",
 },
 	{
-		// Go evaluates the argument of errors.New before the other index
-		// of the comparison, so it panics at index 2.
 		name: "errors.New argument order",
 		source: "import \"errors\"\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
 			"\treturn (xs[1] == 0) == (errors.New(ss[2]) == nil)\n}\n",
-		want: "index out of range [2] with length 0",
+		condition: "F() == true",
+want: "index out of range [2] with length 0",
+accepted: true,
 	},
 	{
 		name: "fmt.Errorf argument order",
 		source: "import (\n\t\"errors\"\n\t\"fmt\"\n)\n\nfunc F() bool {\n\txs := []int{}\n\tss := []string{}\n" +
 			"\treturn (xs[1] == 0) == (fmt.Errorf(\"%w\", errors.New(ss[2])) == nil)\n}\n",
-		want: "index out of range [2] with length 0",
+		condition: "F() == true",
+want: "index out of range [2] with length 0",
+accepted: true,
 	},
 	{
 		// A package of the module named errors whose New returns nil.
@@ -2178,7 +2154,7 @@ want: "slice bounds out of range [2:0]",
 		want:   "slice bounds out of range [2:1]",
 	},
 	{
-		// return a, b and a, b := … follow the rule of one value (#398).
+		// The values of return a, b and a, b := … are operands (#398).
 		name:   "index before a slice in return a, b",
 		source: "func G(x int) (int, int) {\n\ts := []int{}\n\tt := []int{1}\n\treturn s[3] + t[2:][0], x\n}\n\nfunc F() bool {\n\ta, b := G(0)\n\treturn a == b\n}\n",
 		want:   "slice bounds out of range [2:1]",
@@ -2225,6 +2201,9 @@ want: "slice bounds out of range [2:0]",
 		want:   "integer divide by zero",
 	},
 }
+
+// functionName matches the start of a function declaration.
+var functionName = regexp.MustCompile(`(?m)^func (\w+)\(`)
 
 // regressions runs each regression in Go, then checks its required refusal
 // or its accepted result on all three implementations.
@@ -2281,8 +2260,7 @@ defs := "def source : String := " + leanString("package main\n\n"+source) + "\n"
 		if !strings.Contains(out, r.want) {
 			return fmt.Errorf("%s: go printed %q, want %q", r.name, out, r.want)
 		}
-		// The proved path must refuse F: the interpreter and the IR would
-		// disagree with what Go printed.
+		// The proved path must refuse F, because Go permits another result.
 		check := "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nopen tolean.Go\n\n" +
 			defs + "\n" +
 			"#eval show IO Unit from do\n" +
@@ -2299,6 +2277,10 @@ printed, err := os.ReadFile(translated)
 if err != nil {
 return err
 }
+var roots []string
+for _, m := range functionName.FindAllStringSubmatch(source, -1) {
+roots = append(roots, strconv.Quote(m[1]))
+}
 expected := ".ok (.bool " + strings.TrimSpace(out) + ")"
 if msg, ok := strings.CutPrefix(out, "panic: "); ok {
 kind, err := panickind.Of(msg)
@@ -2311,13 +2293,14 @@ check = "import tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\n" +
 strings.Replace(string(printed), "import tolean.Go.Spec.Basic\n", "", 1) +
 "\nopen tolean.Go\n" + defs + "\n#eval show IO Unit from do\n" +
 "  let .ok file := Syntax.parse source | throw (IO.userError \"parse\")\n" +
-"  let translated := Pure.translateFuncs file.decls [\"F\", \"Regression\"]\n" +
-"  unless translated.length == 2 do throw (IO.userError \"accepted regression refused\")\n" +
+"  let translated := Pure.translateFuncs file.decls [" + strings.Join(roots, ", ") + "]\n" +
+"  unless translated.length == " + strconv.Itoa(len(roots)) + " do throw (IO.userError \"accepted regression refused\")\n" +
 "  let expected : Except Eval.Val Eval.Val := " + expected + "\n" +
-"  let ev := Eval.runIn (Eval.program file.decls) \"Regression\" []\n" +
+"  let evs := [fun _ => false, fun _ => true].map fun late =>\n" +
+"    Eval.runIn ((Eval.program file.decls).ordered late) \"Regression\" []\n" +
 "  let ir := IR.runIn (IR.functions (translated.map (·.1))) ⟨\"\", \"Regression\"⟩ []\n" +
-"  unless reprStr ev == reprStr (some expected) && reprStr ir == reprStr (some expected) do\n" +
-"    throw (IO.userError s!\"expected {reprStr expected}, Eval={reprStr ev}, IR={reprStr ir}\")\n" +
+"  unless evs.all (reprStr · == reprStr (some expected)) && reprStr ir == reprStr (some expected) do\n" +
+"    throw (IO.userError s!\"expected {reprStr expected}, Eval={reprStr evs}, IR={reprStr ir}\")\n" +
 "  let printed : Except Eval.Val Eval.Val := match Recovery.Regression with\n" +
 "    | .ok b => .ok (.bool b)\n    | .error e => .error (.panic e)\n" +
 "  unless reprStr printed == reprStr expected do throw (IO.userError \"printed Lean disagrees\")\n"
@@ -2767,9 +2750,13 @@ def plain : Eval.Val → String
     if stored != storeWant want then
       bad := bad.push s!"store interpreter: {f} {repr args} gives {stored}, Go gives {storeWant want}"
     let want := text (some want)
-    let got := text (Eval.runIn program f args)
-    if got != want then
-      bad := bad.push s!"interpreter: {f} {repr args} gives {got}, Go gives {want}"
+    -- From left to right, the later operand first, and a mix of the two.
+    let orders : List (Syntax.Expr → Bool) :=
+      [fun _ => false, fun _ => true, fun e => e.span.start.col % 2 == 0]
+    for late in orders do
+      let got := text (Eval.runIn (program.ordered late) f args)
+      if got != want then
+        bad := bad.push s!"interpreter: {f} {repr args} gives {got}, Go gives {want}"
     let got := text (IR.runIn fs ⟨"", f⟩ args)
     if got != want then
       bad := bad.push s!"IR: {f} {repr args} gives {repr got}, Go gives {repr want}"

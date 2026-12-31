@@ -72,7 +72,7 @@ theorem Agree.refl (ρ : Eval.Env) : Agree ρ ρ := fun _ => rfl
 abbrev Funcs := List (DeclRef × List String × IR.Body)
 
 /-- A call of the function `f` of the program, as the interpreter runs it. -/
-def callS (p : Eval.Program) (fuel : Nat) (f : String) (vs : List Val) : Res Val Val :=
+def callS (p : Eval.Ordered) (fuel : Nat) (f : String) (vs : List Val) : Res Val Val :=
   match fuel with
   | 0 => none
   | fuel + 1 =>
@@ -113,7 +113,7 @@ def callR (fs : Funcs) (fuel : Nat) (ref : DeclRef) (vs : List Val) : Option (Ex
 /-- Each call of the output that returns a value or panics is a call that
 returns the same value or panics the same way in the interpreter. The interpreter
 has no limit for `append`, because the output has none. -/
-def CallsAgree (p : Eval.Program) (fs : Funcs) (fuel : Nat) : Prop :=
+def CallsAgree (p : Eval.Ordered) (fs : Funcs) (fuel : Nat) : Prop :=
   p.lengthLimit = none ∧ ∀ f vs r, callR fs fuel ⟨"", f⟩ vs = some r → callS p fuel f vs = some r
 
 theorem callR_of_callO {fs : Funcs} {fuel : Nat} {ref : DeclRef} {vs : List Val} {v : Val}
@@ -140,9 +140,22 @@ theorem andThen_assoc {ε α β γ : Type} (x : Res ε α) (f : α → Res ε β
 theorem andThen_ok_right {ε α : Type} (x : Res ε α) : x.andThen (fun a => .ok a) = x := by
   rcases x with _ | _ | _ <;> rfl
 
+/-- An operand that gives a value has no effect on the other one. -/
+theorem both_ok {α β : Type} (late : Bool) (a : α) (y : Res Val β) :
+    Eval.both late (Res.ok a) y = y.andThen fun b => Res.ok (a, b) := by
+  cases late <;> rfl
+
+theorem both_none {α β : Type} (late : Bool) (y : Res Val β) :
+    Eval.both late (none : Res Val α) y = none := by
+  cases late <;> rfl
+
+theorem both_nil {α β : Type} (late : Bool) (x : Res Val α) (b : β) :
+    Eval.both late x (Res.ok b) = x.andThen fun a => Res.ok (a, b) := by
+  rcases x with _ | _ | _ <;> cases late <;> rfl
+
 /-- The names of state in front of a call's arguments evaluate first, each
 to its value. -/
-theorem evalList_idents (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (args : List Expr) :
+theorem evalList_idents (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (args : List Expr) :
     ∀ xs : List String, Eval.evalList p fuel ρ (xs.map (.ident default) ++ args) =
       (Eval.evalIdents p ρ xs).andThen fun ss =>
         (Eval.evalList p fuel ρ args).andThen fun vs => .ok (ss ++ vs)
@@ -154,12 +167,20 @@ theorem evalList_idents (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (args : 
     rw [Eval.evalList, Eval.evalIdents, evalList_idents p fuel ρ args xs]
     have he : Eval.eval p fuel ρ (.ident default x) = Eval.evalIdent p ρ x := by rw [Eval.eval]
     rw [he]
-    rcases Eval.evalIdent p ρ x with _ | _ | v
-    · rfl
-    · rfl
-    · simp only [Res.andThen_ok, andThen_assoc, List.cons_append]
+    have hne : ∀ w, Eval.evalIdent p ρ x ≠ some (.error w) := by
+      intro w hw
+      unfold Eval.evalIdent at hw
+      split at hw
+      · cases hw
+      · cases hg : Eval.global p x <;> rw [hg] at hw <;> cases hw
+    rcases hi : Eval.evalIdent p ρ x with _ | w | v
+    · rw [both_none]; rfl
+    · exact absurd hi (hne w)
+    · change (Eval.both _ (Res.ok v) _).andThen _ = _
+      rw [both_ok]
+      simp only [Res.andThen_ok, andThen_assoc, List.cons_append]
 
-theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
+theorem eval_call (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (args : List Expr) (hb : Eval.builtin p f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) args false) =
       if (ρ.lookup f).isSome then none
@@ -175,7 +196,7 @@ theorem eval_call (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span
     rw [andThen_assoc]
     rfl
 
-theorem eval_method (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (x : Expr)
+theorem eval_method (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (x : Expr)
     (m f : String) (args : List Expr) (hm : p.methods.lookup m = some f)
     (hs : p.stateful.contains f = false) (hw : p.writers.contains f = false)
     (hx : Eval.pkgName x = false) :
@@ -191,7 +212,7 @@ theorem eval_method (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Sp
   rw [e1, Eval.callFunc, Eval.stateNames, if_neg (by simpa using hs), Eval.evalIdents]
   rfl
 
-theorem eval_errorsNew (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
+theorem eval_errorsNew (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
     (a : Expr) (hl : ρ.lookup "errors" = none) (hi : p.imports.contains "errors" = true) :
     Eval.eval p fuel ρ (.call sp (.selector sp' (.ident xsp "errors") "New") [a] false) =
       (Eval.eval p fuel ρ a).andThen fun
@@ -200,13 +221,13 @@ theorem eval_errorsNew (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' x
   have hpc : Eval.pkgCall p ρ (.ident xsp "errors") "New" [a] = some .errorsNew := by
     simpa [Eval.pkgCall, hl] using hi
   rw [Eval.eval, hpc]
-  simp only [Eval.evalList]
+  simp only [Eval.evalList, both_nil]
   rcases Eval.eval p fuel ρ a with _ | _ | w
   · rfl
   · rfl
   · cases w <;> rfl
 
-theorem errorfFormat_eval {p : Eval.Program} {fuel : Nat} {ρ : Eval.Env} {f : Expr}
+theorem errorfFormat_eval {p : Eval.Ordered} {fuel : Nat} {ρ : Eval.Env} {f : Expr}
     (hf : Eval.errorfFormat f = true) : ∃ s, Eval.eval p fuel ρ f = some (.ok (.str s)) := by
   unfold Eval.errorfFormat at hf
   split at hf
@@ -216,7 +237,7 @@ theorem errorfFormat_eval {p : Eval.Program} {fuel : Nat} {ρ : Eval.Env} {f : E
     | some s => exact ⟨s, by simp [Eval.eval, h, Res.lift]⟩
   · simp at hf
 
-theorem eval_errorf (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
+theorem eval_errorf (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp : Span)
     (f a : Expr) (hl : ρ.lookup "fmt" = none) (hi : p.imports.contains "fmt" = true)
     (hf : Eval.errorfFormat f = true) :
     Eval.eval p fuel ρ (.call sp (.selector sp' (.ident xsp "fmt") "Errorf") [f, a] false) =
@@ -227,13 +248,15 @@ theorem eval_errorf (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' xsp 
     simpa [Eval.pkgCall, hl, hf] using hi
   obtain ⟨s, hs⟩ := errorfFormat_eval (p := p) (fuel := fuel) (ρ := ρ) hf
   rw [Eval.eval, hpc]
-  simp only [Eval.evalList, hs, Res.andThen_ok]
+  simp only [Eval.evalList, both_nil, hs]
+  change ((Eval.both _ (Res.ok _) _).andThen _).andThen _ = _
+  rw [both_ok]
   rcases Eval.eval p fuel ρ a with _ | _ | w
   · rfl
   · rfl
   · cases w <;> rfl
 
-theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
+theorem eval_builtin (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (a : Expr) {b : Eval.Builtin} (hb : Eval.builtin p f = some b) (hl : ρ.lookup f = none)
     (hap : b ≠ .append) (hmk : b ≠ .make) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) [a] false) =
@@ -241,15 +264,15 @@ theorem eval_builtin (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : S
   rw [Eval.eval, hl, hb]
   cases b <;> first | rfl | contradiction
 
-theorem eval_append (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
+theorem eval_append (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' : Span) (f : String)
     (a : Expr) (es : List Expr) (hb : Eval.builtin p f = some .append) (hl : ρ.lookup f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) (a :: es) false) =
-      (Eval.eval p fuel ρ a).andThen fun x =>
-        (Eval.evalList p fuel ρ es).andThen fun ws => Res.lift (Eval.appendVals p.lengthLimit x ws) := by
+      (Eval.both (p.late a) (Eval.eval p fuel ρ a) (Eval.evalList p fuel ρ es)).andThen fun (x, ws) =>
+        Res.lift (Eval.appendVals p.lengthLimit x ws) := by
   rw [Eval.eval, hl, hb]
   rfl
 
-theorem eval_make (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (sp sp' tsp : Span) (f : String)
+theorem eval_make (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (sp sp' tsp : Span) (f : String)
     (te : Expr) (sizes : List Expr) (hb : Eval.builtin p f = some .make) (hl : ρ.lookup f = none) :
     Eval.eval p fuel ρ (.call sp (.ident sp' f) (.sliceType tsp te :: sizes) false) =
       (Eval.evalList p fuel ρ sizes).andThen fun ns => Eval.makeSlice p te ns := by
@@ -443,9 +466,16 @@ theorem out_decide {a : IR.Expr} : IR.Expr.eval fs fuel ρ (.decide a) = IR.Expr
 
 /-! ### Divisors -/
 
-/-- Each value is an integer, as the value of a divisor is, or the result
-of the test of an index. -/
-def CheckVals (ds : List Val) : Prop := ∀ d ∈ ds, (∃ i, d = .int i) ∨ ∃ m, d = .fault m
+/-- `d` is a value of the check `k`: an integer when `k` is a divisor, and
+otherwise the result of the test of an index, whose panic has the kind of `k`. -/
+def CheckVal (k : IR.Expr) (d : Val) : Prop :=
+  (∃ i, d = .int i ∧ kindOf k = .divideByZero) ∨ ∃ m, d = .fault m ∧ ∀ x, m = some x → x = kindOf k
+
+/-- `ds` are values of the checks `ks`, in the same order. -/
+def CheckVals : List IR.Expr → List Val → Prop
+  | [], [] => True
+  | k :: ks, d :: ds => CheckVal k d ∧ CheckVals ks ds
+  | _, _ => False
 
 /-- The panic that a check with the value `d` causes: a divisor panics when it
 is zero, and the test of an index when it finds a panic. -/
@@ -468,17 +498,66 @@ def outcome {α : Type} (ds : List Val) (v : α) : Except Val α :=
   | some x => .error x
   | none => .ok v
 
-theorem checkVals_nil : CheckVals [] := by simp [CheckVals]
+theorem checkVals_nil : CheckVals [] [] := trivial
 
-theorem checkVals_append {a b : List Val} (ha : CheckVals a) (hb : CheckVals b) : CheckVals (a ++ b) := by
-  intro d hd
-  rcases List.mem_append.mp hd with hd | hd
-  · exact ha d hd
-  · exact hb d hd
+theorem checkVals_append : ∀ {ka kb : List IR.Expr} {a b : List Val}, CheckVals ka a → CheckVals kb b →
+    CheckVals (ka ++ kb) (a ++ b)
+  | [], _, [], _, _, hb => hb
+  | _ :: _, _, _ :: _, _, ha, hb => ⟨ha.1, checkVals_append ha.2 hb⟩
+  | [], _, _ :: _, _, ha, _ => ha.elim
+  | _ :: _, _, [], _, ha, _ => ha.elim
 
-theorem checkVals_int (i : Int) : CheckVals [.int i] := by simp [CheckVals]
+/-- A code with an integer value is a divisor rather than the test of an index. -/
+theorem kindOf_int {k : IR.Expr} {i : Int} (h : IR.Expr.eval fs fuel ρ k = some (.int i)) :
+    kindOf k = .divideByZero := by
+  unfold kindOf
+  split
+  all_goals first
+    | rfl
+    | (simp only [IR.Expr.eval, Option.bind_eq_bind] at h
+       cases hs : IR.Expr.evalList fs fuel ρ ‹_› <;> simp only [hs, Option.bind_none, Option.bind_some, reduceCtorEq] at h
+       unfold IR.ExprExt.apply at h
+       split at h <;> simp_all)
 
-theorem checkVals_fault (m : Option Panic) : CheckVals [.fault m] := by simp [CheckVals]
+theorem checkVals_int {k : IR.Expr} {i : Int} (h : IR.Expr.eval fs fuel ρ k = some (.int i)) :
+    CheckVals [k] [.int i] := ⟨.inl ⟨i, rfl, kindOf_int h⟩, trivial⟩
+
+theorem checkVals_index (args : List IR.Expr) (s : String) (i : Int) :
+    CheckVals [.ext .indexFault args] [.fault (indexFault s i)] :=
+  ⟨.inr ⟨_, rfl, fun x h => by unfold indexFault at h; split at h <;> cases h; rfl⟩, trivial⟩
+
+theorem checkVals_slice (args : List IR.Expr) (vs : List Val) (i : Int) :
+    CheckVals [.ext .sliceFault args] [.fault (sliceFault vs i)] :=
+  ⟨.inr ⟨_, rfl, fun x h => by unfold sliceFault at h; split at h <;> cases h; rfl⟩, trivial⟩
+
+theorem checkVals_from (args : List IR.Expr) (vs : List Val) (a : Int) :
+    CheckVals [.ext .sliceFromFault args] [.fault (sliceFromFault vs a)] :=
+  ⟨.inr ⟨_, rfl, fun x h => by unfold sliceFromFault at h; split at h <;> cases h; rfl⟩, trivial⟩
+
+/-- A check that fails gives a panic of its kind. -/
+theorem checkVals_first : ∀ {ks : List IR.Expr} {ds : List Val} {v : Val}, CheckVals ks ds →
+    firstFault ds = some v → ∃ k ∈ ks, v = .panic (kindOf k)
+  | [], [], _, _, h => by simp [firstFault] at h
+  | k :: ks, d :: ds, v, hc, h => by
+    simp only [firstFault] at h
+    cases hd : fault d with
+    | none =>
+      rw [hd, Option.none_or] at h
+      obtain ⟨k', hk', hv⟩ := checkVals_first hc.2 h
+      exact ⟨k', List.mem_cons_of_mem _ hk', hv⟩
+    | some w =>
+      rw [hd, Option.some_or] at h
+      cases h
+      refine ⟨k, List.mem_cons_self, ?_⟩
+      rcases hc.1 with ⟨i, rfl, hk⟩ | ⟨m, rfl, hm⟩
+      · simp only [fault] at hd
+        split at hd <;> cases hd
+        rw [hk]; rfl
+      · cases m with
+        | none => simp [fault] at hd
+        | some x => simp only [fault, Option.map_some, Option.some.injEq] at hd; rw [← hd, hm x rfl]
+  | [], _ :: _, _, hc, _ => hc.elim
+  | _ :: _, [], _, hc, _ => hc.elim
 
 theorem firstFault_append : ∀ (a b : List Val), firstFault (a ++ b) = (firstFault a).or (firstFault b)
   | [], b => by simp [firstFault]
@@ -488,14 +567,14 @@ theorem firstFault_append : ∀ (a b : List Val), firstFault (a ++ b) = (firstFa
 theorem outcome_nil {α : Type} (v : α) : outcome [] v = .ok v := by simp [outcome, firstFault]
 
 /-- The sizes that the translator accepts make an empty slice. -/
-theorem make_sizes (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (te : Expr) {sizes : List Expr}
+theorem make_sizes (p : Eval.Ordered) (fuel : Nat) (ρ : Eval.Env) (te : Expr) {sizes : List Expr}
     (h : sizesOK sizes = true) :
     ((Eval.evalList p fuel ρ sizes).andThen fun ns => Eval.makeSlice p te ns) =
       some (outcome [] (.slice [])) := by
   unfold sizesOK at h
   split at h
   · simp only [beq_iff_eq] at h
-    simp [Eval.evalList, Eval.eval, h, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil]
+    simp [Eval.evalList, both_nil, Eval.eval, h, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil]
   · next rc =>
     simp only [smallLit, Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨h0, hc⟩ := h
@@ -504,7 +583,9 @@ theorem make_sizes (p : Eval.Program) (fuel : Nat) (ρ : Eval.Env) (te : Expr) {
     | some k =>
       simp only [hk, decide_eq_true_eq] at hc
       have : ¬ k < 0 := by omega
-      simp [Eval.evalList, Eval.eval, h0, hk, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil, this]
+      have hb : ∀ (late : Bool) (a : Val) (y : Res Val (List Val)),
+          Eval.both late (some (.ok a)) y = y.andThen fun b => Res.ok (a, b) := both_ok
+      simp [Eval.evalList, hb, Eval.eval, h0, hk, Res.lift, Res.andThen, Eval.makeSlice, outcome_nil, this]
   · simp at h
 
 
@@ -540,6 +621,32 @@ theorem outcome_then {α β : Type} {da db : List Val} {a : α} {w : β} {g : α
   cases firstFault da with
   | some x => rfl
   | none => simpa using hg
+
+/-- Two operands whose checks `commute` give the same value or the same panic
+in both orders. -/
+theorem both_outcome {α β : Type} {ka kb : List IR.Expr} {da db : List Val} {late : Bool}
+    (hk : late = true → commute ka kb = true) (ha : CheckVals ka da) (hb : CheckVals kb db) (a : α) (b : β) :
+    Eval.both late (some (outcome da a)) (some (outcome db b)) = some (outcome (da ++ db) (a, b)) := by
+  cases late with
+  | false =>
+    unfold Eval.both outcome
+    rw [firstFault_append]
+    cases firstFault da <;> cases firstFault db <;> rfl
+  | true =>
+  replace hk := hk rfl
+  have hsame : ∀ v w, firstFault da = some v → firstFault db = some w → v = w := by
+    intro v w hv hw
+    obtain ⟨x, hx, rfl⟩ := checkVals_first ha hv
+    obtain ⟨y, hy, rfl⟩ := checkVals_first hb hw
+    simp only [commute, Bool.or_eq_true, List.isEmpty_iff, List.all_eq_true, beq_iff_eq] at hk
+    rcases hk with (rfl | rfl) | hk
+    · cases hx
+    · cases hy
+    · rw [hk x hx y hy]
+  unfold Eval.both outcome
+  rw [firstFault_append]
+  cases hda : firstFault da <;> cases hdb : firstFault db <;> try rfl
+  rw [hsame _ _ hda hdb]; rfl
 
 theorem outcome_map {α β : Type} (d : List Val) (a : α) (f : α → β) :
     Res.andThen (some (outcome d a)) (fun x => Res.ok (f x)) = some (outcome d (f a)) := by
@@ -622,7 +729,7 @@ theorem evalList_nil {ρ : Eval.Env} : IR.Expr.evalList fs fuel ρ [] = some [] 
 zero. -/
 theorem tested_eval {ρ : Eval.Env} {b : IR.Expr} {y : Int}
     (hy : IR.Expr.eval fs fuel ρ b = some (.int y)) :
-    ∃ ks, IR.Expr.evalList fs fuel ρ (tested b) = some ks ∧ CheckVals ks ∧
+    ∃ ks, IR.Expr.evalList fs fuel ρ (tested b) = some ks ∧ CheckVals (tested b) ks ∧
       firstFault ks = if y = 0 then some Eval.divideByZero else none := by
   unfold tested
   split
@@ -630,19 +737,20 @@ theorem tested_eval {ρ : Eval.Env} {b : IR.Expr} {y : Int}
     simp only [IR.Expr.eval, Option.some.injEq, Val.int.injEq] at hy
     subst hy
     split
-    · next h0 => exact ⟨[.int n], evalList_single (by simp [IR.Expr.eval]), checkVals_int n,
+    · next h0 => exact ⟨[.int n], evalList_single (by simp [IR.Expr.eval]), checkVals_int (fs := fs) (fuel := fuel) (ρ := ρ) (by simp [IR.Expr.eval]),
         by simp [h0, firstFault, fault]⟩
     · exact ⟨[], evalList_nil, checkVals_nil, by simp [*, firstFault]⟩
-  · exact ⟨[.int y], evalList_single hy, checkVals_int y, by
+  · exact ⟨[.int y], evalList_single hy, checkVals_int hy, by
       by_cases h0 : y = 0 <;> simp [h0, firstFault, fault]⟩
 
 /-- The divisors of the code of a binary operator, from those of its
 operands. -/
 theorem divisors_pair (ds : List Val) {ρ : Eval.Env} {a b : IR.Expr} {da db : List Val}
-    (ha : IR.Expr.evalList fs fuel ρ (divisors a) = some da) (hia : CheckVals da)
-    (hb : IR.Expr.evalList fs fuel ρ (divisors b) = some db) (hib : CheckVals db)
+    (ha : IR.Expr.evalList fs fuel ρ (divisors a) = some da) (hia : CheckVals (divisors a) da)
+    (hb : IR.Expr.evalList fs fuel ρ (divisors b) = some db) (hib : CheckVals (divisors b) db)
     (hds : ds = da ++ db) :
-    IR.Expr.evalList fs fuel ρ (divisors a ++ divisors b) = some ds ∧ CheckVals ds := by
+    IR.Expr.evalList fs fuel ρ (divisors a ++ divisors b) = some ds ∧
+      CheckVals (divisors a ++ divisors b) ds := by
   subst hds
   exact ⟨evalList_append ha hb, checkVals_append hia hib⟩
 
@@ -650,7 +758,7 @@ theorem divisors_pair (ds : List Val) {ρ : Eval.Env} {a b : IR.Expr} {da db : L
 
 /-- What the interpreter gives for `l op r`, from what it gives for `l` and
 `r`. `&&` and `||` look at `r` only when `l` does not decide. -/
-def binaryRes (o : BinOp) (x y : Res Val Val) : Res Val Val :=
+def binaryRes (o : BinOp) (late : Bool) (x y : Res Val Val) : Res Val Val :=
   match o with
   | .land =>
     x.andThen fun
@@ -666,19 +774,19 @@ def binaryRes (o : BinOp) (x y : Res Val Val) : Res Val Val :=
         | .bool b => .ok (.bool b)
         | _ => none
       | _ => none
-  | o => x.andThen fun a => y.andThen fun b => Eval.operate o a b
+  | o => (Eval.both late x y).andThen fun (a, b) => Eval.operate o a b
 
-theorem eval_binary {p : Eval.Program} {ρ : Eval.Env} {sp : Span} {op : String} {o : BinOp}
-    {l r : Expr} (ho : BinOp.ofString? op = some o) :
+theorem eval_binary {p : Eval.Ordered} {ρ : Eval.Env} {sp : Span} {op : String} {o : BinOp}
+    {l r : Expr} (ho : BinOp.of op = some o) :
     Eval.eval p fuel ρ (.binary sp op l r) =
-      binaryRes o (Eval.eval p fuel ρ l) (Eval.eval p fuel ρ r) := by
+      binaryRes o (op != Eval.caseEq && p.late l) (Eval.eval p fuel ρ l) (Eval.eval p fuel ρ r) := by
   rw [Eval.eval, ho]
   cases o <;> rfl
 
 /-- Every operator but `&&` and `||` evaluates both operands, then applies
 `operate`. -/
-theorem binaryRes_strict {o : BinOp} (hl : o ≠ .land) (hr : o ≠ .lor) (x y : Res Val Val) :
-    binaryRes o x y = x.andThen fun a => y.andThen fun b => Eval.operate o a b := by
+theorem binaryRes_strict {o : BinOp} (hl : o ≠ .land) (hr : o ≠ .lor) (late : Bool) (x y : Res Val Val) :
+    binaryRes o late x y = (Eval.both late x y).andThen fun (a, b) => Eval.operate o a b := by
   cases o <;> first | rfl | exact absurd rfl hl | exact absurd rfl hr
 
 theorem operate_binary {o : BinOp} (hq : o ≠ .quo) (hr : o ≠ .rem) (a b : Val) :
@@ -692,10 +800,10 @@ values, so do the result's, and the interpreter's `binaryRes` gives what the
 result's code gives, or the panic. -/
 def BinaryOut (fs : Funcs) (fuel : Nat) (ρ : Eval.Env) (o : BinOp) (a b c : IR.Expr)
     (va vb v : Val) : Prop :=
-  ∀ da db, IR.Expr.evalList fs fuel ρ (divisors a) = some da → CheckVals da →
-    IR.Expr.evalList fs fuel ρ (divisors b) = some db → CheckVals db →
-    ∃ ds, IR.Expr.evalList fs fuel ρ (divisors c) = some ds ∧ CheckVals ds ∧
-      binaryRes o (some (outcome da va)) (some (outcome db vb)) = some (outcome ds v)
+  ∀ da db, IR.Expr.evalList fs fuel ρ (divisors a) = some da → CheckVals (divisors a) da →
+    IR.Expr.evalList fs fuel ρ (divisors b) = some db → CheckVals (divisors b) db →
+    ∃ ds, IR.Expr.evalList fs fuel ρ (divisors c) = some ds ∧ CheckVals (divisors c) ds ∧
+      ∀ late, (late = true → commute (divisors a) (divisors b) = true) → binaryRes o late (some (outcome da va)) (some (outcome db vb)) = some (outcome ds v)
 
 /-- A strict operator whose code divides by nothing new and whose value is
 what `binary` gives. -/
@@ -704,12 +812,12 @@ theorem binaryOut_plain {o : BinOp} (hl : o ≠ .land) (hr : o ≠ .lor) (hq : o
     (hdiv : divisors c = divisors a ++ divisors b) :
     BinaryOut fs fuel ρ o a b c va vb v := by
   intro da db ha hia hb hib
-  refine ⟨da ++ db, by rw [hdiv]; exact evalList_append ha hb, checkVals_append hia hib, ?_⟩
-  rw [binaryRes_strict hl hr]
+  refine ⟨da ++ db, by rw [hdiv]; exact evalList_append ha hb, by rw [hdiv]; exact checkVals_append hia hib,
+    fun late hk => ?_⟩
+  rw [binaryRes_strict hl hr, both_outcome hk hia hib]
   simp only [operate_binary hq hm]
   unfold outcome
-  rw [firstFault_append]
-  cases firstFault da <;> cases firstFault db <;> simp [hbin]
+  cases firstFault (da ++ db) <;> simp [hbin]
 
 theorem arith_out {op : tolean.IR.IntOp} (h : arith sp op a ta b tb = .ok (c, t))
     (hv : IR.Expr.eval fs fuel ρ c = some v) :
@@ -781,11 +889,12 @@ theorem divide_out {op : tolean.IR.Division} {o : BinOp}
           subst ho
           refine ⟨_, _, hx, hy, fun da db ha hia hb hib => ?_⟩
           obtain ⟨ks, hks, hik, hiff⟩ := tested_eval hy
-          refine ⟨da ++ db ++ ks ++ [], ?_, ?_, ?_⟩
+          refine ⟨da ++ db ++ ks ++ [], ?_, ?_, fun late hk => ?_⟩
           · simp only [divisors, divisors.divisorsList]
             exact evalList_append (evalList_append (evalList_append ha hb) hks) evalList_nil
-          · exact checkVals_append (checkVals_append (checkVals_append hia hib) hik) checkVals_nil
-          · simp only [binaryRes, Eval.operate]
+          · simp only [divisors, divisors.divisorsList]
+            exact checkVals_append (checkVals_append (checkVals_append hia hib) hik) checkVals_nil
+          · simp only [binaryRes, Eval.operate, both_outcome hk hia hib]
             unfold outcome
             simp only [firstFault_append, hiff, firstFault, Option.or_none]
             cases firstFault da <;> cases firstFault db <;> by_cases h3 : y = 0 <;>
@@ -797,11 +906,12 @@ theorem divide_out {op : tolean.IR.Division} {o : BinOp}
           subst ho
           refine ⟨_, _, hx, hy, fun da db ha hia hb hib => ?_⟩
           obtain ⟨ks, hks, hik, hiff⟩ := tested_eval hy
-          refine ⟨da ++ db ++ ks, ?_, ?_, ?_⟩
+          refine ⟨da ++ db ++ ks, ?_, ?_, fun late hk => ?_⟩
           · simp only [divisors]
             exact evalList_append (evalList_append ha hb) hks
-          · exact checkVals_append (checkVals_append hia hib) hik
-          · simp only [binaryRes, Eval.operate]
+          · simp only [divisors]
+            exact checkVals_append (checkVals_append hia hib) hik
+          · simp only [binaryRes, Eval.operate, both_outcome hk hia hib]
             unfold outcome
             simp only [firstFault_append, hiff]
             cases firstFault da <;> cases firstFault db <;> by_cases h3 : y = 0 <;>
@@ -915,7 +1025,7 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
         have hnil : divisors b = [] := by simpa using hb
         rw [hnil, evalList_nil] at hb'
         cases hb'
-        refine ⟨da ++ [], by simpa [divisors, hnil] using ha, checkVals_append hia checkVals_nil, ?_⟩
+        refine ⟨da ++ [], by simpa [divisors, hnil] using ha, by simpa [divisors, hnil] using hia, fun late _ => ?_⟩
         simp only [binaryRes, andThen_outcome, outcome_nil, List.append_nil]
         unfold outcome
         cases firstFault da <;> cases x <;> simp
@@ -932,7 +1042,7 @@ theorem translateBinary_out {o : BinOp} (h : translateBinary sp o a ta b tb = .o
         have hnil : divisors b = [] := by simpa using hb
         rw [hnil, evalList_nil] at hb'
         cases hb'
-        refine ⟨da ++ [], by simpa [divisors, hnil] using ha, checkVals_append hia checkVals_nil, ?_⟩
+        refine ⟨da ++ [], by simpa [divisors, hnil] using ha, by simpa [divisors, hnil] using hia, fun late _ => ?_⟩
         simp only [binaryRes, andThen_outcome, outcome_nil, List.append_nil]
         unfold outcome
         cases firstFault da <;> cases x <;> simp
@@ -956,8 +1066,8 @@ theorem env_lookup_none {env : Pure.Env} {n : String} (h : env.lookup n = none) 
 
 /-- An expression whose code divides by nothing. -/
 theorem plain_out {ρ : Eval.Env} {c : IR.Expr} (hd : divisors c = []) :
-    IR.Expr.evalList fs fuel ρ (divisors c) = some [] ∧ CheckVals [] :=
-  ⟨by rw [hd]; exact evalList_nil, checkVals_nil⟩
+    IR.Expr.evalList fs fuel ρ (divisors c) = some [] ∧ CheckVals (divisors c) [] :=
+  ⟨by rw [hd]; exact evalList_nil, by rw [hd]; trivial⟩
 
 /-! ### Structs -/
 
@@ -1126,7 +1236,7 @@ theorem translateArgs_length {ctx : Ctx} {env : Pure.Env} :
   | n + 1, _ :: es, cs, h => by
     simp only [translateArgs] at h
     tm_simp at h
-    obtain ⟨a, -, b, hb, rfl⟩ := h
+    obtain ⟨a, -, b, hb, _, -, rfl⟩ := h
     simp [translateArgs_length hb]
 
 theorem evalList_replicate_append {ρ : Eval.Env} {z : IR.Expr} {w : Val}
@@ -1198,7 +1308,7 @@ theorem slicePositions_length (elts : List Expr) :
       obtain ⟨rest, hrest, rfl⟩ := Option.map_eq_some_iff.mp h
       simp [ih _ rest hrest]
 
-theorem evalElems_eq (p : Eval.Program) (fuel : Nat) (env : Eval.Env) :
+theorem evalElems_eq (p : Eval.Ordered) (fuel : Nat) (env : Eval.Env) :
     ∀ elts : List Expr, Eval.evalElems p fuel env elts = Eval.evalList p fuel env (elts.map Eval.elemValue)
   | [] => by simp [Eval.evalElems, Eval.evalList]
   | e :: es => by
@@ -1227,7 +1337,7 @@ theorem lookup_zip_mem :
         simpa using (fun e : f = n => hn.1 (e ▸ hf))
       simp [List.lookup, hne, lookup_zip_mem hn.2 h]
 
-theorem mapM_given {p : Eval.Program} (L : List (String × Val)) :
+theorem mapM_given {p : Eval.Ordered} (L : List (String × Val)) :
     ∀ {fields : List (String × Expr)} {vs : List Val}, vs.length = fields.length →
       (∀ f v, (f, v) ∈ (fields.map (·.1)).zip vs → L.lookup f = some v) →
       fields.mapM (fun (f, t) => match L.lookup f with
@@ -1243,7 +1353,7 @@ theorem mapM_given {p : Eval.Program} (L : List (String × Val)) :
     rfl
 
 /-- `S{}` gives each field its zero value. -/
-theorem structLit_empty (p : Eval.Program) (fields : List (String × Expr)) :
+theorem structLit_empty (p : Eval.Ordered) (fields : List (String × Expr)) :
     Eval.structLit p fields [] [] =
       (fields.mapM fun (x : String × Expr) => (x.1, ·) <$> Eval.basicZeroOf p x.2).map .strct := by
   unfold Eval.structLit
@@ -1252,7 +1362,7 @@ theorem structLit_empty (p : Eval.Program) (fields : List (String × Expr)) :
 
 /-- A struct literal whose elements give every field in order, with keys or
 without. -/
-theorem structLit_all (p : Eval.Program) (fields : List (String × Expr)) (elts : List Expr) (vs : List Val)
+theorem structLit_all (p : Eval.Ordered) (fields : List (String × Expr)) (elts : List Expr) (vs : List Val)
     (hne : elts ≠ []) (hn : (fields.map (·.1)).Nodup) (hl : vs.length = fields.length)
     (hk : elts.any (Eval.keyName? · |>.isSome) = true → elts.map Eval.keyName? = fields.map (some ·.1)) :
     Eval.structLit p fields elts vs = some (.strct ((fields.map (·.1)).zip vs)) := by
@@ -1316,7 +1426,7 @@ theorem mapM_keys_all :
 /-- A struct literal whose elements all have keys, which name distinct
 fields: each named field has its element's value, and the others their zero
 value. -/
-theorem structLit_keyed (p : Eval.Program) (fields : List (String × Expr)) (elts : List Expr)
+theorem structLit_keyed (p : Eval.Ordered) (fields : List (String × Expr)) (elts : List Expr)
     (vs : List Val) {keys : List String} (hks : elts.mapM Eval.keyName? = some keys)
     (hnd : keys.Nodup) (hsub : keys.Sublist (fields.map (·.1))) :
     Eval.structLit p fields elts vs = Val.strct <$> fields.mapM (fun x =>
@@ -1452,22 +1562,29 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
     · simp at ht
 termination_by fields => fields.length
 
-variable (p : Eval.Program) (fs) (fuel)
+variable (p : Eval.Ordered) (fs) (fuel)
 
 /-- `expr_sound` and its case for argument lists, by induction on the
 translator's fuel. -/
-theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel) :
+theorem anyOrder_ok {sp : Span} {a b : List IR.Expr} {u : Unit} (h : anyOrder sp a b = .ok u) :
+    commute a b = true := by
+  unfold anyOrder at h
+  split at h
+  · assumption
+  · exact absurd h reject_ne_ok
+
+theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsAgree p fs fuel) :
     ∀ n : Nat,
       (∀ (env : Pure.Env) (e : Expr) (c : IR.Expr) (t : Ty), translateExpr ctx env n e = .ok (c, t) →
         ∀ ρs ρo v, Agree ρs ρo → Scoped env ρs → IR.Expr.eval fs fuel ρo c = some v →
-          ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧ CheckVals ds ∧
+          ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧ CheckVals (divisors c) ds ∧
             Eval.eval p fuel ρs e = some (outcome ds v)) ∧
       (∀ (env : Pure.Env) (es : List Expr) (cs : List (IR.Expr × Ty)),
         translateArgs ctx env n es = .ok cs →
         ∀ ρs ρo vs, Agree ρs ρo → Scoped env ρs →
           IR.Expr.evalList fs fuel ρo (cs.map (·.1)) = some vs →
           ∃ ds, IR.Expr.evalList fs fuel ρo (divisors.divisorsList (cs.map (·.1))) = some ds ∧
-            CheckVals ds ∧ Eval.evalList p fuel ρs es = some (outcome ds vs))
+            CheckVals (divisors.divisorsList (cs.map (·.1))) ds ∧ Eval.evalList p fuel ρs es = some (outcome ds vs))
   | 0 => by
     refine ⟨fun env e c t h => by simp [translateExpr] at h, fun env es cs h => ?_⟩
     cases es with
@@ -1524,7 +1641,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 | fault p => exact absurd rfl (hnotf p)
                 | _ => (simp [valueCode, IR.Expr.eval] at hv) <;> exact hv.symm
               subst hv'
-              refine ⟨[], ?_, checkVals_nil, ?_⟩
+              have hd : divisors (valueCode v) = [] := by
+                cases v with
+                | pair a b => exact absurd rfl (hnot a b)
+                | strct fs' => exact absurd rfl (hnot' fs')
+                | slice vs => exact absurd rfl (hnot'' vs)
+                | err e => exact absurd rfl (hnote e)
+                | fault p => exact absurd rfl (hnotf p)
+                | _ => simp [valueCode, divisors]
+              refine ⟨[], ?_, by rw [hd]; trivial, ?_⟩
               · cases v with
                 | pair a b => exact absurd rfl (hnot a b)
                 | strct fs' => exact absurd rfl (hnot' fs')
@@ -1598,7 +1723,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             subst hij
             obtain ⟨ds, hds, hint, he⟩ := ihe env arg ca tc hca ρs ρo _ ha hs hj
             refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
-              checkVals_append hint checkVals_nil, ?_⟩
+              by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
             rw [Eval.eval, he, andThen_outcome, List.append_nil, ← outcome_some]
             rfl
           · exact absurd h reject_ne_ok
@@ -1607,18 +1732,24 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             obtain ⟨rfl, -⟩ := h
             obtain ⟨b, hb, rfl⟩ := out_not hv
             obtain ⟨ds, hds, hint, he⟩ := ihe env arg ca tc hca ρs ρo _ ha hs hb
-            refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+            refine ⟨ds, by simpa [divisors] using hds, by simpa [divisors] using hint, ?_⟩
             rw [Eval.eval, he, andThen_outcome, ← outcome_some]
             rfl
           · exact absurd h reject_ne_ok
         · exact absurd h reject_ne_ok
       -- A binary operator.
       · next sp op l r =>
-        cases ho : BinOp.ofString? op with
+        cases ho : BinOp.of op with
         | none => simp [ho] at h
         | some o =>
           simp only [ho, bind_ok] at h
-          obtain ⟨⟨a, ta⟩, hla, ⟨b, tb⟩, hrb, h⟩ := h
+          obtain ⟨⟨a, ta⟩, hla, ⟨b, tb⟩, hrb, _, hk, h⟩ := h
+          have hk : (op != Eval.caseEq && p.late l) = true → commute (divisors a) (divisors b) = true := by
+            intro hl
+            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hl
+            unfold binaryOrder at hk
+            rw [if_neg (by simpa using hl.1)] at hk
+            exact anyOrder_ok hk
           split at h
           · exact absurd h reject_ne_ok
           obtain ⟨va, vb, hva, hvb, hout⟩ := translateBinary_out h hv
@@ -1626,11 +1757,12 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
           obtain ⟨db, hdb, hib, hr⟩ := ihe env r b tb hrb ρs ρo vb ha hs hvb
           obtain ⟨ds, hds, hint, hres⟩ := hout da db hda hia hdb hib
           refine ⟨ds, hds, hint, ?_⟩
-          rw [eval_binary ho, hl, hr, hres]
+          rw [eval_binary ho, hl, hr, hres _ hk]
       -- An index of a string or a slice.
       · next sp str idx =>
         simp only [bind_ok] at h
-        obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, h⟩ := h
+        obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, _, hk, h⟩ := h
+        have hk := anyOrder_ok hk
         cases ts with
         | string =>
           by_cases hti : ti.isNum = true
@@ -1652,9 +1784,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp [divisors, divisors.divisorsList]
               rw [hd]
               exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-            · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
-            · rw [Eval.eval, hs1, hs2]
-              exact outcome_then (outcome_then (index_outcome text k))
+            · simpa [divisors, divisors.divisorsList] using checkVals_append hia (checkVals_append hib (checkVals_index [cs, ci] text k))
+            · rw [Eval.eval, hs1, hs2, both_outcome (fun _ => hk) hia hib, ← List.append_assoc]
+              exact outcome_then (index_outcome text k)
           · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
               Except.bind] at h
         | slice et =>
@@ -1678,9 +1810,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp [divisors, divisors.divisorsList, hzd]
               rw [hd]
               exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-            · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
-            · rw [Eval.eval, hs1, hs2]
-              exact outcome_then (outcome_then (slice_outcome vs k z))
+            · simpa [divisors, divisors.divisorsList, hzd] using checkVals_append hia (checkVals_append hib (checkVals_slice [cs, ci] vs k))
+            · rw [Eval.eval, hs1, hs2, both_outcome (fun _ => hk) hia hib, ← List.append_assoc]
+              exact outcome_then (slice_outcome vs k z)
           · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
               Except.bind] at h
         | _ =>
@@ -1690,7 +1822,8 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
         cases lo with
         | some lo =>
           simp only [bind_ok] at h
-          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, h⟩ := h
+          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, _, hk, h⟩ := h
+          have hk := anyOrder_ok hk
           cases ts with
           | slice et =>
             by_cases hti : ti.isNum = true
@@ -1711,16 +1844,16 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   simp [divisors, divisors.divisorsList]
                 rw [hd]
                 exact evalList_append hda (evalList_append hdb (evalList_single hfault))
-              · exact checkVals_append hia (checkVals_append hib (checkVals_fault _))
-              · rw [Eval.eval, hs1, hs2]
-                exact outcome_then (outcome_then (sliceFrom_outcome vs k))
+              · simpa [divisors, divisors.divisorsList] using checkVals_append hia (checkVals_append hib (checkVals_from [cs, ci] vs k))
+              · rw [Eval.eval, hs1, hs2, both_outcome (fun _ => hk) hia hib, ← List.append_assoc]
+                exact outcome_then (sliceFrom_outcome vs k)
             · simp [hti, reject, throw, throwThe, MonadExceptOf.throw, bind,
                 Except.bind] at h
           | _ =>
             simp [reject, throw, throwThe, MonadExceptOf.throw] at h
         | none =>
           simp only [bind_ok] at h
-          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, h⟩ := h
+          obtain ⟨⟨cs, ts⟩, hcs, ⟨ci, ti⟩, hci, _, -, h⟩ := h
           simp only [pure_ok, Prod.mk.injEq] at hci
           obtain ⟨rfl, rfl⟩ := hci
           cases ts with
@@ -1743,7 +1876,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 simp [divisors, divisors.divisorsList]
               rw [hd]
               exact evalList_append hda (evalList_single hfault)
-            · exact checkVals_append hia (checkVals_fault _)
+            · simpa [divisors, divisors.divisorsList] using checkVals_append hia (checkVals_from [cs, .int 0] vs 0)
             · rw [Eval.eval, hs1]
               exact outcome_then (sliceFrom_outcome vs 0)
           | _ =>
@@ -1768,7 +1901,8 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               cases ta with
               | slice et =>
                 simp only [bind_ok] at h
-                obtain ⟨codes, hcodes, h⟩ := h
+                obtain ⟨codes, hcodes, _, hk, h⟩ := h
+                have hk := anyOrder_ok hk
                 tm_simp at h
                 obtain ⟨-, rfl, -⟩ := h
                 obtain ⟨x, y, hx, hy, happ⟩ := out_ext2 hv
@@ -1782,13 +1916,13 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   subst happ
                   obtain ⟨da, hda, hia, hea⟩ := ihe env a ca _ hca ρs ρo _ ha hs hx
                   obtain ⟨db, hdb, hib, heb⟩ := iha env es codes hcodes ρs ρo ws ha hs hws
-                  refine ⟨da ++ (db ++ []), ?_, checkVals_append hia (checkVals_append hib checkVals_nil), ?_⟩
+                  refine ⟨da ++ (db ++ []), ?_, by
+                    simp only [divisors, divisors.divisorsList]
+                    exact checkVals_append hia (checkVals_append hib checkVals_nil), ?_⟩
                   · simp only [divisors, divisors.divisorsList]
                     exact evalList_append hda (evalList_append hdb evalList_nil)
-                  · rw [eval_append p fuel ρs sp sp' f a es hbi hl, hea]
-                    exact outcome_then (by
-                      rw [heb]
-                      exact outcome_then (by simp [Eval.appendVals, hc.1, Res.lift, outcome_nil]))
+                  · rw [eval_append p fuel ρs sp sp' f a es hbi hl, hea, heb, both_outcome (fun _ => hk) hia hib, ← List.append_assoc]
+                    exact outcome_then (by simp [Eval.appendVals, hc.1, Res.lift, outcome_nil])
               | _ => exact absurd h reject_ne_ok
           by_cases hmk : bi = .make
           · subst hmk
@@ -1825,7 +1959,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 cases x <;> simp [IR.ExprExt.apply] at happ
                 subst happ
                 refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
-                  checkVals_append hint checkVals_nil, ?_⟩
+                  by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
                 rw [hev, he]
                 exact outcome_then (by simp [Eval.applyBuiltin, hc.1, outcome_nil, sliceLen, byteLen_eq]; try rfl)
               | _ => simp [reject, throw, throwThe, MonadExceptOf.throw] at h
@@ -1834,7 +1968,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               · simp only [htc, ↓reduceIte, pure_ok, Prod.mk.injEq] at h
                 obtain ⟨rfl, -⟩ := h
                 obtain ⟨ds, hds, hint, he⟩ := ihe env arg ca tc hca ρs ρo v ha hs hv
-                refine ⟨ds ++ [], by simpa using hds, checkVals_append hint checkVals_nil, ?_⟩
+                refine ⟨ds ++ [], by simpa using hds, by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
                 rw [hev, he]
                 exact outcome_then (by simp [Eval.applyBuiltin, outcome_nil])
               · simp [htc] at h
@@ -1852,7 +1986,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                   cases x <;> simp [IR.ExprExt.apply] at happ
                   subst happ
                   refine ⟨ds ++ [], by simpa [divisors, divisors.divisorsList] using hds,
-                    checkVals_append hint checkVals_nil, ?_⟩
+                    by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
                   rw [hev, he]
                   exact outcome_then (by simp [Eval.applyBuiltin, hu, outcome_nil])
                 · exact absurd h reject_ne_ok
@@ -1879,7 +2013,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                     simp_all [pure_ok]
               obtain ⟨rfl, hus⟩ := hok t h
               obtain ⟨ds, hds, hint, he⟩ := ihe env arg c tc hca ρs ρo v ha hs hv
-              refine ⟨ds ++ [], by simpa using hds, checkVals_append hint checkVals_nil, ?_⟩
+              refine ⟨ds ++ [], by simpa using hds, by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
               rw [hev, he]
               exact outcome_then (by simp [hu hus, outcome_nil])
             | append => exact absurd rfl hap
@@ -1908,7 +2042,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               | some vs =>
                 simp only [hvs, Option.bind_some] at hv
                 obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
-                refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+                refine ⟨ds, by simpa [divisors] using hds, by simpa [divisors] using hint, ?_⟩
                 rw [hp] at hbi hargs
                 rw [eval_call p fuel ρs sp sp' f args hbi, hl]
                 try simp only [Bool.false_eq_true, ↓reduceIte]
@@ -1930,7 +2064,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
           obtain ⟨ds, hds, hint, he⟩ := ihe env a ca _ hca ρs ρo x ha hs hx
           cases x <;> simp [IR.ExprExt.apply] at hap
           subst hap
-          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, hint, ?_⟩
+          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
           rw [eval_errorsNew (hl := scoped_none hs (by simpa [Pure.Env.has] using hpk.1))
             (hi := by rw [← hp]; simpa using hpk.2), he]
           unfold outcome
@@ -1949,7 +2083,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
           obtain ⟨ds, hds, hint, he⟩ := ihe env a ca _ hca ρs ρo x ha hs hx
           cases x <;> simp [IR.ExprExt.apply] at hap
           subst hap
-          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, hint, ?_⟩
+          refine ⟨ds, by simpa [divisors, divisors.divisorsList] using hds, by simpa [divisors, divisors.divisorsList] using hint, ?_⟩
           rw [eval_errorf (hl := scoped_none hs (by simpa [Pure.Env.has] using hpk.1.1))
             (hi := by rw [← hp]; simpa using hpk.1.2) (hf := hpk.2), he]
           unfold outcome
@@ -1999,7 +2133,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
                 | some vs =>
                   simp only [hvs, Option.bind_some] at hv
                   obtain ⟨ds, hds, hint, hargs⟩ := iha env (x :: args) codes hcodes ρs ρo vs ha hs hvs
-                  refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+                  refine ⟨ds, by simpa [divisors] using hds, by simpa [divisors] using hint, ?_⟩
                   rw [eval_method p fuel ρs _ _ x m _ args hm' hst'.1 hst'.2 hpx, hargs]
                   simp only [andThen_outcome, hc.2 _ vs _ (callR_of_callO hv)]
                   exact outcome_some ds v
@@ -2025,7 +2159,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               | some w =>
                 simp only [hw, Option.bind_some] at hv
                 obtain ⟨ds, hds, hint, he⟩ := ihe env x cx _ hcx ρs ρo w ha hs hw
-                refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+                refine ⟨ds, by simpa [divisors] using hds, by simpa [divisors] using hint, ?_⟩
                 rw [Eval.eval, he]
                 have := outcome_then (da := ds) (db := []) (a := w) (w := v)
                   (g := fun u => Res.lift (Eval.fieldOf u f)) (by simp [Res.lift, hv, outcome_nil])
@@ -2052,7 +2186,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               subst hv
               obtain ⟨hd, hm⟩ := zero_fields hft hws
               rw [hp] at hm
-              refine ⟨[], by simp [divisors, hd, IR.Expr.evalList], checkVals_nil, ?_⟩
+              refine ⟨[], by simp [divisors, hd, IR.Expr.evalList], by simp [divisors, hd, checkVals_nil], ?_⟩
               rw [Eval.eval]
               simp only [hfl, Eval.evalElems, Res.andThen_ok, structLit_empty, hm]
               rfl
@@ -2080,7 +2214,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               subst hv
               obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hft hnd hfk hws
               obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
-              refine ⟨ds, by simpa [divisors, hd] using hds, hint, ?_⟩
+              refine ⟨ds, by simpa [divisors, hd] using hds, by simpa [divisors, hd] using hint, ?_⟩
               have hkn : keys.Nodup := hsub.nodup hnd
               have hm' := hm (fun f => (keys.zip vs).lookup f) (fun _ _ => rfl)
               rw [hp] at hm'
@@ -2111,7 +2245,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               subst hv
               obtain ⟨vs, hvs, rfl⟩ := evalFields_zip hlen' hws
               obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
-              refine ⟨ds, ?_, hint, ?_⟩
+              refine ⟨ds, ?_, by simpa [divisors, divisorsFields_zip hlen'] using hint, ?_⟩
               · simpa [divisors, divisorsFields_zip hlen'] using hds
               · have hvl : vs.length = fields.length := by
                   have h1 := evalList_length hvs
@@ -2191,12 +2325,15 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
               simp [hvs] at hv
               subst hv
               obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
-              refine ⟨ds, ?_, hint, ?_⟩
-              · have hzd : divisors (zeroCode et) = [] := by
-                  cases et <;> simp [zeroCode, divisors, divisors.divisorsList]
-                simp only [divisors]
+              have hzd : divisors (zeroCode et) = [] := by
+                cases et <;> simp [zeroCode, divisors, divisors.divisorsList]
+              refine ⟨ds, ?_, ?_, ?_⟩
+              · simp only [divisors]
                 rw [divisorsList_placeAt hzd, hlen, List.take_length]
                 exact hds
+              · simp only [divisors]
+                rw [divisorsList_placeAt hzd, hlen, List.take_length]
+                exact hint
               · rw [Eval.eval]
                 simp only [hkeyed, ↓reduceIte, hps, hbasic.2, hz, evalElems_eq, hargs]
                 exact outcome_map ds vs _
@@ -2210,7 +2347,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             simp [hvs] at hv
             subst hv
             obtain ⟨ds, hds, hint, hargs⟩ := iha env elts codes hcodes ρs ρo vs ha hs hvs
-            refine ⟨ds, by simpa [divisors] using hds, hint, ?_⟩
+            refine ⟨ds, by simpa [divisors] using hds, by simpa [divisors] using hint, ?_⟩
             rw [Eval.eval]
             simp only [Bool.not_eq_true] at hkey
             simp only [hkey, Bool.false_eq_true, ↓reduceIte, hargs]
@@ -2231,6 +2368,9 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
         obtain ⟨⟨c, t⟩, hc', h⟩ := h
         rw [bind_ok] at h
         obtain ⟨cs', hcs, h⟩ := h
+        rw [bind_ok] at h
+        obtain ⟨_, hk, h⟩ := h
+        have hk := anyOrder_ok hk
         simp only [pure_ok] at h
         subst h
         intro ρs ρo vs ha hs hv
@@ -2248,17 +2388,17 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs 
             refine ⟨d1 ++ d2, ?_, checkVals_append hi1 hi2, ?_⟩
             · simp only [List.map_cons, divisors.divisorsList]
               exact evalList_append hd1 hd2
-            · rw [Eval.evalList, he1]
-              exact outcome_then (by rw [he2]; exact outcome_map d2 ws (w :: ·))
+            · rw [Eval.evalList, he1, he2, both_outcome (fun _ => hk) hi1 hi2]
+              exact outcome_map _ (w, ws) fun x => x.1 :: x.2
 
 /-- The code that the translator gives for an expression gives a value only
 when the interpreter gives the same value for the expression, or panics
 because a divisor of the code is zero. -/
-theorem expr_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel) {n : Nat}
+theorem expr_sound {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsAgree p fs fuel) {n : Nat}
     {env : Pure.Env} {e : Expr} {c : IR.Expr} {t : Ty} (h : translateExpr ctx env n e = .ok (c, t))
     {ρs ρo : Eval.Env} {v : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
     (hv : IR.Expr.eval fs fuel ρo c = some v) :
-    ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧ CheckVals ds ∧
+    ∃ ds, IR.Expr.evalList fs fuel ρo (divisors c) = some ds ∧ CheckVals (divisors c) ds ∧
       Eval.eval p fuel ρs e = some (outcome ds v) :=
   (expr_sound_aux fs fuel p hp hc n).1 env e c t h ρs ρo v ha hs hv
 
@@ -2276,48 +2416,15 @@ theorem setIndex_outcome (vs : List Val) (i : Int) (v : Val) :
     simp only [hb, hb', if_false, firstFault, fault, Option.or_none, Option.map]
 
 /-- The code of `x[i] = e` gives a slice only when the interpreter evaluates
-the value and then the index to the same slice, or panics because a check of
+the index and the value to the same slice, or panics because a check of
 the code fails. -/
-theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
-    {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
-    (h : translateArgs ctx env exprFuel [e, i] = .ok [(ce, te), (ci, ti)])
-    {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
-    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSet [.var x, ci, ce]) = some w) :
-    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSet [.var x, ci, ce])) = some ds ∧
-      CheckVals ds ∧ ρs.lookup x = some old ∧
-      ((Eval.evalList p fuel ρs [e, i]).andThen fun
-          | [ve, vi] => Eval.setIndex old vi ve
-          | _ => none) = some (outcome ds w) := by
-  obtain ⟨a, y, z, hx, hy, hz, happ⟩ := out_ext3 hv
-  simp only [IR.Expr.eval] at hx
-  have hl : IR.Expr.evalList fs fuel ρo ([(ce, te), (ci, ti)].map (·.1)) = some [z, y] := by
-    simp [IR.Expr.evalList, hy, hz]
-  obtain ⟨ds, hds, hck, hev⟩ := (expr_sound_aux fs fuel p hp hc exprFuel).2 env _ _ h ρs ρo _ ha hs hl
-  cases a <;> cases y <;> simp [IR.ExprExt.apply] at happ
-  next vs k =>
-  subst happ
-  have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
-      some (.fault (sliceFault vs k)) := by
-    simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-  refine ⟨ds ++ [.fault (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_fault _), ?_, ?_⟩
-  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
-        divisors.divisorsList ([(ce, te), (ci, ti)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
-      simp [divisors, divisors.divisorsList, List.append_assoc]
-    rw [hd]
-    exact evalList_append hds (evalList_single hfault)
-  · rw [ha x]; exact hx
-  · rw [hev]
-    exact outcome_then (setIndex_outcome vs k z)
-
-/-- An eager assignment index is materialized before the right side.
-Only the final target bounds check waits for both operands. -/
-theorem setIndex_first_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree p fs fuel)
+theorem setIndex_sound {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsAgree p fs fuel)
     {env : Pure.Env} {i e : Expr} {ci ce : IR.Expr} {ti te : Ty}
     (h : translateArgs ctx env exprFuel [i, e] = .ok [(ci, ti), (ce, te)])
     {ρs ρo : Eval.Env} {x : String} {w : Val} (ha : Agree ρs ρo) (hs : Scoped env ρs)
-    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSetIndexFirst [.var x, ci, ce]) = some w) :
-    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSetIndexFirst [.var x, ci, ce])) = some ds ∧
-      CheckVals ds ∧ ρs.lookup x = some old ∧
+    (hv : IR.Expr.eval fs fuel ρo (.ext .sliceSet [.var x, ci, ce]) = some w) :
+    ∃ ds old, IR.Expr.evalList fs fuel ρo (divisors (.ext .sliceSet [.var x, ci, ce])) = some ds ∧
+      CheckVals (divisors (.ext .sliceSet [.var x, ci, ce])) ds ∧ ρs.lookup x = some old ∧
       ((Eval.evalList p fuel ρs [i, e]).andThen fun
           | [vi, ve] => Eval.setIndex old vi ve
           | _ => none) = some (outcome ds w) := by
@@ -2332,12 +2439,13 @@ theorem setIndex_first_sound {ctx : Ctx} (hp : ctx.program = p) (hc : CallsAgree
   have hfault : IR.Expr.eval fs fuel ρo (.ext .sliceFault [.var x, ci]) =
       some (.fault (sliceFault vs k)) := by
     simp [IR.Expr.eval, IR.Expr.evalList, hx, hy, IR.ExprExt.apply]
-  refine ⟨ds ++ [.fault (sliceFault vs k)], .slice vs, ?_, checkVals_append hck (checkVals_fault _), ?_, ?_⟩
-  · have hd : divisors (.ext .sliceSetIndexFirst [.var x, ci, ce]) =
+  refine ⟨ds ++ [.fault (sliceFault vs k)], .slice vs, ?_, ?_, ?_, ?_⟩
+  · have hd : divisors (.ext .sliceSet [.var x, ci, ce]) =
         divisors.divisorsList ([(ci, ti), (ce, te)].map (·.1)) ++ [.ext .sliceFault [.var x, ci]] := by
       simp [divisors, divisors.divisorsList]
     rw [hd]
     exact evalList_append hds (evalList_single hfault)
+  · simpa [divisors, divisors.divisorsList] using checkVals_append hck (checkVals_slice [.var x, ci] vs k)
   · rw [ha x]; exact hx
   · rw [hev]
     exact outcome_then (setIndex_outcome vs k z)

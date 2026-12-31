@@ -886,11 +886,12 @@ theorem Sum_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loops.Sum x0))) := by
   go_loop_link [ir, _root_.Loops.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loops.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 open tolean in
@@ -953,11 +954,12 @@ theorem Scaled_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loops.Scaled x0 x1))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, Sum_loop1, Scaled_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Scaled` returns what the interpreter returns for the same call. -/
-theorem Scaled_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Scaled" [Val.int x0, Val.int x1] =
+/-- `Scaled` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Scaled_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Scaled" [Val.int x0, Val.int x1] =
       some (.ok ((fun t => (Val.pair (Val.int t.1) (Val.int t.2))) (_root_.Loops.Scaled x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Scaled" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Scaled" _ _ _
     (by rw [translated]; exact Scaled_link x0 x1)
 
 open tolean in
@@ -1016,11 +1018,12 @@ theorem Longest_link (x0 : (List String)) :
       some (.ok (Val.str (_root_.Loops.Longest x0))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, _root_.Loops.Longest, Sum_loop1, Scaled_loop1, Longest_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Longest` returns what the interpreter returns for the same call. -/
-theorem Longest_cert (x0 : (List String)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Longest" [(fun xs => Val.slice (xs.map Val.str)) x0] =
+/-- `Longest` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Longest_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List String)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Longest" [(fun xs => Val.slice (xs.map Val.str)) x0] =
       some (.ok (Val.str (_root_.Loops.Longest x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Longest" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Longest" _ _ _
     (by rw [translated]; exact Longest_link x0)
 
 open tolean in
@@ -1068,11 +1071,12 @@ theorem AnyAbove_link (x0 : (List Int)) (x1 : Int) :
       some (.ok (Val.bool (_root_.Loops.AnyAbove x0 x1))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, _root_.Loops.Longest, _root_.Loops.AnyAbove, Sum_loop1, Scaled_loop1, Longest_loop1, AnyAbove_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `AnyAbove` returns what the interpreter returns for the same call. -/
-theorem AnyAbove_cert (x0 : (List Int)) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "AnyAbove" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
+/-- `AnyAbove` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem AnyAbove_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "AnyAbove" [(fun xs => Val.slice (xs.map Val.int)) x0, Val.int x1] =
       some (.ok (Val.bool (_root_.Loops.AnyAbove x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "AnyAbove" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "AnyAbove" _ _ _
     (by rw [translated]; exact AnyAbove_link x0 x1)
 
 open tolean in
@@ -1124,11 +1128,12 @@ theorem Squares_link (x0 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Loops.Squares x0))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, _root_.Loops.Longest, _root_.Loops.AnyAbove, _root_.Loops.Squares, Sum_loop1, Scaled_loop1, Longest_loop1, AnyAbove_loop1, Squares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Squares` returns what the interpreter returns for the same call. -/
-theorem Squares_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Squares" [Val.int x0] =
+/-- `Squares` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Squares_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Squares" [Val.int x0] =
       some (.ok ((fun xs => Val.slice (xs.map Val.int)) (_root_.Loops.Squares x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Squares" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Squares" _ _ _
     (by rw [translated]; exact Squares_link x0)
 
 open tolean in
@@ -1220,11 +1225,12 @@ theorem Fixed_link (x0 : Int) :
       some (.ok (Val.int (_root_.Loops.Fixed x0))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, _root_.Loops.Longest, _root_.Loops.AnyAbove, _root_.Loops.Squares, _root_.Loops.Fixed, Sum_loop1, Scaled_loop1, Longest_loop1, AnyAbove_loop1, Squares_loop1, Fixed_loop1, Fixed_loop2, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Fixed` returns what the interpreter returns for the same call. -/
-theorem Fixed_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Fixed" [Val.int x0] =
+/-- `Fixed` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Fixed_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Fixed" [Val.int x0] =
       some (.ok (Val.int (_root_.Loops.Fixed x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Fixed" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Fixed" _ _ _
     (by rw [translated]; exact Fixed_link x0)
 
 theorem Twice_link (x0 : (List Int)) :
@@ -1232,11 +1238,12 @@ theorem Twice_link (x0 : (List Int)) :
       some (.ok (Val.int (_root_.Loops.Twice x0))) := by
   go_loop_link [ir, _root_.Loops.Sum, _root_.Loops.Scaled, _root_.Loops.Longest, _root_.Loops.AnyAbove, _root_.Loops.Squares, _root_.Loops.Fixed, _root_.Loops.Twice, Sum_loop1, Scaled_loop1, Longest_loop1, AnyAbove_loop1, Squares_loop1, Fixed_loop1, Fixed_loop2, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Twice` returns what the interpreter returns for the same call. -/
-theorem Twice_cert (x0 : (List Int)) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Twice" [(fun xs => Val.slice (xs.map Val.int)) x0] =
+/-- `Twice` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Twice_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List Int)) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Twice" [(fun xs => Val.slice (xs.map Val.int)) x0] =
       some (.ok (Val.int (_root_.Loops.Twice x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Twice" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Twice" _ _ _
     (by rw [translated]; exact Twice_link x0)
 
 end LoopsCert

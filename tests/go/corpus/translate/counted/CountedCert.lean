@@ -1574,11 +1574,12 @@ theorem Sum_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Sum x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, Sum_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Sum` returns what the interpreter returns for the same call. -/
-theorem Sum_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Sum" [Val.int x0] =
+/-- `Sum` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Sum_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Sum" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Sum x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Sum" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Sum" _ _ _
     (by rw [translated]; exact Sum_link x0)
 
 open tolean in
@@ -1631,11 +1632,12 @@ theorem Offset_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Offset x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, Sum_loop1, Offset_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Offset` returns what the interpreter returns for the same call. -/
-theorem Offset_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Offset" [Val.int x0] =
+/-- `Offset` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Offset_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Offset" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Offset x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Offset" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Offset" _ _ _
     (by rw [translated]; exact Offset_link x0)
 
 open tolean in
@@ -1682,11 +1684,12 @@ theorem Empty_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Empty x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, Sum_loop1, Offset_loop1, Empty_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Empty` returns what the interpreter returns for the same call. -/
-theorem Empty_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Empty" [Val.int x0] =
+/-- `Empty` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Empty_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Empty" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Empty x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Empty" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Empty" _ _ _
     (by rw [translated]; exact Empty_link x0)
 
 open tolean in
@@ -1774,11 +1777,12 @@ theorem Branch_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Counted.Branch x0 x1))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Branch` returns what the interpreter returns for the same call. -/
-theorem Branch_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Branch" [Val.int x0, Val.int x1] =
+/-- `Branch` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Branch_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Branch" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Counted.Branch x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Branch" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Branch" _ _ _
     (by rw [translated]; exact Branch_link x0 x1)
 
 open tolean in
@@ -1825,11 +1829,12 @@ theorem Wrap_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Wrap x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Wrap` returns what the interpreter returns for the same call. -/
-theorem Wrap_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Wrap" [Val.int x0] =
+/-- `Wrap` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Wrap_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Wrap" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Wrap x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Wrap" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Wrap" _ _ _
     (by rw [translated]; exact Wrap_link x0)
 
 open tolean in
@@ -2647,11 +2652,12 @@ theorem Limit_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Limit x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Limit` returns what the interpreter returns for the same call. -/
-theorem Limit_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Limit" [Val.int x0] =
+/-- `Limit` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Limit_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Limit" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Limit x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Limit" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Limit" _ _ _
     (by rw [translated]; exact Limit_link x0)
 
 open tolean in
@@ -2713,11 +2719,12 @@ theorem Bounded_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Counted.Bounded x0 x1))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, _root_.Counted.Bounded, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, Bounded_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Bounded` returns what the interpreter returns for the same call. -/
-theorem Bounded_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Bounded" [Val.int x0, Val.int x1] =
+/-- `Bounded` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Bounded_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Bounded" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Counted.Bounded x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Bounded" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Bounded" _ _ _
     (by rw [translated]; exact Bounded_link x0 x1)
 
 open tolean in
@@ -2770,11 +2777,12 @@ theorem Later_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Later x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, _root_.Counted.Bounded, _root_.Counted.Later, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, Bounded_loop1, Later_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Later` returns what the interpreter returns for the same call. -/
-theorem Later_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Later" [Val.int x0] =
+/-- `Later` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Later_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Later" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Later x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Later" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Later" _ _ _
     (by rw [translated]; exact Later_link x0)
 
 open tolean in
@@ -2855,11 +2863,12 @@ theorem Bytes_link (x0 : String) :
       some (encExcept Val.int (_root_.Counted.Bytes x0)) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, _root_.Counted.Bounded, _root_.Counted.Later, _root_.Counted.Bytes, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, Bounded_loop1, Later_loop1, Bytes_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Bytes` returns what the interpreter returns for the same call. -/
-theorem Bytes_cert (x0 : String) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Bytes" [Val.str x0] =
+/-- `Bytes` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Bytes_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : String) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Bytes" [Val.str x0] =
       some (encExcept Val.int (_root_.Counted.Bytes x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Bytes" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Bytes" _ _ _
     (by rw [translated]; exact Bytes_link x0)
 
 open tolean in
@@ -2906,11 +2915,12 @@ theorem Big_link (x0 : Int) :
       some (.ok (Val.int (_root_.Counted.Big x0))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, _root_.Counted.Bounded, _root_.Counted.Later, _root_.Counted.Bytes, _root_.Counted.Big, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, Bounded_loop1, Later_loop1, Bytes_loop1, Big_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Big` returns what the interpreter returns for the same call. -/
-theorem Big_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Big" [Val.int x0] =
+/-- `Big` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Big_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Big" [Val.int x0] =
       some (.ok (Val.int (_root_.Counted.Big x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Big" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Big" _ _ _
     (by rw [translated]; exact Big_link x0)
 
 open tolean in
@@ -2957,11 +2967,12 @@ theorem Nested_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Counted.Nested x0 x1))) := by
   go_loop_link [ir, _root_.Counted.Sum, _root_.Counted.Offset, _root_.Counted.Empty, _root_.Counted.Branch, _root_.Counted.Wrap, _root_.Counted.Limit, _root_.Counted.Bounded, _root_.Counted.Later, _root_.Counted.Bytes, _root_.Counted.Big, _root_.Counted.Nested, Sum_loop1, Offset_loop1, Empty_loop1, Branch_loop1, Wrap_loop1, Limit_loop1, Bounded_loop1, Later_loop1, Bytes_loop1, Big_loop1, Nested_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Nested` returns what the interpreter returns for the same call. -/
-theorem Nested_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Nested" [Val.int x0, Val.int x1] =
+/-- `Nested` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Nested_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Nested" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Counted.Nested x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Nested" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Nested" _ _ _
     (by rw [translated]; exact Nested_link x0 x1)
 
 end CountedCert

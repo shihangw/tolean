@@ -148,5 +148,5 @@
   ["semantics", "certificate:Nested"],
   ["certificate:Nested", "translator"]],
  "certificate":
- {"sha256": "319a400d52d1cbfc9cbb8039bf174bccecf69c32ee9cf3acf106929ff64d9504",
+ {"sha256": "2545b2b68f3dd81f7fa23838037974073540cfcf6e33f89cd488afd38a27dae5",
   "path": "corpus/translate/counted/CountedCert.lean"}}

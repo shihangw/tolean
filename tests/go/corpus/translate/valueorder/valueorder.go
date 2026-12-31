@@ -1,5 +1,6 @@
-// Package valueorder computes strings after an index. gc keeps the order of
-// the values in a return, an assignment and a literal, so the output does too.
+// Package valueorder has two values that can panic in a return, an assignment
+// and a literal. All the panics are indexes out of range, so every order of
+// the values gives the same result.
 package valueorder
 
 type Pair struct {

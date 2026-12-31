@@ -420,7 +420,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [AssignKind.ofString?]
     have hcall : Eval.eval q f E (.call sc (.ident sf "append") (.ident sx' x :: es) false) =
         (Eval.evalList q f E es).andThen fun ws => Core.Res.lift (Eval.appendVals q.lengthLimit (.slice vs) ws) := by
-      rw [Eval.eval]
+      eval_left
       simp only [hn.1, hbi, Option.isSome_none, Bool.false_eq_true, if_false]
       rw [Eval.eval, Eval.evalIdent, hE]
       rfl
@@ -461,39 +461,24 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         simp only [Core.Res.lift, Eval.withValue, hE]
         exact ⟨R, m₂, by simp [assignAll, map_apply, assign_place hty h2], s', .refl _ _⟩
       · exact ⟨0, trivial⟩
-  | @assignElem Γ sp sl sx x i e k ki k' hx hi hki he hk' hord =>
+  | @assignElem Γ sp sl sx x i e k ki k' hx hi hki he hk' =>
     intro O b m E R s
     obtain ⟨vs, ws, r, a, t, u, hE, hR, hl, hne, hu, hk, _⟩ := s.owned hx
     simp only [evalCode, runCode]
     have hev : Eval.execStmt q f E (.assign sp "=" [.index sl (.ident sx x) i] [e]) =
-        Eval.withValue (if Eval.indexFirst q i e then (Eval.eval q f E i).andThen fun j =>
-            (Eval.eval q f E e).andThen fun v => Eval.setIndex (.slice vs) j v
-          else (Eval.eval q f E e).andThen fun v => (Eval.eval q f E i).andThen fun j =>
-            Eval.setIndex (.slice vs) j v) fun w => some (.normal (E.set x w)) := by
+        Eval.withValue ((Eval.eval q f E i).andThen fun j =>
+            (Eval.eval q f E e).andThen fun v => Eval.setIndex (.slice vs) j v) fun w => some (.normal (E.set x w)) := by
       rw [Eval.execStmt, hE]
-      simp only [Eval.evalList]
-      split <;> rcases Eval.eval q f E i with _ | _ | _ <;> rcases Eval.eval q f E e with _ | _ | _ <;> rfl
+      simp only [Eval.evalList_cons, Eval.evalList]
+      rcases Eval.eval q f E i with _ | _ | _ <;> rcases Eval.eval q f E e with _ | _ | _ <;> rfl
     rw [hev]
     refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
     have hops := fun n => operands_elem (n := n) (i := i) (sl := sl) (sx := sx) hne hR hl hu
     obtain ⟨n, h⟩ := Runs.up (eval_agrees calls hi s.env) (eval_mono R i)
     rcases hxi : Eval.eval q f E i with _ | v | v <;> rw [hxi] at h
-    · refine ⟨0, ?_⟩
-      rcases hord with h | h
-      · simp [h, Core.Res.andThen, Eval.withValue, Ends]
-      · obtain ⟨_, hr⟩ := ends_eval calls s.env hi h.1
-        rw [hxi] at hr
-        cases hr
+    · exact ⟨0, trivial⟩
     · obtain ⟨e', m', h, hp⟩ := h
-      refine run_error ⟨n + 3, by rw [hops, bind_apply, h]⟩ ?_
-      split
-      · exact ⟨_, _, rfl, hp⟩
-      · next hf =>
-        have hsame := (hord.resolve_left hf).2 f E v
-        rcases he : Eval.eval q f E e with _ | v' | _
-        · trivial
-        · exact ⟨_, _, rfl, hsame v' hxi he ▸ hp⟩
-        · exact ⟨_, _, rfl, hp⟩
+      exact run_error ⟨n + 3, by rw [hops, bind_apply, h]⟩ ⟨_, _, rfl, hp⟩
     · obtain ⟨w, m₁, h, hh, hm⟩ := h
       obtain ⟨j, rfl, hj⟩ := hh.index hki
       have s := s.grow hm
@@ -501,18 +486,11 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _)
         (a := [.elem r j [] u]) (m' := m₁)
         ⟨n + 3, by rw [hops, bind_apply, h]; simp [asInt, hj]⟩ ?_
-      have hord' : (if Eval.indexFirst q i e then (Core.Res.ok (.int j) : Core.Res Eval.Val Eval.Val).andThen fun j =>
-            (Eval.eval q f E e).andThen fun v => Eval.setIndex (.slice vs) j v
-          else (Eval.eval q f E e).andThen fun v => (Core.Res.ok (.int j) : Core.Res Eval.Val Eval.Val).andThen fun j =>
-            Eval.setIndex (.slice vs) j v) =
-          (Eval.eval q f E e).andThen fun v => Eval.setIndex (.slice vs) (.int j) v := by
-        split <;> rfl
-      erw [hord']
       have hval : Eval.withValue ((Eval.eval q f E e).andThen fun v => Eval.setIndex (.slice vs) (.int j) v)
           (fun w => some (.normal (E.set x w))) = Eval.withValue (Eval.eval q f E e) fun v =>
             Eval.withValue (Eval.setIndex (.slice vs) (.int j) v) fun w => some (.normal (E.set x w)) := by
         rcases Eval.eval q f E e with _ | _ | _ <;> rfl
-      rw [hval]
+      erw [hval]
       refine Ends.value (s.uses_multi calls he) (evalMulti_mono R _)
         (g := fun _ vs => assignAll p R "=" [.index sl (.ident sx x) i] [.elem r j [] u] vs)
         (fun _ => const_mono _) fun v ws m₂ hm₂ hv => ?_
@@ -539,7 +517,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨3, ?_⟩
     simp only [evalCode, runCode]
     rw [Eval.execStmt, exec, declareVars]
-    simp only [hz]
+    simp only [Eval.inOrder_toProgram, hz]
     refine ⟨R', m', ?_, ⟨_, s'⟩, he⟩
     have ha : assignable p t (.slice none, t) = some (.slice none) :=
       assignable_typed hu (by simp) (by rintro rfl; simp at hu) (by rintro rfl; simp at hu)
@@ -623,7 +601,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨3, ?_⟩
     simp only [evalCode, runCode]
     rw [Eval.execStmt, exec, declareVars]
-    simp only [hz]
+    simp only [Eval.inOrder_toProgram, hz]
     refine ⟨R', m', ?_, ⟨_, s'⟩, he⟩
     have ha : assignable p t (w, t) = some w := (hv.same ht).1
     simp [hT, hz', ha, ofOption, bind_apply, hd, declareVars]
@@ -769,7 +747,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         obtain ⟨n₂, h₂⟩ := eval_agrees calls hc s₁.env
         have he : Eval.eval q f ((x, .int lo) :: E) (.binary sc "<" (.ident sx x) stop) =
             some (.error v) := by
-          rw [Eval.eval]
+          eval_left
           simp only [BinOp.ofString?]
           rw [Eval.eval, hhi]
           simp [Eval.evalIdent]
@@ -803,7 +781,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         .binary rfl hk (.var hx (by simp)) hb
       obtain ⟨n₂, h₂⟩ := eval_agrees calls hc s.env
       have he : Eval.eval q f E (.binary sc "<" (.ident sx x) stop) = some (.error v) := by
-        rw [Eval.eval]
+        eval_left
         simp only [BinOp.ofString?]
         rw [Eval.eval, hhi]
         simp [Eval.evalIdent, hE]

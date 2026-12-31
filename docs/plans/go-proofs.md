@@ -64,7 +64,7 @@ that the specification gives it. Each one is a bug under the first rule.
 | Fixed: an untyped constant expression in a function body wrapped to 64 bits. The string translation now computes it exactly | Constant expressions | #549 |
 | Fixed: an `init` function was ignored, and so was a write by a function that the roots do not reach. A variable that the package can change before a root reads it is now refused | Package initialization | #559 |
 | Fixed: the output did not compile for a slice compared with `nil`, a recursive function, package variables declared out of dependency order, and two local errors. Variables now come in dependency order, and the others are refused | Comparison operators, Calls, Package initialization | #560 |
-| The interpreter orders index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators | Order of evaluation | Step 4 below |
+| Fixed: the interpreter ordered index checks, slice checks and calls as gc does. The specification orders only calls, method calls, receive operations and the logical operators, and the theorems now cover [every order](../decisions/2026-12-23-go-any-order.md) of the other operands | Order of evaluation | |
 | Fixed: a panic carried the message that gc prints. The specification defines no message, so a panic now has only its [kind](../decisions/2026-12-23-go-panic-kinds.md) | Run-time panics | |
 | `int` is 64 bits wide without a statement of that choice | Numeric types | Step 7 below |
 
@@ -101,7 +101,7 @@ translation writes it. A section that the audit did not probe says so.
 | Logical operators | All three | | |
 | Address operators | | `&T{…}` into a local | Everything else |
 | Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
-| Order of evaluation | Follows gc, see Divergences | | |
+| Order of evaluation | [Every order](../decisions/2026-12-23-go-any-order.md) of the operands that Go leaves open | | Two operands that can panic in different ways |
 | Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | | A tuple assignment to elements, `op=` through a pointer |
 | If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
 | For statements | Counted loops and the listed condition loop | A counted loop inside a counted loop | Other condition loops, `for {}` |
@@ -208,15 +208,13 @@ the checks that this model replaces.
 3. **Panics without text.** This step is done. The outcome records that the
    function panics and the kind of the error (`Go.Panic`). The message left
    the semantics, and the differential tests compare the kind. The two
-   interpreters now agree on the kind too. One accepted form is outside that
-   agreement: `xs[ys[i]] = 10 / z`, where the index and the value can have
-   panics of different kinds. `Spec/Eval.lean` takes the panic of the value,
-   as gc does, and `Spec/Run.lean` takes that of the index. The specification
-   permits both, so step 4 will refuse the form.
-4. **Every permitted order.** The interpreter describes the set of results
-   that the specification permits. The translator accepts an expression
-   when its operands commute, and the rules that copy gc go away. The
-   families that #462 lists come back through this step.
+   interpreters now agree on the kind too.
+4. **Every permitted order.** This step is [done](../decisions/2026-12-23-go-any-order.md). The
+   interpreter takes the order of the operands as an input, and
+   `translate_sound` and the certificates hold for every order. The
+   translator accepts two operands when their order cannot change the result,
+   and the rules that copied gc are gone. The families that #462 lists are
+   accepted when their panics have one kind.
 5. **The owner form.** One ownership inference replaces the checks for
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
@@ -318,43 +316,10 @@ change the separate work on `switch` and `if`.
 | Later: `xs[a:b]` | Needs the capacity and the array in the slice value | Refused until then |
 | Later: `xs == nil` | Needs a nil flag on the slice value | Refused until then: the list model cannot tell a nil slice from an empty one, so it needs a flag in `Eval.Val`, the interpreter and the output type, which is larger than one step |
 
-The four paragraphs below describe rules that follow gc's order of checks.
-The audit lists them as a divergence, and step 4 of the
-[order of work](#order-of-work) replaces them.
-
-An index check inside a call, `len`, `&&`, `||` or a struct-comparison operand
-after an ordinary check in one statement is refused: gc tests the inner check first.
-A hoisted prefix followed by ordinary checks is accepted
-([decision](../decisions/2026-11-30-go-check-order.md)). A statement whose
-slice bound `xs[a:]` comes after another check is refused too, because gc
-tests slice bounds first
-([decision](../decisions/2026-12-04-go-slice-check-order.md)). The rule applies inside the base and the bound of each slice, and
-to every value of `return a, b` and `a, b := …` (#394, #398). A slice whose base and bound both have
-checks is refused, since gc may test the bound first. Slices and
-checks that all sit inside the arguments of calls are kept when the slices
-come first
-([decision](../decisions/2026-12-05-go-differential-seeds.md)).
-
-For `xs[i] = e`, the interpreter and output evaluate arithmetic index
-values, unary minus and fields of direct struct literals before `e`.
-For plain nested indices, `e` precedes their deferred
-checks. The target index is checked last in both cases. Other checked
-indices with a checked `e` stay refused when they need eager or hoisted
-phases, including conversions, unary plus, fields reached through another
-index, computations inside a nested index and a slice expression
-`xs[a:]` in the index, such as `ys[xs[0:][k]] = xs[1] > 2` (#498). The translator retains the source expression to
-distinguish conversions that the IR erases
-([decision](../decisions/2026-12-01-go-slice-assign.md)).
-
-Struct-comparison operands keep a typed marker through the check-order
-analysis. An ordinary check before their hoisted checks is refused, including
-inside literal fields and outside index assignments. The same analysis runs
-again with the fields of selected direct literals marked as hoisted.
-Both passes must accept the order. This closes the ordinary-expression
-materialization hole without a new lowering mechanism. The remaining
-conflicts and any further pre-existing holes belong to #462.
-Both passes compare all arguments of a call, because gc orders them that way
-unless it inlines the call.
+Two operands of one statement may both panic only when their panics have one
+kind, such as two indexes. The [record on the order of
+evaluation](../decisions/2026-12-23-go-any-order.md) gives the rule, and it replaced the rules that
+followed gc.
 
 ### Methods and effects
 

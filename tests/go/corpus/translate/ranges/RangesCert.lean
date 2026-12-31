@@ -922,11 +922,12 @@ theorem Total_link (x0 : Int) (x1 : Int) :
       some (.ok (Val.int (_root_.Ranges.Total x0 x1))) := by
   go_loop_link [ir, _root_.Ranges.Total, Total_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Total` returns what the interpreter returns for the same call. -/
-theorem Total_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Total" [Val.int x0, Val.int x1] =
+/-- `Total` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Total_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Total" [Val.int x0, Val.int x1] =
       some (.ok (Val.int (_root_.Ranges.Total x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Total" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Total" _ _ _
     (by rw [translated]; exact Total_link x0 x1)
 
 open tolean in
@@ -981,11 +982,12 @@ theorem FirstLong_link (x0 : Int) :
       some (.ok (Val.int (_root_.Ranges.FirstLong x0))) := by
   go_loop_link [ir, _root_.Ranges.Total, _root_.Ranges.FirstLong, Total_loop1, FirstLong_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `FirstLong` returns what the interpreter returns for the same call. -/
-theorem FirstLong_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "FirstLong" [Val.int x0] =
+/-- `FirstLong` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem FirstLong_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "FirstLong" [Val.int x0] =
       some (.ok (Val.int (_root_.Ranges.FirstLong x0))) :=
-  tolean.Go.Proof.translate_sound decls order "FirstLong" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "FirstLong" _ _ _
     (by rw [translated]; exact FirstLong_link x0)
 
 open tolean in
@@ -1047,11 +1049,12 @@ theorem Squares_link (x0 : Int) :
       some (.ok (Val.int (_root_.Ranges.Squares x0))) := by
   go_loop_link [ir, _root_.Ranges.Total, _root_.Ranges.FirstLong, _root_.Ranges.Squares, Total_loop1, FirstLong_loop1, Squares_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Squares` returns what the interpreter returns for the same call. -/
-theorem Squares_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Squares" [Val.int x0] =
+/-- `Squares` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Squares_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Squares" [Val.int x0] =
       some (.ok (Val.int (_root_.Ranges.Squares x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Squares" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Squares" _ _ _
     (by rw [translated]; exact Squares_link x0)
 
 open tolean in
@@ -1145,11 +1148,12 @@ theorem Weighted_link (x0 : Int) :
       some (encExcept Val.int (_root_.Ranges.Weighted x0)) := by
   go_loop_link [ir, _root_.Ranges.Total, _root_.Ranges.FirstLong, _root_.Ranges.Squares, _root_.Ranges.Weighted, Total_loop1, FirstLong_loop1, Squares_loop1, Weighted_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Weighted` returns what the interpreter returns for the same call. -/
-theorem Weighted_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Weighted" [Val.int x0] =
+/-- `Weighted` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Weighted_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Weighted" [Val.int x0] =
       some (encExcept Val.int (_root_.Ranges.Weighted x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Weighted" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Weighted" _ _ _
     (by rw [translated]; exact Weighted_link x0)
 
 open tolean in
@@ -1252,11 +1256,12 @@ theorem Indexed_link (x0 : Int) :
       some (encExcept Val.int (_root_.Ranges.Indexed x0)) := by
   go_loop_link [ir, _root_.Ranges.Total, _root_.Ranges.FirstLong, _root_.Ranges.Squares, _root_.Ranges.Weighted, _root_.Ranges.Indexed, Total_loop1, FirstLong_loop1, Squares_loop1, Weighted_loop1, Indexed_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
 
-/-- `Indexed` returns what the interpreter returns for the same call. -/
-theorem Indexed_cert (x0 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Indexed" [Val.int x0] =
+/-- `Indexed` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Indexed_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Indexed" [Val.int x0] =
       some (encExcept Val.int (_root_.Ranges.Indexed x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Indexed" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Indexed" _ _ _
     (by rw [translated]; exact Indexed_link x0)
 
 end RangesCert

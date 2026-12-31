@@ -669,11 +669,12 @@ theorem At_link (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
       some (encExcept Val.int (_root_.Grid.At x0 x1 x2)) := by
   go_link [ir, _root_.Grid.At, enc.Cell, eq.Cell]
 
-/-- `At` returns what the interpreter returns for the same call. -/
-theorem At_cert (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "At" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0, Val.int x1, Val.int x2] =
+/-- `At` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem At_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List (List Int))) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "At" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0, Val.int x1, Val.int x2] =
       some (encExcept Val.int (_root_.Grid.At x0 x1 x2)) :=
-  tolean.Go.Proof.translate_sound decls order "At" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "At" _ _ _
     (by rw [translated]; exact At_link x0 x1 x2)
 
 theorem Width_link (x0 : (List (List Int))) (x1 : Int) :
@@ -681,11 +682,12 @@ theorem Width_link (x0 : (List (List Int))) (x1 : Int) :
       some (encExcept Val.int (_root_.Grid.Width x0 x1)) := by
   go_link [ir, _root_.Grid.At, _root_.Grid.Width, enc.Cell, eq.Cell]
 
-/-- `Width` returns what the interpreter returns for the same call. -/
-theorem Width_cert (x0 : (List (List Int))) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Width" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0, Val.int x1] =
+/-- `Width` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Width_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List (List Int))) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Width" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) x0, Val.int x1] =
       some (encExcept Val.int (_root_.Grid.Width x0 x1)) :=
-  tolean.Go.Proof.translate_sound decls order "Width" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Width" _ _ _
     (by rw [translated]; exact Width_link x0 x1)
 
 theorem Square_link (x0 : Int) (x1 : Int) :
@@ -693,11 +695,12 @@ theorem Square_link (x0 : Int) (x1 : Int) :
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Square x0 x1))) := by
   go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, enc.Cell, eq.Cell]
 
-/-- `Square` returns what the interpreter returns for the same call. -/
-theorem Square_cert (x0 : Int) (x1 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Square" [Val.int x0, Val.int x1] =
+/-- `Square` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Square_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Square" [Val.int x0, Val.int x1] =
       some (.ok ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Square x0 x1))) :=
-  tolean.Go.Proof.translate_sound decls order "Square" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Square" _ _ _
     (by rw [translated]; exact Square_link x0 x1)
 
 theorem Mark_link (x0 : Int) (x1 : Int) (x2 : Int) :
@@ -705,11 +708,12 @@ theorem Mark_link (x0 : Int) (x1 : Int) (x2 : Int) :
       some (encExcept (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Mark x0 x1 x2)) := by
   go_deep_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Mark, enc.Cell, eq.Cell]
 
-/-- `Mark` returns what the interpreter returns for the same call. -/
-theorem Mark_cert (x0 : Int) (x1 : Int) (x2 : Int) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Mark" [Val.int x0, Val.int x1, Val.int x2] =
+/-- `Mark` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Mark_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : Int) (x1 : Int) (x2 : Int) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Mark" [Val.int x0, Val.int x1, Val.int x2] =
       some (encExcept (fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.int)))) (_root_.Grid.Mark x0 x1 x2)) :=
-  tolean.Go.Proof.translate_sound decls order "Mark" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Mark" _ _ _
     (by rw [translated]; exact Mark_link x0 x1 x2)
 
 theorem Corner_link (x0 : (List (List _root_.Grid.Cell))) :
@@ -717,11 +721,12 @@ theorem Corner_link (x0 : (List (List _root_.Grid.Cell))) :
       some (encExcept enc.Cell (_root_.Grid.Corner x0)) := by
   go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Corner, enc.Cell, eq.Cell]
 
-/-- `Corner` returns what the interpreter returns for the same call. -/
-theorem Corner_cert (x0 : (List (List _root_.Grid.Cell))) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Corner" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map enc.Cell)))) x0] =
+/-- `Corner` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Corner_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List (List _root_.Grid.Cell))) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Corner" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map enc.Cell)))) x0] =
       some (encExcept enc.Cell (_root_.Grid.Corner x0)) :=
-  tolean.Go.Proof.translate_sound decls order "Corner" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Corner" _ _ _
     (by rw [translated]; exact Corner_link x0)
 
 theorem Names_link (x0 : (List (List String))) :
@@ -729,11 +734,12 @@ theorem Names_link (x0 : (List (List String))) :
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) t.1) (Val.int t.2))) (_root_.Grid.Names x0))) := by
   go_link [ir, _root_.Grid.At, _root_.Grid.Width, _root_.Grid.Square, _root_.Grid.Corner, _root_.Grid.Names, enc.Cell, eq.Cell]
 
-/-- `Names` returns what the interpreter returns for the same call. -/
-theorem Names_cert (x0 : (List (List String))) :
-    tolean.Go.Eval.runIn (tolean.Go.Eval.program decls) "Names" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0] =
+/-- `Names` returns what the interpreter returns for the same call, in every order
+of evaluation `late`. -/
+theorem Names_cert (late : tolean.Go.Syntax.Expr → Bool) (x0 : (List (List String))) :
+    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) "Names" [(fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) x0] =
       some (.ok ((fun t => (Val.pair ((fun xs => Val.slice (xs.map (fun xs => Val.slice (xs.map Val.str)))) t.1) (Val.int t.2))) (_root_.Grid.Names x0))) :=
-  tolean.Go.Proof.translate_sound decls order "Names" _ _ _
+  tolean.Go.Proof.translate_sound decls order late "Names" _ _ _
     (by rw [translated]; exact Names_link x0)
 
 end GridCert
