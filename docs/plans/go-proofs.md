@@ -219,7 +219,9 @@ the checks that this model replaces.
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
    Methods with a pointer receiver and local pointers are on the proved path
-   now, but no theorem covers the pass that rewrites them yet. The
+   now, but no theorem covers the pass that rewrites them yet. The proof that
+   the interpreter agrees with `Spec/Run.lean` covers a local `p := &T{…}`
+   and the fields of its struct (`Kind.point`), but no call yet. The
    [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
    gives the order of the remaining work.
 6. **The world and errors.** Calls on an interface parameter become proved

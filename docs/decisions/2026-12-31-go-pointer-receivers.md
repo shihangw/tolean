@@ -56,7 +56,8 @@ order of work is:
 
 1. The pass, with the random test against Go, for functions without a
    certificate.
-2. The theorem for methods that change their receiver and for local pointers.
+2. The theorem for local pointers, and then for methods that change their
+   receiver.
 3. Certificates for these packages.
 4. The same steps for local maps, and then for slices with a capacity, which
    replaces the check in `tolean/Go/Translate/Owned.lean`.
