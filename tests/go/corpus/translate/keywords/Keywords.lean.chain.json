@@ -1,0 +1,36 @@
+{"tolean": "0.3.3",
+ "sources":
+ [{"sha256": "707a6039ab6cf34a983ad42b1f5887655fb3166a51ec93b01c3fa5285d5792c7",
+   "path": "corpus/translate/keywords/keywords.go"}],
+ "output":
+ {"sha256": "41d50b882f6f068bf67bf6443f0d6af9a0e91b26601926c3a5bc7024f4ccac6c",
+  "path": "corpus/translate/keywords/Keywords.lean"},
+ "nodes":
+ [{"status": "tested",
+   "label": "Go parser",
+   "kind": "parser",
+   "id": "parser",
+   "evidence": {"reference": "go/parser", "check": "go-check", "by": "tolean"}},
+  {"status": "tested",
+   "label": "Go translator",
+   "kind": "translator",
+   "id": "translator",
+   "evidence":
+   {"reference": "fixed corpus output", "check": "go-check", "by": "tolean"}},
+  {"status": "trusted",
+   "module": "tolean.Go.Spec.Basic",
+   "label": "Go Spec",
+   "kind": "spec",
+   "id": "spec"},
+  {"status": "trusted",
+   "label": "Go compiler",
+   "kind": "runtime",
+   "id": "runtime"}],
+ "module": "Keywords",
+ "language": "go",
+ "edges":
+ [["source", "parser"],
+  ["parser", "translator"],
+  ["translator", "output"],
+  ["spec", "output"],
+  ["runtime", "output"]]}

@@ -150,7 +150,9 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
     tm_simp at h
     obtain ⟨hok, ⟨ps, result, ss⟩, hsh, -, -, b, hb, h⟩ := h
     have hn : (name == "init" || name == "_") = false := by
-      cases hi : name == "init" <;> cases hu : name == "_" <;> simp_all [nameOK, takenNames, bindOK, quotedOK, tolean.IR.leanReserved]
+      have hi : name ≠ "init" := by rintro rfl; exact absurd hok (by decide)
+      have hu : name ≠ "_" := by rintro rfl; exact absurd hok (by decide)
+      simp [hi, hu]
     obtain ⟨bsp', hf⟩ := funcShape_ok hsh hn
     rcases h with ⟨-, h⟩ | ⟨-, -, b', hb', h⟩
     · simp only [Prod.mk.injEq] at h

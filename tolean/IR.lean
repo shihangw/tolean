@@ -40,7 +40,27 @@ def leanReserved : List String :=
    "infixl", "infixr", "initialize", "local", "macro", "macro_rules", "meta", "mutual",
    "nofun", "nomatch", "noncomputable", "nonrec", "notation", "omit", "opaque", "partial",
    "postfix", "prefix", "public", "renaming", "scoped", "set_option", "show_term", "sorry",
-   "suffices", "syntax", "termination_by", "unif_hint", "unsafe", "using"]
+   "suffices", "syntax", "termination_by", "unif_hint", "unsafe", "using",
+   -- The other words that a file reads as keywords without any import.
+   -- `tests/go/Reserved.lean` fails when a new toolchain adds one.
+   "StateRefT", "add_decl_doc", "assert_not_exists", "assert_not_imported", "bif", "break",
+   "builtin_cbv_simproc", "builtin_cbv_simproc_decl", "builtin_dsimproc", "builtin_dsimproc_decl",
+   "builtin_grind_propagator", "builtin_simproc", "builtin_simproc_decl", "by_elab", "catch",
+   "cbv_eval", "cbv_simproc", "cbv_simproc_decl", "coinductive_fixpoint", "continue", "dbg_trace",
+   "declare_bitwise_int_theorems", "declare_bitwise_uint_theorems", "declare_int_theorems",
+   "declare_simp_like_tactic", "declare_uint_theorems", "docs_to_verso", "dsimproc",
+   "dsimproc_decl", "eval_prec", "eval_prio", "exists", "export", "finally", "forall",
+   "generalizing", "grind_annotated", "grind_pattern", "grind_propagator", "haveI", "idbg",
+   "include_str", "inductive_fixpoint", "inferInstanceAs", "init_grind_norm", "init_quot",
+   "leading_parser", "letI", "let_delayed", "let_expr", "let_fun", "let_tmp", "logNamedError",
+   "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt", "match_expr", "matches", "max_prec",
+   "mod_cast", "nat_lit", "no_index", "norm_cast_add_elim", "partial_fixpoint",
+   "recommended_spelling", "register_error_explanation", "register_sym_simp",
+   "register_tactic_tag", "repeat", "run_cmd", "run_elab", "run_meta", "seal",
+   "set_library_suggestions", "show_term_elab", "simproc", "simproc_decl", "tactic_alt",
+   "tactic_extension", "tactic_name", "tactic_tag", "throwNamedError", "throwNamedErrorAt",
+   "trailing_parser", "try", "unseal", "until", "while", "with_weak_namespace",
+   "without_expected_type"]
 
 /-- A Lean type in the output. `T` holds the types that a language adds. -/
 inductive Ty (T : Type) where
