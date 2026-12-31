@@ -169,27 +169,21 @@ def stmtFuel : Nat := 4096
 translation uses, so that a Go name must be quoted as `«name»` to be one.
 Both paths of the translator read this list. -/
 def leanKeywords : List String :=
-  ["at", "by", "do", "then", "else", "if", "match", "with", "let", "have", "show", "from",
-   "in", "fun", "end", "open", "namespace", "section", "return", "mut", "for", "unless",
-   "where", "instance", "structure", "class", "theorem", "def", "axiom", "variable",
-   "universe", "Type", "Prop", "Sort", "import", "deriving", "extends", "calc", "try",
-   "catch", "finally", "break", "continue", "nomatch", "nofun", "macro", "syntax", "local",
-   "private", "protected", "partial", "unsafe", "noncomputable", "example", "abbrev",
-   "opaque", "inductive", "export", "attribute", "notation", "this", "rest", "pure",
-   "mutual", "termination_by", "decreasing_by", "suffices", "nonrec", "omit", "include"]
+  tolean.IR.leanReserved ++ tolean.IR.leanImported ++ ["this", "rest", "pure"]
 
 /-- Names that the output of this part may not bind. They are the names that
 would need quotes, the Lean names that the output uses, and Go's predeclared
 names, whose meaning a local would change. This part never quotes a name. It
 refuses the function instead, and the older string translation writes it. -/
 def takenNames : List String :=
-  leanKeywords ++ tolean.IR.leanReserved ++ IR.leanNames.map (·.1) ++
+  leanKeywords ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
 
 /-- Lean keywords that the printer quotes as `«name»` (`IR.identName`), so a
 Go name may be one. -/
 def quotedOK (name : String) : Bool :=
-  tolean.IR.leanReserved.contains name && !["_root_", "Type", "Prop", "Sort"].contains name
+  (tolean.IR.leanReserved.contains name || tolean.IR.leanImported.contains name) &&
+    !["_root_", "Type", "Prop", "Sort"].contains name
 
 def nameOK (name : String) : Bool := !takenNames.contains name
 
