@@ -205,6 +205,21 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
   | assignField h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignPoint h1 h2 h3 h4 h5 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignPoint h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @compoundPoint _ sp _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.compoundPoint (sp := sp) h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @incDecPoint _ sp _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 h5 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.incDecPoint (sp := sp) h1 h2 h3 h4 h5)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @definePoint _ sp _ su _ _ _ _ _ _ h1 h2 h3 h4 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.definePoint (sp := sp) (su := su) h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | defineNew =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.defineNew ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h

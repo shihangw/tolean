@@ -124,6 +124,64 @@ theorem exec_compound (n : Nat) (R : Env) (sp : Span) {op : String} (l e : Expr)
 theorem operand_mono (R : Env) (e : Expr) : Mono (operand p · R e) :=
   Le.of_succ fun n => (grows p n).operand R e
 
+/-- The field of a struct that a variable points to, in both interpreters. -/
+theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String}
+    {ks : List (String × Kind)} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks))
+    (hf : ks.lookup f = some k) (sl sx : Span) :
+    ∃ a t c ts u v w, R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.ptr (some { addr := c })) ∧
+      under p (.named T) = some (.strct ts) ∧ ts.lookup f = some u ∧
+      operand p 2 R (.selector sl (.ident sx x) f) m = some (.ok (.target (some { addr := c }) [.field f] u), m) ∧
+      (Operand.target (some { addr := c }) [.field f] u).read p m = some (.ok (w, u), m) ∧
+      Eval.eval q fuel E (.selector sl (.ident sx x) f) = some (.ok v) ∧ Has p O m k v w u := by
+  obtain ⟨vs, ws, ts, a, c, hE, hR, hl, h1, hu, hc, hfs, hO, _⟩ := s.pointed hx
+  obtain ⟨v, w, u, hv, hw, ht, _, hh⟩ := hfs.lookup hf
+  refine ⟨a, _, c, ts, u, v, w, hR, hl, hu, ht, ?_, ?_, ?_, hh⟩
+  · have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] (.ptr (.named T))) := by
+      unfold operand
+      simp [h1, find_eq, hR]
+    rw [operand, hx]
+    simp [Operand.type, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply,
+      hl, hu, ht, under_ptr]
+  · have hr : load m { addr := c, path := [.field f] } = some w := by
+      simp [load, hc, Memory.Val.get, Memory.Val.child, hw]
+    simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hr, Core.Res.andThen]
+  · have : Eval.eval q fuel E (.ident sx x) = some (.ok (.strct vs)) := by
+      eval_left
+      simp only [Eval.evalIdent, hE]
+    eval_left
+    simp only [this, Core.Res.andThen, Eval.fieldOf, hv, Core.Res.lift]
+
+/-- `x.f = x.f + e` in `Spec/Eval.lean` does what `x.f += e` does. `y` gives the value of `e`. -/
+theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs : State p b O m Γ E R) {x f T sym : String}
+    {ks : List (String × Kind)} {k k' : Kind} {o : BinOp} (hx : Γ.flatten.lookup x = some (.point T ks))
+    (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) (ho : BinOp.ofString? sym = some o)
+    (hk : opKind o k k' = some k) {sp sb sl sx : Span} {e : Expr} {y : Nat → M TVal}
+    (hb : ∃ n, Evals p O k' m (Eval.eval q fuel E e) (y n)) (hy : Mono y) :
+    ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q fuel E (.assign sp "=" [.selector sl (.ident sx x) f]
+        [.binary sb sym (.selector sl (.ident sx x) f) e]))
+      ((operand p n R (.selector sl (.ident sx x) f) >>= fun o => o.read p >>= fun old =>
+        (y n >>= fun v => binary p sym old v) >>= fun w => o.assign p w >>= fun _ => pure (.normal, R)) m) := by
+  obtain ⟨a, t, c, ts, u, v₀, w₀, hR, hl, hu, ht, hop, hr, hE, h₀⟩ := hs.pointField (q := q) (fuel := fuel) hx hf sl sx
+  rw [Eval.execStmt, Eval.eval_strict q fuel E sb ho (by rintro rfl; simp [opKind] at hk)
+    (by rintro rfl; simp [opKind] at hk), hE]
+  refine run_step Ends.stable (operand_mono R _) (fun _ _ _ le => .bind (.refl _) fun _ =>
+    .bind (.bind (hy le) fun _ => .refl _) fun _ => .refl _) ⟨2, hop⟩ ?_
+  refine run_step Ends.stable (const_mono _) (fun _ _ _ le =>
+    .bind (.bind (hy le) fun _ => .refl _) fun _ => .refl _) ⟨0, hr⟩ ?_
+  have hrun : ∃ n, Evals p O k m
+      ((Eval.eval q fuel E e).andThen fun v => Eval.operate o v₀ v) (y n >>= fun v => binary p sym (w₀, u) v) :=
+    Runs.bind (g := fun _ v => binary p sym (w₀, u) v) hb hy (fun _ => const_mono _)
+      fun v w m' hm hv => ⟨0, (binary_agrees ho hk (h₀.mono (.of_prefix hm)) hv).evals⟩
+  refine Ends.value hrun (fun le => .bind (hy le) fun _ => .refl _) (fun _ => const_mono _)
+    fun v w m' hm hv => ?_
+  obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
+    (hs.grow hm).assignPoint hx hd hf hR (load_prefix hm hl) hv (.inl rfl)
+  obtain rfl : ts = ts' := by simpa [hu] using hu'
+  obtain rfl : u = u' := by simpa [ht] using ht'
+  refine ⟨0, ?_⟩
+  simp only [hE', Eval.setField, hs', Option.bind_eq_bind, Option.bind_some, if_true]
+  exact ⟨R, m₂, by simp [map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+
 theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} (e : Expr)
     {t : Ty} (hT : typeOf p te = some t) :
     exec p (n + 2) R (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]])) =
@@ -367,6 +425,95 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, ?_⟩
     simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+  | @assignPoint Γ sp sl sx x g T e ks k k' hx hd hf hb hk =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    obtain ⟨a, t, c, ts, u, _, _, hR, hl, hu, ht, hop, _⟩ := s.pointField (q := q) (fuel := f) hx hf sl sx
+    have hos : operands p 3 R [.selector sl (.ident sx x) g] m =
+        some (.ok [.target (some { addr := c }) [.field g] u], m) := by
+      rw [operands, bind_apply, hop]
+      simp [operands]
+    refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
+    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨3, hos⟩ ?_
+    refine Ends.value (s.uses_multi calls hb) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨w, u₁, rfl, hv⟩ := hv
+    obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
+      (s.grow hm).assignPoint hx hd hf hR (load_prefix hm hl) hv hk
+    obtain rfl : ts = ts' := by simpa [hu] using hu'
+    obtain rfl : u = u' := by simpa [ht] using ht'
+    refine ⟨0, ?_⟩
+    simp only [hE', Eval.setField, hs', Option.bind_eq_bind, Option.bind_some, if_true]
+    exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+  | @compoundPoint Γ sp sb sl sx op x g T o e ks k k' hop hx hd hf hb hk =>
+    intro O b m E R s
+    obtain ⟨n1, n2, hop'⟩ := compound_op hop
+    simp only [evalCode, runCode]
+    refine run_shift ?_ 1 fun n => exec_compound n R sp _ e n1 n2
+    exact compound_point s hx hd hf hop' hk (s.uses calls hb) (eval_mono R e)
+  | @incDecPoint Γ sp sb sn sl sx op x g T raw ks hop hraw hx hd hf =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    have key : ∀ {sym : String} {o : BinOp}, BinOp.ofString? sym = some o → opKind o .int .const = some .int →
+        (op.dropEnd 1).toString = sym → (if op == "++" then "+" else "-") = sym →
+        ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" [.selector sl (.ident sx x) g]
+          [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) g) (.lit sn .int raw)]))
+          (exec p n R (.incDec sp op (.selector sl (.ident sx x) g)) m) := by
+      intro sym o h1 h2 h3 h4
+      rw [h3]
+      refine run_shift (y := fun n => operand p n R (.selector sl (.ident sx x) g) >>= fun o => o.read p >>= fun old =>
+        ((pure (.int 1, .untypedInt) : M TVal) >>= fun v => binary p sym old v) >>= fun w =>
+          o.assign p w >>= fun _ => pure (.normal, R)) ?_ 1 fun n => by rw [exec]; simp [← h4]
+      refine compound_point s hx hd hf h1 h2 ⟨0, ?_⟩ (const_mono _)
+      eval_left
+      simp only [hraw]
+      exact ⟨_, m, rfl, .const (by simp [InRange]), List.prefix_refl _⟩
+    rcases hop with rfl | rfl
+    · exact key (sym := "+") (o := .add) rfl rfl (drop_one (b := "+") (by decide)) rfl
+    · exact key (sym := "-") (o := .sub) rfl rfl (drop_one (b := "-") (by decide)) rfl
+  | @definePoint Γ sp sx su sc x T te es ks h1 h2 hn hb =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    simp only [AssignKind.ofString?]
+    refine run_shift (y := fun n => (eval p n R (.composite sc (some te) es) >>= fun v =>
+      allocate (.var v.1) >>= fun a => pure (Memory.Val.ptr (some { addr := a }), Ty.ptr v.2)) >>= fun v =>
+        assignAll p R ":=" [.ident sx x] [] [v]) ?_ 4 fun n => by
+          rw [exec]
+          simp [evalMulti, eval, operand, stripParens, Operand.read, bind_assoc]
+    have hrun : ∃ n, Runs (fun m₁ v (w : TVal) => ∃ (c : Nat) (u : Memory.Val), m.length ≤ c ∧ c < m₁.length ∧
+          m₁[c]? = some (.var u) ∧ w = (.ptr (some { addr := c }), .ptr (.named T)) ∧
+          Has p O m₁ (.strct T ks) v u (.named T)) m
+        (Eval.eval q f E (.composite sc (some te) es))
+        (eval p n R (.composite sc (some te) es) >>= fun v => allocate (.var v.1) >>= fun a =>
+          pure (Memory.Val.ptr (some { addr := a }), Ty.ptr v.2)) := by
+      obtain ⟨n, h⟩ := eval_agrees calls hb s.env
+      refine ⟨n, ?_⟩
+      rcases hx : Eval.eval q f E (.composite sc (some te) es) with _ | v | v <;> rw [hx] at h
+      · trivial
+      · obtain ⟨e, m₁, h, hp⟩ := h
+        exact ⟨e, m₁, by rw [bind_apply, h], hp⟩
+      · obtain ⟨⟨w, t⟩, m₁, h, hv, hm⟩ := h
+        have ht : t = .named T := by cases hv with | strct hT => exact hT
+        subst ht
+        exact ⟨_, m₁ ++ [.var w], by rw [bind_apply, h]; simp [allocate, alloc, bind_apply]; rfl,
+          ⟨m₁.length, w, hm.length_le, by simp, by simp, rfl, hv.mono (.of_prefix (List.prefix_append _ _))⟩,
+          hm.trans (List.prefix_append _ _)⟩
+    refine Ends.value hrun (fun le => .bind (eval_mono R _ le) fun _ => .refl _) (fun _ => const_mono _)
+      fun v w m' hm hv => ?_
+    obtain ⟨c, u, h3, h4, hc, rfl, hv⟩ := hv
+    have hnew := s.unused hm h3
+    have s := s.adopt hm h3 h4
+    cases hv with | strct hT hu hf =>
+    have hv := Has.point (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
+    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
+      intro d hd
+      obtain rfl : d = (c, true) := by simpa [ownRef] using hd
+      exact ⟨.inr rfl, hnew.2.1, hnew.2.2, hnew.1⟩)
+    refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
+    simp [assignAll, s.head hn, Run.defaultType, assignable, under_ptr, ofOption, map_apply, hd]
   | @defineNew Γ sp sx x e k h1 h2 hn hm hb =>
     intro O b m E R s
     simp only [evalCode, runCode]

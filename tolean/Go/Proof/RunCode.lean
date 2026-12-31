@@ -879,6 +879,36 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
       Uses S Γ e k' → Takes k k' → S.start.Writes x →
       BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
         (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
+  /-- `x.f = e` for a variable `x` that points to its struct. -/
+  | assignPoint {Γ : Ctx} {sp sl sx : Span} {x f T : String} {e : Expr} {ks : List (String × Kind)}
+      {k k' : Kind} :
+    Γ.flatten.lookup x = some (.point T ks) → (ks.map (·.1)).Nodup → ks.lookup f = some k →
+      Uses S Γ e k' → Takes k k' →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e]))
+        (.stmt (.assign sp "=" [.selector sl (.ident sx x) f] [e])) Γ
+  /-- `x.f += e`, which `Spec/Eval.lean` runs as `x.f = x.f + e`. -/
+  | compoundPoint {Γ : Ctx} {sp sb sl sx : Span} {op x f T : String} {o : BinOp} {e : Expr}
+      {ks : List (String × Kind)} {k k' : Kind} :
+    AssignKind.ofString? op = some (.compound o) → Γ.flatten.lookup x = some (.point T ks) →
+      (ks.map (·.1)).Nodup → ks.lookup f = some k → Uses S Γ e k' → opKind o k k' = some k →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f]
+          [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) f) e]))
+        (.stmt (.assign sp op [.selector sl (.ident sx x) f] [e])) Γ
+  /-- `x.f++`, which `Spec/Eval.lean` runs as `x.f = x.f + 1`. -/
+  | incDecPoint {Γ : Ctx} {sp sb sn sl sx : Span} {op x f T raw : String} {ks : List (String × Kind)} :
+    op = "++" ∨ op = "--" → Eval.intLit? raw = some 1 → Γ.flatten.lookup x = some (.point T ks) →
+      (ks.map (·.1)).Nodup → ks.lookup f = some .int →
+      BasicCode p q S κ Γ (.stmt (.assign sp "=" [.selector sl (.ident sx x) f]
+          [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) f) (.lit sn .int raw)]))
+        (.stmt (.incDec sp op (.selector sl (.ident sx x) f))) Γ
+  /-- `x := &T{…}`. `Spec/Eval.lean` gives `x` the struct. -/
+  | definePoint {Γ : Ctx} {sp sx su sc : Span} {x T : String} {te : Expr} {es : List Expr}
+      {ks : List (String × Kind)} :
+    x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none →
+      Basic S (Γ.flatten.lookup ·) (.composite sc (some te) es) (.strct T ks) →
+      BasicCode p q S κ Γ (.stmt (.assign sp ":=" [.ident sx x] [.composite sc (some te) es]))
+        (.stmt (.assign sp ":=" [.ident sx x] [.unary su "&" (.composite sc (some te) es)]))
+        (Γ.declare x (.point T ks))
   /-- `x := e` for a new slice that the code changes later. -/
   | defineNew {Γ : Ctx} {sp sx : Span} {x : String} {e : Expr} {k : Kind} :
     x ≠ "_" → S.start.Fresh x → Γ.head?.bind (·.lookup x) = none → makesArray e →
@@ -1995,7 +2025,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       refine values (fun v o h => ?_) ho
       obtain ⟨_, _, h⟩ := Option.map_eq_some_iff.mp h
       exact ⟨_, h.symm⟩
-    | define | defineNew =>
+    | define | defineNew | definePoint =>
       rw [Eval.execStmt] at ho
       exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
     | @assign _ _ _ x | @assignNew _ _ _ x | @append _ _ _ _ _ _ x =>
@@ -2007,7 +2037,7 @@ theorem simple_ends {q : Eval.Program} {Γ Γ' : Ctx} {i : Option Stmt} (hs : si
       rw [Eval.execStmt] at ho
       cases hE : E.lookup x <;> simp only [hE, reduceCtorEq] at ho
       exact value (fun v o h => ⟨_, (Option.some.inj h).symm⟩) ho
-    | @assignField _ _ _ _ x =>
+    | @assignField _ _ _ _ x | @assignPoint _ _ _ _ x | compoundPoint | incDecPoint =>
       rw [Eval.execStmt] at ho
       refine value (fun v o h => ?_) ho
       simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
