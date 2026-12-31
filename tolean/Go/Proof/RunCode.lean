@@ -1132,11 +1132,6 @@ def Base.Mine {G : Start} (b : Base p G) (a : Nat × Hold) : Prop :=
   | .struct .lent => b.lent = some a.1
   | .struct .read => True
 
-/-- The store has a struct of the type `T` at `c`, with the values `vs`. -/
-def Lent (p : Program) (O : Nat → Prop) (m : Store) (T : String) (ks : List (String × Kind)) (c : Nat)
-    (vs : List (String × Eval.Val)) : Prop :=
-  ∃ ws ts, under p (.named T) = some (.strct ts) ∧ m[c]? = some (.var (.strct ws)) ∧ HasFields p O m ks vs ws ts
-
 /-- What `Spec/Eval.lean` returns after the results: the variables of the package that the
 function changes, or the struct that a caller lends to it. -/
 def Base.Given {G : Start} (b : Base p G) (O : Nat → Prop) (m : Store) (ss : Eval.Env) : Prop :=

@@ -444,6 +444,9 @@ structure Sigs where
   /-- The kinds of the parameters and of the results of each method with a value receiver, for
   the name of its type and its own. The receiver is the first parameter. -/
   methods : String → String → Option (List Kind × List Kind) := fun _ _ => none
+  /-- For each method that changes the struct that its receiver points to: the fields of the
+  struct, and the kinds of the other parameters and of the results. -/
+  lenders : String → String → Option (List (String × Kind) × List Kind × List Kind) := fun _ _ => none
   /-- The fields of the struct types. -/
   structs : String → Option (List (String × Kind)) := fun _ => none
   /-- The code can call the predeclared `len`. -/
@@ -537,6 +540,11 @@ parameter is the innermost variable. -/
 def Sigs.within (S : Sigs) (g : String) : Sigs :=
   { S with start := { S.start with shared := (S.passed g).reverse, fixed := true, returned := [], lends := none } }
 
+/-- `S` for the body of the method `g`, to which a caller lends a struct of the type `T`. -/
+def Sigs.lend (S : Sigs) (g T : String) (ks : List (String × Kind)) : Sigs :=
+  { S with start := { S.start with
+    shared := (S.passed g).reverse, fixed := true, returned := [], lends := some (T, ks) } }
+
 /-- `S` for the body of a function that assigns variables of the package. -/
 def Sigs.inside (S : Sigs) : Sigs :=
   { S with start := { S.start with shared := S.state.reverse, fixed := false, returned := S.state, lends := none } }
@@ -627,6 +635,34 @@ def CallAgrees (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) (g : String
   ∀ ss vs ws m O, S.start.In m → S.start.Fits O m → Shared p O m (S.passed g) ss → Vals p O m ks vs ws →
     ∃ n, Runs (Returns p O rs) m (applyFunc q f g (ss.map (·.2) ++ vs)) (invoke p n fn ws false)
 
+/-- The store has a struct of the type `T` at `c`, with the values `vs`. -/
+def Lent (p : Program) (O : Nat → Prop) (m : Store) (T : String) (ks : List (String × Kind)) (c : Nat)
+    (vs : List (String × Eval.Val)) : Prop :=
+  ∃ ws ts, under p (.named T) = some (.strct ts) ∧ m[c]? = some (.var (.strct ws)) ∧ HasFields p O m ks vs ws ts
+
+/-- `Lends p O m T ks c rs m x y`: a call that can change the struct at `c`, and nothing else
+that is in `m`, ends in `Spec/Run.lean` with `y` as in `Spec/Eval.lean` with `x`, which
+returns the struct after the results. -/
+def Lends (p : Program) (O : Nat → Prop) (T : String) (ks : List (String × Kind)) (c : Nat) (rs : List Kind)
+    (m : Store) (x : Core.Res Eval.Val Eval.Val) (y : Option (Except Panic (List TVal) × Store)) : Prop :=
+  match x with
+  | some (.ok v) => ∃ us m' vs ss, y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ [.strct ss]) ∧
+      Results p O m' rs vs us ∧ Lent p O m' T ks c ss ∧ m.length ≤ m'.length ∧
+      ∀ a o, m[a]? = some o → a ≠ c → m'[a]? = some o
+  | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
+  | none => True
+
+/-- Calls of the methods of `S` that change their receiver agree, when a variable owns the
+struct that the receiver points to. -/
+def LendersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
+  ∀ T g ks as rs, S.lenders T g = some (ks, as, rs) →
+    q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
+    Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+    ∃ fn, p.methods.lookup (T, g) = some (true, fn) ∧ ∀ ss us vs ws m O c, S.start.In m → S.start.Fits O m →
+      Shared p O m (S.passed (Eval.methodName T g)) ss → O c → Lent p O m T ks c us → Vals p O m as vs ws →
+      ∃ n, Lends p O T ks c rs m (applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct us :: vs))
+        (invoke p n fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false m)
+
 /-- Calls of the methods of `S` agree. `Spec/Run.lean` finds a method by the type of the
 receiver, and `Spec/Eval.lean` by the name alone, which no other type then declares. -/
 def MethodsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
@@ -640,7 +676,7 @@ both. Calls of them agree when `Spec/Eval.lean` has the fuel
 `f`. -/
 def CallsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   NamesAgree p q S ∧ StructsAgree p q S ∧ LenAgrees p q S ∧ ImportsAgree p q S ∧ SlicesAgree p q S ∧
-  WritersAgree p q S f ∧ MethodsAgree p q S f ∧ ConvertsAgree p q S ∧
+  WritersAgree p q S f ∧ (MethodsAgree p q S f ∧ LendersAgree p q S f) ∧ ConvertsAgree p q S ∧
   ∀ g ks rs, S.funcs g = some (ks, rs) →
     Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
     (∀ s, typeOf p (.ident s g) = none) ∧
@@ -3077,7 +3113,7 @@ theorem method_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgre
       ∃ n, Runs (fun m => Vals p O m as) m' (Eval.evalList q f E args) (evalMulti p n R args)) :
     ∃ n, Runs (Returns p O rs) m (Eval.eval q f E (.call s (.selector s' x g) args false))
       (call p n R (.call s (.selector s' x g) args false)) := by
-  obtain ⟨hq, hw, hs, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1 T g _ rs hS
+  obtain ⟨hq, hw, hs, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.1 T g _ rs hS
   obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
   have hn : Eval.pkgCall q E x g args = none := by
     unfold Eval.pkgCall
