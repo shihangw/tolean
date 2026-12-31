@@ -152,7 +152,7 @@ theorem Has.typed_scalar {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | str => exact .str (.inl ht)
   | byte => exact .byte ht
   | err => obtain rfl : t = .error := ht; exact .err
-  | nil | strct | slice | owned | held => exact ht.elim
+  | nil | strct | slice | owned | held | point => exact ht.elim
 
 theorem HasFields.retype {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
     {ws : List (String × Memory.Val)} {ts ts' : List (String × Ty)} (h : HasFields p O m ks vs ws ts)
@@ -205,7 +205,7 @@ theorem Has.typed {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | slice _ _ hb hr h ha =>
     obtain ⟨u, hu, ht⟩ := ht
     exact .slice hu ht hb hr (h.retype ht) ha
-  | owned | held => exact ht.elim
+  | owned | held | point => exact ht.elim
 
 /-- A value keeps its form in another type of its kind. -/
 theorem Has.same {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
@@ -231,7 +231,7 @@ theorem Has.same {k : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
   | strct _ h =>
     obtain ⟨_, ts, ht, _⟩ := ht
     exact assignable_typed ht (by simp) (by rintro rfl; simp at h) (by rintro rfl; simp at h)
-  | owned | held => exact ht.elim
+  | owned | held | point => exact ht.elim
   | slice h =>
     obtain ⟨u, ht, _⟩ := ht
     exact assignable_typed ht (by simp) (by rintro rfl; simp at h) (by rintro rfl; simp at h)
@@ -251,6 +251,7 @@ theorem Has.stored {k : Kind} {v : Eval.Val} {w : Memory.Val} {s : Ty} (h : Has 
     | int h | byte h | strct _ h | slice h | owned h | held h => first | (obtain ⟨_, h⟩ := h; simp at h) | simp at h
     | bool h | str h => simp [IsBool, IsString] at h
     | nil => exact absurd rfl hk
+    | point h => cases h
   · next e => exact (Prod.mk.inj e).1.symm
 
 theorem Has.assignable {k k' : Kind} {v : Eval.Val} {w : Memory.Val} {t s : Ty}
@@ -317,7 +318,7 @@ def Kind.zero : Kind → Eval.Val
 theorem zeroAt_scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) (n : Nat) :
     ∃ w, zeroAt p (n + 1) t = some w ∧ Has p O m k k.zeroScalar w t := by
   cases k with
-  | const | nil | strct | slice | owned | held => exact h.elim
+  | const | nil | strct | slice | owned | held | point => exact h.elim
   | err => obtain rfl : t = .error := h; exact ⟨.err none, by rw [zeroAt]; simp, .err⟩
   | int =>
     obtain ⟨name, hu⟩ := id h
@@ -345,7 +346,7 @@ theorem zero_fields {ks : List (String × Kind)} {ts : List (String × Ty)} (h :
 theorem zero_has {k : Kind} {t : Ty} (h : Holds p k t) :
     ∃ w, zero p t = some w ∧ Has p O m k k.zero w t := by
   cases k with
-  | const | nil | owned | held => exact h.elim
+  | const | nil | owned | held | point => exact h.elim
   | err =>
     obtain rfl : t = .error := h
     exact ⟨.err none, by show zeroAt p 64 .error = _; rw [zeroAt]; simp, .err⟩
@@ -408,11 +409,12 @@ def Start.Returns (G : Start) : Prop :=
 def Start.NoArray (G : Start) : Prop :=
   ∀ a ∈ G.changes, ∀ es, G.store[a]? ≠ some (.var (.array es))
 
-theorem Start.In.arrays {G : Start} {m : Store} (h : G.In m) (hn : G.NoArray) :
-    Arrays G.store m := by
-  intro a es ha
-  obtain ⟨o, ho, he, _⟩ := h a _ ha
-  rw [ho, he fun hc => hn a hc es ha]
+theorem Start.In.arrays {G : Start} {m : Store} (h : G.In m) (hn : G.NoArray)
+    (hO : ∀ a, O a → G.store.length ≤ a) : Arrays O G.store m := by
+  rintro a _ (ha | ⟨es, rfl⟩) ha'
+  · exact absurd (List.getElem?_eq_some_iff.mp ha').1 (Nat.not_lt.mpr (hO a ha))
+  obtain ⟨o, ho, he, _⟩ := h a _ ha'
+  rw [ho, he fun hc => hn a hc es ha']
 
 /-- The arrays that belong to one variable are newer than the start, and in the store. -/
 def Start.Fits (G : Start) (O : Nat → Prop) (m : Store) : Prop :=
@@ -471,7 +473,7 @@ inductive Vals (p : Program) (O : Nat → Prop) (m : Store) : List Kind → List
       {vs : List Eval.Val} {ws : List TVal} :
     Takes k k' → Has p O m k' v w t → Vals p O m ks vs ws → Vals p O m (k :: ks) (v :: vs) ((w, t) :: ws)
 
-theorem Vals.mono {m m' : Store} (hm : Arrays m m') {ks : List Kind} {vs : List Eval.Val}
+theorem Vals.mono {m m' : Store} (hm : Arrays O m m') {ks : List Kind} {vs : List Eval.Val}
     {ws : List TVal} (h : Vals p O m ks vs ws) : Vals p O m' ks vs ws := by
   induction h with
   | nil => exact .nil
@@ -599,7 +601,7 @@ def Changes (p : Program) (O : Nat → Prop) (S : Sigs) (rs : List Kind) (m : St
     (y : Option (Except Panic (List TVal) × Store)) : Prop :=
   match x with
   | some (.ok v) => ∃ us m' vs ss, y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
-      Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Kept S.start.changes m m' ∧ Arrays m m'
+      Results p O m' rs vs us ∧ Shared p O m' S.state ss ∧ Kept S.start.changes m m' ∧ Arrays O m m'
   | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
   | none => True
 
@@ -662,7 +664,7 @@ inductive Keyed : List String → List Expr → List Expr → Prop where
 
 /-- A value of this kind can be copied to another variable. -/
 @[simp] def Kind.copies : Kind → Bool
-  | .nil | .owned _ | .held .. => false
+  | .nil | .owned _ | .held .. | .point .. => false
   | _ => true
 
 theorem Kind.copies.ne_nil {k : Kind} (h : k.copies) : k ≠ .nil := by
@@ -1144,7 +1146,7 @@ theorem multi_of_list {R : Env} : ∀ {args : List Expr} {n : Nat} {m : Store}
         | zero => cases he
         | succ n => exact ⟨n', h'.trans (by rw [← h, evalList]; rfl)⟩
 
-theorem Results.mono {m m' : Store} (hm : Arrays m m') {ks : List Kind} {vs : List Eval.Val}
+theorem Results.mono {m m' : Store} (hm : Arrays O m m') {ks : List Kind} {vs : List Eval.Val}
     {ws : List TVal} (h : Results p O m ks vs ws) : Results p O m' ks vs ws := by
   induction h with
   | nil => exact .nil
@@ -1692,7 +1694,7 @@ theorem Made.new {m₀ m : Store} (env : ∀ a, O a → a < m.length) (h₀ : m�
       (.slice (some (Memory.newSlice m ws n).1), .slice u) := by
   obtain ⟨h1, hb⟩ := newSlice_backing m ws hn
   refine ⟨.slice rfl hk hb hr (hv.mono (.of_prefix h1)) ?_, _, rfl, h₀,
-    .owned rfl hk hb hr (hv.share hk fun a es hn ha => ⟨?_, Arrays.of_prefix h1 a es ha⟩) ?_⟩
+    .owned rfl hk hb hr (hv.share hk fun a es hn ha => ⟨?_, (Arrays.of_prefix (O := O) h1).array ha⟩) ?_⟩
   · rintro _ h ho
     obtain rfl := Option.some.inj h
     exact Nat.lt_irrefl _ (env _ ho)
@@ -2165,7 +2167,7 @@ theorem elem_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {i : E
   obtain ⟨j, rfl, hw'⟩ : ∃ j, v = .int j ∧ w' = .int j := by
     rcases hki with rfl | ⟨_, rfl⟩ | ⟨h, _⟩ <;> first | cases h | skip
     all_goals cases hw <;> exact ⟨_, rfl, rfl⟩
-  have hb := hb.mono (.of_prefix hm)
+  have hb := hb.grow hm
   obtain ⟨hlen, hget⟩ := (hes.mono (.of_prefix hm)).get
   obtain ⟨h1, h2⟩ := hb.index j
   refine ⟨0, ?_⟩
@@ -2622,7 +2624,7 @@ theorem Runs.up_opt {R : Env} {i : Expr} {x : Core.Res Eval.Val Eval.Val}
 theorem IsSlice.mono {k : Kind} {P : Option Memory.SliceRef → Prop} {m' : Store} {v : Eval.Val} {w : TVal}
     (h : IsSlice p O k P m v w) (hm : m <+: m') : IsSlice p O k P m' v w := by
   obtain ⟨vs, ws, r, u, t, h1, h2, h3, h4, hb, h5, hes, h⟩ := h
-  exact ⟨vs, ws, r, u, t, h1, h2, h3, h4, hb.mono (.of_prefix hm), h5, hes.mono (.of_prefix hm), h⟩
+  exact ⟨vs, ws, r, u, t, h1, h2, h3, h4, hb.grow hm, h5, hes.mono (.of_prefix hm), h⟩
 
 /-- `e[i:]` and `e[:]`, when `e` and `i` agree. -/
 theorem slice_agrees {q : Eval.Program} {f : Nat} {E : Eval.Env} {R : Env} {s : Span} {e : Expr} {low : Option Expr}

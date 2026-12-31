@@ -126,10 +126,13 @@ inductive Kind where
   /-- A variable like that during a loop over it, when it has the slice `ref`. The code
   can only read it. -/
   | held (elem : Kind) (ref : Option Memory.SliceRef)
+  /-- A variable with a pointer to a struct like that of `strct`, which no other name
+  reaches. `Spec/Eval.lean` has the struct itself. -/
+  | point (type : String) (fields : List (String × Kind))
 
 /-- A value of this kind has no parts and does not refer to the store. -/
 def Kind.scalar : Kind → Bool
-  | .strct .. | .slice _ | .owned _ | .held .. => false
+  | .strct .. | .slice _ | .owned _ | .held .. | .point .. => false
   | _ => true
 
 /-- `t` is a type of the kind `k`, which is a scalar. -/
@@ -139,7 +142,7 @@ def HoldsScalar (p : Program) : Kind → Ty → Prop
   | .str, t => IsString p t
   | .byte, t => IsByte p t
   | .err, t => t = .error
-  | .const, _ | .nil, _ | .strct .., _ | .slice _, _ | .owned _, _ | .held .., _ => False
+  | .const, _ | .nil, _ | .strct .., _ | .slice _, _ | .owned _, _ | .held .., _ | .point .., _ => False
 
 /-- The fields of a struct type have the names and the kinds of `ks`. -/
 inductive FieldTypes (p : Program) : List (String × Kind) → List (String × Ty) → Prop where
@@ -173,7 +176,8 @@ def Apart (O : Nat → Prop) (r : Option Memory.SliceRef) : Prop :=
 mutual
 
 /-- `v` in `Spec/Eval.lean` and `w` with the type `t` in `Spec/Run.lean` are the
-same value of a kind. `O` has the addresses of the arrays that belong to one variable. -/
+same value of a kind. `O` has the addresses of the arrays and structs that belong to one
+variable. -/
 inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val → Memory.Val → Ty → Prop where
   | int {i : Int} {t : Ty} : IsInt64 p t → InRange i → Has p O m .int (.int i) (.int i) t
   | const {i : Int} : InRange i → Has p O m .const (.int i) (.int i) .untypedInt
@@ -199,6 +203,10 @@ inductive Has (p : Program) (O : Nat → Prop) (m : Store) : Kind → Eval.Val �
       {t u : Ty} :
     under p t = some (.slice u) → HoldsElem p k u → Backing m r ws → InRange vs.length →
       HasElems p O m k u vs ws → Whole O m r → Has p O m (.held k r) (.slice vs) (.slice r) t
+  | point {T : String} {ks : List (String × Kind)} {vs : List (String × Eval.Val)}
+      {ws : List (String × Memory.Val)} {ts : List (String × Ty)} {t : Ty} {c : Nat} :
+    t = .ptr (.named T) → under p (.named T) = some (.strct ts) → m[c]? = some (.var (.strct ws)) →
+      HasFields p O m ks vs ws ts → O c → Has p O m (.point T ks) (.strct vs) (.ptr (some { addr := c })) t
 
 /-- `Has` for the fields of a struct, in the order of its type. -/
 inductive HasFields (p : Program) (O : Nat → Prop) (m : Store) : List (String × Kind) → List (String × Eval.Val) →
@@ -219,29 +227,33 @@ inductive HasElems (p : Program) (O : Nat → Prop) (m : Store) : Kind → Ty �
 
 end
 
-/-- The arrays of the store `m` are in `m'` too. -/
-def Arrays (m m' : Store) : Prop :=
-  ∀ (a : Nat) (es : List Memory.Val), m[a]? = some (.var (.array es)) →
-    m'[a]? = some (.var (.array es))
+/-- The arrays of the store `m`, and the objects of `O`, are in `m'` too. -/
+def Arrays (O : Nat → Prop) (m m' : Store) : Prop :=
+  ∀ (a : Nat) (v : Memory.Val), (O a ∨ ∃ es, v = .array es) → m[a]? = some (.var v) →
+    m'[a]? = some (.var v)
 
 /-- `Arrays` without the arrays in `O`. -/
 def ArraysBut (O : Nat → Prop) (m m' : Store) : Prop :=
   ∀ (a : Nat) (es : List Memory.Val), ¬ O a → m[a]? = some (.var (.array es)) →
     m'[a]? = some (.var (.array es))
 
-theorem Arrays.but {m m' : Store} (h : Arrays m m') : ArraysBut O m m' := fun a es _ => h a es
+theorem Arrays.array {m m' : Store} (h : Arrays O m m') {a : Nat} {es : List Memory.Val} :
+    m[a]? = some (.var (.array es)) → m'[a]? = some (.var (.array es)) := h a _ (.inr ⟨es, rfl⟩)
+
+theorem Arrays.but {m m' : Store} (h : Arrays O m m') {O' : Nat → Prop} : ArraysBut O' m m' :=
+  fun _ _ _ => h.array
 
 theorem ArraysBut.trans {m₁ m₂ m₃ : Store} (h : ArraysBut O m₁ m₂) (h' : ArraysBut O m₂ m₃) :
     ArraysBut O m₁ m₃ := fun a es ho ha => h' a es ho (h a es ho ha)
 
-theorem Arrays.of_prefix {m m' : Store} (h : m <+: m') : Arrays m m' := by
+theorem Arrays.of_prefix {m m' : Store} (h : m <+: m') : Arrays O m m' := by
   obtain ⟨l, rfl⟩ := h
-  intro a es ha
+  intro a v _ ha
   rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp ha).1]
   exact ha
 
-theorem Arrays.trans {m₁ m₂ m₃ : Store} (h : Arrays m₁ m₂) (h' : Arrays m₂ m₃) : Arrays m₁ m₃ :=
-  fun a es ha => h' a es (h a es ha)
+theorem Arrays.trans {m₁ m₂ m₃ : Store} (h : Arrays O m₁ m₂) (h' : Arrays O m₂ m₃) :
+    Arrays O m₁ m₃ := fun a v hv ha => h' a v hv (h a v hv ha)
 
 /-- The objects of the store `m` are in `m'` too, except that the variables at
 the addresses `c` may have other values. -/
@@ -290,7 +302,7 @@ theorem Has.any {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O
   | byte h => exact .byte h
   | err => exact .err
   | nil => exact .nil
-  | strct | slice | owned | held => cases hk
+  | strct | slice | owned | held | point => cases hk
 
 theorem HoldsScalar.scalar {k : Kind} {t : Ty} (h : HoldsScalar p k t) : k.scalar := by
   cases k <;> first | rfl | exact h.elim
@@ -337,7 +349,7 @@ theorem Has.share {k : Kind} {v : Eval.Val} {w : Memory.Val} {t u : Ty} {m' : St
     · rintro s rfl
       obtain ⟨_, _, _, as, h4, _⟩ := hb
       exact (hm _ _ (ha s rfl) h4).1
-  | .owned .. | .held .. => exact hk.elim
+  | .owned .. | .held .. | .point .. => exact hk.elim
 
 theorem HasElems.share {k : Kind} {t u : Ty} {vs : List Eval.Val} {ws : List Memory.Val} {m' : Store}
     {O' : Nat → Prop} (h : HasElems p O m k t vs ws) (hk : HoldsElem p k u) (hm : Shares O m O' m') :
@@ -375,19 +387,25 @@ theorem Has.reown {k : Kind} {v : Eval.Val} {w : Memory.Val} {O' : Nat → Prop}
     exact .held hu ht hb hr (h.share ht hs) fun s hs =>
       let ⟨h1, h2⟩ := hw s hs
       ⟨(ho _ (lt (hs ▸ hb))).mpr h1, h2⟩
+  | point ht hu hc h hO =>
+    exact .point ht hu hc (h.any m) ((ho _ (List.getElem?_eq_some_iff.mp hc).1).mpr hO)
 
 /-- A variable does not hold an array. -/
 theorem Has.not_array {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty} (h : Has p O m k v w t) :
     ∀ es, w ≠ .array es := by
   cases h <;> simp
 
-theorem Backing.mono {m m' : Store} (hm : Arrays m m') {r : Option Memory.SliceRef}
+theorem Backing.mono {m m' : Store} (hm : Arrays O m m') {r : Option Memory.SliceRef}
     {ws : List Memory.Val} (h : Backing m r ws) : Backing m' r ws := by
   cases r with
   | none => exact h
   | some r =>
     obtain ⟨h1, h2, h2', as, h3, h4⟩ := h
-    exact ⟨h1, h2, h2', as, hm _ _ h3, h4⟩
+    exact ⟨h1, h2, h2', as, hm.array h3, h4⟩
+
+theorem Backing.grow {m m' : Store} (hm : m <+: m') {r : Option Memory.SliceRef}
+    {ws : List Memory.Val} (h : Backing m r ws) : Backing m' r ws :=
+  h.mono (O := fun _ => False) (.of_prefix hm)
 
 /-- A slice keeps its elements while the arrays do that belong to no variable. -/
 theorem Backing.but {m m' : Store} {r : Option Memory.SliceRef} {ws : List Memory.Val}
@@ -401,7 +419,7 @@ theorem Backing.but {m m' : Store} {r : Option Memory.SliceRef} {ws : List Memor
 mutual
 
 /-- A value stays the same while the arrays do. -/
-theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w : Memory.Val}
+theorem Has.mono {m m' : Store} (hm : Arrays O m m') {k : Kind} {v : Eval.Val} {w : Memory.Val}
     {t : Ty} (h : Has p O m k v w t) : Has p O m' k v w t := by
   match h with
   | .int h1 h2 => exact .int h1 h2
@@ -416,20 +434,21 @@ theorem Has.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {v : Eval.Val} {w 
   | .owned hu ht hb hr h hw =>
     exact .owned hu ht (hb.mono hm) hr (h.mono hm) fun s hs =>
       let ⟨h1, h2, as, h3, h4⟩ := hw s hs
-      ⟨h1, h2, as, hm _ _ h3, h4⟩
+      ⟨h1, h2, as, hm.array h3, h4⟩
   | .held hu ht hb hr h hw =>
     exact .held hu ht (hb.mono hm) hr (h.mono hm) fun s hs =>
       let ⟨h1, h2, as, h3, h4⟩ := hw s hs
-      ⟨h1, h2, as, hm _ _ h3, h4⟩
+      ⟨h1, h2, as, hm.array h3, h4⟩
+  | .point ht hu hc h hO => exact .point ht hu (hm _ _ (.inl hO) hc) (h.mono hm) hO
 
-theorem HasFields.mono {m m' : Store} (hm : Arrays m m') {ks : List (String × Kind)}
+theorem HasFields.mono {m m' : Store} (hm : Arrays O m m') {ks : List (String × Kind)}
     {vs : List (String × Eval.Val)} {ws : List (String × Memory.Val)} {ts : List (String × Ty)}
     (h : HasFields p O m ks vs ws ts) : HasFields p O m' ks vs ws ts := by
   match h with
   | .nil => exact .nil
   | .cons ht hv h => exact .cons ht (hv.mono hm) (h.mono hm)
 
-theorem HasElems.mono {m m' : Store} (hm : Arrays m m') {k : Kind} {t : Ty} {vs : List Eval.Val}
+theorem HasElems.mono {m m' : Store} (hm : Arrays O m m') {k : Kind} {t : Ty} {vs : List Eval.Val}
     {ws : List Memory.Val} (h : HasElems p O m k t vs ws) : HasElems p O m' k t vs ws := by
   match h with
   | .nil => exact .nil

@@ -428,7 +428,7 @@ def Base.at (b : Base p S.start) (L O : Nat → Prop) (m : Store) : Base p S.sta
 
 theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at (State.Loose m Γ R) O m) O m Γ E R :=
   ⟨h.vars, h.names, ⟨h.base.1, fun _ _ _ h => h⟩, h.above,
-    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine, fun _ h _ => h⟩⟩
+    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine, fun _ h _ => h, h.own.apart⟩⟩
 
 /-- What a loop keeps in the store, when it also keeps the arrays that were
 there at its start and that belong to no variable. -/
@@ -444,7 +444,7 @@ theorem Closed.weaken {L O₁ : Nat → Prop} {Γ : Ctx} {R : Env} {x : Option E
     ⟨O', h.vars, h.names, grow h.base, h.above, h.own.outer, h.own.fits,
       fun a ha hn => hl a (h.own.loose a ha (Nat.lt_of_lt_of_le hn hg)) hn,
       Nat.le_trans hg h.own.grown, h.own.nodup, h.own.mine,
-      fun a ha hn => ho₁ a (h.own.older a ha (Nat.lt_of_lt_of_le hn hg)) hn⟩
+      fun a ha hn => ho₁ a (h.own.older a ha (Nat.lt_of_lt_of_le hn hg)) hn, h.own.apart⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩

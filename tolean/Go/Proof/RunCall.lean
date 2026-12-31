@@ -396,7 +396,7 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
     simp [h6, ofOption, (ha O m).1]
   | @var te _ v w a t h2 h3 hc h4 h5 =>
     refine ⟨v, w, t, 2, by simp [Eval.global, h2], fun m O hm hf =>
-      ⟨(h5.reown fun a ha => ⟨fun h => absurd (hf a h).1 (Nat.not_le.mpr ha), False.elim⟩).mono (hm.arrays arrays), fun s R hR => ?_⟩⟩
+      ⟨(h5.reown fun a ha => ⟨fun h => absurd (hf a h).1 (Nat.not_le.mpr ha), False.elim⟩).mono (hm.arrays arrays fun a ha => (hf a ha).1), fun s R hR => ?_⟩⟩
     rw [h3] at hR
     rw [eval]
     unfold operand
@@ -412,6 +412,13 @@ theorem zip_params {V : List (String × Kind)} {ss : Eval.Env} (h : ss.map (·.1
   induction ss with
   | nil => rfl
   | cons s ss ih => simp_all [List.zip_map']
+
+/-- No variable owns a variable of the package. -/
+theorem globals_apart {G : Start} (h : ∀ r ∈ p.globals, (load G.store { addr := r.2.1 }).isSome)
+    (hf : G.Fits O m) : ∀ r ∈ List.flatten [[], p.globals], ¬ O r.2.1 := by
+  intro r hr hO
+  obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp (h r (by simpa using hr))
+  exact Nat.not_lt.mpr (hf _ hO).1 (List.getElem?_eq_some_iff.mp (load_var.mp hw)).1
 
 /-- Calls of the functions that assign package variables agree, when calls with less
 fuel do. -/
@@ -439,13 +446,15 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), fun _ _ _ h => h⟩, by simp,
-      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
+      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
   -- A callee changes no array that is there, because those that it owns are new.
-  have arrays : ∀ {m₂}, b.In m₂ → Arrays m m₂ := fun h a es ha => by
+  have arrays : ∀ {m₂}, b.In m₂ → Arrays O m m₂ := fun h a v hv ha => by
     by_cases ho : O a
     · obtain ⟨o, h1, h2, _⟩ := h.1 a _ ha
       rw [h1, h2 fun hc => Nat.not_le.mpr (valid a hc) (hf a ho).1]
-    · exact h.2 a es ho ha
+    · obtain ⟨es, rfl⟩ := hv.resolve_left ho
+      exact h.2 a es ho ha
   have hpr : ∀ x ∈ fn.params, S.inside.start.shared.lookup x.1 = none := fun x hx => by
     show S.state.reverse.lookup x.1 = none
     rw [lookup_reverse hnd]
@@ -503,7 +512,8 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
-      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
   have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
     rw [Sigs.within, lookup_reverse hsh.nodup]
     exact hps x hx

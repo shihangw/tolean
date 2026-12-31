@@ -199,7 +199,7 @@ theorem State.hold {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) {x : String} 
   refine ⟨by rw [Ctx.hold_flatten]; exact hvs, h.names.hold hc hk hk' hx, h.base, h.above, ?_⟩
   rw [Ctx.hold_flatten]
   refine ⟨h.own.outer, h.own.fits, fun c hc hlt => ?_, h.own.grown, by rw [hm]; exact h.own.nodup,
-    fun c hc => ?_, h.own.older⟩
+    fun c hc => ?_, h.own.older, h.own.apart⟩
   · rw [ho'] at hc
     have hlo := h.own.loose
     rw [ho] at hlo

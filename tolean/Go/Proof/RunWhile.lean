@@ -98,7 +98,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar ∨ k.flat ∧ ∃ t,
     | byte => exact ⟨.num "uint8" false 8, "uint8", rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
     | strct => exact hk.elim (fun h => by cases h) (·.2)
-    | slice | owned | held => exact absurd hk (by simp [Kind.scalar, Kind.flat])
+    | slice | owned | held | point => exact absurd hk (by simp [Kind.scalar, Kind.flat])
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has (O := fun _ => False) (m := []) ht
   exact ⟨_, w, t, hv.flat (flat_ofVar hk), ht⟩

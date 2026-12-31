@@ -164,7 +164,7 @@ theorem Vars.distinct {Γ : List (String × Kind)} {R : List (String × Nat × T
 
 /-- A step that changes only the values of the package variables. -/
 theorem Vars.change {Γ₀ : List (String × Kind)} {E₀ : Eval.Env} (hs : Shared p O m' Γ₀ E₀)
-    (hg : ∀ r ∈ p.globals, (load m' { addr := r.2.1 }).isSome) (ha : Arrays m m') :
+    (hg : ∀ r ∈ p.globals, (load m' { addr := r.2.1 }).isSome) (ha : Arrays O m m') :
     ∀ {Δ : List (String × Kind)} {L : List (String × Nat × Ty)} {E : Eval.Env},
       Vars p O m (Δ ++ Γ₀) E (L ++ p.globals) → L.length = (visible Δ).length →
       (∀ r ∈ L, load m' { addr := r.2.1 } = load m { addr := r.2.1 }) →
@@ -225,7 +225,7 @@ theorem load_isSome_kept {c : List Nat} (h : Kept c m m') {a : Nat}
 
 /-- The state after a call that changes variables of the package. -/
 theorem State.call {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) (hw : S.Writer) {ss : Eval.Env}
-    (hs : Shared p O m' S.state ss) (hk : Kept S.start.changes m m') (ha : Arrays m m') :
+    (hs : Shared p O m' S.state ss) (hk : Kept S.start.changes m m') (ha : Arrays O m m') :
     ∃ E', Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R := by
   obtain ⟨hf, hG, _⟩ := hw
   obtain ⟨Δ, L, h1, h2, h3, h4⟩ := s.names.split
@@ -258,7 +258,7 @@ theorem State.call {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) (hw : S.Write
     s.own.keep hk.length_le (by
       have hc := hs.reverse.copies
       rw [h1, h2, hG, owners_append _ _ _ Δ hlen, owners_append _ _ _ Δ hlen, owners_copies hc,
-        owners_copies hc, owners_congr hold])⟩
+        owners_copies hc, owners_congr hold]) s.own.apart⟩
   have hsplit : E = E.take Δ.length ++ (E.drop Δ.length ++ []) := by simp
   have hd : (ss.map (·.1)).Nodup := hs.names ▸ hs.nodup
   have := setAll_state (T := E.take Δ.length) (E' := E.drop Δ.length) (Z := []) hd
@@ -296,7 +296,7 @@ theorem State.hide {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {t : String}
     State p b O m (Γ.declare t .nil) ((t, v) :: E) R := by
   refine ⟨by rw [Ctx.declare_flatten]; exact .hidden s.vars, ?_, s.base, s.above, by
     rw [Ctx.declare_flatten]
-    exact s.own.keep (Nat.le_refl _) rfl⟩
+    exact s.own.keep (Nat.le_refl _) rfl s.own.apart⟩
   have key : ∀ {c d}, SameNames S.start c d → SameNames S.start ((t, .nil) :: c) d := fun h => by
     refine ⟨by rw [visible_hidden]; exact h.1, fun r hr => ?_⟩
     rcases List.mem_cons.mp hr with rfl | hr
