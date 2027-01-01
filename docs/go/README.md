@@ -188,6 +188,12 @@ Go values. Review it with care.
 - A `range` loop over a slice becomes its own recursive function. `continue`
   is the recursive call, `break` returns the locals that the loop changes, and
   `return` leaves the function with its result.
+- A `break` in a `switch` leaves only the `switch`, also inside a loop. The
+  output moves the code after an `if` that breaks into the other branch.
+  Tolean refuses a `break` when it cannot move that code, as when the `if` has
+  an init statement and more code follows it.
+- The output leaves out code that can never run, such as a statement after an
+  `if` or a `switch` whose branches all return.
 - `int` and `int64` arithmetic wraps as Go's does, through `Go.wrap64`. A
   proof shows that the values stay in range and then reasons over `Int`.
 - Each definition comes after the ones it uses, as Go initializes package
