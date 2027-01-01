@@ -26,12 +26,18 @@
 //
 // Run it from tests/go after `lake build`:
 //
-//	go run ./check [file.go ...]
+//	go run ./check [-corpus] [file.go ...]
+//
+// With -corpus it checks only the files under corpus/, the *.lean files and the
+// extra paths. The private test set puts its own files there and uses that,
+// because CI runs the other checks already.
 package main
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -40,15 +46,42 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"tolean/tests/go/internal/certcheck"
 )
 
 const tolean = "../../.lake/build/bin/tolean"
 
+// parallel runs check for 0 to n-1, one job for each CPU, and gives the results
+// in that order.
+func parallel(n int, check func(i int) error) []error {
+	results := make([]error, n)
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range runtime.NumCPU() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				results[i] = check(i)
+			}
+		}()
+	}
+	for i := range n {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return results
+}
+
 func main() {
+	corpusOnly := flag.Bool("corpus", false, "check only the files under corpus/, the *.lean files and the extra paths")
+	flag.Parse()
 	goast := filepath.Join(os.TempDir(), "tolean-goast")
 	if out, err := exec.Command("go", "build", "-o", goast, "./goast").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build goast: %v\n%s", err, out)
@@ -56,11 +89,13 @@ func main() {
 	}
 	accept, _ := filepath.Glob("corpus/parse/accept/*.go")
 	reject, _ := filepath.Glob("corpus/parse/reject/*.go")
-	accept = append(accept, os.Args[1:]...)
+	accept = append(accept, flag.Args()...)
 	failed := 0
-	if err := checkLocalTranslation(); err != nil {
-		fmt.Printf("FAIL local translation: %v\n", err)
-		failed++
+	if !*corpusOnly {
+		if err := checkLocalTranslation(); err != nil {
+			fmt.Printf("FAIL local translation: %v\n", err)
+			failed++
+		}
 	}
 	for _, path := range accept {
 		if err := checkAccept(goast, path); err != nil {
@@ -79,9 +114,11 @@ func main() {
 		}
 	}
 	translate, _ := filepath.Glob("corpus/translate/*/args")
-	for _, args := range translate {
-		if err := checkTranslate(filepath.Dir(args)); err != nil {
-			fmt.Printf("FAIL %s: %v\n", filepath.Dir(args), err)
+	for i, err := range parallel(len(translate), func(i int) error {
+		return checkTranslate(filepath.Dir(translate[i]))
+	}) {
+		if err != nil {
+			fmt.Printf("FAIL %s: %v\n", filepath.Dir(translate[i]), err)
 			failed++
 		}
 	}
@@ -92,22 +129,29 @@ func main() {
 			failed++
 		}
 	}
-	if err := checkIssueCertificates(); err != nil {
-		fmt.Printf("FAIL certificate regressions: %v\n", err)
-		failed++
-	}
-	// Run.lean compares the store interpreter with storerun/expected.txt, and
-	// this compares that file with Go.
-	if output, err := exec.Command("go", "test", "./storerun").CombinedOutput(); err != nil {
-		fmt.Printf("FAIL storerun: %v\n%s", err, output)
-		failed++
+	if !*corpusOnly {
+		if err := checkIssueCertificates(); err != nil {
+			fmt.Printf("FAIL certificate regressions: %v\n", err)
+			failed++
+		}
+		// Run.lean compares the store interpreter with storerun/expected.txt, and
+		// this compares that file with Go.
+		if output, err := exec.Command("go", "test", "./storerun").CombinedOutput(); err != nil {
+			fmt.Printf("FAIL storerun: %v\n%s", err, output)
+			failed++
+		}
 	}
 	leanChecks, _ := filepath.Glob("*.lean")
-	for _, path := range leanChecks {
-		cmd := exec.Command("lake", "env", "lean", filepath.Join("tests/go", path))
+	for i, err := range parallel(len(leanChecks), func(i int) error {
+		cmd := exec.Command("lake", "env", "lean", filepath.Join("tests/go", leanChecks[i]))
 		cmd.Dir = "../.."
 		if output, err := cmd.CombinedOutput(); err != nil {
-			fmt.Printf("FAIL %s: %v\n%s", path, err, output)
+			return fmt.Errorf("%w\n%s", err, output)
+		}
+		return nil
+	}) {
+		if err != nil {
+			fmt.Printf("FAIL %s: %v\n", leanChecks[i], err)
 			failed++
 		}
 	}
@@ -492,17 +536,10 @@ func checkIssueCertificates() error {
 	if err != nil {
 		return err
 	}
-	var failures []string
-	for _, source := range sources {
-		key := "tests/certificates/" + filepath.Base(source)
-		if err := checkSourceCertificate(source, expected[key], true); err != nil {
-			failures = append(failures, err.Error())
-		}
-	}
-	if len(failures) > 0 {
-		return fmt.Errorf("%s", strings.Join(failures, "\n"))
-	}
-	return nil
+	return errors.Join(parallel(len(sources), func(i int) error {
+		key := "tests/certificates/" + filepath.Base(sources[i])
+		return checkSourceCertificate(sources[i], expected[key], true)
+	})...)
 }
 
 // checkRefusals requires the manifest at `path` to have a theorem for each

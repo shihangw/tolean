@@ -2,7 +2,7 @@
  * Check the Lean TypeScript translator (`tolean translate`) on the corpus and
  * on random programs.
  *
- *   cd tests/typescript && node checkTranslate.ts [--fuzz <count>] [--seed <n>] [--update] [--require-wasm] [--shard k/n]
+ *   cd tests/typescript && node checkTranslate.ts [--fuzz <count>] [--seed <n>] [--update] [--require-wasm] [--shard k/n] [--corpus]
  *
  * - `corpus/translate/accept/*.ts`: the translation equals the committed
  *   `.lean` file beside it, and Lean compiles it. `--update` rewrites those
@@ -35,10 +35,10 @@
  * Run it in `nix develop`: it needs `lake`. The translator is
  * `.lake/build/bin/tolean`, or `$TOLEAN`.
  */
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +49,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const tolean = process.env.TOLEAN ?? join(root, '.lake/build/bin/tolean');
 const out = mkdtempSync(join(tmpdir(), 'tolean-translate-'));
 const update = process.argv.includes('--update');
+// Check only the files under corpus/translate/accept and reject. The private
+// test set puts its own files there, and CI runs the other checks already.
+const corpusOnly = process.argv.includes('--corpus');
 const shardAt = process.argv.indexOf('--shard');
 const shardText = shardAt < 0 ? '1/1' : process.argv[shardAt + 1];
 const shardMatch = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(shardText ?? '');
@@ -89,20 +92,39 @@ function lean(path: string, output: string, target?: string): Result {
   throw new Error(`tolean translate ${path} exited with ${run.status}: ${run.stderr}`);
 }
 
-function compiles(output: string): string | null {
-  const run = spawnSync('lake', ['env', 'lean', output], { cwd: root, encoding: 'utf8' });
-  if (run.error !== undefined) {
-    throw run.error;
-  }
-  if (run.status === 0) {
+/** Lean's errors for the file, or null when it compiles. */
+async function compileNow(output: string): Promise<string | null> {
+  const run = await new Promise<{ error: Error | null; text: string }>((done) => {
+    execFile('lake', ['env', 'lean', output], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 },
+      (error, stdout, stderr) => done({ error, text: stdout + stderr }));
+  });
+  if (run.error === null) {
     return null;
   }
+  // Without an exit code, Lean did not start or did not end by itself.
+  if (typeof run.error.code !== 'number') {
+    throw run.error;
+  }
   // Only the errors: the unused-variable warnings are noise here.
-  return (run.stdout + run.stderr)
+  return run.text
     .split('\n')
     .filter((line) => line.includes(': error') || line.startsWith('  '))
     .join('\n')
     .trim();
+}
+
+// Lean compiles the files at the same time, one for each CPU.
+const lanes: Array<Promise<unknown>> = Array.from({ length: availableParallelism() }, () => Promise.resolve());
+const compilations: Array<Promise<void>> = [];
+let compilationsStarted = 0;
+
+/** Compile the file when a CPU is free, and then call `done` with the errors. */
+function compile(output: string, done: (error: string | null) => void): void {
+  const lane = compilationsStarted++ % lanes.length;
+  const run = lanes[lane]!.then(() => compileNow(output)).then(done);
+  // A lane goes on after a failure, which `Promise.all` below reports.
+  lanes[lane] = run.catch(() => undefined);
+  compilations.push(run);
 }
 
 let agreed = 0;
@@ -167,10 +189,9 @@ for (const file of accept) {
     failures.push(`${path}: the output differs from ${golden}; run with --update if the change is meant`);
     continue;
   }
-  const error = compiles(output);
-  if (error !== null) {
-    failures.push(`${path}: the Lean output does not compile:\n${error}`);
-  }
+  compile(output, (error) => {
+    if (error !== null) failures.push(`${path}: the Lean output does not compile:\n${error}`);
+  });
 }
 
 for (const file of readdirSync('corpus/translate/accept').filter((f) => f.endsWith('.lean.chain.json')).sort()) {
@@ -361,7 +382,7 @@ function checkWorkspace(dir: string, accepted: boolean, workspaceDir = dir, must
   }
 }
 
-const acceptProjects = selected(readdirSync(`${projectsDir}/accept`).sort());
+const acceptProjects = corpusOnly ? [] : selected(readdirSync(`${projectsDir}/accept`).sort());
 const leanPath = rootLeanPath();
 const projectLean = rootLean();
 for (const name of acceptProjects) {
@@ -380,7 +401,7 @@ for (const name of acceptProjects) {
 
 // The host supplies external configs, but they cannot become source files.
 // Each case exercises the native host and the same workspace in WebAssembly.
-for (const scenario of [
+for (const scenario of corpusOnly ? [] : [
   { name: 'missing base', base: { extends: './missing.json' } },
   { name: 'external cycle', base: { extends: './packages/geometry/tsconfig.json' } },
   { name: 'inherited suffixes', base: { compilerOptions: { moduleSuffixes: [''] } } },
@@ -403,7 +424,7 @@ for (const scenario of [
 
 // Arrays and extensionless bases keep the same precedence outside the root.
 // An unrelated external TypeScript file must not match even an explicit glob.
-{
+if (!corpusOnly) {
   const workspace = mkdtempSync(join(out, 'external-chain-'));
   cpSync(`${projectsDir}/accept/monorepo`, workspace, { recursive: true });
   const project = join(workspace, 'packages/geometry');
@@ -430,7 +451,7 @@ for (const scenario of [
   else checkWorkspace(project, true, workspace);
 }
 
-const rejectProjects = selected(readdirSync(`${projectsDir}/reject`).sort());
+const rejectProjects = corpusOnly ? [] : selected(readdirSync(`${projectsDir}/reject`).sort());
 for (const name of rejectProjects) {
   const dir = `${projectsDir}/reject/${name}`;
   const expect = readFileSync(join(dir, 'expect.txt'), 'utf8').trim();
@@ -442,9 +463,10 @@ for (const name of rejectProjects) {
   checkWorkspace(dir, false);
 }
 
-if (shardPart === 1) {
-  const error = compiles(join(root, 'tests/typescript/SafeInteger.lean'));
-  if (error !== null) failures.push(`SafeInteger.lean: the proofs do not compile:\n${error}`);
+if (shardPart === 1 && !corpusOnly) {
+  compile(join(root, 'tests/typescript/SafeInteger.lean'), (error) => {
+    if (error !== null) failures.push(`SafeInteger.lean: the proofs do not compile:\n${error}`);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -456,7 +478,7 @@ function flag(name: string): number | undefined {
   return value === undefined ? undefined : Number(value);
 }
 
-const fuzzCount = flag('--fuzz') ?? 200;
+const fuzzCount = flag('--fuzz') ?? (corpusOnly ? 0 : 200);
 const seed = flag('--seed') ?? Math.floor(Math.random() * 1e9);
 const fuzzDir = mkdtempSync(join(tmpdir(), 'tolean-translate-fuzz-'));
 const tally = { compiled: 0, refused: 0 };
@@ -480,13 +502,15 @@ for (let i = 0; i < fuzzCount; i++) {
     failures.push(`fuzz seed ${caseSeed} (${path}): a second translation gives another result`);
     continue;
   }
-  const error = compiles(output);
-  if (error === null) {
-    tally.compiled++;
-  } else {
-    failures.push(`fuzz seed ${caseSeed} (${path}): the Lean output does not compile:\n${error.slice(0, 600)}`);
-  }
+  compile(output, (error) => {
+    if (error === null) {
+      tally.compiled++;
+    } else {
+      failures.push(`fuzz seed ${caseSeed} (${path}): the Lean output does not compile:\n${error.slice(0, 600)}`);
+    }
+  });
 }
+await Promise.all(compilations);
 console.log(`fuzz: shard ${shardPart}/${shardTotal} of ${fuzzCount} programs from seed ${seed}: ${tally.compiled} translated and compiled, ${tally.refused} refused`);
 for (const [reason, n] of [...reasons].sort((x, y) => y[1] - x[1])) {
   console.log(`  refused: ${n}× ${reason}`);
