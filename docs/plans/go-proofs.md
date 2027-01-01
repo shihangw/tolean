@@ -239,9 +239,11 @@ because each of them would otherwise extend the string translation.
 Ordinary translation keeps a list of writes, newest first. It counts each
 key once for `len`. A local struct can hold maps if each field starts with a
 fresh map. Copies stay refused because a copy would share those writes.
-Iteration stays refused because Go does not specify the order. Certificates
-need a model of lookup and update in the interpreter and a proof that the
-list gives the same result, including the zero value for a missing key.
+Iteration stays refused because Go does not specify the order. The store
+interpreter already handles map entries, including a missing key. The value
+interpreter and the proved translator have no map type yet. They need
+lookup, update and a proof that the list gives the store result, including
+the zero value for a missing key.
 
 ## Local pointers
 
@@ -317,7 +319,7 @@ lemmas for calls only when a callee can run a loop.
 Both forms admit field updates, method calls and `break`. A counted loop
 also admits `continue`. The checker rejects a `continue` that could skip
 the increment in a condition loop. It excludes nested loops, other loop
-conditions and `range`, whose rules need slices. The check relates a
+conditions and `range`. The check relates a
 `return` from either loop, but the value certificate does not yet cover a
 loop that can return. It also needs a local that the loop changes and a
 proof for each callee. The command names every missing source theorem.
@@ -331,12 +333,24 @@ an infinite loop.
 
 ## Local slices
 
-Ordinary translation writes an element with `Go.indexSet`, which returns a new
-list. This is correct because the written slice has one name: a syntactic check
-over the whole function refuses a write when any statement could share the
-slice. A certificate for element writes already covers a fresh local slice in
-the proved subset. To certify the rest, the interpreter needs slices with a
-backing array, and the check needs a proof that no other name reaches it.
+The proved translator writes `xs[i] = v` as `Go.sliceSet`. It translates
+`xs = append(xs, v)` as list concatenation. `Owned.check` rejects a write
+when another name might share the array. The value interpreter also uses
+lists. The ordinary certificate proves agreement with that interpreter,
+not that the array has one owner.
+
+For an entry that needs the pointer pass, `PointerPass.check` now builds
+a proof of ownership for `xs := []int{…}` with no keys. It checks each
+element, read and write against the store rules. It rejects aliases, slice
+parameters and results, other element types, `var`, `make`, `len`, reslicing
+and `append`. The existing value proof must also succeed. For example,
+it can handle a read after one indexed write but not after two in sequence.
+
+The store interpreter already models backing arrays. `BasicCode.append`
+handles both reuse and allocation. Its proof requires the value interpreter
+to limit the length to the largest signed 64-bit integer. The certificates
+use a program without that limit. The next step needs a proof that the
+limit cannot change the result for the calls it covers.
 
 ## Function parameters and generic functions
 
