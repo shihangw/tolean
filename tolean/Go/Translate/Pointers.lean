@@ -21,8 +21,8 @@ method, and `return p` of a local pointer. A name that the function declares
 twice is left out too, so a name always means one variable.
 
 `Proof/PointerPass.lean` checks the result of this pass for a subset of
-straight-line programs. Certificates still read the original declarations
-and do not cover pointer code. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
+programs. For that subset the certificate relates the store interpreter on
+the original declarations to the printed functions. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
 -/
 namespace tolean.Go.Pointers
 
@@ -450,6 +450,17 @@ def func (info : Info) : Decl → Option (Decl × Bool)
 def signatureHasStar : Decl → Bool
   | .func _ recv _ params results _ =>
     fieldsHaveStar (recv.getD []) || fieldsHaveStar params || fieldsHaveStar (results.getD [])
+  | .gen _ => false
+
+/-- Look for a pointer signature or a local that starts with a struct address.
+This is only for diagnostics. A constructor has a pointer signature, so we
+need no table of constructors to detect a package that uses pointers. -/
+def usesPointers : Decl → Bool
+  | d@(.func _ _ _ _ _ body) =>
+    let empty : Info := {
+      methods := [], makers := [], refused := [], arity := [],
+      types := [], returned := [], methodReturned := [], structTypes := [] }
+    signatureHasStar d || !(pointersOf empty body).isEmpty
   | .gen _ => false
 
 def nameOf : Decl → String

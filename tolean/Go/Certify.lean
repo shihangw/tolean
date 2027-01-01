@@ -1,4 +1,5 @@
 import tolean.Go.Translate
+import tolean.Go.Proof.PointerPass
 
 /-!
 A certificate for the translation of one Go package. `tolean translate-go
@@ -25,7 +26,12 @@ certificate compiles, every function that it covers returns what the
 interpreter in `Spec/Eval.lean` returns for the same call, or panics with the
 same panic, for every input and every order of evaluation `late`.
 
-The certificate does not prove that `decls` is what the source says. The Go
+For a package that passes `PointerPass.check`, the certificate first proves
+these theorems about the owner form. Then `PointerPass.source_sound` relates
+each covered entry point to the store interpreter on the original declarations.
+Only these source theorems appear in the manifest.
+
+The certificate does not prove that the parsed tree is what the source says. The Go
 parser is a `partial def`, so the kernel cannot run it, and it stays a link
 that a test compares with `go/parser`.
 
@@ -1142,10 +1148,41 @@ structure Certificate where
   skipped : List (String × String)
   /-- Every function of the translation has a theorem. -/
   all : Bool
+  pointers : Bool := false
 
 /-- The interpreter that a certificate's theorems are about, for the chain
 manifest. -/
 def semantics : String × String := ("Go semantics (interpreter)", "tolean.Go.Spec.Eval")
+
+/-- The manifest names only source theorems. The lemmas for the owner form
+are intermediate steps, not certificates for the original methods. -/
+def Certificate.interpreter (c : Certificate) : String × String :=
+  if c.pointers then ("Go semantics (store interpreter)", "tolean.Go.Spec.Run") else semantics
+
+-- The four strings give the kind, the store argument, the proof that its
+-- value agrees with the encoded argument and the bound needed for that proof.
+private def storeArg (x : String) : IR.Ty → Option (String × String × String × String)
+  | .int => some (".int", s!"(.int {x}, .num \"int\" true 64)",
+      s!"(.int ⟨\"int\", rfl⟩ h{x})", s!" (h{x} : tolean.Go.Run.InRange {x})")
+  | .bool => some (".bool", s!"(.bool {x}, .bool)", "(.bool (.inl rfl))", "")
+  | .string => some (".str", s!"(.str {x}, .string)", "(.str (.inl rfl))", "")
+  | _ => none
+
+private def sourceTheorem (name cname lowered binders args result : String) (xs : List String)
+    (types : List IR.Ty) (ret : IR.Ty) : Option String := do
+  let inputs ← (xs.zip types).mapM fun (x, t) => storeArg x t
+  let (kind, _) ← storeArg "" (match ret with | .except _ t => t | t => t)
+  let kinds := ", ".intercalate (inputs.map (·.1))
+  let ws := ", ".intercalate (inputs.map (·.2.1))
+  let bounds := String.join (inputs.map (·.2.2.2))
+  let proof := inputs.foldr (fun input rest => s!"(.cons (.inl rfl) {input.2.2.1} {rest})") ".nil"
+  return s!"/-- The source call returns the result of `{name}` or raises the same panic. -/\n" ++
+    s!"theorem {cname} {binders}{bounds} :\n" ++
+    s!"    tolean.Go.Run.PointerPass.Matches (tolean.Go.Run.program \{} source) {Sexp.quote name}\n" ++
+    s!"      [{ws}] {kind} ({result}) :=\n" ++
+    s!"  tolean.Go.Run.PointerPass.source_sound (ks := [{kinds}]) (vs := [{args}])\n" ++
+    s!"    checked rfl {proof}\n" ++
+    s!"    ({lowered} (fun _ => false){String.join (xs.map (" " ++ ·))})"
 
 /-- The `maxRecDepth` that a certificate sets, if any, for `lines` lines of
 declarations. -/
@@ -1168,7 +1205,13 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let pkg ← Translate.readPkg parsed
   -- The translation must succeed, so the printed definitions exist.
   discard <| Translate.translate files cfg transNs
-  let decls := parsed.flatMap (·.2.decls)
+  let source := parsed.flatMap (·.2.decls)
+  let pointed := source.any Pointers.usesPointers
+  -- If the check fails, keep the existing certificates for independent
+  -- functions. In particular, never feed the owner form to that path.
+  let shape := if pointed && Run.PointerPass.check source then Run.PointerPass.infer source else none
+  let decls := if shape.isSome then Pointers.lower source else source
+  let mut entries : List String := []
   let order := Translate.pureOrder pkg cfg
   let ir := (Pure.translateFuncs decls order).map (·.1)
   let prog := Eval.program decls
@@ -1269,6 +1312,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let result := (resultCode structs transNs ret call).getD ""
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
+    let valueName := if shape.isSome then s!"owner.{cname}" else cname
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
     let loopSet := if (seenLoops ++ lemmaNames).isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
@@ -1281,21 +1325,40 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call, in every order\nof evaluation `late`. -/\n" ++
-      s!"theorem {cname} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++
+      s!"{if shape.isSome then "private " else ""}theorem {valueName} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++
       s!"    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) {Sexp.quote name} [{args}] =\n" ++
       s!"      some ({result}) :=\n" ++
       s!"  tolean.Go.Proof.translate_sound decls order late {Sexp.quote name} _ _ _\n" ++
       s!"    (by rw [translated]; exact {lname} {" ".intercalate xs})"
-  if theorems.isEmpty then
-    throw <| "there is no function to certify" ++ String.join (skipped.map fun (n, r) =>
+    if let some d := shape then
+      if name ∈ d.roots then
+        if let some thm := sourceTheorem name cname valueName binders args result xs (params.map (·.2)) ret then
+          entries := entries ++ [name]
+          theorems := theorems.push thm
+  if theorems.isEmpty || (shape.isSome && entries.isEmpty) then
+    let why := if pointed then ": pointer code has no certificate" else ""
+    throw <| "there is no function to certify" ++ why ++ String.join (skipped.map fun (n, r) =>
       s!"\n  {n}: {r}")
   let leftOut := if skipped.isEmpty then [] else
     ["-- The proved path also translates these functions, which have no theorem here:"] ++
       skipped.map fun (n, r) => s!"-- {n}: {r}"
-  let declsText := indent (term decls)
+  let notices := if pointed && shape.isNone then
+      ["-- Pointer code has no certificate. These theorems cover only independent functions."] ++ leftOut
+    else leftOut
+  let declsText := indent (term source)
+  let declarations := if shape.isSome then [
+    "/-- The package before the pointer pass. -/",
+    "def source : List tolean.Go.Syntax.Decl :=", declsText, "",
+    "theorem checked : tolean.Go.Run.PointerPass.check source = true := by",
+    "  decide +kernel", "",
+    "/-- The owner form that the translator reads. -/",
+    "def decls := tolean.Go.Pointers.lower source"] else [
+    "/-- The declarations of the package, as the parser read them. -/",
+    "def decls : List tolean.Go.Syntax.Decl :=", declsText]
   let text := "\n".intercalate ([
     s!"-- Generated by tolean from {", ".intercalate (files.map (·.1))}. Do not edit.",
-    "import tolean.Go.Certify.Tactic",
+    "import tolean.Go.Certify.Tactic"] ++
+    (if shape.isSome then ["import tolean.Go.Certify.Pointer"] else []) ++ [
     s!"import {leanModule}",
     "",
     s!"namespace {certNs}",
@@ -1312,13 +1375,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- the elaborator; the kernel checks the theorems the same way.
     (match recDepth loopNames.isEmpty (declsText.splitOn "\n").length with
       | some depth => [s!"set_option maxRecDepth {depth}", ""]
-      | none => []) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
+      | none => []) ++ notices ++ (if notices.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
     (structs.filterMap fun (n, fs) => structEq transNs n fs) ++
-    (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ [
-    "/-- The declarations of the package, as the parser read them. -/",
-    "def decls : List tolean.Go.Syntax.Decl :=",
-    declsText,
+    (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ declarations ++ [
     "",
     "/-- The order in which the translator reads the functions. -/",
     s!"def order : List String := {term order}",
@@ -1331,7 +1391,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by",
     "  decide +kernel",
     ""] ++ theorems.toList.intersperse "" ++ ["", s!"end {certNs}", ""])
+  if shape.isSome then covered := entries
   let all := skipped.isEmpty && (Translate.funcOrderOf pkg cfg).all covered.contains
-  return { text, covered, skipped, all }
+  return { text, covered, skipped, all, pointers := shape.isSome }
 
 end tolean.Go.Certify

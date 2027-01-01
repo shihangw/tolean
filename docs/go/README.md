@@ -563,8 +563,8 @@ form before the proved path reads the package. It also writes a local
 `p := &T{…}` as a struct, and a function that returns a new `*T` as one that
 returns a `T`. It accepts a pointer only when no second name can reach the
 struct, as the [decision record](../decisions/2026-12-31-go-pointer-receivers.md)
-explains. No theorem covers the pass yet, so a certificate leaves out each
-function that it changes. The random test described below compares the output
+explains. The kernel checks the pass when it certifies an entry function
+in the [supported subset](../plans/go-proofs.md#local-pointers). The random test described below compares the output
 with Go and with an interpreter that has real pointers.
 
 The proved path also accepts a counted loop at any position in a body:
@@ -696,6 +696,22 @@ So when Lean accepts the certificate, the printed function returns what the
 interpreter returns for the same call, or has the same kind of panic, in every
 order `late`. The parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
+
+For a package with pointers, `--certify` and `"certify": true` in `tolean.json`
+ask the kernel to check the pointer pass too. The check covers one struct
+with `int`, `bool` or `string` fields. A local can start with `p := &T{}` or a
+constructor call. The code can use branches and early returns but not loops
+or pointer copies. The [plan](../plans/go-proofs.md#local-pointers) gives the
+full limits.
+
+For each covered entry function `F`, `F_cert` relates the printed function
+to the store interpreter in `tolean.Go.Spec.Run` on the original declarations.
+The theorem uses the order from left to right. For inputs whose integers
+fit in 64 signed bits, the interpreter returns the same value or raises the
+same panic with some fuel. The manifest lists these source theorems, not
+separate theorems for methods or constructors. If the package fails the
+check, pointer code has no certificate. Independent functions can still
+get their usual theorems.
 
 The link proof composes equations for the individual Go operations. An
 index of an encoded slice encodes the native element, and a write encodes

@@ -385,7 +385,7 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
     let certModule ← ok (moduleOf u.moduleRoot cert)
     let m := Chain.withCertificate m cert c.text certModule certNs
       (c.covered.map fun f => (f, s!"{certNs}.{f}_cert")) c.all
-      (parserProved := false) (semantics := Go.Certify.semantics)
+      (parserProved := false) (semantics := c.interpreter)
     return [.file t.output t.lean, .file cert c.text, manifest m]
   let .typescript s source := u | return [.file t.output t.lean, manifest m]
   unless bool s "certify" false do return [.file t.output t.lean, manifest m]

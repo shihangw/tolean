@@ -9,7 +9,8 @@ integer, Boolean and string arguments. It rejects a declaration it cannot
 classify. For each body, `code` builds a candidate in the owner form together
 with a `BasicCode` derivation. `output` compares that candidate with the body
 in `Eval.program (Pointers.lower decls)`. This checks the result, not the
-algorithm that inferred ownership. It does not change certificate generation. -/
+algorithm that inferred ownership. The kernel repeats this check in each
+pointer certificate. -/
 namespace tolean.Go.Run.PointerPass
 open tolean.Go.Syntax
 

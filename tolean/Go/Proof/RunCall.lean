@@ -30,7 +30,7 @@ For 64-bit `int`, each result or panic from the value interpreter has a matching
 of the store interpreter with some fuel. No claim follows when the value interpreter
 returns `none`. The hypotheses relate two given programs. `Proof/PointerPass.lean`
 checks them for a subset of the output of `Pointers.lower`. The certificate command
-does not use that check yet.
+uses that check to prove a theorem about the original program.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
 and a string can have more bytes than that, which is not possible in Go. A package that
