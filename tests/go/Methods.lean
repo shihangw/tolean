@@ -2,8 +2,8 @@ import tolean.Go.Syntax.Parser
 import tolean.Go.Proof.Package
 
 /-! Methods with a value receiver on a struct type: `x.M(a)` calls the
-function `T.M(x, a)`, and the translation and the interpreter agree. The
-translator refuses pointer receivers, receivers without a name, methods on other types, a method name
+function `T.M(x, a)`, and the translation and the interpreter agree. These tests call the value translator without the pointer pass. It
+refuses pointer receivers, receivers without a name, methods on other types, a method name
 that two types declare, and calls of methods that can panic. -/
 open tolean.Go
 

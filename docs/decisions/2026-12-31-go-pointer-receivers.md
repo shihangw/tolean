@@ -2,8 +2,8 @@
 
 **Status:** accepted · **Date:** 2026-12-31
 
-The proved path refuses every pointer, so the older string translation writes
-each method with a pointer receiver, and no theorem covers it. The
+The owner-form pass can now remove some pointers before the proved
+translator handles the resulting code. No certificate covers this step. The
 [effect model](2026-12-22-go-effect-model.md) chose the owner form for such
 code: the output is a plain structure, and a function that changes its
 argument returns the new value. This record says how the proved path gets
@@ -31,35 +31,45 @@ translator, the IR and `translate_sound` stay as they are. It also rewrites a
 local `p := &T{…}` as a local struct, and a function that returns a new
 `*T` as one that returns a `T`.
 
-The pass accepts a pointer only when one name can reach its struct:
+The pass aims to keep one name for each struct that a pointer reaches:
 
-- A receiver or a local pointer is used only to read or assign a field, to
-  call a method, or as the whole value of `return`.
-- The target of a call is a local struct, an owned local pointer or the
+- The code can read or assign a field and call a method. A constructor
+  can also return a local pointer, but not a borrowed receiver.
+- The caller can lend a local struct, an owned local pointer or the
   receiver itself.
-- A second name for the pointer, a comparison of pointers, a `nil` pointer
-  and a pointer inside a struct or a slice keep the whole function out of the
-  pass, together with the methods that it calls. The string translation then
-  writes these functions or refuses them.
+- The pass rejects a copy of a local pointer or a comparison of pointers.
+  If it cannot rewrite a function, it leaves that declaration and the
+  pointer methods it calls for the older translation to handle or refuse.
 
 ## The proof
 
-The pass is not trusted. `tolean/Go/Spec/Run.lean` runs the original program
-over a store with real pointers. A theorem has to say that a run of the
-rewritten program gives the result that this interpreter gives for the
-original. `Proof/RunCall.lean` proves the same statement for package
-variables (`BasicWriter`), and it is the model for this proof.
+The store interpreter in `tolean/Go/Spec/Run.lean` runs the original program.
+The value interpreter in `Spec/Eval.lean` runs the owner form. The theorem
+`calls_agree` in `Proof/RunCall.lean` takes both programs as inputs. For
+64-bit `int`, if their bodies and signatures satisfy the stated relations,
+the store interpreter can match each result or panic of the value interpreter.
+The theorem does not promise that the value interpreter produces an outcome.
 
-Until that theorem exists, a certificate has no theorem for a function that
-the pass changed. It still covers the other functions of the package. The
-order of work is:
+A method that changes its receiver returns the new struct (`BasicLender`).
+A method that only reads its receiver must have at least one result
+(`BasicReader`). Neither may write package variables. A constructor returns
+a struct that corresponds to a fresh address (`BasicMaker`). The statement
+proof covers `y.f = x.m()` even when `x` and `y` name the same variable:
+the caller takes back the changed struct before it sets the field.
 
-1. The pass, with the random test against Go, for functions without a
-   certificate.
-2. The theorem for methods that change their receiver and for local pointers.
-3. Certificates for these packages.
-4. The same steps for local maps, and then for slices with a capacity, which
-   replaces the check in `tolean/Go/Translate/Owned.lean`.
+The pass also handles cases outside these relations. For example, it can
+assign a new pointer to an existing local with `p = &T{}`. The proof covers
+`p := &T{}`, not that reassignment. For a method without results,
+`BasicLender` expects a final return of the receiver after the related body.
+If the source ends in an explicit `return`, the pass rewrites that statement
+instead of appending another return. So the theorem does not cover such a
+method, for example `func (a *Acct) Bump() { a.ops++; return }`.
+
+No theorem yet shows that `Pointers.lower` produces a related program.
+The certificate generator therefore uses the original declarations and
+gives no certificate for pointer code. The next step is to check that
+relation before issuing certificates. Local maps and slices with a capacity
+come later.
 
 ## Alternatives
 
