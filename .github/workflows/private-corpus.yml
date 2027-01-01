@@ -10,7 +10,9 @@
 # first and then starts the run by hand. AGENTS.md describes it.
 #
 # It waits for the `build` job of ci.yml, because the private run takes its Lean
-# build from there. When that build fails, no private run starts.
+# build from there. When that build fails, no private run starts. GitHub does not
+# run this workflow again when you re-run ci, so after a re-run fixes the build,
+# re-run this workflow too.
 #
 # It starts when ci.yml starts for a pull request. This event runs the workflow
 # on main, and nothing here checks out the pull request. The token is in an
@@ -29,11 +31,6 @@ permissions:
   # To read the state of the `build` job.
   actions: read
 
-# A new push makes the older start useless.
-concurrency:
-  group: private-corpus-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: true
-
 jobs:
   start:
     name: start the private test set
@@ -43,6 +40,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: private-corpus
+    # A new push makes the older start useless. The group is on the job, because a
+    # skipped job does not join it. A group on the workflow would let a run of ci
+    # that someone starts by hand cancel the start for a pull request.
+    concurrency:
+      group: private-corpus-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
     steps:
       - name: Wait for the build
         id: build
@@ -52,10 +55,11 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
         run: |
           while true; do
-            # Empty while the job has no result, or when GitHub does not answer.
-            result=$(gh api "$JOBS" --jq '.jobs[] | select(.name == "build") | .conclusion // empty' || true)
+            # Empty while the job has no result. `gh api` prints the body of a failed
+            # request, so drop it and ask again.
+            result=$(gh api "$JOBS" --jq '.jobs[] | select(.name == "build") | .conclusion // empty') || result=
             case "$result" in
-              '') sleep 15 ;;
+              '') sleep 30 ;;
               success) echo "run=$RUN" >> "$GITHUB_OUTPUT"; break ;;
               # A pull request that changes only docs has no build.
               skipped) break ;;
