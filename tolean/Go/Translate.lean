@@ -1776,7 +1776,8 @@ mutual
 
 /-- The statements of a clause without the `break` statements that end its
 `switch`. What follows an `if` that breaks moves into the other branch. Gives the
-place of an `if` or a block that this cannot rewrite. -/
+place of an `if` or a block that this cannot rewrite. The block of the moved
+statements has the span of the `if`, so that `transBlock` knows it. -/
 def leaveSwitch : List Stmt → Except Span (List Stmt)
   | [] => pure []
   | .brk _ :: _ => pure []
@@ -2058,6 +2059,11 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
     | other => fail other.span "only locals can be assigned"
   return lines
 
+/-- The expression inside its parentheses. -/
+def unparen : Expr → Expr
+  | .paren _ e => unparen e
+  | e => e
+
 /-- The statements of a clause of a `switch`. `break` in the output would leave
 the loop around the `switch`, so the statements must not hold one. -/
 def clauseBody (ss : List Stmt) : TM (List Stmt) :=
@@ -2077,12 +2083,20 @@ partial def transStmts (mode : Mode) (depth : Nat) (ss : List Stmt) : TM (List S
     if exits st && !lines.isEmpty then break
   return out
 
-partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) : TM (List String) := do
-  pushScope
+/-- The branch of an `if` with the span `ifSpan`, or another block. `leaveSwitch`
+moves the code after an `if` into a block with the span of the whole `if`. That
+code stays in the scope around the `if`, so a `:=` in it still assigns to the
+names of that scope. -/
+partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) (ifSpan : Option Span := none) :
+    TM (List String) := do
+  let moved := (body matches .block ..) && ifSpan == some body.span
+  let before := ((← get).scopes.headD []).length
+  unless moved do pushScope
   let lines ← match body with
     | .block _ ss => transStmts mode depth ss
     | other => transStmt mode depth other
-  popScope
+  if moved then modify fun s => { s with scopes := s.scopes.modifyHead fun ls => ls.drop (ls.length - before) }
+  else popScope
   return if lines.isEmpty then [indent depth "pure ()"] else lines
 
 partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List Expr) :
@@ -2158,20 +2172,20 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
           out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType t} := {← zeroOf t}"]
       | _ => fail s "only 'var x T' is supported here"
     return out
-  | .ifStmt _ init cond body els =>
-    pushScope
+  | .ifStmt s init cond body els =>
+    if init.isSome then pushScope
     let initLines ← match init with
       | some i => transStmt mode depth i
       | none => pure []
     newStatement
     let (c, _) ← transExpr cond
-    let thenLines ← transBlock mode (depth + 1) body
+    let thenLines ← transBlock mode (depth + 1) body s
     let elseLines ← match els with
       | some e => do
-        let ls ← transBlock mode (depth + 1) e
+        let ls ← transBlock mode (depth + 1) e s
         pure ([indent depth "else"] ++ ls)
       | none => pure []
-    popScope
+    if init.isSome then popScope
     return initLines ++ [indent depth s!"if {c} then"] ++ thenLines ++ elseLines
   | .switchStmt s init (some tag) _ clauses =>
     pushScope
@@ -2371,7 +2385,18 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    let vals ← rhs.mapM transExpr
+    if lhs.length != rhs.length then fail s "the number of values does not match"
+    let vals ← (lhs.zip rhs).mapM fun (l, r) => do
+      -- `nil` has no type of its own, so it takes the type of the local.
+      if let (.ident _ n, .ident _ "nil") := (l, unparen r) then
+        if let some loc ← if op == ":=" then inCurrentScope n else lookupLocal n then
+          if (← transExpr r).2 == .nil then
+            unless (← underlying loc.ty) matches .error | .slice _ do
+              fail r.span s!"only a slice or an error can be set to nil, and '{n}' is neither"
+            let zero ← zeroOf loc.ty
+            let text ← leanType loc.ty
+            return (if zero.startsWith "(" then zero else s!"({zero} : {text})", loc.ty)
+      transExpr r
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do
