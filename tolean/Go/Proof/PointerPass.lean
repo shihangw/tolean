@@ -62,10 +62,15 @@ private def sameExpr : (a b : Expr) → Check (a = b)
     let ⟨he⟩ ← sameExpr e f
     let ⟨ha⟩ ← sameExprs es fs
     return ⟨by rw [h, he, ha]⟩
-  | .composite s (some e) [], .composite t (some f) [] => do
+  | .sliceType s e, .sliceType t f => do
     let ⟨h⟩ ← test (s = t)
     let ⟨he⟩ ← sameExpr e f
     return ⟨by rw [h, he]⟩
+  | .composite s (some e) es, .composite t (some f) fs => do
+    let ⟨ha⟩ ← sameExprs es fs
+    let ⟨h⟩ ← test (s = t)
+    let ⟨he⟩ ← sameExpr e f
+    return ⟨by rw [h, he, ha]⟩
   | _, _ => none
 
 private def sameExprs : (as bs : List Expr) → Check (as = bs)
@@ -160,6 +165,9 @@ def Shape.params (d : Shape) (g : String) : List Kind := (d.inputs.lookup g).get
 
 def Shape.sigs (d : Shape) : Sigs := {
   structs := fun t => if t = d.name then some d.fs else none
+  elems := fun e => match e with
+    | .ident _ "int" => if d.castInt then some .int else none
+    | _ => none
   convs := fun x => if x = "int" ∧ d.castInt then some .int else none
   names := fun x => if x ∈ d.bools then some .bool else none
   funcs := fun g => if g ∈ d.roots then some (d.params g, [d.result g]) else none
@@ -352,10 +360,18 @@ private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
     let ⟨kr, hr⟩ ← expression d b K r
     binary (active d b) K s op l r kl kr hl hr
   | .index _ e i => do
-    let ⟨.str, he⟩ ← expression d b K e | none
     let ⟨k, hi⟩ ← expression d b K i
     let ⟨ht⟩ ← takes .int k
-    return ⟨.byte, .byteAt he ht hi⟩
+    match e with
+    | .ident _ x =>
+      match h : K x with
+      | some (.owned t) => return ⟨t, .index h (.inr (.inl rfl)) ht hi⟩
+      | some (.slice t) => return ⟨t, .index h (.inl rfl) ht hi⟩
+      | some .str => return ⟨.byte, .byteAt (.var h rfl) ht hi⟩
+      | _ => none
+    | e =>
+      let ⟨.str, he⟩ ← expression d b K e | none
+      return ⟨.byte, .byteAt he ht hi⟩
   | .selector _ (.ident _ x) f => do
     let ⟨_, hp⟩ ← point d (K x)
     let ⟨k, hf⟩ ← field d f
@@ -489,6 +505,21 @@ private def updateField (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) 
       | _ => none
     | _ => none
 
+/-- A literal creates a fresh array. Check the elements as arguments of
+one type, without allowing the slice itself as an argument. -/
+private def intLiteral (d : Shape) (b : Mode) (K : String → Option Kind) (s t u : Span)
+    (es : List Expr) : Check (Basic (active d b) K
+      (.composite s (some (.sliceType t (.ident u "int"))) es) (.slice .int)) := do
+  let ⟨hc⟩ ← test (d.castInt = true)
+  let ⟨hr⟩ ← test (-2 ^ 63 ≤ (es.length : Int) ∧ (es.length : Int) < 2 ^ 63)
+  let ⟨as, h⟩ ← arguments d b K es (List.replicate es.length .int)
+  return ⟨by
+    refine .slice (ks' := as) (by simp [active, Shape.sigs, hc]) hr (h.2.1.trans h.1.symm) h.2.2.1 ?_
+    intro i hi
+    have ht := h.2.2.2 i (by rw [← h.2.1]; exact hi) hi
+    rw [List.getElem_replicate] at ht
+    exact ht⟩
+
 private def one (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
     (s : Stmt) → Option {r : Stmt × Ctx // CodeFor p q d b Γ (.stmt r.1) (.stmt s) r.2}
   | .incDec s op (.selector t (.ident u x) f) => do
@@ -503,6 +534,20 @@ private def one (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ct
   | .assign s op [.selector t (.ident u x) f] [e] => do
     let ⟨out, h⟩ ← updateField p q d b Γ s t u x f op e
     return ⟨(out, Γ), h⟩
+  | .assign s ":=" [.ident t x] [.composite u (some (.sliceType v (.ident w "int"))) es] => do
+    let ⟨hx⟩ ← test (x ≠ "_" ∧ x ≠ "")
+    let ⟨hn⟩ ← absent (Γ.head?.bind (·.lookup x))
+    let ⟨he⟩ ← intLiteral d b (Γ.flatten.lookup ·) u v w es
+    let e := Expr.composite u (some (.sliceType v (.ident w "int"))) es
+    return ⟨(.assign s ":=" [.ident t x] [e], Γ.declare x (.owned .int)),
+      .defineNew hx.1 ⟨hx.2, rfl⟩ hn rfl he⟩
+  | .assign s "=" [.index t (.ident u x) i] [e] => do
+    match h : Γ.flatten.lookup x with
+    | some (.owned k) =>
+      let ⟨_, hi, hti⟩ ← value d b (Γ.flatten.lookup ·) i .int
+      let ⟨_, he, hte⟩ ← value d b (Γ.flatten.lookup ·) e k
+      return ⟨(.assign s "=" [.index t (.ident u x) i] [e], Γ), .assignElem h hi hti he.uses hte⟩
+    | _ => none
   | .assign s ":=" [.ident t x] [e] => do
     let ⟨hx⟩ ← test (x ≠ "_" ∧ x ≠ "")
     let ⟨hn⟩ ← absent (Γ.head?.bind (·.lookup x))
@@ -1035,6 +1080,27 @@ private def conversions (p : Program) (q : Eval.Program) (d : Shape) : Check (Co
     | _ => none
   else return ⟨by intro t k h; simp [Shape.sigs, hc] at h⟩
 
+private def slices (p : Program) (q : Eval.Program) (d : Shape) : Check (SlicesAgree p q d.sigs) := do
+  if hc : d.castInt = true then
+    let ⟨hz⟩ ← test (Eval.zeroOf q (.ident default "int") = some (.int 0))
+    match ht : typeOf p (.sliceType default (.ident default "int")) with
+    | some (.slice t) =>
+      let ⟨hk⟩ ← fieldType p .int t
+      return ⟨by
+        refine ⟨?_, (by intro h; cases h), (by intro h; cases h)⟩
+        intro te k h
+        simp only [Shape.sigs, hc, if_true] at h
+        split at h
+        · cases h
+          exact ⟨hz, fun _ => ⟨t, ht, hk⟩⟩
+        · cases h⟩
+    | _ => none
+  else return ⟨by
+    refine ⟨?_, (by intro h; cases h), (by intro h; cases h)⟩
+    intro te k h
+    simp only [Shape.sigs, if_neg hc] at h
+    split at h <;> cases h⟩
+
 private def Valid (p : Program) (q : Eval.Program) (d : Shape) : Prop :=
   (∀ f, CallsAgree p q d.sigs f) ∧ start p 0 [] = some (.ok p, []) ∧
   ∀ g ∈ d.roots, BasicFunc p q d.sigs g (d.params g) [d.result g]
@@ -1046,6 +1112,7 @@ private def verify (decls : List Decl) (d : Shape) :
   let ⟨hv⟩ ← empty p.vars
   let ⟨hi⟩ ← empty p.inits
   let ⟨hcast⟩ ← conversions p q d
+  let ⟨hsl⟩ ← slices p q d
   let ⟨hb⟩ ← every (boolName p q d) d.bools
   let ⟨hs⟩ ← structInfo p q d
   let ⟨hu⟩ ← every (update p q d) d.updates
@@ -1068,10 +1135,7 @@ private def verify (decls : List Decl) (d : Shape) :
     · exact hs
     · intro h; cases h
     · intro x h; cases h
-    · refine ⟨?_, ?_, ?_⟩
-      · intro te k h; cases h
-      · intro h; cases h
-      · intro h; cases h
+    · exact hsl
     · exact hcast
     · intro g ks rs h
       simp [Shape.sigs] at h
