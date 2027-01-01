@@ -507,6 +507,11 @@ or over a call. The
 [decision record](../decisions/2026-12-05-go-range-expr.md) gives the
 details, and the corpus package `rangeexprs` shows the output.
 
+A loop may leave out the element or write `_` for it. `for range e`,
+`for _ = range e` and `for _, _ = range e` are the loop over the elements of
+`e` whose element has the name `_x'` in the output, which no Go name can be.
+`for i, _ := range s` is `for i := range s`.
+
 The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 `fmt.Errorf` with a literal format that starts with `%w` and has no other
 verb, when the file imports the package by its exact standard library path,
