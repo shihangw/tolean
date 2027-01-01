@@ -11,12 +11,24 @@ of basic code. Named results are variables at the start of the body (`ResultVars
 `Spec/Eval.lean` passes as its first arguments. A function that changes such
 variables (`BasicWriter`) also returns their new values in `Spec/Eval.lean`, after
 its results. It can have no results. A method with a value receiver (`BasicMethod`) is a
-basic function whose first parameter is the receiver. When each function and method that
+basic function whose first parameter is the receiver.
+
+Three more kinds of functions have pointers. `Spec/Run.lean` runs them as they are in the
+source, and `Spec/Eval.lean` runs their owner form. A method that changes the struct behind its
+receiver (`BasicLender`) returns the struct after its results. A method that only reads it
+(`BasicReader`) takes the struct as a value. A function whose result is a new pointer
+(`BasicMaker`) returns the struct. When each function and method that
 the package calls is one of these, calls of
 them agree (`calls_agree`), also when they are recursive: a call in
 `Spec/Eval.lean` runs its body with less fuel. `run_agrees` says the same of
 `Run.run`, which starts the package first, and `run_writer_agrees` says it for a
-function that changes package variables.
+function that changes package variables. These two entry points are ordinary functions,
+not pointer methods or constructors.
+
+For 64-bit `int`, each result or panic from the value interpreter has a matching run
+of the store interpreter with some fuel. No claim follows when the value interpreter
+returns `none`. The hypotheses relate two given programs. They do not establish that
+`Pointers.lower` produces such a pair, so pointer code gets no certificate.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
 and a string can have more bytes than that, which is not possible in Go. A package that
@@ -102,6 +114,58 @@ def BasicWriter (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs 
     (∀ x ∈ fn.params, S.state.lookup x.1 = none) ∧
     BasicCode p q S.inside rs (paramCtx [[], S.state.reverse] fn.params ks) (.list body)
       (.list (ds ++ fn.body)) Γ
+
+/-- `g` is a method of `T` that changes the struct that its receiver, the pointer `r`, points
+to, itself or through a call. The fields of the struct have the kinds `fs`. The function in
+the owner form takes the struct, and it returns the struct after its results, also at the end
+of a body without a `return`. A method without results whose body ends in an explicit `return`
+is left out: the pass puts the struct in that `return` and adds no statement at the end. -/
+def BasicLender (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs : List (String × Kind))
+    (ks rs : List Kind) : Prop :=
+  q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
+  Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+  ∃ fn r te ps body last ds ts sp Γ, p.methods.lookup (T, g) = some (true, fn) ∧
+    fn.params = (r, te) :: ps ∧ typeOf p te = some (.ptr (.named T)) ∧ r ≠ "_" ∧ r ≠ "" ∧
+    ResultVars fn.results ds ∧
+    q.funcs.lookup (Eval.methodName T g) =
+      some ((S.passed (Eval.methodName T g)).map (·.1) ++ fn.params.map (·.1), .block sp (body ++ last)) ∧
+    (rs ≠ [] ∧ last = [] ∨
+      rs = [] ∧ (∃ s s', last = [.ret s [.ident s' r]]) ∧ Γ.flatten.lookup r = some (.point T fs .lent)) ∧
+    fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ BasicParams p ps ks ∧
+    (∀ x ∈ fn.params, (S.passed (Eval.methodName T g)).lookup x.1 = none) ∧
+    BasicCode p q (S.lend (Eval.methodName T g) T fs) rs
+      (paramCtx [[(r, .point T fs .lent)], (S.passed (Eval.methodName T g)).reverse] ps ks) (.list body)
+      (.list (ds ++ fn.body)) Γ
+
+/-- `g` is a method of `T` that only reads the struct that its receiver, the pointer `r`,
+points to. The fields of the struct have the kinds `fs`. The function in the owner form takes
+the struct as a value. -/
+def BasicReader (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs : List (String × Kind))
+    (ks rs : List Kind) : Prop :=
+  q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
+  Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
+  ∃ fn r te ps body ds ts sp Γ, p.methods.lookup (T, g) = some (true, fn) ∧
+    fn.params = (r, te) :: ps ∧ typeOf p te = some (.ptr (.named T)) ∧ r ≠ "_" ∧ r ≠ "" ∧
+    ResultVars fn.results ds ∧
+    q.funcs.lookup (Eval.methodName T g) =
+      some ((S.passed (Eval.methodName T g)).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
+    fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧ BasicParams p ps ks ∧
+    (∀ x ∈ fn.params, (S.passed (Eval.methodName T g)).lookup x.1 = none) ∧
+    BasicCode p q (S.within (Eval.methodName T g)) rs
+      (paramCtx [[(r, .point T fs .read)], (S.passed (Eval.methodName T g)).reverse] ps ks) (.list body)
+      (.list (ds ++ fn.body)) Γ
+
+/-- `g` is a function whose only result is a new pointer to a struct of the type `T`. The
+fields of the struct have the kinds `fs`. The function in the owner form returns the struct. -/
+def BasicMaker (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks : List Kind) (T : String)
+    (fs : List (String × Kind)) : Prop :=
+  Eval.builtin q g = none ∧ Eval.stateNames q g = (S.passed g).map (·.1) ∧ p.globals.lookup g = none ∧
+  ∃ fn te body sp Γ, p.funcs.lookup g = some fn ∧ fn.results = [("_", te)] ∧
+    typeOf p te = some (.ptr (.named T)) ∧
+    q.funcs.lookup g = some ((S.passed g).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
+    fn.variadic = false ∧ BasicParams p fn.params ks ∧ (∀ x ∈ fn.params, (S.passed g).lookup x.1 = none) ∧
+    BasicCode p q (S.making g T fs) [.point T fs .made] (paramCtx [[], (S.passed g).reverse] fn.params ks)
+      (.list body) (.list fn.body) Γ
 
 theorem BasicParams.length {ps : List Param} {ks : List Kind} (h : BasicParams p ps ks) :
     ps.length = ks.length := by
@@ -225,14 +289,6 @@ theorem BasicResults.copies {rs : List Param} {ks : List Kind} {ts : List Ty}
     rcases List.mem_cons.mp hk with rfl | hk
     · exact ht.copies
     · exact ih k hk
-
-theorem Results.fewer {O' : Nat → Prop} {ks : List Kind} {vs : List Eval.Val} {ws : List TVal}
-    (h : Results p O' m ks vs ws) (hk : ∀ k ∈ ks, k.copies) (ho : ∀ a, O a → O' a) :
-    Results p O m ks vs ws := by
-  induction h with
-  | nil => exact .nil
-  | cons hv _ ih =>
-    exact .cons (hv.fewer (hk _ List.mem_cons_self) ho) (ih fun k h => hk k (List.mem_cons_of_mem _ h))
 
 /-- A run that has ended with `r`. -/
 def ended {α : Type} (r : Except Panic α × Store) : M α := (fun _ => some r : StateT Store Option (Except Panic α))
@@ -396,7 +452,7 @@ theorem names_agree {q : Eval.Program} (arrays : S.start.NoArray)
     simp [h6, ofOption, (ha O m).1]
   | @var te _ v w a t h2 h3 hc h4 h5 =>
     refine ⟨v, w, t, 2, by simp [Eval.global, h2], fun m O hm hf =>
-      ⟨(h5.reown fun a ha => ⟨fun h => absurd (hf a h).1 (Nat.not_le.mpr ha), False.elim⟩).mono (hm.arrays arrays), fun s R hR => ?_⟩⟩
+      ⟨(h5.reown fun a ha => ⟨fun h => absurd (hf a h).1 (Nat.not_le.mpr ha), False.elim⟩).mono (hm.arrays arrays fun a ha => (hf a ha).1), fun s R hR => ?_⟩⟩
     rw [h3] at hR
     rw [eval]
     unfold operand
@@ -412,6 +468,13 @@ theorem zip_params {V : List (String × Kind)} {ss : Eval.Env} (h : ss.map (·.1
   induction ss with
   | nil => rfl
   | cons s ss ih => simp_all [List.zip_map']
+
+/-- No variable owns a variable of the package. -/
+theorem globals_apart {G : Start} (h : ∀ r ∈ p.globals, (load G.store { addr := r.2.1 }).isSome)
+    (hf : G.Fits O m) : ∀ r ∈ List.flatten [[], p.globals], ¬ O r.2.1 := by
+  intro r hr hO
+  obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp (h r (by simpa using hr))
+  exact Nat.not_lt.mpr (hf _ hO).1 (List.getElem?_eq_some_iff.mp (load_var.mp hw)).1
 
 /-- Calls of the functions that assign package variables agree, when calls with less
 fuel do. -/
@@ -429,7 +492,7 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
   have hp := h9.length
   have start : Vars p O m S.state.reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-  let b : Base p S.inside.start := ⟨m, m, hm, S.start.changes, fun _ h => h, fun _ x r hx hr =>
+  let b : Base p S.inside.start := ⟨m, m, hm, none, by simp, S.start.changes, fun _ h => h, fun _ x r hx hr =>
     state x r (by
       have hx : (S.state.reverse.lookup x).isSome := hx
       rwa [lookup_reverse hnd] at hx) hr, fun _ _ h => h, fun _ a ha =>
@@ -439,13 +502,15 @@ theorem writer_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), fun _ _ _ h => h⟩, by simp,
-      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
+      .start b rfl (Nat.le_refl _) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
   -- A callee changes no array that is there, because those that it owns are new.
-  have arrays : ∀ {m₂}, b.In m₂ → Arrays m m₂ := fun h a es ha => by
+  have arrays : ∀ {m₂}, b.In m₂ → Arrays O m m₂ := fun h a v hv ha => by
     by_cases ho : O a
     · obtain ⟨o, h1, h2, _⟩ := h.1 a _ ha
       rw [h1, h2 fun hc => Nat.not_le.mpr (valid a hc) (hf a ho).1]
-    · exact h.2 a es ho ha
+    · obtain ⟨es, rfl⟩ := hv.resolve_left ho
+      exact h.2 a es ho ha
   have hpr : ∀ x ∈ fn.params, S.inside.start.shared.lookup x.1 = none := fun x hx => by
     show S.state.reverse.lookup x.1 = none
     rw [lookup_reverse hnd]
@@ -496,14 +561,15 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   have hp := h9.length
   have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
     .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
-  let b : Base p (S.within g).start := ⟨m, [], hm, [], by simp, by simp [Sigs.within],
+  let b : Base p (S.within g).start := ⟨m, [], hm, none, by simp, [], by simp, by simp [Sigs.within],
     by simp [Sigs.within], by simp [Sigs.within], O, hf, O, O⟩
   have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
     ⟨by simpa using start, .function (c := []) (fun x k hx =>
         have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
         ht.copies) .empty,
       ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
-      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) fun _ h => h⟩
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
   have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
     rw [Sigs.within, lookup_reverse hsh.nodup]
     exact hps x hx
@@ -528,6 +594,224 @@ theorem body_agrees (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dist
   · trivial
   · trivial
 
+/-- Calls of the functions that return a new pointer agree, when calls with less fuel do. -/
+theorem maker_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
+    (makers : ∀ g ks T fs, S.makers g = some (ks, T, fs) → BasicMaker p q S g ks T fs) {f : Nat}
+    (ih : CallsAgree p q S f) : MakersAgree p q S (f + 1) := by
+  intro g ks T fs hS
+  obtain ⟨h1, h2, h3, fn, te, body, sp, Γ, hfn, hres, hte, h4, h5, h9, hps, hb⟩ := makers g ks T fs hS
+  refine ⟨h1, h2, h3, fn, hfn, ?_⟩
+  intro ss vs ws m O hm hf hsh hv
+  have hl := hv.length
+  have hp := h9.length
+  have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
+    .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+  let b : Base p (S.making g T fs).start := ⟨m, [], hm, none, by simp, [], by simp, by simp [Sigs.making],
+    by simp [Sigs.making], by simp [Sigs.making], O, hf, O, O⟩
+  have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    ⟨by simpa using start, .function (c := []) (fun x k hx =>
+        have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
+  have hpr : ∀ x ∈ fn.params, (S.making g T fs).start.shared.lookup x.1 = none := fun x hx => by
+    rw [Sigs.making, lookup_reverse hsh.nodup]
+    exact hps x hx
+  obtain ⟨R, m₁, hbind, s⟩ := params_agree h9 hpr hv s
+  obtain ⟨n, h⟩ := code_agrees (S := S.making g T fs) hw ih hb s
+  refine ⟨n + 1, ?_⟩
+  have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq,
+    show fn.params.length = vs.length by omega, not_true_eq_false, if_false, eval_block, zip_params hsh.names]
+  simp only [evalCode, runCode] at h
+  have hlen : ws.length = fn.params.length := by omega
+  have hz : zero p (.ptr (.named T)) = some (.ptr none) := by
+    unfold zero typeFuel
+    rw [zeroAt]
+    simp [under_ptr]
+  have panics : ∀ {e m₂}, execList p n R fn.body m₁ = some (.error e, m₂) →
+      invoke p (n + 1) fn ws false m = some (.error e, m₂) := fun h => by
+    rw [invoke]
+    simp [h5, hlen, bind_apply, hbind, hres, bindParams, hte, hz, declare, ofOption, h]
+  have returns : ∀ {c R' m₂}, execList p n R fn.body m₁ =
+      some (.ok (.ret [(.ptr (some { addr := c }), .ptr (.named T))], R'), m₂) →
+      invoke p (n + 1) fn ws false m = some (.ok [(.ptr (some { addr := c }), .ptr (.named T))], m₂) := fun h => by
+    rw [invoke]
+    simp [h5, hlen, bind_apply, hbind, hres, bindParams, hte, hz, declare, ofOption, h, assignable, under_ptr]
+  rcases hx : Eval.exec q f (((fn.params.map (·.1)).zip vs).reverse ++ ss.reverse) body with
+    _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
+  · trivial
+  · trivial
+  · obtain ⟨R', m₂, us, h, hm, _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain ⟨rfl, _, c, hc, rfl⟩ := hs'
+    cases hv with | cons hk hv hn =>
+    cases hn
+    obtain rfl : _ = Kind.point T fs .made := by simpa [Takes] using hk
+    cases hv with | point _ hu hx hf _ =>
+    exact ⟨_, m₂, returns h, ⟨c, _, hc, rfl, rfl, _, _, hu, hx, hf.any _⟩, hm.1.prefix⟩
+  · obtain ⟨e, m₂, h, hp⟩ := h
+    exact ⟨e, m₂, panics h, hp⟩
+  · trivial
+  · trivial
+
+/-- Calls of the methods that change their receiver agree, when calls with less fuel do. -/
+theorem lender_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
+    (lenders : ∀ T g fs ks rs, S.lenders T g = some (fs, ks, rs) → BasicLender p q S T g fs ks rs) {f : Nat}
+    (ih : CallsAgree p q S f) : LendersAgree p q S (f + 1) := by
+  intro T g fs ks rs hS
+  obtain ⟨h1, h2, h2', fn, r, te, ps, body, last, ds, ts, sp, Γ, h3, hfp, hte, hr1, hr2, hds, h4, hlast, h5, h6,
+    h9, hps, hb⟩ := lenders T g fs ks rs hS
+  refine ⟨h1, h2, h2', h6.copies, fn, h3, ?_⟩
+  generalize Eval.methodName T g = g at *
+  intro ss us vs ws m O c hm hf hsh hO hc hv
+  obtain ⟨xs, us', hu, hx, hfs⟩ := hc
+  have hl := hv.length
+  have hp := h9.length
+  have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
+    .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+  let b : Base p (S.lend g T fs).start := ⟨m, [], hm, some c, fun a h => Option.some.inj h ▸ (hf c hO).1, [], by simp,
+    by simp [Sigs.lend], by simp [Sigs.lend], by simp [Sigs.lend], O, hf, O, O⟩
+  have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    ⟨by simpa using start, .function (c := []) (fun x k hx =>
+        have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
+  have hpr : ∀ x ∈ fn.params, (S.lend g T fs).start.shared.lookup x.1 = none := fun x hx => by
+    rw [Sigs.lend, lookup_reverse hsh.nodup]
+    exact hps x hx
+  rw [hfp] at hpr
+  obtain ⟨R₁, m₁, hd, s, _⟩ := s.declareAny (k := .point T fs .lent) hr1 ⟨hr2, hpr _ List.mem_cons_self⟩
+    (.point (t := .ptr (.named T)) rfl hu hx hfs hO) ⟨rfl, rfl, _, hu, hfs.typed⟩ (by
+      intro d hd
+      obtain rfl : d = (c, .struct .lent) := by simpa [ownRef] using hd
+      exact ⟨hO, rfl, nofun, by rw [owners_copies (by simpa using hsh.copies)]; simp⟩)
+  obtain ⟨R, m₂, hbind, s⟩ := params_agree (S := S.lend g T fs) h9 (fun x hx => hpr x (List.mem_cons_of_mem _ hx))
+    (hv.mono (.of_prefix (declare_prefix hd))) s
+  have hbind : bindParams p [[], p.globals] (fn.params.zip
+      (((.ptr (some { addr := c }), .ptr (.named T)) :: ws).map some)) m = some (.ok R, m₂) := by
+    rw [hfp, List.map_cons, List.zip_cons_cons, bindParams]
+    simp only [hte, show assignable p (.ptr (.named T)) (.ptr (some { addr := c }), .ptr (.named T)) =
+      some (.ptr (some { addr := c })) by simp [assignable, under_ptr], ofOption, pure_bind]
+    rw [bind_apply, hd]
+    exact hbind
+  obtain ⟨n, h⟩ := code_agrees (S := S.lend g T fs) hw ih hb s
+  refine ⟨n + 1, ?_⟩
+  have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+  have hzip : (((S.passed g).map (·.1) ++ fn.params.map (·.1)).zip (ss.map (·.2) ++ .strct us :: vs)).reverse =
+      ((ps.map (·.1)).zip vs).reverse ++ (r, .strct us) :: ss.reverse := by
+    rw [zip_params hsh.names, hfp]
+    simp
+  have hlen : fn.params.length = vs.length + 1 := by rw [hfp]; simp; omega
+  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq, List.length_cons,
+    hlen, not_true_eq_false, if_false, eval_block, hzip, exec_append]
+  simp only [evalCode, runCode] at h
+  have inv := fun O' m₃ => invoke_eq (O := O') (m₂ := m₃) h5 hds h6 (by simp; omega) hbind (n := n)
+  have same : ∀ {m₃}, b.In m₃ → ∀ a o, m[a]? = some o → a ≠ c → m₃[a]? = some o := fun h a o ha hn => by
+    obtain ⟨o', h1, h2, _⟩ := h.1 a o ha
+    rw [h1, h2 (by simpa [b] using hn)]
+  rcases hx : Eval.exec q f (((ps.map (·.1)).zip vs).reverse ++ (r, .strct us) :: ss.reverse) body with
+    _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
+  · trivial
+  · rcases hlast with ⟨_, rfl⟩ | ⟨rfl, ⟨s₁, s₂, rfl⟩, hΓ⟩
+    · dsimp only
+      rw [Eval.exec]
+      trivial
+    · obtain ⟨R', m₃, h, ⟨_, s'⟩, _⟩ := h
+      obtain ⟨us₂, ws₂, ts₂, a, c', hE, _, _, _, hu', hc', hf', _, hm'⟩ := s'.pointed hΓ
+      obtain rfl : c = c' := Option.some.inj hm'
+      have hss : Eval.evalIdents q E' [r] = some (.ok (([(r, .strct us₂)] : Eval.Env).map (·.2))) := by
+        simp [Eval.evalIdents, Eval.evalIdent, hE, Core.Res.andThen]
+      have hret := eval_ret_state q f s₁ s₂ (by simp) hss []
+      rw [Eval.evalList, List.nil_append] at hret
+      dsimp only
+      rw [Eval.exec, show [Expr.ident s₂ r] = [r].map (.ident s₂) from rfl, hret]
+      exact ⟨[], m₃, [], us₂, (inv O m₃).2.1 rfl h, rfl, .nil, ⟨ws₂, ts₂, hu', hc', hf'.any _⟩,
+        s'.base.1.length_le, same s'.base⟩
+  · obtain ⟨R', m₃, us₁, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain ⟨us₂, h, hr⟩ := (inv _ m₃).2.2 h hv
+    obtain ⟨c', x, us₃, hc', rfl, ws₃, ts₃, hu', hx', hf'⟩ := hs'
+    obtain rfl : c = c' := Option.some.inj hc'
+    exact ⟨us₂, m₃, vs', us₃, h, rfl, hr.fewer h6.copies ho, ⟨ws₃, ts₃, hu', hx', hf'.any _⟩, hm'.1.length_le, same hm'⟩
+  · obtain ⟨e, m₃, h, hp⟩ := h
+    exact ⟨e, m₃, (inv O m₃).1 h, hp⟩
+  · trivial
+  · trivial
+
+/-- Calls of the methods that only read the struct behind their receiver agree, when calls with
+less fuel do. -/
+theorem reader_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Distinct p)
+    (globals : ∀ r ∈ p.globals, (load S.start.store { addr := r.2.1 }).isSome)
+    (readers : ∀ T g fs ks rs, S.readers T g = some (fs, ks, rs) → BasicReader p q S T g fs ks rs) {f : Nat}
+    (ih : CallsAgree p q S f) : ReadersAgree p q S (f + 1) := by
+  intro T g fs ks rs hS
+  obtain ⟨h1, h2, h2', fn, r, te, ps, body, ds, ts, sp, Γ, h3, hfp, hte, hr1, hr2, hds, h4, h5, h6, h7,
+    h9, hps, hb⟩ := readers T g fs ks rs hS
+  refine ⟨h1, h2, h2', h6.copies, fn, h3, ?_⟩
+  generalize Eval.methodName T g = g at *
+  intro ss us vs ws m O c hm hf hsh hO hc hv
+  obtain ⟨xs, us', hu, hx, hfs⟩ := hc
+  have hl := hv.length
+  have hp := h9.length
+  have start : Vars p O m (S.passed g).reverse ss.reverse p.globals :=
+    .nil (fun r hr => load_isSome hm (globals r hr)) distinct hsh.reverse
+  let b : Base p (S.within g).start := ⟨m, [], hm, none, by simp, [], by simp,
+    by simp [Sigs.within], by simp [Sigs.within], by simp [Sigs.within], O, hf, O, O⟩
+  have s : State p b O m [[], (S.passed g).reverse] ss.reverse [[], p.globals] :=
+    ⟨by simpa using start, .function (c := []) (fun x k hx =>
+        have ⟨_, _, _, _, _, _, _, _, _, _, ht⟩ := hsh.reverse.value hx
+        ht.copies) .empty,
+      ⟨.of_prefix (List.prefix_refl _), by simp [ArraysBut, b]⟩, by simp,
+      .start b rfl (by simp [b]) (Nat.le_refl _) (by simpa using hsh.copies) (fun _ h => h)
+        (globals_apart globals hf)⟩
+  have hpr : ∀ x ∈ fn.params, (S.within g).start.shared.lookup x.1 = none := fun x hx => by
+    rw [Sigs.within, lookup_reverse hsh.nodup]
+    exact hps x hx
+  rw [hfp] at hpr
+  obtain ⟨R₁, m₁, hd, s, _⟩ := s.declareAny (k := .point T fs .read) hr1 ⟨hr2, hpr _ List.mem_cons_self⟩
+    (.point (t := .ptr (.named T)) rfl hu hx hfs hO) ⟨rfl, rfl, _, hu, hfs.typed⟩ (by
+      intro d hd
+      obtain rfl : d = (c, .struct .read) := by simpa [ownRef] using hd
+      exact ⟨hO, trivial, nofun, by rw [owners_copies (by simpa using hsh.copies)]; simp⟩)
+  obtain ⟨R, m₂, hbind, s⟩ := params_agree (S := S.within g) h9 (fun x hx => hpr x (List.mem_cons_of_mem _ hx))
+    (hv.mono (.of_prefix (declare_prefix hd))) s
+  have hbind : bindParams p [[], p.globals] (fn.params.zip
+      (((.ptr (some { addr := c }), .ptr (.named T)) :: ws).map some)) m = some (.ok R, m₂) := by
+    rw [hfp, List.map_cons, List.zip_cons_cons, bindParams]
+    simp only [hte, show assignable p (.ptr (.named T)) (.ptr (some { addr := c }), .ptr (.named T)) =
+      some (.ptr (some { addr := c })) by simp [assignable, under_ptr], ofOption, pure_bind]
+    rw [bind_apply, hd]
+    exact hbind
+  obtain ⟨n, h⟩ := code_agrees (S := S.within g) hw ih hb s
+  refine ⟨n + 1, ?_⟩
+  have hls : ss.length = (S.passed g).length := by simpa using congrArg List.length hsh.names
+  have hzip : (((S.passed g).map (·.1) ++ fn.params.map (·.1)).zip (ss.map (·.2) ++ .strct us :: vs)).reverse =
+      ((ps.map (·.1)).zip vs).reverse ++ (r, .strct us) :: ss.reverse := by
+    rw [zip_params hsh.names, hfp]
+    simp
+  have hlen : fn.params.length = vs.length + 1 := by rw [hfp]; simp; omega
+  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq, List.length_cons,
+    hlen, not_true_eq_false, if_false, eval_block, hzip]
+  simp only [evalCode, runCode] at h
+  have inv := fun O' m₃ => invoke_eq (O := O') (m₂ := m₃) h5 hds h6 (by simp; omega) hbind (n := n)
+  rcases hx : Eval.exec q f (((ps.map (·.1)).zip vs).reverse ++ (r, .strct us) :: ss.reverse) body with
+    _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
+  · trivial
+  · trivial
+  · obtain ⟨R', m₃, us₁, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
+    obtain rfl : ss' = [] := by simpa [Sigs.within] using ((Base.given ⟨rfl, rfl⟩).mp hs').names
+    rw [List.map_nil, List.append_nil]
+    obtain ⟨us₂, h, hr⟩ := (inv _ m₃).2.2 h hv
+    exact ⟨us₂, m₃, h, ⟨vs', rfl, hr.fewer h6.copies ho⟩, hm'.1.prefix⟩
+  · obtain ⟨e, m₃, h, hp⟩ := h
+    exact ⟨e, m₃, (inv O m₃).1 h, hp⟩
+  · trivial
+  · trivial
+
 /-- Calls of basic functions and methods agree, in each store that has what the package has
 after it started, up to the values of the variables that code changes. The functions
 of `S.writers` change these variables, and those of `S.funcs` do not. -/
@@ -542,22 +826,33 @@ theorem calls_agree (hw : p.impl.width = 64) {q : Eval.Program} (arrays : S.star
     (methods : ∀ T g ks rs, S.methods T g = some (ks, rs) → BasicMethod p q S T g ks rs)
     (valid : ∀ a ∈ S.start.changes, a < S.start.store.length)
     (state : ∀ x r, (S.state.lookup x).isSome → p.globals.lookup x = some r → r.1 ∈ S.start.changes)
-    (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs) :
+    (writers : ∀ g ks rs, S.writers g = some (ks, rs) → BasicWriter p q S g ks rs)
+    (lenders : ∀ T g fs ks rs, S.lenders T g = some (fs, ks, rs) → BasicLender p q S T g fs ks rs)
+    (readers : ∀ T g fs ks rs, S.readers T g = some (fs, ks, rs) → BasicReader p q S T g fs ks rs)
+    (makers : ∀ g ks T fs, S.makers g = some (ks, T, fs) → BasicMaker p q S g ks T fs) :
     ∀ f, CallsAgree p q S f := by
   intro f
   have names := names_agree arrays names ints
   induction f with
   | zero =>
-    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, fun T g ks k hS => ?_, converts, fun g ks k hS => ?_⟩
+    refine ⟨names, structs, len, imports, slices, fun g ks k hS => ?_, ⟨fun T g ks k hS => ?_, fun T g fs ks rs hS => ?_, fun T g fs ks rs hS => ?_,
+        fun g ks T fs hS => ?_⟩, converts, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', _, fn, _, _, _, _, _, _, h3, _⟩ := writers g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     · obtain ⟨h1, h2, h2', fn, h3, _⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    · obtain ⟨h1, h2, h2', fn, _, _, _, _, _, _, _, _, _, h3, _, _, _, _, _, _, _, _, h6, _⟩ := lenders T g fs ks rs hS
+      exact ⟨h1, h2, h2', h6.copies, fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    · obtain ⟨h1, h2, h2', fn, _, _, _, _, _, _, _, _, h3, _, _, _, _, _, _, _, h6, _⟩ := readers T g fs ks rs hS
+      exact ⟨h1, h2, h2', h6.copies, fn, h3, fun _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
+    · obtain ⟨h1, h2, h3, fn, _, _, _, _, hfn, _⟩ := makers g ks T fs hS
+      exact ⟨h1, h2, h3, fn, hfn, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
     obtain ⟨h1, h2, h2', h2'', fn, h3, _⟩ := funcs g ks k hS
     exact ⟨h1, h2, h2', h2'', fn, h3, fun _ _ _ _ _ _ _ _ _ => ⟨0, trivial⟩⟩
   | succ f ih =>
     refine ⟨names, structs, len, imports, slices,
-      writer_calls hw distinct globals valid state writers ih, fun T g ks k hS => ?_, converts, fun g ks k hS => ?_⟩
+      writer_calls hw distinct globals valid state writers ih, ⟨fun T g ks k hS => ?_, lender_calls hw distinct globals lenders ih,
+        reader_calls hw distinct globals readers ih, maker_calls hw distinct globals makers ih⟩, converts, fun g ks k hS => ?_⟩
     · obtain ⟨h1, h2, h2', fn, h3, hb⟩ := methods T g ks k hS
       exact ⟨h1, h2, h2', fn, h3, body_agrees hw distinct globals ih hb⟩
     · obtain ⟨h1, h2, h2', h2'', fn, h3, hb⟩ := funcs g ks k hS

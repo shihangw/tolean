@@ -6,8 +6,8 @@ import tolean.Go.Proof.RunHeld
 The two interpreters agree on basic statements.
 
 When basic code (`BasicCode`) starts in related states and calls agree,
-`Spec/Run.lean` has a fuel with which it ends as `Spec/Eval.lean` does, in
-related states and with the same value returned, or both have the same panic
+each outcome of `Spec/Eval.lean` has a match in `Spec/Run.lean` with some fuel.
+The runs end in related states with related results, or both have the same panic
 (`code_agrees`). By `grows`, every larger fuel gives the same end.
 -/
 namespace tolean.Go.Run
@@ -124,6 +124,180 @@ theorem exec_compound (n : Nat) (R : Env) (sp : Span) {op : String} (l e : Expr)
 theorem operand_mono (R : Env) (e : Expr) : Mono (operand p · R e) :=
   Le.of_succ fun n => (grows p n).operand R e
 
+/-- The field of a struct that a variable points to, in both interpreters. -/
+theorem State.pointField {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String}
+    {ks : List (String × Kind)} {ac : Access} {k : Kind} (hx : Γ.flatten.lookup x = some (.point T ks ac))
+    (hf : ks.lookup f = some k) (sl sx : Span) :
+    ∃ a t c ts u v w, R.flatten.lookup x = some (a, t) ∧ load m { addr := a } = some (.ptr (some { addr := c })) ∧
+      under p (.named T) = some (.strct ts) ∧ ts.lookup f = some u ∧
+      operand p 2 R (.selector sl (.ident sx x) f) m = some (.ok (.target (some { addr := c }) [.field f] u), m) ∧
+      (Operand.target (some { addr := c }) [.field f] u).read p m = some (.ok (w, u), m) ∧
+      Eval.eval q fuel E (.selector sl (.ident sx x) f) = some (.ok v) ∧ Has p O m k v w u := by
+  obtain ⟨vs, ws, ts, a, c, hE, hR, hl, h1, hu, hc, hfs, hO, _⟩ := s.pointed hx
+  obtain ⟨v, w, u, hv, hw, ht, _, hh⟩ := hfs.lookup hf
+  refine ⟨a, _, c, ts, u, v, w, hR, hl, hu, ht, ?_, ?_, ?_, hh⟩
+  · have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] (.ptr (.named T))) := by
+      unfold operand
+      simp [h1, find_eq, hR]
+    rw [operand, hx]
+    simp [Operand.type, Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply,
+      hl, hu, ht, under_ptr]
+  · have hr : load m { addr := c, path := [.field f] } = some w := by
+      simp [load, hc, Memory.Val.get, Memory.Val.child, hw]
+    simp [Operand.read, Operand.locate, partOf, Part.steps, ofRes, reads, ofOption, bind_apply, hr, Core.Res.andThen]
+  · have : Eval.eval q fuel E (.ident sx x) = some (.ok (.strct vs)) := by
+      eval_left
+      simp only [Eval.evalIdent, hE]
+    eval_left
+    simp only [this, Core.Res.andThen, Eval.fieldOf, hv, Core.Res.lift]
+
+/-- The field `f` of the struct of `x`, as a place. It stays the same place while a call
+changes the variables `ss`. -/
+theorem State.settable (q : Eval.Program) {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {x f T : String} {fs : List (String × Kind)}
+    {k : Kind} (hx : S.Settable (Γ.flatten.lookup ·) x T fs) (hd : (fs.map (·.1)).Nodup) (hf : fs.lookup f = some k)
+    (sl sx : Span) :
+    ∃ o, operands p 3 R [.selector sl (.ident sx x) f] m = some (.ok [o], m) ∧
+      ∀ {m' : Store} {Γ' : Ctx} {E' : Eval.Env}, State p b O m' Γ' E' R →
+        Γ'.flatten.lookup x = Γ.flatten.lookup x → Steady Γ R m m' →
+        ∀ {k' : Kind} {v : Eval.Val} {w : Memory.Val} {u : Ty}, Has p O m' k' v w u → Takes k k' →
+          ∃ vs m₂, E'.lookup x = some (.strct vs) ∧ (vs.lookup f).isSome ∧
+            o.assign p (w, u) m' = some (.ok (), m₂) ∧
+            State p b O m₂ Γ' (E'.set x (.strct (vs.map fun (g, u) => (g, if g == f then v else u)))) R := by
+  rcases hx with ⟨ac, hx, hac⟩ | ⟨hx, hw⟩
+  · dsimp only at hx
+    obtain ⟨a, t, c, ts, u, _, _, hR, hl, hu, ht, hop, _⟩ := s.pointField (q := q) (fuel := 0) hx hf sl sx
+    refine ⟨.target (some { addr := c }) [.field f] u, ?_, fun s' hΓ hst => fun hv hk => ?_⟩
+    · rw [operands, bind_apply, hop]
+      simp [operands]
+    obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ := s'.assignPoint (hΓ.trans hx) hac hd hf hR
+      ((hst x T fs ac _ hx hR).trans hl) hv hk
+    obtain rfl : ts = ts' := by simpa [hu] using hu'
+    obtain rfl : u = u' := by simpa [ht] using ht'
+    exact ⟨vs, m₂, hE', hs', hm, s'⟩
+  · dsimp only at hx
+    obtain ⟨vs, a, ts, t, _, _, hR, T', hu, hT, _⟩ := s.assignField (k' := k) hx hw hd hf
+    refine ⟨.place { addr := a } [.field f] T', ?_, fun s' hΓ _ => fun {k'} _ _ _ hv hk => ?_⟩
+    · have h1 : x ≠ "_" := (s.vars.find hx (by simp)).1
+      have hx : operand p 1 R (.ident sx x) = pure (.place { addr := a } [] t) := by
+        unfold operand
+        simp [h1, find_eq, hR]
+      rw [operands, operand, hx]
+      simp [Operand.type, Operand.part, hu, hT, ofOption, operands]
+    · obtain ⟨vs', a', ts', t', hE, hs, hR', T'', hu', hT', h⟩ := s'.assignField (k' := k') (hΓ.trans hx) hw hd hf
+      obtain ⟨rfl, rfl⟩ : a = a' ∧ t = t' := by simpa [hR] using hR'
+      obtain rfl : ts = ts' := by simpa [hu] using hu'
+      obtain rfl : T' = T'' := by simpa [hT] using hT'
+      obtain ⟨m₂, hm, s'⟩ := h hv hk
+      exact ⟨vs', m₂, hE, hs, hm, s'⟩
+
+theorem hide_lookup {x : String} : ∀ {ts : List String} {Γ : Ctx}, x ∉ ts →
+    (Γ.hide ts).flatten.lookup x = Γ.flatten.lookup x
+  | [], _, _ => rfl
+  | t :: ts, Γ, h => by
+    rw [List.mem_cons, not_or] at h
+    rw [Ctx.hide, hide_lookup h.2, Ctx.declare_flatten, List.lookup_cons, beq_eq_false_iff_ne.mpr h.1]
+
+theorem pushAll_lookup {x : String} : ∀ {bs : List (String × Eval.Val)} {E : Eval.Env}, x ∉ bs.map (·.1) →
+    (Eval.pushAll bs E).lookup x = E.lookup x
+  | [], _, _ => rfl
+  | (y, v) :: bs, E, h => by
+    rw [List.map_cons, List.mem_cons, not_or] at h
+    change (Eval.pushAll bs ((y, v) :: E)).lookup x = _
+    rw [pushAll_lookup h.2, List.lookup_cons, beq_eq_false_iff_ne.mpr h.1]
+
+/-- `x.f = g(…)`. -/
+theorem field_writer {q : Eval.Program} {fuel : Nat} (calls : CallsAgree p q S fuel) {Γ : Ctx} {R : Env}
+    (s : State p b O m Γ E R) {sp s₁ sl sx : Span} {x f T r : String} {e : Expr} {fs : List (String × Kind)}
+    {k k' : Kind} {ts V : List String} (hx : S.Settable (Γ.flatten.lookup ·) x T fs) (hd : (fs.map (·.1)).Nodup)
+    (hf : fs.lookup f = some k) (hk : Takes k k') (hr : r ≠ "_") (hrs : S.start.shared.lookup r = none)
+    (hxr : x ∉ r :: ts) (hh : S.Hides V [r] ts) (h : ChangingCall S (Γ.flatten.lookup ·) e V [k']) :
+    ∃ n, Ends p b κ Γ (Γ.hide (r :: ts)) R
+      (Eval.exec q fuel E (.assign sp ":=" ([r].map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
+        (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) f] [.ident s₁ r]])))
+      (exec p n R (.assign sp "=" [.selector sl (.ident sx x) f] [e]) m) := by
+  have hshared : ∀ t ∈ r :: ts, S.start.shared.lookup t = none := by
+    rintro t (_ | ⟨_, ht⟩)
+    · exact hrs
+    · exact (hh.2.2.2.1 t ht).2.2
+  have hcall := changing_agrees calls s h
+  have hpos' := List.length_pos_iff.mpr h.nonempty
+  have h2 : 2 ≤ ([r] ++ ts).length := by
+    rw [List.length_append, hh.1, List.length_singleton]
+    omega
+  obtain ⟨o, hos, hset⟩ := s.settable q hx hd hf sl sx
+  refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
+  refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+    (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨3, hos⟩ ?_
+  refine Called.ends hcall (xs := [r] ++ ts) (F := fun vs =>
+      if ([r] ++ ts).any (fun x => x != "_" && (E.lookup x).isSome) then none
+      else Eval.exec q fuel (Eval.pushAll (Eval.bindings ([r] ++ ts) vs) E)
+        (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) f] [.ident s₁ r]]))
+    (by simp) (by simp [hh.1, Nat.add_comm]) ?_ (fun _ => fun _ => .refl _)
+    fun us m' vs ss E' hres hs h1 s' hst => ?_
+  · rw [Eval.exec, eval_defineAll q fuel E sp _ (lhsNames_append (lhsNames_idents s₁ [r]) (lhsNames_idents s₁ _)) h2]
+    rcases Eval.assignValues q fuel E _ _ with _ | _ | vs
+    · rfl
+    · rfl
+    · simp only [Eval.withValues]
+      split <;> rfl
+  · cases hres with | @cons _ v w t _ _ _ hv hres =>
+    cases hres
+    dsimp only
+    split
+    · exact ⟨0, trivial⟩
+    rw [exec_append, define_backs q fuel s₁ hs hh rfl h1]
+    dsimp only
+    have hlen : ts.length = (ss.map (·.2)).length := by
+      have := congrArg List.length hs
+      simp only [List.length_map] at this ⊢
+      rw [hh.1, this]
+    have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
+    have hb : Eval.bindings [r] [v] = [(r, v)] := by simp [Eval.bindings, hr]
+    have hrt : r ∉ ts := fun ht => (hh.2.2.2.1 r ht).1 (by simp)
+    have hrv : (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll (Eval.bindings [r] [v]) E')).lookup r = some v := by
+      rw [pushAll_lookup (by rw [hfst]; exact hrt), hb]
+      simp [Eval.pushAll]
+    have s'' := s'.hideAll (bs := (r, v) :: ts.zip (ss.map (·.2))) (by rw [List.map_cons, hfst]; exact hshared)
+    rw [List.map_cons, hfst] at s''
+    rw [exec_setField q fuel sp sl sx s₁ hrv, hb]
+    obtain ⟨us, m₂, hE, hsome, ha, s₂⟩ := hset s'' (hide_lookup hxr) hst hv hk
+    refine ⟨0, ?_⟩
+    have hE : (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll [(r, v)] E')).lookup x = some (.strct us) := hE
+    simp only [Eval.setField, hE, Option.bind_eq_bind, Option.bind_some, hsome, if_true, Option.map_some]
+    exact ⟨R, m₂, by simp [assignAll, map_apply, ha], ⟨_, s₂⟩, hide_extends⟩
+
+/-- `x.f = x.f + e` in `Spec/Eval.lean` does what `x.f += e` does. `y` gives the value of `e`. -/
+theorem compound_point {q : Eval.Program} {fuel : Nat} {Γ : Ctx} {R : Env} (hs : State p b O m Γ E R) {x f T sym : String}
+    {ks : List (String × Kind)} {ac : Access} {k k' : Kind} {o : BinOp}
+    (hx : Γ.flatten.lookup x = some (.point T ks ac)) (hac : ac ≠ .read)
+    (hd : (ks.map (·.1)).Nodup) (hf : ks.lookup f = some k) (ho : BinOp.ofString? sym = some o)
+    (hk : opKind o k k' = some k) {sp sb sl sx : Span} {e : Expr} {y : Nat → M TVal}
+    (hb : ∃ n, Evals p O k' m (Eval.eval q fuel E e) (y n)) (hy : Mono y) :
+    ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q fuel E (.assign sp "=" [.selector sl (.ident sx x) f]
+        [.binary sb sym (.selector sl (.ident sx x) f) e]))
+      ((operand p n R (.selector sl (.ident sx x) f) >>= fun o => o.read p >>= fun old =>
+        (y n >>= fun v => binary p sym old v) >>= fun w => o.assign p w >>= fun _ => pure (.normal, R)) m) := by
+  obtain ⟨a, t, c, ts, u, v₀, w₀, hR, hl, hu, ht, hop, hr, hE, h₀⟩ := hs.pointField (q := q) (fuel := fuel) hx hf sl sx
+  rw [Eval.execStmt, Eval.eval_strict q fuel E sb ho (by rintro rfl; simp [opKind] at hk)
+    (by rintro rfl; simp [opKind] at hk), hE]
+  refine run_step Ends.stable (operand_mono R _) (fun _ _ _ le => .bind (.refl _) fun _ =>
+    .bind (.bind (hy le) fun _ => .refl _) fun _ => .refl _) ⟨2, hop⟩ ?_
+  refine run_step Ends.stable (const_mono _) (fun _ _ _ le =>
+    .bind (.bind (hy le) fun _ => .refl _) fun _ => .refl _) ⟨0, hr⟩ ?_
+  have hrun : ∃ n, Evals p O k m
+      ((Eval.eval q fuel E e).andThen fun v => Eval.operate o v₀ v) (y n >>= fun v => binary p sym (w₀, u) v) :=
+    Runs.bind (g := fun _ v => binary p sym (w₀, u) v) hb hy (fun _ => const_mono _)
+      fun v w m' hm hv => ⟨0, (binary_agrees ho hk (h₀.mono (.of_prefix hm)) hv).evals⟩
+  refine Ends.value hrun (fun le => .bind (hy le) fun _ => .refl _) (fun _ => const_mono _)
+    fun v w m' hm hv => ?_
+  obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
+    (hs.grow hm).assignPoint hx hac hd hf hR (load_prefix hm hl) hv (.inl rfl)
+  obtain rfl : ts = ts' := by simpa [hu] using hu'
+  obtain rfl : u = u' := by simpa [ht] using ht'
+  refine ⟨0, ?_⟩
+  simp only [hE', Eval.setField, hs', Option.bind_eq_bind, Option.bind_some, if_true]
+  exact ⟨R, m₂, by simp [map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+
 theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} (e : Expr)
     {t : Ty} (hT : typeOf p te = some t) :
     exec p (n + 2) R (.decl sp (.mk sg "var" [.value sv [x] (some te) [e]])) =
@@ -167,14 +341,14 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
     · obtain ⟨R', m', h₁, hi⟩ := h₁
       exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
-  | @defineCall Γ Γ₂ sp s₁ ls e names ts ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
+  | @defineCall Γ Γ₂ sp s₁ ls e names ts V ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
     intro O b m E R s
     obtain ⟨n₁, h₁⟩ := define_writer (κ := κ) hw calls s hl h0 hk hc hd hn hh h sp s₁
     simp only [evalCode, runCode] at ih ⊢
     rw [← List.cons_append, exec_append]
     refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
     rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s₁)) [e] ::
-      backs s₁ (S.state.map (·.1)) ts) with _ | o <;> rw [hx]
+      backs s₁ V ts) with _ | o <;> rw [hx]
     · exact ⟨0, trivial⟩
     · rw [hx] at h₁
       rcases define_ends q f sp s₁ e (lhsNames_append hl (lhsNames_idents s₁ ts))
@@ -185,20 +359,34 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact ⟨n₂, h₂.after he⟩
       · obtain ⟨e, m', h₁, hp⟩ := h₁
         exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
-  | @retCall Γ sp s₁ e rs ts ks ss ss' h0 hk hd hbl hh h hT =>
+  | @fieldCall Γ Γ₂ sp s₁ sl sx x g T r e fs k k' ts V ss ss' hx hd hf hk hr hrs hxr hh h _ ih =>
     intro O b m E R s
-    obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT sp s₁ ss
+    obtain ⟨n₁, h₁⟩ := field_writer (κ := κ) (sp := sp) (s₁ := s₁) (sl := sl) (sx := sx) calls s hx hd hf hk hr hrs hxr hh h
+    simp only [evalCode, runCode] at ih ⊢
+    rw [← append_one, ← List.cons_append, exec_append]
+    refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
+    rcases hx : Eval.exec q f E (.assign sp ":=" ([r].map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
+      (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) g] [.ident s₁ r]])) with _ | o <;> rw [hx]
+    · exact ⟨0, trivial⟩
+    · rw [hx] at h₁
+      rcases field_ends q f sp s₁ sl sx (two_names (names := [r]) (by simp) h hh.1) hx with ⟨E', rfl⟩ | ⟨v, rfl⟩
+      · obtain ⟨R', m', h₁, ⟨_, s'⟩, he⟩ := h₁
+        refine run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ?_
+        obtain ⟨n₂, h₂⟩ := ih s'
+        exact ⟨n₂, h₂.after he⟩
+      · obtain ⟨e, m', h₁, hp⟩ := h₁
+        exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
+  | @retCall Γ sp s₁ e rs ts V W ks ss ss' h0 hk hd hbl hh h hT hW hfree =>
+    intro O b m E R s
+    obtain ⟨n₁, h₁⟩ := ret_writer (κ := κ) calls s h0 hk hd hbl hh h hT hW hfree sp s₁ ss
     simp only [evalCode, runCode]
     refine run_shift ?_ 1 fun n => execList_eq n R _ ss'
     rcases hx : Eval.exec q f E (.assign sp ":=" (rs.map (.ident s₁) ++ ts.map (.ident s₁)) [e] ::
-        (backs s₁ (S.state.map (·.1)) ts ++
-          .ret sp (rs.map (.ident s₁) ++ (S.state.map (·.1)).map (.ident s₁)) :: ss)) with _ | o <;> rw [hx]
+        (backs s₁ V ts ++ .ret sp (rs.map (.ident s₁) ++ W.map (.ident s₁)) :: ss)) with _ | o <;> rw [hx]
     · exact ⟨0, trivial⟩
     · rw [hx] at h₁
       rcases retCall_ends q f sp s₁ e (lhsNames_append (lhsNames_idents s₁ rs) (lhsNames_idents s₁ ts))
-        (two_names h0 h hh.1) _ ts (by
-          have := two_names h0 h (ts := S.state.map (·.1)) (by simp)
-          simpa using this) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
+        (two_names h0 h hh.1) _ ts (by simp [h0]) ss hx with ⟨v, rfl⟩ | ⟨v, rfl⟩
       · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
         exact run_step Ends.stable (exec_mono R _) (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
       · obtain ⟨e, m', h₁, hp⟩ := h₁
@@ -222,7 +410,7 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine Ends.value (evalMulti_agrees calls s.frozen hb) (evalMulti_mono R _)
       (fun _ => const_mono _) fun v ws m' hm hv => ?_
     obtain ⟨w, t, rfl, hv⟩ := hv
-    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.outer, [v], [], fun _ h => h, rfl, hκ ▸ .cons hk hv .nil, hr ▸ .empty⟩
+    exact ⟨0, R, m', _, rfl, s.base.grow hm, b.kept O m, [v], [], fun _ => .inl, rfl, hκ ▸ .cons hk hv .nil, Base.given_empty hr⟩
   | @rets Γ sp es ks hr h ht' =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -236,30 +424,83 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
         exact Ends.values (Runs.multi (list_agrees s.frozen h1
             fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
           (fun _ => const_mono _) fun vs ws m' hm hv =>
-            ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+            ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
     | call h0 hS hC hΓ h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (results_agree calls s.frozen hS hC hΓ h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
     | method h0 hS hC hr' hx h1 h2 ha ht =>
       rw [Eval.execStmt]
       refine Ends.value (method_results calls s.frozen hS hC hr' hx h1 h2 ha ht) (evalMulti_mono R _)
         (fun _ => const_mono _) fun v ws m' hm hv => ?_
       obtain ⟨vs, rfl, hv⟩ := hv
-      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, [], fun _ h => h, by simp, hv.take ht'.1 ht'.2, hr ▸ .empty⟩
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
+    | reader h0 hS hC hx h1 h2 ha ht =>
+      rw [Eval.execStmt]
+      refine Ends.value (reader_results calls s.frozen hS hC hx h1 h2 ha ht) (evalMulti_mono R _)
+        (fun _ => const_mono _) fun v ws m' hm hv => ?_
+      obtain ⟨vs, rfl, hv⟩ := hv
+      exact ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, [], fun _ => .inl, by simp, hv.take ht'.1 ht'.2, Base.given_empty hr⟩
   | @retState Γ sp s' es ks hr hret hl hb ht =>
     intro O b m E R s
     simp only [evalCode, runCode]
     refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
       fun n => by rw [exec]
-    obtain ⟨ss, hss, hsh⟩ := s.env.state q hret.1 hret.2
+    obtain ⟨ss, hss, hsh⟩ := s.env.state q hret.1 hret.2.1
     rw [eval_ret_state q f sp s' (by simpa using hr) hss es]
     exact Ends.values (Runs.multi (list_agrees s.frozen hl
         fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
       (fun _ => const_mono _) fun vs ws m' hm hv =>
-        ⟨0, R, m', ws, rfl, s.base.grow hm, b.outer, vs, ss, fun _ h => h, rfl, hv.take ht.1 ht.2, (hsh hm).fewer s.own.outer⟩
+        ⟨0, R, m', ws, rfl, s.base.grow hm, b.kept O m, vs, ss, fun _ => .inl, rfl, hv.take ht.1 ht.2, (Base.given hret.2.2).mpr ((hsh hm).fewer s.kept_fewer)⟩
+  | @retLent Γ sp s' es ks r T fs hr hmk hx hl hb ht =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    refine run_shift (y := fun n => evalMulti p n R es >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    obtain ⟨us, _, _, _, _, hE, _⟩ := s.pointed hx
+    have hss : Eval.evalIdents q E [r] = some (.ok (([(r, .strct us)] : Eval.Env).map (·.2))) := by
+      simp [Eval.evalIdents, Eval.evalIdent, hE, Core.Res.andThen]
+    rw [show [Expr.ident s' r] = [r].map (.ident s') from rfl, eval_ret_state q f sp s' (by simp) hss es]
+    refine Ends.values (Runs.multi (list_agrees s.frozen hl
+        fun i h h' _ env => eval_agrees calls (hb i h h') env)) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun vs ws m' hm hv => ?_
+    obtain ⟨us', ws', ts', a, c, hE', _, _, _, hu, hc, hf, hO, hm⟩ := (s.grow hm).pointed hx
+    obtain rfl : us' = us := by simpa [hE] using hE'.symm
+    exact ⟨0, R, m', ws, rfl, s.base.grow ‹_›, b.kept O m, vs, _, fun _ => .inl, rfl, hv.take ht.1 ht.2, by
+      rw [Base.Given, hmk, hr]
+      exact ⟨c, r, us', hm, rfl, ws', ts', hu, hc, hf.any _⟩⟩
+  | @retPoint Γ sp s' x T fs hmk hκ hx =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    obtain ⟨us, ws, ts, a, c, hE, hR, hl, _, hu, hc, hf, hO, hmine⟩ := s.pointed hx
+    obtain ⟨_, _, a', t', _, hR', _, _, ho, hr⟩ := s.find hx (by simp) s' 0
+    obtain ⟨rfl, rfl⟩ : a = a' ∧ .ptr (.named T) = t' := by simpa [hR] using hR'
+    have hw := load_var.mp hl
+    refine ⟨4, ?_⟩
+    rw [Eval.execStmt]
+    eval_left
+    simp only [Eval.evalIdent, hE]
+    refine ⟨R, m, [(.ptr (some { addr := c }), .ptr (.named T))], ?_, s.base, O, [.strct us], [], s.own.outer, rfl,
+      hκ ▸ .cons (.inl rfl) (.point rfl hu hc hf hO) .nil, ?_⟩
+    · simp [exec, evalMulti, stripParens, eval, ho, bind_apply, Operand.read, Operand.locate, partOf, Part.steps, ofRes,
+        reads, ofOption, hl]
+    · rw [Base.Given, hmk]
+      exact ⟨rfl, hκ, c, hmine, rfl⟩
+  | @retNew Γ sp e e' T fs hmk hκ h =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    refine run_shift (y := fun n => evalMulti p n R [e'] >>= fun vs => pure (.ret vs, R)) ?_ 1
+      fun n => by rw [exec]
+    refine Ends.value (struct_agrees calls s.frozen h) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨c, us, h1, rfl, rfl, ws, ts, hu, hc, hf⟩ := hv
+    refine ⟨0, R, m', _, rfl, s.base.grow hm, fun a => b.outer a ∨ a = c, [.strct us], [], fun _ => .inl, rfl,
+      hκ ▸ .cons (.inl rfl) (.point rfl hu hc (hf.any _) (.inr rfl)) .nil, ?_⟩
+    rw [Base.Given, hmk]
+    exact ⟨rfl, hκ, c, Nat.le_trans s.base.1.length_le h1, rfl⟩
   | @defineAll Γ sp ls es names ks hl hk hc hd hn h =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -295,10 +536,10 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     simp only [assignAll, hop, h1, bne_self_eq_false, Bool.false_eq_true, if_false, pure_bind]
     rw [bind_apply, h2]
     rfl
-  | @assignCall Γ sp s₁ ls e names ks ks' hl h0 hk hn hd h ht =>
+  | @assignCall Γ sp s₁ ls e names V ks ks' hl h0 hk hn hd h ht =>
     intro O b m E R s
     exact assign_writer calls s hl h0 hk (targets hk hn) hd h ht sp s₁
-  | @exprCall Γ sp s₁ e ks h =>
+  | @exprCall Γ sp s₁ e V ks h =>
     intro O b m E R s
     exact expr_writer calls s h sp s₁
   | brk =>
@@ -367,6 +608,73 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     refine ⟨0, ?_⟩
     simp only [hE, Eval.setField, hs, Option.bind_eq_bind, Option.bind_some, if_true]
     exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+  | @assignPoint Γ ac sp sl sx x g T e ks k k' hx hac hd hf hb hk =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    obtain ⟨a, t, c, ts, u, _, _, hR, hl, hu, ht, hop, _⟩ := s.pointField (q := q) (fuel := f) hx hf sl sx
+    have hos : operands p 3 R [.selector sl (.ident sx x) g] m =
+        some (.ok [.target (some { addr := c }) [.field g] u], m) := by
+      rw [operands, bind_apply, hop]
+      simp [operands]
+    refine run_shift ?_ 1 fun n => exec_assign n R sp _ e
+    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨3, hos⟩ ?_
+    refine Ends.value (s.uses_multi calls hb) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨w, u₁, rfl, hv⟩ := hv
+    obtain ⟨vs, ts', u', m₂, hE', hs', hu', ht', hm, s'⟩ :=
+      (s.grow hm).assignPoint hx hac hd hf hR (load_prefix hm hl) hv hk
+    obtain rfl : ts = ts' := by simpa [hu] using hu'
+    obtain rfl : u = u' := by simpa [ht] using ht'
+    refine ⟨0, ?_⟩
+    simp only [hE', Eval.setField, hs', Option.bind_eq_bind, Option.bind_some, if_true]
+    exact ⟨R, m₂, by simp [assignAll, map_apply, hm], ⟨_, s'⟩, .refl _ _⟩
+  | @compoundPoint Γ ac sp sb sl sx op x g T o e ks k k' hop hx hac hd hf hb hk =>
+    intro O b m E R s
+    obtain ⟨n1, n2, hop'⟩ := compound_op hop
+    simp only [evalCode, runCode]
+    refine run_shift ?_ 1 fun n => exec_compound n R sp _ e n1 n2
+    exact compound_point s hx hac hd hf hop' hk (s.uses calls hb) (eval_mono R e)
+  | @incDecPoint Γ ac sp sb sn sl sx op x g T raw ks hop hraw hx hac hd hf =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    have key : ∀ {sym : String} {o : BinOp}, BinOp.ofString? sym = some o → opKind o .int .const = some .int →
+        (op.dropEnd 1).toString = sym → (if op == "++" then "+" else "-") = sym →
+        ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E (.assign sp "=" [.selector sl (.ident sx x) g]
+          [.binary sb (op.dropEnd 1).toString (.selector sl (.ident sx x) g) (.lit sn .int raw)]))
+          (exec p n R (.incDec sp op (.selector sl (.ident sx x) g)) m) := by
+      intro sym o h1 h2 h3 h4
+      rw [h3]
+      refine run_shift (y := fun n => operand p n R (.selector sl (.ident sx x) g) >>= fun o => o.read p >>= fun old =>
+        ((pure (.int 1, .untypedInt) : M TVal) >>= fun v => binary p sym old v) >>= fun w =>
+          o.assign p w >>= fun _ => pure (.normal, R)) ?_ 1 fun n => by rw [exec]; simp [← h4]
+      refine compound_point s hx hac hd hf h1 h2 ⟨0, ?_⟩ (const_mono _)
+      eval_left
+      simp only [hraw]
+      exact ⟨_, m, rfl, .const (by simp [InRange]), List.prefix_refl _⟩
+    rcases hop with rfl | rfl
+    · exact key (sym := "+") (o := .add) rfl rfl (drop_one (b := "+") (by decide)) rfl
+    · exact key (sym := "-") (o := .sub) rfl rfl (drop_one (b := "-") (by decide)) rfl
+  | @definePoint Γ sp sx x T e e' ks h1 h2 hn hb =>
+    intro O b m E R s
+    simp only [evalCode, runCode]
+    rw [Eval.execStmt]
+    simp only [AssignKind.ofString?]
+    refine run_shift (y := fun n => evalMulti p n R [e'] >>= fun vs =>
+      assignAll p R ":=" [.ident sx x] [] vs) ?_ 1 fun n => by rw [exec]; simp
+    refine Ends.value (struct_agrees calls s.env hb) (evalMulti_mono R _)
+      (fun _ => const_mono _) fun v ws m' hm hv => ?_
+    obtain ⟨c, us, h3, rfl, rfl, ws, ts, hu, hc, hf⟩ := hv
+    have hnew := s.unused hm h3
+    have s := s.adopt hm h3 (List.getElem?_eq_some_iff.mp hc).1
+    have hv := Has.point (ac := .made) (O := fun a => O a ∨ a = c) (t := .ptr (.named T)) rfl hu hc (hf.any _) (.inr rfl)
+    obtain ⟨R', m₂, hd, s', he⟩ := s.declareAny (k := .point T ks .made) h1 h2 hv ⟨rfl, rfl, _, hu, hf.typed⟩ (by
+      intro d hd
+      obtain rfl : d = (c, .struct .made) := by simpa [ownRef] using hd
+      exact ⟨.inr rfl, hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
+    refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
+    simp [assignAll, s.head hn, Run.defaultType, assignable, under_ptr, ofOption, map_apply, hd]
   | @defineNew Γ sp sx x e k h1 h2 hn hm hb =>
     intro O b m E R s
     simp only [evalCode, runCode]
@@ -387,8 +695,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     have s := s.adopt hm hr₁ hr₂
     obtain ⟨R', m₂, hd', s', he⟩ := s.declareAny (k := .owned k) h1 h2 hv ht (by
       intro c hc
-      obtain rfl : c = (r.array.addr, true) := by simpa [ownRef] using hc
-      exact ⟨.inr rfl, hnew.2.1, hnew.2.2, hnew.1⟩)
+      obtain rfl : c = (r.array.addr, .slice) := by simpa [ownRef] using hc
+      exact ⟨.inr rfl, hnew.2.1, fun _ => hnew.2.2, hnew.1⟩)
     refine ⟨0, R', m₂, ?_, ⟨_, s'⟩, he⟩
     simp [assignAll, s.head hn, hd, ha, ofOption, map_apply, hd']
   | @assignNew Γ sp sx x e k hx hm hb =>

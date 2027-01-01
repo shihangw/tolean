@@ -419,7 +419,7 @@ theorem eval_rangeBoth (q : Eval.Program) (f : Nat) (E : Eval.Env) (sp sy sx s�
 
 /-- The arrays that the code can change: they belong to variables that no loop reads. -/
 def State.Loose (m : Store) (Γ : Ctx) (R : Env) (a : Nat) : Prop :=
-  (a, true) ∈ owners m Γ.flatten R.flatten
+  (a, .slice) ∈ owners m Γ.flatten R.flatten
 
 /-- `b` with the arrays of the store `m`. Those of `L` can change, and those of `O` belong to
 variables. -/
@@ -428,7 +428,7 @@ def Base.at (b : Base p S.start) (L O : Nat → Prop) (m : Store) : Base p S.sta
 
 theorem State.at {Γ : Ctx} {R : Env} (h : State p b O m Γ E R) : State p (b.at (State.Loose m Γ R) O m) O m Γ E R :=
   ⟨h.vars, h.names, ⟨h.base.1, fun _ _ _ h => h⟩, h.above,
-    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine, fun _ h _ => h⟩⟩
+    ⟨h.own.outer, h.own.fits, fun _ h _ => h, Nat.le_refl _, h.own.nodup, h.own.mine, fun _ h _ => h, h.own.apart⟩⟩
 
 /-- What a loop keeps in the store, when it also keeps the arrays that were
 there at its start and that belong to no variable. -/
@@ -444,7 +444,7 @@ theorem Closed.weaken {L O₁ : Nat → Prop} {Γ : Ctx} {R : Env} {x : Option E
     ⟨O', h.vars, h.names, grow h.base, h.above, h.own.outer, h.own.fits,
       fun a ha hn => hl a (h.own.loose a ha (Nat.lt_of_lt_of_le hn hg)) hn,
       Nat.le_trans hg h.own.grown, h.own.nodup, h.own.mine,
-      fun a ha hn => ho₁ a (h.own.older a ha (Nat.lt_of_lt_of_le hn hg)) hn⟩
+      fun a ha hn => ho₁ a (h.own.older a ha (Nat.lt_of_lt_of_le hn hg)) hn, h.own.apart⟩
   rcases x with _ | ⟨E' | v | v | E' | E'⟩
   · trivial
   · obtain ⟨m', h, s⟩ := h; exact ⟨m', h, st s⟩
@@ -491,8 +491,8 @@ theorem exec_range (hw : p.impl.width = 64) (n : Nat) (R : Env) (sp : Span) (k v
   | some v => rfl
 
 /-- The code can change an array, or it cannot. -/
-theorem one_flag {l : List (Nat × Bool)} (hn : (l.map (·.1)).Nodup) {a : Nat} (h1 : (a, true) ∈ l)
-    (h2 : (a, false) ∈ l) : False := by
+theorem one_flag {l : List (Nat × Hold)} (hn : (l.map (·.1)).Nodup) {a : Nat} (h1 : (a, .slice) ∈ l)
+    (h2 : (a, .held) ∈ l) : False := by
   induction l with
   | nil => cases h1
   | cons c l ih =>
@@ -577,7 +577,7 @@ theorem range_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       refine ⟨vs, ws, r', u, t, h1, h2, hu, hk, hb, hr, hes, hap _ ?_, fun a h => ((s.grow hm).own.mine _ h).1⟩
       rintro c rfl hc
       obtain rfl : w = .slice (some c) := by cases hh; rfl
-      have h2 : (c.array.addr, false) ∈ owners m' Γ.flatten R.flatten :=
+      have h2 : (c.array.addr, .held) ∈ owners m' Γ.flatten R.flatten :=
         owners_mem (s.grow hm).vars hs hR (by simp [load_prefix hm hl, ownRef])
       exact one_flag (s.grow hm).own.nodup hc h2
   obtain ⟨n, hN⟩ := hN

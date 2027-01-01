@@ -85,6 +85,64 @@ theorem method_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht)) 1
     fun n => evalMulti_method n R s s' x g args
 
+/-- The same for a method that reads the struct of `x` through a pointer. -/
+theorem reader_results {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {s s' s'' : Span} {x T g : String}
+    {fs : List (String × Kind)} {args : List Expr} {as as' ks : List Kind}
+    (hS : S.readers T g = some (fs, as, ks)) (hC : S.Callable (Eval.methodName T g)) (hx : S.Readable Γ x T fs)
+    (h1 : args.length = as.length) (h2 : as'.length = as.length)
+    (ha : ∀ i (h : i < args.length) (h' : i < as'.length), Basic S Γ args[i] as'[i])
+    (ht : ∀ i (h : i < as.length) (h' : i < as'.length), Takes as[i] as'[i]) :
+    ∃ n, Runs (Returns p O ks) m (Eval.eval q f E (.call s (.selector s' (.ident s'' x) g) args false))
+      (evalMulti p n R [.call s (.selector s' (.ident s'' x) g) args false]) :=
+  Runs.shift (reader_agrees calls env hS hC hx
+    (Runs.multi (args_agree env h1 h2 (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))) 1
+    fun n => evalMulti_method n R s s' (.ident s'' x) g args
+
+/-- A new pointer. -/
+theorem struct_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : String → Option Kind} {R : Env} (env : EnvAgrees p O S.start Γ m E R) {e e' : Expr} {T : String}
+    {fs : List (String × Kind)} (h : MakesStruct S Γ e e' T fs) :
+    ∃ n, Runs (NewStruct p O m T fs) m (Eval.eval q f E e) (evalMulti p n R [e']) := by
+  cases h with
+  | @lit su sc te es _ _ hb =>
+    obtain ⟨n, h⟩ := eval_agrees calls hb env
+    refine ⟨n + 3, ?_⟩
+    have hrun : evalMulti p (n + 3) R [.unary su "&" (.composite sc (some te) es)] =
+        (eval p n R (.composite sc (some te) es) >>= fun v => allocate (.var v.1) >>= fun a =>
+          pure [(Memory.Val.ptr (some { addr := a }), Ty.ptr v.2)]) := by
+      simp [evalMulti, eval, operand, stripParens, Operand.read, bind_assoc]
+    rw [hrun]
+    rcases hx : Eval.eval q f E (.composite sc (some te) es) with _ | v | v <;> rw [hx] at h
+    · trivial
+    · obtain ⟨e, m₁, h, hp⟩ := h
+      exact ⟨e, m₁, by rw [bind_apply, h], hp⟩
+    · obtain ⟨⟨w, t⟩, m₁, h, hv, hm⟩ := h
+      cases hv with | strct hT hu hf =>
+      subst hT
+      exact ⟨_, m₁ ++ [.var _], by rw [bind_apply, h]; simp [allocate, Memory.alloc, bind_apply]; rfl,
+        ⟨m₁.length, _, hm.length_le, rfl, rfl, _, _, hu, by simp, hf.any _⟩,
+        hm.trans (List.prefix_append _ _)⟩
+  | @call s s' g args as as' _ _ hS hC hΓ h1 h2 ha ht =>
+    obtain ⟨hb, hs, hG, fn, hfn, hcall⟩ := calls.2.2.2.2.2.2.1.2.2.2 g as T fs hS
+    have hn := env.2.1 g
+    rw [hΓ] at hn
+    obtain ⟨ss, hss, hsh⟩ := env.passed hC hs
+    have hE : Eval.eval q f E (.call s (.ident s' g) args false) =
+        (Eval.evalList q f E args).andThen fun vs => applyFunc q f g (ss.map (·.2) ++ vs) := by
+      eval_left
+      simp only [hn.1, hb, Option.isSome_none, Bool.false_eq_true, if_false]
+      exact callFunc_eq q f E g args hss
+    rw [hE]
+    refine Runs.shift ?_ 2 fun n => evalMulti_call n R s s' args (hn.2.trans hG) hfn
+    refine Runs.bind (Runs.multi (args_agree env h1 h2
+      (fun i h h' _ env => eval_agrees calls (ha i h h') env) ht))
+      (Le.of_succ fun n => (grows p n).evalMulti R args)
+      (fun ws _ _ le => Le.of_succ (fun n => (grows p n).invoke fn ws false) le)
+      fun vs ws m' hm hv => ?_
+    obtain ⟨n, h⟩ := hcall ss vs ws m' O (env.1.1.grow hm) (env.1.2.grow hm.length_le) (hsh hm) hv
+    exact ⟨n, h.imp fun _ _ _ ⟨c, us, hc, hr⟩ => ⟨c, us, Nat.le_trans hm.length_le hc, hr⟩⟩
+
 /-- The value of a call with several results, as a list. -/
 theorem results_several {q : Eval.Program} {f n : Nat} {e : Expr} {R : Env} {ks : List Kind} (h0 : 2 ≤ ks.length)
     (h : Runs (Returns p O ks) m (Eval.eval q f E e) (evalMulti p n R [e])) :
@@ -118,6 +176,8 @@ theorem several_agree {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     exact (results_agree calls env hS hC hΓ h1 h2 ha ht).imp fun _ h => results_several h0 h
   | method h0 hS hC hr hx h1 h2 ha ht =>
     exact (method_results calls env hS hC hr hx h1 h2 ha ht).imp fun _ h => results_several h0 h
+  | reader h0 hS hC hx h1 h2 ha ht =>
+    exact (reader_results calls env hS hC hx h1 h2 ha ht).imp fun _ h => results_several h0 h
 
 /-- Use several values. -/
 theorem Ends.values {Γ Γ' : Ctx} {R : Env} {x : Core.Res Eval.Val (List Eval.Val)}
@@ -141,7 +201,7 @@ theorem exec_defineAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call | method =>
+  | call | method | reader =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
@@ -154,7 +214,7 @@ theorem exec_assignAll (n : Nat) (R : Env) (sp : Span) (ls : List Expr) {es : Li
   | list h0 =>
     match es, h0 with
     | e₁ :: e₂ :: es, _ => rw [exec] <;> simp
-  | call | method =>
+  | call | method | reader =>
     match ls with
     | [l₁, l₂] => rw [exec]; simp [stripParens]
     | [] | [_] | _ :: _ :: _ :: _ => rw [exec] <;> simp
