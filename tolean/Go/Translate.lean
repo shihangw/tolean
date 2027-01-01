@@ -2055,7 +2055,10 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
         if op == "=" then fail s s!"unknown name '{n}'"
         let ty := if t == .nil then .error else t
         let loc ← declare n ty
-        lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean} := {v}"]
+        let bind ← bindMut n
+        -- Lean reads the type of an error that is assigned again too late.
+        let note := if bind == "let mut " && ty == .error && !v.startsWith "(none" then " : Go.error" else ""
+        lines := lines ++ [indent depth s!"{bind}{loc.lean}{note} := {v}"]
     | other => fail other.span "only locals can be assigned"
   return lines
 
@@ -2405,7 +2408,9 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
             (rhs.flatMap exprIdents).contains n
         | _ => return false) then
       let temps ← vals.mapM fun _ => freshName "value"
-      let lines := (temps.zip vals).map fun (x, v, _) => indent depth s!"let {x} := {v}"
+      let lines := (temps.zip vals).map fun (x, v, t) =>
+        let note := if t == .error && !v.startsWith "(none" then " : Go.error" else ""
+        indent depth s!"let {x}{note} := {v}"
       return lines ++ (← assignValues depth s op lhs (temps.zip (vals.map (·.2))))
     let lines ← assignValues depth s op lhs vals
     if let (":=", [.ident _ n], [e]) := (op, lhs, rhs) then
