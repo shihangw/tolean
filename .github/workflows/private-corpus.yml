@@ -9,6 +9,11 @@
 # starts nothing for a pull request from a fork. A maintainer reads its code
 # first and then starts the run by hand. AGENTS.md describes it.
 #
+# It waits for the `build` job of ci.yml, because the private run takes its Lean
+# build from there. When that build fails, no private run starts. GitHub does not
+# run this workflow again when you re-run ci, so after a re-run fixes the build,
+# re-run this workflow too.
+#
 # It starts when ci.yml starts for a pull request. This event runs the workflow
 # on main, and nothing here checks out the pull request. The token is in an
 # environment that only main can use, so a pull request cannot read it with a
@@ -22,7 +27,9 @@ on:
     workflows: [ci]
     types: [requested]
 
-permissions: {}
+permissions:
+  # To read the state of the `build` job.
+  actions: read
 
 jobs:
   start:
@@ -31,13 +38,40 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 90
     environment: private-corpus
+    # A new push makes the older start useless. The group is on the job, because a
+    # skipped job does not join it. A group on the workflow would let a run of ci
+    # that someone starts by hand cancel the start for a pull request.
+    concurrency:
+      group: private-corpus-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: true
     steps:
-      - env:
+      - name: Wait for the build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/jobs
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          while true; do
+            # Empty while the job has no result. `gh api` prints the body of a failed
+            # request, so drop it and ask again.
+            result=$(gh api "$JOBS" --jq '.jobs[] | select(.name == "build") | .conclusion // empty') || result=
+            case "$result" in
+              '') sleep 30 ;;
+              success) echo "run=$RUN" >> "$GITHUB_OUTPUT"; break ;;
+              # A pull request that changes only docs has no build.
+              skipped) break ;;
+              *) echo "::error::The build ended with $result, so no private run starts"; exit 1 ;;
+            esac
+          done
+      - name: Start the private run
+        env:
           # It can start workflows in shihangw/tolean-internal, and nothing else.
           GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
+          BUILD: ${{ steps.build.outputs.run }}
         run: |
           count=$(jq '.workflow_run.pull_requests | length' "$GITHUB_EVENT_PATH")
           if [ "$count" = 0 ]; then
@@ -49,5 +83,5 @@ jobs:
             "$GITHUB_EVENT_PATH" > pulls
           while read -r pull; do
             gh workflow run check.yml --repo shihangw/tolean-internal --ref main \
-              -f pull="$pull" -f head="$HEAD"
+              -f pull="$pull" -f head="$HEAD" -f build="$BUILD"
           done < pulls
